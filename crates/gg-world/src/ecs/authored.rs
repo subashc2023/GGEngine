@@ -52,8 +52,8 @@ pub(super) enum Reach<'a> {
 /// - Each field carries the mark of the log that last set it.
 /// - Each edit, amend, undo and redo is one step.
 /// - An entity's marks go once the entity is gone for good ([`World::forget_marks`]).
-/// - It is a world's resource, so copies and rollback take it with the world. No hash, snapshot
-///   file or recording holds it.
+/// - Copies and rollback take it with the world. Local restarts keep marks beside authors' logs.
+///   No hash, recording or snapshot sent to another run holds it.
 /// - Copies share it until one writes, so a copy each tick (rollback's, a SyncTest's) allocates
 ///   nothing.
 #[derive(Clone, Default)]
@@ -184,6 +184,28 @@ impl World {
         let authored = self.resource::<Authored>();
         let name = authored.and_then(|authored| authored.0.names.get(&log));
         name.map_or("another author", |name| name)
+    }
+
+    /// The marks still on living entities. A restart releases the slots a log kept vacant.
+    #[cfg(feature = "dev")]
+    pub(super) fn marks(&self) -> impl Iterator<Item = (EntityId, &str, &str, Mark)> {
+        self.resource::<Authored>()
+            .into_iter()
+            .flat_map(|marks| &marks.0.fields)
+            .filter(|(id, _)| self.entity(**id).is_some())
+            .flat_map(|(&entity, fields)| {
+                fields.iter().map(move |(component, path, mark)| {
+                    (entity, component.as_ref(), path.as_str(), *mark)
+                })
+            })
+    }
+
+    #[cfg(feature = "dev")]
+    pub(super) fn start_log_steps(&mut self, steps: u64) {
+        self.insert_resource(Authored(Arc::new(Record {
+            steps,
+            ..Record::default()
+        })));
     }
 
     fn record(&mut self) -> &mut Record {

@@ -7,8 +7,8 @@
 
 use std::fs;
 use std::io::{BufRead as _, BufReader};
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,7 @@ const BUILD: Duration = Duration::from_secs(3600);
 /// `gg run`, ended when dropped, so its game ends too however the test ends.
 struct Running {
     child: Child,
+    snapshot: PathBuf,
     recoveries: Vec<String>,
 }
 
@@ -52,15 +53,18 @@ fn printed(dir: &Path, args: &[&str]) -> String {
 #[track_caller]
 fn refused(dir: &Path, args: &[&str], code: &str) {
     let output = gg(dir, args).output().expect("gg runs");
+    refusal(&output, args, code);
+}
+
+#[track_caller]
+fn refusal(output: &Output, args: &[&str], code: &str) -> Value {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "gg {args:?} succeeded");
-    let mut errors = stderr
+    stderr
         .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok());
-    assert!(
-        errors.any(|v| v["error"]["code"] == code),
-        "gg {args:?}: {stderr}"
-    );
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|v| v["error"]["code"] == code)
+        .unwrap_or_else(|| panic!("gg {args:?}: {stderr}"))
 }
 
 impl Running {
@@ -70,6 +74,7 @@ impl Running {
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut run = Self {
             child: command.spawn().expect("`gg run` starts"),
+            snapshot: PathBuf::new(),
             recoveries: Vec::new(),
         };
         let stdout = run.child.stdout.take().expect("piped");
@@ -87,6 +92,13 @@ impl Running {
             let line = received.recv_timeout(left).expect("the game serves");
             let event: Value = serde_json::from_str(&line).expect("a run event");
             match event["event"].as_str() {
+                Some("built") => {
+                    let exe = Path::new(event["exe"].as_str().expect("built executable"));
+                    run.snapshot = exe
+                        .with_file_name("snapshots")
+                        .join("gg")
+                        .join(format!("probe-{}.snapshot", run.child.id()));
+                }
                 Some("recoverable") => run.recoveries.push(
                     event["snapshot"]
                         .as_str()
@@ -98,6 +110,25 @@ impl Running {
                 _ => {}
             }
         }
+    }
+
+    /// Refuse just this run's final save, even when CI runs as root. Keep the older snapshot
+    /// readable so falling back to it would silently undo the latest edit.
+    fn block_rebuild(&self, game: &Path) {
+        let writable = self
+            .snapshot
+            .metadata()
+            .expect("last snapshot")
+            .permissions();
+        let mut blocked = writable.clone();
+        blocked.set_readonly(true);
+        fs::set_permissions(&self.snapshot, blocked).unwrap();
+        let args = ["--agent", "one", "rebuild"];
+        let output = gg(game, &args).output();
+        fs::set_permissions(&self.snapshot, writable).unwrap();
+        let failure = refusal(&output.expect("gg runs"), &args, "gg.build_failed");
+        let message = failure["error"]["message"].as_str().unwrap();
+        assert!(message.contains("snapshot"), "{failure}");
     }
 
     fn quit(self, game: &Path) {
@@ -200,6 +231,8 @@ fn patches_and_restarts_change_play_and_keep_the_world() {
         &game,
         &[
             "run",
+            "--snapshot",
+            "3600",
             "--",
             "--headless",
             "--real-time",
@@ -281,6 +314,10 @@ impl Ticker for Play"#,
         ],
     );
     wait(&game, "one", &["restarted"]);
+    printed(&game, &["--agent", "two", "redo"]);
+    assert_eq!(printed(&game, &["get", "Player", "Player.speed"]), "9.0");
+    refused(&game, &["--agent", "one", "undo"], "ops.overwrites");
+    printed(&game, &["--agent", "two", "undo"]);
     let x = steer(&game, x, 2.0);
     edit(&game, &[("v * 2.0", "v * 3.0")]);
     wait(&game, "one", &["restarted"]);
@@ -299,8 +336,26 @@ impl Ticker for Play"#,
     wait(&game, "one", &["rebuilt"]);
     let x = steer(&game, x, 4.0);
     save(&pace, "5");
-    wait(&game, "one", &["rebuilt"]);
+    let pid = wait(&game, "one", &["rebuilt"])["pids"][0].to_string();
+    let x = steer(&game, x, 5.0);
+
+    // Redo after a full restart. A failed rebuild must leave this very process running.
+    printed(&game, &["--agent", "two", "redo"]);
+    run.block_rebuild(&game);
+    assert_eq!(
+        printed(&game, &["--pid", &pid, "get", "Player", "Player.speed"]),
+        "9.0"
+    );
+    printed(&game, &["--agent", "one", "--pid", &pid, "rebuild"]);
+    refused(&game, &["--agent", "one", "undo"], "ops.overwrites");
+    printed(&game, &["--agent", "two", "undo"]);
     steer(&game, x, 5.0);
+    // The undo passes through to the world as edited. Redo there after dropping the copy.
+    printed(&game, &["--agent", "one", "undo"]);
+    printed(&game, &["stop"]);
+    assert_eq!(printed(&game, &["get", "Player", "Player.speed"]), "4.0");
+    printed(&game, &["--agent", "one", "redo"]);
+    assert_eq!(printed(&game, &["get", "Player", "Player.speed"]), "7.0");
     run.quit(&game);
 
     let embedded = Running::start(&game, &["run", "--embedded"]);

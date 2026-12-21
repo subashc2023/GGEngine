@@ -328,6 +328,8 @@ enum Message {
 /// It holds the connection's number, its client, whether that client may `read` `Name`, and where
 /// the answer goes. A `pick` answers `Name`.
 struct Incoming {
+    /// Receives the preparing connection's next `quit`, without serving another frame.
+    decision: Option<Receiver<Reply>>,
     connection: u64,
     call: Call,
     client: Arc<str>,
@@ -726,6 +728,7 @@ impl Api {
             && let Some(message) = self.next(came)
         {
             let Incoming {
+                decision,
                 connection,
                 call,
                 client,
@@ -805,7 +808,7 @@ impl Api {
                 | Call::Cells
                 | Call::Edits(..) => self.answer_read(cx, stack, stepper, call, paused, reply),
                 Call::Snapshot { .. } => {
-                    quit = self.answer_snapshot(cx, stack, stepper, call, reply);
+                    quit = self.answer_snapshot(cx, stack, stepper, call, reply, decision);
                 }
                 Call::Patch(..) | Call::Apply(..) | Call::SavePrefab { .. } | Call::Undo { .. } => {
                     self.answer_edit(cx, stack, stepper, call, &client, reply);
@@ -1431,8 +1434,12 @@ impl Api {
         stepper: &Stepper,
         call: Call,
         reply: Reply,
+        decision: Option<Receiver<Reply>>,
     ) -> bool {
-        let Call::Snapshot { path, quit: quits } = call else {
+        let Call::Snapshot {
+            path, quit: quits, ..
+        } = call
+        else {
             unreachable!("`answer` passes a `snapshot` alone");
         };
         if let Some(failure) = unticked(cx, stepper) {
@@ -1448,7 +1455,7 @@ impl Api {
         let mut reply = reply;
         let landing = quits.then(|| reply.landing());
         let mut taken = taken(cx, stack, stepper, path, named, Some(reply), self.edits);
-        if !quits {
+        if !quits && decision.is_none() {
             // The thread runs until the API drops.
             #[expect(
                 clippy::let_underscore_must_use,
@@ -1463,17 +1470,31 @@ impl Api {
         // The editor may have gone while another client was editing. A separate status request
         // would miss an edit between it and the snapshot that ends the game.
         taken.unsaved = Some(scene_files::unsaved(cx, stepper.ticks));
-        let quit = self.write_now(taken).is_none();
+        if self.write_now(taken).is_some() {
+            return false;
+        }
+        // The supervisor gives the peers 60 seconds together. Wait a little longer for its
+        // decision. Closing the preparing connection aborts without applying a quit.
+        let landing = if let Some(decision) = decision {
+            let Ok(mut commit) = decision.recv_timeout(Duration::from_secs(75)) else {
+                return false;
+            };
+            let landing = commit.landing();
+            commit.send(Ok("{}".to_owned()));
+            Some(landing)
+        } else {
+            landing
+        };
         // The answer goes out before the run ends the thread that writes it. Otherwise a client
         // would treat the snapshot as a failure.
-        if quit && let Some(landing) = landing {
+        if let Some(landing) = landing {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "a late landing only means the answer may not be out before quitting"
             )]
             let _ = landing.recv_timeout(ANSWERING);
         }
-        quit
+        true
     }
 
     /// Has the thread write `taken`, after those asked earlier, and waits for it. Returns why it
@@ -2093,7 +2114,13 @@ fn taken(
     };
     let mut world = cx.world().clone();
     crate::rewind::release(&mut world);
+    let history = if stack.refuses_stop().is_none() && !cx.session.took_world {
+        crate::snapshot::History::take(cx, &world, &run)
+    } else {
+        None
+    };
     Taken {
+        history,
         world,
         scenes: cx.scene.scenes.files.clone(),
         cached: cx.scene.scenes.cached.clone(),

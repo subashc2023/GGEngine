@@ -116,9 +116,9 @@ impl Through {
         let undo = matches!(self.edit, Edit::Undo { .. });
         let changes = cx.world().scene_changes();
         let author = self.edit.author();
-        let (now, held) = log_of(cx, author).map_or((0, 0), |log| {
+        let (first, now, held) = log_of(cx, author).map_or((0, 0, 0), |log| {
             let now = log.first() + log.edits().len();
-            (now, now + log.undone().len())
+            (log.first(), now, now + log.undone().len())
         });
         let edited = cx.dev.edited.as_mut().expect("a copy plays");
         // Any edit except an amend ends its author's gesture in the copy, refused or not
@@ -171,7 +171,8 @@ impl Through {
                 }
             });
         }
-        played.retain(|(by, at)| by != author || *at < held);
+        // Entries below first have been evicted and can never be stepped again.
+        played.retain(|(by, at)| by != author || (first..held).contains(at));
         if self.play || alone {
             return None;
         }

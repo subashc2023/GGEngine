@@ -4722,7 +4722,11 @@ fn a_restart_keeps_what_the_layers_queued_for_the_world_as_edited() {
             exposure: None,
         };
         let layers = ["Restorable"];
-        let text = snapshot::write_paused(&of, run, false, queued, "Tested", &layers, 0);
+        let playback = snapshot::Playback {
+            queued,
+            ..snapshot::Playback::default()
+        };
+        let text = snapshot::write_paused(&of, run, playback, "Tested", &layers, 0);
         let snapshot = Snapshot::parse(text.expect("written"), "kept".to_owned(), "Tested");
         snapshot.expect("read")
     };
@@ -5486,8 +5490,7 @@ fn restore_migrates_luau_component_schemas_in_held_edited_world() {
         sent: false,
         exposure: None,
     };
-    let text = snapshot::write_paused(&of, &held, false, &[], "Tested", &["Scripted"], 0)
-        .expect("snapshot written");
+    let text = snapshot::write(&of, &held, "Tested", &["Scripted"], 0).expect("snapshot written");
     let snapshot = Snapshot::parse(text, "kept".to_owned(), "Tested").expect("snapshot parsed");
 
     // Update the script on disk (adding field `b`), and also reload during `Layer::restored`

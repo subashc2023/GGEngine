@@ -148,6 +148,7 @@ pub(super) enum Call {
     Snapshot {
         path: Option<PathBuf>,
         quit: bool,
+        prepare: bool,
     },
     /// A patch, and where to snapshot the world to restart in place with it, if the patch
     /// restarts.
@@ -364,13 +365,27 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
         "ui" => none(method, params).map(|()| Call::Ui)?,
         "actions" => none(method, params).map(|()| Call::Actions)?,
         "snapshot" => {
-            let gg_api::Snapshot { path, quit } = take(method, params)?;
+            let gg_api::Snapshot {
+                path,
+                quit,
+                prepare,
+            } = take(method, params)?;
+            if prepare && (path.is_none() || request.key.is_some() || quit) {
+                return Err(bad_params(
+                    method,
+                    "`prepare` needs a path, no key and no `quit`",
+                ));
+            }
             if path.as_deref().is_some_and(|path| !path.is_absolute()) {
                 let what = "takes an absolute path, since the game's working directory may not be \
                             the tool's";
                 return Err(bad_params(method, what));
             }
-            Call::Snapshot { path, quit }
+            Call::Snapshot {
+                path,
+                quit,
+                prepare,
+            }
         }
         "patch" => {
             let gg_api::Patch { table, restart } = take(method, params)?;

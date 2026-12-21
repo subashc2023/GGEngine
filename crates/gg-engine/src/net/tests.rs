@@ -5624,7 +5624,11 @@ fn a_joiner_refuses_a_world_no_host_sends() {
         };
         let playing = crate::snapshot::Run::Playing;
         let next = host.next;
-        let file = crate::snapshot::write_paused(&of, &playing, paused, &[], app, &names, next);
+        let playback = crate::snapshot::Playback {
+            paused,
+            ..crate::snapshot::Playback::default()
+        };
+        let file = crate::snapshot::write_paused(&of, &playing, playback, app, &names, next);
         let mut file = file.expect("written");
         if !paused {
             // As version 2: the world's text lines in place of its `world` line and bytes.

@@ -266,6 +266,8 @@ Each phase's milestones, and what each deferred, are in git history.
   `gg gates --hardware` checks GPU paths and frame allocations offscreen or in a window.
 - **Long editing sessions** (2026-12-21). `gg run` bounds loaded patches and detects changes to
   small game sources and embedded inputs even when saves preserve timestamps.
+- **Collaborative restarts** (2026-12-21). Rebuilds wait for every peer's final snapshot.
+  Local restarts keep compatible undo and redo entries and protect other authors' edits.
 
 ## Open
 
@@ -522,7 +524,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | IDs traced to the session that drew them, a load refusing IDs no session drew | The API should refuse made-up IDs |
 | Prefabs: variants, removals per instance, overrides written back or finer than a field, nested links swapped, model nodes' overrides | A game needs it |
 | Save as Prefab from a game's own Inspector, and elsewhere; overrides marked inside fields; spawns without reparsing | Prefabs made or spawned in play |
-| Undo across restarts, and of a create whose entity has gained children | Someone misses it |
+| Undo of a create whose entity has gained children | Someone misses it |
 | An app's own tick rate (64 now), and a frame's ticks budgeted against the whole frame | A game needs another rate, or runs below 64 fps |
 | Interpolation: drawn transforms for layers and handles, turned off per entity, Hermite curves, gliding sets, headless sub-tick frames | Cameras follow entities |
 | Cheaper hashes and snapshots: copying only changed tables, interpolation's copies on jobs | Large worlds record or network |

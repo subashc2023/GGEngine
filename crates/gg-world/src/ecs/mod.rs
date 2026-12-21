@@ -82,6 +82,9 @@ pub use id::unlinked;
 pub use id::{check_ids, linked};
 pub use id::{mix64, splitmix64};
 pub use log::Log;
+#[cfg(feature = "dev")]
+#[doc(hidden)]
+pub use log::SavedLogs;
 pub use measure::{ENTITY_BYTES, FIELD_BYTES, Measured, VALUE_BYTES, declaring_bytes, text_bytes};
 #[cfg(any(test, feature = "testing"))]
 pub use measure::{instances_loaded, makes_and_walks};

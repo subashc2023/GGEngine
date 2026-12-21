@@ -47,6 +47,7 @@ pub(super) struct Taken {
     pub(super) exposure: Option<f32>,
     /// What the run was doing, with any world as edited it held. The restored run goes on doing it.
     pub(super) run: Run,
+    pub(super) history: Option<snapshot::History>,
     /// Each layer's commands queued for the world as edited's next tick, by its name, bottom up.
     pub(super) queued: Vec<(&'static str, Vec<crate::reflect::Value>)>,
     /// Whether the simulation was paused. If so, the restored run is paused too.
@@ -411,6 +412,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
         took,
         exposure,
         run,
+        history,
         queued,
         paused,
         ticks,
@@ -435,7 +437,12 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
             sent: false,
             exposure,
         };
-        let written = snapshot::write_paused(&of, &run, paused, &queued, app, &layers, ticks);
+        let playback = snapshot::Playback {
+            paused,
+            queued: &queued,
+            history: history.as_ref(),
+        };
+        let written = snapshot::write_paused(&of, &run, playback, app, &layers, ticks);
         let written = written.and_then(|text| {
             if path.parent() == Some(crate::beside_exe("snapshots").as_path()) {
                 fs::create_dir_all(crate::beside_exe("snapshots")).map_err(|error| {

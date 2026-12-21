@@ -186,7 +186,7 @@ pub fn method(name: &str) -> Option<&'static Method> {
 ///
 /// A field added to an answer or the session file needs no bump: readers ignore fields they don't
 /// know, and take a missing field's default.
-pub const PROTOCOL: u32 = 9;
+pub const PROTOCOL: u32 = 10;
 
 /// A running game's session file: where it serves the API.
 ///

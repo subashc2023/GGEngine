@@ -11,6 +11,11 @@
 //!
 //! Only the [`Log`](super::Log) holds inverses, and it releases what they keep.
 
+#[cfg(feature = "dev")]
+mod history;
+#[cfg(feature = "dev")]
+pub(super) use history::SavedInverse;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::{fmt, mem};

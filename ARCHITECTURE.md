@@ -356,8 +356,7 @@ the details.
     before its snapshot restores.
   - A process keeps its patch libraries and jump tables because callbacks can still run their code.
     Before a patch would exceed 256 libraries across the run's processes, gg rebuilds from a
-    snapshot. Each peer must first produce a backup. gg removes old libraries after the processes
-    that loaded them have ended.
+    snapshot. gg removes old libraries after the processes that loaded them have ended.
 - **Lockstep peers restart in place together.** A restart reaches them like a patch does.
   - The restart is numbered and falls due before the tick the host picks. That tick waits for it on
     both peers.
@@ -644,6 +643,12 @@ port the OS picks. Clients can:
       write logs that number. So edits during the write still appear in `edits_at_risk`.
     - The report gives the range since the supervisor's snapshot and up to 20 recent edits
       per process. A saved or undone edit can appear too. Nothing replays these edits.
+  - After a rebuild each peer saves its final snapshot and holds its frame. Only when all saves
+    succeed does gg ask each peer to quit on the same connection. A disconnect or timeout
+    releases a held frame. A failed save leaves the games running.
+    - A fresh start checks every final snapshot for unsaved edits. Only an explicit discard
+      skips the saves and the check.
+    - A command waiting on a process follows its peer through the same supervisor's run file.
   - An embedded game reports unsaved edits as it takes its final snapshot. If the editor ends
     without discarding them, gg keeps that snapshot separately from every unanswered recovery.
     - Each launch without `--restore` offers the recoveries newest first. Recover preserves edits
@@ -1244,8 +1249,12 @@ A snapshot is the world copied (`World` is `Clone`).
 - A restored world goes on as the copied world did, spawning the same handles and IDs.
 - A copy is another world with a serial of its own (`World::serial`). So is a world cleared,
   replaced or renewed.
-  - The serial refuses anything that undoes an operation applied before. So undo history doesn't
-    outlive a restore.
+  - The serial refuses inverses from a different world. A local restart rebuilds compatible
+    inverses for the new serial from [saved history](crates/gg-engine/src/snapshot/history.rs).
+    - Each author keeps undo, redo and the marks that guard other authors' writes. Entities
+      match by ID and textures by name. Each direction stops at its first incompatible edit.
+    - The histories together have 8 MiB for the copy and 8 MiB on disk. A missing, oversized
+      or damaged history leaves the world usable. Recordings and network sessions omit it.
   - State kept about a world is kept by its serial.
   - Rollback's `World::rewind` keeps the serial. So state kept by the serial expects the world to
     go back: drawing's chunk index lets go of tables a rewind cut.

@@ -1,5 +1,10 @@
 //! The log of the edits applied to a world: what undo and redo step through.
 
+#[cfg(feature = "dev")]
+mod history;
+#[cfg(feature = "dev")]
+pub use history::SavedLogs;
+
 use std::collections::VecDeque;
 use std::iter;
 use std::sync::Arc;

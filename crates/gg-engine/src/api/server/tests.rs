@@ -2384,6 +2384,64 @@ fn a_snapshot_is_written_where_its_asked() {
     assert_eq!(restored.world().hash(), cx.world().hash());
 }
 
+/// A preparing connection holds back another author's edit until the supervisor decides.
+/// Disconnect releases the edit. A commit ends the run without accepting it.
+#[test]
+fn a_prepared_snapshot_holds_the_frame_until_commit_or_disconnect() {
+    let (mut api, session) = started("Api Prepared Snapshot");
+    let (passed, wakes) = mpsc::channel();
+    api.set_waker(Box::new(move || {
+        let _ = passed.send(());
+    }));
+    let mut cx = Context::seeded(21);
+    let hero = cx.world_mut().spawn(Transform::IDENTITY);
+    let id = cx.world().id(hero).expect("alive").to_string();
+    let mut stepper = Stepper::default();
+    stepper.step(Tick::DT, |_| true, || Duration::ZERO);
+    let dir = Scratch::new("api-prepared");
+    fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("world.snapshot");
+    let prepare = json!({"path": path, "prepare": true});
+    let grant = Some(vec!["files".to_owned(), "snapshot".to_owned()]);
+    let mut limited = Client::connect_granted(&session, "editor", grant, DEADLINE).unwrap();
+    let refused = limited.call("snapshot", prepare.clone()).unwrap_err();
+    assert_eq!(refused.code, "api.ungranted");
+    let mut client = Client::connect(&session, "supervisor", DEADLINE).unwrap();
+    let keyed = client.call_keyed("snapshot", prepare.clone(), Some("old"));
+    assert_eq!(keyed.unwrap_err().code, "api.bad_params");
+    for (commit, x) in [(false, 3.0), (true, 5.0)] {
+        let mut supervisor = Client::connect(&session, "supervisor", DEADLINE).unwrap();
+        let params = prepare.clone();
+        let decision = thread::spawn(move || {
+            let taken: Snapshotted = supervisor.call_as("snapshot", params).unwrap();
+            if commit {
+                supervisor.call("quit", Value::Null).unwrap();
+            }
+            taken
+        });
+        wakes.recv_timeout(DEADLINE).unwrap();
+        let mut author = Client::connect(&session, "artist", DEADLINE).unwrap();
+        let set = json!({"set": {"id": id, "component": "Transform", "path": "translation.x", "value": x}});
+        let edit = thread::spawn(move || author.call("apply", json!({"operations": [set]})));
+        wakes.recv_timeout(DEADLINE).unwrap();
+        assert_eq!(
+            api.serve(&mut cx, &mut Stack::default(), &mut stepper),
+            commit
+        );
+        assert_eq!(decision.join().unwrap().path, path);
+        let applied = edit.join().unwrap();
+        if commit {
+            assert_eq!(applied.unwrap_err().code, "api.quitting");
+        } else {
+            applied.expect("the canceled restart lets the edit through");
+        }
+        assert_eq!(
+            cx.world().get::<Transform>(hero).unwrap().translation.x,
+            3.0
+        );
+    }
+}
+
 /// A `snapshot` with `quit` is written and answered before the frame ends the run.
 ///
 /// What follows it in that frame is refused, applying nothing, so a restart loses no answered edit.

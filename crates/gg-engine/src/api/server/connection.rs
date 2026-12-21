@@ -473,6 +473,7 @@ fn connection(
     let names = grant.reads("Name");
     let mut peer = Peer {
         connection_id,
+        prepared: None,
         client,
         grant: Arc::new(grant),
         names,
@@ -505,6 +506,8 @@ fn connection(
 /// An authenticated connection's request handler.
 struct Peer<'a> {
     connection_id: u64,
+    /// Only this connection can commit its prepared snapshot. Dropping it releases the frame.
+    prepared: Option<mpsc::SyncSender<Reply>>,
     client: Arc<str>,
     grant: Arc<Grant>,
     names: bool,
@@ -518,6 +521,7 @@ impl Peer<'_> {
     ///
     /// Returns `false` if the main loop has ended and the connection should close.
     fn handle(&mut self, request: Request, reply: Reply) -> bool {
+        let prepared = self.prepared.take();
         let method = request.method.as_str();
         // Checked and granted before a kept answer is looked up, so malformed or ungranted
         // requests never pollute `Keyed`, and a kept answer goes only to a connection that may
@@ -538,6 +542,18 @@ impl Peer<'_> {
                 return true;
             }
         };
+        if let Some(prepared) = prepared {
+            if matches!(checked, Checked::Main(Call::Quit)) {
+                if request.key.is_some() {
+                    reply.send(Err(bad_params(method, "a prepared quit takes no key")));
+                } else if let Err(mpsc::SendError(reply)) = prepared.send(reply) {
+                    let message = "the prepared snapshot failed or expired, so the run continues";
+                    reply.send(Err(Failure::new(gg_api::codes::API_RESTART, message)));
+                }
+                return true;
+            }
+            drop(prepared);
+        }
         // A request with a key already taken is answered like that one was, not done again.
         let reply = match request.key.as_deref() {
             Some(key) => match Keyed::take(
@@ -564,7 +580,14 @@ impl Peer<'_> {
         if matches!(call, Call::View(Some(_))) {
             self.viewed.viewed = true;
         }
+        let decision = matches!(call, Call::Snapshot { prepare: true, .. }).then(|| {
+            // A pipelined quit must learn if writing failed before the main thread took it.
+            let (send, receive) = mpsc::sync_channel(0);
+            self.prepared = Some(send);
+            receive
+        });
         let incoming = Incoming {
+            decision,
             connection: self.connection_id,
             call,
             client: Arc::clone(&self.client),
@@ -764,9 +787,13 @@ pub(super) fn needs(method: &str, call: &Call) -> Vec<Capability> {
         Call::Press { ticks: Some(_), .. } => {
             needs.push(Play);
         }
-        Call::Snapshot { path, quit } => {
+        Call::Snapshot {
+            path,
+            quit,
+            prepare,
+        } => {
             needs.extend(path.as_ref().map(|_| Files));
-            needs.extend(quit.then_some(Quit));
+            needs.extend((*quit || *prepare).then_some(Quit));
         }
         Call::WorldToScreen(WorldToScreenTarget::Entity(_)) => needs.push(Read(None)),
         // An aim reads where its entity is, like `world_to_screen` does.
@@ -1599,6 +1626,7 @@ mod tests {
 
         let mut peer = Peer {
             connection_id: 1,
+            prepared: None,
             client: "test".into(),
             grant: Arc::clone(&grant),
             names: true,

@@ -1057,7 +1057,7 @@ impl Stack {
     /// A development build's run serving a tool API that can stop
     /// ([`refuses_stop`](Self::refuses_stop)) goes on as the snapshot's run was. A snapshot taken
     /// while a copy played also holds the world as edited. That world is held aside again like
-    /// [`play`](Self::play)'s, with the authors' edits afresh. Any other run plays on with the
+    /// [`play`](Self::play)'s, with the authors' compatible history. Any other run plays on with the
     /// world that played. It warns `snapshot.plays`, with why, if the snapshot's run was stopped
     /// or held a world as edited.
     ///
@@ -1152,6 +1152,9 @@ impl Stack {
                     played: Vec::new(),
                     queued,
                 });
+            }
+            if !self.took_world && !snapshot.is_sent() {
+                cx.scene.authors = snapshot.restore_history(&mut cx.world, cx.dev.edited.as_mut());
             }
             return Ok((ticks, snapshot.stopped));
         }

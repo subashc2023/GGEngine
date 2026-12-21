@@ -668,7 +668,7 @@ struct Supervisor<'a> {
     /// The `crashed` or `hung` event of the process that just ended so, until the run knows what
     /// follows and notes it as an outcome ([`ended_outcome`]).
     crash: Option<Value>,
-    /// The crashes and hangs `wait` lists while patches are off, each with `at`, the latest
+    /// Crashes, hangs and external builds `wait` lists with patches off, each with `at`, the latest
     /// [`runs::MOST_KEPT`]. With patches on, [`Patches`] keeps them among its outcomes.
     ended: Vec<Value>,
 }
@@ -719,6 +719,7 @@ impl Supervisor<'_> {
         let mut games = self.start(vec![None; self.peers.len()])?;
         // Until the game restarts from the new build.
         let mut rebuilt = false;
+        let mut external_failure = None;
         let mut waits = None;
         loop {
             let (now, mut looked) = (Instant::now(), runs::now_ms());
@@ -743,10 +744,9 @@ impl Supervisor<'_> {
                     }
                 }
             } else if self.restarts && watch.rebuilt(stamp(&self.exe), now) {
-                event(&json!({"event": "rebuilt", "exe": self.exe}));
                 rebuilt = true;
             }
-            self.tell(&games, waits, looked);
+            self.tell(&games, waits, looked, external_failure.as_ref());
             if self.asked_to_quit(&games) {
                 event(&json!({"event": "quit", "why": QUIT_ASKED}));
                 self.finish_end(true);
@@ -754,11 +754,12 @@ impl Supervisor<'_> {
             }
             let mut happened = None;
             for (peer, game) in games.iter_mut().enumerate() {
-                if let Some(what) = self.tend(peer, game)? {
+                if let Some(what) = self.tend(peer, game, rebuilt)? {
                     happened = Some((peer, what));
                     break;
                 }
             }
+            let discard = self.patches.as_ref().is_some_and(Patches::discards);
             if (self.closed.as_ref()).is_some_and(|closed| closed.load(Ordering::Acquire)) {
                 event(&json!({"event": "closed", "why": CLOSED}));
                 happened = Some((0, Happened::Closed));
@@ -767,7 +768,14 @@ impl Supervisor<'_> {
                     .patches
                     .as_ref()
                     .is_some_and(|patches| patches.afresh());
-                happened = Some((0, Happened::Rebuilt { fresh }));
+                // A periodic snapshot already in flight must land before the final one.
+                if discard
+                    || games
+                        .iter()
+                        .all(|game| game.session.is_some() && game.snapshotting.is_none())
+                {
+                    happened = Some((0, Happened::Rebuilt { fresh }));
+                }
             }
             let Some((ended, happened)) = happened else {
                 thread::sleep(TURN);
@@ -798,16 +806,61 @@ impl Supervisor<'_> {
                 pids: games.iter().map(|game| game.pid).collect(),
                 ..State::new(stopping)
             });
-            if matches!(happened, Happened::Rebuilt { .. }) {
-                self.keep_warnings(&games);
+            let switching = matches!(happened, Happened::Rebuilt { .. });
+            // A crash while a periodic save drains must not silently consume the pending build.
+            if rebuilt
+                && !switching
+                && !closed
+                && let Some(patches) = &mut self.patches
+            {
+                let failure = Failure::new(
+                    codes::GG_BUILD,
+                    "a game ended before it could save for the rebuild",
+                );
+                patches.handoff(&[], Err(failure));
+                rebuilt = false;
+            }
+            if switching {
+                let warnings = self.warnings(&games);
+                let result = if discard {
+                    Ok(())
+                } else {
+                    self.handoff(&mut games, afresh)
+                };
+                if let Some(patches) = &mut self.patches {
+                    let processes: Vec<_> = games.iter().map(Game::process).collect();
+                    patches.handoff(&processes, result.clone());
+                    if result.is_ok() {
+                        patches.warned(&warnings);
+                    }
+                } else {
+                    external_failure = result.as_ref().err().cloned();
+                    let outcome = match &external_failure {
+                        Some(failure) => json!({"event": "rebuild_failed", "error": failure}),
+                        None => json!({"event": "rebuilt", "exe": self.exe}),
+                    };
+                    event(&outcome);
+                    self.note_external(outcome);
+                }
+                if result.is_err() {
+                    rebuilt = false;
+                    continue;
+                }
             }
             for (peer, game) in games.iter_mut().enumerate() {
-                if all || peer != ended {
+                if switching && !discard {
+                    // The commit already asked this process to quit.
+                    wait(&mut game.child, QUIT)
+                        .map_err(|error| failed(&self.peers[peer].copy, error))?;
+                    self.forget(game.pid);
+                } else if all || peer != ended {
                     self.stop(peer, game, snapshot)?;
                 }
             }
             games.clear();
-            if closed && snapshot {
+            // A peer whose quit had to be sent again may have resumed and accepted an edit
+            // after the fresh-start check. Keep that world separately before clearing it.
+            if (closed && snapshot) || (afresh && !discard && self.check_fresh(true).is_err()) {
                 self.recover()?;
             }
             let failed = matches!(happened, Happened::Failed { .. });
@@ -866,7 +919,13 @@ impl Supervisor<'_> {
     ///
     /// With patches on, that is [`Patches::state`]. Otherwise it is starting until every process
     /// serves, then running. `games` is empty while the run waits for a rebuild, for `waits`.
-    fn tell(&self, games: &[Game], waits: Option<&'static str>, looked: u64) {
+    fn tell(
+        &self,
+        games: &[Game],
+        waits: Option<&'static str>,
+        looked: u64,
+        external_failure: Option<&Failure>,
+    ) {
         let Some(told) = &self.told else {
             return;
         };
@@ -885,6 +944,8 @@ impl Supervisor<'_> {
                 State {
                     pids: games.iter().map(|game| game.pid).collect(),
                     reloads: self.ended.clone(),
+                    current: external_failure.map(|_| false),
+                    error: external_failure.cloned(),
                     ..State::new(phase)
                 }
             }
@@ -910,22 +971,105 @@ impl Supervisor<'_> {
         let outcome = ended_outcome(crash, next, lost);
         match &mut self.patches {
             Some(patches) => patches.ended(outcome),
-            None => {
-                let mut outcome = outcome;
-                outcome["at"] = json!(runs::now_ms());
-                if self.ended.len() == runs::MOST_KEPT {
-                    self.ended.remove(0);
-                }
-                self.ended.push(outcome);
-            }
+            None => self.note_external(outcome),
         }
     }
 
-    /// Has [`Patches::warned`] keep what `games` warned of. Their restart on a rebuild hides it.
-    fn keep_warnings(&mut self, games: &[Game]) {
-        let Some(patches) = &mut self.patches else {
-            return;
-        };
+    fn note_external(&mut self, mut outcome: Value) {
+        outcome["at"] = json!(runs::now_ms());
+        if self.ended.len() == runs::MOST_KEPT {
+            self.ended.remove(0);
+        }
+        self.ended.push(outcome);
+    }
+
+    /// No game ends until all final snapshots have succeeded. Neither a tick nor another
+    /// author's edit can slip between a save and its quit.
+    fn handoff(&mut self, games: &mut [Game], fresh: bool) -> Result<(), Failure> {
+        if games.is_empty() {
+            return self.check_fresh(fresh);
+        }
+        // Before revision 10 a single game could save and quit atomically. Peers need all
+        // saves to succeed first. A fresh start needs the final unsaved check before quitting.
+        if !fresh
+            && let [game] = games
+            && let Some(session) = &game.session
+            && session.protocol.is_none_or(|revision| revision < 10)
+        {
+            let saved = snapshot(session, &self.peers[0].snapshot, true)?;
+            self.note(0, game, Ok(saved));
+            return Ok(());
+        }
+        let processes: Vec<_> = games.iter().map(Game::process).collect();
+        let paths: Vec<_> = self
+            .peers
+            .iter()
+            .map(|peer| peer.snapshot.clone())
+            .collect();
+        let mut saved = Vec::new();
+        let prepared = prepare(&processes, &paths, &mut saved);
+        // A deliberate wait for a large snapshot doesn't count toward a hang on failure.
+        for game in games.iter_mut() {
+            game.moved = Instant::now();
+        }
+        // A successful write replaced that peer's recovery file even if another peer failed.
+        for (peer, taken) in saved {
+            self.note(peer, &mut games[peer], Ok(taken));
+        }
+        let prepared = prepared?;
+        self.check_fresh(fresh)?;
+        // An unanswered quit may have ended the game already. Send both decisions before
+        // resolving any lost answers. A committed exit must never trigger clean-exit cleanup.
+        for peer in commit(prepared) {
+            self.finish_quit(peer, &mut games[peer]);
+        }
+        Ok(())
+    }
+
+    fn check_fresh(&self, fresh: bool) -> Result<(), Failure> {
+        let mut saved = self.peers.iter().filter_map(|peer| peer.latest.as_ref());
+        if fresh && saved.any(|saved| saved.unsaved != Some(false)) {
+            let message = "the open scene may have unsaved edits at restart. Save them with \
+                           `gg scene save` or drop them with `gg rebuild --fresh --discard`";
+            return Err(Failure::new(gg_api::codes::SCENE_UNSAVED, message));
+        }
+        Ok(())
+    }
+
+    /// A disconnect may have released a frame before its quit arrived. A peer still running
+    /// must save again with its quit. An exited peer already has its prepared snapshot.
+    fn finish_quit(&mut self, peer: usize, game: &mut Game) {
+        let session = game.session.clone().expect("prepared a snapshot");
+        let started = Instant::now();
+        while let Ok(None) = game.child.try_wait() {
+            let taken = snapshot(&session, &self.peers[peer].snapshot, true);
+            if taken.is_ok() {
+                self.note(peer, game, taken);
+                break;
+            }
+            if !matches!(game.child.try_wait(), Ok(None)) {
+                break;
+            }
+            // Only the ordinary hang policy can end an unresponsive process. If the game
+            // answers but storage is unavailable, leave it running until it can save.
+            let unresponsive = self
+                .run
+                .hang
+                .is_some_and(|limit| started.elapsed() >= limit)
+                && ping(&mut game.client, &session).is_none();
+            self.note(peer, game, taken);
+            if unresponsive {
+                break;
+            }
+            thread::sleep(PING);
+        }
+    }
+
+    /// A restart hides what the old processes warned of. Keep it for [`Patches::warned`].
+    fn warnings(&self, games: &[Game]) -> Vec<(u32, Vec<Box<serde_json::value::RawValue>>)> {
+        if self.patches.is_none() {
+            return Vec::new();
+        }
         let mut events = Vec::new();
         for game in games {
             if let Some(session) = &game.session
@@ -935,7 +1079,7 @@ impl Supervisor<'_> {
                 events.push((game.pid, warned));
             }
         }
-        patches.warned(&events);
+        events
     }
 
     /// Whether `gg quit` asked the run to end ([`Told::asked_to_quit`]) as it waits for a rebuild.
@@ -1041,7 +1185,12 @@ impl Supervisor<'_> {
     /// It finds the game's session once the game serves, warning if its API revision isn't gg's.
     /// It snapshots the game and pings it. Returns what happened, printed, if the game ended, or
     /// hung and was killed.
-    fn tend(&mut self, peer: usize, game: &mut Game) -> Result<Option<Happened>, Failure> {
+    fn tend(
+        &mut self,
+        peer: usize,
+        game: &mut Game,
+        rebuilt: bool,
+    ) -> Result<Option<Happened>, Failure> {
         let ended = game.child.try_wait();
         if let Some(status) = ended.map_err(|error| failed(&self.peers[peer].copy, error))? {
             return Ok(Some(self.ended(peer, game, status)));
@@ -1091,6 +1240,7 @@ impl Supervisor<'_> {
             return Ok(None);
         };
         if self.restarts
+            && !rebuilt
             && game.frames > 0
             && game.snapshotting.is_none()
             // A snapshot in a load waits for it: a game streaming as it plays may load often.
@@ -1224,17 +1374,21 @@ impl Supervisor<'_> {
     /// whether it has unsaved edits. Keep it when in doubt. A write failure must also bypass
     /// [`finish_end`](Self::finish_end), which removes snapshots on a clean exit.
     fn recover(&mut self) -> Result<(), Failure> {
-        let Some(peer) = self.peers.first() else {
-            return Ok(());
-        };
-        let Some(latest) = &peer.latest else {
+        if self.peers.iter().all(|peer| peer.latest.is_none()) {
             // An interrupted restore with no replacement. Keep offering the original.
             self.restoring = None;
-            return Ok(());
-        };
-        if latest.unsaved == Some(false) {
-            return Ok(());
         }
+        for peer in &self.peers {
+            if let Some(latest) = &peer.latest
+                && latest.unsaved != Some(false)
+            {
+                self.keep_peer(peer, latest)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn keep_peer(&self, peer: &Peer, latest: &Snapshotted) -> Result<(), Failure> {
         let kept = keep(&peer.snapshot, &self.run.package).map_err(|error| {
             let message = format!(
                 "can't keep the snapshot {} for recovery: {error}",
@@ -1435,7 +1589,7 @@ enum Happened {
     /// It refused the snapshot it started from.
     Refused,
     /// Its executable was rebuilt, and its process, if any, stopped. `fresh` if
-    /// `gg rebuild --fresh` asked to start it afresh, so it stopped unsnapshotted.
+    /// `gg rebuild --fresh` asked to start it afresh, without restoring a snapshot.
     Rebuilt { fresh: bool },
     /// gg's stdin closed (the embedding tool ended), and its processes stopped.
     Closed,
@@ -1731,8 +1885,6 @@ pub(crate) fn retrying(mut what: impl FnMut() -> io::Result<()>) -> io::Result<(
     }
 }
 
-/// Has the game write a snapshot at `path`, through a connection that waits [`SNAPSHOT`]. Ends
-/// the game once the snapshot is written, if `quit`.
 /// Writes the Luau definitions of `session`'s game beside its project's `manifest`, as `gg types
 /// --luau` does, telling only a failure.
 fn write_luau(session: &Session, manifest: &Path) {
@@ -1744,9 +1896,112 @@ fn write_luau(session: &Session, manifest: &Path) {
     }
 }
 
-pub(crate) fn snapshot(session: &Session, path: &Path, quit: bool) -> Result<Snapshotted, Failure> {
+/// Saves the game, ending it only after the write succeeds if `quit`.
+fn snapshot(session: &Session, path: &Path, quit: bool) -> Result<Snapshotted, Failure> {
     let path = Some(path.to_owned());
-    Client::connect(session, "gg", SNAPSHOT)?.call_as("snapshot", Snapshot { path, quit })
+    Client::connect(session, "gg", SNAPSHOT)?.call_as(
+        "snapshot",
+        Snapshot {
+            path,
+            quit,
+            prepare: false,
+        },
+    )
+}
+
+fn prepare_peer(
+    game: Process<'_>,
+    path: &Path,
+    start: Instant,
+) -> Result<(Client, Snapshotted), Failure> {
+    let Some(session) = game.session else {
+        return Err(Failure::new(codes::GG_BUILD, "the game isn't serving yet"));
+    };
+    if game.waiting.is_some_and(blocks_snapshot) {
+        return Err(Failure::new(
+            codes::GG_BUILD,
+            "the game is waiting for the user and can't take a snapshot",
+        ));
+    }
+    let mut client = Client::connect(session, "gg", PULSE)?;
+    let left = SNAPSHOT.saturating_sub(start.elapsed());
+    if left.is_zero() {
+        return Err(Failure::new(
+            gg_api::codes::API_TIMEOUT,
+            "the peers took too long to connect for a snapshot",
+        ));
+    }
+    client.set_timeout(Some(left))?;
+    let params = Snapshot {
+        path: Some(path.to_owned()),
+        quit: false,
+        prepare: true,
+    };
+    let saved: Snapshotted = client.call_as("snapshot", params)?;
+    if saved.path != path {
+        return Err(Failure::new(
+            gg_api::codes::API_PROTOCOL,
+            "the game saved a different snapshot",
+        ));
+    }
+    client.set_timeout(Some(PULSE))?;
+    Ok((client, saved))
+}
+
+/// Saves every peer in parallel. Each holds its frame until this connection asks it to quit.
+/// Dropping the connections on any failure releases the peers with their worlds intact.
+pub(crate) fn prepare(
+    games: &[Process],
+    paths: &[PathBuf],
+    saved: &mut Vec<(usize, Snapshotted)>,
+) -> Result<Vec<Client>, Failure> {
+    if games.len() != paths.len() {
+        return Err(Failure::new(codes::GG_BUILD, "missing peer snapshot paths"));
+    }
+    let start = Instant::now();
+    let prepared = thread::scope(|scope| {
+        let saving: Vec<_> = games
+            .iter()
+            .zip(paths)
+            .map(|(&game, path)| scope.spawn(move || prepare_peer(game, path, start)))
+            .collect();
+        let mut clients = Vec::new();
+        let mut failed = None;
+        for (peer, job) in saving.into_iter().enumerate() {
+            match job.join().unwrap_or_else(|_| {
+                Err(Failure::new(
+                    codes::GG_BUILD,
+                    "the snapshot thread panicked",
+                ))
+            }) {
+                Ok((client, taken)) => {
+                    saved.push((peer, taken));
+                    clients.push(client);
+                }
+                Err(error) => {
+                    failed.get_or_insert(error);
+                }
+            }
+        }
+        failed.map_or(Ok(clients), Err)
+    })?;
+    // Each peer holds for 75 seconds after writing. Leave room to deliver both decisions.
+    if start.elapsed() > SNAPSHOT {
+        return Err(Failure::new(
+            gg_api::codes::API_TIMEOUT,
+            "the peers took too long to prepare their snapshots",
+        ));
+    }
+    Ok(prepared)
+}
+
+/// Returns the peers whose exits need confirmation.
+fn commit(prepared: Vec<Client>) -> Vec<usize> {
+    prepared
+        .into_iter()
+        .enumerate()
+        .filter_map(|(peer, mut client)| client.call("quit", Value::Null).is_err().then_some(peer))
+        .collect()
 }
 
 /// Asks the game to end, snapshotted at `path` first if given, as one request.
@@ -2792,6 +3047,7 @@ mod tests {
     #[derive(Clone, Copy)]
     enum Snapshots {
         Taken,
+        LostQuit,
         /// With `api.not_ticked`.
         Refused,
         /// Never, like a game whose main thread a breakpoint holds.
@@ -2851,7 +3107,7 @@ mod tests {
                                 Ok(json!({"frames": 3, "waiting": waiting}).to_string())
                             }
                             "snapshot" => match snapshots {
-                                Snapshots::Taken => Ok(json!({
+                                Snapshots::Taken | Snapshots::LostQuit => Ok(json!({
                                     "path": params["path"],
                                     "ticks": 3,
                                     "entities": 1,
@@ -2864,6 +3120,7 @@ mod tests {
                                     return;
                                 }
                             },
+                            "quit" if matches!(snapshots, Snapshots::LostQuit) => return,
                             _ => Ok("{}".to_owned()),
                         };
                         let answer = answer
@@ -2904,6 +3161,56 @@ mod tests {
         asked
             .map(|(method, params)| (method.clone(), quits(params)))
             .collect()
+    }
+
+    /// The first peer can close after receiving its quit. The second must still commit.
+    #[test]
+    fn a_lost_quit_answer_does_not_cancel_the_other_peers_restart() {
+        let (host, first) = faking_with(Arc::default(), Snapshots::LostQuit);
+        let (joiner, second) = faking(None, true);
+        let games = [&host, &joiner].map(|session| Process {
+            pid: session.pid,
+            session: Some(session),
+            waiting: None,
+        });
+        let paths = ["host", "joiner"].map(|file| std::env::temp_dir().join(file));
+        let prepared = prepare(&games, &paths, &mut Vec::new()).expect("both saved");
+        assert_eq!(commit(prepared), [0]);
+        for asked in [first, second] {
+            assert_eq!(
+                methods(&asked),
+                [("snapshot".into(), false), ("quit".into(), false)]
+            );
+            let asked = asked.lock().unwrap();
+            assert!(
+                asked
+                    .iter()
+                    .any(|(method, params)| method == "snapshot" && params["prepare"] == true)
+            );
+        }
+    }
+
+    /// A fresh start must recheck the snapshot even if the CLI saw a clean scene before building.
+    #[test]
+    fn a_fresh_restart_refuses_unsaved_or_unknown_changes_at_handoff() {
+        let dir = TempDir::new("fresh-at-handoff");
+        let run = run(&[], 5);
+        let mut supervisor = embedded(&run, &dir.0);
+        for unsaved in [Some(true), None, Some(false)] {
+            latest(&mut supervisor, "after the request", unsaved);
+            let checked = supervisor
+                .handoff(&mut [], true)
+                .map_err(|error| error.code);
+            if unsaved == Some(false) {
+                checked.expect("the scene was saved");
+            } else {
+                assert_eq!(checked.unwrap_err(), "scene.unsaved");
+            }
+            supervisor
+                .handoff(&mut [], false)
+                .expect("restores the world");
+            assert!(supervisor.peers[0].snapshot.exists());
+        }
     }
 
     /// Snapshot and quit are one request, so no edit lands between them to be lost. A refused

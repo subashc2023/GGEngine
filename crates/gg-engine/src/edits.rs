@@ -214,6 +214,20 @@ impl Authors {
         }
     }
 
+    /// Restarts seal every gesture. A gesture number can be reused by a new tool session.
+    #[cfg(feature = "dev")]
+    pub(crate) fn restored(world: &World, logs: Vec<(String, Log)>) -> Self {
+        let logs = logs.into_iter().map(|(name, log)| Author {
+            name,
+            log,
+            gesture: None,
+        });
+        Self {
+            logs: logs.collect(),
+            world: Some(world.serial()),
+        }
+    }
+
     fn has(&self, author: &str) -> bool {
         self.logs.iter().any(|logged| logged.name == author)
     }
@@ -499,7 +513,7 @@ fn operation_list(value: &Value) -> Result<Vec<Operation>> {
         .map_err(|error| reflect::within(error, "operations"))
 }
 
-fn operation_value(operation: &Operation) -> Value {
+pub(crate) fn operation_value(operation: &Operation) -> Value {
     let text = |text: &str| Value::String(text.to_owned());
     let maybe =
         |held: &Option<EntityId>| Value::Option(held.as_ref().map(|held| Box::new(id(held))));
@@ -590,7 +604,7 @@ fn id(id: &EntityId) -> Value {
     Value::String(id.to_string())
 }
 
-fn operation(value: &Value) -> Result<Operation> {
+pub(crate) fn operation(value: &Value) -> Result<Operation> {
     let (name, fields) = reflect::variant(value)?;
     let entity = |value: &Value| parse_id(value, "entity");
     let maybe = |value: &Value, field: &str| match value {

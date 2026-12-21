@@ -15,7 +15,9 @@ serves the tool API and applies each edit as it's saved:
 | Code only `main` reaches, or anything outside the game's crate | Rebuilt and restarted from a snapshot, as after a crash or a hang |
 | Code only a layer's `attach` or `try_attach` reaches | Shows after `gg rebuild --fresh`, which starts the game afresh: `attach` builds the world, and restarts skip it |
 
-A restart from a snapshot keeps the world's edits. Layer fields and undo histories start over.
+A restart from a snapshot keeps the world's edits. Local restarts also keep compatible undo
+and redo entries for each author (`gg help undo`). Layer fields start over. A failed final save
+leaves the game running. Fix the write error and ask for `gg rebuild` again.
 
 For an edit across several files, run `gg hold` before the first save and `gg release` after the
 last. `gg run` then builds once for them all, and a half-done edit never restarts the game.

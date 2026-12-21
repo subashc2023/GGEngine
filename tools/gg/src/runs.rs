@@ -147,7 +147,8 @@ fn quit_path(told: &Path) -> PathBuf {
 /// ([`rebuild`]).
 ///
 /// Like [`quit_path`]'s file, it holds the run's process ID. With `fresh`, the request also asks to
-/// start the game afresh. There are two files, so neither request overwrites the other.
+/// start the game afresh. Explicit discards have their own file so a plain request cannot
+/// overwrite them or inherit a stale discard.
 fn rebuild_path(told: &Path, fresh: bool) -> PathBuf {
     told.with_extension(if fresh { "fresh" } else { "rebuild" })
 }
@@ -169,6 +170,8 @@ fn hold_path(told: &Path) -> PathBuf {
 pub(crate) struct Asked {
     pub(crate) at: u64,
     pub(crate) fresh: bool,
+    /// Only `--fresh --discard` may skip the final check for unsaved changes.
+    pub(crate) discard: bool,
 }
 
 impl Asked {
@@ -177,6 +180,7 @@ impl Asked {
         Asked {
             at: self.at.max(other.at),
             fresh: self.fresh || other.fresh,
+            discard: self.discard || other.discard,
         }
     }
 }
@@ -386,17 +390,21 @@ impl Told {
     /// request asked. Each request was written before now, so a rebuild started after answers every
     /// `gg rebuild` that asked by then.
     pub(crate) fn asked_to_rebuild(&self) -> Option<Asked> {
-        let [rebuild, fresh] = [false, true].map(|fresh| {
-            let at = rebuild_path(&self.path, fresh);
+        let [rebuild, fresh, discard] = [
+            rebuild_path(&self.path, false),
+            rebuild_path(&self.path, true),
+            self.path.with_extension("discard"),
+        ]
+        .map(|at| {
             let asked = fs::read_to_string(&at).is_ok_and(|gg| gg.trim() == self.gg.to_string());
-            if asked {
-                ops::remove_if_present(&at);
-            }
-            asked
+            // A locked discard marker is still pending. Acting before removal could
+            // discard a second time after the user makes new edits.
+            asked && fs::remove_file(&at).is_ok()
         });
-        (rebuild || fresh).then(|| Asked {
+        (rebuild || fresh || discard).then(|| Asked {
             at: now_ms(),
-            fresh,
+            fresh: fresh || discard,
+            discard,
         })
     }
 
@@ -428,6 +436,7 @@ impl Drop for Told {
         ops::remove_if_present(&quit_path(&self.path));
         ops::remove_if_present(&rebuild_path(&self.path, false));
         ops::remove_if_present(&rebuild_path(&self.path, true));
+        ops::remove_if_present(&self.path.with_extension("discard"));
         ops::remove_if_present(&hold_path(&self.path));
         ops::remove_if_present(&self.path.with_extension("answered"));
         ops::remove_if_present(&self.path.with_extension("answered.lock"));
@@ -474,32 +483,30 @@ fn write(path: &Path, told: &Value) {
     }
 }
 
+fn live(at: &Path) -> Option<Value> {
+    let told: Value = serde_json::from_slice(&fs::read(at).ok()?).ok()?;
+    let age = now_ms().saturating_sub(told["updated"].as_u64()?);
+    (Duration::from_millis(age) <= STALE).then_some(told)
+}
+
 /// The files of the runs in `target` written within [`STALE`]. If `project` is given, only its
 /// runs' files, compared by canonical path.
 fn runs_in(target: &Path, project: Option<&Path>) -> Vec<Value> {
     let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let project = project.map(canonical);
-    let now = now_ms();
-    let stale = u64::try_from(STALE.as_millis()).unwrap_or(u64::MAX);
     let entries = fs::read_dir(target).into_iter().flatten().flatten();
     let files = entries.filter(|entry| {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         name.starts_with("gg-run-") && name.ends_with(".json")
     });
-    let told = files.filter_map(|entry| {
-        let text = fs::read_to_string(entry.path()).ok()?;
-        serde_json::from_str::<Value>(&text).ok()
-    });
-    let live = told.filter(|told| {
-        let updated = told["updated"].as_u64().unwrap_or(0);
-        now.saturating_sub(updated) <= stale
-    });
-    let ours = live.filter(|told| match &project {
-        None => true,
-        Some(project) => (told["project"].as_str())
-            .is_some_and(|theirs| canonical(Path::new(theirs)) == *project),
-    });
+    let ours = files
+        .filter_map(|entry| live(&entry.path()))
+        .filter(|told| match &project {
+            None => true,
+            Some(project) => (told["project"].as_str())
+                .is_some_and(|theirs| canonical(Path::new(theirs)) == *project),
+        });
     ours.collect()
 }
 
@@ -653,27 +660,66 @@ pub(crate) fn wait(pick: &Pick, timeout: Duration) -> Result<Value, Failure> {
     // A look within this millisecond may have started before the call, missing a save just before
     // it. A look in the next millisecond started after: the run times its looks as they start.
     let (asked, start) = (now_ms().saturating_add(1), Instant::now());
+    let run = found(&targets, pick, start, timeout)?;
+    wait_for(run, pick, asked, start, timeout)
+}
+
+/// A restart replaces the game processes together, in host then joiner order. Follow the
+/// selected peer through the run's file, even while the run has no game.
+struct Selected {
+    at: PathBuf,
+    gg: u64,
+    peer: usize,
+    told: Value,
+}
+
+impl Selected {
+    fn refresh(&mut self) -> Result<(), Failure> {
+        self.told = live(&self.at)
+            .filter(|told| told["gg"].as_u64() == Some(self.gg))
+            .ok_or_else(|| {
+                let message = format!("the `gg run` in process {} is gone", self.gg);
+                Failure::new(codes::GG_NO_RUN, message)
+            })?;
+        Ok(())
+    }
+
+    fn pid(&self) -> Option<u32> {
+        u32::try_from(self.told["pids"][self.peer].as_u64()?).ok()
+    }
+}
+
+fn wait_for(
+    mut run: Selected,
+    pick: &Pick,
+    asked: u64,
+    start: Instant,
+    timeout: Duration,
+) -> Result<Value, Failure> {
+    let mut pick = pick.clone();
     loop {
-        let (target, told) = found(&targets, pick, start, timeout)?;
-        if let Some(waited) = waited(&told, asked) {
-            let at = path(&target, told["package"].as_str().unwrap_or_default());
-            let gg = told["gg"].as_u64().unwrap_or(0);
-            let (until, logs) = answered(&at, gg, &pick.client);
-            let waited = match crashed_since(&told, until) {
-                Some(crash) => Err(crash),
-                None => waited,
-            };
-            return match waited {
-                Ok(waited) => looked(pick, &target, waited, asked, start, timeout),
-                Err(failure) => {
-                    if ANSWERING.contains(&failure.code.as_str()) {
-                        answer_failed(pick, &at, gg, &told, until, logs);
-                    }
-                    Err(failure)
+        let told = &run.told;
+        if let Some(ready) = waited(told, asked) {
+            pick.pid = run.pid();
+            let (until, logs) = answered(&run.at, run.gg, &pick.client);
+            if let Some(failure) = crashed_since(told, until).or_else(|| ready.err()) {
+                if ANSWERING.contains(&failure.code.as_str()) {
+                    answer_failed(&pick, &run.at, run.gg, told, until, logs);
                 }
-            };
-        }
-        if start.elapsed() >= timeout {
+                return Err(failure);
+            }
+            if let Some(answer) = looked(&pick, &run.at, told, asked) {
+                return Ok(answer);
+            }
+            if start.elapsed() >= timeout {
+                let message = format!(
+                    "the game runs the code of the edits saved before `wait`, but didn't look at its \
+                     scene, script and asset files within {} s, as while its frames pause",
+                    timeout.as_secs()
+                );
+                return Err(Failure::new(codes::GG_TIMEOUT, message));
+            }
+        } else if start.elapsed() >= timeout {
             let phase = told["state"].as_str().unwrap_or_default();
             let why = (told["why"].as_str()).map_or(String::new(), |why| format!(" ({why})"));
             let message = format!(
@@ -684,11 +730,11 @@ pub(crate) fn wait(pick: &Pick, timeout: Duration) -> Result<Value, Failure> {
             return Err(Failure::new(codes::GG_TIMEOUT, message));
         }
         thread::sleep(READ);
+        run.refresh()?;
     }
 }
 
-/// The file of the one run in `targets` ([`game::targets`]) of `pick`'s project and `--pid`, with
-/// the target directory it's in.
+/// The one run in `targets` ([`game::targets`]) of `pick`'s project and `--pid`.
 ///
 /// It waits for a just-started run's file, within [`GRACE`] and `timeout` of `start`.
 ///
@@ -701,7 +747,7 @@ fn found(
     pick: &Pick,
     start: Instant,
     timeout: Duration,
-) -> Result<(PathBuf, Value), Failure> {
+) -> Result<Selected, Failure> {
     loop {
         let mut runs = runs_of(targets, pick);
         match runs.len() {
@@ -715,7 +761,18 @@ fn found(
                 );
                 return Err(Failure::new(codes::GG_NO_RUN, message));
             }
-            1 => return Ok(runs.remove(0)),
+            1 => {
+                let (target, told) = runs.remove(0);
+                let peer = pick
+                    .pid
+                    .and_then(|pid| told["pids"].as_array()?.iter().position(|p| *p == pid));
+                return Ok(Selected {
+                    at: path(&target, told["package"].as_str().unwrap_or_default()),
+                    gg: told["gg"].as_u64().unwrap_or(0),
+                    peer: peer.unwrap_or(0),
+                    told,
+                });
+            }
             _ => {
                 let message = format!(
                     "{} `gg run`s run games; `--pid` chooses one by its game's process",
@@ -758,8 +815,9 @@ pub(crate) fn rebuild(
     }
     let targets = game::targets(pick.project.as_deref())?;
     let start = Instant::now();
-    let (target, told) = found(&targets, pick, start, timeout)?;
-    // A game that doesn't answer, as while it rebuilds, has no edits to lose.
+    let mut run = found(&targets, pick, start, timeout)?;
+    // Refuse early when possible. The supervisor checks again after compiling, while each
+    // game's frame is held at the final snapshot.
     if fresh
         && !discard
         && let Ok(mut client) = game::connect(pick)
@@ -768,8 +826,8 @@ pub(crate) fn rebuild(
     {
         return Err(refused);
     }
-    let (gg, package) = (&told["gg"], told["package"].as_str().unwrap_or_default());
-    if told["rebuilds"] != true {
+    let gg = run.gg;
+    if run.told["rebuilds"] != true {
         let message = format!(
             "the `gg run` in process {gg} doesn't build the game itself: with `--no-patch`, it \
              restarts the game from a snapshot as you rebuild it; with restarts off (`--snapshot \
@@ -777,7 +835,11 @@ pub(crate) fn rebuild(
         );
         return Err(Failure::new(codes::GG_NO_REBUILD, message));
     }
-    let request = rebuild_path(&path(&target, package), fresh);
+    let request = if fresh && discard {
+        run.at.with_extension("discard")
+    } else {
+        rebuild_path(&run.at, fresh)
+    };
     let asked = asking();
     fs::write(&request, gg.to_string()).map_err(|error| {
         let message = format!(
@@ -787,20 +849,23 @@ pub(crate) fn rebuild(
         Failure::new(codes::GG_RUN, message)
     })?;
     loop {
-        let (_, told) = found(&targets, pick, start, timeout)?;
-        let answer = &told["rebuild"];
+        run.refresh()?;
+        let answer = &run.told["rebuild"];
         let taken = answer["asked"].as_u64().is_some_and(|taken| taken >= asked);
         if taken && (!fresh || answer["fresh"] == true) {
             if let Some(failed) = answer["error"]["message"].as_str() {
+                if answer["error"]["code"] == gg_api::codes::SCENE_UNSAVED.as_str() {
+                    return Err(Failure::new(gg_api::codes::SCENE_UNSAVED, failed));
+                }
                 let message =
                     format!("the rebuild failed, so the game runs its code as it was: {failed}");
                 return Err(Failure::new(codes::GG_BUILD_FAILED, message));
             }
-            return wait(pick, timeout.saturating_sub(start.elapsed()));
+            return wait_for(run, pick, now_ms().saturating_add(1), start, timeout);
         }
         if start.elapsed() >= timeout {
             ops::remove_if_present(&request);
-            let phase = told["state"].as_str().unwrap_or_default();
+            let phase = run.told["state"].as_str().unwrap_or_default();
             let message = format!(
                 "the `gg run` in process {gg} didn't rebuild the game within {} s of being asked, \
                  as a patch or build under way goes first; the run's state is `{phase}`",
@@ -836,9 +901,9 @@ pub(crate) fn hold(pick: &Pick, release: bool, timeout: Duration) -> Result<Valu
     game::granted(pick, tool, Some("patch"))?;
     let targets = game::targets(pick.project.as_deref())?;
     let start = Instant::now();
-    let (target, told) = found(&targets, pick, start, timeout)?;
-    let (gg, package) = (&told["gg"], told["package"].as_str().unwrap_or_default());
-    if told["rebuilds"] != true {
+    let mut run = found(&targets, pick, start, timeout)?;
+    let gg = run.gg;
+    if run.told["rebuilds"] != true {
         let message = format!(
             "the `gg run` in process {gg} doesn't build the game itself, so it has no edits to \
              hold: with `--no-patch`, it restarts the game as you rebuild it; with restarts off \
@@ -846,7 +911,7 @@ pub(crate) fn hold(pick: &Pick, release: bool, timeout: Duration) -> Result<Valu
         );
         return Err(Failure::new(codes::GG_NO_REBUILD, message));
     }
-    let request = hold_path(&path(&target, package));
+    let request = hold_path(&run.at);
     let done = match release {
         true => fs::remove_file(&request).or_else(|error| match error.kind() {
             io::ErrorKind::NotFound => Ok(()),
@@ -863,11 +928,11 @@ pub(crate) fn hold(pick: &Pick, release: bool, timeout: Duration) -> Result<Valu
         Failure::new(codes::GG_RUN, message)
     })?;
     loop {
-        let (_, told) = found(&targets, pick, start, timeout)?;
-        if told["held"] == json!(!release) {
+        run.refresh()?;
+        if run.told["held"] == json!(!release) {
             return match release {
-                true => wait(pick, timeout.saturating_sub(start.elapsed())),
-                false => Ok(told),
+                true => wait_for(run, pick, now_ms().saturating_add(1), start, timeout),
+                false => Ok(run.told),
             };
         }
         if start.elapsed() >= timeout {
@@ -913,8 +978,8 @@ fn asking() -> u64 {
     asked
 }
 
-/// Waits, within `timeout` of `start`, until `pick`'s game has looked at its scene, script and
-/// asset files since `asked` (ms since the epoch).
+/// Answers once `pick`'s game has looked at its scene, script and asset files since `asked`
+/// (ms since the epoch). On a restart the next poll calls the replacement process.
 ///
 /// By then, each file saved before `asked` has been applied or refused. Returns `told` with:
 ///
@@ -933,39 +998,17 @@ fn asking() -> u64 {
 ///
 /// A game that watches no files, or hasn't looked yet, such as one just started, has nothing to
 /// wait for.
-///
-/// Fails with `gg.timeout` if the game hasn't looked within `timeout`, such as while its frames
-/// pause.
-fn looked(
-    pick: &Pick,
-    target: &Path,
-    mut told: Value,
-    asked: u64,
-    start: Instant,
-    timeout: Duration,
-) -> Result<Value, Failure> {
-    let (mut client, looked) = loop {
-        // A game restarting answers once it serves again.
-        if let Ok(mut client) = game::connect(pick)
-            && let Ok(status) = client.call_as::<Status>("status", Value::Null)
-            && status.files_looked.is_none_or(|looked| looked >= asked)
-        {
-            break (client, status.files_looked);
-        }
-        if start.elapsed() >= timeout {
-            let message = format!(
-                "the game runs the code of the edits saved before `wait`, but didn't look at its \
-                 scene, script and asset files within {} s, as while its frames pause",
-                timeout.as_secs()
-            );
-            return Err(Failure::new(codes::GG_TIMEOUT, message));
-        }
-        thread::sleep(READ);
-    };
-    told["files_looked"] = json!(looked);
+fn looked(pick: &Pick, at: &Path, told: &Value, asked: u64) -> Option<Value> {
+    let peer = pick.pid?;
+    let mut client = game::connect(pick).ok()?;
+    let status = client.call_as::<Status>("status", Value::Null).ok()?;
+    if status.files_looked.is_some_and(|looked| looked < asked) {
+        return None;
+    }
+    let mut told = told.clone();
+    told["files_looked"] = json!(status.files_looked);
     let gg = told["gg"].as_u64().unwrap_or(0);
-    let at = path(target, told["package"].as_str().unwrap_or_default());
-    let (until, logs) = answered(&at, gg, &pick.client);
+    let (until, logs) = answered(at, gg, &pick.client);
     let params = match &logs {
         Some(logs) => json!({"level": "info", "from": logs["from"], "run": logs["run"]}),
         None => json!({"level": "info", "last": FILE_EVENTS_READ}),
@@ -974,11 +1017,11 @@ fn looked(
     told["files"] = Value::Array(about_files(&events));
     let shown = listed(&mut told, until);
     let logs = read.as_ref().or(logs.as_ref());
-    answer(&at, gg, &pick.client, shown.until.unwrap_or(until), logs);
+    answer(at, gg, &pick.client, shown.until.unwrap_or(until), logs);
     let mut tally = shown.warnings;
     // Peers' warnings are told apart by pid. The picked peer is the host unless `--pid` says.
     let pids = told["pids"].as_array().filter(|pids| pids.len() > 1);
-    let pid = pids.and_then(|pids| pick.pid.map(u64::from).or(pids[0].as_u64()));
+    let pid = pids.map(|_| u64::from(peer));
     if shown.rebuilt {
         // The game runs since the latest rebuild. The listed outcomes, the latest, always hold it,
         // so all the game's events since it started are that rebuild's.
@@ -994,7 +1037,7 @@ fn looked(
     if more > 0 {
         told["warnings_more"] = json!(more);
     }
-    Ok(told)
+    Some(told)
 }
 
 /// What [`listed`] found in the outcomes it listed.
@@ -1235,7 +1278,7 @@ fn about_files(events: &[Box<serde_json::value::RawValue>]) -> Vec<Value> {
 }
 
 /// The wait's end, from `told`, for a wait started at `asked` (ms since the epoch), or `None`.
-fn waited(told: &Value, asked: u64) -> Option<Result<Value, Failure>> {
+fn waited(told: &Value, asked: u64) -> Option<Result<(), Failure>> {
     if told["looked"].as_u64().unwrap_or(0) < asked {
         return None;
     }
@@ -1243,7 +1286,7 @@ fn waited(told: &Value, asked: u64) -> Option<Result<Value, Failure>> {
     let current = told["current"].as_bool();
     let failed = told["error"]["message"].as_str();
     match (phase, current, failed) {
-        ("running", Some(true) | None, _) => Some(Ok(told.clone())),
+        ("running", Some(true) | None, _) => Some(Ok(())),
         ("running" | "waiting", Some(false) | None, Some(failed)) => {
             let message = format!(
                 "the edits' build failed, so the game runs its code as it was, or not at all: \
@@ -1368,7 +1411,8 @@ fn crashed_since(told: &Value, answered: u64) -> Option<Failure> {
 fn answer_failed(pick: &Pick, at: &Path, gg: u64, told: &Value, until: u64, logs: Option<Value>) {
     let outcomes = told["reloads"].as_array().into_iter().flatten();
     let latest = outcomes.filter_map(|outcome| outcome["at"].as_u64()).max();
-    let read = game::connect(pick).ok().and_then(|mut client| {
+    let read = pick.pid.and_then(|_| {
+        let mut client = game::connect(pick).ok()?;
         let read = client
             .call_as::<LogEvents>("logs", json!({"last": 0}))
             .ok()?;
@@ -1926,14 +1970,17 @@ mod tests {
             ..State::new("running")
         };
         let waiting = State::new("waiting");
-        let ask = |fresh| {
-            let pick = pick(Some(project.clone()));
+        let ask = |fresh, pid| {
+            let pick = Pick {
+                pid,
+                ..pick(Some(project.clone()))
+            };
             let asked = rebuild(&pick, PATIENCE, fresh, false);
             asked.map_err(|failure| (failure.code, failure.message))
         };
         // A run that doesn't build the game itself.
         let told = Told::start(at.clone(), 4242, &package, Some(&project), false, &running);
-        let refused = ask(false).map_err(|(code, _)| code);
+        let refused = ask(false, None).map_err(|(code, _)| code);
         drop(told);
         let told = Told::start(at.clone(), 4242, &package, Some(&project), true, &running);
         // Another run's request is left alone.
@@ -1944,7 +1991,13 @@ mod tests {
         for fresh in [false, true] {
             fs::write(rebuild_path(&at, fresh), "4242").expect("written");
         }
-        let both = told.asked_to_rebuild().map(|asked| asked.fresh);
+        let both = told
+            .asked_to_rebuild()
+            .map(|asked| (asked.fresh, asked.discard));
+        fs::write(at.with_extension("discard"), "4242").expect("written");
+        let explicit = told.asked_to_rebuild().expect("discard");
+        assert!(explicit.fresh && explicit.discard);
+        assert!(told.asked_to_rebuild().is_none());
         // The run's side: it takes each request, failing the first rebuild and not the second.
         // When asked afresh, a rebuild under way that wasn't afresh lands first and fails.
         let asking = Arc::new(AtomicBool::new(true));
@@ -1960,6 +2013,10 @@ mod tests {
             let mut taken = Vec::new();
             while going.load(Ordering::Relaxed) {
                 if let Some(asked) = told.asked_to_rebuild() {
+                    if !taken.is_empty() {
+                        // The game PID is gone by the time the run answers the second request.
+                        told.tell(&waiting, now_ms());
+                    }
                     if asked.fresh {
                         let under_way = Asked {
                             fresh: false,
@@ -1973,15 +2030,16 @@ mod tests {
                     }
                     taken.push(asked.fresh);
                 }
-                told.tell(&waiting, now_ms());
+                let state = if taken.len() < 2 { &running } else { &waiting };
+                told.tell(state, now_ms());
                 thread::sleep(Duration::from_millis(50));
             }
             taken
         });
-        let failed = ask(false);
+        let failed = ask(false, None);
         // Once answered, the wait goes on, here to a run without a game.
-        let rebuilt = ask(false);
-        let fresh = ask(true);
+        let rebuilt = ask(false, Some(4244));
+        let fresh = ask(true, None);
         asking.store(false, Ordering::Relaxed);
         let taken = run.join().expect("no panic");
         let left = [
@@ -1992,7 +2050,7 @@ mod tests {
         .map(|at| at.exists());
         assert_eq!(refused, Err(codes::GG_NO_REBUILD.as_str().to_owned()));
         assert_eq!(others, None, "a request for another run");
-        assert_eq!(both, Some(true));
+        assert_eq!(both, Some((true, false)));
         assert_eq!(taken, [false, false, true]);
         let Err((code, message)) = failed else {
             panic!("a failed rebuild answers {failed:?}");
@@ -2180,23 +2238,52 @@ mod tests {
             };
             found(&targets, &pick, Instant::now(), READ)
         };
-        let none = find(None).map(|(target, _)| target);
-        let told = json!({"gg": 8, "state": "running", "pids": [42], "updated": now_ms(),
+        let none = find(None).map(|run| run.at);
+        let told = json!({"gg": 8, "package": "shards", "state": "running", "pids": [42], "updated": now_ms(),
                           "project": manifest});
         fs::write(path(&targets[1], "shards"), told.to_string()).expect("written");
-        let one = find(None).map(|(target, told)| (target, told["gg"].clone()));
-        let other = find(Some(43)).map(|(target, _)| target);
+        let one = find(None).map(|run| (run.at, run.gg));
+        let other = find(Some(43)).map(|run| run.at);
         let _ = fs::remove_dir_all(&dir);
         let none = none.expect_err("no run");
         assert_eq!(none.code, codes::GG_NO_RUN.as_str());
         let named =
             (targets.iter()).all(|target| none.message.contains(&*target.to_string_lossy()));
         assert!(named, "{}", none.message);
-        assert_eq!(one.ok(), Some((targets[1].clone(), json!(8))));
+        assert_eq!(one.ok(), Some((path(&targets[1], "shards"), 8)));
         assert_eq!(
             other.map_err(|failure| failure.code).err().as_deref(),
             Some(codes::GG_NO_RUN.as_str())
         );
+    }
+
+    /// The joiner's old PID can become the host's. A new supervisor using the same file
+    /// cannot answer the previous run's wait.
+    #[test]
+    fn a_wait_follows_the_peer_through_a_restart() {
+        let dir = std::env::temp_dir().join(format!("gg-follow-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("a directory");
+        let tell = |gg: u32, pids: &[u32]| {
+            let told = json!({"gg": gg, "package": "shards", "pids": pids, "updated": now_ms()});
+            fs::write(path(&dir, "shards"), told.to_string()).expect("written");
+        };
+        tell(8, &[41, 42]);
+        let mut pick = pick(None);
+        pick.pid = Some(42);
+        let mut run =
+            found(std::slice::from_ref(&dir), &pick, Instant::now(), READ).expect("the joiner");
+        tell(8, &[]);
+        run.refresh().expect("restarting");
+        assert_eq!(run.pid(), None);
+        tell(8, &[42, 43]);
+        run.refresh().expect("restarted");
+        assert_eq!(run.pid(), Some(43));
+        tell(9, &[42, 43]);
+        assert_eq!(
+            run.refresh().expect_err("another run").code,
+            codes::GG_NO_RUN.as_str()
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A wait for a missing file gives it a moment, then fails with `gg.no_run`.

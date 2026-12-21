@@ -2369,12 +2369,12 @@ mod tests {
             ("get", "get", fields!(gg_api::Field), &[], &[]),
             ("types", "types", fields!(gg_api::Describe), &[], &[]),
             ("assets", "assets", fields!(gg_api::Assets), &[], &[]),
-            // The game names the snapshot's file, and no tool ends the game.
+            // The game names the file. Only the supervisor can hold the frame for a quit.
             (
                 "snapshot",
                 "snapshot",
                 fields!(gg_api::Snapshot),
-                &["path", "quit"],
+                &["path", "quit", "prepare"],
                 &[],
             ),
             // A gesture is an editor's drag.
@@ -2885,6 +2885,7 @@ mod tests {
             ("actions", json!({"extra": 1})),
             ("snapshot", json!({"path": "/tmp/escape.snapshot"})),
             ("snapshot", json!({"quit": true})),
+            ("snapshot", json!({"prepare": true})),
             // `help`, `ui`, `pixel`, `wait`/`hold`/`release`/`rebuild`: reject unknown keys.
             ("help", json!({"tool": "wait", "extra": 1})),
             ("ui", json!({"extra": 1})),

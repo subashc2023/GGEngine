@@ -494,8 +494,8 @@
 //!   entity needs `read` too. An `input` with an aim or an [`ActionKind::Point`] action needs
 //!   `view` too, and `read` for an entity's aim;
 //! - an `input` with waits or a hold, or a `press` with `ticks`, needs `play` too;
-//! - a `capture` or `snapshot` given a path needs `files` too. A `snapshot` with `quit` needs
-//!   `quit` too.
+//! - a `capture` or `snapshot` given a path needs `files` too. A `snapshot` with `quit` or
+//!   `prepare` needs `quit` too.
 //!
 //! # Values
 //!

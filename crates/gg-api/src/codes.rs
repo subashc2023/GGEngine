@@ -25,7 +25,7 @@ gg_diag::codes! {
     API_APPLIED = "api.applied";
     /// The last edit included in a snapshot written to disk.
     API_SNAPSHOTTED = "api.snapshotted";
-    /// A game can't restart in place with a patch, so nothing changed.
+    /// A game refused a restart in place or the quit for an expired snapshot.
     API_RESTART = "api.restart";
     /// A restart in place failed once the layers had ended, so the game ends.
     API_RESTART_FAILED = "api.restart_failed";

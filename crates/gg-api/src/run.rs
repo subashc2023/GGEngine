@@ -214,6 +214,10 @@ pub struct Step {
 /// With `quit`, the run ends cleanly, like `quit` ends it, once the snapshot is written and
 /// answered. Nothing applies between, so a run started again from the snapshot loses no edit
 /// answered before.
+///
+/// With `prepare`, the run holds the frame after saving. An unkeyed `quit` next on that connection
+/// commits the restart. A disconnect, another request or 75 seconds without a decision releases
+/// the frame. This needs a path, the `quit` grant, no key and no `quit` flag.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
@@ -221,6 +225,8 @@ pub struct Snapshot {
     pub path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quit: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prepare: bool,
 }
 
 /// What `snapshot` answers: its path, the ticks run as it was taken, its entities, and its size in
@@ -233,7 +239,7 @@ pub struct Snapshotted {
     pub ticks: u64,
     pub entities: usize,
     pub bytes: u64,
-    /// With `quit`, whether the scene had unsaved edits at the instant of the snapshot.
+    /// With `quit` or `prepare`, whether the scene had unsaved edits at the instant of the snapshot.
     /// Older games omit it. Keep that snapshot for recovery when in doubt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsaved: Option<bool>,

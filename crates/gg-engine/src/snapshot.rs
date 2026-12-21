@@ -28,6 +28,7 @@
 //! - `exposure` and the game's view's exposure value, if its auto exposure adapted it. The
 //!   restored run's view adapts anew from there, so its first frames don't flash. The world a host
 //!   or a server sends has no such line;
+//! - an optional `history` line of local authors' undo and redo stacks and field marks;
 //! - the scene files' texts the run keeps for scene changes
 //!   ([`Context::scene_text`](crate::Context::scene_text)), on `cached` lines: path, author and
 //!   text, written like a recording's values. A snapshot of what a server's client sees leaves
@@ -85,6 +86,10 @@
 //! ```
 
 mod draws;
+#[cfg(feature = "dev")]
+mod history;
+#[cfg(feature = "dev")]
+pub(crate) use history::History;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -185,7 +190,16 @@ pub(crate) struct Of<'r> {
 ///
 /// Fails like [`World::save_packed`].
 pub(crate) fn write(of: &Of, run: &Run, app: &str, layers: &[&str], ticks: u64) -> Result<Vec<u8>> {
-    write_paused(of, run, false, &[], app, layers, ticks)
+    write_paused(of, run, Playback::default(), app, layers, ticks)
+}
+
+/// The local run's playback state, absent from snapshots sent to another run.
+#[derive(Default)]
+pub(crate) struct Playback<'a> {
+    pub(crate) paused: bool,
+    pub(crate) queued: &'a [(&'a str, Vec<Value>)],
+    #[cfg(feature = "dev")]
+    pub(crate) history: Option<&'a History>,
 }
 
 /// Like [`write()`], with a paused simulation and queued commands.
@@ -199,8 +213,7 @@ pub(crate) fn write(of: &Of, run: &Run, app: &str, layers: &[&str], ticks: u64) 
 pub(crate) fn write_paused(
     of: &Of,
     run: &Run,
-    paused: bool,
-    queued: &[(&str, Vec<Value>)],
+    playback: Playback<'_>,
     app: &str,
     layers: &[&str],
     ticks: u64,
@@ -281,6 +294,13 @@ pub(crate) fn write_paused(
     if let Some(exposure) = exposure {
         writeln!(out, "exposure {exposure}").expect(written);
     }
+    #[cfg(feature = "dev")]
+    if !sent
+        && !took
+        && let Some(history) = playback.history
+    {
+        history.write(&mut out, world, run);
+    }
     let folder = seen
         .and(world.world_cells())
         .map(|(_, cells, _)| &cells.folder);
@@ -323,12 +343,16 @@ pub(crate) fn write_paused(
             edited = world;
         }
     }
-    for (layer, commands) in queued.iter().filter(|(_, commands)| !commands.is_empty()) {
+    for (layer, commands) in playback
+        .queued
+        .iter()
+        .filter(|(_, commands)| !commands.is_empty())
+    {
         write!(out, "queued {layer} ").expect(written);
         crate::recording::text::write(&mut out, &Value::List(commands.clone()), edited);
         out.push('\n');
     }
-    if paused {
+    if playback.paused {
         out.push_str("paused\n");
     }
     out.push_str("end\n");
@@ -752,6 +776,8 @@ pub(crate) struct Snapshot {
     /// `None` for a snapshot written before snapshots held the open scene.
     pub(crate) open: Option<Open>,
     world: WorldAt,
+    #[cfg(feature = "dev")]
+    history: Option<Range<usize>>,
     pub(crate) stopped: bool,
     /// Whether its simulation was paused. A pause lasts across a stop.
     #[cfg(feature = "dev")]
@@ -1060,6 +1086,14 @@ impl Snapshot {
             }
             None => None,
         };
+        // Read local history only after loading its world. A damaged history can't block a restart.
+        let history = lines
+            .get(world)
+            .is_some_and(|line| line.starts_with("history "));
+        #[cfg(feature = "dev")]
+        let history_bytes =
+            history.then(|| places[world].start + "history ".len()..places[world].end);
+        world += usize::from(history);
         // The `kind` scene files from line `at` and the next line's index.
         let read_files = |mut at: usize, kind: &str| {
             let mut scenes = Vec::new();
@@ -1202,6 +1236,8 @@ impl Snapshot {
             world,
             stopped,
             #[cfg(feature = "dev")]
+            history: history_bytes,
+            #[cfg(feature = "dev")]
             paused,
             held,
             #[cfg(feature = "dev")]
@@ -1218,7 +1254,7 @@ impl Snapshot {
     /// Its world loads within [`Budget::another_run`]. Before it indexes the lines, it refuses
     /// what this build never sends, and more lines than one sends:
     ///
-    /// - `snapshot.format` for version 2, and for a `queued`, `stopped`, `edited` or `paused`
+    /// - `snapshot.format` for version 2, and for a `history`, `queued`, `stopped`, `edited` or `paused`
     ///   line;
     /// - `snapshot.too_large` for more than [`MOST_LINES`] lines, before they're indexed.
     ///
@@ -1239,7 +1275,7 @@ impl Snapshot {
                 return Err(refused(gg_world::codes::SNAPSHOT_TOO_LARGE, what));
             }
             let word = line.split_once(' ').map_or(line, |(word, _)| word);
-            if matches!(word, "queued" | "stopped" | "edited" | "paused") {
+            if matches!(word, "history" | "queued" | "stopped" | "edited" | "paused") {
                 let what = format!("line {number}: no run sends another a `{word}` line");
                 return Err(refused(codes::SNAPSHOT_FORMAT, what));
             }
@@ -1622,7 +1658,18 @@ mod tests {
         layers: &[&str],
         ticks: u64,
     ) -> Result<String> {
-        let file = super::write_paused(of, run, paused, queued, app, layers, ticks);
+        let file = super::write_paused(
+            of,
+            run,
+            Playback {
+                paused,
+                queued,
+                history: None,
+            },
+            app,
+            layers,
+            ticks,
+        );
         file.map(|file| as_text(&file, of.world, run))
     }
 
@@ -2322,9 +2369,30 @@ mod tests {
             as_text(&playing, &world, &Run::Playing).into_bytes(),
             super::write(&of, &Run::Stopped, "Tested", &[], 5).expect("written"),
             super::write(&of, &held, "Tested", &[], 5).expect("written"),
-            super::write_paused(&of, &Run::Playing, true, &[], "Tested", &[], 5).expect("written"),
-            super::write_paused(&of, &Run::Playing, false, &queued, "Tested", &[], 5)
-                .expect("written"),
+            super::write_paused(
+                &of,
+                &Run::Playing,
+                Playback {
+                    paused: true,
+                    ..Playback::default()
+                },
+                "Tested",
+                &[],
+                5,
+            )
+            .expect("written"),
+            super::write_paused(
+                &of,
+                &Run::Playing,
+                Playback {
+                    queued: &queued,
+                    ..Playback::default()
+                },
+                "Tested",
+                &[],
+                5,
+            )
+            .expect("written"),
         ] {
             let text = String::from_utf8_lossy(&file).into_owned();
             Snapshot::parse(file.clone(), "a file".to_owned(), "Tested").expect("read");

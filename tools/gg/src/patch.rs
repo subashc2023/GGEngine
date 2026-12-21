@@ -159,9 +159,8 @@ pub(crate) struct Patches {
     saved: Option<SystemTime>,
     /// The rebuild that succeeded, until the game starts on it.
     ///
-    /// Holds its build, its sources, and whether `gg rebuild --fresh` asked for it. If it did, the
-    /// game starts afresh.
-    rebuilt: Option<(Fat, Baseline, bool)>,
+    /// A build takes effect only after the supervisor has secured every peer's state.
+    rebuilt: Option<(Built, String, Option<Asked>)>,
     /// Whether a rebuild failed since the game's build.
     ///
     /// A failed rebuild may have left the packages' libraries unlike the build's, and patches build
@@ -630,7 +629,72 @@ impl Patches {
     ///
     /// The game hasn't started on that rebuild yet.
     pub(crate) fn afresh(&self) -> bool {
-        self.rebuilt.as_ref().is_some_and(|(_, _, fresh)| *fresh)
+        self.rebuilt
+            .as_ref()
+            .is_some_and(|(_, _, asked)| asked.is_some_and(|request| request.fresh))
+    }
+
+    pub(crate) fn discards(&self) -> bool {
+        self.rebuilt.as_ref().is_some_and(|(_, _, asked)| {
+            asked.is_some_and(|request| request.fresh && request.discard)
+        })
+    }
+
+    /// Reports the rebuild only once every running peer can restart from its latest state.
+    pub(crate) fn handoff(&mut self, games: &[Process], result: Result<(), Failure>) {
+        let Some((built, why, asked)) = self.rebuilt.take() else {
+            return;
+        };
+        if let Err(failure) = result {
+            let sessions = games
+                .iter()
+                .filter_map(|game| game.session.cloned())
+                .collect();
+            self.rebuild_failed(why, asked, failure, sessions);
+            return;
+        }
+        self.answered = asked.map(|asked| (asked, None));
+        // The wait for dx's lock isn't the build's time.
+        let queued = built.fat.queued;
+        let ms = millis(built.elapsed.saturating_sub(queued));
+        let rebuilt = json!({"event": "rebuilt", "exe": built.fat.exe, "build_ms": ms});
+        event(&run::with_queued(rebuilt, queued));
+        let rebuilt = json!({"event": "rebuilt", "why": why, "build_ms": ms});
+        self.outcome(run::with_queued(rebuilt, queued));
+        self.reload = self.reloads.last().cloned();
+        self.rebuilt = Some((built, why, asked));
+        self.failed = None;
+    }
+
+    fn rebuild_failed(
+        &mut self,
+        why: String,
+        asked: Option<Asked>,
+        failure: Failure,
+        sessions: Vec<Session>,
+    ) {
+        self.answered = asked.map(|asked| (asked, Some(failure.clone())));
+        self.saved = None;
+        event(&json!({"event": "rebuild_failed", "error": error(&failure)}));
+        self.outcome(json!({
+            "event": "rebuild_failed",
+            "why": why,
+            "error": error(&failure),
+        }));
+        let message = format!(
+            "A rebuild of the game failed, so it runs on as it was built, and each \
+             change rebuilds it until one succeeds: {}",
+            failure.message
+        );
+        let fields = json!({"error": failure.code});
+        note(
+            sessions,
+            codes::GG_REBUILD_FAILED.as_str(),
+            &message,
+            &fields,
+        );
+        self.stale = true;
+        self.failed = Some(failure);
     }
 
     /// Runs one turn of the run's loop.
@@ -753,8 +817,8 @@ impl Patches {
     /// same build run the last copies, because a rebuild under way may be writing the executable.
     pub(crate) fn starting(&mut self, afresh: bool) -> bool {
         let mut built = !std::mem::replace(&mut self.started, true);
-        if let Some((fat, baseline, _)) = self.rebuilt.take() {
-            (self.fat, self.baseline) = (fat, baseline);
+        if let Some((built_game, _, _)) = self.rebuilt.take() {
+            (self.fat, self.baseline) = (built_game.fat, built_game.baseline);
             self.stale = false;
             // The build may have read other files.
             self.rested = None;
@@ -1062,7 +1126,6 @@ impl Patches {
                 fat,
                 baseline,
                 elapsed: started.elapsed(),
-                backups: Vec::new(),
             })
         });
         self.job = Some(Job::Rebuild { why, asked, thread });
@@ -1198,9 +1261,7 @@ impl Patches {
     /// (see [`note`]).
     fn land(&mut self, games: &[Process]) -> bool {
         // A user may have opened a dialog or stopped at a breakpoint during the build.
-        let protect =
-            self.full(games) && matches!(self.job, Some(Job::Rebuild { asked: None, .. }));
-        if protect
+        if matches!(self.job, Some(Job::Rebuild { asked: None, .. }))
             && games
                 .iter()
                 .any(|game| game.session.is_none() || game.waits_for_user())
@@ -1218,73 +1279,12 @@ impl Patches {
         match self.job.take() {
             Some(Job::Rebuild { thread, why, asked }) => {
                 match thread.join().unwrap_or_else(|_| Err(panicked())) {
-                    // Before switching to free patch libraries, require a fresh snapshot of every
-                    // peer. A refusal keeps the old processes running. The final snapshot and quit
-                    // still happen together so they include edits made during these writes.
-                    Ok(mut built) if protect && built.backups.is_empty() => {
-                        let sessions = serving(None);
-                        let paths = self.snapshots.clone();
-                        let thread = thread::spawn(move || {
-                            if sessions.len() != paths.len() {
-                                return Err(Failure::new(
-                                    codes::GG_BUILD,
-                                    "missing peer snapshot paths",
-                                ));
-                            }
-                            for (session, path) in sessions.iter().zip(paths) {
-                                built.backups.push(run::snapshot(session, &path, false)?);
-                            }
-                            Ok(built)
-                        });
-                        self.job = Some(Job::Rebuild { thread, why, asked });
-                        false
-                    }
-                    Ok(Built {
-                        fat,
-                        baseline,
-                        elapsed,
-                        backups,
-                    }) => {
-                        if protect {
-                            self.taken.extend(backups.into_iter().enumerate());
-                        }
-                        self.answered = asked.map(|asked| (asked, None));
-                        // The wait for dx's lock isn't the build's time.
-                        let queued = fat.queued;
-                        let ms = millis(elapsed.saturating_sub(queued));
-                        let rebuilt = json!({"event": "rebuilt", "exe": fat.exe, "build_ms": ms});
-                        event(&run::with_queued(rebuilt, queued));
-                        let rebuilt = json!({"event": "rebuilt", "why": why, "build_ms": ms});
-                        self.outcome(run::with_queued(rebuilt, queued));
-                        self.reload = self.reloads.last().cloned();
-                        let fresh = asked.is_some_and(|asked| asked.fresh);
-                        self.rebuilt = Some((fat, baseline, fresh));
-                        self.failed = None;
+                    Ok(built) => {
+                        self.rebuilt = Some((built, why, asked));
                         true
                     }
                     Err(failure) => {
-                        self.answered = asked.map(|asked| (asked, Some(failure.clone())));
-                        self.saved = None;
-                        event(&json!({"event": "rebuild_failed", "error": error(&failure)}));
-                        self.outcome(json!({
-                            "event": "rebuild_failed",
-                            "why": why,
-                            "error": error(&failure),
-                        }));
-                        let message = format!(
-                            "A rebuild of the game failed, so it runs on as it was built, and each \
-                             change rebuilds it until one succeeds: {}",
-                            failure.message
-                        );
-                        let fields = json!({"error": failure.code});
-                        note(
-                            serving(None),
-                            codes::GG_REBUILD_FAILED.as_str(),
-                            &message,
-                            &fields,
-                        );
-                        self.stale = true;
-                        self.failed = Some(failure);
+                        self.rebuild_failed(why, asked, failure, serving(None));
                         false
                     }
                 }
@@ -1741,8 +1741,6 @@ struct Built {
     baseline: Baseline,
     /// Up to the end of the build, excluding any wait for snapshots or user input.
     elapsed: Duration,
-    /// One per process before a rebuild to release its libraries. Empty otherwise.
-    backups: Vec<Snapshotted>,
 }
 
 /// A build or patch on its own thread.
@@ -4152,7 +4150,6 @@ fn run() { step(1); }"#;
                     fat: patches.fat.clone(),
                     baseline: patches.baseline.clone(),
                     elapsed: Duration::from_millis(12),
-                    backups: Vec::new(),
                 };
                 patches.job = Some(Job::Rebuild {
                     why: "free libraries".to_owned(),
@@ -4164,11 +4161,16 @@ fn run() { step(1); }"#;
                     games[1].session = Some(&refusal);
                 }
                 assert!(!patches.land(&peers(Some("menu"))));
-                assert!(!patches.land(&games), "first ask for snapshots");
                 assert!(!patches.land(&peers(Some("breakpoint"))));
-                assert_eq!(patches.land(&games), ready, "both peers must snapshot");
+                assert!(patches.land(&games));
+                let mut saved = Vec::new();
+                let result = run::prepare(&games, &patches.snapshots, &mut saved);
+                assert_eq!(saved.len(), if ready { 2 } else { 1 });
+                assert_eq!(saved[0].1.path, patches.snapshots[0]);
+                assert_eq!(result.is_ok(), ready, "both peers must snapshot");
+                patches.handoff(&games, result.map(drop));
                 assert_eq!(patches.rebuilt.is_some(), ready);
-                assert_eq!(patches.taken().len(), if ready { 2 } else { 0 });
+                assert_eq!(patches.failed.is_none(), ready);
                 assert!(kept.iter().all(|file| file.exists()));
             }
             assert!(!patches.afresh());
@@ -4732,8 +4734,13 @@ fn run() { step(1); }"#;
         patches.ask(Asked {
             at: 5,
             fresh: false,
+            discard: false,
         });
-        patches.ask(Asked { at: 3, fresh: true });
+        patches.ask(Asked {
+            at: 3,
+            fresh: true,
+            discard: false,
+        });
         let quiet = || Instant::now() + QUIET;
         assert!(!patches.tend(&serving, quiet()));
         assert_eq!(patches.state(&serving).phase, "patching");
@@ -4759,7 +4766,11 @@ fn run() { step(1); }"#;
         let answered = patches.answered();
         let answered = (answered.as_ref())
             .map(|(asked, failed)| (*asked, failed.as_ref().map(|failed| failed.code.as_str())));
-        let one = Asked { at: 5, fresh: true };
+        let one = Asked {
+            at: 5,
+            fresh: true,
+            discard: false,
+        };
         assert_eq!(answered, Some((one, Some(codes::GG_BUILD.as_str()))));
         assert_eq!(patches.answered(), None, "answered once");
         assert!(!patches.afresh(), "nothing to start afresh on");

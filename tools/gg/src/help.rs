@@ -123,15 +123,15 @@ each crash and hang in `reloads`, with what followed, and fails once with `gg.cr
 As a project's game starts serving, gg writes its Luau definitions to `gg.d.luau` beside the
 project's `project.ron`, as `gg types --luau` does. `luau_failed` says why it couldn't.
 
-Restarts, from the last snapshot: after a crash or a hang; after a rebuild (`rebuilt`), from a
-snapshot taken in the same request as the quit, so no edit is lost between them; and at once
-(`killed`, with what it waits for) for a game waiting where it can't answer: at a script's
-breakpoint, in a file dialog or in the window menu. A game that ends before its first snapshot waits
+A crash or hang restarts the game from its last snapshot. After a rebuild each peer holds
+its frame at its final save until all are ready to quit (`rebuilt`). A failed save leaves the
+games running (`rebuild_failed`). Fix the write error and ask for `gg rebuild` again.
+A game that ends before its first snapshot waits
 for a rebuild (`waiting`); one that refuses its snapshot starts afresh (`refused`). So does a
 rebuild `gg rebuild --fresh` asks for. `snapshot_failed` says why one fails; a game that hasn't
 ticked since it started refuses one, and the next is asked for quietly. Pauses and stops last across
-restarts, as does the world as edited a project's game plays a copy of (`gg help play`). Only the
-world, its entities' components, survives, a restart in place's too; a layer's own fields and
+restarts, as does the world as edited a project's game plays a copy of (`gg help play`).
+Local restarts keep compatible undo and redo entries (`gg help undo`). A layer's own fields and
 statics start over, and what `input` held down is up. Threads a layer started itself run their old
 code through a restart in place until they end. A value the code put in a component, as a shot's
 speed in its velocity, keeps the old constant's. A field a rebuild or restart in place adds takes
@@ -218,7 +218,6 @@ it appears to call.
 Each patch library stays loaded for the life of its process. If the next edit would take the
 run past 256 libraries, `run` rebuilds and restarts from a snapshot. Each peer counts separately.
 Restarts in place count too. The switch waits while a peer is minimized or waiting for the user.
-Each peer must first write a backup. A failed backup leaves the game running.
 
 For game modules and embedded files up to 1 MiB, `run` also checks the bytes. If an edit keeps
 or backdates the file's modification time, `saved_ms` counts from when `run` saw it.
@@ -388,6 +387,7 @@ a game built with another CARGO_TARGET_DIR is under that directory, which gg the
                 details: "\
 Each agent (`--agent` or GG_AGENT) sees reloads, files and warnings since its own last answer.
 The run remembers plain `gg` and the last 256 named agents. An older one sees recent events again.
+A wait with `--pid` follows that peer across a restart under the same `gg run`.
 Waits at most `--timeout` (300 s) for code edits to be patched in or rebuilt, and for the game to
 look at its scene, script, UI, prefab and other asset files since, then prints what `run` is
 doing. `reloads` lists every outcome the run had since the last `wait` or `rebuild` answered,
@@ -489,11 +489,12 @@ why `` `gg rebuild` asked ``) and restarts the game, as an edit no patch carries
 
 `--fresh` starts the game afresh instead, its layers' `attach` building the world again: for an
 edit in `attach` (`gg.attach_changed`). The world's state, and the edits made to it, are lost.
-So `--fresh` is refused while the open scene has unsaved edits (`scene.unsaved`), unless given
-`--discard`: `gg scene save` writes them first. Peers start afresh together. Fails with:
+Each peer checks for unsaved edits at its final save, including edits made during the build.
+Use `gg scene save` to keep them. Only `--fresh --discard` skips the final save and check.
+Peers start afresh together. Fails with:
 - `scene.unsaved`, for `--fresh` without `--discard` while the open scene has unsaved edits;
 - `api.ungranted`, under `--grant` without `patch`, or without `scene` for `--fresh --discard`;
-- `gg.build_failed` and rustc's errors, if the rebuild fails; the game runs on as it was;
+- `gg.build_failed` if the build or a final snapshot fails. The game runs on as it was.
 - `gg.crashed` or `gg.hung`, as `gg wait` does;
 - `gg.no_rebuild`, if the run doesn't build the game itself: with `--no-patch`, or restarts off;
 - `gg.waiting`, if the game ended as it started again;
@@ -1155,8 +1156,10 @@ the shell uses `gg` and each `gg mcp` session has its own name. `--author` choos
 undo. `gg edits` lists authors, including scene files by path and the game's Inspector as
 `inspector`. An undo that would change what another author set since is refused and
 kept (`ops.overwrites`), naming them: undo theirs first, or `--force` it over theirs. What the
-game's ticks changed refuses nothing. A restart from a snapshot keeps the world's edits and
-starts every author's undo history afresh.
+game's ticks changed refuses nothing.
+Local restarts keep each author's undo and redo history. Each direction stops at an edit
+that needs a changed type, missing asset, vacated slot or opaque data. Damaged histories
+and histories over 8 MiB in total are dropped. `snapshot.changed` reports omissions.
 ",
             },
             Help {
