@@ -1,10 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::dirs::tests::Scratch;
-use crate::ecs::WorldHash;
 use crate::layer::{Commands, Stack};
 use crate::package::{Files, Kind, Package, Writer};
 use crate::recording::{Recorder, Replay};
@@ -105,13 +104,17 @@ fn scene_ids(count: u64) -> Vec<EntityId> {
     (1..=count).filter_map(EntityId::new).collect()
 }
 
-fn tick(stack: &mut Stack, cx: &mut Context, number: u64, scene: Option<&str>) {
+fn request(stack: &mut Stack, scene: Option<&str>) {
     if let Some(scene) = scene {
         let queue = stack.commands_of(0).expect("a queue");
         queue
             .push(&Go(scene.to_owned()).to_value())
             .expect("queued");
     }
+}
+
+fn tick(stack: &mut Stack, cx: &mut Context, number: u64, scene: Option<&str>) {
+    request(stack, scene);
     assert!(stack.tick(cx, Tick { number }));
 }
 
@@ -136,7 +139,11 @@ fn a_scene_read_ahead_has_its_models_read() {
     fs::write(&model, crate::gltf::tests::model()).expect("a model");
     let read = |cx: &mut Context, scene: &str| {
         cx.read_ahead(scene);
-        while !cx.has_read_ahead() {}
+        let until = Instant::now() + Duration::from_secs(30);
+        while !cx.has_read_ahead() {
+            assert!(Instant::now() < until, "still reading {scene}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         cx.scene.cells.preparing.models.contains_key(&model)
     };
     assert!(read(&mut cx, "scenes/modeled.ron"));
@@ -234,14 +241,10 @@ fn scenes_asked_for_on_the_tick_thread_go_in_as_on_the_main_thread() {
         }
         let mut hashes = Vec::new();
         for (number, scene) in (0..).zip(asked) {
-            if let Some(scene) = scene {
-                let queue = app.stack.commands_of(0).expect("a queue");
-                let pushed = queue.push(&Go(scene.to_owned()).to_value());
-                pushed.expect("queued");
-            }
+            request(&mut app.stack, scene);
             let ran = (app.stack).run_ticks(&mut cx, number, 1, true, Instant::now(), 0.0);
             assert_eq!(ran, Some((1, false)));
-            hashes.push(cx.world().hash().content);
+            hashes.push(cx.world().hash());
         }
         let scene = cx.world().scene().map(str::to_owned);
         app.stack.detach(&mut cx);
@@ -294,16 +297,21 @@ fn a_scene_that_isn_t_there_or_doesn_t_load_changes_nothing() {
         ("scenes/modeled.ron", "asset.no_model"),
     ];
     for (number, (scene, code)) in (0..).zip(refused) {
-        let _ = logged.codes.try_iter().count();
         tick(&mut stack, &mut cx, number, Some(scene));
         assert_eq!((cx.world().hash(), cx.world().serial()), (hash, serial));
-        let codes: Vec<String> = logged.codes.try_iter().collect();
+        let mut codes: Vec<String> = logged.codes.try_iter().collect();
         assert!(
             codes.iter().any(|logged| logged == code),
             "{scene}: {codes:?}"
         );
         let error = cx.change_scene(scene).expect_err("refused");
         assert_eq!(error.code(), code);
+        assert_eq!((cx.world().hash(), cx.world().serial()), (hash, serial));
+        codes.extend(logged.codes.try_iter());
+        assert!(
+            !codes.iter().any(|code| code == "asset.stand_in"),
+            "{scene}: {codes:?}"
+        );
         if code != "scene.bad_path" {
             assert!(error.to_string().contains(scene), "{error}");
         }
@@ -313,11 +321,6 @@ fn a_scene_that_isn_t_there_or_doesn_t_load_changes_nothing() {
     assert!(
         assets.texture("textures/lichen.png").is_none(),
         "nor its texture"
-    );
-    let codes: Vec<String> = logged.codes.try_iter().collect();
-    assert!(
-        !codes.iter().any(|code| code == "asset.stand_in"),
-        "{codes:?}"
     );
     stack.detach(&mut cx);
 }
@@ -440,18 +443,18 @@ fn a_texture_a_scene_names_that_doesn_t_load_stands_in() {
     );
 }
 
-/// A scene's text is read once a run.
-///
-/// A change after its file changes on disk puts in the text read first, like a tick run again, a
-/// replay and a lockstep peer would.
+/// Restarting a level uses its first text and discards changes to its world.
 #[test]
-fn a_scene_is_read_once_a_run() {
-    let dir = Scratch::new("scene-change-once");
+fn a_level_restarted_hashes_as_it_started() {
+    let dir = Scratch::new("scene-change-restart");
     let root = project(&dir.0);
-    let mut cx = Context::seeded(1).root(root.clone());
+    let mut cx = Context::seeded(1).root(&root);
     assert_eq!(cx.change_scene("scenes/level.ron").ok(), Some(2));
+    let first = cx.world().hash();
+    cx.world_mut().spawn(crate::Transform::IDENTITY);
     fs::write(root.join("scenes/level.ron"), scene(&[STONE])).expect("written");
     assert_eq!(cx.change_scene("scenes/level.ron").ok(), Some(2), "as read");
+    assert_eq!(cx.world().hash().content, first.content);
 }
 
 /// A snapshot taken once a scene has gone in holds its entities, loaded textures, file and kept
@@ -481,7 +484,8 @@ fn a_run_restored_from_a_snapshot_comes_back_in_the_scene() {
         sent: false,
         exposure: None,
     };
-    let text = crate::snapshot::write(&of, &Run::Playing, "Tested", &[], 1).expect("written");
+    let text =
+        crate::snapshot::write(&of, &Run::Playing, "Tested", stack.names(), 1).expect("written");
     let snapshot = Snapshot::parse(text, "a test".to_owned(), "Tested").expect("read");
     assert_eq!(authors(&snapshot.scenes), ["scenes/level.ron"]);
     assert_eq!(
@@ -489,14 +493,24 @@ fn a_run_restored_from_a_snapshot_comes_back_in_the_scene() {
         ["scenes/menu.ron", "scenes/level.ron"]
     );
 
+    // Only the cached menu still holds the stone sprite.
+    fs::write(root.join("scenes/menu.ron"), scene(&[])).expect("changed on disk");
     let mut restored = Context::seeded(2).root(root);
-    restored.load_restored(snapshot.added());
-    snapshot
-        .restore(restored.world_mut(), &[])
+    let mut resumed = Stack::default();
+    resumed.push_layer(Levels);
+    let run = resumed
+        .restore(&mut restored, &snapshot, false)
         .expect("restored");
+    assert_eq!(run, (1, false));
     assert_eq!(restored.world().hash(), cx.world().hash());
     assert_eq!(restored.world().scene(), Some("scenes/level.ron"));
     assert!(restored.world().assets().texture(MOSS).is_some());
+    tick(&mut stack, &mut cx, 1, Some("scenes/menu.ron"));
+    tick(&mut resumed, &mut restored, 1, Some("scenes/menu.ron"));
+    assert_eq!(restored.world().scene(), Some("scenes/menu.ron"));
+    assert_eq!(ids(restored.world()), scene_ids(1));
+    assert_eq!(restored.world().hash(), cx.world().hash());
+    resumed.detach(&mut restored);
     stack.detach(&mut cx);
 }
 
@@ -652,17 +666,4 @@ fn a_run_from_a_package_changes_to_a_scene_it_holds() {
         .expect_err("another case");
     assert_eq!(error.code(), "scene.case");
     stack.detach(&mut cx);
-}
-
-/// A level put in again hashes as the first time, no matter what the world held between.
-#[test]
-fn a_level_restarted_hashes_as_it_started() {
-    let dir = Scratch::new("scene-change-restart");
-    let root = project(&dir.0);
-    let mut cx = Context::seeded(1).root(root);
-    cx.change_scene("scenes/level.ron").expect("in");
-    let first: WorldHash = cx.world().hash();
-    cx.world_mut().spawn(crate::Transform::IDENTITY);
-    cx.change_scene("scenes/level.ron").expect("in again");
-    assert_eq!(cx.world().hash().content, first.content);
 }

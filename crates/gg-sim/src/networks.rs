@@ -655,11 +655,27 @@ struct Old {
     /// What it held, and its pieces' capacities now.
     held: u64,
     capacity: u64,
-    /// What it gave the networks now, and the first of them, its least ID's, by index in `made`.
+    /// Capacity of its pieces in the part being made. Each part rounds its share once.
+    part: u64,
+    /// What it gave the networks so far.
     given: u64,
+    /// Index in `found` of its piece with the least ID, whose network gets the remainder.
     first: u32,
     /// Whether a network now holds its entity.
     taken: bool,
+}
+
+impl Old {
+    /// The first member of this part takes the whole share from this old network.
+    fn take_share(&mut self) -> u64 {
+        let part = std::mem::take(&mut self.part);
+        if part == 0 {
+            return 0;
+        }
+        let share = (u128::from(self.held) * u128::from(part) / u128::from(self.capacity)) as u64;
+        self.given += share;
+        share
+    }
 }
 
 impl<P> Default for Networks<P> {
@@ -1687,8 +1703,9 @@ impl<P: Piece> Networks<P> {
                         handle: self.handle(was).unwrap_or(u32::MAX),
                         held: P::held(network),
                         capacity: 0,
+                        part: 0,
                         given: 0,
-                        first: u32::MAX,
+                        first: at as u32,
                         taken: false,
                     });
                     self.olds.len() - 1
@@ -1697,6 +1714,7 @@ impl<P: Piece> Networks<P> {
             self.olds[old].capacity += found.sums[0];
         }
         self.made.clear();
+        self.carried.clear();
         for root in 0..self.found.len() {
             if self.parents[root] != root as u32 {
                 continue;
@@ -1710,12 +1728,11 @@ impl<P: Piece> Networks<P> {
                     *sum += add;
                 }
                 pieces += found.pieces;
-                // The first network before, by its members' IDs, that no network took yet.
-                if taken.is_none()
-                    && let Some(was) = found.was
-                {
+                if let Some(was) = found.was {
                     let old = &mut self.olds[self.old_at[was.slot()] as usize];
-                    if !old.taken {
+                    old.part += found.sums[0];
+                    // The first network before, by its members' IDs, that no network took yet.
+                    if taken.is_none() && !old.taken {
                         old.taken = true;
                         taken = Some(*old);
                         if found.whole != u32::MAX {
@@ -1753,10 +1770,15 @@ impl<P: Piece> Networks<P> {
             };
             let made = self.made.len() as u32;
             self.made.push(handle);
+            let mut carried = 0u64;
             for at in range {
                 let b = self.members[at] as usize;
                 self.found[b].made = made;
                 let found = self.found[b];
+                if let Some(was) = found.was {
+                    let old = &mut self.olds[self.old_at[was.slot()] as usize];
+                    carried = carried.saturating_add(old.take_share());
+                }
                 if found.whole == u32::MAX {
                     let slot = found.entity.slot();
                     if list != u32::MAX {
@@ -1801,6 +1823,7 @@ impl<P: Piece> Networks<P> {
                     }
                 }
             }
+            self.carried.push(carried);
             network.first = list;
             self.networks[handle as usize] = network;
             if self.handles.len() <= entity.slot() {
@@ -1808,30 +1831,12 @@ impl<P: Piece> Networks<P> {
             }
             self.handles[entity.slot()] = handle;
         }
-        // What each network before held, shared among the networks its pieces are in now by their
-        // capacities, rounded down, the rest to the network its least ID is in.
-        self.carried.clear();
-        self.carried.resize(self.made.len(), 0);
-        for found in &self.found {
-            let Some(was) = found.was else { continue };
-            let old = &mut self.olds[self.old_at[was.slot()] as usize];
-            if old.first == u32::MAX {
-                old.first = found.made;
-            }
-            let share = match old.capacity {
-                0 => 0,
-                capacity => {
-                    let share = u128::from(old.held) * u128::from(found.sums[0]);
-                    (share / u128::from(capacity)) as u64
-                }
-            };
-            self.carried[found.made as usize] =
-                self.carried[found.made as usize].saturating_add(share);
-            old.given = old.given.saturating_add(share);
-        }
+        // A simultaneous join can give another part the old network's entity.
+        // The remainder still follows the least ID among that network's surviving pieces.
         for old in &self.olds {
             let rest = old.held.saturating_sub(old.given);
-            let carried = &mut self.carried[old.first as usize];
+            let made = self.found[old.first as usize].made;
+            let carried = &mut self.carried[made as usize];
             *carried = carried.saturating_add(rest);
         }
         for (&handle, &carried) in self.made.iter().zip(&self.carried) {

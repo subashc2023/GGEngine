@@ -78,21 +78,24 @@ fn belt(world: &World, entity: Entity) -> &Belt {
 fn a_line_hands_its_items_to_the_line_it_feeds_until_that_one_is_full() {
     let mut world = World::default();
     let lines = spawn(&mut world, vec![line(1024, &[]), line(256, &[])]);
-    world.get_mut::<Belt>(lines[0]).expect("a line").feeds = Some(lines[1]);
+    let first = world.get_mut::<Belt>(lines[0]).expect("a line");
+    first.feeds = Some(lines[1]);
     for n in 0..12 {
-        let first = world.get_mut::<Belt>(lines[0]).expect("a line");
         assert!(first.insert(1024 - n * 64, n));
     }
-    for _ in 0..1000 {
+    // Twice the time it takes to cross the second line at 8 steps a tick.
+    for _ in 0..64 {
         step_belts(&mut world);
     }
     // The second holds as many as fit, the first the rest, packed behind its front.
     let [first, second] = [0, 1].map(|n| belt(&world, lines[n]));
-    assert_eq!(second.len(), 5, "{:?}", places(second));
-    assert_eq!(places(second)[0], (256, 0));
-    assert_eq!(first.len(), 7);
+    assert_eq!(
+        places(second),
+        [(256, 0), (192, 1), (128, 2), (64, 3), (0, 4)]
+    );
     assert_eq!(first.front(), Some(5), "blocked, in the order they went on");
-    assert!(first.items[1..].iter().all(|item| item.gap == 64));
+    let waiting: Vec<_> = (5..12).map(|kind| (1024 - (kind - 5) * 64, kind)).collect();
+    assert_eq!(places(first), waiting);
 }
 
 #[test]
@@ -110,14 +113,23 @@ fn lines_merging_into_one_take_turns_by_id() {
     let least = (lines[..2].iter())
         .min_by_key(|&&line| world.id(line))
         .expect("two");
-    let kinds = |world: &World| places(belt(world, lines[2]));
+    let merged = lines[2];
     let first = if *least == lines[0] { 1 } else { 2 };
     let at = if first == 1 { 0 } else { 1024 };
-    assert_eq!(kinds(&world), [(at, first)], "one a tick, the least ID's");
+    assert_eq!(
+        places(belt(&world, merged)),
+        [(at, first)],
+        "one a tick, the least ID's"
+    );
     for _ in 0..200 {
         step_belts(&mut world);
     }
-    assert_eq!(belt(&world, lines[2]).len(), 6, "both emptied in turn");
+    let kinds: Vec<_> = belt(&world, merged)
+        .places()
+        .map(|(_, kind)| kind)
+        .collect();
+    assert_eq!(kinds, [2, 2, 2, 1, 1, 1], "side entries lead");
+    assert!(lines[..2].iter().all(|&line| belt(&world, line).is_empty()));
 }
 
 /// `moves` is false only where `advance` changes nothing and brings no item to rest: lines empty,

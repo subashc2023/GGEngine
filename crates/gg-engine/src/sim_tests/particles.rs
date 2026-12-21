@@ -25,16 +25,22 @@ fn born(emitter: &ParticleEmitter, frames: &[(u64, f64)]) -> Vec<(u64, f64)> {
     let mut emitters = Emitters::default();
     let id = EntityId::new(7).expect("not 0");
     let mut born = Vec::new();
+    let mut previous = f64::NEG_INFINITY;
     for &(ticked, drawn) in frames {
         emitters.begin(DVec3::ZERO, 0);
         let clock = Clock { ticked, drawn };
         let particles = emitters.emit(id, emitter, Mat4::IDENTITY, Mat4::IDENTITY, clock);
         let births = particles.births;
-        let times = (0..births.count).map(|i| {
+        for i in 0..births.count {
             let n = births.first + u64::from(i);
-            (n, births.time + f64::from(i) * births.every)
-        });
-        born.extend(times);
+            let time = births.time + f64::from(i) * births.every;
+            assert!(
+                previous < time && time <= drawn,
+                "birth {n} at {time} in ({previous}, {drawn}]"
+            );
+            born.push((n, time));
+        }
+        previous = drawn;
     }
     born
 }
@@ -63,6 +69,7 @@ fn births_are_due_by_the_frames_time_whatever_the_frames() {
     assert_eq!(born(&emitter, &uneven), want);
     // 16 alive at most, with a second's life: a frame 200 ticks on has only the newest 16.
     let late = born(&emitter, &[(10, 10.0), (210, 210.0)]);
+    assert_eq!(late[0], (0, 10.0));
     let newest: Vec<_> = (35..51).map(|n| (n, 10.0 + 4.0 * n as f64)).collect();
     assert_eq!(late[1..], newest);
 }
@@ -97,7 +104,11 @@ fn rates_go_on_and_time_back_holds_them() {
     let again = at(&at_rate(32.0), 5, 4.0);
     assert!(again.fresh);
     assert_eq!(again.births.count, 0);
-    assert_eq!(at(&at_rate(32.0), 5, 5.0).births.first, 0);
+    let restarted = at(&at_rate(32.0), 5, 5.0).births;
+    assert_eq!(
+        (restarted.first, restarted.count, restarted.time),
+        (0, 1, 5.0)
+    );
 }
 
 /// A still emitter births at its place when the origin moves.
@@ -121,8 +132,10 @@ fn births_come_from_where_the_emitter_was_as_the_origin_moves() {
     };
     let first = DVec3::new(1_000_448.0, 0.0, -1_000_448.0);
     frame(first, 0);
-    let moved = frame(first + DVec3::new(1024.0, 0.0, 0.0), 8);
+    let origin = first + DVec3::new(1024.0, 0.0, 0.0);
+    let moved = frame(origin, 8);
     assert_eq!(moved.count, 2);
+    assert_eq!(moved.to.w_axis.truncate(), (stands - origin).as_vec3());
     assert_eq!(moved.from, moved.to);
 }
 
@@ -218,9 +231,11 @@ fn a_burst_is_born_once_however_often_its_tick_runs() {
 fn particles_outlive_their_emitter() {
     let mut world = World::default();
     // A second's life: 64 ticks.
-    let gone = world.spawn((Transform::IDENTITY, at_rate(64.0)));
-    let stays = world.spawn((Transform::IDENTITY, at_rate(64.0)));
+    let at = Transform::from_xyz(3.0, 2.0, 0.0);
+    let gone = world.spawn((at, at_rate(64.0)));
+    let stays = world.spawn((Transform::IDENTITY, at_rate(16.0)));
     let id = world.id(gone).expect("alive").get();
+    let live = world.id(stays).expect("alive").get();
     let mut scratch = Scratch::default();
     let first = drawn(&world, 10, &mut scratch);
     assert_eq!(first.len(), 2);
@@ -228,14 +243,18 @@ fn particles_outlive_their_emitter() {
     for ticks in [11, 40, 73] {
         let particles = drawn(&world, ticks, &mut scratch);
         assert_eq!(particles.len(), 2, "at {ticks} ticks");
+        assert_eq!(particles[0].id, live);
         let lingering = particles[1];
         assert_eq!((lingering.id, lingering.fresh), (id, false));
         assert_eq!((lingering.births.count, lingering.bursts.count), (0, 0));
-        assert_eq!(lingering.most, first[0].most);
+        assert_eq!(lingering.most, 64);
+        assert_eq!(lingering.births.from, at.matrix_from(DVec3::ZERO));
+        assert_eq!(lingering.now, ticks as f64);
     }
     // The last birth was at tick 10, so by 74 it has lived its second.
     let particles = drawn(&world, 74, &mut scratch);
     assert_eq!(particles.len(), 1);
+    assert_eq!(particles[0].id, live);
     world.despawn(stays).expect("alive");
     assert_eq!(drawn(&world, 75, &mut scratch).len(), 1);
     // World time going back further than a tick lets go of what lingers.
@@ -255,17 +274,23 @@ fn particles_go_with_their_scene() {
         .change_entities("scenes/a.ron", scene)
         .expect("changed");
     assert!(drawn(&world, 11, &mut scratch).is_empty());
-    world.spawn((Transform::IDENTITY, at_rate(64.0)));
-    let before = world.clone();
-    assert!(drawn(&world, 12, &mut scratch)[0].fresh);
-    assert!(!drawn(&world, 13, &mut scratch)[0].fresh);
+    let emitter = world.spawn((Transform::IDENTITY, at_rate(64.0)));
+    let id = world.id(emitter).expect("alive").get();
+    let saved = world.save_scene(&[emitter]).expect("saved");
+    let mut frame = |world: &World, ticks| {
+        let particles = drawn(world, ticks, &mut scratch);
+        assert_eq!(particles.len(), 1);
+        assert_eq!(particles[0].id, id);
+        particles[0]
+    };
+    assert!(frame(&world, 12).fresh);
+    assert!(!frame(&world, 13).fresh);
     world
-        .change_entities("scenes/a.ron", scene)
+        .change_entities("scenes/a.ron", &saved)
         .expect("changed");
-    let changes = world.resource::<crate::scene_change::SceneIn>().cloned();
-    world = before;
-    world.insert_resource(changes.expect("changed"));
-    assert!(drawn(&world, 14, &mut scratch)[0].fresh);
+    let restarted = frame(&world, 14);
+    assert!(restarted.fresh);
+    assert_eq!((restarted.births.first, restarted.births.count), (0, 1));
 }
 
 /// An effect that despawns when done goes a tick past its most lifetime after its last burst.

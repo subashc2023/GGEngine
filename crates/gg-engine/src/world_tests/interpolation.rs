@@ -1,11 +1,7 @@
 //! Drawing between ticks, as drawing draws it.
 
-use gg_core::math::Vec4;
+use gg_core::math::{DVec3, Mat4, Vec3, Vec4};
 use gg_renderer::{Draws, Shaders, Sprite, Textures};
-
-use std::iter;
-
-use gg_core::math::{DVec3, Vec3};
 
 use crate::draw::{Scratch, draw_world};
 use crate::ecs::{Log, Operation};
@@ -31,6 +27,20 @@ fn sprite(n: f32) -> Sprite {
 
 fn moved(world: &mut World, entity: Entity, to: Transform) {
     *world.get_mut::<Transform>(entity).expect("alive") = to;
+}
+
+fn expected_sprites(
+    world: &World,
+    sprites: impl IntoIterator<Item = (Mat4, f32, Entity)>,
+) -> Draws {
+    let mut want = Draws::default();
+    want.draw_scene();
+    want.extend_sprites(
+        sprites
+            .into_iter()
+            .map(|(matrix, n, entity)| (matrix, sprite(n), world.id(entity).expect("alive").get())),
+    );
+    want
 }
 
 fn halfway(world: &World, past: &mut Past) -> Draws {
@@ -108,35 +118,33 @@ fn what_a_tick_breaks_draws_where_the_tick_left_it() {
 
     // Back to front by z, with entity IDs; the deleted one is put back with its own.
     let deleted = world.entity(id).expect("put back");
-    let mut want = Draws::default();
-    want.draw_scene();
-    for (matrix, n, entity) in [
-        (at(1.0, 0.0).matrix_from(DVec3::ZERO), 0.0, mover),
-        (at(3.0, 0.1).matrix_from(DVec3::ZERO), 1.0, spawned),
-        (at(4.0, 0.2).matrix_from(DVec3::ZERO), 2.0, given),
-        (at(6.0, 0.3).matrix_from(DVec3::ZERO), 3.0, reused),
-        (at(8.0, 0.4).matrix_from(DVec3::ZERO), 4.0, deleted),
-        (
-            from_origin(at(20.0, 0.0).matrix() * at(2.0, 0.5).matrix(), DVec3::ZERO),
-            5.0,
-            child,
-        ),
-        (
-            from_origin(
-                Transform::IDENTITY.matrix() * at(10.0, 0.6).matrix(),
-                DVec3::ZERO,
+    let want = expected_sprites(
+        &world,
+        [
+            (at(1.0, 0.0).matrix_from(DVec3::ZERO), 0.0, mover),
+            (at(3.0, 0.1).matrix_from(DVec3::ZERO), 1.0, spawned),
+            (at(4.0, 0.2).matrix_from(DVec3::ZERO), 2.0, given),
+            (at(6.0, 0.3).matrix_from(DVec3::ZERO), 3.0, reused),
+            (at(8.0, 0.4).matrix_from(DVec3::ZERO), 4.0, deleted),
+            (
+                from_origin(at(20.0, 0.0).matrix() * at(2.0, 0.5).matrix(), DVec3::ZERO),
+                5.0,
+                child,
             ),
-            6.0,
-            rooted,
-        ),
-        (at(13.0, 0.7).matrix_from(DVec3::ZERO), 7.0, reset),
-        (at(14.0, 0.8).matrix_from(DVec3::ZERO), 8.0, unfinite),
-        (flipped.matrix_from(DVec3::ZERO), 10.0, mirrored),
-        (at(31.0, 0.9).matrix_from(DVec3::ZERO), 11.0, swapped),
-    ] {
-        let id = world.id(entity).expect("alive").get();
-        want.extend_sprites(iter::once((matrix, sprite(n), id)));
-    }
+            (
+                from_origin(
+                    Transform::IDENTITY.matrix() * at(10.0, 0.6).matrix(),
+                    DVec3::ZERO,
+                ),
+                6.0,
+                rooted,
+            ),
+            (at(13.0, 0.7).matrix_from(DVec3::ZERO), 7.0, reset),
+            (at(14.0, 0.8).matrix_from(DVec3::ZERO), 8.0, unfinite),
+            (flipped.matrix_from(DVec3::ZERO), 10.0, mirrored),
+            (at(31.0, 0.9).matrix_from(DVec3::ZERO), 11.0, swapped),
+        ],
+    );
     assert_eq!(halfway(&world, &mut past), want);
 }
 
@@ -158,19 +166,18 @@ fn an_entity_given_a_transform_draws_as_it_says_carrying_its_children() {
     let id = |entity: Entity| world.id(entity).expect("alive");
     let instead = at(10.0, 0.1);
     past.instead(&world, &[(id(theirs), instead)]);
-    let mut want = Draws::default();
-    want.draw_scene();
-    for (matrix, n, entity) in [
-        (instead.matrix_from(DVec3::ZERO), 1.0, theirs),
-        (
-            from_origin(instead.matrix() * at(1.0, 0.05).matrix(), DVec3::ZERO),
-            2.0,
-            child,
-        ),
-        (at(1.0, 0.3).matrix_from(DVec3::ZERO), 3.0, ours),
-    ] {
-        want.extend_sprites(iter::once((matrix, sprite(n), id(entity).get())));
-    }
+    let want = expected_sprites(
+        &world,
+        [
+            (instead.matrix_from(DVec3::ZERO), 1.0, theirs),
+            (
+                from_origin(instead.matrix() * at(1.0, 0.05).matrix(), DVec3::ZERO),
+                2.0,
+                child,
+            ),
+            (at(1.0, 0.3).matrix_from(DVec3::ZERO), 3.0, ours),
+        ],
+    );
     assert_eq!(halfway(&world, &mut past), want);
 }
 
@@ -192,24 +199,15 @@ fn a_child_given_another_parent_draws_where_the_tick_left_it() {
     world.set_parent(moved_away, Some(second)).expect("alive");
     moved(&mut world, moved_away, at(2.0, 0.5));
     moved(&mut world, sibling, at(2.0, 0.6));
-    let mut want = Draws::default();
-    want.draw_scene();
-    let id = |entity: Entity| world.id(entity).expect("alive").get();
     let carried = at(20.0, 0.0).matrix() * at(2.0, 0.5).matrix();
     let halfway_there = Transform::IDENTITY.matrix() * at(1.0, 0.6).matrix();
-    let drawn = [
-        (
-            from_origin(carried, DVec3::ZERO),
-            sprite(5.0),
-            id(moved_away),
-        ),
-        (
-            from_origin(halfway_there, DVec3::ZERO),
-            sprite(6.0),
-            id(sibling),
-        ),
-    ];
-    want.extend_sprites(drawn.into_iter());
+    let want = expected_sprites(
+        &world,
+        [
+            (from_origin(carried, DVec3::ZERO), 5.0, moved_away),
+            (from_origin(halfway_there, DVec3::ZERO), 6.0, sibling),
+        ],
+    );
     assert_eq!(halfway(&world, &mut past), want);
 }
 
@@ -226,30 +224,24 @@ fn a_world_restored_or_replaced_draws_where_the_tick_left_it() {
     past.capture(&mut world);
     world.clone_from(&snapshot);
     moved(&mut world, mover, at(2.0, 0.0));
-    let id = world.id(mover).expect("alive").get();
-    let mut want = Draws::default();
-    want.draw_scene();
-    want.extend_sprites(iter::once((
-        at(2.0, 0.0).matrix_from(DVec3::ZERO),
-        sprite(0.0),
-        id,
-    )));
-    assert_eq!(halfway(&world, &mut past), want, "restored");
+    let expected = |world: &World, x| {
+        expected_sprites(world, [(at(x, 0.0).matrix_from(DVec3::ZERO), 0.0, mover)])
+    };
+    assert_eq!(
+        halfway(&world, &mut past),
+        expected(&world, 2.0),
+        "restored"
+    );
 
     past.capture(&mut world);
     let mut other = World::seeded(1);
     let same = other.spawn((at(4.0, 0.0), sprite(0.0)));
     assert_eq!(same, mover, "the same handle");
-    world = other;
-    let id = world.id(same).expect("alive").get();
-    let mut want = Draws::default();
-    want.draw_scene();
-    want.extend_sprites(iter::once((
-        at(4.0, 0.0).matrix_from(DVec3::ZERO),
-        sprite(0.0),
-        id,
-    )));
-    assert_eq!(halfway(&world, &mut past), want, "replaced");
+    assert_eq!(
+        halfway(&other, &mut past),
+        expected(&other, 4.0),
+        "replaced"
+    );
 }
 
 /// Copying and finding take no more memory once grown.
@@ -287,7 +279,7 @@ fn capturing_and_resolving_again_take_no_more_memory() {
     }
 }
 
-/// A kept past, copying only changes, draws each row bit for bit like a past copied afresh.
+/// Copying only changes gives the same transforms and draws as copying every row.
 ///
 /// The fresh past is copied each tick. The ticks move entities, move all through a query,
 /// change a parent, reset, change table, spawn, despawn, and change nothing.
@@ -342,11 +334,17 @@ fn a_kept_past_draws_from_what_a_fresh_one_does() {
         fresh.capture(&mut world);
         kept.capture(&mut world);
         tick(&mut world, &entities, pivot);
-        fresh.resolve(&world);
-        kept.resolve(&world);
+        assert_eq!(
+            halfway(&world, &mut kept),
+            halfway(&world, &mut fresh),
+            "after {what}"
+        );
         for index in 0..world.tables().len() {
-            let bits = |past: &Past| format!("{:?}", past.from(&world, index));
-            assert_eq!(bits(&kept), bits(&fresh), "after {what}, table {index}");
+            assert_eq!(
+                kept.from(&world, index),
+                fresh.from(&world, index),
+                "after {what}, table {index}"
+            );
         }
     }
 }

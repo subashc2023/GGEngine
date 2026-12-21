@@ -44,6 +44,18 @@ fn a_file_is_named_as_its_path_is_written() {
     assert_eq!(file_of(&root.join("assets/none.png")), None);
 }
 
+/// An asset's ID this run and the code of what's wrong with its ID file.
+#[cfg(feature = "dev")]
+fn state(catalog: &Catalog, path: &str) -> (Option<AssetId>, Option<&'static str>) {
+    let found = catalog.listed().find(|&(listed, _)| listed == path);
+    let (_, cataloged) = found.unwrap_or_else(|| panic!("{path} missing from catalog"));
+    let problem = cataloged
+        .problem
+        .as_ref()
+        .map(|problem| problem.code.as_str());
+    (cataloged.id, problem)
+}
+
 /// A scan gives each asset the ID its ID file holds.
 ///
 /// It writes missing ID files where the run may, else says why there's none. It warns of each
@@ -74,18 +86,6 @@ fn a_scan_writes_missing_id_files_where_the_run_may_and_each_problem_warns_once(
         }
     };
     let codes = || logged.codes.try_iter().collect::<Vec<_>>();
-    // An asset's ID this run and the code of what's wrong with its ID file.
-    let state = |catalog: &Catalog, path: &str| {
-        let found = catalog.listed().find(|&(listed, _)| listed == path);
-        let (_, cataloged) = found.unwrap_or_else(|| panic!("{path} listed"));
-        (
-            cataloged.id,
-            cataloged
-                .problem
-                .as_ref()
-                .map(|problem| problem.code.as_str()),
-        )
-    };
     let mut catalog = Catalog::default();
 
     write("a.png", "");
@@ -263,21 +263,13 @@ fn an_id_file_read_part_written_is_read_again_before_it_warns() {
     // A scan warns of one that stays part written, then takes its ID once whole.
     fs::write(root.join("a.png"), "").expect("written");
     write(part);
-    let state = |catalog: &Catalog| {
-        let (_, cataloged) = catalog.listed().next().expect("a.png listed");
-        let problem = cataloged
-            .problem
-            .as_ref()
-            .map(|problem| problem.code.as_str());
-        (cataloged.id, problem)
-    };
     let catalog = Catalog::default();
     let catalog = scan(&catalog, root, &mut Prints::default(), true).expect("a change");
-    assert_eq!(state(&catalog), (None, Some("asset.bad_meta")));
+    assert_eq!(state(&catalog, "a.png"), (None, Some("asset.bad_meta")));
     assert_eq!(fs::read_to_string(&file).expect("an ID file"), part);
     write(&whole);
     let catalog = scan(&catalog, root, &mut Prints::default(), true).expect("a change");
-    assert_eq!(state(&catalog), (Some(id), None));
+    assert_eq!(state(&catalog, "a.png"), (Some(id), None));
     let codes: Vec<_> = logged.codes.try_iter().collect();
     assert_eq!(codes, ["asset.bad_meta"]);
 }
@@ -296,15 +288,6 @@ fn an_id_file_from_a_newer_engine_keeps_its_id_and_its_bytes() {
     let newer = "(\n    id: \"0a1b2c3d4e5f6071\",\n    mipmaps: false,\n    filter: Nearest,\n)\n";
     fs::write(root.join("a.png"), "a").expect("written");
     fs::write(root.join("a.png.meta"), newer).expect("written");
-    let state = |catalog: &Catalog, path: &str| {
-        let found = catalog.listed().find(|&(listed, _)| listed == path);
-        let (_, cataloged) = found.unwrap_or_else(|| panic!("{path} listed"));
-        let problem = cataloged
-            .problem
-            .as_ref()
-            .map(|problem| problem.code.as_str());
-        (cataloged.id, problem)
-    };
     // A look at the root, the same way the thread that watches it takes one.
     let look = |catalog: &mut Catalog, prints: &mut Prints| {
         let found = asset_files::scan(root);
@@ -327,6 +310,7 @@ fn an_id_file_from_a_newer_engine_keeps_its_id_and_its_bytes() {
     look(&mut catalog, &mut prints);
     assert_eq!(state(&catalog, "b.png"), (Some(id), None));
     assert_eq!(read("b.png.meta"), newer, "moved whole");
+    assert!(!root.join("a.png.meta").exists());
     assert_eq!(codes(), ["asset.renamed", "asset.meta_unknown"]);
 }
 
@@ -417,9 +401,12 @@ fn an_asset_renamed_without_its_id_file_keeps_its_id_by_what_its_file_holds() {
     // A run that writes none moves none.
     rename("c.png", "c2.png");
     look(&mut catalog, &mut prints, false);
-    assert_eq!((catalog.id("c2.png"), there("c.png.meta")), (None, true));
+    assert_eq!(catalog.id("c2.png"), None);
+    assert_eq!(held("c.png.meta"), a);
+    assert!(!there("c2.png.meta"));
     rename("c2.png", "c.png");
     look(&mut catalog, &mut prints, true);
+    let _ = codes();
 
     // An asset renamed while no run watched: the next run's start pairs it by the prints the last
     // run kept.
@@ -480,6 +467,8 @@ fn a_duplicate_is_told_which_asset_keeps_the_id_from_the_next_run() {
         fs::copy(root.join(name), root.join(name.replacen('m', "a", 1))).expect("copied");
     }
     let catalog = rescan(&catalog).expect("changed");
+    assert_eq!(state(&catalog, "m.png"), (Some(x), None));
+    assert_eq!(catalog.path(x), Some("m.png"));
     let (_, copy) = (catalog.listed().find(|&(path, _)| path == "a.png")).expect("listed");
     let problem = copy.problem.as_ref().expect("a problem");
     assert_eq!(
@@ -489,6 +478,7 @@ fn a_duplicate_is_told_which_asset_keeps_the_id_from_the_next_run() {
     let told = "from the next run, a.png takes it";
     assert!(problem.message.contains(told), "{problem:?}");
     let next = rescan(&Catalog::default()).expect("found");
+    assert_eq!(next.path(x), Some("a.png"));
     let ids: Vec<_> = next
         .listed()
         .map(|(path, asset)| (path, asset.id))

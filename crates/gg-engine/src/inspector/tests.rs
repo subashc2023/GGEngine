@@ -1206,6 +1206,9 @@ fn frames_that_change_nothing_send_nothing() {
 /// - Each operation goes as an apply of its own.
 #[test]
 fn a_pass_sends_the_authors_edits_in_order() {
+    use Operation::{Add, Create, Duplicate, Reparent};
+    use edits::Edit::{Amend, Apply, Redo, Undo};
+
     let mut world = World::default();
     let entity = world.spawn(everything());
     let mut inspector = Inspector::default();
@@ -1216,7 +1219,7 @@ fn a_pass_sends_the_authors_edits_in_order() {
         value,
     };
     let target = Value::Option(Some(Box::new(Value::Entity(entity))));
-    let sets = vec![set("count", Value::UInt(7)), set("target", target)];
+    let sets = vec![set("count", Value::UInt(7)), set("target", target.clone())];
     let pressed = || Cues {
         pressed: true,
         held: true,
@@ -1255,56 +1258,69 @@ fn a_pass_sends_the_authors_edits_in_order() {
     };
     send(&mut inspector, &world, pass);
     let sent = RUN.with_borrow_mut(|(_, authored)| mem::take(&mut authored.edits));
-    let tags: Vec<u64> = sent.iter().map(|&(tag, _)| tag).collect();
-    assert!(tags.is_sorted() && !tags.is_empty(), "{tags:?}");
-    let author = |edit: &edits::Edit| edit.author().to_owned();
-    assert!(sent.iter().all(|(_, edit)| author(edit) == AUTHOR));
-    let gestures: Vec<u64> = (sent.iter())
-        .filter_map(|(_, edit)| match edit {
-            edits::Edit::Amend { gesture, .. } => Some(*gesture),
-            _ => None,
-        })
-        .collect();
-    let [first, second, third] = gestures[..] else {
-        panic!("three sets: {gestures:?}");
-    };
-    assert_eq!(first, second, "a gesture's sets");
-    assert_ne!(second, third, "steps end the gesture");
-    let kinds: Vec<String> = (sent.iter())
-        .map(|(_, edit)| match edit {
-            edits::Edit::Amend { .. } => "Amend".to_owned(),
-            edits::Edit::Undo { force, .. } => format!("Undo {force}"),
-            edits::Edit::Redo { force, .. } => format!("Redo {force}"),
-            edits::Edit::Apply { operations, .. } => {
-                let names = operations.iter().map(|operation| {
-                    let said = operation.to_string();
-                    said.split_whitespace()
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned()
-                });
-                format!("Apply {}", names.collect::<Vec<_>>().join(" "))
-            }
-            other => panic!("{other:?}"),
-        })
-        .collect();
-    assert_eq!(
-        kinds,
-        [
-            "Amend",
-            "Amend",
-            "Undo false",
-            "Redo false",
-            "Undo true",
-            "Redo true",
-            "Amend",
-            "Apply create",
-            "Apply duplicate",
-            "Apply add",
-            "Apply make",
-            "Apply add"
-        ]
+    assert!(
+        sent.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "{sent:?}"
     );
+    assert!(sent.iter().all(|(_, edit)| edit.author() == AUTHOR));
+    let mut edits = sent.into_iter().map(|(_, edit)| edit);
+    let mut next = || edits.next().expect("another edit");
+    let amend = |edit, path: &str, value| {
+        let Amend {
+            gesture,
+            operations,
+            ..
+        } = edit
+        else {
+            panic!("expected an amend, got {edit:?}");
+        };
+        let set = Operation::Set {
+            entity: picked,
+            component: "Everything".into(),
+            path: path.to_owned(),
+            value,
+        };
+        assert_eq!(operations, [set]);
+        gesture
+    };
+    let first = amend(next(), "count", Value::UInt(7));
+    assert_eq!(amend(next(), "target", target), first, "one gesture");
+    for force in [false, true] {
+        assert!(matches!(next(), Undo {force: f, ..} if f == force));
+        assert!(matches!(next(), Redo {force: f, ..} if f == force));
+    }
+    let last = amend(next(), "count", Value::UInt(8));
+    assert_ne!(last, first, "steps end the gesture");
+
+    let mut applied = edits.map(|edit| {
+        let Apply { operations, .. } = edit else {
+            panic!("expected an apply, got {edit:?}");
+        };
+        let [one]: [_; 1] = operations.try_into().expect("one operation per edit");
+        one
+    });
+    assert!(matches!(applied.next(), Some(Create { parent: None, .. })));
+    let entity = picked;
+    let sprite = Sprite::default().to_value();
+    let renamed = Name("Renamed".to_owned()).to_value();
+    let add = |component, value| Add {
+        entity,
+        component,
+        value,
+    };
+    let expected = [
+        Duplicate {
+            entity,
+            copies: vec![],
+        },
+        add("Sprite".into(), sprite),
+        Reparent {
+            entity,
+            parent: None,
+        },
+        add("Name".into(), renamed),
+    ];
+    assert_eq!(applied.collect::<Vec<_>>(), expected);
     // Taken from the queue unapplied: nothing answers them.
     inspector.sent.clear();
 }
@@ -1621,7 +1637,7 @@ fn window_frame(
         root.ctx().show_viewport_immediate(id, builder, |ui, _| {
             panels(inspector, world, ui, &mut pass);
         });
-        pass.cues.read(root.ctx(), true);
+        pass.cues.read(root.ctx(), inspector.has_keys());
         made = pass.sets.len();
         make(inspector, world, pass);
     });
@@ -1736,7 +1752,7 @@ fn menu(
             ..Pass::default()
         };
         inspector.entity_menu(world, ui, &mut pass.operations);
-        pass.cues.read(ui.ctx(), true);
+        pass.cues.read(ui.ctx(), inspector.has_keys());
         inspector.duplicate_picked(world, &mut pass);
         make(inspector, world, pass);
     });
@@ -2858,7 +2874,7 @@ fn clicks_with_ctrl_and_shift_pick_several_which_delete_and_copy_as_one_edit() {
     let [a, b, c, d] = ["a", "b", "c", "d"].map(|name| world.spawn(called(name)));
     world.set_parent(d, Some(c)).expect("no cycle");
     let ids = [a, b, c, d].map(|entity| id(&world, entity));
-    let [a_id, b_id, c_id, d_id] = ids;
+    let [a_id, _, c_id, _] = ids;
     let ctx = crate::egui_context();
     let mut inspector = Inspector::default();
     inspector.expanded.insert(c_id);
@@ -2927,7 +2943,8 @@ fn clicks_with_ctrl_and_shift_pick_several_which_delete_and_copy_as_one_edit() {
     let roots: Vec<Entity> = world.roots().collect();
     assert_eq!(roots.len(), 6, "a copy of each root picked, d's under c's");
     let copies: Vec<EntityId> = roots[3..].iter().map(|&copy| id(&world, copy)).collect();
-    assert_eq!(picks(&inspector), copies, "the copies picked, c's active");
+    assert_eq!(picks(&inspector), copies, "the copies picked");
+    assert_eq!(inspector.picked, Some(copies[2]), "c's copy active");
     assert_eq!(
         world.children(roots[5]).expect("alive").count(),
         1,
@@ -2940,7 +2957,9 @@ fn clicks_with_ctrl_and_shift_pick_several_which_delete_and_copy_as_one_edit() {
         none,
     );
     assert_eq!(world.roots().count(), 3, "one edit");
-    assert_ne!(b_id, d_id);
+    assert_eq!([a, b, c, d].map(|entity| id(&world, entity)), ids);
+    assert_eq!(world.parent(d).expect("alive"), Some(c));
+    assert_eq!(world.entities(None).expect("every entity").len(), 4);
 }
 
 /// A row dragged and dropped moves its entity in the tree.
@@ -4794,11 +4813,15 @@ fn left_keys_neither_duplicate_nor_undo() {
     assert_eq!(alive(&world), 2, "duplicated");
     link.leave_keys(true);
     run(&mut inspector, &mut world, duplicate);
+    assert_eq!(alive(&world), 2, "duplicate ignored");
     run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
-    assert_eq!(alive(&world), 2, "neither duplicated nor undone");
+    assert_eq!(alive(&world), 2, "undo ignored");
+    assert_eq!(link.stepped(), 0);
     link.leave_keys(false);
     run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
     assert_eq!(alive(&world), 1, "undone");
+    assert!(world.contains(entity));
+    assert_eq!(link.stepped(), 1);
 }
 
 /// The Entity menu's Create Entity makes a light, a camera, a sprite, a text, a particle emitter

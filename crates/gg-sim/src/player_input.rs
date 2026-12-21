@@ -922,6 +922,7 @@ mod tests {
         assert_eq!(world.action_released("Jump"), None);
         world.clear_player_input();
         assert_eq!(world.action(1, "Jump"), Vec2::X, "still held");
+        assert!(world.action_held_by_any("Jump"));
         assert_eq!(world.action_pressed("Jump"), None, "pressed last tick");
         // Player 0 taps it, and player 1 lets go.
         let mut inputs = vec![
@@ -932,13 +933,23 @@ mod tests {
         world.take_player_input(&mut inputs);
         assert_eq!(world.action_pressed("Jump"), Some(0));
         assert_eq!(world.action_released("Jump"), Some(0), "the lowest player");
+        let edges = [0, 1, 2].map(|player| {
+            (
+                world.action_pressed_by("Jump", player),
+                world.action_released_by("Jump", player),
+            )
+        });
+        assert_eq!(edges, [(true, true), (false, true), (false, false)]);
+        assert!(!world.action_held_by_any("Jump"));
         assert_eq!(
             (world.action(0, "Jump"), world.action(1, "Jump")),
             (Vec2::ZERO, Vec2::ZERO)
         );
-        // An axis moving on, away from rest, is neither.
         world.clear_player_input();
+        assert_eq!(world.action_released("Jump"), None);
+        // Moving an axis that stayed away from rest gives neither edge.
         world.take_player_input(&mut vec![action(0, "Walk", Vec2::X)]);
+        assert_eq!(world.action(0, "Walk"), Vec2::X);
         assert_eq!(
             (world.action_pressed("Walk"), world.action_released("Walk")),
             (None, None)
@@ -992,12 +1003,27 @@ mod tests {
             node: "quality".to_owned(),
             value: 2,
         };
-        let steer = PlayerInput::Action {
-            player: 1,
-            action: ActionSymbol::intern("Steer"),
-            value: Vec2::new(0.6, -0.8),
+        let toggle = PlayerInput::On {
+            player: 0,
+            ui: "options".to_owned(),
+            node: "fullscreen".to_owned(),
+            value: true,
         };
-        for input in [pressed(0, "play"), number(1, 0.75), text, choice, steer] {
+        let scene = PlayerInput::Scene {
+            player: 1,
+            scene: "scenes/start.ron".to_owned(),
+        };
+        let steer = action(1, "Steer", Vec2::new(0.6, -0.8));
+        let inputs = [
+            pressed(0, "play"),
+            number(1, 0.75),
+            text,
+            choice,
+            toggle,
+            steer,
+            scene,
+        ];
+        for input in inputs {
             let back = PlayerInput::from_value(&input.to_value()).expect("a command");
             assert_eq!(back, input);
         }
@@ -1014,11 +1040,7 @@ mod tests {
         );
 
         let world = World::default();
-        let input = PlayerInput::Action {
-            player: 1,
-            action: ActionSymbol::intern("Steer"),
-            value: Vec2::new(0.5, -0.25),
-        };
+        let input = action(1, "Steer", Vec2::new(0.5, -0.25));
         let mut written = String::new();
         text::write(&mut written, &input.to_value(), &world);
         assert_eq!(
@@ -1030,24 +1052,16 @@ mod tests {
             .expect("round-trip");
         assert_eq!(parsed, input);
 
-        // Short name (<= 64 bytes) and long name (> 64 bytes) both look up without interning misses.
-        #[derive(Debug)]
-        #[expect(dead_code, reason = "only its Debug output is inspected")]
-        struct LongName<'a>(&'a str);
-        let uninterned = "NeverInternedActionNameForRow154Check";
-        assert_eq!(ActionSymbol::find(uninterned), None);
-        assert_eq!(ActionSymbol::find_debug(LongName(uninterned)), None);
-
-        let long_inner = "x".repeat(80);
-        let long_debug = format!("{:?}", LongName(&long_inner));
-        assert!(long_debug.len() > 64);
-        assert_eq!(ActionSymbol::find_debug(LongName(&long_inner)), None);
-        let long_sym = ActionSymbol::intern_debug(LongName(&long_inner));
-        assert_eq!(
-            ActionSymbol::find_debug(LongName(&long_inner)),
-            Some(long_sym)
-        );
-        assert_eq!(long_sym.with_name(str::to_owned), long_debug);
+        // The quotes in a string's Debug output count toward the stack buffer's 64 bytes.
+        for bytes in [64, 65] {
+            let name = "x".repeat(bytes - 2);
+            let debug = format!("{name:?}");
+            assert_eq!(ActionSymbol::find_debug(&name), None);
+            assert_eq!(ActionSymbol::find(&debug), None, "a miss never interns");
+            let symbol = ActionSymbol::intern_debug(&name);
+            assert_eq!(ActionSymbol::find_debug(&name), Some(symbol));
+            assert_eq!(symbol.with_name(str::to_owned), debug);
+        }
     }
 
     /// `ActionNames::try_intern_within` enforces symbol count, total byte, and single-name byte
@@ -1055,59 +1069,33 @@ mod tests {
     /// limit cleanly without polluting the global interner.
     #[test]
     fn action_interner_enforces_symbol_and_byte_bounds_and_resolves_existing_when_full() {
-        // Symbol-count cap: 2 distinct names allowed; 3rd fails; existing names still resolve.
-        let mut by_count = ActionNames::default();
-        let jump = by_count.try_intern_within("Jump", 2, 1024).expect("first");
-        let dash = by_count.try_intern_within("Dash", 2, 1024).expect("second");
-        assert_ne!(jump, dash);
-        let over_count = by_count
-            .try_intern_within("Fire", 2, 1024)
-            .expect_err("past symbol cap");
-        assert_eq!(over_count.code(), gg_world::codes::REFLECT_OUT_OF_RANGE);
-        assert_eq!(
-            by_count
-                .try_intern_within("Jump", 2, 1024)
-                .expect("existing resolves when full"),
-            jump
-        );
-        assert_eq!(
-            by_count
-                .try_intern_within("Dash", 2, 1024)
-                .expect("existing resolves when full"),
-            dash
-        );
-        assert_eq!(by_count.names.len(), 2);
-        assert_eq!(by_count.total_bytes, 8);
-
-        // Total-byte cap: 10 bytes total; next name pushing total past 10 fails; existing resolves.
-        let mut by_bytes = ActionNames::default();
-        let a = by_bytes.try_intern_within("abcdef", 16, 10).expect("6 B");
-        let b = by_bytes.try_intern_within("ghij", 16, 10).expect("4 B");
-        assert_eq!(by_bytes.total_bytes, 10);
-        let over_bytes = by_bytes
-            .try_intern_within("k", 16, 10)
-            .expect_err("past byte cap");
-        assert_eq!(over_bytes.code(), gg_world::codes::REFLECT_OUT_OF_RANGE);
-        assert_eq!(
-            by_bytes
-                .try_intern_within("abcdef", 16, 10)
-                .expect("existing resolves at byte cap"),
-            a
-        );
-        assert_eq!(
-            by_bytes
-                .try_intern_within("ghij", 16, 10)
-                .expect("existing resolves at byte cap"),
-            b
-        );
-        // Empty name adds 0 bytes and still fits when symbol cap allows.
-        let empty = by_bytes.try_intern_within("", 16, 10).expect("0 B fits");
-        assert_ne!(empty, a);
+        for (names, extra, max_symbols, max_bytes) in [
+            (["Jump", "Dash"], "Fire", 2, 1024),
+            (["abcdef", "ghij"], "k", 16, 10),
+        ] {
+            let mut table = ActionNames::default();
+            let mut intern = |name: &str| table.try_intern_within(name, max_symbols, max_bytes);
+            let saved = names.map(|name| intern(name).expect("fits"));
+            assert_ne!(saved[0], saved[1]);
+            let error = intern(extra).expect_err("past the limit");
+            assert_eq!(error.code(), gg_world::codes::REFLECT_OUT_OF_RANGE);
+            assert_eq!(names.map(|name| intern(name).expect("still known")), saved);
+            assert_eq!(table.names.len(), names.len());
+            // At the byte limit there's room for a name of zero bytes.
+            if max_symbols > names.len() {
+                let empty = table
+                    .try_intern_within("", max_symbols, max_bytes)
+                    .expect("no more bytes");
+                assert!(!saved.contains(&empty));
+            }
+            assert_eq!(table.total_bytes, names[0].len() + names[1].len());
+            assert!(!table.by_name.contains_key(extra));
+        }
 
         // Single-name byte cap enforced by both local table and Reflection entrypoints without
         // inserting into the process-global table.
         let oversized = "x".repeat(MAX_SINGLE_ACTION_BYTES + 1);
-        let err = by_bytes
+        let err = ActionNames::default()
             .try_intern_within(&oversized, 16, 1 << 20)
             .expect_err("single name past limit");
         assert_eq!(err.code(), gg_world::codes::REFLECT_OUT_OF_RANGE);

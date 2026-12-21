@@ -8,7 +8,7 @@ use gg_world::WorldInternal;
 
 use crate::ecs::Bundle;
 use crate::horde::*;
-use crate::reflect::Value;
+use crate::reflect::{Reflect, Value};
 use crate::{
     BodyType, BoxCollider2D, Bullet2D, BulletEmitter2D, Context, Entity, NavMeshVolume2D, Prefab,
     PrefabRoot, RigidBody2D, Tick, Transform, World, step_physics,
@@ -128,6 +128,7 @@ fn swarmers_reach_their_target_and_touch_it() {
         let swarmer = Swarmer2D {
             target: Some(hero),
             speed: 4.0,
+            damage: 3,
             every: 16,
             ..Swarmer2D::default()
         };
@@ -135,9 +136,19 @@ fn swarmers_reach_their_target_and_touch_it() {
     }
     tick(&mut world, 320);
     let mut touches = 0;
-    for _ in 0..64 {
+    let mut last = std::collections::HashMap::new();
+    let mut soonest = u32::MAX;
+    for number in 0..64 {
         tick(&mut world, 1);
-        touches += received(&mut world, "SwarmContact").len();
+        for (to, event) in received(&mut world, "SwarmContact") {
+            let contact = SwarmContact::from_value(&event).expect("a contact");
+            assert_eq!((to, contact.damage), (hero, 3));
+            assert!(contact.point.length() <= 0.5, "{contact:?}");
+            if let Some(previous) = last.insert(contact.swarmer, number) {
+                soonest = soonest.min(number - previous);
+            }
+            touches += 1;
+        }
     }
     for (entity, place, _) in swarm(&world) {
         assert!(place.length() < 2.0, "{entity} at {place}");
@@ -145,6 +156,7 @@ fn swarmers_reach_their_target_and_touch_it() {
         assert!(swarmer.heaped, "{entity} stopped");
     }
     // The ring nearest the hero touches it each 16 ticks.
+    assert_eq!(soonest, 16);
     assert!(touches >= 8, "{touches} touches");
     assert_eq!(world.resource::<Horde2D>().map(Horde2D::swarmers), Some(24));
 }
@@ -169,6 +181,7 @@ fn flowing_swarmers_reach_their_target_round_a_wall() {
     };
     world.spawn((at(0.0, 0.0), wall, size));
     let hero = world.spawn(at(6.0, 0.0));
+    let mut swarmers = Vec::new();
     for n in 0..30 {
         let from = Vec2::new(-6.0 - (n % 5) as f32 * 0.6, (n / 5) as f32 * 0.6 - 1.5);
         let swarmer = Swarmer2D {
@@ -177,16 +190,18 @@ fn flowing_swarmers_reach_their_target_round_a_wall() {
             flow: true,
             ..Swarmer2D::default()
         };
-        world.spawn((at(from.x, from.y), swarmer));
+        swarmers.push(world.spawn((at(from.x, from.y), swarmer)));
     }
     for _ in 0..1200 {
         tick(&mut world, 1);
-        for (entity, place, _) in swarm(&world) {
+        for &entity in &swarmers {
+            let place = place_of(&world, entity);
             let inside = place.x.abs() < 0.5 && place.y.abs() < 10.0;
             assert!(!inside, "{entity} inside the wall at {place}");
         }
     }
-    for (entity, place, _) in swarm(&world) {
+    for entity in swarmers {
+        let place = place_of(&world, entity);
         assert!(
             place.distance(Vec2::new(6.0, 0.0)) < 3.0,
             "{entity} at {place}"
@@ -211,6 +226,7 @@ fn settled_swarmers_overlap_no_more_than_a_little() {
     }
     tick(&mut world, 1000);
     let placed = swarm(&world);
+    assert_eq!(placed.len(), 256);
     let mut worst: f32 = 0.0;
     for (n, &(_, a, ra)) in placed.iter().enumerate() {
         for &(_, b, rb) in &placed[n + 1..] {
@@ -442,8 +458,11 @@ fn a_spawner_spawns_round_its_edge_up_to_its_most() {
         // Where it spawned, before its first move.
         let swarmer = world.get::<Swarmer2D>(entity).expect("a swarmer");
         let at = place_of(world, entity) - swarmer.velocity * Tick::SECONDS - Vec2::new(10.0, 5.0);
-        let on = (at.x.abs() - 5.0).abs() < 1e-3 || (at.y.abs() - 3.0).abs() < 1e-3;
-        assert!(on, "{entity} spawned at {at} from the hero");
+        let distance = (at.abs() - Vec2::new(5.0, 3.0)).max_element();
+        assert!(
+            at.is_finite() && distance.abs() < 1e-3,
+            "{entity} spawned at {at} from the hero"
+        );
         assert_eq!(swarmer.target, Some(hero));
         assert_eq!(world.get::<PrefabRoot>(entity), Some(&PrefabRoot(foe)));
         let scale = world.get::<Transform>(entity).expect("placed").scale;
@@ -607,22 +626,27 @@ fn a_steady_horde_allocates_nothing() {
     assert!(collected > 20, "{collected} collected; {killed:?} killed");
 }
 
-/// The hashes of a seeded run of a beset hero, each tick's. With `restored`, the world is
-/// restored from a snapshot of itself halfway.
-fn hashes(restored: bool) -> Vec<crate::ecs::WorldHash> {
+/// Rewind a full run to its midpoint and check the second half again.
+fn hashes(rewind: bool) -> Vec<crate::ecs::WorldHash> {
     let mut cx = context();
     let world = cx.world_mut();
     let foe = foes(world, 2, 200);
     let hero = beset(world, foe, 300);
-    let mut hashes = Vec::new();
-    for number in 0..300 {
-        if restored && number == 150 {
-            let snapshot = world.clone();
-            world.clone_from(&snapshot);
-        }
+    let step = |world: &mut World, number| {
         circle(world, hero, number);
         tick(world, 1);
-        hashes.push(world.hash());
+        world.hash()
+    };
+    let mut hashes: Vec<_> = (0..150).map(|n| step(world, n)).collect();
+    let snapshot = rewind.then(|| (world.clone(), world.hash()));
+    hashes.extend((150..300).map(|n| step(world, n)));
+    if let Some((snapshot, saved)) = snapshot {
+        assert_ne!(world.hash(), saved);
+        world.clone_from(&snapshot);
+        assert_eq!(world.hash(), saved);
+        for (number, &expected) in (150..).zip(&hashes[150..]) {
+            assert_eq!(step(world, number), expected, "restored tick {number}");
+        }
     }
     let collected = world
         .get::<Collector2D>(hero)
@@ -634,9 +658,7 @@ fn hashes(restored: bool) -> Vec<crate::ecs::WorldHash> {
 
 #[test]
 fn a_seeded_horde_steps_alike_twice_and_through_a_snapshot() {
-    let first = hashes(false);
-    assert_eq!(first, hashes(false));
-    assert_eq!(first, hashes(true));
+    assert_eq!(hashes(false), hashes(true));
 }
 
 #[test]

@@ -68,17 +68,23 @@ fn drains_short_of_fluid_share_what_there_is() {
     let mut world = World::default();
     let pump = pipe(&mut world, 0.0, 0.0, 10);
     pipe(&mut world, 1.0, 0.0, -15);
-    pipe(&mut world, 2.0, 0.0, -25);
+    let drain = pipe(&mut world, 2.0, 0.0, -25);
     step_networks(&mut world);
     let drained = network::<Pipe>(&world, pump);
     assert_eq!(drained.contents, 0);
     assert_eq!(drained.satisfied, 0.25, "10 of 40");
-    // A drain turned off changes the sums without a rebuild.
+    // Raising the pump's flow and turning off a drain change the sums without a rebuild.
+    let work_before = work::<Pipe>(&world);
     let before = world.get::<Pipe>(pump).expect("a pipe").network;
     world.get_mut::<Pipe>(pump).expect("a pipe").flow = 50;
     step_networks(&mut world);
     assert_eq!(world.get::<Pipe>(pump).expect("a pipe").network, before);
     assert_eq!(network::<Pipe>(&world, pump).contents, 10);
+    world.get_mut::<Pipe>(drain).expect("a pipe").flow = 0;
+    step_networks(&mut world);
+    assert_eq!(network::<Pipe>(&world, pump).contents, 45);
+    assert_eq!(world.get::<Pipe>(pump).expect("a pipe").network, before);
+    assert_eq!(work::<Pipe>(&world), work_before);
 }
 
 #[test]
@@ -967,6 +973,8 @@ fn splitting_a_small_branch_floods_only_the_branch() {
     for (offset, &e) in entities[501..503].iter().enumerate() {
         place_pipe(&mut world, e, 26.0 + offset as f32, 10.0);
     }
+    let tail = entities[502];
+    world.get_mut::<Pipe>(tail).expect("a pipe").capacity = 400;
     step_networks(&mut world);
     assert_eq!(count::<PipeNetwork>(&world), 1);
     let net = world
@@ -988,6 +996,10 @@ fn splitting_a_small_branch_floods_only_the_branch() {
         [rebuilt, flooded + 2],
         "only the 2-piece tail floods"
     );
+    // The tail holds 500 of 50,500 units of capacity. The block's least ID keeps the remainder.
+    let small = network::<Pipe>(&world, tail);
+    assert_eq!((small.capacity, small.contents), (500, 122));
+    assert_eq!(network::<Pipe>(&world, entities[0]).contents, 12_345 - 122);
     assert_eq!(state::<Pipe>(&world), state::<Pipe>(&afresh));
     assert_eq!(world.hash(), afresh.hash());
 }
@@ -1025,7 +1037,7 @@ fn split_off_reclaimed_by_lesser_id_matches_afresh() {
     world
         .get_mut::<PipeNetwork>(old_net)
         .expect("there")
-        .contents = 12_345;
+        .contents = 1_123;
     step_networks(&mut world);
 
     // Split the tail off while `lesser` joins the tail and reclaims `old_net`.
@@ -1045,6 +1057,9 @@ fn split_off_reclaimed_by_lesser_id_matches_afresh() {
         Some(old_net),
         "kept-whole block gets a new network entity"
     );
+    // The tail brings 2 of the 52 surviving pipes. The new pipe brings no fluid.
+    assert_eq!(network::<Pipe>(&world, lesser).contents, 43);
+    assert_eq!(network::<Pipe>(&world, block[0]).contents, 1_080);
     assert_eq!(state::<Pipe>(&world), state::<Pipe>(&afresh));
     assert_eq!(world.hash(), afresh.hash());
 

@@ -642,6 +642,21 @@ mod tests {
         }
     }
 
+    fn spawn_target(world: &mut World, z: f64, hits: u32) -> Entity {
+        world.spawn((
+            Transform::from_xyz(0.0, 1.7, z),
+            Target {
+                points: 1,
+                hits,
+                health: hits,
+                flash: 0.0,
+                base: Vec4::ONE,
+            },
+            fixed(),
+            SphereCollider3D::default(),
+        ))
+    }
+
     /// A floor, a player 10 units from a target straight ahead, and a camera.
     fn arena() -> (Context, Entity, Entity) {
         let mut cx = Context::seeded(1);
@@ -683,18 +698,7 @@ mod tests {
                 ..CapsuleCollider3D::default()
             },
         ));
-        let target = world.spawn((
-            Transform::from_xyz(0.0, 1.7, -5.0),
-            Target {
-                points: 1,
-                hits: 3,
-                health: 3,
-                flash: 0.0,
-                base: Vec4::ONE,
-            },
-            fixed(),
-            SphereCollider3D::default(),
-        ));
+        let target = spawn_target(world, -5.0, 3);
         let camera = Camera {
             projection: Projection::Perspective {
                 fov: 1.2,
@@ -720,15 +724,12 @@ mod tests {
         }
     }
 
-    /// What `queue` holds for the next tick, left there.
-    fn queued(queue: &Queue<Command>) -> Vec<Command> {
-        let mut taken = queue.queued();
-        taken.receive();
-        let queued: Vec<Command> = taken.drain().collect();
-        for command in &queued {
-            queue.push(command.clone());
+    /// Fires once per tick.
+    fn shoot(game: &Game, ticks: &mut Ticks, cx: &mut Context, shots: u32) {
+        for _ in 0..shots {
+            game.commands.push(Command::Fire);
+            run(ticks, cx, 1);
         }
-        queued
     }
 
     /// Presses or lets go of `key`, as the window would.
@@ -807,13 +808,13 @@ mod tests {
         let _ = game.event(&mut cx, &click);
         game.update(&mut cx, std::time::Duration::from_millis(16));
         assert!(cx.cursor_grabbed());
-        assert_eq!(queued(&game.commands), []);
+        assert_eq!(game.commands.with_pending(std::mem::take), []);
         let _ = game.event(&mut cx, &click);
         let _ = game.event(&mut cx, &motion);
         let _ = game.event(&mut cx, &motion);
         let by = Vec2::new(20.0, 0.0);
         assert_eq!(
-            queued(&game.commands),
+            game.commands.with_pending(std::mem::take),
             [Command::Fire, Command::Look { by }]
         );
         key(&mut game, &mut cx, Key::Escape, true);
@@ -824,6 +825,7 @@ mod tests {
     #[test]
     fn three_shots_sink_the_target_they_hit_and_only_that() {
         let (mut cx, player, target) = arena();
+        let behind = spawn_target(cx.world_mut(), -10.0, 1);
         let mut game = Game::new();
         let mut ticks = game.ticks().expect("it ticks");
         run(&mut ticks, &mut cx, 10);
@@ -831,23 +833,30 @@ mod tests {
         // A shot aimed away from the target hits nothing.
         let by = Vec2::new(400.0, 0.0);
         game.commands.push(Command::Look { by });
-        game.commands.push(Command::Fire);
-        run(&mut ticks, &mut cx, 1);
-        assert!(cx.world().contains(target));
+        shoot(&game, &mut ticks, &mut cx, 1);
+        let shooter = cx.world().get::<Player>(player).expect("a player");
+        assert!(shooter.running);
+        assert_eq!((shooter.shots, shooter.hits, sparks(&cx)), (1, 0, 0));
         let by = Vec2::new(-400.0, 0.0);
         game.commands.push(Command::Look { by });
         // It takes three hits, each throwing sparks.
         for hit in 1..=3 {
-            game.commands.push(Command::Fire);
-            run(&mut ticks, &mut cx, 1);
+            shoot(&game, &mut ticks, &mut cx, 1);
             let at = cx.world().get::<Transform>(target).expect("placed");
             assert_eq!(at.translation.y < 0.0, hit == 3);
             assert_eq!(sparks(&cx), hit);
         }
+        // Only now can the next shot reach the target behind it and end the round.
+        assert_eq!(
+            cx.world().get::<Target>(behind).expect("a target").health,
+            1
+        );
+        assert!(cx.world().get::<Player>(player).expect("a player").running);
+        shoot(&game, &mut ticks, &mut cx, 1);
         let shooter = cx.world().get::<Player>(player).expect("a player");
-        assert_eq!((shooter.shots, shooter.hits), (4, 3));
-        // That was the last target, so the round is done and its time is the best.
+        assert_eq!((shooter.shots, shooter.hits), (5, 4));
         assert!(shooter.finished && !shooter.running && shooter.best > 0.0);
+        assert_eq!(shooter.best, shooter.clock);
         // The sparks burn out and go.
         run(&mut ticks, &mut cx, 70);
         assert_eq!(sparks(&cx), 0);
@@ -865,13 +874,7 @@ mod tests {
         let mut game = Game::new();
         let mut ticks = game.ticks().expect("it ticks");
         run(&mut ticks, &mut cx, 10);
-        let fire = |game: &Game, ticks: &mut Ticks, cx: &mut Context, shots: u32| {
-            for _ in 0..shots {
-                game.commands.push(Command::Fire);
-                run(ticks, cx, 1);
-            }
-        };
-        fire(&game, &mut ticks, &mut cx, 3);
+        shoot(&game, &mut ticks, &mut cx, 3);
         let best = cx.world().get::<Player>(player).expect("a player").best;
         tap(&mut game, &mut cx, Key::KeyN);
         run(&mut ticks, &mut cx, 1);
@@ -886,7 +889,7 @@ mod tests {
         let shooter = cx.world().get::<Player>(player).expect("a player");
         assert!(!shooter.finished && shooter.clock == 0.0 && shooter.ammo == 12);
         // Five hits a tick apart take longer than three: the best stays.
-        fire(&game, &mut ticks, &mut cx, 5);
+        shoot(&game, &mut ticks, &mut cx, 5);
         let shooter = cx.world().get::<Player>(player).expect("a player");
         assert!(
             shooter.finished && shooter.clock > best,
@@ -916,16 +919,21 @@ mod tests {
             .get_mut::<Player>(player)
             .expect("a player")
             .ammo = 0;
-        game.commands.push(Command::Fire);
-        run(&mut ticks, &mut cx, 1);
+        shoot(&game, &mut ticks, &mut cx, 1);
         let empty = shooter(&cx);
         assert!(empty.reload > 0.0 && empty.shots == 0 && !empty.running);
         let second = (1.0 / Tick::SECONDS).ceil() as u64;
         run(&mut ticks, &mut cx, second);
         assert_eq!((shooter(&cx).reload, shooter(&cx).ammo), (0.0, 12));
-        game.commands.push(Command::Fire);
-        run(&mut ticks, &mut cx, 1);
+        shoot(&game, &mut ticks, &mut cx, 1);
         assert_eq!((shooter(&cx).shots, shooter(&cx).ammo), (1, 11));
+        // A manual reload blocks firing even with rounds left in the magazine.
+        tap(&mut game, &mut cx, Key::KeyR);
+        run(&mut ticks, &mut cx, 1);
+        shoot(&game, &mut ticks, &mut cx, 1);
+        let loading = shooter(&cx);
+        assert!(loading.reload > 0.0);
+        assert_eq!((loading.shots, loading.ammo), (1, 11));
     }
 
     #[test]

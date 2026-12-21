@@ -30,17 +30,6 @@ fn run(cx: &mut Context, game: &mut Ticks, count: u64) {
     }
 }
 
-/// What `queue` holds for the next tick, left there.
-fn queued(queue: &Queue<Command>) -> Vec<Command> {
-    let mut taken = queue.queued();
-    taken.receive();
-    let queued: Vec<Command> = taken.drain().collect();
-    for command in &queued {
-        queue.push(command.clone());
-    }
-    queued
-}
-
 /// Presses or lets go of `key`, as the window would.
 fn key(cx: &mut Context, game: &mut Game, key: Key, pressed: bool) {
     let event = Event::Key {
@@ -96,13 +85,19 @@ fn a_dodge_rolls_and_waits_out_its_cooldown() {
         .expect("one")
         .velocity;
     assert!((velocity.x - rolling.roll_speed).abs() < 1e-4, "{velocity}");
-    // Past the roll but inside the cooldown, a dodge is dropped, not kept for later.
+    // A dodge on the last tick of the cooldown must not start a roll when it expires.
     let count = |seconds: f32| (seconds / Tick::SECONDS).ceil() as u64;
-    run(&mut cx, &mut ticks, count(rolling.roll_time));
-    tap(&mut cx, &mut game, Key::ControlLeft);
-    run(&mut cx, &mut ticks, 1);
+    let duration = count(rolling.roll_time);
+    let cooldown = count(rolling.roll_cooldown);
+    run(&mut cx, &mut ticks, duration);
     assert_eq!(rolled(&cx).rolling, 0.0);
-    run(&mut cx, &mut ticks, count(rolling.roll_cooldown));
+    run(&mut cx, &mut ticks, cooldown - duration - 2);
+    tap(&mut cx, &mut game, Key::ControlLeft);
+    for _ in 0..2 {
+        run(&mut cx, &mut ticks, 1);
+        assert_eq!(rolled(&cx).rolling, 0.0);
+    }
+    assert_eq!(rolled(&cx).cooldown, 0.0);
     tap(&mut cx, &mut game, Key::ControlLeft);
     run(&mut cx, &mut ticks, 1);
     assert!(rolled(&cx).rolling > 0.0);
@@ -153,6 +148,8 @@ fn a_shot_removes_the_target_it_hits() {
         },
     );
     run(&mut cx, &mut ticks, 2);
+    let (_, _, forward) = view(cx.world()).expect("a camera");
+    assert!(forward.y > 0.0, "looking up: {forward}");
     apply(cx.world_mut(), &Command::Fire);
     assert_eq!(targets(cx.world()), 5);
     // Aim at the red target from where the camera is, as the rig turns toward it.
@@ -189,11 +186,10 @@ fn a_shot_removes_the_target_it_hits() {
         cx.world().query::<&Score>().next().expect("a score").hits,
         1
     );
-    run(
-        &mut cx,
-        &mut ticks,
-        (TOPPLE / Tick::SECONDS).ceil() as u64 + 2,
-    );
+    let tumble = (TOPPLE / Tick::SECONDS).ceil() as u64;
+    run(&mut cx, &mut ticks, tumble - 1);
+    assert!(cx.world().contains(aimed));
+    run(&mut cx, &mut ticks, 1);
     assert!(!cx.world().contains(aimed));
     assert_eq!(targets(cx.world()), 4);
     let score = *cx.world().query::<&Score>().next().expect("a score");
@@ -201,10 +197,10 @@ fn a_shot_removes_the_target_it_hits() {
     assert_eq!(score.points, 3);
 }
 
-/// A click in the view grabs the cursor and fires nothing; Escape lets it go.
+/// A click grabs the cursor without firing. Escape releases the cursor and cancels aim.
 #[test]
 fn a_click_grabs_the_cursor_and_escape_lets_go() {
-    let (mut cx, mut game, _) = loaded();
+    let (mut cx, mut game, mut ticks) = loaded();
     let click = Event::MouseButton {
         button: MouseButton::Left,
         pressed: true,
@@ -212,17 +208,25 @@ fn a_click_grabs_the_cursor_and_escape_lets_go() {
     let _ = game.event(&mut cx, &click);
     game.update(&mut cx, Duration::from_millis(16));
     assert!(cx.cursor_grabbed());
-    assert_eq!(queued(&game.commands), []);
+    assert_eq!(game.commands.with_pending(std::mem::take), []);
     let _ = game.event(&mut cx, &click);
-    assert_eq!(queued(&game.commands), [Command::Fire]);
-    let escape = Event::Key {
-        key: Key::Escape,
+    assert_eq!(game.commands.with_pending(std::mem::take), [Command::Fire]);
+    let aim = Event::MouseButton {
+        button: MouseButton::Right,
         pressed: true,
-        repeat: false,
     };
-    let _ = game.event(&mut cx, &escape);
+    let distance = |cx: &Context| {
+        let (_, eye, _) = view(cx.world()).expect("a camera");
+        (eye - player(cx.world()).1).length()
+    };
+    let _ = game.event(&mut cx, &aim);
+    run(&mut cx, &mut ticks, 32);
+    assert!(distance(&cx) < 3.0, "aim zooms in");
+    key(&mut cx, &mut game, Key::Escape, true);
     game.update(&mut cx, Duration::from_millis(16));
     assert!(!cx.cursor_grabbed());
+    run(&mut cx, &mut ticks, 32);
+    assert!(distance(&cx) > 7.0, "Escape zooms back out");
 }
 
 /// The camera sits behind the player's shoulder, turned by its look, and a wall between them pulls
@@ -240,6 +244,7 @@ fn the_camera_sits_behind_the_shoulder_and_walls_pull_it_in() {
         "{forward}"
     );
     let behind = eye - at;
+    assert!((behind.x - 1.9).abs() < 0.01, "{behind}");
     assert!((behind.length() - 7.8).abs() < 0.5, "{behind}");
     // A wall a unit behind the player, across the camera's way.
     let wall = Transform::from_translation(at + DVec3::new(0.0, 0.7, 1.5))

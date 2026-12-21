@@ -4809,27 +4809,24 @@ mod imp {
             remote.types = crate::Context::seeded(0).world().types().clone();
             let a = id(1);
 
-            let base_json = |prefab: &str, x: f64| {
+            let translation = |entity| (entity, "Transform".to_owned(), "translation".to_owned());
+            let base_json = |a: EntityId, prefab: &str, x: f64| {
                 format!(
                     r#"{{"name":null,"parent":null,"children":[],"components":{{"Transform":{{"translation":[{x},2,3],"rotation":[0,0,0,1],"scale":[1,1,1]}}}},"instance":{{"root":"{a}","prefab":"{prefab}","link":"{prefab}","overrides":{{}},"added":[]}}}}"#
                 )
             };
-            remote.entity(a, Ok(base_json("p.prefab", 1.0)), Some(a));
+            remote.entity(a, Ok(base_json(a, "p.prefab", 1.0)), Some(a));
             assert_eq!(
-                remote
-                    .prefab_baselines
-                    .get(&(a, "Transform".to_owned(), "translation".to_owned())),
+                remote.prefab_baselines.get(&translation(a)),
                 Some(&Value::DVec3(DVec3::new(1.0, 2.0, 3.0)))
             );
 
             // Probe revision bump invalidates cached baselines; fresh read refreshes them.
             remote.probed(probe_json(1, 0, 2, false));
             assert!(remote.prefab_baselines.is_empty());
-            remote.entity(a, Ok(base_json("p.prefab", 10.0)), Some(a));
+            remote.entity(a, Ok(base_json(a, "p.prefab", 10.0)), Some(a));
             assert_eq!(
-                remote
-                    .prefab_baselines
-                    .get(&(a, "Transform".to_owned(), "translation".to_owned())),
+                remote.prefab_baselines.get(&translation(a)),
                 Some(&Value::DVec3(DVec3::new(10.0, 2.0, 3.0)))
             );
 
@@ -4842,22 +4839,19 @@ mod imp {
             assert!(remote.prefab_baselines.is_empty());
 
             // Relinking entity `a` to another prefab replaces its old baselines cleanly.
-            remote.entity(a, Ok(base_json("p.prefab", 10.0)), Some(a));
+            remote.entity(a, Ok(base_json(a, "p.prefab", 10.0)), Some(a));
+            assert!(remote.prefab_baselines.contains_key(&translation(a)));
             let relinked_overridden = format!(
                 r#"{{"name":null,"parent":null,"children":[],"components":{{"Transform":{{"translation":[50,2,3],"rotation":[0,0,0,1],"scale":[1,1,1]}}}},"instance":{{"root":"{a}","prefab":"q.prefab","link":"q.prefab","overrides":{{"Transform":["translation"]}},"added":[]}}}}"#
             );
             remote.entity(a, Ok(relinked_overridden), Some(a));
             assert!(
-                !remote.prefab_baselines.contains_key(&(
-                    a,
-                    "Transform".to_owned(),
-                    "translation".to_owned()
-                )),
+                !remote.prefab_baselines.contains_key(&translation(a)),
                 "old prefab's baseline cleared on relink"
             );
 
             // `OPS_SCENE_CHANGED` invalidates cached baselines.
-            remote.entity(a, Ok(base_json("q.prefab", 20.0)), Some(a));
+            remote.entity(a, Ok(base_json(a, "q.prefab", 20.0)), Some(a));
             assert!(!remote.prefab_baselines.is_empty());
             remote.answer(
                 Ask::Step {
@@ -4874,19 +4868,22 @@ mod imp {
             assert!(remote.prefab_baselines.is_empty());
 
             // Unlinking removes that entity's baselines.
-            remote.entity(a, Ok(base_json("q.prefab", 20.0)), Some(a));
+            remote.entity(a, Ok(base_json(a, "q.prefab", 20.0)), Some(a));
+            assert!(remote.prefab_baselines.contains_key(&translation(a)));
             let unlinked = r#"{"name":null,"parent":null,"children":[],"components":{"Transform":{"translation":[20,2,3],"rotation":[0,0,0,1],"scale":[1,1,1]}}}"#;
             remote.entity(a, Ok(unlinked.to_owned()), Some(a));
             assert!(remote.prefab_baselines.is_empty());
 
-            // Cache size stays bounded when visiting more entities than the cap.
-            for i in 1..=(PREFAB_BASELINE_ENTITIES_CAP as u64 + 16) {
+            // Refresh the first entity so the second is evicted when the cache overflows.
+            let cap = PREFAB_BASELINE_ENTITIES_CAP as u64;
+            for i in (1..=cap).chain([1, cap + 1]) {
                 let ent = id(i);
-                let json = format!(
-                    r#"{{"name":null,"parent":null,"children":[],"components":{{"Transform":{{"translation":[{i},0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}}}},"instance":{{"root":"{ent}","prefab":"p.prefab","link":"p.prefab","overrides":{{}},"added":[]}}}}"#
-                );
-                remote.entity(ent, Ok(json), Some(ent));
+                remote.entity(ent, Ok(base_json(ent, "p.prefab", 1.0)), Some(ent));
             }
+            let cached = |i| remote.prefab_baselines.contains_key(&translation(id(i)));
+            assert!(cached(1), "refreshed");
+            assert!(!cached(2), "least recently used");
+            assert!(cached(cap + 1), "newest");
             assert!(remote.prefab_baseline_order.len() <= PREFAB_BASELINE_ENTITIES_CAP);
             assert!(remote.prefab_baselines.len() <= PREFAB_BASELINES_CAP);
         }
