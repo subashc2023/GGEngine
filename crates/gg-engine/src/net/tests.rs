@@ -7654,13 +7654,22 @@ fn pre_hello_flood_logs_stay_within_the_refusal_bucket() {
 fn a_refused_peer_sending_trailing_bytes_reads_its_refusal_then_resets() {
     use std::io::BufReader;
 
-    let _real_time = crate::testing::real_time();
+    // The two-second limit includes the time the reader and writer wait to run.
+    // No other real-time test should compete with them during the drain.
+    let _alone = crate::testing::alone();
+    // Send each probe byte promptly, as Link does, even with a previous write unacknowledged.
+    let probes = |stream: &TcpStream| {
+        stream
+            .set_nodelay(true)
+            .expect("send probes without batching")
+    };
     let trailing = format!("at 127.0.0.1:9999 127.0.0.1:9999\n{}\n", "z".repeat(4096));
 
     // 1. Lockstep host.
     {
         let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
         let (mut joiner, keys) = keyed_stranger(&mut host);
+        probes(&joiner);
         let mut sealer = Sealer::new(Arc::clone(&keys));
         let net = host.net();
         let said = hello(
@@ -7707,6 +7716,7 @@ fn a_refused_peer_sending_trailing_bytes_reads_its_refusal_then_resets() {
         let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
         let address = server.listening.expect("listening");
         let mut stream = TcpStream::connect(address).expect("connected");
+        probes(&stream);
         let end = super::secure::End::Makes(&TESTED.code());
         let keys = Arc::new(super::secure::handshake(&mut stream, end).expect("a handshake"));
         let mut sealer = Sealer::new(Arc::clone(&keys));
