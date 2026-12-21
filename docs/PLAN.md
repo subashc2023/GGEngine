@@ -268,6 +268,8 @@ Each phase's milestones, and what each deferred, are in git history.
   small game sources and embedded inputs even when saves preserve timestamps.
 - **Collaborative restarts** (2026-12-21). Rebuilds wait for every peer's final snapshot.
   Local restarts keep compatible undo and redo entries and protect other authors' edits.
+- **Coding agents** (2026-12-21). Claude Code, Pi, Codex and Antigravity share the engine's
+  skills, subagents and MCP tools in the workspace and in games made by `gg new`.
 - **Live editing and checks** (2026-12-21). Edits keep entity IDs across worlds and refused batches
   leave the world intact. Checks verify the binary and its log. Pixels and presses verify their view.
 
@@ -328,7 +330,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| A coding agent built into the editor: the agent is Claude Code, through the user's subscription | One built in serves the user better |
+| A coding agent built into the editor | One built in serves the user better |
 | Results as data: `gg build` and `gg test`, codes on dependencies' warnings, an error's entity and scene line as fields | An agent needs them unparsed |
 | MCP resources, prompts, progress and roots; tools for `hello`, `view`, `patch`, `note`, `quit`; `--grant` listing granted tools alone | An agent needs one |
 | Tokens for clients without the session file, grants narrower or kept to one scene, the project in `hello` | A client on another machine, or kept to less |

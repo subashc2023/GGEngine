@@ -80,10 +80,12 @@ cargo gg ship shards                        # a shipping build in target/ship/sh
 
 To change a running game with an agent, run it under `cargo gg run`, then ask the agent. It edits
 the code and uses `target/debug/gg`, which `cargo gg run` built, to see the result. `cargo gg`
-would wait on the build's lock while the game rebuilds. For MCP, [.mcp.json](.mcp.json) registers
-`gg mcp` with agents that read it, as Claude Code does. [.pi](.pi) gives Pi the same tools and the
-skills, once you trust the project in it. Elsewhere, register the same command, such as
-`claude mcp add gg -- target/debug/gg mcp`.
+would wait on the build's lock while the game rebuilds.
+
+Open the project root in Claude Code, Pi, Codex or Antigravity. Each has a project configuration
+for `gg mcp` and shares the [skills and subagents](AGENTS.md#running-games-debugging-sound-and-art).
+Build the server with `cargo build -p gg` before connecting. Approve the project and server when
+your client prompts. Standalone games made by `gg new` use the installed `gg` instead.
 
 ## Layout
 

@@ -13,8 +13,8 @@ A change to the design updates this file in the same commit.
 
 - **v0.1: change a running game by asking.** The running game picks up each change with its state
   intact.
-  - The user tells a coding agent what to change. The agent is Claude Code, on the user's own
-    subscription.
+  - The user tells their coding agent what to change. Claude Code, Pi, Codex and Antigravity
+    share the [skills and subagents](AGENTS.md#running-games-debugging-sound-and-art).
   - The agent edits the game's code or works through the [tool API](#agents-and-tools).
 - **People and agents build together.** Many people and agents work on one project at once.
   - Project state is text that diffs and merges.

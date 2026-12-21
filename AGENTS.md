@@ -118,22 +118,23 @@ without `dev` use the package's.
 
 ### Running games, debugging, sound and art
 
-Four skills hold how to work on a game, in [.claude/skills](.claude/skills). Claude Code loads one
-as its task needs it, and so does Pi once it trusts the project. Another agent reads its `SKILL.md`
-before that task.
+Claude Code, Pi, Codex and Antigravity share the skills in [.agents/skills](.agents/skills).
+Read the relevant `SKILL.md` before each task if your client hasn't loaded it.
 
 | Skill | Read it before |
 |---|---|
-| [gg-live](.claude/skills/gg-live/SKILL.md) | Running a game under `cargo gg run`, editing it as it runs, or calling `gg` or the gg MCP tools on it |
-| [gg-debug](.claude/skills/gg-debug/SKILL.md) | Reading logs, measuring frames and memory, overlays, captures and view modes, replays |
-| [gg-sound](.claude/skills/gg-sound/SKILL.md) | Making or checking sounds and music, which an agent can't hear |
-| [gg-art](.claude/skills/gg-art/SKILL.md) | Making models, sprites and sheets with `gg art`: headless Blenders and Craft apps |
+| [gg-live](.agents/skills/gg-live/SKILL.md) | Running a game, editing it as it runs, or calling `gg` or the gg MCP tools on it |
+| [gg-debug](.agents/skills/gg-debug/SKILL.md) | Reading logs, measuring frames and memory, overlays, captures and view modes, replays |
+| [gg-sound](.agents/skills/gg-sound/SKILL.md) | Making or checking sounds and music, which an agent can't hear |
+| [gg-art](.agents/skills/gg-art/SKILL.md) | Making models, sprites and sheets with `gg art` in headless Blenders and Craft apps |
 
-Two subagents in [.claude/agents](.claude/agents) look so that images never fill the main
-context, and answer in words: [gg-looker](.claude/agents/gg-looker.md) captures a running game and
-reads its pixels without editing it, and [gg-artist](.claude/agents/gg-artist.md) makes and checks
-art with `gg art`. `gg new` copies the skills, the subagents and Pi's config, [.pi](.pi), into each
-game it makes outside the workspace.
+Two subagents report in words so images stay out of the main context.
+[gg-looker](.agents/agents/gg-looker.md) inspects a running game without editing it.
+[gg-artist](.agents/agents/gg-artist.md) makes and checks art with `gg art`.
+
+Pi's subagent extension needs `agentScope: "project"` or `"both"`. Without the extension, run
+`pi --no-session -p --append-system-prompt .pi/agents/gg-looker.md "QUESTION"` from the project root.
+Use `gg-artist.md` for art.
 
 ## Gates
 
@@ -275,7 +276,10 @@ Each check runs at the earliest stage that can catch its failure, because later 
   beside it.
 - This file loads into every agent session; `CLAUDE.md` only imports it. A rule for one crate goes
   in that crate's `AGENTS.md`, beside a `CLAUDE.md` that imports it. A workflow only some tasks
-  need goes in a skill, `.claude/skills/<name>/SKILL.md`, which this file's table lists.
+  need goes in `.agents/skills/<name>/SKILL.md`. List it in this file's table.
+- Edit subagents in `.agents/agents`. [gg new](tools/gg/src/new/agents.rs) makes each client's
+  entries for the engine and standalone games. After changing discovery metadata, refresh them
+  with `GG_UPDATE_REFERENCES=1 cargo test -p gg --bin gg agent_entries`.
 - No session logs, ADR files or agent notes in the repo. A lesson that holds only on one machine
   goes in the agent's own memory.
 

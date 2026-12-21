@@ -4,6 +4,8 @@
 //! root manifest's members ([`joined`]). Elsewhere it's a workspace of its own at `<NAME>`. That
 //! workspace builds against the `--engine` and has copies of the engine's settings.
 
+mod agents;
+
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::Write as _;
@@ -514,20 +516,10 @@ gg-ui's root has the rest: every kind, property and style.
 ## Working on the running game
 
 Run the game under `gg run`, in the background. It serves the tool API and applies each edit as
-it's saved. Four skills in `.claude/skills`, copies of the engine's, say how to work on it. Claude
-Code loads one as its task needs it, and so does Pi once it trusts the project. Another agent reads
-its `SKILL.md` before that task.
+it's saved. Open the project root in your agent to load its configuration for the installed `gg mcp`
+server. Use `gg` in a shell if the server is unavailable.
 
-| Skill | Read it before |
-|---|---|
-| `gg-live` | Running the game, editing it as it runs, or calling `gg` or the gg MCP tools on it |
-| `gg-debug` | Reading logs, measuring frames and memory, overlays, captures and view modes, replays |
-| `gg-sound` | Making or checking sounds and music, which an agent can't hear |
-| `gg-art` | Making models, sprites and sheets with `gg art`: headless Blenders and Craft apps |
-
-Two subagents in `.claude/agents` look so that images never fill the main context, and answer in
-words: `gg-looker` captures the running game and reads its pixels without editing it, and
-`gg-artist` makes and checks art with `gg art`.
+{workflows}
 
 ## `gg`
 
@@ -587,48 +579,6 @@ const ENGINE_ATTRIBUTES: &str = include_str!("../../../.gitattributes");
 const ENGINE_IGNORE: &str = include_str!("../../../.gitignore");
 const ENGINE_CLAUDE: &str = include_str!("../../../CLAUDE.md");
 const ENGINE_LOCK: &str = include_str!("../../../Cargo.lock");
-const ENGINE_PI_SETTINGS: &str = include_str!("../../../.pi/settings.json");
-/// Pi's `gg mcp`, which runs the workspace's own `gg`; a game's runs the installed one.
-const ENGINE_PI_MCP: &str = include_str!("../../../.pi/mcp.json");
-/// The engine's skills and subagents, which a game outside its workspace gets copies of.
-const ENGINE_SKILLS: [(&str, &str); 6] = [
-    (
-        ".claude/skills/gg-live/SKILL.md",
-        include_str!("../../../.claude/skills/gg-live/SKILL.md"),
-    ),
-    (
-        ".claude/skills/gg-debug/SKILL.md",
-        include_str!("../../../.claude/skills/gg-debug/SKILL.md"),
-    ),
-    (
-        ".claude/skills/gg-sound/SKILL.md",
-        include_str!("../../../.claude/skills/gg-sound/SKILL.md"),
-    ),
-    (
-        ".claude/skills/gg-art/SKILL.md",
-        include_str!("../../../.claude/skills/gg-art/SKILL.md"),
-    ),
-    (
-        ".claude/agents/gg-looker.md",
-        include_str!("../../../.claude/agents/gg-looker.md"),
-    ),
-    (
-        ".claude/agents/gg-artist.md",
-        include_str!("../../../.claude/agents/gg-artist.md"),
-    ),
-];
-
-/// The `.mcp.json` of a game outside the engine's workspace: the installed `gg mcp`.
-const MCP: &str = r#"{
-  "mcpServers": {
-    "gg": {
-      "command": "gg",
-      "args": ["mcp"]
-    }
-  }
-}
-"#;
-
 /// The project of new game `name`.
 pub(crate) fn project(name: &str) -> Project {
     Project {
@@ -953,12 +903,10 @@ fn files(name: &str) -> Vec<(&'static str, String)> {
 ///   workspace;
 /// - `Cargo.lock`, so the crates resolve as the engine's tests ran them;
 /// - `.gitignore` and CLAUDE.md, which imports the game's AGENTS.md;
-/// - the skills in `.claude/skills` and the subagents in `.claude/agents`.
+/// - the skills, subagents and MCP settings for the installed `gg`.
 ///
 /// Its manifest names no license, because the game's is its own to choose; `gg ship` asks for one.
-/// It also has `.mcp.json`, which registers the installed `gg mcp`, and `.pi`, which gives Pi the
-/// same tools and the skills.
-fn files_outside(name: &str, source: &Source) -> Vec<(&'static str, String)> {
+fn files_outside(name: &str, source: &Source) -> Vec<(String, String)> {
     let workspace =
         (WORKSPACE.replace("{engine}", &source.dependencies)).replace("{patch}", &source.patch);
     let mut files: Vec<(&str, String)> = (files(name).into_iter())
@@ -967,7 +915,8 @@ fn files_outside(name: &str, source: &Source) -> Vec<(&'static str, String)> {
             _ => (file, text),
         })
         .collect();
-    let agents = (AGENTS.replace("{name}", name))
+    let agents = (AGENTS.replace("{workflows}", agents::workflows()))
+        .replace("{name}", name)
         .replace("{engine}", &source.engine)
         .replace("{docs}", &source.docs)
         .replace("{install}", &source.install);
@@ -981,15 +930,12 @@ fn files_outside(name: &str, source: &Source) -> Vec<(&'static str, String)> {
         (".gitignore", ENGINE_IGNORE.to_owned()),
         ("AGENTS.md", agents),
         ("CLAUDE.md", ENGINE_CLAUDE.to_owned()),
-        (".mcp.json", MCP.to_owned()),
-        (
-            ".pi/mcp.json",
-            ENGINE_PI_MCP.replace("target/debug/gg", "gg"),
-        ),
-        (".pi/settings.json", ENGINE_PI_SETTINGS.to_owned()),
     ]);
-    files.extend(ENGINE_SKILLS.map(|(file, text)| (file, text.to_owned())));
     files
+        .into_iter()
+        .map(|(path, text)| (path.to_owned(), text))
+        .chain(agents::files())
+        .collect()
 }
 
 /// Game `name`'s manifest, with `license`, a line or nothing.
@@ -1029,7 +975,7 @@ pub(crate) fn toml_string(text: &str) -> String {
 ///
 /// Fails with `gg.new` if `dir` is there, and then writes nothing. Also fails with `gg.new` if a
 /// file can't be written, and then keeps the files already written.
-fn write_files(dir: &Path, files: &[(&str, String)]) -> Result<Vec<PathBuf>, Failure> {
+fn write_files(dir: &Path, files: &[(impl AsRef<str>, String)]) -> Result<Vec<PathBuf>, Failure> {
     let failed = |message: String| Failure::new(codes::GG_NEW, message);
     if dir.exists() {
         return Err(failed(format!("{} is there already", dir.display())));
@@ -1037,6 +983,7 @@ fn write_files(dir: &Path, files: &[(&str, String)]) -> Result<Vec<PathBuf>, Fai
     let mut written = Vec::new();
     for (file, text) in files {
         let path = file
+            .as_ref()
             .split('/')
             .fold(dir.to_owned(), |path, part| path.join(part));
         let wrote = fs::create_dir_all(path.parent().unwrap_or(dir))
@@ -1219,9 +1166,6 @@ mod tests {
             ".gitignore",
             "AGENTS.md",
             "CLAUDE.md",
-            ".mcp.json",
-            ".pi/mcp.json",
-            ".pi/settings.json",
         ];
         let [
             manifest,
@@ -1234,15 +1178,18 @@ mod tests {
             ignore,
             agents,
             claude,
-            mcp,
-            pi_mcp,
-            pi_settings,
         ] = files.map(read);
-        let skills = ENGINE_SKILLS.map(|(file, _)| read(file));
+        let integration = agents::files();
+        for (path, text) in &integration {
+            assert_eq!(&read(path), text, "{path}");
+        }
         let project = Project::read(&dir);
         let _ = fs::remove_dir_all(&here);
         let engine = |file: &str| fs::read_to_string(root().join(file)).expect("the engine's");
-        assert_eq!(written.expect("an engine").expect("written").len(), 29);
+        assert_eq!(
+            written.expect("an engine").expect("written").len(),
+            20 + integration.len()
+        );
         assert_eq!(project, Ok(super::project("probe")));
         assert!(manifest.starts_with(WORKSPACE.split("{engine}").next().expect("a head")));
         // The game's license is its own to name.
@@ -1299,36 +1246,8 @@ mod tests {
             clippy.contains("use gg_engine::math::libm::sinf"),
             "{clippy}"
         );
-        let mcp: Value = serde_json::from_str(&mcp).expect("JSON");
-        assert_eq!(
-            mcp["mcpServers"]["gg"],
-            json!({"command": "gg", "args": ["mcp"]})
-        );
-        // Pi runs the installed `gg` too, and finds the skills beside its settings' folder.
-        let pi_mcp: Value = serde_json::from_str(&pi_mcp).expect("JSON");
-        let pi_gg = &pi_mcp["mcpServers"]["gg"];
-        assert_eq!(pi_gg["command"], "gg");
-        assert_eq!(pi_gg["args"], json!(["mcp"]));
-        let pi_settings: Value = serde_json::from_str(&pi_settings).expect("JSON");
-        assert_eq!(pi_settings["skills"], json!(["../.claude/skills"]));
         assert!(agents.starts_with("# probe\n"), "{agents}");
-        // The engine's skills and subagents, which the game's AGENTS.md names.
-        for ((file, text), copy) in ENGINE_SKILLS.into_iter().zip(skills) {
-            assert_eq!(copy, engine(file), "{file}");
-            assert_eq!(text, engine(file), "{file}");
-            let name = (file.split('/').nth(2))
-                .map(|name| name.trim_end_matches(".md"))
-                .expect("a skill's folder or a subagent's file");
-            assert!(agents.contains(&format!("`{name}`")), "{name}");
-            // Pi loads no skill whose header isn't YAML, where `: ` can't be in unquoted text.
-            let description = (text.lines())
-                .find_map(|line| line.strip_prefix("description: "))
-                .expect("a description");
-            assert!(
-                description.starts_with('"') || !description.contains(": "),
-                "{file}'s description needs quotes"
-            );
-        }
+        assert!(agents.contains(agents::workflows()), "{agents}");
         assert!(agents.contains("\ngg setup\n"), "{agents}");
         assert!(
             agents.contains("Read these in the engine's checkout, `../engine`:"),

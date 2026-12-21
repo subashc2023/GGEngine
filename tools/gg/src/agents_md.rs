@@ -29,7 +29,7 @@ fn agents_files() -> Vec<PathBuf> {
 }
 
 /// The targets of `[text](target)` links outside fenced code.
-fn links(text: &str) -> Vec<&str> {
+pub(crate) fn links(text: &str) -> Vec<&str> {
     let mut found = Vec::new();
     let mut fenced = false;
     for line in text.lines() {

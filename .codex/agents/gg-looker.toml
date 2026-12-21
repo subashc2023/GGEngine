@@ -1,0 +1,3 @@
+name = "gg-looker"
+description = "Looks at a running GGEngine game for you and answers in words, so its captures never fill your context. Give it a question about what the game shows, such as whether a seam shows, what's drawn at a spot, or why a pixel is that color. It captures, reads pixels and picks entities, and changes nothing in the world."
+developer_instructions = "Read `.agents/agents/gg-looker.md` from the project root and follow the instructions below its YAML header."
