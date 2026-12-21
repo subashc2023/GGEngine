@@ -539,6 +539,205 @@ pub(crate) fn lit_sprite_bevels_stay_steady_and_subrects_do_not_bleed() {
     shut_down(renderer);
 }
 
+/// Four abutting tiles meet at a pixel center as the camera eases past it. Their sheet puts
+/// the colors in a different order. The pixel takes equal shares of all four at the crossing.
+pub(crate) fn a_settling_camera_filters_shared_tile_edges() {
+    let mut renderer = renderer(64, 64);
+    let mut stores = Stores::default();
+    let colors = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255; 4],
+    ];
+    let row: Vec<u8> = colors.iter().flat_map(|c| c.repeat(68)).collect();
+    let sheet = stores
+        .textures
+        .add("tiles", [272, 68], row.repeat(68), Mipmaps::AlphaWeighted)
+        .expect("a sheet");
+    let mut draws = Draws::default();
+    draws.fill_tiles(5, |mut slots| {
+        for (i, cell) in [2, 0, 3, 1].into_iter().enumerate() {
+            let x = (i % 2) as f32 - 0.5;
+            let y = 0.5 - (i / 2) as f32;
+            let uv = Vec2::new((cell * 68 + 2) as f32, 2.0);
+            let sprite = Sprite {
+                texture: Some(sheet),
+                rect: [uv, uv + 64.0].map(|v| v / Vec2::new(272.0, 68.0)),
+                ..Sprite::default()
+            };
+            let at = Mat4::from_translation(Vec3::new(x, y, 0.0));
+            slots.set(i + usize::from(i > 0), at, &sprite, 1);
+            if i == 0 {
+                // A transparent object over the first tile must leave the join under it intact.
+                let object = Sprite {
+                    color: Vec4::ZERO,
+                    ..sprite
+                };
+                slots.set(1, at, &object, 2);
+            }
+        }
+    });
+    let viewport = filling([64; 2]);
+    settle(
+        &mut renderer,
+        &mut stores,
+        viewport,
+        Viewpoint::default(),
+        &draws,
+    );
+    for scale in [1.0, 0.5] {
+        let frames = [-0.01, 0.01].map(|shift| {
+            let offset = (0.5 + shift) / (32.0 * scale);
+            let viewpoint = Viewpoint {
+                position: DVec3::new(-offset, offset, 0.0),
+                ..Viewpoint::default()
+            };
+            let data = RenderData {
+                render_scale: scale as f32,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            frame_pixels(&mut renderer)
+        });
+        for frame in &frames {
+            let at = |x, y| pixel_at(frame, 64, [x, y]);
+            assert_eq!(at(16, 16), colors[2], "inside the tile");
+            if scale == 1.0 {
+                for (point, expected) in [
+                    ([32, 32], [188; 3]),
+                    ([32, 16], [188, 0, 188]),
+                    ([16, 32], [188, 188, 255]),
+                ] {
+                    let got = pixel_at(frame, 64, point);
+                    assert!(
+                        (0..3).all(|i| got[i].abs_diff(expected[i]) <= 5),
+                        "{point:?}: {got:?}"
+                    );
+                }
+            }
+        }
+        let [before, after] = frames;
+        let peak = region(&before, 64, [8; 2], [48; 2])
+            .into_iter()
+            .zip(region(&after, 64, [8; 2], [48; 2]))
+            .map(|(a, b)| a.abs_diff(b))
+            .max()
+            .unwrap();
+        assert!(
+            peak <= 10,
+            "a 0.02-pixel move changed a join by {peak} at {scale}"
+        );
+    }
+    shut_down(renderer);
+}
+
+/// A sliver of an emissive tile must fade gradually as the camera settles.
+/// The neighboring pixels together keep the tile's light in the unclipped channel.
+pub(crate) fn glowing_tile_edges_fade_without_flashing() {
+    let mut renderer = renderer(64, 64);
+    let mut stores = Stores::default();
+    let mut draws = Draws::default();
+    draws.fill_tiles(2, |mut slots| {
+        let colors = [Vec4::new(2.0, 0.5, 0.0, 1.0), Vec4::W];
+        for (i, color) in colors.into_iter().enumerate() {
+            let at = Mat4::from_translation(Vec3::new(i as f32 - 0.5, 0.0, 0.0));
+            slots.set(
+                i,
+                at,
+                &Sprite {
+                    color,
+                    ..Sprite::default()
+                },
+                1,
+            );
+        }
+    });
+    let [before, after] = [-0.01, 0.01].map(|shift| {
+        let viewpoint = Viewpoint {
+            position: DVec3::new(shift / 32.0, 0.0, 0.0),
+            ..Viewpoint::default()
+        };
+        render_without_ui(
+            &mut renderer,
+            stores.data(filling([64; 2]), viewpoint, &draws),
+        );
+        let frame = frame_pixels(&mut renderer);
+        let left = pixel_at(&frame, 64, [31, 32]);
+        let right = pixel_at(&frame, 64, [32, 32]);
+        let green = decoded(left[1]) + decoded(right[1]);
+        assert!((green - 0.5).abs() < 0.02, "the pair shows {green} green");
+        right[0]
+    });
+    shut_down(renderer);
+    assert!(
+        before > 80 && before.abs_diff(after) <= 8,
+        "red flashed from {before} to {after}"
+    );
+}
+
+/// At half scale a drawn pixel spans one whole stripe pair. A one-texel pan must
+/// preserve their mean. The red cell beside them on the sheet must never enter the filter.
+pub(crate) fn minified_tiles_filter_the_drawn_pixel_inside_each_cell() {
+    let mut renderer = renderer(64, 64);
+    let mut stores = Stores::default();
+    let row: Vec<u8> = (0..136)
+        .flat_map(|x: i32| {
+            if x >= 68 {
+                [255, 0, 0, 255]
+            } else if (x - 2).clamp(0, 63) % 4 < 2 {
+                [0, 0, 0, 255]
+            } else {
+                [255; 4]
+            }
+        })
+        .collect();
+    let sheet = stores
+        .textures
+        .add("stripes", [136, 68], row.repeat(68), Mipmaps::AlphaWeighted)
+        .expect("a sheet");
+    let mut draws = Draws::default();
+    let sprite = Sprite {
+        texture: Some(sheet),
+        rect: [2.0, 66.0].map(|at| Vec2::splat(at) / Vec2::new(136.0, 68.0)),
+        ..Sprite::default()
+    };
+    draws.fill_tiles(2, |mut slots| {
+        // An object over a tile still filters its own stripes.
+        slots.set(0, Mat4::IDENTITY, &Sprite::default(), 1);
+        slots.set(1, Mat4::IDENTITY, &sprite, 2);
+    });
+    let viewport = filling([64; 2]);
+    settle(
+        &mut renderer,
+        &mut stores,
+        viewport,
+        Viewpoint::default(),
+        &draws,
+    );
+    for x in [0.0, 1.0 / 64.0, 1.0 / 32.0] {
+        let viewpoint = Viewpoint {
+            position: DVec3::new(x, 0.0, 0.0),
+            ..Viewpoint::default()
+        };
+        let data = RenderData {
+            render_scale: 0.5,
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let frame = frame_pixels(&mut renderer);
+        for x in 14..52 {
+            let [r, g, b, _] = pixel_at(&frame, 64, [x, 32]);
+            assert_eq!([r, g], [g, b], "red from the next cell at {x}");
+            if (22..42).contains(&x) {
+                assert!(r.abs_diff(188) <= 3, "stripes averaged to {r} at {x}");
+            }
+        }
+    }
+    shut_down(renderer);
+}
+
 /// Cut sprites draw opaque, writing depth, cut out below their cutoffs, and snapped sprites stand
 /// on their texels.
 ///

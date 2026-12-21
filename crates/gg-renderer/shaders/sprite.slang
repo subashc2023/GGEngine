@@ -56,8 +56,8 @@ struct Sprite {
     uint sampler;
     uint normal_map;
     uint surface_map;
-    // `LIT`, `NORMAL_MAP`, `SURFACE_MAP`, `CORNER_LIGHT`, `CUT_OUT`, `SNAP` and `UNTRACKED` in
-    // the low 16 bits; the cutoff, 0 to 1 as 0 to 65,535, in the high 16.
+    // The low byte holds the flags below. The high 16 bits hold a cut sprite's cutoff, 0 to 1 as
+    // 0 to 65,535. For TILE the high 24 bits locate its neighbors instead.
     uint flags;
 #if defined(CUT)
     // `CutParams` in src/sprite.rs adds what the frame before drew: a texture and rectangle it
@@ -80,6 +80,7 @@ static const uint CORNER_LIGHT = 8;
 static const uint CUT_OUT = 16;
 static const uint SNAP = 32;
 static const uint UNTRACKED = 64;
+static const uint TILE = 128;
 
 // The alpha below which `sprite` is cut out.
 float cutoff_of(Sprite sprite) {
@@ -424,6 +425,98 @@ struct SampledSprite {
     float4 texel;
 };
 
+#if !defined(CUT) && !defined(KEPT)
+// A pixel spanning more than two texels takes four taps within its cell. The gutters protect
+// mip 1, but deeper levels can include unrelated cells. At two texels per pixel the taps meet.
+// Average premultiplied, like the sheet's mipmaps.
+float4 tile_sample(Texture2D sheet, float2 uv, float4 inside, float2 radius, float lod) {
+    SamplerState linear = samplers[LINEAR_CLAMP];
+    if (all(radius == 0.0)) {
+        return sheet.SampleLevel(linear, clamp(uv, inside.xy, inside.zw), lod);
+    }
+    float4 sum = 0.0;
+    [ForceUnroll]
+    for (uint i = 0; i < 4; ++i) {
+        float2 direction = float2((i & 1) != 0 ? 1.0 : -1.0, (i & 2) != 0 ? 1.0 : -1.0);
+        float2 tap = uv + radius * direction;
+        float4 c = sheet.SampleLevel(linear, clamp(tap, inside.xy, inside.zw), lod);
+        sum += float4(c.rgb * c.a, c.a);
+    }
+    return float4(sum.rgb / max(sum.a, 1e-8), sum.a * 0.25);
+}
+
+// Only opaque samples of the same sheet join. The sprite covering the pixel center keeps its ID.
+float4 tile_at(Texture2D sheet, Sprite cell, float2 quad, float2 size, float2 radius, float lod) {
+    float4 inside = inside_of(cell.top_left, cell.bottom_right, size);
+    float2 uv = lerp(cell.top_left, cell.bottom_right, saturate(quad));
+    float4 color = tile_sample(sheet, uv, inside, radius, lod) * cell.color;
+    if ((cell.flags & CORNER_LIGHT) != 0) {
+        color.rgb *= cornered(cell, saturate(quad));
+    }
+    return color;
+}
+
+// At a bright step a sliver of an emissive tile can light a whole dark pixel. Ease
+// that last sliver out with a tent filter. Both filters split a centered join equally.
+float3 tile_join(float3 a, float3 b, float reach) {
+    float3 contrast = abs(a - b);
+    float bright = saturate(max(contrast.x, max(contrast.y, contrast.z)) - 1.0);
+    float box = max(reach - 0.5, 0.0);
+    float tent = 0.5 * reach * reach;
+    return lerp(a, b, lerp(box, tent, bright));
+}
+
+// Two bits per horizontal stride let a tile skip an object standing on it. push.draw bounds
+// all neighbor reads even if drawing kept only a prefix of the slots.
+float4 tile_row(Texture2D sheet, Sprite cell, uint slot, float2 quad, float2 size, float2 radius,
+                float lod, float reach) {
+    float4 color = tile_at(sheet, cell, quad, size, radius, lod);
+    bool left = quad.x < 0.5;
+    uint stride = (cell.flags >> (left ? 8 : 10)) & 3u;
+    uint other = left ? slot - stride : slot + stride;
+    if (reach > 0.0 && stride != 0 && other < push.draw) {
+        Sprite adjacent = sprite_at(other);
+        if ((adjacent.flags & TILE) != 0 && adjacent.texture == cell.texture) {
+            float2 at = float2(left ? 1.0 : 0.0, quad.y);
+            float4 side = tile_at(sheet, adjacent, at, size, radius, lod);
+            if (side.a == 1.0 && color.a == 1.0) {
+                color.rgb = tile_join(color.rgb, side.rgb, reach);
+            }
+        }
+    }
+    return color;
+}
+
+// Integrate a straight-down pixel across the actual cells it straddles. Each axis reaches at
+// most one neighboring cell. link_tiles stores the row strides in two 10-bit fields.
+float4 tile_color(Sprite cell, Varyings input, float2 pixel) {
+    Texture2D sheet = textures[NonUniformResourceIndex(texture_slot(cell.texture))];
+    float2 size = input.tex_size;
+    float2 span = pixel * abs(cell.bottom_right - cell.top_left);
+    float lod = sprite_lod(cell.top_left, cell.bottom_right, size, float2(span.x, 0.0),
+                           float2(0.0, span.y));
+    float2 radius = min(0.25 * span, 0.5 * max(span - 2.0 / size, 0.0));
+    float2 quad = input.quad;
+    float2 reach = saturate(1.0 - min(quad, 1.0 - quad) / max(pixel, 1e-8));
+    uint slot = input.instance;
+    float4 color = tile_row(sheet, cell, slot, quad, size, radius, lod, reach.x);
+    bool above = quad.y < 0.5;
+    uint stride = (cell.flags >> (above ? 12 : 22)) & 1023u;
+    uint other = above ? slot - stride : slot + stride;
+    if (reach.y > 0.0 && stride != 0 && other < push.draw) {
+        Sprite adjacent = sprite_at(other);
+        if ((adjacent.flags & TILE) != 0 && adjacent.texture == cell.texture) {
+            float2 at = float2(quad.x, above ? 1.0 : 0.0);
+            float4 row = tile_row(sheet, adjacent, other, at, size, radius, lod, reach.x);
+            if (row.a == 1.0 && color.a == 1.0) {
+                color.rgb = tile_join(color.rgb, row.rgb, reach.y);
+            }
+        }
+    }
+    return color;
+}
+#endif
+
 // Samples `sprite`'s base texture at `input.uv` with `push.frame.mip_bias`. Shared by `shown` and
 // `shadow_main` so cut-out depth prepasses under `EQUAL` reuse discard the exact same pixels,
 // including magnified nearest-filtered silhouettes.
@@ -490,6 +583,16 @@ float toksvig_spread(float r2) {
 
 MarkedTargets shown(Varyings input) {
     Sprite sprite = sprite_at(input.instance);
+#if !defined(CUT) && !defined(KEPT)
+    float2 footprint = fwidth(input.quad);
+    if ((sprite.flags & TILE) != 0 && push.frame.filter_tiles != 0) {
+        float4 color = tile_color(sprite, input, footprint);
+        if (color.a == 0.0 || split_away(push.frame.split, input.position)) {
+            discard;
+        }
+        return marked(fogged(input.fog, color), input.id);
+    }
+#endif
 #if defined(CUT)
     // Before any branch or discard, so `before_uv`'s derivatives hold across 2x2 quads.
     SharpCoord before_c =

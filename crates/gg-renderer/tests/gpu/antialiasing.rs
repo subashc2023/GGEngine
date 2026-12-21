@@ -16,9 +16,9 @@ use gg_gpu::harness;
 use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, Births, Blend, BounceLight, Bursts, ColorGrading,
     DepthOfField, Draws, Emission, EmitterShape, Fog, Line, Material, Mesh, MeshDraw, Meshes,
-    ModelMesh, MotionBlur, Particles, Projection, Reflections, RenderData, RenderLight,
-    RenderLightKind, Renderer, Sampled, Settings, Shader, SkyImage, Sprite, Texels, Tonemapper,
-    Tracing, Viewpoint,
+    Mipmaps, ModelMesh, MotionBlur, Particles, Projection, Reflections, RenderData, RenderLight,
+    RenderLightKind, Renderer, Sampled, Sampler, Settings, Shader, SkyImage, Sprite, Texels,
+    Tonemapper, Tracing, Viewpoint,
 };
 
 use crate::occlusion_reflections::reflection_scene;
@@ -1971,6 +1971,127 @@ pub(crate) fn smaa_smooths_edges_in_a_frame() {
     assert!(
         canvas(&antialiased[0]) == canvas(&aliased),
         "the canvas shows as it does without antialiasing"
+    );
+}
+
+/// A moving texture can change an edge by one display level. Crossing the edge detector's
+/// threshold must not switch on a whole diagonal's blend in one frame.
+pub(crate) fn smaa_does_not_flash_as_contrast_crosses_its_threshold() {
+    let mut renderer = renderer(48, 48);
+    let mut stores = Stores::default();
+    let viewport = filling([48; 2]);
+    let viewpoint = Viewpoint::default();
+    let frames = [25, 26].map(|level| {
+        let mut draws = Draws::default();
+        let sprite = Sprite {
+            color: Vec3::splat(decoded(level)).extend(1.0),
+            ..Sprite::default()
+        };
+        draws.push_sprite(Mat4::from_rotation_z(0.4), sprite);
+        let data = RenderData {
+            antialiasing: Antialiasing::Smaa,
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        frame_pixels(&mut renderer)
+    });
+    shut_down(renderer);
+    let [before, after] = frames;
+    let peak = before
+        .iter()
+        .zip(after)
+        .map(|(a, b)| a.abs_diff(b))
+        .max()
+        .unwrap();
+    assert!(peak <= 2, "a one-level change flashed by {peak} levels");
+}
+
+/// A weak crossing bisects a bright line. At a separate corner, green and magenta
+/// have nearly equal luma, so both directions should contribute to the dark pixel.
+pub(crate) fn smaa_resolves_weak_crossings_and_tied_directions() {
+    const SIZE: u32 = 64;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let viewport = filling([SIZE; 2]);
+    let viewpoint = Viewpoint::default();
+    let frames = [(99, 8), (101, 10)].map(|(level, shade)| {
+        let pixels: Vec<u8> = (0..SIZE * SIZE)
+            .flat_map(|i| {
+                let (x, y) = (i % SIZE, i / SIZE);
+                let rgb = match (x, y) {
+                    // The line's step crosses the detector's half-contrast threshold.
+                    (0..32, 8) => [level; 3],
+                    (_, 8) | (32.., 16) => [200; 3],
+                    (_, 20..=39) => [0, 102, 0],
+                    (0..32, 40..) => [255, 0, 255],
+                    (33, 40) => [shade; 3],
+                    (32, 41) => [9; 3],
+                    _ => [0; 3],
+                };
+                [rgb[0], rgb[1], rgb[2], 255]
+            })
+            .collect();
+        let texture = stores
+            .textures
+            .add("crossing", [SIZE; 2], pixels, Mipmaps::None)
+            .expect("a texture");
+        let mut draws = Draws::default();
+        draws.push_sprite(
+            Mat4::from_scale(Vec3::splat(2.0)),
+            Sprite {
+                texture: Some(texture),
+                sampler: Sampler::NearestClamp,
+                ..Sprite::default()
+            },
+        );
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let data = RenderData {
+            antialiasing: Antialiasing::Smaa,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        frame_pixels(&mut renderer)
+    });
+    shut_down(renderer);
+    for frame in &frames {
+        let at = |x, y| pixel_at(frame, SIZE, [x, y]);
+        let corner = at(32, 40);
+        assert!(at(34, 8)[0] >= 198, "a weak crossing cut the line");
+        assert!(at(34, 16)[0] < 185, "a solid end must still blend");
+        assert!(corner[0] > 10 && corner[1] > 4, "a tied corner {corner:?}");
+    }
+}
+
+/// With no tonemapper, a red channel above display white must leave a constant
+/// green channel alone, even on pixels that blend across the red edge.
+pub(crate) fn smaa_keeps_other_channels_when_one_clips() {
+    let mut renderer = renderer(48, 48);
+    let mut stores = Stores::default();
+    let mut draws = Draws::default();
+    draws.push_sprite(
+        Mat4::from_rotation_z(0.4),
+        Sprite {
+            color: Vec4::new(2.0, 0.125, 0.0, 1.0),
+            ..Sprite::default()
+        },
+    );
+    let data = RenderData {
+        antialiasing: Antialiasing::Smaa,
+        clear_color: [0.0, 0.125, 0.0, 1.0],
+        ..stores.data(filling([48; 2]), Viewpoint::default(), &draws)
+    };
+    render_without_ui(&mut renderer, data);
+    let frame = frame_pixels(&mut renderer);
+    shut_down(renderer);
+    let pixels = frame.as_chunks::<4>().0;
+    assert!(
+        pixels.iter().any(|p| (10..245).contains(&p[0])),
+        "red blends"
+    );
+    assert!(
+        pixels.iter().all(|p| p[1].abs_diff(encoded(0.125)) <= 1),
+        "green changed"
     );
 }
 

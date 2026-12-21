@@ -3,7 +3,8 @@
 // thread. Functions follow the reference's, by name, under the MIT license:
 // https://github.com/iryoku/smaa/blob/master/SMAA.hlsl
 //
-// - `edges_main`: left and top edges by luma, with local contrast adaptation.
+// - `edges_main`: left and top edges by luma, with local contrast adaptation. The searches need
+//   binary edges. Store how strongly to blend them separately, in BA.
 // - `weights_main`: what each pixel and its neighbor across an edge take of each other, by the line
 //   of edges they're on, through the search and area textures.
 // - `blend_main`: each pixel blended across its strongest edges.
@@ -30,7 +31,7 @@ static const uint GROUP = 8;
 // The reference's HIGH preset: SMAA_THRESHOLD, SMAA_MAX_SEARCH_STEPS, SMAA_MAX_SEARCH_STEPS_DIAG,
 // SMAA_CORNER_ROUNDING as a fraction, and SMAA_LOCAL_CONTRAST_ADAPTATION_FACTOR.
 static const float THRESHOLD = 0.1;
-static const float MAX_SEARCH_STEPS = 16.0;
+static const int MAX_SEARCH_STEPS = 16;
 static const float MAX_SEARCH_STEPS_DIAG = 8.0;
 static const float CORNER_ROUNDING = 0.25;
 static const float LOCAL_CONTRAST_ADAPTATION = 2.0;
@@ -60,6 +61,9 @@ struct Push {
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
+// `shoulder` in src/smaa.rs sets this for a view without a tonemapper.
+static const float CLAMP_SHOULDER = 255.0 / 256.0;
+
 // Light as `seen` shows it, from 0 to 1, and each channel's distance below 1, which keeps the
 // precision `shown` loses near 1, up to a half float's largest light.
 struct Seen {
@@ -87,6 +91,14 @@ Seen seen(float3 light) {
         result.below = 1.0 - color;
         return result;
     }
+    if (shoulder == CLAMP_SHOULDER) {
+        // Without a tonemapper each channel clips independently. Rolling all three off
+        // together lets a trace of a dark neighbor dim green when only red clips.
+        result.below = select(color > shoulder, roll * roll / (max(color - shoulder, 0.0) + roll),
+                              1.0 - color);
+        result.shown = select(color > shoulder, 1.0 - result.below, color);
+        return result;
+    }
     // The brightest channel's distance below 1 once rolled off; each channel's, a share of the way
     // from what its ratio to that channel leaves to 1, without subtracting from 1.
     float left = roll * roll / (peak - shoulder + roll);
@@ -100,14 +112,16 @@ float3 unseen(float3 shown, float3 below) {
     float shoulder = push.curve.w;
     float roll = 1.0 - shoulder;
     float least = min(below.r, min(below.g, below.b));
-    float3 color = shown;
-    if (least < roll) {
-        // The brightest channel's light, from its distance below 1, kept from 0: past it, light
-        // passes a half float's largest, which `finite` takes it to.
-        float peak = roll * roll / max(least, 1.0e-30) + shoulder - roll;
-        color = shown * (peak / (1.0 - least));
+    if (least >= roll) {
+        return shown / gain();
     }
-    return color / gain();
+    if (shoulder == CLAMP_SHOULDER) {
+        return select(below < roll, roll * roll / max(below, 1.0e-30) + shoulder - roll,
+                      shown) / gain();
+    }
+    // Past a half float's largest light, finite clamps the recovered peak.
+    float peak = roll * roll / max(least, 1.0e-30) + shoulder - roll;
+    return shown * (peak / (1.0 - least)) / gain();
 }
 
 // The Rec. 709 luma of `color` as `seen` shows it, sRGB-encoded as the reference's colors are.
@@ -119,6 +133,11 @@ float perceptual(float3 color) {
 // The perceptual luma at `at`, clamped to the view as the reference's point sampler clamps.
 float luma_at(Texture2D colors, int2 at, int2 last) {
     return perceptual(colors.Load(int3(clamp(at, int2(0, 0), last), 0)).rgb);
+}
+
+// How far each neighbor's luma lies from the closer side of the step.
+float2 deviation(float2 neighbors, float center, float2 other) {
+    return min(abs(neighbors - center), abs(neighbors - other));
 }
 
 [shader("compute")]
@@ -136,6 +155,7 @@ void edges_main(uint3 pixel: SV_DispatchThreadID) {
     float4 delta;
     delta.xy = abs(l - float2(left, top));
     float2 edges = step(THRESHOLD, delta.xy);
+    float2 strength = float2(0.0);
     if (edges.x + edges.y > 0.0) {
         // The most any edge round the pixel differs by.
         float right = luma_at(colors, at + int2(1, 0), last);
@@ -148,8 +168,25 @@ void edges_main(uint3 pixel: SV_DispatchThreadID) {
         most = max(most, delta.zw);
         float strongest = max(most.x, most.y);
         edges *= step(strongest, LOCAL_CONTRAST_ADAPTATION * delta.xy);
+        // A filtered edge can cross either threshold as the camera eases to a stop. Fade the
+        // blend in above both. A hard step has two colors, even on a line just a pixel wide.
+        // Fade out where either side shows a third shade, as on an already filtered slope.
+        float2 a = float2(left, top);
+        float2 before = float2(left_left, top_top);
+        float2 after = float2(right, bottom);
+        float2 slope = max(deviation(before, l, a), deviation(after, l, a));
+        // Check along the edge on both sides. The two searches must agree about a
+        // weak crossing whichever side of the line the camera is moving toward.
+        float diagonal = luma_at(colors, at + int2(-1, -1), last);
+        float2 side = float2(luma_at(colors, at + int2(-1, 1), last),
+                             luma_at(colors, at + int2(1, -1), last));
+        slope = max(slope, max(deviation(a.yx, l, a), deviation(after.yx, l, a)));
+        slope = max(slope, max(deviation(float2(diagonal), l, a), deviation(side, l, a)));
+        strength = smoothstep(THRESHOLD, 1.5 * THRESHOLD, delta.xy)
+            * smoothstep(1.0 / LOCAL_CONTRAST_ADAPTATION, 0.8, delta.xy / strongest)
+            * (1.0 - smoothstep(0.0, 0.25, slope / max(delta.xy, THRESHOLD)));
     }
-    storage[push.target][uint3(pixel.xy, 0)] = float4(edges, 0.0, 0.0);
+    storage[push.target][uint3(pixel.xy, 0)] = float4(edges, strength);
 }
 
 // The view's edges at `uv`, filtered: red where a pixel has an edge on its left, green on its top.
@@ -259,84 +296,119 @@ float search_length(float2 e, float offset) {
     return textures[push.search].SampleLevel(samplers[LINEAR_CLAMP], mad(scale, e, bias), 0.0).r;
 }
 
-// SMAASearchXLeft: where the line of top edges at `uv` ends to the left, a pixel's middle, in
-// texture coordinates. Each bilinear fetch tells two pixels' top and left edges apart.
-float search_x_left(float2 uv, float end, float4 metrics) {
+// Each filtered fetch tests two pixels. The search texture decodes the final pair.
+// axis is (1, 0) for a row of top edges, (0, 1) for a column of left edges.
+int search_distance(int2 at, int2 axis, int direction, int start, float2 pixel) {
+    int forward = max(direction, 0);
+    float2 offset = float2(axis) * (start * direction + (forward == 1 ? 1.25 : -0.25));
+    float2 uv = (float2(at) + 0.5 + offset - 0.125 * float2(axis.yx)) * pixel;
     float2 e = float2(0.0, 1.0);
-    while (uv.x > end && e.g > 0.8281 && e.r == 0.0) {
+    int span = start;
+    while (span < 2 * MAX_SEARCH_STEPS && e.y > 0.8281 && e.x == 0.0) {
         e = edges_at(uv);
-        uv = mad(-float2(2.0, 0.0), metrics.xy, uv);
+        e = axis.x == 1 ? e : e.yx;
+        uv += 2.0 * direction * float2(axis) * pixel;
+        span += 2;
     }
-    float offset = mad(-(255.0 / 127.0), search_length(e, 0.0), 3.25);
-    return mad(metrics.x, offset, uv.x);
+    // The backward search counts the starting pixel in its first pair.
+    float last = (255.0 / 127.0) * search_length(e, 0.5 * forward);
+    return clamp(span - 3 + forward + int(round(last)), start, 2 * MAX_SEARCH_STEPS);
 }
 
-float search_x_right(float2 uv, float end, float4 metrics) {
-    float2 e = float2(0.0, 1.0);
-    while (uv.x < end && e.g > 0.8281 && e.r == 0.0) {
-        e = edges_at(uv);
-        uv = mad(float2(2.0, 0.0), metrics.xy, uv);
+// At a pixel center the search needs the exact flag and confidence.
+float2 crossing_at(int2 at, int2 axis) {
+    at = clamp(at, int2(0, 0), int2(push.size) - 1);
+    float4 value = textures[push.edges].Load(int3(at, 0));
+    return axis.x == 1 ? value.rb : value.ga;
+}
+
+struct LineEnd {
+    float distance;
+    float pattern;
+    float2 corner;
+};
+
+// The two edges meeting an end count 3 toward the pixel and 1 away from it.
+// Where a crossing continues past a corner, round that corner less.
+LineEnd line_end(int distance, int2 at, int2 axis, out float2 confidence) {
+    float2 a = crossing_at(at, axis);
+    float2 b = crossing_at(at - axis.yx, axis);
+    confidence = float2(a.y, b.y);
+    LineEnd result;
+    result.distance = float(distance);
+    result.pattern = 3.0 * a.x + b.x;
+    result.corner = float2(crossing_at(at + axis.yx, axis).y,
+                           crossing_at(at - 2 * axis.yx, axis).y);
+    return result;
+}
+
+struct Ends {
+    LineEnd first;
+    LineEnd other;
+    float weight;
+    float other_weight;
+};
+
+// A weak crossing may end the line or let it run on. Keep one alternative per end,
+// within the original search radius. A solid crossing needs just the first search.
+Ends search_ends(int2 at, int2 axis, int direction, float2 pixel) {
+    int2 way = direction * axis;
+    int d = search_distance(at, axis, direction, 0, pixel);
+    int2 crossing = at + way * d + max(direction, 0) * axis;
+    float2 confidence;
+    Ends result;
+    result.first = line_end(d, crossing, axis, confidence);
+    result.other = result.first;
+    result.weight = 1.0;
+    result.other_weight = 1.0;
+    if (result.first.pattern == 4.0) {
+        // Equal confidence keeps a through crossing. Its stronger half can stand alone.
+        result.weight = 1.0 - abs(confidence.x - confidence.y);
+        result.other.pattern = confidence.x > confidence.y ? 3.0 : 1.0;
+    } else if (result.first.pattern > 0.0) {
+        result.weight = max(confidence.x, confidence.y);
+        result.other.pattern = 0.0;
+        int start = d + 1;
+        if (result.weight < 1.0 && start < 2 * MAX_SEARCH_STEPS
+            && crossing_at(at + start * way, axis.yx).x > 0.0) {
+            int farther = search_distance(at, axis, direction, start, pixel);
+            int2 next = crossing + (farther - d) * way;
+            result.other = line_end(farther, next, axis, confidence);
+            // A second uncertain crossing must not apply a full blend either.
+            if (result.other.pattern > 0.0) {
+                result.other_weight = max(confidence.x, confidence.y);
+            }
+        }
     }
-    float offset = mad(-(255.0 / 127.0), search_length(e, 0.5), 3.25);
-    return mad(-metrics.x, offset, uv.x);
+    return result;
 }
 
-float search_y_up(float2 uv, float end, float4 metrics) {
-    float2 e = float2(1.0, 0.0);
-    while (uv.y > end && e.r > 0.8281 && e.g == 0.0) {
-        e = edges_at(uv);
-        uv = mad(-float2(0.0, 2.0), metrics.xy, uv);
+// SMAAArea and corner detection. Each pair of crossings selects its own region in
+// the area texture. Interpolate coverage, never coordinates between those regions.
+float2 line_area(LineEnd a, LineEnd b) {
+    float2 d = float2(a.distance, b.distance);
+    float2 uv = mad(float2(AREA_MAX_DISTANCE), float2(a.pattern, b.pattern), sqrt(d));
+    float2 areas = area_at(AREA_PIXEL_SIZE * (uv + 0.5)).rg;
+    float2 nearer = step(d.xy, d.yx);
+    float2 rounding = (1.0 - CORNER_ROUNDING) * nearer / (nearer.x + nearer.y);
+    return areas * saturate(1.0 - rounding.x * a.corner - rounding.y * b.corner);
+}
+
+float2 ortho_weights(int2 at, int2 axis, float2 pixel) {
+    Ends a = search_ends(at, axis, -1, pixel);
+    Ends b = search_ends(at, axis, 1, pixel);
+    float2 areas = line_area(a.first, b.first);
+    if (a.weight < 1.0) {
+        areas = lerp(a.other_weight * line_area(a.other, b.first), areas, a.weight);
     }
-    float offset = mad(-(255.0 / 127.0), search_length(e.gr, 0.0), 3.25);
-    return mad(metrics.y, offset, uv.y);
-}
-
-float search_y_down(float2 uv, float end, float4 metrics) {
-    float2 e = float2(1.0, 0.0);
-    while (uv.y < end && e.r > 0.8281 && e.g == 0.0) {
-        e = edges_at(uv);
-        uv = mad(float2(0.0, 2.0), metrics.xy, uv);
+    if (b.weight < 1.0) {
+        float2 alternate = line_area(a.first, b.other);
+        if (a.weight < 1.0) {
+            alternate = lerp(a.other_weight * line_area(a.other, b.other), alternate, a.weight);
+        }
+        areas = lerp(b.other_weight * alternate, areas, b.weight);
     }
-    float offset = mad(-(255.0 / 127.0), search_length(e.gr, 0.5), 3.25);
-    return mad(-metrics.y, offset, uv.y);
-}
-
-// SMAAArea: `dist` is the square roots of the distances to the line's ends. The crossings `e1` and
-// `e2` are rounded, so filtering's precision doesn't move them between patterns.
-float2 area_ortho(float2 dist, float e1, float e2) {
-    float2 uv = mad(float2(AREA_MAX_DISTANCE), round(4.0 * float2(e1, e2)), dist);
-    uv = AREA_PIXEL_SIZE * (uv + 0.5);
-    return area_at(uv).rg;
-}
-
-// SMAADetectHorizontalCornerPattern: less blending at a shape's corner, where the nearer end's
-// crossing edge goes on past the row. `coords`: the line's left end, the pixel's row, its right
-// end.
-float2 horizontal_corners(float4 coords, float2 d, float4 metrics) {
-    float2 left_right = step(d.xy, d.yx);
-    float2 rounding = (1.0 - CORNER_ROUNDING) * left_right;
-    // Halved where both ends are as near.
-    rounding /= left_right.x + left_right.y;
-    float2 factor = float2(1.0);
-    factor.x -= rounding.x * edges_at(coords.xy + float2(0.0, 1.0) * metrics.xy).r;
-    factor.x -= rounding.y * edges_at(coords.zw + float2(1.0, 1.0) * metrics.xy).r;
-    factor.y -= rounding.x * edges_at(coords.xy + float2(0.0, -2.0) * metrics.xy).r;
-    factor.y -= rounding.y * edges_at(coords.zw + float2(1.0, -2.0) * metrics.xy).r;
-    return saturate(factor);
-}
-
-// SMAADetectVerticalCornerPattern. `coords`: the pixel's column with the line's top end, then with
-// its bottom end.
-float2 vertical_corners(float4 coords, float2 d, float4 metrics) {
-    float2 left_right = step(d.xy, d.yx);
-    float2 rounding = (1.0 - CORNER_ROUNDING) * left_right;
-    rounding /= left_right.x + left_right.y;
-    float2 factor = float2(1.0);
-    factor.x -= rounding.x * edges_at(coords.xy + float2(1.0, 0.0) * metrics.xy).g;
-    factor.x -= rounding.y * edges_at(coords.zw + float2(1.0, 1.0) * metrics.xy).g;
-    factor.y -= rounding.x * edges_at(coords.xy + float2(-2.0, 0.0) * metrics.xy).g;
-    factor.y -= rounding.y * edges_at(coords.zw + float2(-2.0, 1.0) * metrics.xy).g;
-    return saturate(factor);
+    return areas;
 }
 
 // SMAABlendingWeightCalculationPS: by its top edge, what the pixel takes of its upper neighbor,
@@ -350,59 +422,43 @@ void weights_main(uint3 pixel: SV_DispatchThreadID) {
     // A pixel's size in texture coordinates, then the view's in pixels.
     float4 metrics = float4(1.0 / float2(push.size), float2(push.size));
     float2 uv = (float2(pixel.xy) + 0.5) * metrics.xy;
-    float2 pixcoord = float2(pixel.xy) + 0.5;
-    // Where the searches start, between pixels, and where they stop.
-    float4 offset0 = mad(metrics.xyxy, float4(-0.25, -0.125, 1.25, -0.125), uv.xyxy);
-    float4 offset1 = mad(metrics.xyxy, float4(-0.125, -0.25, -0.125, 1.25), uv.xyxy);
-    float4 offset2 = mad(metrics.xxyy, float4(-2.0, 2.0, -2.0, 2.0) * MAX_SEARCH_STEPS,
-                         float4(offset0.xz, offset1.yw));
     float4 weights = float4(0.0);
-    float2 e = textures[push.edges].Load(int3(pixel.xy, 0)).rg;
-    if (e.g > 0.0) {
-        // A diagonal has both edges; its pixels take its weights alone.
-        weights.rg = calculate_diag_weights(uv, e, metrics);
-        if (weights.r == -weights.g) {
-            float2 d;
-            float3 coords;
-            coords.x = search_x_left(offset0.xy, offset2.x, metrics);
-            // A quarter pixel up, so one bilinear fetch tells each end's two crossing edges apart.
-            coords.y = offset1.y;
-            d.x = coords.x;
-            float e1 = edges_at(coords.xy).r;
-            coords.z = search_x_right(offset0.zw, offset2.y, metrics);
-            d.y = coords.z;
-            d = abs(round(mad(metrics.zz, d, -pixcoord.xx)));
-            float e2 = edges_at(coords.zy + float2(metrics.x, 0.0)).r;
-            float2 areas = area_ortho(sqrt(d), e1, e2);
-            coords.y = uv.y;
-            weights.rg = areas * horizontal_corners(coords.xyzy, d, metrics);
+    float4 detected = textures[push.edges].Load(int3(pixel.xy, 0));
+    bool left = detected.b > 0.0;
+    if (detected.a > 0.0) {
+        weights.rg = calculate_diag_weights(uv, detected.rg, metrics);
+        if (weights.r + weights.g == 0.0) {
+            weights.rg = ortho_weights(int2(pixel.xy), int2(1, 0), metrics.xy);
         } else {
             // On a diagonal, its left edge is the diagonal's too.
-            e.r = 0.0;
+            left = false;
         }
     }
-    if (e.r > 0.0) {
-        float2 d;
-        float3 coords;
-        coords.y = search_y_up(offset1.xy, offset2.z, metrics);
-        coords.x = offset0.x;
-        d.x = coords.y;
-        float e1 = edges_at(coords.xy).g;
-        coords.z = search_y_down(offset1.zw, offset2.w, metrics);
-        d.y = coords.z;
-        d = abs(round(mad(metrics.ww, d, -pixcoord.yy)));
-        float e2 = edges_at(coords.xz + float2(0.0, metrics.y)).g;
-        float2 areas = area_ortho(sqrt(d), e1, e2);
-        coords.x = uv.x;
-        weights.ba = areas * vertical_corners(coords.xyxz, d, metrics);
+    if (left) {
+        weights.ba = ortho_weights(int2(pixel.xy), int2(0, 1), metrics.xy);
     }
-    storage[push.target][uint3(pixel.xy, 0)] = weights;
+    storage[push.target][uint3(pixel.xy, 0)] = weights * detected.aabb;
 }
 
 // The weights at `at`; none outside the view, which has no edges past its sides.
 float4 weights_at(int2 at) {
     bool inside = all(at >= int2(0, 0)) && all(at < int2(push.size));
     return inside ? textures[push.weights].Load(int3(at, 0)) : float4(0.0);
+}
+
+// Blend along one axis, as two bilinear fetches weighted by their shares. The caller
+// omits axes with no weight. Mix both parts of Seen before inverting the shoulder.
+Seen along(Texture2D colors, int2 at, int2 way, float2 shares, Seen center) {
+    int2 last = int2(push.size) - 1;
+    Seen next = seen(finite(colors.Load(int3(clamp(at + way, int2(0, 0), last), 0)).rgb));
+    Seen previous = seen(finite(colors.Load(int3(clamp(at - way, int2(0, 0), last), 0)).rgb));
+    float total = shares.x + shares.y;
+    Seen result;
+    result.shown = (lerp(center.shown, next.shown, shares.x) * shares.x
+                    + lerp(center.shown, previous.shown, shares.y) * shares.y) / total;
+    result.below = (lerp(center.below, next.below, shares.x) * shares.x
+                    + lerp(center.below, previous.below, shares.y) * shares.y) / total;
+    return result;
 }
 
 // SMAANeighborhoodBlendingPS: each pixel blended across its stronger edges, across or down, by its
@@ -421,25 +477,20 @@ void blend_main(uint3 pixel: SV_DispatchThreadID) {
     float4 own = weights_at(at);
     float4 a = float4(weights_at(at + int2(1, 0)).a, weights_at(at + int2(0, 1)).g, own.b, own.r);
     if (dot(a, float4(1.0)) >= 1.0e-5) {
-        bool across = max(a.x, a.z) > max(a.y, a.w);
-        float2 shares = across ? a.xz : a.yw;
-        int2 way = across ? int2(1, 0) : int2(0, 1);
-        int2 last = int2(push.size) - 1;
-        float3 after = finite(colors.Load(int3(clamp(at + way, int2(0, 0), last), 0)).rgb);
-        float3 before = finite(colors.Load(int3(clamp(at - way, int2(0, 0), last), 0)).rgb);
-        Seen own = seen(color);
-        Seen next = seen(after);
-        Seen previous = seen(before);
-        // A lerp toward each neighbor by its share, the two weighted by their shares, as the
-        // reference's two bilinear fetches mix them; `below` alike.
-        float total = shares.x + shares.y;
-        float3 shown = (lerp(own.shown, next.shown, shares.x) * shares.x
-                        + lerp(own.shown, previous.shown, shares.y) * shares.y)
-            / total;
-        float3 below = (lerp(own.below, next.below, shares.x) * shares.x
-                        + lerp(own.below, previous.below, shares.y) * shares.y)
-            / total;
-        color = finite(unseen(shown, below));
+        // Near a tie, a small change in either weight must not swap the entire blend.
+        float2 strongest = max(a.xy, a.zw);
+        float across = smoothstep(0.35, 0.65, strongest.x / (strongest.x + strongest.y));
+        Seen center = seen(color);
+        Seen horizontal = center;
+        Seen vertical = center;
+        if (across > 0.0) {
+            horizontal = along(colors, at, int2(1, 0), a.xz, center);
+        }
+        if (across < 1.0) {
+            vertical = along(colors, at, int2(0, 1), a.yw, center);
+        }
+        color = finite(unseen(lerp(vertical.shown, horizontal.shown, across),
+                              lerp(vertical.below, horizontal.below, across)));
     }
     storage[push.target][uint3(pixel.xy, 0)] = float4(color, drawn.a);
 }

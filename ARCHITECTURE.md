@@ -733,6 +733,10 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
     rises above them, and pieces whose squares ended inside their sprites would leave a line of
     pixels between rows wherever a pixel's centre fell on a square's edge.
   - Its sprites are lit, by the frame's lights, through its normal and surface maps.
+  - Flat maps viewed straight down can filter across tile edges. Without TAA or scene lights,
+    opaque samples share a pixel by coverage. Bright steps fade over a wider area. Filters follow
+    neighbors across chunks and stay inside each cell on the sheet
+    ([`Draws::fill_tiles`](crates/gg-renderer/src/draws.rs)).
   - Packages cook the description into what the engine draws by, since shipping builds read no
     gg-api format.
 - **The terrain's kinds are library functions.** `tools/blender`'s `gg` makes each from a seed,

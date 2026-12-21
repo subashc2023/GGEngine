@@ -1225,6 +1225,19 @@ impl<'a> DrawCtx<'a> {
             let described = map.sheet.and_then(|sheet| self.world.assets().sheet(sheet));
             let tiles = tile_map::sprites(map, at, (tint, described), self.seconds, window);
             let id = item.id.get();
+            if tile_map::filter_tiles(described, map.sampler) && !map.legend.lookup().has_ground() {
+                let light = self.lights.map(id);
+                draws.fill_tiles(tiles.len(), |mut slots| {
+                    for (i, (at, sprite, spot)) in tiles.take(slots.len()).enumerate() {
+                        if let Some(lit) = light {
+                            slots.set_shaded(i, at, &sprite, self.lights.shade(lit, spot), id);
+                        } else {
+                            slots.set(i, at, &sprite, id);
+                        }
+                    }
+                });
+                continue;
+            }
             match self.lights.map(id) {
                 Some(lit) => draws.extend_shaded_sprites(
                     tiles.map(|(at, sprite, spot)| (at, sprite, self.lights.shade(lit, spot), id)),

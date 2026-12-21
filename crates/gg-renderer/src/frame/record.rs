@@ -379,7 +379,7 @@ impl Recorder<'_> {
             reflection_planes: ReflectionPlanesData::default(),
             sky_turn: [1.0, 0.0],
             camera_moved: 0,
-            _pad: 0,
+            filter_tiles: 0,
         }
     }
 
@@ -858,6 +858,18 @@ impl Recorder<'_> {
                 sky_turn: lit.map_or([1.0, 0.0], |sky| sky.turn),
                 camera_moved: u32::from(
                     viewing.antialiased && self.passes.taa.camera_moved(viewing.unjittered),
+                ),
+                filter_tiles: u32::from(
+                    !viewing.antialiased
+                        && data.view_mode.is_none()
+                        && matches!(
+                            data.viewpoint.projection,
+                            crate::Projection::Orthographic { .. }
+                        )
+                        && data.viewpoint.rotation.xyz() == Vec3::ZERO
+                        && shared.light_count == 0
+                        && !bounce_lit
+                        && lit.is_none(),
                 ),
                 ..shared
             };

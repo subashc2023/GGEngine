@@ -59,7 +59,7 @@ pub struct Sprite {
     ///
     /// - Cells packed edge to edge show nothing of each other.
     /// - A tiled sprite's edges don't blend with what they'd wrap to.
-    /// - Linear sprites side by side don't blend.
+    /// - Only [`Draws::fill_tiles`](crate::Draws::fill_tiles) blends adjacent sprites.
     pub rect: [Vec2; 2],
     /// [`Sampler::LinearClamp`] by default.
     pub sampler: Sampler,
@@ -321,8 +321,8 @@ pub(crate) struct Params {
     normal_map: Texture,
     surface_map: Texture,
     /// [`LIT`], [`NORMAL_MAPPED`], [`SURFACE_MAPPED`], [`CORNER_LIGHT`], [`CUT_OUT`], [`SNAP`]
-    /// and [`UNTRACKED`] in its low 16 bits, as `shaders/sprite.slang` has them; the cutoff, 0 to
-    /// 1 as 0 to 65,535, in its high 16.
+    /// and [`UNTRACKED`] in its low bits, as `shaders/sprite.slang` has them. A cut sprite holds
+    /// its cutoff, 0 to 1 as 0 to 65,535, in the high 16. [`TILE`] uses those bits for neighbors.
     flags: u32,
 }
 
@@ -392,6 +392,77 @@ const SNAP: u32 = 32;
 /// `Params::flags`: a cut sprite has no frame before ([`CutBefore`]). It moves only with the view,
 /// and its pixels take each frame fast under TAA.
 const UNTRACKED: u32 = 64;
+/// Distances in slots to neighbors left, right, above and below occupy bits 8..10, 10..12,
+/// 12..22 and 22..32. Zero means no neighbor. See `tile_color` in sprite.slang.
+const TILE: u32 = 128;
+
+/// Merge each row with the row above it in one forward scan, including across chunk boundaries.
+/// Rows too far apart for a link still filter along their length.
+pub(crate) fn link_tiles(transforms: &[Mat4], params: &mut [u8]) {
+    let Some(first) = transforms.first() else {
+        return;
+    };
+    let (width, height) = (first.x_axis.x, first.y_axis.y);
+    if width <= 0.0
+        || height <= 0.0
+        || first.x_axis != Vec4::X * width
+        || first.y_axis != Vec4::Y * height
+    {
+        return;
+    }
+    let _zone = gg_core::zone!();
+    // The bytes of a sprite run need not be aligned for u32.
+    const FLAGS: usize = offset_of!(Params, flags) / 4;
+    const SAMPLER: usize = offset_of!(Params, sampler) / 4;
+    let (words, _) = params.as_chunks_mut::<4>();
+    let (sprites, _) = words.as_chunks_mut::<{ size_of::<Params>() / 4 }>();
+    // Rows meet after each chunk's transform has rounded to f32.
+    let (dx, dy) = (width * 0.0001, height * 0.0001);
+    let (mut left, mut above) = (0, 0);
+    for (i, at) in transforms.iter().enumerate() {
+        let here = at.w_axis;
+        let mut bits = u32::from_ne_bytes(sprites[i][FLAGS]);
+        if at.x_axis != first.x_axis
+            || at.y_axis != first.y_axis
+            || at.w_axis.z != first.w_axis.z
+            || bits & (CUT_OUT | SNAP) != 0
+            || u32::from_ne_bytes(sprites[i][SAMPLER]) != Sampler::LinearClamp.index()
+        {
+            continue;
+        }
+        // An object over a tile still filters its own texels. Only the base joins the row.
+        if i > 0 && here == transforms[i - 1].w_axis {
+            sprites[i][FLAGS] = (bits | TILE).to_ne_bytes();
+            continue;
+        }
+        let mut link = |previous: usize, back: u32, forward: u32| {
+            let old = u32::from_ne_bytes(sprites[previous][FLAGS]);
+            if old & TILE != 0 {
+                let stride = (i - previous) as u32;
+                sprites[previous][FLAGS] = (old | stride << forward).to_ne_bytes();
+                bits |= stride << back;
+            }
+        };
+        let step = here - transforms[left].w_axis;
+        if (step.x - width).abs() < dx && step.y.abs() < dy && i - left < 4 {
+            link(left, 8, 10);
+        }
+        left = i;
+        while above < i {
+            let step = transforms[above].w_axis - here;
+            if step.y > height + dy || ((step.y - height).abs() < dy && step.x < -dx) {
+                above += 1;
+                continue;
+            }
+            if (step.y - height).abs() < dy && step.x.abs() < dx && i - above < 1024 {
+                link(above, 12, 22);
+                above += 1;
+            }
+            break;
+        }
+        sprites[i][FLAGS] = (bits | TILE).to_ne_bytes();
+    }
+}
 
 /// The quad, every `Meshes`' first mesh.
 pub(crate) const QUAD: Mesh<Corner> = Mesh::new(0);

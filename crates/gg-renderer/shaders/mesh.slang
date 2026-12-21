@@ -411,7 +411,8 @@ struct Frame {
     // 1 under TAA when the unjittered camera moved from the last resolved frame (or has none yet),
     // 0 otherwise. Static tracked glass omits TAA reactive coverage while 0.
     uint camera_moved;
-    uint _pad;
+    // Whether a flat tile layer filters its colors across shared edges.
+    uint filter_tiles;
 };
 
 // What the view shows in place of its light, `Frame::view_mode`, numbered as `Channel` in
@@ -475,7 +476,7 @@ struct Push<V, P> {
     // instance and index in the mesh.
     uint2* meshlets;
     // For their draw into the visibility buffer: its culling run and view pass, as `Push::draw` in
-    // src/mesh/draw.rs says; 0 for any other draw.
+    // src/mesh/draw.rs says. For direct sprite draws, the number of instances.
     uint draw;
     // How many transforms past each instance's is its transform the frame before: 0 where the
     // engine has none, reading the instance's own.

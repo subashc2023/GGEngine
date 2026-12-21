@@ -556,7 +556,7 @@ impl WorldsDrawn {
             .iter()
             .map(|&slot| self.cache.slots[slot as usize].drawn.under.len())
             .sum();
-        let slots = draws.sprite_slots(unders + self.ordered.len());
+        let count = unders + self.ordered.len();
         let sprites = (
             &self.active_slots[..],
             &self.cache.slots[..],
@@ -565,7 +565,7 @@ impl WorldsDrawn {
         );
         let shaded =
             |light: [Vec3; 4], shade: [f32; 4]| std::array::from_fn(|at| light[at] * shade[at]);
-        match (lights.map(id.get()), looks.shades()) {
+        let fill = |slots: SpriteSlots<'_>| match (lights.map(id.get()), looks.shades()) {
             (Some(lit), _) => fill_all(
                 sprites,
                 slots,
@@ -584,6 +584,16 @@ impl WorldsDrawn {
             (None, false) => fill_all(sprites, slots, &|slots, slot, &(at, sprite, id, ..)| {
                 slots.set(slot, at, &sprite, id)
             }),
+        };
+        if super::tile_map::filter_tiles(described, tiles.sampler)
+            && !looks.ground
+            && !looks.levels
+            && looks.room_roof.is_none()
+            && self.stood.is_empty()
+        {
+            draws.fill_tiles(count, fill);
+        } else {
+            fill(draws.sprite_slots(count));
         }
         self.ordered.clear();
     }

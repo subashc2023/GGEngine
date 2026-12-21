@@ -793,6 +793,12 @@ fn draw_run(
             transforms: uploaded.transforms + (start * size_of::<Mat4>()) as u64,
             ids: uploaded.ids + (start * size_of::<[u32; 2]>()) as u64,
             params,
+            // Bound the sprite shader's reads of adjacent tiles to this draw.
+            draw: if run.shader == crate::sprite::SHADER.index {
+                count
+            } else {
+                push.draw
+            },
             ..push
         };
         pass.push_constants(bytemuck::bytes_of(&push));
@@ -864,7 +870,7 @@ pub(crate) struct Push {
     /// following. Else 0.
     pub(crate) meshlets: u64,
     /// For a visibility-buffer draw: 1 past twice its culled run's index, plus 1 in the second
-    /// pass, as the buffer holds it. Else 0, for none.
+    /// pass, as the buffer holds it. For a direct sprite draw, its instance count.
     pub(crate) draw: u32,
     /// Transforms past each instance's transform to its last-frame one.
     ///
@@ -973,7 +979,8 @@ pub(crate) struct FrameData {
     /// 1 under TAA when the unjittered camera moved from the last resolved frame (or has none yet),
     /// 0 otherwise. Static tracked glass omits TAA reactive coverage while 0.
     pub(crate) camera_moved: u32,
-    pub(crate) _pad: u32,
+    /// Filter a flat tile layer in the view, where neither TAA nor scene lights shade its edges.
+    pub(crate) filter_tiles: u32,
 }
 
 const _: () = {
@@ -994,6 +1001,7 @@ const _: () = {
     assert!(offset_of!(FrameData, reflection_planes) == 984);
     assert!(offset_of!(FrameData, sky_turn) == 1008);
     assert!(offset_of!(FrameData, camera_moved) == 1016);
+    assert!(offset_of!(FrameData, filter_tiles) == 1020);
     assert!(size_of::<FrameData>() == 1024);
 };
 

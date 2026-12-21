@@ -164,6 +164,12 @@ pub(super) fn look_under(tile: &Tile, [column, row]: [u32; 2], seconds: f64) -> 
     cell_of(tile, column, row, seconds, join_whole(tile.joins))
 }
 
+/// Only a baked sheet with repeated borders and cells that fill their tile can filter at joins.
+pub(super) fn filter_tiles(described: Option<&Described>, sampler: Sampler) -> bool {
+    sampler == Sampler::LinearClamp
+        && described.is_some_and(|d| d.cells.gutter >= 2 && d.cells.standing() == Mat4::IDENTITY)
+}
+
 /// A tile map's or tile world's sheet as its tiles draw it: a grid of cells edge to edge, or a
 /// baked sheet's cells inside their gutters, standing on their tiles and lit by its maps.
 #[derive(Clone, Copy)]

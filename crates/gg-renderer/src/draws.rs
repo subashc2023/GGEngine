@@ -393,6 +393,24 @@ impl Draws {
         }
     }
 
+    /// Fills a layer of adjoining sprites from one sheet, filtering across their shared edges.
+    ///
+    /// Fill the [`sprite_slots`](Self::sprite_slots) in rows from top to bottom, left to right.
+    /// Use equal, axis-aligned cells with two texels of repeated border. Rows can have gaps.
+    /// If several slots share a position, only the first joins its neighbors. Horizontal links
+    /// reach up to 3 slots away and vertical links up to 1,023.
+    /// Only opaque samples of [`LinearClamp`](crate::Sampler::LinearClamp) sprites blend across
+    /// edges, viewed straight on without TAA or scene lights.
+    pub fn fill_tiles(&mut self, count: usize, fill: impl FnOnce(SpriteSlots<'_>)) {
+        let slots = self.sprite_slots(count);
+        fill(SpriteSlots {
+            transforms: slots.transforms,
+            ids: slots.ids,
+            params: slots.params,
+        });
+        sprite::link_tiles(slots.transforms, slots.params);
+    }
+
     /// Where the draws end now, for [`take_back`](Self::take_back).
     pub fn mark(&self) -> DrawsMark {
         let last = self.runs.last();
