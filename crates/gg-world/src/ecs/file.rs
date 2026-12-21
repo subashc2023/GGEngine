@@ -15,8 +15,8 @@
 //! A load is the world saved, hash for hash, except:
 //!
 //! - Slots a log kept vacant are freed, because no log in another process gives them back.
-//! - What's opaque comes back only into a process whose layers added the same assets in the same
-//!   order. Otherwise it's left out.
+//! - When assets change order, only game draws whose handles the run can match survive among
+//!   opaque components. Model nodes take their parts' draws again.
 //!
 //! A component whose type changed since is matched to the new type by field names
 //! ([`World::load_whole_within`]).
@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use gg_core::math::Quat;
 use gg_core::{Error, Result};
 use gg_diag::About;
+use gg_renderer::MeshDraw;
 use ron::Options;
 use ron::extensions::Extensions;
 use serde::de::{
@@ -682,13 +683,56 @@ impl ReadTable<'_> {
     }
 }
 
+/// How a snapshot's asset handles match the run's.
+#[derive(Clone, Copy)]
+pub enum Opaque<'a> {
+    /// All saved handles still name the same assets.
+    Keep,
+    /// No opaque state can be trusted to name the same assets.
+    Omit,
+    /// Only game draws with matching meshes and shaders can come back.
+    Draws(&'a (dyn Fn(MeshDraw) -> Option<MeshDraw> + Sync)),
+}
+
+impl From<bool> for Opaque<'_> {
+    fn from(same: bool) -> Self {
+        if same { Self::Keep } else { Self::Omit }
+    }
+}
+
+impl Opaque<'_> {
+    pub(super) fn keeps(self, world: &World, id: ComponentId) -> bool {
+        match self {
+            Self::Keep => true,
+            Self::Omit => false,
+            Self::Draws(_) => world.component::<MeshDraw>() == Some(id),
+        }
+    }
+
+    /// Appends a kept value in place so a remapped draw keeps its table and row in the hash.
+    /// Returns false when its assets no longer match.
+    pub(super) fn push(self, column: &mut dyn AnyColumn, state: &str) -> Result<bool> {
+        match self {
+            Self::Keep => column.push_opaque(state)?,
+            Self::Omit => return Ok(false),
+            Self::Draws(remap) => {
+                let Some(draw) = remap(MeshDraw::load_opaque(state)?) else {
+                    return Ok(false);
+                };
+                column.vec_mut::<MeshDraw>().push(draw);
+            }
+        }
+        Ok(true)
+    }
+}
+
 /// What a load's rows changed to match the types, the opaque state they left out, and how they're
 /// built.
 pub(super) struct Built<'c, 't> {
     pub(super) changes: &'c mut Changes,
     pub(super) unnamed: &'c mut Vec<(Entity, ComponentId, &'t str)>,
     /// Whether what's opaque comes back ([`World::load_whole_within`]).
-    pub(super) opaque: bool,
+    pub(super) opaque: Opaque<'c>,
     pub(super) budget: &'c Budget,
 }
 
@@ -897,10 +941,11 @@ impl World {
     /// - A component whose value can't be given, or whose type is gone, is left out. Its entity
     ///   goes on without it.
     ///
-    /// A component opaque as a whole is left out too. The exception is when `opaque` says the
-    /// process's layers added the same assets in the same order, so the component's state names
-    /// them. When opaque state is left out, models' nodes take their parts' draws again, unwarned
-    /// (`Changes::redrawn`). A resource is made by the [`Saved`](super::Saved) type of its name,
+    /// Opaque components come back if the saved asset indices still match. A local restore can
+    /// also remap game draws to the run's assets. Model nodes without draws take their parts'
+    /// draws again, unwarned (`Changes::redrawn`).
+    ///
+    /// A resource is made by the [`Saved`](super::Saved) type of its name,
     /// and left out if there's none. A held resource whose type the file lacks stays as the layers
     /// made it.
     ///
@@ -925,13 +970,13 @@ impl World {
     /// - `snapshot.too_large` past the budget, or past what it may build and drop on the way,
     ///   naming the line where the load passed it.
     #[doc(hidden)]
-    pub fn load_whole_within<'t>(
+    pub fn load_whole_within<'t, 'a>(
         &mut self,
         lines: impl IntoIterator<Item = (usize, &'t str)>,
-        opaque: bool,
+        opaque: impl Into<Opaque<'a>>,
         budget: &Budget,
     ) -> Result<Changes> {
-        self.load_whole_with(lines, opaque, false, budget)
+        self.load_whole_with(lines, opaque.into(), false, budget)
     }
 
     /// Like [`load_whole_within`](Self::load_whole_within), but keeps slots named `vacant` out of
@@ -946,13 +991,13 @@ impl World {
         opaque: bool,
         budget: &Budget,
     ) -> Result<Changes> {
-        self.load_whole_with(lines, opaque, true, budget)
+        self.load_whole_with(lines, opaque.into(), true, budget)
     }
 
     fn load_whole_with<'t>(
         &mut self,
         lines: impl IntoIterator<Item = (usize, &'t str)>,
-        opaque: bool,
+        opaque: Opaque<'_>,
         keep_vacant: bool,
         budget: &Budget,
     ) -> Result<Changes> {
@@ -1115,7 +1160,7 @@ impl World {
     pub(super) fn build_world(
         &mut self,
         read: Read<'_>,
-        opaque: bool,
+        opaque: Opaque<'_>,
         budget: &Budget,
     ) -> Result<Changes> {
         self.build_world_with(read, opaque, false, budget)
@@ -1124,7 +1169,7 @@ impl World {
     pub(super) fn build_world_with(
         &mut self,
         read: Read<'_>,
-        opaque: bool,
+        opaque: Opaque<'_>,
         keep_vacant: bool,
         budget: &Budget,
     ) -> Result<Changes> {
@@ -1411,10 +1456,8 @@ impl World {
                 }
             }
         }
-        // Models' nodes stay as kept, code's changes included, except their draws. A run of other
-        // assets leaves the draws out, like other opaque state, and the nodes take their parts'
-        // draws again.
-        if !opaque {
+        // Nodes without a matching game draw take the current model's draw.
+        if !matches!(opaque, Opaque::Keep) {
             world.redraw_nodes();
         }
         // Noted once for each type, with its count, so the notes take a type's work, not a row's.
@@ -2513,11 +2556,12 @@ impl<'de> Visitor<'de> for TextRowElementsSeed<'_, '_, '_, '_> {
                     }
                     let state = s.row_opaque.iter().find(|&&(_, col, _)| col == at);
                     match state {
-                        Some(&(_, _, state)) if s.built.opaque => {
+                        Some(&(_, _, state)) if s.built.opaque.keeps(s.world, id) => {
                             charge_opaque(state, s.tally).map_err(|_| de::Error::custom(OVER))?;
                             let col = s.world.tables[s.into as usize].column_raw_mut(pos);
-                            match col.push_opaque(state) {
-                                Ok(()) => s.pushed[pos] = true,
+                            match s.built.opaque.push(col, state) {
+                                Ok(true) => s.pushed[pos] = true,
+                                Ok(false) => s.built.unnamed.push((s.entity, id, name)),
                                 Err(error) => {
                                     let root = s.built.changes.root(name);
                                     let why = Why::Said(format!("{error:#}").into());

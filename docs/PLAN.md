@@ -260,6 +260,8 @@ Each phase's milestones, and what each deferred, are in git history.
   skip tests (2026-12-21)
 - **Protect authored work** (2026-12-21). Recipes stage their outputs and roll back failed builds.
   The editor keeps separate recoveries. Agents can identify edits at risk after a crash.
+- **Hot reload** (2026-12-21). Local restarts keep matching game draws across asset reordering.
+  `gg run` tracks embedded files across builds and checks macros for callbacks and retained state.
 
 ## Open
 
@@ -392,7 +394,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Rewinding: entities that don't rewind, playing back faster than a tick a tick, copies kept as differences, each player's own rewind in a session | A puzzle needs what stays put in time, or ten seconds of a large world don't fit in memory |
 | Lines with joins, circles by screen size; outlines of hidden parts, of hovers, of several entities, by jump flooding | Each with its first user |
 | Games' shaders: the view's size without parameters, GPU-table parameters past 64 bytes, data textures, wave ops, a fog module | A shader needs one |
-| `MeshDraw`'s mesh and shader by name: saved, hashed, set and restored as `Sprite.texture` is | A game builds its draws from data, or rebuilds that add assets lose draws code made (DEFECTS' Snapshots) |
+| Save, hash and edit `MeshDraw` by asset name with typed shader parameters | A game builds draws from data or needs to remap texture parameters on restart |
 | Hot reload of the engine's own shaders | Work on them wants it |
 | `VK_KHR_pipeline_binary` (ash 0.38 lacks it); the pipeline cache saved as it fills, and pruned | ash gains it, crash restarts slow, or it grows |
 | Requiring Slang 2026.11 (SDK 1.4.363), dropping `decorate_non_uniform`; dev builds run away from their build's slangc | When required, or builds move |

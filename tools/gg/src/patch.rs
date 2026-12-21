@@ -213,6 +213,42 @@ impl Builder {
     }
 }
 
+/// Makes cargo rebuild the game's crate even if a save preserved the file's timestamp.
+///
+/// The native builder already removes the binary crate's output, and dx clears its package's
+/// fingerprints. For plain cargo remove only this package's generated binary and library markers.
+fn invalidate_game(exe: &Path, package: &str) -> Result<(), Failure> {
+    let Some(profile) = exe.parent() else {
+        return Ok(());
+    };
+    let fingerprints = profile.join(".fingerprint");
+    let entries = fs::read_dir(fingerprints).into_iter().flatten().flatten();
+    for entry in entries {
+        let name = entry.file_name();
+        let Some((name, hash)) = name.to_str().and_then(|name| name.rsplit_once('-')) else {
+            continue;
+        };
+        if name != package
+            || hash.len() != 16
+            || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+        for file in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            if (name.starts_with("bin-") || name.starts_with("lib-")) && !name.contains('.') {
+                run::remove(&file.path()).map_err(|error| {
+                    let message = format!("can't refresh {}: {error}", file.path().display());
+                    Failure::new(codes::GG_BUILD, message)
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A game process: its ID and, once it serves the API, its session.
 #[derive(Clone, Copy)]
 pub(crate) struct Process<'a> {
@@ -310,7 +346,8 @@ impl Patches {
         let patches = matches!(builder, Builder::Dx(_));
         let paths = sources.paths(None);
         event(&json!({"event": "watching", "paths": paths, "patches": patches}));
-        let mut baseline = Baseline::new(&sources, None);
+        let previous = Inputs::previous(&sources, &package.bin, run.release);
+        let mut baseline = Baseline::new(&sources, previous.as_ref());
         let fat = builder.build().map_err(|failure| {
             let message = match &builder {
                 // The hint goes first, because dx's own failures follow pages of the linker's
@@ -328,8 +365,7 @@ impl Patches {
             };
             Failure::new(failure.code, message)
         })?;
-        baseline.refresh(&sources.lock);
-        baseline.narrow(&sources, &fat.exe);
+        baseline.built(&sources, &fat);
         if let Some(inputs) = &baseline.inputs {
             event(&json!({
                 "event": "watching",
@@ -874,14 +910,24 @@ impl Patches {
         // A save's rebuild sets it after this. An asked or outdated rebuild is for no save.
         self.saved = None;
         let (builder, sources) = (self.builder.clone(), self.sources.clone());
-        let read = self.baseline.inputs.clone();
+        let mut read = self.baseline.inputs.clone();
+        let dep_info = self.fat.dep_info();
+        let exe = self.fat.exe.clone();
         let thread = thread::spawn(move || {
+            // A patch can discover a new input before cargo has seen it.
+            if let (Some(read), Some(path)) = (&mut read, dep_info)
+                && let Some(embedded) = sources.embedded(&path)
+            {
+                read.files.extend(embedded);
+            }
             // The sources as the build starts, except the lock file. The build itself writes the
             // lock file as a manifest's dependencies change.
             let mut baseline = Baseline::new(&sources, read.as_ref());
+            if let Builder::Cargo { package, .. } = &builder {
+                invalidate_game(&exe, package)?;
+            }
             let fat = builder.build()?;
-            baseline.refresh(&sources.lock);
-            baseline.narrow(&sources, &fat.exe);
+            baseline.built(&sources, &fat);
             Ok((fat, baseline))
         });
         self.job = Some(Job::Rebuild {
@@ -956,6 +1002,9 @@ impl Patches {
                     vec![(None, Outcome::Superseded)]
                 }
                 None if !checked => vec![(None, Outcome::Unreadable)],
+                None if let Some(why) = sources.changed_inputs(&fat, inputs.as_ref()) => {
+                    vec![(None, Outcome::NeedsRebuild(why))]
+                }
                 None => {
                     let applying = tables.into_iter().map(|(pid, session, table, restart)| {
                         let thread = thread::spawn(move || {
@@ -1459,6 +1508,7 @@ fn since_ms(then: SystemTime) -> u64 {
 /// What a run watches while it has no build, because its first build failed.
 pub(crate) struct Watcher {
     sources: Sources,
+    previous: Option<Inputs>,
     seen: Stamps,
     since: Instant,
     changed: bool,
@@ -1470,10 +1520,19 @@ impl Watcher {
     /// Fails with `gg.cargo` if cargo can't say what the package is, and `gg.build` if the
     /// workspace has no such package.
     pub(crate) fn new(run: &Run) -> Result<Self, Failure> {
-        let sources = Sources::new(&build::package(&run.package, run.dir())?);
-        let seen = sources.scan(None);
+        let package = build::package(&run.package, run.dir())?;
+        let mut sources = Sources::new(&package);
+        let previous = Inputs::previous(&sources, &package.bin, run.release);
+        // The failure may be a missing include. Creating that file should retry the build.
+        for path in sources.scan_modules().keys() {
+            if let Ok(text) = fs::read_to_string(path) {
+                sources.files.extend(includes(path, &text));
+            }
+        }
+        let seen = sources.initial(previous.as_ref());
         Ok(Self {
             sources,
+            previous,
             seen,
             since: Instant::now(),
             changed: false,
@@ -1483,7 +1542,7 @@ impl Watcher {
     /// Scans the sources at `now`; returns whether they changed since watching began and have
     /// since been quiet for [`QUIET`].
     pub(crate) fn changed(&mut self, now: Instant) -> bool {
-        let stamps = self.sources.scan(None);
+        let stamps = self.sources.initial(self.previous.as_ref());
         if stamps != self.seen {
             (self.seen, self.since, self.changed) = (stamps, now, true);
         }
@@ -2120,6 +2179,44 @@ impl Sources {
             && !self.files.iter().any(|file| file == path)
     }
 
+    /// The inputs rustc reads for this game outside its modules, even through macros.
+    ///
+    /// rustc names them relative to the workspace. Cargo's dep-info folds `..` components in
+    /// embedded paths such as `src/../level.txt`.
+    fn embedded(&self, dep_info: &Path) -> Option<BTreeSet<PathBuf>> {
+        let root = self.lock.parent()?;
+        let paths = dependencies(&fs::read_to_string(dep_info).ok()?)?;
+        let paths = paths.into_iter().map(|path| rooted(root, &path));
+        Some(
+            paths
+                .filter(|path| !self.module(path) && !path.starts_with(&self.target))
+                .collect(),
+        )
+    }
+
+    /// A patch that changes these inputs must rebuild so cargo updates the files gg watches.
+    fn changed_inputs(&self, fat: &Fat, inputs: Option<&Inputs>) -> Option<String> {
+        let Some(embedded) = fat.dep_info().and_then(|path| self.embedded(&path)) else {
+            return Some("gg can't read the patch's dep-info".to_owned());
+        };
+        let old = inputs.map(|inputs| &inputs.embedded);
+        let changed = match old {
+            Some(old) => embedded.symmetric_difference(old).next(),
+            None => embedded.first(),
+        }?;
+        Some(format!(
+            "the game's embedded files changed ({})",
+            changed.display()
+        ))
+    }
+
+    /// Before a build, scan the packages and what the preceding build read.
+    fn initial(&self, previous: Option<&Inputs>) -> Stamps {
+        let mut stamps = previous.map_or_else(Stamps::new, |inputs| self.scan_rest(Some(inputs)));
+        stamps.extend(self.scan(None));
+        stamps
+    }
+
     /// The stamps of the files watched: with `inputs`, those of the build that listed them.
     fn scan(&self, inputs: Option<&Inputs>) -> Stamps {
         let mut stamps = self.scan_rest(inputs);
@@ -2156,7 +2253,8 @@ impl Sources {
         // is read whole, like cargo does.
         let dirs = inputs.map_or(&self.dirs, |inputs| &inputs.dirs);
         for dir in dirs {
-            walk(dir, inputs.is_none(), &|_: &Path| true, &mut stamps);
+            let package = inputs.is_none_or(|inputs| inputs.from.is_none());
+            walk(dir, package, &|_: &Path| true, &mut stamps);
         }
         let listed = inputs.map_or(&[][..], |inputs| &inputs.files);
         for file in self.files.iter().chain(listed) {
@@ -2166,6 +2264,51 @@ impl Sources {
         }
         stamps
     }
+}
+
+/// Resolves a rustc path like cargo does, without following symlinks.
+fn rooted(root: &Path, path: &Path) -> PathBuf {
+    let mut absolute = PathBuf::new();
+    for part in root.join(path).components() {
+        if part == std::path::Component::ParentDir {
+            absolute.pop();
+        } else {
+            absolute.push(part);
+        }
+    }
+    absolute
+}
+
+/// Paths a module includes literally, before rustc reports what the build actually read.
+///
+/// The tokens cover calls nested in other macros. A path made by expansion comes from dep-info.
+fn includes(module: &Path, text: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if !text.contains("include") {
+        return paths;
+    }
+    let (Some(dir), Ok(tokens)) = (module.parent(), text.parse()) else {
+        return paths;
+    };
+    let tokens = syn::buffer::TokenBuffer::new2(tokens);
+    let mut groups = vec![tokens.begin()];
+    while let Some(mut at) = groups.pop() {
+        while let Some((_, next)) = at.token_tree() {
+            if let Some((inner, ..)) = at.any_group() {
+                groups.push(inner);
+            } else if let Some((name, _)) = at.ident()
+                && (name == "include" || name == "include_str" || name == "include_bytes")
+                && let Some((bang, group)) = next.punct()
+                && bang.as_char() == '!'
+                && let Some((inner, ..)) = group.any_group()
+                && let Ok(path) = syn::parse2::<syn::LitStr>(inner.token_stream())
+            {
+                paths.push(rooted(dir, Path::new(&path.value())));
+            }
+            at = next;
+        }
+    }
+    paths
 }
 
 /// What a build read, as cargo's dep-info beside its executable lists it.
@@ -2180,14 +2323,55 @@ impl Sources {
 /// may generate code from files there ([`watched_by_scripts`]).
 #[derive(Clone, Debug, PartialEq)]
 struct Inputs {
-    /// The dep-info file.
-    from: PathBuf,
+    /// The dep-info file. Without one, the package directories stay watched whole.
+    from: Option<PathBuf>,
     files: Vec<PathBuf>,
     /// Those a build script watches.
     dirs: Vec<PathBuf>,
+    /// The binary crate's own inputs outside its modules, for comparison with later patches.
+    embedded: BTreeSet<PathBuf>,
 }
 
 impl Inputs {
+    /// The last build's inputs, even before this run's first build.
+    ///
+    /// Cargo writes under `target/<profile>`, or `target/<triple>/<profile>` as dx builds do.
+    /// A shared target directory can hold a binary of the same name from a different workspace.
+    fn previous(sources: &Sources, bin: &str, release: bool) -> Option<Self> {
+        let profiles: &[&str] = if release {
+            &["release"]
+        } else {
+            &["debug", "desktop-dev"]
+        };
+        let target = &sources.target;
+        let triples = fs::read_dir(target)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|dir| dir.path());
+        let dirs = iter::once(target.clone()).chain(triples);
+        let mut found = Vec::new();
+        for dir in dirs {
+            for profile in profiles {
+                let exe = dir.join(profile).join(bin);
+                if let Ok(at) =
+                    fs::metadata(exe.with_extension("d")).and_then(|file| file.modified())
+                {
+                    found.push((at, exe));
+                }
+            }
+        }
+        found.sort();
+        found.into_iter().rev().find_map(|(_, exe)| {
+            let inputs = Self::read(&exe, sources)?;
+            inputs
+                .files
+                .iter()
+                .any(|path| sources.module(path))
+                .then_some(inputs)
+        })
+    }
+
     /// What the build of the executable at `exe` read; `None` if its dep-info can't be read.
     fn read(exe: &Path, sources: &Sources) -> Option<Self> {
         let from = exe.with_extension("d");
@@ -2209,7 +2393,12 @@ impl Inputs {
                 dirs.push(path);
             }
         }
-        Some(Self { from, files, dirs })
+        Some(Self {
+            from: Some(from),
+            files,
+            dirs,
+            embedded: BTreeSet::new(),
+        })
     }
 }
 
@@ -2280,6 +2469,12 @@ fn watched_by_scripts(build: &Path, scripts: &[(String, PathBuf)]) -> BTreeSet<P
 /// `None` if the file has no rule, or a path is relative, like cargo's `build.dep-info-basedir`
 /// makes them.
 fn dep_info(text: &str) -> Option<Vec<PathBuf>> {
+    let paths = dependencies(text)?;
+    paths.iter().all(|path| path.is_absolute()).then_some(paths)
+}
+
+/// The paths in the first rule, including rustc's workspace-relative paths.
+fn dependencies(text: &str) -> Option<Vec<PathBuf>> {
     let line = text.lines().next()?;
     let (_, deps) = line.split_once(": ")?;
     let mut paths = Vec::new();
@@ -2293,7 +2488,7 @@ fn dep_info(text: &str) -> Option<Vec<PathBuf>> {
         }
     }
     paths.extend((!path.is_empty()).then(|| PathBuf::from(path)));
-    paths.iter().all(|path| path.is_absolute()).then_some(paths)
+    Some(paths)
 }
 
 /// Adds the stamp of each file under `dir` that `keep` keeps.
@@ -2356,14 +2551,11 @@ impl Baseline {
     /// Takes every file a build might read, before it says what it read.
     ///
     /// These are the files watched before a build, the path packages' directories among them, and
-    /// what the last build `read`. Only the latter hold the other files a build reads, such as
-    /// what the game's modules embed.
+    /// what the last build `read`. Literal includes also cover new inputs before a first build.
     fn new(sources: &Sources, read: Option<&Inputs>) -> Self {
         let since = SystemTime::now();
         let (mut files, mut modules) = (BTreeMap::new(), Hashes::new());
-        let mut stamps = read.map_or_else(Stamps::new, |read| sources.scan_rest(Some(read)));
-        stamps.extend(sources.scan(None));
-        for (path, stamp) in stamps {
+        for (path, stamp) in sources.initial(read) {
             let content = fs::read(&path).unwrap_or_default();
             let hash = hash_of(&content);
             let mut text = None;
@@ -2385,20 +2577,57 @@ impl Baseline {
             .map(|path| (path.as_path(), baseline.files[path].text.as_deref()))
             .collect();
         baseline.prints = read_prints(&modules);
+        for path in baseline.literals() {
+            if !baseline.files.contains_key(&path) && path.is_file() {
+                baseline.refresh(&path);
+            }
+        }
         baseline
+    }
+
+    fn literals(&self) -> BTreeSet<PathBuf> {
+        self.modules
+            .keys()
+            .filter(|path| !tests_only(path, self))
+            .flat_map(|path| includes(path, self.files[path].text.as_deref().unwrap_or_default()))
+            .collect()
+    }
+
+    fn built(&mut self, sources: &Sources, fat: &Fat) {
+        self.refresh(&sources.lock);
+        let embedded = fat.dep_info().and_then(|path| sources.embedded(&path));
+        self.narrow(sources, &fat.exe, embedded);
     }
 
     /// Narrows the files to what the build of the executable at `exe` read, as its [`Inputs`] list
     /// them.
     ///
-    /// A file newly watched is taken as it is now, unless it was saved since the build started.
-    /// Such a file is left out, so it reads as added, which rebuilds. Keeps all the files if the
-    /// dep-info can't be read. A module added since the build's start, or a file still watched but
-    /// removed, stays so. That rebuilds.
-    fn narrow(&mut self, sources: &Sources, exe: &Path) {
-        let Some(inputs) = Inputs::read(exe, sources) else {
-            return;
-        };
+    /// A module or embedded file missing at the start reads as added. A different new input is
+    /// taken as built unless saved since the build started. A removed input stays removed.
+    fn narrow(&mut self, sources: &Sources, exe: &Path, embedded: Option<BTreeSet<PathBuf>>) {
+        let mut inputs = Inputs::read(exe, sources).unwrap_or_else(|| Inputs {
+            from: None,
+            dirs: sources.dirs.clone(),
+            files: Vec::new(),
+            embedded: BTreeSet::new(),
+        });
+        let embedded = embedded.unwrap_or_else(|| {
+            self.literals()
+                .into_iter()
+                .filter(|path| {
+                    !sources.module(path)
+                        && !path.starts_with(&sources.target)
+                        && (inputs.files.contains(path)
+                            || (inputs.from.is_none() && path.is_file()))
+                })
+                .collect()
+        });
+        for path in &embedded {
+            if !inputs.files.contains(path) {
+                inputs.files.push(path.clone());
+            }
+        }
+        inputs.embedded = embedded;
         let stamps = sources.scan(Some(&inputs));
         let watched = |path: &Path| {
             stamps.contains_key(path)
@@ -2408,6 +2637,17 @@ impl Baseline {
         };
         self.files.retain(|path, _| watched(path));
         for (path, stamp) in stamps {
+            if inputs.embedded.contains(&path) {
+                // A save can keep both the old time and length. Compare the bytes at both
+                // ends of the build. Missing from the first scan also counts as changed.
+                if let Some(known) = self.files.get(&path)
+                    && known.stamp == stamp
+                    && !fs::read(&path).is_ok_and(|bytes| hash_of(&bytes) == known.hash)
+                {
+                    self.files.remove(&path);
+                }
+                continue;
+            }
             let saved = stamp.is_some_and(|(at, _)| at >= self.since);
             if !sources.module(&path) && !self.files.contains_key(&path) && !saved {
                 let hash = hash_of(&fs::read(&path).unwrap_or_default());
@@ -2452,7 +2692,7 @@ impl Baseline {
         }
     }
 
-    /// Takes the non-module file at `path` as the build wrote it.
+    /// Takes the non-module file at `path` as it is now.
     fn refresh(&mut self, path: &Path) {
         let Ok(metadata) = fs::metadata(path) else {
             return;
@@ -2638,8 +2878,8 @@ mod tests {
         };
         let mut baseline = Baseline::new(&sources, None);
         let exe = root.join("target/debug/game");
-        baseline.narrow(&sources, &exe);
-        assert_eq!(baseline.inputs, None, "no dep-info: all watched still");
+        baseline.narrow(&sources, &exe, None);
+        assert_eq!(baseline.inputs.as_ref().unwrap().from, None, "no dep-info");
         let listed = [
             "Cargo.lock",
             "Cargo.toml",
@@ -2656,7 +2896,7 @@ mod tests {
         ];
         let listed: Vec<PathBuf> = listed.iter().map(|path| root.join(path)).collect();
         fs::write(exe.with_extension("d"), rule(&exe, &listed)).expect("written");
-        baseline.narrow(&sources, &exe);
+        baseline.narrow(&sources, &exe, None);
         let inputs = baseline.inputs.clone().expect("inputs");
         assert_eq!(
             inputs.dirs,
@@ -2795,7 +3035,7 @@ mod tests {
         ];
         let listed: Vec<PathBuf> = listed.iter().map(|path| root.join(path)).collect();
         fs::write(exe.with_extension("d"), rule(&exe, &listed)).expect("written");
-        baseline.narrow(&sources, &exe);
+        baseline.narrow(&sources, &exe, None);
         let inputs = baseline.inputs.clone().expect("inputs");
         assert_eq!(
             inputs.dirs,
@@ -2869,7 +3109,7 @@ mod tests {
         fs::write(&draw, "pub fn draw() {\n    line();\n}\n").expect("written");
         let file = fs::File::options().write(true).open(&draw).expect("opened");
         file.set_modified(SystemTime::now()).expect("stamped");
-        built.narrow(&sources, &exe);
+        built.narrow(&sources, &exe, None);
         let inputs = built.inputs.clone().expect("inputs");
         let now = |baseline: &Baseline| {
             diff(
@@ -2883,12 +3123,115 @@ mod tests {
         // The rebuild that follows takes `draw.rs` as built. Saved again as that rebuild runs, it
         // rebuilds again, even stamped before the rebuild started.
         let mut rebuilt = Baseline::new(&sources, built.inputs.as_ref());
-        rebuilt.narrow(&sources, &exe);
+        rebuilt.narrow(&sources, &exe, None);
         assert!(matches!(now(&rebuilt), Diff::Bodies(..)), "built");
         let mut again = Baseline::new(&sources, rebuilt.inputs.as_ref());
         write("engine/src/draw.rs", "pub fn draw() {\n    circle();\n}\n");
-        again.narrow(&sources, &exe);
+        again.narrow(&sources, &exe, None);
         assert!(rebuilds(now(&again)), "saved as the rebuild ran");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A prior run's dep-info covers even a save with the same timestamp and length.
+    #[test]
+    fn a_runs_first_build_detects_a_mid_build_edit_to_an_embedded_file() {
+        let root = std::env::temp_dir().join(format!("gg-embedded-input-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let write = writer(&root);
+        let main = root.join("src/main.rs");
+        let level = root.join("first level.txt");
+        let sources = Sources {
+            modules: root.join("src"),
+            game: root.clone(),
+            tests: root.join("tests"),
+            dirs: Vec::new(),
+            files: Vec::new(),
+            lock: root.join("Cargo.lock"),
+            target: root.join("target"),
+            scripts: Vec::new(),
+        };
+        write("src/main.rs", "fn main() { show(level!()); }");
+        write("first level.txt", "one");
+        let rustc = root.join("target/deps/game-abc.d");
+        write(
+            "target/deps/game-abc.d",
+            &rule(
+                &rustc,
+                &[
+                    PathBuf::from("src/main.rs"),
+                    PathBuf::from("src/../first level.txt"),
+                    PathBuf::from("target/build/game/out/generated.rs"),
+                ],
+            ),
+        );
+        let embedded = sources.embedded(&rustc).expect("the patch's inputs");
+        assert_eq!(embedded, [level.clone()].into());
+        let exe = root.join("target/triple/desktop-dev/gg-game");
+        let deps = rule(&exe, &[main, level.clone()]);
+        write("target/triple/desktop-dev/gg-game.d", &deps);
+        // A newer build of a different game in the same target directory.
+        write(
+            "target/debug/gg-game.d",
+            &rule(&exe, &[root.join("another/src/main.rs")]),
+        );
+        let read = Inputs::previous(&sources, "gg-game", false).expect("a matching build");
+        assert_eq!(read.from, Some(exe.with_extension("d")));
+        let mut built = Baseline::new(&sources, Some(&read));
+        let (at, _) = built.files[&level].stamp.expect("stamped");
+        write("first level.txt", "two");
+        let file = fs::File::options()
+            .write(true)
+            .open(&level)
+            .expect("opened");
+        file.set_modified(at).expect("stamped");
+        let now = |baseline: &Baseline| {
+            diff(
+                &sources,
+                baseline,
+                &sources.scan(baseline.inputs.as_ref()),
+                &Ran::new(),
+            )
+        };
+        built.narrow(&sources, &exe, Some(embedded.clone()));
+        assert!(matches!(now(&built), Diff::Rebuild(at, _) if at == level));
+        let mut rebuilt = Baseline::new(&sources, built.inputs.as_ref());
+        rebuilt.narrow(&sources, &exe, Some(embedded.clone()));
+        assert!(matches!(now(&rebuilt), Diff::Bodies(..)));
+        // A file no earlier build named has no reliable timestamp to compare with.
+        let mut cold = Baseline::new(&sources, None);
+        cold.narrow(&sources, &exe, Some(embedded));
+        assert!(matches!(now(&cold), Diff::Rebuild(at, _) if at == level));
+        // Even a first build without rustc's own dep-info stamps a literal inside another macro.
+        write(
+            "src/main.rs",
+            r#"fn main() { print!("{}", include_str!("../first level.txt")); }"#,
+        );
+        let mut plain = Baseline::new(&sources, None);
+        plain.narrow(&sources, &exe, None);
+        assert!(matches!(now(&plain), Diff::Bodies(..)));
+        write("first level.txt", "new");
+        assert!(matches!(now(&plain), Diff::Rebuild(at, _) if at == level));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_plain_rebuild_invalidates_only_the_games_cargo_markers() {
+        let root = std::env::temp_dir().join(format!("gg-game-markers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let markers = root.join(".fingerprint");
+        let game = "my-game-1234567890abcdef";
+        let write = writer(&markers);
+        for file in ["bin-game", "lib-my_game", "bin-game.json", "test-bin-game"] {
+            write(&format!("{game}/{file}"), "marker");
+        }
+        let other = "other-my-game-1234567890abcdef/bin-game";
+        write(other, "marker");
+        invalidate_game(&root.join("game"), "my-game").expect("refreshed");
+        assert!(markers.join(other).exists());
+        for file in ["bin-game", "lib-my_game", "bin-game.json", "test-bin-game"] {
+            let kept = file.ends_with(".json") || file.starts_with("test-");
+            assert_eq!(markers.join(game).join(file).exists(), kept, "{file}");
+        }
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -3363,6 +3706,7 @@ impl Ticker for Play {
         let mut watcher = Watcher {
             seen: sources.scan(None),
             sources,
+            previous: None,
             since: start,
             changed: false,
         };

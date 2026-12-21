@@ -322,8 +322,10 @@ the details.
   on macOS, or with Dioxus's `dx` on Linux and Windows) and watches its sources.
   - A patch reaches calls made through `HotFn`. A development build calls each layer method through
     `HotFn`, so a patch reaches the systems and scripts those methods call.
-  - `gg run` follows calls by name across the game's modules. A possible call at startup still
-    counts when the same name occurs in code that runs each tick.
+  - `gg run` follows calls by name across modules and local `macro_rules!` definitions. A possible
+    call at startup still counts when the same name occurs in code that runs each tick.
+  - An unfamiliar macro can keep a function its arguments appear to call, or build a closure.
+    Edits that could change those values restart the game.
 - **Other edits to the game's crate restart it in place**, if its app names the function that
   builds it (`App::hot`).
   - A patch carries them all. The reason they restart instead is subsecond's one rule: no value old
@@ -370,7 +372,9 @@ the details.
     shows only once `gg rebuild --fresh` starts the game afresh.
   - `gg run` compares that `attach` code with the build that built the world. So the game warns of
     each such edit once (`gg.attach_changed`).
-  - `gg run` watches what each build read, as cargo's dep-info lists it.
+  - `gg run` watches what Cargo lists in the build's dep-info. Before building, it checks the
+    last build's inputs and literal includes. A patch that changes the files rustc embeds triggers
+    a rebuild so Cargo lists the new inputs too.
 - **gg builds patchable executables and patches itself on macOS.** Linux and Windows still run dx.
   - For a base build, gg runs `cargo rustc` in `target/debug` with itself as the binary crate's
     wrapper and linker, then links the fat executable against a cached archive of its dependencies'
@@ -1251,6 +1255,10 @@ A snapshot is the world copied (`World` is `Clone`).
     them to match.
   - Text stays where people and diffs read it: scenes, a server's states and a desync's parted
     world. Version 2 files, whose worlds are text, still load.
+  - A local restart can restore a game's draws after assets change order. It matches each unique
+    mesh name and shader path with their recorded types, sizes and blend. Parameters can hold
+    texture indices, so a draw with parameters also needs the same paths in the saved slots.
+    Worlds from peers and servers still require assets in order.
 - The world's hash reads its entities by ID. It reads neither slots, handles nor resources. So a
   scene loaded into another world keeps its content hash
   ([hash.rs](crates/gg-world/src/ecs/hash.rs)).

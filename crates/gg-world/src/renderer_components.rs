@@ -1596,9 +1596,9 @@ fn reflections_parts(reflections: &Reflections) -> [&dyn Reflect; 4] {
 /// A snapshot keeps the mesh's and shader's indices, whether it's batched ([`MeshDraw::batch`]),
 /// whether it culls, and the parameters' bytes in hex.
 ///
-/// An example is `1 2 true false x0a0b`. A restart takes the snapshot back into a run whose layers
-/// added the same assets in the same order, so the indices name the same assets. The snapshot's
-/// `asset` lines check that. Text from a peer, a server or a file can name anything. So the engine
+/// An example is `1 2 true false x0a0b`. A restart checks the snapshot's `asset` lines before
+/// reusing indices. A local restart can also remap game draws by name and type.
+/// Text from a peer, a server or a file can name anything. So the engine
 /// draws a world's draw only through a game's or a model shader, with parts that fit what the run
 /// holds ([`MeshDraw::check`]). Any other draws nothing, and the first is warned of
 /// (`renderer.bad_draw`), except one whose shader or mesh was removed. A layer that pushes a

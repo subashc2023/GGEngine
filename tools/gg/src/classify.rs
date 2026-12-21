@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use syn::buffer::{Cursor, TokenBuffer};
 use syn::punctuated::Punctuated;
 use syn::visit_mut::{self, VisitMut};
 use syn::{
@@ -325,6 +326,7 @@ pub(crate) fn words(expr: &mut Expr) -> Vec<String> {
         }
 
         fn visit_macro_mut(&mut self, mac: &mut Macro) {
+            self.visit_path_mut(&mut mac.path);
             self.0.extend(tokens(&mac.tokens));
         }
     }
@@ -492,22 +494,19 @@ impl VisitMut for Find {
         self.word(&ident.to_string());
     }
 
+    /// A macro can use a constant in an item even in expression position.
     fn visit_macro_mut(&mut self, mac: &mut Macro) {
-        for word in tokens(&mac.tokens) {
-            self.word(&word);
-        }
-    }
-
-    /// A macro in a body that may declare items, like `thread_local!`, uses a constant like an
-    /// item would.
-    fn visit_stmt_macro_mut(&mut self, stmt: &mut StmtMacro) {
-        if self.place == Place::Body && may_declare(&stmt.mac) {
-            self.within(Place::Declaring, |find| {
-                visit_mut::visit_stmt_macro_mut(find, stmt);
-            });
+        let place = if self.place == Place::Body && may_declare(mac) {
+            Place::Declaring
         } else {
-            visit_mut::visit_stmt_macro_mut(self, stmt);
-        }
+            self.place
+        };
+        self.within(place, |find| {
+            find.visit_path_mut(&mut mac.path);
+            for word in tokens(&mac.tokens) {
+                find.word(&word);
+            }
+        });
     }
 
     /// An attribute's arguments, such as the names a derive takes.
@@ -730,12 +729,12 @@ pub(crate) fn plain(attrs: &[Attribute]) -> bool {
 fn declares(block: &mut Block) -> bool {
     struct Declares(bool);
     impl VisitMut for Declares {
-        fn visit_item_mut(&mut self, item: &mut Item) {
-            self.0 |= !tested(item);
+        fn visit_item_mut(&mut self, _: &mut Item) {
+            self.0 = true;
         }
 
-        fn visit_stmt_macro_mut(&mut self, stmt: &mut StmtMacro) {
-            self.0 |= may_declare(&stmt.mac) && !cfg_test(&stmt.attrs);
+        fn visit_macro_mut(&mut self, mac: &mut Macro) {
+            self.0 |= may_declare(mac);
         }
     }
     let mut declares = Declares(false);
@@ -836,7 +835,7 @@ impl VisitMut for Undocumented {
 
 /// Takes the items under `#[cfg(test)]` out of `file`, however deep in modules and impls.
 ///
-/// It skips function bodies, because [`Items`] sees to those.
+/// The same exclusions apply to the bodies [`crate::reach`] checks for retained values.
 pub(crate) fn untested(file: &mut File) {
     Untested.visit_file_mut(file);
 }
@@ -844,6 +843,17 @@ pub(crate) fn untested(file: &mut File) {
 struct Untested;
 
 impl VisitMut for Untested {
+    fn visit_block_mut(&mut self, block: &mut Block) {
+        block.stmts.retain(|stmt| match stmt {
+            Stmt::Item(item) => !tested(item),
+            Stmt::Macro(stmt) => !cfg_test(&stmt.attrs),
+            Stmt::Local(local) => !cfg_test(&local.attrs),
+            Stmt::Expr(Expr::Macro(expr), _) => !cfg_test(&expr.attrs),
+            Stmt::Expr(..) => true,
+        });
+        visit_mut::visit_block_mut(self, block);
+    }
+
     fn visit_file_mut(&mut self, file: &mut File) {
         file.items.retain(|item| !tested(item));
         visit_mut::visit_file_mut(self, file);
@@ -947,26 +957,33 @@ fn keep_items(block: &mut Block) {
     block.stmts = items.0;
 }
 
-/// Collects the items a block declares, each whole, however deep, and the macros in statement
-/// position that may declare some ([`may_declare`]).
+/// Collects the items a block declares and the macros that may declare some ([`may_declare`]).
 struct Items(Vec<Stmt>);
 
 impl VisitMut for Items {
     fn visit_item_mut(&mut self, item: &mut Item) {
-        if !tested(item) {
-            self.0.push(Stmt::Item(item.clone()));
-        }
+        self.0.push(Stmt::Item(item.clone()));
     }
 
     fn visit_stmt_macro_mut(&mut self, stmt: &mut StmtMacro) {
-        if may_declare(&stmt.mac) && !cfg_test(&stmt.attrs) {
+        if may_declare(&stmt.mac) {
             self.0.push(Stmt::Macro(stmt.clone()));
         }
-        visit_mut::visit_stmt_macro_mut(self, stmt);
+    }
+
+    fn visit_macro_mut(&mut self, mac: &mut Macro) {
+        // Keep macros nested in expressions, types and patterns alongside statement macros.
+        if may_declare(mac) {
+            self.0.push(Stmt::Macro(StmtMacro {
+                attrs: Vec::new(),
+                mac: mac.clone(),
+                semi_token: None,
+            }));
+        }
     }
 }
 
-/// The macros known to declare no item in statement position, by their path's last name.
+/// The ordinary macros whose arguments can change with a patch.
 ///
 /// They are std's macros that print, format, assert or panic, tracing's and log's, and gg-core's
 /// `zone!`.
@@ -1011,12 +1028,62 @@ const DECLARE_NOTHING: [&str; 36] = [
 
 /// Whether the macro `mac` in a function body may declare items.
 ///
-/// `thread_local!` and `bitflags!` do. Any macro may, except those [`DECLARE_NOTHING`] names. Code
-/// may hold values of such an item, or its state, and a patch would leave those as the build made
-/// them.
+/// Even a known macro may wrap another invocation or a block declaring a static. Inspect tokens
+/// because macros like `tracing::info!` take more than Rust expressions. Skip string literals.
 pub(crate) fn may_declare(mac: &Macro) -> bool {
-    let last = mac.path.segments.last();
-    !last.is_some_and(|last| DECLARE_NOTHING.iter().any(|name| last.ident == name))
+    let mut path = mac.path.segments.iter();
+    let Some(name) = path.next_back() else {
+        return true;
+    };
+    if !DECLARE_NOTHING.iter().any(|known| name.ident == known) {
+        return true;
+    }
+    if let Some(root) = path.next()
+        && (path.next().is_some() || !known_root(&root.ident.to_string()))
+    {
+        return true;
+    }
+    nested(TokenBuffer::new2(mac.tokens.clone()).begin())
+}
+
+pub(crate) fn known_root(root: &str) -> bool {
+    matches!(
+        root,
+        "std" | "core" | "alloc" | "tracing" | "log" | "gg_core" | "gg_engine" | "anyhow"
+    )
+}
+
+fn nested(mut cursor: Cursor<'_>) -> bool {
+    while let Some((_, next)) = cursor.token_tree() {
+        if let Some((inside, ..)) = cursor.any_group()
+            && nested(inside)
+        {
+            return true;
+        }
+        if let Some((word, _)) = cursor.ident() {
+            let invocation = next
+                .punct()
+                .is_some_and(|(p, after)| p.as_char() == '!' && after.any_group().is_some());
+            if invocation
+                || matches!(
+                    word.to_string().as_str(),
+                    "static"
+                        | "struct"
+                        | "enum"
+                        | "union"
+                        | "trait"
+                        | "impl"
+                        | "fn"
+                        | "mod"
+                        | "type"
+                )
+            {
+                return true;
+            }
+        }
+        cursor = next;
+    }
+    false
 }
 
 /// `file` without the macros [`keep_items`] kept in its bodies, those that may declare items.
@@ -1296,6 +1363,8 @@ fn steer() -> f32 {
                 "fn steer() {\n    thread_local! {\n        static TOP: f32 = SPEED;\n    }\n}\n",
                 USED_DECLARING,
             ),
+            ("fn steer() { let _ = cached!(SPEED); }", USED_DECLARING),
+            ("fn steer() { dbg!(cached!(SPEED)); }", USED_DECLARING),
             // In code run as the game starts.
             ("fn main() {\n    run(SPEED);\n}\n", AT_START),
             (
@@ -1658,7 +1727,7 @@ impl Ship {{
     ///
     /// Such macros include `thread_local!`, `bitflags!` and a game's own. They are compared, so
     /// editing or adding one rebuilds. A macro known to declare nothing, like tracing's `info!`,
-    /// patches, and so does one under `#[cfg(test)]`.
+    /// patches. One under `#[cfg(test)]` doesn't count.
     #[test]
     fn edits_to_a_macro_that_may_declare_items_in_a_body_need_a_rebuild() {
         let module = "fn steer(ship: &mut Ship) {\n    thread_local! {\n        static TURNS: u32 = \
@@ -1679,7 +1748,7 @@ impl Ship {{
                 module.replace("\"steering\"", "\"steering left\""),
                 bodies(),
             ),
-            (added("#[cfg(test)]\n    lanes!(ship);"), bodies()),
+            (added("#[cfg(test)]\n    lanes!(ship);"), Edit::Same),
         ] {
             assert_eq!(classify(module, &to), edit, "{to}");
         }
@@ -1689,6 +1758,32 @@ impl Ship {{
         let checked = "const fn lanes() -> u32 {\n    assert!(true);\n    3\n}\n";
         let outside = Edit::Rebuild("an edit outside function bodies");
         assert_eq!(classify(lanes, checked), outside);
+    }
+
+    #[test]
+    fn a_macro_can_hide_a_static_in_an_expression_or_inside_another_macro() {
+        for expr in [
+            "cached!(1)",
+            "custom::format!(1)",
+            "format!(\"{}\", cached!(1))",
+            "tracing::info!(result = ?cached!(1))",
+            "vec![{ static X: u32 = 1; X }; 3]",
+        ] {
+            let source = format!("fn steer() {{ let _ = {expr}; }}");
+            assert_eq!(
+                classify(&source, &source.replace('1', "2")),
+                Edit::Rebuild(DECLARING),
+                "{source}"
+            );
+        }
+        let imported = "use left::cached; fn steer() { let _ = cached!(); }";
+        assert_eq!(
+            classify(imported, &imported.replace("left", "right")),
+            Edit::Rebuild(USE_DECLARING)
+        );
+        let ordinary =
+            r#"fn steer() { std::println!("1!"); tracing::info!(?x, "1"); let _ = vec![1; 4]; }"#;
+        assert_eq!(classify(ordinary, &ordinary.replace('1', "2")), bodies());
     }
 
     #[test]

@@ -249,11 +249,19 @@ fn patches_and_restarts_change_play_and_keep_the_world() {
             ),
             (
                 "impl Ticker for Play",
-                "fn pace(v: f32) -> f32 { v * 2.0 }\nimpl Ticker for Play",
+                r#"fn pace(v: f32) -> f32 { v * 2.0 }
+macro_rules! remember {
+    ($slot:expr, $f:ident()) => { $slot.get_or_insert($f); };
+}
+impl Ticker for Play"#,
+            ),
+            (
+                "player.heading = heading;",
+                "player.heading = heading;\n            remember!(self.pace, pace());",
             ),
             (
                 "Tick::SECONDS * missing;",
-                "Tick::SECONDS * self.pace.get_or_insert(pace)(1.0);",
+                "Tick::SECONDS * self.pace.unwrap()(1.0);",
             ),
         ],
     );
@@ -261,7 +269,23 @@ fn patches_and_restarts_change_play_and_keep_the_world() {
     let x = steer(&game, x, 2.0);
     edit(&game, &[("v * 2.0", "v * 3.0")]);
     wait(&game, "one", &["restarted"]);
-    steer(&game, x, 3.0);
+    let x = steer(&game, x, 3.0);
+
+    // The new input isn't in the original build's dep-info. A save to it alone must reach play.
+    let pace = game.join("pace.txt");
+    fs::write(&pace, "4").expect("a new embedded file");
+    edit(
+        &game,
+        &[(
+            "v * 3.0",
+            r#"v * include_str!("../pace.txt").parse::<f32>().unwrap()"#,
+        )],
+    );
+    wait(&game, "one", &["rebuilt"]);
+    let x = steer(&game, x, 4.0);
+    fs::write(&pace, "5").expect("edit the file alone");
+    wait(&game, "one", &["rebuilt"]);
+    steer(&game, x, 5.0);
     run.quit(&game);
 
     let embedded = Running::start(&game, &["run", "--embedded"]);

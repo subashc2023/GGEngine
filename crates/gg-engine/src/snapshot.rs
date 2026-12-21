@@ -10,6 +10,8 @@
 //!   match. So a reordered enum's variants, which come back by name, don't warn;
 //! - the assets the layers added and removed, which name what's opaque in the world. The shaders
 //!   and meshes the engine added when first asked for come among them, in order;
+//! - for a local run with game meshes, an optional `asset slots` line giving the texture count
+//!   and a digest of paths in slot order. Old files lack it and keep the original index check;
 //! - each texture's name, with its path, where its run named the texture otherwise than by path
 //!   (as by ID). Values name textures by these names. A run that names them otherwise (after an
 //!   ID file changed) reads them by these names. A lockstep joiner takes these names as its own,
@@ -82,6 +84,8 @@
 //! end
 //! ```
 
+mod draws;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::ops::Range;
@@ -99,7 +103,7 @@ use tracing::{info, warn};
 use crate::assets::Asset;
 use crate::cells::{Seen, WorldCellsInternal};
 use crate::codes;
-use crate::ecs::{Budget, MOST_SCENE, WorldHash};
+use crate::ecs::{Budget, MOST_SCENE, Opaque, WorldHash};
 use crate::luau::ModText;
 use crate::recording::text::{Text, read_mod, read_named, read_quoted, read_strings};
 use crate::reflect::{Field, Shape, Type, TypeIndex, Types, Value};
@@ -245,8 +249,15 @@ pub(crate) fn write_paused(
     for (name, shape) in present_shapes {
         writeln!(out, "shape {name} {shape:016x}").expect(written);
     }
+    let mut game_mesh = false;
     for added in world.assets().added() {
         writeln!(out, "asset {added}").expect(written);
+        game_mesh |= added.starts_with("mesh ");
+    }
+    if game_mesh && !sent && !took {
+        let count = world.assets().counts().0 as u32;
+        let slots = draws::texture_slots(world, count);
+        writeln!(out, "asset slots {count} {slots:016x}").expect(written);
     }
     for (name, path) in world.assets().named_from((0, 0, 0, 0)) {
         out.push_str("named ");
@@ -722,6 +733,7 @@ pub(crate) struct Snapshot {
     shapes: Vec<(String, u64)>,
     /// What its run's layers added, in order, and the textures it loaded where text named them.
     assets: Vec<String>,
+    texture_slots: Option<(u32, u64)>,
     /// The name its run gave each texture it named otherwise than by path, keyed by path.
     ///
     /// The snapshot's values name textures by these names.
@@ -961,11 +973,24 @@ impl Snapshot {
             world += 1;
         }
         let mut assets = Vec::new();
+        let mut texture_slots = None;
         while let Some(added) = lines
             .get(world)
             .and_then(|line| line.strip_prefix("asset "))
         {
-            assets.push(added.to_owned());
+            if let Some(slots) = added.strip_prefix("slots ") {
+                let read = slots.split_once(' ').and_then(|(count, digest)| {
+                    Some((count.parse().ok()?, u64::from_str_radix(digest, 16).ok()?))
+                });
+                texture_slots = Some(read.ok_or_else(|| {
+                    refused(format!(
+                        "line {}: texture slots need a count and a digest in hex",
+                        world + 1
+                    ))
+                })?);
+            } else {
+                assets.push(added.to_owned());
+            }
             world += 1;
         }
         #[cfg(feature = "dev")]
@@ -1164,6 +1189,7 @@ impl Snapshot {
             hash,
             shapes,
             assets,
+            texture_slots,
             #[cfg(feature = "dev")]
             names,
             scripts,
@@ -1219,6 +1245,13 @@ impl Snapshot {
             }
         }
         let mut snapshot = Self::parse(file, from, app)?;
+        if snapshot.texture_slots.is_some() {
+            let why = format!(
+                "{}: no run sends another an `asset slots` line",
+                snapshot.from
+            );
+            return Err(Error::new(codes::SNAPSHOT_FORMAT, why));
+        }
         let mut texts = snapshot.scenes.iter().chain(&snapshot.cached);
         if let Some(scene) = texts.find(|scene| scene.text.len() > MOST_SCENE) {
             return Err(Error::new(
@@ -1313,8 +1346,8 @@ impl Snapshot {
     ///
     /// The layers (`layers`, bottom up) have registered its component types and added its assets.
     ///
-    /// - What's opaque comes back if the layers added the snapshot's assets as their first, in
-    ///   order.
+    /// - Opaque state comes back if the layers added the snapshot's assets first, in order.
+    ///   A local restart can also match game draws by mesh name, shader path and types.
     /// - A texture that its values name by its run's name (as by an ID since changed) comes back
     ///   by that name's path. The hash is checked under the run's names. The run then names the
     ///   texture its own way.
@@ -1410,6 +1443,26 @@ impl Snapshot {
             && (self.assets.iter())
                 .zip(added)
                 .all(|(theirs, ours)| *theirs == **ours);
+        // Only local games rebind their draws. A server's or peer's world keeps the strict
+        // index check, including when restored from a file of a world it sent.
+        let draws = if same || self.sent || self.took || keep_vacant {
+            None
+        } else {
+            // Extra textures after the original slots don't change any saved handle.
+            let same_textures = self.texture_slots.is_some_and(|(count, digest)| {
+                count as usize <= world.assets().counts().0
+                    && draws::texture_slots(world, count) == digest
+            });
+            draws::Draws::matched(&self.assets, added, same_textures)
+        };
+        let remap;
+        let opaque = match draws {
+            Some(draws) => {
+                remap = move |draw| draws.restore(draw);
+                Opaque::Draws(&remap)
+            }
+            None => Opaque::from(same),
+        };
         // The snapshot's values and hash use its run's texture names. So a run that names the
         // textures otherwise (after an ID file changed) loads by those names, then goes on with
         // its own.
@@ -1437,7 +1490,7 @@ impl Snapshot {
                 world.load_packed_keeping_vacant_within(&self.file[bytes.clone()], same, &budget)
             }
             WorldAt::Packed(bytes) => {
-                world.load_packed_within(&self.file[bytes.clone()], same, &budget)
+                world.load_packed_within(&self.file[bytes.clone()], opaque, &budget)
             }
             WorldAt::Lines(first, bytes) => {
                 let text = std::str::from_utf8(&self.file[bytes.clone()]);
@@ -1446,7 +1499,7 @@ impl Snapshot {
                 if keep_vacant {
                     world.load_whole_keeping_vacant_within(lines, same, &budget)
                 } else {
-                    world.load_whole_within(lines, same, &budget)
+                    world.load_whole_within(lines, opaque, &budget)
                 }
             }
         };
@@ -2659,10 +2712,117 @@ mod tests {
         }
     }
 
-    /// What's opaque (a `MeshDraw`) comes back only into a run whose layers added the same assets
-    /// in the same order.
-    ///
-    /// Otherwise another vertex type would misread its draws' bytes.
+    /// Adding a mesh and a shader shifts both handles. A repeated shader add takes no new slot.
+    #[test]
+    fn game_draws_follow_their_assets_across_a_restart() {
+        use gg_core::math::Vec4;
+        use gg_renderer::Blend;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = root.join("tests/shaders/flat_color.slang");
+        let (spirv, _) = gg_renderer::compile_shader("flat", &path).expect("compiled");
+        let load = |cx: &mut Context, extra: bool| {
+            cx.add_texture("first", "tests/references/settings_brutal.png")
+                .expect("a texture");
+            if extra {
+                cx.add_texture("extra", "tests/references/settings.png")
+                    .expect("a texture");
+            }
+            let shader = |cx: &mut Context, blend| {
+                cx.add_shader_spirv::<[f32; 3], Vec4>("flat", &path, spirv.clone(), blend)
+                    .expect("a shader")
+            };
+            let mesh = |cx: &mut Context, name: &str| {
+                cx.add_mesh(name, &[[0.0f32; 3]; 3], &[0, 1, 2])
+                    .expect("a mesh")
+            };
+            if extra {
+                mesh(cx, "other");
+                shader(cx, Blend::Alpha);
+            }
+            let tri = mesh(cx, "triangle one");
+            let flat = shader(cx, Blend::Opaque);
+            shader(cx, Blend::Alpha);
+            shader(cx, Blend::Opaque);
+            let draw = MeshDraw::new(tri, flat, Vec4::new(0.25, 0.5, 0.75, 1.0));
+            (draw, draw.with_mesh(mesh(cx, "triangle two")))
+        };
+        let mut saved = Context::seeded(1).root(root);
+        let (draw, second) = load(&mut saved, false);
+        let entity = saved.world_mut().spawn((Transform::IDENTITY, draw));
+        let other = saved.world_mut().spawn((Transform::IDENTITY, second));
+        let held = Run::Held {
+            world: Box::new(saved.world().clone()),
+            scenes: vec![],
+            open: Open::default(),
+            ticks: 1,
+        };
+        let world = saved.world();
+        let of = Of {
+            world,
+            scenes: &[],
+            cached: &[],
+            open: &Open::default(),
+            scripts: &[],
+            mods: &[],
+            seen: None,
+            took: false,
+            sent: false,
+            exposure: None,
+        };
+        let packed = super::write(&of, &held, "Tested", &[], 2).expect("written");
+        let text = as_text(&packed, world, &held);
+        // The same named textures in other slots make the parameter bytes unsafe to reuse.
+        let mut swapped = Context::seeded(2).root(root);
+        swapped
+            .add_texture("extra", "tests/references/settings.png")
+            .expect("a texture");
+        load(&mut swapped, true);
+        let snapshot = Snapshot::parse(text.clone(), "a test".into(), "Tested").expect("read");
+        snapshot
+            .restore(swapped.world_mut(), &[])
+            .expect("restored");
+        assert_eq!(swapped.world().get::<MeshDraw>(entity), None);
+
+        for file in [packed, text.into_bytes()] {
+            let snapshot = Snapshot::parse(file, "a test".into(), "Tested").expect("read");
+            let mut restored = Context::seeded(2).root(root);
+            let (expected, next) = load(&mut restored, true);
+            assert_ne!(draw.parts().0, expected.parts().0);
+            assert_ne!(draw.parts().1, expected.parts().1);
+            let mut edited = restored.world().clone();
+            snapshot
+                .restore(restored.world_mut(), &[])
+                .expect("restored");
+            snapshot.restore_held(&mut edited).expect("restored");
+            for restored in [restored.world(), &edited] {
+                assert_eq!(restored.get::<MeshDraw>(entity), Some(&expected));
+                assert_eq!(restored.hash(), world.hash());
+            }
+            assert!(snapshot.warned.lock().expect("unlocked").is_empty());
+
+            // An ambiguous name loses only its own row's draw, including on packed fallback.
+            restored
+                .add_mesh("triangle one", &[[0.0f32; 3]; 3], &[0, 1, 2])
+                .expect("a mesh");
+            snapshot
+                .restore(restored.world_mut(), &[])
+                .expect("restored");
+            assert_eq!(restored.world().get::<MeshDraw>(entity), None);
+            assert_eq!(restored.world().get::<MeshDraw>(other), Some(&next));
+            assert_eq!(snapshot.warned.lock().expect("unlocked").len(), 1);
+        }
+        // A world received from another process still requires the same asset order.
+        let sent = Of { sent: true, ..of };
+        let file = super::write(&sent, &Run::Playing, "Tested", &[], 2).expect("written");
+        let snapshot = Snapshot::sent(file, "a peer".into(), "Tested").expect("read");
+        let mut peer = Context::seeded(3).root(root);
+        load(&mut peer, true);
+        snapshot.restore(peer.world_mut(), &[]).expect("restored");
+        assert_eq!(peer.world().get::<MeshDraw>(entity), None);
+    }
+
+    /// A draw without a game mesh and shader needs the same assets in the same order.
     #[test]
     fn what_is_opaque_comes_back_where_the_same_assets_were_added() {
         let mut saved = Context::seeded(3);
@@ -2793,10 +2953,9 @@ mod tests {
     /// A model's nodes draw after a restore into a run whose layers added a mesh first.
     ///
     /// A rebuild whose `load` adds a mesh does that. The nodes take their parts' draws in that run,
-    /// unwarned. A draw that code made of its own mesh is left out, and `snapshot.changed` warns of
-    /// it.
+    /// unwarned. A draw without a matching game shader is left out with `snapshot.changed`.
     #[test]
-    fn nodes_draw_again_where_other_assets_were_added_and_code_s_draws_are_warned_of() {
+    fn nodes_draw_again_and_a_draw_without_a_matching_shader_is_warned_of() {
         let tri = |cx: &mut Context| {
             let tri = cx.add_mesh("tri", &[[0.0f32; 3]; 3], &[0, 1, 2]);
             tri.expect("a mesh")

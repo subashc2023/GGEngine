@@ -81,6 +81,25 @@ impl Fat {
     fn symbols(&self) -> &Result<Symbols, String> {
         self.symbols.get_or_init(|| Symbols::read(&self.exe))
     }
+
+    /// The dep-info rustc rewrites for the binary crate at each patch.
+    ///
+    /// Cargo's file beside the executable changes only at a full build. Both patch builders
+    /// replay the recorded rustc command, including its output directory and crate name.
+    pub(crate) fn dep_info(&self) -> Option<PathBuf> {
+        let client: Value = serde_json::from_str(&self.client).ok()?;
+        let args = client["rustc_args"].as_array()?;
+        let value = |name: &str| args.windows(2).find(|pair| pair[0] == name)?[1].as_str();
+        let out = Path::new(value("--out-dir")?);
+        let name = value("--crate-name")?;
+        let suffix = args.iter().find_map(|arg| {
+            let arg = arg.as_str()?;
+            arg.strip_prefix("-C")
+                .unwrap_or(arg)
+                .strip_prefix("extra-filename=")
+        });
+        Some(out.join(format!("{name}{}.d", suffix.unwrap_or_default())))
+    }
 }
 
 /// Why [`Dx::hotpatch`] didn't build a patch.
@@ -913,7 +932,8 @@ mod tests {
         let client = json!({
             "path": "C:\\dev\\GGEngine\\target\\dx\\gg-sandbox\\debug\\windows\\app",
             "exe": "C:\\dev\\GGEngine\\target\\x86_64-pc-windows-msvc\\desktop-dev\\gg-sandbox.exe",
-            "rustc_args": ["--crate-name", "gg_sandbox"],
+            "rustc_args": ["--crate-name", "gg_sandbox", "-C", "extra-filename=-e123",
+                           "--out-dir", "target/deps"],
             "rustc_envs": [["API_KEY", "stand-in"]],
             "link_args": [],
             "assets": null,
@@ -924,6 +944,10 @@ mod tests {
         };
         let exe = "C:\\dev\\GGEngine\\target\\x86_64-pc-windows-msvc\\desktop-dev\\gg-sandbox.exe";
         assert_eq!(fat.exe, PathBuf::from(exe));
+        assert_eq!(
+            fat.dep_info(),
+            Some(PathBuf::from("target/deps/gg_sandbox-e123.d"))
+        );
         let kept: Value = serde_json::from_str(&fat.client).expect("JSON");
         assert_eq!(kept, client);
 

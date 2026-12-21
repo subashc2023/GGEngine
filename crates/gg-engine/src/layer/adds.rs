@@ -485,8 +485,9 @@ impl Context {
     /// Adds a mesh for layers to draw: triangles, three of `indices` each, indexing `vertices`.
     ///
     /// A vertex is any `#[repr(C)]` type without padding that derives bytemuck's `NoUninit`.
-    /// `name` names the mesh in errors and GPU captures. Frames stream the mesh to the GPU within
-    /// their budget, and draws of it draw nothing until it's there.
+    /// `name` names the mesh in errors and GPU captures. Give it a unique name so a restart can
+    /// find it after assets change order. Frames stream the mesh to the GPU within their budget.
+    /// It draws nothing until it's there.
     ///
     /// Fails with `renderer.bad_mesh` if it has no triangles, indices left over from whole
     /// triangles, or an index past its vertices.

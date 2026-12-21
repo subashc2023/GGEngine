@@ -48,8 +48,8 @@ use gg_core::{Error, Result};
 
 use super::budget::{Budget, Tally};
 use super::file::{
-    Built, Changes, IntTarget, MigrateError, MigrationPath, Note, Read, ReadTable, RowTarget,
-    SKIP_WORK, Then, Why, charge_opaque, set_default_at, set_field_default_at,
+    Built, Changes, IntTarget, MigrateError, MigrationPath, Note, Opaque, Read, ReadTable,
+    RowTarget, SKIP_WORK, Then, Why, charge_opaque, set_default_at, set_field_default_at,
     set_migrated_f32_f64, set_migrated_f32_int, set_migrated_f32_uint, set_migrated_f64_int,
     set_migrated_f64_uint, set_migrated_int, set_migrated_quat, set_migrated_str,
     set_migrated_value, whole,
@@ -237,16 +237,16 @@ impl World {
     /// for bytes that aren't a world's, `snapshot.bad` for a world that doesn't hold together, and
     /// `snapshot.too_large` past the budget.
     #[doc(hidden)]
-    pub fn load_packed_within(
+    pub fn load_packed_within<'a>(
         &mut self,
         bytes: &[u8],
-        opaque: bool,
+        opaque: impl Into<Opaque<'a>>,
         budget: &Budget,
     ) -> Result<Changes> {
         let _zone = gg_core::zone!();
         budget.read(bytes.len());
         let read = read(bytes, budget)?;
-        self.build_world(read, opaque, budget)
+        self.build_world(read, opaque.into(), budget)
     }
 
     /// Like [`load_packed_within`](Self::load_packed_within), but keeps slots named vacant out of
@@ -264,7 +264,7 @@ impl World {
         let _zone = gg_core::zone!();
         budget.read(bytes.len());
         let read = read(bytes, budget)?;
-        self.build_world_with(read, opaque, true, budget)
+        self.build_world_with(read, opaque.into(), true, budget)
     }
 
     /// [`load_packed_within`](Self::load_packed_within) unbounded, as tests and probes load.
@@ -299,7 +299,7 @@ impl World {
                 };
                 let ty = self.components.ty(id);
                 if ty.is_opaque(types) {
-                    return if built.opaque {
+                    return if built.opaque.keeps(self, id) {
                         Mode::Opaque
                     } else {
                         Mode::LeftOut
@@ -312,7 +312,7 @@ impl World {
                 }
             })
             .collect();
-        let decoded = self.decode(table, ids, packed, schema, &modes, built.budget)?;
+        let decoded = self.decode(table, ids, packed, schema, &modes, built)?;
         let Some((columns, changes)) = decoded else {
             return self.build_packed_rows(table, ids, full_into, packed, schema, built);
         };
@@ -443,8 +443,10 @@ impl World {
         packed: &Columns<'_>,
         schema: &Schema,
         modes: &[Mode],
-        budget: &Budget,
+        built: &Built<'_, '_>,
     ) -> Result<Option<Decoded>> {
+        let budget = built.budget;
+        let opaque = built.opaque;
         let rows = packed.slots.len();
         // Verify that every `Mode::Opaque` column has an opaque entry for every row before running
         // any chunk job.
@@ -526,7 +528,9 @@ impl World {
                             Mode::Opaque => {
                                 let state = packed.opaque(row, at).ok_or(Fail::Value)?;
                                 charge_opaque(state, &mut tally)?;
-                                column.push_opaque(state).map_err(|_| Fail::Value)?;
+                                if !opaque.push(&mut *column, state).map_err(|_| Fail::Value)? {
+                                    return Err(Fail::Value);
+                                }
                             }
                             Mode::Unknown | Mode::LeftOut => {
                                 unreachable!("only kept columns are read")
@@ -798,14 +802,15 @@ impl<'a, 'c, 't> PackedRowStream<'a, 'c, 't> {
                 .note_at(self.world, root, Note::Failed(why, Then::LeftOut));
             return Ok(());
         };
-        if !self.built.opaque {
+        if !self.built.opaque.keeps(self.world, id) {
             self.built.unnamed.push((entity, id, name));
             return Ok(());
         }
         charge_opaque(state, &mut self.tally)?;
         let col = self.world.tables[self.full_into as usize].column_raw_mut(pos);
-        match col.push_opaque(state) {
-            Ok(()) => self.pushed[pos] = true,
+        match self.built.opaque.push(col, state) {
+            Ok(true) => self.pushed[pos] = true,
+            Ok(false) => self.built.unnamed.push((entity, id, name)),
             Err(error) => {
                 let root = self.built.changes.root(name);
                 let why = Why::Said(format!("{error:#}").into());

@@ -158,8 +158,8 @@ pub struct Assets {
     prefab_names: HashMap<Arc<str>, Prefab>,
     /// What the layers added, plus textures loaded where text named them, and stand-ins, in order.
     /// Each line has how many meshes, shaders and textures there were after it, as
-    /// `texture 1 1 2 assets/logo.png`. So a snapshot's opaque indices come back only into a run
-    /// whose layers added the same. Those named load again on restore.
+    /// `texture 1 1 2 assets/logo.png`. A snapshot reuses opaque indices only when assets match.
+    /// A local restart can remap game draws by name and type. Named assets load again on restore.
     ///
     /// A mesh's, shader's and model's line also gives the types their draws hold the bytes of, by
     /// name and size. A shader's line also gives its blend, as

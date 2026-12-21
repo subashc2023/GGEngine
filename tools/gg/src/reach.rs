@@ -18,8 +18,8 @@
 //! - `step` names a free function, through a `use`'s rename too;
 //! - `Game::new`, and `Self::new` in `Game`'s impls, name the method;
 //! - `ship::sail` names any free `sail`, and `x.fire()` every method `fire`;
-//! - a macro's arguments are read as expressions. Otherwise each word of its tokens names every
-//!   function of that name, like each word of an attribute's tokens.
+//! - a known macro's arguments are read as expressions where possible. Other macros may keep
+//!   any function their tokens name, even when a name looks like a direct call.
 //!
 //! A name can match too much. A possible call at runtime mustn't hide one at startup.
 //! A function taken as a value can outlive a patch, as can a trait object's method table.
@@ -33,9 +33,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use syn::punctuated::Punctuated;
 use syn::visit_mut::{self, VisitMut};
 use syn::{
-    Attribute, Expr, ExprCall, ExprMethodCall, ExprPath, Ident, ImplItemConst, ImplItemFn,
-    ItemConst, ItemFn, ItemImpl, ItemTrait, ItemType, ItemUse, Macro, MetaList, Signature, Token,
-    TraitItemConst, TraitItemFn, Type,
+    Attribute, Expr, ExprCall, ExprMethodCall, ExprPath, Ident, ImplItemConst, ImplItemFn, Item,
+    ItemConst, ItemFn, ItemImpl, ItemMacro, ItemTrait, ItemType, ItemUse, Macro, MetaList,
+    Signature, Token, TraitItemConst, TraitItemFn, Type,
 };
 
 use crate::classify::{self, Binding};
@@ -256,6 +256,8 @@ struct Def {
 /// How calls name a function.
 enum Callee {
     Free(String),
+    /// A game's `macro_rules!` definition.
+    Macro(String),
     /// A method, with its type's last name if gg can tell it.
     Method(Option<String>, String),
     /// An inline closure passed to `App::hot`.
@@ -267,6 +269,8 @@ enum Callee {
 enum Name {
     /// `step`: a free function.
     Free(String),
+    /// `step!`: a macro, in its own namespace.
+    Macro(String),
     /// `Game::new`, `ship::sail`: a method of the type, or a free function in a module.
     Path(String, String),
     /// `x.fire()`, `<T as Fire>::fire`: any method.
@@ -378,6 +382,20 @@ impl Collect {
         if let Some(&at) = self.open.last() {
             self.read.defs[at].from |= HIDDEN;
         }
+    }
+
+    /// An import can bring a game's macro into scope under a familiar name.
+    fn shadowed(&self, mac: &Macro) -> bool {
+        let Some(root) = mac.path.segments.first() else {
+            return true;
+        };
+        let name = root.ident.to_string();
+        self.read.uses.get(&name).into_iter().flatten().any(|path| {
+            let path = path.trim_start_matches("::");
+            !path
+                .split_once("::")
+                .is_some_and(|(root, item)| classify::known_root(root) && item == name)
+        })
     }
 
     fn words(&mut self, words: impl IntoIterator<Item = String>) {
@@ -493,11 +511,15 @@ fn resolve<'a>(aliases: &HashMap<&str, &'a str>, name: &'a str) -> &'a str {
 fn reach(modules: &[Arc<Module>], defs: &[(&Module, &Def)]) -> Vec<u8> {
     let aliases = aliases(modules);
     let mut free: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut macros: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut methods: HashMap<&str, Vec<(Option<&str>, usize)>> = HashMap::new();
     for (at, (_, def)) in defs.iter().enumerate() {
         match &def.callee {
             Callee::Free(name) => {
                 free.entry(resolve(&aliases, name)).or_default().push(at);
+            }
+            Callee::Macro(name) => {
+                macros.entry(resolve(&aliases, name)).or_default().push(at);
             }
             Callee::Method(of, name) => {
                 let ty = of.as_deref().map(|ty| resolve(&aliases, ty));
@@ -513,8 +535,16 @@ fn reach(modules: &[Arc<Module>], defs: &[(&Module, &Def)]) -> Vec<u8> {
             .copied()
     };
     let methods = |name: &str| methods.get(name).into_iter().flatten().copied();
+    let macros = |name: &str| {
+        macros
+            .get(resolve(&aliases, name))
+            .into_iter()
+            .flatten()
+            .copied()
+    };
     let named = |name: &Name, into: &mut Vec<usize>| match name {
         Name::Free(name) => into.extend(frees(name)),
+        Name::Macro(name) => into.extend(macros(name)),
         Name::Path(ty, name) => {
             into.extend(frees(name));
             let ty = resolve(&aliases, ty);
@@ -524,21 +554,30 @@ fn reach(modules: &[Arc<Module>], defs: &[(&Module, &Def)]) -> Vec<u8> {
         Name::Method(name) => into.extend(methods(name).map(|(_, at)| at)),
         Name::Word(name) => {
             into.extend(frees(name));
+            into.extend(macros(name));
             into.extend(methods(name).map(|(_, at)| at));
         }
     };
+    let mut from: Vec<u8> = defs.iter().map(|(_, def)| def.from).collect();
     let calls: Vec<Vec<usize>> = (defs.iter())
-        .map(|(_, def)| {
+        .zip(&mut from)
+        .map(|((_, def), flags)| {
             let mut calls = Vec::new();
             for name in &def.names {
                 named(name, &mut calls);
             }
             calls.sort_unstable();
             calls.dedup();
+            // A local definition can shadow even a known name such as `debug!`.
+            if calls
+                .iter()
+                .any(|&at| matches!(defs[at].1.callee, Callee::Macro(_)))
+            {
+                *flags |= HIDDEN;
+            }
             calls
         })
         .collect();
-    let mut from: Vec<u8> = defs.iter().map(|(_, def)| def.from).collect();
     let mut found = Vec::new();
     for module in modules {
         for (names, flag) in [
@@ -585,6 +624,32 @@ fn spread(calls: &[Vec<usize>], from: &mut [u8]) {
 }
 
 impl VisitMut for Collect {
+    fn visit_item_mut(&mut self, item: &mut Item) {
+        let first = self.read.defs.len();
+        visit_mut::visit_item_mut(self, item);
+        // An attribute on an impl, trait or inline module can rewrite the functions in it.
+        let attrs = match item {
+            Item::Impl(i) => &i.attrs,
+            Item::Trait(i) => &i.attrs,
+            Item::Mod(i) => &i.attrs,
+            _ => return,
+        };
+        if !classify::plain(attrs) {
+            for def in &mut self.read.defs[first..] {
+                def.from |= HIDDEN;
+            }
+        }
+    }
+
+    fn visit_attributes_mut(&mut self, attrs: &mut Vec<Attribute>) {
+        if !classify::plain(attrs) {
+            self.hidden();
+        }
+        for attr in attrs {
+            self.visit_attribute_mut(attr);
+        }
+    }
+
     fn visit_item_fn_mut(&mut self, item: &mut ItemFn) {
         let name = item.sig.ident.to_string();
         let from = match () {
@@ -700,11 +765,8 @@ impl VisitMut for Collect {
     }
 
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
-        match expr {
-            Expr::Closure(_) | Expr::Async(_) => self.hidden(),
-            // An expression macro can expand to a closure without declaring an item.
-            Expr::Macro(expr) if classify::may_declare(&expr.mac) => self.hidden(),
-            _ => {}
+        if matches!(expr, Expr::Closure(_) | Expr::Async(_)) {
+            self.hidden();
         }
         visit_mut::visit_expr_mut(self, expr);
     }
@@ -768,18 +830,45 @@ impl VisitMut for Collect {
         visit_mut::visit_expr_method_call_mut(self, call);
     }
 
+    fn visit_item_macro_mut(&mut self, item: &mut ItemMacro) {
+        if let Some(name) = &item.ident
+            && item.mac.path.is_ident("macro_rules")
+        {
+            let callee = Callee::Macro(name.to_string());
+            self.def(format!("{name}!"), callee, HIDDEN, |collect| {
+                visit_mut::visit_item_macro_mut(collect, item);
+                hash_of(&*item)
+            });
+        } else {
+            visit_mut::visit_item_macro_mut(self, item);
+        }
+    }
+
     fn visit_macro_mut(&mut self, mac: &mut Macro) {
+        self.visit_path_mut(&mut mac.path);
+        if let Some(name) = mac.path.segments.last() {
+            self.name(Name::Macro(name.ident.to_string()));
+        }
         let words = classify::tokens(&mac.tokens);
-        match mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
-            Ok(exprs) => {
-                for mut expr in exprs {
-                    self.visit_expr_mut(&mut expr);
-                }
+        let opaque = classify::may_declare(mac) || self.shadowed(mac);
+        let args = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated);
+        // A statement macro can make a closure that captures a local declared outside it.
+        // Even a familiar macro can take a closure outside an expression list, as in vec![f; n].
+        if opaque
+            || (args.is_err()
+                && (words.iter().any(|word| word == "async")
+                    || mac.tokens.to_string().matches('|').count() >= 2))
+        {
+            self.hidden();
+        }
+        if opaque || args.is_err() || self.open.is_empty() {
+            for word in &words {
+                self.value(Name::Word(word.clone()));
             }
-            Err(_) => {
-                for word in &words {
-                    self.value(Name::Word(word.clone()));
-                }
+        }
+        if let Ok(args) = args {
+            for mut expr in args {
+                self.visit_expr_mut(&mut expr);
             }
         }
         self.words(words);
@@ -1031,14 +1120,13 @@ fn describe(text: String, lanes: u32) {}
             // `attach`, and what it names.
             ("<Game as Layer>::attach", ATTACH),
             ("walls", ATTACH),
-            ("both", ATTACH | RUNTIME),
-            // A ticker's methods, and what they name: by method, in a macro read as expressions,
-            // and as a word in a macro that isn't.
-            ("<Sail as Ticker>::tick", RUNTIME),
-            ("Game::fire", RUNTIME),
-            ("steer", RUNTIME),
-            ("helper", RUNTIME),
-            ("wave", MAIN | RUNTIME | INDIRECT),
+            ("both", ATTACH | RUNTIME | HIDDEN),
+            // The statement macro in tick can capture a value returned by any of its callees.
+            ("<Sail as Ticker>::tick", RUNTIME | HIDDEN),
+            ("Game::fire", RUNTIME | HIDDEN),
+            ("steer", RUNTIME | HIDDEN),
+            ("helper", RUNTIME | HIDDEN),
+            ("wave", MAIN | RUNTIME | INDIRECT | HIDDEN),
             // Another trait's method, which may be called unnamed, and what it names. A static's
             // value. What nothing names.
             ("<Game as Default>::default", RUNTIME | INDIRECT),
@@ -1050,7 +1138,7 @@ fn describe(text: String, lanes: u32) {}
         }
         // Another module's functions, named by its module's path and through a `use`'s rename.
         assert_eq!(from("src/ship.rs", "chart"), MAIN);
-        assert_eq!(from("src/ship.rs", "sail"), RUNTIME);
+        assert_eq!(from("src/ship.rs", "sail"), RUNTIME | HIDDEN);
         // Without `hot`, only a new process builds the app.
         let cold = game(&GAME.replace(".hot(app)", ""));
         assert_eq!(cold.0[&code("src/main.rs", "Game::new")].from, MAIN);
@@ -1182,6 +1270,42 @@ impl Ticker for Play { fn tick(&mut self) { self.speed.pace(); } }
     }
 
     #[test]
+    fn edits_to_code_only_main_reaches_through_macros_need_a_new_process() {
+        let source = r#"
+macro_rules! options { () => { setup(1) } }
+macro_rules! start { () => { run(options!()) } }
+fn main() { start!(); }
+fn setup(n: u32) -> u32 { n * 2 }
+"#;
+        let built = game(source);
+        for (from, to) in [("setup(1)", "setup(3)"), ("n * 2", "n + 3")] {
+            let changed = game(&source.replace(from, to));
+            assert!(matches!(changed.started(&built), Some((_, true))), "{from}");
+        }
+    }
+
+    #[test]
+    fn a_macro_can_keep_what_looks_like_a_direct_call() {
+        for site in [
+            "fn run() { remember!(pace()); }",
+            "fn run() { let _ = custom::debug!(pace()); }",
+            "fn run() { tracing::info!(?x, n = remember!(pace())); }",
+            "static PACE: fn() = remember!(pace());",
+            "use custom::remember as debug; fn run() { debug!(pace()); }",
+            "macro_rules! debug { ($f:ident()) => { save($f) } } fn run() { debug!(pace()); }",
+        ] {
+            let source = format!("{site} fn pace() {{ rate(); }} fn rate() {{ step(1); }}");
+            let changed = game(&source.replace("step(1)", "step(2)"));
+            let built = game(&source);
+            let (found, _) = changed.retained(&built).expect(site);
+            assert_eq!(found.name, "rate", "{site}");
+        }
+        let direct = r#"fn run() { println!("{}", pace()); } fn pace() -> u32 { 1 }"#;
+        let changed = game(&direct.replace('1', "2"));
+        assert_eq!(changed.retained(&game(direct)), None);
+    }
+
+    #[test]
     fn edits_that_can_change_a_hidden_layout_need_new_layers() {
         for source in [
             "fn run() { let size = 1u8; store(move || size); }",
@@ -1190,6 +1314,11 @@ impl Ticker for Play { fn tick(&mut self) { self.speed.pace(); } }
             "fn run() -> impl Copy { 1u8 }",
             "fn run() -> Option<impl Copy> { Some(1u8) }",
             "fn run() { let _ = wrap!(1u8); }",
+            "fn run() { let size = 1u8; keep!(size); }",
+            "fn run() { let size = 1u8; dbg!(keep!(size)); }",
+            "fn run() { let size = 1u8; let _ = vec![move || size; 1]; }",
+            "#[keep] fn run() { let size = 1u8; }",
+            "#[keep] impl Game { fn run() { let size = 1u8; } }",
             "fn run() { let size = get(); store(move || size); } fn get() -> u8 { 1u8 }",
         ] {
             let built = game(source);
@@ -1252,7 +1381,7 @@ impl Ticker for Play { fn tick(&mut self) { self.speed.pace(); } }
         let from = |name: &str| world.0[&code("src/main.rs", name)].from;
         assert_eq!(from("<Game as Layer>::try_attach"), ATTACH);
         assert_eq!(from("walls"), ATTACH);
-        assert_eq!(from("both"), ATTACH | RUNTIME);
+        assert_eq!(from("both"), ATTACH | RUNTIME | HIDDEN);
         let mut told = BTreeMap::new();
         let towers = game_of("cx.spawn(Tower);");
         let walls = vec![code("src/main.rs", "walls")];

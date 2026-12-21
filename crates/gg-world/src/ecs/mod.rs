@@ -64,6 +64,8 @@ pub use diff::Difference;
 #[cfg(feature = "dev")]
 pub use diff::SceneEdit;
 pub use events::{Events, SENT_BYTES, field};
+#[doc(hidden)]
+pub use file::Opaque;
 pub use gone::{Gone, Started};
 #[cfg(any(test, feature = "testing"))]
 pub use hash::measure as value_bytes;
@@ -161,7 +163,7 @@ pub trait Component: Reflect + Clone {
     /// [`MeshDraw`](gg_renderer::MeshDraw).
     ///
     /// It's a line of text that [`load_opaque`](Self::load_opaque) reads back. The reading run's
-    /// layers must add the same assets in the same order as the run the snapshot was taken from.
+    /// layers must add the same assets in the same order, except for game draws the engine remaps.
     /// `None`, the derive's, keeps nothing, so a restart leaves the component out.
     fn save_opaque(&self) -> Option<String> {
         None
