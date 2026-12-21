@@ -376,81 +376,68 @@ mod tests {
         assert_eq!(drawn.anchors, [(0, top_right), (3, middle)]);
     }
 
-    /// Text is placed so its first baseline starts on a pixel's corner, at a view size whose
-    /// canvas unit is a fraction of a pixel.
+    /// Moving text keeps the same fractional correction as its final baseline, even as it grows.
     #[test]
-    fn text_is_placed_with_its_baseline_on_whole_pixels() {
+    fn text_snaps_its_baseline_only_at_rest() {
         let mut textures = Textures::default();
         let mut fonts = Fonts::new(&mut textures);
         let mut shaders = Shaders::default();
         let mut drawn = Drawn::default();
-        let style = TextStyle {
-            font: None,
-            size: 27.0,
-            color: Vec4::ONE,
-            align: [Align::Start; 2],
-        };
-        let anchor = [Align::Center, Align::Start];
-        let at = Mat4::from_translation(Vec3::new(10.3, -20.7, 0.0));
-        Canvas::new(&mut drawn, &mut fonts, &mut shaders, anchor, None, None)
-            .draw_text(at, "Hi", &style);
-        let size = [1280, 720];
         let mut handed = Draws::default();
-        drawn.place(size, &mut handed);
-
-        let placed = from_anchor(anchor, size);
-        let baseline = at.transform_point3(Vec3::new(0.0, fonts.baseline(), 0.0));
-        let exact = placed.transform_point3(baseline).truncate();
-        let moved = exact.round() - exact;
-        assert!(
-            moved != Vec2::ZERO,
-            "{exact} needs no move, so the test tests nothing"
-        );
-        let glyphs = fonts.lay_out(at, "Hi", &style, 0);
-        let glyphs: Vec<_> = glyphs
-            .map(|(t, glyph, id)| (placed * t, glyph, id))
-            .collect();
-        let mut want = Draws::default();
-        want.extend_glyphs(&mut shaders, glyphs.into_iter());
-        want.translate(0..want.len(), moved.extend(0.0));
-        assert_eq!(handed, want);
-    }
-
-    /// Text on its way moves by as much as the text it'll be does to have its baseline on whole
-    /// pixels. So it goes the fractions of a pixel it's sent, and ends where that text draws.
-    #[test]
-    fn text_on_its_way_goes_between_pixels() {
-        let mut textures = Textures::default();
-        let mut fonts = Fonts::new(&mut textures);
-        let mut shaders = Shaders::default();
-        let mut drawn = Drawn::default();
-        let style = |size: f32| TextStyle {
+        let style = |size, vertical| TextStyle {
             font: None,
             size,
             color: Vec4::ONE,
-            align: [Align::Start, Align::Center],
+            align: [Align::Start, vertical],
         };
-        let at = |x: f32| Mat4::from_translation(Vec3::new(x, -20.7, 0.0));
-        let (anchor, size) = ([Align::Start; 2], [1280, 720]);
-        let placed = from_anchor(anchor, size);
-        let (end, effects) = ((at(10.3), 27.0), TextEffects::default());
-        fonts.lay_out(end.0, "Hi", &style(end.1), 0).for_each(drop);
-        let baseline = Vec3::new(0.0, fonts.baseline(), 0.0);
-        let exact = (placed * end.0).transform_point3(baseline).truncate();
-        let moved = (exact.round() - exact).extend(0.0);
-        for (x, em) in [(10.3, 27.0), (10.4, 27.0), (12.9, 27.0), (10.3, 20.0)] {
-            Canvas::new(&mut drawn, &mut fonts, &mut shaders, anchor, None, None)
-                .draw_moving_glyphs(at(x), "Hi", &style(em), &effects, 2, end);
-            let mut handed = Draws::default();
+        let at = |x| Mat4::from_translation(Vec3::new(x, -20.7, 0.0));
+        let end = at(10.3);
+        let size = [1280, 720];
+        // The first layout only requests glyphs. Bake them before comparing the two draws.
+        fonts
+            .lay_out(end, "Hi", &style(27.0, Align::Start), 0)
+            .for_each(drop);
+        fonts.place(&mut textures);
+
+        let mut check = |anchor, vertical, moving: Option<(f32, f32)>| {
+            let (x, em) = moving.unwrap_or((10.3, 27.0));
+            let placed = from_anchor(anchor, size);
+            fonts
+                .lay_out(end, "Hi", &style(27.0, vertical), 0)
+                .for_each(drop);
+            let baseline = end.transform_point3(Vec3::new(0.0, fonts.baseline(), 0.0));
+            let exact = placed.transform_point3(baseline).truncate();
+            let moved = exact.round() - exact;
+            assert_ne!(moved, Vec2::ZERO, "{exact} needs no correction");
+
+            let current = style(em, vertical);
+            let mut canvas = Canvas::new(&mut drawn, &mut fonts, &mut shaders, anchor, None, None);
+            if moving.is_some() {
+                canvas.draw_moving_glyphs(
+                    at(x),
+                    "Hi",
+                    &current,
+                    &TextEffects::default(),
+                    2,
+                    (end, 27.0),
+                );
+            } else {
+                canvas.draw_text(end, "Hi", &current);
+            }
             drawn.place(size, &mut handed);
-            let glyphs = fonts.lay_out(at(x), "Hi", &style(em), 0);
-            let glyphs: Vec<_> = glyphs
-                .map(|(t, glyph, id)| (placed * t, glyph, id))
-                .collect();
+            assert_eq!(handed.len(), 2, "both glyphs must draw");
+            let shift = Mat4::from_translation(moved.extend(0.0));
+            let glyphs = fonts.lay_out(at(x), "Hi", &current, 0);
             let mut want = Draws::default();
-            want.extend_glyphs(&mut shaders, glyphs.into_iter());
-            want.translate(0..want.len(), moved);
-            assert_eq!(handed, want, "{em} at {x}");
+            want.extend_glyphs(
+                &mut shaders,
+                glyphs.map(|(t, glyph, id)| (shift * (placed * t), glyph, id)),
+            );
+            assert_eq!(handed, want, "{vertical:?}, {em} at {x}");
+        };
+        check([Align::Center, Align::Start], Align::Start, None);
+        for step in [(10.3, 27.0), (10.4, 27.0), (12.9, 27.0), (10.3, 20.0)] {
+            check([Align::Start; 2], Align::Center, Some(step));
         }
     }
 
@@ -508,7 +495,7 @@ mod tests {
         let mut fonts = Fonts::new(&mut textures);
         let mut shaders = Shaders::default();
         let mut drawn = Drawn::default();
-        // 540 pixels high, two to a unit, at (100, 50) in the window.
+        // 540 pixels high, two units to a pixel, at (100, 50) in the window.
         let view = Viewport {
             origin: [100, 50],
             size: [800, 540],
@@ -527,6 +514,20 @@ mod tests {
             assert_eq!(found(anchor, Some(view), over), Some(at), "{anchor:?}");
         }
         let anchor = [Align::Start; 2];
+        assert_eq!(
+            found(anchor, Some(view), Some([100.0, 50.0])),
+            Some(Vec2::ZERO)
+        );
+        assert_eq!(
+            found(anchor, Some(view), Some([899.75, 589.5])),
+            Some(Vec2::new(1599.5, -1079.0))
+        );
+        for size in [[0, 540], [800, 0]] {
+            assert_eq!(
+                found(anchor, Some(Viewport { size, ..view }), Some([100.0, 50.0])),
+                None
+            );
+        }
         for outside in [[99.0, 300.0], [900.0, 300.0], [400.0, 49.0], [400.0, 590.0]] {
             assert_eq!(
                 found(anchor, Some(view), Some(outside)),

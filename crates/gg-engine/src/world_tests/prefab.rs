@@ -99,6 +99,22 @@ fn of(world: &World, root: Entity, local: u64) -> Entity {
     world.entity(mixed).expect("spawned")
 }
 
+fn check_load(world: &World, text: &str) {
+    let mut loaded = world.emptied();
+    let roots = loaded.load_scene(text).expect("loaded");
+    check_ids(&loaded);
+    assert_eq!(
+        loaded.hash().content,
+        world.hash().content,
+        "the same world"
+    );
+    assert_eq!(
+        loaded.save_scene(&roots).expect("saved"),
+        text,
+        "the same bytes"
+    );
+}
+
 /// Tied to an entity, which can't be none.
 #[derive(Clone, Debug, PartialEq, crate::Component)]
 struct Tether(Entity);
@@ -221,20 +237,7 @@ fn a_scene_saves_what_an_instance_has_otherwise_than_its_prefab() {
     let blocks: String = blocks.into_iter().map(|(_, block)| block).collect();
     assert_eq!(text, format!("(\n    entities: {{\n{blocks}    }},\n)\n"));
 
-    let mut loaded = world.emptied();
-    loaded.load_scene(&text).expect("loaded");
-    check_ids(&loaded);
-    assert_eq!(
-        loaded.hash().content,
-        world.hash().content,
-        "the same world"
-    );
-    let roots = [first, second].map(|root| loaded.entity(world.id(root).unwrap()).unwrap());
-    assert_eq!(
-        loaded.save_scene(&roots).expect("saved"),
-        text,
-        "the same bytes"
-    );
+    check_load(world, &text);
 }
 
 /// A field an instance's entity leaves out takes its prefab's, not its type's default. Saving
@@ -336,13 +339,7 @@ fn a_prefabs_instances_nest() {
     assert!(text.contains(&format!(
         "\"{bulb_id}\": (\n            Name: (\"globe\"),\n"
     )));
-    let mut loaded = world.emptied();
-    loaded.load_scene(&text).expect("loaded");
-    assert_eq!(
-        loaded.hash().content,
-        world.hash().content,
-        "the same world"
-    );
+    check_load(world, &text);
 }
 
 /// Overrides are found like a scene save finds them, by the outermost instance giving the
@@ -618,13 +615,7 @@ fn a_subtree_saved_as_a_prefab_links_under_its_ids() {
                         1.0),\n                scale: (1.0, 1.0, 1.0),\n            ),\n        \
                         ),\n    },\n)\n";
     assert_eq!(instance, expected);
-    let mut loaded = world.emptied();
-    loaded.load_scene(&instance).expect("loaded");
-    assert_eq!(
-        loaded.hash().content,
-        world.hash().content,
-        "the same world"
-    );
+    check_load(world, &instance);
     log.undo(world).expect("unlinked");
     assert_eq!(world.save_scene(&roots).expect("saved"), before);
     assert_eq!(world.hash().content, content, "as it was");
@@ -669,13 +660,7 @@ fn a_model_in_a_prefab_spawns_its_nodes_in_each_instance() {
     assert_eq!(world.id(nodes[0]), Some(first));
     let saved = world.save_scene(&[root]).expect("saved");
     assert!(!saved.contains("ModelNode"), "{saved}");
-    let mut loaded = world.emptied();
-    loaded.load_scene(&saved).expect("loaded");
-    assert_eq!(
-        loaded.hash().content,
-        world.hash().content,
-        "the same world"
-    );
+    check_load(world, &saved);
 }
 
 /// A prefab that links itself, through others or not, is refused. So is one whose root links
@@ -955,8 +940,29 @@ fn a_snapshot_file_keeps_instances() {
     let lines = text.lines().enumerate().map(|(at, line)| (at + 1, line));
     loaded.load_whole(lines, true).expect("loaded");
     assert_eq!(loaded.hash(), world.hash());
-    let saved = loaded.save_scene(&[loaded.entity(world.id(root).unwrap()).unwrap()]);
-    assert_eq!(saved.ok(), world.save_scene(&[root]).ok());
+    let root_id = world.id(root).expect("alive");
+    let restored = loaded.entity(root_id).expect("loaded");
+    assert_eq!(
+        loaded.save_scene(&[restored]).expect("saved after loading"),
+        world.save_scene(&[root]).expect("saved before loading")
+    );
+}
+
+#[cfg(feature = "dev")]
+fn with_child(text: &str, local: u64, name: &str) -> Arc<str> {
+    text.replace(
+        "    },\n)\n",
+        &format!(
+            "        \"{local:016x}\": (Name: (\"{name}\"), Parent: (\"00000000000000a1\")),\n    }},\n)\n"
+        ),
+    )
+    .into()
+}
+
+#[cfg(feature = "dev")]
+fn refit(world: &mut World, prefab: Prefab, text: Arc<str>) {
+    world.refit_prefab(world.refits(prefab, &text).expect("loads"));
+    world.assets_mut().set_prefab_text(prefab, text);
 }
 
 /// As its prefab's file changes, an instance takes each field still as the prefab had it.
@@ -972,31 +978,32 @@ fn instances_take_what_their_prefab_changes_and_keep_the_rest() {
     let blue = Value::Vec4(Vec4::new(0.0, 0.0, 1.0, 1.0));
     world.set_field(root, "Lamp", "color", &blue).expect("set");
     let bulb = of(world, root, 0xb2);
-    let changed: Arc<str> = LAMP
+    let other = lamp.spawn(world, Transform::IDENTITY).expect("spawned");
+    let other_bulb = of(world, other, 0xb2);
+    let changed = LAMP
         .replace("color: (1.0, 0.5, 0.0, 1.0)", "color: (0.2, 0.2, 0.2, 1.0)")
         .replace("bright: 2.0", "bright: 4.0")
-        .replace("(\"bulb\")", "(\"globe\")")
-        .replace(
-            "    },\n)\n",
-            "        \"00000000000000c5\": (\n            Name: (\"shade\"),\n            \
-                 Parent: (\"00000000000000a1\"),\n        ),\n    },\n)\n",
-        )
-        .into();
-    world.refit_prefab(world.refits(lamp, &changed).expect("loads"));
-    world.assets_mut().set_prefab_text(lamp, changed);
-    let held = world.get::<Lamp>(root).expect("kept").clone();
-    let expected = Lamp {
-        color: Vec4::new(0.0, 0.0, 1.0, 1.0),
-        bright: 4.0,
-        aim: Some(bulb),
-    };
-    assert_eq!(held, expected, "its own color, the prefab's brightness now");
-    assert_eq!(world.get::<Name>(bulb), Some(&Name("globe".to_owned())));
-    let shade = of(world, root, 0xc5);
-    assert_eq!(world.parent(shade).expect("alive"), Some(root));
+        .replace("(\"bulb\")", "(\"globe\")");
+    refit(world, lamp, with_child(&changed, 0xc5, "shade"));
+    for (instance, target, color) in [
+        (root, bulb, Vec4::new(0.0, 0.0, 1.0, 1.0)),
+        (other, other_bulb, Vec4::new(0.2, 0.2, 0.2, 1.0)),
+    ] {
+        let expected = Lamp {
+            color,
+            bright: 4.0,
+            aim: Some(target),
+        };
+        assert_eq!(world.get::<Lamp>(instance), Some(&expected));
+        assert_eq!(world.get::<Name>(target), Some(&Name("globe".to_owned())));
+        let shade = of(world, instance, 0xc5);
+        assert_eq!(world.parent(shade).expect("alive"), Some(instance));
+    }
     check_ids(world);
 
-    // Its bulb is gone, and the lamp's aim with it, like the prefab's.
+    // Only the instance that changed its name keeps it when the prefab drops the component.
+    let own = Name("mine".into());
+    world.insert(root, own.clone()).expect("renamed");
     let bulbless: Arc<str> = r#"(
     entities: {
         "00000000000000a1": (
@@ -1005,7 +1012,6 @@ fn instances_take_what_their_prefab_changes_and_keep_the_rest() {
                 bright: 4.0,
                 aim: None,
             ),
-            Name: ("lamp"),
         ),
         "00000000000000c5": (
             Name: ("shade"),
@@ -1015,10 +1021,13 @@ fn instances_take_what_their_prefab_changes_and_keep_the_rest() {
 )
 "#
     .into();
-    world.refit_prefab(world.refits(lamp, &bulbless).expect("loads"));
-    world.assets_mut().set_prefab_text(lamp, bulbless);
-    assert!(!world.contains(bulb), "gone with the prefab's");
-    assert_eq!(world.get::<Lamp>(root).expect("kept").aim, None);
+    refit(world, lamp, bulbless);
+    assert_eq!(world.get::<Name>(root), Some(&own));
+    assert_eq!(world.get::<Name>(other), None);
+    for (instance, target) in [(root, bulb), (other, other_bulb)] {
+        assert!(!world.contains(target), "gone with the prefab's");
+        assert_eq!(world.get::<Lamp>(instance).expect("kept").aim, None);
+    }
     check_ids(world);
 
     let hash = world.hash();
@@ -1043,11 +1052,7 @@ fn instances_take_what_their_prefab_changes_and_keep_the_rest() {
 #[cfg(feature = "dev")]
 #[test]
 fn a_refit_that_would_make_a_cycle_warns_and_leaves_the_entity() {
-    let shaded = LAMP.replace(
-        "    },\n)\n",
-        "        \"00000000000000c5\": (\n            Name: (\"shade\"),\n            \
-             Parent: (\"00000000000000a1\"),\n        ),\n    },\n)\n",
-    );
+    let shaded = with_child(LAMP, 0xc5, "shade");
     let (mut cx, [lamp]) = with([("lamp.prefab", &shaded)]);
     let world = cx.world_mut();
     let root = lamp.spawn(world, Transform::IDENTITY).expect("spawned");
@@ -1062,7 +1067,7 @@ fn a_refit_that_would_make_a_cycle_warns_and_leaves_the_entity() {
         )
         .into();
     let logged = crate::testing::logged();
-    world.refit_prefab(world.refits(lamp, &swapped).expect("loads"));
+    refit(world, lamp, swapped);
     let codes: Vec<String> = logged.codes.try_iter().collect();
     assert_eq!(codes, ["ecs.parent_cycle"]);
     assert_eq!(world.parent(bulb).expect("alive"), Some(root));
@@ -1111,9 +1116,10 @@ fn a_scene_edit_links_an_instance_before_the_rest() {
     assert_eq!(world.hash().content, edited.hash().content);
 }
 
-/// A scene edit unlinking an instance keeps its entities as its own, as the file holds them.
+/// An unlink keeps the instance's entities. Relinking remakes them under the same IDs.
 ///
-/// Relinking first deletes the own entities holding the prefab's IDs.
+/// A delete clears joint fields naming the bulb (`Component::cleared`). They must follow the
+/// remade bulb, then the original on undo.
 #[cfg(feature = "dev")]
 #[test]
 fn a_scene_edit_unlinks_an_instance_and_links_it_again() {
@@ -1121,15 +1127,23 @@ fn a_scene_edit_unlinks_an_instance_and_links_it_again() {
     let world = cx.world_mut();
     let root = lamp.spawn(world, Transform::IDENTITY).expect("spawned");
     let root_id = world.id(root).expect("alive");
-    let linked_text = world.save_scene(&[root]).expect("saved");
+    let bulb = of(world, root, 0xb2);
+    let joint = |a, b| crate::Joint3D {
+        body_a: Some(a),
+        body_b: Some(b),
+        ..crate::Joint3D::default()
+    };
+    let first = world.spawn(joint(root, bulb));
+    let second = world.spawn(joint(bulb, root));
+    let roots = [root, first, second];
+    let linked_text = world.save_scene(&roots).expect("saved");
     let content = world.hash().content;
     let mut unlinked = world.clone();
     let unlink = Operation::Unlink { entity: root_id };
     Log::default()
         .apply(&mut unlinked, unlink)
         .expect("unlinked");
-    let own = unlinked.entity(root_id).expect("alive");
-    let unlinked_text = unlinked.save_scene(&[own]).expect("saved");
+    let unlinked_text = unlinked.save_scene(&roots).expect("saved");
     // The edit from `old` to `new`, with creates first, then the rest.
     let edit = |world: &mut World, log: &mut Log, old: &str, new: &str| {
         let crate::ecs::SceneEdit::Creates(creates) =
@@ -1145,83 +1159,36 @@ fn a_scene_edit_unlinks_an_instance_and_links_it_again() {
         };
         log.apply_all(world, rest).expect("applied");
     };
+    let check = |world: &World, held: Entity, text: &str| {
+        assert_eq!(of(world, root, 0xb2), held);
+        assert_eq!(world.get::<crate::Joint3D>(first), Some(&joint(root, held)));
+        assert_eq!(
+            world.get::<crate::Joint3D>(second),
+            Some(&joint(held, root))
+        );
+        assert_eq!(world.save_scene(&roots).expect("saved"), text);
+        check_ids(world);
+    };
     let mut log = Log::default();
     edit(world, &mut log, &linked_text, &unlinked_text);
     assert_eq!(world.get::<PrefabRoot>(root), None);
-    assert_eq!(
-        world.get::<Name>(root),
-        Some(&Name("lamp".to_owned())),
-        "kept"
-    );
-    assert!(world.contains(of(world, root, 0xb2)), "its bulb kept");
+    assert_eq!(world.get::<Name>(root), Some(&Name("lamp".to_owned())));
     assert_eq!(world.hash().content, unlinked.hash().content);
-    edit(world, &mut log, &unlinked_text, &linked_text);
-    assert_eq!(world.get::<PrefabRoot>(root), Some(&PrefabRoot(lamp)));
-    assert_eq!(world.hash().content, content, "linked again");
-    check_ids(world);
-}
+    check(world, bulb, &unlinked_text);
 
-/// Relinking by scene edit deletes the world's own entities holding the prefab's IDs.
-///
-/// The delete clears what names them from outside, like a joint's bodies
-/// (`Component::cleared`). That field then names the entities the link remakes under those
-/// IDs, so the world is the file's, as before the unlink. Undo returns to the unlinked world,
-/// naming its own entity again.
-#[cfg(feature = "dev")]
-#[test]
-fn a_relink_keeps_what_names_its_entities_from_outside() {
-    let (mut cx, [lamp]) = with([("lamp.prefab", LAMP)]);
-    let world = cx.world_mut();
-    let root = lamp.spawn(world, Transform::IDENTITY).expect("spawned");
-    let root_id = world.id(root).expect("alive");
-    let bulb = of(world, root, 0xb2);
-    let joint = crate::Joint3D {
-        body_a: Some(root),
-        body_b: Some(bulb),
-        ..crate::Joint3D::default()
-    };
-    let tie = world.spawn(joint);
-    let linked_text = world.save_scene(&[root, tie]).expect("saved");
-    let content = world.hash().content;
-    let mut unlinked = world.clone();
-    let unlink = Operation::Unlink { entity: root_id };
-    Log::default()
-        .apply(&mut unlinked, unlink)
-        .expect("unlinked");
-    let own = unlinked.entity(root_id).expect("alive");
-    let unlinked_text = unlinked.save_scene(&[own, tie]).expect("saved");
-    let edit = |world: &mut World, log: &mut Log, old: &str, new: &str| {
-        let crate::ecs::SceneEdit::Creates(creates) =
-            world.scene_edit(Some(old), new).expect("an edit")
-        else {
-            panic!("the link first");
-        };
-        log.apply_all(world, creates).expect("linked");
-        let crate::ecs::SceneEdit::Changes(rest) =
-            world.scene_edit(Some(old), new).expect("an edit")
-        else {
-            panic!("the rest");
-        };
-        log.apply_all(world, rest).expect("applied");
-    };
-    let mut log = Log::default();
-    edit(world, &mut log, &linked_text, &unlinked_text);
-    let held = world.get::<crate::Joint3D>(tie).expect("kept").body_b;
-    assert_eq!(held, Some(bulb), "its own bulb, unlinked");
     edit(world, &mut log, &unlinked_text, &linked_text);
     let remade = of(world, root, 0xb2);
     assert_ne!(remade, bulb, "made again");
-    let held = world.get::<crate::Joint3D>(tie).expect("kept").body_b;
-    assert_eq!(held, Some(remade), "naming the bulb made again");
-    assert_eq!(world.hash().content, content, "the file's world");
-    let roots: Vec<Entity> = world.roots().collect();
-    world
-        .save_scene(&roots)
-        .expect("nothing names an entity gone");
-    assert!(log.undo(world).expect("undone"));
-    assert!(log.undo(world).expect("undone"));
-    let held = world.get::<crate::Joint3D>(tie).expect("kept").body_b;
-    assert_eq!(held, Some(bulb), "its own bulb again");
+    assert_eq!(world.get::<PrefabRoot>(root), Some(&PrefabRoot(lamp)));
+    assert_eq!(world.hash().content, content);
+    check(world, remade, &linked_text);
+
+    assert!(log.undo(world).expect("fields undone"));
+    assert!(log.undo(world).expect("link undone"));
+    check(world, bulb, &unlinked_text);
+    assert!(log.redo(world).expect("link redone"));
+    assert!(log.redo(world).expect("fields redone"));
+    check(world, remade, &linked_text);
     log.clear(world);
     check_ids(world);
 }
@@ -1290,8 +1257,7 @@ fn an_entity_whose_prefab_parent_goes_moves_out_first() {
     let root = prefab.spawn(world, Transform::IDENTITY).expect("spawned");
     let middle = of(world, root, 2);
     let shorter = bare(&[(1, None), (3, Some(1))]);
-    world.refit_prefab(world.refits(prefab, &shorter).expect("loads"));
-    world.assets_mut().set_prefab_text(prefab, shorter);
+    refit(world, prefab, shorter);
     assert!(!world.contains(middle), "gone");
     let last = of(world, root, 3);
     assert_eq!(world.parent(last).expect("alive"), Some(root));
@@ -1309,8 +1275,7 @@ fn an_instance_spawns_what_its_prefab_gives_now_parents_first() {
     let world = cx.world_mut();
     let root = prefab.spawn(world, Transform::IDENTITY).expect("spawned");
     let nested = bare(&[(1, None), (5, Some(9)), (9, Some(1))]);
-    world.refit_prefab(world.refits(prefab, &nested).expect("loads"));
-    world.assets_mut().set_prefab_text(prefab, nested);
+    refit(world, prefab, nested);
     let (up, under) = (of(world, root, 9), of(world, root, 5));
     assert_eq!(world.parent(up).expect("alive"), Some(root));
     assert_eq!(world.parent(under).expect("alive"), Some(up));
@@ -1388,26 +1353,11 @@ fn an_instance_an_undo_puts_back_takes_what_its_prefab_changed_meanwhile() {
     let world = cx.world_mut();
     let root = lamp.spawn(world, Transform::IDENTITY).expect("spawned");
     let root_id = world.id(root).expect("alive");
-    // The lamp's file with one more entity under its root, of local ID `local`.
-    let with_child = |text: &str, local: &str, name: &str| -> Arc<str> {
-        text.replace(
-            "    },\n)\n",
-            &format!(
-                "        \"{local}\": (\n            Name: (\"{name}\"),\n            Parent: \
-                     (\"00000000000000a1\"),\n        ),\n    }},\n)\n"
-            ),
-        )
-        .into()
-    };
-    let refit = |world: &mut World, text: Arc<str>| {
-        world.refit_prefab(world.refits(lamp, &text).expect("loads"));
-        world.assets_mut().set_prefab_text(lamp, text);
-    };
     let mut log = Log::default();
     log.apply(world, Operation::Delete { entity: root_id })
         .expect("deleted");
-    let shaded = with_child(LAMP, "00000000000000c5", "shade");
-    refit(world, Arc::clone(&shaded));
+    let shaded = with_child(LAMP, 0xc5, "shade");
+    refit(world, lamp, Arc::clone(&shaded));
     log.undo(world).expect("put back");
     let shade = of(world, root, 0xc5);
     assert_eq!(world.parent(shade).expect("alive"), Some(root));
@@ -1420,7 +1370,7 @@ fn an_instance_an_undo_puts_back_takes_what_its_prefab_changed_meanwhile() {
         value: Value::Prefab(post),
     };
     log.apply(world, relink).expect("relinked");
-    refit(world, with_child(&shaded, "00000000000000c6", "cap"));
+    refit(world, lamp, with_child(&shaded, 0xc6, "cap"));
     log.undo(world).expect("the lamp again");
     let cap = of(world, root, 0xc6);
     let cap_id = world.id(cap).expect("alive");
