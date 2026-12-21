@@ -627,9 +627,10 @@ impl Planner<'_> {
         let shown = smaa.as_ref().map_or(shown, smaa::Plan::shown);
         // A frame showing something in place of the view's light keeps nothing. The next reflects
         // what the last frame showing that light kept.
-        let keep = (reflected)
-            .filter(|_| data.view_mode.is_none())
-            .map(|_| ReflectionPass::plan_keep(graph, reflections_first, shown, post_size, size));
+        let keep = (reflected).filter(|_| data.view_mode.is_none()).map(|_| {
+            let first = reflections_first;
+            ReflectionPass::plan_keep(graph, first, depth, shown, post_size, size)
+        });
         // The view is metered as resolved, before the camera's passes, bloom and the canvas. The
         // reasons: the canvas's UI isn't lit, blurring keeps about the mean of what it blurs, and a
         // lens's vignette and grain shouldn't move the exposure.

@@ -2844,8 +2844,8 @@ void probes_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
 // Threads per workgroup and max X workgroups for `rt_reflections_main`'s 2D indirect dispatch.
 static const uint RT_REFLECTION_GROUP = 64u;
 static const uint RT_REFLECTION_MAX_GROUPS_X = 4096u;
-// Maximum ray passes per reflection pixel (handles translucent blends and glass deterministically).
-static const uint RT_REFLECTION_PASSES = 4u;
+// The most blends and glass a reflected ray passes through, as many as a probe's.
+static const uint RT_REFLECTION_PASSES = 8u;
 // Minimum effective roughness on RT reflection secondary hits: bounds single-sample GGX variance
 // while letting curved surfaces widen further via `filtered_roughness`.
 static const float RT_MIN_HIT_ROUGHNESS = 0.12;
@@ -2883,13 +2883,30 @@ struct RtReflectionData {
     uint2 _pad1;
 };
 
+// How much of the light casting the frame's shadows reaches `lit`, a point a reflected ray found;
+// `origin` is where its shadow rays start. The shadows' maps are placed for what the view shows, so
+// a point behind the camera can lie past them all, where `shadow_of` takes it as lit. There, a ray
+// through `scene` tells. It passes glass, as the maps do.
+float3 shadow_found<S : IScene>(Frame frame, S scene, Surface lit, Origin origin) {
+    float3 to_light;
+    float known;
+    float3 shadow = shadow_of(push.frame, frame.lights, lit, to_light, known);
+    if (known < 1.0) {
+        float3 from = shadow_start(origin, to_light, false);
+        float3 through = scene.probe_visibility(frame.materials, from, to_light, FARTHEST);
+        shadow -= (1.0 - known) * (1.0 - through);
+    }
+    return shadow;
+}
+
 // Traces and shades one SSR-missed reflection pixel `idx` against `scene`, filling the remaining
 // trust `(1 - old_ref.a)` in mip 0 of `reflected`, its light compressed as SSR's is
 // (`reflection_compressed`), and `surfaces`. Encodes the fraction of the ray
 // that escaped to the sky (`sky_escape` in `[0, 1]`) in `surfaces.xyz` length (`1 + sky_escape`),
 // so `shading.slang` lifts GTAO and coarse probe specular occlusion on mirror pixels whose traced
 // ray verified an unobstructed sky path while `sky_lobe` still shades the sky without
-// double-counting.
+// double-counting. Only a ray that leaves the scene escapes: one that finds something past its
+// reach leaves the sky's light occluded, as the screen's rays that find nothing do.
 [ForceInline]
 void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
     uint packed = ((uint*)push.sums)[idx];
@@ -2934,18 +2951,23 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
     float3 throughput = float3(1.0);
     float first_hit_dist = 0.0;
     bool any_hit = false;
+    // Whether the ray left the scene, or found nothing more within its reach.
+    bool escaped = false;
+    bool past_reach = false;
     bool unlit_scene = frame.light_count == 0u && frame.specular_levels == 0u
         && frame.probes.irradiance == 0u;
 
-    for (uint pass = 0u; pass < RT_REFLECTION_PASSES; pass++) {
+    for (uint pass = 0u; pass <= RT_REFLECTION_PASSES; pass++) {
         Hit hit = scene.nearest_face(frame.materials, origin, R);
         if (!hit.found) {
+            escaped = true;
             break;
         }
         HitDiffs diffs;
         Found at = found_with_diffs(frame.materials, hit, R, start, d_eye, spread_angle, diffs);
         float hit_dist = distance(start, at.world);
         if (hit_dist >= rt.distance) {
+            past_reach = true;
             break;
         }
         Material material = at.material;
@@ -3042,13 +3064,19 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
                 glass_pass = saturate((1.0 - metallic) * material.transmission * glass_through);
             }
 
-            // Direct light with zero extra shadow rays (cascaded shadow maps + clustered lights
-            // and camera-centered world-space light grid for off-frustum hits).
+            // Direct light by clustered lights, and off the view by the world-space light grid. The
+            // shadow maps shadow the light that casts them, and where they don't reach, a ray does.
             float3 direct = float3(0.0);
             if (frame.light_count > 0u) {
                 uint found_cluster = cluster(push.frame, at.world);
                 uint shadowing = frame.shadows.light;
-                float3 sun_shadow = shadow_of(push.frame, frame.lights, lit);
+                Origin from;
+                from.x = at.world;
+                from.geometric = geometric;
+                from.normal = lit.vertex_normal;
+                from.lifted = at.lifted;
+                from.lifted_far = at.lifted_far;
+                float3 sun_shadow = shadow_found(frame, scene, lit, from);
                 uint everywhere = frame.clusters.everywhere;
                 for (uint i = 0u; i < everywhere; i++) {
                     direct +=
@@ -3168,8 +3196,13 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
         origin = offset_ray(at.world, -geometric);
     }
 
-    float sky_escape = saturate(luminance(throughput));
-    float covered = 1.0 - sky_escape;
+    // What's left of the ray goes to the sky where it escaped, or past its reach. Where it ran out
+    // of passes, or was too dim to follow, nothing says it found the sky, so the light it found
+    // stands in for the rest.
+    float left = saturate(luminance(throughput));
+    float covered = 1.0 - left;
+    float sky_escape = escaped ? left : 0.0;
+    float filled = escaped || past_reach ? covered : 1.0;
     if (!any_hit || !(covered > 1.0e-4)) {
         if (sky_escape > 1.0e-4) {
             storage[rt.surfaces][to] = float4(view_normal * (1.0 + sky_escape), old_surface.w);
@@ -3178,7 +3211,7 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
     }
 
     float rt_trust =
-        saturate((rt.distance - first_hit_dist) / max(rt.distance * 0.25, 1.0e-4)) * covered;
+        saturate((rt.distance - first_hit_dist) / max(rt.distance * 0.25, 1.0e-4)) * filled;
     if (!(rt_trust > 0.0)) {
         if (sky_escape > 1.0e-4) {
             storage[rt.surfaces][to] = float4(view_normal * (1.0 + sky_escape), old_surface.w);

@@ -147,7 +147,8 @@ pub enum Channel {
     /// Why each opaque point's reflection ray found what it did, or nothing, by color:
     ///
     /// - Red: how far behind what's there it passed. Green: its trust. A trusted hit is green.
-    /// - Orange: found where the frame before didn't show. The ray reads that frame's colors.
+    /// - Orange: found where the frame before didn't show, or what hid it then. The ray reads that
+    ///   frame's colors.
     /// - Magenta: found from behind a surface no back face bounds.
     /// - Gray: found nothing opaque.
     /// - Yellow: found its own surface, within 2 pixels.

@@ -362,7 +362,8 @@ pub(crate) const TARGETS: usize = 4;
 
 /// The reflections' images, kept from frame to frame.
 ///
-/// - The view's colors, as the last reflecting frame kept them.
+/// - The view's colors, as the last reflecting frame kept them, and how far ahead what they show
+///   was, in alpha.
 /// - The view's reflections, their surfaces and their plane-distance pyramid, in levels,
 ///   [`padded`].
 ///
@@ -664,6 +665,7 @@ impl Plan {
 /// A frame's keeping of the view's colors in its graph.
 pub(crate) struct Keep {
     pass: PassId,
+    depth: ImageId,
     shown: ImageId,
     shown_size: [u32; 2],
     kept: ImageId,
@@ -896,10 +898,12 @@ impl ReflectionPass {
     /// Declares in `graph` the keeping of `shown` for the next frame's reflections.
     ///
     /// `shown` is the view's drawn and resolved colors at `shown_size`, which TAA may have resolved
-    /// above the drawn `size`. They are kept at `size` in the [`Images`]' first, at target `first`.
+    /// above the drawn `size`. They are kept at `size` in the [`Images`]' first, at target `first`,
+    /// with how far ahead what they show is, from the view's drawn `depth`.
     pub(crate) fn plan_keep(
         graph: &mut Graph,
         first: usize,
+        depth: ImageId,
         shown: ImageId,
         shown_size: [u32; 2],
         size: [u32; 2],
@@ -907,10 +911,12 @@ impl ReflectionPass {
         let kept = graph.target(first);
         let pass = (graph.compute(label!("reflections keep")))
             .sample(shown)
+            .sample(depth)
             .overwrite(kept)
             .add();
         Keep {
             pass,
+            depth,
             shown,
             shown_size,
             kept,
@@ -1170,12 +1176,22 @@ impl ReflectionPass {
         Ok(())
     }
 
-    /// Records `keep`'s pass as the frame's next.
+    /// Records `keep`'s pass as the frame's next, for the view the perspective `clip_from_view`
+    /// drew.
     ///
     /// Once submitted, the frame notes it with [`Images::kept`].
-    pub(crate) fn keep(&self, frame: &mut Frame<'_>, keep: &Keep) {
+    pub(crate) fn keep(&self, frame: &mut Frame<'_>, keep: &Keep, clip_from_view: Mat4) {
+        let Unprojection {
+            depth_mul,
+            depth_add,
+            ..
+        } = Unprojection::new(clip_from_view);
         let mut pass = frame.compute(keep.pass);
+        let depth = pass.sampled(keep.depth);
         let push = Push {
+            depths: [depth; 2],
+            depth_mul,
+            depth_add,
             size: keep.size,
             source_size: keep.shown_size,
             source: pass.sampled(keep.shown),

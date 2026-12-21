@@ -1440,11 +1440,14 @@ impl Recorder<'_> {
             smaa.record(frame, plan, data.tonemapper, &data.color_grading);
         }
         if let Some(keep) = &post.keep {
+            // Without antialiasing's offset, which moves no depth.
+            let aspect = data.viewport.aspect();
+            let clip_from_view = data.viewpoint.projection_matrix(aspect);
             self.passes
                 .reflections
                 .as_ref()
                 .expect("reflection pass prepared before frame")
-                .keep(frame, keep);
+                .keep(frame, keep, clip_from_view);
         }
         if let (Some(plan), Some(auto_exposure)) = (&post.exposure, &data.auto_exposure) {
             self.passes
