@@ -6,7 +6,9 @@
 use std::path::{Path, PathBuf};
 
 use gg_engine::cook::{Bake, Frame, bake};
-use gg_engine::math::{Vec3, to_radians};
+
+mod support;
+use support::{oblique, pixel};
 
 /// A crate bakes into a row per direction: covered in its middle, empty in its corners, its
 /// normals facing the view, and a cube's quarter turns alike.
@@ -24,10 +26,7 @@ fn a_model_bakes_into_a_row_per_direction() {
     for sheet in [&baked.colors, &baked.normals, &baked.surfaces] {
         assert_eq!(sheet.len(), 32 * 128 * 4);
     }
-    let at = |sheet: &[u8], x: usize, y: usize| -> [u8; 4] {
-        let i = (y * 32 + x) * 4;
-        sheet[i..i + 4].try_into().expect("a pixel")
-    };
+    let at = |sheet: &[u8], x, y| pixel(&baked, sheet, x, y);
     for row in 0..4 {
         let top = row * 32;
         let middle = at(&baked.colors, 16, top + 16);
@@ -46,23 +45,18 @@ fn a_model_bakes_into_a_row_per_direction() {
         );
     }
     // A cube turned a quarter covers what it did.
-    let alpha = |row: usize| -> Vec<u8> {
-        let rows = &baked.colors[row * 32 * 32 * 4..(row + 1) * 32 * 32 * 4];
-        rows.as_chunks::<4>()
-            .0
-            .iter()
-            .map(|pixel| pixel[3])
-            .collect()
-    };
-    let differing = alpha(0)
-        .iter()
-        .zip(alpha(1))
-        .filter(|(a, b)| a.abs_diff(*b) > 8)
-        .count();
-    assert!(
-        differing < 8,
-        "{differing} pixels differ between quarter turns"
-    );
+    for row in 1..4 {
+        let differing = (0..32)
+            .flat_map(|y| (0..32).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                at(&baked.colors, x, y)[3].abs_diff(at(&baked.colors, x, y + 32 * row)[3]) > 8
+            })
+            .count();
+        assert!(
+            differing < 8,
+            "{differing} pixels differ between rows 0 and {row}"
+        );
+    }
     assert!(baked.span > 0.0);
     assert!((-0.5..=0.5).contains(&baked.pivot.y), "{}", baked.pivot);
 }
@@ -77,7 +71,11 @@ fn baking_refuses_no_directions_or_cells() {
             ..Bake::default()
         },
         Bake {
-            cell: 2048,
+            cell: 0,
+            ..Bake::default()
+        },
+        Bake {
+            cell: 1025,
             ..Bake::default()
         },
     ] {
@@ -195,28 +193,6 @@ fn block(height: f32) -> Part {
     }
 }
 
-/// The built-in oblique look as a bake, in one direction.
-fn oblique() -> Bake {
-    let (_, look) = gg_api::Look::BUILT_IN
-        .iter()
-        .find(|(name, _)| *name == "oblique")
-        .expect("oblique is built in");
-    Bake {
-        directions: 1,
-        pitch: to_radians(look.pitch),
-        yaw: to_radians(look.yaw),
-        y_scale: look.y_scale(),
-        pixels_per_metre: Some(look.pixels_per_metre),
-        light: Some(Vec3::from(look.light)),
-        ..Bake::default()
-    }
-}
-
-fn pixel(baked: &gg_engine::cook::Baked, sheet: &[u8], x: u32, y: u32) -> [u8; 4] {
-    let at = ((y * baked.size[0] + x) * 4) as usize;
-    sheet[at..at + 4].try_into().expect("a pixel")
-}
-
 /// A metre block in the oblique look, framed by its tile: 64 pixels wide, its top as deep as its
 /// front is tall, each facing as it does, its shadow under it, and its gutters its edges.
 #[test]
@@ -253,12 +229,20 @@ fn a_block_bakes_square_in_the_oblique_look_framed_by_its_tile() {
         "the ground under the block is shaded"
     );
     assert!(baked.glows.is_none() && baked.tints.is_none());
-    // Gutters repeat their cell's edge.
-    for y in [0, 1, 70, 130, 131] {
-        assert_eq!(
-            pixel(&baked, &baked.colors, 0, y),
-            pixel(&baked, &baked.colors, 2, y.clamp(2, 129))
-        );
+    // Every sheet repeats the nearest edge across the whole gutter.
+    for sheet in [&baked.colors, &baked.normals, &baked.surfaces, shadows] {
+        for y in 0..132 {
+            for x in 0..68 {
+                if (2..66).contains(&x) && (2..130).contains(&y) {
+                    continue;
+                }
+                assert_eq!(
+                    pixel(&baked, sheet, x, y),
+                    pixel(&baked, sheet, x.clamp(2, 65), y.clamp(2, 129)),
+                    "gutter at ({x}, {y})"
+                );
+            }
+        }
     }
 }
 
@@ -301,14 +285,14 @@ fn glow_and_tint_draw_only_their_materials() {
         min: [-0.5, 1.0, -0.5],
         max: [0.0, 1.5, 0.5],
         name: "lamp",
-        base: [1.0; 4],
+        base: [1.0, 0.0, 0.0, 1.0],
         emissive: [4.0, 2.0, 0.0],
     };
     let stripe = Part {
         min: [0.0, 1.0, -0.5],
         max: [0.5, 1.5, 0.5],
         name: "Paint_TINT",
-        base: [1.0; 4],
+        base: [0.0, 0.0, 1.0, 1.0],
         emissive: [0.0; 3],
     };
     let path = model("lamp", &[block(1.0), lamp, stripe]);
@@ -322,8 +306,14 @@ fn glow_and_tint_draw_only_their_materials() {
     for y in 0..baked.size[1] {
         for x in 0..baked.size[0] {
             let (glow, tint) = (pixel(&baked, glows, x, y), pixel(&baked, tints, x, y));
+            let color = pixel(&baked, &baked.colors, x, y);
             if glow[3] == 255 {
                 glowing += 1;
+                assert_eq!(
+                    color,
+                    [255, 0, 0, 255],
+                    "glow outside the lamp at ({x}, {y})"
+                );
                 assert_eq!(tint[3], 0, "({x}, {y}) glows and is tinted");
                 assert!(
                     glow[0] == 255 && (180..=195).contains(&glow[1]) && glow[2] == 0,
@@ -333,7 +323,11 @@ fn glow_and_tint_draw_only_their_materials() {
             if tint[3] == 255 {
                 tinted += 1;
                 assert_eq!(glow[3], 0, "({x}, {y}) is tinted and glows");
-                assert_eq!(pixel(&baked, &baked.colors, x, y)[3], 255);
+                assert_eq!(
+                    color,
+                    [0, 0, 255, 255],
+                    "tint outside the stripe at ({x}, {y})"
+                );
             }
         }
     }
@@ -390,11 +384,10 @@ fn a_tiles_piece_keeps_its_quarters() {
     let top = baked.cell[1] - 64;
     let quarters =
         |row| [(16, 16), (48, 16), (16, 48), (48, 48)].map(|(x, y)| covered(row, x, top + y));
-    // Turned a quarter counterclockwise, seen from above, the back left quarter is the front left.
-    assert_eq!(quarters(0), [true, false, false, false], "row 0 as modeled");
-    assert_eq!(
-        quarters(1),
-        [false, false, true, false],
-        "row 1 a quarter turn"
-    );
+    // Each counterclockwise turn moves the slab to the next quarter.
+    for (row, occupied) in [0, 2, 3, 1].into_iter().enumerate() {
+        let mut expected = [false; 4];
+        expected[occupied] = true;
+        assert_eq!(quarters(row as u32), expected, "row {row}");
+    }
 }

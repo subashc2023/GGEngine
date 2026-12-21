@@ -820,21 +820,31 @@ Targets fragment_main(Varyings input) {
             let dir =
                 std::env::temp_dir().join(format!("gg-cook-{name}-{}-{count}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
+            let fixture = Self(dir);
             for (path, text) in files {
-                let path = dir.join(path);
-                fs::create_dir_all(path.parent().unwrap()).unwrap();
-                fs::write(path, text).unwrap();
+                fixture.write(path, text.as_bytes());
             }
-            Self(dir)
+            fixture
         }
-    }
 
-    impl Fixture {
         /// Writes `bytes` at `path` from its directory.
         fn write(&self, path: &str, bytes: &[u8]) {
             let path = self.0.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, bytes).unwrap();
+        }
+
+        fn texture(&self, path: &str, exact: bool) -> cook::Image {
+            let found = Found {
+                file: self.0.join(path),
+                path: path.to_owned(),
+            };
+            let Made::Entry(Kind::Texture, Ok(ktx2)) =
+                make(&found, Take::Texture, exact, &self.0, None)
+            else {
+                panic!("{path} cooks as a texture");
+            };
+            cook::decode_ktx2(&ktx2).expect("reads")
         }
     }
 
@@ -846,13 +856,16 @@ Targets fragment_main(Varyings input) {
 
     /// A PNG `size` texels across and down, every one `texel`.
     fn png(size: [u32; 2], texel: [u8; 4]) -> Vec<u8> {
+        encode_png(size, &texel.repeat(size[0] as usize * size[1] as usize))
+    }
+
+    fn encode_png(size: [u32; 2], pixels: &[u8]) -> Vec<u8> {
         let mut file = Vec::new();
         let mut encoder = png::Encoder::new(&mut file, size[0], size[1]);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().unwrap();
-        let texels = texel.repeat(size[0] as usize * size[1] as usize);
-        writer.write_image_data(&texels).unwrap();
+        writer.write_image_data(pixels).unwrap();
         writer.finish().unwrap();
         file
     }
@@ -977,20 +990,8 @@ Targets fragment_main(Varyings input) {
             ),
         ] {
             let path = format!("textures/{name}.png");
-            let found = Found {
-                file: fixture.0.join(&path),
-                path: path.clone(),
-            };
-            let Made::Entry(Kind::Texture, Ok(ktx2)) = make(
-                &found,
-                Take::Texture,
-                kept.contains(&path),
-                &fixture.0,
-                None,
-            ) else {
-                panic!("{path} cooks as a texture");
-            };
-            let image = gg_engine::cook::decode_ktx2(&ktx2).expect("reads");
+            let image = fixture.texture(&path, kept.contains(&path));
+            assert_eq!(image.size, [5, 3], "{path}");
             assert_eq!(image.format, format, "{path}");
             if name == "pixels" {
                 assert_eq!(image.pixels, texel.repeat(15));
@@ -1083,84 +1084,51 @@ Targets fragment_main(Varyings input) {
             ("textures/tile.sheet", &*sheet.text()),
         ];
         let fixture = Fixture::new("baked-maps", &files);
-        let encode = |pixels: &[[u8; 4]]| {
-            let mut encoded = Vec::new();
-            let mut writer = ::png::Encoder::new(&mut encoded, 2, 2);
-            writer.set_color(::png::ColorType::Rgba);
-            writer.set_depth(::png::BitDepth::Eight);
-            writer
-                .write_header()
-                .unwrap()
-                .write_image_data(pixels.as_flattened())
-                .unwrap();
-            encoded
-        };
-        fixture.write("textures/tile.png", &encode(&[[200, 180, 160, 255]; 4]));
+        let color = png([2, 2], [200, 180, 160, 255]);
+        fixture.write("textures/tile.png", &color);
+        fixture.write("textures/plain.png", &color);
         let [left, right] = [[191, 128, 255, 255], [64, 128, 255, 255]];
         fixture.write(
             "textures/tile.normal.png",
-            &encode(&[left, right, right, left]),
+            &encode_png([2, 2], [left, right, right, left].as_flattened()),
         );
-        fixture.write(
-            "textures/tile.surface.png",
-            &encode(&[[255, 51, 0, 255]; 4]),
-        );
-        fixture.write("textures/plain.png", &encode(&[[200, 180, 160, 255]; 4]));
+        fixture.write("textures/tile.surface.png", &png([2, 2], [255, 51, 0, 255]));
 
-        let cook_tex = |path: &str| {
-            let found = Found {
-                file: fixture.0.join(path),
-                path: path.to_owned(),
-            };
-            let Made::Entry(Kind::Texture, Ok(ktx2)) =
-                make(&found, Take::Texture, false, &fixture.0, None)
-            else {
-                panic!("{path} cooks as a texture");
-            };
-            gg_engine::cook::decode_ktx2(&ktx2).expect("reads")
-        };
-
-        let color = cook_tex("textures/tile.png");
-        assert_eq!(
-            color.format,
-            gg_engine::cook::Format::Bc {
-                compressed: Compressed::Bc7Srgb,
-                mipmapped: true,
+        for (path, compressed, mipmapped) in [
+            ("textures/tile.png", Compressed::Bc7Srgb, true),
+            ("textures/plain.png", Compressed::Bc7Srgb, false),
+            ("textures/tile.normal.png", Compressed::Bc5, true),
+            ("textures/tile.surface.png", Compressed::Bc7Unorm, true),
+        ] {
+            let image = fixture.texture(path, false);
+            assert_eq!(image.size, [2, 2], "{path}");
+            assert_eq!(
+                image.format,
+                cook::Format::Bc {
+                    compressed,
+                    mipmapped
+                },
+                "{path}"
+            );
+            assert_eq!(
+                image.pixels.len(),
+                if mipmapped { 32 } else { 16 },
+                "{path}"
+            );
+            if compressed == Compressed::Bc7Unorm {
+                // Only the averaged normal map widens roughness, from 0.2 to about 0.71.
+                for (level, expected) in [51, 181].into_iter().enumerate() {
+                    let mut pixels = [[0u8; 4]; 16];
+                    let at = level * 16;
+                    bcdec_rs::bc7(&image.pixels[at..at + 16], pixels.as_flattened_mut(), 16);
+                    let roughness = pixels[0][1];
+                    assert!(
+                        roughness.abs_diff(expected) <= 3,
+                        "mip {level} roughness {roughness}"
+                    );
+                }
             }
-        );
-        let plain = cook_tex("textures/plain.png");
-        assert_eq!(
-            plain.format,
-            gg_engine::cook::Format::Bc {
-                compressed: Compressed::Bc7Srgb,
-                mipmapped: false,
-            }
-        );
-        let normal = cook_tex("textures/tile.normal.png");
-        assert_eq!(
-            normal.format,
-            gg_engine::cook::Format::Bc {
-                compressed: Compressed::Bc5,
-                mipmapped: true,
-            }
-        );
-        let surface = cook_tex("textures/tile.surface.png");
-        assert_eq!(
-            surface.format,
-            gg_engine::cook::Format::Bc {
-                compressed: Compressed::Bc7Unorm,
-                mipmapped: true,
-            }
-        );
-        // Mip 1 (1x1 block starting at byte 16) has roughness widened from 51 (~0.2) to ~181 (~0.71)
-        // by the ±30° checker normal map.
-        let mut mip1 = [[0u8; 4]; 16];
-        bcdec_rs::bc7(&surface.pixels[16..32], mip1.as_flattened_mut(), 16);
-        assert!(
-            mip1[0][1].abs_diff(181) <= 3,
-            "surface mip 1 roughness should widen to ~181, got {}",
-            mip1[0][1]
-        );
+        }
     }
 
     /// A scene naming a built-in shape cooks as it is.
@@ -1315,14 +1283,24 @@ Targets fragment_main(Varyings input) {
     /// triangles. Its images are compressed as what they hold, with full mip chains.
     #[test]
     fn a_model_cooks_to_what_a_run_reads() {
-        for name in ["crate.gltf", "torus.gltf", "tiles.gltf", "fox/Fox.gltf"] {
+        use Compressed::{Bc5, Bc7Srgb, Bc7Unorm};
+
+        // In first-use order. The tiles use color, metallic-roughness and normal maps.
+        for (name, formats) in [
+            ("crate.gltf", &[Bc7Srgb][..]),
+            ("torus.gltf", &[]),
+            ("tiles.gltf", &[Bc7Srgb, Bc7Unorm, Bc5]),
+            ("fox/Fox.gltf", &[Bc7Srgb]),
+        ] {
             let file = test_model(name);
             let read = cook::read_model(name, &file).unwrap_or_else(|error| panic!("{error:#}"));
             let (bytes, image_count) =
                 model(name, &file).unwrap_or_else(|error| panic!("{error:#}"));
-            assert_eq!(image_count, read.images.len(), "{name}");
+            assert_eq!(image_count, formats.len(), "{name}");
+            assert_eq!(read.images.len(), formats.len(), "{name}");
             let cooked = cook::read_cooked_model(name, &bytes)
                 .unwrap_or_else(|error| panic!("{name}: {error:#}"));
+            assert!(!read.primitives.is_empty(), "{name}");
             assert_eq!(cooked.primitives.len(), read.primitives.len(), "{name}");
             for (cooked, read) in cooked.primitives.iter().zip(&read.primitives) {
                 let mesh = cooked.mesh.as_ref().expect("a cooked mesh");
@@ -1330,6 +1308,10 @@ Targets fragment_main(Varyings input) {
                 assert_eq!(finest.start, 0, "{name}");
                 assert_eq!(finest.count as usize, read.indices.len(), "{name}");
                 assert_eq!(finest.error, 0.0, "{name}");
+                if name == "torus.gltf" {
+                    let lods = &mesh.lods.levels;
+                    assert!(lods.iter().any(|lod| lod.count < finest.count), "{lods:?}");
+                }
                 // Cut into meshlets except where it blends or is skinned. A skinned mesh keeps a
                 // weight a vertex.
                 let levels = mesh.meshlets.levels.len();
@@ -1347,23 +1329,12 @@ Targets fragment_main(Varyings input) {
             for (i, (cooked, image)) in cooked.images.iter().zip(&read.images).enumerate() {
                 assert_eq!(cooked.size, image.size, "{name}");
                 let format = cook::Format::Bc {
-                    compressed: Compressed::of(cook::texels(&read, i)),
+                    compressed: formats[i],
                     mipmapped: true,
                 };
                 assert_eq!(cooked.format, format, "{name}'s image {i}");
             }
         }
-        // The torus is enough triangles to simplify.
-        let torus = test_model("torus.gltf");
-        let (bytes, _) = model("torus.gltf", &torus).unwrap();
-        let cooked = cook::read_cooked_model("torus.gltf", &bytes).unwrap();
-        let lods = &cooked.primitives[0]
-            .mesh
-            .as_ref()
-            .expect("a mesh")
-            .lods
-            .levels;
-        assert!(lods.len() > 1, "{lods:?}");
     }
 
     /// A BC7 DDS file of `size` texels and DXGI format `format`, holding `levels`' blocks.

@@ -1303,6 +1303,9 @@ fn the_engine_s_tests_have_the_brutalist_theme_as_it_is() {
         read.unwrap_or_else(|error| panic!("{file}: {error}"))
     });
     assert_eq!(theme, copy);
+    for sound in ["sounds/tick.wav", "sounds/click.wav"] {
+        assert!(dir().join(sound).is_file(), "missing theme sound {sound}");
+    }
 }
 
 /// The title's music decodes whole, 16 bars at 50 beats a minute, and its loop has no jump.

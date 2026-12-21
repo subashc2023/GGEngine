@@ -483,6 +483,7 @@ fn a_value_touches_its_nodes_and_no_other() {
         frame(&bench.library, host, |frame| rebind(&mut bench.ui.0, frame));
         assert!(!bench.ui.0.stale);
         let after = facts_of(&bench);
+        assert_eq!(before.len(), after.len(), "{name} changed the node count");
         let moved = before.iter().zip(&after).filter(|(was, is)| was != is);
         let mut moved: Vec<&str> = moved.map(|(_, (name, _))| name.as_str()).collect();
         moved.dedup();

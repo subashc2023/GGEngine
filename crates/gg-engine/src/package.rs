@@ -974,21 +974,22 @@ mod tests {
     fn a_package_reads_back_what_was_written() {
         let (relay, theme) = (Some("relay.example.com:7800"), Some("ui/night.theme"));
         let fonts = ["fonts/jp.otf", "fonts/kr.ttf"];
-        let named = |writer: Writer| {
-            let writer = writer.theme(theme).identifier(Some("com.studio.game"));
-            writer.fallback_fonts(fonts)
+        let named = || {
+            Writer::new(".", Some("scenes/arena.ron"), relay)
+                .theme(theme)
+                .identifier(Some("com.studio.game"))
+                .fallback_fonts(fonts)
         };
-        let mut writer = named(Writer::new(".", Some("scenes/arena.ron"), relay));
         let id = 0x5f3c_9a1e_07b2_d846;
-        writer
-            .add("textures/stone.png", Some(id), Kind::File, vec![1, 2, 3])
-            .unwrap();
-        writer
-            .add("shaders/floor.slang", None, Kind::Shader, vec![7; 33])
-            .unwrap();
-        writer
-            .add("scenes/arena.ron", None, Kind::File, b"()".to_vec())
-            .unwrap();
+        let entries = [
+            ("textures/stone.png", Some(id), Kind::File, vec![1, 2, 3]),
+            ("shaders/floor.slang", None, Kind::Shader, vec![7; 33]),
+            ("scenes/arena.ron", None, Kind::File, b"()".to_vec()),
+        ];
+        let mut writer = named();
+        for &(path, id, kind, ref data) in &entries {
+            writer.add(path, id, kind, data.clone()).unwrap();
+        }
         let path = written(&writer, "reads");
         let package = Package::open(&path).unwrap();
         assert_eq!(package.assets(), ".");
@@ -996,21 +997,19 @@ mod tests {
         assert_eq!((package.relay(), package.theme()), (relay, theme));
         assert_eq!(package.identifier(), Some("com.studio.game"));
         assert!(package.fallback_fonts().eq(fonts));
-        let stone = package
-            .read("textures/stone.png", Kind::File, u64::MAX)
-            .unwrap();
-        assert_eq!(stone, [1, 2, 3]);
+        let mut reversed = named();
+        for (path, id, kind, data) in entries.into_iter().rev() {
+            assert_eq!(package.read(path, kind, u64::MAX).unwrap(), data, "{path}");
+            assert_eq!(package.id(path), id, "{path}");
+            if let Some(id) = id {
+                assert_eq!(package.path_of(id), Some(path));
+            }
+            reversed.add(path, id, kind, data).unwrap();
+        }
         let too_large = package
             .read("textures/stone.png", Kind::File, 2)
             .unwrap_err();
         assert_eq!(too_large.kind(), io::ErrorKind::InvalidData);
-        let floor = package
-            .read("shaders/floor.slang", Kind::Shader, u64::MAX)
-            .unwrap();
-        assert_eq!(floor, [7; 33]);
-        assert_eq!(package.id("textures/stone.png"), Some(id));
-        assert_eq!(package.id("scenes/arena.ron"), None);
-        assert_eq!(package.path_of(id), Some("textures/stone.png"));
         let missing = package
             .read("textures/gone.png", Kind::File, u64::MAX)
             .unwrap_err();
@@ -1020,17 +1019,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(wrong.kind(), io::ErrorKind::InvalidData);
 
-        let mut reversed = named(Writer::new(".", Some("scenes/arena.ron"), relay));
-        reversed
-            .add("scenes/arena.ron", None, Kind::File, b"()".to_vec())
-            .unwrap();
-        reversed
-            .add("shaders/floor.slang", None, Kind::Shader, vec![7; 33])
-            .unwrap();
-        reversed
-            .add("textures/stone.png", Some(id), Kind::File, vec![1, 2, 3])
-            .unwrap();
-        assert_eq!(reversed.bytes().unwrap(), writer.bytes().unwrap());
+        assert_eq!(reversed.bytes().unwrap(), std::fs::read(&path).unwrap());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1044,16 +1033,19 @@ mod tests {
         writer
             .add("a.png", Some(1), Kind::File, Vec::new())
             .unwrap();
+        let original = writer.bytes().unwrap();
         for (path, id) in [
             ("a.png", None),
             ("b.png", Some(1)),
             ("c//d.png", None),
+            ("c/./d.png", None),
             ("../e.png", None),
             (r"..\f.png", None),
             ("C:g.png", None),
         ] {
             let error = writer.add(path, id, Kind::File, Vec::new()).unwrap_err();
             assert_eq!(error.code(), "package.bad", "{path}");
+            assert_eq!(writer.bytes().unwrap(), original, "after refusing {path}");
         }
     }
 
@@ -1233,27 +1225,33 @@ mod tests {
         writer.add("a.ron", None, Kind::File, text.clone()).unwrap();
         let path = written(&writer, "damaged");
         let good = std::fs::read(&path).unwrap();
-        let read = |bytes: &[u8]| {
+        let open = |bytes: &[u8]| {
             std::fs::write(&path, bytes).unwrap();
-            (Package::open(&path).ok()).map(|package| package.read("a.ron", Kind::File, u64::MAX))
+            Package::open(&path).ok()
         };
-        assert_eq!(read(&good).unwrap().unwrap(), text);
-        for len in [0, 1, text.len() - 1, text.len() + 1, 1 << 20] {
+        let read = |package: Package| package.read("a.ron", Kind::File, u64::MAX);
+        let package = Package::open(&path).unwrap();
+        assert!(package.entries[0].zstd);
+        assert_eq!(read(package).unwrap(), text);
+        let actual = text.len() as u64;
+        for len in [0, 1, actual - 1, actual + 1, 1 << 20, MOST_DECOMPRESSED] {
             let mut other = good.clone();
-            other[HEADER + 24..HEADER + 32].copy_from_slice(&(len as u64).to_le_bytes());
-            let error = read(&other)
-                .expect("a whole table")
-                .expect_err("another length");
+            other[HEADER + 24..HEADER + 32].copy_from_slice(&len.to_le_bytes());
+            let package = open(&other).expect("a whole table");
+            let (allocated, result) = crate::allocations::bytes(|| read(package));
+            let error = result.expect_err("another length");
             assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{len}: {error}");
             assert!(error.to_string().contains("a.ron"), "{error}");
+            // Even a 1 GiB claim needs only the tiny entry, buffers and diagnostic.
+            assert!(allocated < 1 << 20, "{len} claimed, {allocated} allocated");
         }
         for len in 0..good.len() {
-            assert!(read(&good[..len]).is_none(), "cut to {len} bytes");
+            assert!(open(&good[..len]).is_none(), "cut to {len} bytes");
         }
         for (at, flipped) in (0..good.len()).flat_map(|at| [1, 64, 255].map(|by| (at, by))) {
             let mut damaged = good.clone();
             damaged[at] ^= flipped;
-            if let Some(Ok(bytes)) = read(&damaged) {
+            if let Some(Ok(bytes)) = open(&damaged).map(read) {
                 assert_eq!(bytes.len(), text.len(), "byte {at} changed");
             }
         }
@@ -1316,23 +1314,6 @@ mod tests {
         assert_eq!(within(&root, &root.join("../other/x.png")), None);
         assert_eq!(within(&root, &std::env::temp_dir().join("x.png")), None);
         assert_eq!(within(&root, &root), None);
-    }
-
-    /// A zstd entry claiming 1 GiB from a tiny stream fails without allocating 1 GiB.
-    #[test]
-    fn a_zstd_entry_claiming_a_gigabyte_from_a_tiny_stream_fails_incrementally() {
-        let mut writer = Writer::new(".", None, None);
-        let text = "entity\n".repeat(128).into_bytes();
-        writer.add("a.ron", None, Kind::File, text).unwrap();
-        let path = written(&writer, "zstd-bomb");
-        let mut bytes = std::fs::read(&path).unwrap();
-        // Patch the entry's claimed uncompressed length to the full 1 GiB cap.
-        bytes[HEADER + 24..HEADER + 32].copy_from_slice(&MOST_DECOMPRESSED.to_le_bytes());
-        std::fs::write(&path, bytes).unwrap();
-        let package = Package::open(&path).unwrap();
-        let error = package.read("a.ron", Kind::File, u64::MAX).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
-        std::fs::remove_dir_all(path.parent().unwrap()).expect("removed");
     }
 
     /// Control characters are rejected in `inside`, `Writer::add`, and `Package::open`.
@@ -1407,9 +1388,10 @@ mod tests {
         writer.add("big.bin", None, Kind::File, payload).unwrap();
         let path = written(&writer, "digest");
         let package = Package::open(&path).unwrap();
-        let digest = package.digest().unwrap();
+        let (peak, digest) = crate::allocations::peak_bytes(|| package.digest().unwrap());
         let raw = std::fs::read(&path).unwrap();
         assert!(raw.len() > 128 << 10, "spans more than two 64 KiB chunks");
+        assert!(peak < raw.len() as u64, "digest held {peak} bytes");
         assert_eq!(digest, crate::ecs::bytes_digest(&raw));
         std::fs::remove_dir_all(path.parent().unwrap()).expect("removed");
     }

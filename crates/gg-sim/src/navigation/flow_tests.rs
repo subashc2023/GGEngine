@@ -237,12 +237,13 @@ fn a_crowd_follows_one_field_round_the_wall_and_settles() {
     assert_eq!(fields(&world), 0, "let go");
 }
 
-/// An agent no way takes to its destination stands, not arrived.
+/// A flowing agent waits at a wall and reaches its destination when a door opens.
 #[test]
-fn a_flowing_agent_no_way_reaches_stands() {
+fn a_flowing_agent_waits_until_a_door_opens() {
     let mut world = world_of(&POCKET, 1);
     let at = Vec2::new(2.5, -2.5);
-    let agent = flower(&mut world, at, Vec3::new(6.5, -2.5, 0.0));
+    let to = Vec3::new(6.5, -2.5, 0.0);
+    let agent = flower(&mut world, at, to);
     for _ in 0..30 {
         step_navigation(&mut world);
     }
@@ -251,6 +252,17 @@ fn a_flowing_agent_no_way_reaches_stands() {
     let flowing = world.get::<NavAgent>(agent).expect("an agent");
     assert!(!flowing.arrived);
     assert_eq!(flowing.velocity, Vec3::ZERO);
+
+    // The destination stays the same. The changed map must invalidate the old field.
+    let mut maps = world.query_mut::<&mut TileMap>();
+    assert!(maps.next().expect("a map").set(4, 2, ' '));
+    for _ in 0..128 {
+        step_navigation(&mut world);
+    }
+    let placed = world.get::<Transform>(agent).expect("placed").translation;
+    let flowing = world.get::<NavAgent>(agent).expect("an agent");
+    assert!(flowing.arrived, "{placed}");
+    assert!(placed.truncate().as_vec2().distance(to.truncate()) <= flowing.stopping_distance);
 }
 
 /// A copy of a world of flowing agents makes its fields anew and steps as its world does, bit for
@@ -262,6 +274,7 @@ fn a_copy_makes_its_fields_anew_and_steps_alike() {
     for _ in 0..120 {
         step_navigation(&mut world);
     }
+    assert_eq!(fields(&world), 1, "a field to rebuild");
     let copy = world.clone();
     assert_eq!(fields(&copy), 0, "no fields copied");
     let mut stepped = copy.clone();
@@ -269,6 +282,7 @@ fn a_copy_makes_its_fields_anew_and_steps_alike() {
         step_navigation(&mut world);
         step_navigation(&mut stepped);
     }
+    assert_eq!(fields(&stepped), 1, "the copy rebuilt the field");
     assert_eq!(world.hash(), stepped.hash());
     let ahead = world.hash();
     world.clone_from(&copy);

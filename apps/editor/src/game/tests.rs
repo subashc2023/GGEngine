@@ -134,34 +134,46 @@ fn recoverable_edits_are_offered_and_recovered_or_discarded() {
     let _ = fs::remove_dir_all(&scratch);
 }
 
-/// A rebuild while the user chooses whether to save, or while the save is awaiting an answer,
-/// should ask again with the same path before proceeding.
+/// A rebuild prompts again before a New or Open, even with a save queued or awaiting an answer.
 #[test]
 fn new_and_open_wait_for_the_game_to_serve_again() {
     for action in [Action::New, Action::Open(PathBuf::from("scenes/town.ron"))] {
-        for saving in [false, true] {
-            let (mut game, _ends) = serving();
+        for (saving, sent) in [(false, false), (true, false), (true, true)] {
+            let (mut game, ends) = serving();
+            let mut cx = Context::seeded(1);
             game.scene = Some("scenes/arena.ron".to_owned());
             game.unsaved = true;
             game.act(action.clone());
             if saving {
                 game.answer(Choice::Save);
-                assert!(game.request.is_some());
+                assert_eq!(game.request.as_ref().map(|r| &r.scene), Some(&save(None)));
+            }
+            if sent {
+                game.update(&mut cx, Duration::ZERO);
+                assert_eq!(scenes(&ends), [save(None)]);
             }
             game.disconnect();
             game.disconnect(); // serve lets go of the previous connection again.
             assert_eq!(game.prompt.as_ref(), Some(&action));
             assert_eq!(game.prompt_save_mode(&action), file::SaveMode::Waiting);
             assert!(game.request.is_none() && game.then.is_none());
-            game.talker = serving().0.talker;
+            let (next, ends) = serving();
+            game.talker = next.talker;
+            game.update(&mut cx, Duration::ZERO);
+            assert_eq!(scenes(&ends), [], "wait for the user's choice");
             game.answer(Choice::DontSave);
-            let request = game.request.unwrap().scene;
-            assert!(request.discard);
-            match &action {
-                Action::Open(path) => assert_eq!(request.path.as_ref(), Some(path)),
-                Action::New => assert_eq!(request.action, SceneAction::New),
+            game.update(&mut cx, Duration::ZERO);
+            let (action, path) = match &action {
+                Action::Open(path) => (SceneAction::Open, Some(path.clone())),
+                Action::New => (SceneAction::New, None),
                 Action::Close => unreachable!(),
-            }
+            };
+            let expected = Scene {
+                action,
+                path,
+                discard: true,
+            };
+            assert_eq!(scenes(&ends), [expected]);
         }
     }
 }
@@ -1661,7 +1673,12 @@ fn delete_and_backspace_in_the_view_delete_whats_picked() {
     (game.stopped, game.told) = (false, true);
     let _ = game.route(&key(Key::Delete, false), &reading(at), Some(VIEW));
     assert_eq!(game.view.link.deletes(), 2, "in Play");
-    assert_eq!(game.input.len(), 1, "the game's");
+    let delete = InputEvent::Key {
+        key: "Delete".to_owned(),
+        pressed: true,
+        repeat: false,
+    };
+    assert_eq!(game.input, [delete]);
 }
 
 /// Edits made while the game plays are kept in the world as edited, unless Play-only edits are
@@ -2975,21 +2992,32 @@ fn a_texture_let_go_on_the_view_sets_the_texture_of_the_sprite_there() {
     let (ticket, _, _) = ends.picks.try_recv().expect("a pick");
     ends.found.send((ticket, Ok(found(None)))).expect("sent");
     game.take_picks();
-    assert_eq!(game.view.link.pending().len(), 2, "nothing more set");
+    assert_eq!(
+        game.view.link.pending(),
+        [set(id), None],
+        "nothing more set"
+    );
     let said = game.logs.back().map(|logged| logged.text.as_str());
     assert_eq!(said, Some("new.png was let go where no entity draws"));
     // Two before an answer: only the latest's.
     game.let_go(&texture("stone.png"), [300.0, 200.0], Some(VIEW), SCALE);
     game.let_go(&texture("new.png"), [300.0, 200.0], Some(VIEW), SCALE);
-    let tickets: Vec<u64> = ends.picks.try_iter().map(|(ticket, ..)| ticket).collect();
-    for ticket in tickets {
-        ends.found
-            .send((ticket, Ok(found(Some(entity)))))
-            .expect("sent");
-    }
+    let (stale, ..) = ends.picks.try_recv().expect("first pick");
+    let (latest, ..) = ends.picks.try_recv().expect("second pick");
+    let other = "fedcba9876543210".parse().expect("an ID");
+    ends.found
+        .send((stale, Ok(found(Some(other)))))
+        .expect("sent");
     game.take_picks();
-    let pending = game.view.link.pending();
-    assert_eq!(pending[2..], [set("textures/new.png"), None]);
+    assert_eq!(game.view.link.pending(), [set(id), None], "stale pick");
+    ends.found
+        .send((latest, Ok(found(Some(entity)))))
+        .expect("sent");
+    game.take_picks();
+    assert_eq!(
+        game.view.link.pending(),
+        [set(id), None, set("textures/new.png"), None]
+    );
 }
 
 /// A font let go over the view sets the font of the text there through the link.

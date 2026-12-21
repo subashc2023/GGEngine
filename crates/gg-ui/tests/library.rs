@@ -195,11 +195,15 @@ fn the_reference_names_the_whole_library() {
 /// it: `color.shade` is `$color.black@0.92` there.
 #[test]
 fn a_theme_s_fault_is_told_in_the_theme() {
-    for text in ["color.black: 12", "\ncolor.black:\n"] {
+    for (text, line) in [("color.black: 12", 1), ("\ncolor.black:\n", 2)] {
         let found = Library::new().set_theme(Some(("ui/own.theme", text)));
         let found = found.expect_err("a fault");
-        let own = |one: &Diagnostic| &*one.file == "ui/own.theme";
-        assert!(found.iter().all(own), "{}", said(&found));
+        let own = |one: &Diagnostic| &*one.file == "ui/own.theme" && one.line == line;
+        assert!(
+            !found.is_empty() && found.iter().all(own),
+            "{}",
+            said(&found)
+        );
     }
     let own = "color.black: #101018";
     let set = Library::new().set_theme(Some(("ui/own.theme", own)));
@@ -269,8 +273,7 @@ fn the_brutalist_theme_is_flat_square_heavy_and_quick() {
     }
 }
 
-/// The host finds every font and sound the themes name: the engine's own, and the showcase's two
-/// sounds, which its package couldn't be cooked without.
+/// The library lists every font and sound the themes name. The showcase checks its own files.
 #[test]
 fn every_asset_a_theme_names_is_there() {
     let sounds = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gg-engine/assets/front_end");
@@ -279,10 +282,22 @@ fn every_asset_a_theme_names_is_there() {
         library.set_theme(theme).expect("the theme");
         let file = load(&mut library, SETTINGS);
         let menu = library.load("menu.ui", MENU, &mut NoFiles).expect("menu");
-        for (kind, name) in library.assets(file).chain(library.assets(menu)) {
+        let assets: BTreeSet<_> = library.assets(file).chain(library.assets(menu)).collect();
+        for (token, name) in Theme::new(theme.map(|(_, text)| text)).0 {
+            let kind = match token.split_once('.') {
+                Some(("font", _)) => AssetKind::Font,
+                Some(("sound", _)) => AssetKind::Sound,
+                _ => continue,
+            };
+            assert!(
+                assets.contains(&(kind, name.as_str())),
+                "{token} is missing {name}"
+            );
+        }
+        for (kind, name) in assets {
             let there = match (kind, name.strip_prefix("gg:")) {
                 (AssetKind::Font, _) => ["inter", "inter-bold"].contains(&name),
-                (AssetKind::Sound, Some(own)) => sounds.join(format!("{own}.sound")).exists(),
+                (AssetKind::Sound, Some(own)) => sounds.join(format!("{own}.sound")).is_file(),
                 (AssetKind::Sound, None) => {
                     theme.is_some() && ["sounds/tick.wav", "sounds/click.wav"].contains(&name)
                 }

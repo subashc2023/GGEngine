@@ -2786,6 +2786,34 @@ mod tests {
         }
     }
 
+    /// Drags two picks, checking the active pick's edit and returning the other pick's fields.
+    fn drag_pair(aim: &Aim, from: Vec2, to: Vec2) -> (Field, Vec<Field>) {
+        let picked = aim.picked.expect("an active pick");
+        let [other] = aim.along else {
+            panic!("one other pick");
+        };
+        let mut handles = Handles::default();
+        handles.event(&moved(from), &reading(from), aim);
+        assert_eq!(handles.event(&left(true), &reading(from), aim), Reply::Take);
+        let reply = handles.event(&moved(to), &reading(to), aim);
+        let Reply::Set(entity, own) = reply else {
+            panic!("{reply:?}");
+        };
+        assert_eq!(entity, picked.entity);
+        let mut active = None;
+        let mut fields = Vec::new();
+        for (id, field) in handles.sets() {
+            if id == picked.entity {
+                assert_eq!(active.replace(field), None, "two edits of the active pick");
+            } else {
+                assert_eq!(id, other.entity);
+                fields.push(field);
+            }
+        }
+        assert_eq!(active, picked.moves.then_some(own));
+        (own, fields)
+    }
+
     /// A drag changes the others picked with the active one by the same change, about each one's
     /// own origin.
     ///
@@ -2833,21 +2861,11 @@ mod tests {
                 along: &[other],
                 ..aim(tool, viewpoint, picked)
             };
-            let mut handles = Handles::default();
-            handles.event(&moved(from), &reading(from), &aim);
-            assert_eq!(
-                handles.event(&left(true), &reading(from), &aim),
-                Reply::Take
-            );
-            let reply = handles.event(&moved(to), &reading(to), &aim);
-            let Reply::Set(_, own) = reply else {
-                panic!("{reply:?}");
+            let (own, fields) = drag_pair(&aim, from, to);
+            let [theirs] = fields[..] else {
+                panic!("one field on the other pick: {fields:?}");
             };
-            let sets = handles.sets();
-            let theirs = sets.iter().find(|(entity, _)| *entity == other.entity);
-            let mine = sets.iter().any(|(entity, _)| *entity != other.entity);
-            assert_eq!(mine, moves, "{sets:?}");
-            (own, theirs.expect("the other's set").1)
+            (own, theirs)
         };
         let placed = |space| place(&sight, space, &parent, &local).expect("in view");
         // Along the world's X.
@@ -2952,19 +2970,7 @@ mod tests {
                 along: &[other],
                 ..aim(tool, viewpoint, picked(local, parent))
             };
-            let mut handles = Handles::default();
-            handles.event(&moved(from), &reading(from), &aim);
-            assert_eq!(
-                handles.event(&left(true), &reading(from), &aim),
-                Reply::Take
-            );
-            let reply = handles.event(&moved(to), &reading(to), &aim);
-            let Reply::Set(_, own) = reply else {
-                panic!("{reply:?}");
-            };
-            let sets = handles.sets().into_iter();
-            let theirs = sets.filter(|(entity, _)| *entity == other.entity);
-            (own, theirs.map(|(_, field)| field).collect::<Vec<_>>())
+            drag_pair(&aim, from, to)
         };
         let before = theirs.matrix.transform_point3(other.local.translation);
         // Where the other's translation `field` puts its origin in the world.

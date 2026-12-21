@@ -1033,12 +1033,10 @@ mod tests {
         (world, miner, smelter)
     }
 
-    fn run(world: &mut World, data: &Data, ticks: u64) {
-        for number in 0..ticks {
-            step_machines(world, Tick { number }, data);
-            step_belts(world);
-            step_networks(world);
-        }
+    fn tick(world: &mut World, data: &Data, number: u64) {
+        step_machines(world, Tick { number }, data);
+        step_belts(world);
+        step_networks(world);
     }
 
     /// A miner mines at its speed, and a smelter takes two ores a plate: every ore mined is on the
@@ -1047,7 +1045,9 @@ mod tests {
     fn machines_craft_their_recipes_by_the_data() {
         let data = data(0.5);
         let (mut world, miner, smelter) = factory();
-        run(&mut world, &data, 640);
+        for number in 0..640 {
+            tick(&mut world, &data, number);
+        }
         let machine = |entity| world.get::<Machine>(entity).expect("a machine");
         let (mined, smelted) = (machine(miner).made, machine(smelter).made);
         // The miner crafts in 4 ticks, 0.125 s at speed 2, then waits for room at the line's start:
@@ -1068,34 +1068,32 @@ mod tests {
     #[test]
     fn power_slows_a_craft_and_is_drawn_while_crafting() {
         let data = data(0.5);
-        let mut smelted = Vec::new();
-        for produce in [60, 30] {
+        let [full, half] = [60, 30].map(|produce| {
             let (mut world, _, smelter) = factory();
-            world
-                .insert(
-                    smelter,
-                    Power {
-                        consume: 0,
-                        ..Power::default()
-                    },
-                )
-                .expect("alive");
-            let generator = world.spawn(Power {
+            // The smelter must drop its draw while it waits for the first ore.
+            let demand = Power {
+                consume: 60,
+                ..Power::default()
+            };
+            world.insert(smelter, demand).expect("alive");
+            world.insert(smelter, Transform::IDENTITY).expect("alive");
+            let generator = Power {
                 produce,
                 ..Power::default()
-            });
-            world
-                .insert(generator, Transform::default())
-                .expect("alive");
-            world.insert(smelter, Transform::default()).expect("alive");
-            run(&mut world, &data, 640);
-            let power = world.get::<Power>(smelter).expect("a power");
-            let machine = world.get::<Machine>(smelter).expect("a machine");
-            let crafting = machine.done_at.is_some() && machine.put == 0;
-            assert_eq!(power.consume, if crafting { 60 } else { 0 });
-            smelted.push(machine.made);
-        }
-        assert!(smelted[1] * 3 < smelted[0] * 2, "{smelted:?}");
+            };
+            world.spawn((generator, Transform::IDENTITY));
+            for number in 0..640 {
+                tick(&mut world, &data, number);
+                let power = world.get::<Power>(smelter).expect("a power");
+                let machine = world.get::<Machine>(smelter).expect("a machine");
+                let crafting = machine.done_at.is_some() && machine.put == 0;
+                let expected = if crafting { 60 } else { 0 };
+                assert_eq!(power.consume, expected, "tick {number}, {produce} W");
+            }
+            world.get::<Machine>(smelter).expect("a machine").made
+        });
+        assert!(half > 0, "the smelter still crafts at half power");
+        assert!(half * 3 < full * 2, "{half} at 30 W, {full} at 60 W");
     }
 
     /// A machine whose recipe isn't its kind's, or isn't in the data, warns and rests until woken.
@@ -1106,7 +1104,9 @@ mod tests {
         let (mut world, miner, smelter) = factory();
         world.get_mut::<Machine>(smelter).expect("alive").recipe = "ore".to_owned();
         world.get_mut::<Machine>(miner).expect("alive").kind = "drill".to_owned();
-        run(&mut world, &data, 4);
+        for number in 0..4 {
+            tick(&mut world, &data, number);
+        }
         let asleep = |entity| world.get::<Machine>(entity).expect("a machine").asleep;
         assert_eq!(
             (asleep(miner), asleep(smelter)),

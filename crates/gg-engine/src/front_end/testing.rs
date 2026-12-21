@@ -396,6 +396,52 @@ impl Bench {
         Some((node.kind, states.collect(), texts.collect()))
     }
 
+    pub(super) const PAGE_VIEWS: [([u32; 2], f32); 4] = [
+        ([1920, 1080], 1.0),
+        ([1440, 1080], 1.4),
+        ([1728, 1080], 1.4),
+        ([2520, 1080], 1.4),
+    ];
+
+    /// Walks every settings row or keyboard binding, then wraps to the first.
+    pub(super) fn check_page_rows(&mut self, extra: &[&str]) {
+        let page = self.ui().ui(&mut self.cx).inspect();
+        let rows: Vec<_> = page
+            .nodes
+            .iter()
+            .filter(|node| node.visible)
+            .filter_map(|node| node.name)
+            .filter(|name| {
+                name.starts_with("row:") || name.starts_with("keys:") || *name == "reset"
+            })
+            .map(str::to_owned)
+            .collect();
+        assert!(rows.len() > 1, "only {rows:?}");
+        let [width, height] = self.view.map(|side| side as f32);
+        let view = Vec2::new(1080.0 * width / height, 1080.0);
+        let text_size = self.cx.player_settings().text_size;
+        for row in &rows {
+            self.seconds(0.3);
+            assert_eq!(self.focused().as_ref(), Some(row), "{rows:?}");
+            for name in [row.as_str(), "about"]
+                .into_iter()
+                .chain(extra.iter().copied())
+            {
+                let rect = self.rect(name);
+                let inside = rect.at.cmpge(Vec2::ZERO).all() && rect.end().cmple(view).all();
+                assert!(inside, "{name} at {rect:?}, {view} {text_size} {row}");
+            }
+            assert!(
+                self.rect(row).end().x <= self.rect("about").at.x,
+                "{row} under its panel"
+            );
+            let faults = self.footer_faults();
+            assert!(faults.is_empty(), "{view} {text_size} {row}: {faults:#?}");
+            self.press(Key::ArrowDown);
+        }
+        assert_eq!(self.focused().as_ref(), rows.first(), "wrap after {rows:?}");
+    }
+
     /// What's wrong with the footer of the page that shows: a prompt of it outside the title-safe
     /// area, the middle 90% of the view, or anything else the page shows under the strip its
     /// prompts are on. The strip's left end fades out over what's past it. Rows, columns, stacks

@@ -1,5 +1,3 @@
-use gg_core::math::Vec2;
-
 use super::*;
 use crate::front_end::FrontEnd;
 use crate::front_end::flow::Stage;
@@ -45,14 +43,6 @@ impl Bench {
         let mut settings = self.cx.player_settings().clone();
         settings.look_sensitivity = to;
         self.cx.set_player_settings(settings);
-    }
-
-    /// Whether every binding is the game's.
-    fn as_made(&self) -> bool {
-        let actions = self.cx.bound_actions().iter();
-        actions
-            .flat_map(|action| &action.slots)
-            .all(|slot| !slot.changed())
     }
 }
 
@@ -178,6 +168,8 @@ fn a_cell_takes_the_next_press() {
     assert!(bench.says("Reset"));
     bench.press_pad(PadButton::North);
     assert_eq!(bench.cell("pad:line4"), "A");
+    assert_eq!(jumps(&bench, 1), Some(Source::PadButton(PadButton::South)));
+    assert_eq!(jumps(&bench, 0), Some(Source::Button(button)));
     assert!(!bench.says("Reset"), "there's nothing more to");
 }
 
@@ -241,6 +233,7 @@ fn a_held_direction_and_the_pointer_go_along_the_lines() {
 #[test]
 fn reset_to_defaults_puts_back_only_the_bindings() {
     let mut bench = Bench::at_bindings("bindings-reset");
+    let defaults = bench.cx.bound_actions().to_vec();
     bench
         .cx
         .rebind("Jump", 0, Source::Key(Key::KeyG))
@@ -249,6 +242,7 @@ fn reset_to_defaults_puts_back_only_the_bindings() {
     bench.cx.rebind("Talk", 1, north).expect("bound");
     bench.sensitivity(1.5);
     bench.frames(2);
+    let changed = bench.cx.bound_actions().to_vec();
     assert_eq!(bench.cell("keys:line4"), "G");
     bench.focus_down_to("reset");
     assert!(bench.says("Restores the default keys and buttons for every action."));
@@ -257,6 +251,7 @@ fn reset_to_defaults_puts_back_only_the_bindings() {
     bench.press(Key::Enter);
     assert_eq!(bench.page(), Some(Page::Bindings));
     assert_eq!(bench.cell("keys:line4"), "G", "Cancel is first");
+    assert_eq!(bench.cx.bound_actions(), changed);
     bench.press(Key::Enter);
     bench.press(Key::ArrowUp);
     bench.press(Key::Enter);
@@ -265,7 +260,7 @@ fn reset_to_defaults_puts_back_only_the_bindings() {
     assert_eq!(bench.focused().as_deref(), Some("reset"));
     assert_eq!(bench.cell("keys:line4"), "Space");
     assert_eq!(bench.cell("pad:line5"), "X");
-    assert!(bench.as_made());
+    assert_eq!(bench.cx.bound_actions(), defaults);
     assert_eq!(bench.cx.player_settings().look_sensitivity, 1.5);
 }
 
@@ -273,12 +268,14 @@ fn reset_to_defaults_puts_back_only_the_bindings() {
 #[test]
 fn the_controls_tab_resets_the_bindings_too() {
     let mut bench = Bench::at_bindings("bindings-tab-reset");
+    let defaults = bench.cx.bound_actions().to_vec();
     bench
         .cx
         .rebind("Jump", 0, Source::Key(Key::KeyG))
         .expect("bound");
     bench.sensitivity(1.5);
     bench.press(Key::Escape);
+    assert_ne!(bench.cx.bound_actions(), defaults);
     bench.focus_down_to("row:reset-controls");
     assert!(bench.says("Resets this page and all key bindings."));
     bench.press(Key::Enter);
@@ -289,7 +286,7 @@ fn the_controls_tab_resets_the_bindings_too() {
     bench.press(Key::ArrowUp);
     bench.press(Key::Enter);
     bench.frames(2);
-    assert!(bench.as_made());
+    assert_eq!(bench.cx.bound_actions(), defaults);
     let default = PlayerSettings::default().look_sensitivity;
     assert_eq!(bench.cx.player_settings().look_sensitivity, default);
 }
@@ -341,41 +338,13 @@ fn start_stops_listening_before_it_resumes() {
 #[test]
 fn the_page_stays_in_the_view() {
     let mut bench = Bench::at_bindings("bindings-views");
-    for (size, text_size) in [
-        ([1920, 1080], 1.0),
-        ([1440, 1080], 1.4),
-        ([1728, 1080], 1.4),
-        ([2520, 1080], 1.4),
-    ] {
+    for (size, text_size) in Bench::PAGE_VIEWS {
         let mut settings = bench.cx.player_settings().clone();
         settings.text_size = text_size;
         bench.cx.set_player_settings(settings);
         bench.view(size);
         bench.seconds(0.5);
-        // Down the whole page and round, every line's panel beside it.
-        let first = bench.focused();
-        loop {
-            bench.seconds(0.3);
-            let focused = bench.focused().expect("a focus");
-            for name in [&*focused, "about"] {
-                let rect = bench.rect(name);
-                let (at, end) = (rect.at, rect.end());
-                let inside = at.cmpge(Vec2::ZERO).all()
-                    && end.cmple(Vec2::new(size[0] as f32, 1080.0)).all();
-                assert!(inside, "{name} at {rect:?}, {size:?} {text_size}");
-            }
-            let [line, about] = [&*focused, "about"].map(|name| bench.rect(name));
-            assert!(line.end().x <= about.at.x, "{focused} under its panel");
-            let faults = bench.footer_faults();
-            assert!(
-                faults.is_empty(),
-                "{size:?} {text_size} {focused}: {faults:#?}"
-            );
-            bench.press(Key::ArrowDown);
-            if bench.focused() == first {
-                break;
-            }
-        }
+        bench.check_page_rows(&[]);
     }
 }
 

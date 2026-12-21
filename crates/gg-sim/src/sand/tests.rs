@@ -185,9 +185,19 @@ fn acid_eats_rock() {
     for row in &mut rows_in[6..] {
         *row = "############";
     }
-    let sand = stepped(grid(&rows_in), 200);
-    assert!(count(&sand, "rock") < 6 * 12 + 2 * 6 - 3);
-    assert!(count(&sand, "acid") < 4);
+    let mut world = World::seeded(1);
+    let sand = grid(&rows_in);
+    let rock = count(&sand, "rock");
+    let entity = world.spawn(sand);
+    let mut smoked = false;
+    for _ in 0..200 {
+        step(&mut world);
+        smoked |= count(world.get::<Sand>(entity).expect("a grid"), "smoke") > 0;
+    }
+    let sand = world.get::<Sand>(entity).expect("a grid");
+    assert!(smoked, "acid gives off smoke before it clears");
+    assert_eq!(count(sand, "acid"), 0);
+    assert_eq!(count(sand, "rock"), rock - 4, "one rock per acid cell");
 }
 
 /// Steps alike whether every chunk is awake or only those a step woke: a grid read back from its
@@ -286,7 +296,7 @@ fn a_grid_read_from_text_steps_as_its_original() {
 /// Cells read back from their text, which runs keep short.
 #[test]
 fn cells_read_back_from_compact_text() {
-    let sand = stepped(grid(&["..s..", "..s..", "#####"]), 0);
+    let sand = grid(&["..s..", "..s..", "#####"]);
     let text = sand.cells.text();
     assert_eq!(text, "5x3:0*2,2,0*4,2,0*2,1*5");
     let read = SandCells::from_text(&text).expect("read back");
@@ -295,7 +305,15 @@ fn cells_read_back_from_compact_text() {
         SandCells::from_text("").expect("empty"),
         SandCells::default()
     );
-    for bad in ["5x3", "5x3:0*14", "5x3:0*16", "5x3:300*15", "9000x9000:0"] {
+    for bad in [
+        "5x3",
+        "5x3:0*14",
+        "5x3:0*16",
+        "5x3:300*15",
+        "9000x9000:0",
+        "2x2:1*4,2*1",
+        "2x2:1*4,garbage",
+    ] {
         let error = SandCells::from_text(bad).expect_err(bad);
         assert_eq!(error.code(), "sand.bad_cells", "{bad}");
     }
@@ -422,9 +440,9 @@ fn painting_pours_where_the_world_says() {
     assert_eq!(world_sand(&world, Vec2::new(9.0, 20.0)), None);
 }
 
-/// Extreme circle/polygon forms don't overflow, and trailing runs/garbage fail `from_text`.
+/// Extreme circles and polygons stay within the grid without overflowing.
 #[test]
-fn extreme_sand_forms_and_trailing_runs_are_handled_cleanly() {
+fn extreme_sand_forms_stay_within_the_grid() {
     let circle = SandForm::Circle {
         x: i32::MIN,
         y: 0,
@@ -437,9 +455,6 @@ fn extreme_sand_forms_and_trailing_runs_are_handled_cleanly() {
         points: vec![Vec2::ZERO, Vec2::new(1.0e20, 0.0), Vec2::new(0.0, 1.0e20)],
     };
     assert_eq!(polygon.bounds(8, 8), [0, 0, 8, 8]);
-
-    let error = SandCells::from_text("2x2:1*4,2*1,garbage").expect_err("trailing run");
-    assert_eq!(error.code(), "sand.bad_cells");
 }
 
 /// Two sand grids with distinct unknown-material digests each warn `sand.unknown_material` once

@@ -14,8 +14,10 @@ use std::time::Duration;
 use gg_art::blender::Blender;
 use gg_art::worker::{self, Script};
 use gg_engine::cook::{Bake, Baked, Frame, bake};
-use gg_engine::math::{Vec3, to_radians};
 use serde_json::json;
+
+mod support;
+use support::{oblique, pixel};
 
 /// Makes each kind and exports it to `args["out"]`.
 const MAKE: &str = r#"
@@ -119,7 +121,6 @@ fn the_terrains_kinds_bake_into_pieces_that_meet() {
     };
     let ground = bake(&refs(&grounds), &tiles).expect("the ground bakes");
     assert_eq!(ground.cell, [64, 64], "flat pieces are a tile");
-    assert_eq!(coverage(&ground, 0, 0), 0.0, "piece 0 is clear");
     assert_eq!(coverage(&ground, 15, 0), 1.0, "piece 15 is whole");
     for k in [1, 2, 4, 8] {
         let share = coverage(&ground, k, 0);
@@ -146,13 +147,20 @@ fn the_terrains_kinds_bake_into_pieces_that_meet() {
         coverage(&ramp, 0, 0) > 0.99,
         "seen from its foot, it fills its cell"
     );
-    let side = coverage(&ramp, 0, 1);
-    assert!((0.4..0.9).contains(&side), "seen from a side, {side}");
 
-    // Turned a quarter in Blender, the ramp seen from its foot is the bake's turned a quarter.
+    // Blender turns clockwise. The baker turns counterclockwise, so row 3 climbs right.
     let right = bake(&[&out.join("ramp_right.glb")], &tiles).expect("the turned ramp bakes");
-    let side = coverage(&right, 0, 0);
-    assert!((0.4..0.9).contains(&side), "climbing right, {side}");
+    for (sheet, row, high) in [
+        (&ramp, 1, [true, false]),
+        (&ramp, 3, [false, true]),
+        (&right, 0, [false, true]),
+    ] {
+        let side = coverage(sheet, 0, row);
+        assert!((0.4..0.9).contains(&side), "seen from a side, {side}");
+        let [left, top] = sheet.at(0, row);
+        let seen = [16, 48].map(|x| pixel(sheet, &sheet.colors, left + x, top + 32)[3] > 128);
+        assert_eq!(seen, high, "high end of the ramp in row {row}");
+    }
 
     // A wall or deck reaches its cell's side where it joins, and stops short where it doesn't.
     for (paths, name) in [(&walls, "wall"), (&decks, "deck")] {
@@ -169,10 +177,10 @@ fn the_terrains_kinds_bake_into_pieces_that_meet() {
             edge(2, last) > 0 && edge(8, 0) > 0,
             "{name}s reach their joins"
         );
-        assert!(
-            edge(8, last) == 0 || name == "deck",
-            "a wall stops where it doesn't join"
-        );
+        if name == "wall" {
+            assert_eq!(edge(8, last), 0, "a left arm stops short on the right");
+            assert_eq!(edge(2, 0), 0, "a right arm stops short on the left");
+        }
         assert!(
             edge(10, last) > 0 && edge(10, 0) > 0,
             "{name}: a run reaches both ends"
@@ -232,28 +240,6 @@ fn refs(paths: &[PathBuf]) -> Vec<&Path> {
     paths.iter().map(PathBuf::as_path).collect()
 }
 
-/// The built-in oblique look as a bake, in one direction.
-fn oblique() -> Bake {
-    let (_, look) = gg_api::Look::BUILT_IN
-        .iter()
-        .find(|(name, _)| *name == "oblique")
-        .expect("oblique is built in");
-    Bake {
-        directions: 1,
-        pitch: to_radians(look.pitch),
-        yaw: to_radians(look.yaw),
-        y_scale: look.y_scale(),
-        pixels_per_metre: Some(look.pixels_per_metre),
-        light: Some(Vec3::from(look.light)),
-        ..Bake::default()
-    }
-}
-
-fn pixel(baked: &Baked, sheet: &[u8], x: u32, y: u32) -> [u8; 4] {
-    let at = ((y * baked.size[0] + x) * 4) as usize;
-    sheet[at..at + 4].try_into().expect("a pixel")
-}
-
 /// The share of model `model`'s cell facing row `direction` that it covers.
 fn coverage(baked: &Baked, model: usize, direction: u32) -> f64 {
     let [left, top] = baked.at(model, direction);
@@ -272,6 +258,13 @@ fn coverage(baked: &Baked, model: usize, direction: u32) -> f64 {
 /// Piece `a` sits left of piece `b` when `a`'s right quadrants (bits 2 and 8) are `b`'s left
 /// (bits 1 and 4); above it when `a`'s lower quadrants (4 and 8) are `b`'s upper (1 and 2).
 fn meet(baked: &Baked, name: &str, rows: bool) {
+    for piece in 0..16 {
+        assert_eq!(
+            coverage(baked, piece, 0) > 0.0,
+            piece != 0,
+            "{name} piece {piece}"
+        );
+    }
     let [width, height] = baked.cell;
     let column = |k: usize, x: u32| -> Vec<[u8; 4]> {
         let [left, top] = baked.at(k, 0);

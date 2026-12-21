@@ -302,12 +302,21 @@ fn acted_on(bench: &mut Bench, setting: Setting) -> String {
             let button = crate::MouseButton::Left;
             let pressed = true;
             grab.event(cx, &Event::MouseButton { button, pressed });
-            let moves = [false, true].map(|by_stick| {
-                cx.player.pointers.by_stick = by_stick;
-                grab.event(cx, &Event::MouseMotion { x: 1.0, y: 1.0 })
-            });
+            cx.player.pointers.by_stick =
+                matches!(setting, Setting::StickSensitivity | Setting::InvertStick);
+            let moved = grab.event(cx, &Event::MouseMotion { x: 1.0, y: 1.0 });
             cx.player.pointers.by_stick = false;
-            format!("{moves:?}")
+            let crate::Grab::Motion(delta) = moved else {
+                panic!("{setting:?} gave {moved:?}");
+            };
+            if matches!(
+                setting,
+                Setting::LookSensitivity | Setting::StickSensitivity
+            ) {
+                delta.x.to_string()
+            } else {
+                delta.y.is_sign_negative().to_string()
+            }
         }
         Setting::Prompts => {
             bench.press_pad(PadButton::Select);
@@ -749,6 +758,7 @@ fn a_row_and_a_tab_reset() {
     bench.turn_to("game");
     bench.frames(2);
     bench.focus_down_to("row:own0");
+    assert_eq!(bench.cx.game_setting("gore"), Some(0.0));
     bench.press(Key::KeyR);
     assert_eq!(bench.cx.game_setting("gore"), Some(1.0));
 }
@@ -830,44 +840,17 @@ fn a_row_that_cant_act_says_why() {
 #[test]
 fn the_page_stays_in_the_view() {
     let mut bench = Bench::at_settings("settings-views");
-    for (size, text_size) in [
-        ([1920, 1080], 1.0),
-        ([1440, 1080], 1.4),
-        ([1728, 1080], 1.4),
-        ([2520, 1080], 1.4),
-    ] {
+    for (size, text_size) in Bench::PAGE_VIEWS {
         let mut settings = bench.settings();
         (settings.text_size, settings.hdr) = (text_size, true);
         bench.cx.set_player_settings(settings);
         bench.view(size);
-        for _ in Tab::ALL {
-            bench.press(Key::KeyE);
+        for tab in Tab::ALL {
             bench.seconds(0.5);
-            let tab = format!("tab:{}", bench.tab());
-            // Down the whole tab and round, every row's panel beside it.
-            let first = bench.focused();
-            loop {
-                bench.seconds(0.3);
-                let focused = bench.focused().expect("a focus");
-                for name in [&*focused, "about", "tabs", &tab, "next", "previous"] {
-                    let rect = bench.rect(name);
-                    let (at, end) = (rect.at, rect.end());
-                    let inside = at.cmpge(Vec2::ZERO).all()
-                        && end.cmple(Vec2::new(size[0] as f32, 1080.0)).all();
-                    assert!(inside, "{name} at {rect:?}, {size:?} {text_size} {focused}");
-                }
-                let [row, about] = [&*focused, "about"].map(|name| bench.rect(name));
-                assert!(row.end().x <= about.at.x, "{focused} under its panel");
-                let faults = bench.footer_faults();
-                assert!(
-                    faults.is_empty(),
-                    "{size:?} {text_size} {focused}: {faults:#?}"
-                );
-                bench.press(Key::ArrowDown);
-                if bench.focused() == first {
-                    break;
-                }
-            }
+            assert_eq!(bench.tab(), tab.id());
+            let name = format!("tab:{}", tab.id());
+            bench.check_page_rows(&["tabs", &name, "next", "previous"]);
+            bench.press(Key::KeyE);
         }
     }
 }

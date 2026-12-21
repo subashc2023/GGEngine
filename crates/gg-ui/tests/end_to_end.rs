@@ -1685,12 +1685,14 @@ fn tools_see_the_tree_and_its_data() {
         node.parent.is_none_or(|parent| parent < place)
     };
     assert!(seen.nodes.iter().enumerate().all(parents_first));
-    let prompts = seen.nodes.iter().filter(|node| node.kind == Kind::Prompt);
-    assert!(
-        prompts
-            .map(|node| node.text)
-            .all(|text| text == Some("Enter"))
-    );
+    // The settings footer shows previous, next, reset, change and back.
+    let prompts: Vec<_> = seen
+        .nodes
+        .iter()
+        .filter(|node| node.kind == Kind::Prompt)
+        .map(|node| node.text)
+        .collect();
+    assert_eq!(prompts, [Some("Enter"); 5]);
     assert_eq!(
         seen.data[1],
         ("tab", InspectedData::One(Data::Text("display")))
