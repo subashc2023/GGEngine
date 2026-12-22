@@ -170,7 +170,8 @@ line declares it. Then:
 - so is a function added, removed or re-signed, free or an inherent impl's: not a `const fn`,
   `main`, one of another ABI, one given an attribute that may add code (a macro's, `#[no_mangle]`)
   or one declaring items, or holding a macro that may;
-- so is a changed `use` whose names only function bodies use, but for a `pub use` or a glob's;
+- so is a changed `use` whose names only its module's function bodies use, but for a `pub use` or a
+  glob's;
 - so is an edit to a `const`'s value that only function bodies use, rustc copying it into them.
   Values the code already put in components keep the old one;
 - any other change to PACKAGE's modules is a patch with which the game restarts in place, if its
@@ -183,7 +184,7 @@ line declares it. Then:
   a change to code a saved function pointer or the game's own trait object may call;
   a change that may affect a closure, future or `impl Trait` result's layout;
   an edit to a `const` a type, a `const fn` or that code uses, or to a `use` of a name used outside
-  function bodies or by that code. The game snapshots its world, ends its layers, applies the patch, builds
+  function bodies, by that code or by another module through it. The game snapshots its world, ends its layers, applies the patch, builds
   itself again with it and restores the snapshot, keeping its process, window and connections:
   `restarted` gives `build_ms`, `restart_ms`, `saved_ms` and the game's stages. Peers restart
   before the same tick, which the host picks, each into its own snapshot, keeping the session;

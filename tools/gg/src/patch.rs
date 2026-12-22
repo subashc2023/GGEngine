@@ -1989,7 +1989,8 @@ fn changed(from: &Hashes, to: &Hashes) -> Vec<PathBuf> {
 /// - A module added or removed, or a change outside function bodies of modules
 ///   ([`classify::classify`]), needs a restart in place. The first by path is the one given. So
 ///   does an edit to a constant used outside function bodies of the modules ([`classify::uses`]),
-///   given with the constant's module. So do edits to startup code, saved callbacks and code
+///   given with the constant's module, and one to a `use` other modules take a name through
+///   ([`classify::reached`]). So do edits to startup code, saved callbacks and code
 ///   whose hidden types could change layout.
 /// - These are no change: a new stamp with the same content; an edit of only doc comments or
 ///   tests, since the text a patch left in a module (`ran`); and a module added that no module
@@ -2010,6 +2011,8 @@ fn diff(sources: &Sources, baseline: &Baseline, stamps: &Stamps, ran: &Ran) -> D
     let (mut hashes, mut unreadable) = (Hashes::new(), None);
     // The constants whose values differ, by name, with their modules; the edited modules' texts.
     let (mut consts, mut texts) = (Vec::new(), BTreeMap::new());
+    // The names changed `use`s bring in, with their modules.
+    let mut imports = Vec::new();
     for (path, stamp) in stamps {
         let module = sources.module(path);
         let Some(known) = baseline.files.get(path) else {
@@ -2042,8 +2045,12 @@ fn diff(sources: &Sources, baseline: &Baseline, stamps: &Stamps, ran: &Ran) -> D
                 match edit {
                     // The build's own code is what the game runs: keep its hash.
                     Edit::Same => hash = known.hash,
-                    Edit::Bodies { consts: edited } => {
+                    Edit::Bodies {
+                        consts: edited,
+                        imports: brought,
+                    } => {
                         consts.extend(edited.into_iter().map(|name| (name, path.clone())));
+                        imports.extend(brought.into_iter().map(|name| (name, path.clone())));
                         // The processes run what a patch left: keep its hash.
                         if let Some((patched, old)) = ran.get(path)
                             && classify::classify(old, &text) == Edit::Same
@@ -2080,13 +2087,20 @@ fn diff(sources: &Sources, baseline: &Baseline, stamps: &Stamps, ran: &Ran) -> D
             )
         })
         .collect();
-    if !consts.is_empty() {
+    if !consts.is_empty() || !imports.is_empty() {
         let names: Vec<String> = consts.iter().map(|(name, _)| name.clone()).collect();
         let modules: Vec<(&Path, &str)> = (now.iter())
             .filter_map(|&(path, text)| Some((path, text?)))
             .collect();
-        if let Uses::Rebuild(at, why) = classify::uses(&modules, &names) {
+        if !consts.is_empty()
+            && let Uses::Rebuild(at, why) = classify::uses(&modules, &names)
+        {
             restart.get_or_insert_with(|| (consts[at].1.clone(), why.to_owned()));
+        }
+        if !imports.is_empty()
+            && let Some((at, why)) = classify::reached(&modules, &sources.modules, &imports)
+        {
+            restart.get_or_insert_with(|| (imports[at].1.clone(), why.to_owned()));
         }
     }
     let prints = match () {
@@ -3839,6 +3853,59 @@ impl Ticker for Play {
         write("game/src/consts.rs", &consts.replace("3;", "12;"));
         let typed = classify::IN_A_TYPE;
         assert!(matches!(now(), Diff::Restart(file, why, ..) if file == path && why == typed));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// An edit to a private `use` restarts the game in place where a module below takes the name
+    /// through it, as in a type whose layout then changes with no edit to its own text.
+    #[test]
+    fn edits_to_uses_restart_where_modules_below_take_their_names() {
+        let root = std::env::temp_dir().join(format!("gg-uses-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let write = writer(&root);
+        let game = "mod board;\nmod old;\nmod new;\n\nuse old::Cell;\n\nfn main() {}\n\n\
+                    fn clear() -> Cell {\n    Cell::default()\n}\n";
+        for (path, text) in [
+            ("Cargo.toml", "[workspace]"),
+            ("Cargo.lock", "version = 4"),
+            ("game/Cargo.toml", "[package]"),
+            ("game/src/main.rs", game),
+            ("game/src/old.rs", "pub struct Cell(pub u32);\n"),
+            ("game/src/new.rs", "pub struct Cell(pub [u64; 2]);\n"),
+        ] {
+            write(path, text);
+        }
+        let files = ["Cargo.toml", "Cargo.lock", "game/Cargo.toml"];
+        let sources = Sources {
+            modules: root.join("game/src"),
+            game: root.join("game"),
+            tests: root.join("game/tests"),
+            dirs: Vec::new(),
+            files: files.iter().map(|file| root.join(file)).collect(),
+            lock: root.join("Cargo.lock"),
+            target: root.join("target"),
+            scripts: Vec::new(),
+        };
+        let main = root.join("game/src/main.rs");
+        for (board, restarts) in [
+            ("pub struct Board([crate::Cell; 16]);\n", true),
+            (
+                "use crate::old::Cell;\n\npub struct Board([Cell; 16]);\n",
+                false,
+            ),
+        ] {
+            write("game/src/board.rs", board);
+            write("game/src/main.rs", game);
+            let baseline = Baseline::new(&sources, None);
+            write("game/src/main.rs", &game.replace("old::Cell", "new::Cell"));
+            let why = match diff(&sources, &baseline, &sources.scan(None), &Ran::new()) {
+                Diff::Bodies(..) => None,
+                Diff::Restart(file, why, ..) => Some((file, why)),
+                Diff::Rebuild(file, why) => panic!("{}: {why}", file.display()),
+            };
+            let expected = restarts.then(|| (main.clone(), classify::USED_BELOW.to_owned()));
+            assert_eq!(why, expected, "{board}");
+        }
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -1,7 +1,7 @@
 //! Tells an edit a patch carries, inside function bodies, from one that needs a rebuild.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use syn::buffer::{Cursor, TokenBuffer};
@@ -9,9 +9,9 @@ use syn::punctuated::Punctuated;
 use syn::visit_mut::{self, VisitMut};
 use syn::{
     Attribute, Block, Expr, ExprInfer, File, GenericArgument, Ident, ImplItem, ImplItemConst,
-    ImplItemFn, Item, ItemConst, ItemFn, ItemImpl, ItemMod, ItemUse, Macro, Meta, MetaList,
-    Signature, Stmt, StmtMacro, Token, TraitItemConst, TraitItemFn, Type, UseRename, UseTree,
-    Visibility,
+    ImplItemFn, Item, ItemConst, ItemExternCrate, ItemFn, ItemImpl, ItemMod, ItemUse, Macro, Meta,
+    MetaList, Signature, Stmt, StmtMacro, Token, TraitItemConst, TraitItemFn, Type, UseRename,
+    UseTree, Visibility,
 };
 
 /// What an edit to a module is, as a patch sees it.
@@ -21,9 +21,13 @@ pub(crate) enum Edit {
     ///
     /// A patch carries function bodies, constants' values, `use`s, and functions added, removed or
     /// re-signed. `consts` names the constants whose values differ, sorted. A patch carries those
-    /// constants only where [`uses`] says. [`reach`](crate::reach) judges code that only startup
-    /// or `attach` reaches.
-    Bodies { consts: Vec<String> },
+    /// constants only where [`uses`] says. `imports` names what the `use`s that differ bring in,
+    /// sorted, which a patch carries only where [`reached`] finds nothing. [`reach`](crate::reach)
+    /// judges code that only startup or `attach` reaches.
+    Bodies {
+        consts: Vec<String>,
+        imports: Vec<String>,
+    },
     /// Only doc comments or items under `#[cfg(test)]` differ, so there is nothing to patch.
     ///
     /// Doc comments and test items make no code that the game's binary holds.
@@ -54,9 +58,10 @@ pub(crate) enum Edit {
 /// run as the game runs. [`reach`](crate::reach) also checks for startup calls across modules,
 /// saved callbacks, hidden layouts and code only `attach` reaches.
 ///
-/// A patch carries a changed `use` where only function bodies use the names it brings in. Names
-/// match as words, like [`uses`] matches constants. A `pub use`, a glob's `use` or an anonymous
-/// `use ... as _` rebuilds, because it could change names or method resolution gg can't see.
+/// A patch carries a changed `use` where only its module's function bodies use the names it brings
+/// in. Names match as words, like [`uses`] matches constants. A `pub use`, a glob's `use` or an
+/// anonymous `use ... as _` rebuilds, because it could change names or method resolution gg can't
+/// see. [`reached`] looks for the names in the other modules.
 ///
 /// Any edit to old text that doesn't parse rebuilds, because that text can't be compared with.
 pub(crate) fn classify(old: &str, new: &str) -> Edit {
@@ -96,6 +101,7 @@ pub(crate) fn classify(old: &str, new: &str) -> Edit {
     if bare(old.clone(), Keep::Startup).file != bare(new.clone(), Keep::Startup).file {
         return Edit::Rebuild(STARTS);
     }
+    let imports: Vec<String> = names.keys().cloned().collect();
     if !names.is_empty()
         && let Err(why) = named(new, names)
     {
@@ -109,7 +115,7 @@ pub(crate) fn classify(old: &str, new: &str) -> Edit {
         .collect();
     consts.sort();
     consts.dedup();
-    Edit::Bodies { consts }
+    Edit::Bodies { consts, imports }
 }
 
 /// The names `use`s bring in that differ from `old` to `new`.
@@ -141,7 +147,7 @@ fn renamed(old: &[Binding], new: &[Binding]) -> Result<BTreeMap<String, usize>, 
     Ok(names)
 }
 
-/// Checks whether code a patch doesn't carry uses any of `names`.
+/// Checks whether code of the edited module that a patch doesn't carry uses any of `names`.
 ///
 /// `names` are the names changed `use`s bring in. Returns why a patch can't carry the change, if
 /// such code uses one.
@@ -182,6 +188,9 @@ pub(crate) const DECLARING: &str =
     "an edit to a macro in a function body that may declare items, as `thread_local!` does";
 pub(crate) const USED_DECLARING: &str =
     "an edit to a constant a macro in a function body uses, which may declare items with it";
+pub(crate) const USED_BELOW: &str =
+    "an edit to a `use` of a name other modules take through this one";
+const UNREAD_BESIDE: &str = "an edit to a `use` beside a module gg can't read";
 const USE_DECLARING: &str =
     "an edit to a `use` of a name a macro in a function body uses, which may declare items with it";
 
@@ -202,6 +211,16 @@ const USE_DECLARING: &str =
 /// only shares a name rebuilds needlessly. Items under `#[cfg(test)]` aren't the game's. A text
 /// that doesn't parse could hide a use, so it rebuilds.
 pub(crate) fn uses(modules: &[(&Path, &str)], edited: &[String]) -> Uses {
+    with_trees(modules, |read| {
+        read.map_or(Uses::Rebuild(0, UNREAD), |mut read| {
+            uses_in(&mut read, edited)
+        })
+    })
+}
+
+/// Runs `run` with the trees of `modules`, in order and without test code. It gets `None` if one
+/// doesn't parse.
+fn with_trees<T>(modules: &[(&Path, &str)], run: impl FnOnce(Option<Vec<&mut File>>) -> T) -> T {
     PARSED.with_borrow_mut(|parsed| {
         let mut files: Vec<(PathBuf, String, Option<File>)> = (modules.iter())
             .map(|&(path, text)| match parsed.remove(path) {
@@ -209,11 +228,7 @@ pub(crate) fn uses(modules: &[(&Path, &str)], edited: &[String]) -> Uses {
                 _ => (path.to_owned(), text.to_owned(), tree(text)),
             })
             .collect();
-        let read: Option<Vec<&mut File>> =
-            files.iter_mut().map(|(.., file)| file.as_mut()).collect();
-        let found = read.map_or(Uses::Rebuild(0, UNREAD), |mut read| {
-            uses_in(&mut read, edited)
-        });
+        let found = run(files.iter_mut().map(|(.., file)| file.as_mut()).collect());
         parsed.extend(
             files
                 .into_iter()
@@ -224,11 +239,11 @@ pub(crate) fn uses(modules: &[(&Path, &str)], edited: &[String]) -> Uses {
 }
 
 thread_local! {
-    /// The modules [`uses`] read last, by path, each with the text read and its tree.
+    /// The modules [`with_trees`] read last, by path, each with the text read and its tree.
     ///
     /// A tree leaves out test code, and is `None` if the text doesn't parse. An edit to a constant
-    /// reads again only modules whose text changed. Reading the showcase's modules took about 30
-    /// of 36 ms in a debug build on an M3 Pro.
+    /// or a `use` reads again only modules whose text changed. Reading the showcase's modules took
+    /// about 30 of 36 ms in a debug build on an M3 Pro.
     static PARSED: RefCell<BTreeMap<PathBuf, (String, Option<File>)>> =
         const { RefCell::new(BTreeMap::new()) };
 }
@@ -285,6 +300,226 @@ pub(crate) enum Uses {
     Bodies,
     /// Somewhere a patch can't carry the edited constant, given by index, for the given reason.
     Rebuild(usize, &'static str),
+}
+
+/// Finds a name in `edited` that another module takes through the module whose `use` changed.
+///
+/// `edited` holds each name the changed `use`s bring in, with its module. `modules` holds the
+/// game's modules by path and text, and `root` is the directory of the crate's root. Returns the
+/// name's index and why a patch can't carry the edit.
+///
+/// A private `use` brings its name into the modules below its own too, as `crate::Cell` or by
+/// `use super::*`. The edit then changes what those modules' types and startup code mean, though
+/// their text is the same. So any such mention needs a restart in place, even in a function body.
+///
+/// Paths are resolved through the game's modules and the names `use`s give those, so a module's own
+/// `use` of the same name doesn't count. Where a path may lead further than gg can tell, each word
+/// counts instead:
+/// - in a module with a glob `use` of the edited module or one above it;
+/// - in all modules if such a glob isn't private, or if a file may not be the module its path says
+///   (`#[path]`, `include!`, `extern crate self` or another binary);
+/// - in a `macro_rules!`, whose names resolve where it's called.
+pub(crate) fn reached(
+    modules: &[(&Path, &str)],
+    root: &Path,
+    edited: &[(String, PathBuf)],
+) -> Option<(usize, &'static str)> {
+    let read = with_trees(modules, |read| {
+        let read = read?.into_iter().zip(modules);
+        let mentions = read.map(|(file, (path, _))| Mentions::read(file, module(root, path)));
+        Some(mentions.collect::<Vec<Mentions>>())
+    });
+    let Some(read) = read else {
+        return Some((0, UNREAD_BESIDE));
+    };
+    let unsure = read.iter().any(|module| module.unsure)
+        || !read.iter().any(|module| module.inside[0].is_empty());
+    let found = edited.iter().position(|(name, from)| {
+        let name = name.trim_start_matches("r#");
+        let Some(at) = modules.iter().position(|(path, _)| path == from) else {
+            return true;
+        };
+        let doors = doors(&read[at].inside, &read);
+        let globbed = |to: &[String]| doors.iter().any(|door| door.starts_with(to));
+        let open = unsure
+            || (read.iter().flat_map(|module| &module.globs))
+                .any(|(public, to)| *public && globbed(to));
+        let through = |path: &Vec<String>| {
+            doors.iter().any(|door| {
+                path.starts_with(door) && path.get(door.len()).is_some_and(|word| word == name)
+            })
+        };
+        let mut others = read.iter().enumerate().filter(|&(other, _)| other != at);
+        others.any(|(_, module)| {
+            module.templates.contains(name)
+                || module.paths.iter().any(through)
+                || (module.words.contains(name)
+                    && (open || module.globs.iter().any(|(_, to)| globbed(to))))
+        })
+    });
+    found.map(|at| (at, USED_BELOW))
+}
+
+/// The paths that lead to `inside`, a file's module and those declared in its text: their own, and
+/// those through the names that `use`s in `read` give them or the modules above them.
+///
+/// It follows three `use`s in a row. More would go in circles, as `use crate as game` does.
+fn doors(inside: &[Vec<String>], read: &[Mentions]) -> BTreeSet<Vec<String>> {
+    let mut doors: BTreeSet<Vec<String>> = inside.iter().cloned().collect();
+    for _ in 0..3 {
+        let named: Vec<Vec<String>> = (read.iter().flat_map(|module| &module.named))
+            .flat_map(|(name, to)| {
+                let past = doors.iter().filter_map(|door| door.strip_prefix(&to[..]));
+                past.map(|past| [name, past].concat())
+            })
+            .collect();
+        doors.extend(named);
+    }
+    doors
+}
+
+/// The path of the module in the file `path`, from the crate's root in the directory `root`.
+///
+/// It's empty for the crate's root. `None` if the file's place doesn't say which module it is.
+fn module(root: &Path, path: &Path) -> Option<Vec<String>> {
+    let path = path.strip_prefix(root).ok()?.with_extension("");
+    let mut at: Vec<String> = (path.iter())
+        .map(|part| part.to_str().map(str::to_owned))
+        .collect::<Option<_>>()?;
+    let alone = at.len() == 1;
+    if at.last()? == "mod" || (alone && matches!(at[0].as_str(), "main" | "lib")) {
+        at.pop();
+    }
+    (at.first().is_none_or(|first| first != "bin")).then_some(at)
+}
+
+/// What a module's text names of other modules, as [`reached`] looks for it.
+///
+/// Modules are named by their paths from the crate's root. Another crate's path is resolved like
+/// a module's below the one naming it, and so matches none.
+#[derive(Default)]
+struct Mentions {
+    /// The module being visited.
+    at: Vec<String>,
+    /// The file's module, then those declared in its text.
+    inside: Vec<Vec<String>>,
+    /// The paths of two or more words, resolved, and what its `use`s name.
+    paths: BTreeSet<Vec<String>>,
+    /// The paths its `use`s give what they name, each with the path it stands for.
+    named: Vec<(Vec<String>, Vec<String>)>,
+    /// What its glob `use`s bring in all of, with whether they're more than private.
+    globs: Vec<(bool, Vec<String>)>,
+    /// Every word outside comments.
+    words: BTreeSet<String>,
+    /// The words in its `macro_rules!`.
+    templates: BTreeSet<String>,
+    /// Whether it may hold a file that isn't the module its path says, or be one.
+    unsure: bool,
+}
+
+impl Mentions {
+    fn read(file: &mut File, at: Option<Vec<String>>) -> Self {
+        let mut read = Self {
+            unsure: at.is_none(),
+            at: at.unwrap_or_default(),
+            ..Self::default()
+        };
+        read.inside.push(read.at.clone());
+        read.visit_file_mut(file);
+        read
+    }
+
+    /// Where `path` leads from the module being visited.
+    fn resolve<'a>(&self, path: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        let mut to = self.at.clone();
+        for word in path {
+            match word {
+                "crate" => to.clear(),
+                "self" => {}
+                "super" => {
+                    to.pop();
+                }
+                word => to.push(word.trim_start_matches("r#").to_owned()),
+            }
+        }
+        to
+    }
+
+    /// Reads a macro's or an attribute's tokens, inside their literals too.
+    fn tokens(&mut self, tokens: &impl ToString) {
+        let text = tokens.to_string();
+        self.words.extend(self::tokens(&text));
+        let text = text.replace(" ::", "::").replace(":: ", "::");
+        for path in text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':')) {
+            let path = path.trim_matches(':');
+            if path.contains("::") {
+                self.paths.insert(self.resolve(path.split("::")));
+            }
+        }
+    }
+}
+
+impl VisitMut for Mentions {
+    fn visit_item_mod_mut(&mut self, item: &mut ItemMod) {
+        self.unsure |= item.attrs.iter().any(|attr| attr.path().is_ident("path"));
+        let name = item.ident.to_string();
+        self.at.push(name.trim_start_matches("r#").to_owned());
+        if item.content.is_some() {
+            self.inside.push(self.at.clone());
+        }
+        visit_mut::visit_item_mod_mut(self, item);
+        self.at.pop();
+    }
+
+    fn visit_item_extern_crate_mut(&mut self, item: &mut ItemExternCrate) {
+        self.unsure |= item.ident == "self";
+    }
+
+    fn visit_item_use_mut(&mut self, item: &mut ItemUse) {
+        let mut brought = Vec::new();
+        bindings(item, &mut brought);
+        for binding in brought {
+            self.words.extend(tokens(&binding.path));
+            // A path from `::` starts at another crate.
+            if !binding.path.starts_with("::") {
+                let to = self.resolve(binding.path.split("::").filter(|word| !word.is_empty()));
+                self.paths.insert(to.clone());
+                match binding.name {
+                    Some(name) => self.named.push((self.resolve([name.as_str()]), to)),
+                    None => self.globs.push((binding.public, to)),
+                }
+            }
+        }
+    }
+
+    fn visit_path_mut(&mut self, path: &mut syn::Path) {
+        if path.leading_colon.is_none() && path.segments.len() > 1 {
+            let words: Vec<String> = (path.segments.iter())
+                .map(|segment| segment.ident.to_string())
+                .collect();
+            (self.paths).insert(self.resolve(words.iter().map(String::as_str)));
+        }
+        visit_mut::visit_path_mut(self, path);
+    }
+
+    fn visit_ident_mut(&mut self, ident: &mut Ident) {
+        let word = ident.to_string();
+        self.words.insert(word.trim_start_matches("r#").to_owned());
+    }
+
+    fn visit_macro_mut(&mut self, mac: &mut Macro) {
+        self.unsure |= mac.path.is_ident("include");
+        if mac.path.is_ident("macro_rules") {
+            self.templates.extend(tokens(&mac.tokens));
+        }
+        self.visit_path_mut(&mut mac.path);
+        self.tokens(&mac.tokens);
+    }
+
+    fn visit_meta_list_mut(&mut self, list: &mut MetaList) {
+        visit_mut::visit_meta_list_mut(self, list);
+        self.tokens(&list.tokens);
+    }
 }
 
 /// Each constant with the words its value holds, and each name a `use` gives with the name it
@@ -1196,9 +1431,16 @@ fn main() {
         MODULE.replace(from, to)
     }
 
-    /// An edit inside function bodies, with no constants.
+    /// An edit to the values of `consts` and to `use`s of `imports`.
+    fn patched(consts: &[&str], imports: &[&str]) -> Edit {
+        let [consts, imports] =
+            [consts, imports].map(|names| names.iter().map(|name| name.to_string()).collect());
+        Edit::Bodies { consts, imports }
+    }
+
+    /// An edit inside function bodies, with no constants or `use`s.
     fn bodies() -> Edit {
-        Edit::Bodies { consts: Vec::new() }
+        patched(&[], &[])
     }
 
     /// Constants: free, an impl's, a trait's default, one declared in a body, and one an array's
@@ -1236,17 +1478,12 @@ fn steer() -> f32 {
         ] {
             assert_eq!(CONSTS.matches(from).count(), 1, "{from}");
             let edit = classify(CONSTS, &CONSTS.replace(from, to));
-            let consts = consts.iter().map(|name| name.to_string()).collect();
-            let named = Edit::Bodies { consts };
-            assert_eq!(edit, named, "{from} -> {to}");
+            assert_eq!(edit, patched(consts, &[]), "{from} -> {to}");
         }
         // Two at once, beside an edit inside a function body, sorted.
         let both = CONSTS.replace("2.0", "1.0").replace("0.1", "0.3");
         let both = both.replace("DRAG * SPEED", "DRAG * SPEED * 2.0");
-        let named = Edit::Bodies {
-            consts: vec!["DRAG".into(), "SPEED".into()],
-        };
-        assert_eq!(classify(CONSTS, &both), named);
+        assert_eq!(classify(CONSTS, &both), patched(&["DRAG", "SPEED"], &[]));
         // A constant's type, name or visibility is outside function bodies, and so is an added one.
         for (from, to) in [
             ("SPEED: f32", "SPEED: f64"),
@@ -1265,10 +1502,7 @@ fn steer() -> f32 {
         // One in code run as the game starts.
         let main = "fn main() {\n    const TITLE: &str = \"Ships\";\n    run(TITLE);\n}\n";
         let edit = classify(main, &main.replace("Ships", "Boats"));
-        let titled = Edit::Bodies {
-            consts: vec!["TITLE".into()],
-        };
-        assert_eq!(edit, titled);
+        assert_eq!(edit, patched(&["TITLE"], &[]));
     }
 
     /// Modules using `SPEED`, edited, and `HALF`, which its value names.
@@ -1592,7 +1826,8 @@ impl Ship {{
             ),
         ] {
             let edit = classify(MODULE, &edited(from, to));
-            assert_eq!(edit, bodies(), "{from} -> {to}");
+            let patches = matches!(&edit, Edit::Bodies { consts, .. } if consts.is_empty());
+            assert!(patches, "{from} -> {to}: {edit:?}");
         }
         // A function added with the `use` its signature needs.
         let since = edited(
@@ -1600,7 +1835,7 @@ impl Ship {{
             "use std::time::{Duration, Instant};\n\nfn since(at: Instant) -> Duration {\n    \
              at.elapsed()\n}",
         );
-        assert_eq!(classify(MODULE, &since), bodies());
+        assert_eq!(classify(MODULE, &since), patched(&[], &["Instant"]));
     }
 
     #[test]
@@ -1643,10 +1878,119 @@ impl Ship {{
         // Only function bodies, including types in them and functions' signatures; `attach` too.
         let aim =
             "use gg::Vec2;\n\nfn aim() -> Vec2 {\n    let at: Vec2 = Vec2::ZERO;\n    at\n}\n";
-        assert_eq!(changed(aim), bodies());
+        assert_eq!(changed(aim), patched(&[], &["Vec2"]));
         let attach = "use gg::spawn;\n\nimpl Layer for Game {\n    fn attach(&mut self) {\n        spawn();\n    \
              }\n}\n";
-        assert_eq!(changed(attach), bodies());
+        assert_eq!(changed(attach), patched(&[], &["spawn"]));
+    }
+
+    /// Whether [`reached`] finds `Cell`, which a `use` of the first of `modules` brings in.
+    fn takes_cell(modules: &[(&str, &str)]) -> bool {
+        let modules: Vec<(&Path, &str)> = (modules.iter())
+            .map(|&(path, text)| (Path::new(path), text))
+            .collect();
+        let edited = [("Cell".to_owned(), modules[0].0.to_owned())];
+        let found = reached(&modules, Path::new("src"), &edited);
+        assert!(
+            found.is_none_or(|found| found == (0, USED_BELOW)),
+            "{found:?}"
+        );
+        found.is_some()
+    }
+
+    #[test]
+    fn a_changed_use_is_found_where_other_modules_take_its_name() {
+        let main = (
+            "src/main.rs",
+            "mod board;\n\nuse gg::Cell;\n\nfn main() {}\n",
+        );
+        for board in [
+            "struct Board([crate::Cell; 16]);",
+            "use super::Cell;\n\nstruct Board([Cell; 16]);",
+            "use crate::{Cell as Tile, Row};\n\nstruct Board([Tile; 16]);",
+            "use super::*;\n\nstruct Board([Cell; 16]);",
+            "use crate as game;\n\nstruct Board([game::Cell; 16]);",
+            "mod rows {\n    struct Row(super::super::Cell);\n}",
+            "fn clear() {\n    crate::Cell::clear();\n}",
+            "fn clear() {\n    println!(\"{}\", super::Cell::NAME);\n}",
+            "#[derive(Of)]\n#[of(crate::Cell)]\nstruct Board;",
+            // It may be called in the edited module.
+            "macro_rules! row {\n    () => { struct Row(Cell); };\n}",
+        ] {
+            assert!(takes_cell(&[main, ("src/board.rs", board)]), "{board}");
+        }
+        // Another `Cell`: another crate's, another module's or its own.
+        for board in [
+            "use gg::Cell;\n\nstruct Board([Cell; 16]);",
+            "use ::gg::Cell;\n\nstruct Board([Cell; 16]);",
+            "use gg::prelude::*;\n\nstruct Board([Cell; 16]);",
+            "use crate::tiles::Cell;\n\nstruct Board([Cell; 16], crate::tiles::Cell);",
+            "struct Cell;\n\nstruct Board([Cell; 16], self::Cell);",
+            "/// As `crate::Cell`.\nstruct Board;",
+            "#[cfg(test)]\nmod tests {\n    use super::super::*;\n    struct Board(Cell);\n}",
+        ] {
+            assert!(!takes_cell(&[main, ("src/board.rs", board)]), "{board}");
+        }
+    }
+
+    #[test]
+    fn a_changed_use_is_found_only_where_its_module_leads() {
+        let main = ("src/main.rs", "mod board;\nmod ui;\n\nfn main() {}\n");
+        let taken = "struct Row(super::Cell);";
+        for board in ["src/board.rs", "src/board/mod.rs"] {
+            let board = (board, "mod row;\n\nuse gg::Cell;\n");
+            assert!(takes_cell(&[board, main, ("src/board/row.rs", taken)]));
+            // `super` is the crate's root here.
+            assert!(!takes_cell(&[board, main, ("src/ui.rs", taken)]));
+            // Through names `use`s give the module and one above it, or not through them.
+            for (ui, takes) in [
+                ("use crate::board;\n\nstruct Hud(board::Cell);", true),
+                ("use crate::board::{self as b, Row};\n\nuse b::Cell;", true),
+                (
+                    "use crate as game;\nuse game::board as b;\n\nstruct Hud(b::Cell);",
+                    true,
+                ),
+                (
+                    "use crate::board;\nuse gg::Cell;\n\nstruct Hud(Cell, board::Row);",
+                    false,
+                ),
+            ] {
+                assert_eq!(takes_cell(&[board, main, ("src/ui.rs", ui)]), takes, "{ui}");
+            }
+        }
+        // A `use` in a module declared in the file's text.
+        let board = (
+            "src/board.rs",
+            "mod row {\n    mod gap;\n    use gg::Cell;\n}\n",
+        );
+        assert!(takes_cell(&[board, main, ("src/board/row/gap.rs", taken)]));
+        // Through a third module, which hands on all the edited one brings in.
+        let main = ("src/main.rs", "mod board;\nmod ui;\n\nuse gg::Cell;\n");
+        let ui = ("src/ui.rs", "use crate::board::Cell;\n\nstruct Hud(Cell);");
+        assert!(!takes_cell(&[main, ui, ("src/board.rs", "use super::*;")]));
+        assert!(takes_cell(&[
+            main,
+            ui,
+            ("src/board.rs", "pub(crate) use super::*;")
+        ]));
+        // Where files may not be the modules their paths say, any mention counts.
+        let ui = ("src/ui.rs", "struct Hud(Cell);");
+        assert!(!takes_cell(&[main, ui]));
+        for unsure in ["#[path = \"ui.rs\"]\nmod hud;", "include!(\"ui.rs\");"] {
+            assert!(
+                takes_cell(&[main, ui, ("src/board.rs", unsure)]),
+                "{unsure}"
+            );
+        }
+        assert!(takes_cell(&[("src/game.rs", main.1), ui]), "no root");
+        // One that doesn't parse could hide a mention.
+        let edited = [("Cell".to_owned(), PathBuf::from(main.0))];
+        let broken = [
+            (Path::new(main.0), main.1),
+            (Path::new("src/ui.rs"), "fn {"),
+        ];
+        let found = reached(&broken, Path::new("src"), &edited);
+        assert_eq!(found, Some((0, UNREAD_BESIDE)));
     }
 
     /// Adding, removing or swapping `use ... as _` rebuilds, because trait imports change method
@@ -1672,7 +2016,7 @@ impl Ship {{
         // Adding a sibling named import beside an unchanged `as _` still patches.
         let sibling_old = "use foo::{Bar, Trait as _};\nfn tick() { Bar::run(); }\n";
         let sibling_new = "use foo::{Bar, Baz, Trait as _};\nfn tick() { Baz::run(); }\n";
-        assert_eq!(classify(sibling_old, sibling_new), bodies());
+        assert_eq!(classify(sibling_old, sibling_new), patched(&[], &["Baz"]));
         // Reordering identical `as _` imports beside a body edit still patches.
         let two_ab = "use foo::A as _;\nuse foo::B as _;\n\nfn tick() {\n    step(1);\n}\n";
         let two_ba = "use foo::B as _;\nuse foo::A as _;\n\nfn tick() {\n    step(2);\n}\n";
