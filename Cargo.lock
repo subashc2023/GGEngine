@@ -1167,6 +1167,8 @@ dependencies = [
  "gg-sha256",
  "gg-ui",
  "object",
+ "proc-macro2",
+ "quote",
  "serde",
  "serde_json",
  "syn 3.0.9",

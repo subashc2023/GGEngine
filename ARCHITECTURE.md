@@ -641,7 +641,7 @@ port the OS picks. Clients can:
 ### Clients
 
 - **`gg`** ([main.rs](tools/gg/src/main.rs)) builds and runs games, talks to them, runs headless
-  checks and makes games. Its results are machine-readable.
+  checks and makes games. Its results are machine-readable, except `gg help`'s and `gg api`'s text.
   - Inside a project, `gg` builds the project's game. It reaches only runs whose session files name
     its manifest.
   - `gg mcp` gives agents that speak MCP the same reach. It connects afresh at each call, so it

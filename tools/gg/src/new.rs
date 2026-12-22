@@ -441,6 +441,10 @@ The engine's rules hold here as in its own games. Read these in {docs}:
 | `docs/LUAU.md` | What scripts can use |
 | `crates/gg-ui/src/lib.rs`, gg-ui's root | The language of UI files and themes |
 
+`gg api NAME...` prints an item of the engine's Rust API: its declaration, defaults, docs, file and
+line. Look there before you search or read the engine's source, and ask for several names at once,
+as `gg api Sprite Tween World::spawn`. `gg api WORDS` searches names, then docs.
+
 The engine's games, in its `games/`, show how:
 
 - `topdown` is a 2D game in one file. It binds actions, spawns and removes entities, and draws a

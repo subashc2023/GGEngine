@@ -64,6 +64,14 @@ fn entries() -> Vec<(String, String)> {
             "read, write, edit, bash, find, grep, codemode",
             "help art",
         ),
+        // It calls `gg` in a shell, since each MCP tool listed here adds its schema to the context
+        // the subagent starts with.
+        (
+            source!(".agents/agents/gg-worker.md"),
+            "Read, Write, Edit, Bash, Glob, Grep",
+            "read, write, edit, bash, find, grep",
+            "",
+        ),
     ] {
         let (header, _) = text.split_once("\n---\n").expect("subagent frontmatter");
         let field = |key| {

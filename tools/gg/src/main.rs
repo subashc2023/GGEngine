@@ -2,7 +2,8 @@
 //!
 //! It builds, runs and supervises games, checks and ships them, and fetches a project's missing
 //! files. It talks to running games through the tool API, and makes new games. In a game's project,
-//! it builds and reaches only that project's games. It prints JSON, a line at a time.
+//! it builds and reaches only that project's games. It prints JSON, a line at a time,
+//! except `gg help` and `gg api`, which print text.
 
 #![cfg_attr(
     test,
@@ -11,6 +12,7 @@
 
 #[cfg(test)]
 mod agents_md;
+mod api;
 mod art;
 mod build;
 mod classify;
@@ -110,6 +112,15 @@ fn main() -> ExitCode {
         Command::UiCheck(asked) => ui::check(&asked).map(|checked| {
             checked.lines().for_each(|line| print(&line));
             checked.passed()
+        }),
+        Command::Api(asked) => api::api(&asked).map(|answer| {
+            if !answer.text.is_empty() {
+                print(&answer.text);
+            }
+            for name in &answer.missing {
+                report(&api::missing(name));
+            }
+            answer.missing.is_empty()
         }),
         Command::New(name, engine) => new::new(&name, engine.as_ref()).map(|()| true),
         Command::Sessions(project) => game::sessions(project.as_deref()).map(|sessions| {

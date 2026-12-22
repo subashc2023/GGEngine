@@ -34,7 +34,7 @@ Options for talking to a game:
 Option for every command but `new`:
   --project <PATH>     Work in this project, by its directory or its `project.ron`
 
-Each result is a line of JSON on stdout; an error, {\"error\":{\"code\":...,\"message\":...}} on stderr,
+Each result is a line of JSON on stdout, but `api`'s and `help`'s, which are text; an error, {\"error\":{\"code\":...,\"message\":...}} on stderr,
 with \"about\":{...} where what it's about is known: its `entity`, `asset`, `path`, `line`,
 `column`, `component` and `field`. A warning, {\"warning\":{\"code\":...,\"message\":...,\"path\":...}},
 goes to stderr too, as `gg.protocol` where a game speaks another revision of the tool API than gg,
@@ -358,6 +358,32 @@ its `cargo gg` alias), `clippy.toml`, `rust-toolchain.toml`, `about.toml`, `.git
 `.gitignore` and `Cargo.lock`. AGENTS.md and CLAUDE.md point to the engine's docs. Claude Code, Pi,
 Codex and Antigravity share the skills and subagents in `.agents` and use the installed `gg mcp`.
 NAME can't be a package in the engine's lock, as `--package NAME` would name both.
+",
+        }],
+    ),
+    (
+        "Look up the engine",
+        &[Help {
+            name: "api",
+            usage: "api [<NAME>...]",
+            summary: "The engine's Rust API as text: declarations, defaults and docs",
+            details: "\
+Reads the source of the engine the project builds against, so it needs no build and no running game,
+and answers while code doesn't compile. It takes about a second: ask for several NAMEs at once.
+Without one, it lists every name games can use, by module, in some 9 KB.
+
+NAME is an item, a member or a module: `Sprite`, `World::spawn`, `cast_ray`, `gg_engine::math`.
+- An item comes with its docs, then a line for each field, variant and method, with the first
+  paragraph of its docs. `[..]` marks one that says more: ask for it as `Sprite::rect`.
+- A field's `= VALUE` is what the type's `Default` gives it.
+- Each names its file and line, to read the source from there.
+- What games can use comes first. The engine's own items follow, `not in the games' API`.
+Any other NAME is searched for in names, then in docs: `gg api \"one-way\"`.
+  gg api Sprite Tween World::spawn
+
+It expands no macros, so a type a macro makes, such as `Key`, comes as its place alone. Another
+library's type, such as glam's `Vec2`, comes as its path there. Prints text, not JSON. A NAME that
+nothing has is an error, and gg exits 1 after answering the rest (`gg.api`).
 ",
         }],
     ),

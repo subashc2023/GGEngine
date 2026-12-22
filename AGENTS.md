@@ -48,7 +48,8 @@ catches skip-level edges and a crate using a library another crate owns (`ash`, 
 
 ## Where to look
 
-A crate's docs are its root `//!` and its items' docs (`cargo doc --no-deps --open`, or the source).
+`cargo gg api NAME...` prints an item of the engine's Rust API: its declaration, defaults, docs, file
+and line. It takes a crate's or module's name too, for the `//!` that opens it.
 
 - What games use (`App`, `Layer`, `Context`, `DevUi`, the world, assets, input): [gg-engine's
   root](crates/gg-engine/src/lib.rs) and its `prelude`. Working in it: [its
@@ -87,6 +88,19 @@ A crate's docs are its root `//!` and its items' docs (`cargo doc --no-deps --op
   dock's](crates/gg-engine/src/dock/ui.rs).
 - The roadmap and defects kept: [docs/PLAN.md](docs/PLAN.md), [docs/DEFECTS.md](docs/DEFECTS.md).
 
+## Context
+
+Each request sends the whole conversation again, so what you read first costs the most.
+
+- Look an item up with `cargo gg api NAME...` before you search or read source, and ask for several
+  at once. `cargo gg api WORDS` searches names, then docs. Then read source by range, from the line
+  it gives.
+- Send a question that spans many files to a subagent, and keep its answer instead of the files.
+- Give a subagent one job that fits in about 200K tokens. Split a larger job, or start a fresh
+  agent from the last one's report.
+- A pipe hides a failure, because it answers its last command's exit code. Run builds, tests and
+  `gg` as `COMMAND > FILE 2>&1; echo "exit $?"; tail -20 FILE`, and call nothing done before its 0.
+
 ## Commands
 
 ```sh
@@ -102,6 +116,7 @@ cargo test -p gg --bin gg -- --ignored dx::live  # load two native patches witho
 cargo test -p gg --test hotpatch -- --ignored    # steer a game across live edits, with Vulkan
 cargo gg ui check [FILE...]                      # in a game: its UI files and themes, not running
 cargo gg help                                    # every command; `cargo gg help <command>` for one
+cargo gg api Sprite World::spawn                 # the engine's Rust API as text, from its source
 cargo gg run sandbox                             # supervised, serving the tool API
 cargo gg run --peers 2 [-- --rollback]           # in games/shards: a host and a joiner
 cargo gg new <NAME>                              # a new game in games/NAME: a square keys move
@@ -131,6 +146,8 @@ Read the relevant `SKILL.md` before each task if your client hasn't loaded it.
 Two subagents report in words so images stay out of the main context.
 [gg-looker](.agents/agents/gg-looker.md) inspects a running game without editing it.
 [gg-artist](.agents/agents/gg-artist.md) makes and checks art with `gg art`.
+A third, [gg-worker](.agents/agents/gg-worker.md), makes one scoped change. It starts with far less
+context than a general-purpose agent.
 
 Pi's subagent extension needs `agentScope: "project"` or `"both"`. Without the extension, run
 `pi --no-session -p --append-system-prompt .pi/agents/gg-looker.md "QUESTION"` from the project root.

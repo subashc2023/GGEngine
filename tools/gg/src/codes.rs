@@ -5,6 +5,8 @@ gg_diag::codes! {
     GG_IO = "gg.io";
     /// cargo can't describe the workspace, or names no target directory or root.
     GG_CARGO = "gg.cargo";
+    /// `gg api` finds no engine, nothing of the name, or a file that doesn't parse, a warning.
+    GG_API = "gg.api";
     /// The project's manifest names a game that isn't the package beside it.
     GG_PROJECT = "gg.project";
     /// A build of a package can't start or fails, or the workspace lacks the package or its binary.

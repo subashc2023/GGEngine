@@ -12,7 +12,7 @@ use crate::game::{self, Pick};
 use crate::help::{overview, section};
 use crate::run::{Check, Run};
 use crate::ship::Ship;
-use crate::{Scope, art, codes, gates, new, pixel, ui};
+use crate::{Scope, api, art, codes, gates, new, pixel, ui};
 
 pub(crate) enum Command {
     Help(String),
@@ -24,6 +24,7 @@ pub(crate) enum Command {
     Gates(gates::Gates),
     Art(art::Art),
     UiCheck(ui::Check),
+    Api(api::Asked),
     /// A new game's name, and the engine a game outside the workspace builds against.
     New(String, Option<new::Engine>),
     /// The running games, only those of the project whose manifest it names.
@@ -472,6 +473,10 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, Failure> {
         }
         "art" => Command::Art(art::parse(&mut parsed)?),
         "ui" => ui_args(&mut parsed)?,
+        "api" => Command::Api(api::Asked {
+            names: parsed.positional(0, usize::MAX, "api [<NAME>...]")?,
+            project: parsed.scope()?.map(|scope| scope.dir().to_owned()),
+        }),
         "mcp" => mcp_args(&mut parsed)?,
         "call" => call_args(&mut parsed)?,
         "types" if parsed.switch("--luau") => {
