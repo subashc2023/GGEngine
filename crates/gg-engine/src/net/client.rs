@@ -1533,11 +1533,6 @@ mod tests {
     use super::*;
     use crate::testing::at;
 
-    fn x_of(drawn: &[(EntityId, Transform)], id: EntityId) -> f32 {
-        let found = drawn.iter().find(|&&(of, _)| of == id);
-        found.expect("drawn").1.translation.x as f32
-    }
-
     /// A client of tests at a server that never answers, its world come at tick 100 at `now`.
     fn tested(now: Instant) -> Client {
         let mut client = Client::start(
@@ -1967,54 +1962,58 @@ mod tests {
         assert_eq!(bad.count(), 2, "{codes:?}");
     }
 
-    /// The other players' entities draw between the two states [`INTERPOLATION`] ticks behind the
-    /// latest.
-    ///
-    /// They match by ID: the later state has one the earlier hasn't. Once that time is past
-    /// the latest, they draw like the latest has them.
+    /// The client draws only remote players and their descendants five ticks behind the latest.
+    /// An entity new to the later sample draws at its first position.
     #[test]
     fn the_others_draw_between_the_states_behind_the_latest() {
         let mut world = World::seeded(1);
-        let [a, b] = [0.0, 1.0].map(|x| world.spawn(at(x)));
-        let [a, b] = [a, b].map(|entity| world.id(entity).expect("alive"));
-        let sample = |tick, transforms: &[(EntityId, Transform)]| {
-            let mut transforms = transforms.to_vec();
-            transforms.sort_unstable_by_key(|&(id, _)| id);
-            Sample { tick, transforms }
+        world.spawn((Owner { player: 1 }, at(-1.0)));
+        let remote = world.spawn((Owner { player: 2 }, at(0.0)));
+        let arm = world.spawn(());
+        let hand = world.spawn(at(20.0));
+        world.set_parent(arm, Some(remote)).expect("arm");
+        world.set_parent(hand, Some(arm)).expect("hand");
+
+        let mut client = waiting();
+        client.player = Some(1);
+        client.time = Clock::driven();
+        assert!(client.interpolate(Tick::DT).is_empty());
+        let sample = |client: &mut Client, world: &World, tick| {
+            client.world = Some(world.clone());
+            client.sample(tick);
         };
-        // The latest `INTERPOLATION` ticks past 11.
-        let samples = [
-            sample(10, &[(a, at(0.0))]),
-            sample(12, &[(a, at(2.0)), (b, at(7.0))]),
-            sample(11 + INTERPOLATION as u64, &[(a, at(4.0)), (b, at(9.0))]),
-        ];
-        // The latest came `ago` before now.
-        let client = |ago: Duration| {
-            let mut client = Client::start(
-                &Endpoint::Address("127.0.0.1:1".to_owned()),
-                TESTED.code(),
-                "Tested",
-                BUILD,
-                &[],
-            )
-            .expect("started");
-            client.samples = samples
-                .iter()
-                .map(|s| sample(s.tick, &s.transforms))
-                .collect();
-            client.time = Clock::driven();
-            client.arrived = Some(client.time.now());
-            client.time.advance(ago);
-            client
+        sample(&mut client, &world, 10);
+        let newcomer = world.spawn((Owner { player: 3 }, at(7.0)));
+        world.insert(remote, at(2.0)).expect("player");
+        world.insert(hand, at(16.0)).expect("hand");
+        sample(&mut client, &world, 12);
+        world.insert(remote, at(6.0)).expect("player");
+        world.insert(hand, at(8.0)).expect("hand");
+        world.insert(newcomer, at(11.0)).expect("newcomer");
+        sample(&mut client, &world, 16);
+        client.arrived = Some(client.time.now());
+
+        let [a, b, c] = [remote, hand, newcomer].map(|entity| world.id(entity).expect("alive"));
+        let drawn = |player, hand, new| {
+            let mut expected = [(a, at(player)), (b, at(hand)), (c, at(new))];
+            expected.sort_unstable_by_key(|&(id, _)| id);
+            expected
         };
-        // Tick 11 is halfway between the states after ticks 10 and 12.
-        let mut between = client(Duration::ZERO);
-        let drawn = between.interpolate(Tick::DT);
-        assert_eq!((x_of(drawn, a), x_of(drawn, b)), (1.0, 7.0));
-        // The latest came 10 ticks ago: the time is past it.
-        let mut held = client(Tick::DT * 10);
-        let drawn = held.interpolate(Tick::DT);
-        assert_eq!((x_of(drawn, a), x_of(drawn, b)), (4.0, 9.0));
+        // Tick 11, then half a tick on.
+        assert_eq!(client.interpolate(Tick::DT), drawn(1.0, 18.0, 7.0));
+        let half = Tick::DT / 2;
+        client.time.advance(half);
+        assert_eq!(client.interpolate(half), drawn(1.5, 17.0, 7.0));
+        // Ease a tick of jitter by a sixteenth. Past the latest, hold its positions.
+        client.time.advance(Tick::DT);
+        assert_eq!(
+            client.interpolate(Duration::ZERO),
+            drawn(1.5625, 16.875, 7.0)
+        );
+        client.time.advance(Tick::DT * 10);
+        assert_eq!(client.interpolate(Tick::DT), drawn(6.0, 8.0, 11.0));
+        client.restored(16, &world);
+        assert!(client.interpolate(Tick::DT).is_empty());
     }
 
     /// A correction takes the client's world back to the server's latest state, keeping the
@@ -2060,19 +2059,11 @@ mod tests {
         let mut client = waiting();
         client.restored(0, &ours);
         step_navigation(&mut ours);
-        client.texts.insert(1, Arc::new(text.clone()));
-        client.state = Some(Header {
-            tick: 1,
-            base: None,
-            next: 2,
-            lead: 0,
-            hash: server.hash(),
-            part: 0,
-            parts: 1,
-            size: text.len(),
-        });
+        given(&mut client, 1, &text, server.hash());
         let from = client.settle(2, &ours).expect("a correction");
+        assert_eq!(from, 2);
         ours.rewind(client.start_of(from));
+        assert_eq!(ours.hash(), server.hash());
         let kept = navmesh_of(&ours);
         assert!(kept.is_some(), "the copy held it");
         assert_eq!(
@@ -2132,6 +2123,14 @@ mod tests {
         client
     }
 
+    fn reading_transforms() -> (Client, World) {
+        let mut ours = World::seeded(4);
+        ours.register::<Transform>().expect("registered");
+        let mut client = waiting();
+        client.restored(0, &ours);
+        (client, ours)
+    }
+
     /// A client reads its server's states off the main thread, so a slow read holds no frame past
     /// its wait.
     ///
@@ -2140,90 +2139,92 @@ mod tests {
     /// Each read here waits on a gate the test opens, so it's in flight however fast it would be.
     #[test]
     fn a_client_reads_its_server_s_states_off_the_main_thread() {
-        let mut ours = World::seeded(4);
-        ours.register::<Transform>().expect("registered");
-        let mut client = waiting();
-        client.restored(0, &ours);
+        let (mut client, ours) = reading_transforms();
         client.wait = Duration::ZERO;
         let (text, hash) = placed(2);
         let (open, gate) = mpsc::channel();
         client.gate = Some(gate);
         given(&mut client, 1, &text, hash);
         assert_eq!(client.settle(2, &ours), None, "still reading");
+        assert!(!client.settled(1));
         open.send(()).expect("the read waits");
         assert_eq!(settled(&mut client, 2, &ours), 2);
         assert_eq!(client.start_of(2).hash(), hash);
+        assert!(client.settled(1) && !client.settled(2));
         let (open, gate) = mpsc::channel::<()>();
         client.gate = Some(gate);
         given(&mut client, 3, &text, hash);
         assert_eq!(client.settle(4, &ours), None, "still reading");
         client.restored(3, &ours);
+        assert!(!client.settled(1));
+        assert_eq!(client.start_of(3).hash(), ours.hash());
         drop(open);
         let (text, hash) = placed(3);
         given(&mut client, 4, &text, hash);
         assert_eq!(settled(&mut client, 5, &ours), 5);
         assert_eq!(client.start_of(5).hash(), hash, "the latest state's world");
+        assert!(client.settled(4) && !client.settled(5));
+    }
+
+    #[track_caller]
+    fn warnings(logged: &crate::testing::Logged, expected: &[&str]) {
+        let codes: Vec<_> = logged
+            .codes
+            .try_iter()
+            .filter(|code| !code.is_empty())
+            .collect();
+        assert_eq!(codes, expected);
     }
 
     /// A run of states the client can't read warns once. A state read ends the run.
     #[test]
     fn a_run_of_states_the_client_cant_read_warns_once() {
+        let (mut client, ours) = reading_transforms();
+        let (text, hash) = placed(2);
         let logged = crate::testing::logged();
-        let mut client = waiting();
-        let ours = World::seeded(4);
-        client.restored(0, &ours);
-        let mut read = String::new();
-        ours.save_whole(&mut read).expect("saved");
-        for (tick, text) in [(1, "x\n"), (2, "x\n"), (3, &read[..]), (4, "x\n")] {
-            client.texts.insert(tick, Arc::new(text.to_owned()));
-            client.state = Some(Header {
-                tick,
-                base: None,
-                next: tick + 1,
-                lead: 0,
-                hash: ours.hash(),
-                part: 0,
-                parts: 1,
-                size: text.len(),
-            });
-            client.settle(tick + 1, &ours);
-        }
-        let codes: Vec<String> = logged.codes.try_iter().collect();
-        let unread = codes.iter().filter(|&code| code == "snapshot.syntax");
-        assert_eq!(unread.count(), 2, "{codes:?}");
+        let bad = |client: &mut Client, tick| {
+            given(client, tick, "x\n", hash);
+            assert_eq!(client.settle(tick + 1, &ours), None);
+            assert!(!client.settled(tick));
+        };
+        bad(&mut client, 1);
+        warnings(&logged, &["snapshot.syntax"]);
+        bad(&mut client, 2);
+        warnings(&logged, &[]);
+        given(&mut client, 3, &text, hash);
+        assert_eq!(client.settle(4, &ours), Some(4));
+        warnings(&logged, &[]);
+        bad(&mut client, 4);
+        warnings(&logged, &["snapshot.syntax"]);
+        assert!(client.settled(3));
+        assert_eq!(client.start_of(4).hash(), hash, "the last good state");
     }
 
-    /// A state read more than [`WINDOW`] ticks behind corrects nothing, and its lead starts no
-    /// catch-up. A run of such reads warns once (`net.late_state`), and a read in time ends the
-    /// run.
-    ///
-    /// Each state here says the client's inputs came 100 ticks late, which a state read in time
-    /// would answer by catching up.
+    /// A late state starts no catch-up. One exactly a window behind corrects and resets the warning.
     #[test]
     fn a_run_of_late_reads_warns_once_and_follows_no_lead() {
-        let logged = crate::testing::logged();
-        let mut ours = World::seeded(4);
-        ours.register::<Transform>().expect("registered");
-        let mut client = waiting();
-        client.restored(0, &ours);
+        let (mut client, ours) = reading_transforms();
         let (text, hash) = placed(2);
-        let late = |client: &mut Client, tick: u64| {
+        let logged = crate::testing::logged();
+        let read = |client: &mut Client, tick, next| {
             given(client, tick, &text, hash);
-            if let Some(state) = &mut client.state {
-                state.lead = -100;
-            }
-            let next = tick + WINDOW + 1;
-            assert_eq!(client.settle(next, &ours), None, "late after tick {tick}");
-            assert_eq!(client.behind, 0, "caught up after tick {tick}");
+            client.state.as_mut().expect("given").lead = -100;
+            client.settle(next, &ours)
         };
-        late(&mut client, 1);
-        late(&mut client, 2);
-        given(&mut client, 3, &text, hash);
-        assert_eq!(client.settle(4, &ours), Some(4), "in time");
-        late(&mut client, 5);
-        let codes: Vec<String> = logged.codes.try_iter().collect();
-        let warned = codes.iter().filter(|&code| code == "net.late_state");
-        assert_eq!(warned.count(), 2, "{codes:?}");
+        // At tick 35 the first two states are too old. Tick 3 is just in time.
+        assert_eq!(read(&mut client, 1, 35), None);
+        warnings(&logged, &["net.late_state"]);
+        assert_eq!(read(&mut client, 2, 35), None);
+        warnings(&logged, &[]);
+        assert!(!client.settled(1));
+        assert_eq!(client.behind, 0);
+        assert_eq!(read(&mut client, 3, 35), Some(4));
+        warnings(&logged, &[]);
+        assert!(client.settled(3));
+        assert_eq!(client.behind, 32, "catch-up capped at a window");
+        assert_eq!(read(&mut client, 5, 38), None);
+        warnings(&logged, &["net.late_state"]);
+        assert!(client.settled(3) && !client.settled(5));
     }
 
     /// The client reads each state within a world from another run's budget. A state whose rows'
@@ -2266,14 +2267,7 @@ mod tests {
         for _ in 0..4 {
             assert!(!crate::step_rewind(&mut ours));
         }
-        let mut client = Client::start(
-            &Endpoint::Address("127.0.0.1:1".to_owned()),
-            TESTED.code(),
-            "Tested",
-            BUILD,
-            &[],
-        )
-        .expect("started");
+        let mut client = waiting();
         client.restored(0, &ours);
         assert_eq!(crate::rewind::shared(&ours), 0);
     }

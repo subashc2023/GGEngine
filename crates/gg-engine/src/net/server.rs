@@ -1282,12 +1282,16 @@ mod tests {
             }
         }
 
-        fn turn(&mut self) {
-            let now = self.clock.now();
-            let dt = now - mem::replace(&mut self.last, now);
+        fn net_turn(&mut self) {
             if let Some(ticks) = self.stack.net_turn(&mut self.cx, self.stepper.ticks) {
                 self.stepper.jump_to(ticks);
             }
+        }
+
+        fn turn(&mut self) {
+            let now = self.clock.now();
+            let dt = now - mem::replace(&mut self.last, now);
+            self.net_turn();
             let mut owed = self.stack.paced(dt);
             if self.stack.client_needs_tick(self.stepper.ticks)
                 && self.stepper.owed().saturating_add(owed) < Tick::DT
@@ -1311,7 +1315,12 @@ mod tests {
             }
         }
 
-        fn queue(&mut self, command: Command) {
+        fn connect(&mut self) -> Net {
+            let address = self.server().listening.expect("listening").to_string();
+            Net::Connect(crate::args::Endpoint::Address(address))
+        }
+
+        fn queue(&mut self, command: impl Reflect) {
             let queue = self.stack.commands_of(0).expect("the game queues commands");
             let queued = queue.push(&command.to_value());
             queued.expect("the game takes its commands");
@@ -2842,11 +2851,7 @@ mod tests {
     fn serving(dir: &Path, game: Game) -> (Node, Net) {
         let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
         let mut server = Node::of(&serve, Context::seeded(1).root(dir), game);
-        let address = match server.stack.session_mut() {
-            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
-            _ => panic!("a server"),
-        };
-        let connect = Net::Connect(crate::args::Endpoint::Address(address));
+        let connect = server.connect();
         (server, connect)
     }
 
@@ -2963,19 +2968,43 @@ mod tests {
         let _real_time = crate::testing::real_time();
         let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
         let mut server = Node::of(&serve, Context::seeded(1), Rewinding(6));
-        let address = match server.stack.session_mut() {
-            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
-            _ => panic!("a server"),
-        };
-        let connect = Net::Connect(crate::args::Endpoint::Address(address));
+        let connect = server.connect();
         let mut clients = [Node::of(&connect, Context::seeded(2), Rewinding(6))];
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
         let at = server.stepper.ticks + 20;
+        let mut full = None;
         until(&mut server, &mut clients, |server, _| {
-            let shared = crate::rewind::shared(server.cx.world());
-            assert_eq!(shared, 0, "tick {}", server.stepper.ticks);
+            let world = server.cx.world();
+            assert_eq!(
+                crate::rewind::shared(world),
+                0,
+                "tick {}",
+                server.stepper.ticks
+            );
+            if crate::rewind::held(world).0 == 6 {
+                let copies: Vec<_> = crate::rewind::copies(world)
+                    .map(std::ptr::from_ref)
+                    .collect();
+                assert_eq!(copies, *full.get_or_insert_with(|| copies.clone()));
+            }
             server.stepper.ticks >= at
         });
+        let world = server.cx.world();
+        let positions: Vec<_> = crate::rewind::kept(world)
+            .into_iter()
+            .map(|copy| {
+                copy.query::<&Transform>()
+                    .next()
+                    .expect("mover")
+                    .translation
+                    .x
+            })
+            .collect();
+        let next = server.stepper.ticks;
+        assert_eq!(
+            positions,
+            (next - 6..next).map(|x| x as f64).collect::<Vec<_>>()
+        );
     }
 
     /// A [`Players`] command: moves player `player`'s streaming source to x `x`.
@@ -3000,12 +3029,8 @@ mod tests {
                 size: 10.0,
             });
             for (player, x) in [(0, 5.0), (1, 35.0)] {
-                let at = crate::Transform {
-                    translation: (gg_core::math::Vec3::new(x, 0.0, 0.0)).as_dvec3(),
-                    ..crate::Transform::IDENTITY
-                };
                 let source = crate::StreamingSource { radius: 10.0 };
-                world.spawn((at, source, crate::Owner { player }));
+                world.spawn((at(x, 0.0, 0.0), source, Owner { player }));
             }
         }
 
@@ -3036,9 +3061,10 @@ mod tests {
     /// in. A client joining late has no cell's entities or file while it has no streaming source.
     #[test]
     fn a_server_s_clients_get_their_own_cells() {
-        use crate::cells::CellState;
         use crate::cells::tests::{id_of, project, xs};
+        use crate::cells::{Cell, CellState};
         use crate::dirs::tests::Scratch;
+        use gg_core::math::IVec3;
 
         let _real_time = crate::testing::real_time();
         let logged = crate::testing::logged();
@@ -3046,79 +3072,66 @@ mod tests {
         let root = project(&dir.0);
         let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
         let mut server = Node::of(&serve, Context::seeded(1).root(&root), Players);
-        let address = match server.stack.session_mut() {
-            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
-            _ => panic!("a server"),
-        };
-        let connect = Net::Connect(crate::args::Endpoint::Address(address));
+        let connect = server.connect();
         let node = |seed| Node::of(&connect, Context::seeded(seed).root(&root), Players);
         let mut clients = vec![node(2), node(3)];
         until(&mut server, &mut clients, |_, clients| {
             clients.iter().all(Node::joined)
         });
         clients.sort_by_key(|client| client.cx.player());
-        assert_eq!(clients[1].cx.player(), Some(1));
-        // Whether each client holds the cells it sees, and hashes like the server's view for it.
-        let viewing = |server: &Node, clients: &[Node], cells: &[&[i32]]| {
-            let world = server.cx.world();
-            clients.iter().zip(cells).all(|(client, &cells)| {
-                let theirs = client.cx.world();
-                let had = theirs.cells_in().collect();
-                let player = client.cx.player().expect("a player");
-                let seen = world.seen_by(player, &had);
-                xs(theirs) == cells && theirs.hash() == world.hash_seen(Some(&seen))
-            })
-        };
-        // Each step holds its move, the server's cells in, and the cells players 0 and 1 see.
-        // Player 1's streaming source, at x 35, keeps cell 1 in on the server (within its radius
-        // and half a cell) but doesn't see it. Player 0's streaming source, at x 24, still sees
-        // cell 0.
-        type Step = (Option<Move>, &'static [i32], [&'static [i32]; 2]);
-        let walk: [Step; 4] = [
-            (None, &[0, 1, 2, 3], [&[0, 1], &[2, 3]]),
-            (
-                Some(Move {
-                    player: 0,
-                    x: 100.0,
-                }),
-                &[1, 2, 3],
-                [&[], &[2, 3]],
-            ),
-            (
-                Some(Move { player: 0, x: 5.0 }),
-                &[0, 1, 2, 3],
-                [&[0, 1], &[2, 3]],
-            ),
-            (
-                Some(Move { player: 0, x: 24.0 }),
-                &[0, 1, 2, 3],
-                [&[0, 1, 2, 3], &[2, 3]],
-            ),
-        ];
-        let mut walk = walk.into_iter();
-        let mut step = |server: &mut Node, clients: &mut [Node]| {
-            let (moved, all, cells) = walk.next().expect("a step");
-            if let Some(moved) = moved {
-                let queue = clients[0].stack.commands_of(0).expect("a queue");
-                queue.push(&moved.to_value()).expect("queued");
+        assert_eq!(
+            [clients[0].cx.player(), clients[1].cx.player()],
+            [Some(0), Some(1)]
+        );
+        // Player 1 stays at x 35. The third player has no source, even after the next states.
+        let step = |server: &mut Node,
+                    clients: &mut [Node],
+                    x: Option<f32>,
+                    all: &[i32],
+                    first: &[i32],
+                    height: f64| {
+            if let Some(x) = x {
+                clients[0].queue(Move { player: 0, x });
             }
+            let views: [&[i32]; 3] = [first, &[2, 3], &[]];
             until(server, clients, |server, clients| {
-                xs(server.cx.world()) == all && viewing(server, clients, &cells)
+                let world = server.cx.world();
+                xs(world) == all
+                    && clients.iter().all(|client| {
+                        let theirs = client.cx.world();
+                        let had = theirs.cells_in().collect();
+                        let player = client.cx.player().expect("a player");
+                        let seen = world.seen_by(player, &had);
+                        xs(theirs) == views[usize::from(player)]
+                            && theirs.hash() == world.hash_seen(Some(&seen))
+                    })
             });
-            for client in &*clients {
+            for client in clients {
                 let world = client.cx.world();
-                let state = world.resource::<CellState>().expect("streamed");
-                assert!(state.kept.is_empty() && state.files.is_empty(), "{state:?}");
+                let visible = views[usize::from(client.cx.player().expect("a player"))];
+                let expected = CellState {
+                    cells_in: visible.iter().map(|&x| Cell(IVec3::new(x, 0, 0))).collect(),
+                    ..CellState::default()
+                };
+                assert_eq!(world.resource::<CellState>(), Some(&expected));
                 for cell in 0..4 {
-                    let shown = world.entity(id_of(cell)).is_some();
-                    assert_eq!(shown, xs(world).contains(&cell), "cell {cell}'s entity");
+                    let actual = world
+                        .entity(id_of(cell))
+                        .map(|e| *world.get::<Transform>(e).expect("placed"));
+                    let expected = visible.contains(&cell).then(|| {
+                        let y = if cell == 0 { height } else { 0.0 };
+                        at(10.0 * f64::from(cell) + 5.0, y, 0.0)
+                    });
+                    assert_eq!(actual, expected, "cell {cell}'s entity");
                 }
             }
         };
-        step(&mut server, &mut clients[..]);
-        step(&mut server, &mut clients[..]);
+        let all = &[0, 1, 2, 3];
+        step(&mut server, &mut clients, None, all, &[0, 1], 0.0);
+        step(&mut server, &mut clients, Some(100.0), &[1, 2, 3], &[], 1.0);
         let state = server.cx.world().resource::<CellState>().expect("streamed");
-        assert_eq!(state.kept.len(), 1, "cell 0's, kept on the server");
+        assert_eq!(state.kept.len(), 1);
+        assert_eq!(state.kept[&Cell(IVec3::ZERO)].texts.len(), 1);
 
         // A third client, without a streaming source.
         clients.push(node(4));
@@ -3131,8 +3144,9 @@ mod tests {
         assert!(!late.cx.scene.scenes.cached.iter().any(cell_file));
         let state = late.cx.world().resource::<CellState>();
         assert_eq!(state, Some(&CellState::default()));
-        step(&mut server, &mut clients[..]);
-        step(&mut server, &mut clients[..]);
+        // The returned cell keeps its edit. At x 24 it remains visible and moves up again.
+        step(&mut server, &mut clients, Some(5.0), all, &[0, 1], 1.0);
+        step(&mut server, &mut clients, Some(24.0), all, all, 2.0);
         let codes: Vec<String> = logged.codes.try_iter().collect();
         let parted = [
             "net.desync",
@@ -3205,30 +3219,22 @@ mod tests {
         let gate = Gate::default();
         let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
         let mut server = Node::of(&serve, Context::seeded(1), Gated(gate.clone()));
-        let address = match server.stack.session_mut() {
-            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
-            _ => panic!("a server"),
-        };
-        let connect = Net::Connect(crate::args::Endpoint::Address(address));
+        let connect = server.connect();
         let mut clients = [Node::of(
             &connect,
             Context::seeded(2),
             Gated(Gate::default()),
         )];
-        let served = |server: &mut Node| match server.stack.session_mut() {
-            Some(Session::Server(server)) => server.served,
-            _ => panic!("a server"),
-        };
         let taken = |client: &mut Node| client.client().corrected[3];
         until(&mut server, &mut clients, |_, clients| {
             clients[0].joined() && taken(&mut clients[0]) > 0
         });
         let held = gate.0.lock().expect("unpoisoned");
-        let (ticks, [_, sent, _, skipped, ..]) = (server.stepper.ticks, served(&mut server));
+        let (ticks, [_, sent, _, skipped, ..]) = (server.stepper.ticks, server.server().served);
         until(&mut server, &mut clients, |server, _| {
             server.stepper.ticks >= ticks + 16
         });
-        let [_, held_sent, _, held_skipped, ..] = served(&mut server);
+        let [_, held_sent, _, held_skipped, ..] = server.server().served;
         // At most the states of the tick the thread was given are sent. The 8 or so of 16 ticks
         // that would have sent states are skipped.
         assert!(held_sent <= sent + 1, "sent {held_sent} for {sent}");
@@ -3241,21 +3247,27 @@ mod tests {
         until(&mut server, &mut clients, |_, clients| {
             taken(&mut clients[0]) >= had + 16
         });
-        let [_, _, _, _, written, kept, ..] = served(&mut server);
+        let [_, _, _, _, written, kept, ..] = server.server().served;
         assert!(
             kept > 0 && written > 0,
             "wrote {written} tables, kept {kept}"
         );
-        // States come only after every second tick. The server keeps those from the latest the
-        // client has on.
-        let sent: Vec<u64> = match server.stack.session_mut() {
-            Some(Session::Server(server)) => server.clients[0].texts.keys().copied().collect(),
-            _ => panic!("a server"),
-        };
-        assert!(
-            !sent.is_empty() && sent.iter().all(|tick| tick.is_multiple_of(STATES)),
-            "{sent:?}"
-        );
+        // The first tick is zero. Each state must carry exactly one move per tick so far,
+        // including ticks skipped while the writer waited.
+        let sent = &server.server().clients[0].texts;
+        let (&tick, latest) = sent.last_key_value().expect("states after the gate opened");
+        assert!(tick >= ticks + 16);
+        assert!(sent.keys().all(|tick| tick.is_multiple_of(STATES)));
+        let mut copy = Context::seeded(3);
+        let world = copy.world_mut();
+        world.register_saved::<Gate>().expect("registered");
+        world
+            .load_whole((1..).zip(latest.text.lines()), true)
+            .expect("the latest state");
+        let mover = world.query::<&Transform>().next().expect("a mover");
+        assert_eq!(mover.translation.x, (tick + 1) as f64);
+        assert_eq!(world.query::<&Owner>().next().expect("an owner").player, 7);
+        assert!(world.resource::<Gate>().is_some());
         let codes: Vec<String> = logged.codes.try_iter().collect();
         let parted = ["net.desync", "net.bad_state", "net.lost", "test.gate"];
         assert!(
@@ -3505,12 +3517,6 @@ mod tests {
         balls.next().expect("a ball").1.translation.as_vec3()
     }
 
-    /// Queues `walk` for the [`Arena`] `node` runs.
-    fn walk(node: &mut Node, walk: Walk) {
-        let queue = node.stack.commands_of(0).expect("the arena queues walks");
-        queue.push(&walk.to_value()).expect("the arena takes walks");
-    }
-
     /// An [`Arena`]'s ticks, each run again on a copy of the world (a SyncTest), leave the copy
     /// like the world.
     ///
@@ -3589,11 +3595,7 @@ mod tests {
             Node::driven(net, cx, Arena::new(&scratch.0, kept), clock.clone())
         };
         let mut server = node(&Net::Serve(crate::args::Listen::at("127.0.0.1:0")), 1);
-        let address = match server.stack.session_mut() {
-            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
-            _ => panic!("a server"),
-        };
-        let connect = Net::Connect(crate::args::Endpoint::Address(address));
+        let connect = server.connect();
         let mut clients = [node(&connect, 2), node(&connect, 3)];
         until(&mut server, &mut clients, |_, clients| {
             clients.iter().all(Node::joined)
@@ -3611,7 +3613,7 @@ mod tests {
                     let player = client.cx.player().expect("a player");
                     let x = if turn.is_multiple_of(2) { 2.0 } else { -2.0 };
                     let (x, z) = if player == 0 { (0.0, 3.0) } else { (x, 1.0) };
-                    walk(client, Walk { player, x, z });
+                    client.queue(Walk { player, x, z });
                 }
                 next = turn + 1;
             }
@@ -3619,14 +3621,11 @@ mod tests {
         });
         for client in &mut clients {
             let player = client.cx.player().expect("a player");
-            walk(
-                client,
-                Walk {
-                    player,
-                    x: 0.0,
-                    z: 0.0,
-                },
-            );
+            client.queue(Walk {
+                player,
+                x: 0.0,
+                z: 0.0,
+            });
         }
         until(&mut server, &mut clients, |server, _| {
             let mut foxes = server
@@ -3937,300 +3936,171 @@ mod tests {
         peers.end().expect("the server kept every player");
     }
 
-    /// A client reading a server state keeps log-vacant entity slots out of the free list so its
-    /// predicted spawns take the exact same slots as the server's without misprediction.
+    #[derive(Clone, Copy, Debug, Reflect)]
+    struct SpawnOne {
+        player: u8,
+        marker: u32,
+    }
+
+    struct Spawner;
+
+    impl crate::Layer for Spawner {
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(applying(Vec::new(), |world, _, commands| {
+                for SpawnOne { marker, .. } in commands.drain(..) {
+                    world.spawn((
+                        at(f64::from(marker), 0.0, 0.0),
+                        Score {
+                            points: [marker, 0],
+                        },
+                    ));
+                }
+            }))
+        }
+    }
+
+    /// Leaves the first three slots vacant for undo. The fourth entity changes the hash so a
+    /// client already playing must correct to the edited world.
+    fn keep_slots(server: &mut Node) -> crate::EntityId {
+        use crate::ecs::Operation::{Create, Delete};
+        use crate::edits::{Done, Edit};
+
+        let create = |components| Create {
+            entity: None,
+            parent: None,
+            components,
+        };
+        let empty = || create(Vec::new());
+        let keeper = create(vec![("Transform".into(), at(9.0, 0.0, 0.0).to_value())]);
+        let made = server
+            .cx
+            .apply_edit(Edit::Apply {
+                author: "editor".into(),
+                operations: vec![empty(), empty(), empty(), keeper],
+            })
+            .expect("created");
+        let Done::Applied(ids) = made else {
+            panic!("expected an apply")
+        };
+        let [a, b, c, keeper] = ids[..] else {
+            panic!("expected four entities")
+        };
+        let deleted = [a, b, c];
+        server
+            .cx
+            .apply_edit(Edit::Apply {
+                author: "editor".into(),
+                operations: deleted.map(|entity| Delete { entity }).into(),
+            })
+            .expect("deleted");
+        let world = server.cx.world();
+        for id in deleted {
+            assert!(world.keeps_id(id));
+            assert_eq!(world.entity(id), None);
+        }
+        assert_eq!(world.slots(), 4);
+        keeper
+    }
+
+    /// The command ran exactly once, past the three slots held for undo and the survivor.
+    fn spawned_on(node: &Node, marker: u32) -> Option<(Entity, crate::EntityId)> {
+        let world = node.cx.world();
+        let mut spawned = world.query::<(Entity, &Score)>();
+        let (entity, score) = spawned.next()?;
+        assert!(spawned.next().is_none(), "spawned twice");
+        assert_eq!(score.points, [marker, 0]);
+        assert_eq!(entity.slot(), 4);
+        assert_eq!(
+            world.get::<Transform>(entity),
+            Some(&at(f64::from(marker), 0.0, 0.0))
+        );
+        Some((entity, world.id(entity).expect("spawned")))
+    }
+
+    /// A server state received after joining preserves slots held for undo. The client's next
+    /// predicted spawn needs no correction.
     #[test]
     fn a_client_spawns_into_the_same_slots_as_a_server_with_log_vacant_slots() {
-        #[derive(Clone, Copy, Debug, Reflect)]
-        struct SpawnOne {
-            player: u8,
-            marker: u32,
-        }
-
-        struct Spawner;
-        impl crate::Layer for Spawner {
-            fn ticks(&mut self) -> Option<Ticks> {
-                Some(applying(
-                    Vec::new(),
-                    |world, _, commands: &mut Vec<SpawnOne>| {
-                        for SpawnOne { marker, .. } in commands.drain(..) {
-                            world.spawn((
-                                Transform {
-                                    translation: DVec3::new(f64::from(marker), 0.0, 0.0),
-                                    ..Transform::IDENTITY
-                                },
-                                Score {
-                                    points: [marker, 0],
-                                },
-                            ));
-                        }
-                    },
-                ))
-            }
-        }
-
         let _real_time = crate::testing::real_time();
         let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
         let mut server = Node::of(&serve, Context::seeded(1), Spawner);
-        let address = server.server().listening.expect("listening").to_string();
-        let connect = Net::Connect(crate::args::Endpoint::Address(address));
-        let mut clients = [Node::of(&connect, Context::seeded(2), Spawner)];
+        let mut clients = [Node::of(&server.connect(), Context::seeded(2), Spawner)];
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
 
-        // After join, create four entities (the fourth carrying a Transform so state hashes
-        // change) and delete the first three through `apply_edit` so the server holds three
-        // log-vacant slots.
-        let create = || crate::ecs::Operation::Create {
-            entity: None,
-            parent: None,
-            components: Vec::new(),
-        };
-        let keeper_op = crate::ecs::Operation::Create {
-            entity: None,
-            parent: None,
-            components: vec![(
-                "Transform".into(),
-                Transform {
-                    translation: DVec3::new(9.0, 0.0, 0.0),
-                    ..Transform::IDENTITY
-                }
-                .to_value(),
-            )],
-        };
-        let made = match server
-            .cx
-            .apply_edit(super::super::Edit::Apply {
-                author: "editor".to_owned(),
-                operations: vec![create(), create(), create(), keeper_op],
-            })
-            .expect("created")
-        {
-            super::super::Done::Applied(ids) => ids,
-            super::super::Done::Stepped(_) => panic!("an apply"),
-        };
-        let deletes = made[..3]
-            .iter()
-            .copied()
-            .map(|entity| crate::ecs::Operation::Delete { entity })
-            .collect();
-        server
-            .cx
-            .apply_edit(super::super::Edit::Apply {
-                author: "editor".to_owned(),
-                operations: deletes,
-            })
-            .expect("deleted");
-        assert!(
-            server.cx.world().keeps_ids(),
-            "server world holds log-vacant slots"
-        );
-
-        // Wait until the client corrects from a server state via `read_state`
-        // (`load_whole_keeping_vacant_within`) and mirrors the surviving keeper entity.
+        let keeper = keep_slots(&mut server);
         until(&mut server, &mut clients, |_, clients| {
-            clients[0]
-                .cx
-                .world()
-                .query::<&Transform>()
-                .any(|at| at.translation.x == 9.0)
-                && clients[0].client().corrected[0] > 0
+            clients[0].cx.world().entity(keeper).is_some() && clients[0].client().corrected[0] > 0
         });
-        let settled_after = server.stepper.ticks + 12;
-        until(&mut server, &mut clients, |server, clients| {
-            server.stepper.ticks >= settled_after && clients[0].client().settled(settled_after - 6)
-        });
-        let before_corrections = clients[0].client().corrected[0];
-
-        // Queue a spawn command on the client and let both server and client execute and settle it.
-        let queue = clients[0].stack.commands_of(0).expect("spawner commands");
-        queue
-            .push(
-                &SpawnOne {
-                    player: 0,
-                    marker: 42,
-                }
-                .to_value(),
-            )
-            .expect("queued");
-        let spawned_on = |node: &Node| -> Option<Entity> {
-            node.cx
-                .world()
-                .query::<(Entity, &Score)>()
-                .find(|(_, score)| score.points[0] == 42)
-                .map(|(entity, _)| entity)
+        let settle = |server: &mut Node, clients: &mut [Node]| {
+            let at = server.stepper.ticks + 12;
+            until(server, clients, |server, clients| {
+                server.stepper.ticks >= at && clients[0].client().settled(at - 6)
+            });
+            assert_eq!(clients[0].cx.world().hash(), server.cx.world().hash());
         };
-        until(&mut server, &mut clients, |server, clients| {
-            spawned_on(server).is_some() && spawned_on(&clients[0]).is_some()
+        settle(&mut server, &mut clients);
+        let before = clients[0].client().corrected[0];
+        clients[0].queue(SpawnOne {
+            player: 0,
+            marker: 42,
         });
-        let settle_at = server.stepper.ticks + 12;
         until(&mut server, &mut clients, |server, clients| {
-            server.stepper.ticks >= settle_at && clients[0].client().settled(settle_at - 6)
+            spawned_on(server, 42).is_some() && spawned_on(&clients[0], 42).is_some()
         });
-
-        let server_entity = spawned_on(&server).expect("server spawned");
-        let client_entity = spawned_on(&clients[0]).expect("client spawned");
-        assert!(
-            server_entity.slot() >= 4,
-            "expected spawn past the 3 log-vacant slots + keeper, got slot {}",
-            server_entity.slot()
-        );
-        assert_eq!(
-            client_entity, server_entity,
-            "client predicted spawn took a different slot than server"
-        );
+        settle(&mut server, &mut clients);
+        let spawned = spawned_on(&server, 42).expect("server spawned");
+        assert_eq!(spawned_on(&clients[0], 42), Some(spawned));
         assert_eq!(
             clients[0].client().corrected[0],
-            before_corrections,
-            "client mispredicted spawn slot and needed a server correction"
+            before,
+            "unexpected correction"
         );
     }
 
-    /// A client joining a server that already holds undo-vacant slots preserves those vacant slots
-    /// during its initial `snapshot::restore_keeping_vacant` so its very first predicted spawn
-    /// picks the exact same slot as the server even before the first server state tick arrives.
+    /// The initial snapshot preserves slots held for undo before the first server state arrives.
     #[test]
     fn a_client_keeps_undo_vacant_slots_on_initial_join_before_first_state() {
-        #[derive(Clone, Copy, Debug, Reflect)]
-        struct SpawnOne {
-            player: u8,
-            marker: u32,
-        }
-
-        struct Spawner;
-        impl crate::Layer for Spawner {
-            fn ticks(&mut self) -> Option<Ticks> {
-                Some(applying(
-                    Vec::new(),
-                    |world, _, commands: &mut Vec<SpawnOne>| {
-                        for SpawnOne { marker, .. } in commands.drain(..) {
-                            world.spawn((
-                                Transform {
-                                    translation: DVec3::new(f64::from(marker), 0.0, 0.0),
-                                    ..Transform::IDENTITY
-                                },
-                                Score {
-                                    points: [marker, 0],
-                                },
-                            ));
-                        }
-                    },
-                ))
-            }
-        }
-
         let _real_time = crate::testing::real_time();
         let clock = Clock::driven();
         let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
         let mut server = Node::driven(&serve, Context::seeded(1), Spawner, clock.clone());
         server.server().conditions = None;
-        let address = server.server().listening.expect("listening").to_string();
-
-        // Create four entities and delete the first three BEFORE the client connects so the
-        // server's initial joined world carries 3 log-vacant slots.
-        let create = || crate::ecs::Operation::Create {
-            entity: None,
-            parent: None,
-            components: Vec::new(),
-        };
-        let keeper_op = crate::ecs::Operation::Create {
-            entity: None,
-            parent: None,
-            components: vec![(
-                "Transform".into(),
-                Transform {
-                    translation: DVec3::new(9.0, 0.0, 0.0),
-                    ..Transform::IDENTITY
-                }
-                .to_value(),
-            )],
-        };
-        let made = match server
-            .cx
-            .apply_edit(super::super::Edit::Apply {
-                author: "editor".to_owned(),
-                operations: vec![create(), create(), create(), keeper_op],
-            })
-            .expect("created")
-        {
-            super::super::Done::Applied(ids) => ids,
-            super::super::Done::Stepped(_) => panic!("an apply"),
-        };
-        let deletes = made[..3]
-            .iter()
-            .copied()
-            .map(|entity| crate::ecs::Operation::Delete { entity })
-            .collect();
-        server
-            .cx
-            .apply_edit(super::super::Edit::Apply {
-                author: "editor".to_owned(),
-                operations: deletes,
-            })
-            .expect("deleted");
-        assert!(
-            server.cx.world().keeps_ids(),
-            "server world holds log-vacant slots before client joins"
+        let keeper = keep_slots(&mut server);
+        let mut client = Node::driven(
+            &server.connect(),
+            Context::seeded(2),
+            Spawner,
+            clock.clone(),
         );
-
-        // Connect and join without ticking the server so ZERO server states have been sent yet.
-        let connect = Net::Connect(crate::args::Endpoint::Address(address));
-        let mut client = Node::driven(&connect, Context::seeded(2), Spawner, clock.clone());
         client.client().conditions = None;
+
+        // Join without ticking the server, then run only the client's predicted tick.
         let start = Instant::now();
         while !client.joined() {
             assert!(start.elapsed() < Duration::from_secs(5), "never joined");
             clock.advance(Tick::DT);
-            if let Some(ticks) = server.stack.net_turn(&mut server.cx, server.stepper.ticks) {
-                server.stepper.jump_to(ticks);
-            }
-            if let Some(ticks) = client.stack.net_turn(&mut client.cx, client.stepper.ticks) {
-                client.stepper.jump_to(ticks);
-            }
+            server.net_turn();
+            client.net_turn();
             thread::sleep(Duration::from_millis(1));
         }
         server.last = clock.now();
         client.last = clock.now();
-        assert_eq!(
-            client.client().corrected[3],
-            0,
-            "must have taken 0 server states so far"
-        );
-
-        // Queue a spawn on the client right away and step 1 predicted client tick (still 0 states).
-        let queue = client.stack.commands_of(0).expect("spawner commands");
-        queue
-            .push(
-                &SpawnOne {
-                    player: 0,
-                    marker: 77,
-                }
-                .to_value(),
-            )
-            .expect("queued");
+        assert_eq!(client.client().corrected[3], 0);
+        let world = client.cx.world();
+        let survivor = world
+            .entity(keeper)
+            .expect("joined with the surviving entity");
+        assert_eq!(world.get::<Transform>(survivor), Some(&at(9.0, 0.0, 0.0)));
+        client.queue(SpawnOne {
+            player: 0,
+            marker: 77,
+        });
         clock.advance(Tick::DT);
         client.turn();
-        assert_eq!(
-            client.client().corrected[3],
-            0,
-            "still before any server state tick"
-        );
+        assert_eq!(client.client().corrected[3], 0, "before any server state");
+        let predicted = spawned_on(&client, 77).expect("client spawned immediately");
+        assert_eq!(spawned_on(&server, 77), None);
 
-        let spawned_on = |node: &Node| -> Option<Entity> {
-            node.cx
-                .world()
-                .query::<(Entity, &Score)>()
-                .find(|(_, score)| score.points[0] == 77)
-                .map(|(entity, _)| entity)
-        };
-        let predicted = spawned_on(&client).expect("client spawned immediately on tick 0");
-        assert!(
-            predicted.slot() >= 4,
-            "initial join must preserve the 3 log-vacant slots + keeper, got slot {}",
-            predicted.slot()
-        );
-
-        // Now run both server and client until the server executes and confirms the spawn:
-        // server must assign the exact same slot with zero corrections!
         let start = Instant::now();
         let mut spawned_at = None;
         while spawned_at.is_none_or(|tick| !client.client().settled(tick)) {
@@ -4238,21 +4108,14 @@ mod tests {
             clock.advance(Tick::DT);
             server.turn();
             client.turn();
-            if spawned_at.is_none() && spawned_on(&server).is_some() {
+            if spawned_at.is_none() && spawned_on(&server, 77).is_some() {
                 spawned_at = Some(server.stepper.ticks);
             }
             thread::sleep(Duration::from_millis(1));
         }
-        let server_entity = spawned_on(&server).expect("server spawned");
-        assert_eq!(
-            predicted, server_entity,
-            "client's first spawn before any state must match server's slot and generation"
-        );
-        assert_eq!(
-            spawned_on(&client),
-            Some(server_entity),
-            "client kept the exact predicted entity after server state settled"
-        );
+        assert_eq!(spawned_on(&server, 77), Some(predicted));
+        assert_eq!(spawned_on(&client, 77), Some(predicted));
+        assert_eq!(client.cx.world().hash(), server.cx.world().hash());
     }
 
     /// A client behind a server state with unapplied client commands catches up on both a short
@@ -4343,12 +4206,7 @@ mod tests {
                 );
                 clock.advance(Tick::DT);
                 server.turn();
-                if let Some(ticks) = clients[0]
-                    .stack
-                    .net_turn(&mut clients[0].cx, clients[0].stepper.ticks)
-                {
-                    clients[0].stepper.jump_to(ticks);
-                }
+                clients[0].net_turn();
                 thread::sleep(Duration::from_millis(1));
             }
             assert!(
@@ -4793,12 +4651,7 @@ mod tests {
                     }
                     server.last = clock.now();
                 }
-                if let Some(ticks) = clients[0]
-                    .stack
-                    .net_turn(&mut clients[0].cx, clients[0].stepper.ticks)
-                {
-                    clients[0].stepper.jump_to(ticks);
-                }
+                clients[0].net_turn();
                 thread::sleep(Duration::from_millis(1));
             }
             assert_eq!(clients[0].score()[0], 1, "rollback applied server block");

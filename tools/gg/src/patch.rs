@@ -4079,6 +4079,69 @@ fn run() { step(1); }"#;
         }
     }
 
+    /// A running game with a single source file watched for edits.
+    fn watched(name: &str, text: &str) -> (PathBuf, PathBuf, Patches) {
+        let root = std::env::temp_dir().join(format!("gg-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let main = root.join("game/src/main.rs");
+        writer(&root)("game/src/main.rs", text);
+        let sources = Sources {
+            modules: root.join("game/src"),
+            game: root.join("game"),
+            tests: root.join("game/tests"),
+            dirs: Vec::new(),
+            files: Vec::new(),
+            lock: root.join("Cargo.lock"),
+            target: root.join("target"),
+            scripts: Vec::new(),
+        };
+        let patches = cargo_patches(&root, sources);
+        (root, main, patches)
+    }
+
+    fn session(hot: bool) -> Session {
+        Session {
+            app: "Game".to_owned(),
+            pid: 7,
+            address: "127.0.0.1:4000".parse().expect("an address"),
+            token: "t".to_owned(),
+            log: None,
+            engine: "0.1.0 debug".to_owned(),
+            aslr_reference: 26064,
+            player: None,
+            project: None,
+            protocol: Some(gg_api::PROTOCOL),
+            hot,
+            cold: None,
+        }
+    }
+
+    fn patch_job(
+        main: &Path,
+        restart: Option<Restarting>,
+        work: impl FnOnce() -> (Option<u32>, Outcome) + Send + 'static,
+    ) -> Job {
+        Job::Patch {
+            pids: vec![7],
+            files: vec![main.to_owned()],
+            hashes: Hashes::new(),
+            unreadable: None,
+            prints: None,
+            ran: Ran::new(),
+            restart: restart.map(Box::new),
+            thread: thread::spawn(move || Patching {
+                libs: Vec::new(),
+                built: Duration::ZERO,
+                outcomes: vec![work()],
+            }),
+        }
+    }
+
+    fn warning(code: &str, message: &str) -> Box<RawValue> {
+        let line = json!({"level": "WARN", "code": code, "message": message});
+        RawValue::from_string(line.to_string()).expect("a warning")
+    }
+
     /// A full set of libraries costs the next edit a rebuild. Both peers keep their libraries
     /// through a failed rebuild and release them together when the new processes start.
     #[test]
@@ -4254,21 +4317,7 @@ fn run() { step(1); }"#;
     /// before a `gg wait`, so the wait can't take that turn's own start.
     #[test]
     fn a_turn_looked_at_the_sources_as_they_were_last_all_scanned() {
-        let root = std::env::temp_dir().join(format!("gg-scanned-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("game/src")).expect("a directory");
-        fs::write(root.join("game/src/main.rs"), "fn main() {}\n").expect("written");
-        let sources = Sources {
-            modules: root.join("game/src"),
-            game: root.join("game"),
-            tests: root.join("game/tests"),
-            dirs: Vec::new(),
-            files: Vec::new(),
-            lock: root.join("Cargo.lock"),
-            target: root.join("target"),
-            scripts: Vec::new(),
-        };
-        let mut patches = cargo_patches(&root, sources);
+        let (root, _, mut patches) = watched("scanned", "fn main() {}\n");
         let start = Instant::now();
         let mut scanned = |after: Duration, turn: u64| {
             patches.tend(&[], start + after);
@@ -4291,22 +4340,7 @@ fn run() { step(1); }"#;
     /// restart once, taking as long as the slower peer's restart took.
     #[test]
     fn peers_restarted_in_place_take_their_own_snapshots_and_maps() {
-        let root = std::env::temp_dir().join(format!("gg-peers-restarted-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("game/src")).expect("a directory");
-        let main = root.join("game/src/main.rs");
-        fs::write(&main, "fn main() {}\n").expect("written");
-        let sources = Sources {
-            modules: root.join("game/src"),
-            game: root.join("game"),
-            tests: root.join("game/tests"),
-            dirs: Vec::new(),
-            files: Vec::new(),
-            lock: root.join("Cargo.lock"),
-            target: root.join("target"),
-            scripts: Vec::new(),
-        };
-        let mut patches = cargo_patches(&root, sources);
+        let (root, main, mut patches) = watched("peers-restarted", "fn main() {}\n");
         patches.processes = vec![7, 8];
         let snapshots = [root.join("host.snapshot"), root.join("joiner.snapshot")];
         patches.restart_into(snapshots.to_vec());
@@ -4335,7 +4369,11 @@ fn run() { step(1); }"#;
                 ticks: 40,
                 restarted: Some(stages),
             };
-            let outcome = Outcome::Applied(patched, Duration::from_millis(ms), Vec::new());
+            let mut warnings = vec![warning("snapshot.changed", "lives added")];
+            if pid == 8 {
+                warnings.push(warning("snapshot.changed", "speed added"));
+            }
+            let outcome = Outcome::Applied(patched, Duration::from_millis(ms), warnings);
             let restarted = Restarted {
                 pid: Some(pid),
                 current: true,
@@ -4361,11 +4399,22 @@ fn run() { step(1); }"#;
             ]
         );
         assert!(patches.taken().is_empty(), "taken once");
-        let restarts = patches.reloads.iter();
-        let restarts: Vec<&Value> =
-            (restarts.filter(|outcome| outcome["event"] == "restarted")).collect();
-        assert_eq!(restarts.len(), 1, "{restarts:?}");
-        assert_eq!(restarts[0]["restart_ms"], 300);
+        let [restart] = patches.reloads.as_slice() else {
+            panic!("expected one restart, got {:?}", patches.reloads);
+        };
+        assert_eq!(patches.reload.as_ref(), Some(restart));
+        assert_eq!(restart["event"], "restarted");
+        assert_eq!(restart["files"], json!([main]));
+        assert_eq!(restart["why"], "a field added");
+        assert_eq!(restart["build_ms"], 500);
+        assert_eq!(restart["restart_ms"], 300);
+        assert_eq!(
+            restart["warnings"],
+            json!([
+                {"code": "snapshot.changed", "message": "lives added"},
+                {"code": "snapshot.changed", "message": "speed added"},
+            ])
+        );
         let mapped: Vec<(u32, u64)> = (patches.restarts.iter())
             .map(|(pid, restart)| (*pid, restart.loaded()))
             .collect();
@@ -4380,134 +4429,106 @@ fn run() { step(1); }"#;
     /// rebuilding. The run says why it waits, and looks again once no process is minimized.
     #[test]
     fn a_restart_refused_while_minimized_waits_for_the_window() {
-        let root = std::env::temp_dir().join(format!("gg-held-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("game/src")).expect("a directory");
-        let main = root.join("game/src/main.rs");
-        fs::write(&main, "fn main() {}\n").expect("written");
-        let sources = Sources {
-            modules: root.join("game/src"),
-            game: root.join("game"),
-            tests: root.join("game/tests"),
-            dirs: Vec::new(),
-            files: Vec::new(),
-            lock: root.join("Cargo.lock"),
-            target: root.join("target"),
-            scripts: Vec::new(),
-        };
-        let mut patches = cargo_patches(&root, sources);
-        let restart = Restarting {
-            file: main.clone(),
-            why: "a field added".to_owned(),
-            layout: patches.baseline.clone(),
-            since: SystemTime::now(),
-        };
-        let files = [main.clone()];
-        let restarted = Restarted {
-            pid: Some(7),
-            current: true,
-            prints: None,
-            restart: &restart,
-            files: &files,
-            lib: None,
-            built: Duration::from_millis(500),
-            to: Vec::new(),
-        };
-        let mut told = None;
-        patches.restarted(Outcome::Held, restarted, &mut told);
-        let session = Session {
-            app: "Game".to_owned(),
-            pid: 7,
-            address: "127.0.0.1:4000".parse().expect("an address"),
-            token: "t".to_owned(),
-            log: None,
-            engine: "0.1.0 debug".to_owned(),
-            aslr_reference: 26064,
-            player: None,
-            project: None,
-            protocol: Some(gg_api::PROTOCOL),
-            hot: true,
-            cold: None,
-        };
-        let game = |waiting| Process {
-            pid: 7,
-            session: Some(&session),
-            waiting,
-        };
-        let state = patches.state(&[game(Some(MINIMIZED))]);
-        assert_eq!(
-            (state.phase, state.why.as_deref(), state.current),
-            ("changed", Some(HELD), Some(false))
-        );
-        assert!(patches.job.is_none(), "no rebuild");
-        assert!(patches.reloads.is_empty(), "not a failure");
-        let later = || Instant::now() + QUIET;
-        patches.tend(&[game(Some(MINIMIZED))], later());
-        assert!(patches.held, "held while minimized");
-        patches.tend(&[game(None)], later());
-        let _ = fs::remove_dir_all(&root);
-        assert!(!patches.held && !patches.fresh, "looked again");
-        assert_eq!(patches.state(&[game(None)]).phase, "running");
+        for edited in [false, true] {
+            let (root, main, mut patches) = watched("held", "fn main() {}\n");
+            // The refused edit has already been seen. Only resuming the window can trigger a new look.
+            if edited {
+                writer(&root)("game/src/main.rs", "struct Field;\nfn main() {}\n");
+                patches.seen = Arc::new(patches.sources.scan(None));
+                patches.remember();
+            }
+            let restart = Restarting {
+                file: main.clone(),
+                why: "a field added".to_owned(),
+                layout: patches.baseline.clone(),
+                since: SystemTime::now(),
+            };
+            patches.job = Some(patch_job(&main, Some(restart), || (Some(7), Outcome::Held)));
+            assert!(!patches.land(&[]));
+            let session = session(true);
+            let game = |waiting| Process {
+                pid: 7,
+                session: Some(&session),
+                waiting,
+            };
+            let now = Instant::now();
+            for (turn, waiting) in [MINIMIZED, "dialog", "breakpoint", "menu"]
+                .into_iter()
+                .enumerate()
+            {
+                let games = [game(Some(waiting))];
+                patches.tend(&games, now + QUIET * (turn as u32 + 1));
+                let state = patches.state(&games);
+                assert_eq!(
+                    (state.phase, state.why.as_deref(), state.current),
+                    ("changed", Some(HELD), Some(false)),
+                    "{waiting}"
+                );
+                assert!(!state.held && state.error.is_none() && state.reloads.is_empty());
+                assert!(
+                    patches.job.is_none(),
+                    "no rebuild while waiting for {waiting}"
+                );
+            }
+            patches.tend(&[game(None)], now + QUIET * 5);
+            let state = patches.state(&[game(None)]);
+            if edited {
+                assert_eq!((state.phase, state.current), ("rebuilding", Some(false)));
+                assert!(state.why.expect("a rebuild").contains(UNPATCHED));
+            } else {
+                assert_eq!(
+                    (state.phase, state.current, state.why),
+                    ("running", Some(true), None)
+                );
+            }
+            patches.finish();
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 
     /// While `gg hold` holds the edits, a save is seen but not looked at: no patch, restart or
     /// rebuild starts, and the phase says why. Once released, the run looks at every save at once.
     #[test]
     fn a_hold_keeps_saves_from_the_game_until_released() {
-        let root = std::env::temp_dir().join(format!("gg-holding-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("game/src")).expect("a directory");
-        let main = root.join("game/src/main.rs");
-        fs::write(&main, "fn main() {}\n").expect("written");
-        let sources = Sources {
-            modules: root.join("game/src"),
-            game: root.join("game"),
-            tests: root.join("game/tests"),
-            dirs: Vec::new(),
-            files: Vec::new(),
-            lock: root.join("Cargo.lock"),
-            target: root.join("target"),
-            scripts: Vec::new(),
-        };
-        let mut patches = cargo_patches(&root, sources);
-        let session = Session {
-            app: "Game".to_owned(),
-            pid: 7,
-            address: "127.0.0.1:4000".parse().expect("an address"),
-            token: "t".to_owned(),
-            log: None,
-            engine: "0.1.0 debug".to_owned(),
-            aslr_reference: 26064,
-            player: None,
-            project: None,
-            protocol: Some(gg_api::PROTOCOL),
-            hot: true,
-            cold: None,
-        };
+        let (root, main, mut patches) = watched("holding", "fn main() {}\n");
+        let session = session(true);
         let serving = [Process {
             pid: 7,
             session: Some(&session),
             waiting: None,
         }];
-        let later = || Instant::now() + QUIET;
+        let start = Instant::now();
         patches.hold_edits(true);
-        patches.tend(&serving, later());
-        fs::write(&main, "fn main() { let _held = 1; }\n").expect("written");
-        fs::write(root.join("game/src/more.rs"), "pub fn more() {}\n").expect("written");
-        patches.tend(&serving, later());
-        patches.tend(&serving, Instant::now() + QUIET * 2);
-        assert!(patches.job.is_none(), "nothing builds while held");
-        assert!(patches.seen != patches.looked, "the saves are seen");
+        patches.tend(&serving, start);
+        let before = patches.looked.clone();
+        let write = writer(&root);
+        let more = root.join("game/src/more.rs");
+        write(
+            "game/src/main.rs",
+            "mod more;\nfn main() { more::more(); }\n",
+        );
+        patches.tend(&serving, start + QUIET);
+        write("game/src/more.rs", "pub fn more() {}\n");
+        patches.tend(&serving, start + QUIET * 2);
+        patches.tend(&serving, start + QUIET * 3);
+        assert_eq!(patches.looked, before, "neither save was acted on");
+        assert_ne!(patches.seen[&main], before[&main]);
+        let newest = patches.seen[&more].expect("saw the new module").0;
         let state = patches.state(&serving);
         assert_eq!(
-            (state.phase, state.why.as_deref(), state.held),
-            ("held", Some(HOLDING), true)
+            (state.phase, state.why.as_deref(), state.held, state.current),
+            ("held", Some(HOLDING), true, Some(false))
         );
         patches.hold_edits(false);
-        // Quiet since the last save.
-        patches.tend(&serving, Instant::now() + QUIET * 3);
+        assert_eq!(patches.state(&serving).phase, "changed");
+        patches.tend(&serving, start + QUIET * 4);
+        let state = patches.state(&serving);
+        assert_eq!(
+            (state.phase, state.held, state.current),
+            ("rebuilding", false, Some(false))
+        );
         assert_eq!(patches.seen, patches.looked, "looked at both saves at once");
-        assert!(!patches.state(&serving).held);
+        assert_eq!(patches.saved, Some(newest));
         patches.finish();
         let _ = fs::remove_dir_all(&root);
     }
@@ -4518,22 +4539,7 @@ fn run() { step(1); }"#;
     /// gets none.
     #[test]
     fn a_rebuilds_saved_ms_counts_to_when_its_game_serves() {
-        let root = std::env::temp_dir().join(format!("gg-rebuilt-saved-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("game/src")).expect("a directory");
-        let main = root.join("game/src/main.rs");
-        fs::write(&main, "fn main() {}\n").expect("written");
-        let sources = Sources {
-            modules: root.join("game/src"),
-            game: root.join("game"),
-            tests: root.join("game/tests"),
-            dirs: Vec::new(),
-            files: Vec::new(),
-            lock: root.join("Cargo.lock"),
-            target: root.join("target"),
-            scripts: Vec::new(),
-        };
-        let mut patches = cargo_patches(&root, sources);
+        let (root, main, mut patches) = watched("rebuilt-saved", "fn main() {}\n");
         let ago = Duration::from_millis(2500);
         let saved = SystemTime::now() - ago;
         Arc::make_mut(&mut patches.looked).insert(main.clone(), Some((saved, Check::Length(1))));
@@ -4544,16 +4550,19 @@ fn run() { step(1); }"#;
         assert_eq!(patches.saved, Some(saved));
         patches.finish();
         let _ = fs::remove_dir_all(&root);
+        patches.outcome(json!({"event": "rebuilt", "build_ms": 5, "saved_ms": 55}));
         patches.outcome(json!({"event": "rebuilt", "why": "a manifest changed", "build_ms": 9}));
         patches.reload = patches.reloads.last().cloned();
-        patches.saved = Some(saved);
+        patches.outcome(json!({"event": "tests_fixed"}));
         patches.served();
-        let ms = patches.reloads[0]["saved_ms"].as_u64();
-        assert!(ms.is_some_and(|ms| (2500..12_500).contains(&ms)), "{ms:?}");
-        assert_eq!(
-            patches.reload.as_ref().map(|reload| &reload["saved_ms"]),
-            Some(&json!(ms))
-        );
+        assert_eq!(patches.reloads[0]["saved_ms"], 55);
+        assert!(patches.reloads[2].get("saved_ms").is_none());
+        let ms = patches.reloads[1]["saved_ms"]
+            .as_u64()
+            .expect("save to serving");
+        let elapsed = saved.elapsed().expect("a past save").as_millis();
+        assert!((2500..=elapsed).contains(&u128::from(ms)), "{ms}");
+        assert_eq!(patches.reload.as_ref(), Some(&patches.reloads[1]));
         assert_eq!(patches.saved, None);
         // An asked rebuild is for no save.
         patches.saved = Some(saved);
@@ -4571,36 +4580,9 @@ fn run() { step(1); }"#;
     /// - Built with cargo, rebuilding at an edit a patch would carry.
     #[test]
     fn a_runs_state_tells_a_change_and_a_failure_from_current_code() {
-        let root = std::env::temp_dir().join(format!("gg-state-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("game/src")).expect("a directory");
-        let main = root.join("game/src/main.rs");
-        fs::write(&main, "fn main() {}\n\nfn run() {\n    step(1);\n}\n").expect("written");
-        let sources = Sources {
-            modules: root.join("game/src"),
-            game: root.join("game"),
-            tests: root.join("game/tests"),
-            dirs: Vec::new(),
-            files: Vec::new(),
-            lock: root.join("Cargo.lock"),
-            target: root.join("target"),
-            scripts: Vec::new(),
-        };
-        let mut patches = cargo_patches(&root, sources);
-        let session = Session {
-            app: "Game".to_owned(),
-            pid: 7,
-            address: "127.0.0.1:4000".parse().expect("an address"),
-            token: "t".to_owned(),
-            log: None,
-            engine: "0.1.0 debug".to_owned(),
-            aslr_reference: 26064,
-            player: None,
-            project: None,
-            protocol: Some(gg_api::PROTOCOL),
-            hot: false,
-            cold: None,
-        };
+        let (root, main, mut patches) =
+            watched("state", "fn main() {}\n\nfn run() {\n    step(1);\n}\n");
+        let session = session(false);
         let serving = [Process {
             pid: 7,
             session: Some(&session),
@@ -4649,42 +4631,35 @@ fn run() { step(1); }"#;
             state.phase == "rebuilding" && why.contains(UNPATCHED),
             "{why}"
         );
-        while !patches.job.as_ref().is_some_and(Job::done) {
-            thread::sleep(Duration::from_millis(10));
-        }
         assert!(!patches.land(&[]));
         assert_eq!(told(&patches, &serving), ("running", Some(false), true));
-        // An unanswered patch isn't a build failure: the run looks again at once. A patch that
-        // failed to build is a failure.
-        for (code, failed) in [(gg_api::codes::API_CLOSED, false), (codes::GG_BUILD, true)] {
+        // An unanswered patch may have run. Retry every edit. A compile error leaves the
+        // previous code running and the error visible.
+        let ran = Ran::from([(main.clone(), (1, "fn run() {}".to_owned()))]);
+        for code in [
+            gg_api::codes::API_CLOSED,
+            gg_api::codes::API_TIMEOUT,
+            codes::GG_BUILD,
+        ] {
             patches.failed = None;
             let outcome = Outcome::Failed(Failure::new(code, "it went"));
-            patches.job = Some(Job::Patch {
-                pids: vec![7],
-                files: vec![main.clone()],
-                hashes: Hashes::new(),
-                unreadable: None,
-                prints: None,
-                ran: Ran::new(),
-                restart: None,
-                thread: thread::spawn(move || Patching {
-                    libs: Vec::new(),
-                    built: Duration::ZERO,
-                    outcomes: vec![(Some(7), outcome)],
-                }),
-            });
-            while !patches.job.as_ref().is_some_and(Job::done) {
-                thread::sleep(Duration::from_millis(10));
-            }
+            patches.job = Some(patch_job(&main, None, move || (Some(7), outcome)));
             patches.applied = patches.baseline.modules.clone();
+            patches.ran.clone_from(&ran);
             patches.fresh = false;
-            assert!(!patches.land(&serving));
-            assert_eq!(patches.failed.is_some(), failed, "{code}");
-            assert_eq!(
-                patches.fresh && patches.applied.is_empty(),
-                !failed,
-                "{code}"
-            );
+            assert!(!patches.land(&[]));
+            if code == codes::GG_BUILD {
+                assert_eq!(told(&patches, &serving), ("running", Some(false), true));
+                assert_eq!(patches.applied, patches.baseline.modules);
+                assert_eq!(patches.ran, ran);
+            } else {
+                assert_eq!(told(&patches, &serving), ("changed", Some(false), false));
+                assert!(patches.failed.is_none());
+                assert!(
+                    patches.applied.is_empty() && patches.ran.is_empty(),
+                    "{code}"
+                );
+            }
         }
         // Failures are outcomes too, listed in order.
         let events: Vec<_> = patches
@@ -4697,9 +4672,7 @@ fn run() { step(1); }"#;
         // the newest: the one that started that game.
         patches.outcome(json!({"event": "rebuilt", "build_ms": 5}));
         patches.outcome(json!({"event": "rebuilt", "build_ms": 6}));
-        let line = json!({"level": "WARN", "code": "snapshot.changed", "message": "lives added"});
-        let line = serde_json::value::RawValue::from_string(line.to_string()).expect("a line");
-        patches.warned(&[(1, vec![line])]);
+        patches.warned(&[(1, vec![warning("snapshot.changed", "lives added")])]);
         let kept: Vec<_> = patches
             .reloads
             .iter()
@@ -4714,23 +4687,10 @@ fn run() { step(1); }"#;
         // A rebuild `gg rebuild` asks for waits for the job under way. The asks made meanwhile
         // become one, afresh if one was. The rebuild answers how it went: here, a failure.
         let (go, going) = std::sync::mpsc::channel::<()>();
-        patches.job = Some(Job::Patch {
-            pids: vec![7],
-            files: vec![main.clone()],
-            hashes: Hashes::new(),
-            unreadable: None,
-            prints: None,
-            ran: Ran::new(),
-            restart: None,
-            thread: thread::spawn(move || {
-                let _ = going.recv();
-                Patching {
-                    libs: Vec::new(),
-                    built: Duration::ZERO,
-                    outcomes: vec![(Some(7), Outcome::Superseded)],
-                }
-            }),
-        });
+        patches.job = Some(patch_job(&main, None, move || {
+            going.recv().expect("released");
+            (Some(7), Outcome::Superseded)
+        }));
         patches.ask(Asked {
             at: 5,
             fresh: false,
@@ -4745,9 +4705,6 @@ fn run() { step(1); }"#;
         assert!(!patches.tend(&serving, quiet()));
         assert_eq!(patches.state(&serving).phase, "patching");
         go.send(()).expect("sent");
-        while !patches.job.as_ref().is_some_and(Job::done) {
-            thread::sleep(Duration::from_millis(10));
-        }
         // Only the worker saw the other edit. The original save still needs to be applied.
         assert!(!patches.land(&serving));
         assert_eq!(patches.seen, patches.looked);
@@ -4759,8 +4716,9 @@ fn run() { step(1); }"#;
             ("rebuilding", Some(ASKED_FRESH))
         );
         assert_eq!(patches.answered(), None);
-        while !patches.job.as_ref().is_some_and(Job::done) {
-            thread::sleep(Duration::from_millis(10));
+        let job = patches.job.as_ref().expect("asked rebuild");
+        while !job.done() {
+            thread::sleep(Duration::from_millis(1));
         }
         assert!(!patches.tend(&serving, quiet()));
         let answered = patches.answered();
@@ -4781,21 +4739,11 @@ fn run() { step(1); }"#;
     fn a_change_patches_a_game_that_serves_and_rebuilds_one_that_waits_or_cant_take_patches() {
         let module = |hash| Hashes::from([(PathBuf::from("game/src/main.rs"), hash)]);
         let (built, edited) = (module(1), module(2));
-        let session = |aslr_reference| Session {
-            app: "Sandbox".to_owned(),
-            pid: 7,
-            address: "127.0.0.1:4000".parse().expect("an address"),
-            token: "t".to_owned(),
-            log: None,
-            engine: "0.1.0 debug".to_owned(),
-            aslr_reference,
-            player: None,
-            project: None,
-            protocol: Some(gg_api::PROTOCOL),
-            hot: false,
-            cold: None,
+        let patchable = session(false);
+        let unpatchable = Session {
+            aslr_reference: 0,
+            ..session(false)
         };
-        let (patchable, unpatchable) = (session(26064), session(0));
         let serving = |session| {
             vec![Process {
                 pid: 7,
@@ -4877,10 +4825,7 @@ fn run() { step(1); }"#;
             let (field, why) = (field.clone(), why.clone());
             Diff::Restart(field, why, edited.clone(), None, None, Texts::new())
         };
-        let hot = Session {
-            hot: true,
-            ..session(26064)
-        };
+        let hot = session(true);
         let acted = act(restart(), &serving(&hot), &built, false, true);
         let restarts = Act::Restart(
             field.clone(),
@@ -4905,7 +4850,7 @@ fn run() { step(1); }"#;
                 gg_api::codes::API_RESTART,
                 "the game can't restart in place: its peers roll back",
             )),
-            ..session(26064)
+            ..session(false)
         };
         let rolling = [
             both[0],
@@ -4944,136 +4889,71 @@ fn run() { step(1); }"#;
     /// `patch_failed` / `restart_failed`.
     #[test]
     fn patch_refusal_triggers_rebuild_while_rustc_error_stays_patch_failed() {
-        let root = std::env::temp_dir().join(format!("gg-patch-refusal-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("game/src")).expect("a directory");
-        let main = root.join("game/src/main.rs");
-        fs::write(&main, "fn main() {}\n").expect("written");
-        let sources = Sources {
-            modules: root.join("game/src"),
-            game: root.join("game"),
-            tests: root.join("game/tests"),
-            dirs: Vec::new(),
-            files: Vec::new(),
-            lock: root.join("Cargo.lock"),
-            target: root.join("target"),
-            scripts: Vec::new(),
-        };
-        let mut patches = cargo_patches(&root, sources);
-        let session = Session {
-            app: "Game".to_owned(),
-            pid: 7,
-            address: "127.0.0.1:4000".parse().expect("an address"),
-            token: "t".to_owned(),
-            log: None,
-            engine: "0.1.0 debug".to_owned(),
-            aslr_reference: 26064,
-            player: None,
-            project: None,
-            protocol: Some(gg_api::PROTOCOL),
-            hot: true,
-            cold: None,
-        };
+        let (root, main, mut patches) = watched("patch-refusal", "fn main() {}\n");
+        let session = session(true);
         let serving = [Process {
             pid: 7,
             session: Some(&session),
             waiting: None,
         }];
-        let land_patch = |patches: &mut Patches, outcome: Outcome, restart: Option<Restarting>| {
-            patches.job = Some(Job::Patch {
-                pids: vec![7],
-                files: vec![main.clone()],
-                hashes: Hashes::new(),
-                unreadable: None,
-                prints: None,
-                ran: Ran::new(),
-                restart: restart.map(Box::new),
-                thread: thread::spawn(move || Patching {
-                    libs: Vec::new(),
-                    built: Duration::ZERO,
-                    outcomes: vec![(None, outcome)],
-                }),
-            });
-            while !patches.job.as_ref().is_some_and(Job::done) {
-                thread::sleep(Duration::from_millis(10));
-            }
-            assert!(!patches.land(&serving));
-        };
+        for (restart, refusal, event, message) in [
+            (
+                false,
+                "patch references TLS symbol",
+                "patch_failed",
+                "error[E0308]",
+            ),
+            (true, "stub refused", "restart_failed", "error[E0425]"),
+        ] {
+            let layout = patches.baseline.clone();
+            let restarting = || {
+                restart.then(|| Restarting {
+                    file: main.clone(),
+                    why: "a type changed".to_owned(),
+                    layout: layout.clone(),
+                    since: SystemTime::now(),
+                })
+            };
 
-        // 1. Plain patch `NeedsRebuild` -> starts rebuild, not `patch_failed`.
-        land_patch(
-            &mut patches,
-            Outcome::NeedsRebuild("patch references TLS symbol".to_owned()),
-            None,
-        );
-        let state = patches.state(&serving);
-        assert_eq!(state.phase, "rebuilding");
-        assert!(
-            state
-                .why
-                .as_deref()
-                .is_some_and(|why| why.contains("patch references TLS symbol")),
-            "{:?}",
-            state.why
-        );
-        assert!(patches.failed.is_none());
-        assert!(patches.reloads.is_empty());
-        patches.finish();
+            // A refusal starts a rebuild without adding a failure to the run's history.
+            let before = patches.reloads.clone();
+            patches.failed = None;
+            patches.job = Some(patch_job(&main, restarting(), move || {
+                (None, Outcome::NeedsRebuild(refusal.to_owned()))
+            }));
+            assert!(!patches.land(&[]));
+            let state = patches.state(&serving);
+            assert_eq!((state.phase, state.current), ("rebuilding", Some(false)));
+            let why = state.why.expect("rebuild reason");
+            assert!(
+                why.contains(refusal) && why.contains(main.to_string_lossy().as_ref()),
+                "{why}"
+            );
+            assert!(state.error.is_none());
+            assert_eq!(state.reloads, before);
+            patches.finish();
 
-        // 2. Plain patch rustc compile failure -> `patch_failed`, no rebuild started.
-        patches.failed = None;
-        land_patch(
-            &mut patches,
-            Outcome::Failed(Failure::new(codes::GG_BUILD, "error[E0308]")),
-            None,
-        );
-        assert!(patches.job.is_none(), "no rebuild started on compile error");
-        assert!(patches.failed.is_some());
-        assert_eq!(
-            patches.reloads.last().map(|event| &event["event"]),
-            Some(&json!("patch_failed"))
-        );
-
-        // 3. Restart-in-place `NeedsRebuild` -> starts rebuild.
-        patches.failed = None;
-        let baseline = patches.baseline.clone();
-        let restarting = || Restarting {
-            file: main.clone(),
-            why: "a type changed".to_owned(),
-            layout: baseline.clone(),
-            since: SystemTime::now(),
-        };
-        land_patch(
-            &mut patches,
-            Outcome::NeedsRebuild("stub refused".to_owned()),
-            Some(restarting()),
-        );
-        let state = patches.state(&serving);
-        assert_eq!(state.phase, "rebuilding");
-        assert!(
-            state
-                .why
-                .as_deref()
-                .is_some_and(|why| why.contains("stub refused")),
-            "{:?}",
-            state.why
-        );
-        assert!(patches.failed.is_none());
-        patches.finish();
-
-        // 4. Restart-in-place rustc compile failure -> `restart_failed`, no rebuild started.
-        patches.failed = None;
-        land_patch(
-            &mut patches,
-            Outcome::Failed(Failure::new(codes::GG_BUILD, "error[E0425]")),
-            Some(restarting()),
-        );
-        assert!(patches.job.is_none(), "no rebuild started on compile error");
-        assert!(patches.failed.is_some());
-        assert_eq!(
-            patches.reloads.last().map(|event| &event["event"]),
-            Some(&json!("restart_failed"))
-        );
+            // A compiler diagnostic is reported on the failed edit without starting a rebuild.
+            let failure = Failure::new(codes::GG_BUILD, message);
+            let outcome = Outcome::Failed(failure.clone());
+            patches.job = Some(patch_job(&main, restarting(), move || (None, outcome)));
+            assert!(!patches.land(&[]));
+            let state = patches.state(&serving);
+            assert_eq!((state.phase, state.current), ("running", Some(false)));
+            assert_eq!(state.error, Some(failure));
+            assert_eq!(state.reloads.len(), before.len() + 1);
+            let last = state.reloads.last().expect("reported failure");
+            assert_eq!(last["event"], event);
+            assert_eq!(last["files"], json!([main]));
+            assert_eq!(
+                last["error"],
+                json!({"code": codes::GG_BUILD.as_str(), "message": message})
+            );
+            assert_eq!(
+                last.get("why").and_then(Value::as_str),
+                restart.then_some("a type changed")
+            );
+        }
 
         let _ = fs::remove_dir_all(&root);
     }
