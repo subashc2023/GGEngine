@@ -164,6 +164,24 @@ mod tests {
         assert_eq!(entries(&mut other), ["play"]);
     }
 
+    /// A game of levels that names its first offers Play beside the list, and New game once there's
+    /// one to continue.
+    #[test]
+    fn a_game_of_levels_with_a_start_offers_play_too() {
+        let menus = || {
+            let start = with_levels().start("scenes/forest.ron");
+            start.continues()
+        };
+        let mut bench = Bench::at_menu("progress-campaign", menus());
+        assert_eq!(entries(&mut bench), ["play", "levels"]);
+        bench.press(Key::Enter);
+        bench.seconds(2.0);
+        assert_eq!(bench.stage(), Stage::Play);
+        assert_eq!(bench.cx.world().scene(), Some("scenes/forest.ron"));
+        let mut next = bench.next_run(menus());
+        assert_eq!(entries(&mut next), ["continue", "new game", "levels"]);
+    }
+
     /// A new game asks before it takes Continue's place, and staying leaves that as it was. Without
     /// anything to lose, it asks nothing.
     #[test]

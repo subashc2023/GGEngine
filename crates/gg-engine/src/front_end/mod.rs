@@ -425,6 +425,9 @@ impl FrontEnd {
     }
 
     /// Has Play open `scene`, in place of the run's start scene.
+    ///
+    /// A game that lists [`levels`](Self::levels) has Play only with this, because its menu
+    /// otherwise opens on the list.
     pub fn start(mut self, scene: impl Into<String>) -> Self {
         self.start = Some(scene.into());
         self

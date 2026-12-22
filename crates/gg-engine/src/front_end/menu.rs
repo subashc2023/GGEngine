@@ -38,9 +38,11 @@ impl Screen for Menu {
         let levels = !here.shared.levels.is_empty();
         let continues = continued(here).is_some();
         let play = if continues { "New game" } else { "Play" };
+        // A list of levels alone is a gallery, which the player picks from.
+        let plays = !levels || game.start.is_some();
         let entries = [
             ("continue", "Continue", continues),
-            ("play", play, !levels),
+            ("play", play, plays),
             ("levels", &game.called[1], levels),
             ("settings", "Settings", true),
             ("credits", "Credits", !game.credits.is_empty()),
