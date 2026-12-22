@@ -301,9 +301,10 @@ const TOOLS: &[Tool] = &[
         description: "Makes art, with no game; `action` picks what. `run` runs Python (`file` or \
                       `code`) in a headless Blender, a worker, with `bpy`, the engine's modeling \
                       library `gg` and `args`, and answers what it sets `result` to; `up`, `ls` \
-                      and `down` start, list and stop workers. `look` answers a look, the camera \
-                      sprites are drawn from; `bake` draws glTF `models` into sprite sheets at \
-                      `sheet`; `lint` finds what the engine would read wrongly in them. `status` \
+                      and `down` start, list and stop workers. `look` answers a look, the style \
+                      sprites are drawn in; `bake` draws glTF `models` and their clips into sprite \
+                      sheets at `sheet`; `view` draws sheets as a player sees them into a PNG and \
+                      says what reads or moves badly; `lint` finds what the engine would read wrongly in them. `status` \
                       and `build` check and build the project's recipes (art/NAME.art). `craft` \
                       runs `steps` in a headless Craft `app`; `pixel` makes sheets and `pictures` \
                       pixel art.",

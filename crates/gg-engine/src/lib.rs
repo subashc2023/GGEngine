@@ -344,9 +344,9 @@ pub use actions::{
     Direction, SlotWay, Source, Taken,
 };
 pub use animation::{
-    AnimationParam, AnimationPlayer, AnimationState, AnimationStates, BlendPoint, Curve, Ease,
-    Flipbook, ParamCondition, ParamTest, ParamValue, Play, Playback, StateMotion, StateTransition,
-    Tween, TweenValue, Tweens, WorldAnimation, step_animation,
+    AnimationParam, AnimationPlayer, AnimationState, AnimationStates, BakedSprite, BlendPoint,
+    Curve, Ease, Flipbook, ParamCondition, ParamTest, ParamValue, Play, Playback, SheetClip,
+    StateMotion, StateTransition, Tween, TweenValue, Tweens, WorldAnimation, step_animation,
 };
 pub use audio::{Bus, Music, Place, Sound, SoundLoop, SoundOptions, WorldAudio};
 #[cfg(feature = "dev")]

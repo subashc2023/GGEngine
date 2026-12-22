@@ -537,6 +537,7 @@ fn sheet(path: &str, file: &Path) -> Result<Vec<u8>> {
         sheet.pivot,
         &sheet.maps,
     )?;
+    let cells = (cells.with_names(sheet.directions, sheet.cells())).with_crisp(sheet.crisp);
     Ok(cells.cooked())
 }
 
@@ -1018,6 +1019,9 @@ Targets fragment_main(Varyings input) {
             pivot: [0.0, -0.25],
             camera: [0.382_683_4, 0.0, 0.0, 0.923_879_5],
             glow: 0.0,
+            repeats: None,
+            crisp: false,
+            clips: Vec::new(),
         };
         let files = [
             ("project.ron", PROJECT),
@@ -1045,6 +1049,9 @@ Targets fragment_main(Varyings input) {
             [0.0, -0.25],
             &sheet.maps,
         );
+        let still =
+            |model: &str, first| ([model.into(), String::new()], [first, 1, 2], (0.0, false));
+        let expected = expected.with_names(1, [still("cliff_00", 0), still("cliff_01", 1)]);
         assert_eq!(cooked, expected.cooked());
         let Made::Entry(Kind::Sheet, Err(error)) = make(
             &found("art/bad.sheet"),
@@ -1078,6 +1085,9 @@ Targets fragment_main(Varyings input) {
             pivot: [0.0, 0.0],
             camera: [0.0, 0.0, 0.0, 1.0],
             glow: 0.0,
+            repeats: None,
+            crisp: false,
+            clips: Vec::new(),
         };
         let files = [
             ("project.ron", PROJECT),

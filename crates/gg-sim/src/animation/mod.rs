@@ -5,11 +5,13 @@
 //! State lives in components and steps by [`Tick::DT`](crate::Tick::DT) at each tick a layer runs
 //! [`step_animation`], so snapshots, replays and peers see it alike.
 
+mod baked;
 mod flipbook;
 mod player;
 mod states;
 mod tween;
 
+pub use baked::{BakedSprite, SheetClip};
 pub use flipbook::Flipbook;
 pub use player::{AnimationPlayer, Play};
 
@@ -28,6 +30,7 @@ pub use tween::{Curve, Ease, Tween, TweenValue, Tweens};
 use std::mem;
 
 use gg_core::Result;
+use gg_renderer::Texture;
 
 use player::SpareNames;
 
@@ -54,6 +57,20 @@ pub trait WorldAnimation: Sealed {
     ///   such clip.
     /// - `reflect.out_of_range`: `fade` is negative or NaN.
     fn play(&mut self, entity: Entity, clip: &str, fade: f32) -> Result<()>;
+
+    /// What shows `name` of the baked sheet whose colors are `sheet`, a texture added from
+    /// `<name>.png` with `<name>.sheet` beside it (`gg art bake`).
+    ///
+    /// `name` is a clip's (`"run"`), a model's (`"tree"`), or both for a clip several models have
+    /// (`"fox/run"`). `None` if the sheet has no such name or isn't a baked one.
+    ///
+    /// ```ignore
+    /// let run = world.baked(sheet, "run").expect("the sheet has a run");
+    /// let body = world.spawn((run.transform, run.sprite, run.flipbook, run.clip));
+    /// // Later, in a tick:
+    /// world.get_mut::<SheetClip>(body).expect("its clip").play("jump");
+    /// ```
+    fn baked(&self, sheet: Texture, name: &str) -> Option<BakedSprite>;
 
     /// Starts `tween` on `entity` in its [`Tweens`].
     ///
@@ -87,6 +104,10 @@ pub trait WorldAnimation: Sealed {
 impl WorldAnimation for World {
     fn play(&mut self, entity: Entity, clip: &str, fade: f32) -> Result<()> {
         player::play(self, entity, clip, fade)
+    }
+
+    fn baked(&self, sheet: Texture, name: &str) -> Option<BakedSprite> {
+        baked::baked(self, sheet, name)
     }
 
     fn tween(&mut self, entity: Entity, tween: Tween) -> Result<()> {
@@ -126,7 +147,7 @@ pub struct Stepped;
 /// Run it after what starts tweens, plays clips and sets state machines' parameters, such as
 /// scripts. Run it before physics, because physics takes in bodies where animation put them. It
 /// fills [`TileGen`](crate::TileGen)s' maps, steps [`TileRules`](crate::TileRules), then
-/// [`Sand`](crate::Sand) grids, then [`Flipbook`]s, then [`Clock`](crate::Clock)s, then
+/// [`Sand`](crate::Sand) grids, then [`SheetClip`]s and [`Flipbook`]s, then [`Clock`](crate::Clock)s, then
 /// [`Tweens`], then [`AnimationStates`] (which set their animation players' plays), then
 /// [`AnimationPlayer`]s. Last, it despawns the one-shot particle effects that are done
 /// ([`DespawnWhenDone`](crate::DespawnWhenDone)).
@@ -139,6 +160,7 @@ pub fn step_animation(world: &mut World) {
     crate::tile_world::stream(world);
     crate::tile_rules::step(world);
     crate::sand::step(world);
+    baked::step(world);
     flipbook::step(world);
     crate::clock::step(world);
     tween::step(world);

@@ -42,6 +42,10 @@ Each of these failed silently once.
 - **`normals_split_custom_set` stores normals as 16-bit angles**, up to 0.01 off. A FLOAT_VECTOR
   corner attribute named `custom_normal` is exact.
 - **Selected-to-active bakes sample once a texel:** supersample them.
+- **A pose bone's rotation, location and scale are along its own axes**, which its direction and roll
+  set. `gg.pose` takes the model's axes and turns them to the bone's.
+- **An action's `frame_range` that ends between frames is cut to a whole one**, so a loop ends short of
+  its first pose. `gg.clip` rounds its length.
 - **Cycles on Metal bakes a few texels differently each run**, so every rebuild rewrote every
   model. `gg.bake` bakes on the CPU, the same to the bit each run.
 - **Faces inside or flush against other geometry bake black occlusion** on the CPU, and their

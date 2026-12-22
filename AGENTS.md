@@ -124,6 +124,8 @@ cargo install --locked --path tools/gg           # `gg`, for games of their own
 gg new <NAME> --engine <ENGINE>                  # outside: ./NAME; ENGINE a checkout or URL#REV
 cargo run -p cook -- games/shards target/debug/gg-shards.ggpk   # for a build --no-default-features
 cargo run -p cook -- bake MODEL.glb target/prop  # a sprite's sheets: colors, normals, surface
+cargo gg art view SHEET --over CAPTURE.png       # art as a player sees it, and what's wrong
+cargo gg art draw art/hero.px                    # pixel art from text, and the rules it breaks
 ```
 
 Requirements are in [README.md](README.md#requirements); `cargo gg setup` installs what it can. The
@@ -141,7 +143,8 @@ Read the relevant `SKILL.md` before each task if your client hasn't loaded it.
 | [gg-live](.agents/skills/gg-live/SKILL.md) | Running a game, editing it as it runs, or calling `gg` or the gg MCP tools on it |
 | [gg-debug](.agents/skills/gg-debug/SKILL.md) | Reading logs, measuring frames and memory, overlays, captures and view modes, replays |
 | [gg-sound](.agents/skills/gg-sound/SKILL.md) | Making or checking sounds and music, which an agent can't hear |
-| [gg-art](.agents/skills/gg-art/SKILL.md) | Making models, sprites and sheets with `gg art` in headless Blenders and Craft apps |
+| [gg-art](.agents/skills/gg-art/SKILL.md) | Making a game's look, models, clips, sprites, tiles and backdrops with `gg art` |
+| [gg-pixel](.agents/skills/gg-pixel/SKILL.md) | Making pixel art as text, `.px` files: characters, items, tiles and their animations |
 
 Two subagents report in words so images stay out of the main context.
 [gg-looker](.agents/agents/gg-looker.md) inspects a running game without editing it.

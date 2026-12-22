@@ -214,6 +214,12 @@ Each phase's milestones, and what each deferred, are in git history.
   `Sky::Atmosphere` horizon haze upgrading all seven D-grade scenes (`climb`, `caves`, `colony`,
   `factory`, `village`, `talk`, `world`) to B+/A- with freshly recorded `crossing.recording`
   (2026-12-19)
+- **2D art pipeline**: looks with light, ink and palette, a platformer's `side` view, rigs' clips
+  baked to frames that `World::baked` plays by name, backdrops that repeat, a kit of blended shapes,
+  painted colors, rigs and side-view ground, and `gg art view` (2026-12-22)
+- **Pixel art as text**: `.px` files of palettes, parts, frames, clips and joining ground, drawn by
+  `gg art draw` and a recipe's `draw` stage, checked against pixel art's rules, and posed by 3D
+  models when wanted (2026-12-22)
 - **GPU and CPU performance sweep**: indexed meshlet culling on non-mesh-shader GPUs via transient
   `BufferUse::Index` buffer and core `vkCmdDrawIndexedIndirect` with first-vertex provoking,
   parallel workgroup `offsets_main` and packed multi-instance `meshlets_main`; color grading
@@ -496,6 +502,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 |---|---|
 | Loading off the main thread: assets' files, sounds' decoding one at a time, music's reads, meshes' vertices; models over 8 GiB | A game's reads hitch |
 | Streaming small mips first, a game's own upload budget (16 MiB a frame), a staging ring, copies started before submit | Pop-in shows, or a profile |
+| Pixel art: normal maps for `.px` art, so a scene's lights shade it; Aseprite files read and written; a PNG turned to text; a finding for a clip whose silhouettes hardly change | A game lights its pixel art, an artist works in Aseprite, or clips stay stiff |
 | Removing shaders and fonts, and any asset through the tool API | A game swaps them as it plays, or an agent frees one |
 | Model and prefab edits taken live in recorded and lockstep runs and across restarts; nodes matched by name; retargeted images | Such edits are made |
 | Renames followed for files outside the asset root, and for sounds and music | Someone moves them while their game runs |
@@ -505,16 +512,16 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Levels of detail: hysteresis, simplified by attributes, small parts pruned, shared borders locked | A pop, color shift or gap shows |
 | Packages: meshes compressed, compression chosen per texture, one image compressed on several threads, bytes alike on every OS | Size, cook time, art or build caches need it |
 | Import settings in assets' ID files: a part a `.meta` file may add, which older files take the default of | An asset needs settings of its own |
-| Bakes: skinned models posed by their clips, normal maps loaded linear or as BC5 | A game's units walk |
+| Bakes: normal maps loaded linear or as BC5 | A sheet's memory or shading needs it |
 
 ### Art
 
 | Deferred | Add when |
 |---|---|
-| Kinds past the terrain's: characters and rigs, machines, levels, cleaned scans, LODs and impostors, vertex animation, a retro look | A game needs one |
+| Kinds past the terrain's and characters: machines, levels, cleaned scans, LODs and impostors, vertex animation, a retro look | A game needs one |
 | Console rules: palettes per area, tile and sprite budgets, sprites a scanline, hand ramps per material | A game targets an era's hardware |
 | `gg art` driving the user's open Blender, through Blender Lab's MCP add-on | An agent edits a scene the user is working in |
-| Bakes of skinned or animated models, a frame per cell | A game's sprites walk or turn as they move |
+| Bakes of clips by shape keys, and turns between directions | A game's sprites need them |
 | A light map baked beside the others, for light a sprite gives the ground | A lit sprite should light its tile |
 | Workers kept warm under `gg run`, so a rebuild skips Blender's start | Rebuilds on save feel slow |
 | Palettes fitted per material or per model, or picked by hand, beside one fitted to a whole sheet | A sheet's small model loses its colors to a large one's, as a rock's greys did to a tree's greens |

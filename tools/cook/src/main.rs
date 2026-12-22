@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use gg_engine::cook::{Bake, Frame, Kind};
+use gg_engine::cook::{Bake, Frame, Ink, Kind, Studio};
+use gg_engine::math::Vec3;
 use serde_json::json;
 
 const USAGE: &str = "\
@@ -30,18 +31,24 @@ their colors, SHEETS.normal.png of their normals and SHEETS.surface.png of their
 roughness and metalness. With a light, SHEETS.shadow.png of their shadows on the ground; where a
 material emits, SHEETS.glow.png; where one is named `..._tint`, SHEETS.tint.png. SHEETS.sheet
 describes them (gg-api's `Sheet`). A model is a column of cells, row k facing k of the directions
-counterclockwise from the ground's +X. It prints a line of JSON of the files and the description.
+counterclockwise from its front. If a model has clips, its cells are their frames instead, clip by
+clip, which SHEETS.sheet names. It prints a line of JSON of the files and the description.
 
-  --look NAME               A look's camera, scale, directions and light: DIR/looks/NAME.ron, else
-                            a built-in one (`iso`, `oblique`). DIR is `--assets`, `.` by default.
-                            The options below change what it sets.
+  --look NAME               A look's camera, scale, directions, light, studio and ink:
+                            DIR/looks/NAME.ron, else a built-in one (`iso`, `oblique`, `side`). DIR
+                            is `--assets`, `.` by default. The options below change what it sets.
   --directions N            Rows a model faces, 8 by default
+  --front DEGREES           Where row 0 faces, counterclockwise from the ground's +X, 0 by default;
+                            -90 is the model as made
+  --rate N                  Frames a second drawn of clips, 12 by default
   --pitch DEGREES           How far the view looks down, 30 by default
   --yaw DEGREES             How far it turns about the ground's up, 45 by default
   --y-scale X               What screen y is stretched by, 1 by default
   --pixels-per-metre X      A fixed scale; without one, the models fit a cell of `--cell` pixels,
                             128 by default
-  --tile METRES             Cells framed round a square of ground that tiles, not the origin
+  --tile METRES             Cells framed round a square of ground that tiles, not the origin; in a
+                            level view, a wall's square, standing on the origin
+  --strip METRES            A backdrop's layer this wide, which repeats across
   --light X,Y,Z             Toward the key light, in the view's axes, for shadows; `none` for
                             none
   --gutter PIXELS           Pixels round each cell repeating its edge, 0 by default
@@ -167,7 +174,21 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
             yaw: gg_engine::math::to_radians(look.yaw),
             y_scale: look.y_scale(),
             pixels_per_metre: Some(look.pixels_per_metre),
-            light: Some(gg_engine::math::Vec3::from(look.light)),
+            front: gg_engine::math::to_radians(look.front),
+            light: Some(Vec3::from(look.light)),
+            studio: look.studio.map(|studio| Studio {
+                amount: studio.amount,
+                toward: Vec3::from(look.light),
+                key: Vec3::from(studio.key.light()),
+                above: Vec3::from(studio.above.light()),
+                below: Vec3::from(studio.below.light()),
+                rim: (studio.rim).map_or(Vec3::ZERO, |rim| Vec3::from(rim.light())),
+            }),
+            ink: look.ink.map(|ink| Ink {
+                color: ink.color.0,
+                width: ink.width,
+                creases: ink.creases,
+            }),
             ..options
         };
     }
@@ -185,13 +206,24 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
             "--cell" => value.parse().ok().map(|n| options.cell = n),
             "--pitch" => degrees().map(|angle| options.pitch = angle),
             "--yaw" => degrees().map(|angle| options.yaw = angle),
+            "--front" => degrees().map(|angle| options.front = angle),
+            "--rate" => number().map(|rate| options.rate = rate),
             "--y-scale" => number().map(|scale| options.y_scale = scale),
             "--pixels-per-metre" => number().map(|scale| options.pixels_per_metre = Some(scale)),
             "--tile" => number().map(|side| options.frame = Frame::Tile(side)),
+            "--strip" => number().map(|width| options.frame = Frame::Strip(width)),
             "--gutter" => value.parse().ok().map(|n| options.gutter = n),
             "--columns" => value.parse().ok().map(|n| options.columns = n),
             "--light" if value == "none" => {
                 options.light = None;
+                Some(())
+            }
+            "--studio" if value == "none" => {
+                options.studio = None;
+                Some(())
+            }
+            "--ink" if value == "none" => {
+                options.ink = None;
                 Some(())
             }
             "--light" => parse_light(value).map(|light| options.light = Some(light)),
@@ -264,7 +296,7 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
         directions: baked.directions,
         tile: match options.frame {
             Frame::Tile(side) => Some(side),
-            Frame::Pivot => None,
+            Frame::Pivot | Frame::Strip(_) => None,
         },
         pixels_per_metre: baked.pixels_per_metre,
         y_scale: options.y_scale,
@@ -272,6 +304,21 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
         pivot: baked.pivot.to_array(),
         camera: options.camera().to_array(),
         glow: baked.glow,
+        repeats: match options.frame {
+            Frame::Strip(width) => Some(width),
+            Frame::Pivot | Frame::Tile(_) => None,
+        },
+        crisp: false,
+        clips: (baked.clips.iter())
+            .map(|clip| gg_api::SheetClip {
+                model: stem(models[clip.model]),
+                name: clip.name.clone(),
+                first: clip.first,
+                frames: clip.frames,
+                rate: clip.rate,
+                loops: clip.loops,
+            })
+            .collect(),
     };
     let path = sheets.with_file_name(format!("{name}.{}", gg_api::Sheet::EXTENSION));
     if let Err(error) = std::fs::write(&path, sheet.text()) {
@@ -291,14 +338,12 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
 }
 
 /// Parses `--light`'s `x,y,z` vector, rejecting non-finite components or extra values.
-fn parse_light(value: &str) -> Option<gg_engine::math::Vec3> {
+fn parse_light(value: &str) -> Option<Vec3> {
     let axes: Vec<f32> = value
         .split(',')
         .map(|axis| axis.trim().parse::<f32>().ok().filter(|n| n.is_finite()))
         .collect::<Option<_>>()?;
-    <[f32; 3]>::try_from(axes)
-        .ok()
-        .map(gg_engine::math::Vec3::from)
+    <[f32; 3]>::try_from(axes).ok().map(Vec3::from)
 }
 
 /// Prints `line` on stdout, ignoring a stdout that's gone, as when piped into `head`.
@@ -316,10 +361,7 @@ mod tests {
 
     #[test]
     fn parse_light_rejects_non_finite_values() {
-        assert_eq!(
-            parse_light("1, 0.5, -2"),
-            Some(gg_engine::math::Vec3::new(1.0, 0.5, -2.0))
-        );
+        assert_eq!(parse_light("1, 0.5, -2"), Some(Vec3::new(1.0, 0.5, -2.0)));
         for bad in [
             "NaN,0,1",
             "0,inf,1",

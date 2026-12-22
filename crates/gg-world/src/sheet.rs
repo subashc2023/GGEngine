@@ -45,6 +45,30 @@ pub struct SheetCells {
     pub normal: bool,
     /// Whether it has a surface map, `<name>.surface.png`.
     pub surface: bool,
+    /// Whether it's pixel art, which its sprites sample by the nearest pixel.
+    pub crisp: bool,
+    /// Directions each model faces.
+    pub directions: u32,
+    /// Its models and their clips, in their cells' order.
+    pub names: Vec<NamedCells>,
+}
+
+/// The cells of a sheet that show a model, or play one of its clips.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NamedCells {
+    pub model: String,
+    /// The clip's name, or empty for a model without any.
+    pub clip: String,
+    /// The first cell facing row 0.
+    pub first: u32,
+    /// The clip's cells, one after another.
+    pub frames: u32,
+    /// Cells from one direction's first to the next's.
+    pub turn: u32,
+    /// Cells a second.
+    pub rate: f32,
+    /// Whether the clip ends where it starts.
+    pub loops: bool,
 }
 
 impl SheetCells {
@@ -73,11 +97,61 @@ impl SheetCells {
             pivot,
             normal: has("normal"),
             surface: has("surface"),
+            crisp: false,
+            directions: 1,
+            names: Vec::new(),
         }
     }
 
+    /// The same cells, of pixel art if `crisp`.
+    pub fn with_crisp(self, crisp: bool) -> Self {
+        Self { crisp, ..self }
+    }
+
+    /// The same cells, named and facing `directions` directions.
+    ///
+    /// Each of `names` is as gg-api's `Sheet::cells` gives it: its model and clip; its first cell,
+    /// frames and cells a turn; its rate and whether it loops.
+    pub fn with_names(
+        self,
+        directions: u32,
+        names: impl IntoIterator<Item = ([String; 2], [u32; 3], (f32, bool))>,
+    ) -> Self {
+        let mut named = Vec::new();
+        for ([model, clip], [first, frames, turn], (rate, loops)) in names {
+            named.push(NamedCells {
+                model,
+                clip,
+                first,
+                frames,
+                turn,
+                rate,
+                loops,
+            });
+        }
+        Self {
+            directions,
+            names: named,
+            ..self
+        }
+    }
+
+    /// The cells `name` names: a clip's, `<model>/<clip>`'s, or a model's, whose first clip it is
+    /// if it has any. The first in the sheet's order, among several.
+    #[doc(hidden)]
+    pub fn named(&self, name: &str) -> Option<&NamedCells> {
+        let find = |is: &dyn Fn(&NamedCells) -> bool| self.names.iter().find(|named| is(named));
+        find(&|named| !named.clip.is_empty() && named.clip == name)
+            .or_else(|| find(&|named| named.model == name))
+            .or_else(|| {
+                let (model, clip) = name.split_once('/')?;
+                find(&|named| named.model == model && named.clip == clip)
+            })
+    }
+
     /// Cells across and down the sheet's grid.
-    pub(crate) fn grid(&self) -> [u32; 2] {
+    #[doc(hidden)]
+    pub fn grid(&self) -> [u32; 2] {
         let gutter = u64::from(self.gutter) * 2;
         let width = (u64::from(self.cell[0]) + gutter).max(1);
         let height = (u64::from(self.cell[1]) + gutter).max(1);
@@ -262,6 +336,12 @@ impl SheetCells {
         }
         if !self.pivot.into_iter().all(f32::is_finite) {
             return Err(bad("pivot must be finite"));
+        }
+        let fits = |named: &NamedCells| named.frames > 0 && named.rate.is_finite();
+        if self.directions == 0 || !self.names.iter().all(fits) {
+            return Err(bad(
+                "directions and a clip's frames must be at least 1, its rate finite",
+            ));
         }
         Ok(())
     }

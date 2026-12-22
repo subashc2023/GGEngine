@@ -73,6 +73,9 @@ impl<'a> Draft<'a> {
         if let Some(bake) = &recipe.bake {
             let base = Path::new(&bake.sheet);
             draft.watch(&base.with_added_extension(gg_api::Sheet::EXTENSION))?;
+            if bake.fine > 1 {
+                draft.watch(&base.with_added_extension(gg_art::draw::FLAT))?;
+            }
             for ext in [
                 "png",
                 "normal.png",
@@ -87,6 +90,13 @@ impl<'a> Draft<'a> {
                     draft.ids.insert(Meta::path(&path));
                 }
             }
+        }
+        for drawing in &recipe.draw {
+            let base = Path::new(&drawing.sheet);
+            draft.watch(&base.with_added_extension(gg_api::Sheet::EXTENSION))?;
+            let picture = base.with_added_extension("png");
+            draft.watch(&picture)?;
+            draft.ids.insert(Meta::path(&picture));
         }
         if let Some(pixel) = &recipe.pixel
             && exact

@@ -106,7 +106,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-const VALUED: [&str; 68] = [
+const VALUED: [&str; 75] = [
     "--revision",
     "--recipe",
     "--loaded",
@@ -168,6 +168,13 @@ const VALUED: [&str; 68] = [
     "--look",
     "--tile",
     "--directions",
+    "--strip",
+    "--over",
+    "--scale",
+    "--joins",
+    "--out",
+    "--front",
+    "--rate",
     "--gutter",
     "--columns",
     "--images",

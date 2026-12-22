@@ -186,8 +186,6 @@ gg_diag::codes! {
     BAKE_EMPTY = "bake.empty";
     /// A bake's or a thumbnail's options are out of range.
     BAKE_OPTIONS = "bake.options";
-    /// A model to bake has a skin, which baking doesn't pose.
-    BAKE_SKINNED = "bake.skinned";
     /// A model to bake was still streaming after its most frames.
     BAKE_STREAMING = "bake.streaming";
     /// A bake's sheet would be larger than a texture can be.

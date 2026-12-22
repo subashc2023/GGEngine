@@ -6,7 +6,9 @@
 //!   `tools/blender/serve.py`, which runs code sent over the loopback.
 //! - [`lint`] finds what in a glTF model the engine or its baker would read wrongly.
 //! - [`recipe`] reads recipes, `art/<name>.art`, and tells from their stamps which are stale.
+//! - [`draw`] draws pixel art from text, `art/<name>.px`, into sprite sheets.
 //! - [`pixel`] makes pictures pixel art: hard alpha, one palette, outlines, normals cut to a few.
+//! - [`view`] shows art as a player sees it, and measures how it reads and moves.
 //! - [`craft`] drives the Craft apps headless over their MCP servers.
 //!
 //! Python runs only inside Blender. Everything here is Rust, and nothing links Blender or the Craft
@@ -21,9 +23,12 @@ pub mod blender;
 /// The codes of gg-art's failures and lints.
 pub mod codes;
 pub mod craft;
+pub mod draw;
 pub mod lint;
 pub mod pixel;
 pub mod recipe;
+mod rules;
+pub mod view;
 pub mod worker;
 
 use std::{

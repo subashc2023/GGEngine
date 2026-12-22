@@ -605,6 +605,7 @@ pub struct Applied {
 /// - A sheet's color map takes hard alpha, the palette and the outline. Its normal and surface
 ///   maps take its color map's alpha, so the maps agree, and its normals are cut. Its shadow, glow
 ///   and tint maps take hard alpha of their own.
+/// - A sheet of hard alpha is pixel art: its description says `crisp`.
 /// - One palette is fitted to the sheet's color map and `pictures` together.
 ///
 /// # Errors
@@ -624,12 +625,20 @@ pub fn apply(
     let mut shared: Vec<(PathBuf, Picture)> = Vec::new();
     let mut own: Vec<(PathBuf, Picture)> = Vec::new();
     let mut normals = None;
+    let mut described = None;
     if let Some(sheet) = sheet {
         let description = sheet.with_added_extension(Sheet::EXTENSION);
         let read = Sheet::read(&description).map_err(|failure| {
             let message = format!("{}: {}", description.display(), failure.message);
             Failure::new(codes::PIXEL_NO_SHEET, message)
         })?;
+        if passes.alpha.is_some() && !read.crisp {
+            let crisp = Sheet {
+                crisp: true,
+                ..read.clone()
+            };
+            described = Some((description, crisp));
+        }
         let map = |name: &str| {
             if name == "color" {
                 sheet.with_added_extension("png")
@@ -698,9 +707,17 @@ pub fn apply(
         picture.write(path)?;
         applied.written.push(path.clone());
     }
+    if let Some((path, sheet)) = described {
+        fs::write(&path, sheet.text()).map_err(|error| {
+            let message = format!("{}: can't be written: {error}", path.display());
+            Failure::new(codes::PIXEL_WRITE, message)
+        })?;
+        applied.written.push(path);
+    }
     if passes.exact {
         let pictures: Vec<PathBuf> = applied.written.clone();
-        for path in pictures {
+        let drawn = |path: &PathBuf| path.extension().is_some_and(|extension| extension == "png");
+        for path in pictures.into_iter().filter(drawn) {
             keep_exact(&path)?;
             applied.written.push(Meta::path(&path));
         }
@@ -872,6 +889,9 @@ mod tests {
             pivot: [0.0, 0.0],
             camera: [0.0, 0.0, 0.0, 1.0],
             glow: 0.0,
+            repeats: None,
+            crisp: false,
+            clips: Vec::new(),
         };
         fs::write(sheet.with_added_extension("sheet"), description.text()).expect("written");
         let alphas = [0, 100, 200, 255, 255, 255, 30, 0];
@@ -896,7 +916,13 @@ mod tests {
         };
         let applied = apply(&passes, Some(&sheet), &[]).expect("passed");
         assert_eq!(applied.normals.len(), 2);
-        assert_eq!(applied.written.len(), 8, "four maps and their ID files");
+        assert_eq!(
+            applied.written.len(),
+            9,
+            "four maps, their ID files and the description"
+        );
+        let described = Sheet::read(&sheet.with_added_extension("sheet")).expect("reads");
+        assert!(described.crisp, "hard alpha is pixel art's");
         let read = |name: &str| Picture::read(&sheet.with_added_extension(name)).expect("reads");
         let hard: Vec<u8> = alphas
             .iter()

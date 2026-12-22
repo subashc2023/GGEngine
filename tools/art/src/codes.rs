@@ -65,12 +65,58 @@ gg_diag::codes! {
     PIXEL_NO_SHEET = "pixel.no_sheet";
     /// A picture's size isn't its color map's.
     PIXEL_SIZE = "pixel.size";
+    /// A drawing can't be read.
+    PX_READ = "px.read";
+    /// A drawing's text, or what it names, is wrong.
+    PX_BAD = "px.bad";
+    /// A drawing's base doesn't read, or isn't a whole number of times finer.
+    PX_BASE = "px.base";
+    /// A drawing's part or outline reaches past its frame.
+    PX_CUT = "px.cut";
+    /// A drawing's color or frame is never shown.
+    PX_UNUSED = "px.unused";
+    /// A single pixel stands apart from every other of its color.
+    PX_STRAY = "px.stray";
+    /// Much of a frame is in clusters of one or two pixels.
+    PX_NOISE = "px.noise";
+    /// A curve's steps lengthen and shorten out of order.
+    PX_JAGGED = "px.jagged";
+    /// An outline fills the corners of some of its steps only.
+    PX_CORNERS = "px.corners";
+    /// A shape darkens toward every edge instead of away from a light.
+    PX_PILLOW = "px.pillow";
+    /// Strips of neighboring shades end at the same pixels.
+    PX_BANDING = "px.banding";
+    /// A ramp isn't in order, its steps don't show, or it keeps one hue.
+    PX_RAMP = "px.ramp";
+    /// Two colors are too close to tell apart.
+    PX_NEAR = "px.near";
+    /// A frame has more colors than pixel art needs.
+    PX_COLORS = "px.colors";
+    /// Pixels of a clip change for one frame and back.
+    PX_FLICKER = "px.flicker";
+    /// A clip's shape grows or shrinks between two frames.
+    PX_VOLUME = "px.volume";
+    /// A view of no pictures, at a scale out of range, or of a sheet its picture doesn't match.
+    VIEW_BAD = "view.bad";
+    /// A sprite is cut off at its cell's side.
+    VIEW_CUT = "view.cut";
+    /// A cell has nothing opaque in it.
+    VIEW_EMPTY = "view.empty";
+    /// A sprite is close in color to the picture behind it.
+    VIEW_FAINT = "view.faint";
+    /// A sprite's lightness barely varies, so it reads as a cutout.
+    VIEW_FLAT = "view.flat";
+    /// A clip's step between two frames is far larger than its others.
+    VIEW_JUMP = "view.jump";
+    /// A tile set's pieces or a backdrop's sides don't meet.
+    VIEW_SEAM = "view.seam";
+    /// A clip's frames are alike.
+    VIEW_STILL = "view.still";
     /// A model can't be read, or isn't glTF 2.0's binary or JSON form.
     LINT_READ = "lint.read";
     /// A model's glTF version isn't 2.0.
     LINT_VERSION = "lint.version";
-    /// A model has skins, which bakes refuse.
-    LINT_SKIN = "lint.skin";
     /// A model has cameras, which the engine ignores.
     LINT_EXTRA = "lint.extra";
     /// A model requires glTF extensions the engine doesn't read.

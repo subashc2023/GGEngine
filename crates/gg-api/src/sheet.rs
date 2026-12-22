@@ -15,6 +15,32 @@ use crate::Failure;
 use crate::codes;
 use crate::project::is_folder_name;
 
+/// A clip's cells as [`Sheet::cells`] gives them to the engine, which doesn't build on this crate.
+///
+/// - Its model and name.
+/// - Its first cell, its frames and the cells from one direction's first to the next's.
+/// - Its frames a second, and whether it loops.
+pub type ClipCells = ([String; 2], [u32; 3], (f32, bool));
+
+/// A clip baked into a sheet: a model's animation as cells played in order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SheetClip {
+    /// Its model, by name among the sheet's models.
+    pub model: String,
+    /// The animation's name, or empty for a model without any, which has a cell.
+    pub name: String,
+    /// Its first cell facing row 0, counted row by row from the sheet's top left. Direction `k`'s
+    /// cells start `k * frames` after it.
+    pub first: u32,
+    /// Its cells, one after another, from `first` on.
+    pub frames: u32,
+    /// Cells a second that play it at its speed.
+    pub rate: f32,
+    /// Whether it ends where it starts, so it plays round.
+    pub loops: bool,
+}
+
 /// A set of sprite sheets' description, as its `.sheet` file holds it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,6 +83,16 @@ pub struct Sheet {
     pub camera: [f32; 4],
     /// The linear emission that 255 stands for in the glow map.
     pub glow: f32,
+    /// The metres after which a backdrop's cell repeats across; `None` for any other bake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeats: Option<f32>,
+    /// Whether it's pixel art, whose pixels show as squares however far they're enlarged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crisp: bool,
+    /// What the models play, if any moves: cells then lie clip by clip, `columns` across, instead
+    /// of a column a model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<SheetClip>,
 }
 
 impl Sheet {
@@ -66,8 +102,46 @@ impl Sheet {
     /// The most bytes a `.sheet` file may hold: 1 MiB.
     pub const MOST_BYTES: u64 = 1 << 20;
 
+    /// Clip `name` of model `model`, or of the first model that has it if `None`.
+    pub fn clip(&self, model: Option<&str>, name: &str) -> Option<&SheetClip> {
+        (self.clips.iter())
+            .find(|clip| clip.name == name && model.is_none_or(|model| clip.model == model))
+    }
+
+    /// Every clip's cells, or every model's in a sheet without clips, whose clip's name is empty.
+    pub fn cells(&self) -> Vec<ClipCells> {
+        let columns = self.columns.max(1);
+        if self.clips.is_empty() {
+            return (0u32..)
+                .zip(&self.models)
+                .map(|(at, model)| {
+                    let first = at / columns * self.directions * columns + at % columns;
+                    let names = [model.clone(), String::new()];
+                    (names, [first, 1, columns], (0.0, false))
+                })
+                .collect();
+        }
+        (self.clips.iter())
+            .map(|clip| {
+                let names = [clip.model.clone(), clip.name.clone()];
+                let cells = [clip.first, clip.frames, clip.frames];
+                (names, cells, (clip.rate, clip.loops))
+            })
+            .collect()
+    }
+
+    /// The pixel at the top left of cell `cell`, counted row by row, inside its gutter.
+    pub fn cell_at(&self, cell: u32) -> [u32; 2] {
+        let columns = self.columns.max(1);
+        let [width, height] = self.cell.map(|side| side + 2 * self.gutter);
+        [
+            self.gutter + cell % columns * width,
+            self.gutter + cell / columns * height,
+        ]
+    }
+
     /// The pixel at the top left of model `model`'s cell facing row `direction`, inside its
-    /// gutter.
+    /// gutter, in a sheet without clips.
     pub fn at(&self, model: usize, direction: u32) -> [u32; 2] {
         let columns = self.columns.max(1) as usize;
         let row = (model / columns) as u32 * self.directions + direction;
@@ -145,11 +219,37 @@ impl Sheet {
                 self.size[0], self.columns, cell_w
             ));
         }
-        let model_rows = self.models.len().max(1).div_ceil(self.columns as usize);
-        let Some(rows) = u32::try_from(model_rows)
-            .ok()
-            .and_then(|rows| rows.checked_mul(self.directions))
-        else {
+        let rows = if self.clips.is_empty() {
+            let model_rows = self.models.len().max(1).div_ceil(self.columns as usize);
+            (u32::try_from(model_rows).ok()).and_then(|rows| rows.checked_mul(self.directions))
+        } else {
+            let mut cells = 0;
+            for clip in &self.clips {
+                if clip.frames == 0 {
+                    return bad(format!("clip `{}` has no frames", clip.name));
+                }
+                if !clip.rate.is_finite() || clip.rate < 0.0 {
+                    return bad(format!(
+                        "clip `{}`'s rate must be finite and not below 0",
+                        clip.name
+                    ));
+                }
+                if !self.models.contains(&clip.model) {
+                    return bad(format!(
+                        "clip `{}` is of `{}`, which isn't one of `models`",
+                        clip.name, clip.model
+                    ));
+                }
+                let end = (clip.frames.checked_mul(self.directions))
+                    .and_then(|frames| frames.checked_add(clip.first));
+                let Some(end) = end else {
+                    return bad(format!("clip `{}`'s cells overflow", clip.name));
+                };
+                cells = cells.max(end);
+            }
+            Some(cells.div_ceil(self.columns))
+        };
+        let Some(rows) = rows else {
             return bad("grid rows overflow".to_owned());
         };
         let Some(grid_h) = cell_h.checked_mul(rows) else {
@@ -181,6 +281,12 @@ impl Sheet {
         }
         if !self.camera.into_iter().all(f32::is_finite) {
             return bad("`camera` must be finite".to_owned());
+        }
+        if self
+            .repeats
+            .is_some_and(|width| !width.is_finite() || width <= 0.0)
+        {
+            return bad("`repeats` must be finite and positive".to_owned());
         }
         if !self.glow.is_finite() || self.glow < 0.0 {
             return bad("`glow` must be finite and non-negative".to_owned());
@@ -262,6 +368,9 @@ mod tests {
             pivot: [0.0, -0.25],
             camera: [0.382_683_4, 0.0, 0.0, 0.923_879_5],
             glow: 0.0,
+            repeats: None,
+            crisp: false,
+            clips: Vec::new(),
         }
     }
 
@@ -278,6 +387,42 @@ mod tests {
         assert_eq!(sheet.at(0, 0), [2, 2]);
         assert_eq!(sheet.at(1, 0), [70, 2]);
         assert_eq!(sheet.at(2, 0), [2, 134]);
+    }
+
+    /// A sheet of clips lays its cells row by row, finds a clip by its model or by name alone, and
+    /// refuses clips its size can't hold.
+    #[test]
+    fn clips_lie_row_by_row() {
+        let clip = |model: &str, name: &str, first, frames| SheetClip {
+            model: model.into(),
+            name: name.into(),
+            first,
+            frames,
+            rate: 12.0,
+            loops: true,
+        };
+        let sheet = Sheet {
+            clips: vec![clip("a", "idle", 0, 1), clip("b", "run", 1, 3)],
+            ..sheet()
+        };
+        assert_eq!(Sheet::parse(&sheet.text()).expect("reads"), sheet);
+        assert_eq!(sheet.cell_at(1), [70, 2]);
+        assert_eq!(sheet.cell_at(2), [2, 134]);
+        assert_eq!(sheet.clip(None, "run").expect("found").first, 1);
+        assert_eq!(sheet.clip(Some("a"), "run"), None);
+        for bad in [
+            clip("b", "run", 1, 4),
+            clip("b", "run", 1, 0),
+            clip("z", "run", 1, 3),
+            clip("b", "run", u32::MAX, 3),
+        ] {
+            let sheet = Sheet {
+                clips: vec![bad],
+                ..sheet.clone()
+            };
+            let error = sheet.check().expect_err("a bad clip");
+            assert_eq!(error.code, codes::SHEET_BAD.as_str());
+        }
     }
 
     #[test]

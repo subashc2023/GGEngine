@@ -14,7 +14,7 @@ pub use gg_renderer::{
     Map, Mipmaps, ModelMesh, Texels, add_levels, add_map_mipmaps, mip_sizes, widen_by_normals,
 };
 
-pub use crate::bake::{Bake, Baked, Frame, bake, png};
+pub use crate::bake::{Bake, Baked, Frame, Ink, Motion, Studio, bake, png};
 use crate::game_ui;
 pub use crate::gltf::{Imported, Primitive};
 pub use crate::image::{Compressed, Format, Image, decode_ktx2};

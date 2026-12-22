@@ -395,7 +395,8 @@ impl Context {
                 sheet.pivot,
                 &sheet.maps,
             )?;
-            Ok(Some(cells))
+            let cells = cells.with_names(sheet.directions, sheet.cells());
+            Ok(Some(cells.with_crisp(sheet.crisp)))
         }
         #[cfg(not(feature = "dev"))]
         Ok(None)

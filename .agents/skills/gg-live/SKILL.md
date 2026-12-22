@@ -121,4 +121,4 @@ See `gg help status` for what the frame tells you.
 - Captures are images, which fill an agent's context: to look at many, hand them to a subagent
   that reports what it saw.
 
-Debugging and measuring a game: the gg-debug skill. Its sounds: gg-sound. Its art: gg-art.
+Debugging and measuring a game: the gg-debug skill. Its sounds: gg-sound. Its art: gg-art, and gg-pixel for pixel art.

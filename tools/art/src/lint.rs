@@ -145,10 +145,6 @@ impl<'a> Linter<'a> {
         self.files();
         self.materials();
         let (triangles, bounds) = self.scene();
-        if !self.list("skins").is_empty() {
-            let message = "it has skins: bakes refuse them, as they don't pose a model yet";
-            self.found(codes::LINT_SKIN, Level::Warning, message.to_owned());
-        }
         if !self.list("cameras").is_empty() {
             let message = "it has cameras, which the engine ignores: export without them";
             self.found(codes::LINT_EXTRA, Level::Warning, message.to_owned());

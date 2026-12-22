@@ -76,9 +76,9 @@ use gg_renderer::SpriteSheet;
 use gg_renderer::{Circle, Sprite, Texture};
 
 pub use animation::{
-    AnimationParam, AnimationPlayer, AnimationState, AnimationStates, BlendPoint, Curve, Ease,
-    Flipbook, ParamCondition, ParamTest, ParamValue, Play, Playback, StateMotion, StateTransition,
-    Tween, TweenValue, Tweens, WorldAnimation, step_animation,
+    AnimationParam, AnimationPlayer, AnimationState, AnimationStates, BakedSprite, BlendPoint,
+    Curve, Ease, Flipbook, ParamCondition, ParamTest, ParamValue, Play, Playback, SheetClip,
+    StateMotion, StateTransition, Tween, TweenValue, Tweens, WorldAnimation, step_animation,
 };
 pub use belts::{BELT_STEPS, Belt, BeltItem, BeltItems, ItemLooks, step_belts};
 pub use camera_rig::{CameraFollow, CameraShake, step_cameras};

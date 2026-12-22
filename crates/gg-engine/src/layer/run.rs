@@ -283,6 +283,7 @@ impl Context {
             world.register::<crate::TileFields>()?;
             world.register::<crate::FieldSource>()?;
             world.register::<crate::Fired>()?;
+            world.register::<crate::SheetClip>()?;
             world.register_saved::<Physics2D>()?;
             world.register_saved::<Physics3D>()?;
             world.register_saved::<crate::scene_change::SceneIn>()?;

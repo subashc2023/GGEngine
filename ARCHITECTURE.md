@@ -708,17 +708,26 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
 
 | Part | Where | Language |
 |---|---|---|
-| Workers, recipes and stamps, glTF lint, pixel-art passes, the Craft apps' client | `tools/art` | Rust |
+| Workers, recipes and stamps, glTF lint, views, pixel art and its rules, the Craft apps' client | `tools/art` | Rust |
 | The worker's server, the modeling library, recipes' Blender stages | `tools/blender` | Python, GPL-3.0-or-later |
 | Looks, and sheets' descriptions (`.sheet`) | gg-api | Rust |
-| Sprite sheets: drawing, framing, maps, packing | gg-engine's [`bake.rs`](crates/gg-engine/src/bake.rs) | Rust |
+| Sprite sheets of models: drawing, framing, maps, packing | gg-engine's [`bake.rs`](crates/gg-engine/src/bake.rs) | Rust |
 
-- **One look per game.** A look (`looks/<name>.ron`) is the camera every sprite is drawn from:
-  pitch, yaw, whether height is stretched to square tiles, pixels per metre, directions and the
-  key light.
+- **One look per game.** A look (`looks/<name>.ron`) is the style every sprite is drawn in, so sheets
+  made apart match. It's the camera (pitch, yaw, whether height is stretched to square tiles, pixels
+  per metre, directions, where row 0 faces), the key light's direction, the `studio` light, the `ink`
+  and the `palette`.
   - The baker and the game's camera both read it, so a sprite lands on the pixels its model would.
   - `oblique` is the top-down view: yaw 0, pitch 45°, height stretched by √2. A metre of height
     is as tall as a metre of ground is deep, so screen y is −(y + z).
+  - `side` is a platformer's view: pitch 0, its sprites the models as made, lit by a studio.
+  - **The studio's light is painted into the colors**, by its `amount`. It gives sprites form in a game
+    that lights them little or not at all, as most 2D games do. The maps still let the game's own
+    lights shade them on top. Without a studio, colors are the materials' own.
+  - The studio is a sky of broad lamps that paths traced through the models find, 768 a pixel. So
+    shadows are soft, light bounces, and a flame lights its own wax. It's the renderer's path tracer,
+    so no second renderer.
+  - **Ink** is a line round the silhouette, outside it, and along folds of the surface.
 - **Blender makes models; the engine draws them.** A recipe's Blender stage ends in glTF files,
   with procedural materials baked to textures by Cycles. The baker draws every sheet from them
   through the renderer's own shading.
@@ -733,7 +742,12 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
   - **Framing.** A tile frame cuts every cell to the tile's ground square, seen in the look, plus
     whatever rises above it; things on a tile line up with no offset. A pivot frame fits the
     models round their origin at the look's pixels per metre, so sprites of one look share a
-    scale. Without pixels per metre, a pivot frame fits the cell.
+    scale. Without pixels per metre, a pivot frame fits the cell. In a level view, a tile's square is a
+    wall's and stands on the origin. A strip frame is a backdrop's layer: a cell as wide as it
+    repeats, where what crosses one side comes in at the other.
+  - **Clips.** A model with clips is a cell a frame, clip by clip, edge to edge for a `Flipbook`. Skins
+    are posed on the CPU, because every pose frames the cell. A clip that ends where it starts loops
+    and leaves out its last pose. The sheet's description names each clip.
   - **Directions.** A sprite's row 0 faces +X, as a turning sprite's rows count from there. A
     tile's piece belongs to the grid, so its row 0 is the model as made, front to −Y, and later
     rows turn it from there.
@@ -759,6 +773,10 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
     rises above them, and pieces whose squares ended inside their sprites would leave a line of
     pixels between rows wherever a pixel's centre fell on a square's edge.
   - Its sprites are lit, by the frame's lights, through its normal and surface maps.
+  - [`World::baked`](crates/gg-sim/src/animation/baked.rs) gives what shows a model or clip by name.
+    Its entity keeps the name, in a `SheetClip`, and each tick finds the cells under it. So a scene,
+    a script or `gg set` changes a clip by its name, and a sheet baked again plays on, in a running
+    game and in one restored from a snapshot.
   - Flat maps viewed straight down can filter across tile edges. Without TAA or scene lights,
     opaque samples share a pixel by coverage. Bright steps fade over a wider area. Filters follow
     neighbors across chunks and stay inside each cell on the sheet
@@ -788,6 +806,18 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
     terrain's grounds are drawn in cells as tall as its trees. A recipe's intermediate models go
     in a hidden folder (the showcase's `art/.terrain`), which the asset scan skips: no ID files,
     and no models in packages.
+- **Characters and side views have a kit.** `tools/blender`'s `shape`, `rig` and `ledge` make models
+  from code that an agent writes well.
+  - **Shapes are distance functions** that blend, cut and turn, meshed at a step. Their normals are the
+    functions' own, so coarse meshes look smooth. Colors are painted on vertices, so nothing waits
+    for UV maps or a Cycles bake: a character models in about a second.
+  - **Poses are in the model's axes**, never a bone's, whose own axes depend on its roll.
+  - **A side view's ground** is a dual-grid set of walls. Near a side, a piece depends only on the
+    quadrants beside it, and its noise repeats every metre, so any two that meet match.
+- **`gg art view` shows art as a player sees it.** Art fails in ways a sheet on a clear ground hides:
+  too small to read, lost on its backdrop, seamed, or a loop that hitches. The view stands sheets at
+  the game's size on a capture, lays tile sets out as a level, and measures those faults in OKLab.
+  What it can't judge, such as appeal, is for whoever looks at it.
 - **Python runs only inside Blender.** Blender runs only Python, so `tools/blender` and recipes'
   Blender stages are Python. Everything outside Blender is Rust.
 - **Licenses.** Blender treats scripts that use its Python API as GPL when they're distributed.
@@ -814,8 +844,8 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
   the user's own tool for it.
 - **Recipes are source; their outputs are committed.** A recipe (`art/<name>.art`, RON, beside
   `project.ron`) names its stages and the files it writes under the asset root. Its stages run in
-  this order, each optional: a Blender script, a bake in the look, Craft steps, then pixel-art
-  passes. Craft steps come after the bake, so they can paint over its sheets.
+  this order, each optional: a Blender script, a bake in the look, drawings, Craft steps, then
+  pixel-art passes. Craft steps come after the bake, so they can paint over its sheets.
   - A stamp beside each recipe (`art/<name>.stamp`) holds the SHA-256 of every file it read and
     wrote. So `gg art status` tells fresh, unbuilt, stale, missing and edited recipes apart
     without Blender. CI runs `gg art status --check` on the showcase to catch any recipe
@@ -849,7 +879,22 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
   - Images a tool answers with are saved as files and named, so an agent opens them.
   - The apps take what is flat to begin with: icons, pickups, UI, effects, and paint-overs of
     baked sheets. What has volume is a Blender model.
-- **Pixel art is passes over pictures.** `gg art pixel` and a recipe's pixel stage change pictures
+- **Pixel art is text.** A `.px` file ([`draw.rs`](tools/art/src/draw.rs)) holds a palette, parts in
+  rows of characters, and frames that place the parts. A recipe's `draw` stage draws it into a sheet
+  like any other, so clips, tile maps, hot reload and packages need nothing of their own.
+  - Agents place pixels well in short rows of text, and badly in pictures. A mistake is named by its
+    part, row and column, and a change is a line of a diff.
+  - Parts make animation cheap: a frame moves them by a pixel. The outline is drawn round the whole
+    frame, so limbs join.
+  - A ground's 16 joining pieces come from up to 7 parts of half a tile a side.
+  - A sheet of pixel art says `crisp`, and its sprites sample the nearest texel.
+- **Pixel art's rules are checked.** [`rules.rs`](tools/art/src/rules.rs) measures what artists send
+  back: stray pixels, noise, uneven curves, pillow shading, banding, dull ramps, flicker. They're
+  advice, so they never fail a build.
+- **A model can pose pixel art.** Its bake, `fine` times finer than the art, is drawn lit and unlit.
+  The unlit color picks a pixel's ramp by vote, and the light picks its shade. Shrinking a lit
+  picture instead mixes materials' colors and loses small ones. A face is drawn by hand over it.
+- **Pictures become pixel art by passes.** `gg art pixel` and a recipe's pixel stage change pictures
   in place, keeping their size, so cells, pivots and the other maps stay put.
   - Alpha goes hard at a level, 128 by default.
   - One palette is fitted to all the colors passed together, by median cut then k-means in OKLab,
@@ -2240,7 +2285,8 @@ Physics is rapier's, in gg-sim's `physics` module.
 
 Animation is gg-sim's `animation` module.
 
-- Its state is in components: `Flipbook`, `Tweens`, `AnimationPlayer` and `AnimationStates`. So
+- Its state is in components: `Flipbook`, `SheetClip`, `Tweens`, `AnimationPlayer` and
+  `AnimationStates`. So
   snapshots, replays and peers see it alike.
 - `step_animation` steps it. `step_animation` is a system that a layer's tick runs.
   - It runs after what starts tweens and plays clips, such as scripts.

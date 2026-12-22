@@ -5,10 +5,11 @@
 
 use std::path::{Path, PathBuf};
 
-use gg_engine::cook::{Bake, Frame, bake};
+use gg_engine::cook::{Bake, Frame, Ink, Studio, bake};
+use gg_engine::math::Vec3;
 
 mod support;
-use support::{oblique, pixel};
+use support::{look, oblique, pixel};
 
 /// A crate bakes into a row per direction: covered in its middle, empty in its corners, its
 /// normals facing the view, and a cube's quarter turns alike.
@@ -390,4 +391,271 @@ fn a_tiles_piece_keeps_its_quarters() {
         expected[occupied] = true;
         assert_eq!(quarters(row as u32), expected, "row {row}");
     }
+}
+
+/// A platformer's look sees a model from its front, as made, standing on its origin; turned to face
+/// right, it shows its side. No shadow is drawn, as the ground is on edge.
+#[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
+fn a_level_look_sees_a_models_front() {
+    // Red ahead, as glTF's +Z is a model's front, and blue behind.
+    let half = |z: [f32; 2], base| Part {
+        min: [-0.5, 0.0, z[0]],
+        max: [0.5, 1.0, z[1]],
+        base,
+        ..block(1.0)
+    };
+    let red = half([0.0, 0.25], [1.0, 0.0, 0.0, 1.0]);
+    let blue = half([-0.25, 0.0], [0.0, 0.0, 1.0, 1.0]);
+    let path = model("two_sided", &[red, blue]);
+    let options = Bake {
+        pixels_per_metre: Some(32.0),
+        ..look("side")
+    };
+    let made = bake(&[&path], &options).expect("bakes");
+    assert_eq!(
+        made.cell,
+        [38, 38],
+        "a metre square and 3 clear pixels round"
+    );
+    assert_eq!(made.shadows, None);
+    // The origin is at the base's middle.
+    assert!(
+        (made.pivot.y + 0.5 - 3.0 / 38.0).abs() < 1e-4,
+        "{}",
+        made.pivot
+    );
+    for x in [5, 19, 32] {
+        assert_eq!(pixel(&made, &made.colors, x, 19), [255, 0, 0, 255]);
+    }
+    let turned = Bake {
+        front: 0.0,
+        ..options
+    };
+    let right = bake(&[&path], &turned).expect("bakes");
+    let middle = right.cell[0] / 2;
+    assert_eq!(
+        pixel(&right, &right.colors, middle + 4, 19),
+        [255, 0, 0, 255]
+    );
+    assert_eq!(
+        pixel(&right, &right.colors, middle - 4, 19),
+        [0, 0, 255, 255]
+    );
+}
+
+/// A studio lights a block's top more than its front, and a lamp's light falls on what's beside it.
+/// Without one, colors are the material's.
+#[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
+fn a_studio_lights_what_it_bakes() {
+    let studio = Studio {
+        amount: 1.0,
+        toward: Vec3::new(0.0, 1.0, 0.2).normalize(),
+        key: Vec3::splat(0.8),
+        above: Vec3::splat(0.2),
+        below: Vec3::splat(0.2),
+        rim: Vec3::ZERO,
+    };
+    let flat = Bake {
+        light: None,
+        pixels_per_metre: Some(24.0),
+        ..oblique()
+    };
+    let lit = Bake {
+        studio: Some(studio),
+        ..flat
+    };
+    let alone = model("lit_block", &[block(1.0)]);
+    let shown = |path: &PathBuf, options: &Bake| {
+        let baked = bake(&[path], options).expect("bakes");
+        let middle = baked.cell[0] / 2;
+        // The top fills the upper half of what's drawn and the front the lower.
+        let at = |y: u32| pixel(&baked, &baked.colors, middle, y);
+        (at(baked.cell[1] / 4), at(baked.cell[1] * 3 / 4))
+    };
+    let (top, front) = shown(&alone, &flat);
+    assert_eq!(top, front, "flat colors are the material's");
+    let (top, front) = shown(&alone, &lit);
+    assert!(
+        top[0] > front[0] + 30,
+        "lit from above: {top:?} and {front:?}"
+    );
+    assert!(
+        top[0].abs_diff(top[1]) < 6,
+        "white light keeps grey grey: {top:?}"
+    );
+
+    // A red lamp standing on a floor, seen from above: the floor beside it reddens, and less so
+    // away from it.
+    let floor = Part {
+        min: [-1.5, 0.0, -0.5],
+        max: [1.5, 0.1, 0.5],
+        ..block(0.1)
+    };
+    let lamp = Part {
+        min: [-0.1, 0.1, -0.5],
+        max: [0.1, 0.8, 0.5],
+        name: "lamp",
+        base: [0.0, 0.0, 0.0, 1.0],
+        emissive: [4.0, 0.0, 0.0],
+    };
+    let above = Bake {
+        pitch: std::f32::consts::FRAC_PI_2,
+        y_scale: 1.0,
+        front: -std::f32::consts::FRAC_PI_2,
+        ..lit
+    };
+    let baked = bake(&[&model("lamp_lit", &[floor, lamp])], &above).expect("bakes");
+    let (middle, y) = (baked.cell[0] / 2, baked.cell[1] / 2);
+    let red = |x: u32| {
+        let [r, g, _, a] = pixel(&baked, &baked.colors, x, y);
+        assert_eq!(a, 255, "the floor is at {x}");
+        i32::from(r) - i32::from(g)
+    };
+    let (near, far) = (red(middle + 5), red(middle + 33));
+    assert!(
+        near > 60 && near > far * 2,
+        "{near} beside the lamp, {far} away"
+    );
+}
+
+/// Ink outlines a shape at its width, outside it, in its color, and the cell makes room for it.
+#[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
+fn ink_outlines_a_shape() {
+    let path = model("inked", &[block(1.0)]);
+    let plain = Bake {
+        pixels_per_metre: Some(32.0),
+        ..look("side")
+    };
+    let options = Bake {
+        ink: Some(Ink {
+            color: [200, 20, 60],
+            width: 2.0,
+            creases: 0.0,
+        }),
+        ..plain
+    };
+    let baked = bake(&[&path], &options).expect("bakes");
+    assert_eq!(baked.cell, [42, 42], "2 pixels more each side");
+    // 3 clear pixels, 2 of ink, then the block.
+    let row = [2, 3, 4, 5].map(|x| pixel(&baked, &baked.colors, x, 21));
+    assert_eq!(row[0][3], 0);
+    assert_eq!(row[1], [200, 20, 60, 255]);
+    assert_eq!(row[2], [200, 20, 60, 255]);
+    assert_eq!(row[3], pixel(&baked, &baked.colors, 21, 21));
+    // Ink faces the viewer, so a game's lights shade it evenly.
+    assert_eq!(pixel(&baked, &baked.normals, 3, 21), [128, 128, 255, 255]);
+}
+
+/// A rig's clips bake to a cell a frame, named and timed, each posed, laid edge to edge. A clip
+/// that comes round leaves out the pose it started on.
+#[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
+fn a_rigs_clips_bake_to_frames() {
+    let fox = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/models/fox/Fox.gltf");
+    let options = Bake {
+        // The fox is modeled about 150 units long.
+        pixels_per_metre: Some(0.25),
+        front: 0.0,
+        rate: 6.0,
+        ..look("side")
+    };
+    let baked = bake(&[&fox], &options).expect("the fox bakes");
+    let names: Vec<_> = (baked.clips.iter())
+        .map(|clip| (clip.name.as_str(), clip.loops))
+        .collect();
+    assert_eq!(names, [("Survey", true), ("Walk", true), ("Run", true)]);
+    let mut first = 0;
+    for clip in &baked.clips {
+        assert_eq!(clip.first, first);
+        first += clip.frames;
+    }
+    let walk = &baked.clips[1];
+    // It walks round in 0.708 s, which 4 frames play at their own rate.
+    assert_eq!(walk.frames, 4);
+    assert!((walk.frames as f32 / walk.rate - 0.708).abs() < 0.01);
+    assert_eq!(baked.size[0], baked.columns * baked.cell[0]);
+    let cell = |at: u32| -> Vec<[u8; 4]> {
+        let (left, top) = (
+            at % baked.columns * baked.cell[0],
+            at / baked.columns * baked.cell[1],
+        );
+        (0..baked.cell[1])
+            .flat_map(|y| (0..baked.cell[0]).map(move |x| (x, y)))
+            .map(|(x, y)| pixel(&baked, &baked.colors, left + x, top + y))
+            .collect()
+    };
+    let poses: Vec<_> = (0..walk.frames).map(|at| cell(walk.first + at)).collect();
+    for (at, pose) in poses.iter().enumerate() {
+        let covered = pose.iter().filter(|pixel| pixel[3] > 127).count();
+        assert!(covered > 100, "frame {at} draws the fox: {covered} pixels");
+        let next = &poses[(at + 1) % poses.len()];
+        assert_ne!(pose, next, "frame {at} moves");
+    }
+    // Clips play edge to edge, so gutters would show.
+    let gutters = Bake {
+        gutter: 2,
+        ..options
+    };
+    let error = bake(&[&fox], &gutters).expect_err("refused");
+    assert_eq!(error.code(), "bake.options");
+}
+
+/// A strip's cell is one repeat: what reaches past its right side comes in at its left.
+#[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
+fn a_strip_wraps_what_crosses_its_side() {
+    let across = Part {
+        min: [1.75, 0.0, -0.1],
+        max: [2.25, 0.5, 0.1],
+        ..block(0.5)
+    };
+    let path = model("across", &[across]);
+    let options = Bake {
+        frame: Frame::Strip(4.0),
+        pixels_per_metre: Some(16.0),
+        ..look("side")
+    };
+    let baked = bake(&[&path], &options).expect("bakes");
+    assert_eq!(
+        baked.cell,
+        [64, 14],
+        "4 metres across, half a metre up and 3 clear pixels"
+    );
+    let covered: Vec<u32> = (0..64)
+        .filter(|&x| pixel(&baked, &baked.colors, x, 7)[3] == 255)
+        .collect();
+    assert_eq!(covered, [0, 1, 2, 3, 60, 61, 62, 63]);
+}
+
+/// A level look's tile is a wall's: the square that stands on the origin, cut to it, its pivot in its
+/// middle, where a tile map puts it.
+#[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
+fn a_level_tile_is_a_wall_square() {
+    // Its lower half, and more past both sides and below.
+    let half = Part {
+        min: [-0.8, -0.3, -0.2],
+        max: [0.8, 0.5, 0.2],
+        ..block(1.0)
+    };
+    let tall = Part {
+        min: [-0.8, -0.3, -0.2],
+        max: [0.8, 1.4, 0.2],
+        ..block(1.0)
+    };
+    let options = Bake {
+        frame: Frame::Tile(1.0),
+        pixels_per_metre: Some(32.0),
+        ..look("side")
+    };
+    let paths = [model("half_wall", &[half]), model("tall_wall", &[tall])];
+    let baked = bake(&[&paths[0], &paths[1]], &options).expect("bakes");
+    assert_eq!(baked.cell, [32, 32]);
+    assert_eq!(baked.pivot.to_array(), [0.0, 0.0]);
+    let alpha = |x, y| pixel(&baked, &baked.colors, x, y)[3];
+    assert_eq!([alpha(0, 15), alpha(0, 16), alpha(31, 31)], [0, 255, 255]);
+    assert_eq!([alpha(32, 0), alpha(63, 31)], [255, 255]);
 }

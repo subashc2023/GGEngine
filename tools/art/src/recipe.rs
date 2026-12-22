@@ -6,9 +6,10 @@
 //!
 //! 1. `blender`: a Python script in a headless Blender that writes models.
 //! 2. `bake`: models drawn into sprite sheets in a look.
-//! 3. `craft`: steps in a Craft app, headless, that write pictures: flat art, or paint over the
-//!    bake's sheets.
-//! 4. `pixel`: pixel-art passes over the bake's sheets and the pictures stages wrote.
+//! 3. `draw`: pixel art drawn from text into sheets, over the bake's poses if it takes any.
+//! 4. `craft`: steps in a Craft app, headless, that write pictures: flat art, or paint over the
+//!    sheets.
+//! 5. `pixel`: pixel-art passes over the bake's sheets and the pictures stages wrote.
 //!
 //! Its stamp, `art/<name>.stamp`, holds the SHA-256 of each file it read and wrote, so [`status`]
 //! tells what's stale without Blender or the Craft apps.
@@ -30,6 +31,7 @@ use gg_api::{Failure, Look, Project};
 
 use crate::codes;
 use crate::craft::App;
+use crate::draw::Drawing;
 use crate::pixel::Passes;
 
 /// The folder of a project's recipes, beside its manifest.
@@ -49,6 +51,8 @@ pub struct Recipe {
     pub blender: Option<Blender>,
     #[serde(default)]
     pub bake: Option<Bake>,
+    #[serde(default)]
+    pub draw: Vec<Draw>,
     #[serde(default)]
     pub craft: Option<Craft>,
     #[serde(default)]
@@ -93,6 +97,13 @@ pub struct Bake {
     /// Rows each model faces, if not the look's.
     #[serde(default)]
     pub directions: Option<u32>,
+    /// Degrees counterclockwise from +X that row 0 faces, if not the look's: 0 right, -90 toward
+    /// the viewer.
+    #[serde(default)]
+    pub front: Option<f32>,
+    /// Frames a second drawn of the models' clips; 12 if none is given.
+    #[serde(default)]
+    pub rate: Option<f32>,
     /// Pixels round each cell that repeat its edge.
     #[serde(default)]
     pub gutter: u32,
@@ -102,6 +113,24 @@ pub struct Bake {
     /// Whether a shadow sheet is drawn, from the look's light.
     #[serde(default = "yes")]
     pub shadow: bool,
+    /// How many times the look's pixels a metre it's drawn at, without ink: more than 1 to pose a
+    /// drawing.
+    #[serde(default = "one")]
+    pub fine: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// One of a recipe's drawings: pixel art as text ([`crate::draw`]) and the sheet drawn from it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Draw {
+    /// The `.px` file, from the recipe's folder.
+    pub file: String,
+    /// The sheet, from the asset root, without an extension.
+    pub sheet: String,
 }
 
 fn yes() -> bool {
@@ -177,8 +206,10 @@ pub enum Frame {
     /// The models' origin, at the same pixel of every cell.
     #[default]
     Pivot,
-    /// A square of ground this many metres a side, which tiles.
+    /// A square of ground this many metres a side, which tiles; in a level look, a wall's.
     Tile(f32),
+    /// A backdrop's layer this many metres wide, which repeats across.
+    Strip(f32),
 }
 
 impl Recipe {
@@ -221,11 +252,12 @@ impl Recipe {
         let bad = |message: String| Err(Failure::new(codes::RECIPE_BAD, message));
         if self.blender.is_none()
             && self.bake.is_none()
+            && self.draw.is_empty()
             && self.craft.is_none()
             && self.pixel.is_none()
         {
             return bad(
-                "it has no stage: give it `blender`, `bake`, `craft` or `pixel`".to_owned(),
+                "it has no stage: give it `blender`, `bake`, `draw`, `craft` or `pixel`".to_owned(),
             );
         }
         let mut paths = Vec::new();
@@ -253,13 +285,34 @@ impl Recipe {
                     bake.look
                 ));
             }
-            if let Frame::Tile(side) = bake.frame
+            if let Frame::Tile(side) | Frame::Strip(side) = bake.frame
                 && !(side.is_finite() && side > 0.0)
             {
-                return bad(format!("its tile is {side} m, not above 0"));
+                return bad(format!("its tile or strip is {side} m, not above 0"));
+            }
+            if let Some(rate) = bake.rate
+                && !(rate.is_finite() && rate > 0.0)
+            {
+                return bad(format!("its rate is {rate} frames a second, not above 0"));
+            }
+            if let Some(front) = bake.front
+                && !front.is_finite()
+            {
+                return bad(format!("its front is {front}°, not a number"));
+            }
+            if !(1..=32).contains(&bake.fine) {
+                return bad(format!("its bake's fine is {}, not 1 to 32", bake.fine));
             }
             paths.extend(&bake.models);
             paths.push(&bake.sheet);
+        }
+        for (at, draw) in self.draw.iter().enumerate() {
+            let baked = self.bake.iter().map(|bake| &bake.sheet);
+            let before = self.draw[..at].iter().map(|draw| &draw.sheet);
+            if baked.chain(before).any(|sheet| *sheet == draw.sheet) {
+                return bad(format!("two of its stages write the sheet {}", draw.sheet));
+            }
+            paths.extend([&draw.file, &draw.sheet]);
         }
         if let Some(craft) = &self.craft {
             App::named(&craft.app)
@@ -430,7 +483,8 @@ impl Place {
     /// The recipe's inputs, with the recipe itself first.
     ///
     /// The rest are its script and steps and what they use, the models it bakes that its script
-    /// doesn't write, and its look's file if the project has one. Paths use `/` from the project.
+    /// doesn't write, its look's file if the project has one, and its drawings with the looks and
+    /// bases they take. Paths use `/` from the project.
     pub fn inputs(&self, name: &str, recipe: &Recipe) -> Vec<String> {
         let mut inputs = vec![format!("{FOLDER}/{name}.{EXTENSION}")];
         let written: &[String] = recipe
@@ -456,6 +510,21 @@ impl Place {
                 inputs.push(self.shown(&look));
             }
         }
+        for draw in &recipe.draw {
+            inputs.push(format!("{FOLDER}/{}", draw.file));
+            // One that doesn't read fails its build, which its own file's next save runs again.
+            let uses = Drawing::read(&self.folder().join(&draw.file)).map(|it| it.uses());
+            let baked = recipe.bake.as_ref().map(|bake| format!("{}.", bake.sheet));
+            let outside = (uses.unwrap_or_default().into_iter())
+                .filter(|path| !baked.as_ref().is_some_and(|baked| path.starts_with(baked)))
+                .map(|path| self.asset(&path))
+                .filter(|path| path.is_file())
+                .map(|path| self.shown(&path));
+            inputs.extend(outside);
+        }
+        // Two stages can read one file, such as the look.
+        let mut seen = std::collections::BTreeSet::new();
+        inputs.retain(|input| seen.insert(input.clone()));
         inputs
     }
 
@@ -798,6 +867,7 @@ mod tests {
         let none = Recipe {
             blender: None,
             bake: None,
+            draw: Vec::new(),
             craft: None,
             pixel: None,
         };

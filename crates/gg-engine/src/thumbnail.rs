@@ -227,7 +227,11 @@ impl Thumbnails {
         let (imported, files) = gltf::read_listing(&name, path, &Files::default())?;
         let baker = match &mut self.baker {
             Some(baker) if baker.cell == side => baker,
-            baker => baker.insert(Baker::new("gg thumbnails", side)?),
+            baker => baker.insert(Baker::new(
+                "gg thumbnails",
+                side,
+                gg_renderer::Tracing::Off,
+            )?),
         };
         let bake = Bake {
             directions: 1,

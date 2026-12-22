@@ -4921,6 +4921,9 @@ fn a_baked_sheets_description_loads_with_its_colors() {
         pivot: [0.0, -0.25],
         camera: [0.382_683_4, 0.0, 0.0, 0.923_879_5],
         glow: 0.0,
+        repeats: None,
+        crisp: false,
+        clips: Vec::new(),
     };
     for file in ["cliff.png", "cliff.normal.png", "bad.png", "plain.png"] {
         std::fs::write(dir.0.join(file), &pixel).unwrap();
@@ -4936,6 +4939,10 @@ fn a_baked_sheets_description_loads_with_its_colors() {
     let normal = described.normal.expect("its normal map");
     assert_eq!(cx.project.assets.path(normal), Some("cliff.normal.png"));
     assert_eq!(described.surface, None, "its surface map is missing");
+    let shown =
+        crate::WorldAnimation::baked(cx.world(), cliff, "cliff").expect("a model by its name");
+    assert_eq!(shown.sprite.normal_map, Some(normal));
+    assert_eq!(shown.transform.scale, crate::math::Vec3::new(1.0, 2.0, 1.0));
     for plain in ["bad.png", "plain.png"] {
         let texture = cx.add_texture(plain, plain).expect("loads");
         assert_eq!(cx.project.assets.sheet(texture), None, "{plain}");
@@ -5016,6 +5023,9 @@ fn baked_sheets_and_sprite_maps_load_as_unorm_maps_and_reload_cleanly() {
         pivot: [0.0, 0.0],
         camera: [0.0, 0.0, 0.0, 1.0],
         glow: 0.0,
+        repeats: None,
+        crisp: false,
+        clips: Vec::new(),
     };
     std::fs::write(dir.0.join("tile.sheet"), sheet.text()).unwrap();
 

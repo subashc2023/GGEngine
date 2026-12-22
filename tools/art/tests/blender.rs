@@ -104,3 +104,81 @@ result = {"cover": cover, "normal": baked["normal"] is not None}
     assert!(listed.iter().all(|(found, _)| found.port != record.port));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The kit models a painted character on a rig, whose clips and colors its GLB holds, and a side
+/// view's ground, piece 0 clear.
+#[test]
+#[cfg_attr(gg_skip_blender_tests, ignore = "GG_SKIP_BLENDER_TESTS is set")]
+fn the_kit_models_rigs_and_paints() {
+    let test = "the_kit_models_rigs_and_paints";
+    if !gg_art::test_runs(test, "GG_SKIP_BLENDER_TESTS", Blender::find) {
+        return;
+    }
+    let record = worker::start(Some("kit test")).expect("started");
+    let dir = std::env::temp_dir().join(format!("gg-art-kit-{}", std::process::id()));
+    let code = r##"
+import os
+body = gg.capsule((0, 0, 0.3), (0, 0, 0.7), 0.25, 0.2).blend(gg.sphere((0.2, 0, 0.5), 0.1), 0.05)
+skin = gg.Paint("#f6e6c6").fade(0.2, 0.7, "#c99f98", flip=True).mottled(0.1)
+body = gg.solid("body", body, skin, gg.surface("wax", roughness=0.5), step=0.03)
+tail = gg.solid("tail", gg.tube([(0, 0.2, 0.3, 0.06), (0, 0.5, 0.3, 0.03)]), "#884422", step=0.02)
+rig = gg.rig("hero", {
+    "root": ((0, 0, 0), (0, 0, 0.3)),
+    "tail": ((0, 0.2, 0.3), (0, 0.5, 0.3), "root"),
+})
+gg.bind(body, rig, "root")
+gg.bind(tail, rig)
+gg.clip(rig, "wag", 0.5, [(0, {"tail": gg.pose(turn=(0, 0, 40))}), (0.5, {"tail": gg.pose(turn=(0, 0, -40))})])
+gg.clip(rig, "squash", 0.2, [(0, {}), (1, {"root": gg.pose(stretch=0.7)})], loop=False)
+hero = gg.export_glb([rig, body, tail], os.path.join(args["dir"], "hero.glb"))
+inside = body.data.vertices[0].co.length < 1.2
+pieces = gg.ledges("hill", gg.Paint("#6d4356").mottled(0.1, 5, period=1), top="#6f9a45", step=0.05)
+try:
+    gg.solid("nothing", gg.sphere((0, 0, 0), 0.1) - gg.sphere((0, 0, 0), 0.2))
+    empty = "made"
+except ValueError as error:
+    empty = str(error)
+result = {"inside": inside, "pieces": [len(p) for p in pieces], "empty": empty}
+"##;
+    let ran = worker::run(
+        &record,
+        &Script::Code(code.to_owned()),
+        &json!({"dir": dir}),
+        Some(Duration::from_secs(300)),
+    );
+    let _ = worker::stop(&record);
+    let ran = ran.unwrap_or_else(|failure| panic!("{}: {}", failure.code, failure.message));
+    let result = &ran["result"];
+    assert_eq!(result["inside"], json!(true));
+    assert!(
+        result["empty"].as_str().expect("said").contains("empty"),
+        "{result}"
+    );
+    let pieces = result["pieces"].as_array().expect("pieces");
+    assert_eq!(pieces.len(), 16);
+    // Under a ceiling there's no grass; on flat ground there's a mat and its blades.
+    assert_eq!(
+        (&pieces[3], &pieces[12]),
+        (&json!(1), &json!(3)),
+        "{result}"
+    );
+
+    let bytes = std::fs::read(dir.join("hero.glb")).expect("the GLB");
+    let length = u32::from_le_bytes(bytes[12..16].try_into().expect("four")) as usize;
+    let gltf: serde_json::Value = serde_json::from_slice(&bytes[20..20 + length]).expect("JSON");
+    let mut clips: Vec<_> = (gltf["animations"].as_array().expect("clips").iter())
+        .map(|clip| clip["name"].as_str().expect("named"))
+        .collect();
+    clips.sort_unstable();
+    assert_eq!(clips, ["squash", "wag"]);
+    assert_eq!(
+        gltf["skins"][0]["joints"].as_array().expect("joints").len(),
+        2
+    );
+    for mesh in gltf["meshes"].as_array().expect("meshes") {
+        let attributes = &mesh["primitives"][0]["attributes"];
+        assert!(attributes["COLOR_0"].is_number(), "painted: {attributes}");
+        assert!(attributes["JOINTS_0"].is_number(), "bound: {attributes}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

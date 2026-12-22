@@ -24,9 +24,11 @@ use std::{
 
 use gg_api::{Failure, Look, Project};
 use gg_art::craft::{self, App, Roots, Session, Step};
+use gg_art::draw::Drawing;
 use gg_art::lint;
 use gg_art::pixel::{self, Passes};
 use gg_art::recipe::{self, Frame, Place, Recipe};
+use gg_art::view::{self, Joins, Viewing};
 use gg_art::worker::{self, Record, Script, State};
 use serde_json::{Map, Value, json};
 
@@ -90,6 +92,18 @@ pub enum Art {
         images: Option<PathBuf>,
         timeout: Duration,
     },
+    /// Draws pixel art from text into sheets, then shows and checks them.
+    Draw {
+        drawings: Vec<PathBuf>,
+        /// Where one drawing's sheet goes, without an extension, if not the state folder.
+        sheet: Option<PathBuf>,
+        /// How they're shown. Its pictures are the sheets drawn.
+        viewing: Viewing,
+        /// The project's manifest, whose asset root has the looks.
+        manifest: Option<PathBuf>,
+    },
+    /// Shows art as a player sees it, and measures it.
+    View(Viewing),
     /// Runs pixel-art passes over the sheets at `sheet`, a path without extension, and
     /// `pictures`.
     Pixel {
@@ -119,23 +133,34 @@ pub struct Baking {
     pub look: String,
     /// The side in metres of the tile cells are framed round, if not the models' origin.
     pub tile: Option<f32>,
+    /// The metres after which a backdrop's layer repeats across, if they are one.
+    pub strip: Option<f32>,
     /// Rows each model faces, if not the look's.
     pub directions: Option<u32>,
+    /// Degrees counterclockwise from +X that row 0 faces, if not the look's.
+    pub front: Option<f32>,
+    /// Frames a second drawn of clips, if not the cooker's.
+    pub rate: Option<f32>,
     pub gutter: u32,
     pub columns: u32,
     /// Whether a shadow sheet is drawn, from the look's light.
     pub shadow: bool,
+    /// How many times the look's pixels a metre it's drawn at. More than 1 leaves out the ink.
+    pub fine: u32,
     /// The project's manifest, whose asset root has the look and whose engine has the cooker.
     pub manifest: Option<PathBuf>,
 }
 
 const USAGE: &str = "art up [N] [--tag NAME] | art ls | art down [PORT...] | art run [FILE.py] \
                      [--code CODE] [--args JSON] [--port P] [--timeout S] [--keep] | art look \
-                     [NAME] | art bake MODEL... --sheet PATH --look NAME [--tile M] [--directions \
-                     N] [--gutter PX] [--columns N] [--no-shadow] | art lint MODEL... | art \
+                     [NAME] | art bake MODEL... --sheet PATH --look NAME [--tile M | --strip M] [--directions \
+                     N] [--front DEGREES] [--rate N] [--gutter PX] [--columns N] [--no-shadow] [--fine N] | art lint MODEL... | art \
                      status [RECIPE...] [--check] | art build [RECIPE...] [--force] [--timeout S] \
                      | art craft APP tools|commands [FILTER]|call TOOL [JSON]|run STEPS.json [--images DIR] \
-                     [--timeout S] | art pixel [PICTURE...] [--sheet PATH] [--alpha N|none] \
+                     [--timeout S] | art draw FILE.px... [--sheet PATH] [--over PNG] [--scale X] \
+                     [--joins dual|sides] [--out PNG] | art view \
+                     PICTURE... [--over PNG] [--scale X] [--joins dual|sides] [--out PNG] | art pixel \
+                     [PICTURE...] [--sheet PATH] [--alpha N|none] \
                      [--colors N] [--outline #RRGGBB] [--normals N] [--inexact]";
 
 /// How a `gg art` option's value becomes the `art` tool's argument.
@@ -152,7 +177,7 @@ enum Given {
 }
 
 /// Each action's options: the action, the flag, and the `art` tool's argument it gives.
-const OPTIONS: [(&str, &str, &str, Given); 23] = [
+const OPTIONS: [(&str, &str, &str, Given); 36] = [
     ("up", "--tag", "tag", Given::Text),
     ("run", "--code", "code", Given::Text),
     ("run", "--args", "args", Given::Json),
@@ -162,14 +187,27 @@ const OPTIONS: [(&str, &str, &str, Given); 23] = [
     ("bake", "--sheet", "sheet", Given::Text),
     ("bake", "--look", "look", Given::Text),
     ("bake", "--tile", "tile", Given::Number),
+    ("bake", "--strip", "strip", Given::Number),
     ("bake", "--directions", "directions", Given::Number),
+    ("bake", "--front", "front", Given::Number),
+    ("bake", "--rate", "rate", Given::Number),
     ("bake", "--gutter", "gutter", Given::Number),
     ("bake", "--columns", "columns", Given::Number),
     ("bake", "--no-shadow", "shadow", Given::Switch(false)),
+    ("bake", "--fine", "fine", Given::Number),
     ("status", "--check", "check", Given::Switch(true)),
     ("build", "--force", "force", Given::Switch(true)),
     ("build", "--timeout", "timeout_s", Given::Number),
     ("craft", "--timeout", "timeout_s", Given::Number),
+    ("draw", "--sheet", "sheet", Given::Text),
+    ("draw", "--over", "over", Given::Text),
+    ("draw", "--scale", "scale", Given::Number),
+    ("draw", "--joins", "joins", Given::Text),
+    ("draw", "--out", "out", Given::Text),
+    ("view", "--over", "over", Given::Text),
+    ("view", "--scale", "scale", Given::Number),
+    ("view", "--joins", "joins", Given::Text),
+    ("view", "--out", "out", Given::Text),
     ("pixel", "--sheet", "sheet", Given::Text),
     ("pixel", "--alpha", "alpha", Given::NumberOrNone),
     ("pixel", "--colors", "colors", Given::Number),
@@ -203,7 +241,8 @@ pub fn parse(parsed: &mut Parsed) -> Result<Art, Failure> {
         ("down", ports) => put("ports", ports.iter().map(|port| number(port)).collect()),
         ("bake" | "lint", models) => put("models", json!(models)),
         ("status" | "build", recipes) => put("recipes", json!(recipes)),
-        ("pixel", pictures) => put("pictures", json!(pictures)),
+        ("draw", drawings) => put("drawings", json!(drawings)),
+        ("pixel" | "view", pictures) => put("pictures", json!(pictures)),
         ("craft", [app, crafting @ ..]) => {
             put("app", json!(app));
             let step = |tool: &str, args: Value| json!([{"tool": tool, "args": args}]);
@@ -261,7 +300,7 @@ pub fn parse(parsed: &mut Parsed) -> Result<Art, Failure> {
         }
     }
     let manifest = match action {
-        "look" | "bake" | "status" | "build" | "craft" => parsed.scope()?,
+        "look" | "bake" | "draw" | "status" | "build" | "craft" => parsed.scope()?,
         _ => None,
     };
     let manifest = manifest.map(|scope| scope.manifest);
@@ -280,8 +319,8 @@ pub fn parse(parsed: &mut Parsed) -> Result<Art, Failure> {
 /// The schema of the `art` tool's arguments: those [`from_arguments`] reads, which [`OPTIONS`] and
 /// [`parse`] give from the command's.
 pub fn properties() -> Value {
-    json!({
-        "action": {"type": "string", "enum": ["run", "up", "ls", "down", "look", "bake", "lint", "status", "build", "craft", "pixel"]},
+    let mut properties = json!({
+        "action": {"type": "string", "enum": ["run", "up", "ls", "down", "look", "bake", "lint", "status", "build", "craft", "draw", "view", "pixel"]},
         "file": {"type": "string", "description": "A Python file to run"},
         "code": {"type": "string", "description": "Python to run"},
         "args": {"type": "object", "description": "The script's `args`"},
@@ -296,7 +335,10 @@ pub fn properties() -> Value {
         "sheet": {"type": "string", "description": "The sheets' path, without extension"},
         "look": {"type": "string", "description": "The look to bake in"},
         "tile": {"type": "number", "description": "Metres a side of the tile cells are framed round"},
+        "strip": {"type": "number", "description": "Metres after which a backdrop's layer repeats across"},
         "directions": {"type": "integer", "minimum": 1},
+        "front": {"type": "number", "description": "Degrees counterclockwise from +X that row 0 faces: 0 right, -90 toward the viewer"},
+        "rate": {"type": "number", "description": "Frames a second drawn of the models' clips (12)"},
         "gutter": {"type": "integer", "minimum": 0},
         "columns": {"type": "integer", "minimum": 0},
         "shadow": {"type": "boolean", "description": "Draw a shadow sheet (true)"},
@@ -307,13 +349,21 @@ pub fn properties() -> Value {
         "steps": {"type": "array", "items": {"type": "object"}, "description": "Craft steps: {tool, args}"},
         "list": {"type": "string", "enum": ["tools", "commands"]},
         "filter": {"type": "string", "description": "Commands whose entries hold this"},
-        "pictures": {"type": "array", "items": {"type": "string"}, "description": "PNGs' paths, taken as colors"},
+        "pictures": {"type": "array", "items": {"type": "string"}, "description": "PNGs' paths, taken as colors; to view, sheets' paths too"},
+        "over": {"type": "string", "description": "A PNG of the game to view art on, such as a capture"},
+        "scale": {"type": "number", "description": "The game's screen pixels a pixel of the art takes (1, or 3 for pixel art)"},
+        "joins": {"type": "string", "enum": ["dual", "sides"], "description": "How a viewed tile set's pieces join (dual)"},
+        "out": {"type": "string", "description": "Where the view goes, a PNG"},
         "alpha": {"type": ["integer", "null"], "minimum": 1, "maximum": 255},
         "colors": {"type": "integer", "minimum": 1, "maximum": 256},
         "outline": {"type": "string", "description": "#rrggbb"},
         "normals": {"type": "integer", "minimum": 1, "maximum": 256},
         "exact": {"type": "boolean", "description": "Mark them exact in their ID files (true)"},
-    })
+    });
+    // Apart, as one `json!` holds no more.
+    properties["fine"] = json!({"type": "integer", "minimum": 1, "maximum": 32, "description": "Times the look's pixels a metre, without ink, to pose pixel art (1)"});
+    properties["drawings"] = json!({"type": "array", "items": {"type": "string"}, "description": "Pixel art's `.px` files"});
+    properties
 }
 
 /// `gg mcp`'s `art` tool's arguments as an [`Art`], with `manifest` the project `gg mcp` serves.
@@ -328,7 +378,7 @@ pub fn from_arguments(
         Some(Value::String(action)) => action,
         _ => {
             let message = "`action` is one of `up`, `ls`, `down`, `run`, `look`, `bake`, `lint`, \
-                           `status`, `build`, `craft` and `pixel`";
+                           `status`, `build`, `craft`, `draw`, `view` and `pixel`";
             return Err(bad(message.to_owned()));
         }
     };
@@ -385,15 +435,23 @@ pub fn from_arguments(
             }
         }
         "bake" => {
-            let tile = take(&mut arguments, "tile")
-                .map(|value| {
-                    (value
-                        .as_f64()
-                        .map(|side| side as f32)
-                        .filter(|side| side.is_finite() && *side > 0.0))
-                    .ok_or_else(|| bad(format!("`tile` is metres above 0, not {value}")))
-                })
-                .transpose()?;
+            // A number that passes `fits`, which `what` says in words.
+            let mut real = |name: &str, what: &str, fits: fn(f32) -> bool| {
+                take(&mut arguments, name)
+                    .map(|value| {
+                        (value.as_f64().map(|number| number as f32))
+                            .filter(|&number| number.is_finite() && fits(number))
+                            .ok_or_else(|| bad(format!("`{name}` is {what}, not {value}")))
+                    })
+                    .transpose()
+            };
+            let tile = real("tile", "metres above 0", |side| side > 0.0)?;
+            let strip = real("strip", "metres above 0", |width| width > 0.0)?;
+            let front = real("front", "degrees", |_| true)?;
+            let rate = real("rate", "frames a second above 0", |rate| rate > 0.0)?;
+            if tile.is_some() && strip.is_some() {
+                return Err(bad("a bake is a `tile` or a `strip`, not both".to_owned()));
+            }
             Art::Bake(Baking {
                 models: paths(take(&mut arguments, "models"), "models")?,
                 sheet: PathBuf::from(required_string(
@@ -403,6 +461,9 @@ pub fn from_arguments(
                 )?),
                 look: required_string(take(&mut arguments, "look"), "look", "bake")?,
                 tile,
+                strip,
+                front,
+                rate,
                 directions: whole(
                     take(&mut arguments, "directions"),
                     "directions",
@@ -413,6 +474,7 @@ pub fn from_arguments(
                 columns: whole(take(&mut arguments, "columns"), "columns", 0, u32::MAX)?
                     .unwrap_or(0),
                 shadow: optional_bool(take(&mut arguments, "shadow"), "shadow", true)?,
+                fine: whole(take(&mut arguments, "fine"), "fine", 1, 32)?.unwrap_or(1),
                 manifest: manifest.map(Path::to_path_buf),
             })
         }
@@ -476,6 +538,60 @@ pub fn from_arguments(
                 timeout,
             }
         }
+        "draw" | "view" => {
+            let drawing = action == "draw";
+            let named = if drawing { "drawings" } else { "pictures" };
+            let pictures = paths(take(&mut arguments, named), named)?;
+            let sheet = match drawing {
+                true => optional_string(take(&mut arguments, "sheet"), "sheet")?,
+                false => None,
+            };
+            if sheet.is_some() && pictures.len() > 1 {
+                return Err(bad("`sheet` takes one drawing".to_owned()));
+            }
+            let scale = take(&mut arguments, "scale")
+                .map(|value| {
+                    (value.as_f64().map(|scale| scale as f32))
+                        .filter(|scale| (0.05..=16.0).contains(scale))
+                        .ok_or_else(|| bad(format!("`scale` is 0.05 to 16, not {value}")))
+                })
+                .transpose()?;
+            let joins = match optional_string(take(&mut arguments, "joins"), "joins")?.as_deref() {
+                None | Some("dual") => Joins::Dual,
+                Some("sides") => Joins::Sides,
+                Some(other) => {
+                    return Err(bad(format!("`joins` is `dual` or `sides`, not {other:?}")));
+                }
+            };
+            let out = match optional_string(take(&mut arguments, "out"), "out")? {
+                Some(out) => PathBuf::from(out),
+                None => {
+                    // By the first picture's name, so views of one sheet replace each other.
+                    let first = pictures.first().and_then(|path| path.file_stem());
+                    let name = first.unwrap_or_default().to_string_lossy();
+                    gg_art::state_dir()?
+                        .join("views")
+                        .join(format!("{name}.png"))
+                }
+            };
+            let over = optional_string(take(&mut arguments, "over"), "over")?.map(PathBuf::from);
+            let viewing = |pictures| Viewing {
+                pictures,
+                over,
+                scale,
+                joins,
+                out,
+            };
+            match drawing {
+                true => Art::Draw {
+                    drawings: pictures,
+                    sheet: sheet.map(PathBuf::from),
+                    viewing: viewing(Vec::new()),
+                    manifest: manifest.map(Path::to_path_buf),
+                },
+                false => Art::View(viewing(pictures)),
+            }
+        }
         "pixel" => {
             let alpha = match arguments.remove("alpha") {
                 None => Some(128),
@@ -511,7 +627,7 @@ pub fn from_arguments(
         }
         _ => {
             let message = "`action` is one of `up`, `ls`, `down`, `run`, `look`, `bake`, `lint`, \
-                           `status`, `build`, `craft` and `pixel`";
+                           `status`, `build`, `craft`, `draw`, `view` and `pixel`";
             return Err(bad(message.to_owned()));
         }
     };
@@ -700,6 +816,15 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
             };
             bake(baking, &Cooker::of(dir)?, &assets)
         }
+        Art::Draw {
+            drawings,
+            sheet,
+            viewing,
+            manifest,
+        } => draw(drawings, sheet.as_deref(), viewing, manifest.as_deref()),
+        Art::View(viewing) => {
+            Ok(serde_json::to_value(view::view(viewing)?).expect("a view serializes"))
+        }
         Art::Lint(models) => {
             let linted = models.iter().map(|model| {
                 let lint = lint::lint(model)?;
@@ -873,6 +998,59 @@ impl Cooker {
     }
 }
 
+/// Draws `drawings` into sheets, one of them at `sheet` if given, and shows them as `viewing` says.
+/// Returns what [`view::view`] does, with each drawing's sheet, frames and clips, and what's wrong
+/// in it by its parts' rows.
+///
+/// # Errors
+///
+/// - `px.*`: a drawing doesn't read or draw.
+/// - `gg.args`: a drawing isn't a `.px` file.
+/// - As the manifest's read, writing sheets and viewing them fail.
+fn draw(
+    drawings: &[PathBuf],
+    sheet: Option<&Path>,
+    viewing: &Viewing,
+    manifest: Option<&Path>,
+) -> Result<Value, Failure> {
+    let assets = assets(manifest)?.unwrap_or_else(|| PathBuf::from("."));
+    let (mut pictures, mut drawn, mut findings) = (Vec::new(), Vec::new(), Vec::new());
+    for path in drawings {
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        if extension != Some(gg_art::draw::EXTENSION) {
+            return Err(bad(format!("{} isn't a .px file", path.display())));
+        }
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let made = Drawing::read(path)?.draw(&name, &assets, &|file| assets.join(file))?;
+        let sheet = match sheet {
+            Some(sheet) => sheet.to_path_buf(),
+            None => gg_art::state_dir()?.join("drawn").join(&*name),
+        };
+        let clips = made.sheet.clips.iter();
+        drawn.push(json!({
+            "drawing": path,
+            "wrote": made.write(&sheet)?,
+            "cell": made.sheet.cell,
+            "frames": made.frames.iter().map(|(frame, _)| frame).collect::<Vec<_>>(),
+            "clips": clips.map(|clip| &clip.name).collect::<Vec<_>>(),
+        }));
+        findings.extend(made.findings);
+        pictures.push(sheet);
+    }
+    let mut viewed = view::view(&Viewing {
+        pictures,
+        ..viewing.clone()
+    })?;
+    // The drawing's own say where in its text.
+    viewed
+        .findings
+        .retain(|finding| !finding.code.starts_with("px."));
+    viewed.findings.splice(0..0, findings);
+    let mut viewed = serde_json::to_value(viewed).expect("a view serializes");
+    viewed["drawn"] = Value::Array(drawn);
+    Ok(viewed)
+}
+
 /// Bakes as `baking` says with `cooker`, looks from asset root `assets`. Returns the cooker's
 /// line: the sheets written and their description.
 ///
@@ -892,30 +1070,69 @@ fn bake(baking: &Baking, cooker: &Cooker, assets: &Path) -> Result<Value, Failur
             Failure::new(codes::ART_COOK, message)
         })?;
     }
-    let mut command = build::cargo(Some(&cooker.dir));
-    command.args(&cooker.args).arg("bake");
-    for model in &baking.models {
-        command.arg(absolute(model)?);
-    }
-    command.arg(sheet);
-    command
-        .arg("--look")
-        .arg(&baking.look)
-        .arg("--assets")
-        .arg(absolute(assets)?);
-    let numbers = [
-        ("--tile", baking.tile.map(|side| side.to_string())),
-        ("--directions", baking.directions.map(|n| n.to_string())),
-        ("--gutter", Some(baking.gutter.to_string())),
-        ("--columns", Some(baking.columns.to_string())),
-        ("--light", (!baking.shadow).then(|| "none".to_owned())),
-    ];
-    for (flag, value) in numbers {
-        if let Some(value) = value {
-            command.arg(flag).arg(value);
+    let fine = match baking.fine {
+        0 | 1 => None,
+        times => Some(Look::find(assets, &baking.look)?.pixels_per_metre * times as f32),
+    };
+    let baked = |sheet: &Path, studio: Option<&str>| {
+        let mut command = build::cargo(Some(&cooker.dir));
+        command.args(&cooker.args).arg("bake");
+        for model in &baking.models {
+            command.arg(absolute(model)?);
+        }
+        command.arg(sheet);
+        command
+            .arg("--look")
+            .arg(&baking.look)
+            .arg("--assets")
+            .arg(absolute(assets)?);
+        let numbers = [
+            ("--pixels-per-metre", fine.map(|scale| scale.to_string())),
+            ("--ink", fine.map(|_| "none".to_owned())),
+            ("--studio", studio.map(str::to_owned)),
+            ("--tile", baking.tile.map(|side| side.to_string())),
+            ("--strip", baking.strip.map(|width| width.to_string())),
+            ("--directions", baking.directions.map(|n| n.to_string())),
+            ("--front", baking.front.map(|degrees| degrees.to_string())),
+            ("--rate", baking.rate.map(|rate| rate.to_string())),
+            ("--gutter", Some(baking.gutter.to_string())),
+            ("--columns", Some(baking.columns.to_string())),
+            ("--light", (!baking.shadow).then(|| "none".to_owned())),
+        ];
+        for (flag, value) in numbers {
+            if let Some(value) = value {
+                command.arg(flag).arg(value);
+            }
+        }
+        cooked(command)
+    };
+    let mut line = baked(&sheet, None)?;
+    if fine.is_some() {
+        // A drawing it poses picks materials by their own colors. Only those are kept.
+        let own = sheet.with_added_extension("flat");
+        baked(&own, Some("none"))?;
+        for extension in [
+            "sheet",
+            "normal.png",
+            "surface.png",
+            "shadow.png",
+            "glow.png",
+            "tint.png",
+        ] {
+            let extra = own.with_added_extension(extension);
+            match std::fs::remove_file(&extra) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    let message = format!("can't remove {}: {error}", extra.display());
+                    return Err(Failure::new(codes::ART_COOK, message));
+                }
+                _ => {}
+            }
+        }
+        if let Some(sheets) = line["sheets"].as_array_mut() {
+            sheets.push(json!(own.with_added_extension("png")));
         }
     }
-    cooked(command)
+    Ok(line)
 }
 
 /// Runs the cooker's `command`, echoing what cargo prints on stderr, and returns its line.
@@ -1137,6 +1354,10 @@ fn build_one(
         args["writes"] = json!(writes);
         args["assets"] = json!(draft.assets);
         args["source_assets"] = json!(place.assets);
+        if let Some(stage) = &recipe.bake {
+            // The game's colors and scale, so scripts take them instead of their own.
+            args["look"] = json!(Look::find(&place.assets, &stage.look)?);
+        }
         let script = Script::File(place.folder().join(&blender.script));
         worker::run(worker.get()?, &script, &args, Some(timeout)).map_err(|failure| {
             Failure::new(
@@ -1157,7 +1378,12 @@ fn build_one(
                     let message = format!("{shown} has errors: {}", findings.join("; "));
                     return Err(Failure::new(codes::ART_LINT, message));
                 }
-                warnings.extend(linted.findings.into_iter().map(|finding| {
+                // A tile's or strip's pieces go on past their square, for their neighbors' light.
+                let cut = (recipe.bake.as_ref()).is_some_and(|bake| bake.frame != Frame::Pivot);
+                let below = gg_art::codes::LINT_BELOW.as_str();
+                let kept =
+                    (linted.findings.into_iter()).filter(|finding| !(cut && finding.code == below));
+                warnings.extend(kept.map(|finding| {
                     json!({"model": shown, "code": finding.code, "message": finding.message})
                 }));
             }
@@ -1183,13 +1409,20 @@ fn build_one(
             sheet: draft.assets.join(&stage.sheet),
             look: stage.look.clone(),
             tile: match stage.frame {
-                Frame::Pivot => None,
                 Frame::Tile(side) => Some(side),
+                Frame::Pivot | Frame::Strip(_) => None,
+            },
+            strip: match stage.frame {
+                Frame::Strip(width) => Some(width),
+                Frame::Pivot | Frame::Tile(_) => None,
             },
             directions: stage.directions,
+            front: stage.front,
+            rate: stage.rate,
             gutter: stage.gutter,
             columns: stage.columns,
             shadow: stage.shadow,
+            fine: stage.fine,
             manifest: None,
         };
         let cooker = match cooker {
@@ -1209,6 +1442,25 @@ fn build_one(
         for sheet in sheets {
             draft.record(Path::new(sheet.as_str().unwrap_or_default()), "bake")?;
         }
+    }
+    let mut findings = Vec::new();
+    if !recipe.draw.is_empty() {
+        draft.seed_ids()?;
+    }
+    for stage in &recipe.draw {
+        let file = place.folder().join(&stage.file);
+        let drawing = Path::new(&stage.file).file_stem().unwrap_or_default();
+        let drawing = drawing.to_string_lossy();
+        // The bake's own poses, else the project's.
+        let find = |path: &str| match draft.assets.join(path) {
+            baked if baked.is_file() => baked,
+            _ => place.asset(path),
+        };
+        let drawn = Drawing::read(&file)?.draw(&drawing, &place.assets, &find)?;
+        for path in drawn.write(&draft.assets.join(&stage.sheet))? {
+            draft.record(&path, "drawing")?;
+        }
+        findings.extend(drawn.findings);
     }
     if let Some(stage) = &recipe.craft {
         let app = App::named(&stage.app)?;
@@ -1262,7 +1514,7 @@ fn build_one(
             .iter()
             .map(|path| draft.assets.join(path))
             .collect();
-        if stage.exact {
+        if stage.exact && recipe.draw.is_empty() {
             draft.seed_ids()?;
         }
         let applied = pixel::apply(&stage.passes(), sheet.as_deref(), &pictures)?;
@@ -1284,6 +1536,9 @@ fn build_one(
         "lint": warnings,
         "ms": crate::run::millis(start.elapsed()),
     });
+    if !findings.is_empty() {
+        built["findings"] = json!(findings);
+    }
     if let Some(palette) = palette.filter(|palette| !palette.is_empty()) {
         built["palette"] = json!(palette);
     }
@@ -1627,6 +1882,8 @@ mod tests {
             "--tile",
             "2",
             "--directions=4",
+            "--front",
+            "-50",
             "--no-shadow",
         ];
         let Ok(Art::Bake(baking)) = parsed(&given) else {
@@ -1637,10 +1894,14 @@ mod tests {
             sheet: PathBuf::from("sheets/rock"),
             look: "iso".to_owned(),
             tile: Some(2.0),
+            strip: None,
             directions: Some(4),
+            front: Some(-50.0),
+            rate: None,
             gutter: 0,
             columns: 0,
             shadow: false,
+            fine: 1,
             manifest: None,
         };
         assert_eq!(baking, want);
@@ -1886,7 +2147,7 @@ mod tests {
             .iter()
             .map(|look| look["name"].clone())
             .collect();
-        assert_eq!(names, [json!("iso"), json!("oblique")]);
+        assert_eq!(names, [json!("iso"), json!("oblique"), json!("side")]);
         let z = &shown[1]["metre"]["z"];
         let z = [z[0].as_f64().expect("x"), z[1].as_f64().expect("y")];
         assert!(
@@ -1971,6 +2232,72 @@ mod tests {
     const MODEL: &str = r#"(blender: Some((script: "rock.py", writes: ["models/rock.glb"])))"#;
     const SHEET: &str =
         r#"(bake: Some((models: ["models/rock.glb"], sheet: "rock", look: "iso")))"#;
+
+    /// A drawing builds into its sheet without Blender. Its look is an input, and a rebuild keeps the
+    /// picture's ID.
+    #[test]
+    fn a_drawing_builds_and_its_look_makes_it_stale() {
+        let place = project("drawing");
+        std::fs::create_dir_all(place.folder()).unwrap();
+        std::fs::create_dir_all(place.asset("looks")).unwrap();
+        let look = |leaf: &str| {
+            let text = format!(
+                r#"(pitch: 0.0, yaw: 0.0, square: false, pixels_per_metre: 4.0, directions: 1,
+                    front: 0.0, light: (-0.6, 0.8, 0.0), palette: {{"leaf": "{leaf}"}})"#
+            );
+            std::fs::write(place.asset("looks/tiny.ron"), text).unwrap();
+        };
+        look("#4c9a6a");
+        let coin = r##"(
+            look: "tiny", size: (4, 3), outline: (key: 'k'),
+            palette: {'k': "#2a1636", 'l': "leaf"},
+            parts: {"dot": "l l"}, frames: {"dot": [(part: "dot", at: (1, 1))]},
+        )"##;
+        std::fs::write(place.folder().join("coin.px"), coin).unwrap();
+        let recipe = r#"(draw: [(file: "coin.px", sheet: "textures/coin")])"#;
+        std::fs::write(place.recipe("coin").unwrap(), recipe).unwrap();
+        let mut worker = Worker {
+            record: None,
+            started: false,
+        };
+        let mut build = || {
+            let built = build_one(
+                &place,
+                "coin",
+                false,
+                &mut worker,
+                &mut None,
+                Duration::from_secs(1),
+                None,
+            );
+            built.expect("built")
+        };
+        let id = || std::fs::read_to_string(place.asset("textures/coin.png.meta")).unwrap();
+        let leaf = || {
+            let picture = pixel::Picture::read(&place.asset("textures/coin.png")).expect("reads");
+            // Inside the gutter and the outline.
+            let at = (2 * picture.size[0] as usize + 2) * 4;
+            picture.pixels[at..at + 4].to_vec()
+        };
+        let built = build();
+        let outputs = [
+            "textures/coin.png",
+            "textures/coin.sheet",
+            "textures/coin.png.meta",
+        ];
+        assert_eq!(
+            built["outputs"],
+            json!(outputs.map(|path| format!("assets/{path}")))
+        );
+        assert_eq!(leaf(), [0x4c, 0x9a, 0x6a, 255]);
+        let first = id();
+        assert!(first.contains("exact: true"), "{first}");
+        assert_eq!(build()["state"], "fresh");
+        look("#a5d66f");
+        assert_eq!(build()["state"], "built");
+        assert_eq!((leaf(), id()), (vec![0xa5, 0xd6, 0x6f, 255], first));
+        std::fs::remove_dir_all(&place.project).unwrap();
+    }
 
     #[test]
     fn status_checks_the_named_recipes_and_build_protects_edits() {

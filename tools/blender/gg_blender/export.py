@@ -9,16 +9,18 @@ import bpy
 def export_glb(objects, path, tangents=None):
     """Writes `objects` alone to the GLB at `path`, +Y up, its images embedded as PNG.
 
-    It writes meshes, materials and UV maps, with modifiers applied; no cameras, lights,
-    animation or custom properties. `tangents` writes TANGENT, by default where a material has a
-    normal map: without it, a reader builds tangents of its own, which needn't match the bake's.
-    Returns `path`.
+    It writes meshes, materials, UV maps and the colors a material reads from its mesh
+    (`gg.surface`), with modifiers applied; no cameras, lights or custom properties. With a rig
+    (`gg.rig`) among them, it writes its bones and every clip (`gg.clip`). `tangents` writes TANGENT,
+    by default where a material has a normal map: without it, a reader builds tangents of its own,
+    which needn't match the bake's. Returns `path`.
     """
     objects = list(objects) if isinstance(objects, (list, tuple, set)) else [objects]
     if not objects:
         raise ValueError("export_glb requires at least one object")
     if tangents is None:
         tangents = any(_has_normal_map(ob) for ob in objects)
+    rigged = any(ob.type == "ARMATURE" for ob in objects)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     layer = bpy.context.view_layer
     for ob in objects:
@@ -45,11 +47,21 @@ def export_glb(objects, path, tangents=None):
             export_texcoords=True,
             export_normals=True,
             export_tangents=tangents,
-            export_vertex_color="NONE",
+            export_vertex_color="MATERIAL",
+            export_all_vertex_colors=False,
             export_attributes=False,
             export_cameras=False,
             export_lights=False,
-            export_animations=False,
+            export_animations=rigged,
+            export_animation_mode="ACTIONS",
+            export_force_sampling=True,
+            export_frame_range=False,
+            export_anim_slide_to_zero=True,
+            export_optimize_animation_size=False,
+            export_skins=True,
+            export_def_bones=False,
+            export_rest_position_armature=True,
+            export_morph=False,
             export_extras=False,
             will_save_settings=False,
         )
