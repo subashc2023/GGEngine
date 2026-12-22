@@ -278,6 +278,8 @@ Each phase's milestones, and what each deferred, are in git history.
   reload and drawn frame. Local edits can preview a batch and reject a stale revision.
 - **Repeatable checks** (2026-12-21). Games keep UI, recipe and peer scenarios. Agents can wait
   for one rendered revision, recipe publication, texture load or range of settled ticks.
+- **Faster drawing and checks** (2026-12-21). Frames reuse unchanged world data and track image
+  lifetimes. Pixel probes read one texel, native builds refresh one binary and gates keep separate logs.
 
 ## Open
 
@@ -374,6 +376,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | A Linux desktop entry, without which Wayland shows no window icon; minidumps of native crashes, which log nothing | A game ships with an installer, or crashes outside Rust's panics |
 | `gg ship` of a game without code, as the reference player under its name | A game has no code of its own |
 | Faster development builds: the engine as a dylib, every dependency optimized (.cargo/config.toml names those that are) | Rebuilds or debug physics get slow |
+| Move shared draw data into a crate that world and simulation tests can use without the renderer | Rebuilding those tests after changes to render passes slows iteration |
 | Debug events compiled out of shipping builds, which keep them for agents (`release_max_level_debug`) | They cost a shipped game |
 | CI: GPU tests and live edits of a rendered game on Windows and macOS, windowed frames' allocations, captures' names, time gates | A runner with a GPU, or a break CI misses |
 | ship.yml's caches; micro-benchmarks | ship.yml runs more than weekly, or a hot path gets a target |
@@ -391,6 +394,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Deferred | Add when |
 |---|---|
 | The graph ordering passes by use and dropping unused ones; image passes on the compute queue; one submit a queue | Games add passes, or a profile shows them |
+| Limit the threads that make pipelines | A limit improves startup or reload on a target device without delaying the first frame |
 | `*IndirectCount` draws, one a pipeline, none recorded a run; visibility kept per slot and meshlet across frames | The render thread outlasts the GPU |
 | HDR from the OS: the peak's and the paper white's defaults from Wayland's color management, and HDR offered on Windows only with the display's HDR mode on (DEFECTS' Windows and the dock) | Someone can test on a Linux HDR display, or a player without HDR sees the setting |
 | Culling shadow casters by what's hidden, spots by their cones, blended draws, the canvas, layers' own meshes | A profile shows them |

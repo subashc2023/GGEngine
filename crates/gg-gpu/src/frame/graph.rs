@@ -60,6 +60,10 @@ pub struct Graph {
     pub(crate) uses: Vec<(ImageId, Use)>,
     /// Each pass's buffer uses, likewise.
     pub(crate) buffer_uses: Vec<(BufferId, BufferUse)>,
+    /// First and last passes by image. A held image, if used, is live from pass zero.
+    pub(super) lifetimes: Vec<Option<(u32, u32)>>,
+    /// A buffer's first use in each graph must write it, even if a frame kept it.
+    written: Vec<bool>,
     /// The image it takes as the frames before left it ([`Graph::held`]), if any.
     pub(crate) held: Option<ImageId>,
     #[cfg(target_os = "macos")]
@@ -479,6 +483,8 @@ impl Graph {
         self.passes.clear();
         self.uses.clear();
         self.buffer_uses.clear();
+        self.lifetimes.clear();
+        self.written.clear();
         self.held = None;
         #[cfg(target_os = "macos")]
         {
@@ -663,6 +669,7 @@ impl Graph {
 
     fn add_image(&mut self, decl: ImageDecl) -> ImageId {
         self.images.push(decl);
+        self.lifetimes.push(None);
         ImageId(self.images.len() as u32 - 1)
     }
 
@@ -688,6 +695,7 @@ impl Graph {
             "the graph has a buffer named {name:?} already; frames keep its buffers by their names"
         );
         self.buffers.push(BufferDecl { name, size });
+        self.written.push(false);
         BufferId(self.buffers.len() as u32 - 1)
     }
 
@@ -853,8 +861,7 @@ impl Graph {
             );
             // A graph image is undefined until a pass writes it, so no pass may read it before
             // then.
-            let used = self.uses[..start].iter().any(|&(used, _)| used == image);
-            let written = used || self.held == Some(image);
+            let written = self.lifetime(image).is_some() || self.held == Some(image);
             assert!(
                 self.kind(image).is_none() || written || use_.access().discards,
                 "pass {label:?} uses image {} before any pass writes it, but it's the graph's own, \
@@ -875,13 +882,23 @@ impl Graph {
                 "pass {label:?} uses buffer {} twice",
                 buffer.0
             );
-            let written = (self.buffer_uses[..buffers_start].iter())
-                .any(|&(used, use_)| used == buffer && use_ == BufferUse::ComputeWrite);
             assert!(
-                written || use_ == BufferUse::ComputeWrite,
+                self.written[buffer.0 as usize] || use_.writes(),
                 "pass {label:?} uses buffer {} before any pass of the frame writes it",
                 buffer.0
             );
+        }
+        // Only a complete, checked pass can define resources for later passes.
+        let pass = u32::try_from(self.passes.len()).expect("a pass index fits in a PassId");
+        for &(image, _) in &self.uses[uses.clone()] {
+            let first = if self.held == Some(image) { 0 } else { pass };
+            let life = &mut self.lifetimes[image.0 as usize];
+            life.get_or_insert((first, pass)).1 = pass;
+        }
+        for &(buffer, use_) in pass_uses {
+            if use_.writes() {
+                self.written[buffer.0 as usize] = true;
+            }
         }
         self.passes.push(PassDecl {
             label,
@@ -891,7 +908,7 @@ impl Graph {
             buffer_uses,
             area: None,
         });
-        PassId(self.passes.len() as u32 - 1)
+        PassId(pass)
     }
 
     /// The kind of `image` if it's a graph image; `None` for a target.
@@ -912,19 +929,14 @@ impl Graph {
 
     /// The first and the last of the passes that use `image`, if any does. A held image is in use
     /// from the first pass on.
-    pub(crate) fn lifetime(&self, image: ImageId) -> Option<(usize, usize)> {
-        let mut lifetime = None;
-        for (i, pass) in self.passes.iter().enumerate() {
-            if self.uses[pass.uses.clone()]
-                .iter()
-                .any(|&(used, _)| used == image)
-            {
-                let start = if self.held == Some(image) { 0 } else { i };
-                let (first, _) = lifetime.unwrap_or((start, i));
-                lifetime = Some((first, i));
-            }
-        }
-        lifetime
+    fn lifetime(&self, image: ImageId) -> Option<(u32, u32)> {
+        self.lifetimes[image.0 as usize]
+    }
+
+    /// The last pass that uses `image`, if it's one of the graph's own.
+    pub(super) fn last_use(&self, image: ImageId) -> Option<PassId> {
+        self.kind(image)?;
+        self.lifetime(image).map(|(_, last)| PassId(last))
     }
 }
 
@@ -1630,6 +1642,54 @@ mod tests {
                 .add()
         }));
         assert!(refused.is_err(), "sampled before any pass wrote it");
+    }
+
+    #[test]
+    fn lifetimes_follow_the_passes_added_to_this_graph() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let mut graph = Graph::default();
+        let target = graph.target(0);
+        let held = graph.held("shown", [4, 4]);
+        let view = graph.hdr("view", [4, 4]);
+        let depth = graph.depth("depth", [4, 4]);
+        let unused = graph.hdr("unused", [4, 4]);
+        let data = graph.buffer("data", 64);
+        graph.compute(label()).write_buffer(data).add();
+        graph
+            .render(label())
+            .clear(view, [0.0; 4])
+            .depth(depth)
+            .add();
+        graph.compute(label()).sample(held).write(view).add();
+        graph.render(label()).keep(target).sample(view).add();
+        graph.read_image(label(), view);
+
+        // Aliasing and attachment stores must agree with the ordered passes.
+        for image in [target, held, view, depth, unused] {
+            let uses = |pass: &PassDecl| {
+                graph.uses[pass.uses.clone()]
+                    .iter()
+                    .any(|&(used, _)| used == image)
+            };
+            let first = graph.passes.iter().position(uses);
+            let last = graph.passes.iter().rposition(uses);
+            let lifetime = first
+                .zip(last)
+                .map(|(first, last)| (if image == held { 0 } else { first as u32 }, last as u32));
+            assert_eq!(graph.lifetime(image), lifetime);
+            let last = lifetime
+                .filter(|_| image != target)
+                .map(|(_, end)| PassId(end));
+            assert_eq!(graph.last_use(image), last);
+        }
+
+        graph.clear();
+        let view = graph.hdr("view", [4, 4]);
+        let data = graph.buffer("data", 64);
+        let _abandoned = graph.compute(label()).overwrite(view).write_buffer(data);
+        assert!(catch_unwind(AssertUnwindSafe(|| graph.read_image(label(), view))).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| graph.read_back(label(), data))).is_err());
     }
 
     #[test]

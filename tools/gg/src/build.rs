@@ -91,6 +91,57 @@ impl Binary {
     }
 }
 
+/// Forces Cargo to rebuild a package's binaries and library, or just one binary.
+///
+/// A plain rebuild must notice edits that preserved timestamps. A patchable build must record
+/// the selected binary's compiler and linker arguments even when nothing changed. Scanning
+/// `deps` for the binary would also find its tests and walk every incremental object on macOS.
+pub(crate) fn invalidate(
+    profile: &Path,
+    package: &str,
+    only_bin: Option<&str>,
+) -> Result<(), String> {
+    // The pinned Cargo keeps markers in .fingerprint/PACKAGE-HASH. Standalone games can
+    // use a Cargo that keeps them under build/PACKAGE/HASH/fingerprint.
+    let prefix = format!("{package}-");
+    let layouts = [
+        (profile.join(".fingerprint"), prefix.as_str()),
+        (profile.join("build").join(package), ""),
+    ];
+    for (root, prefix) in layouts {
+        for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let Some(hash) = name.to_str().and_then(|name| name.strip_prefix(prefix)) else {
+                continue;
+            };
+            if hash.len() != 16
+                || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+                || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+            {
+                continue;
+            }
+            let mut markers = entry.path();
+            if prefix.is_empty() {
+                markers.push("fingerprint");
+            }
+            for file in fs::read_dir(markers).into_iter().flatten().flatten() {
+                let name = file.file_name();
+                let name = name.to_string_lossy();
+                let selected = match only_bin {
+                    Some(bin) => name.strip_prefix("bin-") == Some(bin),
+                    None => name.starts_with("bin-") || name.starts_with("lib-"),
+                };
+                if selected && !name.contains('.') {
+                    crate::run::remove(&file.path()).map_err(|error| {
+                        format!("can't refresh {}: {error}", file.path().display())
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Builds `binary` in `dir` with `args` (`--release`...), showing rustc's messages on stderr.
 ///
 /// # Errors

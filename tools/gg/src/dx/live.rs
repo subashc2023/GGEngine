@@ -76,7 +76,10 @@ edition = "2024"
         check(package.subsecond.as_deref().unwrap()).unwrap();
     }
     let dx = Dx::new(&package);
-    let fat = dx.build().expect("patchable build");
+    if own_patches() {
+        dx.build().expect("first patchable build");
+    }
+    let fat = dx.build().expect("patchable build, even with no edits");
     let mut child = Command::new(&fat.exe)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

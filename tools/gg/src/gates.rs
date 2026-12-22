@@ -7,8 +7,8 @@
 //! - Tests that wait on the clock run alone once the pool and doc-tests end ([`ALONE`]).
 //! - `--tests` skips fmt, clippy and `cargo doc`; `--locked` passes `--locked` to cargo.
 //! - `--hardware` runs only the device checks, in sequence. Only `--windowed` opens a window.
-//! - Each binary's output goes to a log in the target directory's `gg/gates`, named in its line. A
-//!   failing binary's failures also go to stderr, because CI's runners don't keep the logs.
+//! - Each run has its own logs. A failing binary's failures also go to stderr because CI's
+//!   runners don't keep the logs.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 
 use crate::build::{cargo, metadata};
 use crate::codes;
+
+mod logs;
 
 /// What `gg gates` runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -216,17 +218,11 @@ pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
         return Err(failed(message.to_owned()));
     }
     let root = Path::new(root);
-    let logs = Path::new(target).join("gg");
-    let logs = logs.join(match asked.mode {
+    let parent = Path::new(target).join("gg").join(match asked.mode {
         Mode::Hardware { .. } => "hardware",
         Mode::All | Mode::Tests => "gates",
     });
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the logs' folder is made next, and says what fails"
-    )]
-    let _ = fs::remove_dir_all(&logs);
-    fs::create_dir_all(&logs).map_err(|error| failed(format!("can't make {logs:?}: {error}")))?;
+    let logs = logs::start(&parent)?;
     let counts = Mutex::new(Counts::default());
     let tests_only = match asked.mode {
         Mode::Hardware { windowed } => {
@@ -238,11 +234,12 @@ pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
                 eprintln!("Disconnect gamepads and move the mouse over the Frames window.");
                 passed &= run(Suite::Windowed)?;
             }
-            return Ok(finish(
+            return finish(
+                &logs,
                 started,
                 counts.into_inner().expect("single thread"),
                 passed,
-            ));
+            );
         }
         Mode::Tests => true,
         Mode::All => false,
@@ -267,7 +264,7 @@ pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
             // The tests didn't build, as cargo said: the docs still say what they would.
             check(root, DOC, &[("RUSTDOCFLAGS", "-D warnings")], asked.locked)?;
         }
-        return Ok(finish(started, Counts::default(), false));
+        return finish(&logs, started, Counts::default(), false);
     };
     let library_path = library_path(root, Path::new(target))?;
     let next = AtomicUsize::new(0);
@@ -326,7 +323,7 @@ pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
     let counts = counts
         .into_inner()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    Ok(finish(started, counts, passed))
+    finish(&logs, started, counts, passed)
 }
 
 fn failed(message: String) -> Failure {
@@ -450,18 +447,18 @@ fn cargo_args<'a>(args: &[&'a str], locked: bool) -> Vec<&'a str> {
 }
 
 /// The last line: whether every gate passed, the tests' counts and the time it all took.
-fn finish(started: Instant, counts: Counts, passed: bool) -> bool {
-    println!(
-        "{}",
-        json!({
-            "gates": if passed { "passed" } else { "failed" },
-            "passed": counts.passed,
-            "failed": counts.failed,
-            "ignored": counts.ignored,
-            "seconds": seconds(started),
-        })
-    );
-    passed
+fn finish(logs: &Path, started: Instant, counts: Counts, passed: bool) -> Result<bool, Failure> {
+    let summary = json!({
+        "logs": logs,
+        "gates": if passed { "passed" } else { "failed" },
+        "passed": counts.passed,
+        "failed": counts.failed,
+        "ignored": counts.ignored,
+        "seconds": seconds(started),
+    });
+    logs::complete(logs, &summary)?;
+    println!("{summary}");
+    Ok(passed)
 }
 
 fn seconds(started: Instant) -> f64 {
@@ -722,11 +719,12 @@ fn run(
         .env("CARGO_MANIFEST_DIR", &binary.dir)
         .env("CARGO_PKG_NAME", &binary.package)
         .envs(binary.envs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .env_remove("GG_UPDATE_REFERENCES")
         .stdout(file)
         .stderr(errors)
         .status()
         .map_err(|error| failed(format!("can't run {:?}: {error}", binary.exe)))?;
-    let text = fs::read_to_string(&log).unwrap_or_default();
+    let text = logs::read(&log)?;
     let passed = status.success();
     let said = Counts::of(&text, passed);
     counts
@@ -863,10 +861,9 @@ fn cargo_tests(
         File::create(&log).map_err(|error| failed(format!("can't make {log:?}: {error}")))?;
     let hardware = !matches!(suite, Suite::Docs);
     let mut command = cargo(Some(root));
+    command.env_remove("GG_UPDATE_REFERENCES");
     if hardware {
-        command
-            .env("GG_SKIP_GPU_TESTS", "")
-            .env("GG_UPDATE_REFERENCES", "0");
+        command.env("GG_SKIP_GPU_TESTS", "");
     }
     let status = command
         .args(cargo_args(args, locked))
@@ -874,7 +871,7 @@ fn cargo_tests(
         .stdout(file)
         .status()
         .map_err(|error| failed(format!("can't run cargo: {error}")))?;
-    let text = fs::read_to_string(&log).unwrap_or_default();
+    let text = logs::read(&log)?;
     let missing = suite.missing(&text);
     let passed = status.success() && missing.is_empty();
     let said = Counts::of(&text, passed);

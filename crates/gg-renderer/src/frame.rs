@@ -848,6 +848,24 @@ struct Viewing<'a> {
     hdr_kept: bool,
 }
 
+/// Only the frame that recorded a read can supply its pixels.
+#[derive(Default)]
+pub(super) struct ViewRead {
+    pub(super) pixel: Option<[u32; 2]>,
+    pub(super) frame: u64,
+}
+
+impl ViewRead {
+    fn record(&mut self, frame: &mut Frame<'_>, pass: PassId) -> Result<()> {
+        match self.pixel {
+            Some(at) => frame.read_pixel(pass, at)?,
+            None => frame.read_image(pass)?,
+        }
+        self.frame = frame.number();
+        Ok(())
+    }
+}
+
 /// What recording the game's view writes besides the frame: the passes, the picks, and the number
 /// of the last frame that read the view back.
 ///
@@ -855,7 +873,7 @@ struct Viewing<'a> {
 /// recorded holds those.
 struct Recorder<'a> {
     passes: &'a mut Passes,
-    view_read: &'a mut u64,
+    view_read: &'a mut ViewRead,
     /// The number of the last frame that read the view's light back.
     light_read: &'a mut u64,
     picks: &'a mut Picks,

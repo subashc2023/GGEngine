@@ -230,8 +230,7 @@ pub struct Renderer {
     /// The texture the view's pixels go into while it shows [`RenderData::pixels`], and whether a
     /// frame has written it.
     pixels: Option<(GpuTexture, bool)>,
-    /// The last frame's number if it read the view back, else 0: [`Renderer::view_read`]'s frame.
-    view_read: u64,
+    view_read: frame::ViewRead,
     /// Whether frames read the view's light back ([`Renderer::read_light`]), and the last frame's
     /// number if it did, else 0.
     read_light: bool,
@@ -416,7 +415,7 @@ impl Renderer {
             graph: Graph::default(),
             window_passes: Vec::new(),
             pixels: None,
-            view_read: 0,
+            view_read: frame::ViewRead::default(),
             read_light: false,
             glass_as_cycles: false,
             light_read: 0,
@@ -691,7 +690,7 @@ impl Renderer {
     /// - If its viewpoint's projection can't project, as [`Projection`] says.
     /// - If it asks more than [`MAX_PICKS`] picks.
     pub fn render(&mut self, data: RenderData<'_>) -> Result<bool> {
-        self.render_any(data, None, &mut [])
+        self.render_any(data, None, &mut [], None)
     }
 
     /// Like [`Renderer::render`], with `ui` over the frame. It also draws each other window's UI
@@ -707,7 +706,7 @@ impl Renderer {
         ui: EguiFrame<'_>,
         windows: &mut [(u64, EguiFrame<'_>)],
     ) -> Result<bool> {
-        self.render_any(data, Some(ui), windows)
+        self.render_any(data, Some(ui), windows, None)
     }
 
     /// Like [`Self::render_with_ui`], reading `pick` from this frame only.
@@ -718,14 +717,35 @@ impl Renderer {
     #[cfg(feature = "egui")]
     pub fn render_with_ui_and_pick(
         &mut self,
-        mut data: RenderData<'_>,
+        data: RenderData<'_>,
         ui: EguiFrame<'_>,
         windows: &mut [(u64, EguiFrame<'_>)],
         pick: PixelPick,
     ) -> Result<bool> {
-        self.picks.probe = Some((pick, data.read_picks));
-        data.read_picks = true;
-        let rendered = self.render_with_ui(data, ui, windows);
+        self.render_with_ui_and_probe(data, ui, windows, Some(pick), None)
+    }
+
+    /// Like [`Self::render_with_ui`], with a one-frame pick or a single pixel to read back.
+    ///
+    /// `pick` works as in [`Self::render_with_ui_and_pick`]. With `pixel` and `data.read_view`,
+    /// [`Self::view_read`] gives a 1×1 image at that column and row from the view's top left.
+    ///
+    /// # Panics
+    ///
+    /// - As [`Self::render`] does.
+    /// - The pixel to read lies outside the view.
+    #[cfg(feature = "egui")]
+    pub fn render_with_ui_and_probe(
+        &mut self,
+        mut data: RenderData<'_>,
+        ui: EguiFrame<'_>,
+        windows: &mut [(u64, EguiFrame<'_>)],
+        pick: Option<PixelPick>,
+        pixel: Option<[u32; 2]>,
+    ) -> Result<bool> {
+        self.picks.probe = pick.map(|pick| (pick, data.read_picks));
+        data.read_picks |= pick.is_some();
+        let rendered = self.render_any(data, Some(ui), windows, pixel);
         self.picks.probe = None;
         rendered
     }
@@ -736,10 +756,11 @@ impl Renderer {
         data: RenderData<'_>,
         ui: Option<egui_frame::EguiFrame<'_>>,
         windows: &mut [(u64, egui_frame::EguiFrame<'_>)],
+        pixel: Option<[u32; 2]>,
     ) -> Result<bool> {
         self.waited = Duration::ZERO;
         self.drawn = DrawCounts::default();
-        self.view_read = 0;
+        self.view_read = frame::ViewRead { frame: 0, pixel };
         self.light_read = 0;
         self.picks.ask(data.picks);
         if self.failed {
@@ -963,10 +984,10 @@ impl Renderer {
     /// Waits for the GPU to finish that frame, holding back the next. `None` if that call read no
     /// view back: the view had no area or showed pixels, or there was nothing to render into.
     pub fn view_read(&self) -> Result<Option<ImageRead<'_>>> {
-        if self.view_read == 0 {
+        if self.view_read.frame == 0 {
             return Ok(None);
         }
-        self.frames.image_read(self.view_read)
+        self.frames.image_read(self.view_read.frame)
     }
 
     /// Has later frames read the view's light back, as [`Renderer::light_read`] gives it: the

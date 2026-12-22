@@ -2502,6 +2502,29 @@ pub(crate) fn views_read_back_as_they_render() {
         let read = view_read(&renderer);
         assert_eq!(read, read_view.then_some((viewport.size, shown)));
     }
+    // A probe reads one texel of the same offset view. The next ordinary read is full-sized.
+    for at in [[20, 15], [39, 29]] {
+        let data = RenderData {
+            read_view: true,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        let ui = EguiFrame {
+            primitives: &[],
+            textures: &mut Default::default(),
+            pixels_per_point: 1.0,
+        };
+        assert!(
+            renderer
+                .render_with_ui_and_probe(data, ui, &mut [], None, Some(at))
+                .unwrap()
+        );
+        let frame = frame_pixels(&mut renderer);
+        let origin = [viewport.origin[0] + at[0], viewport.origin[1] + at[1]];
+        assert_eq!(
+            view_read(&renderer),
+            Some(([1, 1], region(&frame, 64, origin, [1, 1])))
+        );
+    }
     renderer.resize(32, 16);
     let data = RenderData {
         read_view: true,

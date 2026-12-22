@@ -322,7 +322,7 @@ the time (`gg.gates` outside the engine's workspace).
   --hardware  Run only Vulkan device checks and the engine's headless frame allocation test.
               Checks uploads, compute, HDR, asset reload, picking, meshlets, tracing, lighting
               and low memory under synchronization validation. Requires Vulkan 1.4 and the
-              Khronos validation layer. Ignores GG_SKIP_GPU_TESTS and GG_UPDATE_REFERENCES.
+              Khronos validation layer. Ignores GG_SKIP_GPU_TESTS.
   --windowed  With --hardware, also check frame allocations in a window. Disconnect gamepads
               first and move the mouse over the window. Avoid pressing keys on Windows.
   --locked    Pass `--locked` to cargo
@@ -331,6 +331,8 @@ Prints a line per gate, `gate` with `passed` and `seconds`; a line per test bina
 in the target directory's `gg/gates`; then one for them all, `gates` as `passed` or `failed`, with
 the tests' counts. With --hardware each line names its log in `gg/hardware` and lists skipped
 paths. Each GPU check must pass on at least one path.
+Each run names its own logs in the verdict. Each folder keeps four completed runs and the last
+verdict in latest.json. All gates ignore GG_UPDATE_REFERENCES. Use cargo test to update references.
 ",
             },
         ],

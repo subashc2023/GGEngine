@@ -260,42 +260,6 @@ impl Builder {
     }
 }
 
-/// Makes cargo rebuild the game's crate even if a save preserved the file's timestamp.
-///
-/// The native builder already removes the binary crate's output, and dx clears its package's
-/// fingerprints. For plain cargo remove only this package's generated binary and library markers.
-fn invalidate_game(exe: &Path, package: &str) -> Result<(), Failure> {
-    let Some(profile) = exe.parent() else {
-        return Ok(());
-    };
-    let fingerprints = profile.join(".fingerprint");
-    let entries = fs::read_dir(fingerprints).into_iter().flatten().flatten();
-    for entry in entries {
-        let name = entry.file_name();
-        let Some((name, hash)) = name.to_str().and_then(|name| name.rsplit_once('-')) else {
-            continue;
-        };
-        if name != package
-            || hash.len() != 16
-            || !hash.bytes().all(|b| b.is_ascii_hexdigit())
-            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
-        {
-            continue;
-        }
-        for file in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
-            let name = file.file_name();
-            let name = name.to_string_lossy();
-            if (name.starts_with("bin-") || name.starts_with("lib-")) && !name.contains('.') {
-                run::remove(&file.path()).map_err(|error| {
-                    let message = format!("can't refresh {}: {error}", file.path().display());
-                    Failure::new(codes::GG_BUILD, message)
-                })?;
-            }
-        }
-    }
-    Ok(())
-}
-
 /// A game process: its ID and, once it serves the API, its session.
 #[derive(Clone, Copy)]
 pub(crate) struct Process<'a> {
@@ -1117,8 +1081,11 @@ impl Patches {
             // The sources as the build starts, except the lock file. The build itself writes the
             // lock file as a manifest's dependencies change.
             let mut baseline = Baseline::new(&sources, read.as_ref());
-            if let Builder::Cargo { binary, .. } = &builder {
-                invalidate_game(&exe, &binary.package)?;
+            if let Builder::Cargo { binary, .. } = &builder
+                && let Some(profile) = exe.parent()
+            {
+                build::invalidate(profile, &binary.package, None)
+                    .map_err(|message| Failure::new(codes::GG_BUILD, message))?;
             }
             let fat = builder.build()?;
             baseline.built(&sources, &fat);
@@ -3450,22 +3417,40 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_rebuild_invalidates_only_the_games_cargo_markers() {
+    fn a_rebuild_invalidates_only_the_requested_cargo_markers() {
         let root = std::env::temp_dir().join(format!("gg-game-markers-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let markers = root.join(".fingerprint");
-        let game = "my-game-1234567890abcdef";
-        let write = writer(&markers);
-        for file in ["bin-game", "lib-my_game", "bin-game.json", "test-bin-game"] {
-            write(&format!("{game}/{file}"), "marker");
+        let write = writer(&root);
+        let bin = "bin-gg-game";
+        let others = ["bin-helper", "lib-my_game"];
+        let keep = ["bin-gg-game.json", "test-bin-gg-game", "dep-bin-gg-game"];
+        let unrelated = [
+            "deps/gg_game-1234567890abcdef",
+            ".fingerprint/other-my-game-1234567890abcdef/bin-gg-game",
+            ".fingerprint/my-game-tools-1234567890abcdef/bin-gg-game",
+            "build/my-game/1234567890abcdef/out/bin-gg-game",
+        ];
+        for file in unrelated {
+            write(file, "kept");
         }
-        let other = "other-my-game-1234567890abcdef/bin-game";
-        write(other, "marker");
-        invalidate_game(&root.join("game"), "my-game").expect("refreshed");
-        assert!(markers.join(other).exists());
-        for file in ["bin-game", "lib-my_game", "bin-game.json", "test-bin-game"] {
-            let kept = file.ends_with(".json") || file.starts_with("test-");
-            assert_eq!(markers.join(game).join(file).exists(), kept, "{file}");
+        for dir in [
+            ".fingerprint/my-game-1234567890abcdef",
+            "build/my-game/1234567890abcdef/fingerprint",
+        ] {
+            for file in [bin].into_iter().chain(others).chain(keep) {
+                write(&format!("{dir}/{file}"), "marker");
+            }
+            let exists = |file: &str| root.join(dir).join(file).exists();
+            build::invalidate(&root, "my-game", Some("gg-game")).unwrap();
+            assert!(!exists(bin));
+            assert!(others.into_iter().all(exists));
+            write(&format!("{dir}/{bin}"), "marker");
+            build::invalidate(&root, "my-game", None).unwrap();
+            assert!(!exists(bin) && !others.into_iter().any(exists));
+            assert!(keep.into_iter().all(exists));
+        }
+        for file in unrelated {
+            assert!(root.join(file).exists(), "{file}");
         }
         let _ = fs::remove_dir_all(&root);
     }

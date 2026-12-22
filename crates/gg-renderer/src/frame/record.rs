@@ -333,8 +333,7 @@ impl Recorder<'_> {
             );
         }
         if let Some(read) = canvas_only.read_view {
-            *self.view_read = frame.number();
-            frame.read_image(read)?;
+            self.view_read.record(frame, read)?;
         }
         Ok((counts, canvas_only.shown()))
     }
@@ -1602,8 +1601,7 @@ impl Recorder<'_> {
                 .record(frame, plan, outline)?;
         }
         if let Some(read) = finish.read_view {
-            *self.view_read = frame.number();
-            frame.read_image(read)?;
+            self.view_read.record(frame, read)?;
         }
         if let Some(read) = finish.read_light {
             *self.light_read = frame.number();

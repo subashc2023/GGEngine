@@ -113,7 +113,7 @@ impl<'a> Frame<'a> {
             let (_, view, _) = self.parts(image);
             // The attachment is kept for later passes unless this is the last use of an image of
             // the graph's own.
-            let store = if self.frames.transients.last_use(image) == Some(pass.0 as usize) {
+            let store = if graph.last_use(image) == Some(pass) {
                 vk::AttachmentStoreOp::DONT_CARE
             } else {
                 vk::AttachmentStoreOp::STORE

@@ -316,7 +316,7 @@ struct ImageReads {
     bytes: u64,
 }
 
-/// An offscreen image as a frame read it back ([`Frame::read_image`]) once the frame finished.
+/// An offscreen image or one of its pixels as a frame read it back, once the frame finished.
 /// [`Frames::image_read`] gives it.
 pub struct ImageRead<'a> {
     size: [u32; 2],
@@ -325,7 +325,7 @@ pub struct ImageRead<'a> {
 }
 
 impl ImageRead<'_> {
-    /// The image's width and height in pixels.
+    /// The width and height read, both 1 for [`Frame::read_pixel`].
     pub fn size(&self) -> [u32; 2] {
         self.size
     }
@@ -1957,6 +1957,20 @@ impl<'a> Frame<'a> {
     /// - `pass` isn't the graph's next, or doesn't read an image back.
     /// - It reads back a target no pass has drawn into since it was made.
     pub fn read_image(&mut self, pass: PassId) -> Result<()> {
+        self.read_image_at(pass, None)
+    }
+
+    /// Like [`Self::read_image`], copying only the pixel at a column and row from the top left.
+    ///
+    /// # Panics
+    ///
+    /// - As [`Self::read_image`] does.
+    /// - The pixel lies outside the image.
+    pub fn read_pixel(&mut self, pass: PassId, at: [u32; 2]) -> Result<()> {
+        self.read_image_at(pass, Some(at))
+    }
+
+    fn read_image_at(&mut self, pass: PassId, at: Option<[u32; 2]>) -> Result<()> {
         self.take_pass(pass, PassKind::ReadImage);
         let [(image, _)] = *self.graph.uses(pass) else {
             unreachable!("a read uses its image alone");
@@ -1964,7 +1978,16 @@ impl<'a> Frame<'a> {
         let number = self.number();
         let (raw_image, _, extent) = self.parts(image);
         let pixel = texel_bytes(self.format_of(image));
-        let size = [extent.width, extent.height];
+        let (origin, size) = match at {
+            Some([x, y]) => {
+                assert!(
+                    x < extent.width && y < extent.height,
+                    "pixel outside the image"
+                );
+                ([x, y], [1, 1])
+            }
+            None => ([0, 0], [extent.width, extent.height]),
+        };
         let bytes = u64::from(size[0]) * u64::from(size[1]) * pixel;
         let reads = &mut self.frames.image_reads[self.slot];
         if reads
@@ -1990,12 +2013,13 @@ impl<'a> Frame<'a> {
             .dst_access_mask(vk::AccessFlags2::HOST_READ)
             .buffer(buffer)
             .size(bytes);
-        let region = copy_region(0, [0, 0], size, 0);
+        let region = copy_region(0, origin, size, 0);
         let commands = self.commands;
         let raw = self.frames.device.raw();
         // SAFETY: the commands are recording outside a pass, with the image in the layout copies
-        // read it in. The region is the whole image and lies within the buffer, which is at least
-        // the image's size. Both live until the frame has finished. The image retires until then.
+        // read it in. The region is the whole image or one pixel checked against its extent.
+        // The buffer holds at least that region. Both live until the frame has finished.
+        // The image retires until then.
         // The buffer is replaced only once the slot's next frame begins, and that frame waits for
         // this one.
         unsafe {

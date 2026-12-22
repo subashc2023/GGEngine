@@ -65,8 +65,6 @@ pub(crate) struct Transients {
     blocks: Vec<Block>,
     /// For each of the graph's images, by index, the one made for it, if it's the graph's own.
     of: Vec<Option<usize>>,
-    /// The first and last passes that use each of the graph's images, if any does.
-    lifetimes: Vec<Option<(usize, usize)>>,
     /// Which of `made` the graph's images have matched so far, as it's prepared.
     taken: Vec<bool>,
     buffers: Vec<MadeBuffer>,
@@ -198,7 +196,6 @@ impl Transients {
             made: Vec::new(),
             blocks: Vec::new(),
             of: Vec::new(),
-            lifetimes: Vec::new(),
             taken: Vec::new(),
             buffers: Vec::new(),
             buffer_of: Vec::new(),
@@ -216,8 +213,6 @@ impl Transients {
     /// [`Transients::let_go`].
     pub(crate) fn prepare(&mut self, graph: &Graph) -> Result<()> {
         let _zone = gg_core::zone!();
-        self.lifetimes.clear();
-        (self.lifetimes).extend((0..graph.images.len()).map(|i| graph.lifetime(ImageId(i as u32))));
         self.taken.clear();
         self.taken.resize(self.made.len(), false);
         self.of.clear();
@@ -236,7 +231,7 @@ impl Transients {
             matched &= found.is_some();
             self.of.push(found);
         }
-        if !matched || self.overlap() {
+        if !matched || self.overlapping(graph).is_some() {
             self.remake(graph)?;
         }
         let held = graph.held.map(|held| self.made_for(held));
@@ -536,19 +531,6 @@ impl Transients {
         evicted
     }
 
-    /// Whether the uses of two of the graph's images overlap in a block they share.
-    fn overlap(&self) -> bool {
-        let used = (self.of.iter().zip(&self.lifetimes))
-            .filter_map(|(&made, &lifetime)| Some((self.made[made?].block, lifetime?)));
-        used.clone().enumerate().any(|(i, (block, (first, last)))| {
-            used.clone()
-                .skip(i + 1)
-                .any(|(other, (other_first, other_last))| {
-                    other == block && first <= other_last && other_first <= last
-                })
-        })
-    }
-
     /// Makes what changed of the images for `graph`'s own, as the [module](self) says.
     ///
     /// It retires the images that were replaced, and the later of two kept images whose uses
@@ -578,7 +560,7 @@ impl Transients {
                 i += 1;
             }
         }
-        while let Some(later) = self.overlapping() {
+        while let Some(later) = self.overlapping(graph) {
             self.remove_made(later);
         }
         let raw = self.device.raw();
@@ -590,7 +572,7 @@ impl Transients {
                 let mut requirements = vk::MemoryRequirements2::default();
                 // SAFETY: the device is live, and the info describes an image it can make.
                 unsafe { raw.get_device_image_memory_requirements(&query, &mut requirements) };
-                wanted.push((i, requirements.memory_requirements, self.lifetimes[i]));
+                wanted.push((i, requirements.memory_requirements, graph.lifetimes[i]));
             }
         }
         wanted.sort_by_key(|&(_, _, lifetime)| lifetime.map(|(first, _)| first));
@@ -599,10 +581,10 @@ impl Transients {
         let mut homeless = Vec::new();
         for &(i, need, lifetime) in &wanted {
             let overlaps = |block: usize| {
-                let kept = (self.of.iter().zip(&self.lifetimes))
+                let kept = (self.of.iter().zip(&graph.lifetimes))
                     .filter_map(|(&made, &life)| Some((self.made[made?].block, life?)));
                 let new =
-                    (placed.iter()).filter_map(|&(i, block)| Some((block, self.lifetimes[i]?)));
+                    (placed.iter()).filter_map(|&(i, block)| Some((block, graph.lifetimes[i]?)));
                 let (Some((first, last)), mut users) = (lifetime, kept.chain(new)) else {
                     return false;
                 };
@@ -665,24 +647,24 @@ impl Transients {
         }
     }
 
-    /// The made image of the later declared of two of the graph's images whose uses overlap in a
-    /// block they share, if two do.
-    fn overlapping(&self) -> Option<usize> {
-        let used = (self.of.iter().zip(&self.lifetimes))
-            .filter_map(|(&made, &lifetime)| Some((made?, lifetime?)));
-        used.clone()
-            .enumerate()
-            .find_map(|(i, (made, (first, last)))| {
-                let block = self.made[made].block;
-                let mut earlier = used.clone().take(i);
-                earlier
-                    .any(|(other, (other_first, other_last))| {
-                        self.made[other].block == block
-                            && first <= other_last
-                            && other_first <= last
-                    })
-                    .then_some(made)
-            })
+    /// The first kept image whose uses overlap an earlier declaration in the same block.
+    fn overlapping(&self, graph: &Graph) -> Option<usize> {
+        for (i, (&made, &life)) in self.of.iter().zip(&graph.lifetimes).enumerate() {
+            let (Some(made), Some((first, last))) = (made, life) else {
+                continue;
+            };
+            let block = self.made[made].block;
+            for (&other, &other_life) in self.of[..i].iter().zip(&graph.lifetimes) {
+                if let (Some(other), Some((other_first, other_last))) = (other, other_life)
+                    && self.made[other].block == block
+                    && first <= other_last
+                    && other_first <= last
+                {
+                    return Some(made);
+                }
+            }
+        }
+        None
     }
 
     /// Makes the image for the graph's image `i`, a transient, at the start of block `block`.
@@ -903,12 +885,6 @@ impl Transients {
             .sum()
     }
 
-    /// The last pass that uses the graph's `image`, if it's one of the graph's own.
-    pub(crate) fn last_use(&self, image: ImageId) -> Option<usize> {
-        self.of[image.0 as usize]?;
-        self.lifetimes[image.0 as usize].map(|(_, last)| last)
-    }
-
     fn made_for(&self, image: ImageId) -> usize {
         self.of[image.0 as usize].expect("one of the graph's own")
     }
@@ -1065,16 +1041,16 @@ fn retire_made(device: &Device, made: Made) {
 /// then that holds it. Failing that, it goes in the largest free block, which grows. Failing that,
 /// it gets a block of its own.
 fn assign(
-    images: &[(vk::MemoryRequirements, Option<(usize, usize)>)],
+    images: &[(vk::MemoryRequirements, Option<(u32, u32)>)],
 ) -> (Vec<vk::MemoryRequirements>, Vec<usize>) {
     let mut order: Vec<usize> = (0..images.len()).collect();
     order.sort_by_key(|&i| images[i].1.map(|(first, _)| first));
     // Each block's requirements, and the last pass that uses any image in it.
-    let mut blocks: Vec<(vk::MemoryRequirements, Option<usize>)> = Vec::new();
+    let mut blocks: Vec<(vk::MemoryRequirements, Option<u32>)> = Vec::new();
     let mut block_of = vec![0; images.len()];
     for i in order {
         let (need, lifetime) = images[i];
-        let free = |(block, last): &(vk::MemoryRequirements, Option<usize>)| {
+        let free = |(block, last): &(vk::MemoryRequirements, Option<u32>)| {
             block.memory_type_bits & need.memory_type_bits != 0
                 && match (last, lifetime) {
                     (Some(last), Some((first, _))) => *last < first,

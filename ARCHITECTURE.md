@@ -630,6 +630,8 @@ port the OS picks. Clients can:
   - Each frame carries its viewpoint and the viewport's revision, so what a client draws over it
     lines up. Each frame also carries the game's last frame times, for the client's Performance panel.
 - **Captures** show the view as shown.
+  - When only one pixel is requested, the frame reads back one texel and reports the view's
+    dimensions. A film, a shared frame or several captures need the whole image.
   - On request, a capture shows the view as the game shows it alone, or shows a part of shading in
     place of the light. These captures come from frames that aren't shared, so the user's view
     doesn't change.
@@ -2623,6 +2625,8 @@ Three choices shape it:
     once a freed slot's frames finish. So a stale index samples black, not a destroyed view.
 - **A render graph.** No pass records a barrier itself.
   - Each frame declares its passes in order, and how each pass uses each image and buffer.
+  - Each accepted pass extends its images' lifetimes and marks buffers it writes. Validation,
+    attachment stores and aliasing use these same records.
   - gg-gpu's `Graph` places every barrier and layout transition.
   - The `Graph` aliases the graph's own images in shared memory.
   - The `Graph` splits passes between the graphics and compute queues.
@@ -2638,7 +2642,7 @@ changes.
 
 - The frame shows them pixel for pixel: under the UI, or where a dock panel's
   [`ViewCallback`](crates/gg-renderer/src/egui_frame.rs) paints them.
-- So post-processing and captures read the whole view, and nothing stretches.
+- Post-processing and captures use the view's own coordinates, so nothing stretches.
 
 A render scale below 1 draws the view at that share of its pixels each way
 ([`Context::set_render_scale`](crates/gg-engine/src/layer/frame.rs), `--render-scale`).
@@ -3820,6 +3824,8 @@ Ticks run on a thread of their own, `gg-tick`, while the main thread runs frames
   - Each copy copies only what changed since the last (`World::copy_to_draw`): rows a tick marked,
     rows that left, and resources given out to change. So steady frames allocate nothing for an
     unchanged component's heap.
+  - The copy keeps its ID index and slots while neither world changes them. If both worlds move
+    rows, drawing checks their entities because equal removal counts can hide different swaps.
   - Nothing changes the copy except the maps and grids drawing makes, which the next copy takes
     back. Tool requests and edits apply between batches, to the world.
 - A headless frame waits for its batch. So it draws the tick it ran, as a replay and a lockstep

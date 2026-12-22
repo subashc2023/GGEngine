@@ -1224,6 +1224,7 @@ impl World {
             slot_lived: Vec::new(),
             life_runs: Vec::new(),
             life_tick: self.change_tick.now(),
+            meta_tick: self.change_tick.now(),
             hashes: Mutex::default(),
             ticks_begun: self.ticks_begun,
             tables: Vec::new(),

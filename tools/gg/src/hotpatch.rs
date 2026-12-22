@@ -734,7 +734,7 @@ pub(crate) fn base_build(
 
     let bin = base.binary.name.as_str();
     let crate_name = bin.replace('-', "_");
-    drop_stale_bin_outputs(base.target, bin, &crate_name);
+    build::invalidate(&base.target.join("debug"), &base.binary.package, Some(bin))?;
 
     let mut command = build::cargo(Some(base.root));
     command
@@ -851,30 +851,6 @@ pub(crate) fn base_build(
     })
     .to_string();
     Ok((exe, client))
-}
-
-/// Removes previous binary outputs for `bin` (`crate_name`) so `cargo rustc` always runs `rustc`
-/// and the linker on the leaf binary while keeping incremental CGUs and `.rlib`s intact.
-fn drop_stale_bin_outputs(target: &Path, bin: &str, crate_name: &str) {
-    let debug = target.join("debug");
-    ops::remove_if_present(&debug.join(bin));
-    let prefix = format!("{crate_name}-");
-    for entry in fs::read_dir(debug.join("deps"))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        let Some(rest) = name.strip_prefix(&prefix) else {
-            continue;
-        };
-        if !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            ops::remove_if_present(&entry.path());
-        }
-    }
 }
 
 /// Links `exe` as a fat Mach-O executable keeping every Rust object from `target`'s `.rlib`s.

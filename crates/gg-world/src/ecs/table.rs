@@ -1661,6 +1661,14 @@ impl Stale<'_> {
     }
 }
 
+/// Which worlds changed slots since the last draw.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SlotChanges {
+    Neither,
+    One,
+    Both,
+}
+
 /// Makes `to` a copy of `from`, tables of the same types in the same order, copying only what
 /// differs ([`Stale`]), on the job system's threads.
 ///
@@ -1670,6 +1678,7 @@ pub(super) fn copy_stale_tables(
     to: &mut [Table],
     from: &[Table],
     since: u64,
+    slots: SlotChanges,
     offset: usize,
     a: &TableBits,
     b: &TableBits,
@@ -1685,14 +1694,14 @@ pub(super) fn copy_stale_tables(
     let offset = first;
     match (to, from) {
         ([], _) => {}
-        ([table], [source]) => table.copy_stale(source, since),
+        ([table], [source]) => table.copy_stale(source, since, slots),
         (to, from) => {
             let half = to.len() / 2;
             let (to_a, to_b) = to.split_at_mut(half);
             let (from_a, from_b) = from.split_at(half);
             jobs::join(
-                || copy_stale_tables(to_a, from_a, since, offset, a, b),
-                || copy_stale_tables(to_b, from_b, since, offset + half, a, b),
+                || copy_stale_tables(to_a, from_a, since, slots, offset, a, b),
+                || copy_stale_tables(to_b, from_b, since, slots, offset + half, a, b),
             );
         }
     }
@@ -1755,11 +1764,13 @@ impl Table {
     /// Makes the table a copy of `source`, whose components are the same, copying only the rows
     /// that differ ([`Stale`]).
     ///
-    /// The table was a copy of `source` as of change tick `since`. The marks, the entities and
-    /// the kept hash copy whole, like `clone_from`'s.
-    fn copy_stale(&mut self, source: &Self, since: u64) {
+    /// The table was a copy of `source` as of change tick `since`. Unchanged slots keep their
+    /// entities and marks. The kept hash copies whole, like `clone_from`'s.
+    fn copy_stale(&mut self, source: &Self, since: u64, slots: SlotChanges) {
         debug_assert_eq!(self.components, source.components);
-        let moved = self.removals != source.removals;
+        // Equal removal counts can hide different swaps when both worlds removed a row.
+        let moved = self.removals != source.removals
+            || (slots == SlotChanges::Both && self.entities != source.entities);
         let moved = moved.then_some((&self.entities[..], &source.entities[..]));
         let marks = (&source.changed[..], &self.changed[..]);
         let jobs = source.entities.len() >= ROWS_A_JOB;
@@ -1773,9 +1784,13 @@ impl Table {
         );
         let changed = source.changed.iter().zip(&mut self.changed);
         for (from, to) in changed.chain([(&source.joined, &mut self.joined)]) {
-            to.clone_from(from);
+            if slots != SlotChanges::Neither || from.since(since) || to.since(since) {
+                to.clone_from(from);
+            }
         }
-        self.entities.clone_from(&source.entities);
+        if slots != SlotChanges::Neither {
+            self.entities.clone_from(&source.entities);
+        }
         match (source.hashed.get(), self.hashed.get_mut()) {
             (Some(from), Some(to)) => to.clone_from(from),
             (Some(from), None) => self.hashed = OnceLock::from(from.clone()),

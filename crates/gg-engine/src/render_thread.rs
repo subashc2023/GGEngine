@@ -124,6 +124,8 @@ pub(crate) struct ExtractedDev {
     output: Option<Outcome>,
     /// Whether the frame reads the game's view back, for the tool API's captures.
     pub(crate) capture: bool,
+    /// A lone pixel request needs just its texel unless another client needs the whole view.
+    pub(crate) capture_pixel: Option<[u32; 2]>,
     /// An ID to read with the capture, in view pixels. Extraction gives it a fresh ticket.
     pub(crate) probe: Option<PixelPick>,
     /// The view it read back, if asked and rendered.
@@ -437,10 +439,15 @@ impl Render for Renderer {
                 pixels_per_point: frame.ui.pixels_per_point,
             };
             let mut windows: Vec<_> = frame.ui.windows.iter_mut().map(Drawn::egui_frame).collect();
-            match frame.dev.probe {
-                Some(pick) => self.render_with_ui_and_pick(data, ui, &mut windows, pick),
-                None => self.render_with_ui(data, ui, &mut windows),
-            }
+            let [width, height] = frame.viewport.size;
+            // An outside pixel still answers with this frame's dimensions and no color.
+            let pixel = frame.dev.capture_pixel.map(|[x, y]| {
+                [
+                    x.min(width.saturating_sub(1)),
+                    y.min(height.saturating_sub(1)),
+                ]
+            });
+            self.render_with_ui_and_probe(data, ui, &mut windows, frame.dev.probe, pixel)
         };
         #[cfg(not(feature = "dev"))]
         let presented = Renderer::render(self, data);

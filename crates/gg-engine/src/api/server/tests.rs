@@ -6105,6 +6105,10 @@ fn a_capture_with_a_pixel_answers_its_bytes_and_writes_nothing() {
     api.serve(&mut cx, &mut Stack::default(), &mut stepper);
     api.frame_back(&mut frame, &cx, &stepper);
     assert!(frame.dev.capture, "the captures ride with the frame");
+    assert_eq!(
+        frame.dev.capture_pixel, None,
+        "shared captures need the full image"
+    );
     // A 2 by 2 view: top row, then bottom.
     frame.dev.captured = Some(Ok(Shot {
         size: [2, 2],
@@ -6190,9 +6194,10 @@ fn a_pixel_uses_the_entity_and_projection_of_its_captured_view() {
             delayed.push((pick.tag, id.get()));
         }
         if frame.dev.capture {
+            assert_eq!(frame.dev.capture_pixel, Some([1, 0]));
             frame.dev.captured = Some(Ok(Shot {
-                size: view.size,
-                pixels: vec![255; 8],
+                size: [1, 1],
+                pixels: vec![255; 4],
             }));
         }
     };
@@ -6206,6 +6211,8 @@ fn a_pixel_uses_the_entity_and_projection_of_its_captured_view() {
         back,
     );
     assert_eq!(own.entity.name.as_deref(), Some("Hero"));
+    assert_eq!(own.size, view.size);
+    assert_eq!(own.shown, Some([255; 3]));
     assert_eq!(shown.entity.name.as_deref(), Some("Other"));
     assert_eq!(own.distance, None);
     assert_eq!(shown.distance, Some(f64::from(0.1_f32)));

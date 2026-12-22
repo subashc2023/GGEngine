@@ -224,6 +224,8 @@ impl World {
                 return Err(error.with_about(name.about()));
             }
         }
+        // Changing parents in place changes links without moving a row.
+        self.meta_tick = self.change_tick.now();
         self.unlink(child.index);
         match parent {
             Some(parent) => {

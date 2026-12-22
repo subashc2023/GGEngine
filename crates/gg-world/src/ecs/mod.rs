@@ -437,6 +437,9 @@ pub struct World {
     life_runs: Vec<u64>,
     /// Latest change tick at which any entity spawned, came back or left.
     life_tick: u64,
+    /// Last change to slots other than a spawn, return or departure: a move between tables,
+    /// a change of parent or a vacant slot freed by a log. Drawing checks both worlds' marks.
+    meta_tick: u64,
     /// What the world's hash keeps beside its tables' ([`hash::Hashes`]).
     hashes: Mutex<hash::Hashes>,
     /// How many ticks have begun on it ([`begin_tick`](crate::WorldInternal::begin_tick)),
@@ -660,6 +663,7 @@ impl World {
             slot_lived: Vec::new(),
             life_runs: Vec::new(),
             life_tick: 0,
+            meta_tick: 0,
             hashes: hash_cache(hash::Hashes::default()),
             ticks_begun: 0,
             tables: Vec::new(),
@@ -1740,6 +1744,7 @@ impl World {
     /// Frees slot `index`, which no entity is in, under its next generation, so the old handle
     /// never names another entity.
     fn free_slot(&mut self, index: u32) {
+        self.meta_tick = self.change_tick.now();
         let meta = &mut self.meta[index as usize];
         // A slot whose generation can't go higher retires, so no handle names another entity. Its
         // `Meta` stays: one for every 4 billion entities spawned in the slot.
@@ -1787,6 +1792,7 @@ impl World {
             slot_lived: Vec::new(),
             life_runs: Vec::new(),
             life_tick: self.change_tick.now(),
+            meta_tick: self.change_tick.now(),
             hashes: hash_cache(hash::Hashes::default()),
             ticks_begun: self.ticks_begun,
             tables: Vec::new(),
@@ -1858,6 +1864,7 @@ impl World {
         self.sync_table_room(at.table as usize);
         self.sync_table_room(to as usize);
         self.meta[entity.index as usize].location = Some(Location { table: to, row });
+        self.meta_tick = self.change_tick.now();
         self.version += 1;
     }
 

@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use super::query_cache::{DenseCursor, TableBits};
-use super::table::{Table, copy_stale_tables, copy_tables};
+use super::table::{SlotChanges, Table, copy_stale_tables, copy_tables};
 use super::{Deferred, Resources, World, hash_cache, next_serial};
 use crate::jobs;
 
@@ -74,6 +74,7 @@ impl World {
             slot_lived,
             life_runs,
             life_tick,
+            meta_tick,
             hashes,
             ticks_begun,
             tables,
@@ -135,6 +136,7 @@ impl World {
             slot_lived: slot_lived.clone(),
             life_runs: life_runs.clone(),
             life_tick: *life_tick,
+            meta_tick: *meta_tick,
             hashes: hash_cache(
                 hashes
                     .lock()
@@ -190,6 +192,7 @@ impl World {
             slot_lived,
             life_runs,
             life_tick,
+            meta_tick,
             hashes,
             ticks_begun,
             tables,
@@ -262,6 +265,22 @@ impl World {
             false
         };
         let since = since.filter(|_| shaped);
+        // Only a spawn, a return or a departure changes the living IDs and their slots.
+        // Both worlds can change after a draw, even by the same number of entities.
+        let same_ids = since.is_some_and(|tick| {
+            self.life_tick <= tick && *life_tick <= tick && self.id_room == *id_room
+        });
+        let slots = match since {
+            Some(tick) => match (
+                self.life_tick.max(self.meta_tick) > tick,
+                source.life_tick.max(source.meta_tick) > tick,
+            ) {
+                (false, false) => SlotChanges::Neither,
+                (true, true) => SlotChanges::Both,
+                _ => SlotChanges::One,
+            },
+            None => SlotChanges::Both,
+        };
         // The tables, the resources and the entities' records copy beside each other on the job
         // system's threads.
         jobs::join(
@@ -271,6 +290,7 @@ impl World {
                         &mut self.tables,
                         tables,
                         since,
+                        slots,
                         0,
                         &self.non_empty,
                         non_empty,
@@ -362,15 +382,19 @@ impl World {
                         None => self.resources.clone_from(resources),
                     },
                     || {
-                        self.meta.clone_from(meta);
-                        self.free.clone_from(free);
-                        self.entity_ids.clone_from(entity_ids);
+                        if slots != SlotChanges::Neither {
+                            self.meta.clone_from(meta);
+                            self.free.clone_from(free);
+                            self.kept.clone_from(kept);
+                        }
                         self.resets.clone_from(resets);
-                        // Copied with `source`'s buckets, so it gets `source`'s room.
-                        self.by_id.clone_from(by_id);
-                        self.kept.clone_from(kept);
-                        self.slot_lived.clone_from(slot_lived);
-                        self.life_runs.clone_from(life_runs);
+                        if !same_ids {
+                            self.entity_ids.clone_from(entity_ids);
+                            // Copied with `source`'s buckets, so it gets `source`'s room.
+                            self.by_id.clone_from(by_id);
+                            self.slot_lived.clone_from(slot_lived);
+                            self.life_runs.clone_from(life_runs);
+                        }
                     },
                 )
             },
@@ -384,6 +408,7 @@ impl World {
         self.change_tick.reach(change_tick.now());
         self.lives = *lives;
         self.life_tick = *life_tick;
+        self.meta_tick = *meta_tick;
         let hashes = hashes.lock().unwrap_or_else(PoisonError::into_inner);
         (self
             .hashes
@@ -720,6 +745,57 @@ mod tests {
         world.rewind(&snapshot);
         copy.copy_to_draw(&mut world, Some(drawn));
         check(&world, &copy, "a rewind");
+    }
+
+    #[test]
+    fn matching_removal_counts_can_leave_different_entities_in_a_row() -> Result<()> {
+        let mut world = World::seeded(1);
+        let [a, b, c] = [1., 2., 3.].map(|x| world.spawn(Transform::from_xy(x, 0.)));
+        let mut copy = World::default();
+        let drawn = copy.copy_to_draw(&mut world, None);
+        let snapshot = world.clone();
+        copy.despawn(a)?;
+        world.despawn(b)?;
+        assert_eq!(world.version(), copy.version());
+        let drawn = copy.copy_to_draw(&mut world, Some(drawn));
+        assert_eq!(copy.get::<Transform>(a), world.get::<Transform>(a));
+        assert_eq!(copy.get::<Transform>(c), world.get::<Transform>(c));
+        assert_same(&world, &copy, "different rows removed");
+        world.rewind(&snapshot);
+        let drawn = copy.copy_to_draw(&mut world, Some(drawn));
+        assert_same(&world, &copy, "rewound slots");
+        let mut replacement = World::seeded(2);
+        replacement.spawn_batch([Transform::IDENTITY; 3]);
+        copy.copy_to_draw(&mut replacement, Some(drawn));
+        assert_same(&replacement, &copy, "new world with the same tables");
+        Ok(())
+    }
+
+    #[test]
+    fn drawing_refreshes_changed_slots_even_when_nothing_spawns_or_dies() -> Result<()> {
+        let mut world = World::default();
+        let [a, b, child, gone] = [(); 4].map(|()| world.spawn(()));
+        world.set_parent(child, Some(a))?;
+        world.insert(a, Marked)?;
+        let mut log = Log::default();
+        let entity = world.id(gone).expect("alive");
+        log.apply(&mut world, crate::ecs::Operation::Delete { entity })?;
+        let mut copy = World::default();
+        let mut drawn = copy.copy_to_draw(&mut world, None);
+        let mut check = |world: &mut World, copy: &mut World, case| {
+            drawn = copy.copy_to_draw(world, Some(drawn));
+            assert_same(world, copy, case);
+        };
+        log.clear(&mut world);
+        check(&mut world, &mut copy, "vacant slot freed");
+        copy.set_parent(child, Some(b))?;
+        check(&mut world, &mut copy, "drawing changed links");
+        world.insert(b, Marked)?;
+        check(&mut world, &mut copy, "moved to another existing table");
+        world.reset_interpolation(child)?;
+        copy.reset_interpolation(b)?;
+        check(&mut world, &mut copy, "equal reset counts, different slots");
+        Ok(())
     }
 
     /// A drawn copy may be of a world newer than itself, as a scene's new world is, whose change

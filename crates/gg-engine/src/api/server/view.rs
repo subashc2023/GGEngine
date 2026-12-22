@@ -389,8 +389,30 @@ impl Api {
                 {
                     let unfinished =
                         streaming || (settling && view_mode != Some(ViewMode::PathTraced));
-                    if let Some((probe, named)) = probe {
+                    if probe.is_some() || frame.dev.capture_pixel.is_some() {
                         let at = at.expect("a probe asks for a pixel");
+                        let ([width, height], pixel) = match frame.dev.capture_pixel {
+                            Some([x, y]) => {
+                                let [w, h] = frame.viewport.size;
+                                let color = (x < w && y < h).then(|| {
+                                    shot.pixels.as_slice().try_into().expect("one RGBA pixel")
+                                });
+                                ([w, h], color)
+                            }
+                            None => (shot.size, pixel_at(&shot, at)),
+                        };
+                        let captured = gg_api::Captured {
+                            width,
+                            height,
+                            pixel,
+                            ticks: self.riding_ticks,
+                            streaming: unfinished,
+                            path: None,
+                        };
+                        let Some((probe, named)) = probe else {
+                            reply.result(&captured);
+                            continue;
+                        };
                         let viewpoint = api_viewpoint(&frame.viewpoint);
                         if !viewpoint.is_finite() {
                             reply.send(Err(Failure::new(
@@ -400,14 +422,7 @@ impl Api {
                             continue;
                         }
                         let sample = Sample {
-                            captured: gg_api::Captured {
-                                width: shot.size[0],
-                                height: shot.size[1],
-                                pixel: pixel_at(&shot, at),
-                                ticks: self.riding_ticks,
-                                streaming: unfinished,
-                                path: None,
-                            },
+                            captured,
                             view: gg_api::pixel::View {
                                 run: self.viewport.run,
                                 viewpoint,
@@ -566,6 +581,19 @@ impl Api {
         self.warn_stuck(came_back, streaming, settling_riding, tracing.is_some());
         let filming = self.film_hands(streaming, settling, ticks);
         frame.dev.capture = !self.riding.is_empty() || filming;
+        let publishing = frame.dev.publish.as_ref().is_some_and(|p| !p.skip);
+        frame.dev.capture_pixel = match self.riding.as_slice() {
+            [one]
+                if !filming
+                    && !publishing
+                    && one.path.is_none()
+                    && one.rect.is_none()
+                    && one.most_side.is_none() =>
+            {
+                one.at.map(|at| at.map(|axis| axis as u32))
+            }
+            _ => None,
+        };
         if let Some(images) = frame.dev.images.take() {
             let listed = ImageList {
                 images: images.iter().map(frame_image).collect(),
