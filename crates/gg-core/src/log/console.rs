@@ -487,106 +487,69 @@ mod tests {
         assert_eq!(Quoted(Value::Str("one")).to_string(), "one");
     }
 
-    #[test]
-    fn display_debug_and_special_fields_quote_and_escape_consistently() {
-        let spaced = tracing::field::display("dir with space/a.ron");
-        let multiline = tracing::field::display("line1\nline2\u{1b}[31m");
-        let plain = tracing::field::display("scenes/arena.ron");
-        let debug_vec = vec!["a", "b"];
-        let number = 42_u64;
-        let flag = true;
-
-        assert_eq!(
-            Quoted(Value::Debug(&spaced)).to_string(),
-            "\"dir with space/a.ron\""
-        );
-        assert_eq!(
-            Quoted(Value::Debug(&multiline)).to_string(),
-            "\"line1\\nline2\\u{1b}[31m\""
-        );
-        assert_eq!(Quoted(Value::Debug(&plain)).to_string(), "scenes/arena.ron");
-        assert_eq!(
-            Quoted(Value::Debug(&debug_vec)).to_string(),
-            "\"[\\\"a\\\", \\\"b\\\"]\""
-        );
-        assert_eq!(Quoted(Value::Str("a=b")).to_string(), "\"a=b\"");
-        assert_eq!(Quoted(Value::Str("a\"b")).to_string(), "\"a\\\"b\"");
-        assert_eq!(
-            Quoted(Value::Str("\u{1b}[31mred")).to_string(),
-            "\"\\u{1b}[31mred\""
-        );
-        assert_eq!(Quoted(Value::Primitive(&number)).to_string(), "42");
-        assert_eq!(Quoted(Value::Primitive(&flag)).to_string(), "true");
+    fn capture(
+        fields: impl for<'a> FormatFields<'a> + Send + Sync + 'static,
+        emit: impl FnOnce(),
+    ) -> String {
+        let out = Capture::default();
+        let layer = tracing_subscriber::fmt::layer()
+            .event_format(Console::new(Instant::now(), false))
+            .fmt_fields(fields)
+            .with_ansi(false)
+            .with_writer(out.clone());
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), emit);
+        let text = out.text();
+        assert!(!text.contains('\u{1b}'), "raw escape leaked: {text:?}");
+        assert_eq!(text.lines().count(), 1, "{text:?}");
+        text
     }
 
     #[test]
     fn console_escapes_and_quotes_event_and_span_fields() {
-        let out = Capture::default();
-        let layer = tracing_subscriber::fmt::layer()
-            .event_format(Console::new(Instant::now(), false))
-            .fmt_fields(SpanFields)
-            .with_ansi(false)
-            .with_writer(out.clone());
-        let subscriber = tracing_subscriber::registry().with(layer);
-        tracing::subscriber::with_default(subscriber, || {
-            let span = tracing::info_span!(
-                "load",
+        let text = capture(SpanFields, || {
+            let _outer = tracing::info_span!("load",
                 path = %"my dir/a.ron",
                 raw = "\u{1b}[31mred\nnext",
                 count = 3_u64
-            );
-            let _entered = span.enter();
-            let items = vec!["x", "y"];
+            )
+            .entered();
+            let _inner = tracing::info_span!("mesh", id = 42_u64).entered();
+            // A literal field name reaches the formatter with its raw identifier prefix intact.
             tracing::info!(
-                disp = %"two words\nmore",
-                dbg = ?items,
+                disp = %"two words\nmore\u{1b}[31m",
+                code = "asset.loaded",
+                dbg = ?["x", "y"],
                 eq = "k=v",
+                quote = "a\"b",
+                plain = %"scenes/arena.ron",
+                empty = "",
+                "r#type" = "mesh",
                 ok = true,
                 n = 7,
                 "loaded"
             );
         });
-        let text = out.text();
-        assert!(!text.contains('\u{1b}'), "raw escape leaked: {text:?}");
+        let (_, body) = text.split_once("[asset.loaded] ").expect("the code leads");
         assert_eq!(
-            text.lines().count(),
-            1,
-            "fields stayed on one line: {text:?}"
-        );
-        assert!(
-            text.contains(r#"disp="two words\nmore""#),
-            "display field quoted: {text}"
-        );
-        assert!(
-            text.contains(r#"dbg="[\"x\", \"y\"]""#),
-            "debug field quoted: {text}"
-        );
-        assert!(text.contains(r#"eq="k=v""#), "equals field quoted: {text}");
-        assert!(
-            text.contains(" ok=true n=7 "),
-            "primitives unquoted: {text}"
-        );
-        assert!(
-            text.contains(r#"in load{path="my dir/a.ron" raw="\u{1b}[31mred\nnext" count=3}"#),
-            "span fields quoted and escaped: {text}"
+            body.trim_end(),
+            concat!(
+                r#"loaded  disp="two words\nmore\u{1b}[31m" dbg="[\"x\", \"y\"]" "#,
+                r#"eq="k=v" quote="a\"b" plain=scenes/arena.ron empty="" type=mesh ok=true n=7  "#,
+                r#"in load{path="my dir/a.ron" raw="\u{1b}[31mred\nnext" count=3} > mesh{id=42}"#,
+            )
         );
     }
 
     #[test]
     fn console_still_escapes_default_formatted_span_fields() {
-        let out = Capture::default();
-        let layer = tracing_subscriber::fmt::layer()
-            .event_format(Console::new(Instant::now(), false))
-            .with_ansi(false)
-            .with_writer(out.clone());
-        let subscriber = tracing_subscriber::registry().with(layer);
-        tracing::subscriber::with_default(subscriber, || {
-            let span = tracing::info_span!("load", raw = "\u{1b}[31mred");
-            let _entered = span.enter();
-            tracing::info!("loaded");
-        });
-        let text = out.text();
-        assert!(!text.contains('\u{1b}'), "raw escape leaked: {text:?}");
+        let text = capture(
+            tracing_subscriber::fmt::format::DefaultFields::new(),
+            || {
+                let _span = tracing::info_span!("load", raw = "\u{1b}[31mred").entered();
+                tracing::info!("loaded");
+            },
+        );
+        assert!(text.contains("loaded  in load{raw="), "{text}");
         assert!(text.contains(r"\u{1b}[31mred"), "escape shown: {text}");
     }
 }

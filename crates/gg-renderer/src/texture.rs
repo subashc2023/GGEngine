@@ -1346,65 +1346,85 @@ mod tests {
         assert_eq!(error.code(), codes::RENDERER_TOO_MANY_TEXTURES);
     }
 
-    /// The changes waiting: each slot by index and kind, each image by texture index, size and
-    /// texels, and each removal.
-    #[derive(Clone, Debug, PartialEq)]
-    enum Waiting {
+    #[derive(Debug, PartialEq)]
+    enum Waiting<'a> {
         Slot(u32, Kind),
-        Image(u32, [u32; 2], Texels),
+        Image(u32, [u32; 2], Texels, &'a [u8]),
         Removed(u32),
     }
 
-    fn waiting(textures: &Textures) -> Vec<Waiting> {
-        (textures.changes.iter())
+    fn waiting(textures: &Textures) -> Vec<Waiting<'_>> {
+        textures
+            .changes
+            .iter()
             .map(|change| match change {
                 Change::Reserved { index, kind, .. } => Waiting::Slot(*index, *kind),
-                Change::Image(added) | Change::Written(added) => {
-                    Waiting::Image(added.index, added.size, added.texels)
-                }
+                Change::Image(a) => Waiting::Image(a.index, a.size, a.texels, &a.pixels),
+                Change::Written(_) => panic!("streaming textures must wait for upload"),
                 Change::Removed(index) => Waiting::Removed(*index),
             })
             .collect()
     }
 
-    /// The images waiting, in order.
-    fn images(textures: &Textures) -> Vec<&Added> {
-        (textures.changes.iter())
-            .filter_map(|change| match change {
-                Change::Image(added) => Some(added),
-                Change::Reserved { .. } | Change::Written(_) | Change::Removed(_) => None,
-            })
-            .collect()
-    }
-
-    /// A written texture reserved takes a slot with no image, and frames write it. Its writes, and
-    /// a font's, change no caster's shadow, unlike a color texture's.
+    /// Writes over skipped frames replace only the same region of the same texture.
+    /// A font's data page changes no caster's shadow. A color texture can.
     #[test]
     fn a_written_texture_reserved_takes_a_slot_and_is_written() {
+        use crate::{Materials, Meshes, Shaders, Uploads};
+
+        let mut meshes = Meshes::default();
+        let mut shaders = Shaders::default();
+        let mut materials = Materials::default();
         let mut textures = Textures::default();
-        let page = (textures.reserve_written("page", [4, 4], Texels::Data)).expect("a slot");
-        let sand = (textures.add_written("sand", [1, 1], &[0; 4])).expect("a texture");
-        let reserved = textures.changes.iter().any(|change| {
-            matches!(change, Change::Reserved {
-                index,
-                kind: Kind::Data,
-                written: Some([4, 4]),
-                ..
-            } if *index == page.index)
-        });
-        assert!(reserved, "a slot for the page, with its size");
-        textures.write(page, [2, 2], [2, 2], &[7; 16]);
-        let mut uploads = crate::Uploads::default();
-        uploads.textures.append(&mut textures.changes);
-        uploads.textures.retain(Change::of_data);
-        uploads.writes.append(&mut textures.writes);
+        let mut take = |uploads: &mut Uploads, textures: &mut Textures| {
+            uploads.take(&mut meshes, &mut shaders, textures, &mut materials);
+            assert!(textures.writes.is_empty() && textures.write_bytes.is_empty());
+        };
+        let sand = textures
+            .add_written("sand", [2, 1], &[3; 8])
+            .expect("color");
+        let mut initial = Uploads::default();
+        take(&mut initial, &mut textures);
         assert!(
-            !uploads.changes_casters(),
-            "a font's page changes no shadow"
+            matches!(initial.textures.last(), Some(Change::Written(image))
+            if image.index == sand.index && image.pixels == [3; 8])
         );
-        textures.write(sand, [0, 0], [1, 1], &[9; 4]);
-        uploads.writes.append(&mut textures.writes);
-        assert!(uploads.changes_casters(), "a color texture's pixels may");
+
+        let page = textures
+            .reserve_written("page", [4, 4], Texels::Data)
+            .expect("data");
+        let mut uploads = Uploads::default();
+        textures.write(page, [2, 3], [2, 1], &[7; 8]);
+        take(&mut uploads, &mut textures);
+        assert!(matches!(uploads.textures.as_slice(), [Change::Reserved {
+            index, kind: Kind::Data, written: Some([4, 4]), ..
+        }] if *index == page.index));
+        assert_eq!(uploads.write_bytes, [7; 8]);
+        textures.write(page, [2, 3], [2, 1], &[8; 8]);
+        textures.write(page, [0, 0], [2, 1], &[4; 8]);
+        take(&mut uploads, &mut textures);
+        assert!(!uploads.changes_casters());
+        textures.write(sand, [0, 0], [2, 1], &[9; 8]);
+        take(&mut uploads, &mut textures);
+        assert!(uploads.changes_casters());
+        let writes: Vec<_> = uploads
+            .writes
+            .iter()
+            .map(|w| (w.index, w.origin, w.size, w.start))
+            .collect();
+        assert_eq!(
+            writes,
+            [
+                (page.index, [2, 3], [2, 1], 0),
+                (page.index, [0, 0], [2, 1], 8),
+                (sand.index, [0, 0], [2, 1], 16),
+            ]
+        );
+        assert_eq!(uploads.write_bytes, [[8; 8], [4; 8], [9; 8]].concat());
+        textures.write(page, [4, 4], [0, 0], &[]);
+        textures.remove(page);
+        textures.write(page, [0, 0], [2, 1], &[5; 8]);
+        assert!(textures.writes.is_empty() && textures.write_bytes.is_empty());
     }
 
     #[test]
@@ -1414,43 +1434,56 @@ mod tests {
         let a = textures
             .add("a", [1, 1], &[0; 4], Mipmaps::None)
             .expect("a");
-        // Still waiting as added, so the replacement takes its place.
-        let replaced = textures.replace("a", a, [2, 1], &[9; 8], Mipmaps::Averaged);
-        replaced.expect("another image");
+        let field = textures
+            .add("field", [1, 1], &[0; 4], Texels::Data)
+            .expect("data");
+
+        // Each replacement takes its image's place, even with later uploads waiting.
+        textures
+            .replace("a", a, [2, 1], &[9; 8], Mipmaps::Averaged)
+            .expect("color");
+        textures
+            .replace("field", field, [2, 1], &[1; 8], Texels::Data)
+            .expect("data");
         let none = Texels::Color(Mipmaps::None);
-        let averaged = Texels::Color(Mipmaps::Averaged);
-        let white = [Slot(0, Kind::Color), Image(0, [1, 1], none)];
-        let added = [Slot(1, Kind::Color), Image(1, [2, 1], averaged)];
-        assert_eq!(waiting(&textures), [white, added].concat());
-        // Once a frame has taken it, in place of the renderer's.
+        assert_eq!(
+            waiting(&textures),
+            [
+                Slot(0, Kind::Color),
+                Image(0, [1, 1], none, &[255; 4]),
+                Slot(1, Kind::Color),
+                Image(1, [2, 1], Texels::Color(Mipmaps::Averaged), &[9; 8]),
+                Slot(2, Kind::Data),
+                Image(2, [2, 1], Texels::Data, &[1; 8]),
+            ]
+        );
+
+        // Once a frame has taken it, replace the renderer's image. An invalid save leaves it alone.
         textures.changes.clear();
-        let replaced = textures.replace("a", a, [1, 2], &[7; 8], Mipmaps::None);
-        replaced.expect("another image");
-        assert_eq!(waiting(&textures), [Image(1, [1, 2], none)]);
-        // A broken image leaves it as it was.
+        textures
+            .replace("a", a, [1, 2], &[7; 8], Mipmaps::None)
+            .expect("another image");
+        let expected = [Image(1, [1, 2], none, &[7; 8])];
+        assert_eq!(waiting(&textures), expected);
         let error = textures
             .replace("a", a, [2, 2], &[0; 4], Mipmaps::None)
             .expect_err("a broken image");
         assert_eq!(error.code(), codes::RENDERER_BAD_TEXTURE);
-        assert_eq!(waiting(&textures), [Image(1, [1, 2], none)]);
-        assert_eq!(images(&textures)[0].pixels, [7; 8]);
-        // Data, replaced by data.
-        let field = textures.add("field", [1, 1], &[0; 4], Texels::Data);
-        let field = field.expect("data");
-        let replaced = textures.replace("field", field, [2, 1], &[1; 8], Texels::Data);
-        replaced.expect("other data");
-        let data = [Slot(2, Kind::Data), Image(2, [2, 1], Texels::Data)];
-        assert_eq!(
-            waiting(&textures),
-            [vec![Image(1, [1, 2], none)], data.into()].concat()
-        );
+        assert_eq!(waiting(&textures), expected);
+    }
+
+    fn already_filled(textures: &mut Textures, texture: Texture, bytes: &[u8]) {
+        let late = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = textures.fill(texture, bytes);
+        }));
+        assert!(late.is_err(), "{texture:?} should reject another fill");
     }
 
     /// A reserved texture has its slot at once and its image once filled, checked as `add` checks.
     ///
     /// Filling it twice, or after `add`, is a bug: replace instead. A removal follows earlier
-    /// changes once, however often it's made. Its handle isn't reused, and later pixels for it are
-    /// checked, then dropped.
+    /// changes once, however often it's made. Its handle isn't reused. A late fill is dropped
+    /// and a replacement is checked before dropping it.
     #[test]
     fn a_texture_reserved_is_filled_once_and_one_removed_stays_removed_in_order() {
         use Waiting::{Image, Removed, Slot};
@@ -1467,21 +1500,15 @@ mod tests {
         textures.fill(field, &[0; 8]).expect("its pixels");
         assert_eq!(
             waiting(&textures),
-            [Slot(1, Kind::Data), Image(1, [2, 1], Texels::Data)]
+            [Slot(1, Kind::Data), Image(1, [2, 1], Texels::Data, &[0; 8])]
         );
         let error = textures.reserve("huge", [MAX_TEXTURE_SIZE + 1, 1], Mipmaps::None);
         assert_eq!(
             error.expect_err("too wide").code(),
             codes::RENDERER_BAD_TEXTURE
         );
-        let message = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = textures.fill(field, &[0; 8]);
-        }));
-        assert!(message.is_err(), "filled twice");
-        let message = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = textures.fill(Texture::WHITE, &[0; 4]);
-        }));
-        assert!(message.is_err(), "added, so filled already");
+        already_filled(&mut textures, field, &[0; 8]);
+        already_filled(&mut textures, Texture::WHITE, &[0; 4]);
 
         textures.changes.clear();
         let a = textures
@@ -1489,7 +1516,7 @@ mod tests {
             .expect("a handle");
         textures.remove(a);
         textures.remove(a);
-        textures.fill(a, &[0; 4]).expect("checked, then dropped");
+        textures.fill(a, &[0; 4]).expect("dropped");
         let b = textures
             .add("b", [1, 1], &[0; 4], Mipmaps::None)
             .expect("b");
@@ -1499,7 +1526,7 @@ mod tests {
             Slot(2, Kind::Color),
             Removed(2),
             Slot(3, Kind::Color),
-            Image(3, [1, 1], none),
+            Image(3, [1, 1], none, &[0; 4]),
         ];
         assert_eq!(waiting(&textures), expected);
         textures.changes.clear();
@@ -1536,12 +1563,10 @@ mod tests {
         let none = Texels::Color(Mipmaps::None);
         assert_eq!(
             waiting(&textures),
-            [Slot(1, Kind::Color), Image(1, [1, 1], none)]
+            [Slot(1, Kind::Color), Image(1, [1, 1], none, &[0; 4])]
         );
-        let late = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = textures.fill(a, &[0; 20]);
-        }));
-        assert!(late.is_err(), "filled by the replacement");
+        already_filled(&mut textures, a, &[0; 20]);
+        textures.changes.clear();
         // 2x2 texels, then its 1x1 level.
         let b = textures.reserve("b", [2, 2], Texels::ColorLevels);
         let b = b.expect("a handle");
@@ -1549,7 +1574,15 @@ mod tests {
             .fill(b, &[0; 16])
             .expect_err("its first level alone");
         assert!(error.to_string().contains("RGBA8 in its levels"), "{error}");
-        textures.fill(b, &[0; 20]).expect("every level");
+        let pixels = [[1; 16].as_slice(), &[2; 4]].concat();
+        textures.fill(b, pixels.as_slice()).expect("every level");
+        assert_eq!(
+            waiting(&textures),
+            [
+                Slot(2, Kind::Color),
+                Image(2, [2, 2], Texels::ColorLevels, &pixels),
+            ]
+        );
     }
 
     #[test]
@@ -1816,13 +1849,14 @@ mod tests {
 
     #[test]
     fn every_level_of_the_chain_follows() {
-        let pixels = vec![200; 211 * 5 * 4];
-        let all: usize = mip_sizes(211, 5).map(|[w, h]| (w * h * 4) as usize).sum();
-        let levels = levels(&pixels, [211, 5], Mipmaps::AlphaWeighted);
-        assert_eq!(levels.len(), all - pixels.len());
-        // A flat color stays itself, level after level.
-        assert!(levels.iter().all(|&byte| byte == 200), "{levels:?}");
-        assert!(self::levels(&pixels, [211, 5], Mipmaps::None).is_empty());
+        // 211×5 halves to 105×2, then a single row from 52 texels down to one.
+        let color = [200, 100, 40, 137];
+        let pixels = color.repeat(211 * 5);
+        let expected = color.repeat(105 * 2 + 52 + 26 + 13 + 6 + 3 + 1);
+        for size in [[211, 5], [5, 211]] {
+            assert_eq!(levels(&pixels, size, Mipmaps::AlphaWeighted), expected);
+            assert!(levels(&pixels, size, Mipmaps::None).is_empty());
+        }
     }
 
     #[test]

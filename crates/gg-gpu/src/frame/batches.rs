@@ -305,88 +305,46 @@ mod tests {
             .add();
         graph.compute(label!("read")).read_buffer(kept).add();
 
+        let mut plan = Plan::default();
+        let mut crossings = [Crossing::default(); 2];
         let mut timelines = Timelines::default();
         let mut written = Written::default();
 
-        // Frame 1: batch 0 (G, 1) writes buffers, batch 1 (C, 1) has waits = 0 < 1, batch 2 is
-        // (G, 2), and batch 3 (C, 2) waits on G1 = 2 > 1.
-        let first = plan(&graph, true, &[], timelines);
-        assert_eq!(
-            first.batches,
-            [
-                batch(G, 1, 0),
-                batch(C, 1, 0),
-                batch(G, 2, 0),
-                batch(C, 2, 2),
-                batch(G, 3, 1),
-                batch(G, 4, 2),
-            ]
-        );
-        assert_eq!(first.compute_waited_before, 0);
-        // `Frames::begin` advances `timelines` to `plan.timelines` before recording.
-        timelines = first.timelines;
-        assert_eq!(timelines.waited[C.index()], 2);
-        written.frame(true, first.batches[0].value, 0);
-        let first_compute = (first.batches.iter())
-            .position(|batch| batch.queue == C)
-            .expect("a compute batch");
-        assert_eq!(first_compute, 1);
-        let (graphics, copies) = written.compute_waits(
-            first.compute_waited_before,
-            first.batches[first_compute].waits,
-            &mut timelines,
-        );
-        assert_eq!((graphics, copies), (1, 0));
-        assert_eq!(first.batches[first_compute].waits.max(graphics), 1);
-        // Preserves the frame's highest compute wait (2) for later frames.
-        assert_eq!(timelines.waited[C.index()], 2);
-
-        // Frame 2: batch 0 (G, 5) writes buffers, first compute batch has non-zero waits = 3 < 5,
-        // and later compute batch waits on G1 = 6 > 5.
-        let second = plan(&graph, true, &first.crossings, timelines);
-        assert_eq!(
-            second.batches,
-            [
-                batch(G, 5, 0),
-                batch(C, 3, 3),
-                batch(G, 6, 0),
-                batch(C, 4, 6),
-                batch(G, 7, 3),
-                batch(G, 8, 4),
-            ]
-        );
-        assert_eq!(second.compute_waited_before, 2);
-        timelines = second.timelines;
-        assert_eq!(timelines.waited[C.index()], 6);
-        written.frame(true, second.batches[0].value, 0);
-        let second_first = (second.batches.iter())
-            .position(|batch| batch.queue == C)
-            .expect("a compute batch");
-        let (graphics, copies) = written.compute_waits(
-            second.compute_waited_before,
-            second.batches[second_first].waits,
-            &mut timelines,
-        );
-        assert_eq!((graphics, copies), (5, 0));
-        assert_eq!(second.batches[second_first].waits.max(graphics), 5);
-        assert_eq!(timelines.waited[C.index()], 6);
-
-        // Frame 3: writes nothing outside passes; `compute_waited_before` (6) covers G0 = 5.
-        let third = plan(&graph, true, &second.crossings, timelines);
-        assert_eq!(third.compute_waited_before, 6);
-        timelines = third.timelines;
-        written.frame(false, third.batches[0].value, 0);
-        let third_first = (third.batches.iter())
-            .position(|batch| batch.queue == C)
-            .expect("a compute batch");
-        assert_eq!(
-            written.compute_waits(
-                third.compute_waited_before,
-                third.batches[third_first].waits,
+        // Each first compute batch also waits for the graphics read of 'kept' in the prior
+        // frame. Only the first two frames write outside passes. Frame two takes a transfer.
+        for (before, first_wait, batches, wrote, transfer, extra) in [
+            (0, 0, (1, 1), true, 0, (1, 0)),
+            (2, 3, (5, 3), true, 8, (5, 8)),
+            (6, 7, (9, 5), false, 0, (0, 0)),
+        ] {
+            plan.make(&graph, true, |i| crossings[i], timelines);
+            let (g, c) = batches;
+            assert_eq!(
+                plan.batches,
+                [
+                    batch(G, g, 0),
+                    batch(C, c, first_wait),
+                    batch(G, g + 1, 0),
+                    batch(C, c + 1, g + 1),
+                    batch(G, g + 2, c),
+                    batch(G, g + 3, c + 1),
+                ]
+            );
+            assert_eq!(plan.of_pass, [1, 2, 3, 4]);
+            assert_eq!(plan.compute_waited_before, before);
+            crossings.copy_from_slice(&plan.crossings);
+            // Planning advances both timelines before recording the first compute wait.
+            timelines = plan.timelines;
+            assert_eq!(timelines.waited, [c + 1, g + 1]);
+            written.frame(wrote, plan.batches[0].value, transfer);
+            let waits = written.compute_waits(
+                plan.compute_waited_before,
+                plan.batches[1].waits,
                 &mut timelines,
-            ),
-            (0, 0)
-        );
+            );
+            assert_eq!(waits, extra);
+            assert_eq!(timelines.waited, [c + 1, g + 1], "keep the later wait");
+        }
     }
 
     fn batch(queue: Queue, value: u64, waits: u64) -> Batch {
@@ -528,6 +486,14 @@ mod tests {
         assert_eq!(crossing.wait(C, false), 0, "reads don't wait for reads");
         assert_eq!(crossing.wait(C, true), 7, "a write after the other's read");
 
+        crossing.record(C, true, 5);
+        assert_eq!(crossing.wait(C, true), 0, "the earlier read is covered");
+        assert_eq!(
+            crossing.wait(G, true),
+            5,
+            "the new write supersedes the old"
+        );
+
         let mut graph = Graph::default();
         let (a, b) = (graph.buffer("a", 4), graph.buffer("b", 4));
         graph
@@ -596,6 +562,7 @@ mod tests {
             frame1.batches,
             [batch(G, 1, 0), batch(C, 1, 0), batch(G, 2, 1)]
         );
+        assert_eq!(frame1.of_pass, [1, 2, 2]);
         assert_eq!(frame1.last_build, 2);
         // First compute batch in frame 1 sees only frame 1's batch 0 writes (not batch 2's build).
         written.frame(true, frame1.batches[0].value, 0);
@@ -611,6 +578,11 @@ mod tests {
         // Recording `last_build` after the frame makes frame 2's first compute batch wait for 2.
         written.frame(true, frame1.last_build, 0);
         let frame2 = plan(&graph, true, &[], timelines);
+        assert_eq!(
+            frame2.batches,
+            [batch(G, 3, 0), batch(C, 2, 0), batch(G, 4, 2)]
+        );
+        assert_eq!(frame2.last_build, 4);
         timelines = frame2.timelines;
         assert_eq!(
             written.compute_waits(
@@ -620,5 +592,6 @@ mod tests {
             ),
             (2, 0)
         );
+        assert_eq!(timelines.waited[C.index()], 2);
     }
 }

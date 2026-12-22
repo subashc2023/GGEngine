@@ -1218,130 +1218,119 @@ mod staged_table_tests {
         }
     }
 
-    /// Growing across a run of skipped frames drops the older staged buffer before allocating a
-    /// larger one so at most two buffers exist at once.
+    /// The next upload writes the chosen buffer, which has 16 bytes per slot.
+    fn target(table: &mut StagedTable<FakeBuf>, slots: usize) {
+        let (buffer, room) = table.target_mut().expect("a buffer to write");
+        assert_eq!((room, buffer.bytes), (slots, slots as u64 * 16));
+    }
+
+    /// Growth over skipped frames keeps the last committed table and at most one replacement.
     #[test]
     fn skip_run_growth_never_holds_three_buffers() {
         let live = Rc::new(Cell::new(0));
         let peak = Cell::new(0);
-        let mut table = StagedTable::<FakeBuf>::new(64, 16);
+        let alloc = |bytes| Ok(make_buf(&live, &peak, bytes));
+        let mut table = StagedTable::new(64, 16);
 
-        // Initial active buffer of 64 slots.
-        assert!(
-            table
-                .prepare_with(32, |b| Ok(make_buf(&live, &peak, b)))
-                .unwrap()
-        );
-        assert!(table.commit(32));
-        assert_eq!(table.active_room(), 64);
-        assert_eq!(live.get(), 1);
-
-        // Skipped frame 1 asks for 100 slots -> stages 128.
-        assert!(
-            table
-                .prepare_with(100, |b| Ok(make_buf(&live, &peak, b)))
-                .unwrap()
-        );
-        assert_eq!(table.staged_room(), 128);
-        assert_eq!(live.get(), 2);
-
-        // Skipped frame 2 asks for 120 slots -> reuses staged 128 without allocating.
-        let mut allocs = 0;
-        assert!(
-            table
-                .prepare_with(120, |b| {
-                    allocs += 1;
-                    Ok(make_buf(&live, &peak, b))
-                })
-                .unwrap()
-        );
-        assert_eq!(allocs, 0);
-        assert_eq!(live.get(), 2);
-
-        // Skipped frame 3 asks for 500 slots -> drops 128 BEFORE allocating 512 so peak <= 2.
-        assert!(
-            table
-                .prepare_with(500, |b| Ok(make_buf(&live, &peak, b)))
-                .unwrap()
-        );
-        assert_eq!(table.staged_room(), 512);
-        assert_eq!(live.get(), 2);
-        assert_eq!(peak.get(), 2);
-
-        // Frame 4 drops back to 40 slots (fits active 64) -> drops obsolete staged buffer.
         assert!(
             !table
-                .prepare_with(40, |b| Ok(make_buf(&live, &peak, b)))
+                .prepare_with(0, |_| panic!("nothing to write"))
                 .unwrap()
         );
-        assert!(!table.has_staged());
-        assert!(!table.needs_rewrite(40));
+        assert!(table.target_mut().is_none());
+        assert!(table.needs_rewrite(32));
+        assert!(table.prepare_with(32, alloc).unwrap());
+        assert!(table.commit(32));
+        target(&mut table, 64);
         assert_eq!(live.get(), 1);
+
+        // A staged buffer up to twice the rounded request can be reused after a skipped frame.
+        for (needed, slots, reuse) in [
+            (100, 128, false),
+            (120, 128, true),
+            (500, 512, false),
+            (200, 512, true),
+            (100, 128, false),
+        ] {
+            let prepared = table.prepare_with(needed, |bytes| {
+                assert!(!reuse, "the staged buffer fits {needed} slots");
+                alloc(bytes)
+            });
+            assert!(prepared.unwrap());
+            assert_eq!((table.active_room(), table.staged_room()), (64, slots));
+            target(&mut table, slots);
+            assert_eq!((live.get(), peak.get()), (2, 2));
+        }
+
+        // Returning to an ordinary frame and explicitly discarding a staging buffer both
+        // leave the last committed buffer ready for writes.
+        assert!(!table.prepare_with(40, |_| panic!("active fits")).unwrap());
+        assert!(!table.needs_rewrite(40));
+        assert!(!table.has_staged());
+        target(&mut table, 64);
+        assert_eq!(live.get(), 1);
+        assert!(table.prepare_with(200, alloc).unwrap());
+        assert_eq!(live.get(), 2);
+        table.discard_staged();
+        assert_eq!(live.get(), 1);
+        target(&mut table, 64);
+
+        // Unlike an optional shrink, a failed growth must fail the frame.
+        let error = table.prepare_with(200, |_| Err(oom())).expect_err("growth");
+        assert_eq!(error.code(), gg_gpu::codes::GPU_OUT_OF_MEMORY);
+        assert_eq!(table.active_room(), 64);
+        assert!(!table.has_staged());
+        target(&mut table, 64);
     }
 
-    /// Sustained low usage over `TABLE_SHRINK_WINDOW` frames arms shrinking, and OOM while
-    /// allocating the smaller buffer clears the shrink request without failing the frame.
+    /// Shrinking uses the highest demand in a full window of consecutive light frames.
     #[test]
     fn shrink_window_arms_and_swallows_oom() {
         let live = Rc::new(Cell::new(0));
         let peak = Cell::new(0);
-        let mut table = StagedTable::<FakeBuf>::new(64, 16);
-
-        table
-            .prepare_with(500, |b| Ok(make_buf(&live, &peak, b)))
-            .unwrap();
-        table.commit(500);
-        assert_eq!(table.active_room(), 512);
-
-        // 127 frames at 10 slots do not arm shrink yet.
-        for _ in 0..TABLE_SHRINK_WINDOW - 1 {
+        let alloc = |bytes| Ok(make_buf(&live, &peak, bytes));
+        let mut table = StagedTable::new(64, 16);
+        assert!(table.prepare_with(500, alloc).unwrap());
+        assert!(table.commit(500));
+        let frame = |table: &mut StagedTable<FakeBuf>, used| {
             assert!(
                 !table
-                    .prepare_with(10, |b| Ok(make_buf(&live, &peak, b)))
+                    .prepare_with(used, |_| panic!("early shrink"))
                     .unwrap()
             );
-            assert!(!table.commit(10));
-        }
-        // Frame 128 arms shrink_to = Some(64).
-        assert!(!table.commit(10));
+            assert!(!table.commit(used));
+        };
 
-        // OOM during shrink prepare returns Ok(false) and keeps active intact.
-        assert!(!table.prepare_with(10, |_| Err(oom())).unwrap());
+        // Just over half resets the window. Half counts toward it and sets the peak.
+        for _ in 1..TABLE_SHRINK_WINDOW {
+            frame(&mut table, 10);
+        }
+        frame(&mut table, 257);
+        frame(&mut table, 256);
+        for _ in 1..TABLE_SHRINK_WINDOW {
+            frame(&mut table, 10);
+        }
+        let mut requested = None;
+        let shrink = table.prepare_with(10, |bytes| {
+            requested = Some(bytes);
+            Err(oom())
+        });
+        assert_eq!(requested, Some(256 * 16));
+        assert!(!shrink.unwrap());
         assert!(!table.has_staged());
-        assert_eq!(table.active_room(), 512);
+        target(&mut table, 512);
 
-        // Another full window arms shrink again; succeeding shrinks active to 64.
+        // The failed shrink waits a whole new window before trying again.
         for _ in 0..TABLE_SHRINK_WINDOW {
-            assert!(!table.commit(10));
+            frame(&mut table, 10);
         }
-        assert!(
-            table
-                .prepare_with(10, |b| Ok(make_buf(&live, &peak, b)))
-                .unwrap()
-        );
-        assert_eq!(table.staged_room(), 64);
-        assert_eq!(table.staged.as_ref().unwrap().0.bytes, 64 * 16);
+        assert!(table.prepare_with(10, alloc).unwrap());
+        assert_eq!((table.active_room(), table.staged_room()), (512, 64));
+        assert!(table.needs_rewrite(10));
+        target(&mut table, 64);
         assert!(table.commit(10));
+        assert!(!table.needs_rewrite(10));
         assert_eq!(table.active_room(), 64);
         assert_eq!(live.get(), 1);
-    }
-
-    /// `discard_staged` drops a staged buffer without disturbing `active`.
-    #[test]
-    fn discard_staged_leaves_active_untouched() {
-        let live = Rc::new(Cell::new(0));
-        let peak = Cell::new(0);
-        let mut table = StagedTable::<FakeBuf>::new(64, 16);
-        table
-            .prepare_with(10, |b| Ok(make_buf(&live, &peak, b)))
-            .unwrap();
-        table.commit(10);
-        table
-            .prepare_with(200, |b| Ok(make_buf(&live, &peak, b)))
-            .unwrap();
-        assert_eq!(live.get(), 2);
-        table.discard_staged();
-        assert_eq!(live.get(), 1);
-        assert_eq!(table.active_room(), 64);
     }
 }

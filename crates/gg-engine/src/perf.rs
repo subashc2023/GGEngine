@@ -815,17 +815,20 @@ mod tests {
 
     #[test]
     fn percentiles_are_nearest_rank_and_the_first_frame_is_apart() {
-        let times: Vec<u64> = iter_first(1000, 1..=100);
-        let summary = run(&times).summary();
-        assert_eq!(summary.first_frame, Some(1000.0));
-        assert_eq!(summary.measured, 100);
-        assert_eq!(summary.percentile_frames, 100);
-        let frame = summary.frame;
-        assert_eq!(
-            (frame.p50, frame.p95, frame.p99, frame.max),
-            (Some(50.0), Some(95.0), Some(99.0), Some(100.0))
-        );
-        assert_eq!(frame.mean, Some(50.5));
+        // Exact ranks at 100 frames, then fractional ranks that round up at 101.
+        for (count, ranks, mean) in [
+            (100, [50.0, 95.0, 99.0], 50.5),
+            (101, [51.0, 96.0, 100.0], 51.0),
+        ] {
+            let summary = run(&iter_first(1000, (1..=count).rev())).summary();
+            assert_eq!(summary.first_frame, Some(1000.0));
+            assert_eq!(summary.measured, count);
+            assert_eq!(summary.percentile_frames, count as usize);
+            let frame = summary.frame;
+            assert_eq!([frame.p50, frame.p95, frame.p99], ranks.map(Some));
+            assert_eq!(frame.max, Some(count as f64));
+            assert_eq!(frame.mean, Some(mean));
+        }
     }
 
     fn iter_first(first: u64, rest: impl IntoIterator<Item = u64>) -> Vec<u64> {
@@ -915,19 +918,35 @@ mod tests {
             instances: 900,
             triangles: 1800,
         };
-        perf.rendered(MS, 5 * MS, Some(&rendered(10 * MS, 4 * MS, drew, true)));
+        let render = Rendered {
+            publish: 3 * MS,
+            gpu: Some(8 * MS),
+            ..rendered(10 * MS, 4 * MS, drew, true)
+        };
+        perf.rendered(MS, 5 * MS, Some(&render));
         perf.start_frame(30 * MS);
-        // Waits outlasting their render leave no rendering.
+
+        // Waiting for the cap adds up across waits. A render shorter than its waits contributes
+        // no rendering time.
+        perf.ran(MS, MS, MS);
         let waits = rendered(MS, 4 * MS, none, true);
-        perf.rendered(Duration::ZERO, Duration::ZERO, Some(&waits));
-        perf.finish(5 * MS);
+        perf.rendered(Duration::ZERO, MS, Some(&waits));
+        perf.limited(5 * MS);
+        perf.limited(7 * MS);
+        perf.finish(17 * MS);
+
         let newest: Vec<Sample> = perf.recent().copied().collect();
         let ms = |ms: u64| ms * 1_000_000;
         assert_eq!(
             newest,
             [
                 Sample {
-                    frame: ms(5),
+                    frame: ms(17),
+                    ticks: ms(1),
+                    update: ms(1),
+                    ui: ms(1),
+                    handoff: ms(1),
+                    limit: ms(12),
                     wait: ms(4),
                     ..Sample::default()
                 },
@@ -940,58 +959,43 @@ mod tests {
                     limit: 0,
                     render: ms(6),
                     wait: ms(4),
-                    publish: 0,
-                    gpu: 0,
+                    publish: ms(3),
+                    gpu: ms(8),
                     draws: 7,
                     instances: 900,
                     triangles: 1800,
                 },
             ]
         );
-        // Render parts overlap the main thread's, so `other` ignores them.
+        // Render parts overlap the main thread's. The cap takes its own share of the frame.
+        assert_eq!(newest[0].other(), ms(1));
         assert_eq!(newest[1].other(), ms(18));
         let summary = perf.summary();
         let maxima = (summary.draws_max, summary.instances_max);
         assert_eq!((maxima, summary.triangles_max), ((7, 900), 1800));
+        assert_eq!(
+            (summary.limit.mean, summary.limit.max),
+            (Some(6.0), Some(12.0))
+        );
+        assert_eq!(
+            (summary.publish.mean, summary.publish.max),
+            (Some(1.5), Some(3.0))
+        );
     }
 
-    #[test]
-    fn a_frames_wait_for_the_cap_is_its_own_and_none_of_the_rest() {
-        let mut perf = Perf::default();
-        let presented = rendered(Duration::ZERO, Duration::ZERO, DrawCounts::default(), true);
-        perf.start_frame(Duration::ZERO);
-        perf.rendered(Duration::ZERO, Duration::ZERO, Some(&presented));
-        perf.start_frame(MS);
-        perf.ran(MS, MS, MS);
-        perf.rendered(Duration::ZERO, MS, Some(&presented));
-        perf.limited(12 * MS);
-        perf.start_frame(17 * MS);
-        perf.finish(MS);
-        let newest = perf.recent().nth(1).copied().expect("the capped frame");
-        let ms = |ms: u64| ms * 1_000_000;
-        assert_eq!((newest.frame, newest.limit), (ms(17), ms(12)));
-        assert_eq!(newest.other(), ms(1));
-        assert_eq!(perf.summary().limit.max, Some(12.0));
-    }
-
-    /// GPU times cover only the frames they came back for; the first frames' don't.
+    /// The first frame and missing samples stay out of GPU statistics.
     #[test]
     fn gpu_times_cover_the_frames_they_came_back_for() {
         let mut perf = Perf::default();
         let none = DrawCounts::default();
-        perf.start_frame(Duration::ZERO);
-        for (gpu, next) in [
-            (None, MS),
-            (None, MS),
-            (Some(2 * MS), MS),
-            (Some(4 * MS), MS),
-        ] {
+        for gpu in [Some(20 * MS), None, Some(2 * MS), Some(4 * MS), None] {
+            perf.start_frame(MS);
             let render = Rendered {
                 gpu,
                 ..rendered(Duration::ZERO, Duration::ZERO, none, true)
             };
             perf.rendered(Duration::ZERO, Duration::ZERO, Some(&render));
-            perf.start_frame(next);
+            assert_eq!(perf.last_gpu(), gpu);
         }
         perf.finish(MS);
         let summary = perf.summary();
@@ -1009,7 +1013,11 @@ mod tests {
         // Ten long frames, then enough short ones to push them out of the percentiles.
         let times = iter_first(
             1,
-            [1000; 10].into_iter().chain(std::iter::repeat_n(1, KEPT)),
+            [1000; 10]
+                .into_iter()
+                .chain([2])
+                .chain(std::iter::repeat_n(1, KEPT - 2))
+                .chain([3]),
         );
         let perf = run(&times);
         let summary = perf.summary();
@@ -1017,8 +1025,10 @@ mod tests {
         assert_eq!(summary.percentile_frames, KEPT);
         assert_eq!(summary.frame.p99, Some(1.0));
         assert_eq!(summary.frame.max, Some(1000.0));
-        assert!(summary.frame.mean > Some(1.0));
-        assert_eq!(perf.recent().count(), KEPT);
+        let mean = times[1..].iter().sum::<u64>() as f64 / (times.len() - 1) as f64;
+        assert!((summary.frame.mean.expect("mean") - mean).abs() <= 0.0005);
+        let expected = times.iter().rev().take(KEPT).map(|ms| ms * 1_000_000);
+        assert!(perf.recent().map(|sample| sample.frame).eq(expected));
     }
 
     #[cfg(feature = "dev")]
@@ -1036,18 +1046,55 @@ mod tests {
             assert!(bars.count * bar <= pixels && pixels < (bars.count + 1) * bar);
             assert!(bars.count >= GRAPHED.min(pixels));
             let oldest = bars.right - (bars.count as f32 - 0.5) * bars.width;
-            assert_eq!(bars.at(bars.right - bars.width / 2.0), Some(0));
-            assert_eq!(bars.at(oldest), Some(bars.count - 1));
+            for i in 0..bars.count {
+                let across = bars.across(i);
+                let center = bars.right - (i as f32 + 0.5) * bars.width;
+                assert!(across.contains(&center));
+                assert!(whole(*across.start(), ppp) && whole(*across.end(), ppp));
+                assert_eq!(bars.at(center), Some(i));
+            }
             assert_eq!(bars.at(bars.right + 0.1), None);
             assert_eq!(bars.at(oldest - bars.width), None);
         }
     }
 
+    /// The graph and the positions of the labels painted in one pass.
+    #[cfg(feature = "dev")]
+    fn panel(
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+        draw: impl FnMut(&mut egui::Ui),
+    ) -> (egui::Rect, std::collections::BTreeMap<String, egui::Rect>) {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(time),
+            events,
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, draw);
+        output.textures_delta.clear();
+        let background = ctx.global_style().visuals.extreme_bg_color;
+        let mut graph = None;
+        let mut labels = std::collections::BTreeMap::new();
+        for shape in crate::testing::painted(&output.shapes) {
+            match shape {
+                egui::Shape::Rect(rect) if rect.fill == background => graph = Some(rect.rect),
+                egui::Shape::Text(text) => {
+                    let rect = text.galley.rect.translate(text.pos.to_vec2());
+                    labels.insert(text.galley.text().to_owned(), rect);
+                }
+                _ => {}
+            }
+        }
+        (graph.expect("the performance graph"), labels)
+    }
+
     #[cfg(feature = "dev")]
     #[test]
     fn hovering_over_a_bar_holds_the_graph_and_shows_its_frame() {
-        // Twenty frames: the sixth newest has 42 draws of 4,200 instances, the rest one draw of
-        // 100.
+        // The sixth newest frame has 42 draws. Two frames later its place holds 23.
         let mut perf = Perf::default();
         let frame = |perf: &mut Perf, draws| {
             let drew = DrawCounts {
@@ -1062,149 +1109,114 @@ mod tests {
         };
         perf.start_frame(Duration::ZERO);
         for i in 0..=20 {
-            frame(&mut perf, if i == 15 { 42 } else { 1 });
+            let draws = match i {
+                15 => 42,
+                17 => 23,
+                _ => 1,
+            };
+            frame(&mut perf, draws);
         }
         let ctx = crate::egui_context();
-        let background = ctx.global_style().visuals.extreme_bg_color;
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let mut graph: Option<egui::Rect> = None;
-        let mut texts = Vec::new();
-        // A layout pass, the pointer over the sixth newest bar, then passes past egui's tooltip
-        // delay.
-        for pass in 0..4 {
-            let mut events = Vec::new();
-            if let (1, Some(rect)) = (pass, graph) {
-                let bars = Bars::new(rect, ctx.pixels_per_point());
-                let at = egui::pos2(bars.right - 5.5 * bars.width, rect.center().y);
-                events.push(egui::Event::PointerMoved(at));
-            }
-            if pass > 1 {
-                frame(&mut perf, 1);
-            }
-            let input = egui::RawInput {
-                screen_rect: Some(screen),
-                time: Some(f64::from(pass)),
-                events,
-                ..egui::RawInput::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| show(&perf, ui));
-            output.textures_delta.clear();
-            texts.clear();
-            find(&output.shapes, background, &mut graph, &mut texts);
-        }
-        assert!(graph.is_some());
-        let drew = "42 draws of 4200 instances, 8400 triangles";
-        assert!(texts.iter().any(|text| text == drew), "{texts:?}");
+        let pass = |perf: &Perf, time, events| panel(&ctx, time, events, |ui| show(perf, ui));
+        let (graph, _) = pass(&perf, 0.0, vec![]);
+        let bars = Bars::new(graph, ctx.pixels_per_point());
+        let at = egui::pos2(bars.right - 5.5 * bars.width, graph.center().y);
+        let hover = || vec![egui::Event::PointerMoved(at)];
+        pass(&perf, 1.0, hover());
+        frame(&mut perf, 1);
+        pass(&perf, 2.0, vec![]);
+        frame(&mut perf, 1);
+        let (_, held) = pass(&perf, 3.0, vec![]);
+        assert!(held.contains_key("8.0 ms, paused"));
+        assert!(held.contains_key("42 draws of 4200 instances, 8400 triangles"));
+
+        pass(
+            &perf,
+            4.0,
+            vec![egui::Event::PointerMoved(egui::Pos2::ZERO)],
+        );
+        let (_, resumed) = pass(&perf, 4.5, vec![]);
+        assert!(resumed.contains_key("8.0 ms"), "{resumed:?}");
+        pass(&perf, 5.0, hover());
+        pass(&perf, 6.0, vec![]);
+        let (_, held) = pass(&perf, 7.0, vec![]);
+        assert!(
+            held.contains_key("23 draws of 2300 instances, 4600 triangles"),
+            "{held:?}"
+        );
     }
 
     #[cfg(feature = "dev")]
     #[test]
     fn the_top_line_averages_the_last_second() {
-        // 2 ms frames then a 12 ms one: the last second is the newest 495 frames.
+        // 2 ms frames then a 12 ms one. The last second is the newest 495 frames.
         let times = iter_first(1, std::iter::repeat_n(2, 1000).chain([12]));
         let perf = run(&times);
-        let ctx = crate::egui_context();
-        let background = ctx.global_style().visuals.extreme_bg_color;
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let input = egui::RawInput {
-            screen_rect: Some(screen),
-            ..egui::RawInput::default()
-        };
-        let mut output = ctx.run_ui(input, |ui| show(&perf, ui));
-        output.textures_delta.clear();
-        let mut graph: Option<egui::Rect> = None;
-        let mut texts = Vec::new();
-        find(&output.shapes, background, &mut graph, &mut texts);
-        // Not the last frame's 12.00 ms, nor the whole run's 2.01.
+        let (_, labels) = panel(&crate::egui_context(), 0.0, vec![], |ui| show(&perf, ui));
         let line = "2.02 ms a frame, 495 fps, 0 draws of 0 instances, 0 triangles";
-        assert!(texts.iter().any(|text| text == line), "{texts:?}");
-        // The mean and the maximum, padded with figure spaces to line up at the point.
-        for time in ["\u{2007}\u{2007}2.020 ms", "\u{2007}12.000 ms"] {
-            assert!(texts.iter().any(|text| text == time), "{time}: {texts:?}");
+        // The mean and the maximum use figure spaces to line up at the point.
+        for text in [
+            line,
+            "495 frames",
+            "\u{2007}\u{2007}2.020 ms",
+            "\u{2007}12.000 ms",
+        ] {
+            assert!(labels.contains_key(text), "{text} missing from {labels:?}");
         }
     }
 
-    /// In an app showing a game's frames, the panel shows the game's first, and the app's own a
-    /// click away.
+    /// The panel shows the game's frames first and keeps each switch choice across frames.
     #[cfg(feature = "dev")]
     #[test]
     fn the_panel_shows_the_games_frames_first_and_the_apps_a_click_away() {
         let own = run(&iter_first(1, std::iter::repeat_n(2, 100)));
         let mut game = Perf::default();
         for number in 1..=100 {
-            let frame = 5_000_000;
-            game.add_times(&Times {
+            let times = Times {
                 number,
-                frame,
-                ..Times::default()
-            });
+                frame: 5_000_000,
+                ticks: 400_000,
+                update: 500_000,
+                ui: 600_000,
+                handoff: 700_000,
+                limit: 800_000,
+                render: 900_000,
+                publish: 100_000,
+                wait: 200_000,
+                gpu: 300_000,
+                draws: number,
+                instances: 150,
+                triangles: 300,
+            };
+            game.add_times(&times);
+            assert_eq!(game.times(), Some(times));
         }
         let ctx = crate::egui_context();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let mut texts = Vec::new();
-        let mut lines = Vec::new();
-        // A layout pass, a click on the app's switch, and a pass after.
-        for pass in 0..3 {
-            let mut events = Vec::new();
-            if pass == 1 {
-                let (_, at) = (texts.iter())
-                    .find(|(text, _): &&(String, egui::Rect)| text == "Editor")
-                    .expect("the switch");
-                let click = |pressed| egui::Event::PointerButton {
-                    pos: at.center(),
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                };
-                events = vec![
-                    egui::Event::PointerMoved(at.center()),
-                    click(true),
-                    click(false),
-                ];
-            }
-            let input = egui::RawInput {
-                screen_rect: Some(screen),
-                events,
-                ..egui::RawInput::default()
+        let pass = |time, events| {
+            panel(&ctx, time, events, |ui| {
+                contents(&own, "Editor", Some(&game), ui)
+            })
+            .1
+        };
+        let mut labels = pass(0.0, vec![]);
+        let played = "5.00 ms a frame, 200 fps, 100 draws of 150 instances, 300 triangles";
+        let editor = "2.00 ms a frame, 500 fps, 0 draws of 0 instances, 0 triangles";
+        assert!(labels.contains_key(played));
+        for (time, switch, line) in [(1.0, "Editor", editor), (3.0, "Game", played)] {
+            let pos = labels[switch].center();
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
             };
-            let mut output = ctx.run_ui(input, |ui| contents(&own, "Editor", Some(&game), ui));
-            output.textures_delta.clear();
-            texts = (crate::testing::painted(&output.shapes).into_iter())
-                .filter_map(|shape| match shape {
-                    egui::Shape::Text(text) => Some((
-                        text.galley.text().to_owned(),
-                        text.galley.rect.translate(text.pos.to_vec2()),
-                    )),
-                    _ => None,
-                })
-                .collect();
-            let line = texts.iter().find(|(text, _)| text.contains("ms a frame"));
-            lines.push(line.map(|(text, _)| text.clone()).expect("the top line"));
-        }
-        assert!(
-            lines[0].starts_with("5.00 ms a frame, 200 fps"),
-            "{lines:?}"
-        );
-        assert!(
-            lines[2].starts_with("2.00 ms a frame, 500 fps"),
-            "{lines:?}"
-        );
-    }
-
-    /// Finds the graph (the one shape filled in `background`) and the texts in a pass's `shapes`.
-    #[cfg(feature = "dev")]
-    fn find(
-        shapes: &[egui::epaint::ClippedShape],
-        background: egui::Color32,
-        graph: &mut Option<egui::Rect>,
-        texts: &mut Vec<String>,
-    ) {
-        for shape in crate::testing::painted(shapes) {
-            match shape {
-                egui::Shape::Rect(rect) if rect.fill == background => *graph = Some(rect.rect),
-                egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
-                _ => {}
-            }
+            pass(
+                time,
+                vec![egui::Event::PointerMoved(pos), click(true), click(false)],
+            );
+            labels = pass(time + 1.0, vec![]);
+            assert!(labels.contains_key(line), "{switch} shows {labels:?}");
+            assert_eq!(labels.contains_key("Limit"), switch == "Game");
         }
     }
 }

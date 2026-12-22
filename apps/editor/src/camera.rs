@@ -804,6 +804,7 @@ fn wrap(angle: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::tests::{SCALE, VIEW};
+    use gg_engine::math::to_degrees;
 
     fn screen(alt: bool) -> Screen {
         Screen {
@@ -909,39 +910,42 @@ mod tests {
         assert!(camera.ease.is_none());
     }
 
-    /// Framing a point eases to look at it, keeping facing and distance, in both projections.
-    ///
-    /// The point ends in the view's middle. The camera ends as far from the point as it was from
-    /// the pivot.
+    /// A point, or a sphere without a usable radius, keeps its size in the view.
     #[test]
     fn framing_eases_to_look_at_a_point_turned_and_as_far_back_as_it_was() {
+        let point = Vec3::new(-4.0, 6.0, 2.5);
+        let middle = Vec2::new(500.0, 350.0);
         for perspective in [false, true] {
             let mut camera = turned(perspective);
             let before = camera.viewpoint();
-            let point = Vec3::new(-4.0, 6.0, 2.5);
+            let halfway = camera.pivot().as_vec3().lerp(point, 0.5);
             camera.frame(point.as_dvec3());
             assert!(camera.eases());
+            assert_sees_as(&camera.viewpoint(), &before, "start");
+            camera.update(Duration::from_millis(125));
+            assert_near(pixel(&camera, halfway), middle, "halfway");
             eased(&mut camera);
             let after = camera.viewpoint();
             assert!(after.rotation.abs_diff_eq(before.rotation, 1e-6));
             assert_eq!(after.projection, before.projection);
-            let middle = Vec2::from(VIEW.origin.map(|at| at as f32))
-                + Vec2::from(VIEW.size.map(|side| side as f32)) / 2.0;
             assert_near(pixel(&camera, point), middle, "the point");
             let distance = eye(&camera).distance(point);
             assert!((distance - 12.0).abs() < 1e-4, "{distance}");
+
+            for radius in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+                let mut camera = turned(perspective);
+                camera.frame_sphere(point.as_dvec3(), radius);
+                eased(&mut camera);
+                assert_sees_as(&camera.viewpoint(), &after, &format!("radius {radius}"));
+            }
         }
     }
 
-    /// Framing a sphere centers it, keeping facing, from as far back as it fills 80% of the view's
-    /// height.
-    ///
-    /// In perspective, the sphere's edge as seen from the eye is that high above the middle.
-    /// Orthographically, the view is as tall as the diameter over 0.8, at any distance. A sphere
-    /// too large or small for the distances goes as far as they allow.
+    /// A sphere fills 80% of the orthographic height or 80% of the vertical field of view.
     #[test]
     fn framing_a_sphere_fills_80_percent_of_the_views_height() {
         let center = Vec3::new(-4.0, 6.0, 2.5);
+        let middle = Vec2::new(500.0, 350.0);
         for perspective in [false, true] {
             let mut camera = turned(perspective);
             let before = camera.viewpoint();
@@ -949,47 +953,36 @@ mod tests {
             eased(&mut camera);
             let after = camera.viewpoint();
             assert!(after.rotation.abs_diff_eq(before.rotation, 1e-6));
-            let middle = Vec2::from(VIEW.origin.map(|at| at as f32))
-                + Vec2::from(VIEW.size.map(|side| side as f32)) / 2.0;
             assert_near(pixel(&camera, center), middle, "the center");
-            if !perspective {
-                // The sphere's top, a radius above its center in the view's up, is 80% of the way
-                // from the middle to the view's top edge. (In perspective the eye's tangent to the
-                // sphere is there instead, and a point at the center's depth is nearer the middle.)
-                let up = after.rotation * Vec3::Y;
-                let top = pixel(&camera, center + up * 3.0);
-                let want = middle.y - 0.8 * VIEW.size[1] as f32 / 2.0;
-                assert!((top.y - want).abs() < 0.5, "{} vs {want}", top.y);
+            if perspective {
+                assert_sphere_angle(&camera, center, 3.0, 48.0);
+            } else {
+                let Projection::Orthographic { height, .. } = after.projection else {
+                    panic!("orthographic");
+                };
+                assert!((height - 7.5).abs() < 1e-4, "{height}");
+                let top = center + after.rotation * Vec3::Y * 3.0;
+                assert_near(pixel(&camera, top), Vec2::new(500.0, 110.0), "the top");
+            }
+            for (radius, want) in [(1e-9, 0.01), (1e12, 100_000.0)] {
+                let mut camera = turned(perspective);
+                camera.frame_sphere(center.as_dvec3(), radius);
+                eased(&mut camera);
+                let distance = eye(&camera).distance(center);
+                assert!(
+                    (distance - want).abs() < want * 1e-4,
+                    "{radius}: {distance}"
+                );
             }
         }
-        let mut camera = turned(false);
-        camera.frame_sphere(center.as_dvec3(), 3.0);
-        eased(&mut camera);
-        let Projection::Orthographic { height, .. } = camera.viewpoint().projection else {
-            panic!("orthographic");
-        };
-        assert!((height - 2.0 * 3.0 / 0.8).abs() < 1e-4, "{height}");
-        let mut camera = turned(true);
-        camera.frame_sphere(center.as_dvec3(), 3.0);
-        eased(&mut camera);
-        let distance = eye(&camera).distance(center);
-        let want = 3.0 / libm::sinf(0.8 * FOV / 2.0);
-        assert!((distance - want).abs() < 1e-3, "{distance} vs {want}");
-        for (radius, want) in [
-            (1e-9, 0.01),
-            (0.0, 12.0),
-            (f32::NAN, 12.0),
-            (1e12, 100_000.0),
-        ] {
-            let mut camera = turned(true);
-            camera.frame_sphere(center.as_dvec3(), radius);
-            eased(&mut camera);
-            let distance = eye(&camera).distance(center);
-            assert!(
-                (distance - want).abs() < want * 1e-4,
-                "{radius}: {distance}"
-            );
-        }
+    }
+
+    fn assert_sphere_angle(camera: &OrbitCamera, center: Vec3, radius: f32, degrees: f32) {
+        let seen = 2.0 * to_degrees(libm::asinf(radius / eye(camera).distance(center)));
+        assert!(
+            (seen - degrees).abs() < 1e-3,
+            "{seen}°, expected {degrees}°"
+        );
     }
 
     #[test]
@@ -1197,6 +1190,7 @@ mod tests {
         let mut camera = turned(true);
         key(&mut camera, Key::KeyQ, true);
         let rig = camera.rig;
+        let up = camera.viewpoint().rotation * Vec3::Y;
         camera.update(Duration::from_secs(1));
         assert_eq!(camera.rig, rig, "without a button");
         assert!(!camera.flies());
@@ -1224,107 +1218,97 @@ mod tests {
         button(&mut camera, MouseButton::Right, true, false, Tool::Select);
         assert_eq!(camera.moving(), Some(Move::Pan));
         assert!(camera.flies());
+        key(&mut camera, Key::KeyQ, false);
+        key(&mut camera, Key::KeyE, true);
+        camera.update(Duration::from_millis(500));
+        assert!((camera.viewpoint().rotation * Vec3::Y).abs_diff_eq(up, 1e-5));
     }
 
     #[test]
     fn w_a_s_and_d_fly_the_distance_a_second_or_three_times_with_shift() {
         let mut camera = turned(true);
         button(&mut camera, MouseButton::Right, true, false, Tool::Select);
-        key(&mut camera, Key::KeyW, true);
-        let (pivot, forward) = (camera.rig.pivot, camera.rig.forward());
-        camera.update(Duration::from_millis(500));
-        let flown = camera.rig.pivot - pivot;
-        assert!(
-            flown.abs_diff_eq((forward * 6.0).as_dvec3(), 1e-4),
-            "{flown}"
-        );
-        key(&mut camera, Key::KeyW, false);
-        key(&mut camera, Key::ShiftLeft, true);
-        key(&mut camera, Key::KeyD, true);
-        let (pivot, right) = (camera.rig.pivot, camera.rig.rotation() * Vec3::X);
-        camera.update(Duration::from_millis(500));
-        let flown = camera.rig.pivot - pivot;
-        assert!(
-            flown.abs_diff_eq((right * 18.0).as_dvec3(), 1e-3),
-            "{flown}"
-        );
+        for (held, shift, step) in [
+            (Key::KeyW, None, Vec3::NEG_Z * 6.0),
+            (Key::KeyD, Some(Key::ShiftLeft), Vec3::X * 18.0),
+            (Key::KeyS, None, Vec3::Z * 6.0),
+            (Key::KeyA, Some(Key::ShiftRight), Vec3::NEG_X * 18.0),
+        ] {
+            let before = camera.viewpoint();
+            key(&mut camera, held, true);
+            if let Some(shift) = shift {
+                key(&mut camera, shift, true);
+            }
+            camera.update(Duration::from_millis(500));
+            let flown = camera.viewpoint().position - before.position;
+            assert!(
+                flown.abs_diff_eq((before.rotation * step).as_dvec3(), 1e-4),
+                "{held:?}: {flown}"
+            );
+            key(&mut camera, held, false);
+            if let Some(shift) = shift {
+                key(&mut camera, shift, false);
+            }
+        }
 
-        // Orthographic, W zooms in about the view's center: a factor of e a second.
+        // Orthographic, W and S scale the image about the view's center by e each second.
         let mut camera = turned(false);
         button(&mut camera, MouseButton::Right, true, false, Tool::Select);
-        key(&mut camera, Key::KeyW, true);
-        let pivot = camera.rig.pivot;
-        camera.update(Duration::from_secs(1));
-        let ratio = camera.rig.distance / 12.0;
-        assert!((ratio - libm::expf(-1.0)).abs() < 1e-5, "{ratio}");
-        assert_eq!(camera.rig.pivot, pivot);
+        let pivot = camera.pivot();
+        let point = pivot.as_vec3() + camera.viewpoint().rotation * Vec3::Y;
+        let center = pixel(&camera, pivot.as_vec3());
+        let start = pixel(&camera, point) - center;
+        for (held, factor) in [(Key::KeyW, std::f32::consts::E), (Key::KeyS, 1.0)] {
+            key(&mut camera, held, true);
+            camera.update(Duration::from_secs(1));
+            key(&mut camera, held, false);
+            assert_eq!(camera.pivot(), pivot);
+            assert_near(pixel(&camera, pivot.as_vec3()), center, "pivot");
+            assert_near(pixel(&camera, point), center + start * factor, "zoom");
+        }
     }
 
     #[test]
     fn the_button_pressed_first_drives_the_drag_as_the_tool_and_alt_say() {
+        use MouseButton::{Back, Left, Middle, Right};
+
         for (perspective, button, alt, tool, what) in [
-            (
-                false,
-                MouseButton::Middle,
-                false,
-                Tool::Select,
-                Some(Move::Pan),
-            ),
-            (
-                true,
-                MouseButton::Right,
-                false,
-                Tool::Select,
-                Some(Move::Look),
-            ),
-            (
-                false,
-                MouseButton::Right,
-                false,
-                Tool::Select,
-                Some(Move::Pan),
-            ),
-            (
-                true,
-                MouseButton::Right,
-                true,
-                Tool::Select,
-                Some(Move::Dolly),
-            ),
-            (false, MouseButton::Left, false, Tool::Select, None),
-            (false, MouseButton::Left, false, Tool::Move, None),
-            (true, MouseButton::Left, false, Tool::Rotate, None),
-            (false, MouseButton::Left, false, Tool::Scale, None),
-            (
-                false,
-                MouseButton::Left,
-                true,
-                Tool::Move,
-                Some(Move::Orbit),
-            ),
-            (false, MouseButton::Left, false, Tool::Pan, Some(Move::Pan)),
-            (
-                true,
-                MouseButton::Left,
-                false,
-                Tool::Orbit,
-                Some(Move::Orbit),
-            ),
-            (false, MouseButton::Left, true, Tool::Pan, Some(Move::Orbit)),
-            (false, MouseButton::Back, false, Tool::Pan, None),
+            (false, Middle, false, Tool::Select, Some(Move::Pan)),
+            (true, Right, false, Tool::Select, Some(Move::Look)),
+            (false, Right, false, Tool::Select, Some(Move::Pan)),
+            (true, Right, true, Tool::Select, Some(Move::Dolly)),
+            (false, Left, false, Tool::Select, None),
+            (false, Left, false, Tool::Move, None),
+            (true, Left, false, Tool::Rotate, None),
+            (false, Left, false, Tool::Scale, None),
+            (true, Left, false, Tool::Pixel, None),
+            (false, Left, false, Tool::Paint, None),
+            (false, Left, true, Tool::Move, Some(Move::Orbit)),
+            (false, Left, false, Tool::Pan, Some(Move::Pan)),
+            (true, Left, false, Tool::Orbit, Some(Move::Orbit)),
+            (false, Left, true, Tool::Pan, Some(Move::Orbit)),
+            (false, Back, false, Tool::Pan, None),
         ] {
             let mut camera = turned(perspective);
-            self::button(&mut camera, button, true, alt, tool);
+            let press = Event::MouseButton {
+                button,
+                pressed: true,
+            };
             let case = format!("{button:?}, alt {alt}, {tool:?}, perspective {perspective}");
+            assert_eq!(
+                send(&mut camera, press, alt, tool).is_break(),
+                what.is_some(),
+                "{case}"
+            );
             assert_eq!(camera.moving(), what, "{case}");
         }
         // A second button and its release change nothing. The first button's release ends the drag.
         let mut camera = turned(true);
-        button(&mut camera, MouseButton::Middle, true, false, Tool::Select);
-        button(&mut camera, MouseButton::Right, true, false, Tool::Select);
-        button(&mut camera, MouseButton::Right, false, false, Tool::Select);
+        button(&mut camera, Middle, true, false, Tool::Select);
+        button(&mut camera, Right, true, false, Tool::Select);
+        button(&mut camera, Right, false, false, Tool::Select);
         assert_eq!(camera.moving(), Some(Move::Pan));
-        button(&mut camera, MouseButton::Middle, false, false, Tool::Select);
+        button(&mut camera, Middle, false, false, Tool::Select);
         assert_eq!(camera.moving(), None);
     }
 
@@ -1394,12 +1378,22 @@ mod tests {
     fn a_move_ends_an_ease_where_it_was_going() {
         let mut camera = turned(false);
         camera.snap(Side::Right);
-        let target = camera.rig;
+        let mut target = turned(false);
+        target.snap(Side::Right);
+        eased(&mut target);
         camera.update(Duration::from_millis(50));
         move_to(&mut camera, Vec2::new(400.0, 300.0));
         button(&mut camera, MouseButton::Middle, true, false, Tool::Select);
-        assert!(camera.ease.is_none());
-        assert_eq!(camera.rig, target);
+        assert!(!camera.eases());
+        assert_sees_as(&camera.viewpoint(), &target.viewpoint(), "interrupted snap");
+        let _ = send(&mut camera, Event::Focused(false), false, Tool::Select);
+        assert_eq!(camera.moving(), None);
+        move_to(&mut camera, Vec2::new(600.0, 500.0));
+        assert_sees_as(
+            &camera.viewpoint(),
+            &target.viewpoint(),
+            "after losing focus",
+        );
     }
 
     #[test]
@@ -1530,19 +1524,25 @@ mod tests {
             (height - 2.0 * distance).abs() < 1e-3,
             "{height}, {distance}"
         );
-        // The field of view is kept within its bounds.
-        let narrow = Viewpoint {
-            projection: Projection::Perspective {
-                fov: 0.0,
-                near: 0.1,
-            },
-            ..game
-        };
-        camera.adopt(&narrow);
-        let Projection::Perspective { fov, .. } = camera.viewpoint().projection else {
-            panic!("perspective");
-        };
-        assert_eq!(fov, FOVS[0]);
+        camera.perspective = true;
+        camera.frame_sphere(DVec3::ZERO, 3.0);
+        eased(&mut camera);
+        assert_sphere_angle(&camera, Vec3::ZERO, 3.0, 72.0);
+
+        // An unusable field of view keeps the previous one. Finite values stay within bounds.
+        for (given, want) in [(f32::NAN, 90.0), (0.0, 1.0), (PI, 170.0)] {
+            camera.adopt(&Viewpoint {
+                projection: Projection::Perspective {
+                    fov: given,
+                    near: 0.1,
+                },
+                ..game
+            });
+            let Projection::Perspective { fov, .. } = camera.viewpoint().projection else {
+                panic!("perspective");
+            };
+            assert!((to_degrees(fov) - want).abs() < 1e-4, "{given}: {fov}");
+        }
     }
 
     #[test]
