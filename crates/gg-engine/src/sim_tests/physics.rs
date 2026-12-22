@@ -42,8 +42,11 @@ fn character(world: &mut World, at: Vec3) -> Entity {
         translation: at.as_dvec3(),
         ..Transform::IDENTITY
     };
-    let moved = (at, CharacterController3D::default());
-    world.spawn((moved.0, moved.1, CapsuleCollider3D::default()))
+    world.spawn((
+        at,
+        CharacterController3D::default(),
+        CapsuleCollider3D::default(),
+    ))
 }
 
 /// A layer's lines and squares go over the world's entities with no entity ID, though drawn
@@ -164,12 +167,7 @@ fn rebuilt_physics_is_charged_for_what_it_makes() {
     }
     let mut characters = World::seeded(3);
     for i in 0..1_000u16 {
-        let at = Transform {
-            translation: DVec3::new(f64::from(i) * 2.0, 1.0, 0.0),
-            ..Transform::IDENTITY
-        };
-        let controller = CharacterController3D::default();
-        characters.spawn((at, controller, CapsuleCollider3D::default()));
+        character(&mut characters, Vec3::new(f32::from(i) * 2.0, 1.0, 0.0));
     }
     let kinds = [
         ("bodies", bodies),
@@ -231,17 +229,56 @@ fn bodies_and_characters_stand_on_a_models_triangles() {
         hit.normal.abs_diff_eq(Vec3::Y, 1e-5) && hit.point.y.abs() < 1e-5,
         "{hit:?}"
     );
-    let (mut cx, _) = level_at(Transform {
+    let (mut cx, scaled) = level_at(Transform {
         translation: DVec3::new(0.0, 1.0, 0.0),
-        scale: Vec3::new(0.25, 2.0, 0.25),
+        scale: Vec3::new(0.25, 2.0, 0.5),
         ..Transform::IDENTITY
     });
     let world = cx.world_mut();
     step(world, 1);
     let narrow = world.cast_ray(Ray::new(DVec3::new(3.0, 5.0, 0.0), Vec3::NEG_Y));
     assert_eq!(narrow, None, "past its scaled edge, 2.5 from its middle");
-    let hit = world.cast_ray(Ray::new(DVec3::new(2.0, 5.0, 0.0), Vec3::NEG_Y));
-    assert!((hit.expect("within it").point.y - 1.0).abs() < 1e-5);
+    let down = |z| world.cast_ray(Ray::new(DVec3::new(2.0, 5.0, z), Vec3::NEG_Y));
+    for z in [0.0, 4.0] {
+        let hit = down(z).expect("within the scaled floor");
+        assert_eq!(hit.entity, scaled);
+        assert!(
+            hit.point.abs_diff_eq(DVec3::new(2.0, 1.0, z), 1e-5),
+            "{hit:?}"
+        );
+        assert!((hit.distance - 4.0).abs() < 1e-5, "{hit:?}");
+    }
+    assert_eq!(down(6.0), None, "past its other edge, 5 from its middle");
+}
+
+/// A reread raises half the floor and removes the rest. Both changes reach the next step.
+#[cfg(feature = "dev")]
+fn check_floor_reload(world: &mut World, root: Entity) {
+    let down = |x| Ray::new(DVec3::new(x, 5.0, -x), Vec3::NEG_Y);
+    for x in [-5.0, 5.0] {
+        let hit = world.cast_ray(down(x)).expect("the original floor");
+        assert_eq!(hit.entity, root);
+        assert!(hit.point.y.abs() < 1e-5, "{hit:?}");
+    }
+    let ModelRoot(model) = *world.get::<ModelRoot>(root).expect("a root");
+    let raised = crate::model::tests::surface(
+        vec![[-10.0, 1.0, -10.0], [-10.0, 1.0, 10.0], [10.0, 1.0, 10.0]],
+        vec![0, 1, 2],
+        Transform::IDENTITY,
+    );
+    let mut other = Context::seeded(1);
+    let (read, _) = crate::model::tests::added(&mut other, "raised", raised);
+    let nodes = other.world().assets().nodes(read).expect("added").clone();
+    world.assets_mut().set_nodes(model, nodes);
+    step(world, 1);
+    let hit = world.cast_ray(down(-5.0)).expect("the raised floor");
+    assert_eq!(hit.entity, root);
+    assert!((hit.point.y - 1.0).abs() < 1e-5, "{hit:?}");
+    assert_eq!(
+        world.cast_ray(down(5.0)),
+        None,
+        "the other triangle is gone"
+    );
 }
 
 /// A mesh collider without a model collides as nothing, with a warning. A mesh collider whose
@@ -267,93 +304,15 @@ fn mesh_colliders_follow_their_models() {
         .x = 30.0;
     step(world, 32);
     assert!(transform(world, dropped).translation.y < 0.0, "through it");
-    // The model read again (its floor a unit higher), as when its file changes.
     #[cfg(feature = "dev")]
-    {
-        let ModelRoot(model) = *world.get::<ModelRoot>(root).expect("a root");
-        let raised = crate::model::tests::surface(
-            vec![[-10.0, 1.0, -10.0], [-10.0, 1.0, 10.0], [10.0, 1.0, 10.0]],
-            vec![0, 1, 2],
-            Transform::IDENTITY,
-        );
-        let mut other = crate::Context::seeded(1);
-        let (read, _) = crate::model::tests::added(&mut other, "raised", raised);
-        let nodes = other.world().assets().nodes(read).expect("added").clone();
-        world.assets_mut().set_nodes(model, nodes);
-        step(world, 1);
-        let hit = world.cast_ray(Ray::new(DVec3::new(-5.0, 5.0, 5.0), Vec3::NEG_Y));
-        assert!(
-            (hit.expect("the floor").point.y - 1.0).abs() < 1e-5,
-            "{hit:?}"
-        );
-    }
+    check_floor_reload(world, root);
 }
 
-/// A world standing on a model's triangles keeps the text's triangles and contacts as the
-/// surfaces come.
-///
-/// Its physics is saved and loaded before the model's surfaces are there, like a snapshot
-/// restored while its model loads. It steps like its source, bit for bit. A collider remade
-/// from the surfaces would drop its contacts' warm starts.
+/// A saved mesh keeps its contacts whether the model loads before or after the snapshot.
+/// Rebuilding an unchanged collider would lose the contacts' warm starts.
 #[test]
-fn a_mesh_collider_restored_before_its_model_keeps_its_shape() {
+fn a_saved_mesh_keeps_contacts_even_when_its_model_loads_late() {
     let (mut cx, root) = level_at(Transform::IDENTITY);
-    let world = cx.world_mut();
-    for i in 0..4u8 {
-        let i = f32::from(i);
-        crate_at(
-            world,
-            Vec3::new(i - 1.5, 1.0 + i, 0.5 * i),
-            Quat::from_rotation_x(i),
-        );
-    }
-    step(world, 40);
-    let physics = world.resource::<Physics3D>().expect("stepped");
-    let text = physics.save(world).expect("saved");
-    let mut loaded = Physics3D::load(&text, world).expect("loaded");
-    // As a load finds it while its model loads, without surfaces.
-    assert_eq!(loaded.meshed(root), Some((true, true)));
-    loaded.forget_surfaces(root);
-    let mut copy = world.clone();
-    copy.insert_resource(loaded);
-    step(world, 60);
-    step(&mut copy, 60);
-    assert_eq!(copy.hash(), world.hash());
-    let physics = copy.resource::<Physics3D>().expect("stepped");
-    assert_eq!(
-        physics.meshed(root).map(|(_, surfaces)| surfaces),
-        Some(true)
-    );
-    // A model changed since the save, as its file may, is remade from its triangles as they
-    // are now. Here its floor is a unit higher.
-    #[cfg(feature = "dev")]
-    {
-        let mut loaded = Physics3D::load(&text, world).expect("loaded");
-        loaded.forget_surfaces(root);
-        let mut copy = world.clone();
-        copy.insert_resource(loaded);
-        let ModelRoot(model) = *copy.get::<ModelRoot>(root).expect("a root");
-        let raised = crate::model::tests::surface(
-            vec![[-10.0, 1.0, -10.0], [-10.0, 1.0, 10.0], [10.0, 1.0, 10.0]],
-            vec![0, 1, 2],
-            Transform::IDENTITY,
-        );
-        let mut other = crate::Context::seeded(1);
-        let (read, _) = crate::model::tests::added(&mut other, "raised", raised);
-        let nodes = other.world().assets().nodes(read).expect("added").clone();
-        copy.assets_mut().set_nodes(model, nodes);
-        step(&mut copy, 1);
-        let hit = copy.cast_ray(Ray::new(DVec3::new(-5.0, 5.0, 5.0), Vec3::NEG_Y));
-        let hit = hit.expect("the raised floor");
-        assert!((hit.point.y - 1.0).abs() < 1e-5, "{hit:?}");
-    }
-}
-
-/// A world on a model's triangles, saved to text (which holds them whole) and loaded, steps
-/// like before, bit for bit.
-#[test]
-fn a_mesh_collider_saved_steps_as_it_did() {
-    let (mut cx, _) = level_at(Transform::IDENTITY);
     let world = cx.world_mut();
     for i in 0..4u8 {
         let i = f32::from(i);
@@ -365,13 +324,50 @@ fn a_mesh_collider_saved_steps_as_it_did() {
     }
     character(world, Vec3::new(-3.0, 1.6, 2.0));
     step(world, 40);
+    assert!(
+        world.contacts_of(root).next().is_some(),
+        "the floor bears a body"
+    );
     let physics = world.resource::<Physics3D>().expect("stepped");
     let text = physics.save(world).expect("saved");
     assert!(text.contains("TriMesh"), "the triangles whole");
-    let loaded = Physics3D::load(&text, world).expect("loaded");
-    let mut copy = world.clone();
-    copy.insert_resource(loaded);
-    step(world, 60);
-    step(&mut copy, 60);
-    assert_eq!(copy.hash(), world.hash());
+    let restore = |late| {
+        let mut loaded = Physics3D::load(&text, world).expect("loaded");
+        assert_eq!(loaded.meshed(root), Some((true, true)));
+        if late {
+            loaded.forget_surfaces(root);
+            assert_eq!(loaded.meshed(root), Some((true, false)));
+        }
+        let mut copy = world.clone();
+        copy.insert_resource(loaded);
+        copy
+    };
+    let mut ready = restore(false);
+    let mut late = restore(true);
+    #[cfg(feature = "dev")]
+    check_floor_reload(&mut restore(true), root);
+
+    for tick in 1..=60 {
+        step(world, 1);
+        let expected = world.hash();
+        for (name, copy) in [("ready", &mut ready), ("late", &mut late)] {
+            step(copy, 1);
+            assert_eq!(copy.hash(), expected, "{name} model, tick {tick}");
+            assert!(
+                copy.contacts_of(root).eq(world.contacts_of(root)),
+                "{name} model contacts, tick {tick}"
+            );
+            assert!(
+                copy.contact_events_of(root)
+                    .eq(world.contact_events_of(root)),
+                "{name} model events, tick {tick}"
+            );
+            let physics = copy.resource::<Physics3D>().expect("stepped");
+            assert_eq!(
+                physics.meshed(root),
+                Some((true, true)),
+                "{name} model, tick {tick}"
+            );
+        }
+    }
 }

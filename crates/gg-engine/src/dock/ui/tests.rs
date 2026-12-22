@@ -8,7 +8,7 @@ use egui::{
     ViewportIdMap, ViewportInfo,
 };
 
-use super::super::tree::{Node, Tabs};
+use super::super::tree::Node;
 use super::*;
 use crate::chrome::BAR;
 use crate::dirs::tests::Scratch;
@@ -396,14 +396,18 @@ impl Run {
             .center()
     }
 
+    fn click(&mut self, pos: Pos2) {
+        self.click_with(PointerButton::Primary, pos);
+    }
+
     fn click_in_menu(&mut self, text: &str) {
-        self.click_with(PointerButton::Primary, self.in_menu(text));
+        self.click(self.in_menu(text));
     }
 
     /// Opens the menus' drawer and lets it slide out.
     fn open_menus(&mut self) {
         let button = pos2(chrome::INSET + chrome::TOOL / 2.0, chrome::BAR / 2.0);
-        self.click_with(PointerButton::Primary, button);
+        self.click(button);
         self.frames(12);
     }
 
@@ -448,6 +452,10 @@ impl Run {
 
     fn drag(&mut self, from: Pos2, to: Pos2) {
         self.hold(from, to);
+        self.release();
+    }
+
+    fn release(&mut self) {
         self.button(false);
         self.frames(2);
     }
@@ -456,9 +464,22 @@ impl Run {
         &self.dock.layout
     }
 
+    fn dock_a_left(&mut self) -> NodeId {
+        let a = self.layout().find("A").unwrap();
+        assert!(self.dock.layout.dock(a, CENTRAL, Zone::Side(Side::Left)));
+        self.frames(2);
+        a
+    }
+
     fn floating(&self, panel: &str) -> Place {
         let id = self.layout().find(panel).expect("the panel is in the dock");
         self.layout().floating(id).expect("the panel floats").place
+    }
+
+    fn saved_place(&self, panel: &str) -> Place {
+        let layout = self.layout().saved();
+        let id = layout.find(panel).expect("the panel is saved");
+        layout.floating(id).expect("the panel floats").place
     }
 
     fn docked(&self, panel: &str) -> Rect {
@@ -483,19 +504,27 @@ fn bar(min: Pos2) -> Pos2 {
     min + vec2(250.0, 6.0)
 }
 
-fn target(rect: Rect, zone: Zone) -> Pos2 {
-    let (_, target) = targets(rect, Zones::All)
-        .find(|&(z, _)| z == zone)
-        .expect("a target");
-    target.center()
+/// The side targets are one square and a gap from the center.
+const SIDE_TARGET: Vec2 = vec2(TARGET + 4.0, 0.0);
+
+fn on_main(min: [f32; 2]) -> Place {
+    Place::Main {
+        min,
+        size: NEW_SIZE.into(),
+    }
+}
+
+fn in_window(min: Pos2) -> Place {
+    Place::Window {
+        position: desktop(min),
+        size: NEW_SIZE.into(),
+    }
 }
 
 #[test]
 fn the_central_area_is_the_games_and_the_panels_are_eguis() {
     let mut run = Run::new();
-    let a = run.layout().find("A").unwrap();
-    assert!(run.dock.layout.dock(a, CENTRAL, Zone::Side(Side::Left)));
-    run.frames(2);
+    run.dock_a_left();
     for (at, egui) in [
         (pos2(600.0, 450.0), false),
         (pos2(100.0, 450.0), true),
@@ -512,9 +541,7 @@ fn the_central_area_is_the_games_and_the_panels_are_eguis() {
 #[test]
 fn a_press_beside_a_splitter_is_eguis() {
     let mut run = Run::new();
-    let a = run.layout().find("A").unwrap();
-    assert!(run.dock.layout.dock(a, CENTRAL, Zone::Side(Side::Left)));
-    run.frames(2);
+    run.dock_a_left();
     let edge = run.dock.arrangement.splitters[0].handle.max.x;
     let central = run.dock.arrangement.central;
     for (inside, egui) in [(3.0, true), (20.0, false)] {
@@ -535,9 +562,7 @@ fn a_press_beside_a_splitter_is_eguis() {
 #[test]
 fn the_title_bar_takes_the_top_and_the_dock_arranges_below_it() {
     let mut run = Run::with_chrome(Chrome::Drawn);
-    let a = run.layout().find("A").unwrap();
-    assert!(run.dock.layout.dock(a, CENTRAL, Zone::Side(Side::Left)));
-    run.frames(2);
+    run.dock_a_left();
     assert_eq!(run.docked("A").min.y, BAR);
     assert_eq!(run.dock.arrangement.central.min.y, BAR);
 }
@@ -546,10 +571,7 @@ fn the_title_bar_takes_the_top_and_the_dock_arranges_below_it() {
 fn a_group_docks_on_the_target_its_dropped_on_and_floats_elsewhere() {
     let mut run = Run::new();
     let screen = Rect::from_min_size(Pos2::ZERO, SCREEN);
-    run.drag(
-        bar(pos2(48.0, 48.0)),
-        target(screen, Zone::Side(Side::Right)),
-    );
+    run.drag(bar(pos2(48.0, 48.0)), screen.center() + SIDE_TARGET);
     assert!(
         matches!(&run.layout().main, Node::Split { children, .. } if children[0] == Node::Central)
     );
@@ -557,40 +579,24 @@ fn a_group_docks_on_the_target_its_dropped_on_and_floats_elsewhere() {
     // A strip's handle lies in a gap along its inner edge.
     assert_eq!(a, Rect::from_min_max(pos2(608.0, 0.0), pos2(800.0, 600.0)));
 
-    run.drag(first_tab(pos2(72.0, 72.0)), target(a, Zone::Center));
+    run.drag(first_tab(pos2(72.0, 72.0)), a.center());
     let group = run.layout().group(run.layout().find("A").unwrap()).unwrap();
-    assert_eq!(
-        group,
-        &Tabs {
-            id: group.id,
-            panels: vec!["A".to_owned(), "B".to_owned()],
-            active: 1
-        }
-    );
+    assert_eq!(group.panels, ["A", "B"]);
+    assert_eq!(group.active, 1);
+    assert_eq!(run.texts("In B").len(), 1);
+    assert!(run.texts("In A").is_empty());
     assert!(run.layout().floating.is_empty());
 
     // Out of the bar, clear of targets: the pointer keeps its place on the tab.
     run.drag(first_tab(a.min), pos2(150.0, 150.0));
-    assert!(
-        matches!(
-            run.floating("A"),
-            Place::Main {
-                min: [142.0, 138.0],
-                ..
-            }
-        ),
-        "{:?}",
-        run.floating("A")
-    );
+    assert_eq!(run.floating("A"), on_main([142.0, 138.0]));
     assert_eq!(run.docked("B"), a);
 }
 
 #[test]
 fn a_splitter_keeps_its_place_under_the_pointer_wherever_its_held() {
     let mut run = Run::new();
-    let a = run.layout().find("A").unwrap();
-    assert!(run.dock.layout.dock(a, CENTRAL, Zone::Side(Side::Left)));
-    run.frames(2);
+    run.dock_a_left();
     let before = run.docked("A");
     // On the handle away from the split.
     let held = pos2(run.dock.arrangement.splitters[0].handle.min.x + 1.0, 500.0);
@@ -601,72 +607,42 @@ fn a_splitter_keeps_its_place_under_the_pointer_wherever_its_held() {
 }
 
 #[test]
-fn a_group_dragged_off_the_main_window_stays_on_it_without_windows_of_its_own() {
-    let mut run = Run::new();
-    run.drag(bar(pos2(48.0, 48.0)), pos2(-100.0, 300.0));
-    let Place::Main { min, .. } = run.floating("A") else {
-        panic!("A floats over the main window: {:?}", run.floating("A"));
-    };
-    assert!(min[0] >= 0.0, "A is kept on the screen: {min:?}");
-}
-
-#[test]
 fn groups_floated_for_want_of_windows_save_their_windows_places_until_moved_or_resized() {
     // A window that can't open has the dock float every group over the main window, as Wayland
     // does from the start.
     let mut run = Run::with_windows(Chrome::Os);
-    let window = |min| Place::Window {
-        position: desktop(min),
-        size: NEW_SIZE.into(),
-    };
-    let (a, b) = (window(pos2(40.0, 60.0)), window(pos2(420.0, 300.0)));
+    let a = in_window(pos2(40.0, 60.0));
+    let b = in_window(pos2(420.0, 300.0));
     for (panel, place) in [("A", a), ("B", b)] {
         let id = run.layout().find(panel).unwrap();
         run.dock.layout.floating_mut(id).unwrap().place = place;
     }
     run.ctx.set_embed_viewports(true);
     run.frames(2);
-    let saved = |run: &Run, panel: &str| {
-        let layout = run.layout().saved();
-        layout.floating(layout.find(panel).unwrap()).unwrap().place
-    };
-    assert_eq!(
-        run.floating("A"),
-        Place::Main {
-            min: [40.0, 60.0],
-            size: NEW_SIZE.into()
-        }
-    );
-    assert_eq!((saved(&run, "A"), saved(&run, "B")), (a, b));
+    assert_eq!(run.floating("A"), on_main([40.0, 60.0]));
+    assert_eq!(run.floating("B"), on_main([420.0, 300.0]));
+    assert_eq!((run.saved_place("A"), run.saved_place("B")), (a, b));
 
     // A bare press on the bar doesn't move it; a drag does.
     let held = bar(pos2(40.0, 60.0));
-    run.move_to(held);
-    run.button(true);
-    run.button(false);
-    assert_eq!(saved(&run, "A"), a);
+    run.click(held);
+    assert_eq!(run.saved_place("A"), a);
     run.drag(held, held + vec2(0.0, 100.0));
-    assert!(
-        matches!(
-            saved(&run, "A"),
-            Place::Main {
-                min: [40.0, 160.0],
-                ..
-            }
-        ),
-        "{:?}",
-        saved(&run, "A")
-    );
-    assert_eq!(saved(&run, "B"), b);
+    assert_eq!(run.saved_place("A"), on_main([40.0, 160.0]));
+    assert_eq!(run.saved_place("B"), b);
 
     // Resizing places it too.
     let grip = pos2(420.0, 300.0) + NEW_SIZE - Vec2::splat(GRIP / 2.0);
-    run.drag(grip, grip - vec2(20.0, 20.0));
-    assert!(
-        matches!(saved(&run, "B"), Place::Main { .. }),
-        "{:?}",
-        saved(&run, "B")
+    let by = vec2(24.0, 16.0);
+    run.drag(grip, grip - by);
+    assert_eq!(
+        run.saved_place("B"),
+        Place::Main {
+            min: [420.0, 300.0],
+            size: (NEW_SIZE - by).into()
+        }
     );
+    assert_eq!(run.saved_place("A"), on_main([40.0, 160.0]));
 }
 
 /// A main window point of [`Run::with_windows`] as desktop pixels.
@@ -678,18 +654,23 @@ fn desktop(pos: Pos2) -> [i32; 2] {
 }
 
 #[test]
-fn a_group_dragged_off_the_main_window_tears_off_into_a_window_of_its_own() {
-    let mut run = Run::with_windows(Chrome::Os);
-    let (from, to) = (bar(pos2(48.0, 48.0)), pos2(-40.0, 300.0));
-    run.drag(from, to);
-    let grab = from - pos2(48.0, 48.0);
-    assert_eq!(
-        run.floating("A"),
-        Place::Window {
-            position: desktop(to - grab),
-            size: NEW_SIZE.into()
-        }
-    );
+fn a_group_dragged_outside_the_dock_tears_off_or_stays_inside_when_embedded() {
+    let min = pos2(48.0, 48.0);
+    let grab = bar(min) - min;
+    for (chrome, to, clamped) in [
+        (Chrome::Os, pos2(-40.0, 300.0), [0.0, 294.0]),
+        (Chrome::Drawn, pos2(400.0, BAR / 2.0), [150.0, BAR]),
+    ] {
+        let mut run = Run::with_windows(chrome);
+        run.drag(bar(min), to);
+        assert_eq!(run.floating("A"), in_window(to - grab), "{chrome:?}");
+
+        let mut run = Run::with_windows(chrome);
+        run.ctx.set_embed_viewports(true);
+        run.drag(bar(min), to);
+        assert_eq!(run.floating("A"), on_main(clamped), "{chrome:?}");
+        assert_eq!(run.saved_place("A"), on_main(clamped), "{chrome:?}");
+    }
 }
 
 #[test]
@@ -708,35 +689,7 @@ fn a_dragged_window_keeps_the_pointer_where_it_holds_the_group() {
     run.hold(from, to);
     let grab = from - pos2(48.0, 48.0);
     let frame = vec2(8.0, 30.0) * 1.25 / 1.5;
-    assert_eq!(
-        run.floating("A"),
-        Place::Window {
-            position: desktop(to - grab - frame),
-            size: NEW_SIZE.into()
-        }
-    );
-}
-
-#[test]
-fn a_group_dragged_over_the_title_bar_tears_off() {
-    let mut run = Run::with_windows(Chrome::Drawn);
-    run.drag(bar(pos2(48.0, 48.0)), pos2(400.0, BAR / 2.0));
-    assert!(
-        matches!(run.floating("A"), Place::Window { .. }),
-        "{:?}",
-        run.floating("A")
-    );
-}
-
-#[test]
-fn a_group_floating_over_the_main_window_stays_off_the_title_bar() {
-    let mut run = Run::with_chrome(Chrome::Drawn);
-    let from = bar(pos2(48.0, 48.0));
-    run.drag(from, from - vec2(0.0, 40.0));
-    let Place::Main { min, .. } = run.floating("A") else {
-        panic!("A floats over the main window: {:?}", run.floating("A"));
-    };
-    assert_eq!(min[1], BAR);
+    assert_eq!(run.floating("A"), in_window(to - grab - frame));
 }
 
 /// A point on the bar of A's window from [`Run::tear_off`], clear of its tab and close button.
@@ -749,7 +702,7 @@ fn a_window_moved_by_its_bar_stays_a_window_over_the_main_one_and_docks_on_a_tar
     let (inner, ppp) = run.window(a);
     let from = (inner.min + WINDOW_BAR) * ppp;
     let central = Rect::from_min_max(pos2(0.0, BAR), SCREEN.to_pos2());
-    let to = (pos2(100.0, 50.0) + target(central, Zone::Side(Side::Right)).to_vec2()) * 1.5;
+    let to = (pos2(100.0, 50.0) + central.center().to_vec2() + SIDE_TARGET) * 1.5;
     run.move_in(a, from);
     run.button_in(a, from, true);
     for step in 1..=8 {
@@ -775,17 +728,16 @@ fn a_window_moved_by_its_bar_stays_a_window_over_the_main_one_and_docks_on_a_tar
 #[test]
 fn a_windows_close_button_floats_its_group_over_the_main_window() {
     let mut run = Run::with_window_passes();
-    let a = run.tear_off("A", pos2(1200.0, 100.0));
+    let a = run.tear_off("A", pos2(1200.0, 240.0));
     let (inner, ppp) = run.window(a);
     let close = (inner.min + vec2(NEW_SIZE.x - chrome::BUTTON / 2.0, 12.0)) * ppp;
     run.click_in(a, close);
     assert!(run.commands.contains(&(a, ViewportCommand::Close)));
     run.frames(2);
-    assert!(
-        matches!(run.floating("A"), Place::Main { .. }),
-        "{:?}",
-        run.floating("A")
-    );
+    // The window's top is 300 desktop pixels down, its left past the main window's right.
+    assert_eq!(run.floating("A"), on_main([SCREEN.x - NEW_SIZE.x, 150.0]));
+    assert!(run.windows.is_empty());
+    assert_eq!(run.texts("In A").len(), 1);
 }
 
 #[test]
@@ -808,19 +760,14 @@ fn a_window_shown_in_the_main_one_has_no_frame_of_the_uis() {
     let mut run = Run::with_windows(Chrome::Drawn);
     run.viewports[0].1.maximized = Some(true);
     let a = run.layout().find("A").unwrap();
-    run.dock.layout.floating_mut(a).unwrap().place = Place::Window {
-        position: desktop(pos2(300.0, 200.0)),
-        size: NEW_SIZE.into(),
-    };
+    run.dock.layout.floating_mut(a).unwrap().place = in_window(pos2(300.0, 200.0));
     run.frames(2);
     let window = (run.ctx.memory(|m| m.area_rect(Id::unique(window_id(a)))))
         .expect("A's window shows in the main one");
     for x in [8.0, 23.0, 38.0] {
         for y in [12.0, 20.0] {
             let at = pos2(window.max.x - x, window.min.y + y);
-            run.move_to(at);
-            run.button(true);
-            run.button(false);
+            run.click(at);
             let closes =
                 (run.commands.iter()).any(|(_, command)| *command == ViewportCommand::Close);
             assert!(!closes, "at {at:?}: {:?}", run.commands);
@@ -862,19 +809,6 @@ fn a_dockspace_s_view_fills_it_and_egui_counts_all_of_it_its_own() {
     assert_eq!(run.layout().main, Node::Central);
     run.move_to(clear);
     assert!(run.ctx.egui_wants_pointer_input());
-}
-
-#[test]
-fn a_tab_showing_over_the_view_leaves_it_nowhere() {
-    let mut run = Run::dockspace(Chrome::Os);
-    let view = run.layout().find(VIEW).unwrap();
-    let a = run.layout().find("A").unwrap();
-    assert!(run.dock.layout.dock(a, view, Zone::Center));
-    run.frames(2);
-    assert_eq!(run.dock.view(), Rect::NOTHING);
-    run.dock.layout.activate(VIEW);
-    run.frames(1);
-    assert!(run.dock.view().is_positive());
 }
 
 #[test]
@@ -1003,20 +937,14 @@ fn ui_over_the_view_shows_above_it_and_below_groups_floating_over_it() {
     assert!(!a.contains(clear) && a.contains(covered) && toolbar.contains(covered));
     assert_eq!(run.dock.under(&run.ctx, covered), Under::Overlay);
     // A press on the view raises its group, and the toolbar with it.
-    run.move_to(pos2(450.0, 400.0));
-    run.button(true);
-    run.button(false);
+    run.click(pos2(450.0, 400.0));
     assert_eq!(run.dock.under(&run.ctx, covered), Under::Overlay);
     // A raised by a press on its bar is over the toolbar.
-    run.move_to(bar(a.min) - vec2(200.0, 0.0) + vec2(20.0, 0.0));
-    run.button(true);
-    run.button(false);
+    run.click(bar(a.min) - vec2(200.0, 0.0) + vec2(20.0, 0.0));
     assert_eq!(run.dock.under(&run.ctx, covered), Under::Other);
     assert_eq!(run.dock.under(&run.ctx, clear), Under::Overlay);
     // A press on the toolbar raises the view's group, like a press in the group does.
-    run.move_to(clear);
-    run.button(true);
-    run.button(false);
+    run.click(clear);
     assert_eq!(run.dock.under(&run.ctx, covered), Under::Overlay);
 }
 
@@ -1040,7 +968,7 @@ fn a_cover_shows_over_the_dock_below_the_title_bar() {
     }
     let on_bar = run.ctx.layer_id_at(pos2(400.0, BAR / 2.0));
     assert_ne!(on_bar.map(|layer| layer.id), Some(cover));
-    run.click_with(PointerButton::Primary, button.center());
+    run.click(button.center());
     assert!(run.covered.as_ref().is_some_and(Response::clicked));
     run.cover = false;
     run.frames(2);
@@ -1064,7 +992,7 @@ fn the_settings_show_over_the_view_and_take_its_clicks() {
     }
     run.frames(2);
     let gear = pos2(SCREEN.x - 3.0 * BUTTON - 3.5 * TOOL, BAR / 2.0);
-    run.click_with(PointerButton::Primary, gear);
+    run.click(gear);
     // Their sizing pass, then the one that shows them.
     run.frames(2);
     let at = run.set.as_ref().expect("the settings show").rect.center();
@@ -1073,7 +1001,7 @@ fn the_settings_show_over_the_view_and_take_its_clicks() {
         assert!(!floating_rect(&run, panel).contains(at), "clear of {panel}");
     }
     assert_eq!(run.dock.under(&run.ctx, at), Under::Other);
-    run.click_with(PointerButton::Primary, at);
+    run.click(at);
     assert!(run.set.as_ref().is_some_and(Response::clicked));
 }
 
@@ -1096,28 +1024,42 @@ fn ui_over_the_view_and_the_view_s_response_are_there_while_it_shows() {
     let mut run = Run::dockspace(Chrome::Os);
     run.toolbar = true;
     run.frames(2);
-    let view = run.view.clone().expect("the view shows");
-    assert_eq!(view.rect, run.dock.view());
-    // In pixels, as the frame renders it.
-    assert_eq!(run.viewport, Some(Viewport::from_points(view.rect, 1.0)));
+    let rect = run.dock.view();
+    let toolbar = run.shown.expect("the toolbar shows");
+    let viewport = Some(Viewport::from_points(rect, 1.0));
+    assert_eq!(run.view.as_ref().unwrap().rect, rect);
+    assert_eq!(run.viewport, viewport);
     // Hovered on the view, not on the toolbar over it.
     run.move_to(pos2(600.0, 450.0));
     assert!(run.view.as_ref().unwrap().hovered());
-    run.move_to(run.shown.unwrap().center());
+    run.move_to(toolbar.center());
     assert!(!run.view.as_ref().unwrap().hovered());
     // Nowhere while a tab shows over it.
     let view = run.layout().find(VIEW).unwrap();
     let a = run.layout().find("A").unwrap();
     assert!(run.dock.layout.dock(a, view, Zone::Center));
     run.frames(2);
+    assert_eq!(run.dock.view(), Rect::NOTHING);
     assert!(run.shown.is_none() && run.view.is_none() && run.viewport.is_none());
-    // Nor in a game's dock, whose view is the central area, rendered all the same.
+    assert_eq!(run.dock.grab_at(&run.ctx, None), None);
+    assert_eq!(run.texts("In A").len(), 1);
+
+    run.click(run.text(VIEW));
+    run.frames(1);
+    assert_eq!(run.dock.view(), rect);
+    assert_eq!(run.view.as_ref().unwrap().rect, rect);
+    assert_eq!(run.shown, Some(toolbar));
+    assert_eq!(run.viewport, viewport);
+    assert!(run.texts("In A").is_empty());
+
+    // A game's central area gets a viewport without a view panel or toolbar.
     let mut run = Run::new();
     run.toolbar = true;
     run.frames(2);
     assert!(run.shown.is_none() && run.view.is_none());
     let central = Viewport::from_points(run.dock.view(), 1.0);
-    assert!(central.size[0] > 0 && run.viewport == Some(central));
+    assert_eq!(central.size, [800, 600]);
+    assert_eq!(run.viewport, Some(central));
 }
 
 #[test]
@@ -1140,11 +1082,8 @@ fn the_view_s_group_dragged_off_the_main_window_floats_over_it() {
     let mut run = Run::dockspace(Chrome::Os);
     run.open_windows();
     run.drag(first_tab(Pos2::ZERO), pos2(-40.0, 300.0));
-    assert!(
-        matches!(run.floating(VIEW), Place::Main { .. }),
-        "{:?}",
-        run.floating(VIEW)
-    );
+    assert_eq!(run.floating(VIEW), on_main([0.0, 288.0]));
+    assert!(run.windows.is_empty());
 }
 
 #[test]
@@ -1153,36 +1092,33 @@ fn the_view_s_group_docks_into_no_window_of_its_own() {
     run.open_windows();
     run.run_window_passes();
     let a = run.tear_off("A", pos2(1200.0, 100.0));
-    // Within the 600 by 400 points from the dock's top left that egui's first pass of a new
-    // area keeps it in.
     let min = pos2(150.0, 150.0);
     float_view(&mut run, min.into(), NEW_SIZE);
-    assert_eq!(
-        run.floating(VIEW),
-        Place::Main {
-            min: min.into(),
-            size: NEW_SIZE.into()
-        }
-    );
+    assert_eq!(run.floating(VIEW), on_main(min.into()));
     // The center of A's window, in main window points.
     let (inner, ppp) = run.window(a);
-    let center = inner.center() * ppp;
-    let to = pos2(center.x / 1.5 - 100.0, center.y / 1.5 - 50.0);
+    let to = run.local(ViewportId::ROOT, inner.center() * ppp);
     run.drag(bar(min), to);
-    assert!(
-        matches!(run.floating(VIEW), Place::Main { .. }),
-        "{:?}",
-        run.floating(VIEW)
-    );
+    assert_eq!(floating_rect(&run, VIEW).max.x, SCREEN.x);
     let a = run.layout().find("A").unwrap();
     assert_eq!(run.layout().group(a).unwrap().panels, ["A"]);
+
+    // The same drop docks an ordinary panel and shows its tab.
+    run.drag(bar(pos2(72.0, 72.0)), to);
+    let tabs = run.layout().group(a).unwrap();
+    assert_eq!(tabs.panels, ["A", "B"]);
+    assert_eq!(tabs.active, 1);
+    assert_eq!(run.windows.len(), 1);
+    assert_eq!(run.windows[0].1.title.as_deref(), Some("B"));
 }
 
 #[test]
 fn the_view_pulled_out_and_dropped_on_the_empty_dock_fills_it_again() {
     let mut run = Run::dockspace(Chrome::Os);
     let dock = Rect::from_min_size(Pos2::ZERO, SCREEN);
-    run.drag(first_tab(Pos2::ZERO), dock.center());
+    run.hold(first_tab(Pos2::ZERO), dock.center());
+    assert_eq!(run.floating(VIEW), on_main([392.0, 288.0]));
+    run.release();
     assert_eq!(run.docked(VIEW), dock);
     assert!(run.layout().floating.iter().all(|f| !f.tabs.holds(VIEW)));
 }
@@ -1193,30 +1129,12 @@ fn a_view_saved_in_a_window_of_its_own_floats_over_the_main_window_for_good() {
         let mut run = Run::dockspace(Chrome::Os);
         run.open_windows();
         run.ctx.set_embed_viewports(embedded);
-        let id = run.dock.layout.detach(
-            VIEW,
-            Place::Main {
-                min: [0.0, 0.0],
-                size: NEW_SIZE.into(),
-            },
-        );
+        run.dock.layout.detach(VIEW, in_window(pos2(150.0, 120.0)));
         run.dock.layout.prune();
-        run.dock.layout.floating_mut(id).unwrap().place = Place::Window {
-            position: desktop(pos2(150.0, 120.0)),
-            size: NEW_SIZE.into(),
-        };
         run.frames(2);
-        let floats = Place::Main {
-            min: [150.0, 120.0],
-            size: NEW_SIZE.into(),
-        };
+        let floats = on_main([150.0, 120.0]);
         assert_eq!(run.floating(VIEW), floats, "embedded: {embedded}");
-        let saved = run.layout().saved();
-        assert_eq!(
-            saved.floating(id).unwrap().place,
-            floats,
-            "embedded: {embedded}"
-        );
+        assert_eq!(run.saved_place(VIEW), floats, "embedded: {embedded}");
     }
 }
 
@@ -1233,9 +1151,7 @@ fn shows(run: &Run, panel: &str) -> bool {
 #[test]
 fn a_closed_panel_takes_no_tab_or_room_from_the_frame_it_closes_and_comes_back_where_it_was() {
     let mut run = Run::with_menu();
-    let a = run.layout().find("A").unwrap();
-    assert!(run.dock.layout.dock(a, CENTRAL, Zone::Side(Side::Left)));
-    run.frames(2);
+    let a = run.dock_a_left();
     let docked = run.docked("A");
     run.choose(Choice::Close("A".to_owned()));
     run.frames(1);
@@ -1258,7 +1174,8 @@ fn a_floating_group_whose_only_panel_closes_hides_where_it_was_and_is_no_target(
     run.frames(1);
     assert!(!shows(&run, "A"));
     let a = Rect::from_min_size(pos2(48.0, 48.0), NEW_SIZE);
-    run.drag(bar(pos2(72.0, 72.0)), target(a, Zone::Center));
+    run.drag(bar(pos2(72.0, 72.0)), a.center());
+    assert_eq!(run.floating("B"), on_main([0.0, 162.0]));
     assert_ne!(run.layout().find("B"), run.layout().find("A"));
     run.choose(Choice::Open("A".to_owned()));
     run.frames(1);
@@ -1282,9 +1199,10 @@ fn a_torn_off_window_whose_only_panel_closes_closes_and_opens_again_where_it_was
     // While it's closed, a group dropped where it was doesn't dock in it, though egui still has
     // it there, as the frame it closes.
     let (inner, ppp) = run.window(a);
-    let center = inner.center() * ppp;
-    let to = pos2(center.x / 1.5 - 100.0, center.y / 1.5 - 50.0);
-    run.drag(bar(pos2(72.0, 72.0)), to);
+    let to = run.local(ViewportId::ROOT, inner.center() * ppp);
+    let min = pos2(72.0, 72.0);
+    run.drag(bar(min), to);
+    assert_eq!(run.floating("B"), in_window(to - (bar(min) - min)));
     assert_ne!(run.layout().find("B"), run.layout().find("A"));
     // The engine closed it and reopens it where it was, at the main window's scale.
     run.viewports.retain(|&(id, _)| id != a);
@@ -1312,18 +1230,12 @@ fn dragging_the_only_tab_showing_moves_its_group_with_its_closed_panels() {
     let from = first_tab(pos2(48.0, 48.0));
     run.drag(from, from + vec2(100.0, 50.0));
     assert_eq!(run.layout().floating.len(), 1);
-    assert_eq!(run.layout().find("B"), run.layout().find("A"));
-    assert!(
-        matches!(
-            run.floating("A"),
-            Place::Main {
-                min: [148.0, 98.0],
-                ..
-            }
-        ),
-        "{:?}",
-        run.floating("A")
-    );
+    assert_eq!(run.layout().find("B"), Some(a));
+    assert_eq!(run.floating("A"), on_main([148.0, 98.0]));
+    run.choose(Choice::Open("B".to_owned()));
+    run.frames(1);
+    assert_eq!(run.floating("B"), run.floating("A"));
+    assert_eq!(run.texts("In B").len(), 1);
 }
 
 #[test]
@@ -1415,11 +1327,7 @@ fn the_view_menu_follows_the_layers_and_lists_their_panels_alphabetically_but_th
     run.frames(1);
     assert!(run.layout().is_closed("b"));
     // Reset: they all show as new panels, and the view fills the dock again.
-    let place = Place::Main {
-        min: [300.0, 300.0],
-        size: NEW_SIZE.into(),
-    };
-    run.dock.layout.detach("Viewport", place);
+    run.dock.layout.detach("Viewport", on_main([300.0, 300.0]));
     run.dock.layout.prune();
     run.frames(2);
     run.open_view_menu(None);
@@ -1540,12 +1448,18 @@ fn a_first_run_docks_the_panels_as_the_app_says_whatever_order_they_show_in() {
     // The Inspector takes a quarter of the window, Entities a quarter of the rest.
     let right = area.max.x - area.width() / 4.0;
     let inspector = run.docked("Inspector");
-    assert_eq!(inspector.min.x, right + GAP);
     let left = area.min.x + (right - GAP - area.min.x) / 4.0;
     assert_eq!(run.docked("Entities").max.x, left - GAP);
-    let performance = run.docked("Performance");
-    assert_eq!(performance.x_range(), inspector.x_range());
-    assert!(performance.min.y > inspector.max.y);
+    let column = area.with_min_x(right + GAP);
+    assert_eq!(inspector, column.with_max_y(area.center().y - GAP));
+    assert_eq!(
+        run.docked("Performance"),
+        column.with_min_y(area.center().y + GAP)
+    );
+    assert_eq!(
+        run.docked(VIEW),
+        area.with_min_x(left + GAP).with_max_x(right - GAP)
+    );
 }
 
 /// The title bar's buttons hide the panels docked left of, below and right of the view, and show
@@ -1569,22 +1483,22 @@ fn the_title_bars_buttons_hide_and_show_the_panels_around_the_view() {
         pos2(x, chrome::BAR / 2.0)
     };
     let (left, bottom, right) = (button(3.0), button(2.0), button(1.0));
-    run.click_with(PointerButton::Primary, left);
+    run.click(left);
     run.frames(1);
     assert_eq!(run.layout().hidden, [Side::Left]);
     assert!(!shows(&run, "Entities") && shows(&run, "Inspector"));
     assert_eq!(run.docked(VIEW).min.x, area.min.x);
-    run.click_with(PointerButton::Primary, right);
+    run.click(right);
     run.frames(1);
     assert!(!shows(&run, "Inspector") && !shows(&run, "Performance"));
     assert!(shows(&run, "Assets"));
-    run.click_with(PointerButton::Primary, bottom);
+    run.click(bottom);
     run.frames(1);
     assert_eq!(run.layout().hidden, [Side::Left, Side::Right, Side::Bottom]);
     assert!(!shows(&run, "Assets"));
     assert_eq!(run.docked(VIEW), area);
     for button in [left, bottom, right] {
-        run.click_with(PointerButton::Primary, button + vec2(1.0, 0.0));
+        run.click(button + vec2(1.0, 0.0));
     }
     run.frames(1);
     assert!(run.layout().hidden.is_empty());
@@ -1592,7 +1506,7 @@ fn the_title_bars_buttons_hide_and_show_the_panels_around_the_view() {
     assert_eq!(run.docked(VIEW), view);
 
     // Hidden Entities is unchecked in the View menu; a click there opens it.
-    run.click_with(PointerButton::Primary, left);
+    run.click(left);
     run.frames(1);
     run.open_view_menu(None);
     run.click_in_menu("Entities");
@@ -1600,13 +1514,13 @@ fn the_title_bars_buttons_hide_and_show_the_panels_around_the_view() {
     run.frames(1);
     assert!(!run.layout().is_closed("Entities"));
     assert!(run.layout().hidden.is_empty() && shows(&run, "Entities"));
-    run.click_with(PointerButton::Primary, left + vec2(1.0, 0.0));
+    run.click(left + vec2(1.0, 0.0));
     run.frames(1);
     // Floating Log's group onto the left of the view.
     let Place::Main { min, .. } = run.floating("Log") else {
         panic!("Log floats over the main window");
     };
-    let to = target(run.docked(VIEW), Zone::Side(Side::Left));
+    let to = run.docked(VIEW).center() - SIDE_TARGET;
     run.drag(bar(min.into()), to);
     assert!(run.layout().hidden.is_empty());
     assert!(shows(&run, "Entities") && shows(&run, "Log"));
@@ -1615,7 +1529,7 @@ fn the_title_bars_buttons_hide_and_show_the_panels_around_the_view() {
     // With Assets closed, no panel is below the view; its button hides nothing.
     run.choose(Choice::Close("Assets".to_owned()));
     run.frames(1);
-    run.click_with(PointerButton::Primary, bottom + vec2(2.0, 0.0));
+    run.click(bottom + vec2(2.0, 0.0));
     run.frames(1);
     assert!(run.layout().hidden.is_empty());
 }
@@ -1625,11 +1539,7 @@ fn a_layout_saved_without_a_panel_docks_it_as_the_app_says() {
     let dir = Scratch::new("dock-older");
     let file = dir.0.join("layout.ron");
     let mut older = Layout::new(Some(VIEW));
-    let place = Place::Main {
-        min: [48.0, 48.0],
-        size: NEW_SIZE.into(),
-    };
-    older.add("Entities".to_owned(), place, &EDITOR);
+    older.add("Entities".to_owned(), on_main([48.0, 48.0]), &EDITOR);
     file::save(&file, &older).expect("the layout is saved");
     let dock = Dock::new(Some(file), Chrome::Os, Some(VIEW), true, &EDITOR);
     let run = Run::showing(dock, &["Entities", "Inspector"]);
@@ -1693,6 +1603,7 @@ fn node_ids_keep_increasing_through_a_reset_and_a_load() {
     let before = ids(run.layout());
     run.choose(Choice::Reset);
     let reset = ids(run.layout());
+    assert_eq!(reset.len(), before.len());
     let after = |earlier: &[NodeId], later: &[NodeId]| {
         later
             .iter()
@@ -1711,13 +1622,9 @@ fn a_panel_a_layer_places_floats_there_once_it_shows_while_the_rest_cascade() {
     dock.floats
         .push(("B", Align2::RIGHT_TOP, vec2(-12.0, 48.0)));
     let run = Run::showing(dock, &["A", "B"]);
-    let place = |panel| {
-        let id = run.layout().find(panel).expect("in the dock");
-        run.dock.layout.floating(id).expect("floats").place
-    };
-    let min = [SCREEN.x - NEW_SIZE.x - 12.0, 48.0];
-    let size = NEW_SIZE.into();
-    assert_eq!(place("B"), Place::Main { min, size });
-    let min = [48.0, 48.0];
-    assert_eq!(place("A"), Place::Main { min, size });
+    assert_eq!(
+        run.floating("B"),
+        on_main([SCREEN.x - NEW_SIZE.x - 12.0, 48.0])
+    );
+    assert_eq!(run.floating("A"), on_main([48.0, 48.0]));
 }

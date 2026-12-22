@@ -1395,42 +1395,18 @@ mod tests {
     use super::*;
     use crate::dirs::tests::Scratch;
     use crate::front_end::Opens;
-
-    /// Two displays, the window on the first, and HDR, so every setting shows in one mode or the
-    /// other.
-    fn screens(mode: WindowMode) -> Screens {
-        let monitor = |name: &str, size| Monitor {
-            name: Some(name.to_owned()),
-            size,
-            refresh_rate: None,
-        };
-        Screens {
-            mode: Some(mode),
-            monitors: vec![monitor("Desk", [2560, 1440]), monitor("Wall", [3840, 2160])],
-            monitor: 0,
-            size: [1280, 720],
-            hdr: true,
-            peak: None,
-            light: DisplayLight::default(),
-            vsync_forced: false,
-            dense: false,
-            speakers: vec![Speaker {
-                id: "wasapi:desk".to_owned(),
-                name: "Desk speakers".to_owned(),
-            }],
-            gpus: Gpus {
-                names: vec!["Big GPU".to_owned(), "Small GPU".to_owned()],
-                in_use: "Big GPU".to_owned(),
-                named: false,
-            },
-            launcher: true,
-        }
-    }
+    use crate::front_end::testing::screens;
 
     const FULL: WindowMode = WindowMode::Fullscreen { monitor: Some(0) };
 
     fn all() -> impl Iterator<Item = Setting> {
         Tab::ALL.into_iter().flat_map(Tab::settings)
+    }
+
+    fn written(setting: Setting, settings: &PlayerSettings, screens: &Screens) -> String {
+        let mut value = String::new();
+        setting.write(settings, screens, &mut value);
+        value
     }
 
     /// Each setting is on one page, can be changed in some run, and says what it is, what it does
@@ -1451,8 +1427,7 @@ mod tests {
             let open = [&windowed, &full].map(|screens| setting.locked(screens).is_none());
             let mac = setting == Setting::ConfinePointer && cfg!(target_os = "macos");
             assert!(open.contains(&true) || mac, "{setting:?} never changes");
-            let mut value = String::new();
-            setting.write(&settings, &windowed, &mut value);
+            let value = written(setting, &settings, &windowed);
             assert!(!value.is_empty(), "{setting:?} shows no value");
         }
         assert_eq!(labels.len(), 46);
@@ -1486,15 +1461,8 @@ mod tests {
         };
         assert!(!Setting::Peak.shows(&settings, &told));
         assert!(Setting::PaperWhite.shows(&settings, &told));
-        let written = |screens: &Screens| {
-            let mut value = String::new();
-            Setting::PaperWhite.write(&settings, screens, &mut value);
-            value
-        };
-        assert_eq!(
-            (&*written(&windowed), &*written(&told)),
-            ("203 nits", "100%")
-        );
+        let white = |screens: &Screens| written(Setting::PaperWhite, &settings, screens);
+        assert_eq!([&windowed, &told].map(white), ["203 nits", "100%"]);
     }
 
     /// The pictures' lights go from the paper white to the peak in even steps, and a peak below
@@ -1519,7 +1487,12 @@ mod tests {
                 full(Some(1)),
                 WindowAsk::Size([1920, 1080]),
             ] {
-                let after = before.with(asked).with(before.back(asked));
+                let changed = before.with(asked);
+                let after = changed.with(before.back(asked));
+                if let WindowAsk::Size(size) = asked {
+                    assert_eq!(changed.size, size);
+                    assert_eq!(after.size, before.size);
+                }
                 assert_eq!(after.mode, before.mode, "{asked:?}");
                 // The system puts a window back where it was.
                 if before.mode == Some(FULL) {
@@ -1541,22 +1514,23 @@ mod tests {
             // Up from its least, or down from its most.
             let default = PlayerSettings::default();
             let mut settings = default.clone();
-            let shown = |settings: &PlayerSettings| {
-                let mut value = String::new();
-                setting.write(settings, &screens, &mut value);
-                value
-            };
+            let before = written(setting, &default, &screens);
             let (mut changed, mut asks) = setting.step(1, false, &mut settings, &screens);
             if !changed {
                 (changed, asks) = setting.step(-1, false, &mut settings, &screens);
             }
             assert!(changed, "{setting:?}");
-            if asks.is_some() {
+            if let Some(ask) = asks {
                 assert_eq!(settings, default, "{setting:?} is the window's");
+                assert_ne!(
+                    written(setting, &settings, &screens.with(ask)),
+                    before,
+                    "{setting:?}"
+                );
                 continue;
             }
             assert_ne!(settings, default, "{setting:?}");
-            assert_ne!(shown(&settings), shown(&default), "{setting:?}");
+            assert_ne!(written(setting, &settings, &screens), before, "{setting:?}");
             assert!(setting.reset(&mut settings, &screens), "{setting:?}");
             assert_eq!(settings, default, "{setting:?}");
             assert!(!setting.reset(&mut settings, &screens), "{setting:?} again");
@@ -1628,17 +1602,23 @@ mod tests {
         let none = Screens::default();
         for setting in all().filter(|setting| setting.shape() == Shape::Slider) {
             let mut settings = PlayerSettings::default();
-            while setting.step(1, true, &mut settings, &none).0 {}
+            setting.slide(1.0, &mut settings, &none);
             assert_eq!(setting.fraction(&settings, &none), 1.0, "{setting:?}");
-            let mut steps = 0;
-            while setting.step(-1, true, &mut settings, &none).0 {
-                steps += 1;
+            let steps = setting.steps().round() as usize;
+            for (by, end) in [(-1, 0.0), (1, 1.0)] {
+                for at in 0..steps {
+                    let moved = setting.step(by, true, &mut settings, &none).0;
+                    assert!(
+                        moved,
+                        "{setting:?} stopped at step {at} of {steps} toward {end}"
+                    );
+                }
+                assert_eq!(setting.fraction(&settings, &none), end, "{setting:?}");
+                assert!(
+                    !setting.step(by, true, &mut settings, &none).0,
+                    "{setting:?} past {end}"
+                );
             }
-            assert_eq!(setting.fraction(&settings, &none), 0.0, "{setting:?}");
-            for _ in 0..steps {
-                assert!(setting.step(1, true, &mut settings, &none).0, "{setting:?}");
-            }
-            assert_eq!(setting.fraction(&settings, &none), 1.0, "{setting:?}");
             assert!(setting.slide(0.0, &mut settings, &none));
             assert_eq!(setting.fraction(&settings, &none), 0.0, "{setting:?}");
             assert!(!setting.slide(-1.0, &mut settings, &none), "past its end");
@@ -1649,20 +1629,35 @@ mod tests {
     /// none of those offered, like a window dragged to another size, goes to the nearest end.
     #[test]
     fn choices_go_round_only_on_a_fresh_press() {
-        assert_eq!(next(2, 3, 1, true), Some(0));
-        assert_eq!(next(2, 3, 1, false), None);
-        assert_eq!(next(0, 3, -1, true), Some(2));
-        assert_eq!(next(0, 3, -1, false), None);
-        assert_eq!(next(3, 3, 1, false), Some(0));
-        assert_eq!(next(3, 3, -1, false), Some(2));
-        assert_eq!(next(0, 0, 1, true), None);
-        let mut dragged = screens(WindowMode::Windowed);
-        dragged.size = [1333, 777];
+        let first = [1280, 720];
+        let dragged = [1333, 777];
+        let mut window = screens(WindowMode::Windowed);
         let mut settings = PlayerSettings::default();
-        let (_, asks) = Setting::WindowSize.step(1, true, &mut settings, &dragged);
-        assert_eq!(asks, Some(WindowAsk::Size([1280, 720])));
-        // Only sizes its display has room for are offered.
-        assert!(dragged.sizes().all(|[width, _]| width <= 2560));
+        for (display, last) in [([2560, 1080], [1920, 1080]), ([1600, 1200], [1600, 900])] {
+            window.monitors[0].size = display;
+            for (size, by, round, to) in [
+                (last, 1, true, Some(first)),
+                (last, 1, false, None),
+                (first, -1, true, Some(last)),
+                (first, -1, false, None),
+                (dragged, 1, true, Some(first)),
+                (dragged, 1, false, Some(first)),
+                (dragged, -1, false, Some(last)),
+            ] {
+                window.size = size;
+                let step = Setting::WindowSize.step(by, round, &mut settings, &window);
+                assert_eq!(
+                    step,
+                    (to.is_some(), to.map(WindowAsk::Size)),
+                    "{size:?} on {display:?}, step {by}, round {round}"
+                );
+            }
+        }
+        window.monitors[0].size = [800, 600];
+        assert_eq!(
+            Setting::WindowSize.step(1, true, &mut settings, &window),
+            (false, None)
+        );
     }
 
     /// The highest preset sets each graphics setting it sets to its highest, and the defaults are
@@ -1685,26 +1680,21 @@ mod tests {
             dense: true,
             ..Screens::default()
         };
-        let write = |setting: Setting, settings: &PlayerSettings, screens: &Screens| {
-            let mut value = String::new();
-            setting.write(settings, screens, &mut value);
-            value
-        };
         let shown = |settings: &PlayerSettings| {
-            [&dense, &other].map(|screens| write(Setting::RenderScale, settings, screens))
+            [&dense, &other].map(|screens| written(Setting::RenderScale, settings, screens))
         };
         let mut settings = PlayerSettings::default();
         assert_eq!(shown(&settings), ["75%", "100%"]);
-        assert_eq!(write(Setting::Preset, &settings, &dense), "Cinematic");
+        assert_eq!(written(Setting::Preset, &settings, &dense), "Cinematic");
         assert!(!Setting::RenderScale.changed(&settings, &dense));
         assert!(!Setting::RenderScale.changed(&settings, &other));
         assert_eq!(lower(&mut settings), Some("Quality"));
         assert!(Setting::Preset.step(-1, false, &mut settings, &dense).0);
-        assert_eq!(write(Setting::Preset, &settings, &dense), "Balanced");
+        assert_eq!(written(Setting::Preset, &settings, &dense), "Balanced");
         assert_eq!(settings.render_scale, None);
         let (moved, _) = Setting::RenderScale.step(-1, false, &mut settings, &dense);
         assert!(moved);
-        assert_eq!(write(Setting::Preset, &settings, &dense), "Balanced");
+        assert_eq!(written(Setting::Preset, &settings, &dense), "Balanced");
         assert_eq!(shown(&settings), ["70%", "70%"]);
         settings.picked_preset = Some("Balanced".to_owned());
         assert!(!Setting::Preset.changed(&settings, &dense));
@@ -1801,47 +1791,33 @@ mod tests {
         assert_eq!(dense.render_scale_on(false), 0.7);
     }
 
-    /// A preset sets its whole page but the render scale, and a change after it is Custom.
+    /// Custom brings back the latest edit after choosing another preset or resetting the row.
     #[test]
-    fn a_preset_sets_its_page_until_a_line_changes() {
+    fn custom_graphics_survive_a_preset_and_a_reset() {
         let none = Screens::default();
         let mut settings = PlayerSettings::default();
-        let name = |settings: &PlayerSettings| {
-            let mut value = String::new();
-            Setting::Preset.write(settings, &none, &mut value);
-            value
-        };
-        assert_eq!(name(&settings), "Cinematic", "the defaults change nothing");
+        let name = |settings: &PlayerSettings| written(Setting::Preset, settings, &none);
+        assert_eq!(name(&settings), "Cinematic");
         assert!(Setting::Preset.step(1, true, &mut settings, &none).0);
         assert_eq!(name(&settings), "Performance");
         assert_eq!((settings.render_scale, settings.reflections), (None, false));
+
         assert!(Setting::Bloom.step(1, true, &mut settings, &none).0);
         assert_eq!(name(&settings), "Custom");
-    }
-
-    /// Graphics of the player's own stay as Custom once a preset is picked over them, and a reset
-    /// too, and Custom picks them back.
-    #[test]
-    fn custom_graphics_stay_pickable() {
-        let none = Screens::default();
-        let mut settings = PlayerSettings::default();
-        let name = |settings: &PlayerSettings| {
-            let mut value = String::new();
-            Setting::Preset.write(settings, &none, &mut value);
-            value
-        };
-        assert!(Setting::Bloom.step(1, true, &mut settings, &none).0);
         let own = settings.graphics();
         assert!(Setting::Preset.step(1, true, &mut settings, &none).0);
         assert_eq!(name(&settings), "Performance", "round, from Custom");
-        assert_eq!(settings.custom, Some(own));
         assert!(Setting::Preset.step(-1, true, &mut settings, &none).0);
         assert_eq!((&*name(&settings), settings.graphics()), ("Custom", own));
+
+        assert!(Setting::Reflections.step(1, true, &mut settings, &none).0);
+        let edited = settings.graphics();
+        assert_ne!(edited, own);
         assert!(Setting::Preset.reset(&mut settings, &none));
         assert_eq!(name(&settings), "Cinematic");
         let after = Setting::Preset.step(1, false, &mut settings, &none).0;
         assert!(after, "Custom is after the last preset");
-        assert_eq!((&*name(&settings), settings.graphics()), ("Custom", own));
+        assert_eq!((&*name(&settings), settings.graphics()), ("Custom", edited));
     }
 
     /// The game's own settings step, slide, show and read back as the engine's do.

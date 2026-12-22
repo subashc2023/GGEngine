@@ -5,9 +5,9 @@ use super::*;
 use crate::front_end::FrontEnd;
 use crate::front_end::flow::Stage;
 use crate::front_end::screen::Page;
-use crate::front_end::testing::Bench;
+use crate::front_end::testing::{Bench, screens};
 use crate::render_thread::Extracted;
-use crate::{CameraShake, Event, GameSettingKind, Key, Monitor, PadButton, Viewpoint, WindowMode};
+use crate::{CameraShake, Event, GameSettingKind, Key, PadButton, Viewpoint, WindowMode};
 
 /// A game with a setting of each kind of its own.
 fn game() -> FrontEnd {
@@ -37,41 +37,11 @@ fn game() -> FrontEnd {
         ))
 }
 
-/// Two displays that take HDR, and a window on the first.
-fn window() -> Screens {
-    let monitor = |name: &str, size| Monitor {
-        name: Some(name.to_owned()),
-        size,
-        refresh_rate: None,
-    };
-    Screens {
-        mode: Some(WindowMode::Windowed),
-        monitors: vec![monitor("Desk", [2560, 1440]), monitor("Wall", [3840, 2160])],
-        monitor: 0,
-        size: [1280, 720],
-        hdr: true,
-        peak: None,
-        light: crate::DisplayLight::default(),
-        vsync_forced: false,
-        dense: false,
-        speakers: vec![crate::audio::Speaker {
-            id: "wasapi:desk".to_owned(),
-            name: "Desk speakers".to_owned(),
-        }],
-        gpus: crate::front_end::Gpus {
-            names: vec!["Big GPU".to_owned(), "Small GPU".to_owned()],
-            in_use: "Big GPU".to_owned(),
-            named: false,
-        },
-        launcher: true,
-    }
-}
-
 impl Bench {
-    /// A run on the settings from its main menu, with a [`window`].
+    /// A windowed run on the settings page, opened from the main menu.
     fn at_settings(name: &str) -> Self {
         let mut bench = Self::at_menu(name, game());
-        bench.cx.ui.front.window = Some(window());
+        bench.cx.ui.front.window = Some(screens(WindowMode::Windowed));
         bench.focus_down_to("entry:settings");
         bench.press(Key::Enter);
         bench.seconds(0.5);
@@ -593,7 +563,7 @@ fn a_new_gpu_asks_to_restart() {
 #[test]
 fn the_launchers_rows_choose_the_games_window() {
     let mut bench = Bench::launching("settings-launcher");
-    bench.cx.ui.front.window = Some(window());
+    bench.cx.ui.front.window = Some(screens(WindowMode::Windowed));
     bench.cx.ui.front.again = crate::hang::Again::new(Vec::new());
     let chosen = |bench: &Bench| bench.cx.ui.front.launch.clone().expect("the launcher's");
     bench.click("row:window_mode");
@@ -666,7 +636,7 @@ fn a_display_is_kept_only_if_the_player_says() {
     assert_eq!(bench.page(), Some(Page::Settings));
 
     // Several steps of a size are one change. Leaving before it's made makes it at once.
-    bench.cx.ui.front.window = Some(window());
+    bench.cx.ui.front.window = Some(screens(WindowMode::Windowed));
     bench.press(Key::Escape);
     bench.press(Key::Enter);
     bench.frames(2);
@@ -706,7 +676,7 @@ fn a_display_is_kept_only_if_the_player_says() {
 #[test]
 fn start_doesnt_leave_a_display_unanswered() {
     let mut bench = Bench::in_play("settings-start", game());
-    bench.cx.ui.front.window = Some(window());
+    bench.cx.ui.front.window = Some(screens(WindowMode::Windowed));
     bench.press_pad(PadButton::Start);
     bench.focus_down_to("entry:settings");
     bench.press_pad(PadButton::South);

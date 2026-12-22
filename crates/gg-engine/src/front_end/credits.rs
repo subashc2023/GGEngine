@@ -184,7 +184,8 @@ mod tests {
 
     /// A run as its credits open.
     fn rolling(name: &str, reduce_motion: bool) -> Bench {
-        let mut bench = Bench::at_menu(name, with_levels());
+        let game = with_levels().credit("THANKS", None::<&str>);
+        let mut bench = Bench::at_menu(name, game);
         bench.cx.set_player_settings(PlayerSettings {
             reduce_motion,
             ..PlayerSettings::default()
@@ -193,12 +194,6 @@ mod tests {
         bench.press(Key::Enter);
         assert_eq!(bench.page(), Some(Page::Credits));
         bench
-    }
-
-    /// How far they've scrolled after `seconds` more.
-    fn after(bench: &mut Bench, seconds: f32) -> f32 {
-        bench.seconds(seconds);
-        -bench.rect("all").at.y
     }
 
     /// They come up from under the view by themselves: the game's, then the engine's, then where
@@ -226,7 +221,9 @@ mod tests {
         }
         assert_eq!(bench.page(), Some(Page::Menu), "{seen:?}");
         assert_eq!(bench.focused().as_deref(), Some("entry:credits"));
-        let order = ["GAME", "MADE BY", "One", "Another", "ENGINE", "GGEngine"];
+        let order = [
+            "GAME", "MADE BY", "One", "Another", "THANKS", "ENGINE", "GGEngine",
+        ];
         let places = order.map(|text| seen.iter().position(|seen| seen == text));
         assert!(
             places.iter().all(Option::is_some) && places.is_sorted(),
@@ -235,98 +232,68 @@ mod tests {
         assert!(seen.last().is_some_and(|last| last.contains("NOTICES.txt")));
     }
 
-    /// Any held button speeds them up until it's let go, except the one that goes back.
     #[test]
-    fn a_held_button_speeds_them_up() {
+    fn fast_forward_ends_on_release_or_focus_loss() {
         let mut bench = rolling("credits-held", false);
-        let pad = Pad(0);
-        let holds: [fn(bool) -> Event<'static>; 3] = [
-            |pressed| Event::key(Key::Space, pressed, false),
-            |pressed| Event::MouseButton {
-                button: MouseButton::Left,
-                pressed,
-            },
-            |pressed| Event::PadButton {
-                pad: Pad(0),
-                button: PadButton::South,
-                pressed,
-            },
-        ];
-        let mut at = after(&mut bench, 0.2);
-        for hold in holds {
-            let mut goes = |bench: &mut Bench| {
-                let now = after(bench, 0.4);
-                now - std::mem::replace(&mut at, now)
-            };
-            let slow = goes(&mut bench);
-            let _ = bench.send(&hold(true));
-            let fast = goes(&mut bench);
-            let _ = bench.send(&hold(false));
-            assert!(fast > 5.0 * slow && slow > 0.0, "{slow} and {fast}");
-            assert!(goes(&mut bench) < 2.0 * slow);
+        bench.seconds(0.2);
+        let distance = |bench: &mut Bench| {
+            let y = bench.rect("all").at.y;
+            bench.seconds(0.5);
+            y - bench.rect("all").at.y
+        };
+        let space = |pressed| Event::key(Key::Space, pressed, false);
+        let click = |pressed| Event::MouseButton {
+            button: MouseButton::Left,
+            pressed,
+        };
+        let south = |pressed| Event::PadButton {
+            pad: Pad(0),
+            button: PadButton::South,
+            pressed,
+        };
+        let slow = distance(&mut bench);
+        assert!(slow > 0.0);
+        for (press, stop) in [
+            (space(true), space(false)),
+            (click(true), click(false)),
+            (south(true), south(false)),
+            (space(true), Event::Focused(false)),
+        ] {
+            let _ = bench.send(&press);
+            let fast = distance(&mut bench);
+            assert!(fast > 5.0 * slow, "{press:?} moved {fast} from {slow}");
+            let _ = bench.send(&stop);
+            let resumed = distance(&mut bench);
+            assert!(
+                (resumed - slow).abs() <= 1.0,
+                "{stop:?} moved {resumed}, expected {slow}"
+            );
         }
-        let _ = bench.send(&Event::PadButton {
-            pad,
-            button: PadButton::East,
-            pressed: true,
-        });
+        let _ = bench.send(&Event::Focused(true));
+        bench.press_pad(PadButton::East);
         assert_eq!(bench.page(), Some(Page::Menu));
     }
 
-    /// With motion reduced they're pages that stand still: the game's, the engine's, then the
-    /// licenses'. Each shows once, a press turns it, and the last closes the credits.
+    /// Each page gets its full reading time, including one opened early with a tap.
     #[test]
     fn with_motion_reduced_they_turn_by_pages() {
         let mut bench = rolling("credits-pages", true);
-        let shows = |bench: &mut Bench| {
+        let page = |bench: &mut Bench, seconds, expected| {
+            bench.seconds(seconds);
             let texts = bench.texts();
-            let has = |text: &str| texts.iter().any(|seen| seen.contains(text));
-            [has("GAME"), has("GGEngine"), has("NOTICES.txt")]
+            let shown = ["GAME", "GGEngine", "NOTICES.txt"]
+                .map(|name| texts.iter().any(|text| text.contains(name)));
+            assert_eq!(shown, expected, "{texts:?}");
         };
-        bench.seconds(1.0);
-        assert_eq!(
-            shows(&mut bench),
-            [true, false, false],
-            "{:?}",
-            bench.texts()
-        );
-        bench.seconds(PAGE);
-        assert_eq!(
-            shows(&mut bench),
-            [false, true, false],
-            "{:?}",
-            bench.texts()
-        );
+        page(&mut bench, PAGE - 0.5, [true, false, false]);
+        page(&mut bench, 1.5, [false, true, false]);
+        // Both events arrive before the next frame.
         let _ = bench.send(&Event::key(Key::Space, true, false));
         let _ = bench.send(&Event::key(Key::Space, false, false));
-        bench.seconds(1.0);
-        assert_eq!(
-            shows(&mut bench),
-            [false, false, true],
-            "{:?}",
-            bench.texts()
-        );
-        bench.seconds(PAGE);
+        page(&mut bench, 0.5, [false, false, true]);
+        page(&mut bench, PAGE - 0.75, [false, false, true]);
+        bench.seconds(0.5);
         assert_eq!(bench.page(), Some(Page::Menu));
-    }
-
-    /// Losing window focus while holding fast-forward clears the held state and restores normal
-    /// scroll speed.
-    #[test]
-    fn losing_focus_clears_held_fast_forward() {
-        let mut bench = rolling("credits-focus-lost", false);
-        let mut at = after(&mut bench, 0.2);
-        let mut goes = |bench: &mut Bench| {
-            let now = after(bench, 0.4);
-            now - std::mem::replace(&mut at, now)
-        };
-        let slow = goes(&mut bench);
-        let _ = bench.send(&Event::key(Key::Space, true, false));
-        let fast = goes(&mut bench);
-        assert!(fast > 5.0 * slow && slow > 0.0, "{slow} and {fast}");
-        // Focus lost without receiving key release must still clear `held`.
-        let _ = bench.send(&Event::Focused(false));
-        let resumed = goes(&mut bench);
-        assert!(resumed < 2.0 * slow, "{slow} and {resumed}");
+        assert_eq!(bench.focused().as_deref(), Some("entry:credits"));
     }
 }

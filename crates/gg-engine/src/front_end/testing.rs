@@ -16,8 +16,10 @@ use gg_renderer::Viewport;
 use gg_ui::{InspectedNode, Kind, Piece};
 
 use super::flow::Stage;
+use super::rows::Screens;
 use super::screen::{Page, Shell};
-use super::{FrontEnd, Launch, Level, Opens};
+use super::{FrontEnd, Gpus, Launch, Level, Opens};
+use crate::audio::Speaker;
 use crate::dirs::tests::Scratch;
 use crate::game_ui::{GameUi, UiRect};
 use crate::layer::Stack;
@@ -25,8 +27,8 @@ use crate::main_loop::{Stepper, run_frame};
 use crate::render_thread::Extracted;
 use crate::scene_change::SceneIn;
 use crate::{
-    Actions, App, Binding, Context, Controls, Event, Key, Layer, MouseButton, Pad, PadButton,
-    Source, Stick, Ticks, World,
+    Actions, App, Binding, Context, Controls, DisplayLight, Event, Key, Layer, Monitor,
+    MouseButton, Pad, PadButton, Source, Stick, Ticks, WindowMode, World,
 };
 
 /// A frame at 50 a second.
@@ -140,6 +142,36 @@ pub(super) fn with_levels() -> FrontEnd {
             level("harbor", "Harbor", "ABOVE"),
         ])
         .credit("MADE BY", ["One", "Another"])
+}
+
+/// Two HDR displays with the window on the first.
+pub(super) fn screens(mode: WindowMode) -> Screens {
+    let monitor = |name: &str, size| Monitor {
+        name: Some(name.to_owned()),
+        size,
+        refresh_rate: None,
+    };
+    Screens {
+        mode: Some(mode),
+        monitors: vec![monitor("Desk", [2560, 1440]), monitor("Wall", [3840, 2160])],
+        monitor: 0,
+        size: [1280, 720],
+        hdr: true,
+        peak: None,
+        light: DisplayLight::default(),
+        vsync_forced: false,
+        dense: false,
+        speakers: vec![Speaker {
+            id: "wasapi:desk".to_owned(),
+            name: "Desk speakers".to_owned(),
+        }],
+        gpus: Gpus {
+            names: vec!["Big GPU".to_owned(), "Small GPU".to_owned()],
+            in_use: "Big GPU".to_owned(),
+            named: false,
+        },
+        launcher: true,
+    }
 }
 
 impl Bench {

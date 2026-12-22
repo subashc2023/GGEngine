@@ -9,9 +9,11 @@ use crate::codes;
 use crate::dirs::tests::Scratch;
 use crate::ecs::Saved;
 use crate::layer::Commands;
+use crate::recording::{Recorder, Replay};
 use crate::reflect::Reflect;
+use crate::scene_files::SceneFile;
 use crate::testing::at;
-use crate::{Component, Context, Entity, Layer, Owner, Tick, Ticker, Ticks, Transform, World};
+use crate::{App, Component, Context, Entity, Layer, Owner, Tick, Ticker, Ticks, Transform, World};
 
 /// A command of [`Walker`]'s.
 #[derive(Clone, Copy, Debug, Reflect)]
@@ -81,6 +83,21 @@ pub(crate) const WALK: [Option<Walk>; 7] = [
     Some(Walk::StreamingSource(5.0)),
     None,
 ];
+
+fn queue_walk(run: &mut App, walk: Option<Walk>) {
+    if let Some(walk) = walk {
+        let queue = run.stack.commands_of(0).expect("a queue");
+        queue.push(&walk.to_value()).expect("queued");
+    }
+}
+
+fn wait_for_cells(started: std::time::Instant, number: u64) {
+    assert!(
+        started.elapsed().as_secs() < 30,
+        "waiting for cells at tick {number}"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(1));
+}
 
 /// A cell file's scene: an entity at each x, with its ID.
 pub(crate) fn scene(entities: &[(u64, f32)]) -> String {
@@ -484,7 +501,7 @@ fn the_cells_a_game_makes_come_in_as_those_of_files_do() {
         &CellState::default(),
         "crossed, holding nothing"
     );
-    let made = |file: &crate::scene_files::SceneFile| {
+    let made = |file: &SceneFile| {
         ["cells/-1_0_0.ron", "cells/4_0_0.ron", "cells/5_0_0.ron"].contains(&&*file.author)
     };
     assert!(
@@ -593,8 +610,6 @@ fn cells_are_prepared_ahead_and_a_tick_waits_for_its_own() {
 /// world copy, preparing cells there, and finds every tick alike.
 #[test]
 fn cells_prepared_on_threads_come_in_as_prepared_on_the_spot() {
-    use crate::App;
-
     let logged = crate::testing::logged();
     let dir = Scratch::new("cells-threads");
     let root = project(&dir.0);
@@ -610,21 +625,10 @@ fn cells_prepared_on_threads_come_in_as_prepared_on_the_spot() {
     cx.scene.cells.preparing = Preparing::threaded();
     run.stack.attach(&mut cx).expect("loaded");
     let started = std::time::Instant::now();
-    let mut number = 0;
-    let mut queued = None;
-    while number < WALK.len() as u64 {
-        if queued != Some(number) {
-            queued = Some(number);
-            if let Some(walk) = WALK[number as usize] {
-                let queue = run.stack.commands_of(0).expect("a queue");
-                queue.push(&walk.to_value()).expect("queued");
-            }
-        }
-        if run.stack.tick(&mut cx, Tick { number }) {
-            number += 1;
-        } else {
-            assert!(started.elapsed().as_secs() < 30, "prepared at last");
-            std::thread::sleep(std::time::Duration::from_millis(1));
+    for (number, walk) in (0..).zip(WALK) {
+        queue_walk(&mut run, walk);
+        while !run.stack.tick(&mut cx, Tick { number }) {
+            wait_for_cells(started, number);
         }
     }
     assert!(!cx.exiting(), "every tick alike");
@@ -990,38 +994,65 @@ fn past_the_most_cells_the_nearest_come_in() {
     );
 }
 
-/// `Cells` with a size that isn't finite and positive bring nothing in, warning once. Of several,
-/// the lowest ID streams, warning as the tie arises. A folder that can't be listed brings no cell
-/// in from a file, warning once.
+/// Invalid sizes, tied configurations and missing folders warn once each. A game that makes its
+/// own cells needs no folder.
 #[test]
 fn cells_that_can_t_stream_warn_once() {
     let logged = crate::testing::logged();
     let dir = Scratch::new("cells-warned");
     let root = project(&dir.0);
-    let (mut cx, _) = streaming(&root, "cells");
+    let warned = |code: &str| logged.codes.try_iter().filter(|seen| seen == code).count();
+    // Each run warns once per entity. A previous bad size would suppress the next warning.
+    let bad_size = |size| {
+        let (mut cx, _) = streaming(&root, "cells");
+        let world = cx.world_mut();
+        let first = world.query::<(Entity, &Cells)>().next().expect("one").0;
+        world.get_mut::<Cells>(first).expect("one").size = size;
+        for _ in 0..2 {
+            step(&mut cx);
+            assert!(cells_in(&cx).is_empty(), "size {size}");
+        }
+        assert_eq!(warned("cells.bad_size"), 1, "size {size}");
+        (cx, first)
+    };
+    for size in [f32::INFINITY, f32::NAN, -1.0] {
+        bad_size(size);
+    }
+
+    // Fix the invalid size. The lower ID wins the tie. A size of 100 would load only cell 0.
+    let (mut cx, first) = bad_size(0.0);
     let world = cx.world_mut();
-    let first = world.query::<(Entity, &Cells)>().next().expect("one").0;
-    world.get_mut::<Cells>(first).expect("one").size = 0.0;
-    step(&mut cx);
-    step(&mut cx);
-    assert_eq!(cells_in(&cx), [0; 0]);
-    cx.world_mut().get_mut::<Cells>(first).expect("one").size = 10.0;
-    cx.world_mut().spawn(Cells {
+    world.get_mut::<Cells>(first).expect("one").size = 10.0;
+    let second = world.spawn(Cells {
         folder: "cells".to_owned(),
         size: 10.0,
     });
+    let higher = if world.id(first) > world.id(second) {
+        first
+    } else {
+        second
+    };
+    world.get_mut::<Cells>(higher).expect("higher ID").size = 100.0;
     step(&mut cx);
     step(&mut cx);
     assert_eq!(cells_in(&cx), [0, 1]);
-    let (mut gone, _) = streaming(&root, "gone");
+    assert_eq!(warned("cells.tie"), 1);
+
+    let missing = root.join("missing");
+    let (mut gone, _) = streaming(&missing, "cells");
     step(&mut gone);
     step(&mut gone);
-    assert_eq!(cells_in(&gone), [0; 0]);
-    let codes: Vec<String> = logged.codes.try_iter().collect();
-    let count = |code: &str| codes.iter().filter(|logged| *logged == code).count();
-    assert_eq!(count("cells.bad_size"), 1, "{codes:?}");
-    assert_eq!(count("cells.tie"), 1, "{codes:?}");
-    assert_eq!(count("cells.listing"), 1, "{codes:?}");
+    assert!(cells_in(&gone).is_empty());
+    assert_eq!(warned("cells.listing"), 1);
+
+    let (mut made, _) = streaming(&missing, "cells");
+    make(&mut made);
+    step(&mut made);
+    assert_eq!(cells_in(&made), [-1, 0, 1]);
+    for (cell, x) in [(-1, -5.0), (0, 5.0), (1, 15.0)] {
+        assert_eq!(found(&made, made_id(cell)), Some((x, true)));
+    }
+    assert_eq!(warned("cells.listing"), 0);
 }
 
 /// A run from a game's package lists the cells' folder and reads each file from it, though none is
@@ -1051,83 +1082,132 @@ fn a_run_from_a_package_lists_and_reads_its_cells_there() {
     assert_eq!(found(&cx, id_of(1)), Some((15.0, true)));
 }
 
-/// Cells go out as each tick ends, and those found coming come in as the next starts. A SyncTest
-/// reruns that on a world copy alike. A recording replays to every hash, its cells coming and
-/// going at the ticks the run's did.
-#[test]
-fn a_streaming_run_runs_again_alike_and_replays_to_its_hashes() {
-    use crate::App;
-    use crate::recording::{Recorder, Replay};
-
-    let dir = Scratch::new("cells-replay");
-    let root = project(&dir.0);
-    let app = || App::new("Walking").root(&root).layer(Walker);
+/// Checks each tick's cells in and coming, then replays the walk against the same world hashes.
+fn replay_walk<const N: usize>(
+    dir: &Scratch,
+    app: impl Fn() -> App,
+    walk: [Option<Walk>; N],
+    expected: [(&[i32], &[i32]); N],
+    files: &[&str],
+) -> (Context, String) {
     let path = dir.0.join("run.recording");
     let mut run = app();
     run.stack
         .record(Recorder::create(&path, run.name).expect("created"));
     run.stack.sync_test();
-    let mut cx = Context::seeded(1).root(root.clone());
+    let mut cx = Context::seeded(1).root(run.root.clone().expect("asset root"));
     run.stack.attach(&mut cx).expect("loaded");
-    let mut seen = Vec::new();
-    for (number, walk) in (0..).zip(WALK) {
-        if let Some(walk) = walk {
-            let queue = run.stack.commands_of(0).expect("a queue");
-            queue.push(&walk.to_value()).expect("queued");
-        }
+    let mut hashes = Vec::new();
+    for (number, (walk, (here, next))) in (0..).zip(walk.into_iter().zip(expected)) {
+        queue_walk(&mut run, walk);
         assert!(run.stack.tick(&mut cx, Tick { number }));
-        let coming = state(&cx).coming.iter().map(|cell| cell.0.x).collect();
-        seen.push((cells_in(&cx), coming));
+        assert_eq!(cells_in(&cx), here, "in at tick {number}");
+        assert_eq!(coming(&cx), next, "coming after tick {number}");
+        hashes.push(cx.world().hash());
     }
-    let none = Vec::new();
-    let expected: [(Vec<i32>, Vec<i32>); 7] = [
-        (none.clone(), vec![0, 1]),
-        (vec![0, 1], vec![2, 3]),
-        (vec![0, 1, 2, 3], none.clone()),
-        (none.clone(), none.clone()),
-        (none.clone(), none.clone()),
-        (none.clone(), vec![0, 1]),
-        (vec![0, 1], none),
-    ];
-    assert_eq!(seen, expected);
-    assert_eq!(found(&cx, id_of(1)), Some((12.0, true)), "as it was left");
     assert!(!cx.exiting());
     let matched = run.stack.sync_test_mut().map(|sync| sync.matched());
-    assert_eq!(matched, Some(WALK.len() as u64));
-    let ended = cx.world().hash();
+    assert_eq!(matched, Some(N as u64));
     run.stack.detach(&mut cx);
     run.stack.recorded().expect("written");
 
     let text = fs::read_to_string(&path).expect("written");
-    let mut replay = Replay::new(app(), &text).unwrap_or_else(|error| panic!("{error:#}"));
-    let mut ran = 0;
-    while let Some(tick) = replay.step().unwrap_or_else(|error| panic!("{error:#}")) {
-        assert_eq!(tick.number, ran);
-        ran += 1;
-    }
-    assert_eq!((ran, replay.world().hash()), (WALK.len() as u64, ended));
-    assert_eq!(xs(replay.world()), [0, 1]);
-    // Each cell's file as it came in: cell 0's again, since it went out as it came.
-    let files: Vec<&str> = (text.lines())
+    let recorded: Vec<_> = text
+        .lines()
         .filter_map(|line| Some(line.strip_prefix("cell ")?.split_once(' ')?.0))
         .collect();
-    assert_eq!(files, ["0_0_0", "1_0_0", "2_0_0", "3_0_0", "0_0_0"]);
+    assert_eq!(recorded, files);
 
-    // Cell 2's file changed since: the replay (as `--replay` runs it) stops as it comes in, naming
-    // it.
-    let two = root.join("cells/2_0_0.ron");
-    let changed = fs::read_to_string(&two)
-        .expect("a cell")
-        .replace("25.0", "26.0");
-    fs::write(&two, changed).expect("written");
-    let mut replay = Replay::new(app(), &text).unwrap_or_else(|error| panic!("{error:#}"));
+    let mut replay = Replay::new(app(), &text).expect("a recording");
+    for (number, (hash, (here, _))) in (0..).zip(hashes.into_iter().zip(expected)) {
+        assert_eq!(replay.step().expect("matched"), Some(Tick { number }));
+        assert_eq!(replay.world().hash(), hash, "replayed tick {number}");
+        assert_eq!(xs(replay.world()), here, "replayed tick {number}");
+    }
+    assert_eq!(replay.step().expect("end"), None);
+    (cx, text)
+}
+
+/// Both walks bring cell 2 in at tick 2. A different or missing file must stop the replay there.
+fn check_changed_cell(app: App, text: &str) {
+    let line = text
+        .lines()
+        .position(|line| line.starts_with("cell 2_0_0 "))
+        .expect("cell 2")
+        + 1;
+    let mut replay = Replay::new(app, text).expect("a recording");
     let stopped = replay.run(None, &mut std::io::sink()).expect_err("stopped");
     assert_eq!(stopped.code(), "replay.cell_file", "{stopped:#}");
     let message = stopped.to_string();
-    assert!(
-        message.contains("tick 2 brought cell 2_0_0 in from the file cells/2_0_0.ron"),
-        "{message}"
+    let at = format!("line {line}: tick 2 brought cell 2_0_0 in from the file cells/2_0_0.ron");
+    assert!(message.contains(&at), "{message}");
+}
+
+/// Cell 0 comes back from its file. Cell 1 comes back with its moved entity.
+#[test]
+fn a_streaming_run_runs_again_alike_and_replays_to_its_hashes() {
+    let dir = Scratch::new("cells-replay");
+    let root = project(&dir.0);
+    let app = || App::new("Walking").root(&root).layer(Walker);
+    let (cx, text) = replay_walk(
+        &dir,
+        app,
+        WALK,
+        [
+            (&[], &[0, 1]),
+            (&[0, 1], &[2, 3]),
+            (&[0, 1, 2, 3], &[]),
+            (&[], &[]),
+            (&[], &[]),
+            (&[], &[0, 1]),
+            (&[0, 1], &[]),
+        ],
+        &["0_0_0", "1_0_0", "2_0_0", "3_0_0", "0_0_0"],
     );
+    assert_eq!(found(&cx, id_of(1)), Some((12.0, true)), "as it was left");
+
+    fs::write(
+        root.join("cells/2_0_0.ron"),
+        scene(&[(id_of(2).get(), 26.0)]),
+    )
+    .expect("changed");
+    check_changed_cell(app(), &text);
+}
+
+/// Cells 2 and 3 leave on the same tick they enter. Only cells from files appear in the recording.
+#[test]
+fn a_run_of_made_cells_replays_naming_no_made_cell() {
+    let dir = Scratch::new("cells-made-replay");
+    let root = project(&dir.0);
+    let app = || App::new("Making").root(&root).layer(Walker).layer(Maker);
+    let walk = [
+        None,
+        Some(Walk::StreamingSource(25.0)),
+        Some(Walk::StreamingSource(100.0)),
+        None,
+        Some(Walk::StreamingSource(5.0)),
+        None,
+    ];
+    let (cx, text) = replay_walk(
+        &dir,
+        app,
+        walk,
+        [
+            (&[], &[-1, 0, 1]),
+            (&[0, 1], &[2, 3]),
+            (&[], &[]),
+            (&[], &[]),
+            (&[], &[-1, 0, 1]),
+            (&[-1, 0, 1], &[]),
+        ],
+        &["0_0_0", "1_0_0", "2_0_0", "3_0_0", "0_0_0", "1_0_0"],
+    );
+    assert_eq!(found(&cx, made_id(-1)), Some((-5.0, true)));
+    assert_eq!(found(&cx, id_of(1)), Some((15.0, true)));
+
+    // The game can make cell 2, but a recording that names its file still requires the file.
+    fs::remove_file(root.join("cells/2_0_0.ron")).expect("removed");
+    check_changed_cell(app(), &text);
 }
 
 /// Ticks on the tick thread stream cells as ticks on the main thread do, preparing them on threads
@@ -1135,9 +1215,6 @@ fn a_streaming_run_runs_again_alike_and_replays_to_its_hashes() {
 /// recording.
 #[test]
 fn cells_stream_on_the_tick_thread_as_on_the_main_thread() {
-    use crate::App;
-    use crate::recording::Recorder;
-
     let run = |away: bool| {
         let dir = Scratch::new(if away { "cells-away" } else { "cells-here" });
         let root = project(&dir.0);
@@ -1154,28 +1231,17 @@ fn cells_stream_on_the_tick_thread_as_on_the_main_thread() {
         }
         let started = std::time::Instant::now();
         let mut seen = Vec::new();
-        let mut number = 0;
-        let mut queued = None;
-        while number < WALK.len() as u64 {
-            if queued != Some(number) {
-                queued = Some(number);
-                if let Some(walk) = WALK[number as usize] {
-                    let queue = run.stack.commands_of(0).expect("a queue");
-                    queue.push(&walk.to_value()).expect("queued");
+        for (number, walk) in (0..).zip(WALK) {
+            queue_walk(&mut run, walk);
+            loop {
+                let now = std::time::Instant::now();
+                match run.stack.run_ticks(&mut cx, number, 1, true, now, 0.0) {
+                    Some((1, false)) => break,
+                    Some((0, true)) => wait_for_cells(started, number),
+                    ran => panic!("one tick or a wait, not {ran:?}"),
                 }
             }
-            let now = std::time::Instant::now();
-            match run.stack.run_ticks(&mut cx, number, 1, true, now, 0.0) {
-                Some((1, false)) => {
-                    number += 1;
-                    seen.push((cx.world().hash().content, cells_in(&cx)));
-                }
-                Some((0, true)) => {
-                    assert!(started.elapsed().as_secs() < 30, "prepared at last");
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                ran => panic!("one tick or a wait, not {ran:?}"),
-            }
+            seen.push((cx.world().hash(), cells_in(&cx)));
         }
         assert!(!cx.exiting(), "every tick alike");
         let matched = run.stack.sync_test_mut().map(|sync| sync.matched());
@@ -1192,93 +1258,6 @@ fn cells_stream_on_the_tick_thread_as_on_the_main_thread() {
     );
     assert_eq!(away.0, here.0, "the worlds and cells tick by tick");
     assert_eq!(away.1, here.1, "the recording");
-}
-
-/// A world whose cells the game makes needs no folder: a missing one warns of nothing.
-#[test]
-fn a_made_world_needs_no_folder() {
-    let logged = crate::testing::logged();
-    let dir = Scratch::new("cells-made-unfiled");
-    let (mut cx, _) = streaming(&dir.0, "cells");
-    make(&mut cx);
-    step(&mut cx);
-    assert_eq!(cells_in(&cx), [-1, 0, 1]);
-    let codes: Vec<String> = logged.codes.try_iter().collect();
-    assert!(
-        !codes.iter().any(|code| code == "cells.listing"),
-        "{codes:?}"
-    );
-}
-
-/// A run whose game makes cells reruns alike in a SyncTest. Its recording replays to its hashes,
-/// naming the cells whose files came in as they came. Cells 2 and 3 go out again as they came at
-/// the end of their tick, and no made cell is named.
-#[test]
-fn a_run_of_made_cells_replays_naming_no_made_cell() {
-    const WALK: [Option<Walk>; 6] = [
-        None,
-        Some(Walk::StreamingSource(25.0)),
-        Some(Walk::StreamingSource(100.0)),
-        None,
-        Some(Walk::StreamingSource(5.0)),
-        None,
-    ];
-    use crate::App;
-    use crate::recording::{Recorder, Replay};
-
-    let dir = Scratch::new("cells-made-replay");
-    let root = project(&dir.0);
-    let app = || {
-        let app = App::new("Making").root(&root);
-        app.layer(Walker).layer(Maker)
-    };
-    let path = dir.0.join("run.recording");
-    let mut run = app();
-    run.stack
-        .record(Recorder::create(&path, run.name).expect("created"));
-    run.stack.sync_test();
-    let mut cx = Context::seeded(1).root(root.clone());
-    run.stack.attach(&mut cx).expect("loaded");
-    let mut made = BTreeSet::new();
-    for (number, walk) in (0..).zip(WALK) {
-        if let Some(walk) = walk {
-            let queue = run.stack.commands_of(0).expect("a queue");
-            queue.push(&walk.to_value()).expect("queued");
-        }
-        assert!(run.stack.tick(&mut cx, Tick { number }));
-        made.extend(
-            cx.world()
-                .cells_in()
-                .map(|cell| cell.0.x)
-                .filter(|x| *x < 0),
-        );
-    }
-    assert_eq!(
-        made,
-        BTreeSet::from([-1]),
-        "made, as the walk starts and ends"
-    );
-    let matched = run.stack.sync_test_mut().map(|sync| sync.matched());
-    assert_eq!(matched, Some(WALK.len() as u64));
-    let ended = cx.world().hash();
-    run.stack.detach(&mut cx);
-    run.stack.recorded().expect("written");
-
-    let text = fs::read_to_string(&path).expect("written");
-    let mut replay = Replay::new(app(), &text).unwrap_or_else(|error| panic!("{error:#}"));
-    while replay
-        .step()
-        .unwrap_or_else(|error| panic!("{error:#}"))
-        .is_some()
-    {}
-    assert_eq!(replay.world().hash(), ended);
-    let files: Vec<&str> = (text.lines())
-        .filter_map(|line| Some(line.strip_prefix("cell ")?.split_once(' ')?.0))
-        .collect();
-    assert_eq!(
-        files,
-        ["0_0_0", "1_0_0", "2_0_0", "3_0_0", "0_0_0", "1_0_0"]
-    );
 }
 
 /// Puts the viewport's viewpoint (the editor's camera) at x `x`.
@@ -1375,9 +1354,15 @@ fn model_cell_scene(id: u64, x: f32, model: &str) -> String {
     )
 }
 
-/// Evicted cell scene texts drop from `scenes.cached` on final tick and re-read cleanly on
-/// re-entry, while `Edit::Scene` texts received while following stay pinned; `read_scenes` skips
-/// cell-named files under `Cells::folder`.
+fn cached<'a>(cx: &'a Context, author: &str) -> Option<&'a SceneFile> {
+    cx.scene
+        .scenes
+        .cached
+        .iter()
+        .find(|file| file.author == author)
+}
+
+/// A cell's cached text leaves with the cell unless a follower pinned it.
 #[test]
 fn evicted_cell_text_drops_and_rereads_while_pinned_follows_stays() {
     use crate::edits::Edit;
@@ -1397,65 +1382,34 @@ fn evicted_cell_text_drops_and_rereads_while_pinned_follows_stays() {
         .expect("world scene");
         cx.dev.folders = vec![root.join("scenes"), root.join("cells")];
         cx.read_scenes();
-        assert!(
-            cx.scene
-                .scenes
-                .cached
-                .iter()
-                .any(|f| f.author == "scenes/world.ron"),
-            "non-cell scene is eagerly cached"
-        );
-        assert!(
-            cx.scene
-                .scenes
-                .cached
-                .iter()
-                .any(|f| f.author == "cells/notes.ron"),
-            "non-cell file inside cells folder is eagerly cached"
-        );
-        assert!(
-            !cx.scene
-                .scenes
-                .cached
-                .iter()
-                .any(|f| f.author == "cells/0_0_0.ron"),
-            "cell-named files under Cells::folder are skipped by read_scenes"
-        );
+        for name in ["scenes/world.ron", "cells/notes.ron"] {
+            assert!(cached(&cx, name).is_some(), "eagerly cached {name}");
+        }
+        for x in 0..4 {
+            assert!(
+                cached(&cx, &format!("cells/{x}_0_0.ron")).is_none(),
+                "cell {x} read early"
+            );
+        }
     }
 
+    let zero = "cells/0_0_0.ron";
+    let one = "cells/1_0_0.ron";
     step(&mut cx);
     cx.confirm_scene();
     assert_eq!(cells_in(&cx), [0, 1]);
-    assert!(
-        cx.scene
-            .scenes
-            .cached
-            .iter()
-            .any(|f| f.author == "cells/0_0_0.ron"),
-        "loaded cell text is cached while cell is in"
-    );
+    for name in [zero, one] {
+        assert!(!cached(&cx, name).expect(name).pinned, "{name}");
+    }
     let hash_before = cx.world().hash();
 
     move_to(&mut cx, source, 100.0);
     step(&mut cx);
     cx.confirm_scene();
     assert!(cells_in(&cx).is_empty());
-    assert!(
-        !cx.scene
-            .scenes
-            .cached
-            .iter()
-            .any(|f| f.author == "cells/0_0_0.ron"),
-        "evicted cell text dropped from scenes.cached"
-    );
-    assert!(
-        !cx.scene
-            .scenes
-            .cached
-            .iter()
-            .any(|f| f.author == "cells/1_0_0.ron"),
-        "evicted cell text dropped from scenes.cached"
-    );
+    for name in [zero, one] {
+        assert!(cached(&cx, name).is_none(), "{name} evicted");
+    }
 
     move_to(&mut cx, source, 5.0);
     step(&mut cx);
@@ -1463,33 +1417,33 @@ fn evicted_cell_text_drops_and_rereads_while_pinned_follows_stays() {
     assert_eq!(cells_in(&cx), [0, 1]);
     assert_eq!(cx.world().hash().content, hash_before.content);
 
-    // Pinned `Edit::Scene` text in a following session survives eviction.
     cx.session.follows = true;
-    let edited_text = scene(&[(id_of(0).get(), 6.0)]);
+    let edited = scene(&[(id_of(0).get(), 6.0)]);
     cx.apply_edit(Edit::Scene {
-        path: "cells/0_0_0.ron".to_owned(),
-        text: edited_text.clone(),
+        path: zero.to_owned(),
+        text: edited.clone(),
     })
     .expect("edit applies");
-    assert!(
-        cx.scene
-            .scenes
-            .cached
-            .iter()
-            .any(|f| f.author == "cells/0_0_0.ron" && f.pinned),
-        "follows Edit::Scene pins cached text"
-    );
+    assert!(cached(&cx, zero).expect(zero).pinned);
     move_to(&mut cx, source, 100.0);
     step(&mut cx);
     cx.confirm_scene();
+    assert!(cells_in(&cx).is_empty());
+    assert_eq!(cached(&cx, zero).expect(zero).text.as_ref(), edited);
     assert!(
-        cx.scene
-            .scenes
-            .cached
-            .iter()
-            .any(|f| f.author == "cells/0_0_0.ron" && *f.text == edited_text),
-        "pinned Edit::Scene text stays cached across cell eviction"
+        cached(&cx, one).is_none(),
+        "only the edited cell stays cached"
     );
+
+    fs::write(root.join(one), scene(&[(id_of(1).get(), 17.0)])).expect("changed on disk");
+    move_to(&mut cx, source, 5.0);
+    step(&mut cx);
+    assert_eq!(
+        found(&cx, id_of(0)),
+        Some((5.0, true)),
+        "kept while playing"
+    );
+    assert_eq!(found(&cx, id_of(1)), Some((17.0, true)), "read again");
 }
 
 /// Wrong-cased `Cells::folder` still emits `scene.case` on case-insensitive filesystems and keeps
@@ -1905,7 +1859,7 @@ fn model_image_in_another_cell_keeps_owning_model_loaded() {
 /// eviction until `final_tick`.
 #[test]
 fn rewind_holds_eviction_and_rollback_sync_test_defer_until_final_tick() {
-    use crate::{App, Rewind, WorldSleep, step_rewind};
+    use crate::{Rewind, WorldSleep, step_rewind};
 
     // Part 1: Rewind ring holds eviction until `evicted_at < oldest_tick`.
     let dir = Scratch::new("cells-rewind-evict");
@@ -1987,14 +1941,7 @@ fn rewind_holds_eviction_and_rollback_sync_test_defer_until_final_tick() {
         !rb.world().assets().removed(rb_tex),
         "deferred before confirm_scene"
     );
-    assert!(
-        rb.scene
-            .scenes
-            .cached
-            .iter()
-            .any(|f| f.author == "cells/0_0_0.ron"),
-        "text deferred before confirm_scene"
-    );
+    assert!(cached(&rb, "cells/0_0_0.ron").is_some());
     // Simulate rollback rewinding to before Cell 0 left.
     rb.world_mut().rewind(&snapshot_world);
     rb.resync_cell_assets();
@@ -2003,6 +1950,10 @@ fn rewind_holds_eviction_and_rollback_sync_test_defer_until_final_tick() {
         !rb.world().assets().removed(rb_tex),
         "rollback rewind keeps asset loaded"
     );
+    assert!(
+        cached(&rb, "cells/0_0_0.ron").is_some(),
+        "rollback keeps text"
+    );
     // Now leave on a final tick.
     move_to(&mut rb, rb_source, 100.0);
     rb.stream_cells();
@@ -2010,6 +1961,11 @@ fn rewind_holds_eviction_and_rollback_sync_test_defer_until_final_tick() {
     assert!(
         rb.world().assets().removed(rb_tex),
         "final tick unloads asset"
+    );
+
+    assert!(
+        cached(&rb, "cells/0_0_0.ron").is_none(),
+        "final tick drops text"
     );
 
     // Part 3: SyncTest reruns ticks cleanly and defers eviction until final_tick.
@@ -2026,11 +1982,7 @@ fn rewind_holds_eviction_and_rollback_sync_test_defer_until_final_tick() {
         .live_texture("art/rew.png")
         .expect("loaded");
     // Tick 2: move source far away so Cell 0 leaves; SyncTest reruns tick 2 before `confirm_scene`.
-    run.stack
-        .commands_of(0)
-        .expect("queue")
-        .push(&Walk::StreamingSource(100.0).to_value())
-        .expect("queued");
+    queue_walk(&mut run, Some(Walk::StreamingSource(100.0)));
     assert!(run.stack.tick(&mut scx, Tick { number: 2 }));
     assert!(!scx.exiting(), "SyncTest matched");
     assert_eq!(run.stack.sync_test_mut().map(|s| s.matched()), Some(3));
@@ -2044,7 +1996,6 @@ fn rewind_holds_eviction_and_rollback_sync_test_defer_until_final_tick() {
 /// handles and identical world hashes.
 #[test]
 fn snapshot_and_load_restored_succeed_after_repeated_cell_cycles() {
-    use crate::App;
     use crate::snapshot::{self, Of, Run, Snapshot};
 
     let dir = Scratch::new("cells-snapshot-cycles");
@@ -2068,13 +2019,7 @@ fn snapshot_and_load_restored_succeed_after_repeated_cell_cycles() {
 
     let mut tick_num = 0u64;
     let mut push_and_tick = |run: &mut App, cx: &mut Context, walk: Option<Walk>| {
-        if let Some(w) = walk {
-            run.stack
-                .commands_of(0)
-                .expect("queue")
-                .push(&w.to_value())
-                .expect("queued");
-        }
+        queue_walk(run, walk);
         assert!(run.stack.tick(cx, Tick { number: tick_num }));
         tick_num += 1;
     };
@@ -2173,12 +2118,7 @@ fn snapshot_and_load_restored_succeed_after_repeated_cell_cycles() {
 
     // Cell-only assets live at snapshot time must NOT be permanently pinned by `load_restored`:
     // once Cell 0 leaves in the restored run, both unload cleanly.
-    restored_run
-        .stack
-        .commands_of(0)
-        .expect("queue")
-        .push(&Walk::StreamingSource(100.0).to_value())
-        .expect("queued");
+    queue_walk(&mut restored_run, Some(Walk::StreamingSource(100.0)));
     assert!(restored_run.stack.tick(
         &mut restored_cx,
         Tick {
@@ -2199,7 +2139,6 @@ fn snapshot_and_load_restored_succeed_after_repeated_cell_cycles() {
 /// Non-streamed assets in a restored snapshot stay pinned while cell-only assets still unload.
 #[test]
 fn load_restored_pins_non_streamed_world_assets_but_not_cell_only_assets() {
-    use crate::App;
     use crate::snapshot::{self, Of, Run, Snapshot};
 
     let dir = Scratch::new("cells-snapshot-non-streamed");
@@ -2289,12 +2228,7 @@ fn load_restored_pins_non_streamed_world_assets_but_not_cell_only_assets() {
         Some(static_tex)
     );
 
-    restored_run
-        .stack
-        .commands_of(0)
-        .expect("queue")
-        .push(&Walk::StreamingSource(100.0).to_value())
-        .expect("queued");
+    queue_walk(&mut restored_run, Some(Walk::StreamingSource(100.0)));
     assert!(
         restored_run
             .stack
@@ -2444,7 +2378,7 @@ fn prefab_transitive_assets_held_by_cell_and_pinned_by_add_prefab() {
 #[test]
 fn rewind_playback_resyncs_cell_assets_across_repeated_cycles() {
     use crate::player_input::PlayerInput;
-    use crate::{App, Rewind, step_rewind};
+    use crate::{Rewind, step_rewind};
 
     struct RewindWalker;
     #[derive(Default)]
@@ -2532,11 +2466,7 @@ fn rewind_playback_resyncs_cell_assets_across_repeated_cycles() {
     assert!(run.stack.tick(&mut cx, Tick { number: 2 }));
 
     // Tick 3: ring holds [T1, T2, T3] (all with Cell 0 in), then source moves away -> Cell 0 leaves.
-    run.stack
-        .commands_of(0)
-        .expect("queue")
-        .push(&Walk::StreamingSource(100.0).to_value())
-        .expect("queued");
+    queue_walk(&mut run, Some(Walk::StreamingSource(100.0)));
     assert!(run.stack.tick(&mut cx, Tick { number: 3 }));
     assert!(cells_in(&cx).is_empty(), "cell 0 left at tick 3");
     assert!(
@@ -2558,11 +2488,7 @@ fn rewind_playback_resyncs_cell_assets_across_repeated_cycles() {
     assert_eq!(cells_in(&cx), [0]);
 
     // Tick 7: ring holds [T5, T6, T7] (oldest = 5), then Cell 0 leaves again (`evicted_at = 7`).
-    run.stack
-        .commands_of(0)
-        .expect("queue")
-        .push(&Walk::StreamingSource(100.0).to_value())
-        .expect("queued");
+    queue_walk(&mut run, Some(Walk::StreamingSource(100.0)));
     assert!(run.stack.tick(&mut cx, Tick { number: 7 }));
     assert!(cells_in(&cx).is_empty(), "cell 0 left again at tick 7");
     assert_eq!(crate::rewind::oldest_tick(cx.world()), Some(5));
@@ -2582,11 +2508,7 @@ fn rewind_playback_resyncs_cell_assets_across_repeated_cycles() {
 
     // Release Rewind, move away at tick 9, and advance past the 3-tick ring so tex_a unloads.
     set_rewind(&mut cx, false);
-    run.stack
-        .commands_of(0)
-        .expect("queue")
-        .push(&Walk::StreamingSource(100.0).to_value())
-        .expect("queued");
+    queue_walk(&mut run, Some(Walk::StreamingSource(100.0)));
     assert!(run.stack.tick(&mut cx, Tick { number: 9 }));
     assert!(cells_in(&cx).is_empty());
     for number in 10..=12 {
@@ -2653,69 +2575,20 @@ fn rollback_settled_reclamation_reclaims_texts_and_assets_incrementally() {
     cx.stream_cells();
     assert!(cells_in(&cx).is_empty());
 
-    // While tick 5 is still predicted (`first_predicted_tick = Some(5)`, `final_world = start_t5`),
-    // neither Cell 0 nor Cell 1 may be evicted.
+    // Each cell releases its own text and texture when its leaving tick settles.
+    let check = |cx: &Context, textures: [Texture; 2], held: [bool; 2]| {
+        for (x, (tex, held)) in textures.into_iter().zip(held).enumerate() {
+            let path = format!("cells/{x}_0_0.ron");
+            assert_eq!(cached(cx, &path).is_some(), held, "text of {path}");
+            assert_eq!(!cx.world().assets().removed(tex), held, "texture of {path}");
+        }
+    };
     cx.reclaim_evicted_cells_before(Some(5), Some(&start_t5));
-    assert!(!cx.world().assets().removed(tex0), "tex0 held at tick 5");
-    assert!(!cx.world().assets().removed(tex1), "tex1 held at tick 5");
-    assert!(
-        cx.scene
-            .scenes
-            .cached
-            .iter()
-            .any(|f| f.author == "cells/0_0_0.ron")
-    );
-    assert!(
-        cx.scene
-            .scenes
-            .cached
-            .iter()
-            .any(|f| f.author == "cells/1_0_0.ron")
-    );
-
-    // Tick 5 settles with matching prediction while tick 6 is still predicted
-    // (`first_predicted_tick = Some(6)`, `final_world = start_t6`): Cell 0 reclaims immediately,
-    // while Cell 1's text and texture stay until tick 6 settles!
+    check(&cx, [tex0, tex1], [true, true]);
     cx.reclaim_evicted_cells_before(Some(6), Some(&start_t6));
-    assert!(
-        cx.world().assets().removed(tex0),
-        "tex0 reclaimed once tick 5 settled"
-    );
-    assert!(
-        !cx.scene
-            .scenes
-            .cached
-            .iter()
-            .any(|f| f.author == "cells/0_0_0.ron"),
-        "Cell 0 cached text evicted once tick 5 settled"
-    );
-    assert!(
-        !cx.world().assets().removed(tex1),
-        "tex1 stays held while tick 6 is still predicted"
-    );
-    assert!(
-        cx.scene
-            .scenes
-            .cached
-            .iter()
-            .any(|f| f.author == "cells/1_0_0.ron"),
-        "Cell 1 cached text stays held while tick 6 is still predicted"
-    );
-
-    // Tick 6 settles (`first_predicted_tick = None`, `final_world = None`): Cell 1 reclaims too.
+    check(&cx, [tex0, tex1], [false, true]);
     cx.reclaim_evicted_cells_before(None, None);
-    assert!(
-        cx.world().assets().removed(tex1),
-        "tex1 reclaimed once tick 6 settled"
-    );
-    assert!(
-        !cx.scene
-            .scenes
-            .cached
-            .iter()
-            .any(|f| f.author == "cells/1_0_0.ron"),
-        "Cell 1 cached text evicted once tick 6 settled"
-    );
+    check(&cx, [tex0, tex1], [false, false]);
 
     // Part 2: End-to-end 2-peer rollback session where predictions match (0 rollbacks on host):
     // once the joiner's matching empty inputs settle `final_world` via `Stack::net_turn`, the
@@ -2849,10 +2722,7 @@ fn rollback_settled_reclamation_reclaims_texts_and_assets_incrementally() {
         !host_stack.net_mut().expect("host").settled(leave_tick),
         "eviction tick ran on predicted inputs"
     );
-    assert!(
-        !host_cx.world().assets().removed(host_tex0),
-        "host_tex0 deferred while prediction is unsettled"
-    );
+    check(&host_cx, [host_tex0, host_tex1], [true, true]);
 
     // Now advance joiner with NO commands (matching host's predictions!) and turn host until
     // `leave_tick` settles via `Stack::net_turn` (no further host ticks run!).
@@ -2879,27 +2749,10 @@ fn rollback_settled_reclamation_reclaims_texts_and_assets_incrementally() {
         0,
         "matching predictions required zero rollbacks on host"
     );
-    assert!(
-        host_cx.world().assets().removed(host_tex0),
-        "host_tex0 reclaimed via net_turn once matching prediction settled"
-    );
-    assert!(
-        host_cx.world().assets().removed(host_tex1),
-        "host_tex1 reclaimed via net_turn once matching prediction settled"
-    );
-    assert!(
-        !host_cx
-            .scene
-            .scenes
-            .cached
-            .iter()
-            .any(|f| f.author == "cells/0_0_0.ron"),
-        "Cell 0 cached text reclaimed via net_turn once matching prediction settled"
-    );
+    check(&host_cx, [host_tex0, host_tex1], [false, false]);
 }
 
-/// Lockstep host and joiner both pin `Edit::Scene` cell texts, and followers pin restored
-/// `snapshot.cached` texts so host-overridden cells never revert to stale disk files.
+/// Both a host's edit and a follower's restored scene take precedence over stale disk files.
 #[test]
 fn lockstep_edit_scene_and_follower_restore_pin_cached_texts() {
     use crate::edits::Edit;
@@ -2907,43 +2760,41 @@ fn lockstep_edit_scene_and_follower_restore_pin_cached_texts() {
     let dir = Scratch::new("cells-lockstep-pin");
     let root = dir.0.join("game");
     fs::create_dir_all(root.join("cells")).expect("cells dir");
-    let disk_text = scene(&[(0x10, 5.0)]);
-    let edited_text = scene(&[(0x10, 7.0)]);
-    fs::write(root.join("cells/0_0_0.ron"), &disk_text).expect("cell 0");
+    let name = "cells/0_0_0.ron";
+    let edited = scene(&[(id_of(0).get(), 7.0)]);
+    fs::write(root.join(name), scene(&[(id_of(0).get(), 5.0)])).expect("cell 0");
 
-    // Lockstep host (`networked = true`, `follows = false`): `Edit::Scene` pins cached text.
-    let (mut host, host_source) = streaming(&root, "cells");
-    host.set_networked(true);
-    host.apply_edit(Edit::Scene {
-        path: "cells/0_0_0.ron".into(),
-        text: edited_text.clone(),
-    })
-    .expect("applied");
-    step(&mut host);
-    host.confirm_scene();
-    assert_eq!(cells_in(&host), [0]);
-    move_to(&mut host, host_source, 100.0);
-    step(&mut host);
-    host.confirm_scene();
-    assert!(cells_in(&host).is_empty());
-    assert!(
-        host.scene
-            .scenes
-            .cached
-            .iter()
-            .any(|f| f.author == "cells/0_0_0.ron" && f.pinned && *f.text == *edited_text),
-        "lockstep host keeps Edit::Scene cell text pinned after eviction"
-    );
-
-    // Follower restore: `scene_files::rooted(..., pin = true)` pins snapshot cached texts.
-    let mut cached = vec![crate::scene_files::SceneFile::new(
-        PathBuf::new(),
-        "cells/0_0_0.ron".into(),
-        edited_text.clone(),
-    )];
-    cached[0].pinned = false;
-    let rooted = crate::scene_files::rooted(&cached, Some(&root), true);
-    assert!(rooted[0].pinned, "follower restore pins cached scene texts");
+    for host in [true, false] {
+        let (mut cx, source) = streaming(&root, "cells");
+        if host {
+            cx.set_networked(true);
+            cx.apply_edit(Edit::Scene {
+                path: name.into(),
+                text: edited.clone(),
+            })
+            .expect("applied");
+        } else {
+            cx.session.follows = true;
+            let file = SceneFile::new(PathBuf::new(), name.into(), edited.clone());
+            assert!(!file.pinned);
+            cx.scene.scenes.cached = crate::scene_files::rooted(&[file], Some(&root), true);
+        }
+        for x in [5.0, 100.0, 5.0] {
+            move_to(&mut cx, source, x);
+            step(&mut cx);
+            cx.confirm_scene();
+            if x == 100.0 {
+                assert!(cells_in(&cx).is_empty());
+                assert_eq!(found(&cx, id_of(0)), None);
+            } else {
+                assert_eq!(cells_in(&cx), [0]);
+                assert_eq!(found(&cx, id_of(0)), Some((7.0, true)), "host {host}");
+            }
+            let file = cached(&cx, name).expect("pinned text");
+            assert!(file.pinned, "host {host}, source {x}");
+            assert_eq!(file.text.as_ref(), edited, "host {host}, source {x}");
+        }
+    }
 }
 
 /// Mutating or removing a stray entity's asset-holding component without despawning the entity

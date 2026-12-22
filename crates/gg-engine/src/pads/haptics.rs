@@ -562,14 +562,31 @@ pub(super) mod tests {
 
     const LONG: Duration = Duration::from_secs(60);
 
-    /// Asserts that `did` next is a play of `motor` at `strength` for about `lasts`.
-    fn assert_played(did: &Receiver<Did>, motor: Option<Motor>, strength: f32, lasts: Duration) {
-        match next_did(did) {
-            Did::Played(on, at, left) if on == motor && at == strength => {
-                assert!(left <= lasts && left + LONG / 2 > lasts, "{left:?}");
-            }
-            other => panic!("{other:?}, not {motor:?} at {strength}"),
-        }
+    fn start(fake: Arc<Fake>, did: &Receiver<Did>) -> (Shaker, Arc<dyn Haptics>) {
+        let motor = fake.each.then_some(Motor::Low);
+        let haptics: Arc<dyn Haptics> = fake;
+        let shaker = Shaker::start().expect("a thread");
+        shaker.run(1, &haptics, Motor::Low, 0.5, LONG);
+        assert_eq!(next_did(did), Did::Opened);
+        assert_eq!(next_did(did), Did::Played(motor, 0.5, LONG));
+        (shaker, haptics)
+    }
+
+    /// An open pad plays only the time left on the winning motor's command.
+    fn playing(
+        did: &Receiver<Did>,
+        motor: Option<Motor>,
+        strength: f32,
+        since: Instant,
+        lasts: Duration,
+    ) {
+        let event = next_did(did);
+        let Did::Played(on, at, left) = event else {
+            panic!("{event:?}")
+        };
+        assert_eq!((on, at), (motor, strength));
+        let range = lasts.saturating_sub(since.elapsed())..=lasts;
+        assert!(range.contains(&left), "{left:?} outside {range:?}");
     }
 
     /// Each motor has its own engine, opened once. A stop before its end stops it, and the run's
@@ -577,13 +594,10 @@ pub(super) mod tests {
     #[test]
     fn each_motor_plays_on_its_engine_until_it_s_stopped_or_the_run_ends() {
         let (fake, did) = Fake::new(true);
-        let haptics: Arc<dyn Haptics> = fake;
-        let shaker = Shaker::start().expect("a thread");
-        shaker.run(1, &haptics, Motor::Low, 0.5, LONG);
-        assert_eq!(next_did(&did), Did::Opened);
-        assert_played(&did, Some(Motor::Low), 0.5, LONG);
+        let (shaker, haptics) = start(fake, &did);
+        let since = Instant::now();
         shaker.run(1, &haptics, Motor::High, 1.0, LONG);
-        assert_played(&did, Some(Motor::High), 1.0, LONG);
+        playing(&did, Some(Motor::High), 1.0, since, LONG);
         shaker.run(1, &haptics, Motor::Low, 0.0, Duration::ZERO);
         assert_eq!(next_did(&did), Did::Stopped(Some(Motor::Low)));
         drop(shaker);
@@ -597,16 +611,22 @@ pub(super) mod tests {
     #[test]
     fn a_pad_of_one_engine_runs_at_the_stronger_motor() {
         let (fake, did) = Fake::new(false);
-        let haptics: Arc<dyn Haptics> = fake;
-        let shaker = Shaker::start().expect("a thread");
-        shaker.run(1, &haptics, Motor::Low, 0.25, LONG);
-        assert_eq!(next_did(&did), Did::Opened);
-        assert_played(&did, None, 0.25, LONG);
-        shaker.run(1, &haptics, Motor::High, 1.0, LONG);
-        assert_played(&did, None, 1.0, LONG);
+        let (shaker, haptics) = start(fake, &did);
+        let high = Instant::now();
+        shaker.run(1, &haptics, Motor::High, 1.0, LONG / 2);
+        playing(&did, None, 1.0, high, LONG / 2);
+        // The newest command is weaker. The stronger motor keeps its own deadline.
+        let low = Instant::now();
+        shaker.run(1, &haptics, Motor::Low, 0.75, LONG);
+        playing(&did, None, 1.0, high, LONG / 2);
         shaker.run(1, &haptics, Motor::High, 0.0, Duration::ZERO);
-        assert_played(&did, None, 0.25, LONG);
+        playing(&did, None, 0.75, low, LONG);
+        let high = Instant::now();
+        shaker.run(1, &haptics, Motor::High, 0.25, LONG / 2);
+        playing(&did, None, 0.75, low, LONG);
         shaker.run(1, &haptics, Motor::Low, 0.0, Duration::ZERO);
+        playing(&did, None, 0.25, high, LONG / 2);
+        shaker.run(1, &haptics, Motor::High, 0.0, Duration::ZERO);
         assert_eq!(next_did(&did), Did::Stopped(None));
     }
 
@@ -614,18 +634,20 @@ pub(super) mod tests {
     /// doesn't shake opens nothing.
     #[test]
     fn a_pad_that_gives_way_or_goes_closes_its_haptics() {
-        let ((first, was), (second, is)) = (Fake::new(true), Fake::new(true));
-        let (first, second): (Arc<dyn Haptics>, Arc<dyn Haptics>) = (first, second);
-        let shaker = Shaker::start().expect("a thread");
-        shaker.run(1, &first, Motor::Low, 0.5, LONG);
-        assert_eq!(next_did(&was), Did::Opened);
-        assert_played(&was, Some(Motor::Low), 0.5, LONG);
+        let (first, was) = Fake::new(true);
+        let (shaker, first) = start(first, &was);
+        let (second, is) = Fake::new(true);
+        let second: Arc<dyn Haptics> = second;
         shaker.run(2, &second, Motor::High, 0.75, LONG);
         assert_eq!(next_did(&was), Did::Closed(Some(Motor::Low)));
         assert_eq!(next_did(&was), Did::Closed(Some(Motor::High)));
         assert_eq!(next_did(&is), Did::Opened);
-        assert_played(&is, Some(Motor::High), 0.75, LONG);
+        assert_eq!(next_did(&is), Did::Played(Some(Motor::High), 0.75, LONG));
         shaker.run(1, &first, Motor::Low, 0.0, Duration::ZERO);
+        shaker.forget(1);
+        let since = Instant::now();
+        shaker.run(2, &second, Motor::High, 0.25, LONG);
+        playing(&is, Some(Motor::High), 0.25, since, LONG);
         shaker.forget(2);
         assert_eq!(next_did(&is), Did::Closed(Some(Motor::Low)));
         assert_eq!(next_did(&is), Did::Closed(Some(Motor::High)));
@@ -637,24 +659,19 @@ pub(super) mod tests {
     fn haptics_that_fail_open_again() {
         let (fake, did) = Fake::new(false);
         let refuses = Arc::clone(&fake.refuses);
-        let haptics: Arc<dyn Haptics> = fake;
-        let shaker = Shaker::start().expect("a thread");
-        shaker.run(1, &haptics, Motor::Low, 0.5, LONG);
-        assert_eq!(next_did(&did), Did::Opened);
-        assert_played(&did, None, 0.5, LONG);
+        let (shaker, haptics) = start(fake, &did);
         *refuses.lock().expect("no test panicked") = 1;
         shaker.run(1, &haptics, Motor::Low, 1.0, LONG);
         assert_eq!(next_did(&did), Did::Closed(None));
         assert_eq!(next_did(&did), Did::Opened);
-        assert_played(&did, None, 1.0, LONG);
+        assert_eq!(next_did(&did), Did::Played(None, 1.0, LONG));
     }
 
     /// Haptics that open late play a rumble's whole length, even once it was to have ended.
     #[test]
     fn a_rumble_that_waited_for_its_haptics_plays_in_full() {
         let (fake, did) = Fake::new(true);
-        let long_ago = Instant::now() - Duration::from_millis(1);
-        let runs = Some((0.5, Duration::from_millis(80), long_ago));
+        let runs = Some((0.5, Duration::from_millis(80), Instant::now()));
         let told = Told {
             runs,
             cut: false,

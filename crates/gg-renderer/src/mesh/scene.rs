@@ -750,9 +750,12 @@ mod tests {
 
     use super::*;
 
-    /// A draw of mesh `n` with batched shader `n`.
-    fn draw(n: u32) -> MeshDraw {
-        MeshDraw::from_parts(n, n, true, false, &7u32.to_ne_bytes()).expect("four bytes")
+    fn draw(mesh: u32, shader: u32, handle: u32) -> MeshDraw {
+        MeshDraw::from_parts(mesh, shader, true, false, &handle.to_ne_bytes()).expect("four bytes")
+    }
+
+    fn at(x: f32) -> Mat4 {
+        Mat4::from_translation(Vec3::new(x, 0.0, 0.0))
     }
 
     fn runs(kept: &Kept) -> Vec<(u32, u32, Faces, Vec<u32>)> {
@@ -771,12 +774,14 @@ mod tests {
     /// record changes.
     #[test]
     fn instances_order_by_batch_then_id_as_they_come_and_go() {
-        let [a, b] = [draw(0), draw(1)];
+        let [a, b] = [draw(3, 0, 7), draw(1, 2, 7)];
+        let other_mesh = draw(4, 0, 7);
         let culls = MeshDraw { culls: true, ..a };
         let mirror = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
         let mut scene = Scene::default();
         let mut kept = Kept::default();
         scene.set(4, Mat4::IDENTITY, &b, 9);
+        scene.set(6, Mat4::IDENTITY, &other_mesh, 2);
         scene.set(0, Mat4::IDENTITY, &a, 30);
         scene.set(7, Mat4::IDENTITY, &a, 20);
         scene.set(2, mirror, &culls, 5);
@@ -784,10 +789,11 @@ mod tests {
         kept.apply(&mut scene.changes, 1, &mut |_| {});
         let (both, ccw, cw) = (Faces::Both, Faces::CounterClockwise, Faces::Clockwise);
         let want = vec![
-            (0, 0, both, vec![7, 0]),
-            (0, 0, ccw, vec![3]),
-            (0, 0, cw, vec![2]),
-            (1, 1, both, vec![4]),
+            (0, 3, both, vec![7, 0]),
+            (0, 3, ccw, vec![3]),
+            (0, 3, cw, vec![2]),
+            (0, 4, both, vec![6]),
+            (2, 1, both, vec![4]),
         ];
         assert_eq!(runs(&kept), want);
 
@@ -803,23 +809,24 @@ mod tests {
         scene.set(4, Mat4::IDENTITY, &a, 40);
         kept.apply(&mut scene.changes, 3, &mut |_| {});
         let want = vec![
-            (0, 0, both, vec![5, 7, 4]),
-            (0, 0, ccw, vec![3]),
-            (0, 0, cw, vec![2]),
+            (0, 3, both, vec![5, 7, 4]),
+            (0, 3, ccw, vec![3]),
+            (0, 3, cw, vec![2]),
+            (0, 4, both, vec![6]),
         ];
         assert_eq!(runs(&kept), want);
 
         scene.clear();
         scene.set(1, Mat4::IDENTITY, &b, 3);
         kept.apply(&mut scene.changes, 4, &mut |_| {});
-        assert_eq!(runs(&kept), vec![(1, 1, both, vec![1])]);
+        assert_eq!(runs(&kept), vec![(2, 1, both, vec![1])]);
     }
 
     /// An instance set past [`MAX_SLOTS`] is left out, warned of, so the table stays within the
     /// cap. Those within it draw as ever, and removing a slot past it does nothing.
     #[test]
     fn slots_past_the_cap_are_left_out() {
-        let a = draw(0);
+        let a = draw(0, 0, 7);
         let mut scene = Scene::default();
         let mut kept = Kept::default();
         scene.set(3, Mat4::IDENTITY, &a, 1);
@@ -831,71 +838,65 @@ mod tests {
         assert_eq!(kept.slots.len(), 4);
         assert!(kept.capped.load(Ordering::Relaxed), "warned");
         scene.remove(MAX_SLOTS);
-        kept.apply(&mut scene.changes, 2, &mut |_| {});
+        assert!(!kept.apply(&mut scene.changes, 2, &mut |_| {}));
         assert_eq!(runs(&kept), want);
     }
 
-    /// An instance set again into its slot after a clear (as when the engine plays or stops a world
-    /// copy) or a removal in the same frame's changes is ordered once.
+    /// A slot emptied and set again draws once and uploads once. Removing the last
+    /// instance also frees the space up to it, even across frames that skipped uploads.
     #[test]
-    fn an_instance_set_again_once_its_slot_is_emptied_is_ordered_once() {
-        let a = draw(0);
+    fn emptied_slots_hold_no_room_and_draw_once_when_reused() {
+        let a = draw(0, 0, 7);
         let mut scene = Scene::default();
         let mut kept = Kept::default();
-        scene.set(0, Mat4::IDENTITY, &a, 1);
-        scene.set(1, Mat4::IDENTITY, &a, 2);
-        kept.apply(&mut scene.changes, 1, &mut |_| {});
-        let want = vec![(0, 0, Faces::Both, vec![0, 1])];
-        assert_eq!(runs(&kept), want);
-
-        scene.clear();
-        scene.set(0, Mat4::IDENTITY, &a, 1);
-        scene.set(1, Mat4::IDENTITY, &a, 2);
-        kept.apply(&mut scene.changes, 2, &mut |_| {});
-        assert_eq!(runs(&kept), want, "after a clear");
-
-        scene.remove(1);
-        scene.set(1, Mat4::IDENTITY, &a, 2);
-        kept.apply(&mut scene.changes, 3, &mut |_| {});
-        assert_eq!(runs(&kept), want, "after a removal");
-    }
-
-    /// Emptied slots hold no room: their records aren't written, and the slots end at the last that
-    /// holds an instance.
-    ///
-    /// Slot 1,000's removal leaves slot 3 alone, and a clear leaves nothing. A slot emptied and set
-    /// again in one frame's changes is written once.
-    #[test]
-    fn emptied_slots_hold_no_room() {
-        let a = draw(0);
-        let mut scene = Scene::default();
-        let mut kept = Kept::default();
-        for slot in [3, 500, 1000] {
-            scene.set(slot, Mat4::IDENTITY, &a, u64::from(slot));
+        let check = |kept: &Kept, slots: &[u32], order_bytes| {
+            let len = slots.last().map_or(0, |&last| last as usize + 1);
+            assert_eq!(
+                [kept.slots.len(), kept.records.len(), kept.dirty.len()],
+                [len; 3]
+            );
+            assert_eq!(kept.changed, slots);
+            assert_eq!(
+                kept.dirty.iter().filter(|&&dirty| dirty).count(),
+                slots.len()
+            );
+            let records = slots.len() as u64 * RECORD;
+            assert_eq!(kept.pending_bytes(), (records + order_bytes, records));
+            if slots.is_empty() {
+                assert!(kept.runs().is_empty() && kept.order.is_empty());
+            } else {
+                assert_eq!(runs(kept), [(0, 0, Faces::Both, slots.to_vec())]);
+            }
+        };
+        let slots = [3, 5, 8, 500, 1000];
+        for frame in 1..=2 {
+            if frame == 2 {
+                scene.clear();
+            }
+            for slot in slots {
+                scene.set(slot, Mat4::IDENTITY, &a, u64::from(slot));
+            }
+            kept.apply(&mut scene.changes, frame, &mut |_| {});
+            check(&kept, &slots, 32);
         }
-        kept.apply(&mut scene.changes, 1, &mut |_| {});
-        assert_eq!(kept.changed, [3, 500, 1000]);
-        assert_eq!(kept.pending_bytes(), (3 * RECORD + 16, 3 * RECORD));
 
         scene.remove(1000);
+        // Slot 5 gets the same instance back, slot 500 gets a new one.
+        scene.remove(5);
+        scene.set(5, Mat4::IDENTITY, &a, 5);
         scene.remove(500);
-        scene.set(500, Mat4::IDENTITY, &a, 7);
-        kept.apply(&mut scene.changes, 2, &mut |_| {});
-        let lens = |kept: &Kept| [kept.slots.len(), kept.records.len(), kept.dirty.len()];
-        assert_eq!(kept.changed, [3, 500]);
-        assert_eq!(lens(&kept), [501; 3]);
-
-        scene.remove(500);
+        scene.set(500, Mat4::IDENTITY, &a, 70);
         kept.apply(&mut scene.changes, 3, &mut |_| {});
-        assert_eq!(kept.changed, [3]);
-        assert_eq!(lens(&kept), [4; 3]);
-        let waiting = kept.dirty.iter().filter(|&&dirty| dirty).count();
-        assert_eq!(waiting, 1, "only slot 3's record waits");
+        check(&kept, &[3, 5, 8, 500], 16);
 
-        scene.clear();
+        for slot in [5, 8, 500] {
+            scene.remove(slot);
+        }
         kept.apply(&mut scene.changes, 4, &mut |_| {});
-        assert!(kept.changed.is_empty() && kept.slots.is_empty());
-        assert_eq!(kept.pending_bytes(), (0, 0));
+        check(&kept, &[3], 16);
+        scene.clear();
+        kept.apply(&mut scene.changes, 5, &mut |_| {});
+        check(&kept, &[], 0);
     }
 
     /// An instance moves from the frame it's set or changed in until it has held still for
@@ -903,8 +904,7 @@ mod tests {
     /// told of as such where it goes or changes, and one that moves isn't.
     #[test]
     fn instances_move_until_they_have_held_still_long_enough() {
-        let [a, b] = [draw(0), draw(1)];
-        let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
+        let [a, b] = [draw(3, 0, 7), draw(1, 2, 7)];
         let mut scene = Scene::default();
         let mut kept = Kept::default();
         // Takes the scene's changes as `frame`'s. Returns each instance told of as having held
@@ -921,8 +921,8 @@ mod tests {
                     left.push(transform[12]);
                 }
             });
-            kept.settle(frame, &mut |mesh, _, transform| {
-                settled.push((mesh, transform[12]));
+            kept.settle(frame, &mut |mesh, shader, transform| {
+                settled.push((mesh, shader, transform[12]));
             });
             (left, settled)
         };
@@ -944,7 +944,10 @@ mod tests {
         assert_eq!(frame(&mut kept, &mut scene, 20), (vec![], vec![]));
         let last = 10 + STILL_AFTER;
         assert_eq!(frame(&mut kept, &mut scene, last - 1), (vec![], vec![]));
-        assert_eq!(frame(&mut kept, &mut scene, last), (vec![], vec![(1, 2.0)]));
+        assert_eq!(
+            frame(&mut kept, &mut scene, last),
+            (vec![], vec![(1, 2, 2.0)])
+        );
         assert_eq!(moving(&kept), [(0, 1.5)]);
         assert_eq!(frame(&mut kept, &mut scene, last + 1), (vec![], vec![]));
         // Changed as it holds still, it's told of as leaving where it stood, and moves again.
@@ -960,7 +963,7 @@ mod tests {
         let later = last + 3 + STILL_AFTER;
         assert_eq!(
             frame(&mut kept, &mut scene, later),
-            (vec![], vec![(0, 1.5)])
+            (vec![], vec![(3, 0, 1.5)])
         );
         assert_eq!(moving(&kept), []);
         // Removed as it holds still, it's told of as leaving. Its slot, set again, moves.
@@ -979,8 +982,7 @@ mod tests {
     /// in. An instance new to its slot (another entity's before) starts where it is.
     #[test]
     fn records_keep_where_the_frame_before_drew_them() {
-        let a = draw(0);
-        let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
+        let a = draw(0, 0, 7);
         let mut scene = Scene::default();
         let mut kept = Kept::default();
         let record = |kept: &Kept| {
@@ -998,6 +1000,18 @@ mod tests {
         kept.apply(&mut scene.changes, 6, &mut |_| {});
         assert_eq!(record(&kept), (3.0, 1.0, [6, 0]));
 
+        // An origin shift moves both samples together, skipping holes and uploading once.
+        kept.dirty[3] = false;
+        kept.changed.clear();
+        let shift = Vec3::new(5.0, -2.0, 7.0);
+        kept.moved(shift);
+        let shifted = |x| Mat4::from_translation(Vec3::X * x - shift).to_cols_array();
+        assert_eq!(kept.records[3].transform, shifted(3.0));
+        assert_eq!(kept.records[3].previous, shifted(1.0));
+        kept.moved(-shift);
+        assert_eq!(kept.changed, [3]);
+        assert_eq!(record(&kept), (3.0, 1.0, [6, 0]));
+
         // In the next frame, from where that one left it.
         scene.set(3, at(4.0), &a, 9);
         assert!(kept.apply(&mut scene.changes, 7, &mut |_| {}));
@@ -1007,8 +1021,7 @@ mod tests {
         scene.set(3, at(4.0), &a, 9);
         assert!(!kept.apply(&mut scene.changes, 8, &mut |_| {}));
         assert_eq!(record(&kept), (4.0, 3.0, [7, 0]));
-        let other = MeshDraw::from_parts(0, 0, true, false, &8u32.to_ne_bytes());
-        scene.set(3, at(4.0), &other.expect("four bytes"), 9);
+        scene.set(3, at(4.0), &draw(0, 0, 8), 9);
         assert!(
             kept.apply(&mut scene.changes, 8, &mut |_| {}),
             "other parameters"
@@ -1016,9 +1029,10 @@ mod tests {
         assert_eq!(record(&kept), (4.0, 4.0, [8, 0]));
 
         // Another entity in the slot starts where it is.
-        scene.set(3, at(8.0), &a, 10);
+        scene.set(3, at(8.0), &a, 2 << 32 | 9);
         assert!(kept.apply(&mut scene.changes, 1 << 32 | 8, &mut |_| {}));
         assert_eq!(record(&kept), (8.0, 8.0, [8, 1]));
+        assert_eq!(kept.records[3].id, [9, 2]);
         scene.remove(3);
         assert!(kept.apply(&mut scene.changes, 1 << 32 | 9, &mut |_| {}));
         scene.remove(3);
@@ -1032,50 +1046,39 @@ mod tests {
     /// their stored monotonic handles.
     #[test]
     fn remap_removed_materials_marks_only_matching_live_model_slots_dirty() {
-        let model_draw = |material: u32| {
-            MeshDraw::from_parts(0, 1, true, false, &material.to_ne_bytes()).expect("four bytes")
-        };
-        let other_draw = |word0: u32| {
-            MeshDraw::from_parts(0, 2, true, false, &word0.to_ne_bytes()).expect("four bytes")
-        };
         let mut scene = Scene::default();
         let mut kept = Kept::default();
-        scene.set(0, Mat4::IDENTITY, &model_draw(5), 1);
-        scene.set(1, Mat4::IDENTITY, &model_draw(6), 2);
-        scene.set(2, Mat4::IDENTITY, &other_draw(5), 3);
-        scene.set(3, Mat4::IDENTITY, &model_draw(5), 4);
-        kept.apply(&mut scene.changes, 1, &mut |_| {});
-        // Pretend slots 0, 1, 2 were already uploaded; leave slot 3 dirty.
-        for slot in [0usize, 1, 2] {
-            kept.dirty[slot] = false;
+        for (slot, shader, handle) in [(0, 1, 5), (1, 1, 6), (2, 2, 5), (3, 1, 9), (4, 1, 2)] {
+            scene.set(
+                slot,
+                Mat4::IDENTITY,
+                &draw(0, shader, handle),
+                u64::from(slot),
+            );
         }
-        kept.changed.retain(|&slot| slot == 3);
-
-        kept.remap_removed_materials(|shader| shader == 1, &[2, 5, 9]);
-        assert_eq!(kept.changed, [3, 0], "slot 0 marked once; slot 3 not duped");
-        assert!(kept.dirty[0]);
-        assert!(!kept.dirty[1], "different material handle");
-        assert!(!kept.dirty[2], "non-model shader");
-        assert!(kept.dirty[3]);
-        assert_eq!(
-            kept.records[0].params[0], 5,
-            "CPU record keeps monotonic handle"
-        );
+        scene.remove(3);
+        kept.apply(&mut scene.changes, 1, &mut |_| {});
+        // Only slot 4 still awaits upload.
+        kept.dirty[..3].fill(false);
+        kept.changed.retain(|&slot| slot == 4);
+        for _ in 0..2 {
+            kept.remap_removed_materials(|shader| shader == 1, &[2, 5, 9]);
+            assert_eq!(kept.changed, [4, 0]);
+            assert_eq!(kept.dirty, [true, false, false, false, true]);
+            assert_eq!(kept.records[0].params[0], 5, "the CPU keeps the handle");
+        }
     }
 
     /// Run-scoped parameter iteration visits only that run's instances in draw order, reading
     /// stored parameter words directly without scanning other runs.
     #[test]
     fn params_iterates_each_runs_parameter_words_in_draw_order() {
-        let with_handle = |shader: u32, handle: u32| {
-            MeshDraw::from_parts(0, shader, true, false, &handle.to_ne_bytes()).expect("four bytes")
-        };
         let mut scene = Scene::default();
         let mut kept = Kept::default();
-        scene.set(0, Mat4::IDENTITY, &with_handle(1, 10), 30);
-        scene.set(1, Mat4::IDENTITY, &with_handle(2, 42), 5);
-        scene.set(2, Mat4::IDENTITY, &with_handle(1, 20), 10);
-        scene.set(3, Mat4::IDENTITY, &with_handle(2, 99), 2);
+        scene.set(0, Mat4::IDENTITY, &draw(0, 1, 10), 30);
+        scene.set(1, Mat4::IDENTITY, &draw(0, 2, 42), 5);
+        scene.set(2, Mat4::IDENTITY, &draw(0, 1, 20), 10);
+        scene.set(3, Mat4::IDENTITY, &draw(0, 2, 99), 2);
         kept.apply(&mut scene.changes, 1, &mut |_| {});
 
         let runs = kept.runs();
@@ -1088,7 +1091,7 @@ mod tests {
         assert_eq!(handles(&kept, &runs[1]), [99, 42]);
 
         scene.remove(2);
-        scene.set(3, Mat4::IDENTITY, &with_handle(2, 77), 2);
+        scene.set(3, Mat4::IDENTITY, &draw(0, 2, 77), 2);
         kept.apply(&mut scene.changes, 2, &mut |_| {});
         let runs = kept.runs();
         assert_eq!(handles(&kept, &runs[0]), [10]);
