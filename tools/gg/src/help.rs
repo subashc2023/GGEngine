@@ -275,8 +275,8 @@ Builds PACKAGE (the project's game by default) without `dev`, in the shipping pr
 project, with the cooker of the engine it builds against, into its package beside its executable.
 Lays them out in `ship/PACKAGE` in the target directory, emptied first, named for the game with
 PACKAGE capitalized (`Shards.exe`, `Shards.ggpk`), with NOTICES.txt: the project's CREDITS.txt and
-the licenses of the crates it's built from, which cargo-about 0.9.2 writes from about.toml
-(`gg.notices`).
+the licenses of the crates it's built from, which cargo-about 0.9.2 writes from about.toml before
+the build. That file's `accepted` must name each license, the game's own too (`gg.notices`).
 - Windows: side by side, with the Visual C++ runtime from Visual Studio's redist (`gg.no_redist`).
   Signed with signtool (`gg.sign`) by the certificate whose thumbprint `GG_SIGN_CERT` gives,
   timestamped by `GG_SIGN_TIMESTAMP`'s server (DigiCert's by default). Unsigned, it warns

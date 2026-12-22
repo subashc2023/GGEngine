@@ -527,8 +527,9 @@ server. Use `gg` in a shell if the server is unavailable.
 
 - `gg run` runs the game supervised, reloading it as it's edited.
 - `gg check` runs it headless.
-- `gg ship` lays it out as it ships, in `target/ship`. It needs cargo-about 0.9.2 installed, and
-  the game's manifest must name the game's license, which the game's notices list.
+- `gg ship` lays it out as it ships, in `target/ship`. It needs cargo-about 0.9.2 installed. The
+  game's manifest must name the game's license (`LicenseRef-Proprietary` for all rights reserved),
+  and so must `accepted` in `about.toml`, unless it's there already.
 - `gg help` says the rest.
 
 The engine's docs write `cargo gg`, which is `gg`'s alias in the engine's workspace. Here, run
@@ -564,9 +565,9 @@ These files are copies of the engine's, and `Cargo.lock` started as the engine's
 | `about.toml` | The licenses a shipped game's notices accept |
 | `.gitattributes` | LF line endings, because the digest a session names a build by reads files' bytes |
 
-Keep them as the engine's are, and copy them again when the game moves to another revision of the
-engine. `gg check` warns (`gg.settings`) where `clippy.toml` lacks a method the engine's bans, or
-`rust-toolchain.toml` pins another release.
+Keep them as the engine's are, except for the game's own license in `about.toml`. Copy them again
+when the game moves to another revision of the engine. `gg check` warns (`gg.settings`) where
+`clippy.toml` lacks a method the engine's bans, or `rust-toolchain.toml` pins another release.
 "#;
 
 /// The engine's files copied into games outside the engine's workspace, as `gg` was built with

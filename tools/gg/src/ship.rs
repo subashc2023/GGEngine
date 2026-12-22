@@ -208,6 +208,8 @@ const RUNTIME_ARCH: &str = if cfg!(target_arch = "aarch64") {
 
 /// Builds and lays out `ship`'s package as it ships.
 ///
+/// - Writes the [`licenses`] that its [`notices`] list. It's first, because it takes seconds and the
+///   build takes minutes.
 /// - Builds the package as it ships.
 /// - Cooks its project into the package beside the executable, with the engine's [`cooker`]. A
 ///   build without `dev` finds the package there.
@@ -226,14 +228,14 @@ const RUNTIME_ARCH: &str = if cfg!(target_arch = "aarch64") {
 /// - `gg.project`: the project names another game.
 /// - `gg.cook`: the package doesn't build with gg-engine.
 /// - Before building: `gg.ship` if the manifest names no license ([`licensed`]); `gg.notices` if
-///   cargo-about can't run; on Windows, see [`redist`] and [`runtime`]; on macOS, see [`sdk`];
-///   `gg.ship` if the icon can't be read.
+///   cargo-about can't run, and see [`licenses`]; on Windows, see [`redist`] and [`runtime`]; on
+///   macOS, see [`sdk`]; `gg.ship` if the icon can't be read.
 /// - `gg.build`: the package is missing, has no binary or doesn't build.
 /// - `gg.cook`: its project doesn't cook.
 /// - `gg.cargo`: cargo can't say what the workspace holds, as with a `Cargo.lock` that needs
 ///   updating.
-/// - See [`licenses`]; `gg.symbols` ([`pdb`], [`strip`], [`dsym`]); `gg.ship`: a folder can't be
-///   laid out; see `sign`.
+/// - `gg.notices`: the credits can't be read; `gg.symbols` ([`pdb`], [`strip`], [`dsym`]);
+///   `gg.ship`: a folder can't be laid out; see `sign`.
 pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
     let dir = ship.project.as_ref().map(Scope::dir);
     run::check_game(&ship.package, ship.project.as_ref())?;
@@ -280,6 +282,8 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
     } else {
         Vec::new()
     };
+    let written = (package.target).join(format!("{}-licenses.txt", package.binary.name));
+    let licenses = licenses(&package.root, &package.manifest, &written)?;
     let remaps = remaps(&package.root, Some(engine), &|name| std::env::var_os(name));
     let here = std::env::current_dir().unwrap_or_default();
     let cargo_dir = dir.map_or_else(|| here.clone(), |dir| here.join(dir));
@@ -317,10 +321,6 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
             return Err(Failure::new(codes::GG_NOTICES, message));
         }
     };
-    let written = built
-        .exe
-        .with_file_name(format!("{}-licenses.txt", package.binary.name));
-    let licenses = licenses(&package.root, &package.manifest, &written)?;
     let bundled = bundle.is_some();
     let notices = notices(
         &name,
@@ -839,8 +839,8 @@ fn about(root: &Path) -> Result<(), Failure> {
 ///
 /// cargo-about writes them into `out`, with `about.toml` and [`LICENSES_TEMPLATE`]. The template is
 /// written beside `out`, because cargo-about reads templates only from files. cargo-about runs
-/// offline with `Cargo.lock` as is, because an earlier build fetched what the lock names. Its log
-/// goes to stderr.
+/// offline with `Cargo.lock` as is, because [`build::package_locked`] fetched what the lock names.
+/// Its log goes to stderr.
 ///
 /// # Errors
 ///
@@ -855,6 +855,11 @@ fn licenses(root: &Path, manifest: &Path, out: &Path) -> Result<String, Failure>
     let host = (version.lines()).find_map(|line| line.strip_prefix("host: "));
     let host = host.ok_or_else(|| failed("`rustc -vV` named no host".to_owned()))?;
     let template = out.with_extension("hbs");
+    // The target directory, which nothing has made before a first build.
+    if let Some(dir) = out.parent() {
+        fs::create_dir_all(dir)
+            .map_err(|error| failed(format!("can't make {}: {error}", dir.display())))?;
+    }
     fs::write(&template, LICENSES_TEMPLATE)
         .map_err(|error| failed(format!("can't write {}: {error}", template.display())))?;
     // To a file, because cargo-about refuses a pipe where it finds PowerShell. PowerShell would
@@ -874,7 +879,8 @@ fn licenses(root: &Path, manifest: &Path, out: &Path) -> Result<String, Failure>
     if !status.success() {
         let message = format!(
             "cargo-about couldn't write the notices of {}, as it said above; a license the \
-             workspace's about.toml doesn't accept is added there once someone has read it",
+             workspace's about.toml doesn't accept is added to its `accepted` once someone has \
+             read it, the game's own license too",
             manifest.display()
         );
         return Err(failed(message));
