@@ -2235,8 +2235,7 @@ mod tests {
     fn scenarios_list_without_a_game_and_check_every_grant_before_play() {
         let mut pick = pick();
         pick.project = Some(
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../games/cards/project.ron"),
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/project.ron"),
         );
         pick.grant = Some(vec![
             "files".to_owned(),
@@ -2256,11 +2255,12 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|case| case["name"] == "end_turn"
+                .any(|case| case["name"] == "confirm"
+                    && case["steps"] == json!(["step", "press"])
                     && case["requires"] == "paused_local_play"
                     && case["advances_play"] == true)
         );
-        for (name, code) in [("end_turn", "api.ungranted"), ("../end_turn", "gg.args")] {
+        for (name, code) in [("confirm", "api.ungranted"), ("../confirm", "gg.args")] {
             let (error, body) = named(json!({"name":name}));
             assert_eq!(error, true);
             assert_eq!(body["error"]["code"], code);

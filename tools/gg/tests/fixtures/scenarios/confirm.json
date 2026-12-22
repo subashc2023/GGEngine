@@ -1,0 +1,8 @@
+{
+  "goal": "Confirm the choice after the menu opens.",
+  "scene": "scenes/menu.ron",
+  "steps": [
+    {"step": 1},
+    {"press": {"ui": "menu", "node": "confirm", "ticks": 1}}
+  ]
+}
