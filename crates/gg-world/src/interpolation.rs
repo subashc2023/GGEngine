@@ -578,8 +578,8 @@ mod tests {
         from[row as usize].translation.x
     }
 
-    /// A table that only grew keeps its copy's rows. The next copy takes its changed rows again,
-    /// and the rows that joined.
+    /// Growing a table needs no slot map. The new row draws where it spawned. The next copy
+    /// takes it and the changed rows.
     #[test]
     fn a_table_that_only_grew_copies_its_changed_rows_and_its_new_ones() {
         let mut world = World::default();
@@ -588,6 +588,11 @@ mod tests {
         past.capture(&mut world);
         move_to(&mut world, a, 3.0);
         let c = world.spawn(at(5.0));
+        past.resolve(&world);
+        assert!(!past.has_slots());
+        let from = [a, b, c].map(|entity| from_x(&past, &world, entity));
+        assert_eq!(from, [0.0, 1.0, 5.0]);
+
         past.capture(&mut world);
         for (entity, x) in [(a, 4.0), (b, 2.0), (c, 6.0)] {
             move_to(&mut world, entity, x);
@@ -597,44 +602,37 @@ mod tests {
         assert_eq!(from, [3.0, 1.0, 5.0]);
     }
 
-    /// A tick that only spawns maps no slots: the entity spawned draws where it is, and the rows
-    /// copied draw from where they were.
+    /// A rewind can leave the same number of removals with other entities in the rows. The frame
+    /// draws from each surviving entity's old row, and the next copy takes the table whole.
     #[test]
-    fn a_tick_that_only_spawns_maps_no_slots() {
+    fn a_rewind_draws_from_the_old_rows_then_copies_the_new_ones() {
         let mut world = World::default();
-        let a = world.spawn(at(0.0));
-        let mut past = Past::default();
-        past.capture(&mut world);
-        move_to(&mut world, a, 4.0);
-        let b = world.spawn(at(5.0));
-        past.resolve(&world);
-        assert!(!past.has_slots());
-        let from = [a, b].map(|entity| from_x(&past, &world, entity));
-        assert_eq!(from, [0.0, 5.0]);
-    }
-
-    /// A rewind's ticks can take out another row than the ticks it undoes, then add one. The table
-    /// then counts as many rows left as its copy did, with other entities in the copy's rows. So
-    /// the next copy takes the table whole.
-    #[test]
-    fn a_copy_after_a_rewind_takes_the_rows_its_ticks_left() {
-        let mut world = World::default();
-        let [a, b, c] = [0.0, 1.0, 2.0].map(|x| world.spawn(at(x)));
+        let [a, b, c, d] = [0.0, 1.0, 2.0, 3.0].map(|x| world.spawn(at(x)));
         let snapshot = world.clone();
         world.advance();
         world.despawn(c).expect("it lives");
         let mut past = Past::default();
         past.capture(&mut world);
+        // d moves from c's row to a's. Neither the restored c nor the new e was copied.
         world.rewind(&snapshot);
         world.despawn(a).expect("it lives");
-        let d = world.spawn(at(3.0));
+        let e = world.spawn(at(8.0));
+        assert_eq!(world.table_row(d).map(|(_, row)| row), Some(0));
+        assert_eq!(e.slot(), a.slot());
+        for (entity, x) in [(b, 5.0), (c, 6.0), (d, 7.0)] {
+            move_to(&mut world, entity, x);
+        }
+        past.resolve(&world);
+        let from = [b, c, d, e].map(|entity| from_x(&past, &world, entity));
+        assert_eq!(from, [1.0, 6.0, 3.0, 8.0]);
+
         past.capture(&mut world);
-        for entity in [b, c, d] {
+        for entity in [b, c, d, e] {
             move_to(&mut world, entity, 9.0);
         }
         past.resolve(&world);
-        let from = [b, c, d].map(|entity| from_x(&past, &world, entity));
-        assert_eq!(from, [1.0, 2.0, 3.0]);
+        let from = [b, c, d, e].map(|entity| from_x(&past, &world, entity));
+        assert_eq!(from, [5.0, 6.0, 7.0, 8.0]);
     }
 
     /// Types forgotten take their tables with them, and a table after takes the index of one gone.
@@ -662,25 +660,5 @@ mod tests {
         past.resolve(&world);
         let from = [a, b, c, d].map(|entity| from_x(&past, &world, entity));
         assert_eq!(from, [0.0, 1.0, 2.0, 3.0]);
-    }
-
-    /// After a rewind in the tick, an entity copied may be at another row. It draws from where it
-    /// was, though the rewind marked its slot as lived.
-    #[test]
-    fn an_entity_a_rewind_left_at_another_row_draws_from_where_it_was() {
-        let mut world = World::default();
-        let [a, b, c] = [0.0, 1.0, 2.0].map(|x| world.spawn(at(x)));
-        let snapshot = world.clone();
-        let mut past = Past::default();
-        past.capture(&mut world);
-        world.rewind(&snapshot);
-        world.despawn(a).expect("it lives");
-        for entity in [b, c] {
-            move_to(&mut world, entity, 9.0);
-        }
-        past.resolve(&world);
-        assert_eq!(world.table_row(c).map(|(_, row)| row), Some(0));
-        let from = [b, c].map(|entity| from_x(&past, &world, entity));
-        assert_eq!(from, [1.0, 2.0]);
     }
 }

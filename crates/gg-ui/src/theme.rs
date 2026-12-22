@@ -392,37 +392,31 @@ mod tests {
 
     use super::*;
 
-    /// A cycle or alias limit in a child token drains `path` and aborts ancestors immediately,
-    /// instead of continuing sibling `$token` parts at depth 0.
-    #[test]
-    fn failed_cycle_aborts_ancestor_and_bounds_recursion() {
-        let mut src = String::new();
-        // Chained tokens where each first part cycles (`c_i: $c_i`) before referencing `$t_{i+1}`.
-        for i in 0..200 {
-            writeln!(src, "t{i}: $c{i} $t{}", i + 1).expect("write");
-            writeln!(src, "c{i}: $c{i}").expect("write");
-        }
-        src.push_str("t200: 1\n");
-
-        let mut parse_diags = Diags::default();
+    /// A failure drains the path. Continuing with the sibling at depth zero would bypass the
+    /// recursion limit, so resolve just `t0` before checking the whole theme.
+    #[track_caller]
+    fn aborts_before_sibling(
+        src: String,
+        child: &str,
+        code: gg_diag::Code,
+        line: u32,
+        column: u32,
+    ) -> Tokens {
+        let mut diags = Diags::default();
         let theme = Theme::parse(
             Text {
                 path: "chain.theme".into(),
                 text: src.into(),
             },
-            &mut parse_diags,
+            &mut diags,
         );
-        assert!(parse_diags.is_empty(), "{parse_diags:?}");
-
-        // Resolving `t0` alone must abort as soon as `c0` cycles, never recursing into `t1..t200`.
-        let mut diags = Diags::default();
-        let written: HashMap<&str, (&Theme, &Assign)> = theme
-            .tokens
-            .iter()
-            .map(|token| (&*token.name.text, (&theme, token)))
-            .collect();
+        assert!(diags.is_empty(), "{diags:?}");
         let mut resolving = Resolving {
-            written,
+            written: theme
+                .tokens
+                .iter()
+                .map(|token| (&*token.name.text, (&theme, token)))
+                .collect(),
             done: HashMap::new(),
             failed: HashSet::new(),
             path: Vec::new(),
@@ -430,68 +424,42 @@ mod tests {
             diags: &mut diags,
         };
         resolving.token("t0");
-        assert!(resolving.path.is_empty(), "path left clean");
-        assert!(resolving.failed.contains("t0") && resolving.failed.contains("c0"));
-        assert!(
-            !resolving.failed.contains("t1") && !resolving.done.contains_key("t200"),
-            "ancestor must not continue into sibling `$t1` after path drain"
-        );
+        assert!(resolving.path.is_empty());
+        assert!(resolving.failed.contains("t0") && resolving.failed.contains(child));
+        assert!(resolving.done.is_empty() && !resolving.failed.contains("t1"));
         let found = diags.finish("chain.theme");
         assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].code, codes::UI_CYCLE);
-
-        // Full resolution of the whole theme also finishes cleanly with `t200` resolved.
-        let mut full_diags = Diags::default();
-        let tokens = Tokens::resolve(&theme, None, &mut full_diags);
-        assert!(tokens.get("t200").is_some());
-        assert!(tokens.get("t0").is_none());
-        let found = full_diags.finish("chain.theme");
-        assert!(found.iter().any(|diag| diag.code == codes::UI_CYCLE));
-    }
-
-    /// Hitting `MOST_ALIASES` on a child token also aborts the ancestor instead of continuing to
-    /// sibling tokens with an empty path.
-    #[test]
-    fn alias_limit_aborts_ancestor_sibling_resolution() {
-        let mut src = String::from("root: $a0 $sibling\nsibling: 42\n");
-        for i in 0..MOST_ALIASES {
-            writeln!(src, "a{i}: $a{}", i + 1).expect("write");
-        }
-        writeln!(src, "a{MOST_ALIASES}: 1").expect("write");
-
-        let mut parse_diags = Diags::default();
-        let theme = Theme::parse(
-            Text {
-                path: "deep.theme".into(),
-                text: src.into(),
-            },
-            &mut parse_diags,
-        );
-        assert!(parse_diags.is_empty(), "{parse_diags:?}");
+        let one = &found[0];
+        assert_eq!((one.code, one.line, one.column), (code, line, column));
 
         let mut diags = Diags::default();
-        let written: HashMap<&str, (&Theme, &Assign)> = theme
-            .tokens
-            .iter()
-            .map(|token| (&*token.name.text, (&theme, token)))
-            .collect();
-        let mut resolving = Resolving {
-            written,
-            done: HashMap::new(),
-            failed: HashSet::new(),
-            path: Vec::new(),
-            told: None,
-            diags: &mut diags,
-        };
-        resolving.token("root");
-        assert!(resolving.path.is_empty());
-        assert!(resolving.failed.contains("root"));
-        assert!(
-            !resolving.done.contains_key("sibling"),
-            "must abort `root` rather than resolving `$sibling` at depth 0"
-        );
-        let found = diags.finish("deep.theme");
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].code, codes::UI_TOO_BIG);
+        let tokens = Tokens::resolve(&theme, None, &mut diags);
+        assert_eq!(diags.finish("chain.theme").first(), Some(one));
+        assert_eq!(tokens.get("t0"), None);
+        tokens
+    }
+
+    #[test]
+    fn failed_cycle_aborts_ancestor_and_bounds_recursion() {
+        let mut src = String::new();
+        for i in 0..200 {
+            writeln!(src, "t{i}: $c{i} $t{}", i + 1).expect("write");
+            writeln!(src, "c{i}: $c{i}").expect("write");
+        }
+        src.push_str("t200: 1\n");
+        let tokens = aborts_before_sibling(src, "c0", codes::UI_CYCLE, 2, 5);
+        assert_eq!(tokens.get("t200"), Some([Lit::Number(1.0)].as_slice()));
+    }
+
+    #[test]
+    fn alias_limit_aborts_ancestor_sibling_resolution() {
+        let mut src = String::from("t0: $a0 $t1\nt1: 42\n");
+        for i in 0..16 {
+            writeln!(src, "a{i}: $a{}", i + 1).expect("write");
+        }
+        src.push_str("a16: 1\n");
+        let tokens = aborts_before_sibling(src, "a0", codes::UI_TOO_BIG, 17, 6);
+        assert_eq!(tokens.get("t1"), Some([Lit::Number(42.0)].as_slice()));
+        assert_eq!(tokens.get("a15"), Some([Lit::Number(1.0)].as_slice()));
     }
 }

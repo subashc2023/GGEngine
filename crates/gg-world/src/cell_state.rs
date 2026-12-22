@@ -1442,68 +1442,75 @@ fn cell_state_mut(world: &mut World) -> &mut CellState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ecs::Budget;
+
+    fn cell_world(seed: u64) -> World {
+        let mut world = World::seeded(seed);
+        world.register_saved::<CellState>().expect("saved");
+        world
+    }
+
+    fn saved_cells(bytes: usize) -> (CellState, String) {
+        let inside = Cell(IVec3::new(-1, 2, 3));
+        let kept = Kept {
+            texts: vec![KeptText::new("first\n"), KeptText::new(&"x".repeat(bytes))],
+        };
+        let cells = CellState {
+            cells_in: [inside].into(),
+            coming: [Cell(IVec3::X)].into(),
+            files: [(inside, 11)].into(),
+            came_as: [(inside, 23)].into(),
+            kept: [(Cell(IVec3::Y), kept)].into(),
+            refused: [Cell(IVec3::Z)].into(),
+        };
+        let mut saved = cell_world(1);
+        saved.insert_resource(cells.clone());
+        let mut text = String::new();
+        saved.save_whole(&mut text).expect("saved");
+        (cells, text)
+    }
 
     /// A world from another run whose cells keep a scene text past 16 MiB, the most a run reads of
     /// a scene file, has its cells' state refused and noted. The run's own world keeps it.
     #[test]
     fn a_kept_text_from_another_run_past_a_scene_file_s_most_is_refused() {
-        let world = |seed| {
-            let mut world = World::seeded(seed);
-            world.register_saved::<CellState>().expect("saved");
-            world
-        };
-        let mut saved = world(1);
-        let mut cells = CellState::default();
-        let long = KeptText::new(&"x".repeat((16 << 20) + 1));
-        let kept = Kept { texts: vec![long] };
-        cells.kept.insert(Cell(IVec3::ZERO), kept);
-        saved.insert_resource(cells.clone());
-        let mut text = String::new();
-        saved.save_whole(&mut text).expect("saved");
-        let mut sent = world(2);
+        let bytes = (16 << 20) + 1;
+        let (cells, text) = saved_cells(bytes);
+        let mut sent = cell_world(2);
         let lines = (1..).zip(text.lines());
-        let budget = crate::ecs::Budget::another_run();
+        let budget = Budget::another_run();
         let changes = sent
             .load_whole_within(lines, true, &budget)
             .expect("loaded");
-        let noted = changes
-            .iter()
-            .any(|(change, _)| change.contains("resource `cells`"));
-        assert!(noted, "{changes:?}");
+        let notes: Vec<_> = changes.iter().collect();
+        let [(why, 1)] = notes.as_slice() else {
+            panic!("expected one refusal, got {notes:?}");
+        };
+        assert!(why.starts_with("resource `cells`"), "{why}");
+        assert!(why.contains(&format!("{bytes} bytes")), "{why}");
         assert!(sent.resource::<CellState>().is_none(), "refused");
-        let mut own = world(2);
+        assert!(budget.used() < 1 << 20, "the refused texts were released");
+        let mut own = cell_world(2);
         own.load_whole((1..).zip(text.lines()), true)
             .expect("loaded");
-        assert_eq!(own.resource::<CellState>(), Some(&cells));
+        assert!(own.resource::<CellState>() == Some(&cells));
     }
 
     /// Loading `CellState` from another run pre-charges `GROWTH` while parsing JSON and releases
     /// the transient slack down to the retained bytes once `load_sent` completes.
     #[test]
     fn cell_state_releases_transient_growth_slack_after_loading() {
-        let world = |seed| {
-            let mut world = World::seeded(seed);
-            world.register_saved::<CellState>().expect("saved");
-            world
-        };
-        let mut saved = world(11);
-        let mut cells = CellState::default();
-        let kept = Kept {
-            texts: vec![KeptText::new(&"x".repeat(256 << 10))],
-        };
-        cells.kept.insert(Cell(IVec3::ZERO), kept);
-        saved.insert_resource(cells.clone());
-        let mut text = String::new();
-        saved.save_whole(&mut text).expect("saved");
-
-        let mut sent = world(12);
-        let budget = crate::ecs::Budget::new(10 << 20);
-        sent.load_whole_within((1..).zip(text.lines()), true, &budget)
+        let (cells, text) = saved_cells(256 << 10);
+        let mut sent = cell_world(2);
+        let budget = Budget::new(10 << 20);
+        let changes = sent
+            .load_whole_within((1..).zip(text.lines()), true, &budget)
             .expect("loaded within 10 MiB");
-        assert_eq!(sent.resource::<CellState>(), Some(&cells));
+        assert!(changes.is_empty(), "{changes:?}");
+        assert!(sent.resource::<CellState>() == Some(&cells));
         assert!(
-            budget.used() < 1 << 20,
-            "retained charge {} bytes did not release transient parse slack",
+            (256 << 10..1 << 20).contains(&budget.used()),
+            "retained charge {} bytes",
             budget.used()
         );
     }

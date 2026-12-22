@@ -842,13 +842,23 @@ mod tests {
         host
     }
 
-    /// The length of field `s` of `component` on each of `counters`, 0 without one.
-    fn lengths(world: &World, component: &str, counters: &[Entity]) -> Vec<usize> {
-        let length = |&counter: &Entity| match world.get_field(counter, component, "s") {
-            Ok(Value::String(text)) => text.len(),
-            _ => 0,
-        };
-        counters.iter().map(length).collect()
+    /// Which counters took the whole string. Even a rejected write follows the tick increment.
+    fn grown(world: &World, counters: &[Entity], ticks: f64) -> Vec<Entity> {
+        let mut filled = Vec::new();
+        let full = "x".repeat(1 << 20);
+        for &counter in counters {
+            let tick = world.get_field(counter, "Grow", "ticks").expect("a rider");
+            assert_eq!(tick, Value::F64(ticks));
+            let Value::String(text) = world.get_field(counter, "Grow", "s").expect("a string")
+            else {
+                panic!("Grow.s must hold text")
+            };
+            if !text.is_empty() {
+                assert!(text == full, "a partial or incorrect string on {counter:?}");
+                filled.push(counter);
+            }
+        }
+        filled
     }
 
     /// A mod's rider takes its default only while the world has room for it, counted before the
@@ -860,40 +870,27 @@ mod tests {
         let (mut world, mut host, counters) = loaded(Some(&["read:Counter"]), BIG, 64);
         host.shared.room.limit(8 << 20);
         host.run(&mut world);
-        let held = lengths(&world, "Big", &counters);
-        let riding = held.iter().filter(|&&length| length > 0).count();
-        assert!(riding > 0 && riding < 64, "{riding} of 64");
-        assert!(held.iter().sum::<usize>() <= 8 << 20);
-        for (&counter, &length) in counters.iter().zip(&held) {
-            let ticks = world.get_field(counter, "Big", "ticks").ok();
-            let expected = (length > 0).then_some(Value::F64(1.0));
-            assert_eq!(ticks, expected, "the run goes on for those it rides on");
+        // The declared default occupies two copies. Five more fit alongside the world's rows.
+        let big = world.component_named("Big").expect("declared");
+        let riders: Vec<_> = counters
+            .into_iter()
+            .filter(|&e| world.has(e, big))
+            .collect();
+        assert_eq!(riders.len(), 5);
+        let default = Value::String("x".repeat(1 << 20));
+        for &rider in &riders {
+            let ticks = world.get_field(rider, "Big", "ticks").expect("a rider");
+            assert_eq!(ticks, Value::F64(1.0));
+            assert!(world.get_field(rider, "Big", "s").expect("a string") == default);
         }
         let codes: Vec<String> = logged.codes.try_iter().collect();
         assert_eq!(codes, ["script.error"]);
-        let rider = counters[0];
+        let rider = riders[0];
         let text = "local rider = ...\n\
                     rider[gg.component(\"Big\").s] = string.rep(\"y\", 2097152)";
         let ran = called::<()>(&mut host, &mut world, text, handle(rider.to_bits()));
         assert_eq!(code_of(&ran), Some("script.world_full"));
-    }
-
-    /// A mod's strings set on many entities stop where the world is full. Later runs measure the
-    /// world again, and add only where it has room.
-    #[test]
-    fn a_mod_s_strings_stop_where_the_world_is_full() {
-        let logged = crate::testing::logged();
-        let (mut world, mut host, counters) = loaded(Some(&["read:Counter"]), GROW, 16);
-        host.shared.room.limit(8 << 20);
-        host.run(&mut world);
-        let held = lengths(&world, "Grow", &counters);
-        let full = held.iter().filter(|&&length| length > 0).count();
-        assert!(full > 0 && full < 16, "{held:?}");
-        assert!(held.iter().sum::<usize>() <= 8 << 20);
-        let codes: Vec<String> = logged.codes.try_iter().collect();
-        assert_eq!(codes, ["script.error"]);
-        host.run(&mut world);
-        assert_eq!(lengths(&world, "Grow", &counters), held);
+        assert!(world.get_field(rider, "Big", "s").expect("unchanged") == default);
     }
 
     /// A game's own scripts add to the world without bound, like Rust code, while a mod's are held
@@ -903,7 +900,7 @@ mod tests {
         let (mut world, mut host, counters) = loaded(None, GROW, 16);
         host.shared.room.limit(8 << 20);
         host.run(&mut world);
-        assert_eq!(lengths(&world, "Grow", &counters), vec![1 << 20; 16]);
+        assert_eq!(grown(&world, &counters, 1.0), counters);
         let (_, modded, _) = loaded(Some(&["read:Counter"]), GROW, 0);
         assert_eq!(
             modded.shared.room.most(),
@@ -924,34 +921,27 @@ mod tests {
         second.run(&mut other);
         let garbage = "local t = {}\nfor i = 1, 10000 do t[i] = { i } end";
         called::<()>(&mut second, &mut other, garbage, ()).expect("garbage");
-        for host in [&mut first, &mut second] {
-            host.shared.room.limit(8 << 20);
-        }
-        first.run(&mut world);
-        second.run(&mut copy);
-        let held = lengths(&world, "Grow", &counters);
-        let full = held.iter().filter(|&&length| length > 0).count();
-        assert!(full > 0 && full < 16, "{held:?}");
-        assert_eq!(lengths(&copy, "Grow", &counters), held);
-        assert!(world.difference(&copy).is_none());
-        // More room, twice: `first` keeps what it measured of `world`, so it walks again only the
-        // rows the run before wrote, while `second` measures another world between, so it walks
-        // `copy` afresh.
-        let mut full = full;
-        for room in [(8 << 20) + (5 << 19), (8 << 20) + (5 << 20)] {
+        // The rows need a fraction of a MiB. Keep the same limit twice, then make room twice.
+        // The first host keeps its measure. The second measures a different world between runs.
+        let logged = crate::testing::logged();
+        let limits = [(8 << 20, 7), (8 << 20, 7), (21 << 19, 10), (13 << 20, 12)];
+        let mut previous = Vec::new();
+        for (step, (room, expected)) in limits.into_iter().enumerate() {
             other.measure(&mut second.shared.room.kept.borrow().borrow_mut());
             for host in [&mut first, &mut second] {
                 host.shared.room.limit(room);
             }
             first.run(&mut world);
             second.run(&mut copy);
-            let held = lengths(&world, "Grow", &counters);
-            let fuller = held.iter().filter(|&&length| length > 0).count();
-            assert!(fuller > full && fuller < 16, "{held:?}");
-            assert_eq!(lengths(&copy, "Grow", &counters), held);
-            assert!(world.difference(&copy).is_none());
-            full = fuller;
+            let held = grown(&world, &counters, (step + 1) as f64);
+            assert_eq!(held.len(), expected, "limit of {room} bytes");
+            assert!(previous.iter().all(|counter| held.contains(counter)));
+            assert_eq!(grown(&copy, &counters, (step + 1) as f64), held);
+            assert!(world.difference(&copy).is_none(), "step {step}");
+            previous = held;
         }
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert_eq!(codes, ["script.error"; 2], "one warning per script");
     }
 
     /// A run's measure walks only the rows changed since the run before, and reads a string's
@@ -973,10 +963,15 @@ mod tests {
                     local R = gg.component(\"R\")\n\
                     c[R.n] = tick\n\
                     c[R.s] = c[R.s] .. \"y\"";
+        let written = Value::String("x".repeat(65536) + "y");
         let mut walked = 0;
         for (tick, &counter) in counters.iter().enumerate().take(4) {
             let args = (handle(counter.to_bits()), tick);
             called::<()>(&mut host, &mut world, each, args).expect("added");
+            let text = world.get_field(counter, "R", "s").expect("written");
+            assert!(text == written, "string after run {tick}");
+            let number = world.get_field(counter, "R", "n").expect("written");
+            assert_eq!(number, Value::F64(tick as f64));
             let now = host.shared.room.walked();
             // The first walks again the rows the fill wrote.
             if tick > 0 {

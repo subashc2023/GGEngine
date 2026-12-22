@@ -3902,52 +3902,40 @@ mod tests {
         world
     }
 
-    /// Panics unless `saved` loads from its bytes ([`World::save_packed`]) as from its text, into
-    /// worlds `into` makes: the same changes, slots, tables, rows, values and hash.
-    fn packed_alike(saved: &World, into: impl Fn() -> World, opaque: bool) {
+    /// Returns the load from text after comparing it with bytes and both bounded loads.
+    fn packed_alike(saved: &World, into: impl Fn() -> World, opaque: bool) -> (World, Changes) {
         let mut text = String::new();
         saved.save_whole(&mut text).expect("saved");
         let mut bytes = Vec::new();
         saved.save_packed(&mut bytes, None, false).expect("saved");
         let mut from_text = into();
         let text_changes = from_text.load_whole(lines(&text), opaque).expect("loaded");
-        let mut from_bytes = into();
-        let changes = from_bytes.load_packed(&bytes, opaque).expect("loaded");
-        let notes = |changes: &Changes| -> Vec<(String, u64)> {
-            let notes = changes.iter();
-            notes
-                .map(|(change, count)| (change.to_owned(), count))
-                .collect()
-        };
-        assert_eq!(notes(&changes), notes(&text_changes));
-        assert_eq!(changes.redrawn(), text_changes.redrawn());
-        let [from_text_text, from_bytes_text] = [&from_text, &from_bytes].map(|world| {
+        let notes = noted(&text_changes);
+        let mut expected = String::new();
+        from_text.save_whole(&mut expected).expect("saved");
+        let check = |world: &World, changes: Changes| {
+            assert_eq!(noted(&changes), notes);
+            assert_eq!(changes.redrawn(), text_changes.redrawn());
             let mut text = String::new();
             world.save_whole(&mut text).expect("saved");
-            text
-        });
-        assert_eq!(from_bytes_text, from_text_text);
-        assert_eq!(from_bytes.meta, from_text.meta, "the slots");
-        assert_eq!(from_bytes.free, from_text.free, "the free slots");
-        assert_eq!(from_bytes.hash(), from_text.hash());
+            assert_eq!(text, expected);
+            assert_eq!(world.meta, from_text.meta, "the slots");
+            assert_eq!(world.free, from_text.free, "the free slots");
+            assert_eq!(world.hash(), from_text.hash());
+        };
+        let mut from_bytes = into();
+        let changes = from_bytes.load_packed(&bytes, opaque).expect("loaded");
+        check(&from_bytes, changes);
         assert_eq!(from_bytes.hash_afresh(None), from_text.hash());
         check_ids(&from_bytes);
         check_links(&from_bytes);
-        // Within a world from another run's budget, each loads as unbounded.
-        let mut within = [into(), into()];
-        let budgets = [Budget::another_run(), Budget::another_run()];
-        let within_changes = [
-            within[0].load_whole_within(lines(&text), opaque, &budgets[0]),
-            within[1].load_packed_within(&bytes, opaque, &budgets[1]),
-        ]
-        .map(|changes| notes(&changes.expect("loaded within")));
-        assert_eq!(within_changes, [notes(&text_changes), notes(&text_changes)]);
-        for world in &within {
-            let mut text = String::new();
-            world.save_whole(&mut text).expect("saved");
-            assert_eq!(text, from_text_text);
-            assert_eq!(world.hash(), from_text.hash());
-        }
+        let mut within = into();
+        let changes = within.load_whole_within(lines(&text), opaque, &Budget::another_run());
+        check(&within, changes.expect("text within budget"));
+        let mut within = into();
+        let changes = within.load_packed_within(&bytes, opaque, &Budget::another_run());
+        check(&within, changes.expect("bytes within budget"));
+        (from_text, text_changes)
     }
 
     #[derive(Clone, Debug, PartialEq)]
@@ -3984,9 +3972,8 @@ mod tests {
         x.world.spawn(Transform::IDENTITY);
         x.world.register_saved::<Count>().expect("saved");
         x.world.insert_resource(Count(3));
-        let mut text = String::new();
-        x.world.save_whole(&mut text).expect("saved");
-        packed_alike(
+        // The file replaces a resource of its type. Other layer resources stay.
+        let (mut loaded, changes) = packed_alike(
             &x.world,
             || {
                 let mut world = fixture_types(99, &x.world);
@@ -3996,12 +3983,6 @@ mod tests {
             },
             true,
         );
-        let mut loaded = fixture_types(99, &x.world);
-        // Resources as layers make them. The file's resource replaces the world's of its type, and
-        // others stay.
-        loaded.insert_resource(Count(0));
-        loaded.insert_resource("loaded");
-        let changes = loaded.load_whole(lines(&text), true).expect("loaded");
         assert!(changes.is_empty(), "{changes:?}");
         assert_eq!(loaded.resource::<&str>(), Some(&"loaded"));
         for world in [&x.world, &loaded] {
@@ -4027,70 +4008,73 @@ mod tests {
         assert!(same_snapshots(&snapshot(&loaded), &snapshot(&x.world)));
         assert_eq!(loaded.resource::<Count>(), Some(&Count(3)));
         assert_ne!(loaded.serial, x.world.serial, "another world");
-        for world in [&mut x.world, &mut loaded] {
-            world.spawn((Transform::IDENTITY, Sprite::default()));
-        }
+        let spawn = |world: &mut World| world.spawn((Transform::IDENTITY, Sprite::default()));
+        assert_eq!(spawn(&mut loaded), spawn(&mut x.world), "a spawn after");
         assert_eq!(loaded.hash(), x.world.hash(), "a spawn after");
         assert_eq!(loaded.entity_ids, x.world.entity_ids, "a spawn after");
     }
 
-    /// Slots a log keeps vacant for undo are freed, because no log in the loaded world gives them
-    /// back.
+    /// A normal load frees slots the undo log kept. A client keeps them until renewal so its
+    /// spawns take the same handles and IDs as the server's.
     #[test]
-    fn the_slots_a_log_kept_are_freed() {
+    fn slots_kept_for_undo_are_freed_on_load_or_when_the_client_renews() {
         let mut x = fixture();
         x.world.despawn(x.g).expect("alive");
         let mut log = Log::default();
         let delete = Operation::Delete { entity: x.id(x.b) };
         log.apply(&mut x.world, delete).expect("deleted");
-        let kept = vacated(&x.world);
-        assert!(kept > 0, "the delete keeps slots");
-        let mut text = String::new();
-        x.world.save_whole(&mut text).expect("saved");
-        packed_alike(&x.world, || fixture_types(1, &x.world), true);
-        let mut loaded = fixture_types(1, &x.world);
-        loaded.load_whole(lines(&text), true).expect("loaded");
+        assert_eq!(vacated(&x.world), 2, "b and its child e");
+        let (mut loaded, _) = packed_alike(&x.world, || fixture_types(1, &x.world), true);
         assert_eq!(vacated(&loaded), 0);
-        assert_eq!(loaded.free.len(), x.world.free.len() + kept);
+        assert_eq!(loaded.free.len(), x.world.free.len() + 2);
         assert_eq!(loaded.hash(), x.world.hash());
+        let reuse = |world: &mut World, old: Entity| {
+            let new = world.spawn(Transform::IDENTITY);
+            assert_eq!(new.slot(), old.slot());
+            assert_eq!(world.id(old), None, "the old handle stays dead");
+        };
+        for old in [x.e, x.b, x.g] {
+            reuse(&mut loaded, old);
+        }
         check_ids(&loaded);
-    }
 
-    /// [`World::load_whole_keeping_vacant_within`] leaves log-vacant slots out of the free list so
-    /// subsequent spawns take the same slots and hashes as the source world.
-    #[test]
-    fn keeping_vacant_slots_preserves_the_free_list_for_spawns() {
-        let mut x = fixture();
-        x.world.despawn(x.g).expect("alive");
-        let mut log = Log::default();
-        let delete = Operation::Delete { entity: x.id(x.b) };
-        log.apply(&mut x.world, delete).expect("deleted");
-        let kept = vacated(&x.world);
-        assert!(kept > 0, "the delete keeps slots");
         let mut text = String::new();
         x.world.save_whole(&mut text).expect("saved");
-
-        let mut loaded = fixture_types(1, &x.world);
-        loaded
+        let mut bytes = Vec::new();
+        x.world.save_packed(&mut bytes, None, false).expect("saved");
+        let mut state = fixture_types(1, &x.world);
+        state
             .load_whole_keeping_vacant_within(lines(&text), true, &Budget::default())
             .expect("loaded");
-        assert_eq!(vacated(&loaded), kept);
-        assert_eq!(loaded.free, x.world.free);
-        assert_eq!(loaded.hash(), x.world.hash());
-
-        // Spawning more entities than the free list holds takes identical slots in both worlds.
-        for _ in 0..x.world.free.len() + kept + 2 {
-            let a = x.world.spawn((Transform::IDENTITY, Sprite::default()));
-            let b = loaded.spawn((Transform::IDENTITY, Sprite::default()));
-            assert_eq!(a, b);
+        let mut joined = fixture_types(1, &x.world);
+        joined
+            .load_packed_keeping_vacant_within(&bytes, true, &Budget::another_run())
+            .expect("loaded");
+        for client in [&state, &joined] {
+            assert_eq!(vacated(client), 2);
+            assert_eq!(client.free, x.world.free);
+            assert_eq!(client.hash(), x.world.hash());
         }
-        assert_eq!(loaded.hash(), x.world.hash());
-        // `loaded` keeps vacant slots out of `free` without an undo log (`kept` is empty),
-        // and `renew()` releases those vacant slots back to `free`.
-        assert_eq!(vacated(&loaded), kept);
-        crate::WorldInternal::renew(&mut loaded);
-        assert_eq!(vacated(&loaded), 0);
-        check_ids(&loaded);
+
+        // Both clients predict the same slots even after the free list runs out.
+        for _ in 0..x.world.free.len() + 4 {
+            let a = x.world.spawn((Transform::IDENTITY, Sprite::default()));
+            for client in [&mut state, &mut joined] {
+                let b = client.spawn((Transform::IDENTITY, Sprite::default()));
+                assert_eq!(a, b);
+                assert_eq!(x.world.id(a), client.id(b));
+            }
+        }
+        for mut client in [state, joined] {
+            assert_eq!(client.hash(), x.world.hash());
+            assert_eq!(vacated(&client), 2);
+            crate::WorldInternal::renew(&mut client);
+            assert_eq!(vacated(&client), 0);
+            for old in [x.e, x.b] {
+                reuse(&mut client, old);
+            }
+            check_ids(&client);
+        }
     }
 
     /// A component as saved; [`After`] replaces it.
@@ -4173,15 +4157,13 @@ mod tests {
             Transform::IDENTITY,
             before(OldMode::Gone(3), vec![Vec2::ONE]),
         ));
-        let mut text = String::new();
-        saved.save_whole(&mut text).expect("saved");
         let changed = || {
             let mut world = World::seeded(4);
             world.register::<After>().expect("registered");
             world.register::<Transform>().expect("registered");
             world
         };
-        packed_alike(&saved, changed, true);
+        let (loaded, changes) = packed_alike(&saved, changed, true);
         let unchanged = || {
             let mut world = World::seeded(4);
             world.register::<Before>().expect("registered");
@@ -4189,16 +4171,6 @@ mod tests {
             world
         };
         packed_alike(&saved, unchanged, true);
-        let without = || {
-            let mut world = World::seeded(5);
-            world.register::<Transform>().expect("registered");
-            world
-        };
-        packed_alike(&saved, without, true);
-        let mut loaded = World::seeded(4);
-        loaded.register::<After>().expect("registered");
-        loaded.register::<Transform>().expect("registered");
-        let changes = loaded.load_whole(lines(&text), true).expect("loaded");
         let after = |mode| After {
             b: 7,
             a: 1.5,
@@ -4212,9 +4184,6 @@ mod tests {
         };
         assert_eq!(loaded.get::<After>(kept), Some(&after(NewMode::Idle)));
         assert_eq!(loaded.get::<After>(gone), Some(&after(NewMode::Idle)));
-        let changes: Vec<(String, u64)> = (changes.iter())
-            .map(|(change, count)| (change.to_owned(), count))
-            .collect();
         let want = [
             ("`Shape.a`: its `F32` taken as an `F64`", 2),
             (
@@ -4248,20 +4217,23 @@ mod tests {
                 2,
             ),
         ];
-        let want: Vec<(String, u64)> = (want.iter())
-            .map(|&(change, count)| (change.to_owned(), count))
-            .collect();
-        assert_eq!(changes, want);
+        assert_eq!(changes.iter().collect::<Vec<_>>(), want);
         // A world without the type.
-        let mut without = World::seeded(5);
-        without.register::<Transform>().expect("registered");
-        let changes = without.load_whole(lines(&text), true).expect("loaded");
+        let without = || {
+            let mut world = World::seeded(5);
+            world.register::<Transform>().expect("registered");
+            world
+        };
+        let (without, changes) = packed_alike(&saved, without, true);
         let left_out: Vec<_> = changes.iter().collect();
         assert_eq!(
             left_out,
             [("`Shape`: left out, since no type has its name", 2)]
         );
-        assert_eq!(without.get::<Transform>(kept), Some(&Transform::IDENTITY));
+        for entity in [kept, gone] {
+            assert_eq!(without.get::<Transform>(entity), Some(&Transform::IDENTITY));
+            assert_eq!(without.id(entity), saved.id(entity));
+        }
         check_ids(&without);
     }
 
@@ -4299,17 +4271,13 @@ mod tests {
             new: 9,
         };
         let entity = saved.spawn((Transform::IDENTITY, unrenamed));
-        let mut text = String::new();
-        saved.save_whole(&mut text).expect("saved");
         let renamed = || {
             let mut world = World::seeded(4);
             world.register::<Renamed>().expect("registered");
             world.register::<Transform>().expect("registered");
             world
         };
-        packed_alike(&saved, renamed, true);
-        let mut loaded = renamed();
-        let changes = loaded.load_whole(lines(&text), true).expect("loaded");
+        let (loaded, changes) = packed_alike(&saved, renamed, true);
         let renamed = Renamed {
             speed: 2.5,
             keep: 7,
@@ -4392,7 +4360,7 @@ mod tests {
     fn a_column_s_structs_match_their_fields_once() {
         const ROWS: u32 = 10_000;
         let saved = wide_or_narrow(ROWS, true);
-        packed_alike(&saved, widened, true);
+        let (loaded, changes) = packed_alike(&saved, widened, true);
         let added = ["a", "b", "c", "d", "e", "f", "g", "h"]
             .map(|field| format!("`Wide.{field}`: added, at its default"));
         let dropped = ["s", "t", "u", "v", "w", "x", "y", "z"].map(|field| {
@@ -4403,10 +4371,6 @@ mod tests {
             .map(|note| (note, u64::from(ROWS)))
             .collect();
         want.sort();
-        let mut text = String::new();
-        saved.save_whole(&mut text).expect("saved");
-        let mut loaded = widened();
-        let changes = loaded.load_whole(lines(&text), true).expect("loaded");
         assert_eq!(noted(&changes), want);
         assert_eq!(changes.formatted, 16, "from text");
         let mut bytes = Vec::new();
@@ -4521,8 +4485,6 @@ mod tests {
     fn what_is_opaque_comes_back_only_where_the_assets_are_the_same() {
         let mut saved = World::seeded(6);
         let entity = saved.spawn((Transform::IDENTITY, Kept(42), Sealed(7)));
-        let mut text = String::new();
-        saved.save_whole(&mut text).expect("saved");
         let registered = || {
             let mut world = World::seeded(7);
             world.register::<Transform>().expect("registered");
@@ -4530,10 +4492,7 @@ mod tests {
             world.register::<Sealed>().expect("registered");
             world
         };
-        packed_alike(&saved, registered, true);
-        packed_alike(&saved, registered, false);
-        let mut same = registered();
-        let changes = same.load_whole(lines(&text), true).expect("loaded");
+        let (same, changes) = packed_alike(&saved, registered, true);
         assert_eq!(same.get::<Kept>(entity), Some(&Kept(42)));
         assert_eq!(same.get::<Sealed>(entity), None);
         let left_out: Vec<_> = changes.iter().collect();
@@ -4544,9 +4503,9 @@ mod tests {
                 1
             )]
         );
-        let mut other = registered();
-        let changes = other.load_whole(lines(&text), false).expect("loaded");
+        let (other, changes) = packed_alike(&saved, registered, false);
         assert_eq!(other.get::<Kept>(entity), None);
+        assert_eq!(other.get::<Sealed>(entity), None);
         assert_eq!(other.get::<Transform>(entity), Some(&Transform::IDENTITY));
         assert!(
             changes
@@ -4587,81 +4546,32 @@ mod tests {
         other_version[0] = 0;
         let mut longer = bytes.clone();
         longer.push(0);
-        for (bytes, code) in [
-            (&bytes[..bytes.len() - 1], "snapshot.syntax"),
-            (&bytes[..bytes.len() / 2], "snapshot.syntax"),
-            (&other_version[..], "snapshot.syntax"),
-            (&longer[..], "snapshot.syntax"),
-            (&[][..], "snapshot.syntax"),
-        ] {
-            let mut world = fixture_types(3, &x.world);
-            let serial = world.serial;
-            let error = world.load_packed(bytes, true).expect_err("refused");
-            assert_eq!(error.code(), code, "{error}");
-            assert_eq!(world.serial, serial, "unchanged");
-        }
         let mut world = fixture_types(3, &x.world);
+        world.spawn(Transform::IDENTITY);
+        world.insert_resource(Count(7));
+        let before = held(&world);
+        for bytes in [
+            &bytes[..bytes.len() - 1],
+            &bytes[..bytes.len() / 2],
+            &other_version,
+            &longer,
+            &[],
+        ] {
+            let error = world.load_packed(bytes, true).expect_err("refused");
+            assert_eq!(error.code(), "snapshot.syntax", "{error}");
+            assert_eq!(held(&world), before, "unchanged");
+        }
         world.load_packed(&bytes, true).expect("loaded");
         assert_eq!(world.hash(), x.world.hash());
+        assert_eq!(world.resource::<Count>(), Some(&Count(7)));
     }
 
-    /// Bytes whose counts of empty values would build far more than they hold are refused past the
-    /// budget, changing nothing. Unbounded, as the run's own files load, they load.
-    ///
-    /// A table names `Transform`, typed as lists of lists of an empty struct. Its row's 31 bytes
-    /// count ten lists of 65,536: 655,360 values.
-    #[test]
-    fn bytes_that_build_past_the_budget_are_refused() {
+    /// Each row's 31 bytes count ten lists of 65,536 empty structs, about 30 MiB of trees.
+    /// A bounded load refuses the file unchanged. An unbounded load notes each wrong type.
+    fn rows_over_budget(rows: u8, chunk_size: &[u8], most: u64) -> (usize, Error) {
         let mut bytes = vec![1];
         bytes.extend_from_slice(&1u64.to_le_bytes());
-        // One slot; no generations, free slots or vacant ones.
-        bytes.extend_from_slice(&[1, 0, 0, 0]);
-        // A schema of one type: `Empty`, a struct of no fields.
-        bytes.extend_from_slice(&[1, 5]);
-        bytes.extend_from_slice(b"Empty");
-        bytes.extend_from_slice(&[0, 0]);
-        // One table of one type, `Transform`, typed `List(List(Named(0)))`, and one row: slot 0.
-        bytes.extend_from_slice(&[1, 1, 9]);
-        bytes.extend_from_slice(b"Transform");
-        bytes.extend_from_slice(&[16, 16, 18, 0, 1, 0]);
-        bytes.extend_from_slice(&1u64.to_le_bytes());
-        // One chunk of 31 bytes.
-        bytes.extend_from_slice(&[1, 31, 10]);
-        for _ in 0..10 {
-            bytes.extend_from_slice(&[0x80, 0x80, 0x04]);
-        }
-        // No opaque state, children or resources.
-        bytes.extend_from_slice(&[0, 0, 0]);
-        let mut world = World::seeded(3);
-        world.register::<Transform>().expect("registered");
-        let before = held(&world);
-        let budget = Budget::new(1 << 20);
-        let error = (world.load_packed_within(&bytes, true, &budget)).expect_err("refused");
-        assert_eq!(error.code(), "snapshot.too_large", "{error}");
-        assert!(error.to_string().starts_with("byte "), "{error}");
-        assert!(held(&world) == before, "unchanged");
-        let changes = world.load_packed(&bytes, true).expect("loaded");
-        let notes: Vec<_> = changes.iter().collect();
-        assert!(
-            notes
-                .iter()
-                .all(|(note, _)| note.starts_with("`Transform`")),
-            "{notes:?}"
-        );
-    }
-
-    /// Bytes whose rows each rebuild large trees, row after row, are refused once what the load
-    /// builds and drops on the way passes its bound, changing nothing. Each row alone fits the
-    /// budget.
-    ///
-    /// A table names `Transform`, typed as lists of lists of an empty struct, so its rows load one
-    /// at a time. Each row's 31 bytes count ten lists of 65,536: 30 MiB of trees.
-    #[test]
-    fn bytes_that_rebuild_trees_row_after_row_are_refused() {
-        let rows = 8u8;
-        let mut bytes = vec![1];
-        bytes.extend_from_slice(&1u64.to_le_bytes());
-        // Eight slots; no generations, free slots or vacant ones.
+        // One slot per row, no generations, free slots or vacant ones.
         bytes.extend_from_slice(&[rows, 0, 0, 0]);
         // A schema of one type: `Empty`, a struct of no fields.
         bytes.extend_from_slice(&[1, 5]);
@@ -4676,8 +4586,9 @@ mod tests {
         for id in 1..=u64::from(rows) {
             bytes.extend_from_slice(&id.to_le_bytes());
         }
-        // One chunk of 248 bytes, 31 a row.
-        bytes.extend_from_slice(&[1, 248, 1]);
+        // One chunk, with its byte count as a varint.
+        bytes.push(1);
+        bytes.extend_from_slice(chunk_size);
         let chunk = bytes.len();
         let row: Vec<u8> = std::iter::once(10)
             .chain([0x80, 0x80, 0x04].repeat(10))
@@ -4688,18 +4599,37 @@ mod tests {
         let mut world = World::seeded(3);
         world.register::<Transform>().expect("registered");
         let before = held(&world);
-        let budget = Budget::new(64 << 20);
+        let budget = Budget::new(most);
         let error = (world.load_packed_within(&bytes, true, &budget)).expect_err("refused");
         assert_eq!(error.code(), "snapshot.too_large", "{error}");
+        assert_eq!(held(&world), before, "unchanged");
+        let changes = world.load_packed(&bytes, true).expect("loaded");
+        let notes: Vec<_> = changes.iter().collect();
+        let [(note, count)] = notes.as_slice() else {
+            panic!("expected one change, got {notes:?}");
+        };
+        assert!(note.starts_with("`Transform`"), "{note}");
+        assert_eq!(*count, u64::from(rows));
+        assert_eq!(world.slots(), usize::from(rows));
+        check_ids(&world);
+        (chunk, error)
+    }
+
+    /// One expanded row exceeds the budget.
+    #[test]
+    fn bytes_that_build_past_the_budget_are_refused() {
+        let (_, error) = rows_over_budget(1, &[31], 1 << 20);
+        assert!(error.to_string().starts_with("byte "), "{error}");
+    }
+
+    /// Each row fits alone. The columns' pass builds the first row, then reading rows one at a
+    /// time passes the bound on what the load builds and drops at the second.
+    #[test]
+    fn bytes_that_rebuild_trees_row_after_row_are_refused() {
+        let (chunk, error) = rows_over_budget(8, &[248, 1], 64 << 20);
         assert!(error.to_string().contains("builds and drops"), "{error}");
-        // The columns' pass builds the first row, and the rows read one at a time pass the bound at
-        // the second.
         let place = format!("byte {}: ", chunk + 31);
         assert!(error.to_string().starts_with(&place), "{error}");
-        assert!(held(&world) == before, "unchanged");
-        let changes = world.load_packed(&bytes, true).expect("loaded");
-        let left_out: u64 = changes.iter().map(|(_, count)| count).sum();
-        assert_eq!(left_out, u64::from(rows), "{changes:?}");
     }
 
     /// A row whose values would build far more than its text is refused past the budget before
@@ -5234,6 +5164,11 @@ mod tests {
         // The child made its own parent, with its line and its row agreeing.
         let looped = (text.replace(&entity(parent), &entity(child)))
             .replace(children, &format!("children {} {}", id(child), id(child)));
+        let mut world = World::seeded(9);
+        world.spawn(Transform::IDENTITY);
+        world.register_saved::<Count>().expect("saved");
+        world.insert_resource(Count(7));
+        let before = held(&world);
         for (text, code) in [
             (text.replace("slots 2", "slots 1"), "snapshot.bad"),
             // More slots than it names, as many as an index takes, are refused before they're
@@ -5252,17 +5187,16 @@ mod tests {
             (looped.clone(), "snapshot.bad"),
             (text.replace("stream", "streem"), "snapshot.syntax"),
         ] {
-            let mut world = World::seeded(9);
-            world.register::<Transform>().expect("registered");
-            let serial = world.serial;
             let error = world.load_whole(lines(&text), true).expect_err(&text);
             assert_eq!(error.code(), code, "{error}");
-            assert_eq!(world.serial, serial, "unchanged");
+            assert_eq!(held(&world), before, "unchanged");
+            if text == looped {
+                assert!(error.to_string().contains("its own ancestors"), "{error}");
+            }
         }
-        let mut world = World::seeded(9);
-        world.register::<Transform>().expect("registered");
-        let error = world.load_whole(lines(&looped), true).expect_err("a loop");
-        assert!(error.to_string().contains("its own ancestors"), "{error}");
+        world.load_whole(lines(&text), true).expect("loaded");
+        assert_eq!(world.hash(), saved.hash());
+        assert_eq!(world.resource::<Count>(), Some(&Count(7)));
     }
 
     #[derive(Clone, crate::Component)]

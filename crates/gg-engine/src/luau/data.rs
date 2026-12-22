@@ -1219,7 +1219,9 @@ mod tests {
         let list = "local list = {}\n\
              for i = 1, 2000 do list[i] = { type = \"thing\", name = \"t\" .. i } end\n";
         let once = format!("{list}data.extend(list)");
-        assert_eq!(staged(&[&once]).map(|data| data.items()).ok(), Some(0));
+        let data = staged(&[&once]).expect("one extension fits");
+        assert_eq!(data.of("thing").count(), 2_000);
+        assert_eq!(data.items(), 0);
         let looped = format!("{list}for i = 1, 64 do data.extend(list) end");
         let (at, error) = staged(&[&looped]).expect_err("past the budget");
         let message = error.to_string();
@@ -1230,66 +1232,51 @@ mod tests {
         );
     }
 
-    /// `gg.data` pays for each value it makes, so a loop reading a big prototype over and over
-    /// fails past its budget, as one that never ends does. Once, it reads.
-    ///
-    /// Where a read cost one interrupt at any size, the loop's 320,000 values loaded.
+    /// A single read returns the whole value. Repeating it 64 times costs the script its budget
+    /// for 320,000 values or 64 MiB of text.
     #[test]
-    fn gg_data_pays_for_each_value_it_makes() {
-        let script = "local values = {}\n\
-             for i = 1, 5000 do values[i] = i end\n\
-             data.extend({ { type = \"thing\", name = \"big\", values = values } })";
-        let data = staged(&[script]).expect("staged");
-        let mut host = Host::new(None).expect("Luau starts");
-        host.limit_budget();
-        *host.shared.data.borrow_mut() = crate::luau::Common::new(data);
-        let mut world = World::default();
-        let reading = |reads: u32| {
-            format!(
-                "local n = 0\n\
-                 for i = 1, {reads} do n += #gg.data(\"thing\", \"big\").values end\n\
-                 return gg.declare(\"Read{reads}\", {{ n = n }})"
-            )
-        };
-        host.load(&mut world, "scripts/once.luau", reading(1))
-            .expect("one read fits");
-        let error = (host.load(&mut world, "scripts/many.luau", reading(64)))
-            .expect_err("64 reads run past the budget");
-        let message = error.to_string();
-        assert!(
-            message.contains("scripts/many.luau:2: the call into the script ran past its budget"),
-            "{message}"
-        );
-    }
-
-    /// `gg.item_name` pays for the name it makes, so a loop reading a long name over and over fails
-    /// past its budget, as one that never ends does. Once, it reads.
-    ///
-    /// Where a read cost one interrupt at any length, the loop's 64 MiB loaded.
-    #[test]
-    fn gg_item_name_pays_for_the_name_it_makes() {
-        let script = "data.extend({ { type = \"item\", name = string.rep(\"i\", 1048576) } })";
-        let data = staged(&[script]).expect("staged");
-        let mut host = Host::new(None).expect("Luau starts");
-        host.limit_budget();
-        *host.shared.data.borrow_mut() = crate::luau::Common::new(data);
-        let mut world = World::default();
-        let reading = |reads: u32| {
-            format!(
-                "local n = 0\n\
-                 for i = 1, {reads} do n += #gg.item_name(0) end\n\
-                 return gg.declare(\"Named{reads}\", {{ n = n }})"
-            )
-        };
-        host.load(&mut world, "scripts/once.luau", reading(1))
-            .expect("one read fits");
-        let error = (host.load(&mut world, "scripts/many.luau", reading(64)))
-            .expect_err("64 reads run past the budget");
-        let message = error.to_string();
-        assert!(
-            message.contains("scripts/many.luau:2: the call into the script ran past its budget"),
-            "{message}"
-        );
+    fn gg_data_and_item_name_charge_for_what_they_return() {
+        let cases = [
+            (
+                "local values = {}\n\
+                 for i = 1, 5000 do values[i] = i end\n\
+                 data.extend({ { type = 'thing', name = 'big', values = values } })",
+                "gg.data('thing', 'big').values",
+                "#v == 5000 and v[1] == 1 and v[5000] == 5000 and not pcall(function() v[1] = 0 end)",
+            ),
+            (
+                "data.extend({ { type = 'item', name = string.rep('i', 1048576) } })",
+                "gg.item_name(0)",
+                "v == string.rep('i', 1048576)",
+            ),
+        ];
+        for (script, read, check) in cases {
+            let data = staged(&[script]).expect("staged");
+            let mut host = Host::new(None).expect("Luau starts");
+            host.limit_budget();
+            *host.shared.data.borrow_mut() = crate::luau::Common::new(data);
+            let mut world = World::default();
+            let reading = |reads: u32| {
+                format!(
+                    "local v\n\
+                     for i = 1, {reads} do v = {read} end\n\
+                     assert({check})\n\
+                     return gg.declare('Read{reads}', {{ n = #v }})"
+                )
+            };
+            host.load(&mut world, "scripts/once.luau", reading(1))
+                .expect(read);
+            let error = host
+                .load(&mut world, "scripts/many.luau", reading(64))
+                .expect_err(read);
+            let message = error.to_string();
+            assert_eq!(error.code(), "script.bad", "{read}: {message}");
+            assert!(
+                message
+                    .contains("scripts/many.luau:2: the call into the script ran past its budget"),
+                "{read}: {message}"
+            );
+        }
     }
 
     /// Prints how long a budget of `data.extend`'s prototypes, and of `gg.data`'s values, lasts

@@ -120,6 +120,13 @@ fn x(world: &World, id: EntityId) -> f64 {
         .x
 }
 
+fn load_transforms(text: &str) -> World {
+    let mut world = World::seeded(5);
+    world.register::<Transform>().expect("registered");
+    world.load_scene(text).expect("loaded");
+    world
+}
+
 fn authors(cx: &Context) -> Vec<String> {
     let logs = cx.scene.authors.logs(cx.world());
     logs.map(|(author, _)| author.to_owned()).collect()
@@ -354,39 +361,25 @@ fn a_scene_file_saved_while_a_copy_plays_applies_to_both_worlds() {
 #[test]
 fn a_clients_edits_while_a_copy_plays_pass_through_to_the_world_as_edited() {
     let dir = Scratch::new("scene-files-through");
-    let (_, ids) = project(&dir.0, 1);
-    let id = ids[0];
-    let mut cx = started(&dir.0);
-    let mut stack = Stack::default();
-    look_now(&mut cx, &mut stack);
-    stack.play(&mut cx, 0);
-    fn edited(cx: &Context) -> &World {
-        &cx.dev.edited.as_ref().expect("a copy plays").world
-    }
+    let (mut cx, mut stack, id) = playing(&dir);
     apply(&mut cx, &mut stack, "gg", vec![set_x(id, 2.0)]);
-    assert_eq!((x(cx.world(), id), x(edited(&cx), id)), (2.0, 2.0));
+    assert_eq!((x(cx.world(), id), x(held(&cx), id)), (2.0, 2.0));
     // As the copy's ticks might.
     let ticks = |operations| Edit::Apply {
         author: "ticks".to_owned(),
         operations,
     };
     cx.apply_edit(ticks(vec![set_x(id, 9.0)])).expect("set");
-    assert_eq!(x(edited(&cx), id), 2.0, "the copy's alone");
+    assert_eq!(x(held(&cx), id), 2.0, "the copy's alone");
     let made = apply(&mut cx, &mut stack, "gg", vec![create()]);
     let [made] = made[..] else {
         panic!("one made: {made:?}");
     };
-    assert!(edited(&cx).entity(made).is_some(), "under the copy's ID");
+    assert!(held(&cx).entity(made).is_some(), "under the copy's ID");
     open_scene::save(&mut cx, None, false).expect("saved");
-    let text = fs::read_to_string(dir.0.join("scenes/main.ron")).expect("read");
-    let mut saved = World::seeded(3);
-    saved.register::<Transform>().expect("registered");
-    saved.load_scene(&text).expect("it loads");
-    assert_eq!(
-        x(&saved, id),
-        2.0,
-        "the world as edited, without the ticks'"
-    );
+    let saved = load_transforms(&fs::read_to_string(dir.0.join("scenes/main.ron")).expect("read"));
+    assert_eq!(saved.query::<Entity>().count(), 2);
+    assert_eq!(x(&saved, id), 2.0, "without the ticks' edits");
     assert!(saved.entity(made).is_some(), "the scene owns what it made");
     let undo = || Edit::Undo {
         author: "gg".to_owned(),
@@ -397,9 +390,9 @@ fn a_clients_edits_while_a_copy_plays_pass_through_to_the_world_as_edited() {
         force: false,
     };
     client(&mut cx, &mut stack, undo());
-    assert!(cx.world().entity(made).is_none() && edited(&cx).entity(made).is_none());
+    assert!(cx.world().entity(made).is_none() && held(&cx).entity(made).is_none());
     client(&mut cx, &mut stack, redo());
-    assert!(cx.world().entity(made).is_some() && edited(&cx).entity(made).is_some());
+    assert!(cx.world().entity(made).is_some() && held(&cx).entity(made).is_some());
     let theirs = EntityId::new(0xc0de).expect("not zero");
     let create = Operation::Create {
         entity: Some(theirs),
@@ -408,15 +401,15 @@ fn a_clients_edits_while_a_copy_plays_pass_through_to_the_world_as_edited() {
     };
     cx.apply_edit(ticks(vec![create])).expect("made");
     apply(&mut cx, &mut stack, "gg", vec![set_x(theirs, 5.0)]);
-    assert!(edited(&cx).entity(theirs).is_none());
+    assert!(held(&cx).entity(theirs).is_none());
     client(&mut cx, &mut stack, undo());
     assert_eq!(x(cx.world(), theirs), 0.0, "undone in the copy");
     assert!(
-        edited(&cx).entity(made).is_some(),
+        held(&cx).entity(made).is_some(),
         "another edit, not undone there"
     );
     client(&mut cx, &mut stack, undo());
-    assert!(cx.world().entity(made).is_none() && edited(&cx).entity(made).is_none());
+    assert!(cx.world().entity(made).is_none() && held(&cx).entity(made).is_none());
     assert_eq!(stack.stop(&mut cx), Some(0));
     assert_eq!(x(cx.world(), id), 2.0);
     assert!(cx.world().entity(made).is_none() && cx.world().entity(theirs).is_none());
@@ -562,15 +555,9 @@ fn an_edit_of_the_copy_alone_stays_out_of_the_world_as_edited() {
     assert_eq!(step(&mut cx, &mut stack, false), (7.0, 2.0));
     assert_eq!(revisions(&cx), (7, 1), "five steps in the copy");
     open_scene::save(&mut cx, None, false).expect("saved");
-    let text = fs::read_to_string(dir.0.join("scenes/main.ron")).expect("read");
-    let mut saved = World::seeded(3);
-    saved.register::<Transform>().expect("registered");
-    saved.load_scene(&text).expect("it loads");
-    assert_eq!(
-        x(&saved, id),
-        2.0,
-        "the world as edited, without the copy's own"
-    );
+    let saved = load_transforms(&fs::read_to_string(dir.0.join("scenes/main.ron")).expect("read"));
+    assert_eq!(x(&saved, id), 2.0, "without the copy's own edits");
+    assert_eq!(both(&cx), (7.0, 2.0), "save leaves both worlds alone");
     // In the place of the undone edit of only the copy.
     apply(&mut cx, &mut stack, "gg", vec![set_x(id, 5.0)]);
     assert_eq!(both(&cx), (5.0, 5.0));
@@ -1068,11 +1055,7 @@ fn an_undo_of_its_files_save_brings_back_what_it_deleted_owned() {
     }
     assert_eq!(owned_ids(&cx), sorted(vec![ids[0], a_id, a1_id]));
     open_scene::save(&mut cx, None, false).expect("saved");
-    let mut loaded = World::seeded(5);
-    loaded.register::<Transform>().expect("registered");
-    loaded
-        .load_scene(&crate::ecs::read_scene(&main).expect("read"))
-        .expect("loaded");
+    let loaded = load_transforms(&crate::ecs::read_scene(&main).expect("read"));
     let [a_at, a1_at] = [a_id, a1_id].map(|id| loaded.entity(id).expect("saved"));
     assert_eq!(loaded.parent(a1_at).expect("alive"), Some(a_at));
     assert!(loaded.entity(game).is_none(), "the game's");
@@ -1134,9 +1117,7 @@ fn a_save_writes_what_the_open_scene_owns_which_the_watch_applies_nothing_of() {
     let d = cx.world().entity(made[0]).expect("alive");
     assert_eq!(text, cx.world().save_entities(&[a, d]).expect("saved"));
     assert_eq!(&*cx.scene.scenes.files[0].text, text);
-    let mut loaded = World::seeded(5);
-    loaded.register::<Transform>().expect("registered");
-    loaded.load_scene(&text).expect("loaded");
+    let loaded = load_transforms(&text);
     assert_eq!(
         (loaded.query::<Entity>().count(), x(&loaded, ids[0])),
         (2, 5.0)
@@ -1308,9 +1289,7 @@ fn a_save_while_a_copy_plays_writes_the_world_as_edited() {
     cx.apply_edit(ticks).expect("set");
     open_scene::save(&mut cx, None, false).expect("saved");
     let text = crate::ecs::read_scene(&dir.0.join("scenes").join("main.ron")).expect("read");
-    let mut loaded = World::seeded(5);
-    loaded.register::<Transform>().expect("registered");
-    loaded.load_scene(&text).expect("loaded");
+    let loaded = load_transforms(&text);
     assert_eq!(x(&loaded, ids[0]), 7.0, "the world as edited's");
     assert_eq!(
         &*cx.scene.scenes.files[0].text, text,
@@ -2019,10 +1998,7 @@ fn world_project(dir: &Path) -> PathBuf {
     );
     save(&scenes.join("main.ron"), &main, 0);
     for cell in [0, 1, 2, 100] {
-        let x = match cell {
-            100 => 1005.0,
-            cell => cell as f32 * 10.0 + 5.0,
-        };
+        let x = cell as f32 * 10.0 + 5.0;
         let text = cells_scene(&[(id_of(cell).get(), x)]);
         save(&scenes.join(format!("cells/{cell}_0_0.ron")), &text, 0);
     }
@@ -2042,6 +2018,18 @@ fn file_ids(path: &Path) -> Vec<u64> {
     let text = crate::ecs::read_scene(path).expect("read");
     let ids = World::scene_ids(&text).expect("a scene");
     ids.into_iter().map(EntityId::get).collect()
+}
+
+fn check_cell(path: &Path, expected: &[(u64, f64)]) {
+    let text = crate::ecs::read_scene(path).expect("read");
+    assert!(!text.contains("Streamed"), "{}", path.display());
+    let loaded = load_transforms(&text);
+    let actual: Vec<_> = World::scene_ids(&text)
+        .expect("a scene")
+        .into_iter()
+        .map(|id| (id.get(), x(&loaded, id)))
+        .collect();
+    assert_eq!(actual, expected, "{}", path.display());
 }
 
 /// A world's save writes each changed cell's file.
@@ -2067,15 +2055,10 @@ fn a_world_s_save_writes_each_cell_s_file_as_its_entities_stand() {
     open_scene::save(&mut cx, None, false).expect("saved");
     assert!(!open_scene::unsaved(&mut cx, 0), "saved");
     let [zero, one, two] = [0, 1, 2].map(|x| id_of(x).get());
-    assert_eq!(file_ids(&cell(0)), [0; 0], "emptied");
-    assert_eq!(file_ids(&cell(1)), [one]);
-    assert_eq!(file_ids(&cell(2)), [zero, two], "moved in");
+    check_cell(&cell(0), &[]);
+    check_cell(&cell(1), &[(one, 16.0)]);
+    check_cell(&cell(2), &[(zero, 25.0), (two, 25.0)]);
     assert_eq!(file_ids(&scenes.join("main.ron")), [0xa0, OWN]);
-    let text = crate::ecs::read_scene(&cell(1)).expect("read");
-    assert!(
-        text.contains("16.0") && !text.contains("Streamed"),
-        "{text}"
-    );
     assert_eq!(
         crate::ecs::read_scene(&cell(100)).expect("read"),
         far,
@@ -2092,10 +2075,10 @@ fn a_world_s_save_writes_each_cell_s_file_as_its_entities_stand() {
     };
     apply(&mut cx, &mut stack, "agent", vec![unstreamed]);
     open_scene::save(&mut cx, None, false).expect("saved");
-    let mut held = vec![one, copy];
-    held.sort_unstable();
-    assert_eq!(file_ids(&cell(1)), held, "the duplicate in its cell's");
-    assert_eq!(file_ids(&cell(2)), [zero]);
+    let mut held = [(one, 16.0), (copy, 16.0)];
+    held.sort_unstable_by_key(|&(id, _)| id);
+    check_cell(&cell(1), &held);
+    check_cell(&cell(2), &[(zero, 25.0)]);
     assert_eq!(file_ids(&scenes.join("main.ron")), [two, 0xa0, OWN]);
     assert!(!open_scene::unsaved(&mut cx, 0));
     // Into cell 3, which has no file: it comes in, and the save makes its file. That file holds
@@ -2105,7 +2088,8 @@ fn a_world_s_save_writes_each_cell_s_file_as_its_entities_stand() {
     cx.stream_stopped();
     assert_eq!(xs(cx.world()), [0, 1, 2, 3]);
     open_scene::save(&mut cx, None, false).expect("saved");
-    assert_eq!(file_ids(&cell(3)), [one]);
+    check_cell(&cell(1), &[(copy, 16.0)]);
+    check_cell(&cell(3), &[(one, 35.0)]);
     assert!(!open_scene::unsaved(&mut cx, 0), "its file's");
     open_scene::save(&mut cx, None, false).expect("saved again");
 }
@@ -2145,7 +2129,7 @@ fn a_world_s_save_writes_a_made_cell_s_file_once_it_changes() {
     assert!(open_scene::unsaved(&mut cx, 0));
     open_scene::save(&mut cx, None, false).expect("saved");
     assert!(!open_scene::unsaved(&mut cx, 0), "saved");
-    assert_eq!(file_ids(&cell(4)), [0x104]);
+    check_cell(&cell(4), &[(0x104, 46.0)]);
     assert!(!cell(3).exists() && !cell(5).exists(), "as made");
     let state = cx.world().resource::<CellState>().expect("streamed");
     let saved = Cell(IVec3::new(4, 0, 0));
@@ -2162,12 +2146,7 @@ fn a_world_s_save_writes_a_made_cell_s_file_once_it_changes() {
     look(&mut cx, 5000.0);
     assert_eq!(xs(cx.world()), [0; 0], "each as it came, or as saved");
     look(&mut cx, 15.0);
-    let at = |cx: &Context| {
-        let world = cx.world();
-        let four = world.entity(four).expect("in");
-        world.get::<Transform>(four).expect("placed").translation.x
-    };
-    assert_eq!(at(&cx), 46.0, "as its file has it");
+    assert_eq!(x(cx.world(), four), 46.0, "as its file has it");
 
     // Into cell 80, made, which hasn't come in.
     apply(&mut cx, &mut stack, "agent", vec![set_x(id_of(0), 805.0)]);
@@ -2177,7 +2156,8 @@ fn a_world_s_save_writes_a_made_cell_s_file_once_it_changes() {
     cx.stream_stopped();
     cx.stream_stopped();
     open_scene::save(&mut cx, None, false).expect("saved once it's in");
-    assert_eq!(file_ids(&cell(80)), [id_of(0).get(), 0x150]);
+    check_cell(&cell(0), &[]);
+    check_cell(&cell(80), &[(id_of(0).get(), 805.0), (0x150, 805.0)]);
 }
 
 /// A world's save is refused, writing nothing, for a cell's file saved since it last applied.
@@ -2210,96 +2190,71 @@ fn a_world_s_save_is_refused_what_would_lose_a_cell_s_file() {
     let refused = open_scene::save(&mut cx, None, false).expect_err("refused");
     assert_eq!(refused.code(), "scene.cell_out", "{refused:#}");
     assert!(open_scene::unsaved(&mut cx, 0));
+    check_cell(&scenes.join("cells/0_0_0.ron"), &[(id_of(0).get(), 5.0)]);
+    check_cell(&one, &[(id_of(1).get(), 15.0)]);
     // One frame notes it coming, the next brings it in.
     cx.stream_stopped();
     cx.stream_stopped();
     assert_eq!(xs(cx.world()), [0, 1, 2, 100], "the root's cell came in");
     open_scene::save(&mut cx, None, false).expect("saved");
-    let held = [id_of(0).get(), id_of(100).get()];
-    assert_eq!(file_ids(&scenes.join("cells/100_0_0.ron")), held);
+    check_cell(&scenes.join("cells/0_0_0.ron"), &[]);
+    check_cell(&one, &[(id_of(1).get(), 16.0)]);
+    check_cell(
+        &scenes.join("cells/100_0_0.ron"),
+        &[(id_of(0).get(), 1004.0), (id_of(100).get(), 1005.0)],
+    );
+    assert!(!open_scene::unsaved(&mut cx, 0));
 }
 
-/// A world's save is refused, writing nothing, while its cells' folder reaches outside the asset
-/// root.
-///
-/// The folder is world state, which a lockstep joiner's edit sets on its host too, or a mod. So a
-/// save never writes cells' files where they would point.
-#[test]
-fn a_world_s_save_is_refused_while_its_cells_folder_reaches_outside_the_root() {
-    let dir = Scratch::new("open-scene-world-outside");
-    let scenes = world_project(&dir.0);
-    // A folder beside the project's, which a save could write cells' files in.
-    let beside = format!("gg-open-scene-world-outside-cells-{}", std::process::id());
-    let outside = Scratch(dir.0.with_file_name(&beside));
-    fs::create_dir_all(&outside.0).expect("a directory");
-    let mut cx = started(&dir.0);
-    let mut stack = Stack::default();
-    stack.attach(&mut cx).expect("loaded");
-    bring_cells_in(&mut cx);
-    let main = crate::ecs::read_scene(&scenes.join("main.ron")).expect("read");
-    let folder = Operation::Set {
-        entity: EntityId::new(0xa0).expect("an ID"),
-        component: "Cells".into(),
-        path: "folder".to_owned(),
-        value: Value::String(format!("../{beside}")),
-    };
-    let operations = vec![set_x(id_of(1), 16.0), folder];
-    apply(&mut cx, &mut stack, "agent", operations);
-    let refused = open_scene::save(&mut cx, None, false).map_err(|error| error.code().as_str());
-    let written: Vec<_> = (fs::read_dir(&outside.0).expect("listed").flatten())
-        .map(|entry| entry.file_name())
-        .collect();
-    assert!(written.is_empty(), "written outside the root: {written:?}");
-    assert_eq!(refused, Err("scene.bad_path"));
-    let now = crate::ecs::read_scene(&scenes.join("main.ron")).expect("read");
-    assert_eq!(now, main, "nothing written");
-}
-
-/// A world's save writes no cell's file in a cells' folder outside the project's scenes folders.
-///
-/// Here the world names `src`, a folder of the project's, as a host's or a server's world may. The
-/// save refuses each cell it would write there (`scene.bad_path`), writing nothing. The scene is
-/// unsaved meanwhile, and lists those cells.
+/// A save writes nothing outside the scenes folders. An invalid folder prevents listing
+/// individual cells. A valid project path outside those folders leaves each cell unsaved.
 #[test]
 fn a_world_s_save_writes_no_cell_outside_the_scenes_folders() {
     use crate::cells::Cell;
     use gg_core::math::IVec3;
 
-    let dir = Scratch::new("open-scene-world-src");
-    let scenes = world_project(&dir.0);
-    let src = dir.0.join("src");
-    fs::create_dir_all(&src).expect("a directory");
-    let mut cx = started(&dir.0);
-    let mut stack = Stack::default();
-    stack.attach(&mut cx).expect("loaded");
-    bring_cells_in(&mut cx);
-    let main = crate::ecs::read_scene(&scenes.join("main.ron")).expect("read");
-    let folder = Operation::Set {
-        entity: EntityId::new(0xa0).expect("an ID"),
-        component: "Cells".into(),
-        path: "folder".to_owned(),
-        value: Value::String("src".to_owned()),
-    };
-    apply(
-        &mut cx,
-        &mut stack,
-        "agent",
-        vec![set_x(id_of(1), 16.0), folder],
-    );
-    let refused = open_scene::save(&mut cx, None, false).map_err(|error| error.code().as_str());
-    let written: Vec<_> = (fs::read_dir(&src).expect("listed").flatten())
-        .map(|entry| entry.file_name())
-        .collect();
-    assert!(
-        written.is_empty(),
-        "written outside the scenes folders: {written:?}"
-    );
-    assert_eq!(refused, Err("scene.bad_path"));
-    let now = crate::ecs::read_scene(&scenes.join("main.ron")).expect("read");
-    assert_eq!(now, main, "nothing written");
-    assert!(open_scene::unsaved(&mut cx, 0));
+    let beside = format!("gg-open-scene-world-outside-cells-{}", std::process::id());
     let cells = [0, 1, 2].map(|x| Cell(IVec3::new(x, 0, 0)));
-    assert_eq!(open_scene::unsaved_cells(&mut cx, 0), cells);
+    for (folder, expected) in [
+        (format!("../{beside}"), &[][..]),
+        ("src".into(), &cells[..]),
+    ] {
+        let dir = Scratch::new("open-scene-world-src");
+        let scenes = world_project(&dir.0);
+        let outside = Scratch(dir.0.join(&folder));
+        fs::create_dir_all(&outside.0).expect("a directory");
+        let mut cx = started(&dir.0);
+        let mut stack = Stack::default();
+        stack.attach(&mut cx).expect("loaded");
+        bring_cells_in(&mut cx);
+        let main = scenes.join("main.ron");
+        let before = crate::ecs::read_scene(&main).expect("read");
+        let change = Operation::Set {
+            entity: EntityId::new(0xa0).expect("an ID"),
+            component: "Cells".into(),
+            path: "folder".to_owned(),
+            value: Value::String(folder.clone()),
+        };
+        apply(
+            &mut cx,
+            &mut stack,
+            "agent",
+            vec![set_x(id_of(1), 16.0), change],
+        );
+        let refused = open_scene::save(&mut cx, None, false).expect_err("refused");
+        assert_eq!(refused.code(), "scene.bad_path", "{folder}");
+        assert!(
+            fs::read_dir(&outside.0).expect("listed").next().is_none(),
+            "{folder}"
+        );
+        assert_eq!(
+            crate::ecs::read_scene(&main).expect("read"),
+            before,
+            "{folder}"
+        );
+        assert!(open_scene::unsaved(&mut cx, 0), "{folder}");
+        assert_eq!(open_scene::unsaved_cells(&mut cx, 0), expected, "{folder}");
+    }
 }
 
 /// New and open from a world leave none of its cells' entities, and its cells' state empty.

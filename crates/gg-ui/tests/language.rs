@@ -5,10 +5,11 @@
 
 use std::collections::HashMap;
 
+use crate::stage::{Stage, said};
 use gg_diag::Code;
 use gg_ui::codes;
 use gg_ui::{
-    AssetKind, DEFAULT_THEME, Diagnostic, LIBRARY, Library, Source, UiInstance, key_of, number_of,
+    AssetKind, DEFAULT_THEME, Diagnostic, LIBRARY, Library, Piece, Source, key_of, number_of,
 };
 
 /// The plan's examples, and a shop written from the reference alone.
@@ -57,9 +58,19 @@ fn unmark(marked: &str) -> (String, Vec<(u32, u32)>) {
     (text, places)
 }
 
-fn said(found: &[Diagnostic]) -> String {
-    let found: Vec<String> = found.iter().map(ToString::to_string).collect();
-    found.join("\n")
+#[track_caller]
+fn reported(found: &[Diagnostic], file: &str, places: &[(u32, u32)], code: Code, says: &str) {
+    assert_eq!(found.len(), places.len(), "{file}: {}", said(found));
+    for (one, &(line, column)) in found.iter().zip(places) {
+        assert_eq!(
+            (&*one.file, one.line, one.column, one.code),
+            (file, line, column, code),
+            "{one}"
+        );
+    }
+    if let Some(first) = found.first() {
+        assert!(first.message.contains(says), "{says:?} isn't in: {first}");
+    }
 }
 
 /// Checks that `marked` is refused with `code` at each mark, and nothing else, and that the first
@@ -69,20 +80,7 @@ fn refused(marked: &str, code: Code, says: &str) {
     let (text, places) = unmark(marked);
     let found = Library::new().load("test.ui", &text, &mut none());
     let found = found.expect_err("a fault");
-    let at: Vec<_> = found
-        .iter()
-        .map(|one| (one.code, one.line, one.column))
-        .collect();
-    let wanted: Vec<_> = places
-        .iter()
-        .map(|&(line, column)| (code, line, column))
-        .collect();
-    assert_eq!(at, wanted, "\n{text}\n{}", said(&found));
-    assert!(
-        found[0].message.contains(says),
-        "{says:?} isn't in: {}",
-        said(&found)
-    );
+    reported(&found, "test.ui", &places, code, says);
 }
 
 #[track_caller]
@@ -544,23 +542,6 @@ fn what_is_meant_is_not_taken_for_a_mistake() {
 /// files that may read it are there.
 #[test]
 fn a_theme_s_misspelled_token_is_warned_of() {
-    let warned = |theme: &str, file: &str| {
-        let (text, places) = unmark(theme);
-        let mut library = Library::new();
-        let set = library.set_theme(Some(("test.theme", &text)));
-        set.unwrap_or_else(|found| panic!("{}", said(&found)));
-        let loaded = library.load("test.ui", file, &mut none());
-        loaded.unwrap_or_else(|found| panic!("{}", said(&found)));
-        let found = library.warnings();
-        let at: Vec<_> = (found.iter())
-            .map(|one| (one.code, one.line, one.column))
-            .collect();
-        let wanted = places
-            .iter()
-            .map(|place| (codes::UI_NO_TOKEN, place.0, place.1));
-        assert_eq!(at, wanted.collect::<Vec<_>>(), "{}", said(&found));
-        said(&found)
-    };
     for (theme, file, says) in [
         ("«color.acent»: #f00", "row", "did you mean `color.accent`?"),
         ("«accent»: #f00", "row", "did you mean `color.accent`?"),
@@ -574,10 +555,18 @@ fn a_theme_s_misspelled_token_is_warned_of() {
         ("color.brand: #f00", "row", ""),
         ("color.accent: #f00", "row", ""),
     ] {
-        let found = warned(theme, file);
-        assert!(
-            found.contains(says) && found.is_empty() == says.is_empty(),
-            "{found}"
+        let (text, places) = unmark(theme);
+        let mut library = Library::new();
+        library
+            .set_theme(Some(("test.theme", &text)))
+            .expect("theme");
+        library.load("test.ui", file, &mut none()).expect("file");
+        reported(
+            &library.warnings(),
+            "test.theme",
+            &places,
+            codes::UI_NO_TOKEN,
+            says,
         );
     }
     assert!(Library::new().warnings().is_empty());
@@ -587,59 +576,36 @@ fn a_theme_s_misspelled_token_is_warned_of() {
 /// style/component libraries, and files with prompts stay quiet.
 #[test]
 fn an_interactive_ui_without_prompts_is_warned_of() {
-    let warnings = |file: &str| {
-        let mut library = Library::new();
-        let loaded = library.load("test.ui", file, &mut none());
-        loaded.unwrap_or_else(|found| panic!("{}\n{file}", said(&found)));
-        library.warnings()
-    };
-
-    // Single focusable button without prompts warns about `confirm`.
-    let one = warnings("button ok \"OK\"");
-    assert_eq!(one.len(), 1, "{}", said(&one));
-    assert_eq!(one[0].code, codes::UI_NO_PROMPTS);
-    assert!(one[0].message.contains("`confirm`"), "{}", one[0].message);
-
-    // Multiple focusable controls without prompts warn about both `move` and `confirm`.
-    let many = warnings("column { button a \"A\"; button b \"B\" }");
-    assert_eq!(many.len(), 1, "{}", said(&many));
-    assert_eq!(many[0].code, codes::UI_NO_PROMPTS);
-    assert!(
-        many[0].message.contains("`move`") && many[0].message.contains("`confirm`"),
-        "{}",
-        many[0].message
-    );
-
-    // A `for` loop containing a focusable button counts as multiple focusable controls.
-    let listed = warnings(
-        "data { items: [{ key: 1, label: \"A\" }] }
+    for (file, missing) in [
+        ("button ok \"OK\"", "no `confirm` prompt"),
+        (
+            "column { button a \"A\"; button b \"B\" }",
+            "`move` or `confirm`",
+        ),
+        // A single button in a list may repeat.
+        (
+            "data { items: [{ key: 1, label: \"A\" }] }
          column { for item in items { button row \"{item.label}\" } }",
-    );
-    assert_eq!(listed.len(), 1, "{}", said(&listed));
-    assert_eq!(listed[0].code, codes::UI_NO_PROMPTS);
-    assert!(
-        listed[0].message.contains("`move`"),
-        "{}",
-        listed[0].message
-    );
-
-    // A Footer that omits `confirm` does not satisfy the confirm-prompt check.
-    let back_only = warnings("column { button ok \"OK\" }\nFooter { back: \"Back\" }");
-    assert_eq!(back_only.len(), 1, "{}", said(&back_only));
-    assert_eq!(back_only[0].code, codes::UI_NO_PROMPTS);
-
-    // A modal focus trap with multiple controls warns if `wasd: true` is omitted.
-    let trap = warnings(
-        "column { focus: group trap; button a \"A\"; button b \"B\" }
+            "`move` or `confirm`",
+        ),
+        (
+            "column { button ok \"OK\" }\nFooter { back: \"Back\" }",
+            "no `confirm` prompt",
+        ),
+        (
+            "column { focus: group trap; button a \"A\"; button b \"B\" }
          Footer { confirm: \"Select\" }",
-    );
-    assert_eq!(trap.len(), 1, "{}", said(&trap));
-    assert_eq!(trap[0].code, codes::UI_NO_PROMPTS);
-    assert!(
-        trap[0].message.contains("`wasd: true`"),
-        "{}",
-        trap[0].message
-    );
+            "`wasd: true`",
+        ),
+    ] {
+        reported(
+            &loads(file).warnings(),
+            "test.ui",
+            &[(1, 1)],
+            codes::UI_NO_PROMPTS,
+            missing,
+        );
+    }
 
     // Satisfied files stay quiet.
     for quiet in [
@@ -651,7 +617,7 @@ fn an_interactive_ui_without_prompts_is_warned_of() {
         "text \"Score 10\"\nbutton back \"Back\" { control: back }",
         "style card { padding: 8 }\ncomponent Item(label) { button item \"{label}\" }",
     ] {
-        let found = warnings(quiet);
+        let found = loads(quiet).warnings();
         assert!(found.is_empty(), "{quiet}\n{}", said(&found));
     }
 
@@ -1188,18 +1154,31 @@ fn several_faults_are_told_at_once() {
              bar { value: {health} }
          }",
     );
-    let found = Library::new()
-        .load("test.ui", &text, &mut none())
-        .expect_err("faults");
-    let told: Vec<_> = found.iter().map(|one| (one.line, one.column)).collect();
+    let codes = [
+        codes::UI_BAD_VALUE,
+        codes::UI_BAD_PROPERTY,
+        codes::UI_NO_TOKEN,
+        codes::UI_BAD_PROPERTY,
+        codes::UI_NO_DATA,
+        codes::UI_NO_STYLE,
+    ];
+    let check = |text: &str, marks: std::ops::Range<usize>| {
+        let found = Library::new()
+            .load("test.ui", text, &mut none())
+            .expect_err("faults");
+        assert_eq!(found.len(), marks.len(), "{}", said(&found));
+        for (one, i) in found.iter().zip(marks) {
+            assert_eq!(
+                (one.code, (one.line, one.column)),
+                (codes[i], places[i]),
+                "{one}"
+            );
+        }
+        found
+    };
     // The default can't be read, so what depends on names waits until it can.
-    let wanted: Vec<_> = places[..4].to_vec();
-    assert_eq!(told, wanted, "{}", said(&found));
-    let text = text.replace("#nope", "1");
-    let found = Library::new()
-        .load("test.ui", &text, &mut none())
-        .expect_err("faults");
-    assert_eq!(found.len(), 5, "{}", said(&found));
+    check(&text, 0..4);
+    let found = check(&text.replace("#nope", "1"), 1..6);
     let shown = found[0].to_string();
     assert!(
         shown.starts_with("test.ui:2:23: [ui.bad_property] "),
@@ -1212,25 +1191,25 @@ fn several_faults_are_told_at_once() {
 /// A theme's token reaches the default's tokens that name it, and every file.
 #[test]
 fn a_theme_lies_over_the_default() {
-    let mut library = Library::new();
-    let theme = "own.a: $own.b\nown.b: $own.c\nown.c: 24\ncolor.accent: $color.danger\n";
-    library
-        .set_theme(Some(("a.theme", theme)))
-        .expect("the theme");
-    library
-        .load(
-            "a.ui",
-            "row { gap: $own.a; fill: $color.accent }",
-            &mut none(),
-        )
-        .expect("a file");
-    // Without the theme, its own token is gone, so the theme stays.
-    let found = library.set_theme(None).expect_err("a token missed");
-    assert_eq!(
-        (found[0].code, &*found[0].file),
-        (codes::UI_NO_TOKEN, "a.ui")
+    let theme =
+        "own.a: $own.b\nown.b: $own.c\nown.c: 24\ncolor.accent: $color.danger\ncolor.danger: #0f0";
+    let mut stage = Stage::new(
+        Some(("a.theme", theme)),
+        "row { gap: $own.a; text a \"A\" { text.color: $color.focus.mark }; text b \"B\" }",
     );
-    assert_eq!(library.theme(), Some("a.theme"));
+    let before = stage.library.revision();
+    // Without the theme, its own token is gone, so the theme stays.
+    let found = stage.library.set_theme(None).expect_err("a token missed");
+    reported(&found, "test.ui", &[(1, 12)], codes::UI_NO_TOKEN, "$own.a");
+    assert_eq!(stage.library.theme(), Some("a.theme"));
+    assert_eq!(stage.library.revision(), before);
+    stage.run(1);
+    assert_eq!(stage.rect("b").at.x - stage.rect("a").end().x, 24.0);
+    let color = stage.paint.pieces.iter().find_map(|piece| match piece {
+        Piece::Text { color, .. } => Some(color.to_array()),
+        _ => None,
+    });
+    assert_eq!(color, Some([0.0, 1.0, 0.0, 1.0]));
 }
 
 #[test]
@@ -1292,16 +1271,7 @@ fn a_theme_s_faults_are_told_where_they_are() {
         let (text, places) = unmark(marked);
         let found = Library::new().set_theme(Some(("test.theme", &text)));
         let found = found.expect_err("a fault");
-        let at: Vec<_> = found
-            .iter()
-            .map(|one| (one.code, one.line, one.column))
-            .collect();
-        let wanted: Vec<_> = places
-            .iter()
-            .map(|place| (code, place.0, place.1))
-            .collect();
-        assert_eq!(at, wanted, "{}", said(&found));
-        assert!(found[0].message.contains(says), "{}", said(&found));
+        reported(&found, "test.theme", &places, code, says);
     }
 }
 
@@ -1338,17 +1308,26 @@ fn a_use_brings_in_what_its_file_holds() {
     assert_eq!(found[0].code, codes::UI_NO_COMPONENT);
     let found = library.load("ui/round.ui", "use \"ui/other.ui\"", &mut shared());
     let found = found.expect_err("a circle");
-    assert!(
-        found.iter().all(|one| one.code == codes::UI_CYCLE),
-        "{}",
-        said(&found)
+    let cycles: Vec<_> = found
+        .iter()
+        .map(|one| (&*one.file, one.code, one.line, one.column))
+        .collect();
+    assert_eq!(
+        cycles,
+        [
+            ("ui/round.ui", codes::UI_CYCLE, 1, 5),
+            ("ui/other.ui", codes::UI_CYCLE, 1, 5)
+        ]
     );
     let found = library
         .load("c.ui", "use \"ui/bad.ui\"", &mut shared())
         .expect_err("a fault");
-    assert_eq!(
-        (&*found[0].file, found[0].line, found[0].column),
-        ("ui/bad.ui", 1, 7)
+    reported(
+        &found,
+        "ui/bad.ui",
+        &[(1, 7)],
+        codes::UI_BAD_PROPERTY,
+        "width",
     );
 }
 
@@ -1356,27 +1335,39 @@ fn a_use_brings_in_what_its_file_holds() {
 #[test]
 fn a_load_is_all_or_nothing() {
     let mut library = Library::new();
+    let card = |name| format!("style card {{ fill: image \"ui/{name}.png\" }}");
     let file = library
-        .load("ui/common.ui", "style card { gap: 4 }", &mut none())
+        .load("ui/common.ui", &card("old"), &mut none())
         .expect("one");
     let user = "use \"ui/common.ui\"\nrow { style: card }";
-    library.load("a.ui", user, &mut none()).expect("its user");
+    let row = library.load("a.ui", user, &mut none()).expect("its user");
+    let check = |library: &Library, image: &str| {
+        for id in [file, row] {
+            let images = library
+                .assets(id)
+                .filter(|(kind, _)| *kind == AssetKind::Image);
+            assert_eq!(images.collect::<Vec<_>>(), [(AssetKind::Image, image)]);
+        }
+    };
     let before = library.revision();
-    assert!(
-        library
-            .load("ui/common.ui", "style card {", &mut none())
-            .is_err()
-    );
-    let found = library.load("ui/common.ui", "style crad { gap: 4 }", &mut none());
-    let found = found.expect_err("its user breaks");
-    assert_eq!(
-        (&*found[0].file, found[0].code, found[0].line),
-        ("a.ui", codes::UI_NO_STYLE, 2)
-    );
-    assert_eq!(library.revision(), before);
-    let again = library.load("ui/common.ui", "style card { gap: 8 }", &mut none());
+    for (text, path, line, code) in [
+        ("style card {", "ui/common.ui", 1, codes::UI_SYNTAX),
+        ("style crad { gap: 4 }", "a.ui", 2, codes::UI_NO_STYLE),
+    ] {
+        let found = library
+            .load("ui/common.ui", text, &mut none())
+            .expect_err("a fault");
+        assert_eq!(
+            (&*found[0].file, found[0].line, found[0].code),
+            (path, line, code)
+        );
+        assert_eq!(library.revision(), before);
+        check(&library, "ui/old.png");
+    }
+    let again = library.load("ui/common.ui", &card("new"), &mut none());
     assert_eq!(again, Ok(file));
     assert!(library.revision() > before);
+    check(&library, "ui/new.png");
 }
 
 #[test]
@@ -1409,21 +1400,18 @@ fn the_engine_s_own_files_can_be_replaced() {
     assert_eq!(found[0].to_string().split(' ').nth(1), Some("[ui.no_file]"));
 }
 
-/// A UI of each example runs: it's made, set and updated.
+/// Code's well-typed writes show up on the HUD. Text written to numbers warns at the update.
 #[test]
 fn a_ui_takes_what_code_sets() {
-    let mut library = Library::new();
-    let file = library
-        .load("hud.ui", FILES[2].1, &mut none())
-        .expect("the HUD");
-    let mut ui = UiInstance::new(&library, file, "hud");
+    let mut stage = Stage::new(None, FILES[2].1);
+    let ui = &mut stage.ui;
     ui.set("gold", 12);
     ui.set("over", true);
     ui.set_fmt("wave", format_args!("{}", 3));
     {
         let mut slots = ui.list("slots");
         slots.item(1_u32).set("icon", "ui/axe.png").set("count", 2);
-        slots.item("named").set_fmt("count", format_args!("{}", 1));
+        slots.item("named").set_fmt("count", format_args!("{}", 9));
     }
     assert!(ui.showing() && !ui.wasd() && !ui.typing());
     assert_eq!(ui.rect("nothing"), None);
@@ -1431,6 +1419,22 @@ fn a_ui_takes_what_code_sets() {
         ui.focus("nothing").expect_err("no node").code(),
         codes::UI_NO_NODE
     );
+    stage.run(1);
+    let found: Vec<_> = stage.ui.warnings().collect();
+    assert_eq!(found.len(), 3, "{}", said(&found));
+    for (one, name) in found.iter().zip(["`wave`", "`key`", "`count`"]) {
+        assert_eq!(one.code, codes::UI_WRONG_TYPE);
+        assert!(one.message.contains(name), "{one}");
+    }
+    let seen = stage.ui.inspect();
+    let shown: Vec<_> = seen
+        .nodes
+        .iter()
+        .filter(|node| node.visible)
+        .filter_map(|node| node.text)
+        .collect();
+    assert_eq!(shown, ["WAVE", "1", "GOLD", "12", "2", "GAME OVER"]);
+    assert!(stage.ui.rect("slot:named").is_some());
 }
 
 // --- files that ask too much, or are broken ---
@@ -1494,14 +1498,25 @@ fn a_file_has_limits_and_each_is_told() {
     }
 }
 
-/// A theme can't grow by tokens that each double the last, nor loop.
+/// Four doublings fit. A fifth exceeds the parts limit before reaching the alias limit.
 #[test]
 fn tokens_stay_small() {
-    let doubling: String = (0..40)
-        .map(|at| format!("a{at}: $a{0} $a{0}\n", at + 1))
-        .collect();
-    let found = Library::new().set_theme(Some(("a.theme", &format!("{doubling}a40: 1"))));
-    assert!(!found.expect_err("too many parts").is_empty());
+    let fits = "a: 1\nb: $a $a\nc: $b $b\nd: $c $c\ne: $d $d";
+    let mut library = Library::new();
+    library
+        .set_theme(Some(("a.theme", fits)))
+        .expect("16 parts");
+    let (text, places) = unmark(&format!("{fits}\nf: $e «$e»"));
+    let found = library
+        .set_theme(Some(("a.theme", &text)))
+        .expect_err("too many parts");
+    reported(
+        &found,
+        "a.theme",
+        &places,
+        codes::UI_BAD_VALUE,
+        "at most 16 parts",
+    );
 }
 
 /// However many faults a file has, a load tells of 64.
@@ -1511,7 +1526,8 @@ fn faults_are_told_up_to_a_number() {
     let found = Library::new()
         .load("test.ui", &text, &mut none())
         .expect_err("faults");
-    assert_eq!(found.len(), 64);
+    let places: Vec<_> = (1..=64).map(|line| (line, 7)).collect();
+    reported(&found, "test.ui", &places, codes::UI_BAD_PROPERTY, "width");
 }
 
 /// Every fixture cut short at every twelfth character, and changed at random places, loads or is

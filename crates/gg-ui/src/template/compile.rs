@@ -1425,40 +1425,39 @@ mod tests {
     use crate::library::Library;
     use crate::testing::NoFiles;
 
-    /// An exponential string-concatenation DAG (`C35`) is rejected promptly at compile time.
+    /// Each component reads its argument twice. Eleven levels expand to 4,095 expressions,
+    /// twelve to 8,191, still below the whole file's limit.
     #[test]
-    fn c35_string_dag_bomb_is_rejected() {
-        let mut src = String::from("data { s: \"a\" }\ncomponent C0(x) { text \"{x}{x}\" }\n");
-        for level in 1..=35 {
-            let prev = level - 1;
-            let line = format!("component C{level}(x) {{ C{prev} {{ x: \"{{x}}{{x}}\" }} }}\n");
-            src.push_str(&line);
+    fn an_oversized_expression_is_reported_at_the_outer_instance() {
+        for (value, twice, leaf) in [
+            ("\"a\"", "\"{x}{x}\"", "text \"{x}\""),
+            ("true", "{x == x}", "row { show: {x} }"),
+        ] {
+            let components: String = (1..=40)
+                .map(|n| format!("component C{n}(x) {{ C{} {{ x: {twice} }} }}\n", n - 1))
+                .collect();
+            let file = |n| {
+                format!(
+                    "data {{ v: {value} }}\n  C{n} {{ x: {{v}} }}\ncomponent C0(x) {{ {leaf} }}\n{components}"
+                )
+            };
+            let mut library = Library::new();
+            library
+                .load("test.ui", &file(11), &mut NoFiles)
+                .expect("within the limit");
+            for n in [12, 40] {
+                let found = library
+                    .load("test.ui", &file(n), &mut NoFiles)
+                    .expect_err("too large");
+                let [one] = &found[..] else {
+                    panic!("{twice} at {n} levels: {found:?}");
+                };
+                assert_eq!(
+                    (one.code, &*one.file, one.line, one.column),
+                    (codes::UI_TOO_MANY_NODES, "test.ui", 2, 3),
+                    "{twice} at {n} levels"
+                );
+            }
         }
-        src.push_str("C35 { x: \"{s}\" }\n");
-        let mut lib = Library::new();
-        let diags = lib
-            .load("test.ui", &src, &mut NoFiles)
-            .expect_err("DAG bomb must be rejected");
-        let hit = diags.iter().any(|d| d.code == codes::UI_TOO_MANY_NODES);
-        assert!(hit, "{diags:?}");
-    }
-
-    /// An exponential boolean-test DAG (`B40`) is rejected promptly at compile time.
-    #[test]
-    fn b40_test_dag_bomb_is_rejected() {
-        let mut src =
-            String::from("data { p: true }\ncomponent B0(p) { text \"x\" { show: {p == p} } }\n");
-        for level in 1..=40 {
-            let prev = level - 1;
-            let line = format!("component B{level}(p) {{ B{prev} {{ p: {{p == p}} }} }}\n");
-            src.push_str(&line);
-        }
-        src.push_str("B40 { p: {p} }\n");
-        let mut lib = Library::new();
-        let diags = lib
-            .load("test.ui", &src, &mut NoFiles)
-            .expect_err("DAG bomb must be rejected");
-        let hit = diags.iter().any(|d| d.code == codes::UI_TOO_MANY_NODES);
-        assert!(hit, "{diags:?}");
     }
 }
