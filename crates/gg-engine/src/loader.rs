@@ -11,6 +11,8 @@
 //! texture's stand-in. The add succeeded, so a replay's adds go like its run's did. An image that
 //! decodes logs `asset.texture_decoded` with its time at the debug level, from its thread.
 
+#[cfg(feature = "dev")]
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::panic;
 use std::path::{Path, PathBuf};
@@ -41,11 +43,19 @@ const MOST_THREADS: usize = 8;
 /// It decodes as many at a time as it has threads. See the module.
 pub(crate) struct Loader {
     kind: Kind,
+    images: Images,
+}
+
+#[derive(Default)]
+struct Images {
     /// The textures whose images it's decoding, by index. They take their pixels as they come.
     ///
     /// A forgotten texture takes none: one removed, or given another image meanwhile. Handles are
     /// never reused, so an index names one texture for good.
     pending: HashSet<u32>,
+    /// By texture handle, so renames keep the digest and an old decode can't mark a replacement.
+    #[cfg(feature = "dev")]
+    accepted: HashMap<u32, String>,
 }
 
 enum Kind {
@@ -93,6 +103,8 @@ struct Done {
     path: PathBuf,
     pixels: Result<Vec<u8>>,
     sun: Option<SkySunData>,
+    #[cfg(feature = "dev")]
+    sha256: Option<String>,
 }
 
 impl Loader {
@@ -100,7 +112,7 @@ impl Loader {
     pub(crate) fn inline() -> Self {
         Self {
             kind: Kind::Inline,
-            pending: HashSet::new(),
+            images: Images::default(),
         }
     }
 
@@ -121,7 +133,7 @@ impl Loader {
                 count,
                 workers: None,
             },
-            pending: HashSet::new(),
+            images: Images::default(),
         }
     }
 
@@ -206,7 +218,7 @@ impl Loader {
                 workers: Some(workers),
                 ..
             } => {
-                self.pending.insert(texture.index());
+                self.images.pending.insert(texture.index());
                 // Fails only once every thread has panicked. `take` resumes their panics.
                 #[expect(
                     clippy::let_underscore_must_use,
@@ -214,7 +226,7 @@ impl Loader {
                 )]
                 let _ = workers.jobs.send(job);
             }
-            Kind::Inline => fill(textures, decode(job)),
+            Kind::Inline => self.images.fill(textures, decode(job)),
             Kind::Threads { workers: None, .. } => unreachable!("started above, or inline"),
         }
         Ok(texture)
@@ -229,7 +241,7 @@ impl Loader {
     ///
     /// - If a thread panicked: the panic is resumed.
     pub(crate) fn take(&mut self, textures: &mut Textures) {
-        let Self { kind, pending } = self;
+        let Self { kind, images } = self;
         let Kind::Threads {
             workers: Some(workers),
             ..
@@ -238,8 +250,8 @@ impl Loader {
             return;
         };
         while let Ok(done) = workers.done.try_recv() {
-            if pending.remove(&done.texture.index()) {
-                fill(textures, done);
+            if images.pending.remove(&done.texture.index()) {
+                images.fill(textures, done);
             }
         }
         // A thread ends while the loader holds it only by panicking.
@@ -254,12 +266,30 @@ impl Loader {
     /// Makes `texture` take nothing of its decoding image, because it was removed or given another
     /// image.
     pub(crate) fn forget(&mut self, texture: Texture) {
-        self.pending.remove(&texture.index());
+        self.images.pending.remove(&texture.index());
+        #[cfg(feature = "dev")]
+        self.images.accepted.remove(&texture.index());
+    }
+
+    #[cfg(feature = "dev")]
+    pub(crate) fn replaced(&mut self, texture: Texture, sha256: Option<String>) {
+        self.forget(texture);
+        if let Some(digest) = sha256 {
+            self.images.accepted.insert(texture.index(), digest);
+        }
+    }
+
+    #[cfg(feature = "dev")]
+    pub(crate) fn loaded_sha256(&self, texture: Texture) -> Option<&str> {
+        self.images
+            .accepted
+            .get(&texture.index())
+            .map(String::as_str)
     }
 
     /// How many images it's decoding.
     pub(crate) fn pending(&self) -> u32 {
-        self.pending.len() as u32
+        self.images.pending.len() as u32
     }
 }
 
@@ -305,6 +335,17 @@ impl Workers {
     }
 }
 
+/// Hash the very bytes being decoded, before the decoder consumes them. Model images share the
+/// model's path and have no file of their own in the asset list.
+#[cfg(feature = "dev")]
+pub(crate) fn source_sha256(path: &Path, image: &Image) -> Option<String> {
+    use gg_api::asset::{self, AssetKind};
+
+    (matches!(image.format, Format::Png | Format::Jpeg)
+        && AssetKind::of(path) == Some(AssetKind::Texture))
+    .then(|| asset::sha256(&image.pixels))
+}
+
 /// Decodes `job`'s image and makes the mip levels its texture was reserved for.
 ///
 /// Levels are made for PNG or JPEG; cooked images bring their own. Levels widen by the normal
@@ -322,6 +363,8 @@ fn decode(job: Job) -> Done {
         normals,
     } = job;
     let size = image.size;
+    #[cfg(feature = "dev")]
+    let sha256 = source_sha256(&path, &image);
     let mut leveled = None;
     let mut sun = None;
     let pixels = image::decode_texture(&name, &path, image).map(|image| {
@@ -377,27 +420,38 @@ fn decode(job: Job) -> Done {
         path,
         pixels,
         sun,
+        #[cfg(feature = "dev")]
+        sha256,
     }
 }
 
-/// Fills `done`'s texture with its pixels, or warns with the decode's error. On an error, the
-/// texture keeps its stand-in.
-fn fill(textures: &mut Textures, done: Done) {
-    let Done {
-        texture,
-        name,
-        path,
-        pixels,
-        sun,
-    } = done;
-    if let Err(error) = pixels.and_then(|pixels| textures.fill_with_sun(texture, pixels, sun)) {
-        gg_core::log_warn!(
-            error,
-            texture = &*name,
-            path = %path.display(),
-            "{error:#}; it samples as its stand-in, a pixel of white, until its file decodes, as a \
-             development run reloads it"
-        );
+impl Images {
+    /// Fills `done`'s texture with its pixels, or warns with the decode's error. On an error, the
+    /// texture keeps its stand-in.
+    fn fill(&mut self, textures: &mut Textures, done: Done) {
+        let Done {
+            texture,
+            name,
+            path,
+            pixels,
+            sun,
+            #[cfg(feature = "dev")]
+            sha256,
+        } = done;
+        if let Err(error) = pixels.and_then(|pixels| textures.fill_with_sun(texture, pixels, sun)) {
+            gg_core::log_warn!(
+                error,
+                texture = &*name,
+                path = %path.display(),
+                "{error:#}; it samples as its stand-in, a pixel of white, until its file decodes, as a \
+                 development run reloads it"
+            );
+        } else {
+            #[cfg(feature = "dev")]
+            if let Some(digest) = sha256 {
+                self.accepted.insert(texture.index(), digest);
+            }
+        }
     }
 }
 
@@ -521,6 +575,8 @@ mod tests {
             let codes: Vec<String> = logged.codes.try_iter().collect();
             assert_eq!(codes, ["asset.bad_texture"]);
             assert!(!filled(&mut textures, cut), "its stand-in kept");
+            #[cfg(feature = "dev")]
+            assert_eq!(loader.loaded_sha256(cut), None);
         }
     }
 
@@ -537,9 +593,19 @@ mod tests {
         let next = next.expect("a handle");
         loader.forget(forgotten);
         assert_eq!(loader.pending(), 1);
+        #[cfg(feature = "dev")]
+        assert_eq!(loader.loaded_sha256(next), None);
         settle(&mut loader, &mut textures);
         assert!(filled(&mut textures, next));
         assert!(!filled(&mut textures, forgotten), "no late pixels");
+        #[cfg(feature = "dev")]
+        {
+            assert_eq!(loader.loaded_sha256(forgotten), None);
+            assert_eq!(
+                loader.loaded_sha256(next),
+                Some(gg_api::asset::sha256(&read(1, 0).pixels).as_str())
+            );
+        }
     }
 
     /// A decoding thread's panic resumes on the main thread when frames take.

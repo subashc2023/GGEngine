@@ -1167,6 +1167,7 @@ dependencies = [
  "gg-sha256",
  "gg-ui",
  "object",
+ "serde",
  "serde_json",
  "syn 3.0.9",
  "toml_edit",

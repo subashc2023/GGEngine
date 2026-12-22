@@ -392,11 +392,54 @@ a game built with another CARGO_TARGET_DIR is under that directory, which gg the
 ",
             },
             Help {
+                name: "scenario",
+                usage: "scenario [NAME] [--timeout <SECONDS>]",
+                summary: "List a project's scenarios or run one up to its first unverified step",
+                details: r#"
+Run in the game or use --project. Without NAME, list cases without touching play.
+Each entry gives its goal, steps, setup (requires) and whether it advances_play.
+Cases requiring only files run without a game.
+NAME reads scenarios/NAME.json. A case needs a goal and 1 to 32 ordered steps, within 32 KiB.
+For example, with Cards playing from the start, paused:
+  gg scenario end_turn
+  {"goal":"End turn once","scene":"scenes/main.ron","steps":[
+    {"step":1},{"ui":{"name":"fight","field":"turn","equals":1}},
+    {"press":{"ui":"fight","node":"end_turn","ticks":1}},
+    {"ui":{"name":"fight","field":"turn","equals":2}}]}
+- step and press require a starting scene and advance a paused local play. Use a disposable run.
+  A press must deliver a pressed event from that button. The case leaves play where it stopped.
+  Start fresh before repeating. Inspect the game after a timeout. Never blindly repeat a press.
+- ui checks a drawn UI's named data field at that tick against a number, boolean or string.
+- {"peers":30} checks the next 30 settled ticks on two already connected peers.
+- {"recipe":{"name":"colony_table"}} checks publication. Add "loaded":"textures/foo.png"
+  inside recipe to require acceptance by the running game too. See `wait`.
+All steps share the deadline (30 seconds by default). Tick counts are 1 to 10000.
+A result lists verified steps. On failure, first names the step and its evidence.
+Only state ready exits 0. A difference gives failed, a newer change superseded and missing
+evidence incomplete. Each exits 1. A malformed case gives gg.args before any game input.
+Needs files and read, plus play to step and input and play to press.
+"#,
+            },
+            Help {
                 name: "wait",
-                usage: "wait [--timeout <SECONDS>]",
+                usage: "wait [--revision REV | --recipe NAME [--loaded PATH] | --peer-ticks N] [--timeout <SECONDS>]",
                 summary: "Wait until the game under `gg run` runs every edit saved before",
                 details: "\
-Each agent (`--agent` or GG_AGENT) sees reloads, files and warnings since its own last answer.
+Choose one scope to check a specific condition without consuming ordinary wait results.
+The result and exit codes follow `scenario`. Every scope needs read.
+- --revision REV waits for a rendered frame with observation.revision REV and the viewport
+  current when the check starts. Needs view. Compare ticks separately. Rendering can precede
+  GPU completion or streaming. A camera or revision change supersedes this wait.
+- --recipe NAME in a project checks the current inputs against the publication stamp and all
+  published bytes. Needs files. The watcher builds on save. This command never starts a build.
+  --loaded PATH also waits for the game to accept that PNG or JPEG by its asset path. A matching
+  load does not say that a frame used the texture.
+- --peer-ticks N compares content and layout hashes for the next N settled ticks (1 to 10000).
+  Start with both peers connected. A gap or dropped link leaves the comparison incomplete.
+
+Without a scope each agent (`--agent` or GG_AGENT) sees reloads, files and warnings since its own last answer.
+When present, logs_incomplete or warnings_incomplete reports missed events, remaining records,
+the last confirmed cursor and any read error. Remaining records can be read with `logs`.
 The run remembers plain `gg` and the last 256 named agents. An older one sees recent events again.
 A wait with `--pid` follows that peer across a restart under the same `gg run`.
 Waits at most `--timeout` (300 s) for code edits to be patched in or rebuilt, and for the game to
@@ -1010,6 +1053,8 @@ it's stopped.
 By path from the asset root, N at a time (100), those of `--kind` (`texture`, `model`, `font`,
 `prefab` or `ui`): each one's ID, whether a layer has added it, and what's wrong with its ID file;
 and the ID files left without their assets.
+- loaded_sha256 identifies the PNG or JPEG bytes the texture loader accepted when known.
+  A missing digest proves nothing about the bytes. A reserved handle can precede decoding.
 - ID files: the game, but a lockstep session's joiner, whose host does, writes each one's ID in a
   file beside it, `<file>.meta`, as it starts and as it finds new files: commit it with its file. A
   file renamed or moved alone keeps its ID, the game moving its ID file after it, unless it's edited

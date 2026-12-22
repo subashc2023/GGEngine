@@ -597,6 +597,16 @@ port the OS picks. Clients can:
     edits. A conflict ends the drag and the Inspector reads again.
   - A preview applies a batch to private copies with the assets already loaded. It leaves the
     worlds and undo logs alone. An accepted edit still needs a scene save to reach disk.
+- **Checking a change.** The CLI and MCP run the same bounded [scenarios](tools/gg/src/scenario.rs).
+  A game keeps its checks in `scenarios/`. Each names an effect and stops at the first unverified step.
+  - One connection follows one run. A paused UI case checks the scene, edit revision, tick and
+    delivered button event. It never repeats an unanswered input or resets the game.
+  - A recipe's inputs identify its publication. The stamp and output files must agree. The texture
+    loader identifies the exact PNG or JPEG bytes it accepted, including after a reload.
+  - Each peer compares hashes after both inputs settle. A gap or resync ends the continuous
+    range. The most recent disagreement survives recovery so a later poll can still report it.
+  - A scoped wait checks one condition without reading through an author's reload and log history.
+    The [command reference](tools/gg/src/help.rs) describes each condition's limits.
 - **The view** is shared through memory the client makes: a triple buffer neither end waits on.
   - The view isn't shared through the game's window. Only Windows and X11 let a process embed
     another's window, and the embedding process can't draw over it.

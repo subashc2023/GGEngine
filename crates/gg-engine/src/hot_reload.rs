@@ -225,11 +225,13 @@ impl Source {
                 ..
             } => {
                 let image = image::load_image(name, path, &package::Files::default())?;
+                let sha256 = crate::loader::source_sha256(path, &image);
                 let image = image::decode_texture(name, path, image)?;
                 let reloaded = Reloaded::Texture {
                     texture: *texture,
                     path: path.clone(),
                     image,
+                    sha256,
                 };
                 Ok((reloaded, vec![path.clone()]))
             }
@@ -341,6 +343,7 @@ pub(crate) enum Reloaded {
         texture: Texture,
         path: PathBuf,
         image: Image,
+        sha256: Option<String>,
     },
     Model {
         file: PathBuf,
@@ -1555,6 +1558,7 @@ mod tests {
             texture,
             path,
             image: read,
+            ..
         } = came_back("the image")
         else {
             panic!("the texture comes back");

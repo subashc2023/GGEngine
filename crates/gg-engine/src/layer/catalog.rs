@@ -214,26 +214,37 @@ impl Context {
         prefab
     }
 
-    /// Whether a layer added the file at `path` from the root and hasn't removed it.
+    /// Whether a layer added the file at `path` from the root and hasn't removed it, and the
+    /// digest of any texture bytes accepted.
     ///
     /// The layer may have added it by any form of its path, as a texture, sprite sheet or model.
     /// Also true if a texture or model that the file's asset ID names is loaded, such as one
     /// loaded before a rename. Resolving the file takes about 0.1 ms on Windows.
     #[cfg(feature = "dev")]
-    pub(crate) fn has_added(&self, path: &str) -> bool {
+    pub(crate) fn loaded_asset(&self, path: &str) -> (bool, Option<&str>) {
         let file =
             (self.project.root.as_deref()).and_then(|root| assets::file_of(&root.join(path)));
-        let by_file = file.is_some_and(|file| {
-            self.project.loaded.textures.contains_key(&file)
-                || self.project.loaded.models.contains_key(&file)
-        });
-        let id = (self.project.assets.catalog())
-            .id(path)
-            .map(|id| id.to_string());
-        by_file
-            || id.is_some_and(|id| {
-                self.project.assets.live_texture(&id).is_some()
-                    || self.project.assets.live_model(&id).is_some()
-            })
+        let loaded = &self.project.loaded;
+        let assets = &self.project.assets;
+        let id = assets.catalog().id(path).map(|id| id.to_string());
+        let by_id = id.as_deref().and_then(|id| assets.live_texture(id));
+        let by_file = file
+            .as_ref()
+            .and_then(|file| loaded.textures.get(file))
+            .map(|&(texture, _)| texture);
+        if let Some(texture) = by_id.or(by_file) {
+            // A rename can leave the old path bound to a different texture.
+            if by_file.is_some_and(|other| other != texture)
+                || assets
+                    .name(texture)
+                    .is_some_and(|name| assets::is_id(name) && id.as_deref() != Some(name))
+            {
+                return (true, None);
+            }
+            return (true, self.gpu.loader.loaded_sha256(texture));
+        }
+        let model = file.is_some_and(|file| loaded.models.contains_key(&file))
+            || id.is_some_and(|id| assets.live_model(&id).is_some());
+        (model, None)
     }
 }

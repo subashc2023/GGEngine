@@ -1,0 +1,10 @@
+{
+  "goal": "End Turn advances the fight by one turn in a fresh, paused game.",
+  "scene": "scenes/main.ron",
+  "steps": [
+    {"step": 1},
+    {"ui": {"name": "fight", "field": "turn", "equals": 1}},
+    {"press": {"ui": "fight", "node": "end_turn", "ticks": 1}},
+    {"ui": {"name": "fight", "field": "turn", "equals": 2}}
+  ]
+}

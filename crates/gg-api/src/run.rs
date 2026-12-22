@@ -30,6 +30,9 @@ pub struct Status {
     /// The same context as a field read. Absent from older games.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation: Option<Observation>,
+    /// The lockstep or rollback peer's comparisons, on `status` with `read` in newer games.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peers: Option<PeerComparison>,
     /// The ticks run, which number the next tick.
     ///
     /// After a `stop` that brings back the world as edited, they are that world's ticks, so they
@@ -107,6 +110,39 @@ pub struct Status {
     /// Left out when nothing is held, and from an engine older than this field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<String>,
+}
+
+/// What this peer compared after both players' inputs arrived.
+///
+/// This covers the same state as `hash`, even when the simulation has predicted further.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerComparison {
+    /// Whether the joiner has taken the host's world and the link is still up.
+    pub connected: bool,
+    /// Local to this run. Changes on a link change, resync or gap in comparisons.
+    pub epoch: u64,
+    /// Consecutive ticks with equal hashes in this epoch, inclusive.
+    pub matched: Option<ComparedTicks>,
+    /// The latest disagreement, kept through resync so a poll cannot mistake recovery for agreement.
+    pub mismatch: Option<PeerMismatch>,
+}
+
+/// An inclusive range of settled ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComparedTicks {
+    pub first: u64,
+    pub last: u64,
+}
+
+/// Where the peers' hashes first differed in an epoch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerMismatch {
+    pub epoch: u64,
+    /// The first consecutive comparison through `tick`. Equal to `tick` if it differed at once.
+    pub first: u64,
+    pub tick: u64,
+    pub host: crate::Hash,
+    pub joiner: crate::Hash,
 }
 
 /// The state a client observed between ticks.

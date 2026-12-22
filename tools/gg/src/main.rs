@@ -32,6 +32,7 @@ mod pixel;
 mod reach;
 mod run;
 mod runs;
+mod scenario;
 mod settings;
 mod setup;
 mod ship;
@@ -159,6 +160,10 @@ fn main() -> ExitCode {
         Command::Retry(pick) => game::retry(&pick).map(|result| {
             print(result.get());
             true
+        }),
+        Command::Scenario(pick, request) => scenario::run(&pick, request).map(|report| {
+            print(&report.to_string());
+            report["state"] == "ready"
         }),
         Command::Wait(pick, timeout) => runs::wait(&pick, timeout).map(|told| {
             print(&told.to_string());

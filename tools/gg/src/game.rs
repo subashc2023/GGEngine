@@ -319,6 +319,16 @@ pub(crate) fn call(pick: &Pick, method: &str, params: Value) -> Result<Box<RawVa
         }
         Err(failure) => return Err(failure),
     };
+    call_connected(pick, &mut client, method, params)
+}
+
+/// Keeps a scenario on the same game and records unanswered changes just like a single call.
+pub(crate) fn call_connected(
+    pick: &Pick,
+    client: &mut Client,
+    method: &str,
+    params: Value,
+) -> Result<Box<RawValue>, Failure> {
     let (pid, keys, protocol) = (
         client.welcome().pid,
         client.welcome().keys,

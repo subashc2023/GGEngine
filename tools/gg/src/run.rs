@@ -277,7 +277,7 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
     // watcher thread cleanly.
     let _art_watch = (manifest.as_deref())
         .and_then(Path::parent)
-        .map(|dir| crate::art::watch(dir.to_path_buf()));
+        .map(|dir| crate::art::watch(dir.to_path_buf(), told.recipe_reports()));
     let dir = exe.parent().unwrap_or(Path::new(".")).to_owned();
     // A directory of its own, which the game's pruning of `snapshots` leaves alone.
     let snapshots = dir.join("snapshots").join("gg");

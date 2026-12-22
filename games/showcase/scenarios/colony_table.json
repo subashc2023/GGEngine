@@ -1,0 +1,6 @@
+{
+  "goal": "The table recipe has published every output from its current sources.",
+  "steps": [
+    {"recipe": {"name": "colony_table"}}
+  ]
+}

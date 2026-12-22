@@ -2703,6 +2703,10 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
     reloaded_until(&mut cx, false, "the edit where it is reloads", |cx| {
         size(cx, stone) == Some([4, 1])
     });
+    assert_eq!(
+        cx.loaded_asset("assets/rock.png").1,
+        Some(gg_api::asset::sha256(&png(4)).as_str())
+    );
 
     std::fs::write(assets.join("later.png"), png(5)).expect("its file comes");
     reloaded_until(&mut cx, false, "the stand-in gives way", |cx| {
@@ -2732,6 +2736,11 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
     let resized = warned("asset.sheet_resized");
     reloaded_until(&mut cx, false, "a sheet's texture keeps its size", resized);
     assert_eq!(size(&cx, sheet), Some([2, 1]));
+    assert_eq!(
+        cx.loaded_asset("assets/sheet.png").1,
+        Some(gg_api::asset::sha256(&png(2)).as_str()),
+        "a refused reload leaves the previous bytes in use"
+    );
 
     // Outside the root, through `..`. A file already there is refused and not watched. A file
     // that comes after is refused as it comes.
@@ -3411,7 +3420,7 @@ fn a_ui_lays_out_again_as_its_font_or_texture_reloads() {
     let files = package::Files::default();
     let image = crate::image::load_image("logo", &logo, &files).expect("an image");
     let image = crate::image::decode_texture("logo", &logo, image).expect("decoded");
-    cx.reload_texture(texture, &logo, image);
+    cx.reload_texture(texture, &logo, image, None);
     assert_eq!(size(&mut cx, "logo"), [4.0, 1.0], "fit to its new size");
 
     let font = cx.project.assets.font("ui/a.ttf").expect("loaded");
@@ -3892,12 +3901,12 @@ fn a_model_renamed_since_it_loaded_is_loaded_still_by_its_id() {
     cx.scan_assets(true);
     let model = cx.add_model("m", models.join("m.gltf"));
     model.unwrap_or_else(|error| panic!("{error:#}"));
-    assert!(cx.has_added("models/m.gltf"));
+    assert_eq!(cx.loaded_asset("models/m.gltf"), (true, None));
     for (from, to) in [("m.gltf", "n.gltf"), ("m.gltf.meta", "n.gltf.meta")] {
         std::fs::rename(models.join(from), models.join(to)).expect("renamed");
     }
     cx.scan_assets(true);
-    assert!(cx.has_added("models/n.gltf"), "by its ID");
+    assert_eq!(cx.loaded_asset("models/n.gltf"), (true, None), "by its ID");
 }
 
 /// A removed texture keeps its name, and the name still finds it.
@@ -3949,9 +3958,9 @@ fn a_removed_texture_keeps_its_name_and_loads_anew_where_named() {
     assert_eq!(cx.world().hash(), hash);
     #[cfg(feature = "dev")]
     {
-        assert!(cx.has_added(named));
+        assert!(cx.loaded_asset(named).1.is_some());
         cx.remove_texture(anew);
-        assert!(!cx.has_added(named));
+        assert_eq!(cx.loaded_asset(named), (false, None));
     }
     let white = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         cx.remove_texture(Texture::WHITE);
@@ -5058,8 +5067,13 @@ fn baked_sheets_and_sprite_maps_load_as_unorm_maps_and_reload_cleanly() {
         pixels: [255, 51, 0, 255].repeat(4),
         format: crate::image::Format::Rgba8,
     };
-    cx.reload_texture(normal, &dir.0.join("tile.normal.png"), decoded_normal);
-    cx.reload_texture(surface, &dir.0.join("tile.surface.png"), decoded_surface);
+    cx.reload_texture(normal, &dir.0.join("tile.normal.png"), decoded_normal, None);
+    cx.reload_texture(
+        surface,
+        &dir.0.join("tile.surface.png"),
+        decoded_surface,
+        None,
+    );
 }
 
 /// Baked sheets in a cooked `.ggpk` load mipmapped BC7 sRGB colors, BC5 normal maps, BC7 UNORM

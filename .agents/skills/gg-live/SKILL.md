@@ -26,6 +26,25 @@ After each save, `gg wait` waits for the edit to apply. Read its `reloads` and `
 or script errors. After a crash or hang, compare `edits_at_risk` with the `pid` and `edit` of your
 `set` and `apply` answers. Check the world before retrying. The log can miss edits.
 
+## Repeating a check
+
+In a game, `gg scenario` lists its checks. `gg scenario NAME` runs one. See `gg help scenario`
+to keep a small case in `scenarios/NAME.json`. A case that steps or presses needs its own fresh,
+paused play. It leaves the game where it stopped. Inspect the game after an unanswered input.
+
+To check one condition, use a scoped wait. These leave ordinary `gg wait` results unread.
+
+| What to verify | Command |
+|---|---|
+| A rendered frame for an edit and the current viewport | `gg wait --revision REV` |
+| The published outputs of a recipe after saving a source | `gg wait --recipe NAME` |
+| The game also accepted one output's PNG or JPEG bytes | `gg wait --recipe NAME --loaded PATH` |
+| Two connected peers agree on the next 30 settled world hashes | `gg wait --peer-ticks 30` |
+
+Only `state: ready` verifies every step. Read `first` for a difference, a superseding change or
+missing evidence. A loaded texture can still be waiting for its first draw. On an ordinary wait,
+`logs_incomplete` or `warnings_incomplete` means the event history has gaps.
+
 ## UI files
 
 - gg-ui's root doc, `crates/gg-ui/src/lib.rs` in the engine, is the reference of `.ui` and `.theme`

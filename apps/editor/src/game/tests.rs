@@ -234,6 +234,7 @@ fn status(stopped: bool, paused: bool) -> Result<Value, Failure> {
 fn status_in(frames: u64, stopped: bool, paused: bool) -> Result<Value, Failure> {
     let status = Status {
         observation: None,
+        peers: None,
         ticks: 0,
         paused,
         stopped,
@@ -258,6 +259,7 @@ fn status_in(frames: u64, stopped: bool, paused: bool) -> Result<Value, Failure>
 fn scene_status(scene: Option<&str>, unsaved: bool) -> Result<Value, Failure> {
     let status = Status {
         observation: None,
+        peers: None,
         ticks: 0,
         paused: false,
         stopped: true,
@@ -789,6 +791,7 @@ fn the_games_assets_are_listed_a_page_at_a_time_every_second() {
         path: path.to_owned(),
         kind: AssetKind::Texture,
         loaded: false,
+        loaded_sha256: None,
         problem: problem.map(|code| Failure::new(code, "its ID file is wrong")),
     };
     let page = |assets| {

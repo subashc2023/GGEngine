@@ -886,7 +886,11 @@ impl Api {
                 reply.send(Err(Failure::new(codes::API_STOPPED, message)));
             }
             Call::Status => {
-                reply.result(&self.status(cx, stack, stepper, grant.has(&Capability::View)))
+                let mut status = self.status(cx, stack, stepper, grant.has(&Capability::View));
+                if grant.has(&Capability::Read(None)) {
+                    status.peers = stack.peer_comparison();
+                }
+                reply.result(&status);
             }
             Call::Pause => {
                 stepper.pause();
@@ -2047,6 +2051,7 @@ impl Api {
         let entities = cx.world().entities(None);
         Status {
             observation: Some(self.observation(cx, stack, stepper, view)),
+            peers: None,
             ticks: stepper.ticks,
             paused: stepper.paused(),
             stopped: stepper.stopped(),

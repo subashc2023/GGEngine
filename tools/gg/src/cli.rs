@@ -55,6 +55,7 @@ pub(crate) enum Command {
     },
     /// Waits until the picked `gg run` runs the saved edits' code, at most the time given.
     Wait(Pick, Duration),
+    Scenario(Pick, crate::scenario::Request),
     /// Sends again the last unanswered call that changes the game, with its key.
     Retry(Pick),
     /// Has the picked `gg run` rebuild the game, and waits at most the time given for it to run.
@@ -104,7 +105,11 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-const VALUED: [&str; 64] = [
+const VALUED: [&str; 68] = [
+    "--revision",
+    "--recipe",
+    "--loaded",
+    "--peer-ticks",
     "--parent",
     "--name",
     "--children",
@@ -423,7 +428,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, Failure> {
         "help" | "-h" | "--help" => help_args(&mut parsed)?,
         "run" | "check" | "ship" => build_args(name, &mut parsed)?,
         "fetch" | "new" => project_args(name, &mut parsed)?,
-        "wait" | "rebuild" | "hold" | "release" | "step" | "scene" | "snapshot" => {
+        "scenario" | "wait" | "rebuild" | "hold" | "release" | "step" | "scene" | "snapshot" => {
             control_args(name, &mut parsed)?
         }
         "input" | "press" | "capture" | "frames" | "viewport" | "overlays" | "pick" | "cast"
@@ -718,10 +723,32 @@ fn project_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
 
 fn control_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
     let command = match name {
+        "scenario" => {
+            let name = parsed.positional(0, 1, "scenario [NAME]")?.pop();
+            Command::Scenario(parsed.pick()?, crate::scenario::Request::Named(name))
+        }
         "wait" => {
-            parsed.positional(0, 0, "wait [--timeout <SECONDS>]")?;
+            parsed.positional(0, 0, "wait [--revision REV | --recipe NAME [--loaded PATH] | --peer-ticks N] [--timeout <SECONDS>]")?;
             let timeout = parsed.seconds("--timeout", 300)?;
-            Command::Wait(parsed.pick()?, timeout)
+            let scope = crate::scenario::Scope {
+                revision: parsed.value("--revision"),
+                recipe: parsed.value("--recipe"),
+                loaded: parsed.value("--loaded"),
+                peer_ticks: parsed
+                    .value("--peer-ticks")
+                    .map(|text| {
+                        text.parse()
+                            .map_err(|_| bad("--peer-ticks takes a whole number".to_owned()))
+                    })
+                    .transpose()?,
+            };
+            let mut pick = parsed.pick()?;
+            if let Some(request) = scope.request()? {
+                pick.timeout = timeout;
+                Command::Scenario(pick, request)
+            } else {
+                Command::Wait(pick, timeout)
+            }
         }
         "rebuild" => {
             parsed.positional(0, 0, "rebuild [--fresh] [--discard] [--timeout <SECONDS>]")?;
@@ -1494,6 +1521,20 @@ mod tests {
             panic!("a wait");
         };
         assert_eq!((pick.pid, timeout), (Some(7), Duration::from_secs(5)));
+        for rejected in [
+            &["wait", "--peer-ticks", "0"][..],
+            &["wait", "--recipe", "table", "--revision", "7"],
+            &["wait", "--loaded", "a.png"],
+            &["wait", "--recipe", "table", "--loaded", "../a.png"],
+        ] {
+            assert!(parsed(rejected).is_err(), "{rejected:?}");
+        }
+        let Ok(Command::Scenario(pick, _)) =
+            parsed(&["--pid", "7", "wait", "--peer-ticks", "30", "--timeout", "2"])
+        else {
+            panic!("scoped wait");
+        };
+        assert_eq!((pick.pid, pick.timeout), (Some(7), Duration::from_secs(2)));
         let Ok(Command::Rebuild {
             pick,
             timeout,

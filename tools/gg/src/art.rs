@@ -8,6 +8,7 @@
 mod staging;
 
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     ffi::OsString,
     io::{BufRead as _, BufReader, Read as _, Write as _},
@@ -1020,6 +1021,13 @@ fn build_all(
 struct Shutdown<'a> {
     stop: &'a AtomicBool,
     done: &'a Mutex<bool>,
+    /// The inputs actually used by this attempt, even after another save.
+    digest: &'a Cell<Option<String>>,
+}
+
+/// The stamp orders the paths. Hashing its JSON keeps boundaries between paths and hashes.
+pub(crate) fn digest(files: &BTreeMap<String, String>) -> String {
+    gg_sha256::sha256(&serde_json::to_vec(files).expect("a stamp serializes"))
 }
 
 impl Shutdown<'_> {
@@ -1100,6 +1108,11 @@ fn build_one(
     match recipe::status(place, name)? {
         recipe::State::Fresh if !force => return Ok(json!({"recipe": name, "state": "fresh"})),
         recipe::State::Edited { outputs } if !force => {
+            if let Some(watch) = shutdown
+                && let Ok((_, inputs)) = place.build_inputs(name)
+            {
+                watch.digest.set(Some(digest(&inputs)));
+            }
             let message = format!(
                 "{name}'s outputs {} changed since it built them: `--force` overwrites them",
                 outputs.join(", ")
@@ -1109,6 +1122,9 @@ fn build_one(
         _ => {}
     }
     let (recipe, inputs) = place.build_inputs(name)?;
+    if let Some(watch) = shutdown {
+        watch.digest.set(Some(digest(&inputs)));
+    }
     let mut draft = staging::Draft::new(place, name, &recipe)?;
     let mut warnings = Vec::new();
     if let Some(blender) = &recipe.blender {
@@ -1325,7 +1341,10 @@ impl Drop for WatcherDone {
 /// printing `art_built` or `art_failed`.
 ///
 /// Dropping the returned [`ArtWatch`] ends the watch.
-pub fn watch(dir: PathBuf) -> ArtWatch {
+pub fn watch(
+    dir: PathBuf,
+    report: impl Fn(&str, Option<(&str, &Failure)>) + Send + 'static,
+) -> ArtWatch {
     // Take the first scan before returning, so a save as the thread starts is seen.
     let recipes = Place::of(&dir).map(RecipeWatch::new);
     let stop = Arc::new(AtomicBool::new(false));
@@ -1349,6 +1368,8 @@ pub fn watch(dir: PathBuf) -> ArtWatch {
             while !stopping.load(Ordering::Acquire)
                 && let Some(name) = recipes.ready(Instant::now())
             {
+                report(&name, None);
+                let digest = Cell::new(None);
                 match build_all_until(
                     &recipes.place,
                     std::slice::from_ref(&name),
@@ -1357,6 +1378,7 @@ pub fn watch(dir: PathBuf) -> ArtWatch {
                     Some(Shutdown {
                         stop: &stopping,
                         done: lock,
+                        digest: &digest,
                     }),
                 ) {
                     Ok(built) => {
@@ -1368,6 +1390,9 @@ pub fn watch(dir: PathBuf) -> ArtWatch {
                         }
                     }
                     Err(failure) => {
+                        if let Some(digest) = digest.take() {
+                            report(&name, Some((&digest, &failure)));
+                        }
                         let error = json!({"code": failure.code, "message": failure.message});
                         crate::run::event(
                             &json!({"event": "art_failed", "recipe": name, "error": error}),
@@ -1454,7 +1479,7 @@ fn project_of(manifest: Option<&Path>) -> Result<PathBuf, Failure> {
     })
 }
 
-fn place_of(manifest: Option<&Path>) -> Result<Place, Failure> {
+pub(crate) fn place_of(manifest: Option<&Path>) -> Result<Place, Failure> {
     let manifest = project_of(manifest)?;
     Place::of(manifest.parent().unwrap_or(Path::new(".")))
 }
@@ -2038,6 +2063,7 @@ out.write_text("original")
                 Some(Shutdown {
                     stop: &stop,
                     done: &done,
+                    digest: &Cell::new(None),
                 }),
             )
         };
@@ -2171,7 +2197,7 @@ out.write_text("original")
         let project = "(\n    game: \"fixture\",\n    assets: \".\",\n    scenes: [\n        \
                        \"scenes\",\n    ],\n    start: \"scenes/main.ron\",\n)\n";
         std::fs::write(dir.join("project.ron"), project).expect("a manifest");
-        let watcher = watch(dir.clone());
+        let watcher = watch(dir.clone(), |_, _| {});
         thread::sleep(Duration::from_millis(20));
         let start = Instant::now();
         drop(watcher);
@@ -2237,6 +2263,7 @@ out.write_text("original")
             Some(Shutdown {
                 stop: &stop,
                 done: &Mutex::new(false),
+                digest: &Cell::new(None),
             }),
         )
         .expect("stopped before reading missing recipe");

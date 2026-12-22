@@ -1450,6 +1450,7 @@ mod tests {
                     path: "assets/sheet.png".to_owned(),
                     kind: asset::AssetKind::Texture,
                     loaded: true,
+                    loaded_sha256: None,
                     problem: None,
                 },
                 ListedAsset {
@@ -1457,6 +1458,7 @@ mod tests {
                     path: "assets/copy.png".to_owned(),
                     kind: asset::AssetKind::Texture,
                     loaded: false,
+                    loaded_sha256: None,
                     problem: Some(Failure::new("asset.duplicate_id", "...")),
                 },
             ],

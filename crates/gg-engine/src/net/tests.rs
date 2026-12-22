@@ -2258,6 +2258,8 @@ fn two_peers_run_each_tick_on_both_players_inputs() {
     // The host's world changed behind the session's back between ticks. The first tick after the
     // change parts the worlds by player 1's points.
     play(&mut host, &mut joiner, 10);
+    #[cfg(feature = "dev")]
+    let before = [&host, &joiner].map(|peer| peer.stack.peer_comparison().expect("a peer"));
     let (edited, points) = (host.next, host.score()[1]);
     let edit = host.set("cheat", 1, 5);
     host.cx.apply_edit(edit).expect("applied");
@@ -2291,6 +2293,28 @@ fn two_peers_run_each_tick_on_both_players_inputs() {
         );
     }
     assert_eq!(host.score(), joiner.score());
+    #[cfg(feature = "dev")]
+    {
+        let [ours, theirs] =
+            [&host, &joiner].map(|peer| peer.stack.peer_comparison().expect("a peer"));
+        for (before, after) in before.iter().zip([&ours, &theirs]) {
+            assert!(before.connected);
+            let agreed = before.matched.expect("matched before the edit");
+            assert!(agreed.first <= agreed.last && agreed.last < edited);
+            let mismatch = after.mismatch.as_ref().expect("kept through resync");
+            assert_eq!(
+                (mismatch.epoch, mismatch.first, mismatch.tick),
+                (before.epoch, agreed.first, edited)
+            );
+            assert_ne!(mismatch.host.content, mismatch.joiner.content);
+            assert_eq!(mismatch.host.layout, mismatch.joiner.layout);
+            assert_ne!(after.epoch, before.epoch);
+            assert!(after.matched.is_none_or(|range| range.first > edited));
+        }
+        let ours = ours.mismatch.expect("host");
+        let theirs = theirs.mismatch.expect("joiner");
+        assert_eq!((ours.host, ours.joiner), (theirs.host, theirs.joiner));
+    }
     let desyncs = logged.codes.try_iter().filter(|code| code == "net.desync");
     assert_eq!(desyncs.count(), 2);
     let partings: Vec<BTreeMap<String, String>> = parted.try_iter().collect();

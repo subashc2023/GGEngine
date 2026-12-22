@@ -319,6 +319,17 @@ const TOOLS: &[Tool] = &[
         required: &[],
     },
     Tool {
+        name: "scenario",
+        description: "List a project's checks, or run one by name. A local UI case can step and press in a fresh paused play. Check the first difference or incomplete evidence before acting.",
+        properties: || {
+            json!({
+                "name":{"type":"string","description":"The name in scenarios/ without .json. Omit to list."},
+                "timeout_s":{"type":"integer","minimum":1,"default":TIMEOUT_S}
+            })
+        },
+        required: &[],
+    },
+    Tool {
         name: "wait",
         description: "Call after saving an edit to the game's code, scenes, scripts, UIs or \
                       prefabs, before checking what it does. Waits until the game under `gg run` \
@@ -326,9 +337,14 @@ const TOOLS: &[Tool] = &[
                       each outcome since your last `wait` (`reloads`), the files the game reloaded \
                       and the `warnings` it logged: read them. Fails with `gg.build_failed` and \
                       rustc's errors, or `gg.crashed` or `gg.hung`; on `gg.timeout`, call it \
-                      again.",
+                      again. Give a revision, recipe or peer_ticks to check just that condition.",
         properties: || {
-            json!({"timeout_s": {"type": "integer", "minimum": 1, "default": TIMEOUT_S,
+            json!({
+                "revision":{"type":"string","description":"Wait for a rendered frame at this observation revision and the current viewport."},
+                "recipe":{"type":"string","description":"Check publication of the named recipe for the inputs at call time."},
+                "loaded":{"type":"string","description":"Also require the game to accept this PNG or JPEG output by path from the asset root."},
+                "peer_ticks":{"type":"integer","minimum":1,"maximum":10000,"description":"Require agreement on this many consecutive settled ticks, starting now."},
+                "timeout_s": {"type": "integer", "minimum": 1, "default": TIMEOUT_S,
                                  "description": "How long to wait, in seconds: kept under the \
                                                  time the client gives a call"}})
         },
@@ -1495,6 +1511,9 @@ fn call_tool(pick: &Pick, params: &Value) -> Result<Value, String> {
     let text = |text: String| json!({"type": "text", "text": text});
     let done = match run(pick, name, arguments) {
         Ok(Ran::Json(result)) => json!({"content": [text(result)], "isError": false}),
+        Ok(Ran::Check(result)) => {
+            json!({"content":[text(result.to_string())],"isError": result["state"] != "ready"})
+        }
         Ok(Ran::Image(result, pngs)) => {
             let mut content = vec![text(result)];
             for png in pngs {
@@ -1514,6 +1533,7 @@ fn call_tool(pick: &Pick, params: &Value) -> Result<Value, String> {
 enum Ran {
     /// The answer's text: JSON, but `help`'s plain text.
     Json(String),
+    Check(Value),
     Image(String, Vec<Vec<u8>>),
 }
 
@@ -1945,7 +1965,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             };
             pixel::run(pick, at, own).map(|read| Ran::Json(read.to_string()))
         }
-        "wait" | "rebuild" | "hold" | "release" => {
+        "scenario" | "wait" | "rebuild" | "hold" | "release" => {
             let timeout = match arguments.get("timeout_s") {
                 None | Some(Value::Null) if name == "hold" => HOLD_TIMEOUT_S,
                 None | Some(Value::Null) => TIMEOUT_S,
@@ -1959,8 +1979,40 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                     })?,
             };
             let timeout = Duration::from_secs(timeout);
+            let check = |request| {
+                crate::scenario::run(
+                    &Pick {
+                        timeout,
+                        ..pick.clone()
+                    },
+                    request,
+                )
+                .map(Ran::Check)
+            };
             let told = match name {
-                "wait" => runs::wait(pick, timeout)?,
+                "scenario" => {
+                    let named = match arguments.remove("name") {
+                        Some(Value::String(s)) => Some(s),
+                        None => None,
+                        _ => return Err(crate::bad("A scenario name is text.".into())),
+                    };
+                    return check(crate::scenario::Request::Named(named));
+                }
+                "wait" => {
+                    arguments.remove("timeout_s");
+                    if arguments.values().any(Value::is_null) {
+                        return Err(crate::bad(
+                            "Omit unused wait conditions instead of passing null.".into(),
+                        ));
+                    }
+                    let scope =
+                        serde_json::from_value::<crate::scenario::Scope>(Value::Object(arguments))
+                            .map_err(|err| crate::bad(err.to_string()))?;
+                    if let Some(request) = scope.request()? {
+                        return check(request);
+                    }
+                    runs::wait(pick, timeout)?
+                }
                 "hold" | "release" => runs::hold(pick, name == "release", timeout)?,
                 _ => {
                     let switch = |name: &str| match arguments.get(name) {
@@ -2176,6 +2228,42 @@ mod tests {
                     failure.message
                 );
             }
+        }
+    }
+
+    #[test]
+    fn scenarios_list_without_a_game_and_check_every_grant_before_play() {
+        let mut pick = pick();
+        pick.project = Some(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../games/cards/project.ron"),
+        );
+        pick.grant = Some(vec![
+            "files".to_owned(),
+            "read".to_owned(),
+            "play".to_owned(),
+        ]);
+        let named = |args| {
+            let result = call_tool(&pick, &json!({"name":"scenario","arguments":args})).unwrap();
+            let body: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            (result["isError"].clone(), body)
+        };
+        let (error, index) = named(json!({}));
+        assert_eq!(error, false);
+        assert!(
+            index["scenarios"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|case| case["name"] == "end_turn"
+                    && case["requires"] == "paused_local_play"
+                    && case["advances_play"] == true)
+        );
+        for (name, code) in [("end_turn", "api.ungranted"), ("../end_turn", "gg.args")] {
+            let (error, body) = named(json!({"name":name}));
+            assert_eq!(error, true);
+            assert_eq!(body["error"]["code"], code);
         }
     }
 
@@ -2489,7 +2577,8 @@ mod tests {
         ];
         // Answered by gg itself, not by one of the game's methods.
         let gg_alone = [
-            "help", "sessions", "wait", "retry", "rebuild", "hold", "release", "pixel", "art",
+            "help", "sessions", "wait", "scenario", "retry", "rebuild", "hold", "release", "pixel",
+            "art",
         ];
         let listed = tools();
         let listed = listed.as_array().expect("tools");

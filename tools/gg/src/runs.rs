@@ -358,6 +358,30 @@ impl Told {
         }
     }
 
+    /// A new attempt clears the last failure of that recipe. The stamp proves a success.
+    pub(crate) fn recipe_reports(
+        &self,
+    ) -> impl Fn(&str, Option<(&str, &Failure)>) + Send + 'static {
+        let shared = self.shared.clone();
+        move |name, failed| {
+            let Ok(mut told) = shared.lock() else { return };
+            let mut failures = match told["art_failures"].take() {
+                Value::Array(failures) => failures,
+                _ => Vec::new(),
+            };
+            failures.retain(|item| item["recipe"] != name);
+            if let Some((digest, failure)) = failed {
+                let message = &failure.message[..failure.message.floor_char_boundary(512)];
+                failures.push(json!({
+                    "recipe":name, "digest":digest,
+                    "error":{"code":failure.code, "message":message}
+                }));
+                failures.drain(..failures.len().saturating_sub(MOST_KEPT));
+            }
+            told["art_failures"] = Value::Array(failures);
+        }
+    }
+
     /// Wakes the writer. `how` sets why.
     fn wake(&self, how: impl FnOnce(&mut Wake)) {
         let (lock, woken) = &*self.wake;
@@ -535,6 +559,24 @@ fn runs_of(targets: &[PathBuf], pick: &Pick) -> Vec<(PathBuf, Value)> {
         })
     });
     picked.collect()
+}
+
+/// A build failure belongs to one set of inputs of a recipe in one run.
+pub(crate) fn recipe_failure(
+    targets: &[PathBuf],
+    pick: &Pick,
+    name: &str,
+    digest: &str,
+) -> Option<Value> {
+    let runs = runs_of(targets, pick);
+    let [(_, told)] = runs.as_slice() else {
+        return None;
+    };
+    let failed = told["art_failures"]
+        .as_array()?
+        .iter()
+        .find(|item| item["recipe"] == name && item["digest"] == digest)?;
+    Some(failed["error"].clone())
 }
 
 /// Why no game answers `pick`, if its `gg run` says:
@@ -1006,6 +1048,7 @@ fn looked(pick: &Pick, at: &Path, told: &Value, asked: u64) -> Option<Value> {
         return None;
     }
     let mut told = told.clone();
+    told.as_object_mut()?.remove("art_failures");
     told["files_looked"] = json!(status.files_looked);
     let gg = told["gg"].as_u64().unwrap_or(0);
     let (until, logs) = answered(at, gg, &pick.client);
@@ -1013,7 +1056,12 @@ fn looked(pick: &Pick, at: &Path, told: &Value, asked: u64) -> Option<Value> {
         Some(logs) => json!({"level": "info", "from": logs["from"], "run": logs["run"]}),
         None => json!({"level": "info", "last": FILE_EVENTS_READ}),
     };
-    let (events, read) = read_events_on(&mut client, params);
+    let page = read_events_on(&mut client, params);
+    if let Some(gap) = page.gap() {
+        told["logs_incomplete"] = gap;
+    }
+    let events = page.events;
+    let read = page.cursor;
     told["files"] = Value::Array(about_files(&events));
     let shown = listed(&mut told, until);
     let logs = read.as_ref().or(logs.as_ref());
@@ -1025,8 +1073,11 @@ fn looked(pick: &Pick, at: &Path, told: &Value, asked: u64) -> Option<Value> {
     if shown.rebuilt {
         // The game runs since the latest rebuild. The listed outcomes, the latest, always hold it,
         // so all the game's events since it started are that rebuild's.
-        let events = read_events(&mut client, json!({"level": "warn"}));
-        tally_events(&mut tally, &events, pid);
+        let warnings = read_events_on(&mut client, json!({"level": "warn", "from": 0}));
+        if let Some(gap) = warnings.gap() {
+            told["warnings_incomplete"] = gap;
+        }
+        tally_events(&mut tally, &warnings.events, pid);
     }
     tally_since(&mut tally, &events, pid);
     without_outcome_notes(&mut tally);
@@ -1100,29 +1151,52 @@ pub(crate) fn read_events(
     client: &mut gg_api::Client,
     params: Value,
 ) -> Vec<Box<serde_json::value::RawValue>> {
-    read_events_on(client, params).0
+    read_events_on(client, params).events
 }
 
-/// [`read_events`], and also where a read goes on from after them, as `logs` takes it (`run` and
-/// `from`). That place is `None` if the game didn't answer.
-fn read_events_on(
-    client: &mut gg_api::Client,
-    mut params: Value,
-) -> (Vec<Box<serde_json::value::RawValue>>, Option<Value>) {
+#[derive(Default)]
+struct Pages {
+    events: Vec<Box<serde_json::value::RawValue>>,
+    cursor: Option<Value>,
+    missed: u64,
+    remaining: u64,
+    error: Option<Failure>,
+}
+
+impl Pages {
+    fn gap(&self) -> Option<Value> {
+        (self.missed > 0 || self.remaining > 0 || self.error.is_some()).then(|| {
+            json!({"missed":self.missed, "remaining":self.remaining, "cursor":self.cursor, "error":self.error})
+        })
+    }
+}
+
+fn read_events_on(client: &mut gg_api::Client, params: Value) -> Pages {
+    pages(params, |query| client.call_as("logs", query))
+}
+
+/// Keep the last cursor the game actually returned, even when the next page fails.
+fn pages(mut params: Value, mut fetch: impl FnMut(Value) -> Result<LogEvents, Failure>) -> Pages {
     let level = params["level"].clone();
-    let (mut events, mut on) = (Vec::new(), None);
+    let mut result = Pages::default();
     for _ in 0..8 {
-        let Ok(read) = client.call_as::<LogEvents>("logs", params) else {
-            break;
+        let read = match fetch(params) {
+            Ok(read) => read,
+            Err(error) => {
+                result.error = Some(error);
+                break;
+            }
         };
-        events.extend(read.events);
-        on = Some(json!({"run": read.run, "from": read.next}));
-        if read.next >= read.end {
+        result.events.extend(read.events);
+        result.missed += read.missed;
+        result.cursor = Some(json!({"run":read.run,"from":read.next}));
+        result.remaining = read.end.saturating_sub(read.next);
+        if result.remaining == 0 {
             break;
         }
         params = json!({"level": level, "from": read.next, "run": read.run});
     }
-    (events, on)
+    result
 }
 
 /// The warnings and errors among `events`, in the order first seen.
@@ -1429,6 +1503,34 @@ mod tests {
     use super::*;
     use crate::build;
 
+    #[test]
+    fn wait_reports_missing_events_and_the_last_confirmed_cursor() {
+        let read = |fail_at| {
+            pages(json!({"level":"info","from":0}), |params| {
+                let from = params["from"].as_u64().unwrap();
+                if from == fail_at {
+                    return Err(Failure::new(gg_api::codes::API_CLOSED, "closed"));
+                }
+                Ok(LogEvents {
+                    run: 7,
+                    next: from + 1,
+                    end: 10,
+                    missed: u64::from(from == 2),
+                    events: vec![],
+                })
+            })
+        };
+        let gap = read(10).gap().unwrap();
+        assert_eq!(
+            gap,
+            json!({"missed":1,"remaining":2,"cursor":{"run":7,"from":8},"error":null})
+        );
+        let interrupted = read(3).gap().unwrap();
+        assert_eq!(interrupted["cursor"]["from"], 3);
+        assert_eq!(interrupted["error"]["code"], "api.closed");
+        assert!(read(0).cursor.is_none());
+    }
+
     /// A turn's look by itself doesn't write the file at once. Anything else the turn tells does.
     #[test]
     fn a_look_alone_is_no_change_to_write() {
@@ -1558,8 +1660,19 @@ mod tests {
         state.current = Some(true);
         let patched = json!({"event": "patched", "files": ["src/main.rs"], "at": 1200});
         state.reload = Some(patched.clone());
+        let error = Failure::new(codes::ART_LINT, "a missing image");
+        let report = told.recipe_reports();
+        report("building", Some(("v1", &error)));
+        report("figure", Some(("v1", &error)));
+        report("figure", None);
         told.tell(&state, 1234);
         until_told(&dir, &manifest, "running");
+        let selected = pick(Some(manifest.clone()));
+        let failure =
+            |name, digest| recipe_failure(std::slice::from_ref(&dir), &selected, name, digest);
+        assert_eq!(failure("building", "v1"), Some(json!(error)));
+        assert_eq!(failure("building", "v2"), None);
+        assert_eq!(failure("figure", "v1"), None);
         let read = runs_in(&dir, Some(&manifest));
         let other = runs_in(&dir, Some(&dir.join("other.ron")));
         answer(&at, 7, "art", 1200, None);

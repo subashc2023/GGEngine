@@ -477,6 +477,9 @@ pub struct AssetList {
 ///   as on disk.
 /// - `kind`.
 /// - `loaded`: whether a layer has added it, by any path.
+/// - `loaded_sha256`: the SHA-256 of the PNG or JPEG bytes the loader decoded and accepted.
+///   Absent for a stand-in, other assets and older games. A failed reload keeps the previous
+///   digest. Acceptance says nothing about GPU upload or drawing.
 /// - `problem`: what's wrong with its ID file. It says why the asset has no ID, or why its ID isn't
 ///   the one its file holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -485,6 +488,8 @@ pub struct ListedAsset {
     pub path: String,
     pub kind: asset::AssetKind,
     pub loaded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loaded_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<Failure>,
 }

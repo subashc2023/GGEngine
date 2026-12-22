@@ -1,0 +1,6 @@
+{
+  "goal": "Two connected peers agree on the next 30 settled ticks.",
+  "steps": [
+    {"peers": 30}
+  ]
+}

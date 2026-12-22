@@ -410,6 +410,8 @@ pub(crate) struct Lockstep {
     done: Vec<(Ticket, u64, Result<Done>)>,
     /// The world's hash after each tick, this peer's and the other's, until compared.
     pub(super) hashes: [TickMap<WorldHash>; 2],
+    #[cfg(feature = "dev")]
+    pub(super) history: super::desync::History,
     /// A copy of this peer's world after each tick not yet compared.
     ///
     /// With them, a desync names where the worlds parted. The joiner keeps its copy after the
@@ -601,6 +603,8 @@ impl Lockstep {
                 TickMap::with_capacity(AHEAD as usize),
                 TickMap::with_capacity(AHEAD as usize),
             ],
+            #[cfg(feature = "dev")]
+            history: super::desync::History::default(),
             worlds: TickMap::with_capacity(super::desync::MOST_WORLDS),
             spares: Vec::with_capacity(super::desync::MOST_WORLDS + MOST_PREDICTED as usize),
             most_copied: MAX_WORLD as u64,
@@ -1314,6 +1318,8 @@ impl Lockstep {
         self.theirs_held = 0;
         self.hashes[0].clear();
         self.hashes[1].clear();
+        #[cfg(feature = "dev")]
+        self.history.reset();
         self.release();
         self.parted = false;
         (self.from, self.whole, self.acked, self.since) = (Some(from), from, from, next);
@@ -1349,6 +1355,8 @@ impl Lockstep {
         self.theirs_held = 0;
         self.hashes[0].clear();
         self.hashes[1].clear();
+        #[cfg(feature = "dev")]
+        self.history.reset();
         self.release();
         self.parted = false;
         (self.from, self.whole, self.acked, self.since) = (Some(tick), tick, tick, tick);
@@ -2314,6 +2322,8 @@ impl Lockstep {
         self.theirs_held = 0;
         self.hashes[0].clear();
         self.hashes[1].clear();
+        #[cfg(feature = "dev")]
+        self.history.reset();
         // Their memory too. A host may play on alone, with its predicted ticks standing as run.
         self.worlds.clear();
         self.spares.clear();

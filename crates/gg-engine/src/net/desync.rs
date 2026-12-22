@@ -24,7 +24,62 @@ pub(super) const MOST_WORLDS: usize = AHEAD as usize;
 /// Past it, the other peer is dropped (`net.flooded`), because it sends inputs but no hashes.
 pub(super) const MOST_UNCOMPARED: usize = 60 * 64;
 
+/// Comparisons keep no worlds of their own. The last mismatch survives a new epoch.
+#[cfg(feature = "dev")]
+#[derive(Default)]
+pub(super) struct History {
+    epoch: u64,
+    matched: Option<gg_api::ComparedTicks>,
+    mismatch: Option<gg_api::PeerMismatch>,
+}
+
+#[cfg(feature = "dev")]
+impl History {
+    pub(super) fn reset(&mut self) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // A game can replace its session without restarting the process.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.epoch = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.matched = None;
+    }
+
+    fn record(&mut self, tick: u64, host: crate::ecs::WorldHash, joiner: crate::ecs::WorldHash) {
+        if self
+            .matched
+            .is_some_and(|range| range.last.checked_add(1) != Some(tick))
+        {
+            self.reset();
+        }
+        let first = self.matched.map_or(tick, |range| range.first);
+        if host == joiner {
+            self.matched = Some(gg_api::ComparedTicks { first, last: tick });
+        } else {
+            let hash = |value: crate::ecs::WorldHash| gg_api::Hash {
+                content: format!("{:016x}", value.content),
+                layout: format!("{:016x}", value.layout),
+            };
+            self.mismatch = Some(gg_api::PeerMismatch {
+                epoch: self.epoch,
+                first,
+                tick,
+                host: hash(host),
+                joiner: hash(joiner),
+            });
+        }
+    }
+}
+
 impl Lockstep {
+    #[cfg(feature = "dev")]
+    pub(crate) fn comparison(&self) -> gg_api::PeerComparison {
+        gg_api::PeerComparison {
+            connected: self.link.as_ref().is_some_and(|link| link.joined),
+            epoch: self.history.epoch,
+            matched: self.history.matched,
+            mismatch: self.history.mismatch.clone(),
+        }
+    }
+
     /// Ends tick `tick`, run on both peers' inputs, leaving `world`, which measures `bytes`
     /// ([`Lockstep::measure`]).
     ///
@@ -86,6 +141,8 @@ impl Lockstep {
         {
             if a != b {
                 // One peer's hashes run ahead: drop the older, unmatched.
+                #[cfg(feature = "dev")]
+                self.history.reset();
                 if a < b {
                     ours.pop_first();
                 } else {
@@ -95,6 +152,11 @@ impl Lockstep {
             }
             let (_, mine) = ours.pop_first().expect("it has a first");
             let (_, other) = theirs.pop_first().expect("it has a first");
+            #[cfg(feature = "dev")]
+            {
+                let (host, joiner) = if hosts { (mine, other) } else { (other, mine) };
+                self.history.record(a, host, joiner);
+            }
             if mine != other {
                 error!(
                     code = codes::NET_DESYNC.as_str(),

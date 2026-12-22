@@ -1138,6 +1138,7 @@ pub(crate) mod tests {
             path: path.to_owned(),
             kind: AssetKind::Texture,
             loaded: false,
+            loaded_sha256: None,
             problem: code.map(|code| gg_api::Failure::new(code, "its ID file is wrong")),
         }
     }

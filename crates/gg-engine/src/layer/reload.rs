@@ -71,7 +71,8 @@ impl Context {
                     texture,
                     path,
                     image,
-                } => self.reload_texture(texture, &path, image),
+                    sha256,
+                } => self.reload_texture(texture, &path, image, sha256),
                 Reloaded::Model {
                     file,
                     path,
@@ -164,7 +165,13 @@ impl Context {
     ///
     /// The image replaces any its loader was still decoding.
     #[cfg(feature = "dev")]
-    pub(super) fn reload_texture(&mut self, texture: Texture, path: &Path, image: Image) {
+    pub(super) fn reload_texture(
+        &mut self,
+        texture: Texture,
+        path: &Path,
+        image: Image,
+        sha256: Option<String>,
+    ) {
         if self.project.assets.removed(texture) {
             return;
         }
@@ -225,7 +232,7 @@ impl Context {
             return;
         }
         // The replacement fills the texture, so drop its pixels if they're still decoding.
-        self.gpu.loader.forget(texture);
+        self.gpu.loader.replaced(texture, sha256);
         #[expect(
             clippy::iter_over_hash_type,
             reason = "each entry is set apart from the others"

@@ -20,6 +20,7 @@ gg-ui.workspace = true
 # The peers' session code, from the OS's secure randomness.
 getrandom.workspace = true
 object.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 # Tells an edit inside function bodies, which a patch carries, from one that needs a rebuild, by
 # comparing syntax trees, which `extra-traits` gives `PartialEq`.

@@ -411,13 +411,19 @@ pub(super) fn assets(
         .filter(|(_, asset)| of_kind(asset.kind))
         .skip(skip)
         .take(take);
-    let assets = page.map(|(path, asset)| ListedAsset {
-        id: asset.id.map(|id| id.to_string()),
-        path: path.to_owned(),
-        kind: asset.kind,
-        loaded: cx.has_added(path),
-        problem: (asset.problem.as_ref())
-            .map(|problem| Failure::new(problem.code, &*problem.message)),
+    let assets = page.map(|(path, asset)| {
+        let (loaded, digest) = cx.loaded_asset(path);
+        ListedAsset {
+            id: asset.id.map(|id| id.to_string()),
+            path: path.to_owned(),
+            kind: asset.kind,
+            loaded,
+            loaded_sha256: digest
+                .filter(|_| asset.kind == AssetKind::Texture && asset.problem.is_none())
+                .map(str::to_owned),
+            problem: (asset.problem.as_ref())
+                .map(|problem| Failure::new(problem.code, &*problem.message)),
+        }
     });
     let orphans = (catalog.orphans().iter())
         .filter(|&&(_, kind, _)| of_kind(kind))

@@ -1674,6 +1674,42 @@ fn a_kept_answer_goes_only_where_its_request_is_granted() {
     assert_eq!(noted, "{}");
 }
 
+/// A status read without full `read` cannot retrieve peer hashes from a cached answer.
+#[test]
+fn a_kept_status_shows_peer_comparisons_only_with_read() {
+    let (mut api, session) = started("Api Peer Status");
+    let mut stack = Stack::default();
+    let net = Net::Join(crate::args::Endpoint::Address("127.0.0.1:9".to_owned()));
+    let code = crate::net::TESTED;
+    stack.lockstep(Lockstep::start(&net, code, "Tested", crate::net::BUILD, &[]).expect("joining"));
+    let other = session.clone();
+    let client = move |mut full: Client| {
+        let grant = Some(vec!["read:Transform".to_owned(), "view".to_owned()]);
+        let mut narrow =
+            Client::connect_granted(&other, "reader", grant, DEADLINE).expect("it connects");
+        let read = |client: &mut Client| {
+            let answer = client
+                .call_keyed("status", Value::Null, Some("peers"))
+                .expect("a status");
+            serde_json::from_str::<Status>(answer.get())
+                .expect("a status")
+                .peers
+        };
+        (read(&mut full), read(&mut narrow))
+    };
+    let (full, narrow) = serving(
+        &mut api,
+        &mut Context::seeded(1),
+        &mut stack,
+        &mut Stepper::default(),
+        session,
+        client,
+        |_, _, _| {},
+    );
+    assert!(!full.expect("a joiner").connected);
+    assert_eq!(narrow, None);
+}
+
 /// A request whose key is under way waits for that request's answer, and gets it too.
 ///
 /// A request of another method with the key is apart. The oldest answered key goes once
@@ -3467,6 +3503,11 @@ fn a_client_lists_the_assets_under_the_root_with_their_ids() {
     assert_eq!(all.assets[1].id.as_deref(), Some("5f3c9a1e07b2d846"));
     let loaded: Vec<bool> = all.assets.iter().map(|asset| asset.loaded).collect();
     assert_eq!(loaded, [false, true, false]);
+    assert_eq!(all.assets[0].loaded_sha256, None);
+    assert_eq!(
+        all.assets[1].loaded_sha256,
+        Some(gg_api::asset::sha256(&png))
+    );
     assert!(
         all.assets.iter().all(|asset| asset.problem.is_none()),
         "{all:?}"
@@ -3522,6 +3563,7 @@ fn a_client_lists_the_assets_under_the_root_with_their_ids() {
     ];
     assert_eq!(paths(&after), expected);
     let c = &after.assets[1];
+    assert_eq!(c.loaded_sha256, all.assets[1].loaded_sha256);
     assert_eq!(
         (c.id.as_deref(), c.loaded),
         (Some("5f3c9a1e07b2d846"), true)

@@ -126,13 +126,14 @@ impl Drop for KeyedGuard {
 
 /// What identifies a kept answer in [`Keyed`]: its method, client key, canonical parameters,
 /// whether a method whose answer carries entity names (`pick` or `cast`) includes them, and
-/// whether a caller can see a frame or aim a point action.
+/// whether a caller can see peer hashes, see a frame or aim a point action.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct KeptKey {
     method: String,
     key: String,
     params: String,
     names: bool,
+    peer_hashes: bool,
     view: bool,
 }
 
@@ -143,6 +144,7 @@ impl KeptKey {
             key: key.to_owned(),
             params: canonical_params(params),
             names: matches!(method, "pick" | "cast") && grant.reads("Name"),
+            peer_hashes: method == "status" && grant.has(&Capability::Read(None)),
             view: (matches!(method, "input" | "status" | "entity" | "explain")
                 || (method == "get" && params.get("context") == Some(&Value::Bool(true))))
                 && grant.has(&Capability::View),

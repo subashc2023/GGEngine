@@ -276,6 +276,8 @@ Each phase's milestones, and what each deferred, are in git history.
   through a jump in one call and guard the edit against changes in either world.
 - **Shared observations and edits** (2026-12-21). The editor and tools track the same scene,
   reload and drawn frame. Local edits can preview a batch and reject a stale revision.
+- **Repeatable checks** (2026-12-21). Games keep UI, recipe and peer scenarios. Agents can wait
+  for one rendered revision, recipe publication, texture load or range of settled ticks.
 
 ## Open
 
@@ -346,6 +348,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Full tick readings beyond peaks and transitions | A trial needs the trace between peaks |
 | Confirmed network samples, edit previews and revision checks on the host | Agents test or share edits across peers |
 | Scene locations for inherited and nested values, including prefab overrides | An agent needs the source of a field beyond a scene's explicit scalars |
+| Follow a recipe output to the first frame that sampled it, including streamed models and maps | A texture load and a rendered revision cannot verify a visible change |
+| Compare pending script events and random state across peers in addition to the world hashes | A prediction check needs to detect a difference before it changes a hashed field |
 | Through the API: `gg mv` with the ID file; in 2D, the way from one entity to another and the pixels a unit; a world reset to its scene file, without what code made | An agent loses IDs, aims by stick or resets a world |
 | A game's rules through the API, as `gg actions` gives its controls: what its enemies do, what wins | An agent plays a game it's given no goal for |
 | Steps while minimized (`api.paused`); requests, and the compositor, answered while a dialog or a script's stop holds the main thread | A tool needs them |

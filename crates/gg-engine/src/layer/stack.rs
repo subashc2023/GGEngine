@@ -483,6 +483,14 @@ impl Stack {
         self.ticking.net.as_ref().and_then(Session::status)
     }
 
+    #[cfg(feature = "dev")]
+    pub(crate) fn peer_comparison(&self) -> Option<gg_api::PeerComparison> {
+        match &self.ticking.net {
+            Some(Session::Peer(peer)) => Some(peer.comparison()),
+            _ => None,
+        }
+    }
+
     /// The session's numbers for the Network overlay, if networked.
     #[cfg(feature = "dev")]
     pub(crate) fn net_stats(&self) -> Option<crate::net::NetStats> {

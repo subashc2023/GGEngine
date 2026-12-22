@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::SystemTime;
 
+pub use gg_sha256::sha256;
 use serde::{Deserialize, Serialize};
 
 use crate::codes;
