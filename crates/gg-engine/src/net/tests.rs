@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::io::{ErrorKind, Read as _};
+use std::io::{BufReader, ErrorKind, Read as _};
 use std::mem;
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -3905,6 +3905,31 @@ pub(super) fn resets(mut stream: &TcpStream, time: Duration) -> bool {
     }
 }
 
+/// The last line that `stream`'s other end sends before it closes its sending side, while `turn`
+/// runs that end. Fails after 5 s.
+///
+/// A thread reads meanwhile, because one turn may both take a connection and refuse it, so that no
+/// count of connections shows it.
+fn last_line(stream: &TcpStream, keys: Arc<super::secure::Keys>, mut turn: impl FnMut()) -> String {
+    let start = Instant::now();
+    thread::scope(|scope| {
+        let reading = scope.spawn(|| {
+            let mut reading = Opened::new(BufReader::new(stream), keys);
+            let mut last = String::new();
+            while let Ok(Some(line)) = read_line(&mut reading, MAX_LINE) {
+                last = line;
+            }
+            last
+        });
+        while !reading.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(5), "never refused");
+            turn();
+            thread::sleep(Duration::from_millis(1));
+        }
+        reading.join().expect("the lines read")
+    })
+}
+
 /// Whether the other end of `stream` closes it within `time`. What comes meanwhile is read.
 fn closes(mut stream: &TcpStream, time: Duration) -> bool {
     let start = Instant::now();
@@ -7676,8 +7701,6 @@ fn pre_hello_flood_logs_stay_within_the_refusal_bucket() {
 /// the full `refused` line cleanly, and then draws a reset within 2 s if it keeps trickling bytes.
 #[test]
 fn a_refused_peer_sending_trailing_bytes_reads_its_refusal_then_resets() {
-    use std::io::BufReader;
-
     // The two-second limit includes the time the reader and writer wait to run.
     // No other real-time test should compete with them during the drain.
     let _alone = crate::testing::alone();
@@ -7711,21 +7734,7 @@ fn a_refused_peer_sending_trailing_bytes_reads_its_refusal_then_resets() {
         sealer
             .write(&mut joiner, trailing.as_bytes())
             .expect("sent trailing bytes");
-        let start = Instant::now();
-        while host.net().link.is_none() && start.elapsed() < Duration::from_secs(5) {
-            host.turn();
-            thread::sleep(Duration::from_millis(1));
-        }
-        while host.net().link.is_some() {
-            assert!(start.elapsed() < Duration::from_secs(5), "never refused");
-            host.turn();
-            thread::sleep(Duration::from_millis(1));
-        }
-        let mut reading = Opened::new(BufReader::new(&joiner), keys);
-        let mut last = String::new();
-        while let Ok(Some(line)) = read_line(&mut reading, MAX_LINE) {
-            last = line;
-        }
+        let last = last_line(&joiner, keys, || host.turn());
         assert!(
             last.starts_with("refused "),
             "lockstep joiner lost its refusal under trailing bytes: {last:?}"
@@ -7759,23 +7768,11 @@ fn a_refused_peer_sending_trailing_bytes_reads_its_refusal_then_resets() {
         sealer
             .write(&mut stream, trailing.as_bytes())
             .expect("sent trailing bytes");
-        let start = Instant::now();
         let mut next = 0u64;
-        let mut saw_client = false;
-        while !saw_client || server.client_count() > 0 {
-            assert!(start.elapsed() < Duration::from_secs(5), "never refused");
+        let last = last_line(&stream, keys, || {
             let _ = server.turn(next);
             next += 1;
-            if server.client_count() > 0 {
-                saw_client = true;
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
-        let mut reading = Opened::new(BufReader::new(&stream), keys);
-        let mut last = String::new();
-        while let Ok(Some(line)) = read_line(&mut reading, MAX_LINE) {
-            last = line;
-        }
+        });
         assert!(
             last.starts_with("refused "),
             "server client lost its refusal under trailing bytes: {last:?}"
@@ -7783,6 +7780,40 @@ fn a_refused_peer_sending_trailing_bytes_reads_its_refusal_then_resets() {
         let reset = resets(&stream, Duration::from_secs(2));
         assert!(reset, "server did not reset after refusal drain");
     }
+}
+
+/// A refused link's drain ends its reading thread, which would take the bytes that the drain waits
+/// for. A peer trickles bytes to both.
+#[test]
+fn a_drain_ends_the_reading_thread_beside_it() {
+    use std::io::Write as _;
+
+    let _real_time = crate::testing::real_time();
+    let linger = Duration::from_millis(200);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bound");
+    let address = listener.local_addr().expect("an address");
+    let mut peer = TcpStream::connect(address).expect("connected");
+    let (mut ours, _) = listener.accept().expect("accepted");
+    let mut reading = ours.try_clone().expect("a clone");
+    let (ended, end) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        while matches!(reading.read(&mut [0]), Ok(1)) {}
+        ended.send(()).expect("the test waits");
+    });
+    let (stop, stopped) = mpsc::channel::<()>();
+    let trickle = thread::spawn(move || {
+        while stopped.recv_timeout(Duration::from_millis(5)) == Err(RecvTimeoutError::Timeout) {
+            peer.write_all(&[0]).expect("the connection stays open");
+        }
+    });
+    super::link::drain(&mut ours, linger, 64 << 10);
+    // The connection is open and the peer still sends, so only the drain can have ended it.
+    let ended = end.recv_timeout(Duration::from_secs(5));
+    drop(stop);
+    trickle.join().expect("the peer ends");
+    drop(ours);
+    assert_eq!(ended, Ok(()), "the reading thread kept reading");
+    reader.join().expect("the reading thread ends");
 }
 
 /// [`TickMap`](super::lockstep::TickMap) maintains sorted tick order across sequential,

@@ -105,6 +105,8 @@ const MAX_SPARE_PACKETS: usize = 32;
 /// refused link, preventing a Windows TCP RST before the peer reads the refusal line.
 const REFUSE_LINGER: Duration = Duration::from_millis(500);
 const REFUSE_DRAIN: usize = 64 << 10;
+/// How often [`drain`] looks for bytes.
+const DRAIN_POLL: Duration = Duration::from_millis(5);
 
 /// Shared outbound queue and recycled string buffers between the main thread and `gg-net-write`.
 struct Outbox {
@@ -1309,24 +1311,24 @@ fn write_from(
 /// Drains incoming bytes from `stream` after `Shutdown::Write` on a refused link, bounded by
 /// `linger` and `limit`, so trailing bytes do not elicit a TCP RST before the peer reads the
 /// refusal line.
-fn drain(stream: &mut TcpStream, linger: Duration, limit: usize) {
-    let until = Instant::now() + linger;
+///
+/// It never waits in a read, because the link's reading thread may still read the connection. On
+/// macOS, a thread waiting to read starts its timeout afresh each time another takes the bytes that
+/// woke it, so a peer that trickles them would hold the drain past `linger`. The reading thread
+/// shares the connection's mode, so its next read ends it.
+pub(super) fn drain(stream: &mut TcpStream, linger: Duration, limit: usize) {
+    if stream.set_nonblocking(true).is_err() {
+        return;
+    }
+    let start = Instant::now();
     let mut buf = [0u8; 4096];
     let mut drained = 0usize;
-    while drained < limit {
-        let Some(left) = until.checked_duration_since(Instant::now()) else {
-            break;
-        };
-        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
-            break;
-        }
+    while drained < limit && start.elapsed() < linger {
         match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => drained = drained.saturating_add(n),
-            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                break;
-            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock => thread::sleep(DRAIN_POLL),
             Err(_) => break,
         }
     }
