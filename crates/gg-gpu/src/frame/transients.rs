@@ -825,6 +825,11 @@ impl Transients {
         &self.buffers[self.buffer_of[buffer.0 as usize]].buffer
     }
 
+    /// Whether no frame has filled the buffer made for the graph's `buffer` with zeros yet.
+    pub(crate) fn is_new(&self, buffer: BufferId) -> bool {
+        !self.buffers[self.buffer_of[buffer.0 as usize]].filled
+    }
+
     /// The buffer made for the graph's `buffer`, if no frame has filled it with zeros yet.
     ///
     /// The caller then fills it on `queue` before using it there. Later uses wait for the fill as

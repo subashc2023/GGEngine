@@ -15,8 +15,8 @@ use gg_core::math::Quat;
 use gg_core::math::Vec2;
 use gg_core::math::Vec3;
 use gg_core::math::Vec4;
-use gg_gpu::ColorSpace;
 use gg_gpu::harness;
+use gg_gpu::{BUFFER_SHRINK_WINDOW, ColorSpace};
 use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, Draws, Hdr, Map, Material, MeshDraw,
     Mipmaps, ModelMesh, ModelVertex, Outline, PixelPick, Projection, Reflections, RenderData,
@@ -1369,6 +1369,62 @@ pub(crate) fn path_traced_light_leaves_the_rasters_passes_alone() {
         with == without,
         "the raster's passes changed the paths traced"
     );
+}
+
+/// A finished view keeps its light as the frames remake its buffers smaller.
+///
+/// The floor is lit by squares alone. The view and its emitters first take more than twice the
+/// memory they end with, so after [`BUFFER_SHRINK_WINDOW`] frames the frames remake the paths' sums
+/// and the emitters' tree, both zeros. Paths are seeded by their number, so the light traced again
+/// is the same.
+pub(crate) fn path_traced_light_outlives_its_buffers_shrinking() {
+    const SIZE: u32 = 64;
+    const SAMPLES: u32 = 16;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let white = stores.materials.add(&Material {
+        workflow: metallic(0.0, 1.0),
+        ..Material::default()
+    });
+    let glowing = stores.materials.add(&Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        emissive: Vec3::splat(4.0),
+        double_sided: true,
+        ..Material::default()
+    });
+    let [floor, glowing] = [white, glowing].map(|material| {
+        MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+    });
+    let lit_by = |squares: u32| {
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(20.0, Vec3::ZERO), &floor, 0);
+        for i in 0..squares {
+            let at = Vec3::new(i as f32 * 0.5, 2.5, 0.0);
+            draws.push_draw(facing_up(0.4, at), &glowing, u64::from(i) + 1);
+        }
+        draws
+    };
+    let (many, one) = (lit_by(32), lit_by(1));
+    let viewpoint = looking_down(Vec3::new(0.0, 2.0, 0.0), 2.0, 10.0);
+    let (large, small) = (filling([SIZE; 2]), filling([SIZE / 2; 2]));
+    settle(&mut renderer, &mut stores, large, viewpoint, &many);
+    traced(&mut renderer, &mut stores, large, viewpoint, &many, SAMPLES);
+    let mut finished = || traced(&mut renderer, &mut stores, small, viewpoint, &one, SAMPLES);
+    let before = finished();
+    let view = region(&before, SIZE, [0, 0], [SIZE / 2; 2]);
+    let lit = view.chunks(4).filter(|pixel| pixel[1] > 0).count();
+    assert!(lit * 2 > view.len() / 4, "only {lit} pixels are lit");
+    // The first window may hold a frame of the large view: the second has none.
+    for frame in 0..2 * BUFFER_SHRINK_WINDOW {
+        assert!(
+            finished() == before,
+            "the view changed after {frame} frames"
+        );
+    }
+    shut_down(renderer);
 }
 
 /// Paths traced accumulate until the view moves.

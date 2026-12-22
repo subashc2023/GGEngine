@@ -413,20 +413,27 @@ impl TracePass {
     }
 
     /// Updates path accumulation and emitter-tree state from `gathered`, `traced`, and `seen`.
+    ///
+    /// Whatever `frame` made anew of `plan`'s buffers starts over, because it holds zeros.
     pub(crate) fn prepare(
         &mut self,
+        frame: &Frame<'_>,
+        plan: &Plan,
         gathered: Gathered,
         traced: &mut TracedScene,
         seen: &Seen<'_>,
     ) {
-        let picked_changed = traced.prepare_emitters(seen.number, gathered, seen.uploaded);
+        let new_tree = plan.traced.has_new_tree(frame);
+        let picked_changed =
+            traced.prepare_emitters(seen.number, gathered, seen.uploaded, new_tree);
         let followed = seen.number == self.number + 1;
         if !followed {
             self.pace.forget();
         }
         // The sky's distribution reads its light, which a frame prefiltering anew changes, laid
         // over an image sky unturned. The frames keep it only while each frame traces.
-        self.weighing_sky = !followed || seen.prefiltered || seen.sky != self.sky;
+        self.weighing_sky =
+            !followed || seen.prefiltered || seen.sky != self.sky || frame.is_new(plan.sky);
         // A partial frame starts over too: one that went on would sum paths the next frame takes
         // again by the same seeds.
         let scene_changed = gathered.geometry_changed || gathered.table_changed;
@@ -434,6 +441,7 @@ impl TracePass {
             || gathered.emitters_changed
             || gathered.partial
             || !followed
+            || frame.is_new(plan.sums)
             || seen.size != self.size
             || seen.clip_from_world != self.clip_from_world
             || seen.lights != &self.lights[..]

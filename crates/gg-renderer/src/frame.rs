@@ -1850,8 +1850,18 @@ impl Renderer {
             }
             _ => None,
         };
-        if let (true, Some(trace), Some(traced), Some(gathered)) = (
-            traces_paths,
+        let (trace_plan, bounce_traced) = match &planned {
+            ViewPlan::View(view) => (
+                view.finish.trace.as_ref(),
+                match &view.raster {
+                    ViewRaster::Full(full) => full.before.traced.as_ref(),
+                    ViewRaster::None | ViewRaster::IdsOnly(_) => None,
+                },
+            ),
+            _ => (None, None),
+        };
+        if let (Some(trace_plan), Some(trace), Some(traced), Some(gathered)) = (
+            trace_plan,
             &mut self.passes.trace,
             &mut self.passes.traced,
             gathered,
@@ -1875,12 +1885,13 @@ impl Renderer {
                 glass_as_cycles: self.glass_as_cycles,
                 gpu_time: frame.gpu_time(),
             };
-            trace.prepare(gathered, traced, &seen);
+            trace.prepare(&frame, trace_plan, gathered, traced, &seen);
         } else if let (true, Some(traced), Some(gathered)) =
             (has_bounce_plan, &mut self.passes.traced, gathered)
         {
             let uploaded = self.passes.meshes.uploaded();
-            traced.prepare_emitters(number, gathered, uploaded);
+            let new_tree = bounce_traced.is_some_and(|plan| plan.has_new_tree(&frame));
+            traced.prepare_emitters(number, gathered, uploaded, new_tree);
         }
         let has_emitters = self
             .passes

@@ -27,7 +27,7 @@ use gg_core::math::srgb_to_linear;
 use gg_gpu::codes;
 use gg_gpu::harness::{self, Tests, check};
 use gg_gpu::{
-    Arenas, BUFFER_SHRINK_WINDOW, Blend, COMPARISON_SAMPLER, ColorImage, ColorSpace,
+    Arenas, BUFFER_SHRINK_WINDOW, Blend, BufferId, COMPARISON_SAMPLER, ColorImage, ColorSpace,
     ComputePipeline, CopyRegion, DepthImage, Device, DynamicBlas, Format, Frame, Frames, GpuBuffer,
     GpuChoice, Graph, GraphTriangles, GraphicsDesc, ImageId, Instance, InstanceDesc, MAX_READS,
     Opacity, PLACED_TEXTURES, Pass, PassId, Pipeline, SKIP_EVICT_FRAMES, Sampler, StorageImage,
@@ -5189,37 +5189,41 @@ fn graph_buffers_shrink_after_a_window_half_empty() {
         let buffer = graph.buffer("growable", size);
         let write = graph.compute(label!("write")).write_buffer(buffer).add();
         let clear = graph.render(label!("clear")).clear(target, [0.0; 4]).add();
-        (graph, write, clear)
+        (graph, buffer, write, clear)
     };
-    let render = |frames: &mut Frames, image: &mut ColorImage, shape: &(Graph, PassId, PassId)| {
-        let (graph, write, clear) = shape;
+    // Gives whether the frame's buffer was new, which a frame that recorded its use leaves false.
+    type Shape = (Graph, BufferId, PassId, PassId);
+    let render = |frames: &mut Frames, image: &mut ColorImage, shape: &Shape| {
+        let (graph, buffer, write, clear) = shape;
         let mut frame = frames
             .begin([Target::Image(image)], graph)?
             .expect("an offscreen image");
+        let new = frame.is_new(*buffer);
         drop(frame.compute(*write));
         drop(frame.render(*clear));
-        frame.submit()
+        frame.submit().map(|()| new)
     };
     let large = graph_of(4 << 20);
     let small = graph_of(1 << 20);
-    render(&mut frames, &mut image, &large).expect("spike frame");
+    assert!(render(&mut frames, &mut image, &large).expect("spike frame"));
     assert_eq!(frames.transient_bytes(), 4 << 20);
     for _ in 0..BUFFER_SHRINK_WINDOW - 1 {
-        render(&mut frames, &mut image, &small).expect("small frame");
+        assert!(!render(&mut frames, &mut image, &small).expect("small frame"));
         assert_eq!(frames.transient_bytes(), 4 << 20);
     }
     // Completes the window and arms `shrink_to = Some(1 MiB)`.
-    render(&mut frames, &mut image, &small).expect("window end frame");
+    assert!(!render(&mut frames, &mut image, &small).expect("window end frame"));
     assert_eq!(frames.transient_bytes(), 4 << 20);
     // Under zero headroom, shrinking fails cleanly and reuses the existing 4 MiB buffer.
     harness::limit_memory(&device, 0);
-    render(&mut frames, &mut image, &small).expect("OOM on shrink reuses buffer");
+    assert!(!render(&mut frames, &mut image, &small).expect("OOM on shrink reuses buffer"));
     assert_eq!(frames.transient_bytes(), 4 << 20);
-    // With headroom restored, the next full window shrinks down to 1 MiB.
+    // With headroom restored, the next full window shrinks down to 1 MiB, in one frame.
     harness::limit_memory(&device, u64::MAX);
-    for _ in 0..BUFFER_SHRINK_WINDOW {
-        render(&mut frames, &mut image, &small).expect("post-oom small frame");
-    }
+    let new = (0..BUFFER_SHRINK_WINDOW)
+        .filter(|_| render(&mut frames, &mut image, &small).expect("post-oom small frame"))
+        .count();
+    assert_eq!(new, 1);
     frames.settle().expect("settle");
     assert_eq!(frames.transient_bytes(), 1 << 20);
     assert!(!frames.failed());

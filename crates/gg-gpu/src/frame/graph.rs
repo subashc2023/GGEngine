@@ -679,7 +679,9 @@ impl Graph {
     /// shaders read it, draws take their commands from it, or frames read it back. The frames keep
     /// it by name. A pass that writes it finds what the last frame to add it left, and zeros where
     /// no frame has written since the frames made it. The frames make it anew after a frame that
-    /// began without one of its name, and may after one that added it smaller.
+    /// began without one of its name. They may as it grows, and once it has needed at most half its
+    /// memory for [`BUFFER_SHRINK_WINDOW`](super::BUFFER_SHRINK_WINDOW) frames, even if its size
+    /// hasn't changed since. [`Frame::is_new`](super::Frame::is_new) tells.
     ///
     /// # Panics
     ///

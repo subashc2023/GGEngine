@@ -2322,6 +2322,11 @@ impl TracedPlan {
     pub(crate) fn emitter_tree(&self) -> Option<BufferId> {
         self.emitters.map(|emitters| emitters.tree)
     }
+
+    /// Whether `frame` made the emitter light tree's buffer anew, so it holds no tree.
+    pub(crate) fn has_new_tree(&self, frame: &Frame<'_>) -> bool {
+        self.emitter_tree().is_some_and(|tree| frame.is_new(tree))
+    }
 }
 
 /// Declares the traced scene's graph passes: optional opacity bake, unified accel build, and
@@ -3083,11 +3088,14 @@ impl TracedScene {
     }
 
     /// Updates emitter tree scheduling for frame `number`, returning whether picked count changed.
+    ///
+    /// `new_tree` is whether the frame's tree buffer is new ([`TracedPlan::has_new_tree`]).
     pub(crate) fn prepare_emitters(
         &mut self,
         number: u64,
         gathered: Gathered,
         uploaded: bool,
+        new_tree: bool,
     ) -> bool {
         // The tree this frame planned has room for `emitter_room` emitters: with fewer than it has,
         // paths pick none until the next frame's plan holds them all.
@@ -3100,7 +3108,7 @@ impl TracedScene {
         // once what it reads stops changing, it's built anew.
         let moved = gathered.geometry_changed || gathered.table_changed || uploaded;
         let picked_changed = picked != self.emitter_picked;
-        let fresh = gathered.emitters_changed || !followed || picked_changed;
+        let fresh = gathered.emitters_changed || !followed || picked_changed || new_tree;
         let settled = self.emitter_refitting && !moved;
         self.emitter_building = picked > 0 && (fresh || settled);
         self.emitter_refitting = picked > 0 && !self.emitter_building && moved;

@@ -2370,6 +2370,14 @@ impl<'a> Frame<'a> {
         packets.transfer(self.frames.batch_commands[after], false);
     }
 
+    /// Whether the frame's `buffer` holds zeros rather than what the last frame left.
+    ///
+    /// Ask before the first pass that uses it. Frames make a buffer anew as [`Graph::buffer`] says,
+    /// so work that adds to what earlier frames left starts over when they do.
+    pub fn is_new(&self, buffer: BufferId) -> bool {
+        self.frames.transients.is_new(buffer)
+    }
+
     fn buffer_parts(&self, buffer: BufferId) -> (u64, u64) {
         let address = self.frames.transients.buffer(buffer).address();
         (address, self.graph.buffers[buffer.0 as usize].size)
