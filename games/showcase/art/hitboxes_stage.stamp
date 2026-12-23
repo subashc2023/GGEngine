@@ -6,10 +6,31 @@
     "art/hitboxes/stage.luau": "172fec65ef0a42428b36dc4fd0f348163cb8f7ba049c95002c805d9861b883f2",
     "art/hitboxes/yard.model": "357a88fcd6ad7255078851477998bfe0087e6e3083b676fe8f58f750afedb66b",
     "art/hitboxes_stage.art": "6ac358b108b359f7022be208bb2cea10b7468d11c61482148f88d0100213292a",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
     "looks/arcade_stage.ron": "608c7187878e7040cb7a7e650eddc70f6749d398e3580bd48ddb090efa2eb205"
   },
   "outputs": {
-    "textures/hitboxes/stage.png": "a458012fbc78b5b32176c675085c6d77a931dde9fa2fede957f876778f3641a6",
+    "textures/hitboxes/stage.png": "a20dc001f53611f64cae8a471b1c79a7b0d870d2e99cc5bb97f9a757247b87ed",
+    "textures/hitboxes/stage.png.meta": "ecc73dd818ed3312e0bbbbe4d0fafcd10b0c95dd0d7ec17a1fa3f990dfc0cc8e",
     "textures/hitboxes/stage.sheet": "1c09ee30af50672487ef2fbe8271c85db994af5b0b2de8c3bccf772bce42fa59"
+  },
+  "found": {
+    "counts": {
+      "model.floats": 2
+    },
+    "findings": [
+      {
+        "code": "model.floats",
+        "file": "art/hitboxes/hills.model",
+        "line": 8,
+        "message": "a piece round (3.31, 0.60, 1.92) floats about 0.20 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/hitboxes/yard.model",
+        "line": 20,
+        "message": "a piece round (-1.72, -0.33, 2.95) floats about 0.20 m from the rest: join it, unless it's meant to"
+      }
+    ]
   }
 }

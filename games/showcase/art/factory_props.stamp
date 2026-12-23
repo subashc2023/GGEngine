@@ -3,14 +3,19 @@
     "art/factory/parts.luau": "185c3e23e69e9d17fde07ad08ac839759e10df80d8b4a68b714e26f99a1ce4b6",
     "art/factory/props.model": "bc5d35ddc4fa1d60add3089778f724553c25972b605431f384e5bb7b853e7f85",
     "art/factory_props.art": "3bf72d1f1f2bf3068bae2bb2ce2c3bbfd2406cfbe65253026745ff4d66c807b2",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/factory_props_baked.glow.png": "a2a77774afcfdd006d4db21d6df39a4fe3279a8abb6b7b152085aa15db0ba4e9",
-    "textures/factory_props_baked.normal.png": "1361f37050a8b67ae7d6a111a5f1a3a0c0886e28ae79a68b4f0f137d21c79e9b",
-    "textures/factory_props_baked.png": "34d74cc31dd8bb72139b54834e47aa2dee0f1bd05f657e2e4036642270e585ce",
-    "textures/factory_props_baked.sheet": "298e6982e3a71dff75850d28716c735b985eac3bf4286f83ded672d5e8a34c84",
-    "textures/factory_props_baked.surface.png": "1bd741d2273131d44a1c20649f3d2f5d8712a5354dd7fe15c678ffae1fa3afde"
+    "textures/factory_props_baked.glow.png": "1736e6deb4c3e95d152443206a341109a19b7d969447969d3d9f78334e2a45a9",
+    "textures/factory_props_baked.glow.png.meta": "d63802b13d17a6efb0ae52ef3d68759c6437a916a2e55ec8272eea10e5cab1d4",
+    "textures/factory_props_baked.normal.png": "c7cdb0bc6c83cb04d1b339b384ada2d7778b3d5c59ad5beb4ac544d371a78ef2",
+    "textures/factory_props_baked.normal.png.meta": "1102010a68e654a7c6c438a5ef13578ed36b74b2fbf66132a09c90c5bdeb864b",
+    "textures/factory_props_baked.png": "ce0e27ff400f0fc1edf443740e2835c2d68a4cb2f31af76dd9f972ee661482a9",
+    "textures/factory_props_baked.png.meta": "674cfb71cac69f99adb4bcb389ee5dc49aa99ffcf840fcf78d9c76686af67bc3",
+    "textures/factory_props_baked.sheet": "f7fddac68ed0c0857335dd6404f0d499d14db6f9f622af9d8c59d30288559797",
+    "textures/factory_props_baked.surface.png": "913c3a84596fb27974df39f4ce2021bd06756fe814cdb8c32362ac619ca3108d",
+    "textures/factory_props_baked.surface.png.meta": "c575fbb30f0a12037d7bb3231f1c9c430394600801d0dd0fab00d1cca10646eb"
   }
 }

@@ -2,10 +2,13 @@
   "inputs": {
     "art/rewind/gears.model": "f25884b118110aa73a1606dd7d1694f7bf24ff1c8abe795c24f75ce2d7ea12c3",
     "art/rewind_gears.art": "4715ceba70098d32f7593074eb3f58b41097bac3fc8eb325be141b066c9cd1bf",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
     "textures/rewind/gears.png": "fd3a9d90792be9a6decc83232a371c80182876aa7791b8b61bd25eeebddb5bd2",
+    "textures/rewind/gears.png.meta": "85c442aad9f3fd0017167f6f74a90d98a2e2419962e5a973f0cef54bfc59c484",
     "textures/rewind/gears.sheet": "51bca98de11d1212e3223cb376e1d2f7606a6a8648bf8cdbcc41931e378e2c1f"
   }
 }

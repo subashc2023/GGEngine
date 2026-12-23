@@ -5,7 +5,7 @@
     "art/scout/cloud.px": "5d0c008fb4b5720fffea4390e2f0b6ba3a328263c3e80ab716c7a6c274795e0a",
     "art/scout/dusk.px": "90cee2f07d085296ed614939bcfead99780448d2a7ae2e2bdce062ac1b2c17ac",
     "art/scout/foe.px": "c2a83d6dad8a8f7b007f118f1e5d80be2b1eeebef51976c53cab9fc7d1bc952b",
-    "art/scout/houses.px": "679256bfc5f2745a472f9507df3cc696f95ebbe8a1a2f1c2db9deb2e3ea4653e",
+    "art/scout/houses.px": "dd8aa1a7cf5b11453741562e620d29c90d5265057980c0b07bbf57c2071f42f0",
     "art/scout/land.px": "0a473ec4e090085dabb4481b719cbcc7bfc1bc7b482119b5162538c6778ec698",
     "art/scout/puffs.px": "9f47ed7c7a48389916748d4e2f339c5b8b4d274b23769c8795ff6bfe7dceaa11",
     "art/scout/scout.px": "13aeed864ae3090a58a46b6186abc249e7f73d7306f969b7eb496250e250f94d",
@@ -17,9 +17,9 @@
     "gg:tiny.px": "eba306e3dc295f2f6bc433103077672b4ec10e00e0cae982013f00fca7ee18aa"
   },
   "outputs": {
-    "textures/scout/camps.png": "8d72792b16d5b725d1304546e4e2a01e6b91046078bf2eb94e4bec03de5537bb",
+    "textures/scout/camps.png": "b5906fd5cdb3b6e994a96adacc403d295a4c5b52b33feab632ec8a752891415b",
     "textures/scout/camps.png.meta": "a17bb8a5e3a3bf1f50b4cb077fbadbc49110083dd4b10405b0b3a2b2b73cebb1",
-    "textures/scout/camps.sheet": "96112d8f072bb8cdb689d5f1330174d70197745ca25431a8c332e1e2e502603b",
+    "textures/scout/camps.sheet": "2eaffe9e90c6c4de34c0a29ea478c9365fab90fa8123698b65b0c5a051f23ae7",
     "textures/scout/cloud.png": "89b91dea2cca26fe5b06b1cb2941246606149362c7cd59358dfaa2711ea6beef",
     "textures/scout/cloud.png.meta": "61d081549c579bcc01cfa9efb49d2be51dbe177e632ad6dc76ab93dadbdaaa15",
     "textures/scout/cloud.sheet": "26ef883deb64981fbdc334b4cdd1f1eb3a4365e6e01acbda826b3b84668358f6",
@@ -50,5 +50,23 @@
     "textures/scout/ways.png": "9b051144dffd38fdd9cf537a55a139647affc331641dc3c2299de115e738bdd7",
     "textures/scout/ways.png.meta": "d9749a1e8e541544bcc1fbca43c60203f9b3a327fb489589a104b78098227ef7",
     "textures/scout/ways.sheet": "76d0aa32fe837bd1473906384126db751621afe54e3a614bce13656f6021433b"
+  },
+  "found": {
+    "counts": {
+      "px.corners": 1,
+      "px.jagged": 1
+    },
+    "findings": [
+      {
+        "about": "ways: pumpkin",
+        "code": "px.corners",
+        "message": "its outline fills the corners of some steps and not of others: open at \"pumpkin\" row 2, column 1; \"pumpkin\" row 2, column 9; \"pumpkin\" row 10, column 1"
+      },
+      {
+        "about": "camps: bridge",
+        "code": "px.jagged",
+        "message": "its edge steps unevenly at (5, 59); (70, 59); (3, 64); (72, 64): let the steps of a curve lengthen or shorten one way, as 1, 1, 2, 3, 5 do"
+      }
+    ]
   }
 }

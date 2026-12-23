@@ -4,13 +4,36 @@
     "art/factory/belts.model": "19bb9c55275d0b4ff57ade90f63fec6a065f699cf3db00d311aaae354131682f",
     "art/factory/parts.luau": "185c3e23e69e9d17fde07ad08ac839759e10df80d8b4a68b714e26f99a1ce4b6",
     "art/factory_belt.art": "cee48700ec5b96d31d13eae1738cdcf40c5157e0710a4474305253d6920be680",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:toy_ground.ron": "a1e778c0bba17798071c8541d4bfc12d38eff78acae1455d6fa9593b9e032a76",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/factory_belt_baked.normal.png": "6cd047ffb7d1f827a7ea717df7d673de51e156800beac962c61f06f2a596d64c",
-    "textures/factory_belt_baked.png": "6bc9d140f6b5aff867d34d30807ea59261276eca1c97a20378701bba6e0e5317",
+    "textures/factory_belt_baked.normal.png": "66421fce8d717d851f8a4a608372b67f1f34d11ea586254d20f665d49a440d6e",
+    "textures/factory_belt_baked.normal.png.meta": "dc11d4c02676c619b6bf827f38db849e4e9c481dfad78950d83a52c0f65ec658",
+    "textures/factory_belt_baked.png": "669ef7b38b45687191152bbf4abe64dba1071558331659d43b1b0b5f9a119a9b",
+    "textures/factory_belt_baked.png.meta": "a035fc99ad1111a1abb961d29e329f41e15990d33c5386a1a73ac6cafbfb7603",
     "textures/factory_belt_baked.sheet": "8c8d210bcadb4e9fdeb2caa441234a9cf5e25882f32998e8360d620df2ab5f30",
-    "textures/factory_belt_baked.surface.png": "ec8556e97706b5e393770862748524ed2da83c42fcad59a4263f0ec2c110a1d2"
+    "textures/factory_belt_baked.surface.png": "d1f4dd7b49584ee6c280bbbeb5c3c7996b80db824cc3ad96ac95841abd6bcc6d",
+    "textures/factory_belt_baked.surface.png.meta": "585f744c750ead806556e4672d1ef92846e1b47105a7bdc05ceff7335502fb77"
+  },
+  "found": {
+    "counts": {
+      "model.floats": 2
+    },
+    "findings": [
+      {
+        "code": "model.floats",
+        "file": "art/factory/belts.model",
+        "line": 6,
+        "message": "a piece round (-1.25, -0.00, 0.06) floats about 0.26 m from the rest: join it, unless it's meant to (made in belt.luau:29)"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/factory/belts.model",
+        "line": 10,
+        "message": "a piece round (1.25, -0.00, 0.06) floats about 0.26 m from the rest: join it, unless it's meant to (made in belt.luau:29)"
+      }
+    ]
   }
 }

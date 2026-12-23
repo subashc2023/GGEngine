@@ -3,29 +3,65 @@
     "art/talk/bench.model": "00ca922ccbfddfd7f7981cbad9a857a1261302e2d4cba1215983b3832e28cf8e",
     "art/talk/lamp.model": "287f3cf27b5888fd2fee5ab2cc4aa580a54a1ee58ad5f972492800cc354cffa1",
     "art/talk/planter.model": "392267e5f3f0c842c34174d2bc8994573a2993f508d3d1108c9aafd71d534d55",
-    "art/talk/props.luau": "ccfc649a1cbc62f19aeef3f95183b7600ab69e416fdfe8ecf7a9c3d209c96f8d",
+    "art/talk/props.luau": "4557e8b171df0887c2191bb676b634c61083c14b07413af4d30ffd8e32917586",
     "art/talk/stores.model": "f8e2f95f56c2134aa10763f8d24635ab010b40a55ad14d399e6284bddfa2c8fa",
     "art/talk/tub.model": "94197d54776f7b868905f5670bc4d814cc74b1edd39ba8ddc4681b1b314d8fc3",
     "art/village.art": "9a4f357f75445b20b2702abfd45e29a25a3d435caadd2fb6d329240d869392b6",
     "art/village/fences.model": "202ef09806e9b91795a2882c1400818c736f2731913e9197a98dafdedf50f882",
     "art/village/hay.model": "089bf6268850632e0e6a426192a207cd8989e8b5c8e87b6a8306a641f9ac72ac",
-    "art/village/room.luau": "880040f1bfc856d874ea237dff886a551b7fc1e4d2a46e476bf1264ac436e9b7",
+    "art/village/room.luau": "63cdcc6779889b634fc192750d47538fb5676a3a5160fe17c8cb8ed40099e7fe",
     "art/village/scarecrow.model": "35074b999f8585de8f2a26907ef340ea52462367aae52340f3de5a5e74ad376b",
-    "art/village/sign.model": "680430d846a6645fb5efb2279eb4a8de5e2185c3d73ddc4b77683f0afca43458",
+    "art/village/sign.model": "87115687cf1fa55a69b972d29c67249f84ff9d5fc75dfd4b8ec635496b543ca9",
     "art/village/tables.model": "9e1911dcb78a9ea90d936bbb6ea189a5195c83bc6aad8a1b2fadbaada53d7096",
-    "art/village/trees.model": "ff32c9a440fa654f8b3ededf4a6d7bf4e0f2407108690312dee1f8d20a213515",
+    "art/village/trees.model": "37f3d39cfc214925bdeb0de825979804d67de5759b6e4b61c16a1bcfe11bb980",
     "art/village/well.model": "57242ff914ae0563cf3cbd4c72409f5598ca2e0b398d1238dda0078916f826b5",
-    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
-    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
+    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/village_baked.glow.png": "8e0829eeb2f56885dfa63b4dac1bac4ea8e4046c40800d88385bd3937a6f1216",
-    "textures/village_baked.normal.png": "9e40566bb7fc3e83d6e3f0a2d20c526c35b4b24faf4147df7fcaa8886c7a03a8",
-    "textures/village_baked.png": "f7f8245c3944306af1eafd1476e7a7dba43e9406a8a96859614d39f77a293df7",
-    "textures/village_baked.sheet": "f60d6c3f73341bf0e958fdbb06111fc8f326a147d35525554e9dde0360cebadf",
-    "textures/village_baked.surface.png": "a8da7194c4991614f5bcdc96531b369f511578851abc193ca7f6f2de5bb0075e"
+    "textures/village_baked.glow.png": "ac0c4a5fe85d7fa7543c31cb14e949c9be085c2cd6ab64d1f69b32d09705748e",
+    "textures/village_baked.glow.png.meta": "4d6704bf162503a43edabf3185b31d761fa2fba488fec579b2810d4ca6eba405",
+    "textures/village_baked.normal.png": "ddd2746ca5efae34ffb9024b8a40ca7344cfa1fec78fb724f342baa88355c7f1",
+    "textures/village_baked.normal.png.meta": "267a1fb2e516a8090483d19e8dc544a9ca52c8d490f7ceaa4079412881b73973",
+    "textures/village_baked.png": "dd5e94af1e6c2a18b3cdb3fdcbda279c4f3ae2c5edd5fb4bfa68c267d665f99e",
+    "textures/village_baked.png.meta": "ad4035b96fa96f3bdac1d1268b685ef2ac2318e3405eb04d16e6d734336b97d4",
+    "textures/village_baked.sheet": "747d5dc099eadf12ef21ecb1e26ea682712b13da01f93d031966df00181c7faf",
+    "textures/village_baked.surface.png": "dda16e9c7ca036e9577fe7cb78371f7e7c7caf2fb89f170061ecb139770f26ae",
+    "textures/village_baked.surface.png.meta": "eae028527ccee6398a5876864e175425eeaf553c12ed5890bbfdd02deb8199ae"
+  },
+  "found": {
+    "counts": {
+      "model.below": 3,
+      "model.floats": 1,
+      "model.hidden": 1
+    },
+    "findings": [
+      {
+        "code": "model.floats",
+        "file": "art/village/well.model",
+        "line": 25,
+        "message": "a piece round (0.00, 0.10, 1.93) floats about 0.26 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.below",
+        "file": "art/village/sign.model",
+        "line": 63,
+        "message": "this reaches 0.41 m below the ground, which is z = 0: raise it, or cut it level"
+      },
+      {
+        "code": "model.hidden",
+        "file": "art/talk/stores.model",
+        "line": 6,
+        "message": "this doesn't show: it lies inside another part"
+      },
+      {
+        "code": "model.below",
+        "file": "art/village/sign.model",
+        "line": 69,
+        "message": "this reaches 0.03 m below the ground, which is z = 0: raise it, or cut it level"
+      }
+    ]
   }
 }

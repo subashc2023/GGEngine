@@ -1,15 +1,17 @@
 {
   "inputs": {
-    "art/hitboxes/fight.luau": "36f6cf46b680919c72ab4df90e2607d161f6a406144030cb2ea5ff033dbeca2e",
+    "art/hitboxes/fight.luau": "9c1c5693fe176c010090c5debca9246d091e413f5cbc526b9e97e0944ad47c8e",
     "art/hitboxes/figure.luau": "9fbbf01ee4beade6828ed40769cd869e5b425879af2bd30b00e86e4b6f1a8acf",
-    "art/hitboxes/goro.model": "95962864f9c523f228d056d318da25fdf0a86b555dc26f48b65257b9cf3efcb9",
+    "art/hitboxes/goro.model": "c3917568df56f12986a245e7025a365b350385d9a423f5dab73289b8dad105f1",
     "art/hitboxes_goro.art": "46d65ae28f2311361a04c05bdf8b9280fea63b08990f087827a0a25ca8c6fe73",
-    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
-    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:biped": "e2c4004821e9332af7bba19a05cc212e4025278a5aa260cab8da7f36e9cf395d",
+    "gg:kit": "9e16796685ae1d7b062698185a3a20ae4aebb3c3cbabf704b20ad8fe86216076",
     "looks/arcade.ron": "f38ca53d56fc9cf9f4a3c29041f30e51d1e0ca456836d5e6d49ba861c54c6fdd"
   },
   "outputs": {
-    "textures/hitboxes/goro.png": "ff94d32e62c81462f511a348646561076e14c69b58ee4a806909fac0f975332f",
-    "textures/hitboxes/goro.sheet": "29c7efc29b4cbac4e8a5ef64e459769dfc70ef9f6b3c9442da373d480de68650"
+    "textures/hitboxes/goro.png": "229dfa9f070f9439c3963a72ac93799bafa63fd8c4e10753c95699551ddde3ad",
+    "textures/hitboxes/goro.png.meta": "f07e8f9e5e0c85b875282314d3f23aec4fb24aedcca90b5491fd49299eaf5dea",
+    "textures/hitboxes/goro.sheet": "d9ab5d6463c9165ba3345e994ee9fdc396f0a6a77dad687b5b85ec9556f88a8c"
   }
 }

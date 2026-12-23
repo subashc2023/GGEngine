@@ -1,17 +1,21 @@
 {
   "inputs": {
     "art/fields_cook.art": "53e9398822c496945b526ce50a134f6ed812a65f74ca008617192dbd73794bf1",
-    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
-    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:biped": "e2c4004821e9332af7bba19a05cc212e4025278a5aa260cab8da7f36e9cf395d",
+    "gg:kit": "9e16796685ae1d7b062698185a3a20ae4aebb3c3cbabf704b20ad8fe86216076",
+    "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
+    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a",
     "models/styles/people/cook.model": "67bb324e1dd17d7250ea0f7ed8df9e828afdef55b8244f615c3c74ad0d49a1f7"
   },
   "outputs": {
-    "textures/fields_cook.normal.png": "1076c17c8ce670552a6f896c54372159c537183c881ff4309292f6c18794cebc",
-    "textures/fields_cook.png": "8c845dddd30dc8a82b5d9015e33809cf856be260ec4dfc17b98fa474462c11f1",
-    "textures/fields_cook.sheet": "e8244be73ff4dcfff9cb94adb87682263c2681f9993bfb3b59dd5de221130028",
-    "textures/fields_cook.surface.png": "90ce7521d5ff76e0b3f06982ccc1f2ba19d46d8555d1d673987c552e4e120a04"
+    "textures/fields_cook.normal.png": "696d028cc645f1d95d1d818f6eda87a091ea1e262b2e322b051889976306dbfc",
+    "textures/fields_cook.normal.png.meta": "fc1602a396ae89fee45264d5a2bc51922d0fd22664c3ba8a24f7d8646dc7e0a0",
+    "textures/fields_cook.png": "4350eb6ff95528ad6933f2d266a00005cb698098bb44dc9f59933e20939ae336",
+    "textures/fields_cook.png.meta": "d3e3d68160855f9ae40becd0e64619fc492edeafeb9f1142d0ef09ce36d79879",
+    "textures/fields_cook.sheet": "9dff679749e15410deb0942e6372e8f5150f2d986dd9a0a366ed2783d6536cf1",
+    "textures/fields_cook.surface.png": "7b459f00b3d6afb0b44a40790525af9cf030b3df54708abc2cde667ed928a4a0",
+    "textures/fields_cook.surface.png.meta": "c6bd15445fe46b1b0486488c1edf7a3db7dd7424f8f1cd21fbf09b8bd9822f36"
   }
 }

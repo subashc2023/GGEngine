@@ -3,13 +3,30 @@
     "art/climb/kit.luau": "ca27969d2de3e084015bebcd7dd2b19124172ce2246d82e8305abbdded268cca",
     "art/climb/ledge.model": "db217070d3e21a7fdb249ce4f34ab6008fe2ae50883b79b38d22b063b7d9ee7b",
     "art/climb_ledge.art": "eafd6808b2fcdbbdd4823a73124fbdf381bf8fa4d39a40743dd5f28433676733",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:toy_side.ron": "94f23eb5ca1ff9ad29ecfb11a22078bca6fb6991f685ccde35bdbbe3aa7407ba",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
     "textures/climb_ledge_baked.normal.png": "05c915a6b0b82a6c10c3d82bd6cacff4c5897336c63e8ab6202fb3f50fde731a",
-    "textures/climb_ledge_baked.png": "f54591ce78d923b1bf74e5c6eac4020704d881aebea8c7baebf039d88660fcd2",
+    "textures/climb_ledge_baked.normal.png.meta": "0236cff47047b0a9d19f242f1a65cac2634025eba47fca2585f2ae2acbff1c9e",
+    "textures/climb_ledge_baked.png": "f3ccac6d16258cae9fa007bcddb15473c92ef0d938f895ebbf8689001f123691",
+    "textures/climb_ledge_baked.png.meta": "8fc42b7bd772d5b998d85098802e80a285cb5f89f48ffc78e4ef6b3b35324d12",
     "textures/climb_ledge_baked.sheet": "dd4bd3271021e84285af884b6ab3dc16ad0d75ada71526e672a7ffdef9dd3628",
-    "textures/climb_ledge_baked.surface.png": "2bb5b992f28c48dc4cdd0167f06fc910e2cd64856cbec0fdfc4e80b06c989e6f"
+    "textures/climb_ledge_baked.surface.png": "2bb5b992f28c48dc4cdd0167f06fc910e2cd64856cbec0fdfc4e80b06c989e6f",
+    "textures/climb_ledge_baked.surface.png.meta": "ce5332445d115e7feffe89ea46272d7fb2c3d76a261163554fc0143bd673ba1c"
+  },
+  "found": {
+    "counts": {
+      "model.below": 1
+    },
+    "findings": [
+      {
+        "code": "model.below",
+        "file": "art/climb/ledge.model",
+        "line": 8,
+        "message": "this reaches 0.14 m below the ground, which is z = 0: raise it, or cut it level"
+      }
+    ]
   }
 }

@@ -3,10 +3,13 @@
     "art/styles/flat/rig.luau": "e9ed1dafb293c45ceae3875a2cb894a5bb61de923da0f0c1c6ed9d25d444a596",
     "art/styles/flat/snail.model": "08dcbad0e44c7c8f0091a9b0a791cd070d2c65a762d88ae07659de9950a61089",
     "art/styles_flat_snail.art": "a8c6074e43dfc97efa1e16b64a3bdf6b7fd6bda9ad5dba7ae54fda05c95ddb09",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/styles/flat_snail.png": "ed945aacdfc2137a34b471ab1d180e8846b25b88a2cf4a952adf8e60f24e0f42",
+    "textures/styles/flat_snail.png": "a50c0c9eaa6edaf1a66141e6ef3549bf8379b514c6d59b97b396e2155e6cabc8",
+    "textures/styles/flat_snail.png.meta": "960b3611eed2f3537894fc7059ed266b4cf0cb893239e89a736ad1582198e0ed",
     "textures/styles/flat_snail.sheet": "27e03c7da75d1eecf14f4cc76f9f350d673e50398dc50302448c127da7053ca3"
   }
 }

@@ -23,5 +23,33 @@
     "textures/sand_still.png": "032de9825b8dbfb789bb48bb5b53d6abc3699401c3db2adf466ef13c8696d659",
     "textures/sand_still.png.meta": "857f6141963a595c9eb382ea3ae1a4888b4956cd6eebfbb0c3825ae3cfdaefce",
     "textures/sand_still.sheet": "afdb7eb97f4ed3bfec4bf959b9f0027252d0e3333a39895378b0e714642fa1b1"
+  },
+  "found": {
+    "counts": {
+      "px.near": 1,
+      "px.stray": 6
+    },
+    "findings": [
+      {
+        "about": "cave",
+        "code": "px.near",
+        "message": "colors that touch are too close to tell apart: '2' #201f33 and '8' #1c2438; '3' #29283f and 'n' #262b44"
+      },
+      {
+        "about": "cave: cave",
+        "code": "px.stray",
+        "message": "single pixels of their own color: (275, 0); \"pebble\" row 2, column 10; (103, 12); (371, 12); (74, 13); \"cobble\" row 2, column 4; 138 more. Join them to a cluster, or name the color in `accents` if it's meant"
+      },
+      {
+        "about": "lantern: lantern2",
+        "code": "px.stray",
+        "message": "single pixels of their own color: \"lantern2\" row 9, column 8. Join them to a cluster, or name the color in `accents` if it's meant"
+      },
+      {
+        "about": "still: still0",
+        "code": "px.stray",
+        "message": "single pixels of their own color: \"still0\" row 1, column 8; \"still0\" row 1, column 9; \"still0\" row 7, column 12. Join them to a cluster, or name the color in `accents` if it's meant"
+      }
+    ]
   }
 }

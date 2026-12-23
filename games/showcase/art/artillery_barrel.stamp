@@ -2,10 +2,13 @@
   "inputs": {
     "art/artillery/barrel.model": "b67d71f144f75b30aaf5bdb084b0425264f28117204a435802553875453e9652",
     "art/artillery_barrel.art": "8df0d06ff1b63887d4f381ad385bbc6a44cbb11ec23907846f4dc8c0977523a0",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
     "textures/artillery/barrel.png": "423358ce9cbc1aa6728b7015e1de066b4c952fcb5accd71dac32b62df8794f29",
+    "textures/artillery/barrel.png.meta": "0dd90d5c131c5ed9330a4bb7e3b2dd0f0ccae25c888e38888c77d21ae6da151f",
     "textures/artillery/barrel.sheet": "a1f6eb881fef514d1a1a3fba4a8a70c4642b20b9894a8e757c9366687ac144ad"
   }
 }

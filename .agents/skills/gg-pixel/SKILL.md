@@ -163,7 +163,8 @@ The rest depends on size. Unless the style says otherwise:
 | Eye | 1×2, dark | 2×3, dark with a light pixel |
 | Head | Half the height | A third |
 
-At 16 pixels with a line 2 wide, items, props and trees are drawn by [tiny's rules](../gg-art/styles/tiny.md#items-props-and-trees).
+At 16 pixels with a line 2 wide, items, props and trees are drawn by [tiny's
+rules](../gg-art/styles/tiny.md#items-props-and-trees).
 
 ## Animating
 

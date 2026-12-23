@@ -35,11 +35,12 @@ beside its recipe, `art/hero.art`:
 
 ## Bodies
 
-For anything that lives, `gg.biped`, `gg.quadruped`, `gg.flyer`, `gg.crawler`, `gg.blob` and `gg.serpent` make a body with
-its bones and its clips, 6 to 32 of them, from a table of settings: `gg.biped{ like = "goblin", height = 1.1 }`. You dress it and
-return `{ body = b, parts = {...} }`. **Read [bodies.md](bodies.md) before you make one**: its settings, clips, places, how
-clothes and tools go on, and how to write clips of your own on it. `gg.people` and `gg.beasts` dress bodies in the toy
-style, and their page, [people](../gg-art/styles/people.md), is enough for those.
+For anything that lives, `gg.biped`, `gg.quadruped`, `gg.flyer`, `gg.crawler`, `gg.blob` and `gg.serpent` make a
+body with its bones and its clips, 6 to 32 of them, from a table of settings:
+`gg.biped{ like = "goblin", height = 1.1 }`. You dress it and return `{ body = b, parts = {...} }`. **Read
+[bodies.md](bodies.md) before you make one**: its settings, clips, places, how clothes and tools go on, and how
+to write clips of your own on it. `gg.people` and `gg.beasts` dress bodies in the toy style, and their page,
+[people](../gg-art/styles/people.md), is enough for those.
 
 ## Space
 

@@ -4,13 +4,17 @@
     "art/climb/kit.luau": "ca27969d2de3e084015bebcd7dd2b19124172ce2246d82e8305abbdded268cca",
     "art/climb/stone.model": "2194498ac48bae1130844c85ec6ba5ddc5bced3569a16701fcf56c72abe34e26",
     "art/climb_tiles.art": "a265785d48709470d1e7c417bf63ed42106f17b0d90d28fc57e8f937100d152e",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:toy_side.ron": "94f23eb5ca1ff9ad29ecfb11a22078bca6fb6991f685ccde35bdbbe3aa7407ba",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/climb_tiles_baked.normal.png": "4e97e911bc935149091d2512f1ef3c9c5a41a83856676c630abbda6bf0a86b88",
-    "textures/climb_tiles_baked.png": "6aaea93e803c2bfabcfb82a3d0311c4d25e4bdd06a8b591ae65d1d490a2f39da",
+    "textures/climb_tiles_baked.normal.png": "6aa7c06b9cf3f433b45ff168ad84c2b9fedb5f69d95eb09e9e87c7260a2ba0fa",
+    "textures/climb_tiles_baked.normal.png.meta": "46209bce386ca0490fa0dfa22989eb8f4f6ef8d4227e0f1f0cf0af5bcf7e4cde",
+    "textures/climb_tiles_baked.png": "e26aa22078b5e452fc86ed5d86493cf7fac9d0ce4a4491a035664a1d01daaac9",
+    "textures/climb_tiles_baked.png.meta": "8c879bd82f6c1e7d01de230decc1ddd0b001e23bd198446de564df9d6773b967",
     "textures/climb_tiles_baked.sheet": "bc82d3c648812f34987ee275c242eaa95a476aa93df8d7829b3b28c568915ed8",
-    "textures/climb_tiles_baked.surface.png": "00065757253b9f55482288c80e30bfa6e138239c3a1ff51e07c0c268fedd582d"
+    "textures/climb_tiles_baked.surface.png": "0e097982a099cf7caa149575baab1a1164de022ec9518008db1a4284370edebb",
+    "textures/climb_tiles_baked.surface.png.meta": "db90c33601251611dafb6d1e1c7fecaf625e6a398a4e3aa2c839e8fcde1e2feb"
   }
 }

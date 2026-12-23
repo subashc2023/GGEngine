@@ -2,10 +2,13 @@
   "inputs": {
     "art/artillery/guns.model": "d6ad3d5ce10aa63380aa85d99bbe816630532c2f0cfd3f6a4f864aa092320d4d",
     "art/artillery_guns.art": "61098308aa55bcad8e04b3e484f77c5b59a5a0b5d7817d387508b8ddfa76448e",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/artillery/guns.png": "8aed067e32b5a60e6261e4ca453a2577742d1a59a4cf8d6deba40a3c9a566493",
+    "textures/artillery/guns.png": "b529b310635bf6a384dfced984f4c3be76d22a5b29b28ec56c4493a3c603eacd",
+    "textures/artillery/guns.png.meta": "9b4ab31d8c7850a872bef71dcf5283b772dd912b6996f41a4efc64cc382b5e89",
     "textures/artillery/guns.sheet": "8e92d01754c894c5565b2f614a02609db097f0d2171021dbee5600c73d51c839"
   }
 }

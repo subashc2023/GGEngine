@@ -96,14 +96,14 @@ a tile with clear air all round. Their band is nearly white: gold goes from #ffc
 `flat.ground(draw)` makes the 16 pieces that join, and `flat.extras(draw)` the slopes and thin platforms:
 `return flat.ground(flat.parts.grass)` is a whole file, and `flat.parts.snow` another.
 
-- For ground of your own, one function serves both: `draw(art, ground)`. `art:trimmed(ground, "grass", flat.zigzag(47, 58),
-  "earth_shade", 5)` puts grass over the top, down to a line, and `art:tiled(shape)` is what's drawn by a tile's places.
-  `flat.piece(shape, draw)` is it in any shape.
-- `flat.extras` makes `slope_up`, `slope_down`, `slope_up_under`, `slope_down_under`, `square`, `thin_left`, `thin_middle`,
-  `thin_right` and `thin_alone`, in that order. Each is a character of its own in the map's legend, joined `Alone`. Put a
-  slope's `_under` below it and `square` where it ends at the top, both with `under` the ground's character. The map gives a
-  slope no collider. `flat.extras(draw, true)` adds slopes of 1 in 2 and 2 in 1: `gentle_up`, `gentle_up2`, `steep_up`,
-  `steep_up2`, their `_down`s and their `_under`s.
+- For ground of your own, one function serves both: `draw(art, ground)`.
+  `art:trimmed(ground, "grass", flat.zigzag(47, 58), "earth_shade", 5)` puts grass over the top, down to a line,
+  and `art:tiled(shape)` is what's drawn by a tile's places. `flat.piece(shape, draw)` is it in any shape.
+- `flat.extras` makes `slope_up`, `slope_down`, `slope_up_under`, `slope_down_under`, `square`, `thin_left`,
+  `thin_middle`, `thin_right` and `thin_alone`, in that order. Each is a character of its own in the map's
+  legend, joined `Alone`. Put a slope's `_under` below it and `square` where it ends at the top, both with
+  `under` the ground's character. The map gives a slope no collider. `flat.extras(draw, true)` adds slopes of 1
+  in 2 and 2 in 1: `gentle_up`, `gentle_up2`, `steep_up`, `steep_up2`, their `_down`s and their `_under`s.
 - Its body is `parts.earth(art, ground, "earth")`: that color with zigzag bands of its `_band`, only 0.02
   darker. A tile has 3 teeth, 11 px high, and bands 15 to 20 px thick. You see it as a pattern close up, and
   as one color in a level.
@@ -132,9 +132,10 @@ a tile with clear air all round. Their band is nearly white: gold goes from #ffc
 
 ## Drawing
 
-Places are pixels, `x` from the tile's middle, `z` up from its foot. Later shapes cover earlier ones. A game with tiles of
-another size keeps `gg.flat{ tile = 64, band = 2 }` in a module, `tile` its look's pixels a metre. A look of its own has
-`pitch: 0.0`, no `studio`, no `ink` and `lit: false`. A color without its `_light` or `_shade` in the look has them mixed.
+Places are pixels, `x` from the tile's middle, `z` up from its foot. Later shapes cover earlier ones. A game
+with tiles of another size keeps `gg.flat{ tile = 64, band = 2 }` in a module, `tile` its look's pixels a metre.
+A look of its own has `pitch: 0.0`, no `studio`, no `ink` and `lit: false`. A color without its `_light` or
+`_shade` in the look has them mixed.
 
 | Shape | |
 |---|---|

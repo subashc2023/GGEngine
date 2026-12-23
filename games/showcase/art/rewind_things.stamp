@@ -2,10 +2,26 @@
   "inputs": {
     "art/rewind/things.model": "14f3295dae4a8ce8574a098133d26803cfa52f7035f3bf0a4554c4055c8ac1a9",
     "art/rewind_things.art": "90c48bd18088252b4b422dd5b5b8ce6c5173a2f5d4f2add0fbd8dd8ea673eb86",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/rewind/things.png": "227ed5ee52ea1734e2b9769d96c4bdf2349f88b7397b8edb14997741a2355f42",
+    "textures/rewind/things.png": "0faf8df09cf375953f8204a3403e843054a528ccd7e286d9c394df8e369372d2",
+    "textures/rewind/things.png.meta": "c43b7824f8f57f4ebd370dec449b432af555bbf08e19d2c9d8790234fe86ae06",
     "textures/rewind/things.sheet": "12582528ac271260ecd73132aa3a2b006cec2c6147961f4cc04a3844a1f4cf76"
+  },
+  "found": {
+    "counts": {
+      "model.floats": 1
+    },
+    "findings": [
+      {
+        "code": "model.floats",
+        "file": "art/rewind/things.model",
+        "line": 56,
+        "message": "a piece round (-0.63, 0.01, 1.99) floats about 0.45 m from the rest: join it, unless it's meant to"
+      }
+    ]
   }
 }

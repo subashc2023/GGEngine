@@ -7,10 +7,44 @@
     "art/platforms/strip.luau": "c2d4fea42cc9164dfc66e78eecbe9400ea8457876c0ae07292cb8704087cbfe1",
     "art/platforms/trees.model": "bf64af81ea5639342729d8188b861fff04d3aa56142750ffafa5671e0aa45846",
     "art/platforms_backdrop.art": "de5da2c2b095dad07e9e2b02f1684c596afa24ef63b6af1a7ec414ab82f52e78",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/platforms/backdrop.png": "3ba3bff90e5e2c0ae1bfe21fdca8e4b66e578062378a8f473523fe42e75652bb",
-    "textures/platforms/backdrop.sheet": "9261b053d882a54aca7b98738d35ed269f670ea943649f465e50dded1f2eabd7"
+    "textures/platforms/backdrop.png": "319ddb637a819f7f827fef24e25a244400797faaabc570f188cdbcd46fbdfb0b",
+    "textures/platforms/backdrop.png.meta": "f956648be73851c5c742f72b82a6ba75bf3002aea21c08feb5722d57347cd657",
+    "textures/platforms/backdrop.sheet": "b43c057a8d80b8ad3a08c2e9e617ab61429ef9648f37dca7cfeb55239d746fa0"
+  },
+  "found": {
+    "counts": {
+      "model.floats": 15
+    },
+    "findings": [
+      {
+        "code": "model.floats",
+        "file": "art/platforms/clouds.model",
+        "line": 8,
+        "message": "a piece round (-10.07, 0.01, 3.94) floats about 8.14 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/platforms/clouds.model",
+        "line": 8,
+        "message": "a piece round (13.93, 0.01, 3.94) floats about 11.73 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/platforms/clouds.model",
+        "line": 8,
+        "message": "a piece round (-6.28, -0.15, 3.07) floats about 4.88 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/platforms/clouds.model",
+        "line": 8,
+        "message": "a piece round (-3.05, -0.31, 4.41) floats about 1.60 m from the rest: join it, unless it's meant to"
+      }
+    ]
   }
 }

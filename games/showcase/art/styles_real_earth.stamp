@@ -2,12 +2,16 @@
   "inputs": {
     "art/styles/real/earth.model": "9873c7139d6768393d90a5396e625c5d09008c44a1f182e7c6dac0f7d3db9215",
     "art/styles_real_earth.art": "9f4a1e915bfcdcc1ce98b54e0077ccbffab44c9cc9faad6ecc5dbcc3bb1475a3",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
     "looks/real_half.ron": "3001f4dc566031222a89ecd1e1cd7e6385adc2aa27f6553b4c98b0810a9971fe"
   },
   "outputs": {
-    "models/styles/real/earth.normal.png": "4438a06cbf9d8883716fcbac55332562f1305cc8fe4e1b9f7eb8f50ae395f097",
-    "models/styles/real/earth.png": "3c91664d5d47c53bf4d20a7d9192d3e0217d35be00ab5faa26be2836c4bb074a",
+    "models/styles/real/earth.normal.png": "2addd1ab1f057b56648c78a519ef704fb9a0869b735ffca097ea133f15fa6130",
+    "models/styles/real/earth.normal.png.meta": "552222145beafe2be5987b1656bb3fbe952f8f0a4d5aab2744eddf3936765946",
+    "models/styles/real/earth.png": "26ef2a91b4d862decd68ccaa9e0d1d89797b65d64448bb1f6f2100cc55e69b25",
+    "models/styles/real/earth.png.meta": "31891e6471e70ef828414c2c097eda43d9f27be99fa3dd5f8d72a524cce24bf5",
     "models/styles/real/earth.sheet": "c4c1c8cfed71c3c02027af1167ccce770be4c74e83cfd1b274330401e93a6441",
-    "models/styles/real/earth.surface.png": "f2e0b1426cbab9a3eccda6021c31fc346c77bb70bbe9d5002be8bc02db033141"
+    "models/styles/real/earth.surface.png": "61f5b62605437703cb88509e07c7adf11befddce609aef0642456c6219bde30b",
+    "models/styles/real/earth.surface.png.meta": "3694d880ceeb27597501c14d500d952c1f9763981c52c3dbd200009c8b6fd8c0"
   }
 }

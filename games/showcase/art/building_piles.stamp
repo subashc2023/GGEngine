@@ -4,13 +4,17 @@
     "art/building/stones.model": "5be481a131b58f726e5eed3b4ef6d0466470352efb7d07ea4e97101bbb2b8ec9",
     "art/building_piles.art": "308ffac889394d0d70cae6000093cf441f7476804f6bdbb51b9cfdf482753bd8",
     "art/colony/wares.luau": "46842910dbe6e7ea91297a7d10e70a90d89558aca563b47f788c938626a08c8d",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/building_piles_baked.normal.png": "ed77132702ae7b5a6f21a737765fa18cec3450e6ab6ebc9b6a70e7c1f262da8c",
-    "textures/building_piles_baked.png": "5cb7b6cc9a323b6b0a777746ddad0f5baeaa723ae2c3a47cba234191a7770e49",
+    "textures/building_piles_baked.normal.png": "b0ec0fd7b476ce9788e8f3e41f07496c8d6ba4c63c66e1f8527eb3d9a742179b",
+    "textures/building_piles_baked.normal.png.meta": "5beedabdabfecee6508c2c60c406482c222fda3a80992577c3204c763835a80a",
+    "textures/building_piles_baked.png": "052c6c90473ac765c0cc74f36949f929b11326b189bb2d1b2e9ed67d8946dd89",
+    "textures/building_piles_baked.png.meta": "3bdf05c6c4a909def127c604a0b8f76ed7fdcc24a3807b2e46cee6166365e88f",
     "textures/building_piles_baked.sheet": "0558a7e9afb853a17cac36bd7e189d1653507567039e31780bf104d98c3def4e",
-    "textures/building_piles_baked.surface.png": "9557816baf55875abc92af077a9afbec04887a241bb96ecb793ab2f66522ef25"
+    "textures/building_piles_baked.surface.png": "0feb53fe518d992851441f52a7ac19bef08468932361ca918089ec95cf7c699a",
+    "textures/building_piles_baked.surface.png.meta": "3c98f77404da94fa302f6a49721e50d0d4091a0dc076bb67769825c22ce3783e"
   }
 }

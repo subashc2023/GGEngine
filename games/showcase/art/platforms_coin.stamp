@@ -2,10 +2,13 @@
   "inputs": {
     "art/platforms/coin.model": "24ec6101876bb053539e01670d369c6314bce645ff54f2a67b34daa0cfd1ae17",
     "art/platforms_coin.art": "f56b4ff2207299f4262d7e776b4db6b1246d0567e1145bafd52b48925ecc5d0c",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
     "textures/platforms/coin.png": "a67701e65fea246549c393a6e6bde47b90cd310db26dda6243388de6147f7faa",
+    "textures/platforms/coin.png.meta": "ecbe732c2a8e6152f5c97ea38513c89f11ee584a12ec0fffb5d11ab7cd303048",
     "textures/platforms/coin.sheet": "1658b2e8d2c51f0d886cec833e889a9d77ac3986f4ba53f634cdb402f54438f7"
   }
 }

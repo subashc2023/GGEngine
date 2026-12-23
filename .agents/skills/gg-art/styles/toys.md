@@ -1,7 +1,8 @@
 # Toys: chunky things in smooth ramps
 
-Every piece is a chunky toy: a few fat blocks with cut edges, each in one smooth color ramp, dark at its
-foot and light at its head. There's no texture and no noise. The look inks a thin line round the whole, never inside it. Shape and ramp do all the work.
+Every piece is a chunky toy: a few fat blocks with cut edges, each in one smooth color ramp, dark at its foot
+and light at its head. There's no texture and no noise. The look inks a thin line round the whole, never inside
+it. Shape and ramp do all the work.
 
 Build from `gg.toys` in a `.model` file: `local K = gg.toys`. Start from the [mailbox](#a-worked-example-a-mailbox-1-m-tall), a whole file
 to copy and change. See it with `gg art model FILE.model --look toy --out x.png`.
@@ -82,10 +83,11 @@ What has `?` may be left out. An `at` or a `size` is `{x, y, z}`: x to the piece
 
 ## Color
 
-**A game's own colors come from its look's `palette`, by name.** `"red": "#a04848"` there turns every kit's `red`, and `"moor": "#5d6b50"`
-adds a ramp. Its foot and head are mixed from it, or give them as `"moor_shade"` and `"moor_light"`. A game with its own look and no
-palette wears the colors below, which are every game's. Change the ones it uses most, and skin and hair with them. One file adds a
-ramp by `K.color("moor", "#3f4a3a", "#7d8f68")`, or from one color.
+**A game's own colors come from its look's `palette`, by name.** `"red": "#a04848"` there turns every kit's
+`red`, and `"moor": "#5d6b50"` adds a ramp. Its foot and head are mixed from it, or give them as `"moor_shade"`
+and `"moor_light"`. A game with its own look and no palette wears the colors below, which are every game's.
+Change the ones it uses most, and skin and hair with them. One file adds a ramp by
+`K.color("moor", "#3f4a3a", "#7d8f68")`, or from one color.
 
 Ramps, foot and head. A piece takes 2 or 3 of them, and ink or white for its marks.
 

@@ -4,13 +4,17 @@
     "art/factory/pipe.model": "508df84f7550c22fed4aed408f67b160dfd3ed926474b969be53a23f7cfff3bb",
     "art/factory/wall.model": "5873728b24a6bb95aca9c2e96b7a7ffaf38eb705033eec9d2153fef0f7c6a2e6",
     "art/factory_tiles.art": "94bd67771aef87ddcd966101ce1cd18bead1bfb1d3e1fae7f3d6e15b7cdb09c7",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/factory_tiles_baked.normal.png": "13ffe49c047057e152ecc367b89d8009729749973daeaa7393ec8b0020dbbe76",
-    "textures/factory_tiles_baked.png": "9436a77dca2a775b7e949782bfb1874700eaf2d7c54a94cda7ce1a3cca6f8e33",
+    "textures/factory_tiles_baked.normal.png": "97e0ff110c6c80a7bdacf4bcefc791f8f91c0d75034b273b91c3c3276d696cef",
+    "textures/factory_tiles_baked.normal.png.meta": "9fea3bbcf90c3a7fb779c01afa596dc32cc2177a4b94a3f786c0c493fcbc7aec",
+    "textures/factory_tiles_baked.png": "60a5af9749705efe0c4fed7c9def22b778b539e67f175f61b72095f82b0f795c",
+    "textures/factory_tiles_baked.png.meta": "6e605b99ed18782471d14917b76021e3277d5ee4a37d74f93f691189edfd7cb3",
     "textures/factory_tiles_baked.sheet": "4f1332bfb49c40bd4a2d011ece56b7411e112f59588dc902bcfd4815c75c5300",
-    "textures/factory_tiles_baked.surface.png": "84139151420fa3c515ec14b05c99349c35defe4713e66aaa38cb3a3e47409612"
+    "textures/factory_tiles_baked.surface.png": "52a7d7f14f506d49690bf68f919b1c4d481f8b008b5f12a6c995c7a51280ea47",
+    "textures/factory_tiles_baked.surface.png.meta": "95573e73b7b11710d7ff64d0f484204b79b7990e0271de1d5e8ac51dac7da722"
   }
 }

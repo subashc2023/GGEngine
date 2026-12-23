@@ -4,13 +4,42 @@
     "art/climb/kit.luau": "ca27969d2de3e084015bebcd7dd2b19124172ce2246d82e8305abbdded268cca",
     "art/climb/tree.model": "e173256a5a041718a2d08d3c26e360e608958829f911600922f6f095074e8229",
     "art/climb_props.art": "3873e5c280af60b1014b31a53607eb574bb5f0e76e9382a93b0a5ec3187d5ebc",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:toy_side.ron": "94f23eb5ca1ff9ad29ecfb11a22078bca6fb6991f685ccde35bdbbe3aa7407ba",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/climb_props_baked.normal.png": "ba87e569d64e3c1f70bba6df3371900ea29d2aa8d32891ba0900afac18faa03c",
-    "textures/climb_props_baked.png": "73313195ed077071127b296b17da3d72a261206892303655e888bfc6876a24ba",
+    "textures/climb_props_baked.normal.png": "20f5ebe90d5d9989afcbe045e5711c7a84ea648d6c549b8def09e2c7607f2567",
+    "textures/climb_props_baked.normal.png.meta": "b0efba39c7a37f908616d54f185edaa7f95c8208cf6b368d441ae73676691d8f",
+    "textures/climb_props_baked.png": "8b339a98d62e2d218232f98f27c978eb2d62bd0691b741ee999f881aa72cd612",
+    "textures/climb_props_baked.png.meta": "7be0b09e40bbce988da2a4234c9dd81824422b0a71d6163147371dd24b428106",
     "textures/climb_props_baked.sheet": "a324aca8bde797d4f3a30bbe9d24434638bb23013db061f9d693665d57aa8bee",
-    "textures/climb_props_baked.surface.png": "9805f8514e1ffb82acfc9a85307a186d064a86824eec52cec7efd5f54588e299"
+    "textures/climb_props_baked.surface.png": "84072135494ee8407398562ddfaa3c6f168db6acb5f6466f412ca9a502c1b0b7",
+    "textures/climb_props_baked.surface.png.meta": "00ebeb45ec39a82cb4edcab99df19ee879210d2845d5280e03bdf7c0aef44dc0"
+  },
+  "found": {
+    "counts": {
+      "model.floats": 3
+    },
+    "findings": [
+      {
+        "code": "model.floats",
+        "file": "art/climb/goal.model",
+        "line": 7,
+        "message": "a piece round (-0.00, 0.00, 1.08) floats about 0.11 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/climb/goal.model",
+        "line": 7,
+        "message": "a piece round (0.37, -0.10, 1.12) floats about 0.44 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/climb/goal.model",
+        "line": 7,
+        "message": "a piece round (-0.36, -0.10, 1.22) floats about 0.55 m from the rest: join it, unless it's meant to"
+      }
+    ]
   }
 }

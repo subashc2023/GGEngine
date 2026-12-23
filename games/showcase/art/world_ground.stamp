@@ -1,12 +1,17 @@
 {
   "inputs": {
     "art/world/ground.model": "0783d05af12d06f84bf193aae936e389f6b7e0453a61fcc03c06393d5a442ddf",
-    "art/world_ground.art": "dd13f2ef4cc9034f7ad5a8b26eed7072c4f849d5a2eb070a52f12da58d78b350"
+    "art/world_ground.art": "dd13f2ef4cc9034f7ad5a8b26eed7072c4f849d5a2eb070a52f12da58d78b350",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:real.ron": "40112389d8a060669670aa45ae83e3fe4115bcb12a1ae5b0182a9bc0047be363"
   },
   "outputs": {
     "models/world/ground.normal.png": "2424776009d58319760bfa79eb95847801d3d5b692df57a14732dc29f2ba10c8",
+    "models/world/ground.normal.png.meta": "57e0bb67f5ca3907fe474fd77f75153b08f2b78ccb3889b8a0086044959d6666",
     "models/world/ground.png": "fd1788f9045a5d4c6a5c783b1e99cec0abe8b3982cbba7c3f2671d58e6f268f2",
+    "models/world/ground.png.meta": "99ddaa82d51c5dce976f7d90df9f2edd20da0fc662353225e6ac3d5590f0310f",
     "models/world/ground.sheet": "c8c98bd6c41e9340953e60aedf0e8dcff9f849e5525df68a448001a7bb243d6c",
-    "models/world/ground.surface.png": "20131456fb6235eca795b5e628751496a0970aeba100f0a4504bbcf1520815fd"
+    "models/world/ground.surface.png": "20131456fb6235eca795b5e628751496a0970aeba100f0a4504bbcf1520815fd",
+    "models/world/ground.surface.png.meta": "8fa83f4764a546b0af3a7c2e964a8057b02b38217828a6002327b4eb47a870f1"
   }
 }

@@ -1,16 +1,17 @@
 {
   "inputs": {
-    "art/caves/miner.model": "8b98ad9b2808b7318595ca51d06739890cf049dacc8ac88401fc9194f676c9bb",
+    "art/caves/miner.model": "b72cfe115d3ca1330de20a52db197412cbaffaeb69d10d829078765a31bfc72d",
     "art/caves_actor.art": "b2108908a2d84356bbfc8a31beeca67895eb899706d04f454132f7e2487fe6a0",
-    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
-    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:biped": "e2c4004821e9332af7bba19a05cc212e4025278a5aa260cab8da7f36e9cf395d",
+    "gg:kit": "9e16796685ae1d7b062698185a3a20ae4aebb3c3cbabf704b20ad8fe86216076",
+    "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a",
     "looks/caves.ron": "f1929983ddb5544c80058c665e6a978404e937e9f6cf46e7342288daec3bc126"
   },
   "outputs": {
-    "textures/caves_actor_baked.png": "ba0b7fb2a48881f72de60a50d8da6cb03152c228407c4f8607830d85842733d8",
-    "textures/caves_actor_baked.sheet": "13ec6cff9b3fa79da0e1aeb6448e06d006a516954297a8cc94ef91dad1c1acbe"
+    "textures/caves_actor_baked.png": "1f81389cc9403a9926f15cfb8512321e1995be413bbfe7d14a1d166094032a6b",
+    "textures/caves_actor_baked.png.meta": "acbcca4e129307dd98d9560f408d2812cec901e928f45a9c6e7cee3eb83c3956",
+    "textures/caves_actor_baked.sheet": "156ac1c762a74630a440fdddd78cdd220eba6a19b437b004d388fcee47538382"
   }
 }

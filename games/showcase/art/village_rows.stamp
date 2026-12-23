@@ -1,22 +1,44 @@
 {
   "inputs": {
     "art/talk/plaza.model": "75f3e3585e4e217a0e7a98d18172e7dcfddba198e42be6a906b5254032ede0b6",
-    "art/talk/props.luau": "ccfc649a1cbc62f19aeef3f95183b7600ab69e416fdfe8ecf7a9c3d209c96f8d",
+    "art/talk/props.luau": "4557e8b171df0887c2191bb676b634c61083c14b07413af4d30ffd8e32917586",
     "art/village/counter.model": "bebc2bcc72aafd9c8ead7412bd40f7fd6fa27809e0a2dc89ee161ee48663cb4e",
-    "art/village/room.luau": "880040f1bfc856d874ea237dff886a551b7fc1e4d2a46e476bf1264ac436e9b7",
-    "art/village/rows.model": "66cfc68294ebd58d4a66d1ed492d89b42a96337730380c3ed3dad0a504f1c900",
+    "art/village/room.luau": "63cdcc6779889b634fc192750d47538fb5676a3a5160fe17c8cb8ed40099e7fe",
+    "art/village/rows.model": "0050c3864674bef7474b2185e762b762d931a0ba939789ef541375df721969ee",
     "art/village_rows.art": "2b24d975936db89acd36d35a71d741f4e991ff558c9e35e800d3efc4ae070fcb",
-    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
-    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
+    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/village_rows_baked.glow.png": "89f2766e2747ebcf6018eea9bca2a33d13e32ab694515991c16d647670f26115",
-    "textures/village_rows_baked.normal.png": "45d3b195c106dc40c05585b497c9e5e2e7c479d6e065d4b6d05fecbdb2f6ae40",
-    "textures/village_rows_baked.png": "17b94729d8558c4639cf3102a7bf6dace19802dd927ffa7999824ca2225a13d5",
-    "textures/village_rows_baked.sheet": "c8e50444a24c4b45e13b38a902c057dddd618fbd1c289c0d69b486186cc47959",
-    "textures/village_rows_baked.surface.png": "2e56914c7f87fe628f38cc2e15763b5bbfc8ae50d171cc0ecafb6e89e11f61f4"
+    "textures/village_rows_baked.glow.png": "edf7c506b23951999958b647a154f61352df42d56800af856293ac072cdc9e9f",
+    "textures/village_rows_baked.glow.png.meta": "09348ee551d84e3f41d895ccae226b13dbbc868be7b2ca1ee64f821c2b3b0785",
+    "textures/village_rows_baked.normal.png": "b407b79ebbf7cbb415af9985e22a612b1fddfa81efe1dfb4d34abe501f10fac0",
+    "textures/village_rows_baked.normal.png.meta": "d79b62eb456bf9310df9abb4cc534f46c2a8c75402a85c3fd25358a2fbbf9ce0",
+    "textures/village_rows_baked.png": "d67e629e5bf30fa8892e855d84b280c91059fc137e04937f39941b3b09d8cb49",
+    "textures/village_rows_baked.png.meta": "338fad2980d6b70d3d9954efe7c2faf78779dab105d9b6448ac0b3005e598dbf",
+    "textures/village_rows_baked.sheet": "69a99bef7a0cc3ad920e121cd48b0cc4c4da44573c11ad19a0f3d0596062e295",
+    "textures/village_rows_baked.surface.png": "b53abe284ddfc383013d76a82b33cb701c8d57012fbe03aff0b550472e69783a",
+    "textures/village_rows_baked.surface.png.meta": "857faa464f3128aa06843634fe2d6cc84b88bed47584bcd6a1be92f146ce964e"
+  },
+  "found": {
+    "counts": {
+      "model.below": 2
+    },
+    "findings": [
+      {
+        "code": "model.below",
+        "file": "art/village/rows.model",
+        "line": 44,
+        "message": "this reaches 0.04 m below the ground, which is z = 0: raise it, or cut it level"
+      },
+      {
+        "code": "model.below",
+        "file": "art/village/rows.model",
+        "line": 59,
+        "message": "this reaches 0.04 m below the ground, which is z = 0: raise it, or cut it level"
+      }
+    ]
   }
 }

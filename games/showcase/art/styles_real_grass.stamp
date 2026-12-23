@@ -2,12 +2,16 @@
   "inputs": {
     "art/styles/real/grass.model": "5c18305f5bab0c6b32fadbb99b76ddea79ea6b37fe5ac291fc1e727e26a4876d",
     "art/styles_real_grass.art": "5dcc5915c6490aaa97f6586ee34a265c65321ed4af9e993e339e9265d010a136",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
     "looks/real_half.ron": "3001f4dc566031222a89ecd1e1cd7e6385adc2aa27f6553b4c98b0810a9971fe"
   },
   "outputs": {
     "models/styles/real/grass.normal.png": "0103feef0c3f8c5a0d7d4ecfc9a4b22e4f1e360796df79f67480c7229c305148",
+    "models/styles/real/grass.normal.png.meta": "642fbb7df6bd8126bd50860a483d5ad77f770ddfd07eb42e1a2f8bf37b648e77",
     "models/styles/real/grass.png": "dd42bf029e2295546543001907850b73bc60c97e6d8e7a79d627bc52a5ffd091",
+    "models/styles/real/grass.png.meta": "dc749be375ca4380c64ef4a656568ac555d1411e6a40939235c7f38171f74cb7",
     "models/styles/real/grass.sheet": "8e3ab262891f580db36009cc3ada6b12975e6322411e49c7649948e7867cbf1c",
-    "models/styles/real/grass.surface.png": "617b9d50bf081e1893c98e4dd967c7acf9a2c7afde3b3369e9a7e6e773a2f2df"
+    "models/styles/real/grass.surface.png": "617b9d50bf081e1893c98e4dd967c7acf9a2c7afde3b3369e9a7e6e773a2f2df",
+    "models/styles/real/grass.surface.png.meta": "3d955e0bc0462b605cd945d38586976f68cb442c51415fbb7f92757348c1ef72"
   }
 }

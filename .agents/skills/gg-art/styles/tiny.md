@@ -66,15 +66,17 @@ ground tile 1 to 3, 5 with flowers.
 
 ## Items, props and trees
 
-- **An item** is one object, upright, centered: 4 to 8 colored pixels wide, 6 to 12 tall, a tool's head up to
-  12 wide. It has two or three parts, each of its own material. A key is a ring 6 wide round a dark hole, a shaft 2 wide and two teeth.
+- **An item** is one object, upright, centered: 4 to 8 colored pixels wide, 6 to 12 tall, a tool's head up to 12
+  wide. It has two or three parts, each of its own material. A key is a ring 6 wide round a dark hole, a shaft 2
+  wide and two teeth.
 - **A long thing** may lie on the diagonal, 2 wide, as an arrow does. A string or a wire may be 1 wide.
 - **Handles** are `w`, columns 7 and 8, bound by rows of `t t` at uneven steps, more toward the grip. A guard is 4 of `l`. A blade is 4 wide, half `s`
   and half `l`, its tip slanted. An axe has an `l` edge, an `s` body, and `i` where it meets the wood.
 - **A flask** is a cork `w t t w` 2 tall, a neck `s s` over `l l`, then a belly 6 by 5 whose top two rows hold 4
   of the light shade.
-- **Furniture** fills columns 2 to 13 and shows its top and its front: 7 or 8 rows of `t`, corners `w`, then 2 to
-  7 rows of `w`. A chest is 5 rows over 7, a dark row under its lid and a lock of 2×3. Openings are `b` with `k` slots over a row of `t`. A board is `w`, its top two rows `t`.
+- **Furniture** fills columns 2 to 13 and shows its top and its front: 7 or 8 rows of `t`, corners `w`, then 2
+  to 7 rows of `w`. A chest is 5 rows over 7, a dark row under its lid and a lock of 2×3. Openings are `b` with
+  `k` slots over a row of `t`. A board is `w`, its top two rows `t`.
 - **A tree** is a crown up to 12 wide of `g`. Its lowest 3 to 5 rows are `G`, a row or two higher at the sides. Add
   one 2×2 of `G` in the light, one of `g` in the dark, and 2 to 4 specks. A trunk is 2 wide, up to 4 tall, `w`
   then `t`. A pine is a stepped cone, all `g`, with 4 specks of `G`.

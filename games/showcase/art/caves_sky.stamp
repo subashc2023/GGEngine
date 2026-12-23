@@ -3,10 +3,43 @@
     "art/caves/hills.luau": "09b5efd7864785a9d9e774a876a34232788ef1054e18e875318bce564813777e",
     "art/caves/sky.model": "64ec5462e965388e8fbb498a845947280106f0e8104c334531e6c1223fc89da7",
     "art/caves_sky.art": "1e7b13527cdcba010425c42e3b068697899f9d2f1beff3c552c740294afcaf83",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
     "looks/caves_sky.ron": "9e3400bc8124d264bf1355f8588140822ef7c8e33a48f48a34b21bc3f5994bac"
   },
   "outputs": {
-    "textures/caves_sky_baked.png": "9d9d1a171d558a49180ca9435643f8641c62c378117f21c6fa2b4d99855c029c",
+    "textures/caves_sky_baked.png": "60eac0513dcdbffa54fff182384f7b0afa929d2976feb0e9d5b7a63467eaaab1",
+    "textures/caves_sky_baked.png.meta": "0ce53eb04ed89dcfbaede44883a75b8bf2dd9614987ee74e9cae975568efbeaf",
     "textures/caves_sky_baked.sheet": "77c2684c83f0725e10bd33f029947cd51e18fbcce9fb78769211f2bbd69ea136"
+  },
+  "found": {
+    "counts": {
+      "model.floats": 6
+    },
+    "findings": [
+      {
+        "code": "model.floats",
+        "file": "art/caves/sky.model",
+        "line": 9,
+        "message": "a piece round (-13.07, 3.99, 10.24) floats about 55.41 m from the rest: join it, unless it's meant to (made in hills.luau:30)"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/caves/sky.model",
+        "line": 9,
+        "message": "a piece round (-6.56, 4.00, 12.23) floats about 55.64 m from the rest: join it, unless it's meant to (made in hills.luau:30)"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/caves/sky.model",
+        "line": 9,
+        "message": "a piece round (-1.56, 4.00, 9.47) floats about 55.59 m from the rest: join it, unless it's meant to (made in hills.luau:30)"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/caves/sky.model",
+        "line": 9,
+        "message": "a piece round (4.30, 4.00, 11.58) floats about 55.35 m from the rest: join it, unless it's meant to (made in hills.luau:30)"
+      }
+    ]
   }
 }

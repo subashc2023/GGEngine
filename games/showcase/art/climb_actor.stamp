@@ -1,17 +1,21 @@
 {
   "inputs": {
-    "art/climb/climber.model": "48497a7e75713e39d5ac178c66a2189be230f173c4e4cba00f4e9da2056c6817",
+    "art/climb/climber.model": "54b0ba5b3093029ed70e311cd6ceddc00441cef96c74f7b4a417511f56457e8e",
     "art/climb_actor.art": "2ccffd6f88f78448c62c085d52ddfa4bc0df12ee8586fa0826a868ed9a31b452",
-    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
-    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:biped": "e2c4004821e9332af7bba19a05cc212e4025278a5aa260cab8da7f36e9cf395d",
+    "gg:kit": "9e16796685ae1d7b062698185a3a20ae4aebb3c3cbabf704b20ad8fe86216076",
+    "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
+    "gg:toy_side.ron": "94f23eb5ca1ff9ad29ecfb11a22078bca6fb6991f685ccde35bdbbe3aa7407ba",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/climb_actor_baked.normal.png": "f400e4b4630e8766063611c3dbb970d28a8a5a1cc3ffcbba5ddb6cd06849cced",
-    "textures/climb_actor_baked.png": "847547d333af54ebabaad98f114c8726132d2c95915f6fc2c47cbdc58f18d90c",
-    "textures/climb_actor_baked.sheet": "75ce00e954072d0ae644df256a5eff3d628a6cccdfcead6e9249ebab58cb2864",
-    "textures/climb_actor_baked.surface.png": "885aaedf9945997dbc2af20d3e12aca4d3190af92948f35e020134f9f11aad20"
+    "textures/climb_actor_baked.normal.png": "4a5afbc59341578f93c5397fd5ab0e84e982994cf68987ad4daae278cb048434",
+    "textures/climb_actor_baked.normal.png.meta": "6a35f64a0b0af6ef92302cada075d166db733e6c380d6f094a02c630f9d68de4",
+    "textures/climb_actor_baked.png": "67a96c66d79eee6d97781f769f2e3a6be5e3f2a016147f8e9eb981a50feaf8c5",
+    "textures/climb_actor_baked.png.meta": "7033305a1e00797fe80deac1f7c108dfe188470a50de9895a09d0910ccc648e9",
+    "textures/climb_actor_baked.sheet": "9f9a3e4714ea7159476bfc822010f05668dabc9fae50199c4d554e52387b82eb",
+    "textures/climb_actor_baked.surface.png": "384d6f2c9e2583a22d2cd72c88f0107670498895cbe900fa09898ec5d6e2b014",
+    "textures/climb_actor_baked.surface.png.meta": "baaf87977512e648611212c76f942282625440b51b5e0c8985a3159a41f46c10"
   }
 }

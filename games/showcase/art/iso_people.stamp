@@ -5,18 +5,22 @@
     "art/iso/grandmother.model": "9905a1891dcc2e256677c10dac85243a101254c0d57bee53b411efcd4e60b821",
     "art/iso/mage.model": "638690b694d43e88519a75063836233c981cb9eef5ed58c428c32fda290afb69",
     "art/iso_people.art": "f5797af53a3c8bed3070864d2610900459eaaf6c2a1959bc7566cd64ee3fa255",
-    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
-    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:biped": "e2c4004821e9332af7bba19a05cc212e4025278a5aa260cab8da7f36e9cf395d",
+    "gg:kit": "9e16796685ae1d7b062698185a3a20ae4aebb3c3cbabf704b20ad8fe86216076",
+    "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a",
     "looks/iso_toy.ron": "ea516f98b8c0a3fc425262497afebcdb8090b7fac2a89a844b15e972328d6cb6"
   },
   "outputs": {
-    "textures/iso/people.glow.png": "1cdef8b9a99be4383ef352e93c5473fd6dd6f84e3d8aee98722e042e39e228f1",
-    "textures/iso/people.normal.png": "dab803debe1fea010c2e8dbff017bf4d67a010a2b346b2f2ba6f64f3ce2a0e73",
-    "textures/iso/people.png": "5fd936257bab252860846a0d127eb0e087ee49e7c09145536b736b2d916741fb",
-    "textures/iso/people.sheet": "bd7f2c12bcb049d60fb1d92b3bf7d387c6ba3b3068df1feb8a4807170635c479",
-    "textures/iso/people.surface.png": "5b3ef5201eee2d2b23863e0adc94d66de3b4dc0e79a5cfbfcf652c6ba28c5bf0"
+    "textures/iso/people.glow.png": "9748a9bf54072f87ba0324ec01d832bb583fa571d4b048433cd8128c2aa4aab1",
+    "textures/iso/people.glow.png.meta": "37da2488c2698bf23f272bb3f1d1152358d85714d86f03a1f1bc89bb1283e03d",
+    "textures/iso/people.normal.png": "d9e95b3570aee86b5c3ddd3cfdd665c6cbcd3f37c15e8cef5018b4a82fd88113",
+    "textures/iso/people.normal.png.meta": "1755fff3f0abee0e6204542d49001fc7d7884b76dc138b3b5d911fd8974f32f1",
+    "textures/iso/people.png": "917138cf4afb88e2a01a798e007369f02d2d6c1490ae92b2342bf3d53c16a400",
+    "textures/iso/people.png.meta": "a952b4dff163ef72c6e5cc6ae72e3cbf5a4dbe828fc8376c9e9e7b8f4d049744",
+    "textures/iso/people.sheet": "e836c305edf6fc9a249ba07739076d229f845e8365cc187efa69affcad2d62a7",
+    "textures/iso/people.surface.png": "684d899d18248a69d05b66897971189ffca8f5ecae10233538f146bd9b6667c2",
+    "textures/iso/people.surface.png.meta": "f8d6e133d28d424a145942d6c2a5af95d63ff365c01faacd5c6ce38d1e9e102a"
   }
 }

@@ -25,5 +25,5 @@ return gg.ground(kit.laid(0.05), function(ground)
         end
     end
     local bed = ground:paint("#b04a48")
-    return { bed, gg.join(all):meet(gg.inside(-0.02)):surface{ rough = 0.8 } }
+    return { bed, gg.join(all):meet(gg.inside(0)):surface{ rough = 0.8 } }
 end)

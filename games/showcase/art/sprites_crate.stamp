@@ -2,10 +2,13 @@
   "inputs": {
     "art/sprites/crate.model": "d3fbec0d21f349ab361d867f7c796b74afffc04c23e5e0c6373e44e737e76291",
     "art/sprites_crate.art": "fa358707a8a6130871d30cd5e6185b43e4f7d0550ea79c36d454283b168362a0",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
     "textures/sprites_crate.png": "5552ed364a10acfad70e9bd65dff3800b2bae2906ced96113aef6224c5cc825b",
+    "textures/sprites_crate.png.meta": "717a9d915963af4b4dcd2c9cdb3c09ccef493c19260e7b209ac8a015266c4b4e",
     "textures/sprites_crate.sheet": "e15e936622fa6186eacd756d98978a4b66cee21bf2e7723a5c428669b5212d98"
   }
 }

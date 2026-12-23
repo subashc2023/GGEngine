@@ -1,19 +1,35 @@
 {
   "inputs": {
     "art/talk/fountain.model": "5e5c5231fcc83277838b6455f2803676f78a3d749c72175dfba1aaf6b33dbded",
-    "art/talk/props.luau": "ccfc649a1cbc62f19aeef3f95183b7600ab69e416fdfe8ecf7a9c3d209c96f8d",
+    "art/talk/props.luau": "4557e8b171df0887c2191bb676b634c61083c14b07413af4d30ffd8e32917586",
     "art/talk_fountain.art": "42b32d6999adae53305a403f3694cfd0661e6b0148965637950eb4945b339460",
-    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
-    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
+    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/talk_fountain_baked.glow.png": "e942089cfa2fff5bc803d98f99b9d79116c9d6d43fbb2f2ed6ef0f3a30e5e0c9",
-    "textures/talk_fountain_baked.normal.png": "eff2d53f22f846c4eec53aa35701c178b03a9a8e862f469c31ad3a720e5b61da",
-    "textures/talk_fountain_baked.png": "68813b884fe87805a24e56e60aeb9ff81ff01e58db2b73033bbb68cf806a33e0",
+    "textures/talk_fountain_baked.glow.png": "ce09d04557458753ffe2509b2770921589858f8801bb20e3c15e2a820bfbabb4",
+    "textures/talk_fountain_baked.glow.png.meta": "47aa0f74b36dfa3a23d81983808933e7348500d18f15fa2f00bf6a692b125ae6",
+    "textures/talk_fountain_baked.normal.png": "1b8b9bc9de608b7e8ea3a786ff08499c9f9cb7b25154c91e17f70a4b871c84c9",
+    "textures/talk_fountain_baked.normal.png.meta": "e1f74fa35a4eb318cf061aa181e4985f02e256cf42d8f74779aa1fcf708908ac",
+    "textures/talk_fountain_baked.png": "9d435e1d51c8265011650c0315baa2315ae5e12801ce493ad19ceb16f1916c8a",
+    "textures/talk_fountain_baked.png.meta": "1722e22ccb400989ac6aa52001b7af93168b6bef0193a8cf94b345370f9008e9",
     "textures/talk_fountain_baked.sheet": "4e48cfd11271f4c9f2fc97da132600065fc914ec216096acf962efee547d45a8",
-    "textures/talk_fountain_baked.surface.png": "d2507ae0beccac712c59cc01f93dc44361674b5179fc77c606aa9472f2df7d6c"
+    "textures/talk_fountain_baked.surface.png": "2732ff92173148b28a88a43e18949aa169b7c44157c2ad3b13209680a17d7ed2",
+    "textures/talk_fountain_baked.surface.png.meta": "4b78ba7b989e236a3cd4375927f11dcfda0dfdb41e82f13c677db66e2907bbcd"
+  },
+  "found": {
+    "counts": {
+      "model.below": 1
+    },
+    "findings": [
+      {
+        "code": "model.below",
+        "file": "art/talk/fountain.model",
+        "line": 35,
+        "message": "this reaches 0.10 m below the ground, which is z = 0: raise it, or cut it level"
+      }
+    ]
   }
 }

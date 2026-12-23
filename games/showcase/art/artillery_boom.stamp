@@ -2,10 +2,32 @@
   "inputs": {
     "art/artillery/boom.model": "8fc0ff21db8cb2b22c5e756c6f46179e9f4c3bd0954a9bf8bc83f708cbf9a5b7",
     "art/artillery_boom.art": "a8c115be8eb6f2829be7e085f5afeac872dae2785c2ed484cb56b9425660b94b",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/artillery/boom.png": "bafba8dac5753013e076ac2d7394f6fdfd3a57556dafac5da7ed1df72839f1ba",
+    "textures/artillery/boom.png": "689c07d7a9c3455e3086c5bd5b5f07f47ce262916894cc47bac1b2d17ef94e86",
+    "textures/artillery/boom.png.meta": "eeea81bcfae3d84c0f0df590bf602392661b98c544e75b5872ee69c10168c7ce",
     "textures/artillery/boom.sheet": "7903ce9d8641b984b4c6e7bd0bb6d5530c8f5ebccf69d288b6a9d6d71aa54c79"
+  },
+  "found": {
+    "counts": {
+      "model.floats": 2
+    },
+    "findings": [
+      {
+        "code": "model.floats",
+        "file": "art/artillery/boom.model",
+        "line": 25,
+        "message": "a piece round (-0.69, 0.01, 1.60) floats about 0.39 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/artillery/boom.model",
+        "line": 12,
+        "message": "a piece round (0.72, 0.01, 1.63) floats about 0.36 m from the rest: join it, unless it's meant to"
+      }
+    ]
   }
 }

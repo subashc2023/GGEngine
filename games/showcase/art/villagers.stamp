@@ -7,16 +7,20 @@
     "art/village/dov.model": "4bcce902743562de161a24216531e8f1237161e41d842316b0d0331dd797193e",
     "art/village/eli.model": "ab1b27b4e85dbd84b5ed38dd583b27ef26677e1233d213942743772db505ba11",
     "art/villagers.art": "e704bfe54eb997fbd05eda2d9f1cdca0d8c33feea9a91d99e1b25056a097c44d",
-    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
-    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:biped": "e2c4004821e9332af7bba19a05cc212e4025278a5aa260cab8da7f36e9cf395d",
+    "gg:kit": "9e16796685ae1d7b062698185a3a20ae4aebb3c3cbabf704b20ad8fe86216076",
+    "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
+    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/villagers_baked.normal.png": "806ab2c4ded86e1cfec58904e777cbf9f3a46504475349b1dce84861924aafe4",
-    "textures/villagers_baked.png": "95b4dba79b79fb3029d136e3a68b3a1e3da5218567491095369f789673f6849c",
-    "textures/villagers_baked.sheet": "998e4faf238db2052deefd4756ad7ce3c603701032b443501fa659eb86a11d2c",
-    "textures/villagers_baked.surface.png": "dfdd2ae179f5c2c9b333eafd641d6fe2dd7807d2e29ac01c819538269b3c2c4d"
+    "textures/villagers_baked.normal.png": "958581f00ade2c61921f1f68b1a926f1eb95314a70e26bf6c9af2bd160f406fd",
+    "textures/villagers_baked.normal.png.meta": "3a4df594188c57207ff0d5f5584bef25f3ee6e2d5bbe411b3ebf7156ba2552c5",
+    "textures/villagers_baked.png": "2149f603bfb1b84b539fd8cd270ed3dcc13b4fcd0e17aa5b858a1874eccddb42",
+    "textures/villagers_baked.png.meta": "ab6948cfe1f7f42818f605b88203a4e4a7e7d84c29529575fa3ee537e3de78c9",
+    "textures/villagers_baked.sheet": "5d4956c4cce443d8b9103287f559aceb948cbac7002bce9a1d62cb062898ba97",
+    "textures/villagers_baked.surface.png": "28e36c9a5093cb6cd5a2b796209fc21b1bc3193c480204f493b45296ab36a9b6",
+    "textures/villagers_baked.surface.png.meta": "38b48c5731e1aa6ea22bc5842aee8ab696a286374eb676733faf481aabd2f635"
   }
 }

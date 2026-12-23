@@ -253,6 +253,9 @@ Each phase's milestones, and what each deferred, are in git history.
   and its top, face and joins follow. `gg art draw` makes the 16 pieces from a top and a course of bricks.
 - **The showcase in those styles** (2026-12-23). 30 scenes have new art, and "Art through the eras" shows one
   square in five styles.
+- **Art that rebuilds in seconds and says what's wrong** (2026-12-23). Sheets are trimmed to their poses, half
+  the showcase's pixels. A bake draws again only the models that changed. Kits take a game's own colors, heads
+  and faces, and `.px` files repeat areas and patterns. Faults that passed unsaid are told, thin parts among them.
 - **GPU and CPU performance sweep**: indexed meshlet culling on non-mesh-shader GPUs via transient
   `BufferUse::Index` buffer and core `vkCmdDrawIndexedIndirect` with first-vertex provoking,
   parallel workgroup `offsets_main` and packed multi-instance `meshlets_main`; color grading

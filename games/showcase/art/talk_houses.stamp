@@ -3,20 +3,48 @@
     "art/talk/house.luau": "f5b9fdc93a45d5457d74809909305f8b52dadad3e4a37411f86a8c81e1206412",
     "art/talk/inn.model": "5ae24c54b3d99bdfabd522febac3fc2b1acb00fb1dbcccf2f8625b7083f4e739",
     "art/talk/plaza.model": "75f3e3585e4e217a0e7a98d18172e7dcfddba198e42be6a906b5254032ede0b6",
-    "art/talk/props.luau": "ccfc649a1cbc62f19aeef3f95183b7600ab69e416fdfe8ecf7a9c3d209c96f8d",
+    "art/talk/props.luau": "4557e8b171df0887c2191bb676b634c61083c14b07413af4d30ffd8e32917586",
     "art/talk/shop.model": "6091371f52efe683008b22e572bc4e9b03b7a770a7514b6f3d8afda7b1145210",
     "art/talk_houses.art": "ba159616a6b8458ef1ff75b9f6f1dbf1f876358847fb1f71556e45465ef0a1aa",
-    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
-    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
+    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/talk_houses_baked.glow.png": "ab5bae34a3c885ad0620f3d1cb39f99641af350a38bb6384a198177e938d8659",
-    "textures/talk_houses_baked.normal.png": "60633cc17c0efe552536c28906081edcbe82e904849e2c59bf661a5e142a6a20",
-    "textures/talk_houses_baked.png": "caefe0fe78811c7b7ff39f4f81580ea937836c41e04f9e65553ee7a496856299",
-    "textures/talk_houses_baked.sheet": "5a534e10987173b95b331d356f63d58c155c4382150e821f2217fd2c15193d41",
-    "textures/talk_houses_baked.surface.png": "2df7b75cbb0ddc446d4b2f2f4474ea3d8f5ec1ab0152a9bb6cd111becb16d5c7"
+    "textures/talk_houses_baked.glow.png": "24ede22e2eeb98ecccb366abf14f24b2071a6298f718e1db09e69abf485ec8b9",
+    "textures/talk_houses_baked.glow.png.meta": "999e79f783e8ff7c281d88f28e95dc323fc105d3e81accdec301eee1fedc2599",
+    "textures/talk_houses_baked.normal.png": "ab8d4904a67a4cf88cd3cd5fb8e86bfe9eca2e178b4d178322690854806e36f4",
+    "textures/talk_houses_baked.normal.png.meta": "ffbd109d27cccf6bcea7d4ef83fc0fc76e07eeda159f1c554e42dc596b6c531b",
+    "textures/talk_houses_baked.png": "9eb6f1ef57b0948051af25f82511c9b3803164caae14026633a7f54f33b292c4",
+    "textures/talk_houses_baked.png.meta": "4aecf763b3383eaaebfbaf2a45045471e5e723b39e2786317683eab3e8639c6f",
+    "textures/talk_houses_baked.sheet": "8064eaac7e486da113e017c48b939baf647047a6b77289b3863ad44f298b9955",
+    "textures/talk_houses_baked.surface.png": "57abf2ad0f0bb2d869ceaf472a5c9380a6ace0f4f0550c78dfa97a683668fcce",
+    "textures/talk_houses_baked.surface.png.meta": "d65c2999678ddc5eee33987d9e73c0415bc5e8162be63fdcf637ef0049d90ae1"
+  },
+  "found": {
+    "counts": {
+      "model.floats": 3
+    },
+    "findings": [
+      {
+        "code": "model.floats",
+        "file": "art/talk/inn.model",
+        "line": 5,
+        "message": "a piece round (1.96, -0.17, 1.74) floats about 0.05 m from the rest: join it, unless it's meant to (made in house.luau:47)"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/talk/inn.model",
+        "line": 5,
+        "message": "a piece round (-0.00, 1.11, 3.27) floats about 0.13 m from the rest: join it, unless it's meant to (made in house.luau:59)"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/talk/shop.model",
+        "line": 2,
+        "message": "a piece round (-0.00, 1.07, 3.24) floats about 0.11 m from the rest: join it, unless it's meant to (made in house.luau:59)"
+      }
+    ]
   }
 }

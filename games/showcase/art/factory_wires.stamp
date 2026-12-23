@@ -3,13 +3,30 @@
     "art/factory/parts.luau": "185c3e23e69e9d17fde07ad08ac839759e10df80d8b4a68b714e26f99a1ce4b6",
     "art/factory/wires.model": "d2053874633ad8d276cbccd3aafa1434a0ae2ab7eb43e8dcbc3ece1233b14a7e",
     "art/factory_wires.art": "064abb0c8df5aab2fd1225becb19f7a6be78d7d54f4654137fb9f01278bee887",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:toy_ground.ron": "a1e778c0bba17798071c8541d4bfc12d38eff78acae1455d6fa9593b9e032a76",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/factory_wires_baked.normal.png": "8100a6899880aa64d5773042d61034f1ef113d53a76c5d1c6b19f0f889b874bf",
-    "textures/factory_wires_baked.png": "847bd10c43906880f37f31fa880e8b39fa7c921d88de30346eb3760da4d7458f",
-    "textures/factory_wires_baked.sheet": "e1da4820121123ebd0b6b3822880d2a73cc7bec993a30e133d6bfd0b19f34fcb",
-    "textures/factory_wires_baked.surface.png": "e41905cd3fe59bc66363ead44ea440897ebaf1e63aaaab9c6557abe88c411dd5"
+    "textures/factory_wires_baked.normal.png": "a38d5b57dfc9a8d91dce943026d7a8d9044914c403b44e23c3e65aec097b25b2",
+    "textures/factory_wires_baked.normal.png.meta": "d6f117af354ea363f5dfe9d8e0870954717cd296c4d109be7234705889fa1692",
+    "textures/factory_wires_baked.png": "84c9ffcc8d06d33dce28756239e11a0a6b74b3624cd870cbc7ee9dba10e1577a",
+    "textures/factory_wires_baked.png.meta": "5a45be61bc8e143596b7b07cda5ebe80891960508d1f6edb8ae8fa8a025c526f",
+    "textures/factory_wires_baked.sheet": "8ccf2c7a047fb8cbb3e80007b5372c6d6ef741423e7b94af430a664ccb65eb9c",
+    "textures/factory_wires_baked.surface.png": "1359823f558b375cd10a8764510a6afe4a427ed15bfab42260bb15bd6c66fc74",
+    "textures/factory_wires_baked.surface.png.meta": "76a0d918c46217808e66a56bc2f89c4bb09309083700d64104cc0ea611b48379"
+  },
+  "found": {
+    "counts": {
+      "model.below": 1
+    },
+    "findings": [
+      {
+        "code": "model.below",
+        "file": "art/factory/wires.model",
+        "line": 21,
+        "message": "this reaches 0.55 m below the ground, which is z = 0: raise it, or cut it level"
+      }
+    ]
   }
 }

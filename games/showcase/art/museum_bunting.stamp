@@ -2,10 +2,13 @@
   "inputs": {
     "art/museum/bunting.model": "7d246d285f621fc5bf8af70f1e87ce1a910bc8349e0fdaccbc46cfe158b2d1aa",
     "art/museum_bunting.art": "525bcb4cd98e402a3cb90fd3219577209870594b47089967084a386f8e29683e",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/museum/bunting.png": "330042ba7ed710dfa79c073ef598e14cf072692ca0689f566bd7ab0a34f36c34",
+    "textures/museum/bunting.png": "b5a7ed4410e1a6c6e85841f21946f051a69c5fffa5924749de7d652c08df53d4",
+    "textures/museum/bunting.png.meta": "71b300bf6fe8d581df51605e76f30a3874bc0dbe3d573dcbfe45b0e21977c577",
     "textures/museum/bunting.sheet": "946190a80e0012ebdc6e309139465c2f1512e43bc2f623424ec858530de9a9a4"
   }
 }

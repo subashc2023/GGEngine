@@ -13,13 +13,17 @@
     "art/building/stages.luau": "c3e967008d074b5ae71eb1340d1edc21772ce105e4c27889541833ca0c2bb818",
     "art/building_site.art": "62fc935d0a224b94e6d93a59e0944fc9ed1816cb26fd94ded531a9f5459e240b",
     "art/colony/wares.luau": "46842910dbe6e7ea91297a7d10e70a90d89558aca563b47f788c938626a08c8d",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/building_site_baked.normal.png": "600bac55a9127528bcc97b8f426d982e95dd5aa596e7c69422b1f9a039ddace8",
-    "textures/building_site_baked.png": "e06129b77485643c7ad9a2b7689f928673318bdfb0035a68e23c199d594bda2f",
-    "textures/building_site_baked.sheet": "1285d8d02e9a0819c9113920c9ef4d3230c84b9e93c4e5986d2bb8ba4cbd865b",
-    "textures/building_site_baked.surface.png": "65ab7bce5e609d8c92bb72e8847f6aa92e7151f1a90e4db91b36eb1268edd4cb"
+    "textures/building_site_baked.normal.png": "717165c01977a7eb891c0e8908472aa05ea9ac447806f4aee95d8be7f44971c6",
+    "textures/building_site_baked.normal.png.meta": "ec366e3e8d2bccf529d11de83fe938abd1e033dde7fc75f88965c636d68c87d4",
+    "textures/building_site_baked.png": "17eb22a884752ade951456d3ec6975a8dbaaf6d30f434b35355b8118fdc1bd9a",
+    "textures/building_site_baked.png.meta": "e7eff1563be3f3a173068c6d4a46f8dea35c3312bbc4046d0a7a8b4395b03de7",
+    "textures/building_site_baked.sheet": "60d7b01f9ab5c1b71c4f9c1a06cc0fa23146fa687a8910caa2dd39c174547f86",
+    "textures/building_site_baked.surface.png": "2526dd090c41c1ca914dda31b98b96ae4b9ec0b6fad01fbd8009d3c6d1608818",
+    "textures/building_site_baked.surface.png.meta": "7c167afab410c739cad719ba0b14d95f54ed5a5eb26e96e5fa8afd39eb265dff"
   }
 }

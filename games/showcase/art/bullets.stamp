@@ -1,14 +1,14 @@
 {
   "inputs": {
     "art/bullets.art": "f71e454711da2b6fe57d29717d0149b10e6ad705780003333a6d5f538361d497",
-    "art/bullets/bezel.px": "643c92dc786ae72539403d638a1ee461fccd9bfc8a07fd4eeeb6487f1add65f7",
+    "art/bullets/bezel.px": "0e8eb9fbc6521b7a23eebf23153790c5ba1513512935ea1b2bff02dabcd9bbb4",
     "art/bullets/blast.px": "38fabbb1a8358b2ea5d574a25bbd41ea4056499ad3bd369fa951cda40144b026",
     "art/bullets/boss.px": "55e16882a92ab46543179864212cd625769213c8824c47095df1958774493c90",
     "art/bullets/clouds.px": "f0f352b0d198183f645e8e06f0f6fa87e0791e22f356f029df60349517822a24",
     "art/bullets/flame.px": "4e01fe3bcf0c5461a4b8fd3939c490ad329acbe0a22e99980fb9d0cb246e8c17",
     "art/bullets/logo.px": "caaa1a5e92bedcac64972f8b902851fd036ef23b51fb96cb76205990aebfff73",
     "art/bullets/night.px": "ea9fed736dde4e733411728ce5c76a6fac61af4112b6c494194a9a2718f5645a",
-    "art/bullets/panel.px": "517bd8a63f9de5e43acbe620e9ca8854bb27453443879e08d725887f9a050a35",
+    "art/bullets/panel.px": "867f866f9d5ce26cff33518becae871b95d85ff39e6d90919e696725cfc33e99",
     "art/bullets/sea.px": "a90999a8653f8bc2d90d9d515948bbbbc486874d822826fc67959a241642c811",
     "art/bullets/ship.px": "4d9dd6af20cdf4eeb291dc19c5fb60212698bd0d6630a4db6d05656d4fa9aa05",
     "art/bullets/shot.px": "6d8ea03543b689acedce3bc7ae083ebca4762826e414a457c12f90121889c110",
@@ -66,5 +66,40 @@
     "textures/bullets/spark.png": "34593096be03e4f1a5e40c6f43e9f2189c02e8ceec81e35a1003511e68f5c261",
     "textures/bullets/spark.png.meta": "441a9072f3c0957367daf497f0df7823afc707b7ca50d2ee526e39f8320722fe",
     "textures/bullets/spark.sheet": "64df636c2b391e491a4cf5a1051704121c997cc361c0eeac411580a178e9be24"
+  },
+  "found": {
+    "counts": {
+      "px.cut": 16,
+      "px.jagged": 1,
+      "px.pillow": 2,
+      "px.ramp": 6,
+      "px.stray": 3,
+      "px.volume": 3
+    },
+    "findings": [
+      {
+        "about": "ship: left",
+        "also": [
+          "right"
+        ],
+        "code": "px.stray",
+        "message": "single pixels of their own color: \"bank\" row 14, column 1. Join them to a cluster, or name the color in `accents` if it's meant"
+      },
+      {
+        "about": "flame: burn",
+        "code": "px.volume",
+        "message": "its shape has 64% more pixels in long than in short: a squash widens what it lowers, so the shape keeps its size"
+      },
+      {
+        "about": "shot_ring: ring",
+        "code": "px.pillow",
+        "message": "ramp \"ROYW\" darkens toward every edge, like a pillow: put its lights on the side the light comes from, and its shades on the other"
+      },
+      {
+        "about": "sea",
+        "code": "px.ramp",
+        "message": "ramp \"0678\" keeps one hue from dark to light, which looks dull: turn its shades toward blue or purple and its lights toward yellow"
+      }
+    ]
   }
 }

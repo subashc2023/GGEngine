@@ -3,16 +3,20 @@
     "art/talk/cast.luau": "cfc70d38c4a4fe035b898843aa8ab1899e5bfaf79b07468409c89639196b71aa",
     "art/talk/hero.model": "4a7f9a09b63f3dcf696c5d4dafb69161f6191e3983edc02f0553b9d67316376d",
     "art/talk_hero.art": "7431913f8bcaf5a6a7bfeecc5b9e213f9679113374b0730da70e26445523cb38",
-    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
-    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:biped": "e2c4004821e9332af7bba19a05cc212e4025278a5aa260cab8da7f36e9cf395d",
+    "gg:kit": "9e16796685ae1d7b062698185a3a20ae4aebb3c3cbabf704b20ad8fe86216076",
+    "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
+    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/talk_hero_baked.normal.png": "7a2deb534e902e6d98b1c03a92f2448b1e58e3d2ed1b88232ec63a7caf5168b9",
-    "textures/talk_hero_baked.png": "852c1d87992aa17b8b62e48511815ad130de71cb40a14cbde2ef835b968924af",
-    "textures/talk_hero_baked.sheet": "2488dab6771cffa20911a08bdaf52d6c69a8e97dcd14b41c3cc7483ec9a96907",
-    "textures/talk_hero_baked.surface.png": "235406632db806d8ec37ff479213a06fff901fb185c65fa2f4d8a50601ae959f"
+    "textures/talk_hero_baked.normal.png": "adf7ef87948d8c4a799e5f9c4f0f1b2cc6052b6ca973f617f735c278868134bb",
+    "textures/talk_hero_baked.normal.png.meta": "676588f5ad1ac77a161898bb43766ee18c750c3b75c2c188d7387f252e36a748",
+    "textures/talk_hero_baked.png": "dfed56923d7d3d0a9610a9c464877a58e6469cc65863e3f9e34d41b8b0c43077",
+    "textures/talk_hero_baked.png.meta": "394e5b5316512ee5d10188297806c86eebfdcc033910e8f5f39e57a8e6d0e77a",
+    "textures/talk_hero_baked.sheet": "9a62838c3a65f6e82cad015c070232e9da33488b056613d99b74f2893707ab7c",
+    "textures/talk_hero_baked.surface.png": "54bd7dea03254f9565779202e52b4a91d80aec32097092cd4797c5fe8dbbec9c",
+    "textures/talk_hero_baked.surface.png.meta": "851b047f853f52602397a93ea996e18b13f282833a7d2990df46b2b24664b0b9"
   }
 }

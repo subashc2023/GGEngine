@@ -4,13 +4,30 @@
     "art/factory/lines.model": "40b77afbaaa28570ea0927c637335051ad9e8a8540d19ab61d1260a1ee7c65f9",
     "art/factory/parts.luau": "185c3e23e69e9d17fde07ad08ac839759e10df80d8b4a68b714e26f99a1ce4b6",
     "art/factory_floor.art": "7e6cad5db9da3298a205d30b1ef87d501a2b02fb74a941b74587cc3cee60fc07",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:toy_ground.ron": "a1e778c0bba17798071c8541d4bfc12d38eff78acae1455d6fa9593b9e032a76",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
     "textures/factory_floor_baked.normal.png": "758179f45017287f66c796f18666d067e1fa45c7ca3eabb52ff4a8199013c67f",
-    "textures/factory_floor_baked.png": "3728b48cdc916e866149bbc33c36f24b07fa0b2155c257145a06083c104bf0c8",
+    "textures/factory_floor_baked.normal.png.meta": "99c3a3848175e0c2b903c40faadac43a0bb2abfa8304a98fd23cb3c24713ad68",
+    "textures/factory_floor_baked.png": "442ccf92da7e6bde5c9bc5abea7c66c7e1c648d68c39f8ca97ab05b177dc3ebe",
+    "textures/factory_floor_baked.png.meta": "26c20ea419748af4df38e64cd4887fbfc27484c614c43a9109c925e073b5c228",
     "textures/factory_floor_baked.sheet": "62a05457730b24187b7f3e74d93c3cbf6b6bd3cf0354b1f45c4b483fb7a6e88d",
-    "textures/factory_floor_baked.surface.png": "e94d5cbd075ebcc3235d15cbc71c8d28e771a187bc525cca17b98bd2a9e2f86e"
+    "textures/factory_floor_baked.surface.png": "e94d5cbd075ebcc3235d15cbc71c8d28e771a187bc525cca17b98bd2a9e2f86e",
+    "textures/factory_floor_baked.surface.png.meta": "6eb828f8cd67c73c901cfae34d778cf5146a2b97f3f80d438aabc155f3dace0d"
+  },
+  "found": {
+    "counts": {
+      "model.seam": 1
+    },
+    "findings": [
+      {
+        "code": "model.seam",
+        "file": "art/factory/floor.model",
+        "line": 6,
+        "message": "this doesn't meet where piece 4 lies left of piece 4: ground must look the same in every metre near a piece's sides, so place what's added with `:strewn`, and fade by `gg.inside`, not by place"
+      }
+    ]
   }
 }

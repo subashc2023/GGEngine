@@ -885,8 +885,8 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
   `.px` file `uses`.
   - `gg.toys` holds every ramp by name, so a color is the same in a prop, a person and a beast. The look's
     `palette` comes before the kits' own colors, so a game's look repaints all of them.
-  - A person's head and face are settings, and hats and hair are made round whatever head it has. So a game's
-    people can have a look of their own on the kit's bones, clips and clothes.
+  - A person's head and face are settings, and hats and hair are made round whatever head it has. So a
+    game's people can have a look of their own on the kit's bones, clips and clothes.
   - `gg.motion` and a biped's `pose` and `cells` are how a game writes clips of its own on a ready body.
   - A mistake in what they're given is told at the artist's line, with the names there are.
   - A recipe's stamp holds them as inputs, and those they use in turn.
@@ -940,8 +940,9 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
   What it can't judge, such as appeal, is for whoever looks at it.
 - **Art is held to other art by number and by eye.** `gg art compare` measures how far a piece is from
   the one it's made after, and where. `gg art style` says where two sets differ by more than chance, by
-  splitting their pieces again and again, and what to do about it. `gg art lineup` hides ours among theirs for a judge and marks the answers, because
-  only an eye that doesn't know whose is which can say that a set belongs.
+  splitting their pieces again and again, and what to do about it. `gg art lineup` hides ours among
+  theirs for a judge and marks the answers, because only an eye that doesn't know whose is which can say
+  that a set belongs.
 - **Recipes are source; their outputs are committed.** A recipe (`art/<name>.art`, RON, beside
   `project.ron`) names its stages and the files it writes under the asset root. Its stages run in
   this order, each optional: a bake in the look, drawings, Craft steps, then
@@ -958,8 +959,8 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
     a built-in look (`gg:side.ron`) and a drawing's kit (`gg:tiny.px`). So a change to a body makes stale
     only the recipes whose models ran it.
   - `gg:baker` stands for the Rust that bakes, by the hash of a picture that a test of the cooker's
-    holds it to. A change to what it draws rewrites the picture, and so makes every bake stale. Other edits of the
-    engine make none so.
+    holds it to. A change to what it draws rewrites the picture, and so makes every bake stale. Other
+    edits of the engine make none so.
   - The stamp names what a build no longer writes: the build removes it unless it was edited. A renamed
     sheet's IDs go with it, so scenes still find it. Each picture's ID file is an output too.
   - `gg art build` lints the glTF models a recipe bakes, which someone else made. A lint error stops

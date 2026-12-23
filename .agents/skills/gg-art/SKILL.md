@@ -24,12 +24,14 @@ Choose one before drawing anything, and keep to it. Each has a look, a kit in th
 
 **A style of the game's own is a look, a module and a page**, and stands beside these:
 
-1. The look, `looks/NAME.ron`: copy the nearest style's from `gg art look NAME`. Change the camera, the light, the `ink` and the `palette`. The
-   palette's names are the kits' colors too, so `"red"`, `"skin"` or `"leaf"` there repaints toys, people, beasts and dioramas.
-2. The module, `art/kit.luau`: functions that give this game's pieces, over a kit or `gg` alone. `require("./kit")` reads it. People keep the
-   kit with another head, face and proportions: [people](styles/people.md#another-head-another-face) says how.
-3. The page, `art/STYLE.md`: what each piece is measured by, in 5 to 10 rules with numbers, and one whole file to copy. Then every artist
-   gets the look's name and that page.
+1. The look, `looks/NAME.ron`: copy the nearest style's from `gg art look NAME`. Change the camera, the light,
+   the `ink` and the `palette`. The palette's names are the kits' colors too, so `"red"`, `"skin"` or `"leaf"`
+   there repaints toys, people, beasts and dioramas.
+2. The module, `art/kit.luau`: functions that give this game's pieces, over a kit or `gg` alone.
+   `require("./kit")` reads it. People keep the kit with another head, face and proportions:
+   [people](styles/people.md#another-head-another-face) says how.
+3. The page, `art/STYLE.md`: what each piece is measured by, in 5 to 10 rules with numbers, and one whole file
+   to copy. Then every artist gets the look's name and that page.
 
 Make one piece by all three, and hold it to a style's own as below, before the rest.
 
@@ -80,14 +82,15 @@ gg art status --check                              # fails if a recipe isn't fre
 A finished sheet's own PNGs may be trimmed to what shows, its poses packed side by side. Look at it
 through `view`, and change it by its source or `gg art pixel`, which unpack it.
 
-Read the PNG `view` names, every time. `bands` says what each part of it shows, and which way a clip
-faces there. Its findings catch what's cut off, flat, jumpy, seamed, or lost against the capture.
-`gg art status` tells a recipe's standing findings again, in `found`. Renaming a recipe's sheet keeps its
-asset IDs and removes the old files. Ground baked straight down, or a PNG with `--repeats`, shows 3×3 and under a low sun, and its
+Read the PNG `view` names, every time. `bands` says what each part of it shows, and which way a clip faces
+there. Its findings catch what's cut off, flat, jumpy, seamed, or lost against the capture. `gg art status`
+tells a recipe's standing findings again, in `found`. Renaming a recipe's sheet keeps its asset IDs and removes
+the old files. Ground baked straight down, or a PNG with `--repeats`, shows 3×3 and under a low sun, and its
 findings say if it lacks fine contrast or relief, or if its repeat shows. These are yours to judge:
 
 - Is the silhouette clear at the game's size, filled in black?
-- Does it have 3 tones or more, where its style isn't fewer (1-bit has one, flat two), and one focal point, such as a face?
+- Does it have 3 tones or more, where its style isn't fewer (1-bit has one, flat two), and one focal point, such
+  as a face?
 - Does it stand out from the backdrop, and does the backdrop stay behind?
 - Does it stand on the ground, with nothing floating or cut?
 - Does the clip have weight: a squash, a stretch, a pause?
@@ -126,8 +129,8 @@ A game shows a clip by name: `world.baked(sheet, "run")` gives its transform, sp
 a child's. It stands, walks, runs, jumps, falls and lands by the clips' names and faces the way it goes,
 whatever moves it. `gg api Gait` has the names and rules.
 
-- What flies plays `fly` as it goes and `hover` as it stays. A sheet without `walk` does by itself. A bat's or a dragon's has both, so set the
-  gait's `flies`, and unset it as it lands.
+- What flies plays `fly` as it goes and `hover` as it stays. A sheet without `walk` does by itself. A bat's or a
+  dragon's has both, so set the gait's `flies`, and unset it as it lands.
 - Its feet don't slide up to one and a half times the clip's own speed. For a game that goes faster, set
   the body's `walk` or `run`, or slow the game down.
 - A view from above takes a look with 4 or 8 `directions`, and a side view one direction, which `Gait`

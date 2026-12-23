@@ -15,7 +15,7 @@
     pixels_per_metre: 70.0,
     y_scale: 1.0,
     span: 24.0,
-    pivot: (0.0, -0.49699977),
+    pivot: (0.0, -0.4969998),
     camera: (0.70710677, 0.0, 0.0, 0.70710677),
     glow: 0.0,
     repeats: Some(24.0),

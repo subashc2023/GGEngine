@@ -8,17 +8,35 @@
     "art/talk/oak.model": "6dd0449caaa6775d07004a6fdbee040a4c12bca15b7b4e6c6cfbbd120ea8d0ac",
     "art/talk/pip.model": "c9d7a10c097932569bb7ae32fc574dbf39e9a3fb1d70f67881f60d197cdead43",
     "art/townsfolk.art": "df35154873714376ee2488be50c679e43a3dfe745c6dd4901417b17d923d22a9",
-    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
-    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:biped": "e2c4004821e9332af7bba19a05cc212e4025278a5aa260cab8da7f36e9cf395d",
+    "gg:kit": "9e16796685ae1d7b062698185a3a20ae4aebb3c3cbabf704b20ad8fe86216076",
+    "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
+    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/townsfolk_baked.glow.png": "6bc5100a528fd726a2d75505c00d554c44819ba55f6e6649cca7862f61ebcedd",
-    "textures/townsfolk_baked.normal.png": "d9d918a167ce8dd09358b0864a5f99030ecc115e563ae3e93c62950399cb1e96",
-    "textures/townsfolk_baked.png": "92d967aa91b0456b7727f3701985e60a3fa5bbe7fb2e62e142ea7322b9d20c52",
-    "textures/townsfolk_baked.sheet": "1de2bdf9a61efbe5c9f54e20392c276e83eecfd6a96308e399f23d8ab4a5da7e",
-    "textures/townsfolk_baked.surface.png": "0db59482912eed542e54f6002f43c90e110833cc2e5b672f3026a13ca3b62492"
+    "textures/townsfolk_baked.glow.png": "aa50da82c0a8b4c88ee221afa1c542229f7e9d0bc99649edd95c50d1dc6b441b",
+    "textures/townsfolk_baked.glow.png.meta": "8c05fda5d483599371f7c289bce420af42cc86eded8c6e0bf45eca475f65c162",
+    "textures/townsfolk_baked.normal.png": "2ab178e753b3c82b951a03d9de964037be7dc2c4db7443e725af4341e6e52d88",
+    "textures/townsfolk_baked.normal.png.meta": "26dae487e61a425470bd436ec59943f701741d81be94bb7065a70e2d7a834f2c",
+    "textures/townsfolk_baked.png": "057c24da74382675dbf4c68f00ecff96ac9e5c2892314e1bde5d123b62a54885",
+    "textures/townsfolk_baked.png.meta": "8c454af35eb8feabe6363ee9d06f33ca00f7b469eea64a175bdfd1c2e12093e4",
+    "textures/townsfolk_baked.sheet": "a87f83c2478c3689de9602a9c43ef3e62a423dce109c64127deab010d3d6ddd7",
+    "textures/townsfolk_baked.surface.png": "36c51c107a925760f48ab564386a09983f2f081dc45f21b9af2659c0b0be3644",
+    "textures/townsfolk_baked.surface.png.meta": "8f65ae816ae278a62f16d49352dae170b8bd7d4ad10ba1d80a2624f590ca206d"
+  },
+  "found": {
+    "counts": {
+      "model.below": 1
+    },
+    "findings": [
+      {
+        "code": "model.below",
+        "file": "art/talk/grocer.model",
+        "line": 14,
+        "message": "this reaches 0.08 m below the ground, which is z = 0: raise it, or cut it level"
+      }
+    ]
   }
 }

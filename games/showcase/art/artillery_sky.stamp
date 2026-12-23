@@ -5,10 +5,44 @@
     "art/artillery/sky.model": "6174b33334d89b3866831d7e2e4e0f409fd67b04c8cbe55cdc368d08d4bef3c7",
     "art/artillery_sky.art": "b940a420cc6920a00330159095d25742e4fe7f6c4eaccaf144fdfb5476877ab2",
     "art/platforms/strip.luau": "c2d4fea42cc9164dfc66e78eecbe9400ea8457876c0ae07292cb8704087cbfe1",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/artillery/backdrop.png": "b549949ceff8bfdc5f7e100dc20ebf072681464adaf174d10f02296a3ee50182",
+    "textures/artillery/backdrop.png": "e3550ef75fb7345c71a4b6adf6569da51f23702160527d54706a19093dd14306",
+    "textures/artillery/backdrop.png.meta": "2088d958a0d68d6ffca75d39242a914166f3e8ebb196f1f34bafb3a35eed76c2",
     "textures/artillery/backdrop.sheet": "ca190a6811027cfe5d6429b4eab02ff7d263299a32f9477e5ae025c63d071b35"
+  },
+  "found": {
+    "counts": {
+      "model.floats": 6
+    },
+    "findings": [
+      {
+        "code": "model.floats",
+        "file": "art/artillery/sky.model",
+        "line": 28,
+        "message": "a piece round (1.71, -2.22, 7.22) floats about 0.81 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/artillery/sky.model",
+        "line": 34,
+        "message": "a piece round (-7.45, -2.38, 9.50) floats about 1.00 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/artillery/sky.model",
+        "line": 37,
+        "message": "a piece round (-3.57, -2.50, 8.17) floats about 1.35 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/artillery/near.model",
+        "line": 23,
+        "message": "a piece round (-7.73, -0.01, 5.74) floats about 0.53 m from the rest: join it, unless it's meant to"
+      }
+    ]
   }
 }

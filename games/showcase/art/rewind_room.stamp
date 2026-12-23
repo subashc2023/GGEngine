@@ -3,10 +3,38 @@
     "art/platforms/strip.luau": "c2d4fea42cc9164dfc66e78eecbe9400ea8457876c0ae07292cb8704087cbfe1",
     "art/rewind/room.model": "6c355d1bab6490cd3458f8a6991c01e8223fdc21071870d5813fbf275dca88e1",
     "art/rewind_room.art": "fe49494076e96c0dba7354fbba014265cb46af837e84b4d02c889be8cfbecc60",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/rewind/room.png": "51e2b0bea01b40b33c0a4afc16dba303a5d2c2cb6afdc6ad19d4f8d1553e2e2c",
+    "textures/rewind/room.png": "8814528b24df4a333d7c80937d2cde91c4ff41c9f7db2984228b7d06732a0eb1",
+    "textures/rewind/room.png.meta": "7ea8e50da35eec00729bf571835c2be5dfd8901f833076a93e30fd9ca039aac1",
     "textures/rewind/room.sheet": "66d5f4e47746a2e2f15275a5a75da2894b5ab34624602efd47fd952607a50020"
+  },
+  "found": {
+    "counts": {
+      "model.floats": 3
+    },
+    "findings": [
+      {
+        "code": "model.floats",
+        "file": "art/rewind/room.model",
+        "line": 12,
+        "message": "a piece round (-0.03, -3.46, 3.14) floats about 0.76 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/rewind/room.model",
+        "line": 12,
+        "message": "a piece round (0.08, -4.49, 4.07) floats about 1.76 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/rewind/room.model",
+        "line": 12,
+        "message": "a piece round (0.09, -5.52, 4.97) floats about 3.03 m from the rest: join it, unless it's meant to"
+      }
+    ]
   }
 }

@@ -1,15 +1,36 @@
 {
   "inputs": {
-    "art/hitboxes/fight.luau": "36f6cf46b680919c72ab4df90e2607d161f6a406144030cb2ea5ff033dbeca2e",
+    "art/hitboxes/fight.luau": "9c1c5693fe176c010090c5debca9246d091e413f5cbc526b9e97e0944ad47c8e",
     "art/hitboxes/figure.luau": "9fbbf01ee4beade6828ed40769cd869e5b425879af2bd30b00e86e4b6f1a8acf",
-    "art/hitboxes/suzu.model": "3988dba5009662aa47efcb3a857befbf5780ce604bf04818fd260996049b06b1",
+    "art/hitboxes/suzu.model": "e0b80756f850ede25bd2757654f40b9a6667e428ffeaef125fbc2ce034babc9f",
     "art/hitboxes_suzu.art": "384a83e633348d297c90c0003d198b7aba64e89fb8031b6b79dc3a9896575589",
-    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
-    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:biped": "e2c4004821e9332af7bba19a05cc212e4025278a5aa260cab8da7f36e9cf395d",
+    "gg:kit": "9e16796685ae1d7b062698185a3a20ae4aebb3c3cbabf704b20ad8fe86216076",
     "looks/arcade.ron": "f38ca53d56fc9cf9f4a3c29041f30e51d1e0ca456836d5e6d49ba861c54c6fdd"
   },
   "outputs": {
-    "textures/hitboxes/suzu.png": "d20dfafb87fa8b54956280982f79addf8f765d43567b58f8e62991ce461e1ebc",
-    "textures/hitboxes/suzu.sheet": "7c77602b2998096a17e51507df7017139af5c4b7b5e722828547ae8ad0c5b18c"
+    "textures/hitboxes/suzu.png": "46e8ed8ffb69da069a947736a8397889ceb3eff3fbbad06fc67be7d81d457863",
+    "textures/hitboxes/suzu.png.meta": "219d3c3f9eec7887ef10a25826c2298fb5283b30291a6b45b0c444c6e1c1dce8",
+    "textures/hitboxes/suzu.sheet": "aada159d656b995e6c7af4154023a7dde1b0baf73921f51261128b1c7eceb80b"
+  },
+  "found": {
+    "counts": {
+      "model.hidden": 2
+    },
+    "findings": [
+      {
+        "code": "model.hidden",
+        "file": "art/hitboxes/suzu.model",
+        "line": 33,
+        "message": "this doesn't show: it lies inside another part"
+      },
+      {
+        "code": "model.hidden",
+        "file": "art/hitboxes/suzu.model",
+        "line": 49,
+        "message": "this doesn't show: it lies inside another part"
+      }
+    ]
   }
 }

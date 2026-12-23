@@ -2,10 +2,13 @@
   "inputs": {
     "art/platforms/props.model": "80fdcf8ed219ba2e430f419aaea26ad7d88085936dcaf0bfc353254ab6a4774d",
     "art/platforms_props.art": "bd415e3b32270007acb3c2377ece1f2dd482ae43c2887d2e30e2c21bda0d3032",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/platforms/props.png": "8b0838b26b0b4b962405c4493b97e29fba1e663ceaacf2366ac3327bd4455ac1",
-    "textures/platforms/props.sheet": "9b1ec13e13f4e1594a3e388f5480b828af2e0c309944acc64aeea680d1a5794d"
+    "textures/platforms/props.png": "4e4e41f3328119f83a50fcfd910a0a888f5124f489c6d558827b99a0d504add8",
+    "textures/platforms/props.png.meta": "24f13885f050348f2a18bcd9e90bc9879636ab4c349eb9274fff7277677adfc2",
+    "textures/platforms/props.sheet": "faa69ed328bb6a17753d9dc8a357f7353fae9ef598f93473c7ec7183d6e493ed"
   }
 }

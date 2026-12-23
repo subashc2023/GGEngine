@@ -2,10 +2,44 @@
   "inputs": {
     "art/sprites/cells.model": "268ed10d1c80a3374f87a87a65a48533d3c82485ee4b2b620ac219a50ae8b5ea",
     "art/sprites_cells.art": "53edf32bca4155c88a5b99e5fb527a5fc0086fc9a08d30c2d005e252b2f2259b",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/sprites_cells.png": "fa329c9135af1b825046b7426a8d59670fc3b5bc5f5b54cae0cbd88faee742b6",
+    "textures/sprites_cells.png": "bc1a2f6525830187be48d89ddf05dfdc37901253e0b240af86835f60368828eb",
+    "textures/sprites_cells.png.meta": "c5431baba6a9ef357801021ecdd4012fadcdf6e8a4ed695117b58b41998ff8a9",
     "textures/sprites_cells.sheet": "c23ecba5f442d4412c0de599434f36449b80b65857277019e205eb28d84edf8b"
+  },
+  "found": {
+    "counts": {
+      "model.below": 4
+    },
+    "findings": [
+      {
+        "code": "model.below",
+        "file": "art/sprites/cells.model",
+        "line": 13,
+        "message": "this reaches 0.40 m below the ground, which is z = 0: raise it, or cut it level"
+      },
+      {
+        "code": "model.below",
+        "file": "art/sprites/cells.model",
+        "line": 24,
+        "message": "this reaches 0.34 m below the ground, which is z = 0: raise it, or cut it level"
+      },
+      {
+        "code": "model.below",
+        "file": "art/sprites/cells.model",
+        "line": 29,
+        "message": "this reaches 0.43 m below the ground, which is z = 0: raise it, or cut it level"
+      },
+      {
+        "code": "model.below",
+        "file": "art/sprites/cells.model",
+        "line": 34,
+        "message": "this reaches 0.46 m below the ground, which is z = 0: raise it, or cut it level"
+      }
+    ]
   }
 }

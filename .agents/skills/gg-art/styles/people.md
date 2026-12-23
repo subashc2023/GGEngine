@@ -15,7 +15,8 @@ A recipe needs `clips`, and no `directions`: the look turns it to four sides.
 
 ## The six that matter most
 
-1. **The head is 38 to 50% of the height**, `heads` 2.6 to 2, as wide as it's tall, and flat in front. Never an egg.
+1. **The head is 38 to 50% of the height**, `heads` 2.6 to 2, as wide as it's tall, and flat in front. Never an
+   egg.
 2. **Eyes are two plain black ovals, low and wide apart.** No whites, no lashes. One white glint each.
 3. **One big mark a person, on or by the head**: a brimmed hat, a beard, a bun, spikes of hair, a helmet.
 4. **Every part is one ramp, dark at its foot and light at its head.** Parts that touch differ in lightness.
@@ -65,8 +66,8 @@ farmer is 130 tall, his hat with him.
 
 ## Another head, another face
 
-A game's people needn't have this face, and rules 1 and 2 above are this face's alone. Settle one with the look, keep it in a
-module, and hold everyone to it.
+A game's people needn't have this face, and rules 1 and 2 above are this face's alone. Settle one with the look,
+keep it in a module, and hold everyone to it.
 
 | Setting | Names | Its settings, times the usual but for `up`, in heads |
 |---|---|---|
@@ -77,14 +78,15 @@ module, and hold everyone to it.
 | `mouth` | `"line"` `"small"` `"broad"` `"open"` | `wide`, `up` |
 | `ears` | `"round"` `"pointed"` | |
 
-- Each takes a name, `"none"`, or a table that may be `like` a name: `eyes = { like = "almond", color = "moss", apart = 0.9 }`. `eyes = 1.15`
-  and `nose = 1.4` are sizes alone.
-- Each takes a function too. `head = function() return gg.ellipsoid({0, 0, 0.5}, {0.5, 0.4, 0.5}) end` gives the bare skull, its chin at 0 and its
-  crown near 1, which the kit paints in the skin. In a list, the shapes after it are laid as you painted them. The others give a shape at the
-  origin, painted, its front to -y.
-- **Hair, hats, beards, ears and glasses fit whatever head it has.** They're made round `P.skull`, which is then this person's.
-- **`heads` over 3 is taller and slimmer**, down to a usual body's limbs and hands at 6. `girth` and `limbs` thicken or thin
-  its trunk and its arms and legs, and `hands` and `feet` are its own.
+- Each takes a name, `"none"`, or a table that may be `like` a name:
+  `eyes = { like = "almond", color = "moss", apart = 0.9 }`. `eyes = 1.15` and `nose = 1.4` are sizes alone.
+- Each takes a function too. `head = function() return gg.ellipsoid({0, 0, 0.5}, {0.5, 0.4, 0.5}) end` gives the
+  bare skull, its chin at 0 and its crown near 1, which the kit paints in the skin. In a list, the shapes after
+  it are laid as you painted them. The others give a shape at the origin, painted, its front to -y.
+- **Hair, hats, beards, ears and glasses fit whatever head it has.** They're made round `P.skull`, which is then
+  this person's.
+- **`heads` over 3 is taller and slimmer**, down to a usual body's limbs and hands at 6. `girth` and `limbs`
+  thicken or thin its trunk and its arms and legs, and `hands` and `feet` are its own.
 
 An elf, 2 m tall, in a look whose palette has an `elf`:
 
@@ -188,7 +190,8 @@ them on a ready body's bones and clips. Leave out the body's own skin: it's too 
   one stands off the ground it's met on: no green beast on grass, unless its clothes break it, as a goblin's do.
 - **Pale parts are ivory, `tusk`**, never white. Bellies are plates that stand out, each a ramp of its own.
 - **A mouth is two teeth.** Two tusks up from the jaw or two fangs down. No tongue, no row of teeth.
-- **Goblins and skeletons are people**: `P.person` with a ramp for skin, `ears = "pointed"` or `"none"`, and their own sockets or bones.
+- **Goblins and skeletons are people**: `P.person` with a ramp for skin, `ears = "pointed"` or `"none"`, and
+  their own sockets or bones.
 
 | Call, in metres | What it does |
 |---|---|

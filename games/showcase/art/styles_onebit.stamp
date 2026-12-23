@@ -23,5 +23,30 @@
     "textures/styles/onebit_square.png": "246ca38cf6a24559bec1bf671df30df08eddc2e696ea06371e22476750ebad40",
     "textures/styles/onebit_square.png.meta": "c615cd6b949246b78a19bb9603e742a2e28110aedee4fd392279147a9bf094fc",
     "textures/styles/onebit_square.sheet": "ec30134460ee830829317af8555b1ac118ac67d1d975b2eb83c130925494938a"
+  },
+  "found": {
+    "counts": {
+      "px.stray": 3
+    },
+    "findings": [
+      {
+        "about": "folk: trader",
+        "code": "px.stray",
+        "message": "single pixels of their own color: (5, 7); (8, 7). Join them to a cluster, or name the color in `accents` if it's meant"
+      },
+      {
+        "about": "folk: trader_nod",
+        "code": "px.stray",
+        "message": "single pixels of their own color: (5, 8); (8, 8). Join them to a cluster, or name the color in `accents` if it's meant"
+      },
+      {
+        "about": "beast: high",
+        "also": [
+          "low"
+        ],
+        "code": "px.stray",
+        "message": "single pixels of their own color: (13, 4); (10, 6). Join them to a cluster, or name the color in `accents` if it's meant"
+      }
+    ]
   }
 }

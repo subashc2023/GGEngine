@@ -7,5 +7,17 @@
     "textures/sprites_chest.png": "f2c79f2da0defc776fd7b4eb24089ab10ba6e148690d1879da6998f6b3e0ca78",
     "textures/sprites_chest.png.meta": "1eab7b2d996082d627ada840d4e79a195ca02382ad03e161e229b845b8c772eb",
     "textures/sprites_chest.sheet": "61f89de36de5a1b5efc88e5b9f1674a2881080ab656e7748145479d42050aef1"
+  },
+  "found": {
+    "counts": {
+      "px.stray": 1
+    },
+    "findings": [
+      {
+        "about": "chest: chest",
+        "code": "px.stray",
+        "message": "single pixels of their own color: \"box\" row 2, column 7. Join them to a cluster, or name the color in `accents` if it's meant"
+      }
+    ]
   }
 }

@@ -2,10 +2,13 @@
   "inputs": {
     "art/platforms/rails.model": "1fc768cb2d1e4d8b11d029e2086bccb66872a1b6c69b5e57f9f1c6250f9cea84",
     "art/platforms_rails.art": "fc422c9c2681e2ab3bf6f29a58e93632318b9c97febe3766c303f7ab1f3a6320",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/platforms/rails.png": "6c493639f8e85e8ee5442a70b70282f4ca8482fbdf5275f70ff624ed9776166d",
+    "textures/platforms/rails.png": "86ac46454176162c24a9e17aa97a5b0873548db649d14148f4a709cf6a8934ab",
+    "textures/platforms/rails.png.meta": "64066b2b9e9fb623443936b3716e1835e39212a45da96f698808a4150e1e9ae4",
     "textures/platforms/rails.sheet": "41ff0395730783c4e691a075d19efb61356829ca0603bebc0b2c59d32e258a28"
   }
 }

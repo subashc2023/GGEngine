@@ -3,10 +3,44 @@
     "art/caves/hills.luau": "09b5efd7864785a9d9e774a876a34232788ef1054e18e875318bce564813777e",
     "art/climb/sky.model": "d378b66a79d923d2d6c85f9e6a6b78e04c072e1777e056a1ae6ded09d6b4a1eb",
     "art/climb_sky.art": "2cf5080d401bf0beeba7931c9588b278edac232e4623f36a9a4e0d958b05046a",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
     "looks/caves_sky.ron": "9e3400bc8124d264bf1355f8588140822ef7c8e33a48f48a34b21bc3f5994bac"
   },
   "outputs": {
-    "textures/climb_sky_baked.png": "7fcdcf1662b5cb30d5bd991df16ebb7a7ce394f4a8055d4eb836d8243065b321",
+    "textures/climb_sky_baked.png": "4aed769f93e1bc357d678775dbe138a54b433e9b1065ca57e3f50077a5f7906f",
+    "textures/climb_sky_baked.png.meta": "ff85ef0bf766f34d5a49145bc472c3f4a1b52f269a4c6dc849a0ee948dbdcb15",
     "textures/climb_sky_baked.sheet": "800ed22578204fbc07800cc3f4d41f2ecc15a8fbab5e97937da24e4292157841"
+  },
+  "found": {
+    "counts": {
+      "model.floats": 6,
+      "model.thin": 1
+    },
+    "findings": [
+      {
+        "code": "model.floats",
+        "file": "art/climb/sky.model",
+        "line": 9,
+        "message": "a piece round (-4.91, 20.11, 8.56) floats about 39.88 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.thin",
+        "file": "art/climb/sky.model",
+        "line": 18,
+        "message": "in the mesh a game draws, not the one shown here: this is thinner than the mesh's step of 0.133 m, so about 19% of it is missing: thicken it or lower the step. It doesn't matter for a sprite's sheet"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/climb/sky.model",
+        "line": 21,
+        "message": "a piece round (-13.54, 30.01, 5.62) floats about 29.99 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/climb/sky.model",
+        "line": 21,
+        "message": "a piece round (-10.74, 30.00, 5.28) floats about 30.00 m from the rest: join it, unless it's meant to"
+      }
+    ]
   }
 }

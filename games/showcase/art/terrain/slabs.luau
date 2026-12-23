@@ -24,5 +24,5 @@ return function(ground, rows, set)
         end
         y -= row.deep
     end
-    return { bed, gg.join(laid):meet(ground:grown(0.02)) }
+    return { bed, gg.join(laid):meet(gg.inside(0)) }
 end

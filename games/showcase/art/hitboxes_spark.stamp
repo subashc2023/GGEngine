@@ -2,11 +2,46 @@
   "inputs": {
     "art/hitboxes/spark.model": "292cc3b2ba3cd6324f6b492d5a00f11567e04c0554a04d8f915cd7a940a65583",
     "art/hitboxes_spark.art": "55ef5d368e7827f288c877978cb7a0752803adbaa44c3528cc22b858d7fe1600",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
     "looks/arcade.ron": "f38ca53d56fc9cf9f4a3c29041f30e51d1e0ca456836d5e6d49ba861c54c6fdd"
   },
   "outputs": {
-    "textures/hitboxes/spark.glow.png": "bdc8d809e030c59fd68323d5087f3044eaad04a0fe4bb91754c557f7179edddc",
-    "textures/hitboxes/spark.png": "49f816f47cf13be29c7801269be4562eaf9a88ed49cf1c85b11864e0d1602293",
+    "textures/hitboxes/spark.glow.png": "423ffd0b7e5c084b24174ebb5d1fdfcdde0c7ae717876f995e9e281108f74693",
+    "textures/hitboxes/spark.glow.png.meta": "b355a93ee666b033a0db1b4e24d4269e82f899c41b2f1b815b2b3b64e81ed62f",
+    "textures/hitboxes/spark.png": "8182378ac304f4b1cbd930b5415642f54f4ff34ee68450425362ca8c3ef28da9",
+    "textures/hitboxes/spark.png.meta": "8992c79573775253d9532a5d896e13214cd557ebd35d9c013037a72238bcbaa5",
     "textures/hitboxes/spark.sheet": "67f7e06ae7d8797de6481859129829a3fd66d0b71dab8790cb767dab2c09548c"
+  },
+  "found": {
+    "counts": {
+      "model.below": 1,
+      "model.floats": 6
+    },
+    "findings": [
+      {
+        "code": "model.floats",
+        "file": "art/hitboxes/spark.model",
+        "line": 33,
+        "message": "a piece round (0.08, -0.04, 0.23) floats about 0.05 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.below",
+        "file": "art/hitboxes/spark.model",
+        "line": 9,
+        "message": "this reaches 0.50 m below the ground, which is z = 0: raise it, or cut it level"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/hitboxes/spark.model",
+        "line": 33,
+        "message": "a piece round (0.15, -0.04, -0.18) floats about 0.03 m from the rest: join it, unless it's meant to"
+      },
+      {
+        "code": "model.floats",
+        "file": "art/hitboxes/spark.model",
+        "line": 33,
+        "message": "a piece round (0.00, -0.04, -0.23) floats about 0.05 m from the rest: join it, unless it's meant to"
+      }
+    ]
   }
 }

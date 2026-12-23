@@ -52,5 +52,17 @@
     "textures/horde_trail.png": "69ee4971aa3002cc0bc0ad3351b5fdfdf9722458b9863d3d6b8c03b43a52f253",
     "textures/horde_trail.png.meta": "b8d4e4392156c34032d6ea9ac21ffea34d2ed476e0b90aacd6ce1be324bc0ffe",
     "textures/horde_trail.sheet": "4fa539009bc5d242888db9ccb6e2e436217bbd082ad266ed8720666dd5b15f51"
+  },
+  "found": {
+    "counts": {
+      "px.volume": 1
+    },
+    "findings": [
+      {
+        "about": "pickups: drop",
+        "code": "px.volume",
+        "message": "its shape has 47% fewer pixels in gem than in smoke_2: a squash widens what it lowers, so the shape keeps its size"
+      }
+    ]
   }
 }

@@ -5,14 +5,17 @@
     "art/iso/path.model": "b548db0a084cab2e591a3ec7d6f8e3958d51a2ef5d8b37f83b5a7e9d43459ed2",
     "art/iso/water.model": "d23f7192a8145bac40f58e473bcae6f25c69542424aa58169e4a3b4915599535",
     "art/iso_ground.art": "6869b75168a0730c57605efee4bf2697fb4f608f1501c20ad8ee967c3bcb1fae",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a",
     "looks/iso_top.ron": "01809b39737d309d971abb48cf7c355b10fb334afeff91a30b459f149ac90ba4"
   },
   "outputs": {
-    "textures/iso/ground.normal.png": "554dfa4e96fce569f7400a291c2b53915d1272931c5d09ab12c4605bf58f5ee5",
-    "textures/iso/ground.png": "c87e8a7c7d2ef978850b05facb416b986f233bca6a35a661f7baa0a49b4f4e31",
+    "textures/iso/ground.normal.png": "28680ddaabfe8f605094c2b590a5273aba5e6adfebd8b1e47777520e3b089f6d",
+    "textures/iso/ground.normal.png.meta": "ecbd1859b7b58eb20494ff5d015e2d01e5db9dca85c77f653cf8cb70006add0f",
+    "textures/iso/ground.png": "3e579f261f2008086d4859688a845f7f453f73f3e53e40736a2b5ccd948d3a02",
+    "textures/iso/ground.png.meta": "31f034a7c6d506cc094abd8e28fe7ef1675a46a5715afbf45660851a2f071f1b",
     "textures/iso/ground.sheet": "ad7f2d685891ce047cc41aec923b903ef6f2e3bef667f8ca9ac664d208ec54e7",
-    "textures/iso/ground.surface.png": "432e91eb2e1e714fc991e9c346aebcfd54938464821957a448f19f64802a023d"
+    "textures/iso/ground.surface.png": "9268a1cc3854ea99cea31e1fdd47757759eb68e2eafb4c36309f449dd335b9c8",
+    "textures/iso/ground.surface.png.meta": "83d8f1a29c816bd2c1a06a76b79982ff1124e6bfe652e00e0a51f3b7b753d1d7"
   }
 }

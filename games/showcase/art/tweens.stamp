@@ -2,10 +2,44 @@
   "inputs": {
     "art/tweens.art": "af27c53830a4d46741d6807958f15a0f31c46d668584ce09afb656467ece2293",
     "art/tweens/toys.model": "9370408ea33feec1c0511b8bcce6bdb2859aaa63f0b2f039977d27e6f4ea8169",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/tweens.png": "96fce98b4a18e09dfbe86130c3ce2997b9e53fc38357c49b7b476293f4824f4d",
-    "textures/tweens.sheet": "e2cc36556d643997a5eb41cdd4fa048bcdc5ca3923e6f79eae753c02a7fa67d6"
+    "textures/tweens.png": "32244a168d08b5d55acc9d59926867929802a9bdc2b4cda197367cb08a50c8c1",
+    "textures/tweens.png.meta": "95918cb830219f3c636121efcbba9b376a9f550b1deafb8a04555a7d66493dc5",
+    "textures/tweens.sheet": "0a07027a0d00284f7c279df9fdbc13a0a66968c08b9d8834e9d0f327b5b04026"
+  },
+  "found": {
+    "counts": {
+      "model.below": 4
+    },
+    "findings": [
+      {
+        "code": "model.below",
+        "file": "art/tweens/toys.model",
+        "line": 17,
+        "message": "this reaches 0.50 m below the ground, which is z = 0: raise it, or cut it level"
+      },
+      {
+        "code": "model.below",
+        "file": "art/tweens/toys.model",
+        "line": 29,
+        "message": "this reaches 0.94 m below the ground, which is z = 0: raise it, or cut it level"
+      },
+      {
+        "code": "model.below",
+        "file": "art/tweens/toys.model",
+        "line": 37,
+        "message": "this reaches 0.18 m below the ground, which is z = 0: raise it, or cut it level"
+      },
+      {
+        "code": "model.below",
+        "file": "art/tweens/toys.model",
+        "line": 46,
+        "message": "this reaches 0.56 m below the ground, which is z = 0: raise it, or cut it level"
+      }
+    ]
   }
 }

@@ -2,7 +2,7 @@
   "inputs": {
     "art/styles/tiny/bat.px": "9478e1b78b0792a7ae2028c374e346db114b7a168bd5de8552cf5cb4d7180293",
     "art/styles/tiny/beasts.px": "6ffd0f2362f7863a07ba6197f1da967bd0c8fb05cd954dcd7d82d011f44e7c8e",
-    "art/styles/tiny/buildings.px": "ea9308b86906c44fa0d71ad213e302b8a22ee2f8b341c4b31c19e255b515745d",
+    "art/styles/tiny/buildings.px": "72be3b7cf00e86ffa9d9c871d07930e315d6c5f4d01456915016c858da6c7393",
     "art/styles/tiny/characters.px": "78ffb1beacd53f18e1ae3f59ea97ffad5fa5c975d6cf7623a02e94332fb9441f",
     "art/styles/tiny/cyclops.px": "432dc5f9496e2585df876f2dd52fd1989b617f678b01835fb9b0de4ca5a94ce4",
     "art/styles/tiny/folk.px": "87ea186160411cc3c7330ef42b82b33d1724b2e39d45b8f0d8dc3271a4b92391",
@@ -11,7 +11,7 @@
     "art/styles/tiny/merchant.px": "5486ed1066e593ba6f5733077aef2728cb30adf2285da0d5c3d6fba9bdc69d99",
     "art/styles/tiny/props.px": "0b771f9597bf1628798ab059917f061e3043e477cc8a9059145147842913602e",
     "art/styles/tiny/square.px": "9ffaa478923c9659e2e23b683d45b2bfc7d00c8ba6c5746009fb13ae74313621",
-    "art/styles/tiny/stands.px": "e3890ece0c057cda89e260f1ccaca4c7ba7440d585e555acdb38157ff689ca3c",
+    "art/styles/tiny/stands.px": "9ec96f21e7fc25fe951fba437091f50531b107793ceae3cbf1d19472974eeb06",
     "art/styles/tiny/tiles.px": "ff2b3f3c2d6a20af71a6dd78d637a4da8bb597b2cdf523e1d28d8eb08e40f07c",
     "art/styles/tiny/trees.px": "d5378469f643b4cc3bc67e79c3b926043591cbc5e1f268d61fbd627f344e6c34",
     "art/styles/tiny/walls.px": "8ad63c5e2c721053f1bbfa5af43fa2af6821ca9b2cc0a9baf14f6dbf979ba725",
@@ -58,5 +58,34 @@
     "textures/styles/tiny_walls.png": "d9ea92cfb8b699717360ef3a29ba9d580d262a9cac594f260ba74d07f0edf204",
     "textures/styles/tiny_walls.png.meta": "2557001068c3e8909c3adae05bd01af72e492a0326fd0b0eb8ee3b3b1a27ad95",
     "textures/styles/tiny_walls.sheet": "ea11c562f174ebdb66e5fca58a7f8d973e0ba7e4cc5c3795640d55ffde9a3967"
+  },
+  "found": {
+    "counts": {
+      "px.flicker": 2,
+      "px.jagged": 1,
+      "px.stray": 6
+    },
+    "findings": [
+      {
+        "about": "folk: warrior",
+        "code": "px.stray",
+        "message": "single pixels of their own color: \"warrior\" row 10, column 2; \"warrior\" row 10, column 9. Join them to a cluster, or name the color in `accents` if it's meant"
+      },
+      {
+        "about": "goods: staff",
+        "code": "px.jagged",
+        "message": "its edge steps unevenly at (12, 7): let the steps of a curve lengthen or shorten one way, as 1, 1, 2, 3, 5 do"
+      },
+      {
+        "about": "cyclops: walk",
+        "code": "px.flicker",
+        "message": "6 pixels change in breathe alone and back, while all round them stands still: (1, 4); (14, 4); (0, 10); (15, 10); \"top\" row 13, column 2; \"top\" row 13, column 13"
+      },
+      {
+        "about": "beasts: crab",
+        "code": "px.stray",
+        "message": "single pixels of their own color: \"crab\" row 0, column 3; \"crab\" row 0, column 8. Join them to a cluster, or name the color in `accents` if it's meant"
+      }
+    ]
   }
 }

@@ -3,10 +3,13 @@
     "art/platforms/hero.model": "0f3c407002eaa3d4008974fec2eb2391905e3cc756a50494f1353d945aebfb3c",
     "art/platforms_hero.art": "994c1e7a9fed86ad13a8b229513fd824107ec05c4707c9dfcd765f2e2ad5e72d",
     "art/styles/flat/rig.luau": "e9ed1dafb293c45ceae3875a2cb894a5bb61de923da0f0c1c6ed9d25d444a596",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/platforms/hero.png": "fc14fdedcb492aedad444e1e3492404b89896a8cef624a644ead48e8a95be6ef",
-    "textures/platforms/hero.sheet": "e240cba0c32b4f322ad71d486208c75623abb0293c1185d848af565662648066"
+    "textures/platforms/hero.png": "6052abf65f2fb822a85db3063fb57349987ca2ce282e4ef5cbb43206db47947c",
+    "textures/platforms/hero.png.meta": "af802c873f4b3dbae40a6283acae8d8e3acf7628a9dfb0fd465fc2868351664b",
+    "textures/platforms/hero.sheet": "63858156f59b60b83cf701c8ba55e9cbe9eaf0d5e49dc8e1ab27268b21a8b670"
   }
 }

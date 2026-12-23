@@ -2,10 +2,13 @@
   "inputs": {
     "art/fortress/decor.model": "f2781d3e24c6496b3850f005392831005aad69b574710b71ef476f26d710fa7f",
     "art/fortress_decor.art": "b34498200da6ee7b64e0e9f91754f874db63c1c462142a827f362f09cb95db84",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/fortress/decor.png": "4ce35d90dca8a131cfb72c132e947377245fe37178be2d20152b189c2ddb5425",
+    "textures/fortress/decor.png": "2c5b6ff2bcda983ef5271efa48898cb89d349f6905958487153397e9e125462c",
+    "textures/fortress/decor.png.meta": "81f71dd50db48055654809266874d739332ebaa8cdaba63fcdf06a6af32d9465",
     "textures/fortress/decor.sheet": "e70f4a9f6ac65d86ea2b4a30eedb6a5523be2a763396287892efee89a27fabc6"
   }
 }

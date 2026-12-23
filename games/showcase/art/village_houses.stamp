@@ -1,22 +1,56 @@
 {
   "inputs": {
-    "art/talk/props.luau": "ccfc649a1cbc62f19aeef3f95183b7600ab69e416fdfe8ecf7a9c3d209c96f8d",
+    "art/talk/props.luau": "4557e8b171df0887c2191bb676b634c61083c14b07413af4d30ffd8e32917586",
     "art/village/fronts.model": "fc18f40eba3b731d231cc7ae7579f1d30de2f624ee8bfef47ee79d7f19978359",
     "art/village/homes.luau": "5b937d7a0cede588b0495b8084e94ed08051da39549c7fd324b5628c573be611",
     "art/village/houses.model": "0d1b7fd2eb008b4bd49cc91e7057b7d1d8df199252e68cb235a256c2238a1019",
-    "art/village/room.luau": "880040f1bfc856d874ea237dff886a551b7fc1e4d2a46e476bf1264ac436e9b7",
+    "art/village/room.luau": "63cdcc6779889b634fc192750d47538fb5676a3a5160fe17c8cb8ed40099e7fe",
     "art/village_houses.art": "59c58f6a061177286223f97d3bdf51cff1dff152bbd79eef6e16ab627cc00b0d",
-    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
-    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
+    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/village_houses_baked.glow.png": "ba41dfb1f0c65c12d2154e62f569d919a485371307275f112f403904ea96b77f",
-    "textures/village_houses_baked.normal.png": "577080dbfcd4e9aaadbe00e978cb2f0347dbec55cda32fc06edb4acb55dac80b",
-    "textures/village_houses_baked.png": "ef46e0365859f463239dba91ac13c4ce90b6db6aef11649744ad8bc711e055c3",
-    "textures/village_houses_baked.sheet": "d0cf6ece133d297e0d9e398844383dbf7bd41a19625f3857a946cb75fe5b7a5e",
-    "textures/village_houses_baked.surface.png": "847089261fc5e2bfb174dff66cc4ee3b92580dc96f03f248e53e5c48a618245b"
+    "textures/village_houses_baked.glow.png": "7f8adf7303bd36cf598f477404fee29732ea54dd98fb1b9204a244bb32675416",
+    "textures/village_houses_baked.glow.png.meta": "2d7f1524d9b35ed9ff76c57411ea8d684f3b9f44cf547f05cda9aa829635f6d9",
+    "textures/village_houses_baked.normal.png": "81ce6fa7a6de47d53ba9aa6f6aaa38fdf913a6c4eb9be79d690e2a934f83d1d1",
+    "textures/village_houses_baked.normal.png.meta": "beb3f40db97eebd67500d4a301d1d36d2252f51e9fc9417da7ea6df4d2d232f8",
+    "textures/village_houses_baked.png": "6a08b892f752a7fa37ce27d335c6ecbb538c44b3f673013d680717f2fb96e68c",
+    "textures/village_houses_baked.png.meta": "e007984638fb4a72fff1d6c15da5795ac394c626312d5b0978004861aeecbb4c",
+    "textures/village_houses_baked.sheet": "8eba7a875839f8634bd01d40ade1b896a1fcee0ea2b3dd561390706d8f58d29e",
+    "textures/village_houses_baked.surface.png": "796a77966ad2f888371f1fffdf212c8227e8ef0f440a36dc04b9c6e0a1e78a6b",
+    "textures/village_houses_baked.surface.png.meta": "7b0ee25110c53216bc5065f8bac38d3c0b68e6cab442b838897a22122b060428"
+  },
+  "found": {
+    "counts": {
+      "model.below": 5
+    },
+    "findings": [
+      {
+        "code": "model.below",
+        "file": "art/village/houses.model",
+        "line": 47,
+        "message": "this reaches 0.08 m below the ground, which is z = 0: raise it, or cut it level (made in room.luau:150)"
+      },
+      {
+        "code": "model.below",
+        "file": "art/village/houses.model",
+        "line": 49,
+        "message": "this reaches 0.09 m below the ground, which is z = 0: raise it, or cut it level (made in room.luau:150)"
+      },
+      {
+        "code": "model.below",
+        "file": "art/village/houses.model",
+        "line": 52,
+        "message": "this reaches 0.06 m below the ground, which is z = 0: raise it, or cut it level (made in room.luau:13)"
+      },
+      {
+        "code": "model.below",
+        "file": "art/village/houses.model",
+        "line": 54,
+        "message": "this reaches 0.06 m below the ground, which is z = 0: raise it, or cut it level (made in room.luau:13)"
+      }
+    ]
   }
 }

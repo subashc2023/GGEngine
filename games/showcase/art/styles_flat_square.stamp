@@ -6,10 +6,13 @@
     "art/styles/flat/stall.model": "5eb9b034cbb88034f1d298d314f22fec25a4d104952638e90782cfb25f923860",
     "art/styles/flat/well.model": "479f5adad05624a0be81e0bbe1e77ba59b6172da334891fccd6ea992524d2fa8",
     "art/styles_flat_square.art": "ffc323d45c4e0226e1302c306c42c771096e3b5ddaf36d14c7dc26bc1eb93131",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/styles/flat_square.png": "0bc831bdbb43ed570d847814fd04464554fa1c4201da3b2c7d1f9d083780dbac",
-    "textures/styles/flat_square.sheet": "7af9417890155d0011de0047670e7609ed72dd41add1c16ae1424600aeb86437"
+    "textures/styles/flat_square.png": "9eda71db008cc011aa7a22c9122d945523131b160741518767a54fe857717af0",
+    "textures/styles/flat_square.png.meta": "cba0e4016c0578bcb80181f8f039919df9179ed7239d2268684cd33ec640cd1e",
+    "textures/styles/flat_square.sheet": "1d0e4b94834f516089ed48d8b251199b7d04c8146e03bac7a7580b9d0c1c09ea"
   }
 }

@@ -27,12 +27,38 @@
     "art/caves/turf2.model": "0408d1f47c0f50eeebff3466451c3dbf21df0745a5e7500d1ebbb98ddbc3d8dd",
     "art/caves/turf3.model": "75665ddb25586d8325e733e93e84c2d27dba2c4a4586bd11837ee528defa0a47",
     "art/caves_tiles.art": "553f6244a5e92d6b4ef5a3da5732571ed9e2af5981d0b629d9ea68f6b4f39809",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a",
     "looks/caves.ron": "f1929983ddb5544c80058c665e6a978404e937e9f6cf46e7342288daec3bc126"
   },
   "outputs": {
-    "textures/caves_tiles_baked.png": "4804dd7b3eb7301b84327ae214633d82a035933abea242ec88e1241dff47b95c",
+    "textures/caves_tiles_baked.png": "17744dc6969651a0128dc0a31af0542e214ec16419a50d3c3be39619edc89ab3",
+    "textures/caves_tiles_baked.png.meta": "077f4ce21abc27f0d2d0770257ac3e0dc879d874c350230f0a75d083350e3d21",
     "textures/caves_tiles_baked.sheet": "8cb3adbf66dd2b08d5adef1a883efbbbff3614360a0958beafdef4120873266e"
+  },
+  "found": {
+    "counts": {
+      "model.seam": 3
+    },
+    "findings": [
+      {
+        "code": "model.seam",
+        "file": "art/caves/turf1.model",
+        "line": 1,
+        "message": "this doesn't meet where piece 8 lies above piece 6: ground must look the same in every metre near a piece's sides, so place what's added with `:strewn`, and fade by `gg.inside`, not by place (made in turf.luau:7)"
+      },
+      {
+        "code": "model.seam",
+        "file": "art/caves/turf2.model",
+        "line": 1,
+        "message": "this doesn't meet where piece 8 lies above piece 6: ground must look the same in every metre near a piece's sides, so place what's added with `:strewn`, and fade by `gg.inside`, not by place (made in turf.luau:7)"
+      },
+      {
+        "code": "model.seam",
+        "file": "art/caves/turf3.model",
+        "line": 1,
+        "message": "this doesn't meet where piece 8 lies above piece 6: ground must look the same in every metre near a piece's sides, so place what's added with `:strewn`, and fade by `gg.inside`, not by place (made in turf.luau:7)"
+      }
+    ]
   }
 }

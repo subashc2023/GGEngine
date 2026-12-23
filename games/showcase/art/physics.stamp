@@ -2,10 +2,44 @@
   "inputs": {
     "art/physics.art": "22ea88b0ec9cd448d735acb6eb6338aa2f72643a20feff59634bfdc378349c79",
     "art/physics/toys.model": "bf68c78d5746dfabcf4cf50628119965665eec571468656538c62f665c312da4",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/physics.png": "6b4cee47e3ee2448ec42bf94cb33efc05420cdb60596401dd111133d3f4c6223",
-    "textures/physics.sheet": "966d41ec6566d464530a14e9ddd1f7f86a6936a611b2852046e0f96fa65809ea"
+    "textures/physics.png": "659074a2038816657259e6cba1ca2d6d6e24defcc9ee079649d75c90a14908bf",
+    "textures/physics.png.meta": "f7ea51e8a093c0cd7ba200d484c67c6e6ae938b1bd7948f65d67db71b2c3ec30",
+    "textures/physics.sheet": "72d29aca2b9f7c878151b5f593eb4c719b048e7973bd7dc792c861ac96289353"
+  },
+  "found": {
+    "counts": {
+      "model.below": 5
+    },
+    "findings": [
+      {
+        "code": "model.below",
+        "file": "art/physics/toys.model",
+        "line": 11,
+        "message": "this reaches 0.30 m below the ground, which is z = 0: raise it, or cut it level"
+      },
+      {
+        "code": "model.below",
+        "file": "art/physics/toys.model",
+        "line": 55,
+        "message": "this reaches 0.25 m below the ground, which is z = 0: raise it, or cut it level"
+      },
+      {
+        "code": "model.below",
+        "file": "art/physics/toys.model",
+        "line": 61,
+        "message": "this reaches 0.13 m below the ground, which is z = 0: raise it, or cut it level"
+      },
+      {
+        "code": "model.below",
+        "file": "art/physics/toys.model",
+        "line": 70,
+        "message": "this reaches 0.58 m below the ground, which is z = 0: raise it, or cut it level"
+      }
+    ]
   }
 }

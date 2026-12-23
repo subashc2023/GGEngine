@@ -30,7 +30,7 @@
     "art/terrain/peak2.model": "dbe27eda746c187f7d36a49bf803824fd7b148af837f0a4b17bdee15786a4b8e",
     "art/terrain/planks.model": "b327dfc246a3895f19ffe87207c83bf0974c9bfc3281c610f08e164a93e76a52",
     "art/terrain/ramps.model": "03d6179ed76b80eda4b3e7eb0c9ceb192e6dbc6a1a582f18b8acb1b8b776460e",
-    "art/terrain/roof.model": "ed5b65798333702848557dbc44802888d82d378bf1d35cb6aa1256e87fe82512",
+    "art/terrain/roof.model": "b1721437c684ffe6f14fd2b8a5644d896e25f4a6946318d06a574601fd20c7a9",
     "art/terrain/ruins.model": "0577a4c7456081d61498ed5b0a9a94ede1713843344ce72f4112a7b0c8cea203",
     "art/terrain/sand.model": "bcd272ab7b99073a4477f7bcac46632db12300545b2f8de992afbeb7ba2fd9a2",
     "art/terrain/sea.luau": "c13870a56b735aab16b26aae376961363653497e86911e40c3f0a25f4d4bfb98",
@@ -42,7 +42,7 @@
     "art/terrain/shore0.model": "9094aed0366a685656c6f384e03956ed2cb871a139776f7f27609a55106ae94c",
     "art/terrain/shore1.model": "0ecfa68708fd7016a596310e066d2f95de84f02355c56f0eacc9302f4001864c",
     "art/terrain/shore2.model": "fbac577c74ad0d2b9bff84ceecdb67c73525fb37a622369d382e3ceddab7a071",
-    "art/terrain/slabs.luau": "7b99ef2e1a2801d4024e0bbffe8080c6e7dca903aa1c47a78d3e988ff6fb3bff",
+    "art/terrain/slabs.luau": "5f74cb2b0094f6af3c2ca7ca9b86765488c31c32957aaee5eafaeea212e1dfb5",
     "art/terrain/slate.model": "4f4b95fffee333205aa82d283f5fb193b08bda3893b643ef81844228966f6142",
     "art/terrain/soil.luau": "01b1236fd7c65a6207f923adffe232d4cdbccadcb8bac1ad100f5f08e7a5a570",
     "art/terrain/soil0.model": "a700b0ea0f33a163d3c3e37796617fff023e97c847140031cd4f812d47f83c54",
@@ -56,13 +56,17 @@
     "art/terrain/walls.model": "ccbe8c79587d77da40733ddadef3d6fa77c99cf4d3a7bb6d4e4bb0c311d67e60",
     "art/terrain/water.luau": "2fa7175706afb4d92463908c44f0f1f8684968c8ababd303d4bf1d75c902fe50",
     "art/terrain/woods.luau": "68ef42db1aaeec642a0af6de1811be911dc66f7b747db4c4febeffe249f0c35b",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:toy_ground.ron": "a1e778c0bba17798071c8541d4bfc12d38eff78acae1455d6fa9593b9e032a76",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/terrain_baked.normal.png": "7d632ebd6ffee47a6812ecacd5c5d7672c3a46b961c454636e55e293d945e0f1",
-    "textures/terrain_baked.png": "4e1c2dbae8b64ffd2c6e7cc72510c974ee2a17ed1350a4d218e78ff425d21abd",
-    "textures/terrain_baked.sheet": "09f60d30286b14adabc8b8dd451ec841ede5c8fcf8c38b2b3cc54fcd6367f10c",
-    "textures/terrain_baked.surface.png": "ebcf5bbce6a0e71c9d4004dde41a36db97ce535684efa3ff925bebad9362a0a3"
+    "textures/terrain_baked.normal.png": "e3a8c1368d982f9ff13fa9240e916b5221e9d62f2b40827ffc5442b6addb2ff0",
+    "textures/terrain_baked.normal.png.meta": "b6e6112b5df72b962099097b4721c2143c21237e6e2a4ce7da074c1ea94fd80b",
+    "textures/terrain_baked.png": "9a18286807cb3e54aec12f1d1d2d847936cff8e0d852a9c202213c3123d90e15",
+    "textures/terrain_baked.png.meta": "d32ee57e12eb08a0e9c2d1311937a10550a2ed69c6a892eca5620aea7d19f0d0",
+    "textures/terrain_baked.sheet": "79e2ff92851c0220cf6c2b2606a8806a64c605008caab45afa8beace4946450a",
+    "textures/terrain_baked.surface.png": "99fec9b75f582da8a9d8eb8c2c32e5e00bbf6eecca3e72e5c991f0626d1b87f6",
+    "textures/terrain_baked.surface.png.meta": "cd21d6840c06636d749e1cb38e41be15bb2a52f44b14b2428e8c1b3d302a7267"
   }
 }

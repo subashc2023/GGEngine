@@ -2,15 +2,32 @@
   "inputs": {
     "art/iso/props.model": "58c5f5e7838c6c3ccdc79933a69f95eb980bbcce1e1072f7d35136f4e11ceadf",
     "art/iso_props.art": "a71dec4877544c2645fd0e557053f3dac49665f01bfc0f9fddaff63d2176fd71",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a",
     "looks/iso_toy.ron": "ea516f98b8c0a3fc425262497afebcdb8090b7fac2a89a844b15e972328d6cb6"
   },
   "outputs": {
-    "textures/iso/props.glow.png": "e79a5e6add8ffbe8b15f3b7c6346ab02238d066f9dbd72a4e0c9ec29c33cfbf2",
-    "textures/iso/props.normal.png": "29f16733aa77a383bc38fba65022c9e2972e806addb5e279b0bd69fe07a344b0",
-    "textures/iso/props.png": "155a1841e395f03c1ce1cb737daeb9b29f6abdf4aaa0c3b4d6f036cbc4316203",
-    "textures/iso/props.sheet": "a2a035dfef9c5ed530298815eb3b78225a53f8a161ebd0b6017232d34f661620",
-    "textures/iso/props.surface.png": "52b775737fee6402ffecc9eac631f4dfa1781626de92c7f7d98e4636546cf907"
+    "textures/iso/props.glow.png": "40a4e7726f0676164508aba4a1f65892cc5e41f66f6cae9a65915cd5e2c09f12",
+    "textures/iso/props.glow.png.meta": "61514551e0a29c72c660cd769b83e74565b15f531e77bcab4efc4a0afca10120",
+    "textures/iso/props.normal.png": "2dc66fd1e1a62ee5ce17a8a5649ec89f40b6aef39273c9a90f70d324e7c03be4",
+    "textures/iso/props.normal.png.meta": "9ae576fa2df2882a59e3ebf7f6e2d6ab9bd20052fff3e4d01d8597d7fc1f134e",
+    "textures/iso/props.png": "f1871786127bb4804ce7ac50213888b066f49dbe2d96a12dfe7ff6013de9ea33",
+    "textures/iso/props.png.meta": "1e563d1e7c8fdaaf821818f260874920ee22e527d36f3fa29cd0a264effa3685",
+    "textures/iso/props.sheet": "66ef3a7a28c011f57c5736bf55bf26286c29aa11f1bfaac85af5768a2e346dd6",
+    "textures/iso/props.surface.png": "f0530ae82a4a2607c20994d3e6c8e6dea6be4e4a7bd0071d76831e1422817a1c",
+    "textures/iso/props.surface.png.meta": "1b194d7c4a558da8039da9e03c087f693877c50ba7591eeb5a0fb543d88930b8"
+  },
+  "found": {
+    "counts": {
+      "model.hidden": 1
+    },
+    "findings": [
+      {
+        "code": "model.hidden",
+        "file": "art/iso/props.model",
+        "line": 174,
+        "message": "this doesn't show: it lies inside another part"
+      }
+    ]
   }
 }

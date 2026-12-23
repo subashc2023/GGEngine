@@ -2,12 +2,16 @@
   "inputs": {
     "art/styles/real/paving.model": "2decc7817b972cce03e40d21674af3fc93ec39b8212daff212856d79a55cf0a6",
     "art/styles_real_paving.art": "8e658dbffe4b51baaaeb091c38d429ce335f78d371dfcb3b17766ec6a9033b50",
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
     "looks/real_half.ron": "3001f4dc566031222a89ecd1e1cd7e6385adc2aa27f6553b4c98b0810a9971fe"
   },
   "outputs": {
-    "models/styles/real/paving.normal.png": "85e8269f74c3e8402edab7fd2ae4034c4a55228226c4b23d6ef84857adb3d510",
-    "models/styles/real/paving.png": "40b85b7f9c2431ad04d3a784ae3756b671edb76aab88e0cb913a9208cbc6ef47",
+    "models/styles/real/paving.normal.png": "9be1e61aa59b4d9fa518e768649c248155ac0200f7ad65441e0bd2e0620951d5",
+    "models/styles/real/paving.normal.png.meta": "67e2e7ec464d3b65748beb1d272e0f0e57244b0adc6a5665c233e4013c8c0c7b",
+    "models/styles/real/paving.png": "c8cabdbf610a69e41ea1335b44909686f6a8106415b2ed4f5264ad8532363199",
+    "models/styles/real/paving.png.meta": "3cd93ab4718c6138e9fbc87ae3560d883a51046eb4198b8b383d5d2343351b9f",
     "models/styles/real/paving.sheet": "faf4679f25f85daf105a41230b7839aafb658824db50d208e71c95c7f5836e75",
-    "models/styles/real/paving.surface.png": "49bbdd68e0993aa39c3180321b8309a2e8bbe50ccb3f0d02ce4e82c8808a5277"
+    "models/styles/real/paving.surface.png": "baf763cff57a1036db7c8fcdfee6065224abd9fc124e89aa634ceab189ea4a98",
+    "models/styles/real/paving.surface.png.meta": "c4dfbaef54c506e9c47e606af040dbca7b443d7d6b7d535d24891ad2cdb34f28"
   }
 }

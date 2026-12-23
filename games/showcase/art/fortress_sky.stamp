@@ -3,10 +3,26 @@
     "art/fortress/sky.model": "5a9039fd64c46b2b88be77d0a42443eeaff18fa0ec5fcf35af16609049be389f",
     "art/fortress_sky.art": "0d1ef447ec2b654e74a169e0d12639c31642751bf4bc2ce28c58a7546055b51f",
     "art/platforms/strip.luau": "c2d4fea42cc9164dfc66e78eecbe9400ea8457876c0ae07292cb8704087cbfe1",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:flat.ron": "5d81541838dd300d7f6cba4319493e26542c78c31cfe9d901a7987ae5351598f"
   },
   "outputs": {
-    "textures/fortress/sky.png": "62ca2e4495d61ed0f826eab0b80ddc2e868ce35814cf6e2813f76603cd185be1",
-    "textures/fortress/sky.sheet": "a96b458e262979f1330027625595d76c4c88a45dc8b23c5f923b9ae96c0ca1ef"
+    "textures/fortress/sky.png": "297f2a5f27c79f5499ebc75c691b7093f20bbe767a17b4c9a28d74abf1931abf",
+    "textures/fortress/sky.png.meta": "3aa4ffd649a8e4bba3010e13a7d4260c3bc028fab0a7bd99e4ce28fe4c583e6e",
+    "textures/fortress/sky.sheet": "afa351410edf758d9a4d42f2b39aefb5cd5724e932de9777c5532e454662fc71"
+  },
+  "found": {
+    "counts": {
+      "model.floats": 1
+    },
+    "findings": [
+      {
+        "code": "model.floats",
+        "file": "art/fortress/sky.model",
+        "line": 12,
+        "message": "a piece round (-7.14, -2.22, 12.15) floats about 1.29 m from the rest: join it, unless it's meant to"
+      }
+    ]
   }
 }

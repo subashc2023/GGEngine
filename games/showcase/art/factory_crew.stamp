@@ -1,19 +1,22 @@
 {
   "inputs": {
-    "art/factory/foreman.model": "13d9faa320e58d0ca50a44f75a7b9f5bd418ee4678b43684e28a75aff1c49b34",
-    "art/factory/hardhat.luau": "ce92dfae509716cfd147f7f66f29bf09e484020cf7de04aaedda0eec0ce9405b",
-    "art/factory/porter.model": "3cad5236472a156a5714262651dc8ef3ce4e4418293979cbfdeb7f14dc426b9d",
+    "art/factory/foreman.model": "b1e99ba5f4a6e6f08f4617cf0abff71ef5d1f45ae7accf856c53fbbe63192c8a",
+    "art/factory/porter.model": "91f02318c53990b7c6dd444ed2779bf8b211b6142a3e0405ec5f01ffe2de2502",
     "art/factory_crew.art": "d2bed07bc56f23d5a1049a4c25499dedda5694d885f5222e345c569dde8ea9e4",
-    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
-    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:biped": "e2c4004821e9332af7bba19a05cc212e4025278a5aa260cab8da7f36e9cf395d",
+    "gg:kit": "9e16796685ae1d7b062698185a3a20ae4aebb3c3cbabf704b20ad8fe86216076",
+    "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
+    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/factory_crew_baked.normal.png": "ae3d106475cf45ec68df9087939f9163230333c04a70d17be7c65fa52d4ce5b7",
-    "textures/factory_crew_baked.png": "a8cdc279f118128cf1ffbaa285ad75e0295a95a881b4244b154357058cb0ce27",
-    "textures/factory_crew_baked.sheet": "b6ebb46a5cd517fe5de01242f6a06b9be2fabf1b80ad8b108fe7364a582c37b1",
-    "textures/factory_crew_baked.surface.png": "aedf749a57289970c190715cd9ef7355b8c5696069cdd1d8d521f16204700c43"
+    "textures/factory_crew_baked.normal.png": "1b90dcec341800349d39441e6f3be60feb251b46096c43b28d5937a8917da015",
+    "textures/factory_crew_baked.normal.png.meta": "1a8a786699cb53ecb745a00ab55c077376d1647b8aad95f82b666a092abb4ef7",
+    "textures/factory_crew_baked.png": "ee8f0040f9c9b8f489a22571c443539fb458bf4cb7c2a6b4c8719d54fc85b570",
+    "textures/factory_crew_baked.png.meta": "beb631b64c15e0639a49f44cf6829ddcf3a4251db5195a8886bdaab61ba0fca3",
+    "textures/factory_crew_baked.sheet": "c445b96b3659f5e91452e2176107013e5f2ca5fc641c8521649b2e90d8e04ce8",
+    "textures/factory_crew_baked.surface.png": "2aa15b837cc6ddf7df188a029ef53dbf3dc54eb7658770cd5da564530455edb4",
+    "textures/factory_crew_baked.surface.png.meta": "e8f60a134b7b041a16e8983afd1b3457cff30a6387a8144eb712af21ce1cfb4a"
   }
 }

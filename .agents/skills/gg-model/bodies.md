@@ -27,33 +27,35 @@ return {
 | `gg.blob` | `slime` `ghost` | `idle` `walk` `jump` `fall` `land` `attack` `hurt` `die` |
 | `gg.serpent` | `snake` `cobra` `worm` `eel` | `idle` `walk` `attack` `hurt` `die` |
 
-**Settings** go over `like`'s, so give only what differs. `height` alone is in metres (a serpent has `long`). It goes to a
-quadruped's shoulder, and to a biped's or a blob's crown, over its `floats`. A flyer's or a crawler's is its size, not its crown:
-a bird's crown is at 1.05 times it, a bee's or a spider's at 0.7 and a dragon's at 1.4. The rest are **times the usual, not metres**:
-`span = 1.2` is a wing a fifth longer, 0.7 is slight and 1.5 is a lot. A wrong name's error lists them all.
+**Settings** go over `like`'s, so give only what differs. `height` alone is in metres (a serpent has `long`). It
+goes to a quadruped's shoulder, and to a biped's or a blob's crown, over its `floats`. A flyer's or a crawler's
+is its size, not its crown: a bird's crown is at 1.05 times it, a bee's or a spider's at 0.7 and a dragon's at
+1.4. The rest are **times the usual, not metres**: `span = 1.2` is a wing a fifth longer, 0.7 is slight and 1.5
+is a lot. A wrong name's error lists them all.
 
-- Biped: `heads` tall (3 a cartoon, 5 a hero, 7.5 a person), `build` (how thick), `shoulders`, `waist`,
-  `hips`, `belly` (from 0), `neck`, `arms`, `legs`, `hands`, `feet`, `eyes`, `nose` (0 for none), `ears`
-  (`"round"`, `"pointed"`, `"none"`), `stern` (its brows: 1 usual, 0 calm, -1 gentle, 2 angry). `flesh = "bones"` is a skeleton: skull, ribs and limb bones. `carry` is
-  how it holds things as it walks: `"down"` for a sword, `"up"` for a staff or a torch, `"ahead"` for a gun or
-  a lantern.
+- Biped: `heads` tall (3 a cartoon, 5 a hero, 7.5 a person), `build` (how thick), `shoulders`, `waist`, `hips`,
+  `belly` (from 0), `neck`, `arms`, `legs`, `hands`, `feet`, `eyes`, `nose` (0 for none), `ears` (`"round"`,
+  `"pointed"`, `"none"`), `stern` (its brows: 1 usual, 0 calm, -1 gentle, 2 angry). `flesh = "bones"` is a
+  skeleton: skull, ribs and limb bones. `carry` is how it holds things as it walks: `"down"` for a sword, `"up"`
+  for a staff or a torch, `"ahead"` for a gun or a lantern.
 - Quadruped: `long`, `build`, `front` (how heavy its chest is), `belly` (from 0), `legs`, `limbs` (how thick),
   `feet` (`"paw"`, `"hoof"`), `neck` (its length), `head`, `muzzle`, `snout` (how broad), `ears`, `tail`,
   `bush`. In degrees, `up` is how the neck rises and `lift` how the tail does.
-- Flyer: `span`, `chord`, `wings` (`"feather"`, `"skin"`, `"insect"`), `mouth` (`"beak"`, `"muzzle"`,
-  `"none"`), `ears` (`"none"`, `"pointed"`, `"horns"`), `long`, `build`, `neck`, `tail`, `fan` (its tail's end: `"feather"`,
-  `"thin"`, `"spade"`, `"none"`), `legs` (0 for one that never lands), `stands` (on a `"bird"`'s legs or a `"beast"`'s, as a
-  dragon does). `upright` is how it stands, in degrees.
+- Flyer: `span`, `chord`, `wings` (`"feather"`, `"skin"`, `"insect"`), `mouth` (`"beak"`, `"muzzle"`, `"none"`),
+  `ears` (`"none"`, `"pointed"`, `"horns"`), `long`, `build`, `neck`, `tail`, `fan` (its tail's end:
+  `"feather"`, `"thin"`, `"spade"`, `"none"`), `legs` (0 for one that never lands), `stands` (on a `"bird"`'s
+  legs or a `"beast"`'s, as a dragon does). `upright` is how it stands, in degrees.
 - Crawler: `pairs` of legs, `reach`, `knees`, `abdomen`, `mouth` (`"fangs"`, `"jaws"`, `"none"`), and from 0
-  `claws`, `sting`, `feelers`. Blob: `wide`, and from 0 `floats`, `arms`, `soft` (how far it squashes). Serpent: `thick`, `raised`, and from
-  0 `hood`.
+  `claws`, `sting`, `feelers`. Blob: `wide`, and from 0 `floats`, `arms`, `soft` (how far it squashes). Serpent:
+  `thick`, `raised`, and from 0 `hood`.
 - How it moves: a biped's `hunch`, `lean` and `spread` in degrees, the last to hang its arms clear of a wide coat,
   `blink`, the breaths of `idle` to a blink (0 for none), and its `stance`, `bounce`, `sway` and `swing`. `walk`,
   `run` and `fly` are the game's own speeds in metres a second. Give them, and its feet don't slide.
 
 **Its shapes** are bare. Paint them, and they carry their bones.
 
-- As a biped sleeps, and as it blinks with `blink` set or `like = "toy"`, its eyes shut: `b.eyes` and `b.pupils` go, and `b.lids` shows, once you paint it.
+- As a biped sleeps, and as it blinks with `blink` set or `like = "toy"`, its eyes shut: `b.eyes` and `b.pupils`
+  go, and `b.lids` shows, once you paint it.
 - `b.skin` is all of its body, melted together. `b.eyes`, `b.pupils`, `b.brows`, `b.hair` (short), `b.beard`,
   `b.beak`, `b.wing`, `b.fangs`, `b.hooves` and the like are apart. `b.mouth` is for `:spot`,
   as `b.skin:paint("bone"):spot(b.mouth, "ink", 0.004)`: a biped's lips, or a skeleton's sockets and teeth.
@@ -63,7 +65,8 @@ a bird's crown is at 1.05 times it, a bee's or a spider's at 0.7 and a dragon's 
   `arms` and `legs` are three each. Give an outer garment 0.015 more than what's under it.
   - Its sleeves and trouser legs are surfaces of their own, so they don't tear from what they touch as
     the body moves. For shapes of your own that touch at rest and part in a clip, `gg.apart({a, b})`.
-  - Cut it level, by the body's places: boots are `b:cover({"foot", "shin"}, 0.02):below(b.at["knee.l"][3] - 0.05)`.
+  - Cut it level, by the body's places: boots are
+    `b:cover({"foot", "shin"}, 0.02):below(b.at["knee.l"][3] - 0.05)`.
   - Trousers are `{"hips", "thigh", "shin"}`, and a shirt `{"trunk", "upper"}`, or skin shows between.
   - A hood is `b:cover({"head", "neck"}, 0.04)` less a big box before the face, as `- gg.box(...)`. Cut below the
     brow, or the face goes too.
@@ -79,9 +82,9 @@ a bird's crown is at 1.05 times it, a bee's or a spider's at 0.7 and a dragon's 
   ones' size. Make the shape standing up z at the origin, such as a cone.
 - `b:on(place, shape)` puts a shape made round the origin there, on its bone. `b:fit(place, shape)` sizes it
   too: make it for a part 1 m from its middle to its side, and one hat fits every head.
-- **A tool shows only as it's used**: `b:on("held.r", pick, { only = "dig" })`, or `{ only = {"dig", "smash"} }`. What's
-  taken off is `{ without = "sleep" }`, as a hat or a pack. `b:fit` takes them too, and so does a bone: a blanket's is
-  `blanket = {{0, -0.2, 0}, {0, -0.2, 0.2}, only = "sleep"}`.
+- **A tool shows only as it's used**: `b:on("held.r", pick, { only = "dig" })`, or
+  `{ only = {"dig", "smash"} }`. What's taken off is `{ without = "sleep" }`, as a hat or a pack. `b:fit` takes
+  them too, and so does a bone: a blanket's is `blanket = {{0, -0.2, 0}, {0, -0.2, 0.2}, only = "sleep"}`.
 - `b.at.belt` is a place's `{x, y, z}`, and `b.radius.head` how wide the part there is. Bands go round those
   in bold. Those after "sides" take `.l` or `.r`, as `b.at["knee.l"]`.
 
@@ -93,15 +96,16 @@ a bird's crown is at 1.05 times it, a bee's or a spider's at 0.7 and a dragon's 
   | Crawler | `head` `crown` `mouth` `shell` `abdomen` `back` `sting`; sides `claw`, `knee1` on |
   | Blob, serpent | `crown` `face` `middle`; `head` `crown` `mouth` `middle` `tail` |
 
-- **Its bones**, for `shape:bone(...)` and clips of your own. Biped: `hips` `chest` `head`, and sides `thigh` `shin`
-  `foot` `upper` `fore` `hand` `held`. `gg art model` prints every body's.
+- **Its bones**, for `shape:bone(...)` and clips of your own. Biped: `hips` `chest` `head`, and sides `thigh`
+  `shin` `foot` `upper` `fore` `hand` `held`. `gg art model` prints every body's.
 
 - Make what's `held` standing up, its grip at the origin: a sword's blade goes up z, its edge toward y. A
   tusk or a horn curves up z from the origin too.
 
 - What's apart, by kind. Quadruped: `eyes` `pupils` `nose` `hooves`. Flyer: `eyes` `pupils` `wing` `coverts`
-  `beak` `jaw` `tail`, and with skin wings `fingers` `nose` `ears` (a dragon's horns, claws and teeth, or a bat's ears). Crawler: `eyes` `small_eyes` `pupils`
-  `fangs` `feelers` `sting`. Blob: `eyes` `pupils` `mouth`. Serpent: `eyes` `pupils` `tongue`.
+  `beak` `jaw` `tail`, and with skin wings `fingers` `nose` `ears` (a dragon's horns, claws and teeth, or a
+  bat's ears). Crawler: `eyes` `small_eyes` `pupils` `fangs` `feelers` `sting`. Blob: `eyes` `pupils` `mouth`.
+  Serpent: `eyes` `pupils` `tongue`.
 
 **Its clips** all come unless you list some: `clips = { "idle", "run", spin = {...} }` takes two and adds one.
 One of your own with a body's name goes over it. `gg art model` shows `idle`, `walk` and `run`. For the
@@ -121,8 +125,9 @@ A biped's work, each a loop. Put each tool on for its own clip: `b:on("held.r", 
 
 ## Clips of your own on a body
 
-A clip of a biped's own is a list of poses, each where its hips, hands and feet are. `b:cells(rate, poses, loops?)` makes one
-of a pose a cell, `rate` a second, as a sheet shows it: a coil that holds, a blow in one cell, a hold past it.
+A clip of a biped's own is a list of poses, each where its hips, hands and feet are.
+`b:cells(rate, poses, loops?)` makes one of a pose a cell, `rate` a second, as a sheet shows it: a coil that
+holds, a blow in one cell, a hold past it.
 
 ```lua
 -- A guard who points the way, then waves it on.
@@ -138,14 +143,18 @@ return {
 ```
 
 - **Places are in the body's heights**: x out to a side, y back, z up. So one pose fits every biped.
-- `hips` is how far they moved from rest, and `l` and `r` each foot, `{ x, y, z, yaw, pitch }`. `heel = 24` lifts the heel and keeps the
-  ball down. `lh` and `rh` are where the wrists are, from the ground's middle, and `le` and `re` the way elbows point. An arm without one hangs.
-- `tilt`, `chest` and `look` are turns in degrees: x forward, y to a side, z round. `look` is the head's own, whatever is under it.
-  `puff = 1.03` lengthens the chest. A wrong name's error lists them all.
-- `b:pose(t, how)` is one pose at `t`, from 0 to 1, for a clip with times of its own: `{ seconds = 0.8, poses = { b:pose(0, a), b:pose(0.3, c) } }`.
-- **To change a clip it has**, wrap it: `local made = b.clips.idle`, then `clips = { idle = function() local clip = made() ... return clip end }`.
-  Its `poses` are tables of bones, as in the gg-model skill's Bones and clips.
-- `b.measures` has a biped's own sizes in metres: `head`, `body` (the chin's height), `hip_z`, `waist_z`, `shoulder`, `upper`, `fore`, `ankle`, `ball`, `leg`.
+- `hips` is how far they moved from rest, and `l` and `r` each foot, `{ x, y, z, yaw, pitch }`. `heel = 24`
+  lifts the heel and keeps the ball down. `lh` and `rh` are where the wrists are, from the ground's middle, and
+  `le` and `re` the way elbows point. An arm without one hangs.
+- `tilt`, `chest` and `look` are turns in degrees: x forward, y to a side, z round. `look` is the head's own,
+  whatever is under it. `puff = 1.03` lengthens the chest. A wrong name's error lists them all.
+- `b:pose(t, how)` is one pose at `t`, from 0 to 1, for a clip with times of its own:
+  `{ seconds = 0.8, poses = { b:pose(0, a), b:pose(0.3, c) } }`.
+- **To change a clip it has**, wrap it: `local made = b.clips.idle`, then `clips = { idle = function() local
+  clip = made() ... return clip end }`. Its `poses` are tables of bones, as in the gg-model skill's Bones and
+  clips.
+- `b.measures` has a biped's own sizes in metres: `head`, `body` (the chin's height), `hip_z`, `waist_z`,
+  `shoulder`, `upper`, `fore`, `ankle`, `ball`, `leg`.
 
 `gg.motion` is for any body, and for bones of your own:
 

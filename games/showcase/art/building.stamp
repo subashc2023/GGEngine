@@ -6,14 +6,19 @@
     "art/building/storehouse.model": "637513cde6e19dc4eeefd47bd349f59687dea4f17fc1ee60159ec1e85483cabc",
     "art/building/turns.luau": "2ea6b60dd75c4647884269297beb71e24b50db171b67762f6f115bcc624dd8c2",
     "art/colony/wares.luau": "46842910dbe6e7ea91297a7d10e70a90d89558aca563b47f788c938626a08c8d",
-    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
-    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+    "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
+    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/building_baked.glow.png": "7c347501fd82a00e988b02436de7db143ed74a8691242ee2f3ba19e03d5a47df",
-    "textures/building_baked.normal.png": "70dcec2e2f9b9a3f8a8e95e2c7792c20110229aac309c961f3896236dff46bdd",
-    "textures/building_baked.png": "fba2ec169d23ac5ae20b6e1bb2206607cf29fadf19decd21d4257a6d4ce98453",
-    "textures/building_baked.sheet": "3eafdd57374ee1f6c779a8b21f3159969f4d3de8f2c7d666783046c63a0a0d93",
-    "textures/building_baked.surface.png": "1dc7b9949c906a6ef36379f2388346d10a0e750d0b59c2b804a631f3137b07af"
+    "textures/building_baked.glow.png": "42dc84ecd92fe817a43ba7ee0c0ed0f6eee8ea7573ea0381fb7ad5e3d380af3c",
+    "textures/building_baked.glow.png.meta": "9dad180fbe830fbb51e1c881bea11f5e332f108f48171636ebb3247c5496b28f",
+    "textures/building_baked.normal.png": "e21e07d696ab889f21b39d9b8b4604d0a3a077ae9805699b7453b2cd2110b709",
+    "textures/building_baked.normal.png.meta": "fd8034b96296a35623a5f37fa7d33292b7544f7932431c061420f7511abffb89",
+    "textures/building_baked.png": "6ff23b2ff68ff6d0ff657498563f086845546ea1c7f296ca9bcc35264b78163f",
+    "textures/building_baked.png.meta": "d7b0cee5e6d5daaa87a0ceba2c34872e93bd41820e029f70bbdb2dc9f6e4ae07",
+    "textures/building_baked.sheet": "2dc3b1b0e7ccd08c5fd504402e4647074444c88ad3a07def43e0f22225a4892b",
+    "textures/building_baked.surface.png": "fc116f8f3867e18c96c712049e6c712eb4305cb8f5f97f736c0c001222f81aa3",
+    "textures/building_baked.surface.png.meta": "a8ee52721b4accbf6b7eea6ff5d45b6d7d29d58f7a5a0a41da2a7575cc2de0fa"
   }
 }
