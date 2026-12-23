@@ -53,15 +53,9 @@
   },
   "found": {
     "counts": {
-      "px.corners": 1,
       "px.jagged": 1
     },
     "findings": [
-      {
-        "about": "ways: pumpkin",
-        "code": "px.corners",
-        "message": "its outline fills the corners of some steps and not of others: open at \"pumpkin\" row 2, column 1; \"pumpkin\" row 2, column 9; \"pumpkin\" row 10, column 1"
-      },
       {
         "about": "camps: bridge",
         "code": "px.jagged",

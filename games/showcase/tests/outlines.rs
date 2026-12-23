@@ -5,12 +5,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gg_art::draw::Drawing;
-use gg_art::recipe::{FAULTS, Place, Recipe};
+use gg_art::recipe::{FAULTS, Place, Recipe, Stamp};
 
-/// Every outlined drawing a recipe makes has room for its line, and lines inside it cut their
+/// Every drawing a recipe makes has room for its line, if it has one, and lines inside it cut their
 /// corners alike.
 ///
-/// One posed by a bake is left out: the bake isn't kept, and each takes tens of seconds.
+/// One posed by a bake is left out: the bake isn't kept, and each takes tens of seconds. Its stamp
+/// says what its build found.
 #[test]
 fn outlines_are_whole() {
     let place = Place::of(Path::new(env!("CARGO_MANIFEST_DIR"))).expect("the showcase's art");
@@ -25,7 +26,7 @@ fn outlines_are_whole() {
             let drawing = drawing.unwrap_or_else(|failure| panic!("{}", failure.message));
             (file, drawing)
         })
-        .filter(|(_, drawing)| drawing.outline.is_some() && drawing.base.is_none())
+        .filter(|(_, drawing)| drawing.base.is_none())
         .collect();
     assert!(drawings.len() > 30, "only {} drawings", drawings.len());
     let wrong = |(file, drawing): &(String, Drawing)| -> Vec<String> {
@@ -51,4 +52,19 @@ fn outlines_are_whole() {
             .collect()
     });
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// No recipe was left with an outline broken, as `gg art status --check` reads it from the stamps.
+#[test]
+fn stamps_hold_no_broken_outline() {
+    let place = Place::of(Path::new(env!("CARGO_MANIFEST_DIR"))).expect("the showcase's art");
+    for name in place.names().expect("its recipes") {
+        let stamp =
+            Stamp::read(&place, &name).unwrap_or_else(|failure| panic!("{}", failure.message));
+        let found = stamp
+            .unwrap_or_else(|| panic!("{name} was never built"))
+            .found;
+        let faults: Vec<_> = found.faults().collect();
+        assert!(faults.is_empty(), "{name}: {faults:?}");
+    }
 }

@@ -387,8 +387,10 @@ fn frame(set: &Set, cell: &Cell, labs: &[[f32; 3]]) -> Vec<(Code, String)> {
             ),
         ));
     }
+    // A drawing that names no outline has a shaded edge there. A PNG can't say which it is.
+    let ringed = !set.drawn || !set.line.is_empty();
     let (few, many) = (filled.len().min(open.len()), filled.len() + open.len());
-    if few >= 3 && few * 4 >= many {
+    if ringed && few >= 3 && few * 4 >= many {
         let (odd, how) = match filled.len() < open.len() {
             true => (&filled, "filled"),
             false => (&open, "open"),
@@ -896,7 +898,8 @@ mod tests {
         assert_eq!(of("aaccbb aaccbb"), Vec::<&str>::new());
     }
 
-    /// An outline fills all its steps' corners or none. A shape of one color has no outline.
+    /// An outline fills all its steps' corners or none. A shape of one color has no outline, nor has
+    /// a drawing that names none.
     #[test]
     fn an_outlines_corners_are_alike() {
         let mixed = "....aaa.... ...aacca... ..aacccca.. .aacccccca. aacccccccca aaaaaaaaaaa";
@@ -906,6 +909,11 @@ mod tests {
         assert_eq!(codes_of(&set(&[&hollow])), [""; 0]);
         let open = "....aaa.... ...accca... ..accccca.. .accccccca. accccccccca aaaaaaaaaaa";
         assert_eq!(codes_of(&set(&[open])), [""; 0]);
+        let mut drawn = set(&[mixed]);
+        drawn.drawn = true;
+        assert!(!codes_of(&drawn).contains(&"px.corners"));
+        drawn.line = vec![1];
+        assert!(codes_of(&drawn).contains(&"px.corners"));
     }
 
     /// Steps of 1, 1, 2, 4 make a curve. A step of 1 between longer ones is a dent, unless they are
