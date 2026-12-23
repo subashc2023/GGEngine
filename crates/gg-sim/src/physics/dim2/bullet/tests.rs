@@ -5,7 +5,9 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::time::Instant;
 
 use gg_core::math::{DVec3, Vec2, Vec3, libm};
+use gg_renderer::{Mipmaps, Textures};
 use gg_world::WorldInternal;
+use gg_world::sheet::{Described, SheetCells};
 
 use super::super::tests::{step, transform};
 use super::*;
@@ -423,6 +425,48 @@ fn an_emitters_light_goes_with_each_bullet() {
             .map(|&bullet| world.get::<Light>(bullet).copied())
             .collect();
         assert_eq!(lights, [light; 3], "{texture:?}");
+    }
+}
+
+/// An emitter's bullets show its cell of a sheet inside the cell's gutter, as wide as its `size`,
+/// by its sampler. Without a cell they show the whole texture, as they do of one without a sheet.
+#[test]
+fn an_emitters_bullets_show_its_cell() {
+    let sheet = Textures::default().add("shots", [1, 1], &[0; 4], Mipmaps::None);
+    let sheet = sheet.expect("a texture");
+    let cells = [[40, 14], [8, 12]];
+    let cells = SheetCells::from_parts(cells, (1, 4), (None, 1.0), [0.0; 2], &[]);
+    let described = Described {
+        cells,
+        normal: None,
+        surface: None,
+    };
+    let inside = [
+        Vec2::new(21.0 / 40.0, 1.0 / 14.0),
+        Vec2::new(29.0 / 40.0, 13.0 / 14.0),
+    ];
+    let whole = [Vec2::ZERO, Vec2::ONE];
+    for (texture, cell, rect, tall) in [
+        (sheet, 2, inside, 0.75),
+        (sheet, u32::MAX, whole, 0.5),
+        (Texture::WHITE, 2, whole, 0.5),
+    ] {
+        let mut world = World::default();
+        (world.assets_mut()).add_texture(sheet, "shots.png".into(), "shots".into());
+        (world.assets_mut()).set_sheet(sheet, Some(described.clone()));
+        let emitter = BulletEmitter2D {
+            texture: Some(texture),
+            cell,
+            sampler: Sampler::NearestClamp,
+            size: 0.5,
+            ..BulletEmitter2D::default()
+        };
+        world.spawn((Transform::IDENTITY, emitter));
+        step(&mut world, 1);
+        let mut fired = world.query::<(&Sprite, &Transform, &Bullet2D)>();
+        let (sprite, at, _) = fired.next().expect("a bullet");
+        assert_eq!((sprite.rect, sprite.sampler), (rect, Sampler::NearestClamp));
+        assert_eq!(at.scale, Vec3::new(0.5, tall, 1.0));
     }
 }
 

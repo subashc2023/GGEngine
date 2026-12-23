@@ -1,0 +1,17 @@
+// The toy style's ground: `toy` without its line, for what lies flat and joins its neighbors, as floors and belts. A
+// line would cross every joint between two rows of tiles.
+(
+    pitch: 45.0,
+    yaw: 0.0,
+    square: true,
+    pixels_per_metre: 64.0,
+    directions: 1,
+    light: (-0.481919, 0.700973, 0.52573),
+    studio: Some((
+        amount: 0.7,
+        key: (color: "#fff3dc", strength: 0.75),
+        rim: Some((color: "#ffffff", strength: 0.3)),
+        above: (color: "#f1f3ff", strength: 0.8),
+        below: (color: "#cbc1dc", strength: 1.05),
+    )),
+)

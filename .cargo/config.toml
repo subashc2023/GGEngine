@@ -56,6 +56,11 @@ opt-level = 3
 [profile.dev.package.gg-model]
 opt-level = 3
 
+# Debug builds space and kern the letters of `.font` files as a layer adds them, each letter beside
+# each.
+[profile.dev.package.gg-type]
+opt-level = 3
+
 # Debug builds resolve the directions and scripts of each text they shape, so of a text drawn anew
 # each frame, such as a counter, every frame: each of the algorithm's rules passes over the text,
 # and each character past Latin-1 searches the tables. gg-bidi's tests run some 860,000 of

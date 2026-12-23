@@ -10,12 +10,18 @@ local KNOWN = {
     ears = { "round", { "round", "pointed", "none" } }, nose = { 1, 0, 4 }, eyes = { 1, 0.3, 3 }, stern = { 1, -2, 3 },
     hunch = { 0, -20, 60 }, stance = { 1, 0.3, 3 }, bounce = { 1, 0, 3 }, sway = { 1, 0, 4 }, swing = { 1, 0, 2.5 },
     lean = { 0, -20, 40 }, carry = { "down", { "down", "up", "ahead" } }, flesh = { "skin", { "skin", "bones" } }, walk = { 0, 0, 100 }, run = { 0, 0, 200 },
+    -- Degrees its arms hang out over their own, and the breaths of `idle` to a blink.
+    spread = { 0, 0, 60 }, blink = { 0, 0, 6 },
 }
 
 local LIKE = {
     hero = {},
     child = { height = 1.2, heads = 3.6, build = 0.9, stern = -0.5 },
     chibi = { height = 1, heads = 2.6, build = 1.1, stern = -0.5 },
+    toy = {
+        height = 1.5, heads = 2.3, shoulders = 1.2, hips = 1.95, legs = 0.92, arms = 0.84, hands = 1.6, feet = 1.7, stern = 0,
+        bounce = 1.3, sway = 1.4, spread = 30, blink = 2,
+    },
     adult = { height = 1.8, heads = 7.2 },
     dwarf = { height = 1.25, heads = 3.6, build = 1.5, shoulders = 1.3, belly = 0.3, legs = 0.8, hands = 1.2, feet = 1.2, nose = 1.8, stance = 1.4 },
     goblin = { height = 1.1, heads = 3.2, build = 0.85, arms = 1.15, hands = 1.3, feet = 1.3, ears = "pointed", nose = 2.4, hunch = 16, stance = 1.4 },
@@ -352,7 +358,7 @@ local function shaped(m)
         chest = { { 0, 0, m.waist_z }, { 0, 0, m.neck }, "hips" },
         head = { { 0, 0, m.neck }, { 0, 0, set.height }, "chest" },
         eyes = { { 0, 0, eye_z }, { 0, 0, eye_z + eye }, "head", without = "sleep" },
-        lids = { { 0, 0, eye_z }, { 0, 0, eye_z + eye }, "head", only = "sleep" },
+        lids = { { 0, 0, eye_z }, { 0, 0, eye_z + eye }, "head", only = if set.blink > 0 then { "sleep", "idle" } else "sleep" },
         ["upper.l"] = { shoulder, elbow, "chest" },
         ["fore.l"] = { elbow, wrist, "upper.l" },
         ["hand.l"] = { wrist, add(wrist, times(way(14, 20), m.hand * 1.8)), "fore.l" },
@@ -375,11 +381,18 @@ local function shaped(m)
         limbs = { { "upper", "fore", "hand" }, { "thigh", "shin", "foot", across = true } } })
 end
 
+-- A limb that points `aim`, turned out by `spread` degrees: the more it hangs, the more it turns.
+local function hung(aim, spread)
+    local turn = spread * math.max(-aim[3] / kit.long(aim), 0)
+    return { aim[1] * cos(turn) - aim[3] * sin(turn), aim[2], aim[1] * sin(turn) + aim[3] * cos(turn) }
+end
+
 -- A pose at time `t` of how the body stands, all of it, from `how`:
 --
 -- - `hips`: moved in leg lengths, to its left, back and up. `tilt`: turned.
 -- - `chest`: turned from the hips. `look`: the head turned, whatever is under it.
--- - `l`, `r`: each foot. `y` back and `z` up from rest in leg lengths, `x` out, its `pitch`, `yaw`. Or
+-- - `l`, `r`: each foot. `y` back and `z` up from rest in leg lengths, `x` out, its `pitch`, `yaw`. `heel`
+--   is how far its heel is off the ground in degrees, or its toes if it's under 0: what's down stays put. Or
 --   `hang`, where its ankle is from its hip, as the body is turned: out, back, up.
 -- - `la`, `ra`: each arm. `swing` forward and `out` from hanging, `bend` at the elbow, `fold` inward. Or
 --   `to`, where its wrist is from between the shoulders, in arm lengths: out, back, up. `elbow` is the
@@ -406,6 +419,11 @@ local function posed(m, t, how)
         local foot = how[side] or {}
         local to = { (m.foot_x + (foot.x or 0) * leg) * sign, (foot.y or 0) * leg, m.ankle + (foot.z or 0) * leg }
         local turn = { foot.pitch or 0, 0, (foot.yaw or 6) * sign }
+        if foot.heel then
+            local down = { 0, if foot.heel > 0 then -m.ball else m.heel, -m.ankle }
+            turn[1] = foot.heel
+            to = add(to, kit.sub(turned(down, { 0, 0, turn[3] }), turned(down, turn)))
+        end
         if foot.hang then
             local hip = add(add({ 0, 0, m.hip_z }, turned({ m.hip_x * sign, 0, 0 }, tilt)), times(moved, leg))
             to = add(hip, turned(times({ foot.hang[1] * sign, foot.hang[2], foot.hang[3] }, leg), tilt))
@@ -426,6 +444,9 @@ local function posed(m, t, how)
             local swing, out = arm.swing or 3, arm.out or 14
             upper = way(swing, out)
             fore = way(swing + (arm.bend or 16), (arm.fold and -arm.fold) or out * 0.45)
+            if set.spread > 0 and not arm.rides then
+                upper, fore = hung(upper, set.spread), hung(fore, set.spread * 0.55)
+            end
             upper[1], fore[1] = upper[1] * sign, fore[1] * sign
             if arm.rides then
                 upper, fore = turned(turned(upper, chest), tilt), turned(turned(fore, chest), tilt)
@@ -456,7 +477,8 @@ local function within(m, how, legs)
     how.hips[3] -= short / m.leg
 end
 
--- A walk or a run at `speed`. `gait.arms` holds the arms, or they swing.
+-- A walk or a run at `speed`. `gait.arms` holds the arms, or they swing, as `late` behind the legs as it says.
+-- It's lowest at `gait.sinks`, just after a foot lands, and highest half a step on.
 local function going(m, name, speed, gait)
     local set, leg = m.set, m.leg
     local seconds = gait.stride * leg / speed
@@ -477,36 +499,72 @@ local function going(m, name, speed, gait)
         if (t + 0.5) % 1 < gait.planted then table.insert(on, "r") end
         -- Over the foot that carries.
         local side = gait.sway * set.sway * round(1, gait.planted / 2)
-        how.hips = { side, 0, gait.high + gait.bob * set.bounce * round(2, gait.peak) }
+        how.hips = { side, 0, gait.high - gait.bob * set.bounce * round(2, gait.sinks) }
         how.tilt = { gait.tilt + set.lean * 0.4, -gait.drop * set.sway * round(1, gait.planted / 2 + 0.03), -gait.yaw * round(1) }
         within(m, how, on)
         how.chest = {
-            gait.lean + set.lean * 0.6 + gait.nod * round(2, gait.peak + 0.1), gait.drop * set.sway * round(1, gait.planted / 2 + 0.06) * 0.9,
+            gait.lean + set.lean * 0.6 + gait.nod * round(2, gait.sinks + 0.12), gait.drop * set.sway * round(1, gait.planted / 2 + 0.06) * 0.9,
             gait.yaw * 1.9 * set.swing * round(1, 0.02),
         }
-        how.look = { gait.look + gait.nod * 0.5 * round(2, gait.peak + 0.2), 0, -gait.yaw * 0.15 * round(1) }
+        how.look = { gait.look + gait.nod * 0.5 * round(2, gait.sinks + 0.3), 0, -gait.yaw * 0.15 * round(1) }
         local arm = function(late)
             local swing = gait.swing * set.swing * round(1, late)
             return {
                 swing = gait.forward + swing, out = gait.out,
-                bend = gait.bend + gait.folds * round(1, late + 0.06), fold = gait.fold,
+                bend = gait.bend + gait.folds * round(1, late + 0.07), fold = gait.fold,
             }
         end
-        if gait.arms then how.la, how.ra = gait.arms, gait.arms else how.la, how.ra = arm(0.52), arm(0.02) end
+        if gait.arms then how.la, how.ra = gait.arms, gait.arms else how.la, how.ra = arm(0.5 + gait.late), arm(gait.late) end
         return posed(m, t, how)
     end)
+end
+
+-- What goes first as a body turns and what follows, in seconds. A blow starts at the hips and gets to
+-- what's in the hand last. Feet keep the time of the pose. The head keeps the chest's, as it turns back against
+-- it to look ahead: any later, and it would look away as the chest swings round.
+local TRAILS = { hips = -0.035, chest = -0.015, head = -0.02, fore = 0.01, hand = 0.02, held = 0.025 }
+-- The same as it falls over: its head and its arms get there after its back.
+local FALLS = { hips = -0.03, head = 0.06, upper = 0.05, fore = 0.09, hand = 0.1, held = 0.1 }
+
+-- `poses`, at times in seconds of a clip that lasts `seconds`, with each bone's as late as `trails` says and
+-- all as shares of the clip. In what `loops`, times go round. Else its first and last poses stay whole.
+local function trailing(seconds, poses, loops, trails)
+    local all = {}
+    for _, pose in poses do
+        local time = pose[1]
+        local ends = not loops and (time == 0 or time == seconds)
+        local parts = {}
+        for bone, stands in pose do
+            if bone == 1 then continue end
+            local late = if ends then 0 else (trails or TRAILS)[string.match(bone, "^%a+")] or 0
+            if not parts[late] then
+                -- Never past the poses at its ends.
+                local when = if loops then (time + late) % seconds else time + math.clamp(late, -time / 2, (seconds - time) / 2)
+                parts[late] = { when / seconds }
+                table.insert(all, parts[late])
+            end
+            parts[late][bone] = stands
+        end
+    end
+    return all
 end
 
 local function clips(m)
     local set, leg = m.set, m.leg
     local pace = math.sqrt(9.81 * leg)
-    -- A smaller body does all it does quicker.
-    local slow = math.clamp(math.sqrt(leg / 0.6), 0.6, 2.2)
+    -- A smaller body does all it does quicker, but not so quick that its poses don't show.
+    local slow = math.clamp(math.sqrt(leg / 0.6), 0.8, 2.2)
     local at = function(t, how) return posed(m, t, how) end
     local wide = 0.05 * set.stance
-    local once = function(seconds, poses, grounded)
-        return { seconds = seconds * slow, loops = false, poses = poses, grounded = grounded }
+    -- What's done once and what goes round. Their poses' times are seconds, of a body whose legs are 0.6 m long.
+    local once = function(seconds, poses, grounded, trails)
+        return { seconds = seconds * slow, loops = false, poses = trailing(seconds, poses, false, trails), grounded = grounded }
     end
+    local again = function(seconds, poses, trails)
+        return { seconds = seconds * slow, poses = trailing(seconds, poses, true, trails) }
+    end
+    -- How far the body rises as it breathes, as every size of it shows.
+    local breath = 0.0045 * set.height / leg
     local stand = function(more)
         local how = {
             hips = { 0, 0, -0.012 }, l = { x = wide * 0.5, yaw = 12 }, r = { x = wide * 0.5, yaw = 12 },
@@ -543,30 +601,50 @@ local function clips(m)
     end
     local all = {}
 
+    -- Each part breathes a little after what carries it, and its weight goes from foot to foot.
     all.idle = function()
-        return { seconds = 2.2 * slow, poses = {
-            at(0, stand()),
-            at(0.5, stand({
-                hips = { 0, 0, -0.026 }, chest = { -1.5, 0, 0 }, look = { 1.5, 0, 0 }, puff = 1.025,
-                la = { swing = 0, out = 16, bend = 20 }, ra = { swing = 0, out = 16, bend = 20 },
-            })),
-        } }
+        local breaths = math.max(math.round(set.blink), 1)
+        local seconds = 1.7 * slow * breaths
+        local clip = kit.round(seconds, 0, 10 * breaths, function(t)
+            local goes = function(late) return cos(360 * (t * breaths - late)) end
+            local arm = { swing = 1 + goes(0.2), out = 14.5 + 1.8 * goes(0.12), bend = 18 + 2.5 * goes(0.2) }
+            return posed(m, t, stand({
+                hips = { 0.01 * goes(0.25), 0, -0.02 - breath + breath * goes(0) }, tilt = { 0, -0.7 * goes(0.25), 0 },
+                chest = { 0.6 - 1.4 * goes(0.05), 0.5 * goes(0.25), 0 }, look = { 0.5 - 1.6 * goes(0.16), 0, 0 }, puff = 1.008 + 0.008 * goes(0.03),
+                la = arm, ra = arm,
+            }))
+        end)
+        if set.blink > 0 then
+            -- Late in the last breath, the eyes close as wide as they are to a slit, which the lids take the place
+            -- of for long enough that 6 frames a second have them.
+            local from = 1 - 0.8 / seconds
+            local function open(share) return { stretch = share, scale = math.sqrt(share) } end
+            local gone = { scale = 0 }
+            for i, key in { { open(1), gone }, { open(0.5), {} }, { open(0.2), {} }, { gone, {} } } do
+                for _, at in { (i - 1) * 0.035, 0.38 - (i - 1) * 0.035 } do
+                    table.insert(clip.poses, { from + at / seconds, eyes = key[1], lids = key[2] })
+                end
+            end
+            table.sort(clip.poses, function(a, b) return a[1] < b[1] end)
+        end
+        return clip
     end
     all.guard = function()
-        return { seconds = 1.3 * slow, poses = {
-            at(0, ready()),
-            at(0.5, ready({
-                hips = { 0, 0, -0.095 }, chest = { 8, 0, -9 }, la = { swing = 31, out = 20, bend = 76, fold = 12 },
-                ra = { swing = 5, out = 26, bend = 68, fold = 2 },
-            })),
-        } }
+        return kit.round(1.1 * slow, 0, 8, function(t)
+            local goes = function(late) return cos(360 * (t - late)) end
+            return posed(m, t, ready({
+                hips = { 0, 0.012 * goes(0.25), -0.075 - breath * 1.4 + breath * 1.4 * goes(0) }, chest = { 7 - 1.5 * goes(0.06), 0, -10 + goes(0.1) }, look = { -goes(0.16), 0, 0 },
+                la = { swing = 32.5 + 2.5 * goes(0.12), out = 19 - goes(0.12), bend = 75 - 3 * goes(0.18), fold = 12 },
+                ra = { swing = 6.5 + 2.5 * goes(0.14), out = 25 - goes(0.14), bend = 67 - 3 * goes(0.2), fold = 2 },
+            }))
+        end)
     end
     all.walk = function()
         local speed, stride = kit.pace(set.walk, 0.42 * pace, 1.42 * leg, 0.55, 1.23)
         return going(m, "walk", speed, {
             stride = stride / leg, planted = 0.6, lifted = 0.09, lands = 22, leaves = 46, behind = 0.02, narrow = -0.03,
-            high = -0.035, bob = 0.022, peak = 0.16, sway = 0.035, drop = 4, yaw = 7, tilt = 1, lean = 2, nod = 1.2, look = 1,
-            swing = 27, forward = -1, out = 11, bend = 17, folds = 10,
+            high = -0.05, bob = 0.034, sinks = 0.2, sway = 0.035, drop = 4, yaw = 7, tilt = 1, lean = 2, nod = 1.8, look = 1,
+            swing = 27, late = 0.07, forward = 2, out = 11, bend = 18, folds = 11,
         })
     end
     -- A walk under a load on its head.
@@ -574,7 +652,7 @@ local function clips(m)
         local speed, stride = kit.pace(set.walk, 0.42 * pace, 1.42 * leg, 0.55, 1.23)
         return going(m, "carry", speed, {
             stride = stride / leg, planted = 0.62, lifted = 0.09, lands = 18, leaves = 42, behind = 0.02, narrow = -0.02,
-            high = -0.06, bob = 0.018, peak = 0.16, sway = 0.04, drop = 4, yaw = 4, tilt = 1, lean = 1, nod = 0.8, look = 0,
+            high = -0.07, bob = 0.024, sinks = 0.2, sway = 0.04, drop = 4, yaw = 4, tilt = 1, lean = 1, nod = 0.8, look = 0,
             swing = 0, forward = 0, out = 0, bend = 0, folds = 0, arms = loaded(),
         })
     end
@@ -592,34 +670,31 @@ local function clips(m)
         local speed, stride = kit.pace(set.run, 1.3 * pace, 2.7 * leg, 0.38, 1.26)
         return going(m, "run", speed, {
             stride = stride / leg, planted = 0.36, lifted = 0.3, lands = 8, leaves = 58, behind = 0.07, narrow = -0.045,
-            high = -0.045, bob = -0.06, peak = 0.18, sway = 0.02, drop = 5, yaw = 11, tilt = 6, lean = 10, nod = 2.5, look = 4,
-            swing = 48, forward = 4, out = 15, bend = 82, folds = 18, fold = 9,
+            high = -0.035, bob = 0.08, sinks = 0.18, sway = 0.02, drop = 5, yaw = 12, tilt = 8, lean = 12, nod = 3, look = 4,
+            swing = 48, late = 0.05, forward = 6, out = 15, bend = 82, folds = 18, fold = 9,
         })
     end
     all.sneak = function()
         local speed = 0.26 * pace
         return going(m, "sneak", speed, {
             stride = 1.05, planted = 0.64, lifted = 0.14, lands = 4, leaves = 38, behind = 0.02, narrow = -0.02,
-            high = -0.24, bob = 0.02, peak = 0.16, sway = 0.03, drop = 3, yaw = 8, tilt = 12, lean = 20, nod = 1.5, look = -4,
-            swing = 16, forward = 26, out = 20, bend = 62, folds = 8, fold = 6,
+            high = -0.25, bob = 0.03, sinks = 0.2, sway = 0.03, drop = 3, yaw = 8, tilt = 12, lean = 20, nod = 1.5, look = -4,
+            swing = 16, late = 0.07, forward = 26, out = 20, bend = 62, folds = 8, fold = 6,
         })
     end
     -- Up from the ground, and held while it rises.
     all.jump = function()
+        local low, high = { swing = -38, out = 16, bend = 20 }, { swing = 108, out = 24, bend = 26 }
         return once(0.42, {
-            at(0, stand({
-                hips = { 0, 0.02, -0.2 }, chest = { 20, 0, 0 }, la = { swing = -38, out = 16, bend = 20 },
-                ra = { swing = -38, out = 16, bend = 20 },
+            at(0, stand({ hips = { 0, 0.03, -0.24 }, tilt = { 6, 0, 0 }, chest = { 20, 0, 0 }, look = { 0, 0, 0 }, la = low, ra = low })),
+            at(0.13, stand({
+                hips = { 0, -0.02, 0.05 }, chest = { -5, 0, 0 }, look = { -12, 0, 0 }, puff = 1.05,
+                l = { y = 0.05, z = 0.03, pitch = 50 }, r = { y = 0.1, z = 0.03, pitch = 54 }, la = high, ra = high,
             })),
-            at(0.35, stand({
-                hips = { 0, -0.02, 0.03 }, chest = { -4, 0, 0 }, look = { -10, 0, 0 },
-                l = { y = 0.05, z = 0.02, pitch = 48 }, r = { y = 0.1, z = 0.02, pitch = 52 },
-                la = { swing = 105, out = 24, bend = 30 }, ra = { swing = 105, out = 24, bend = 30 },
-            })),
-            at(1, stand({
-                hips = { 0, 0, 0 }, tilt = { 4, 0, 0 }, chest = { 4, 0, 0 }, look = { -8, 0, 0 },
-                l = { hang = { 0.02, -0.3, -0.62 }, pitch = 28 }, r = { hang = { 0.02, 0.2, -0.86 }, pitch = 48 },
-                la = { swing = 88, out = 42, bend = 38 }, ra = { swing = 78, out = 48, bend = 38 },
+            at(0.42, stand({
+                hips = { 0, 0, 0 }, tilt = { 5, 0, 0 }, chest = { 5, 0, 0 }, look = { -6, 0, 0 },
+                l = { hang = { 0.02, -0.32, -0.6 }, pitch = 26 }, r = { hang = { 0.02, 0.2, -0.85 }, pitch = 50 },
+                la = { swing = 88, out = 44, bend = 38 }, ra = { swing = 76, out = 50, bend = 38 },
             })),
         })
     end
@@ -633,17 +708,23 @@ local function clips(m)
         end
         return { seconds = 0.5 * slow, poses = { held(0, 9, 0.04), held(0.5, -9, -0.04) } }
     end
+    -- Down at once, its arms after it, and a little too far up again.
     all.land = function()
-        return once(0.36, {
+        local feet = { x = wide * 0.5, yaw = 12 }
+        local low = function(t, deep, arms)
+            return at(t, stand({
+                hips = { 0, 0.05 * deep, -0.36 * deep }, tilt = { 14 * deep, 0, 0 }, chest = { 18 * deep, 0, 0 }, look = { 8 * deep, 0, 0 }, puff = 1 - 0.05 * deep, l = feet, r = feet,
+                la = { swing = 24, out = arms, bend = 30 }, ra = { swing = 24, out = arms, bend = 30 },
+            }))
+        end
+        return once(0.5, {
             at(0, stand({
-                hips = { 0, 0, -0.03 }, chest = { 4, 0, 0 }, la = { swing = 20, out = 70, bend = 20 },
-                ra = { swing = 20, out = 70, bend = 20 }, l = { x = wide, pitch = 6 }, r = { x = wide, pitch = 6 },
+                hips = { 0, 0, -0.03 }, chest = { 4, 0, 0 }, la = { swing = 20, out = 78, bend = 20 },
+                ra = { swing = 20, out = 78, bend = 20 }, l = feet, r = feet,
             })),
-            at(0.3, stand({
-                hips = { 0, 0.05, -0.34 }, tilt = { 14, 0, 0 }, chest = { 16, 0, 0 }, look = { 6, 0, 0 }, l = { x = wide }, r = { x = wide },
-                la = { swing = 24, out = 34, bend = 30 }, ra = { swing = 24, out = 34, bend = 30 },
-            })),
-            at(1, stand({ l = { x = wide * 0.5, yaw = 12 }, r = { x = wide * 0.5, yaw = 12 } })),
+            low(0.08, 0.94, 52), low(0.15, 1, 24), low(0.23, 0.8, 20),
+            at(0.38, stand({ hips = { 0, -0.01, -0.004 }, chest = { -3, 0, 0 }, look = { -2, 0, 0 }, puff = 1.015, l = feet, r = feet, la = { swing = -4, out = 18, bend = 14 }, ra = { swing = -4, out = 18, bend = 14 } })),
+            at(0.5, stand()),
         })
     end
     -- Over its shoulders and up again.
@@ -656,7 +737,7 @@ local function clips(m)
             -- Its middle stays as high as a ball's, so that its back is on the ground as it turns over.
             local ball, over = m.trunk * 0.62 / leg, m.trunk * 0.42 / leg
             local low = ball - over * cos(turn) - m.hip_z / leg
-            table.insert(poses, at(t, stand({
+            table.insert(poses, at(t * 0.55, stand({
                 hips = { 0, over * sin(turn) * tuck, mix(-0.02, low, tuck) }, tilt = { turn, 0, 0 }, chest = { 42 * tuck, 0, 0 }, look = { turn + 62 * tuck, 0, 0 },
                 l = { hang = { 0.02, -0.3 * tuck, -0.985 + 0.52 * tuck }, pitch = 20 * tuck },
                 r = { hang = { 0.02, -0.26 * tuck, -0.985 + 0.54 * tuck }, pitch = 20 * tuck },
@@ -664,90 +745,117 @@ local function clips(m)
                 ra = { swing = 2 + 58 * tuck, out = 14, bend = 16 + 66 * tuck, rides = true },
             })))
         end
-        return once(0.55, poses, true)
+        return once(0.55, poses, true, {})
     end
+
+    -- A blow has five parts, and its poses are in this order: a coil, fast, that drifts on for as long as an eye takes
+    -- to see it, a strike in a tenth of a second, a pose past it that the weight sinks into, and a slow way back. The front
+    -- foot comes off the ground in the coil, lands ahead before the blow does, and steps back.
+    local ahead = function(far) return { y = -far, x = 0.07, yaw = 4 } end
+    local back = function(heel) return { y = 0.2, x = 0.08, yaw = 34, heel = heel } end
+    local steps = function(far) return { y = -far, z = 0.06, x = 0.07, yaw = 4, pitch = -6 } end
 
     -- One hand's cut, from over its own shoulder down across the body.
     all.slash = function()
-        return once(0.55, {
-            at(0, ready({ rheld = { -0.1, -0.75, 0.65 } })),
-            at(0.27, ready({
-                hips = { -0.02, 0.09, -0.07 }, tilt = { 0, 0, -30 }, chest = { -4, 0, -34 }, look = { 0, 0, -8 },
-                ra = { to = { 0.78, 0.2, 0.5 }, elbow = { 1, 0.3, -0.5 } }, rheld = { -0.3, 0.62, 0.72 },
-                la = { swing = 58, out = 10, bend = 40, fold = 20 }, l = { y = -0.24, z = 0.05, x = 0.06, pitch = -10 },
+        local rest = { rheld = { -0.1, -0.75, 0.65 } }
+        local coil = function(t, far)
+            return at(t, ready({
+                hips = { -0.02, 0.08 + 0.03 * far, -0.08 - 0.02 * far }, tilt = { -1, 0, -28 - 6 * far }, chest = { -4 - 3 * far, 0, -32 - 9 * far }, look = { 0, 0, -6 },
+                l = steps(0.24), r = back(), la = { swing = 58 + 7 * far, out = 10, bend = 40, fold = 20 },
+                ra = { to = { 0.75, 0.18 + 0.1 * far, 0.5 + 0.05 * far }, elbow = { 1, 0.3, -0.5 } }, rheld = { -0.28, 0.55 + 0.25 * far, 0.75 - 0.25 * far },
+            }))
+        end
+        local past = function(t, sunk, far)
+            return at(t, ready({
+                hips = { 0.03, -0.12, -0.13 - 0.05 * sunk }, tilt = { 8, 0, 14 + 5 * far }, chest = { 16 + 4 * sunk, 0, 32 + 8 * far }, look = { 4 + 3 * sunk, 0, 6 },
+                l = ahead(0.44), r = back(26), la = { swing = -28 - 8 * far, out = 34, bend = 40 },
+                ra = { to = { -0.42 - 0.1 * far, -0.66 + 0.22 * far, -0.34 - 0.12 * far }, elbow = { 0.7, -0.6, -0.4 } }, rheld = { 0.85, -0.45 + 0.85 * far, -0.42 - 0.08 * far },
+            }))
+        end
+        return once(0.86, {
+            at(0, ready(rest)), coil(0.13, 0), coil(0.27, 1),
+            at(0.33, ready({
+                hips = { 0.01, -0.06, -0.1 }, tilt = { 4, 0, -6 }, chest = { 8, 0, -8 }, l = ahead(0.44), r = back(10),
+                ra = { to = { 0.46, -0.6, 0.44 }, elbow = { 1, 0.3, -0.4 } }, rheld = { -0.5, -0.05, 0.86 }, la = { swing = 10, out = 26, bend = 40 },
             })),
-            at(0.42, ready({
-                hips = { 0.02, -0.1, -0.13 }, tilt = { 6, 0, 2 }, chest = { 14, 0, 8 }, l = { y = -0.44, x = 0.07 },
-                r = { y = 0.22, x = 0.08, yaw = 30, pitch = 14 },
-                ra = { to = { 0.18, -0.86, 0.06 }, elbow = { 1, 0.2, -0.3 } }, rheld = { -0.45, -0.88, 0.1 },
-                la = { swing = -10, out = 30, bend = 40 },
+            at(0.365, ready({
+                hips = { 0.02, -0.1, -0.12 }, tilt = { 6, 0, 5 }, chest = { 14, 0, 12 }, l = ahead(0.44), r = back(18),
+                ra = { to = { 0.12, -0.9, 0.06 }, elbow = { 1, 0.2, -0.3 } }, rheld = { -0.4, -0.9, 0.12 }, la = { swing = -12, out = 32, bend = 40 },
             })),
-            at(0.52, ready({
-                hips = { 0.03, -0.13, -0.15 }, tilt = { 8, 0, 14 }, chest = { 18, 0, 32 }, look = { 4, 0, 6 }, l = { y = -0.44, x = 0.07 },
-                r = { y = 0.22, x = 0.08, yaw = 30, pitch = 24 },
-                ra = { to = { -0.42, -0.66, -0.34 }, elbow = { 0.7, -0.6, -0.4 } }, rheld = { 0.8, -0.45, -0.42 },
-                la = { swing = -30, out = 34, bend = 40 },
+            past(0.41, 0, 0), past(0.48, 1, 0.8), past(0.58, 0.6, 1),
+            at(0.72, ready({
+                hips = { 0.01, -0.05, -0.1 }, tilt = { 5, 0, -2 }, chest = { 11, 0, 8 }, look = { 2, 0, 2 }, l = steps(0.32), r = back(8),
+                ra = { to = { 0.1, -0.62, -0.38 }, elbow = { 0.9, 0.1, -0.5 } }, rheld = { 0.3, -0.85, 0.05 }, la = { swing = 12, out = 24, bend = 58 },
             })),
-            at(0.68, ready({
-                hips = { 0.03, -0.12, -0.14 }, tilt = { 8, 0, 18 }, chest = { 16, 0, 38 }, look = { 4, 0, 6 }, l = { y = -0.44, x = 0.07 },
-                r = { y = 0.22, x = 0.08, yaw = 30, pitch = 24 },
-                ra = { to = { -0.52, -0.42, -0.46 }, elbow = { 0.7, -0.6, -0.4 } }, rheld = { 0.75, 0.42, -0.5 },
-                la = { swing = -34, out = 34, bend = 40 },
-            })),
-            at(1, ready({ rheld = { -0.1, -0.75, 0.65 } })),
+            at(0.86, ready(rest)),
         })
     end
     all.stab = function()
-        local thrust = function(t, far)
+        local rest = { rheld = { 0, -0.95, 0.3 } }
+        local coil = function(t, far)
             return at(t, ready({
-                hips = { 0, -0.2, -0.17 }, tilt = { 8, 0, 16 }, chest = { 12, 0, 26 }, l = { y = -0.52, x = 0.07 },
-                r = { y = 0.26, x = 0.08, yaw = 34, pitch = 26 }, ra = { to = { 0.02, -far, -0.02 }, elbow = { 0.8, 0.1, -0.6 } },
-                rheld = { 0, -1, 0.02 }, la = { swing = -34, out = 30, bend = 34 },
+                hips = { 0, 0.09 + 0.03 * far, -0.1 - 0.02 * far }, tilt = { 0, 0, -30 - 5 * far }, chest = { 2 + 2 * far, 0, -26 - 7 * far }, l = steps(0.26), r = back(),
+                ra = { to = { 0.42, 0.28 + 0.08 * far, -0.2 }, elbow = { 0.6, 0.9, 0 } }, rheld = { 0, -1, 0.06 }, la = { swing = 62 + 6 * far, out = 10, bend = 30, fold = 16 },
             }))
         end
-        return once(0.5, {
-            at(0, ready({ rheld = { 0, -0.95, 0.3 } })),
-            at(0.28, ready({
-                hips = { 0, 0.1, -0.09 }, tilt = { 0, 0, -30 }, chest = { 2, 0, -28 }, ra = { to = { 0.42, 0.3, -0.2 }, elbow = { 0.6, 0.9, 0 } },
-                rheld = { 0, -1, 0.06 }, la = { swing = 62, out = 10, bend = 30, fold = 16 }, l = { y = -0.26, z = 0.06, x = 0.07, pitch = -12 },
+        local thrust = function(t, far, sunk)
+            return at(t, ready({
+                hips = { 0, -0.2, -0.16 - 0.03 * sunk }, tilt = { 8, 0, 16 }, chest = { 12 + 3 * sunk, 0, 26 + 3 * sunk }, look = { 3 * sunk, 0, 0 }, l = ahead(0.52), r = back(32),
+                ra = { to = { 0.02, -far, -0.02 }, elbow = { 0.8, 0.1, -0.6 } }, rheld = { 0, -1, 0.02 }, la = { swing = -34 - 6 * sunk, out = 30, bend = 34 },
+            }))
+        end
+        return once(0.8, {
+            at(0, ready(rest)), coil(0.12, 0), coil(0.26, 1), thrust(0.35, 1.03, 0), thrust(0.42, 0.97, 1), thrust(0.52, 0.99, 0.8),
+            at(0.67, ready({
+                hips = { 0, -0.07, -0.11 }, tilt = { 5, 0, 0 }, chest = { 9, 0, 6 }, l = steps(0.36), r = back(10),
+                ra = { to = { 0.14, -0.62, -0.22 }, elbow = { 0.7, 0.4, -0.5 } }, rheld = { 0, -1, 0.1 }, la = { swing = 8, out = 24, bend = 56 },
             })),
-            thrust(0.42, 1.02),
-            thrust(0.58, 0.98),
-            at(1, ready({ rheld = { 0, -0.95, 0.3 } })),
+            at(0.8, ready(rest)),
         })
     end
-    -- Both hands' blow, from overhead to the ground in front.
+    -- Both hands' blow, from overhead to the ground in front. It rises onto its toes, and lands on the blow.
     all.smash = function()
         local rest = function(t) return at(t, grip({ chest = { 6, 0, 0 }, tilt = { 3, 0, -6 } }, { -0.06, -0.52, -0.34 }, { 0, -0.62, 0.78 })) end
-        local down = { hips = { 0, -0.1, -0.24 }, tilt = { 16, 0, 0 }, chest = { 30, 0, 0 }, look = { 12, 0, 0 }, l = { y = -0.36, x = 0.08 }, r = { y = 0.26, x = 0.1, yaw = 28, pitch = 20 } }
-        return once(0.72, {
-            rest(0),
-            at(0.36, grip({
-                hips = { 0, 0.06, 0.0 }, tilt = { -4, 0, 0 }, chest = { -16, 0, 0 }, look = { -6, 0, 0 }, l = { y = -0.2, x = 0.08, z = 0.04, pitch = -8 },
-            }, { -0.04, 0.12, 0.82 }, { 0, 0.86, 0.36 })),
-            at(0.5, grip(down, { -0.02, -0.82, -0.34 }, { 0, -0.86, -0.5 })),
-            at(0.7, grip(down, { -0.02, -0.78, -0.4 }, { 0, -0.84, -0.52 })),
+        local high = function(t, far)
+            return at(t, grip({
+                hips = { 0, 0.05 + 0.02 * far, -0.01 + 0.04 * far }, tilt = { -3 - 2 * far, 0, 0 }, chest = { -12 - 8 * far, 0, 0 }, look = { -6 - 3 * far, 0, 0 },
+                l = { y = -0.2, x = 0.08, z = 0.05 + 0.03 * far, pitch = -8 }, r = { y = 0.2, x = 0.1, yaw = 28, heel = 14 + 12 * far },
+            }, { -0.04, 0.08 + 0.08 * far, 0.82 }, { 0, 0.85 + 0.1 * far, 0.36 - 0.22 * far }))
+        end
+        local down = function(t, sunk, place, points)
+            return at(t, grip({
+                hips = { 0, -0.1, -0.2 - 0.1 * sunk }, tilt = { 14 + 3 * sunk, 0, 0 }, chest = { 26 + 9 * sunk, 0, 0 }, look = { 10 + 8 * sunk, 0, 0 }, puff = 1 - 0.03 * sunk,
+                l = { y = -0.36, x = 0.08 }, r = { y = 0.2, x = 0.1, yaw = 28, heel = 24 },
+            }, place, points))
+        end
+        return once(1, {
+            rest(0), high(0.18, 0), high(0.36, 1),
+            at(0.42, grip({
+                hips = { 0, -0.04, -0.04 }, tilt = { 6, 0, 0 }, chest = { 6, 0, 0 }, look = { 4, 0, 0 }, l = { y = -0.36, x = 0.08 }, r = { y = 0.2, x = 0.1, yaw = 28, heel = 26 },
+            }, { -0.04, -0.58, 0.5 }, { 0, 0.1, 1 })),
+            down(0.46, 0, { -0.02, -0.84, -0.3 }, { 0, -0.88, -0.46 }), down(0.54, 1, { -0.02, -0.78, -0.4 }, { 0, -0.84, -0.54 }), down(0.68, 0.7, { -0.02, -0.78, -0.38 }, { 0, -0.86, -0.5 }),
+            at(0.84, grip({
+                hips = { 0, -0.04, -0.12 }, tilt = { 8, 0, -4 }, chest = { 14, 0, 0 }, look = { 6, 0, 0 }, l = { y = -0.28, x = 0.08, z = 0.05, pitch = -6 }, r = { y = 0.2, x = 0.1, yaw = 30, heel = 8 },
+            }, { -0.05, -0.64, -0.38 }, { 0, -0.92, 0.2 })),
             rest(1),
         })
     end
     all.punch = function()
         local guard = { to = { 0.12, -0.42, 0.02 }, elbow = { 0.5, 0.2, -1 } }
-        local hit = function(t, far)
+        local rest = { la = guard, ra = { to = { 0.14, -0.34, 0 }, elbow = { 0.5, 0.2, -1 } } }
+        local coil = function(t, far)
             return at(t, ready({
-                hips = { 0.02, -0.1, -0.1 }, tilt = { 6, 0, 18 }, chest = { 10, 0, 34 }, look = { 2, 0, 0 }, la = guard,
-                ra = { to = { -0.1, -far, 0.06 }, elbow = { 0.9, 0, -0.5 } }, r = { y = 0.18, x = 0.08, yaw = 20, pitch = 30 },
+                hips = { -0.02, 0.05 + 0.02 * far, -0.1 - 0.02 * far }, tilt = { 2, 0, -22 - 4 * far }, chest = { 4, 0, -24 - 7 * far }, look = { 2, 0, -3 }, la = guard,
+                ra = { to = { 0.36, 0.02 + 0.07 * far, -0.08 }, elbow = { 0.8, 0.8, -0.4 } },
             }))
         end
-        return once(0.4, {
-            at(0, ready({ la = guard, ra = { to = { 0.14, -0.34, 0 }, elbow = { 0.5, 0.2, -1 } } })),
-            at(0.24, ready({
-                hips = { -0.02, 0.05, -0.1 }, tilt = { 2, 0, -24 }, chest = { 4, 0, -24 }, la = guard,
-                ra = { to = { 0.34, 0.02, -0.08 }, elbow = { 0.8, 0.8, -0.4 } },
-            })),
-            hit(0.4, 1.02),
-            hit(0.54, 0.96),
-            at(1, ready({ la = guard, ra = { to = { 0.14, -0.34, 0 }, elbow = { 0.5, 0.2, -1 } } })),
-        })
+        local hit = function(t, far, sunk)
+            return at(t, ready({
+                hips = { 0.02, -0.11, -0.1 - 0.03 * sunk }, tilt = { 6, 0, 18 }, chest = { 10 + 3 * sunk, 0, 34 + 3 * sunk }, look = { 2 + 2 * sunk, 0, 0 }, la = { to = { 0.16, -0.34, 0 }, elbow = { 0.6, 0.4, -1 } },
+                ra = { to = { -0.1, -far, 0.06 }, elbow = { 0.9, 0, -0.5 } }, r = back(32),
+            }))
+        end
+        return once(0.62, { at(0, ready(rest)), coil(0.09, 0), coil(0.19, 1), hit(0.265, 1.03, 0), hit(0.32, 0.95, 1), hit(0.4, 0.97, 0.7), at(0.62, ready(rest)) })
     end
     -- A bow in the left hand, drawn by the right.
     all.bow = function()
@@ -759,119 +867,143 @@ local function clips(m)
             how.ra = { to = string, elbow = { 0.35, 1, 0.12 } }
             return at(t, how)
         end
-        return once(0.9, {
+        return once(1.05, {
             drawn(0, {}, { 0.02, -0.72, -0.3 }, { 0.02, -0.5, -0.32 }),
-            drawn(0.25, {}, { 0.0, -1.02, 0.08 }, { 0.02, -0.76, 0.06 }),
-            drawn(0.58, { chest = { -2, 0, -30 } }, { 0.0, -1.04, 0.09 }, { 0.12, -0.02, 0.12 }),
-            drawn(0.7, { chest = { -2, 0, -30 } }, { 0.0, -1.04, 0.09 }, { 0.12, 0.0, 0.12 }),
-            drawn(0.75, { chest = { -3, 0, -34 } }, { 0.03, -1.02, 0.05 }, { 0.36, 0.2, 0.1 }),
-            drawn(1, {}, { 0.02, -0.72, -0.3 }, { 0.02, -0.5, -0.32 }),
-        })
+            drawn(0.2, {}, { 0.0, -1.02, 0.08 }, { 0.02, -0.76, 0.06 }),
+            drawn(0.46, { hips = { 0, 0.03, -0.08 }, chest = { -2, 0, -30 } }, { 0.0, -1.04, 0.09 }, { 0.12, -0.02, 0.12 }),
+            drawn(0.68, { hips = { 0, 0.04, -0.085 }, chest = { -3, 0, -32 } }, { 0.0, -1.04, 0.1 }, { 0.13, 0.02, 0.12 }),
+            drawn(0.72, { hips = { 0, 0.02, -0.08 }, chest = { -4, 0, -37 } }, { 0.05, -1.03, 0.04 }, { 0.4, 0.24, 0.1 }),
+            drawn(0.84, { hips = { 0, 0.02, -0.075 }, chest = { -3, 0, -35 } }, { 0.04, -1.0, 0.0 }, { 0.44, 0.26, 0.04 }),
+            drawn(1.05, {}, { 0.02, -0.72, -0.3 }, { 0.02, -0.5, -0.32 }),
+        }, false, { hips = -0.01, chest = -0.005, head = 0.02 })
     end
     -- What's in the right hand fired ahead, the left under it.
     all.shoot = function()
-        local aim = function(t, back, up)
-            local how = grip({ chest = { 4 - up * 20, 0, -6 }, hips = { 0, back * 0.12, -0.07 } }, { -0.06, -0.84 + back, 0.02 + up }, { 0, -1, up * 3 })
+        local aim = function(t, back, up, nods)
+            local how = grip({ hips = { 0, back * 0.16, -0.07 - back * 0.1 }, chest = { 4 - up * 45, 0, -6 - back * 20 }, look = { -nods, 0, 0 } }, { -0.06, -0.84 + back, 0.02 + up }, { 0, -1, up * 3 })
             how.la.to = { -0.02, -0.82 + back, -0.05 + up }
             return at(t, how)
         end
-        return once(0.36, { aim(0, 0, 0), aim(0.16, 0.16, 0.12), aim(0.5, 0.04, 0.02), aim(1, 0, 0) })
+        return once(0.5, { aim(0, 0, 0, 0), aim(0.05, 0.18, 0.13, 5), aim(0.12, 0.15, 0.09, 4), aim(0.3, -0.02, -0.02, -1), aim(0.5, 0, 0, 0) }, false, { hips = 0.02, chest = 0.01, head = 0.02 })
     end
+    -- Gathered at its middle, then thrown out ahead from both hands.
     all.cast = function()
         local both = function(t, more, to)
             local how = stand(more)
             how.la, how.ra = { to = to, elbow = { 0.9, 0.3, -0.5 } }, { to = to, elbow = { 0.9, 0.3, -0.5 } }
             return at(t, how)
         end
-        local out = { hips = { 0, -0.08, -0.08 }, chest = { 10, 0, 0 }, look = { -2, 0, 0 }, l = { y = -0.26, x = 0.05 }, r = { y = 0.16, x = 0.05, yaw = 24, pitch = 12 } }
-        return once(0.75, {
-            at(0, stand()),
-            both(0.32, { hips = { 0, 0.05, -0.12 }, chest = { -6, 0, 0 }, look = { 4, 0, 0 }, l = { y = -0.16, x = 0.05 }, r = { y = 0.14, x = 0.05, yaw = 24 } }, { 0.12, -0.26, -0.18 }),
-            both(0.46, out, { 0.2, -0.95, 0.14 }),
-            both(0.72, out, { 0.22, -0.92, 0.17 }),
-            at(1, stand()),
+        local gathers = function(t, far)
+            return both(t, {
+                hips = { 0, 0.05 + 0.03 * far, -0.12 - 0.05 * far }, tilt = { 2, 0, 0 }, chest = { 8 + 8 * far, 0, -4 * far }, look = { 8 + 4 * far, 0, 0 }, l = { y = -0.1, z = 0.05, x = 0.05 }, r = { x = wide * 0.5, yaw = 12 },
+            }, { 0.1 - 0.02 * far, -0.3 + 0.08 * far, -0.2 - 0.06 * far })
+        end
+        local out = function(t, far, sunk)
+            return both(t, {
+                hips = { 0, -0.09, -0.07 - 0.04 * sunk }, tilt = { 4, 0, 0 }, chest = { 8 + 4 * sunk, 0, 0 }, look = { -4 + 3 * sunk, 0, 0 }, l = { y = -0.3, x = 0.05 }, r = { x = wide * 0.5, yaw = 12, heel = 22 },
+            }, { 0.2, -far, 0.15 + 0.02 * sunk })
+        end
+        return once(0.96, {
+            at(0, stand()), gathers(0.18, 0), gathers(0.38, 1), out(0.47, 0.98, 0), out(0.54, 0.9, 1), out(0.7, 0.93, 0.6),
+            both(0.83, { hips = { 0, -0.03, -0.05 }, chest = { 4, 0, 0 }, l = { y = -0.16, z = 0.06, x = 0.05 }, r = { x = wide * 0.5, yaw = 12, heel = 6 } }, { 0.36, -0.5, -0.5 }),
+            at(0.96, stand()),
         })
     end
     -- Behind what's on the left arm.
     all.block = function()
-        local held = function(t, low)
-            return at(t, ready({
-                hips = { 0, 0.04, -0.16 - low }, tilt = { 6, 0, -20 }, chest = { 12, 0, -4 }, look = { 6, 0, 0 },
-                la = { to = { -0.12, -0.46, 0.02 - low * 0.5 }, elbow = { 1, -0.7, -0.3 } }, ra = { swing = -14, out = 26, bend = 70 },
+        return kit.round(1.2 * slow, 0, 8, function(t)
+            local goes = function(late) return cos(360 * (t - late)) end
+            return posed(m, t, ready({
+                hips = { 0, 0.04 + 0.008 * goes(0.25), -0.17 - breath * 1.4 + breath * 1.4 * goes(0) }, tilt = { 6, 0, -20 }, chest = { 12 - 1.5 * goes(0.06), 0, -4 }, look = { 6 - goes(0.16), 0, 0 },
+                la = { to = { -0.12, -0.46, 0.012 + 0.012 * goes(0.1) }, elbow = { 1, -0.7, -0.3 } }, ra = { swing = -13 + 2 * goes(0.15), out = 26, bend = 70 - 3 * goes(0.2) },
             }))
-        end
-        return { seconds = 1 * slow, poses = { held(0, 0), held(0.5, 0.02) } }
+        end)
     end
 
+    -- It folds over the blow at once, hangs there, springs a little too straight and stands.
     all.hurt = function()
-        local back = function(t, far)
+        local folds = function(t, far, nods)
             return at(t, stand({
-                hips = { 0, 0.14 * far, -0.05 - 0.07 * far }, tilt = { -10 * far, 0, 8 * far }, chest = { -16 * far, 6 * far, 10 * far }, look = { -14 * far, 0, 0 },
-                l = { y = -0.1, x = wide, pitch = -8 * far }, r = { y = 0.18 * far, x = wide, yaw = 20 },
-                la = { swing = 46 * far, out = 36, bend = 34 }, ra = { swing = 58 * far, out = 30, bend = 40 },
+                hips = { 0, 0.15 * far, -0.03 - 0.1 * far }, tilt = { -7 * far, 0, 6 * far }, chest = { 27 * far, 6 * far, 12 * far }, look = { nods, 4 * far, -6 * far },
+                l = { y = -0.03, x = wide, yaw = 10 }, r = { y = 0.1, x = wide, yaw = 22 }, la = { swing = 4 + 46 * far, out = 14 + 20 * far, bend = 16 + 22 * far }, ra = { swing = 4 + 34 * far, out = 14 + 26 * far, bend = 16 + 40 * far },
             }))
         end
-        return once(0.4, { back(0, 0.25), back(0.22, 1), back(0.45, 0.8), at(1, stand()) })
+        return once(0.5, {
+            folds(0, 0.3, 4), folds(0.07, 1, 12), folds(0.17, 0.85, 26),
+            at(0.33, stand({ hips = { 0, 0.02, -0.02 }, chest = { -5, 0, 0 }, look = { -5, 0, 0 }, l = { y = -0.02, z = 0.02, x = wide }, r = { y = 0.05, z = 0.03, x = wide, yaw = 16 }, la = { swing = -4, out = 20, bend = 18 }, ra = { swing = -4, out = 20, bend = 18 } })),
+            at(0.5, stand()),
+        }, false, { chest = 0.01, head = 0.02, upper = 0.02, fore = 0.03, hand = 0.04, held = 0.05 })
     end
     -- Onto its back, and there it stays.
+    -- Struck off its feet onto its back, and there it stays. Its back lands first, then its head and its arms.
     all.die = function()
         local floor = -(m.hip_z - m.thick * 0.12) / leg
-        local fallen = function(t, tilt, low, back, knees, arms)
+        local fallen = function(t, tilt, low, back, knees, arms, turns)
             return at(t, stand({
-                hips = { 0, back, low }, tilt = { tilt, 0, 0 }, chest = { -4 * math.sin(knees * 3), 0, 0 }, look = { tilt - 6, 0, 0 },
-                l = { hang = { 0.08, -0.34 * knees, -0.985 + 0.24 * knees }, pitch = 24, yaw = 24 },
-                r = { hang = { 0.05, -0.12 * knees, -0.985 + 0.06 * knees }, pitch = 24, yaw = 24 },
+                hips = { 0.03 * turns, back, low }, tilt = { tilt, 0, -8 * turns }, chest = { -4 * math.sin(knees * 3), 0, -10 * turns }, look = { tilt - 6, 0, 34 * turns },
+                l = { hang = { 0.1, -0.36 * knees, -0.985 + 0.24 * knees }, pitch = 24 }, r = { hang = { 0.06, -0.1 * knees, -0.985 + 0.05 * knees }, pitch = 24 },
                 la = { swing = 60 * arms, out = 30 + 26 * (1 - arms), bend = 24, rides = true },
                 ra = { swing = 74 * arms, out = 26 + 38 * (1 - arms), bend = 24, rides = true },
                 rheld = { -0.6 - 0.3 * (1 - arms), -0.5 + (1 - arms), 0.6 * arms }, lheld = { 0.6 + 0.3 * (1 - arms), -0.5 + (1 - arms), 0.6 * arms },
             }))
         end
-        return once(0.95, {
-            at(0, stand({ chest = { -10, 0, 0 }, look = { -10, 0, 0 } })),
-            at(0.24, stand({
-                hips = { 0, 0.12, -0.2 }, tilt = { -12, 0, 0 }, chest = { -14, 0, 0 }, look = { -20, 0, 0 },
-                l = { y = -0.06, x = wide }, r = { y = 0.06, x = wide }, la = { swing = 50, out = 30, bend = 40 }, ra = { swing = 62, out = 26, bend = 40 },
+        return once(1.15, {
+            at(0, stand({ hips = { 0, 0.02, -0.03 }, chest = { 6, 0, 0 }, look = { 4, 0, 0 } })),
+            at(0.08, stand({
+                hips = { 0, 0.09, -0.08 }, tilt = { -8, 0, 0 }, chest = { 24, 0, -8 }, look = { 16, 0, 0 }, l = { y = -0.02, x = wide }, r = { y = 0.04, x = wide },
+                la = { swing = 48, out = 30, bend = 30 }, ra = { swing = 38, out = 34, bend = 50 },
             })),
-            fallen(0.52, -58, floor * 0.62, 0.32, 1, 1),
-            fallen(0.68, -90, floor, 0.4, 0.5, 0.35),
-            fallen(0.78, -84, floor + 0.05, 0.4, 0.7, 0.3),
-            fallen(0.92, -90, floor, 0.4, 0.34, 0),
-            fallen(1, -90, floor, 0.4, 0.34, 0),
-        }, true)
+            at(0.24, stand({
+                hips = { 0, 0.17, -0.16 }, tilt = { -16, 0, -2 }, chest = { -14, 0, -6 }, look = { -24, 0, 4 }, l = { y = -0.02, x = wide, heel = -16 }, r = { y = 0.04, x = wide, heel = -10 },
+                la = { swing = 62, out = 40, bend = 30 }, ra = { swing = 70, out = 40, bend = 36 },
+            })),
+            fallen(0.45, -56, floor * 0.6, 0.32, 1, 1, 0.2), fallen(0.58, -90, floor, 0.4, 0.75, 0.75, 0.6), fallen(0.68, -83, floor + 0.06, 0.41, 0.85, 0.4, 0.8),
+            fallen(0.79, -90, floor, 0.41, 0.6, 0.08, 1), fallen(0.95, -90, floor, 0.41, 0.36, 0, 1), fallen(1.15, -90, floor, 0.41, 0.34, 0, 1),
+        }, true, FALLS)
     end
 
+    -- A jump with both arms thrown up, a knee higher than the other, that lands in a crouch.
     all.cheer = function()
-        local up = function(t, high, bent)
+        local crouch = function(t, deep)
             return at(t, stand({
-                hips = { 0, 0, high - 0.02 - bent * 0.16 }, chest = { -5 + bent * 9, 0, 0 }, look = { -10 + bent * 8, 0, 0 },
-                l = { z = math.max(high - 0.02, 0), x = wide, pitch = high * 150 }, r = { z = math.max(high - 0.02, 0), x = wide, pitch = high * 150 },
-                la = { swing = 150 - bent * 64, out = 26, bend = 24 + bent * 70 }, ra = { swing = 150 - bent * 64, out = 26, bend = 24 + bent * 70 },
+                hips = { 0, 0.02, -0.06 - 0.16 * deep }, tilt = { 5 * deep, 0, 0 }, chest = { 3 + 7 * deep, 0, 0 }, look = { -2, 0, 0 }, puff = 1 - 0.04 * deep, l = { x = wide }, r = { x = wide },
+                la = { swing = 62, out = 34, bend = 104 }, ra = { swing = 62, out = 34, bend = 104 }, lheld = { 0.6, -0.5, 0.6 }, rheld = { -0.6, -0.5, 0.6 },
             }))
         end
-        return { seconds = 0.62 * slow, poses = { up(0, 0, 1), up(0.3, 0.12, 0), up(0.5, 0.2, 0), up(0.72, 0.12, 0) } }
+        local up = function(t, high, tucks, arms)
+            return at(t, stand({
+                hips = { 0, 0, high }, chest = { -6 - 3 * tucks, 0, 3 * tucks }, look = { -12 - 4 * tucks, 0, 0 }, puff = 1.03,
+                l = { x = wide, z = high + 0.24 * tucks, y = -0.05 * tucks, heel = 40 }, r = { x = wide, z = high + 0.05 * tucks, y = 0.12 * tucks, heel = 48 },
+                la = { swing = arms, out = 24 + 8 * tucks, bend = 18 }, ra = { swing = arms + 6, out = 26 + 8 * tucks, bend = 14 }, lheld = { 0.85, 0.15, 0.45 }, rheld = { -0.85, 0.15, 0.45 },
+            }))
+        end
+        return again(0.78, { crouch(0, 1), crouch(0.09, 0.9), up(0.2, 0.03, 0, 140), up(0.38, 0.24, 1, 166), up(0.56, 0.03, 0.1, 158), crouch(0.66, 0.75) }, { hips = 0, chest = 0.015, head = 0.03, upper = 0.03, fore = 0.05, hand = 0.06, held = 0.07 })
     end
+    -- Its hand comes after its forearm, and its body leans away.
     all.wave = function()
-        local side = function(t, over)
-            return at(t, stand({
-                hips = { -0.02, 0, -0.012 }, chest = { 0, -4, -4 }, look = { 0, 5, 0 },
-                ra = { to = { 0.66 + over * 0.2, -0.16, 0.62 - math.abs(over) * 0.05 }, elbow = { 1, 0.1, -0.7 } },
-                rheld = { -0.4 * over, -0.2, 1 },
+        return kit.round(0.66 * slow, 0, 8, function(t)
+            local goes = function(late) return cos(360 * (t - late)) end
+            local over = goes(0)
+            return posed(m, t, stand({
+                hips = { -0.02 + 0.006 * goes(0.4), 0, -0.02 + 0.008 * cos(720 * t) }, chest = { 0, -4 - 2 * goes(0.45), -4 }, look = { 0, 6 + 2.5 * goes(0.1), 0 },
+                ra = { to = { 0.66 + over * 0.22, -0.16, 0.62 - math.abs(over) * 0.05 }, elbow = { 1, 0.1, -0.7 } },
+                rheld = { -0.45 * goes(0.16), -0.2, 1 }, rhand = { 0, 14 * goes(0.16), 0 },
             }))
-        end
-        return { seconds = 0.6 * slow, poses = { side(0, 1), side(0.5, -1) } }
+        end)
     end
+    -- A hand, then the other, then both, a nod to each, and its weight goes with them.
     all.talk = function()
         local says = function(t, left, right, nod, turn)
             return at(t, stand({
-                chest = { 1, 0, turn }, look = { nod, turn * 0.4, turn * 0.6 },
-                la = { swing = 8 + 14 * left, out = 14 + 6 * left, bend = 26 + 58 * left, fold = -10 * left },
-                ra = { swing = 8 + 14 * right, out = 14 + 6 * right, bend = 26 + 58 * right, fold = -10 * right },
+                hips = { turn * 0.004, 0, -0.018 - math.abs(nod) * 0.001 }, tilt = { 0, -turn * 0.2, turn * 0.4 }, chest = { 1 + nod * 0.3, 0, turn * 1.2 }, look = { nod, turn * 0.6, turn * 0.6 },
+                la = { swing = 8 + 14 * left, out = 14 + 8 * left, bend = 26 + 58 * left, fold = -14 * left },
+                ra = { swing = 8 + 14 * right, out = 14 + 8 * right, bend = 26 + 58 * right, fold = -14 * right },
             }))
         end
-        return { seconds = 2 * slow, poses = {
-            says(0, 0.1, 0.9, 0, 3), says(0.18, 0.1, 0.6, 7, 3), says(0.36, 0.2, 1, -2, 0), says(0.56, 0.9, 0.9, 5, -4),
-            says(0.7, 0.7, 0.7, -2, -4), says(0.85, 0.3, 0.4, 5, 0),
-        } }
+        return again(2, {
+            says(0, 0.1, 0.9, 0, 4), says(0.36, 0.1, 0.6, 7, 4), says(0.68, 0.2, 1.05, -3, 1), says(1.06, 0.95, 0.9, 6, -5),
+            says(1.4, 0.7, 0.65, -3, -5), says(1.72, 0.3, 0.4, 5, 0),
+        }, { hips = -0.04, head = -0.03, fore = 0.05, hand = 0.09, held = 0.09 })
     end
     -- On a seat as high as its knees.
     local thigh = (m.hip_z - m.knee_z) / leg
@@ -884,7 +1016,16 @@ local function clips(m)
         for name, value in more or {} do how[name] = value end
         return at(t, how)
     end
-    all.sit = function() return { seconds = 2.4 * slow, poses = { seat(0, 0), seat(0.5, 1) } } end
+    -- It breathes, and rocks a little as it does.
+    all.sit = function()
+        return kit.round(2.6 * slow, 0, 10, function(t)
+            local goes = function(late) return cos(360 * (t - late)) end
+            local arm = { swing = 20 + 1.5 * goes(0.2), out = 12 + goes(0.14), bend = 42 + 2 * goes(0.22), fold = -4 }
+            return seat(t, 0, {
+                chest = { 5 - 2.6 * goes(0), 0.8 * goes(0.3), 0 }, look = { 2 - 2.4 * goes(0.12), 0, 2 * goes(0.3) }, puff = 1.01 + 0.01 * goes(-0.04), la = arm, ra = arm,
+            })
+        end)
+    end
     -- On that seat, from a bowl that stands in its left hand, with what's in its right.
     all.eat = function()
         local arm = m.upper + m.fore
@@ -899,7 +1040,7 @@ local function clips(m)
                 rheld = { mix(0.45, 0.9, up), mix(-0.3, 0.4, up), mix(-0.8, 0.12, up) },
             })
         end
-        return { seconds = 2.2 * slow, poses = { bites(0, 0, 14), bites(0.16, -0.12, 15), bites(0.42, 1, 2), bites(0.58, 1, 5), bites(0.82, 0.1, 12) } }
+        return again(2.2, { bites(0, 0, 14), bites(0.3, -0.12, 16), bites(0.85, 1, 2), bites(1.25, 1.02, 6), bites(1.75, 0.1, 12) }, { hips = 0, chest = 0, head = 0.06, held = 0.02 })
     end
     -- On its back, its middle over the origin and its feet to the front.
     all.sleep = function()
@@ -916,29 +1057,30 @@ local function clips(m)
     end
 
     -- Both hands' swing of a pick, an axe or a hoe, from over a shoulder down to what's in front, again and again.
+    -- It goes up slowly, waits there, and comes down in a sixth of a second. The body sinks after it.
     all.dig = function()
         local low = function(t, down, sink)
             return at(t, grip({
-                hips = { 0, -0.08, -0.17 - sink }, tilt = { 12, 0, 4 }, chest = { 24 + down, 0, 4 }, look = { 14, 0, 0 },
-                l = { y = -0.3, x = 0.09 }, r = { y = 0.26, x = 0.1, yaw = 28, pitch = 16 },
+                hips = { 0, -0.08, -0.17 - sink }, tilt = { 12, 0, 4 }, chest = { 24 + down, 0, 4 }, look = { 14 + down, 0, 0 },
+                l = { y = -0.3, x = 0.09 }, r = { y = 0.24, x = 0.1, yaw = 28, heel = 18 },
             }, { -0.02, -0.8, -0.24 - sink }, { 0, -0.94, -0.34 - sink }))
         end
-        local high = function(t, back)
+        local high = function(t, far)
             return at(t, grip({
-                hips = { -0.02, 0.05, -0.02 }, tilt = { -4, 0, -8 }, chest = { -13 - back, 0, -10 }, look = { 2, 0, 4 },
-                l = { y = -0.26, x = 0.08, z = 0.02, pitch = -4 }, r = { y = 0.22, x = 0.1, yaw = 30 },
-            }, { -0.2, 0.06, 0.8 + back * 0.01 }, { -0.1, 0.8, 0.55 - back * 0.02 }))
+                hips = { -0.02, 0.05 + 0.02 * far, -0.03 + 0.015 * far }, tilt = { -4, 0, -8 }, chest = { -12 - 7 * far, 0, -10 - 3 * far }, look = { 2 - 2 * far, 0, 4 },
+                l = { y = -0.27, x = 0.09, z = 0.03 + 0.02 * far, pitch = -6 }, r = { y = 0.24, x = 0.1, yaw = 28, heel = 4 * far },
+            }, { -0.2, 0.05 + 0.06 * far, 0.8 + 0.03 * far }, { -0.1, 0.72 + 0.2 * far, 0.65 - 0.3 * far }))
         end
-        return { seconds = 1.7 * slow, poses = {
-            low(0, 4, 0.03), low(0.13, 0, 0),
-            at(0.34, grip({ hips = { 0, -0.02, -0.12 }, tilt = { 5, 0, 0 }, chest = { 10, 0, -2 }, look = { 8, 0, 0 }, l = { y = -0.28, x = 0.09 }, r = { y = 0.24, x = 0.1, yaw = 28, pitch = 8 } },
+        return again(1.7, {
+            low(0, 2, 0), low(0.08, 8, 0.05), low(0.26, 2, 0.01),
+            at(0.68, grip({ hips = { 0, -0.02, -0.12 }, tilt = { 5, 0, 0 }, chest = { 10, 0, -2 }, look = { 8, 0, 0 }, l = { y = -0.3, x = 0.09 }, r = { y = 0.24, x = 0.1, yaw = 28, heel = 8 } },
                 { -0.06, -0.66, 0.16 }, { 0, -0.7, 0.72 })),
-            high(0.64, 0), high(0.84, 5),
-        } }
+            high(1.18, 0), high(1.53, 1),
+        })
     end
     -- A hammer's taps at what's in front, held by the other hand.
     all.build = function()
-        local lean = { hips = { 0, -0.06, -0.12 }, tilt = { 8, 0, 6 }, look = { 12, 0, 0 }, l = { y = -0.24, x = 0.07 }, r = { y = 0.2, x = 0.09, yaw = 30, pitch = 8 } }
+        local lean = { hips = { 0, -0.06, -0.12 }, tilt = { 8, 0, 6 }, look = { 12, 0, 0 }, l = { y = -0.24, x = 0.07 }, r = { y = 0.2, x = 0.09, yaw = 30, heel = 8 } }
         local taps = function(t, turn, to, points)
             local how = ready(lean)
             how.chest = { 14 + turn * 0.3, 0, turn }
@@ -946,12 +1088,13 @@ local function clips(m)
             how.ra, how.rheld = { to = to, elbow = { 1, 0.3, -0.4 } }, points
             return at(t, how)
         end
-        return { seconds = 0.9 * slow, poses = {
+        return again(0.9, {
             taps(0, 14, { 0.08, -0.88, -0.02 }, { 0.12, -0.98, -0.1 }),
-            taps(0.14, 12, { 0.1, -0.84, 0.04 }, { 0.12, -0.92, 0.12 }),
-            taps(0.56, -16, { 0.56, -0.36, 0.5 }, { 0, 0.3, 0.95 }),
-            taps(0.78, -19, { 0.58, -0.3, 0.55 }, { 0, 0.45, 0.88 }),
-        } }
+            taps(0.09, 13, { 0.12, -0.8, 0.08 }, { 0.12, -0.9, 0.3 }),
+            taps(0.2, 12, { 0.11, -0.83, 0.05 }, { 0.12, -0.92, 0.2 }),
+            taps(0.54, -16, { 0.56, -0.36, 0.5 }, { 0, 0.3, 0.95 }),
+            taps(0.76, -20, { 0.59, -0.28, 0.56 }, { 0, 0.5, 0.86 }),
+        })
     end
     -- Both hands busy at a bench, a stove or a machine as high as its waist.
     all.tend = function()

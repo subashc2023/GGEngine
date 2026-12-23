@@ -10,10 +10,7 @@ pub fn oblique() -> Bake {
 
 /// The built-in look `name`'s camera as a bake, in one direction, without its studio.
 pub fn look(name: &str) -> Bake {
-    let (_, look) = gg_api::Look::BUILT_IN
-        .into_iter()
-        .find(|(built_in, _)| *built_in == name)
-        .expect("a built-in look");
+    let look = gg_api::Look::built_in(name).expect("a built-in look");
     Bake {
         directions: 1,
         pitch: to_radians(look.pitch),

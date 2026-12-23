@@ -1,0 +1,37 @@
+// HD-2D's colors and faces, for people, plants, fire and water drawn as pixels in a lit 3D world. Shadows lean to violet
+// and lights to yellow, so a dusk's gold and blue sit well on them. The gg-art skill's `styles/hd2d.md` has its rules.
+(
+    palette: {
+        // Every line, and an eye.
+        'k': "#231a2b",
+        // Skin, fair to brown.
+        '0': "#8a4636", '1': "#c4734f", '2': "#f0ad82", '3': "#fdd2ac",
+        '4': "#4a2a2a", '5': "#7a4a38", '6': "#a86c4a", '7': "#cf9466",
+        // Straw and gold; chestnut and leather; ginger; grey and silver.
+        'a': "#74421f", 'b': "#b3742c", 'c': "#e3ae48", 'd': "#fbe08c",
+        'e': "#3a211f", 'f': "#643a2a", 'g': "#93593a", 'h': "#c08552",
+        'i': "#7d2f1c", 'j': "#b9502a", 'J': "#e58443",
+        'l': "#5b5c74", 'm': "#8d92aa", 'n': "#c3cad8", 'o': "#f1f3f5",
+        // Scarlet, plum, sky and navy, leaf, cream, coal.
+        'q': "#641635", 'r': "#9e2640", 's': "#d64545", 't': "#f4825c",
+        'u': "#41204a", 'v': "#6b3566", 'w': "#9c5688", 'x': "#c98aa8",
+        'A': "#1f2550", 'B': "#30457a", 'C': "#4a73ab", 'D': "#83b0d6",
+        'E': "#1f3f3c", 'F': "#357049", 'G': "#66a350", 'H': "#a9cf6a",
+        'K': "#80747c", 'L': "#b8a99c", 'M': "#e6d8c0", 'N': "#fff6e0",
+        'P': "#2a2632", 'Q': "#46404f", 'R': "#6c6470",
+        'W': "#fff8e0",
+        // No pixel's: the marks of `gg.people.drawn`, between the eyes from the front and at the eye from a side.
+        '!': "#00ffc8", '?': "#00c8ff",
+    },
+    ramps: ["0123", "4567", "abcd", "efgh", "ijJ", "lmno", "qrst", "uvwx", "ABCD", "EFGH", "KLMN", "PQR"],
+    accents: "W!?",
+    parts: {
+        // A face from the front: 8 across, each eye 2 by 3 with a glint. From the side, one eye.
+        "eyes": "
+            k k . . . . k k
+            k W . . . . k W
+            k k . . . . k k
+        ",
+        "eye": "k\nk\nk",
+    },
+)

@@ -5,11 +5,16 @@
 
 use std::path::{Path, PathBuf};
 
-use gg_engine::cook::{Bake, Frame, Ink, Palette, Studio, bake, bake_with};
+use gg_engine::cook::{Bake, Baked, Frame, Ink, Palette, Studio, bake, bake_with};
 use gg_engine::math::Vec3;
 
 mod support;
 use support::{look, oblique, pixel};
+
+/// The normals and surface of a bake that's lit.
+fn maps(baked: &Baked) -> [&Vec<u8>; 2] {
+    [&baked.normals, &baked.surfaces].map(|map| map.as_ref().expect("a lit bake"))
+}
 
 /// A crate bakes into a row per direction: covered in its middle, empty in its corners, its
 /// normals facing the view, and a cube's quarter turns alike.
@@ -24,7 +29,8 @@ fn a_model_bakes_into_a_row_per_direction() {
     };
     let baked = bake(&[&model], &options).expect("the crate bakes");
     assert_eq!(baked.size, [32, 128]);
-    for sheet in [&baked.colors, &baked.normals, &baked.surfaces] {
+    let [normals, surfaces] = maps(&baked);
+    for sheet in [&baked.colors, normals, surfaces] {
         assert_eq!(sheet.len(), 32 * 128 * 4);
     }
     let at = |sheet: &[u8], x, y| pixel(&baked, sheet, x, y);
@@ -36,7 +42,7 @@ fn a_model_bakes_into_a_row_per_direction() {
             assert_eq!(at(&baked.colors, x, y)[3], 0, "row {row}'s corner is empty");
         }
         // Normals point back at the view: +Z in the sprite's space, above 128.
-        let normal = at(&baked.normals, 16, top + 16);
+        let normal = at(normals, 16, top + 16);
         assert!(normal[2] > 128, "row {row}'s normal {normal:?}");
         let n = [normal[0], normal[1], normal[2]].map(|byte| f32::from(byte) / 255.0 * 2.0 - 1.0);
         let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
@@ -210,7 +216,8 @@ fn a_block_bakes_square_in_the_oblique_look_framed_by_its_tile() {
     assert_eq!(baked.size, [68, 132]);
     assert_eq!(baked.at(0, 0), [2, 2]);
     let at = |sheet: &[u8], x: u32, y: u32| pixel(&baked, sheet, x + 2, y + 2);
-    let normal = |x, y| at(&baked.normals, x, y).map(|byte| f32::from(byte) / 127.5 - 1.0);
+    let [normals, surfaces] = maps(&baked);
+    let normal = |x, y| at(normals, x, y).map(|byte| f32::from(byte) / 127.5 - 1.0);
     // The top faces up the screen and toward the viewer alike; the front down and toward.
     let top = normal(32, 32);
     let front = normal(32, 96);
@@ -231,7 +238,7 @@ fn a_block_bakes_square_in_the_oblique_look_framed_by_its_tile() {
     );
     assert!(baked.glows.is_none() && baked.tints.is_none());
     // Every sheet repeats the nearest edge across the whole gutter.
-    for sheet in [&baked.colors, &baked.normals, &baked.surfaces, shadows] {
+    for sheet in [&baked.colors, normals, surfaces, shadows] {
         for y in 0..132 {
             for x in 0..68 {
                 if (2..66).contains(&x) && (2..130).contains(&y) {
@@ -546,7 +553,7 @@ fn ink_outlines_a_shape() {
     assert_eq!(row[2], [200, 20, 60, 255]);
     assert_eq!(row[3], pixel(&baked, &baked.colors, 21, 21));
     // Ink faces the viewer, so a game's lights shade it evenly.
-    assert_eq!(pixel(&baked, &baked.normals, 3, 21), [128, 128, 255, 255]);
+    assert_eq!(pixel(&baked, maps(&baked)[0], 3, 21), [128, 128, 255, 255]);
 }
 
 /// A rig's clips bake to a cell a frame, named and timed, each posed, laid edge to edge. A clip
@@ -726,4 +733,66 @@ fn a_model_file_bakes_as_its_text_says() {
         format!("{error}").contains("post.model:2: paint's color"),
         "{error}"
     );
+}
+
+/// Flat art bakes to its colors alone, the same as lit, and a slope and its underside meet the square
+/// ground beside them.
+#[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
+fn flat_ground_bakes_into_pieces_that_meet() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("flat");
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let path = dir.join("turf.model");
+    let text = r##"
+        local flat = gg.flat{ tile = 32, band = 1 }
+        return flat.extras(function(art, ground)
+            art:plain(ground, "#806040")
+            art:trimmed(ground, "#40a020", flat.zigzag(20, 26, 2), "#604020", 2)
+        end)"##;
+    std::fs::write(&path, text).expect("written");
+    let options = Bake {
+        frame: Frame::Tile(1.0),
+        pixels_per_metre: Some(32.0),
+        light: None,
+        lit: false,
+        ..look("side")
+    };
+    let baked = bake(&[&path], &options).expect("bakes");
+    assert_eq!((&baked.normals, &baked.surfaces), (&None, &None));
+    let lit = Bake {
+        lit: true,
+        ..options
+    };
+    assert_eq!(baked.colors, bake(&[&path], &lit).expect("bakes").colors);
+    let at = |piece: &str, x: u32, y: u32| {
+        let name = format!("turf_{piece}");
+        let model = baked.names.iter().position(|known| *known == name);
+        let [left, top] = baked.at(model.expect(piece), 0);
+        pixel(&baked, &baked.colors, left + x, top + y)
+    };
+    for (left, right) in [
+        ("slope_up", "square"),
+        ("square", "slope_down"),
+        ("square", "slope_up_under"),
+        ("slope_down_under", "square"),
+    ] {
+        for y in 1..32 {
+            // A slope's edge is half a pixel off its tile's.
+            let near = [y - 1, y].map(|near| {
+                let (a, b) = (at(left, 31, y), at(right, 0, near));
+                let (c, d) = (at(left, 31, near), at(right, 0, y));
+                let far = |a: [u8; 4], b: [u8; 4]| {
+                    let each = a.into_iter().zip(b).map(|(a, b)| a.abs_diff(b));
+                    each.max().unwrap_or(0)
+                };
+                far(a, b).min(far(c, d))
+            });
+            assert!(near.into_iter().any(|far| far < 40), "{left}, {right}: {y}");
+        }
+    }
+    let clear = |piece: &str, x: u32, y: u32| at(piece, x, y)[3] == 0;
+    assert!(clear("slope_up", 4, 4) && !clear("slope_up", 28, 28));
+    assert!(clear("thin_left", 0, 0) && clear("thin_right", 31, 0) && !clear("thin_right", 0, 0));
+    // 4/7 of a tile, to the pixel.
+    assert!(!clear("thin_middle", 0, 17) && clear("thin_middle", 0, 18));
 }

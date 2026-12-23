@@ -1,0 +1,13 @@
+-- A metre's cliff of rough stone, dirt over its edge. Its top is at a metre exactly, where the ground
+-- on it is drawn.
+local kit = require("./kit")
+
+local shape = kit.edge(1)
+shape.soft = 0.06
+return gg.cliff(shape, function(ground)
+    local rock = kit.stones(ground:grown(-0.03), 0.3, "#7f7c75", "#45423d"):bumpy(0.02, 5)
+        :fade(0.35, 0, "#55514a")
+    local dirt = ground:meet(gg.top(0.12, 0.7)):paint("#6b5139"):patched("#745940", 0.45, 3, 0.9)
+        :patched("#5f4731", 0.3, 6, 0.8, { seed = 3 }):mottled(0.1, 20, { seed = 5 }):surface{ rough = 0.95 }
+    return { rock, dirt }
+end)

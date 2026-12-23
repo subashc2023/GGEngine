@@ -765,7 +765,10 @@ impl Root {
         }
         let held = self.held.as_ref()?;
         let (what, takes) = match kind {
-            AssetKind::Font => ("font", "`inter`, `inter-bold`, or a `.ttf` or `.otf` file"),
+            AssetKind::Font => (
+                "font",
+                "`inter`, `inter-bold`, or a `.ttf`, `.otf` or `.font` file",
+            ),
             AssetKind::Image => ("image", "a `.png` or `.jpg` file"),
             AssetKind::Sound => (
                 "sound",

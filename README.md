@@ -112,3 +112,7 @@ run on lavapipe.
 ## License
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+
+The [art styles](.agents/skills/gg-art/SKILL.md) were held to public-domain (CC0) work by
+[Kenney](https://kenney.nl), [Kay Lousberg](https://www.kaylousberg.com) and
+[ambientCG](https://ambientcg.com). None of their files are here.

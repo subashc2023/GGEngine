@@ -224,6 +224,7 @@ impl Context {
             world.register::<ModelRoot>()?;
             world.register::<ModelNode>()?;
             world.register::<font::Text>()?;
+            world.register::<font::TextEffects>()?;
             world.register::<Owner>()?;
             world.register::<PrefabRoot>()?;
             world.register::<crate::Cells>()?;

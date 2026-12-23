@@ -10,8 +10,11 @@
 //! - `field`: a shape's distances, many points at once, and the least of a shape that a block of
 //!   space needs. So a model of hundreds of shapes costs about what a few do.
 //! - `noise`: smooth noise, and the patterns that lay blocks, cells and stripes over a surface.
+//! - `facets`: solids given in flat faces, boxes with cut edges and turned things with a few sides.
+//! - `flat`: a shape of such solids meshed as their faces, which takes the fewest triangles.
 //! - `finish`: what color, surface and bones each point of a surface has.
 //! - `mesh`: the surface as triangles. Edges stay sharp, and curves are smooth at any step.
+//! - `above`: ground as pixels from straight above, asked of the shapes, with no mesh.
 //! - `growth`: leaves and blades, which are thinner than a step.
 //! - `lot`: ground that goes on past a piece's sides, and sets of pieces that join: a tile map's
 //!   grounds, cliffs, ledges and walls.
@@ -25,9 +28,12 @@
 //! a crate of its own so that development builds compile it optimized, as the workspace's
 //! `.cargo/config.toml` says.
 
+mod above;
 mod check;
+mod facets;
 mod field;
 mod finish;
+mod flat;
 mod growth;
 mod lot;
 mod mesh;
@@ -35,12 +41,14 @@ mod noise;
 mod rig;
 mod shape;
 
+pub use above::{Above, Seen};
 pub use check::{Finding, GIVEN};
-pub use finish::Surface;
+pub use facets::{MOST_FACETS, MOST_SIDES, Shading};
+pub use finish::{Coat, Surface};
 pub use growth::{Blades, Leaves};
 pub use lot::{BuiltSet, Joining, Lot, MOST_PIECES, On, Set, Strewn, toward};
 pub use mesh::Mesh;
-pub use noise::{Noise, Pattern, Pieces};
+pub use noise::{Grain, Noise, Pattern, Pieces};
 pub use rig::{Bone, Clip, Key, Named, Pose, RATE, Rig, Shows, Track};
 pub use shape::{Axis, Shape, curve, outline_curve};
 
@@ -51,6 +59,8 @@ use gg_core::math::Vec3;
 /// A model as its file describes it.
 #[derive(Clone, Debug, Default)]
 pub struct Model {
+    /// What it's called among a set's pieces, which its place there names otherwise.
+    pub name: Option<String>,
     pub parts: Vec<Part>,
     /// The mesh's spacing in metres where a part doesn't say. Detail finer than it is lost.
     pub step: Option<f32>,
@@ -215,7 +225,16 @@ impl Model {
                     }
                     let mut made = Vec::new();
                     for piece in over.pieces() {
-                        made.extend(mesh::mesh(&piece, step, &bones)?);
+                        // A bake keeps the grid where its file asks for no facets, and a set's pieces
+                        // meet on it.
+                        let flat = !joins && (fineness == Fineness::Usual || piece.is_faceted());
+                        let flat = flat
+                            .then(|| flat::mesh(&piece, !bones.is_empty()))
+                            .flatten();
+                        match flat {
+                            Some(flat) => made.extend(flat),
+                            None => made.extend(mesh::mesh(&piece, step, &bones)?),
+                        }
                     }
                     Some(Meshed { over, step, made })
                 }
@@ -279,6 +298,7 @@ impl Model {
         }
         let solids = meshes.len();
         meshes.extend(grown);
+        meshes.iter_mut().for_each(Mesh::name);
         let (bones, clips) = self.poses()?;
         Ok(Built {
             meshes,
@@ -328,9 +348,20 @@ fn undress(meshes: &mut [Mesh], worn: &[(Option<Shape>, usize)], deep: f32) {
             let alike = shape.pulls(at, mesh.joints[vertex], mesh.weights[vertex]);
             alike > 0.5 && under > deep * (1.0 + SLIDES * (1.0 - alike))
         };
-        (0..mesh.positions.len())
+        let mut covered: Vec<bool> = (0..mesh.positions.len())
             .map(|vertex| over.iter().any(|shape| covers(vertex, shape)))
-            .collect()
+            .collect();
+        if mesh.exact {
+            // A face's middle may show where its corners don't.
+            for corners in mesh.indices.as_chunks::<3>().0 {
+                let of = corners.map(|at| at as usize);
+                let shows = |at: Vec3| !over.iter().any(|shape| shape.at(at) < -deep);
+                if of.iter().all(|&at| covered[at]) && mesh.spots(corners, deep * 4.0).any(shows) {
+                    of.iter().for_each(|&at| covered[at] = false);
+                }
+            }
+        }
+        covered
     };
     let covered = spread(meshes.len(), THREADS, covered);
     for (mesh, covered) in meshes.iter_mut().zip(covered) {

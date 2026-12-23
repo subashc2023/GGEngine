@@ -7,15 +7,15 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::{error, fmt, io};
 
 use gg_core::math::{Vec2, Vec3, Vec3Swizzles as _, Vec4, hex, linear_to_srgb};
 use gg_model::{
-    Axis, Blades, Clip, GIVEN, Joining, Key, Leaves, Lot, MOST_PIECES, Model, Named, Noise, On,
-    Part, Pattern, Pieces, Pose, Rig, Set, Shape, Shows, Strewn, Surface, curve, outline_curve,
-    toward,
+    Axis, Blades, Clip, Coat, GIVEN, Grain, Joining, Key, Leaves, Lot, MOST_FACETS, MOST_PIECES,
+    MOST_SIDES, Model, Named, Noise, On, Part, Pattern, Pieces, Pose, Rig, Set, Shading, Shape,
+    Shows, Strewn, Surface, curve, outline_curve, toward,
 };
 use mlua::{
     AnyUserData, Lua, LuaOptions, MetaMethod, StdLib, Table, UserData, UserDataMethods,
@@ -43,21 +43,41 @@ pub(crate) struct Ran {
     pub(crate) made: Made,
     /// The files it took, its own first.
     pub(crate) files: Vec<PathBuf>,
+    /// What each shape's line stands for.
+    places: Vec<Place>,
     /// What it printed, a line each.
     pub(crate) printed: Vec<String>,
 }
 
 impl Ran {
-    /// The file and line that a shape's or a finding's `line` stands for.
-    pub(crate) fn place(&self, line: u32) -> (&Path, u32) {
-        let line = line & !GIVEN;
-        let file = self.files.get((line >> LINES) as usize);
-        (file.unwrap_or(&self.files[0]), line & ((1 << LINES) - 1))
+    /// The file and line that a shape's or a finding's `line` stands for, and the module's of the
+    /// function called there that made it, if one did.
+    pub(crate) fn place(&self, line: u32) -> (&Path, u32, Option<String>) {
+        let unknown = Place::default();
+        let place = self.places.get((line & !GIVEN) as usize);
+        let place = place.unwrap_or(&unknown);
+        (&self.files[place.file], place.line, place.within())
     }
 }
 
-/// The bits of a shape's line below its file's number. [`GIVEN`] is above both.
-const LINES: u32 = 20;
+/// Where a file's text did something: the innermost line of the file that's running, which is its
+/// artist's, though a function of a module's or the engine's did it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Place {
+    /// Its number among the files run.
+    file: usize,
+    line: u32,
+    /// The innermost line of a module's function that was called there.
+    module: Option<(String, u32)>,
+}
+
+impl Place {
+    /// The module's line, as `parts.luau:12`.
+    fn within(&self) -> Option<String> {
+        let (file, line) = self.module.as_ref()?;
+        Some(format!("{file}:{line}"))
+    }
+}
 
 /// The most lines kept of what a file prints.
 const MOST_PRINTED: usize = 60;
@@ -85,6 +105,8 @@ struct Room {
     modules: BTreeMap<PathBuf, Lua_>,
     /// The ground of the set's piece being made.
     lot: Option<Lot>,
+    /// The places that shapes' lines stand for.
+    places: Vec<Place>,
     /// What it printed so far.
     printed: Vec<String>,
 }
@@ -118,6 +140,7 @@ pub(crate) fn run(
         running: Vec::new(),
         modules: BTreeMap::new(),
         lot: None,
+        places: Vec::new(),
         printed: Vec::new(),
     });
     let value = chunk(&lua, path, text).map_err(|error| said(&error))?;
@@ -128,14 +151,20 @@ pub(crate) fn run(
     let made = match set {
         Some(set) => Made::Set(set),
         None => {
-            let model = model(&lua, &value).map_err(|why| format!("{}: {why}", name_of(path)))?;
-            Made::Model(model)
+            let made = model(&lua, &value).and_then(|model| match &model.name {
+                Some(name) => Err(format!(
+                    "a model takes its file's name, and only a set's pieces their own, as \"{name}\""
+                )),
+                None => Ok(model),
+            });
+            Made::Model(made.map_err(|why| format!("{}: {why}", name_of(path)))?)
         }
     };
     let room = lua.remove_app_data::<Room>().expect("set above");
     Ok(Ran {
         made,
         files: room.files,
+        places: room.places,
         printed: room.printed,
     })
 }
@@ -192,17 +221,27 @@ fn machine(read_file: impl Fn(&Path) -> io::Result<String> + Send + 'static) -> 
             lua.create_function(move |lua, given: Lua_| body(lua, name, given))?,
         )?;
     }
+    let known = lua.create_function(|lua, name: String| {
+        let room = lua.app_data_ref::<Room>().expect("set by `run`");
+        Ok(room.palette.contains_key(&name))
+    })?;
+    let art: Lua_ = own(&lua, FLAT, include_str!("flat.luau"))?.call((failing(&lua)?, known))?;
+    gg.raw_set(FLAT, art)?;
     let names = lua.create_table()?;
     let missing = |lua: &Lua, (_, name): (Table, Lua_)| {
+        let asked = name.to_string()?;
+        if let Some(&(name, text)) = STYLES.iter().find(|(name, _)| *name == asked) {
+            return style(lua, name, text);
+        }
         let known: Vec<&str> = (MAKERS.iter().map(|(name, _)| *name))
             .chain(PATTERNS.iter().map(|(name, _)| *name))
             .chain(SETS.iter().map(|(name, _)| *name))
             .chain(BODIES.iter().map(|(name, _)| *name))
-            .chain(["mix"])
+            .chain(["mix", FLAT])
+            .chain(STYLES.iter().map(|(name, _)| *name))
             .collect();
-        let name = name.to_string()?;
-        let why = format!("a model's gg has no `{name}`: it has {}", known.join(", "));
-        told::<()>(lua, Err(why))
+        let why = format!("a model's gg has no `{asked}`: it has {}", known.join(", "));
+        told(lua, Err(why))
     };
     names.raw_set("__index", lua.create_function(missing)?)?;
     gg.set_metatable(Some(names))?;
@@ -232,9 +271,7 @@ fn machine(read_file: impl Fn(&Path) -> io::Result<String> + Send + 'static) -> 
         match module {
             Module::Ran(value) => Ok(value),
             Module::New(path, text) => {
-                // Its errors say its own place.
-                let value =
-                    chunk(lua, &path, &text).map_err(|error| mlua::Error::runtime(said(&error)))?;
+                let value = chunk(lua, &path, &text)?;
                 let mut room = lua.app_data_mut::<Room>().expect("set by `run`");
                 room.modules.insert(path, value.clone());
                 Ok(value)
@@ -268,8 +305,46 @@ const BODIES: &[(&str, &str)] = &[
 /// What the bodies share.
 const KIT: &str = include_str!("bodies/kit.luau");
 
+/// What draws flat art, in `gg` and among the engine's own Luau.
+const FLAT: &str = "flat";
+
+/// The styles' modules in `gg`, each run when a file first names it, as making their shapes takes a
+/// file that runs.
+const STYLES: &[(&str, &str)] = &[
+    (TOYS, include_str!("toys.luau")),
+    ("people", include_str!("people.luau")),
+    ("beasts", include_str!("beasts.luau")),
+    ("diorama", include_str!("diorama.luau")),
+];
+
+/// The module whose shapes are its caller's to mend, as flat art's are.
+const TOYS: &str = "toys";
+
 /// What the sources of the engine's own Luau are called, before their names.
 const OWN: &str = "gg:";
+
+/// The engine's own Luau `text`, called `name`, as a function that runs it.
+fn own(lua: &Lua, name: &str, text: &'static str) -> mlua::Result<mlua::Function> {
+    lua.load(text)
+        .set_name(format!("={OWN}{name}"))
+        .into_function()
+}
+
+/// The module `name` of [`STYLES`], whose Luau is `text`.
+fn style(lua: &Lua, name: &str, text: &'static str) -> mlua::Result<Lua_> {
+    let held = lua.named_registry_value::<Lua_>(name)?;
+    if !held.is_nil() {
+        return Ok(held);
+    }
+    let made: Lua_ = own(lua, name, text)?.call(())?;
+    lua.set_named_registry_value(name, &made)?;
+    Ok(made)
+}
+
+/// What stops the engine's own Luau with an error, at the artist's line.
+fn failing(lua: &Lua) -> mlua::Result<mlua::Function> {
+    lua.create_function(|lua, why: String| told::<()>(lua, Err(why)))
+}
 
 /// Makes body `name` as the table `given` says.
 fn body(lua: &Lua, name: &'static str, given: Lua_) -> mlua::Result<Lua_> {
@@ -277,14 +352,9 @@ fn body(lua: &Lua, name: &'static str, given: Lua_) -> mlua::Result<Lua_> {
     let make = match held {
         Lua_::Function(make) => make,
         _ => {
-            let load = |name: &str, text: &'static str| {
-                let chunk = lua.load(text).set_name(format!("={OWN}{name}"));
-                chunk.into_function()
-            };
             let kit = match lua.named_registry_value::<Lua_>("kit")? {
                 Lua_::Nil => {
-                    let fail = |lua: &Lua, why: String| told::<()>(lua, Err(why));
-                    let kit: Lua_ = load("kit", KIT)?.call(lua.create_function(fail)?)?;
+                    let kit: Lua_ = own(lua, "kit", KIT)?.call(failing(lua)?)?;
                     lua.set_named_registry_value("kit", &kit)?;
                     kit
                 }
@@ -292,7 +362,7 @@ fn body(lua: &Lua, name: &'static str, given: Lua_) -> mlua::Result<Lua_> {
             };
             let text = BODIES.iter().find(|(known, _)| *known == name);
             let text = text.expect("one of the bodies").1;
-            let make: mlua::Function = load(name, text)?.call(kit)?;
+            let make: mlua::Function = own(lua, name, text)?.call(kit)?;
             lua.set_named_registry_value(name, &make)?;
             make
         }
@@ -320,7 +390,7 @@ fn chunk(lua: &Lua, path: &Path, text: &str) -> mlua::Result<Lua_> {
     let mut room = lua.app_data_mut::<Room>().expect("set by `run`");
     let left = room.running.pop();
     debug_assert_eq!(left, Some(index));
-    ran
+    ran.map_err(|error| mlua::Error::external(Placed(said_in(&error, &name_of(path)))))
 }
 
 fn name_of(path: &Path) -> String {
@@ -359,7 +429,11 @@ fn asked_module(
         return Err(format!("`{spec}` requires this file, which requires it"));
     }
     let text = read_file(&path);
-    let text = text.map_err(|error| format!("can't read {}: {error}", path.display()))?;
+    let text = text.map_err(|error| {
+        // As the file wrote it, on Windows too.
+        let shown = path.to_string_lossy().replace('\\', "/");
+        format!("can't read {shown}: {error}")
+    })?;
     Ok(Module::New(path, text))
 }
 
@@ -368,36 +442,115 @@ fn told<T>(lua: &Lua, result: Told<T>) -> mlua::Result<T> {
     result.map_err(|why| at_line(lua, &why))
 }
 
-fn at_line(lua: &Lua, why: &str) -> mlua::Error {
-    match asked(lua) {
-        Some((file, line, _)) => mlua::Error::runtime(format!("{file}:{line}: {why}")),
-        None => mlua::Error::runtime(why),
+/// An error that says its place.
+#[derive(Debug)]
+struct Placed(String);
+
+impl fmt::Display for Placed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
-/// The file and line that called the function running, past mlua's own and the engine's, and whether
-/// any of the engine's was passed.
-fn asked(lua: &Lua) -> Option<(String, usize, bool)> {
-    let mut own = false;
-    (0..40).find_map(|level| {
-        lua.inspect_stack(level, |debug| {
-            let source = debug.source().short_src?.into_owned();
-            let line = debug.current_line().filter(|&line| line > 0)?;
-            if source.starts_with(OWN) {
-                own = true;
-                return None;
-            }
-            (!source.starts_with("__mlua")).then_some((source, line, own))
-        })?
-    })
+impl error::Error for Placed {}
+
+fn at_line(lua: &Lua, why: &str) -> mlua::Error {
+    let place = asked(lua).0;
+    let room = lua.app_data_ref::<Room>().expect("set by `run`");
+    mlua::Error::external(Placed(match (place.line, place.within()) {
+        (0, _) => why.to_owned(),
+        (line, None) => format!("{}:{line}: {why}", name_of(&room.files[place.file])),
+        (line, Some(module)) => {
+            let file = name_of(&room.files[place.file]);
+            format!("{file}:{line}: {why} (in {module})")
+        }
+    }))
 }
 
-/// What an error says, without Rust's and Luau's own traces.
-fn said(error: &mlua::Error) -> String {
+/// The most calls deep that a place is looked for.
+const MOST_DEEP: usize = 200;
+
+/// Where the function running was called, line 0 if nowhere, and whether one of the engine's bodies,
+/// people or beasts called it. mlua's own frames are passed.
+fn asked(lua: &Lua) -> (Place, bool) {
+    let room = lua.app_data_ref::<Room>().expect("set by `run`");
+    let file = room.running.last().copied().unwrap_or(0);
+    let running = room.files.get(file).map(|path| name_of(path));
+    let mut place = Place {
+        file,
+        ..Place::default()
+    };
+    let mut body = false;
+    for level in 0..MOST_DEEP {
+        let frame = lua.inspect_stack(level, |debug| {
+            let source = debug.source().short_src?.into_owned();
+            Some((
+                source,
+                debug.current_line().filter(|&line| line > 0)? as u32,
+            ))
+        });
+        let Some(frame) = frame else {
+            break;
+        };
+        let Some((source, line)) = frame.filter(|(source, _)| !source.starts_with("__mlua")) else {
+            continue;
+        };
+        if let Some(own) = source.strip_prefix(OWN) {
+            // What a module does with a body is the module's.
+            body |= own != FLAT && own != TOYS && place.module.is_none();
+        } else if Some(&source) == running.as_ref() {
+            place.line = line;
+            break;
+        } else if place.module.is_none() {
+            place.module = Some((source, line));
+        }
+    }
+    (place, body)
+}
+
+/// What the error that stopped file `file` says, its place first: the file's own innermost line, then
+/// that of a module's function called there, as [`at_line`] has it.
+fn said_in(error: &mlua::Error, file: &str) -> String {
+    let text = said(error);
+    let mlua::Error::RuntimeError(traced) = bare(error) else {
+        return text;
+    };
+    let Some((_, trace)) = traced.split_once("\nstack traceback") else {
+        return text;
+    };
+    // A trace's line is `SOURCE:LINE`, then maybe the function's name.
+    let mut calls = trace.lines().filter_map(|call| {
+        let (source, rest) = call.trim().split_once(':')?;
+        let digits = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        (digits > 0).then(|| (source, &rest[..digits]))
+    });
+    let Some((_, line)) = calls.find(|&(source, _)| source == file) else {
+        return text;
+    };
+    // Luau starts it with the place that failed.
+    let own = text.starts_with(&format!("{file}:"));
+    let why = text.split_once(": ").filter(|(at, _)| !at.contains(' '));
+    match why {
+        Some((at, why)) if !own && at.starts_with("gg:") => format!("{file}:{line}: {why}"),
+        Some((at, why)) if !own && at.contains(':') => format!("{file}:{line}: {why} (in {at})"),
+        _ => text,
+    }
+}
+
+/// `error` without what mlua wrapped it in.
+fn bare(error: &mlua::Error) -> &mlua::Error {
     let mut error = error;
     while let mlua::Error::CallbackError { cause, .. } = error {
         error = cause;
     }
+    error
+}
+
+/// What an error says, without Rust's and Luau's own traces.
+fn said(error: &mlua::Error) -> String {
+    let error = bare(error);
     let text = match error {
         mlua::Error::RuntimeError(text) => text.clone(),
         mlua::Error::SyntaxError { message, .. } => message.clone(),
@@ -408,16 +561,18 @@ fn said(error: &mlua::Error) -> String {
     first.trim().to_owned()
 }
 
-/// The number of the line that called the function running, with its file's. A shape that a body
-/// made has [`GIVEN`] too.
+/// The number of the place where the function running was called, for [`Ran::place`]. A shape that a
+/// body made has [`GIVEN`] too.
 fn line(lua: &Lua) -> u32 {
-    let (source, line, own) = asked(lua).unwrap_or_default();
-    let room = lua.app_data_ref::<Room>().expect("set by `run`");
-    // A module's function runs after its file did.
-    let file = room.files.iter().position(|file| name_of(file) == source);
-    let file = file.or(room.running.last().copied()).unwrap_or(0) as u32;
-    let line = file << LINES | (line as u32).min((1 << LINES) - 1);
-    if own { line | GIVEN } else { line }
+    let (place, body) = asked(lua);
+    let mut room = lua.app_data_mut::<Room>().expect("set by `run`");
+    // A line makes its shapes one after another.
+    let known = room.places.iter().rposition(|known| *known == place);
+    let line = known.unwrap_or_else(|| {
+        room.places.push(place);
+        room.places.len() - 1
+    }) as u32;
+    if body { line | GIVEN } else { line }
 }
 
 /// What a function was given, taken one at a time.
@@ -494,6 +649,13 @@ impl<'a> Args<'a> {
         self.told(what, color)
     }
 
+    /// A list of one color or more.
+    fn colors(&mut self, what: &str) -> Told<Vec<Vec3>> {
+        let value = self.take();
+        let colors = points(&value, 1, |value| color(self.lua, value));
+        self.told(what, colors)
+    }
+
     fn axis_or(&mut self, other: Axis) -> Told<Axis> {
         match self.take() {
             Lua_::Nil => Ok(other),
@@ -544,7 +706,23 @@ impl<'a> Args<'a> {
 
     /// Noise of `scale` with a table's other settings.
     fn noise(&mut self, scale: f32) -> Told<Noise> {
-        let options = self.options(&["seed", "octaves", "period", "drawn", "axis"])?;
+        let options = self.options(&NOISE[..NOISE.len() - 1])?;
+        self.noise_of(scale, &options)
+    }
+
+    /// Such noise, and how rough its paint is if the table says.
+    fn rough_noise(&mut self, scale: f32) -> Told<(Noise, Option<f32>)> {
+        let options = self.options(NOISE)?;
+        Ok((self.noise_of(scale, &options)?, options.number("rough")?))
+    }
+
+    /// `color`, with how rough it is from a last table.
+    fn coat(&mut self, color: Vec3) -> Told<Coat> {
+        let rough = self.options(&["rough"])?.number("rough")?;
+        Ok(coat(color, rough))
+    }
+
+    fn noise_of(&self, scale: f32, options: &Options<'_>) -> Told<Noise> {
         let drawn = options.number("drawn")?.map(|times| {
             let axis = options.get("axis", axis)?;
             if times <= 0.0 {
@@ -558,6 +736,17 @@ impl<'a> Args<'a> {
             octaves: options.get("octaves", count)?.unwrap_or(3).clamp(1, 8),
             period: options.get("period", length)?,
             drawn: drawn.transpose()?,
+            grain: options
+                .get("kind", |value| match value {
+                    Lua_::String(name) if name.as_bytes() == b"smooth" => Ok(Grain::Smooth),
+                    Lua_::String(name) if name.as_bytes() == b"ridged" => Ok(Grain::Ridged),
+                    Lua_::String(name) if name.as_bytes() == b"cells" => Ok(Grain::Cells),
+                    other => {
+                        let names = "\"smooth\", \"ridged\" or \"cells\"";
+                        Err(format!("is {names}, not {}", kind(other)))
+                    }
+                })?
+                .unwrap_or_default(),
         })
     }
 
@@ -572,6 +761,16 @@ impl<'a> Args<'a> {
             )),
         }
     }
+}
+
+/// What noise's table takes, and last, what only its paint does.
+const NOISE: &[&str] = &[
+    "seed", "octaves", "period", "drawn", "axis", "kind", "rough",
+];
+
+fn coat(color: Vec3, rough: Option<f32>) -> Coat {
+    let rough = rough.map(|rough| rough.clamp(0.0, 1.0));
+    Coat { color, rough }
 }
 
 /// A table of named settings.
@@ -805,7 +1004,7 @@ const MAKERS: &[(&str, Make<Shape>)] = &[
         let (at, size) = (args.point("place")?, args.point("size")?);
         over(args, "size", size)?;
         let rounded = args.number_or("rounding", eased(size))?;
-        Ok(Shape::block(at, size, rounded, line(args.lua)))
+        faceted(args, at, size, rounded)
     }),
     ("capsule", |args| {
         let (a, b) = (args.point("start")?, args.point("end")?);
@@ -823,6 +1022,21 @@ const MAKERS: &[(&str, Make<Shape>)] = &[
         let end = args.number_or("end's radius", radius)?.max(0.0);
         let rounded = args.number_or("rounding", eased(Vec3::splat(radius.max(end))))?;
         let radii = Vec2::new(radius, end);
+        let options = args.options(SIDED)?;
+        if let Some(sides) = sides(&options)? {
+            let tall = Vec2::new(0.0, (b - a).length());
+            let across = Vec2::new(radius, 0.0);
+            let outline = vec![Vec2::ZERO, across, tall + Vec2::new(end, 0.0), tall];
+            let shading = shading(&options)?.unwrap_or_default();
+            return Ok(Shape::sided(
+                a,
+                b - a,
+                outline,
+                sides,
+                shading,
+                line(args.lua),
+            ));
+        }
         Ok(Shape::cylinder(a, b, radii, rounded, line(args.lua)))
     }),
     ("tube", |args| {
@@ -852,7 +1066,7 @@ const MAKERS: &[(&str, Make<Shape>)] = &[
         let at = args.point("place")?;
         let value = args.take();
         let outline = args.told("outline", points(&value, 3, flat))?;
-        let options = args.options(&["rounded", "smooth"])?;
+        let options = args.options(&["rounded", "smooth", "sides", "turn", "shading"])?;
         let outline = match options.is("smooth")?.unwrap_or(false) {
             true => outline_curve(&outline),
             false => outline,
@@ -862,6 +1076,18 @@ const MAKERS: &[(&str, Make<Shape>)] = &[
         }
         let outline = outline.into_iter().map(|p| Vec2::new(p.x.max(0.0), p.y));
         let rounded = options.number("rounded")?.unwrap_or(0.0).max(0.0);
+        if let Some(sides) = sides(&options)? {
+            let shading = shading(&options)?.unwrap_or_default();
+            let outline = outline.collect();
+            return Ok(Shape::sided(
+                at,
+                Vec3::Z,
+                outline,
+                sides,
+                shading,
+                line(args.lua),
+            ));
+        }
         Ok(Shape::lathe(at, outline.collect(), rounded, line(args.lua)))
     }),
     ("slab", |args| {
@@ -869,12 +1095,12 @@ const MAKERS: &[(&str, Make<Shape>)] = &[
         let value = args.take();
         let outline = args.told("outline", points(&value, 3, flat))?;
         let thick = args.length("thickness")?;
-        let options = args.options(&["axis", "bevel", "rounded", "smooth"])?;
+        let options = args.options(&["axis", "bevel", "rounded", "smooth", "shading"])?;
         let outline = match options.is("smooth")?.unwrap_or(false) {
             true => outline_curve(&outline),
             false => outline,
         };
-        Ok(Shape::slab(
+        let slab = Shape::slab(
             at,
             outline,
             thick,
@@ -882,7 +1108,11 @@ const MAKERS: &[(&str, Make<Shape>)] = &[
             options.number("rounded")?.unwrap_or(0.0),
             options.get("axis", axis)?.unwrap_or(Axis::Y),
             line(args.lua),
-        ))
+        );
+        Ok(match shading(&options)? {
+            Some(by) => slab.shaded(by),
+            None => slab,
+        })
     }),
     ("apart", |args| {
         let value = args.take();
@@ -909,6 +1139,63 @@ const MAKERS: &[(&str, Make<Shape>)] = &[
         Ok(lot(args)?.top(deep, ragged, line(args.lua)))
     }),
 ];
+
+/// What's said of a turned thing's flat sides.
+const SIDED: &[&str] = &["sides", "turn", "shading"];
+
+/// How many flat sides `options` ask for, and how far round they're turned.
+fn sides(options: &Options<'_>) -> Told<Option<[f32; 2]>> {
+    let turn = options.number("turn")?.unwrap_or(0.0);
+    let sides = options.get("sides", |value| {
+        let sides = count(value)?;
+        if !(3..=MOST_SIDES).contains(&sides) {
+            return Err(format!("is 3 to {MOST_SIDES}, not {sides}"));
+        }
+        Ok(sides as f32)
+    })?;
+    Ok(sides.map(|sides| [sides, turn]))
+}
+
+/// How `options` say light runs over edges.
+fn shading(options: &Options<'_>) -> Told<Option<Shading>> {
+    options.get("shading", |value| {
+        let Lua_::String(said) = value else {
+            return Err(format!("is \"smooth\" or \"flat\", not {}", kind(value)));
+        };
+        match &*said.to_string_lossy() {
+            "smooth" => Ok(Shading::Smooth),
+            "flat" => Ok(Shading::Flat),
+            other => Err(format!("is \"smooth\" or \"flat\", not \"{other}\"")),
+        }
+    })
+}
+
+/// A box whose edges are rounded, or cut in facets where its options say so.
+fn faceted(args: &mut Args<'_>, at: Vec3, size: Vec3, rounded: f32) -> Told<Shape> {
+    let options = args.options(&["facets", "chamfer", "shading"])?;
+    let line = line(args.lua);
+    let facets = options.get("facets", |value| {
+        let facets = count(value)?;
+        if !(1..=MOST_FACETS).contains(&facets) {
+            return Err(format!("is 1 to {MOST_FACETS}, not {facets}"));
+        }
+        Ok(facets)
+    })?;
+    let chamfer = options.number("chamfer")?;
+    let (by, facets) = match (chamfer, facets) {
+        (None, None) => return Ok(Shape::block(at, size, rounded, line)),
+        (Some(_), Some(_)) => {
+            return Err("box takes facets or a chamfer, which is one facet, not both".to_owned());
+        }
+        (Some(chamfer), None) => (chamfer, 1),
+        (None, Some(facets)) => (rounded, facets),
+    };
+    if by <= 0.0 {
+        return Ok(Shape::block(at, size, 0.0, line));
+    }
+    let shading = shading(&options)?.unwrap_or_default();
+    Ok(Shape::faceted(at, size, by, facets, shading, line))
+}
 
 /// The ground of the piece being made.
 fn lot(args: &Args<'_>) -> Told<Lot> {
@@ -937,25 +1224,51 @@ const PATTERNS: &[(&str, Make<Pattern>)] = &[
         let size = args.point("size")?;
         over(args, "size", size)?;
         let gap = args.length("gap")?;
-        let seed = args.number_or("seed", 0.0)?.max(0.0) as u32;
+        let (seed, jitter) = laid(args)?;
         let up = match args.take() {
             Lua_::Nil => None,
             value => Some(args.told("axis", axis(&value))?),
         };
-        Ok(Pattern::new(Pieces::Blocks { size, up }, gap, seed))
+        Ok(uneven(
+            Pattern::new(Pieces::Blocks { size, up }, gap, seed),
+            jitter,
+        ))
     }),
     ("cells", |args| {
         let (size, gap) = (args.length("size")?, args.length("gap")?);
-        let seed = args.number_or("seed", 0.0)?.max(0.0) as u32;
-        Ok(Pattern::new(Pieces::Cells(size), gap, seed))
+        let (seed, jitter) = laid(args)?;
+        Ok(uneven(Pattern::new(Pieces::Cells(size), gap, seed), jitter))
     }),
     ("bands", |args| {
         let (width, gap) = (args.length("width")?, args.length("gap")?);
         let axis = args.axis_or(Axis::Z)?;
-        let seed = args.number_or("seed", 0.0)?.max(0.0) as u32;
-        Ok(Pattern::new(Pieces::Bands(axis, width), gap, seed))
+        let (seed, jitter) = laid(args)?;
+        Ok(uneven(
+            Pattern::new(Pieces::Bands(axis, width), gap, seed),
+            jitter,
+        ))
     }),
 ];
+
+/// A pattern's seed, or a table with it and how uneven its pieces are.
+fn laid(args: &mut Args<'_>) -> Told<(u32, Option<f32>)> {
+    match args.values.as_slice().first() {
+        Some(Lua_::Table(_)) => {
+            let options = args.options(&["seed", "jitter"])?;
+            let jitter = options
+                .number("jitter")?
+                .map(|jitter| jitter.clamp(0.0, 1.0));
+            Ok((options.get("seed", count)?.unwrap_or(0), jitter))
+        }
+        _ => Ok((args.number_or("seed", 0.0)?.max(0.0) as u32, None)),
+    }
+}
+
+fn uneven(pattern: Pattern, jitter: Option<f32>) -> Pattern {
+    let mut pattern = pattern;
+    pattern.jitter = jitter.unwrap_or(pattern.jitter);
+    pattern
+}
 
 type Change = fn(&Shape, &mut Args<'_>) -> Told<Shape>;
 
@@ -1041,6 +1354,11 @@ const METHODS: &[(&str, Change)] = &[
         let scale = args.length_or("scale", 6.0)?;
         Ok(shape.bumpy(args.noise(scale)?, amount))
     }),
+    ("warped", |shape, args| {
+        let amount = args.number_or("amount", 0.01)?;
+        let scale = args.length_or("scale", 6.0)?;
+        Ok(shape.warped(args.noise(scale)?, amount))
+    }),
     ("carved", |shape, args| {
         let pattern = args.pattern()?;
         Ok(shape.carved(pattern, args.length("depth")?))
@@ -1054,9 +1372,27 @@ const METHODS: &[(&str, Change)] = &[
         let color = args.color("color")?;
         Ok(shape.fade(args.axis_or(Axis::Z)?, start, end, color))
     }),
+    ("ramp", |shape, args| {
+        let colors = [args.color("foot")?, args.color("head")?];
+        let value = args.take();
+        let ends = match value {
+            Lua_::Nil => None,
+            value => Some(args.told("ends", numbers(&value, 2, 2))?),
+        };
+        let axis = args.axis_or(Axis::Z)?;
+        let (low, high) = shape.extent();
+        let ends = ends.map_or([low, high].map(|at| at.to_array()[axis as usize]), |ends| {
+            [ends[0], ends[1]]
+        });
+        if ends[0] == ends[1] {
+            return Err("ramp's ends are one place".to_owned());
+        }
+        Ok(shape.ramp(axis, ends, colors))
+    }),
     ("spot", |shape, args| {
         let (other, color) = (args.shape("place")?, args.color("color")?);
-        Ok(shape.spot(&other, color, args.number_or("softness", 0.01)?))
+        let soft = args.number_or("softness", 0.01)?;
+        Ok(shape.spot(&other, args.coat(color)?, soft))
     }),
     ("facing", |shape, args| {
         let (way, color) = (args.point("way")?, args.color("color")?);
@@ -1064,27 +1400,41 @@ const METHODS: &[(&str, Change)] = &[
         if start == end {
             return Err("facing's start and end are one".to_owned());
         }
-        Ok(shape.facing(way, color, start, end))
+        Ok(shape.facing(way, args.coat(color)?, start, end))
     }),
     ("mottled", |shape, args| {
         let amount = args.number_or("amount", 0.12)?;
         let scale = args.length_or("scale", 6.0)?;
-        Ok(shape.mottled(args.noise(scale)?, amount))
+        let (noise, rough) = args.rough_noise(scale)?;
+        Ok(shape.mottled_rough(noise, amount, rough.unwrap_or(0.0)))
     }),
     ("patched", |shape, args| {
         let color = args.color("color")?;
         let cover = args.number_or("cover", 0.5)?;
         let scale = args.length_or("scale", 3.0)?;
         let soft = args.number_or("softness", 0.2)?;
-        Ok(shape.patched(args.noise(scale)?, color, cover, soft))
+        let (noise, rough) = args.rough_noise(scale)?;
+        Ok(shape.patched(noise, coat(color, rough), cover, soft))
     }),
     ("lined", |shape, args| {
         let pattern = args.pattern()?;
-        Ok(shape.lined(pattern, args.color("color")?))
+        let color = args.color("color")?;
+        Ok(shape.lined(pattern, args.coat(color)?))
     }),
     ("varied", |shape, args| {
         let pattern = args.pattern()?;
+        if let Some(Lua_::Table(_)) = args.values.as_slice().first() {
+            return Ok(shape.colored(pattern, args.colors("colors")?));
+        }
         Ok(shape.varied(pattern, args.number_or("amount", 0.15)?))
+    }),
+    ("settled", |shape, args| {
+        let (color, reach, strength) = settled(args)?;
+        Ok(shape.settled(color, reach, strength))
+    }),
+    ("worn", |shape, args| {
+        let (color, reach, strength) = settled(args)?;
+        Ok(shape.worn(color, reach, strength))
     }),
     ("hazed", |shape, args| {
         let color = args.color("color")?;
@@ -1117,7 +1467,9 @@ const METHODS: &[(&str, Change)] = &[
         Ok(shape.bone(names, args.number_or("softness", 0.12)?))
     }),
     ("strewn", |shape, args| {
-        let options = args.options(&["count", "at", "on", "vary", "turned", "inset", "seed"])?;
+        let options = args.options(&[
+            "count", "at", "apart", "onto", "colors", "on", "vary", "turned", "inset", "seed",
+        ])?;
         let lot = lot(args)?;
         let seed = options.get("seed", count)?.unwrap_or(0);
         let places = options.get("at", |value| points(value, 1, flat))?;
@@ -1129,9 +1481,25 @@ const METHODS: &[(&str, Change)] = &[
             (None, count) => {
                 let count = count.unwrap_or(4);
                 few(args, count)?;
-                Strewn::by_chance(count, seed)
+                match options.get("apart", length)? {
+                    Some(apart) => Strewn::apart(count, apart, seed),
+                    None => Strewn::by_chance(count, seed),
+                }
             }
         };
+        let onto = options.get("onto", self::shape)?;
+        if onto.is_some() && lot.upright {
+            return Err("strewn's onto is for ground that lies, not a ledge or a wall".to_owned());
+        }
+        let colors = options.get("colors", |value| {
+            points(value, 1, |value| color(args.lua, value))
+        })?;
+        if colors.is_some() && shape.is_own_paint() {
+            return Err(
+                "strewn's colors are what each copy is under its other paint, so leave out its `:paint`"
+                    .to_owned(),
+            );
+        }
         let on = options.get("on", |value| {
             let name = match value {
                 Lua_::String(name) => name.to_string_lossy(),
@@ -1154,6 +1522,8 @@ const METHODS: &[(&str, Change)] = &[
             vary: options.number("vary")?.unwrap_or(0.25).clamp(0.0, 0.9),
             turned: options.is("turned")?.unwrap_or(true),
             inset: options.number("inset")?,
+            onto,
+            colors: colors.unwrap_or_default(),
             seed,
         };
         Ok(lot.strewn(shape, &how))
@@ -1175,6 +1545,14 @@ const METHODS: &[(&str, Change)] = &[
         Ok(toward(shape, sides))
     }),
 ];
+
+/// The paint of what's hollow or worn, how far it looks, and how strongly it takes.
+fn settled(args: &mut Args<'_>) -> Told<(Coat, f32, f32)> {
+    let (color, reach) = (args.color("color")?, args.length("reach")?);
+    let options = args.options(&["strength", "rough"])?;
+    let strength = options.get("strength", length)?.unwrap_or(1.0);
+    Ok((coat(color, options.number("rough")?), reach, strength))
+}
 
 /// `shape` cut level at `height`, what's `below` it kept or what's above.
 fn level(shape: &Shape, height: f32, reach: f32, below: bool, line: u32) -> Shape {
@@ -1223,10 +1601,7 @@ const SETS: &[(&str, Gather)] = &[
             made(lua, &make.call::<Lua_>(joins)?)
         });
         let pieces = pieces.collect::<mlua::Result<_>>()?;
-        told(
-            lua,
-            args.done(Several(Set::new(Joining::Sides, None, pieces))),
-        )
+        told(lua, gathered(args, Joining::Sides, None, pieces))
     }),
     ("several", |lua, name, values| {
         let mut args = Args::new(lua, name, values);
@@ -1251,10 +1626,7 @@ const SETS: &[(&str, Gather)] = &[
             return told(lua, Err(why));
         }
         pieces.resize_with(count as usize, || None);
-        told(
-            lua,
-            args.done(Several(Set::new(Joining::Apart, None, pieces))),
-        )
+        told(lua, gathered(args, Joining::Apart, None, pieces))
     }),
 ];
 
@@ -1306,12 +1678,21 @@ fn grounds(
     };
     let known: &[&str] = match (whole, upright) {
         (false, true) => &["depth", "rounded", "soft", "edge", "waves", "seed"],
-        (false, false) => &["height", "rounded", "soft", "edge", "waves", "seed"],
+        (false, false) => &[
+            "height",
+            "rounded",
+            "soft",
+            "edge",
+            "waves",
+            "seed",
+            "per_pixel",
+        ],
         (true, true) => &["depth", "count"],
-        (true, false) => &["height", "count"],
+        (true, false) => &["height", "count", "per_pixel"],
     };
-    let read = |args: &mut Args<'_>| -> Told<(Lot, u32)> {
+    let read = |args: &mut Args<'_>| -> Told<(Lot, u32, bool)> {
         let options = args.options(known)?;
+        let per_pixel = options.is("per_pixel")?.unwrap_or(false);
         let many = match whole {
             true => options.get("count", count)?.unwrap_or(1),
             false => 1,
@@ -1333,9 +1714,9 @@ fn grounds(
             seed: options.get("seed", count)?.unwrap_or(usual.seed),
             ..usual
         };
-        Ok((lot, many))
+        Ok((lot, many, per_pixel))
     };
-    let (lot, many) = told(lua, read(&mut args))?;
+    let (lot, many, per_pixel) = told(lua, read(&mut args))?;
     let make = told(lua, function(&mut args))?;
     let own = line(lua);
     let mut pieces = Vec::new();
@@ -1359,10 +1740,37 @@ fn grounds(
         lua.app_data_mut::<Room>().expect("set by `run`").lot = None;
         pieces.push(made(lua, &value?)?);
     }
-    told(
-        lua,
-        args.done(Several(Set::new(joining, Some(lot), pieces))),
-    )
+    let mut several = told(lua, gathered(args, joining, Some(lot), pieces))?;
+    several.0.per_pixel = per_pixel;
+    Ok(several)
+}
+
+/// The set of `pieces`, whose names are each its own, once `args` has nothing more.
+fn gathered(
+    args: Args<'_>,
+    joining: Joining,
+    ground: Option<Lot>,
+    pieces: Vec<Option<Model>>,
+) -> Told<Several> {
+    let mut names = BTreeSet::new();
+    for name in pieces
+        .iter()
+        .flatten()
+        .filter_map(|piece| piece.name.as_ref())
+    {
+        // A sheet has it after its file's name, where a piece without one has its number.
+        let plain = name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && (name.chars()).all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !plain {
+            return Err(format!(
+                "a piece's name is a letter, then letters, digits and `_`, not \"{name}\""
+            ));
+        }
+        if !names.insert(name) {
+            return Err(format!("two pieces are named \"{name}\""));
+        }
+    }
+    args.done(Several(Set::new(joining, ground, pieces)))
 }
 
 /// A set's piece that a file made as `value`, still, or `None` for nothing.
@@ -1441,7 +1849,7 @@ impl UserData for Form {
             });
         }
         methods.add_method("bounds", |lua, this, ()| {
-            let (low, high) = this.0.bounds();
+            let (low, high) = this.0.extent();
             let table = |at: Vec3| lua.create_sequence_from(at.to_array());
             Ok((table(low)?, table(high)?))
         });
@@ -1495,12 +1903,31 @@ impl UserData for Piece {
     }
 }
 
-impl UserData for Lay {}
+impl UserData for Lay {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("warped", |lua, this, values: Variadic<Lua_>| {
+            let mut args = Args::new(lua, "warped", values);
+            let read = |args: &mut Args<'_>| {
+                let amount = args.number_or("amount", 0.01)?;
+                let scale = args.length_or("scale", 6.0)?;
+                Ok::<_, String>((args.noise(scale)?, amount))
+            };
+            let warp = Some(told(lua, read(&mut args))?);
+            if this.0.warp.is_some() {
+                let why = "a pattern is warped once: give its noise more octaves";
+                return told(lua, Err(why.to_owned()));
+            }
+            let mut pattern = this.0;
+            pattern.warp = warp;
+            told(lua, args.done(Self(pattern)))
+        });
+    }
+}
 
 impl UserData for Several {}
 
 /// The model that a file's `value` is: a shape, a part, a list of them, or a table of `parts`,
-/// `step`, `body`, `bones` and `clips`.
+/// `step`, `body`, `bones` and `clips`, with a `name` for a set's piece.
 fn model(lua: &Lua, value: &Lua_) -> Told<Model> {
     let returned = "a model file returns a shape, a list of them, or a table with `parts`";
     let table = match value {
@@ -1555,7 +1982,11 @@ fn model(lua: &Lua, value: &Lua_) -> Told<Model> {
         called: "the model".to_owned(),
         table: Some(table.clone()),
     };
-    options.only(&["parts", "step", "body", "bones", "clips"])?;
+    options.only(&["name", "parts", "step", "body", "bones", "clips"])?;
+    let name = options.get("name", |value| match value {
+        Lua_::String(name) => Ok(name.to_string_lossy()),
+        other => Err(format!("is a piece's name in quotes, not {}", kind(other))),
+    })?;
     let tables = |value: &Lua_| match value {
         Lua_::Table(table) => Ok(table.clone()),
         other => Err(format!("are a table, not {}", kind(other))),
@@ -1639,6 +2070,7 @@ fn model(lua: &Lua, value: &Lua_) -> Told<Model> {
         }
     }
     Ok(Model {
+        name,
         parts: parts.ok_or(returned)?,
         step: options.get("step", length)?,
         rig: Rig {
@@ -1852,10 +2284,14 @@ mod tests {
     use super::*;
 
     fn ran(text: &str) -> Result<Ran, String> {
-        let modules = |path: &Path| match path.to_str() {
-            Some("art/kit.luau") => Ok("return { red = '#c83232', knob = function(at)\n\
-                                        return gg.sphere(at, 0.1) end }"
+        // By `/`, as Windows joins them by a backslash.
+        let slashed = |path: &Path| path.to_string_lossy().replace('\\', "/");
+        let modules = move |path: &Path| match slashed(path).as_str() {
+            "art/kit.luau" => Ok("return { red = '#c83232', knob = function(at)\n\
+                                  return gg.sphere(at, 0.1) end,\n\
+                                  twice = function(at) return at[1] * 2 end }"
                 .to_owned()),
+            "art/broken.luau" => Ok("local at = nil\nreturn at.x".to_owned()),
             _ => Err(io::Error::from(io::ErrorKind::NotFound)),
         };
         let mut given = Given::default();
@@ -1914,6 +2350,34 @@ mod tests {
         );
     }
 
+    /// `bounds` tells what's left of a shape cut level, and a ramp runs over that.
+    #[test]
+    fn low_poly_shapes_and_ramps_read_as_written() {
+        let ran = ran(
+            "local half = gg.box({0, 0, 0}, {1, 1, 1}, 0.1, {facets = 2}):above(0.2)\n\
+             local low, high = half:bounds()\n\
+             assert(math.abs(low[3] - 0.2) < 1e-4 and math.abs(high[3] - 0.5) < 1e-4)\n\
+             local post = gg.cylinder({0, 0, 1}, {0, 0, 2}, 0.3, 0.2, 0, {sides = 6, shading = 'flat'})\n\
+             local chip = gg.box({0, 0, 3}, {1, 1, 1}, 0, {chamfer = 0.1})\n\
+             return half:ramp('#000000', '#ffffff') + post + chip",
+        );
+        let built = model_of(ran).build(Fineness::Usual).expect("a model");
+        assert!(built.meshes.iter().all(|mesh| mesh.exact));
+        let ends = built
+            .meshes
+            .iter()
+            .flat_map(|mesh| mesh.positions.iter().zip(&mesh.colors));
+        for (at, color) in ends.filter(|(at, _)| at.z < 0.6) {
+            let share = (at.z - 0.2) / 0.3;
+            assert!((color.x - share).abs() < 0.01, "{at} is {color}");
+        }
+        assert!(wrong("return gg.box({0, 0, 0}, {1, 1, 1}, 0.1, {facets = 9})").contains("1 to 4"));
+        assert!(
+            wrong("return gg.cylinder({0, 0, 0}, {0, 0, 1}, 1, 1, 0, {sides = 2})")
+                .contains("3 to")
+        );
+    }
+
     /// An artist mends a file by its errors, so each says where it is and what would do.
     #[test]
     fn mistakes_say_their_line_and_what_would_do() {
@@ -1961,6 +2425,31 @@ mod tests {
                 "hero.model:1: can't read art/gone.luau",
             ),
             ("while true do end", "hero.model:1: the file runs too long"),
+            // A module's function is told of where it was called, and one that never loads where it's wrong.
+            (
+                "local kit = require('./kit')\nreturn kit.knob({0, 0})",
+                "hero.model:2: sphere's place is {x, y, z}, not 2 numbers (in kit.luau:2)",
+            ),
+            (
+                "local kit = require('./kit')\nreturn kit.twice({})",
+                "hero.model:2: attempt to perform arithmetic (mul) on nil and number (in kit.luau:3)",
+            ),
+            (
+                "return require('./broken')",
+                "broken.luau:2: attempt to index nil",
+            ),
+            (
+                "return { name = 'knob', parts = gg.sphere({0, 0, 0}, 1) }",
+                "hero.model: a model takes its file's name",
+            ),
+            (
+                "local a = { name = 'a', parts = gg.sphere({0, 0, 0}, 1) }\nreturn gg.several({a, a})",
+                "hero.model:2: two pieces are named \"a\"",
+            ),
+            (
+                "return gg.several({{ name = '7', parts = gg.sphere({0, 0, 0}, 1) }})",
+                "hero.model:1: a piece's name is a letter, then",
+            ),
         ];
         for (text, says) in cases {
             let why = wrong(text);
@@ -1969,6 +2458,48 @@ mod tests {
     }
 
     /// A file may make pieces that join, each by a function that's told what it joins.
+    #[test]
+    fn a_floors_paint_and_patterns_read_as_written() {
+        let floor = |body: &str| {
+            format!("return gg.floor({{ height = 0.03 }}, function(ground)\n{body}\nend)")
+        };
+        let good = floor(
+            "local laid = gg.blocks({ 0.25, 0.125, 1 }, 0.02, { seed = 2, jitter = 0.1 }):warped(0.002, 30)
+            local stone = ground:carved(laid, 0.01):varied(laid, { '#808080', '#909090' })
+                :mottled(0.2, 90, { rough = 0.1 }):patched('#404040', 0.3, 20, 0.5, { rough = 0.9, kind = 'cells' })
+                :bumpy(-0.002, 8, { kind = 'ridged' }):lined(laid, '#202020', { rough = 1 })
+                :worn('#ffffff', 0.004):settled('#000000', 0.006, { strength = 2, rough = 0.9 })
+            local pebble = gg.sphere({ 0, 0, 0 }, 0.01):warped(0.002, 60)
+            return stone + pebble:strewn{ count = 40, apart = 0.05, onto = stone, colors = { '#aa0000', '#00aa00' } }",
+        );
+        assert!(matches!(ran(&good).map(|ran| ran.made), Ok(Made::Set(_))));
+        for (body, says) in [
+            (
+                "return ground:bumpy(0.01, 6, { kind = 'spiky' })",
+                "\"ridged\" or \"cells\"",
+            ),
+            (
+                "return ground:bumpy(0.01, 6, { rough = 1 })",
+                "bumpy has no `rough`",
+            ),
+            (
+                "return ground:settled('#000000')",
+                "settled's reach is a number",
+            ),
+            (
+                "return ground + gg.sphere({ 0, 0, 0 }, 0.1):paint('#ffffff'):strewn{ colors = { '#000000' } }",
+                "leave out its `:paint`",
+            ),
+            (
+                "return ground:carved(gg.cells(0.1, 0.01):warped(0.01):warped(0.01), 0.01)",
+                "warped once",
+            ),
+        ] {
+            let said = wrong(&floor(body));
+            assert!(said.contains(says), "{said}");
+        }
+    }
+
     #[test]
     fn a_file_makes_sets() {
         let set = |text: &str| match ran(text).map(|ran| ran.made) {
@@ -2016,14 +2547,18 @@ mod tests {
         );
         let walls = set("return gg.wall(function(ground) return ground end)");
         assert_eq!((walls.joining, shown(&walls)), (Joining::Wall, vec![0]));
-        let odd = set("return gg.floor(function(ground)
+        let odd = ran("return gg.floor(function(ground)
             return ground:paint('leaf'):fade(-0.5, 0.5, '#ff0000', 'x')
         end)");
-        let built = odd.build(Fineness::Step(0.05)).expect("built");
+        let odd = odd.expect("a file");
+        let Made::Set(floor) = &odd.made else {
+            panic!("a set");
+        };
+        let built = floor.build(Fineness::Step(0.05)).expect("built");
         let kinds: Vec<_> = built
             .findings
             .iter()
-            .map(|found| (found.kind, found.line))
+            .map(|found| (found.kind, odd.place(found.line).1))
             .collect();
         assert_eq!(kinds, [("seam", 1)]);
 
@@ -2432,6 +2967,340 @@ mod tests {
         let model = model_of(ran(text));
         let built = model.build(Fineness::Across(40.0)).expect("a model");
         assert_eq!(built.findings, []);
+    }
+
+    /// The styles' modules dress a person and build a beast and a prop, whose colors have names, and
+    /// a mistake is told at its artist's line.
+    #[test]
+    fn styles_make_people_beasts_and_toys() {
+        let person = model_of(ran("local P = gg.people\n\
+             local p = P.person{ height = 1.5, skin = 'tan', step = 0.06 }\n\
+             p:hair('swept', 'straw'):hat('miner', 'gold'):trousers('navy'):boots('cocoa')\n\
+             p:coat('rust', { hem = 0.3 }):hands():scarf('red', 'crimson'):tool('pick', 'dig')\n\
+             p:hold('l', function() return { gg.toys.box({0, 0, 0}, {0.1, 0.1, 0.1}) } end)\n\
+             p:idle{ blinks = { 0.3 }, change = function(pose) P.turn(pose, 'head', 0, 0, 9) end }\n\
+             return p:model{ clips = { 'idle', 'dig' } }"));
+        let clip = |name: &str| person.clips.iter().find(|clip| clip.name == name);
+        assert!(clip("idle").expect("an idle").seconds > 2.0, "two breaths");
+        assert!(clip("dig").is_some());
+        let built = person.build(Fineness::Step(0.12)).expect("built");
+        assert!(built.bones.iter().any(|bone| &*bone.name == "scarf13"));
+        assert!(built.findings.is_empty(), "{:?}", built.findings);
+
+        let beast = model_of(ran("local B, K = gg.beasts, gg.toys\n\
+             local c = B.beast(gg.quadruped{ height = 0.6, legs = 0.8 }, 0.05)\n\
+             c:legs({ 'thigh.l', 'shin.l', 'foot.l' }, { 0.08, 0.06 }, 'marmalade', { 0.1, 0.12, 0.08 })\n\
+             c:on(K.ramp(K.soft(c:at('chest'), { 0.3, 0.5, 0.3 }), 'marmalade'), 'chest')\n\
+             c:head(0.3, c:at('head')):eyes{ y = -0.4, glow = '#ffb02e' }\n\
+             return c:model()"));
+        assert!(beast.parts.len() > 3 && beast.clips.len() > 3);
+
+        // Eyes lie on the head's own block, claws and walkers on a crawler, and wings on a flyer, shut
+        // as it stands and spread as it flies.
+        for text in [
+            "local c = B.beast(gg.crawler{ height = 0.4, claws = 1.5 })\n\
+             c:walkers('red', 'ink', 0.03):claws('red', 0.3):head(0.3, { 0, 0, 0.1 }, 'body')",
+            "local c = B.beast(gg.flyer{ height = 0.7 })\n\
+             c:wings('bark', { edge = 'sand' }):tail('bark', 0.05, 0.03, 'white'):head(0.3)",
+        ] {
+            let beast = model_of(ran(&format!(
+                "local B, K = gg.beasts, gg.toys\n{text}\n\
+                 c:face(K.ramp(B.block({{0, 0, 0.5}}, {{1, 0.8, 1}}), 'red')):eyes{{ size = 1.5 }}\n\
+                 return c:model{{ clips = {{ 'idle', 'attack' }} }}"
+            )));
+            assert!(beast.build(Fineness::Across(20.0)).is_ok(), "{text}");
+        }
+        // A person to draw has marks where its eyes go, and a wall is its patches.
+        let drawn = model_of(ran("return gg.people.drawn{ height = 1.4 }:model()"));
+        assert!(drawn.clips.iter().any(|clip| clip.name == "walk"));
+        let wall = model_of(ran(
+            "local Q = gg.diorama\nlocal wall = Q.all(Q.stones(48, 30, 3), Q.window(12, 9, 14, 12, { flowers = true }))\n\
+             return Q.all(Q.stand(wall, 0, 0, 0), Q.lay(Q.cobbles(48, 40, 1), 0, -40, 1), Q.lean(Q.shingles(48, 20, 2, 'slate'), 0, -4, 30, 45))",
+        ));
+        let built = wall.build(Fineness::Step(0.12)).expect("built");
+        assert!(built.findings.is_empty(), "{:?}", built.findings);
+
+        for (text, said) in [
+            (
+                "gg.diorama.stones(10, 10, 1, 'stoen')",
+                "no ramp \"stoen\": there is autumn,",
+            ),
+            (
+                "gg.toys.ramp(gg.sphere({0, 0, 0}, 1), 'golde')",
+                "no ramp \"golde\": there is bark,",
+            ),
+            (
+                "gg.toys.blok({0, 0, 0}, {1, 1, 1})",
+                "gg.toys has no `blok`: it has block,",
+            ),
+            (
+                "gg.people.person{}:hat('bowler', 'ink')",
+                "no hat \"bowler\": there is band,",
+            ),
+            ("gg.peoples", "a model's gg has no `peoples`: it has"),
+            (
+                "gg.people.person{ skn = 'tan' }",
+                "biped has no `skn`: it takes like,",
+            ),
+            (
+                "gg.people.person{}:hatt('rain', 'gold')",
+                "a person has no `hatt`: it has apron,",
+            ),
+            (
+                "gg.people.person{}:coat('red', { hems = 0.3 })",
+                "a coat has no \"hems\": it takes hem,",
+            ),
+            (
+                "gg.people.person{}:apron('red')",
+                "an apron goes over a coat: call `coat` before it",
+            ),
+            (
+                "gg.beasts.beast(gg.blob{}):wings('red')",
+                "`wings` go on a `gg.flyer`",
+            ),
+            (
+                "gg.beasts.beast(gg.blob{}):leg('red')",
+                "a beast has no `leg`: it has at,",
+            ),
+            (
+                "gg.toys.facets(8, {0, 0, 0}, 0.3)",
+                "head is missing: it's facets(sides, at, foot, head, tall, turn?)",
+            ),
+            (
+                "gg.toys.flat.purple",
+                "no flat color \"purple\": there is gold,",
+            ),
+        ] {
+            let why = wrong(&format!("local x = 1\nreturn {text}"));
+            assert!(why.starts_with(&format!("hero.model:2: {said}")), "{why}");
+        }
+    }
+
+    /// The files the styles' pages give to copy are models as they stand.
+    #[test]
+    fn the_styles_examples_build() {
+        for (page, count) in [
+            (
+                include_str!("../../../../.agents/skills/gg-art/styles/people.md"),
+                2,
+            ),
+            (
+                include_str!("../../../../.agents/skills/gg-art/styles/toys.md"),
+                1,
+            ),
+        ] {
+            let examples = page.split("```lua\n").skip(1);
+            let examples: Vec<&str> = examples.filter_map(|it| it.split("```").next()).collect();
+            assert_eq!(examples.len(), count);
+            for text in examples {
+                let built = model_of(ran(text)).build(Fineness::Across(40.0));
+                assert!(built.is_ok(), "{:?}: {text}", built.err());
+            }
+        }
+    }
+
+    /// `flat.parts` draw in the look `flat`'s colors, at any size of tile.
+    #[test]
+    fn flat_parts_draw_in_their_look() {
+        let palette = [
+            "wood",
+            "hollow",
+            "wood_light",
+            "post",
+            "dark",
+            "stone",
+            "earth",
+            "earth_band",
+            "earth_shade",
+            "grass",
+            "rock",
+            "rock_band",
+            "snow",
+            "snow_shade",
+        ];
+        let palette: BTreeMap<_, _> = (palette.iter())
+            .map(|name| ((*name).to_owned(), Vec3::splat(0.5)))
+            .collect();
+        for tile in [35, 70] {
+            let text = format!(
+                "local flat = gg.flat{{ tile = {tile} }}\nlocal parts, u = flat.parts, flat.tile / 70\n\
+                 local art = flat.art()\nparts.post(art, -6 * u, 66 * u)\n\
+                 parts.boards(art, parts.crate(art, 'hollow'), {{ 1, -1 }})\n\
+                 art:plain(parts.keyhole(0, 40 * u, 14 * u), 'dark')\n\
+                 parts.speckled(art, flat.disc(0, 35 * u, 9 * u), 'stone', {{ {{ 0, 35 * u, 2 * u }} }})\n\
+                 local all = {{}}\n\
+                 for _, draw in {{ parts.grass, parts.snow, parts.grass_slope }} do\n\
+                 table.insert(all, flat.piece(flat.rect(-flat.tile, 0, 2 * flat.tile, flat.tile), draw, `p{{#all}}`)) end\n\
+                 table.insert(all, {{ name = 'crate', parts = art.parts }})\n\
+                 return gg.several(all)"
+            );
+            let given = Given {
+                palette: palette.clone(),
+            };
+            let none = |_: &Path| Err(io::Error::from(io::ErrorKind::NotFound));
+            let ran = run(Path::new("art/crate.model"), &text, given, none);
+            assert!(matches!(ran.expect("draws").made, Made::Set(_)));
+        }
+    }
+
+    /// A toy's arms hang wider than a chibi's, and its idle shuts its eyes for a while, in which its lids show.
+    #[test]
+    fn a_toy_hangs_its_arms_wide_and_blinks() {
+        let idle = |given: &str| {
+            let text = format!(
+                "local b = gg.biped{{ {given} }}\n\
+                 return {{ body = b, parts = {{ b.skin, b.eyes, b.lids }} }}"
+            );
+            let model = model_of(ran(&text));
+            let built = model.build(Fineness::Across(20.0)).expect("a model");
+            let at = |name: &str| {
+                let place = built.bones.iter().position(|bone| &*bone.name == name);
+                place.expect("a bone")
+            };
+            let track = built.clips.iter().find(|clip| &*clip.name == "idle");
+            let track = track.expect("idle").clone();
+            (at("eyes"), at("lids"), at("upper.l"), track)
+        };
+        let shut = |given: &str| {
+            let (eyes, lids, arm, track) = idle(given);
+            let gone = |bone: usize| track.bones[bone].iter().filter(|at| at.2.x < 0.01).count();
+            (
+                gone(eyes),
+                track.times.len() - gone(lids),
+                track.bones[arm][0].1,
+            )
+        };
+        let (never, hidden, close) = shut("like = 'toy', blink = 0, spread = 0");
+        assert_eq!((never, hidden), (0, 0));
+        let (gone, shown, wide) = shut("like = 'toy'");
+        assert!((3..12).contains(&gone) && shown > gone, "{gone} {shown}");
+        assert!(close.angle_between(wide) > 0.35);
+    }
+
+    /// Flat art's mistakes are told in its own words, at its artist's line.
+    #[test]
+    fn flat_arts_mistakes_name_the_line_and_what_would_do() {
+        for (text, said) in [
+            (
+                "flat.rect(0, 0, 10)",
+                "rect's tall is a number over 0, not nil",
+            ),
+            (
+                "flat.rect(0, 0, -4, 10)",
+                "rect's wide is a number over 0, not -4",
+            ),
+            (
+                "flat.disc(0, 0, 4, 4)",
+                "disc takes x, z, radius, and no more",
+            ),
+            (
+                "flat.circle(0, 0, 4)",
+                "gg.flat has no `circle`: it has arch,",
+            ),
+            (
+                "flat.art():rased(1, 2)",
+                "an art has no `rased`: it has hole,",
+            ),
+            (
+                "flat.art():plain('leaf', flat.disc(0, 0, 4))",
+                "plain's shape is a shape, not string",
+            ),
+            (
+                "flat.art().plain(flat.disc(0, 0, 4), 'leaf')",
+                "plain is an art's: write art:plain(...)",
+            ),
+            (
+                "flat.art():raised(flat.disc(0, 0, 4), 'leef')",
+                "mix's first color isn't in the look's palette: it has leaf",
+            ),
+            (
+                "flat.outline{ {0, 0}, {9, 0, round = 2}, {9, 9, curve = true} }",
+                "outline's place 2 is round beside a curve",
+            ),
+            (
+                "gg.flat{ tiles = 16 }",
+                "flat has no `tiles`: it takes tile, band",
+            ),
+            (
+                "gg.flat{ band = -1 }",
+                "flat's band is pixels over 0, not -1",
+            ),
+        ] {
+            let why = wrong(&format!("local flat = gg.flat\nreturn {text}"));
+            let said = format!("hero.model:2: {said}");
+            assert!(why.starts_with(&said), "{why}\n\nnot\n\n{said}");
+        }
+    }
+
+    /// Flat art's layers lie in order at any size of tile, and one that's all covered is told by the
+    /// line that laid it.
+    #[test]
+    fn flat_art_lies_in_layers() {
+        for tile in [16, 70, 128] {
+            let text = format!(
+                "local flat = gg.flat{{ tile = {tile} }}\nlocal art = flat.art()\n\
+                 art:raised(flat.disc(0, flat.tile / 2, flat.tile / 4), 'leaf')\n\
+                 art:plain(flat.disc(0, flat.tile / 2, flat.tile / 8), '#ffffff')\n\
+                 return art:sunk(flat.disc(0, flat.tile / 2, flat.tile / 5), 'leaf')"
+            );
+            let ran = ran(&text).expect("a file");
+            let Made::Model(model) = &ran.made else {
+                panic!("a model");
+            };
+            let built = model
+                .build(Fineness::Step(1.0 / tile as f32))
+                .expect("built");
+            let told = built.findings.iter();
+            let told: Vec<_> = told
+                .map(|found| (found.kind, ran.place(found.line).1))
+                .collect();
+            assert_eq!(told, [("hidden", 4)], "{tile}");
+            let fronts = built.meshes.iter().map(|mesh| {
+                let depths = mesh.positions.iter().map(|at| at.y);
+                depths.fold(f32::INFINITY, f32::min)
+            });
+            let fronts: Vec<f32> = fronts.collect();
+            assert_eq!(fronts.len(), 5);
+            assert!(
+                fronts.windows(2).all(|pair| pair[1] < pair[0]),
+                "{fronts:?}"
+            );
+        }
+    }
+
+    /// Flat art is as wide as it's drawn, as a backdrop is.
+    #[test]
+    fn flat_art_is_not_cut_at_its_sides() {
+        let text = "local flat = gg.flat{ tile = 4 }\n\
+                    return flat.art():plain(flat.rect(-80, 0, 160, 8), 'leaf')";
+        let built = model_of(ran(text))
+            .build(Fineness::Step(0.25))
+            .expect("built");
+        let across = built.meshes.iter().flat_map(|mesh| &mesh.positions);
+        let [low, high] = across.fold([0.0_f32; 2], |[low, high], at| {
+            [low.min(at.x), high.max(at.x)]
+        });
+        assert!(low < -19.9 && high > 19.9, "{low} {high}");
+    }
+
+    /// Slopes that aren't 45° are asked for, and come after the pieces that are always there.
+    #[test]
+    fn flat_extras_have_more_slopes_when_asked() {
+        let names = |given: &str| {
+            let text = format!(
+                "return gg.flat.extras(function(art, ground) art:plain(ground, 'leaf') end{given})"
+            );
+            let ran = ran(&text).expect("a file");
+            let Made::Set(set) = ran.made else {
+                panic!("a set");
+            };
+            let pieces = set.pieces.iter().flatten();
+            pieces.map(|piece| piece.name.clone()).collect::<Vec<_>>()
+        };
+        let (usual, all) = (names(""), names(", true"));
+        assert_eq!((usual.len(), all.len()), (9, 23));
+        assert_eq!(usual[..], all[..9]);
+        assert!(all.contains(&Some("steep_down2".to_owned())), "{all:?}");
     }
 
     /// The same text gives the same model, chance included.

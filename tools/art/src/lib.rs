@@ -1,10 +1,15 @@
-//! `gg art`'s work: recipes, pixel art, views and the Craft apps (ARCHITECTURE.md's Art).
+//! `gg art`'s work: recipes, pixel art, views, comparisons and the Craft apps (ARCHITECTURE.md's Art).
 //!
 //! - [`lint`] finds what in a glTF model the engine or its baker would read wrongly.
 //! - [`recipe`] reads recipes, `art/<name>.art`, and tells from their stamps which are stale.
 //! - [`draw`] draws pixel art from text, `art/<name>.px`, into sprite sheets.
 //! - [`pixel`] makes pictures pixel art: hard alpha, one palette, outlines, normals cut to a few.
 //! - [`view`] shows art as a player sees it, and measures how it reads and moves.
+//! - [`font`] shows the letters that `.font` files draw, at the sizes games use.
+//! - [`pieces`] finds pieces of art in files and folders, and pairs two sets of them by name.
+//! - [`compare`] measures how far each piece is from its partner, and shows where.
+//! - [`style`] measures how a set of pieces looks, and what sets another apart from it.
+//! - [`lineup`] lays pairs out for a judge who doesn't know whose is which, and marks the answers.
 //! - [`craft`] drives the Craft apps headless over their MCP servers.
 //!
 //! Nothing links the Craft apps: they run as programs.
@@ -14,14 +19,21 @@
     allow(clippy::let_underscore_must_use, reason = "tests discard freely")
 )]
 
+mod canvas;
 /// The codes of gg-art's failures and lints.
 pub mod codes;
+pub mod compare;
 pub mod craft;
 pub mod draw;
+pub mod font;
+mod ground;
+pub mod lineup;
 pub mod lint;
+pub mod pieces;
 pub mod pixel;
 pub mod recipe;
 mod rules;
+pub mod style;
 pub mod view;
 
 use std::{ffi::OsString, io::Write as _, path::PathBuf};

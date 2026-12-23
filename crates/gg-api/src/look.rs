@@ -154,84 +154,49 @@ pub struct Look {
     /// The lines round shapes. `None` draws none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ink: Option<Ink>,
+    /// Whether sheets hold the maps that a game's lights shade sprites by, `normal` and `surface`.
+    /// `false` is for art in plain colors, whose sheets then hold colors alone.
+    #[serde(default = "lit", skip_serializing_if = "is_lit")]
+    pub lit: bool,
+    /// Whether sheets of ground that's `per_pixel`, seen straight down, hold a `height` map too: gray,
+    /// from its lowest to its highest, for a scene that shifts or displaces by it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub height: bool,
     /// The game's colors by name, which recipes' scripts read as `args["look"]["palette"]`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub palette: BTreeMap<String, Hex>,
 }
 
-/// The key light every built-in look shares: above-left, in front.
-const LIGHT: [f32; 3] = [-0.481_919, 0.700_973, 0.525_73];
+fn lit() -> bool {
+    true
+}
+
+fn is_lit(lit: &bool) -> bool {
+    *lit
+}
 
 impl Look {
     /// The looks every project has, by name, unless its own `looks` folder has one of that name.
-    pub const BUILT_IN: [(&str, Self); 3] = [
-        (
-            // Isometric: 2:1 diamonds, as the engine's bake has by default.
-            "iso",
-            Self {
-                pitch: 30.0,
-                yaw: 45.0,
-                square: false,
-                pixels_per_metre: 128.0,
-                directions: 8,
-                front: 0.0,
-                light: LIGHT,
-                studio: None,
-                ink: None,
-                palette: BTreeMap::new(),
-            },
-        ),
-        (
-            // Top-down, a tile 64 pixels a side and height drawn at full size.
-            "oblique",
-            Self {
-                pitch: 45.0,
-                yaw: 0.0,
-                square: true,
-                pixels_per_metre: 64.0,
-                directions: 4,
-                front: 0.0,
-                light: LIGHT,
-                studio: None,
-                ink: None,
-                palette: BTreeMap::new(),
-            },
-        ),
-        (
-            // A platformer's side view, a metre 128 pixels, sprites seen as their models are made.
-            "side",
-            Self {
-                pitch: 0.0,
-                yaw: 0.0,
-                square: false,
-                pixels_per_metre: 128.0,
-                directions: 1,
-                front: -90.0,
-                light: LIGHT,
-                studio: Some(Studio {
-                    amount: 0.8,
-                    key: Lamp {
-                        color: Hex([0xff, 0xf1, 0xdc]),
-                        strength: 0.75,
-                    },
-                    above: Lamp {
-                        color: Hex([0xe6, 0xec, 0xff]),
-                        strength: 0.6,
-                    },
-                    below: Lamp {
-                        color: Hex([0x9a, 0x86, 0x9c]),
-                        strength: 0.5,
-                    },
-                    rim: Some(Lamp {
-                        color: Hex([0xff, 0xe2, 0xc4]),
-                        strength: 0.6,
-                    }),
-                }),
-                ink: None,
-                palette: BTreeMap::new(),
-            },
-        ),
+    ///
+    /// Each is a file's text, whose first lines say what it's for. [`built_in`](Self::built_in)
+    /// reads one.
+    pub const BUILT_IN: [(&str, &str); 9] = [
+        ("iso", include_str!("looks/iso.ron")),
+        ("oblique", include_str!("looks/oblique.ron")),
+        ("side", include_str!("looks/side.ron")),
+        ("flat", include_str!("looks/flat.ron")),
+        ("toy", include_str!("looks/toy.ron")),
+        ("toy_ground", include_str!("looks/toy_ground.ron")),
+        ("toy_side", include_str!("looks/toy_side.ron")),
+        ("hd2d", include_str!("looks/hd2d.ron")),
+        ("real", include_str!("looks/real.ron")),
     ];
+
+    /// The look of [`BUILT_IN`](Self::BUILT_IN) named `name`, if one is.
+    pub fn built_in(name: &str) -> Option<Self> {
+        let (_, text) = Self::BUILT_IN.iter().find(|(known, _)| *known == name)?;
+        Some(Self::parse(text).expect("a test reads every built-in look"))
+    }
 
     /// The folder of a project's own looks, inside its asset root.
     pub const FOLDER: &str = "looks";
@@ -254,10 +219,7 @@ impl Look {
         if path.is_file() {
             return Self::read(&path);
         }
-        if let Some((_, look)) = Self::BUILT_IN
-            .into_iter()
-            .find(|(built_in, _)| *built_in == name)
-        {
+        if let Some(look) = Self::built_in(name) {
             return Ok(look);
         }
         let known: Vec<_> = Self::BUILT_IN.iter().map(|(name, _)| *name).collect();
@@ -469,23 +431,23 @@ mod tests {
     use super::*;
 
     fn built_in(name: &str) -> Look {
-        let found = Look::BUILT_IN
-            .into_iter()
-            .find(|(built_in, _)| *built_in == name);
-        found.expect("built in").1
+        Look::built_in(name).expect("built in")
     }
 
     fn near(a: &[f32], b: &[f32]) -> bool {
         a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4)
     }
 
-    /// Every built-in look passes its own check.
+    /// Every built-in look reads, and those of one style share its light and its line.
     #[test]
-    fn built_in_looks_check() {
-        for (name, look) in Look::BUILT_IN {
-            look.check()
-                .unwrap_or_else(|failure| panic!("{name}: {failure}"));
+    fn built_in_looks_read() {
+        for (name, text) in Look::BUILT_IN {
+            Look::parse(text).unwrap_or_else(|failure| panic!("{name}: {failure}"));
         }
+        let (toy, side) = (built_in("toy"), built_in("toy_side"));
+        assert_eq!((toy.studio, toy.ink), (side.studio, side.ink));
+        assert_eq!(built_in("toy_ground").ink, None);
+        assert!(!built_in("flat").lit && built_in("flat").palette.contains_key("wood_light"));
     }
 
     /// `iso`'s camera is the engine's bake's by default (gg-engine's `Bake::camera`), and its
@@ -546,9 +508,13 @@ mod tests {
         let look = Look::parse(text).expect("a look");
         assert_eq!(look.palette["wax"], Hex([0xf6, 0xe6, 0xc6]));
         assert_eq!(look.studio.expect("a studio").rim, None);
+        assert!(look.lit, "lit unless it says otherwise");
         assert_eq!(look.ink.expect("ink").color.to_string(), "#24142e");
         let written = ron::to_string(&look).expect("writes");
         assert_eq!(Look::parse(&written).expect("reads back"), look);
+        let unlit = Look::parse(&text.replace("palette:", "lit: false, palette:")).expect("unlit");
+        let written = ron::to_string(&unlit).expect("writes");
+        assert!(!Look::parse(&written).expect("reads back").lit);
         for (good, bad, named) in [
             ("amount: 0.5", "amount: 1.5", "amount"),
             ("strength: 1.0", "strength: -1.0", "key"),

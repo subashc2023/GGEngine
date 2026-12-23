@@ -33,6 +33,20 @@ impl Default for Surface {
     }
 }
 
+/// What paint puts on a surface: a color, and how rough it makes it if it says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Coat {
+    /// Linear RGB.
+    pub color: Vec3,
+    pub rough: Option<f32>,
+}
+
+impl From<Vec3> for Coat {
+    fn from(color: Vec3) -> Self {
+        Self { color, rough: None }
+    }
+}
+
 /// What a shape's surface has over what lies below it.
 #[derive(Clone, Debug)]
 pub(crate) enum Layer {
@@ -43,30 +57,49 @@ pub(crate) enum Layer {
         end: f32,
         color: Vec3,
     },
+    /// From `foot` at `start` to `head` at `end`, even between, and whole past them.
+    Ramp {
+        axis: Axis,
+        start: f32,
+        end: f32,
+        foot: Vec3,
+        head: Vec3,
+    },
     Spot {
         shape: Shape,
-        color: Vec3,
+        coat: Coat,
         soft: f32,
     },
     Facing {
         way: Vec3,
-        color: Vec3,
+        coat: Coat,
         start: f32,
         end: f32,
     },
     Mottled {
         noise: Noise,
         amount: f32,
+        rough: f32,
+    },
+    /// Where it's closed in within `reach` metres, or stands out within as many below 0.
+    Settled {
+        coat: Coat,
+        reach: f32,
+        strength: f32,
     },
     Patched {
         noise: Noise,
-        color: Vec3,
+        coat: Coat,
         cover: f32,
         soft: f32,
     },
     Lined {
         pattern: Pattern,
-        color: Vec3,
+        coat: Coat,
+    },
+    Colored {
+        pattern: Pattern,
+        colors: Vec<Vec3>,
     },
     Varied {
         pattern: Pattern,
@@ -96,7 +129,10 @@ pub(crate) enum Layer {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Finish {
     pub(crate) color: Vec3,
+    /// As the last layer that gave it one says.
     pub(crate) surface: Surface,
+    /// How rough it is with what paint and blends made of that, or below 0 where none did.
+    pub(crate) rough: f32,
     pub(crate) pull: Pull,
     /// The line that made the solid it's of.
     pub(crate) line: u32,
@@ -169,7 +205,7 @@ impl Shape {
     /// How alike its bones and those of `joints`, with their `weights`, move the point `at` in it, from
     /// 0 to 1.
     pub(crate) fn pulls(&self, at: Vec3, joints: [u16; 4], weights: [f32; 4]) -> f32 {
-        let own = self.finish(at, &Spot::new(at, Vec3::Z)).pull;
+        let own = self.shown(at, &Spot::new(at, Vec3::Z)).pull;
         let shared = joints.into_iter().zip(weights).map(|(joint, weight)| {
             let of = |(bone, _): &&(u16, f32)| *bone == joint;
             own.0
@@ -190,6 +226,8 @@ pub(crate) struct Spot {
     pub(crate) normal: Vec3,
     /// The way out in the shape's own space.
     out: Vec3,
+    /// Whether the shape's own distance is known to be 0 there, as nothing over it moves its surface.
+    on: bool,
 }
 
 impl Spot {
@@ -198,6 +236,15 @@ impl Spot {
             at,
             normal,
             out: normal,
+            on: false,
+        }
+    }
+
+    /// One right on the shape's surface, which spares asking how far it is.
+    pub(crate) fn on(at: Vec3, normal: Vec3) -> Self {
+        Self {
+            on: true,
+            ..Self::new(at, normal)
         }
     }
 }
@@ -245,7 +292,7 @@ impl Shape {
     }
 
     /// The shape with `layer` right over each of its solids.
-    fn with_base(&self, layer: &Layer) -> Self {
+    pub(crate) fn with_base(&self, layer: &Layer) -> Self {
         let each = |shape: &Self| shape.with_base(layer);
         let kind = match self.0.kind.clone() {
             Kind::Solid(..) => return self.layered(layer.clone()),
@@ -263,6 +310,7 @@ impl Shape {
             Kind::Place(a, place) => Kind::Place(each(&a), place),
             Kind::Twist(a, about, rate) => Kind::Twist(each(&a), about, rate),
             Kind::Bumpy(a, noise, amount) => Kind::Bumpy(each(&a), noise, amount),
+            Kind::Warp(a, noise, amount) => Kind::Warp(each(&a), noise, amount),
             Kind::Carved(a, pattern, deep) => Kind::Carved(each(&a), pattern, deep),
             Kind::Layer(a, own) => Kind::Layer(each(&a), own),
         };
@@ -271,7 +319,12 @@ impl Shape {
 
     /// Whether any of it has a paint of its own.
     fn is_painted(&self) -> bool {
-        self.has(&|layer| matches!(layer, Layer::Paint(_)))
+        self.has(&|layer| matches!(layer, Layer::Paint(_) | Layer::Ramp { .. }))
+    }
+
+    /// Whether it says what color it is, for what would say so under it.
+    pub fn is_own_paint(&self) -> bool {
+        self.is_painted()
     }
 
     /// Whether any of it has bones of its own.
@@ -292,16 +345,33 @@ impl Shape {
             | Kind::Place(a, _)
             | Kind::Twist(a, ..)
             | Kind::Bumpy(a, ..)
+            | Kind::Warp(a, ..)
             | Kind::Carved(a, ..) => a.has(asked),
         }
     }
 
-    /// What the shape shows at `p`, a point near its surface, which is `spot` in the model's space.
+    /// What a mesh of the shape shows at `p`, a point near its surface, which is `spot` in the model's
+    /// space. A mesh has one surface, so painted roughness goes in steps of a tenth, a mesh each.
     pub(crate) fn finish(&self, p: Vec3, spot: &Spot) -> Finish {
+        let mut finish = self.shown(p, spot);
+        if finish.rough >= 0.0 {
+            finish.surface.roughness = (finish.rough * 10.0).round() / 10.0;
+        }
+        finish
+    }
+
+    /// What the shape shows at `p`, a point near its surface, which is `spot` in the model's space.
+    pub(crate) fn shown(&self, p: Vec3, spot: &Spot) -> Finish {
+        let off = Spot { on: false, ..*spot };
+        let spot = match &self.0.kind {
+            Kind::Any(_) | Kind::Place(..) | Kind::Layer(..) => spot,
+            _ => &off,
+        };
         match &self.0.kind {
             Kind::Solid(_, line) => Finish {
                 color: Vec3::splat(0.6),
                 surface: Surface::default(),
+                rough: -1.0,
                 pull: Pull::default(),
                 line: *line,
             },
@@ -311,6 +381,7 @@ impl Shape {
                     return Finish {
                         color: Vec3::ZERO,
                         surface: Surface::default(),
+                        rough: -1.0,
                         pull: Pull::default(),
                         line: 0,
                     };
@@ -324,11 +395,11 @@ impl Shape {
                         }
                     }
                 }
-                near.1.finish(p, spot)
+                near.1.shown(p, spot)
             }
             Kind::Join(a, b, reach) => {
                 let share = share(a.at(p), b.at(p), *reach);
-                mixed(share, || a.finish(p, spot), || b.finish(p, spot))
+                mixed(share, || a.shown(p, spot), || b.shown(p, spot))
             }
             Kind::Meet(a, b, reach) => {
                 let share = share(-a.at(p), -b.at(p), *reach);
@@ -342,15 +413,15 @@ impl Shape {
                     Some(painted) => {
                         let outer = if share > 0.5 { b } else { a };
                         Finish {
-                            line: outer.finish(p, spot).line,
-                            ..painted.finish(p, spot)
+                            line: outer.shown(p, spot).line,
+                            ..painted.shown(p, spot)
                         }
                     }
-                    None => mixed(share, || a.finish(p, spot), || b.finish(p, spot)),
+                    None => mixed(share, || a.shown(p, spot), || b.shown(p, spot)),
                 };
                 let pull = match (a.is_pulled(), b.is_pulled()) {
-                    (true, false) => a.finish(p, spot).pull,
-                    (false, true) => b.finish(p, spot).pull,
+                    (true, false) => a.shown(p, spot).pull,
+                    (false, true) => b.shown(p, spot).pull,
                     _ => shown.pull,
                 };
                 Finish { pull, ..shown }
@@ -358,28 +429,45 @@ impl Shape {
             Kind::Cut(a, b, reach) => {
                 let share = share(-a.at(p), b.at(p), *reach);
                 let cut = || {
-                    let cutter = b.finish(p, spot);
+                    let cutter = b.shown(p, spot);
                     if b.is_painted() {
                         // It moves with what it cuts.
-                        let pull = a.finish(p, spot).pull;
+                        let pull = a.shown(p, spot).pull;
                         return Finish { pull, ..cutter };
                     }
                     Finish {
                         line: cutter.line,
-                        ..a.finish(p, spot)
+                        ..a.shown(p, spot)
                     }
                 };
-                mixed(share, || a.finish(p, spot), cut)
+                mixed(share, || a.shown(p, spot), cut)
             }
             Kind::Place(a, place) => {
                 let out = (place.back * spot.out).normalize_or(spot.out);
-                a.finish(place.back * (p - place.offset), &Spot { out, ..*spot })
+                a.shown(place.back * (p - place.offset), &Spot { out, ..*spot })
             }
-            Kind::Twist(a, about, rate) => a.finish(untwist(p, *about, *rate), spot),
+            Kind::Twist(a, about, rate) => a.shown(untwist(p, *about, *rate), spot),
+            Kind::Warp(a, noise, amount) => a.shown(noise.shift(p, *amount), spot),
             Kind::Grow(a, _) | Kind::Shell(a, _) | Kind::Bumpy(a, ..) | Kind::Carved(a, ..) => {
-                a.finish(p, spot)
+                a.shown(p, spot)
             }
-            Kind::Layer(a, layer) => layer.over(a.finish(p, spot), p, spot),
+            Kind::Layer(a, layer) => match &**layer {
+                Layer::Settled {
+                    coat,
+                    reach,
+                    strength,
+                } => {
+                    let mut finish = a.shown(p, spot);
+                    // On a flat surface it's as far as it's asked from, and nearer where another is, or
+                    // where it bends toward there.
+                    let own = if spot.on { 0.0 } else { a.at(p) };
+                    let away = a.at(p + spot.out * *reach) - own;
+                    let closed = 1.0 - away / reach;
+                    finish.wear(coat, smooth(closed * strength));
+                    finish
+                }
+                layer => layer.over(a.shown(p, spot), p, spot),
+            },
         }
     }
 }
@@ -403,8 +491,14 @@ fn mixed(share: f32, a: impl FnOnce() -> Finish, b: impl FnOnce() -> Finish) -> 
     }
     let (a, b) = (a(), b());
     let most = if share > 0.5 { b } else { a };
+    // Said by paint on either side, or a mesh would be split where plain ones blend.
+    let rough = match a.rough >= 0.0 || b.rough >= 0.0 {
+        true => a.roughness() + (b.roughness() - a.roughness()) * share,
+        false => -1.0,
+    };
     Finish {
         color: a.color + (b.color - a.color) * share,
+        rough,
         pull: a.pull.mix(b.pull, share),
         ..most
     }
@@ -414,6 +508,27 @@ fn mixed(share: f32, a: impl FnOnce() -> Finish, b: impl FnOnce() -> Finish) -> 
 pub(crate) fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+impl Finish {
+    pub(crate) fn roughness(&self) -> f32 {
+        if self.rough >= 0.0 {
+            self.rough
+        } else {
+            self.surface.roughness
+        }
+    }
+
+    /// `share` of the way to `coat`.
+    fn wear(&mut self, coat: &Coat, share: f32) {
+        let share = share.clamp(0.0, 1.0);
+        self.color += (coat.color - self.color) * share;
+        if let Some(rough) = coat.rough
+            && share > 0.0
+        {
+            self.rough = self.roughness() + (rough - self.roughness()) * share;
+        }
+    }
 }
 
 impl Layer {
@@ -432,43 +547,72 @@ impl Layer {
                 let t = (p.dot(axis.unit()) - start) / (end - start);
                 finish.color = toward(*color, smooth(t));
             }
-            Self::Spot { shape, color, soft } => {
+            Self::Ramp {
+                axis,
+                start,
+                end,
+                foot,
+                head,
+            } => {
+                let t = (p.dot(axis.unit()) - start) / (end - start);
+                finish.color = *foot + (*head - *foot) * t.clamp(0.0, 1.0);
+            }
+            Self::Spot { shape, coat, soft } => {
                 let share = smooth(0.5 - shape.at(p) / soft.max(1e-6));
-                finish.color = toward(*color, share);
+                finish.wear(coat, share);
             }
             Self::Facing {
                 way,
-                color,
+                coat,
                 start,
                 end,
             } => {
                 let t = (spot.normal.dot(*way) - start) / (end - start);
-                finish.color = toward(*color, smooth(t));
+                finish.wear(coat, smooth(t));
             }
-            Self::Mottled { noise, amount } => {
-                finish.color = (color * (1.0 + amount * noise.at(p))).max(Vec3::ZERO);
+            Self::Mottled {
+                noise,
+                amount,
+                rough,
+            } => {
+                let by = noise.at(p);
+                finish.color = (color * (1.0 + amount * by)).max(Vec3::ZERO);
+                if *rough != 0.0 {
+                    finish.rough = (finish.roughness() + rough * by).clamp(0.0, 1.0);
+                }
             }
             Self::Patched {
                 noise,
-                color,
+                coat,
                 cover,
                 soft,
             } => {
                 let past = noise.at(p) * 1.4 - (1.0 - 2.0 * cover);
-                finish.color = toward(*color, smooth(past / soft.max(1e-6) + 0.5));
+                finish.wear(coat, smooth(past / soft.max(1e-6) + 0.5));
             }
-            Self::Lined { pattern, color } => {
-                finish.color = toward(*color, pattern.at(p, spot.out).0);
+            Self::Lined { pattern, coat } => {
+                finish.wear(coat, pattern.at(p, spot.out).0);
+            }
+            Self::Colored { pattern, colors } => {
+                let own = pattern.at(p, spot.out).1 * (colors.len() - 1) as f32;
+                let first = (own as usize).min(colors.len().saturating_sub(2));
+                let next = colors[(first + 1).min(colors.len() - 1)];
+                finish.color = colors[first] + (next - colors[first]) * (own - first as f32);
             }
             Self::Varied { pattern, amount } => {
                 let own = pattern.at(p, spot.out).1 * 2.0 - 1.0;
                 finish.color = (color * (1.0 + amount * own)).max(Vec3::ZERO);
             }
             Self::Hazed { color, amount } => finish.color = toward(*color, *amount),
-            Self::Surface(surface) => finish.surface = *surface,
+            Self::Surface(surface) => {
+                finish.surface = *surface;
+                finish.rough = -1.0;
+            }
             Self::Pull { bones, soft } => finish.pull = Pull::of(bones, spot.at, *soft),
             // `rigged` has found every name.
             Self::Bones { .. } | Self::Strewn | Self::Apart => {}
+            // `shown` does it, which has the shape below.
+            Self::Settled { .. } => {}
         }
         finish
     }

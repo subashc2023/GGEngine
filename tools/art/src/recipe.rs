@@ -44,6 +44,22 @@ pub const STAMP: &str = "stamp";
 /// The extension of the engine's own model files, Luau that makes shapes.
 pub const MODEL: &str = "model";
 
+/// What names a module of the engine's own Luau in a stamp, before the module's name: `gg:biped`.
+/// A model's errors name them so too.
+pub const OWN: &str = "gg:";
+
+/// Where the engine's own Luau is in its checkout. A model's `gg` gives each module but [`KIT`].
+const MODULES: &str = "crates/gg-engine/src/luau";
+
+/// Where a checkout of the engine keeps its own drawings' kits.
+const KITS: &str = "tools/art/src/kits";
+
+/// The folder of the bodies among them.
+const BODIES: &str = "bodies";
+
+/// The module that every body is made with.
+const KIT: &str = "kit";
+
 /// A recipe, as its file holds it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -81,7 +97,8 @@ pub struct Bake {
     #[serde(default)]
     pub rate: Option<f32>,
     /// The clips drawn, by name and in this order, of each model that has them. All if none is
-    /// named. `idle@6` is drawn at 6 frames a second, whatever `rate` is.
+    /// named. `idle@6` is drawn at 6 frames a second, whatever `rate` is, and `walk:4` as 4 frames in
+    /// all.
     #[serde(default)]
     pub clips: Vec<String>,
     /// Whether models stand, a cell each, their clips left out: a character on a sheet of props.
@@ -371,6 +388,14 @@ fn required(path: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Whether the Luau `text` names `module` of the engine's: `gg.biped`, or `"biped"` to look it up by.
+fn uses(text: &str, module: &str) -> bool {
+    text.match_indices(module).any(|(at, _)| {
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        text[..at].ends_with(['.', '"', '\'']) && !text[at + module.len()..].starts_with(word)
+    })
+}
+
 /// Whether `path` is a safe cross-OS relative path inside its folder, with `/` between parts.
 fn is_recipe_path(path: &str) -> bool {
     !path.is_empty()
@@ -415,10 +440,13 @@ pub struct Place {
     pub project: PathBuf,
     /// Its asset root.
     pub assets: PathBuf,
+    /// The checkout of the engine its cooker is from, whose own Luau is an input of the models that
+    /// use it. Without one, a change to it leaves recipes fresh.
+    pub engine: Option<PathBuf>,
 }
 
 impl Place {
-    /// The place of the project in `dir`.
+    /// The place of the project in `dir`, without its engine.
     ///
     /// # Errors
     ///
@@ -428,6 +456,7 @@ impl Place {
         Ok(Self {
             assets: project.assets_dir(dir),
             project: dir.to_path_buf(),
+            engine: None,
         })
     }
 
@@ -493,7 +522,8 @@ impl Place {
     ///
     /// The rest are its steps and what they use, the models it bakes, the modules those in Luau
     /// require, its look's file if the project has one, and its drawings with the looks and bases
-    /// they take. Paths use `/` from the project.
+    /// they take. Paths use `/` from the project. The engine's own Luau that its models use is by
+    /// name, as `gg:biped`, and its drawings' kits are too, as `gg:tiny.px`.
     pub fn inputs(&self, name: &str, recipe: &Recipe) -> Vec<String> {
         let mut inputs = vec![format!("{FOLDER}/{name}.{EXTENSION}")];
         if let Some(craft) = &recipe.craft {
@@ -505,7 +535,9 @@ impl Place {
                 let file = self.model(model);
                 inputs.push(self.shown(&file));
                 if file.extension().is_some_and(|extension| extension == MODEL) {
-                    inputs.extend(required(&file).iter().map(|module| self.shown(module)));
+                    let modules = required(&file);
+                    inputs.extend(modules.iter().map(|module| self.shown(module)));
+                    inputs.extend(self.own(modules.iter().chain([&file])));
                 }
             }
             let look = self
@@ -521,7 +553,13 @@ impl Place {
             // One that doesn't read fails its build, which its own file's next save runs again.
             let uses = Drawing::read(&self.folder().join(&draw.file)).map(|it| it.uses());
             let baked = recipe.bake.as_ref().map(|bake| format!("{}.", bake.sheet));
-            let outside = (uses.unwrap_or_default().into_iter())
+            let uses = uses.unwrap_or_default();
+            let (own, uses): (Vec<_>, Vec<_>) =
+                uses.into_iter().partition(|path| path.starts_with(OWN));
+            if self.engine.is_some() {
+                inputs.extend(own);
+            }
+            let outside = (uses.into_iter())
                 .filter(|path| !baked.as_ref().is_some_and(|baked| path.starts_with(baked)))
                 .map(|path| self.asset(&path))
                 .filter(|path| path.is_file())
@@ -532,6 +570,47 @@ impl Place {
         let mut seen = std::collections::BTreeSet::new();
         inputs.retain(|input| seen.insert(input.clone()));
         inputs
+    }
+
+    /// The engine's own modules that `files` of Luau use, by name.
+    fn own<'a>(&self, files: impl Iterator<Item = &'a PathBuf>) -> Vec<String> {
+        let Some(engine) = &self.engine else {
+            return Vec::new();
+        };
+        let mut texts: Vec<_> = files
+            .map(|file| fs::read_to_string(file).unwrap_or_default())
+            .collect();
+        let named = |folder: &Path, texts: &[String]| -> Vec<String> {
+            let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+            let mut names: Vec<String> = (entries.map(|entry| entry.path()))
+                .filter(|path| {
+                    path.extension()
+                        .is_some_and(|extension| extension == "luau")
+                })
+                .filter_map(|path| Some(path.file_stem()?.to_str()?.to_owned()))
+                .filter(|name| name != KIT && texts.iter().any(|text| uses(text, name)))
+                .collect();
+            names.sort();
+            names
+        };
+        let modules = engine.join(MODULES);
+        let mut found: Vec<String> = Vec::new();
+        loop {
+            let mut bodies = named(&modules.join(BODIES), &texts);
+            if !bodies.is_empty() {
+                bodies.push(KIT.to_owned());
+            }
+            bodies.extend(named(&modules, &texts));
+            bodies.retain(|name| !found.contains(name));
+            if bodies.is_empty() {
+                break;
+            }
+            // Those use others: `gg.people` a biped.
+            let own = bodies.iter().map(|name| self.file(&format!("{OWN}{name}")));
+            texts.extend(own.map(|file| fs::read_to_string(file).unwrap_or_default()));
+            found.extend(bodies);
+        }
+        found.iter().map(|name| format!("{OWN}{name}")).collect()
     }
 
     /// Where the model `path` of a bake is: a `.model` file beside the recipes, as drawings
@@ -569,13 +648,26 @@ impl Place {
         parts.join("/")
     }
 
-    fn file(&self, shown: &str) -> PathBuf {
-        self.project.join(shown)
+    /// The file of an input or output, as [`inputs`](Self::inputs) names it.
+    pub fn file(&self, shown: &str) -> PathBuf {
+        let Some(module) = shown.strip_prefix(OWN) else {
+            return self.project.join(shown);
+        };
+        let engine = self.engine.as_deref().unwrap_or(Path::new(""));
+        if module.ends_with(&format!(".{}", crate::draw::EXTENSION)) {
+            return engine.join(KITS).join(module);
+        }
+        let modules = engine.join(MODULES);
+        let file = format!("{module}.luau");
+        match modules.join(BODIES).join(&file) {
+            body if body.is_file() => body,
+            _ => modules.join(file),
+        }
     }
 }
 
 /// What a recipe was last built from and wrote: each file's SHA-256 by its path from the
-/// project's folder.
+/// project's folder, and by name for the engine's own Luau.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stamp {
@@ -627,7 +719,7 @@ impl Stamp {
             return Err(bad("no outputs"));
         }
         for (file, hash) in stamp.inputs.iter().chain(&stamp.outputs) {
-            if !is_recipe_path(file) {
+            if !is_recipe_path(file.strip_prefix(OWN).unwrap_or(file)) {
                 return Err(bad(&format!("invalid path {file:?}")));
             }
             if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
@@ -726,7 +818,8 @@ pub enum State {
     Fresh,
     /// Never built: it has no stamp.
     Unbuilt,
-    /// Inputs changed, came or went since it was built.
+    /// Inputs changed, came or went since it was built. The engine's own Luau is by name, as
+    /// `gg:biped`.
     Stale { changed: Vec<String> },
     /// Outputs it wrote are gone.
     Missing { outputs: Vec<String> },
@@ -770,6 +863,8 @@ pub fn status(place: &Place, name: &str) -> Result<State, Failure> {
             .inputs
             .keys()
             .filter(|input| !inputs.contains(input))
+            // Without the engine, what a model uses of it can't be told.
+            .filter(|input| place.engine.is_some() || !input.starts_with(OWN))
             .cloned(),
     );
     if !changed.is_empty() {
@@ -810,6 +905,7 @@ mod tests {
         Place {
             assets: dir.clone(),
             project: dir,
+            engine: None,
         }
     }
 
@@ -871,6 +967,61 @@ mod tests {
         ];
         assert_eq!(inputs[..4], expected);
         assert_eq!(inputs[4], place.shown(&place.asset("models/box.glb")));
+    }
+
+    /// A change to the engine's own Luau makes stale what uses it, and nothing else.
+    #[test]
+    fn the_engines_bodies_are_inputs_of_the_models_that_use_them() {
+        let mut place = place("engine");
+        let engine = place.project.join("engine");
+        let module = |name: &str| engine.join(MODULES).join(name);
+        let write = |path: PathBuf, text: &str| {
+            fs::create_dir_all(path.parent().expect("a folder")).expect("made");
+            fs::write(path, text).expect("written");
+        };
+        for name in ["bodies/biped", "bodies/blob", "bodies/kit", "flat"] {
+            write(module(&format!("{name}.luau")), "return 1");
+        }
+        let art = place.folder();
+        write(
+            art.join("hero.model"),
+            "-- A flat hat.\nreturn require('./made')",
+        );
+        write(art.join("made.luau"), "return gg.biped{}, gg.bipeds");
+        write(art.join("sign.model"), "local flat = gg.flat{}");
+        write(place.asset("out.png"), "drawn");
+        place.engine = Some(engine.clone());
+        for name in ["hero", "sign"] {
+            let recipe = format!(
+                r#"(bake: Some((models: ["{name}.model"], sheet: "{name}", look: "none")))"#
+            );
+            write(art.join(format!("{name}.art")), &recipe);
+            let (_, inputs) = place.build_inputs(name).expect("inputs");
+            let outputs = Stamp::hashes(&place, &["out.png".to_owned()]).expect("hashes");
+            let stamp = Stamp { inputs, outputs };
+            stamp.write(&place, name).expect("written");
+        }
+        let state = |place: &Place, name| status(place, name).expect("a state");
+        let stale = |changed: &[&str]| State::Stale {
+            changed: changed.iter().map(ToString::to_string).collect(),
+        };
+        for (changed, hero, sign) in [
+            ("bodies/blob.luau", State::Fresh, State::Fresh),
+            ("bodies/biped.luau", stale(&["gg:biped"]), State::Fresh),
+            ("flat.luau", stale(&["gg:biped"]), stale(&["gg:flat"])),
+            (
+                "bodies/kit.luau",
+                stale(&["gg:biped", "gg:kit"]),
+                stale(&["gg:flat"]),
+            ),
+        ] {
+            write(module(changed), "return 2");
+            assert_eq!(state(&place, "hero"), hero, "{changed}");
+            assert_eq!(state(&place, "sign"), sign, "{changed}");
+        }
+        place.engine = None;
+        assert_eq!(state(&place, "hero"), State::Fresh, "nothing to tell by");
+        let _ = fs::remove_dir_all(&place.project);
     }
 
     #[test]

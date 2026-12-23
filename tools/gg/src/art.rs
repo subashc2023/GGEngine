@@ -4,6 +4,7 @@
 //! The tool's arguments are defined once, here: [`properties`] lists them, [`from_arguments`]
 //! reads them, and [`parse`] makes the command's arguments into them.
 
+mod pieces;
 mod staging;
 
 use std::{
@@ -22,11 +23,15 @@ use std::{
 };
 
 use gg_api::{Failure, Look, Project};
+use gg_art::compare;
 use gg_art::craft::{self, App, Roots, Session, Step};
 use gg_art::draw::Drawing;
+use gg_art::font;
+use gg_art::lineup;
 use gg_art::lint;
 use gg_art::pixel::{self, Passes};
 use gg_art::recipe::{self, Frame, Place, Recipe};
+use gg_art::style;
 use gg_art::view::{self, Joins, Viewing};
 use serde_json::{Map, Value, json};
 
@@ -93,8 +98,37 @@ pub enum Art {
         /// The project's manifest, whose asset root has the look and whose engine has the cooker.
         manifest: Option<PathBuf>,
     },
+    /// Shows the letters that `.font` files draw, at the sizes games use.
+    Font(font::Showing),
     /// Shows art as a player sees it, and measures it.
     View(Viewing),
+    /// Measures how far each of `ours` is from the piece of its name in `theirs`, and draws both.
+    Compare {
+        ours: Vec<PathBuf>,
+        theirs: Vec<PathBuf>,
+        dress: Dress,
+        out: PathBuf,
+        manifest: Option<PathBuf>,
+    },
+    /// Measures how a set of pieces looks, beside `like`'s if any are given.
+    Style {
+        pictures: Vec<PathBuf>,
+        like: Vec<PathBuf>,
+        dress: Dress,
+        manifest: Option<PathBuf>,
+    },
+    /// Lays pairs of `ours` and `theirs` out in a chance order, without names, for a judge.
+    Lineup {
+        ours: Vec<PathBuf>,
+        theirs: Vec<PathBuf>,
+        dress: Dress,
+        /// What the order comes from, if not chance.
+        seed: Option<u64>,
+        out: PathBuf,
+        manifest: Option<PathBuf>,
+    },
+    /// Marks a judge's answers, such as `1A`, by the lineup's key.
+    Mark { key: PathBuf, answers: Vec<String> },
     /// Runs pixel-art passes over the sheets at `sheet`, a path without extension, and
     /// `pictures`.
     Pixel {
@@ -102,6 +136,23 @@ pub enum Art {
         sheet: Option<PathBuf>,
         pictures: Vec<PathBuf>,
     },
+}
+
+/// How models among a set's pieces are drawn, as [`pieces::Maker`] takes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Dress {
+    pub look: Option<String>,
+    pub tile: Option<f32>,
+}
+
+impl Dress {
+    fn maker<'a>(&'a self, manifest: Option<&'a Path>) -> pieces::Maker<'a> {
+        pieces::Maker {
+            look: self.look.as_deref(),
+            tile: self.tile,
+            manifest,
+        }
+    }
 }
 
 /// What `gg art craft` does in its session.
@@ -152,15 +203,20 @@ const USAGE: &str = "art look [NAME] | art bake MODEL... --sheet PATH --look NAM
                      | art craft APP tools|commands [FILTER]|call TOOL [JSON]|run STEPS.json [--images DIR] \
                      [--timeout S] | art draw FILE.px... [--sheet PATH] [--over PNG] [--scale X] \
                      [--joins dual|sides] [--out PNG] | art model FILE.model... [--look NAME] [--clips NAME,...|all] [--over PNG] \
-                     [--scale X] [--out PNG] | art view \
-                     PICTURE... [--over PNG] [--scale X] [--joins dual|sides] [--out PNG] | art pixel \
-                     [PICTURE...] [--sheet PATH] [--alpha N|none] \
+                     [--scale X] [--out PNG] | art font [FONT...] [--words TEXT] [--over PNG] [--out PNG] | art view \
+                     PICTURE... [--over PNG] [--scale X] [--joins dual|sides] [--repeats] [--out PNG] | art compare OURS... --to THEIRS... \
+                     [--look NAME [--tile M]] [--out PNG] | art style PICTURE... [--like PICTURE...] \
+                     [--look NAME [--tile M]] \
+                     | art lineup OURS... --among THEIRS... --out PNG [--seed N] \
+                     [--look NAME [--tile M]] | art lineup --key FILE --answers 1A,2B,... | art pixel [PICTURE...] [--sheet PATH] [--alpha N|none] \
                      [--colors N] [--outline #RRGGBB] [--normals N] [--inexact]";
 
 /// How a `gg art` option's value becomes the `art` tool's argument.
 #[derive(Clone, Copy)]
 enum Given {
     Text,
+    /// Every argument up to the next option, as a list.
+    Texts,
     /// A number, or else the text, which [`from_arguments`] refuses as a number.
     Number,
     /// As `Number`, or `none` for null.
@@ -170,7 +226,7 @@ enum Given {
 }
 
 /// Each action's options: the action, the flag, and the `art` tool's argument it gives.
-const OPTIONS: [(&str, &str, &str, Given); 36] = [
+const OPTIONS: [(&str, &str, &str, Given); 54] = [
     ("bake", "--sheet", "sheet", Given::Text),
     ("bake", "--look", "look", Given::Text),
     ("bake", "--tile", "tile", Given::Number),
@@ -197,10 +253,28 @@ const OPTIONS: [(&str, &str, &str, Given); 36] = [
     ("model", "--over", "over", Given::Text),
     ("model", "--scale", "scale", Given::Number),
     ("model", "--out", "out", Given::Text),
+    ("font", "--words", "words", Given::Text),
+    ("font", "--over", "over", Given::Text),
+    ("font", "--out", "out", Given::Text),
     ("view", "--over", "over", Given::Text),
     ("view", "--scale", "scale", Given::Number),
     ("view", "--joins", "joins", Given::Text),
+    ("view", "--repeats", "repeats", Given::Switch(true)),
     ("view", "--out", "out", Given::Text),
+    ("compare", "--to", "to", Given::Texts),
+    ("compare", "--look", "look", Given::Text),
+    ("compare", "--tile", "tile", Given::Number),
+    ("compare", "--out", "out", Given::Text),
+    ("style", "--like", "like", Given::Texts),
+    ("style", "--look", "look", Given::Text),
+    ("style", "--tile", "tile", Given::Number),
+    ("lineup", "--among", "among", Given::Texts),
+    ("lineup", "--look", "look", Given::Text),
+    ("lineup", "--tile", "tile", Given::Number),
+    ("lineup", "--seed", "seed", Given::Number),
+    ("lineup", "--out", "out", Given::Text),
+    ("lineup", "--key", "key", Given::Text),
+    ("lineup", "--answers", "answers", Given::Text),
     ("pixel", "--sheet", "sheet", Given::Text),
     ("pixel", "--alpha", "alpha", Given::NumberOrNone),
     ("pixel", "--colors", "colors", Given::Number),
@@ -227,12 +301,15 @@ pub fn parse(parsed: &mut Parsed) -> Result<Art, Failure> {
         arguments.insert(name.to_owned(), value);
     };
     match (action, rest) {
-        ("ls" | "up" | "run" | "look" | "pixel", []) => {}
+        ("ls" | "up" | "run" | "look" | "pixel" | "lineup" | "font", []) => {}
         ("look", [name]) => put("name", json!(name)),
         ("bake" | "lint" | "model", models) => put("models", json!(models)),
         ("status" | "build", recipes) => put("recipes", json!(recipes)),
         ("draw", drawings) => put("drawings", json!(drawings)),
-        ("pixel" | "view", pictures) => put("pictures", json!(pictures)),
+        ("font", fonts) => put("fonts", json!(fonts)),
+        ("pixel" | "view" | "compare" | "style" | "lineup", pictures) => {
+            put("pictures", json!(pictures))
+        }
         ("craft", [app, crafting @ ..]) => {
             put("app", json!(app));
             let step = |tool: &str, args: Value| json!([{"tool": tool, "args": args}]);
@@ -278,6 +355,9 @@ pub fn parse(parsed: &mut Parsed) -> Result<Art, Failure> {
     for &(_, flag, name, given) in OPTIONS.iter().filter(|(of, ..)| *of == action) {
         let value = match given {
             Given::Switch(on) => parsed.switch(flag).then(|| json!(on)),
+            Given::Texts => Some(parsed.values(flag))
+                .filter(|texts| !texts.is_empty())
+                .map(|texts| json!(texts)),
             _ => parsed.value(flag).map(|text| match given {
                 Given::NumberOrNone if text == "none" => Value::Null,
                 Given::Number | Given::NumberOrNone => number(&text),
@@ -289,7 +369,8 @@ pub fn parse(parsed: &mut Parsed) -> Result<Art, Failure> {
         }
     }
     let manifest = match action {
-        "look" | "bake" | "draw" | "model" | "status" | "build" | "craft" => parsed.scope()?,
+        "look" | "bake" | "draw" | "model" | "status" | "build" | "craft" | "compare" | "style"
+        | "lineup" => parsed.scope()?,
         _ => None,
     };
     let manifest = manifest.map(|scope| scope.manifest);
@@ -305,7 +386,7 @@ pub fn parse(parsed: &mut Parsed) -> Result<Art, Failure> {
 /// [`parse`] give from the command's.
 pub fn properties() -> Value {
     let mut properties = json!({
-        "action": {"type": "string", "enum": ["look", "bake", "lint", "status", "build", "craft", "draw", "model", "view", "pixel"]},
+        "action": {"type": "string", "enum": ["look", "bake", "lint", "status", "build", "craft", "draw", "model", "font", "view", "compare", "style", "lineup", "pixel"]},
         "timeout_s": {"type": "integer", "minimum": 1, "description": "Seconds each answer of a Craft app may take (300)"},
         "name": {"type": "string", "description": "A look's name"},
         "models": {"type": "array", "items": {"type": "string"}, "description": "Models' paths: glTF, or `.model` files, which `model` takes alone"},
@@ -326,11 +407,11 @@ pub fn properties() -> Value {
         "steps": {"type": "array", "items": {"type": "object"}, "description": "Craft steps: {tool, args}"},
         "list": {"type": "string", "enum": ["tools", "commands"]},
         "filter": {"type": "string", "description": "Commands whose entries hold this"},
-        "pictures": {"type": "array", "items": {"type": "string"}, "description": "PNGs' paths, taken as colors; to view, sheets' paths too"},
+        "pictures": {"type": "array", "items": {"type": "string"}, "description": "PNGs' paths, taken as colors; to view, sheets' paths too; to compare, style or line up, `.px` files, models and folders as well"},
         "over": {"type": "string", "description": "A PNG of the game to view art on, such as a capture"},
         "scale": {"type": "number", "description": "The game's screen pixels a pixel of the art takes (1, or 3 for pixel art)"},
         "joins": {"type": "string", "enum": ["dual", "sides"], "description": "How a viewed tile set's pieces join (dual)"},
-        "out": {"type": "string", "description": "Where the view goes, a PNG"},
+        "out": {"type": "string", "description": "Where the view, comparison or lineup goes, a PNG"},
         "alpha": {"type": ["integer", "null"], "minimum": 1, "maximum": 255},
         "colors": {"type": "integer", "minimum": 1, "maximum": 256},
         "outline": {"type": "string", "description": "#rrggbb"},
@@ -341,6 +422,17 @@ pub fn properties() -> Value {
     properties["fine"] = json!({"type": "integer", "minimum": 1, "maximum": 32, "description": "Times the look's pixels a metre, without ink, to pose pixel art (1)"});
     properties["clips"] = json!({"type": "string", "description": "The models' clips to draw, by name with commas between, as `idle,run`. All to bake. To show, `all`, or idle, walk and run of more than 6"});
     properties["still"] = json!({"type": "boolean", "description": "Bake models standing, a cell each, their clips left out (false)"});
+    properties["repeats"] = json!({"type": "boolean", "description": "Whether the pictures to view are ground that repeats, though no sheet says so (false)"});
+    properties["to"] = json!({"type": "array", "items": {"type": "string"}, "description": "The pieces `compare`'s `pictures` are held to, by name"});
+    properties["like"] = json!({"type": "array", "items": {"type": "string"}, "description": "The pieces whose style `style`'s `pictures` are held to"});
+    properties["among"] = json!({"type": "array", "items": {"type": "string"}, "description": "The pieces `lineup` hides `pictures` among, by name"});
+    properties["seed"] = json!({"type": "integer", "minimum": 0, "description": "What a lineup's order comes from (chance)"});
+    properties["key"] =
+        json!({"type": "string", "description": "A lineup's key, to mark `answers` by"});
+    properties["answers"] = json!({"type": "string", "description": "Which of each numbered pair a judge took for `pictures`, as `1A,2B`"});
+    properties["fonts"] = json!({"type": "array", "items": {"type": "string"}, "description": "`.font` files, or the engine's fonts by name, as `gg:round` (all of those)"});
+    properties["words"] =
+        json!({"type": "string", "description": "What `font` sets large, in each font"});
     properties["drawings"] = json!({"type": "array", "items": {"type": "string"}, "description": "Pixel art's `.px` files"});
     properties
 }
@@ -356,7 +448,8 @@ pub fn from_arguments(
         Some(Value::String(action)) => action,
         _ => {
             let message = "`action` is one of `look`, `bake`, `lint`, `status`, \
-                           `build`, `craft`, `draw`, `model`, `view` and `pixel`";
+                           `build`, `craft`, `draw`, `model`, `font`, `view`, `compare`, `style`, \
+                           `lineup` and `pixel`";
             return Err(bad(message.to_owned()));
         }
     };
@@ -512,10 +605,13 @@ pub fn from_arguments(
                 }
             };
             let over = optional_string(take(&mut arguments, "over"), "over")?.map(PathBuf::from);
+            let repeats = action == "view"
+                && optional_bool(take(&mut arguments, "repeats"), "repeats", false)?;
             let viewing = |pictures| Viewing {
                 pictures,
                 round: Vec::new(),
                 sets: Vec::new(),
+                repeats,
                 over,
                 scale,
                 joins,
@@ -538,6 +634,97 @@ pub fn from_arguments(
                     manifest,
                 },
                 _ => Art::View(viewing(pictures)),
+            }
+        }
+        "font" => {
+            let fonts = match arguments.contains_key("fonts") {
+                true => paths(take(&mut arguments, "fonts"), "fonts")?,
+                false => font::own().map(PathBuf::from).collect(),
+            };
+            let out = match optional_string(take(&mut arguments, "out"), "out")? {
+                Some(out) => PathBuf::from(out),
+                None => {
+                    // By the first font's name. A colon, as in `gg:round`, isn't one of a file's.
+                    let first = fonts.first().and_then(|path| path.file_stem());
+                    let name = first.unwrap_or_default().to_string_lossy();
+                    let file = format!("{}.font.png", name.replace(':', "_"));
+                    gg_art::state_dir()?.join("views").join(file)
+                }
+            };
+            Art::Font(font::Showing {
+                fonts,
+                words: optional_string(take(&mut arguments, "words"), "words")?,
+                over: optional_string(take(&mut arguments, "over"), "over")?.map(PathBuf::from),
+                out,
+            })
+        }
+        "lineup" if arguments.contains_key("key") => Art::Mark {
+            key: PathBuf::from(required_string(
+                take(&mut arguments, "key"),
+                "key",
+                "lineup",
+            )?),
+            answers: listed(take(&mut arguments, "answers"), "answers")?,
+        },
+        "compare" | "style" | "lineup" => {
+            let pictures = paths(take(&mut arguments, "pictures"), "pictures")?;
+            let tile = take(&mut arguments, "tile")
+                .map(|value| {
+                    (value.as_f64().map(|side| side as f32))
+                        .filter(|side| side.is_finite() && *side > 0.0)
+                        .ok_or_else(|| bad(format!("`tile` is metres above 0, not {value}")))
+                })
+                .transpose()?;
+            let dress = Dress {
+                look: optional_string(take(&mut arguments, "look"), "look")?,
+                tile,
+            };
+            let out = optional_string(take(&mut arguments, "out"), "out")?.map(PathBuf::from);
+            let manifest = manifest.map(Path::to_path_buf);
+            match action.as_str() {
+                "compare" => Art::Compare {
+                    theirs: paths(take(&mut arguments, "to"), "to")?,
+                    out: match out {
+                        Some(out) => out,
+                        None => {
+                            let first = pictures.first().and_then(|path| path.file_stem());
+                            let name = first.unwrap_or_default().to_string_lossy();
+                            (gg_art::state_dir()?.join("views"))
+                                .join(format!("{name}.compared.png"))
+                        }
+                    },
+                    ours: pictures,
+                    dress,
+                    manifest,
+                },
+                "style" => {
+                    let like = match take(&mut arguments, "like") {
+                        Some(like) => paths(Some(like), "like")?,
+                        None => Vec::new(),
+                    };
+                    if out.is_some() {
+                        return Err(bad("`style` draws nothing, so it takes no `out`".to_owned()));
+                    }
+                    Art::Style {
+                        pictures,
+                        like,
+                        dress,
+                        manifest,
+                    }
+                }
+                _ => Art::Lineup {
+                    ours: pictures,
+                    theirs: paths(take(&mut arguments, "among"), "among")?,
+                    dress,
+                    seed: take(&mut arguments, "seed")
+                        .map(|seed| {
+                            let message = format!("`seed` is a whole number, not {seed}");
+                            seed.as_u64().ok_or_else(|| bad(message))
+                        })
+                        .transpose()?,
+                    out: out.ok_or_else(|| bad("`lineup` takes `out`, a PNG".to_owned()))?,
+                    manifest,
+                },
             }
         }
         "pixel" => {
@@ -575,7 +762,8 @@ pub fn from_arguments(
         }
         _ => {
             let message = "`action` is one of `look`, `bake`, `lint`, `status`, \
-                           `build`, `craft`, `draw`, `model`, `view` and `pixel`";
+                           `build`, `craft`, `draw`, `model`, `font`, `view`, `compare`, `style`, \
+                           `lineup` and `pixel`";
             return Err(bad(message.to_owned()));
         }
     };
@@ -718,8 +906,54 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
             viewing,
             manifest,
         } => model(models, look, clips, viewing, manifest.as_deref()),
+        Art::Font(showing) => {
+            Ok(serde_json::to_value(font::show(showing)?).expect("a specimen serializes"))
+        }
         Art::View(viewing) => {
             Ok(serde_json::to_value(view::view(viewing)?).expect("a view serializes"))
+        }
+        Art::Compare {
+            ours,
+            theirs,
+            dress,
+            out,
+            manifest,
+        } => {
+            let maker = dress.maker(manifest.as_deref());
+            let [ours, theirs] = maker.both(ours, theirs)?;
+            let compared = compare::compare(&ours, &theirs, out)?;
+            Ok(serde_json::to_value(compared).expect("a comparison serializes"))
+        }
+        Art::Style {
+            pictures,
+            like,
+            dress,
+            manifest,
+        } => {
+            let maker = dress.maker(manifest.as_deref());
+            let ours = maker.make(pictures)?;
+            let theirs = match like.is_empty() {
+                true => Vec::new(),
+                false => maker.make(like)?,
+            };
+            let styled = style::style(&ours, &theirs)?;
+            Ok(serde_json::to_value(styled).expect("a style serializes"))
+        }
+        Art::Lineup {
+            ours,
+            theirs,
+            dress,
+            seed,
+            out,
+            manifest,
+        } => {
+            let maker = dress.maker(manifest.as_deref());
+            let [ours, theirs] = maker.both(ours, theirs)?;
+            let lined = lineup::lineup(&ours, &theirs, *seed, out)?;
+            Ok(serde_json::to_value(lined).expect("a lineup serializes"))
+        }
+        Art::Mark { key, answers } => {
+            Ok(serde_json::to_value(lineup::mark(key, answers)?).expect("marks serialize"))
         }
         Art::Lint(models) => {
             let linted = models.iter().map(|model| {
@@ -747,6 +981,9 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
             for name in &names {
                 let state = recipe::status(&place, name)?;
                 let mut shown = serde_json::to_value(&state).expect("a state serializes");
+                if let Some(why) = engine_changed(&state) {
+                    shown["why"] = json!(why);
+                }
                 if *check && state != recipe::State::Fresh {
                     let label = shown["state"].as_str().expect("a state's tag");
                     issues.push(format!("{name} ({label})"));
@@ -813,6 +1050,20 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
     }
 }
 
+/// That the engine's own Luau changed since a recipe's build, if any that its models use did.
+fn engine_changed(state: &recipe::State) -> Option<String> {
+    let recipe::State::Stale { changed } = state else {
+        return None;
+    };
+    let modules: Vec<_> = (changed.iter())
+        .filter_map(|input| input.strip_prefix(recipe::OWN))
+        .collect();
+    (!modules.is_empty()).then(|| {
+        let modules = modules.join(" and ");
+        format!("the engine's {modules} changed: build it for its new shapes and clips")
+    })
+}
+
 /// Craft steps' placeholders, such as `assets`, and the absolute paths they stand for.
 type Places = Vec<(&'static str, PathBuf)>;
 
@@ -850,6 +1101,12 @@ fn craft_roots(manifest: Option<&Path>) -> Result<(Roots, Places), Failure> {
     }
 }
 
+/// The engine checkout gg was built from.
+fn own_checkout() -> PathBuf {
+    let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    engine.canonicalize().unwrap_or(engine)
+}
+
 /// How to run the cooker: cargo's arguments up to the cooker's own, and the folder to run cargo
 /// in.
 struct Cooker {
@@ -876,8 +1133,7 @@ impl Cooker {
                 });
             }
         }
-        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let engine = engine.canonicalize().unwrap_or(engine);
+        let engine = own_checkout();
         if !engine.join("tools/cook/Cargo.toml").is_file() {
             let message = format!(
                 "no project's engine to bake with, and no tools/cook in {}, the engine gg was \
@@ -954,7 +1210,8 @@ const USUAL: [&str; 3] = ["idle", "walk", "run"];
 const FEW: usize = 6;
 
 /// Makes each of `models`, `.model` files, and shows it standing from eight sides, then its clips
-/// `clips` as look `look` draws them. Returns what [`view::view`] does, with what each made and what its artist
+/// `clips` as look `look` draws them. A flat look, level with no studio and no ink, shows it as drawn
+/// alone. Returns what [`view::view`] does, with what each made and what its artist
 /// should know, by line.
 ///
 /// # Errors
@@ -971,8 +1228,10 @@ fn model(
 ) -> Result<Value, Failure> {
     let dir = manifest.and_then(Path::parent);
     let assets = assets(manifest)?.unwrap_or_else(|| PathBuf::from("."));
+    let seen = Look::find(&assets, look)?;
     // A look that says no front turns its sprites from the right, which shows a model's side alone.
-    let facing = (Look::find(&assets, look)?.front == 0.0).then_some(-90.0);
+    let facing = (seen.front == 0.0).then_some(-90.0);
+    let flat = seen.pitch == 0.0 && seen.studio.is_none() && seen.ink.is_none();
     let cooker = Cooker::of(dir)?;
     let folder = gg_art::state_dir()?.join("modeled");
     let (mut pictures, mut rounds, mut sets) = (Vec::new(), Vec::new(), Vec::new());
@@ -985,11 +1244,14 @@ fn model(
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let round = Baking {
             models: vec![path.clone()],
-            sheet: folder.join(format!("{name}.round")),
+            sheet: match flat {
+                true => folder.join(&*name),
+                false => folder.join(format!("{name}.round")),
+            },
             look: look.to_owned(),
             tile: None,
             strip: None,
-            directions: Some(8),
+            directions: Some(if flat { 1 } else { 8 }),
             front: Some(-90.0),
             rate: None,
             clips: Vec::new(),
@@ -1000,12 +1262,10 @@ fn model(
             fine: 1,
             manifest: None,
         };
-        let extra = [
-            "--fit".to_owned(),
-            ROUND.to_string(),
-            "--sets".to_owned(),
-            "tiles".to_owned(),
-        ];
+        let mut extra = vec!["--sets".to_owned(), "tiles".to_owned()];
+        if !flat {
+            extra.extend(["--fit".to_owned(), ROUND.to_string()]);
+        }
         let line = baked(&round, &cooker, &assets, &round.sheet, &extra)?;
         // Pieces that join are drawn as tiles, to lay out as a level.
         let set = line["modeled"][0]["set"].as_str().map(str::to_owned);
@@ -1016,20 +1276,25 @@ fn model(
             Some(_) => Some(view::Joins::Dual),
         };
         let mut told = line["modeled"][0].clone();
-        findings.extend(
-            told["findings"]
-                .take()
-                .as_array()
-                .cloned()
-                .unwrap_or_default(),
-        );
+        if let Some(told) = told.as_object_mut()
+            && let Some(Value::Array(found)) = told.remove("findings")
+        {
+            findings.extend(found);
+        }
         if let Some(joins) = joins {
             sets.push((round.sheet, joins));
         } else {
-            rounds.push(round.sheet.clone());
             let has: Vec<&str> = (told["clips"].as_array().into_iter().flatten())
                 .filter_map(|clip| clip["name"].as_str())
                 .collect();
+            if flat && has.is_empty() {
+                pictures.push(round.sheet);
+                made.push(told);
+                continue;
+            }
+            if !flat {
+                rounds.push(round.sheet.clone());
+            }
             let shown: Vec<String> = match clips {
                 [all] if all == "all" => Vec::new(),
                 [] if has.len() > FEW => {
@@ -1056,9 +1321,6 @@ fn model(
             baked(&played, &cooker, &assets, &played.sheet, &[])?;
             pictures.push(played.sheet);
         }
-        if let Some(told) = told.as_object_mut() {
-            told.remove("findings");
-        }
         made.push(told);
     }
     let viewed = view::view(&Viewing {
@@ -1068,8 +1330,10 @@ fn model(
         ..viewing.clone()
     })?;
     let mut viewed = serde_json::to_value(viewed).expect("a view serializes");
-    let seen = viewed["findings"].take();
-    findings.extend(seen.as_array().cloned().unwrap_or_default());
+    let noticed = viewed["findings"].take();
+    let noticed = noticed.as_array().into_iter().flatten();
+    // Plain colors are what a flat look is for.
+    findings.extend((noticed.filter(|told| !(flat && told["code"] == "view.flat"))).cloned());
     viewed["findings"] = Value::Array(findings);
     viewed["modeled"] = Value::Array(made);
     Ok(viewed)
@@ -1107,6 +1371,7 @@ fn bake(baking: &Baking, cooker: &Cooker, assets: &Path) -> Result<Value, Failur
             "shadow.png",
             "glow.png",
             "tint.png",
+            "height.png",
         ] {
             let extra = own.with_added_extension(extension);
             match std::fs::remove_file(&extra) {
@@ -1376,7 +1641,9 @@ fn build_one(
         for modeled in line["modeled"].as_array().into_iter().flatten() {
             let told = modeled["findings"].as_array().into_iter().flatten();
             findings.extend(
-                told.filter(|told| !(cut && told["code"] == "model.below"))
+                // A sheet costs the same however many triangles its bake drew.
+                told.filter(|told| told["code"] != "model.heavy")
+                    .filter(|told| !(cut && told["code"] == "model.below"))
                     .cloned(),
             );
         }
@@ -1572,7 +1839,7 @@ pub fn watch(
     report: impl Fn(&str, Option<(&str, &Failure)>) + Send + 'static,
 ) -> ArtWatch {
     // Take the first scan before returning, so a save as the thread starts is seen.
-    let recipes = Place::of(&dir).map(RecipeWatch::new);
+    let recipes = placed(&dir).map(RecipeWatch::new);
     let stop = Arc::new(AtomicBool::new(false));
     let done = Arc::new((Mutex::new(false), Condvar::new()));
     let stopping = Arc::clone(&stop);
@@ -1683,7 +1950,7 @@ fn watched(place: &Place) -> Option<Watched> {
                 Err(_) => vec![format!("{}/{name}.{}", recipe::FOLDER, recipe::EXTENSION)],
             };
             let stamps = files.into_iter().map(|file| {
-                let at = std::fs::metadata(place.project.join(&file))
+                let at = std::fs::metadata(place.file(&file))
                     .ok()
                     .and_then(crate::run::stamped);
                 (file, at)
@@ -1706,7 +1973,21 @@ fn project_of(manifest: Option<&Path>) -> Result<PathBuf, Failure> {
 
 pub(crate) fn place_of(manifest: Option<&Path>) -> Result<Place, Failure> {
     let manifest = project_of(manifest)?;
-    Place::of(manifest.parent().unwrap_or(Path::new(".")))
+    placed(manifest.parent().unwrap_or(Path::new(".")))
+}
+
+/// The place of the project in `dir`, with the engine whose cooker it bakes with ([`Cooker::of`]).
+fn placed(dir: &Path) -> Result<Place, Failure> {
+    let place = Place::of(dir)?;
+    // Cargo complains on stderr where it finds no workspace.
+    let builds = std::path::absolute(dir)
+        .is_ok_and(|dir| (dir.ancestors()).any(|dir| dir.join("Cargo.toml").is_file()));
+    let engine =
+        (builds.then(|| crate::api::engine(Some(dir)).ok()).flatten()).unwrap_or_else(own_checkout);
+    Ok(Place {
+        engine: Some(engine).filter(|engine| engine.is_dir()),
+        ..place
+    })
 }
 
 /// A list of paths in an MCP tool's arguments.
@@ -1824,6 +2105,46 @@ mod tests {
                 codes::GG_ARGS.as_str(),
                 "{wrong:?}"
             );
+        }
+    }
+
+    /// `--to`, `--like` and `--among` take every argument up to the next option, and a lineup's key
+    /// has its answers marked.
+    #[test]
+    fn a_set_is_held_to_another() {
+        let list = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let given = [
+            "compare", "a.px", "b", "--to", "c.png", "d", "--out", "o.png",
+        ];
+        let Ok(Art::Compare {
+            ours, theirs, out, ..
+        }) = parsed(&given)
+        else {
+            panic!("a comparison");
+        };
+        assert_eq!(
+            (ours, theirs),
+            (list(&["a.px", "b"]), list(&["c.png", "d"]))
+        );
+        assert_eq!(out, PathBuf::from("o.png"));
+        let style = parsed(&["style", "a", "--like", "b", "c"]);
+        assert!(matches!(style, Ok(Art::Style { like, .. }) if like == list(&["b", "c"])));
+        let given = [
+            "lineup", "a", "--among", "b", "--seed", "4", "--out", "o.png",
+        ];
+        let lineup = parsed(&given);
+        assert!(matches!(lineup, Ok(Art::Lineup { seed: Some(4), .. })));
+        let marked = parsed(&["lineup", "--key", "o.png.key", "--answers", "1A, 2b"]);
+        assert!(matches!(marked, Ok(Art::Mark { answers, .. }) if answers == ["1A", "2b"]));
+        for wrong in [
+            &["compare", "a.png"][..],
+            &["compare", "--to", "a.png"],
+            &["style", "a.png", "--out", "o.png"],
+            &["lineup", "a.png", "--among", "b.png"],
+            &["lineup", "a.png", "--key", "k", "--answers", "1A"],
+        ] {
+            let code = parsed(wrong).expect_err("refused").code;
+            assert_eq!(code, codes::GG_ARGS.as_str(), "{wrong:?}");
         }
     }
 
@@ -2099,7 +2420,7 @@ mod tests {
             .iter()
             .map(|look| look["name"].clone())
             .collect();
-        assert_eq!(names, [json!("iso"), json!("oblique"), json!("side")]);
+        assert_eq!(names, Look::BUILT_IN.map(|(name, _)| json!(name)));
         let z = &shown[1]["metre"]["z"];
         let z = [z[0].as_f64().expect("x"), z[1].as_f64().expect("y")];
         assert!(
@@ -2130,6 +2451,21 @@ mod tests {
         assert!(failure.message.contains("missing.json"), "{failure:?}");
         assert_eq!(std::fs::read(&out).ok().as_deref(), Some(&b"kept-art"[..]));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A recipe stale by the engine's own Luau says so.
+    #[test]
+    fn a_change_to_the_engines_bodies_is_told() {
+        let stale = |changed: &[&str]| {
+            engine_changed(&recipe::State::Stale {
+                changed: changed.iter().map(ToString::to_string).collect(),
+            })
+        };
+        assert_eq!(stale(&["art/hero.model"]), None);
+        assert_eq!(
+            stale(&["art/hero.model", "gg:biped", "gg:kit"]).as_deref(),
+            Some("the engine's biped and kit changed: build it for its new shapes and clips")
+        );
     }
 
     /// `status` and `build` reject recipe names that escape the `art/` folder or contain

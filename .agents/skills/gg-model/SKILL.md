@@ -17,14 +17,15 @@ gg art model art/hero.model --look dusk    # read the PNG it names as `view` (or
 gg art build hero                          # a 2D game: the recipe bakes the game's sheet
 ```
 
+0. Pick a style in the gg-art skill, and read its rules: `gg.toys`, `gg.people`, `gg.beasts`, `gg.diorama` and `gg.flat` make its pieces.
 1. Name the 3 to 5 parts the thing is known by: a bat's ears, two wings, fangs. Make those first.
 2. For anything that lives or walks, start from [a body](#bodies): it has the bones and the clips.
 3. Block out the rest in big shapes with flat paint. Look at the view: eight sides, then the clips.
 4. Fix the proportions, then blend, detail and paint. Then add bones and clips of its own.
 5. Read the view after every change. Trust what you see over what you meant.
 6. Fix each finding, or know why it's right: `model.hidden` (inside another shape), `model.floats`,
-   `model.thin` (too thin to mesh), `model.below` (under the ground). Each names its line. A
-   `view.jump` at a snap you meant, such as a bite, is right.
+   `model.thin` (too thin to mesh), `model.below` (under the ground), `model.heavy` (over 50,000
+   triangles in a game, whose costliest lines `in_game` lists). Each names its line. A `view.jump` at a snap you meant, such as a bite, is right.
 
 A 3D game keeps the file under its asset root and uses it as any model. A 2D game keeps it in `art/`,
 beside its recipe, `art/hero.art`:
@@ -52,7 +53,7 @@ return {
 
 | Make | `like` | Clips |
 |---|---|---|
-| `gg.biped` | `hero` `child` `chibi` `adult` `dwarf` `goblin` `ogre` `skeleton` `robot` | `idle` `guard` `walk` `run` `sneak` `jump` `fall` `land` `roll` `slash` `stab` `smash` `punch` `bow` `shoot` `cast` `block` `hurt` `die` `cheer` `wave` `talk` `sit` `climb` `swim` `dig` `build` `tend` `carry` `hold` `eat` `sleep` |
+| `gg.biped` | `hero` `child` `chibi` `toy` `adult` `dwarf` `goblin` `ogre` `skeleton` `robot` | `idle` `guard` `walk` `run` `sneak` `jump` `fall` `land` `roll` `slash` `stab` `smash` `punch` `bow` `shoot` `cast` `block` `hurt` `die` `cheer` `wave` `talk` `sit` `climb` `swim` `dig` `build` `tend` `carry` `hold` `eat` `sleep` |
 | `gg.quadruped` | `wolf` `dog` `cat` `horse` `deer` `cow` `pig` `bear` `mouse` | `idle` `walk` `trot` `run` `sneak` `jump` `fall` `land` `bite` `stomp` `hurt` `die` `eat` `call` `sit` `sleep` |
 | `gg.flyer` | `bird` `eagle` `duck` `bat` `bee` `dragon` | `idle` `walk` `rise` `fly` `hover` `glide` `dive` `attack` `hurt` `die` |
 | `gg.crawler` | `spider` `beetle` `ant` `crab` `scorpion` | `idle` `walk` `run` `jump` `attack` `hurt` `die` |
@@ -77,12 +78,13 @@ shoulder and to any other's crown (a serpent has `long`). The rest are **times t
 - Crawler: `pairs` of legs, `reach`, `knees`, `abdomen`, `mouth` (`"fangs"`, `"jaws"`, `"none"`), and from 0
   `claws`, `sting`, `feelers`. Blob: `wide`, and from 0 `floats`, `arms`. Serpent: `thick`, `raised`, and from
   0 `hood`.
-- How it moves: a biped's `hunch` and `lean` in degrees, `stance`, `bounce`, `sway` and `swing`. `walk`,
+- How it moves: a biped's `hunch`, `lean` and `spread` in degrees, the last to hang its arms clear of a wide coat,
+  `blink`, the breaths of `idle` to a blink (0 for none), and its `stance`, `bounce`, `sway` and `swing`. `walk`,
   `run` and `fly` are the game's own speeds in metres a second. Give them, and its feet don't slide.
 
 **Its shapes** are bare. Paint them, and they carry their bones.
 
-- As a biped sleeps, its eyes shut: `b.eyes` and `b.pupils` go, and `b.lids` shows, once you paint it.
+- As a biped sleeps, and as it blinks with `blink` set or `like = "toy"`, its eyes shut: `b.eyes` and `b.pupils` go, and `b.lids` shows, once you paint it.
 - `b.skin` is all of its body, melted together. `b.eyes`, `b.pupils`, `b.brows`, `b.hair` (short), `b.beard`,
   `b.beak`, `b.wing`, `b.fangs`, `b.hooves` and the like are apart. `b.mouth` is for `:spot`,
   as `b.skin:paint("bone"):spot(b.mouth, "ink", 0.004)`: a biped's lips, or a skeleton's sockets and teeth.
@@ -129,7 +131,7 @@ shoulder and to any other's crown (a serpent has `long`). The rest are **times t
   tusk or a horn curves up z from the origin too.
 
 - What's apart, by kind. Quadruped: `eyes` `pupils` `nose` `hooves`. Flyer: `eyes` `pupils` `wing` `coverts`
-  `beak` `jaw` `tail`, and with skin wings `fingers` `nose` `ears` (horns). Crawler: `eyes` `small_eyes` `pupils`
+  `beak` `jaw` `tail`, and with skin wings `fingers` `nose` `ears` (a dragon's horns, claws and teeth, or a bat's ears). Crawler: `eyes` `small_eyes` `pupils`
   `fangs` `feelers` `sting`. Blob: `eyes` `pupils` `mouth`. Serpent: `eyes` `pupils` `tongue`.
 
 **Its clips** all come unless you list some: `clips = { "idle", "run", spin = {...} }` takes two and adds one.
@@ -137,7 +139,7 @@ One of your own with a body's name goes over it. `gg art model` shows `idle`, `w
 rest, `--clips slash,die` or `--clips all`. A recipe bakes those its `clips: ["idle", "run"]` names, in
 that order. Bake a few to a sheet: a clip costs its frames times its directions.
 
-A biped's work, each a loop. `games/showcase/art/colony/colonist.model` has the tools for it.
+A biped's work, each a loop. Put each tool on for its own clip: `b:on("held.r", pick, { only = "dig" })`.
 
 | Clip | What it does | In its hands |
 |---|---|---|
@@ -172,8 +174,8 @@ return {
 }
 ```
 
-A file may return one shape, a list of shapes, a table of `parts`, `step`, `body`, `bones` and `clips`, or
-[a set](#ground-that-joins) of pieces for a tile map.
+A file may return one shape, a list of shapes, a table of `parts`, `step`, `body`, `bones` and `clips`,
+[a flat drawing](#flat-art), or [a set](#ground-that-joins) of pieces for a tile map.
 Everything chains, and each method gives a new shape, so keep the result. Anything in `?` may be left
 out. A mistake is an error with its line and what would do. What a file prints comes back as `printed`.
 
@@ -184,11 +186,14 @@ out. A mistake is an error with its line and what would do. What a file prints c
 | `gg.sphere(at, radius)`, `gg.ellipsoid(at, {rx, ry, rz})` | Heads, bodies, eyes |
 | `gg.box(at, {wide, deep, tall}, rounding?)` | `at` is its middle. 0 for sharp edges |
 | `gg.capsule(a, b, radius, end_radius?)` | A rounded limb |
+| `gg.box(at, size, rounding, {facets, shading}?)` | Its edges cut in 1 to 4 flat `facets`: a low-poly toy's, few triangles. `{chamfer = c}` cuts them once, by `c` |
 | `gg.cylinder(a, b, radius, end_radius?, rounding?)` | Flat ends. An end radius of 0 is a cone |
+| `gg.cylinder(a, b, radius, end_radius, 0, {sides, turn, shading}?)` | 3 to 64 flat `sides`, corners at the radius, turned `turn` degrees. `gg.lathe` takes them too |
+| `shading = "flat"` or `"smooth"` | How light crosses the edges of facets, sides and a slab. Without it, turns under 28° and rounds of 2 facets or more are smooth |
 | `gg.tube({{x, y, z, radius}, ...})` | A curve through points: tails, horns, plumes, branches |
 | `gg.torus(at, radius, thickness, axis?)` | Rings, belts, brims. Its hole is along `"z"` |
 | `gg.lathe(at, {{radius, height}, ...}, {rounded, smooth}?)` | An outline turned round z, its points in order: skirts, bottles, hats |
-| `gg.slab(at, {{x, z}, ...}, thickness, {axis, bevel, rounded, smooth}?)` | A flat outline: shields, wings, blades. Its points go from `at`. `bevel` thins its edge. `axis` is what it lies square to, `"y"` |
+| `gg.slab(at, {{x, z}, ...}, thickness, {axis, bevel, rounded, smooth}?)` | A flat outline: shields, wings, blades. Its points go from `at`. `bevel` thins its edge. `axis` is what it lies square to, `"y"`: for `"z"` they're `{x, y}`, for `"x"` `{y, z}` |
 
 ### Combining and placing
 
@@ -204,14 +209,18 @@ out. A mistake is an error with its line and what would do. What a file prints c
 | `:grown(by)`, `:hollow(thickness)`, `:twisted(degrees_a_metre)` | |
 | `:above(z, reach?)`, `:below(z, reach?)` | Cut level: what's above that height, or below it |
 | `shape:touch({x, y, z}, {dx, dy, dz})` | Not a shape: the place a line from there, going that way, meets it. For an eye on a face |
-| `:bumpy(amount, scale?, {seed, octaves, drawn, axis}?)` | Rough stone, bark (`drawn = 5`), fur |
+| `:bumpy(amount, scale?, {seed, octaves, drawn, axis, kind}?)` | Rough stone, bark (`drawn = 5`), fur |
+| `:warped(amount, scale?, {...}?)` | Crooked edges, chipped corners. A pattern takes it too |
 | `:carved(pattern, depth)` | A pattern's gaps cut into it |
 
 Paint first, then cut: a cutter with its own `paint` colors what it cuts, as a dark mouth or an eye slit.
+Noise is round unless its table says `kind = "ridged"`, for cracks, or `"cells"`, for gravel.
+
 Patterns fill space: `gg.blocks({x, y, z}, gap, seed?)` are bricks, `gg.cells(size, gap, seed?)` cobbles,
 scales or cracks, `gg.bands(width, gap, axis?, seed?)` planks and grooves, laid one after another along
 `axis`: `"z"` for strata, `"x"` for upright planks and columns. Wide cells with a thin gap are cracks, and
-small ones cobbles.
+small ones cobbles. `{ seed = 3, jitter = 0.1 }` for the seed makes pieces uneven, 0 to 1. `:warped` bends a
+pattern's lines, once.
 
 ### Paint
 
@@ -221,8 +230,12 @@ the look's palette. Prefer the names, so that art made apart matches.
 | Method | |
 |---|---|
 | `:paint(color)` | |
+| `:ramp(foot, head, {from, to}?, axis?)` | An even gradient over the shape's own height, or between two heights. It splits no flat face |
 | `:fade(from, to, color, axis?)` | Toward `color` from `from` metres to `to`. `from` above `to` fades down |
 | `:mottled(amount?, scale?, {...}?)`, `:patched(color, cover?, scale?, softness?)` | Never leave a large surface flat |
+| `:settled(color, reach, {strength, rough}?)`, `:worn(color, reach, {...}?)` | Dirt in hollows and joints within `reach` metres; wear on edges |
+| `rough = 0.9` in the last table of `:patched`, `:spot`, `:lined`, `:facing` | How rough that paint is. In `:mottled`, how much rougher and smoother |
+| `:varied(pattern, {"#a", "#b"})` | Each piece its own color among these |
 | `:facing({0, 0, 1}, color, start?, end?)` | Snow, moss or dust on top; a dark underside |
 | `:spot(shape, color, softness?)` | Cheeks, stripes, markings, where `shape` covers it |
 | `:lined(pattern, color)`, `:varied(pattern, amount?)` | A pattern's gaps; each brick a little different |
@@ -262,12 +275,12 @@ shape and show in its colors. They're parts of their own: list them beside a dar
 - **`mirrored = true` for every walk and run.** Pose both sides through the first half, times under 0.5.
   The second half is the same with left and right changed over.
 
-What keeps a clip from looking stiff:
+What keeps a clip from looking stiff. [motion.md](motion.md) has the times and the reasons: read it before writing a clip.
 
 - **Contact, down, passing, up**, at about 0, 0.12, 0.25 and 0.38 of a mirrored walk. The hips drop at
   "down" and rise at "up". The planted foot's `to` moves straight back at an even speed.
 - Chest and hips turn against each other, arms against legs. The body leans into a run.
-- An attack winds up slowly, strikes in a tenth of its time, goes past, then settles.
+- An attack coils fast and holds, strikes in a tenth of a second, goes past and holds again, then takes half the clip to settle.
 - Squash on landing (`stretch = 0.85`), stretch in the air.
 
 ## Ground that joins
@@ -292,10 +305,10 @@ end)
 | `gg.ledge(settings?, make)` | A side view's ground, hills, platforms | `depth = 0.5`, front to back |
 | `gg.ground(settings?, make)` | Flat ground seen from above: grass, sand, water, floors | `height = 0.03`: 0.01 for water, 0.05 for turf or stone |
 | `gg.cliff(settings?, make)` | A raised step seen from above | `height = 1` |
-| `gg.floor(settings?, make)` | Whole tiles seen from above, side by side in any order: slabs, gratings, belts. `make(ground, n)` is told which of `count` it makes | `count = 1`, `height = 0.03` |
+| `gg.floor(settings?, make)` | Whole tiles seen from above, side by side in any order: slabs, gratings, belts. `make(ground, n)` is told which of `count` it makes | `count = 1`, `height = 0.03`. With `per_pixel = true` in its settings or `gg.ground`'s, and a look from straight above with no studio or ink, it's drawn from its shapes, with no mesh: detail as fine as a pixel, at up to 4,096 a metre. A look with `height: true` gives it a `.height.png` too |
 | `gg.wall(settings?, make)` | The same seen from the front: a side view's back walls, lava, water | `count = 1`, `depth = 0.5` |
 | `gg.sides(make)` | Walls, fences, pipes, bridges. `make` is told `joins.up`, `.right`, `.down`, `.left` and `.count` | |
-| `gg.several({model, ...}, count?)` | Trees or rocks that don't join, a cell each. Clear cells fill up to `count` | |
+| `gg.several({model, ...}, count?)` | Trees or rocks that don't join, a cell each, called `FILE_00` on, or `FILE_oak` for one with `name = "oak"` beside its `parts`. Clear cells fill up to `count` | |
 
 `rounded = 0.16` rounds the outline's corners, `edge = 0.04` is how far it wanders, `waves = 3` how often,
 `soft` rounds its rim, `seed` gives another. Grounds and cliffs that lie on each other take the same
@@ -311,10 +324,12 @@ ones: keep them in a module.
   `raggedness`, 0.5 unless given, is how unevenly it hangs. Grow the ground first, by 0.03 for grass or
   0.1 for snow, for it to stand out over the face.
 - **A later part shows over an earlier one** where they lie on one plane. So list the rock, then its grass.
-- **Put things on it with `:strewn`**, never by place: `shape:strewn{ count, at, on, vary, turned, inset,
-  seed }`. A shape put by hand is in every piece, even where there's no ground (`model.floats`).
+- **Put things on it with `:strewn`**, never by place: `shape:strewn{ count, at, apart, onto, colors, on,
+  vary, turned, inset, seed }`. A shape put by hand is in every piece, even where there's no ground (`model.floats`).
   - It's copied to `count` places by chance in each metre, or to `at = {{x, y}, ...}` from each metre's
     middle, wherever the ground holds it. `inset` is how far in from the edge it stays.
+  - `onto = SHAPE` drops each on that shape's bumps, on ground that lies. `apart = METRES` keeps their middles
+    that far from each other, fewer where no more fit. `colors = {...}` gives each one, under its other paint.
   - Make it at the origin: standing on z = 0, or hanging down from there. Seen from above, it lies on
     the ground. On a ledge, `on` says where:
 
@@ -344,8 +359,53 @@ Some(1), gutter: 2, columns: 16, shadow: false)))`. A tile map's legend joins th
 `gg.sides`, or `Alone` for `gg.floor` and `gg.wall`. A ledge and a wall need a level look, and the rest one
 from above.
 
-Examples, in the engine's `games/showcase/art`: `terrain`, a world's grounds, cliffs, ramps, walls, bridge
-and doors; `caves` and `climb`, a side view's; `factory`, floors and belts from above.
+## Flat art
+
+`gg.flat` draws 2D art as a clean vector pack's: plain colors, no lines, light along the top. Its look has
+`pitch: 0.0`, no `studio`, no `ink` and `lit: false`, which leaves out the maps that lights need. The
+engine's own look `flat` suits it, and `gg.flat.parts` has crates, posts, keyholes, earth and turf in its colors.
+
+```lua
+-- A mailbox on a post, its red flag up.
+local flat = gg.flat              -- or gg.flat{ tile = 64, band = 2 }, kept in a module
+local post, box = flat.rect(-6, 0, 12, 40), flat.arch(-26, 28, 52, 32, 14)
+local flag = flat.rect(8, 40, 3, 26) + flat.rect(8, 56, 15, 10, 1)
+return flat.art():raised(post, "post"):shaded(post, box, "post"):raised(box, "metal")
+    :sunk(flat.arch(-22, 32, 16, 24, 8), "stone"):shaded(box, flag, "metal"):raised(flag, "red")
+```
+
+- **Places are pixels of a tile**: x from its middle, z up from its foot. `tile` is the look's pixels a metre.
+- **Shapes**: `rect(x, z, wide, tall, round?)` and `arch` (round at the top alone) go from the lower left
+  corner. `disc(x, z, r)` and `oval(x, z, rx, rz)` go from the middle. `bar(x0, z0, x1, z1, wide, round?)` is a stick.
+  `outline{ {x, z}, {x, z, round = 4}, {x, z, curve = true} }` is any other. `moved(shape, x, z)`, `+`, `-` and `:meet`
+  work on all.
+- **Lay them back to front, by the one rule of light**: it comes from straight above, so a band goes along
+  tops alone.
+
+  | | |
+  |---|---|
+  | `art:raised(shape, "wood")` | It stands out: `wood_light` along its top |
+  | `art:sunk(shape, "wood")` | It's cut in: `wood_shade` along its top |
+  | `art:shaded(under, over, "wood", deep?)` | Shade on `under`, below what's laid on it next |
+  | `art:hole(shape, "wood")` | Right through: `dark`, its lower lip lit |
+  | `art:plain(shape, "wood")` | One color, no band |
+
+  A color without its `_light` or `_shade` in the look has them mixed.
+- **Fat and few**: 3 to 7 shapes, none under 3 pixels, corners round by size, surfaces left empty. The
+  world's colors are quiet, and what a player takes or presses is bright.
+- **Ground** is one function, `draw(art, ground)`, for both sets:
+  - `flat.ground(draw)` makes the 16 that join. In `draw`, `art:trimmed(ground, "grass", flat.zigzag(47, 58), "earth_shade", 5)`
+    puts grass over the top, down to a line, and `art:tiled(shape)` is what's drawn by a tile's places. `flat.wave` is a
+    softer line.
+  - `flat.extras(draw)` makes `slope_up`, `slope_down`, `slope_up_under`, `slope_down_under`, `square`, `thin_left`,
+    `thin_middle`, `thin_right` and `thin_alone`, in that order. Each is a character of its own in the map's
+    legend, joined `Alone`. Put a slope's `_under` below it and `square` where it ends at the top, both
+    with `under` the ground's character. The map gives a slope no collider.
+  - `flat.extras(draw, true)` adds slopes of 1 in 2 and 2 in 1 after those: `gentle_up`, `gentle_up2`, `steep_up`,
+    `steep_up2`, their `_down`s and their `_under`s.
+  - `flat.piece(shape, draw)` is the same ground in any shape.
+
+`gg art model` shows it from the front alone, at its size and enlarged.
 
 ## What makes it good
 
@@ -361,7 +421,3 @@ and doors; `caves` and `climb`, a side view's; `factory`, floors and belts from 
 
 Shared colors, materials and body parts go in a module: `require("./kit")` reads `kit.luau` beside the
 file, and an edit to it reaches every model that asks for it.
-
-Examples: the engine's `games/showcase/models/made` for a 3D game. For sprites, `games/showcase/art`:
-`village` and `talk` for people, stalls and lamps, `building` for houses that turn, and `kit.luau` for the
-materials and props they share.

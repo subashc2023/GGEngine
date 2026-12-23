@@ -16,12 +16,6 @@ pub use baked::{BakedSprite, SheetClip};
 pub use flipbook::Flipbook;
 pub use gait::{Gait, GaitPace};
 pub use player::{AnimationPlayer, Play};
-
-/// `flipbook`'s shown cell's rectangle, flipped where `was` is flipped.
-#[doc(hidden)]
-pub fn shown(flipbook: &Flipbook, was: [gg_core::math::Vec2; 2]) -> [gg_core::math::Vec2; 2] {
-    flipbook.shown(was)
-}
 pub use player::{PLAY_BYTES, PLAYER_BYTES};
 pub use states::{
     AnimationParam, AnimationState, AnimationStates, BlendPoint, ParamCondition, ParamTest,
@@ -32,7 +26,9 @@ pub use tween::{Curve, Ease, Tween, TweenValue, Tweens};
 use std::mem;
 
 use gg_core::Result;
-use gg_renderer::Texture;
+use gg_core::math::Vec2;
+use gg_renderer::{Sprite, Texture};
+use gg_world::registry::Assets;
 
 use player::SpareNames;
 
@@ -124,6 +120,16 @@ impl WorldAnimation for World {
     ) -> Result<()> {
         states::set_param(self, entity, name, value)
     }
+}
+
+/// The rectangle of the cell `flipbook` shows on `sprite`, flipped where the sprite's is flipped.
+///
+/// `sheets` are the world's assets for an entity with a [`SheetClip`], whose cells show inside
+/// their gutters, and `None` for one without.
+#[doc(hidden)]
+pub fn shown(flipbook: &Flipbook, sprite: &Sprite, sheets: Option<&Assets>) -> [Vec2; 2] {
+    let sheet = sheets.and_then(|assets| assets.sheet(sprite.texture?));
+    flipbook.shown(sprite.rect, sheet.map(|sheet| &sheet.cells))
 }
 
 /// How an animation goes on once it reaches its end.

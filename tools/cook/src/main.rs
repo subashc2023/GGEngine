@@ -27,23 +27,24 @@ one for the package, whose own size is smaller, as it compresses what it can; an
 of JSON on stderr.
 
 `bake` draws models, glTF's or `.model` files, on the GPU into sprite sheets, every cell framed alike: SHEETS.png of
-their colors, SHEETS.normal.png of their normals and SHEETS.surface.png of their occlusion,
-roughness and metalness. With a light, SHEETS.shadow.png of their shadows on the ground; where a
-material emits, SHEETS.glow.png; where one is named `..._tint`, SHEETS.tint.png. SHEETS.sheet
+their colors, and unless the look says `lit: false`, SHEETS.normal.png of their normals and
+SHEETS.surface.png of their occlusion, roughness and metalness. With a light, SHEETS.shadow.png of their shadows on the ground; where a
+material emits, SHEETS.glow.png; where one is named `..._tint`, SHEETS.tint.png. For ground
+that's `per_pixel`, if the look says `height: true`, SHEETS.height.png. SHEETS.sheet
 describes them (gg-api's `Sheet`). A model is a column of cells, row k facing k of the directions
 counterclockwise from its front. If a model has clips, its cells are their frames instead, clip by
 clip, which SHEETS.sheet names. It prints a line of JSON of the files and the description.
 
-  --look NAME               A look's camera, scale, directions, light, studio and ink:
-                            DIR/looks/NAME.ron, else a built-in one (`iso`, `oblique`, `side`). DIR
+  --look NAME               A look's camera, scale, directions, light, studio, ink and maps:
+                            DIR/looks/NAME.ron, else a built-in one, as `side` or `toy`. DIR
                             is `--assets`, `.` by default. The options below change what it sets.
   --directions N            Rows a model faces, 8 by default
   --front DEGREES           Where row 0 faces, counterclockwise from the ground's +X, 0 by default;
                             -90 is the model as made
   --rate N                  Frames a second drawn of clips, 12 by default
-  --clips NAME,...          The clips drawn, in this order, all by default; `idle@6` at 6 a second
-  --still yes               Models stand, their clips left out: as a `.model` file's `idle` starts,
-                            or as made
+  --clips NAME,...          The clips drawn, in this order, all by default; `idle@6` at 6 a second,
+                            `walk:4` as 4 frames
+  --still yes               Models stand, their clips left out: as their `idle` starts, or as made
   --fit PIXELS              Models fit a cell of so many pixels, whatever the look's scale
   --sets tiles              A `.model` file whose set joins is drawn as tiles instead, at the look's
                             scale, or a built-in look's if NAME can't show it
@@ -282,11 +283,12 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
     let name = name.unwrap_or_default();
     let maps = [
         ("color", Some(&baked.colors)),
-        ("normal", Some(&baked.normals)),
-        ("surface", Some(&baked.surfaces)),
+        ("normal", baked.normals.as_ref()),
+        ("surface", baked.surfaces.as_ref()),
         ("shadow", baked.shadows.as_ref()),
         ("glow", baked.glows.as_ref()),
         ("tint", baked.tints.as_ref()),
+        ("height", baked.heights.as_ref()),
     ];
     let mut written = Vec::new();
     let mut drawn = Vec::new();
@@ -332,6 +334,7 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
         pivot: baked.pivot.to_array(),
         camera: options.camera().to_array(),
         glow: baked.glow,
+        relief: baked.relief,
         repeats: match options.frame {
             Frame::Strip(width) => Some(width),
             Frame::Pivot | Frame::Tile(_) => None,
@@ -397,6 +400,8 @@ fn looked(look: &gg_api::Look) -> Bake {
             width: ink.width,
             creases: ink.creases,
         }),
+        lit: look.lit,
+        height: look.height,
         ..Bake::default()
     }
 }
@@ -416,6 +421,12 @@ fn modeled(path: &std::path::Path, made: &gg_engine::cook::Modeled) -> serde_jso
     let mut said = json!({
         "model": path,
         "triangles": made.triangles,
+        "in_game": {
+            "triangles": made.in_game,
+            "costliest": made.costs.iter().take(6).map(|(file, line, triangles)| {
+                json!({"file": file, "line": line, "triangles": triangles})
+            }).collect::<Vec<_>>(),
+        },
         "step": f64::from((made.step * 1e5).round()) / 1e5,
         "box": [at(made.low), at(made.high)],
         "bones": made.bones,

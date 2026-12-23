@@ -243,7 +243,8 @@ impl Thumbnails {
         let baked = baker.draw(&name, path, imported, &bake, Framing::Centered);
         // A renderer that failed may have lost its device, so the next model starts another.
         let baked = baked.inspect_err(|_| self.baker = None)?;
-        Ok((lit(&baked.colors, &baked.normals), files))
+        let normals = baked.normals.expect("a bake is lit unless it says");
+        Ok((lit(&baked.colors, &normals), files))
     }
 }
 

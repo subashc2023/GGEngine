@@ -1423,26 +1423,34 @@ ignores keys.
                     [--out PNG]
                 art model FILE.model... [--look NAME] [--clips NAME,...|all] [--over PNG] [--scale X]
                     [--out PNG]
-                art view PICTURE... [--over PNG] [--scale X] [--joins dual|sides] [--out PNG]
+                art font [FONT...] [--words TEXT] [--over PNG] [--out PNG]
+                art view PICTURE... [--over PNG] [--scale X] [--joins dual|sides] [--repeats]
+                    [--out PNG]
+                art compare OURS... --to THEIRS... [--look NAME [--tile M]] [--out PNG]
+                art style PICTURE... [--like PICTURE...] [--look NAME [--tile M]]
+                art lineup OURS... --among THEIRS... --out PNG [--seed N] [--look NAME [--tile M]]
+                art lineup --key FILE --answers 1A,2B,...
                 art pixel [PICTURE...] [--sheet PATH] [--alpha N|none] [--colors N]
                     [--outline #RRGGBB] [--normals N] [--inexact]",
             summary: "Make art: models and pixel art from text, sprites baked from models, recipes, \
                       and pictures from headless Craft apps",
             details: "  look        The look NAME, or every look: the project's `looks/NAME.ron`, else a built-in one
-              (`iso`, `oblique`, or `side` for a platformer), with its camera's rotation and where
-              a metre along each axis lands on screen. It's a game's style: its camera, the
+              (`iso`, `oblique`, `side` for a platformer, or a style's: `flat`, `toy` from above,
+              `toy_ground` for floors, `toy_side`, `hd2d` for its people, `real` for grounds),
+              with its camera's rotation and where a metre along each axis lands on screen. It's a game's style: its camera, the
               `studio` light painted into sprites, the `ink` round them and its `palette`
   bake        Draw models, glTF's or `.model` files, into sprite sheets in look NAME, with the
               cooker of the engine the project builds with, optimized, whose first build takes a
               minute or two: PATH.png of colors, PATH.normal.png, PATH.surface.png, and
-              PATH.shadow.png, PATH.glow.png (emissive materials) and PATH.tint.png (materials
-              named `..._tint`) where they apply. PATH.sheet describes them. A model is a column
+              PATH.shadow.png, PATH.glow.png (emissive materials), PATH.tint.png (materials
+              named `..._tint`) and PATH.height.png (ground that's `per_pixel`, in a look with
+              `height: true`) where they apply. PATH.sheet describes them. A model is a column
               of a cell per direction, every cell framed alike: round the models' origin, or
               --tile M, a square of ground M metres a side that tiles (a wall's, seen level), or
               --strip M, a backdrop's layer that repeats every M metres. A model with clips is a
               cell a frame instead, --rate N (12) a second, which PATH.sheet names for the game to
               play, with the speed a walk's feet go at. --clips draws those named, in that order,
-              and `idle@6` at 6 a second. --still leaves clips out: a cell each, as `idle` starts.
+              `idle@6` at 6 a second and `walk:4` as 4 frames. --still leaves clips out: a cell each, as `idle` starts.
               --front turns models: 0 faces right, -90 the viewer. --gutter repeats each cell's edge PX pixels round it;
               --columns wraps models into rows. --fine N draws N times the look's pixels a metre,
               without ink, and PATH.flat.png of unlit colors, for pixel art to take its poses from
@@ -1451,6 +1459,7 @@ ignores keys.
   status      Each recipe, `art/NAME.art` beside the project's manifest, and its state: fresh,
               unbuilt, stale (the files that changed), missing or edited (outputs changed since
               it built them). Reads only the files and their stamps, `art/NAME.stamp`.
+              `gg:biped` among the files that changed is the engine's own, which a model uses
               --check fails with `art.stale` if any selected recipe isn't fresh
   build       Build those recipes, or every one that isn't fresh: lint the glTF models it bakes,
               bake its sheets, draw its `.px` files, run its Craft steps and passes, all in a private
@@ -1466,25 +1475,53 @@ ignores keys.
               where `{assets}` and `{art}` in strings are those folders' absolute paths. Images
               a tool gives are saved in --images DIR (the state folder's `craft`) and named.
               --timeout: seconds each answer may take (300)
-  draw        Draw pixel art from text, FILE.px, whose palette, parts, frames, clips and ground
-              tiles the gg-pixel skill describes: into the sheet at --sheet PATH, else the state
+  draw        Draw pixel art from text, FILE.px, whose palette, parts, frames, clips, ground tiles
+              and walls the gg-pixel skill describes: into the sheet at --sheet PATH, else the state
               folder's `drawn`. Then show it as `view` does, enlarged between rulers. Its
               `findings` name what breaks pixel art's rules, by part, row and column: stray pixels,
               noise, jagged curves, pillow shading, banding, dull ramps, flicker and more
   model       Make models from text, FILE.model, whose shapes, paint, bones and clips the
               gg-model skill describes, and show each standing from eight sides, then its clips
               as look NAME (side) draws them: those of --clips, or `all`. Of more than 6, as a body
-              has, idle, walk and run if none is named. A set of pieces that join shows as a level instead,
-              in a built-in look if NAME can't show it. `modeled` says each one's triangles, box,
+              has, idle, walk and run if none is named. A flat look, level with no studio and no ink,
+              shows it as drawn alone. A set of pieces that join shows as a level instead, in a
+              built-in look if NAME can't show it. `modeled` says each one's triangles, box,
               bones and clips. Its `findings` name the line of what hides inside another shape,
               floats, sinks under the ground, is too thin to mesh, or shows a seam
+  font        Show the letters each FONT draws, a `.font` file or one of the engine's by name,
+              as `gg:round` (all of the engine's): --words set large, every letter, and names at
+              five sizes, outlined --over a capture and plain. `fonts` says each one's weight,
+              letters, kerned pairs and what it `lacks` of ASCII, which draws in Inter
   view        Draw sheets and PNGs as a player sees them into one PNG (--out, else the state
               folder's `views`): each clip's frames, at the game's size (--scale screen pixels an
               art pixel) on dark, on light and --over a capture, and enlarged; a tile set as a
               level, whose pieces join by --joins; a backdrop twice, side by side. Its `findings`
               say what's cut off, flat, faint against the capture, jumpy, still or seamed. Pixel
               art, a sheet drawn or passed or a PNG marked `exact`, shows between rulers and is
-              held to `draw`'s rules
+              held to `draw`'s rules. Ground baked straight down, or PNGs said to be with --repeats,
+              shows 3×3 in its own colors and under a low sun, and `grounds` measures it: contrast
+              by size, tilt, roughness and how far its repeat shows
+  compare     Hold each of OURS to the piece of its name in THEIRS: PNGs, sheets, `.px` files,
+              models or folders of them. A piece is a PNG or a model by its file's name, or a
+              sheet's or a drawing's frame by its own; FILE=NAME gives one another. `outline` is
+              what both shapes cover over what either does, `color` how far apart their colors are
+              in OKLab, `same` the share of equal pixels in pixel art at one scale, and `worst`
+              where to look first. Pictures of unlike sizes are laid over each other by their
+              bounds, ours `scaled`. Models stand as their `idle` starts, seen from eight sides, ours
+              `turned` the quarter that fits best, in look NAME (side, from a little above). In a look
+              of one direction a model is a sprite, round its origin or --tile M, to hold to pictures.
+              The picture shows theirs, ours and the difference of each, the least alike first: red where ours
+              lacks, blue where it adds, whiter where a color is farther off. `alone` lists the
+              pieces without a partner
+  style       How a set looks, in numbers: colors, shades, outline, contrast, light, saturation,
+              softness, busyness, finest features, fill and symmetry, each as its middle and the
+              range most pieces are in, with the set's palette, and `each` piece's own of 48 or
+              fewer. With --like, `apart` says where PICTUREs fall outside that set, and what to do.
+              It takes what `compare` takes; a model is seen from its front's right
+  lineup      Lay each of OURS beside its like in THEIRS as A and B, in a chance order (--seed N
+              sets it), for a judge who isn't told whose is which. PNG.key says it: keep it from the
+              judge. With --key, mark the answers, each the letter taken for ours: how many were
+              `found`, and the odds of as many `by_chance`. A judge who can't tell finds about half
   pixel       Make PICTUREs, and the sheets at --sheet PATH, pixel art, in place: alpha 0 or
               255 at --alpha (128; `none` leaves it), one palette of --colors fitted in OKLab,
               an --outline inside the silhouette, a sheet's normals cut to --normals directions.

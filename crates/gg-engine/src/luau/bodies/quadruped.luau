@@ -347,13 +347,21 @@ local function going(m, speed, gait)
     end)
 end
 
+-- What goes first and what follows, in seconds. A lunge starts at the haunches and gets to the jaws last.
+-- The feet keep the time of the pose.
+local TRAILS = { hips = -0.02, chest = -0.01, neck = 0, head = 0.01, tail = 0.05, ear = 0.03 }
+-- The same as it falls over: its neck and its head get there after its back.
+local FALLS = { hips = -0.02, neck = 0.04, head = 0.07, jaw = 0.07, tail = 0.08, ear = 0.1 }
+
 local function clips(m)
     local set = m.set
     local pace = math.sqrt(9.81 * m.leg)
-    local slow = math.clamp(math.sqrt(m.h / 0.8), 0.55, 1.8)
+    -- A smaller body does all it does quicker, but not so quick that its poses don't show.
+    local slow = math.clamp(math.sqrt(m.h / 0.8), 0.75, 1.8)
     local at = function(t, how) return posed(m, t, how) end
-    local once = function(seconds, poses, grounded)
-        return { seconds = seconds * slow, loops = false, poses = poses, grounded = grounded }
+    -- What's done once. Its poses' times are seconds, of a body 0.8 m tall.
+    local once = function(seconds, poses, grounded, trails)
+        return { seconds = seconds * slow, loops = false, poses = kit.trailing(seconds, poses, false, trails or TRAILS), grounded = grounded }
     end
     -- How far the neck turns down for the head, itself turned down by `dip`, to be on the ground.
     local graze = function(how, dip)
@@ -381,9 +389,10 @@ local function clips(m)
             lands = { hl = 0, fl = 0.25, hr = 0.5, fr = 0.75 },
             pose = function(wave, bounce)
                 return {
-                    hips = { 0.008 * wave(1, 0.3), 0, -0.02 + 0.007 * bounce * wave(2, 0.3) }, tilt = { 0.8 * wave(2, 0.1), 2.5 * wave(1, 0.3), 2.5 * wave(1) },
-                    chest = { 0, -3.5 * wave(1, 0.45), -5 * wave(1, 0.1) }, neck = { 2.5 * wave(2, 0.45), 0, 1.5 * wave(1, 0.1) },
-                    look = { 2 + 1.5 * wave(2, 0.6), 0, 0 }, wag = 9 * wave(1, 0.2),
+                    -- Its rump is highest as a hind leg passes under it, and its chest a quarter of the cycle later.
+                    hips = { 0.01 * wave(1, 0.3), 0, -0.02 + 0.013 * bounce * wave(2, 0.7) }, tilt = { -1.6 * bounce * wave(2, 0.2), 3 * wave(1, 0.3), 3 * wave(1) },
+                    chest = { 0, -4 * wave(1, 0.45), -6 * wave(1, 0.1) }, neck = { 4 * wave(2, 0.42), 0, 2 * wave(1, 0.1) },
+                    look = { 2 + 2.5 * wave(2, 0.5), 0, 0 }, wag = 10 * wave(1, 0.25), tail = 2 * wave(2, 0.5),
                 }
             end,
         })
@@ -393,8 +402,10 @@ local function clips(m)
             stride = 1.25, planted = 0.42, lifted = 0.14, leaves = 34, narrow = -0.015, lands = { hl = 0, fr = 0.02, hr = 0.5, fl = 0.52 },
             pose = function(wave, bounce)
                 return {
-                    hips = { 0, 0, -0.025 - 0.028 * bounce * wave(2, 0.2) }, tilt = { 0.8 * wave(2, 0.3), 1.5 * wave(1, 0.2), 2 * wave(1) },
-                    chest = { 0.5 * wave(2), 0, -3.5 * wave(1, 0.1) }, neck = { 2 * wave(2, 0.4) - 2, 0, 0 }, look = { 2, 0, 0 }, wag = 7 * wave(1, 0.2), tail = -8,
+                    -- Lowest as a pair of legs bears it, highest as they change over.
+                    hips = { 0, 0, -0.025 - 0.034 * bounce * wave(2, 0.36) }, tilt = { 0.8 * wave(2, 0.3), 2 * wave(1, 0.2), 2 * wave(1) },
+                    chest = { 1.5 * wave(2, 0.42), 0, -3.5 * wave(1, 0.1) }, -- Its neck gives the other way, so that its head keeps nearly level.
+                    neck = { 3 * wave(2, 0.8) - 2, 0, 0 }, look = { 2 + 2 * wave(2, 0.7), 0, 0 }, wag = 7 * wave(1, 0.2), tail = -8 - 5 * wave(2, 0.6), ears = -6 + 5 * wave(2, 0.65),
                 }
             end,
         })
@@ -407,9 +418,10 @@ local function clips(m)
             lands = { hl = 0, hr = 0.1, fl = 0.4, fr = 0.52 },
             pose = function(wave, bounce)
                 return {
-                    hips = { 0, 0, -0.025 + 0.035 * bounce * wave(1, 0.86) }, tilt = { 4.5 * wave(1, 0.55), 1.5 * wave(1), 1.5 * wave(1, 0.2) },
-                    chest = { 9 * wave(1, 0.96), 0, 0 }, neck = { 14 - 9 * wave(1, 0.1), 0, 0 }, look = { 6 + 3 * wave(1, 0.5), 0, 0 },
-                    tail = -20 + 12 * wave(1, 0.3), wag = 4 * wave(1), ears = -14,
+                    -- Its back arches as its feet gather under it in the air, and is longest as its front feet reach out.
+                    hips = { 0, 0, -0.025 + 0.045 * bounce * wave(1, 0.88) }, tilt = { 6 * wave(1, 0.52), 1.5 * wave(1), 1.5 * wave(1, 0.2) },
+                    chest = { 2 + 13 * wave(1, 0.95), 0, 0 }, neck = { 14 - 11 * wave(1, 0.08), 0, 0 }, look = { 6 + 4 * wave(1, 0.5), 0, 0 },
+                    tail = -20 + 16 * wave(1, 0.35), wag = 4 * wave(1), ears = -16 + 8 * wave(1, 0.1),
                 }
             end,
         })
@@ -425,18 +437,20 @@ local function clips(m)
             end,
         })
     end
+    -- Deeper into its crouch, off its hind legs, then its front ones reach ahead.
     all.jump = function()
-        return once(0.45, {
-            at(0, { hips = { 0, 0.05, -0.15 }, tilt = { 3, 0, 0 }, chest = { -4, 0, 0 }, neck = { 10, 0, 0 }, look = { -4, 0, 0 } }),
-            at(0.35, {
-                hips = { 0, -0.03, 0.02 }, tilt = { -24, 0, 0 }, chest = { -6, 0, 0 }, neck = { 14, 0, 0 }, look = { -14, 0, 0 },
+        return once(0.46, {
+            at(0, { hips = { 0, 0.05, -0.14 }, tilt = { 3, 0, 0 }, chest = { -3, 0, 0 }, neck = { 10, 0, 0 }, look = { 0, 0, 0 }, ears = -10 }),
+            at(0.07, { hips = { 0, 0.05, -0.18 }, tilt = { 0, 0, 0 }, chest = { -4, 0, 0 }, neck = { 8, 0, 0 }, look = { -6, 0, 0 }, ears = -16, tail = 8, fl = { z = 0.03, pitch = 24 }, fr = { z = 0.02, pitch = 18 } }),
+            at(0.18, {
+                hips = { 0, -0.05, 0.03 }, tilt = { -28, 0, 0 }, chest = { -6, 0, 0 }, neck = { 18, 0, 0 }, look = { -14, 0, 0 }, ears = -24,
                 hl = { y = 0.12, z = 0.03, pitch = 38 }, hr = { y = 0.16, z = 0.03, pitch = 42 },
-                fl = { hang = { 0, -0.12, -0.32 }, pitch = 60 }, fr = { hang = { 0, -0.04, -0.3 }, pitch = 70 }, tail = -14,
+                fl = { hang = { 0, -0.14, -0.28 }, pitch = 70 }, fr = { hang = { 0, -0.06, -0.27 }, pitch = 80 }, tail = -14,
             }),
-            at(1, {
-                hips = { 0, 0, 0 }, tilt = { -10, 0, 0 }, chest = { 4, 0, 0 }, neck = { 10, 0, 0 }, look = { -4, 0, 0 },
-                hl = { hang = { 0, 0.32, -0.3 }, pitch = 62 }, hr = { hang = { 0, 0.28, -0.34 }, pitch = 58 },
-                fl = { hang = { 0, -0.36, -0.2 }, pitch = -30 }, fr = { hang = { 0, -0.3, -0.26 }, pitch = -20 }, tail = -20,
+            at(0.46, {
+                hips = { 0, 0, 0 }, tilt = { -9, 0, 0 }, chest = { 4, 0, 0 }, neck = { 12, 0, 0 }, look = { -3, 0, 0 }, ears = -18,
+                hl = { hang = { 0, 0.34, -0.28 }, pitch = 64 }, hr = { hang = { 0, 0.29, -0.33 }, pitch = 60 },
+                fl = { hang = { 0, -0.38, -0.2 }, pitch = -30 }, fr = { hang = { 0, -0.31, -0.26 }, pitch = -20 }, tail = -20,
             }),
         })
     end
@@ -450,80 +464,120 @@ local function clips(m)
         end
         return { seconds = 0.5 * slow, poses = { held(0, 0.04), held(0.5, -0.04) }, grounded = true }
     end
+    -- Its front feet take the ground, then its hind feet, and its back sinks between them.
     all.land = function()
-        return once(0.36, {
-            at(0, { hips = { 0, 0, 0 }, tilt = { 8, 0, 0 }, neck = { -4, 0, 0 }, look = { 4, 0, 0 }, hl = { z = 0.06, pitch = 20 }, hr = { z = 0.08, pitch = 24 } }),
-            at(0.35, { hips = { 0, -0.03, -0.17 }, tilt = { 4, 0, 0 }, chest = { 3, 0, 0 }, neck = { 16, 0, 0 }, look = { 6, 0, 0 } }),
-            at(1, {}),
-        })
-    end
-    -- A lunge, and jaws that snap shut on it.
-    all.bite = function()
         return once(0.5, {
-            at(0, { neck = { 4, 0, 0 } }),
-            at(0.3, { hips = { 0, 0.1, -0.1 }, tilt = { 3, 0, 0 }, chest = { 4, 0, 0 }, neck = { -8, 0, 0 }, look = { 2, 0, 0 }, jaw = 12, ears = -20 }),
-            at(0.46, {
-                hips = { 0, -0.12, -0.06 }, tilt = { 1, 0, 0 }, chest = { 2, 0, 0 }, neck = { set.up * 0.62 + 6, 0, 0 }, look = { -6, 0, 6 }, jaw = 36, ears = -20,
-                fl = { y = -0.16 }, tail = -14,
+            at(0, {
+                hips = { 0, 0.02, 0.02 }, tilt = { 10, 0, 0 }, chest = { -3, 0, 0 }, neck = { -8, 0, 0 }, look = { 2, 0, 0 }, tail = -16,
+                fl = { y = -0.05 }, fr = { y = -0.02 }, hl = { y = 0.03, z = 0.13, pitch = 30 }, hr = { y = 0.06, z = 0.16, pitch = 36 },
             }),
-            at(0.54, {
-                hips = { 0, -0.14, -0.07 }, tilt = { 1, 0, 0 }, chest = { 3, 0, 0 }, neck = { set.up * 0.62 + 12, 0, 0 }, look = { 8, 0, 6 }, jaw = 0, ears = -20,
-                fl = { y = -0.16 }, tail = -14,
+            at(0.07, {
+                hips = { 0, -0.03, -0.09 }, tilt = { 8, 0, 0 }, chest = { 3, 0, 0 }, neck = { 6, 0, 0 }, look = { 8, 0, 0 }, tail = -4, ears = -10,
+                fl = { y = -0.05 }, fr = { y = -0.02 }, hl = { y = -0.02, z = 0.02, pitch = 8 }, hr = { y = 0.01, z = 0.03, pitch = 12 },
             }),
-            at(0.7, { hips = { 0, -0.1, -0.06 }, chest = { 3, 0, 0 }, neck = { set.up * 0.5 + 8, 0, 0 }, look = { 8, 0, -8 }, jaw = 0, fl = { y = -0.16 } }),
-            at(1, { neck = { 4, 0, 0 } }),
+            at(0.15, { hips = { 0, -0.02, -0.21 }, tilt = { -1, 0, 0 }, chest = { 5, 0, 0 }, neck = { 17, 0, 0 }, look = { 11, 0, 0 }, tail = 12, ears = -16, fl = { y = -0.05 }, fr = { y = -0.02 }, hl = { y = -0.03 } }),
+            at(0.23, { hips = { 0, -0.02, -0.17 }, tilt = { -1, 0, 0 }, chest = { 4, 0, 0 }, neck = { 13, 0, 0 }, look = { 7, 0, 0 }, tail = 14, fl = { y = -0.05 }, fr = { y = -0.02 }, hl = { y = -0.03 } }),
+            at(0.38, { hips = { 0, 0, 0.012 }, chest = { -2, 0, 0 }, neck = { -4, 0, 0 }, look = { -3, 0, 0 }, fl = { y = -0.02, z = 0.02, pitch = 14 }, hl = { y = -0.01, z = 0.02, pitch = 10 } }),
+            at(0.5, {}),
         })
     end
-    -- Up on its hind legs, then down on its front.
-    all.stomp = function()
-        return once(0.95, {
-            at(0, {}),
-            at(0.18, { hips = { 0, 0.05, -0.12 }, tilt = { 4, 0, 0 }, neck = { 8, 0, 0 } }),
-            at(0.42, {
-                hips = { 0, -0.02, -0.06 }, tilt = { -46, 0, 0 }, chest = { -8, 0, 0 }, neck = { 20, 0, 0 }, look = { -10, 0, 0 }, jaw = 18, hl = { y = -0.04 }, hr = { y = 0.06 },
-                fl = { hang = { 0, -0.22, -0.24 }, pitch = 30 }, fr = { hang = { 0, -0.1, -0.28 }, pitch = 60 },
-            }),
-            at(0.54, {
-                hips = { 0, -0.02, -0.04 }, tilt = { -48, 0, 0 }, chest = { -8, 0, 0 }, neck = { 20, 0, 0 }, look = { -12, 0, 0 }, jaw = 18, hl = { y = -0.04 }, hr = { y = 0.06 },
-                fl = { hang = { 0, -0.12, -0.28 }, pitch = 60 }, fr = { hang = { 0, -0.24, -0.22 }, pitch = 24 },
-            }),
-            at(0.68, { hips = { 0, -0.04, -0.09 }, tilt = { 4, 0, 0 }, chest = { 3, 0, 0 }, neck = { 18, 0, 0 }, look = { 10, 0, 0 }, fl = { y = -0.06 }, fr = { y = -0.06 } }),
-            at(1, {}),
-        })
-    end
-    all.hurt = function()
-        return once(0.4, {
-            at(0, { chest = { -2, 0, 4 } }),
-            at(0.25, {
-                hips = { 0.02, 0.09, -0.1 }, tilt = { -4, 6, 4 }, chest = { -5, 0, 12 }, neck = { -16, 0, 14 }, look = { -10, 12, 16 }, jaw = 16, ears = -30, tail = 16,
-                fl = { y = 0.02 }, fr = { y = 0.06, z = 0.05, pitch = 30 },
-            }),
-            at(1, {}),
-        })
-    end
-    -- Over onto its left side, and there it stays.
-    all.die = function()
-        local flat = -m.hip[3] / m.h + m.thick * 0.8 / m.h
-        local fallen = function(t, over, low, stiff)
-            local out = m.thick / m.h
+    -- Back onto its haunches, a lunge, and jaws that snap shut on it and shake it.
+    all.bite = function()
+        local reach = set.up * 0.72
+        local coil = function(t, far)
             return at(t, {
-                hips = { out * over / 90, 0, low }, tilt = { 0, over, 0 }, chest = { 0, 0, 4 * stiff }, neck = { 8 * stiff, 6 * over / 90, 0 },
-                look = { 10, over + 6 * over / 90, 0 }, jaw = 8 * stiff, tail = 10,
-                fl = { hang = { 0.04, -0.16 * stiff, -0.44 }, pitch = 24 }, fr = { hang = { -0.02, -0.08, -0.42 }, pitch = 30 },
-                hl = { hang = { 0.04, 0.16 * stiff, -0.4 }, pitch = 26 }, hr = { hang = { -0.02, 0.08, -0.38 }, pitch = 32 },
+                hips = { 0, 0.13 + 0.02 * far, -0.13 - 0.02 * far }, tilt = { 2, 0, 0 }, chest = { 6 + far, 0, 0 }, neck = { -13 - 5 * far, 0, 0 }, look = { 3, 0, 0 }, jaw = 9 + 5 * far, ears = -26, tail = 6,
+                fl = { y = -0.02 - 0.05 * far, z = 0.02 + 0.05 * far, pitch = 24 },
             })
         end
-        return once(0.9, {
-            at(0, { chest = { -3, 0, 0 }, neck = { -8, 0, 0 }, look = { -10, 0, 0 } }),
-            at(0.26, {
-                hips = { -0.02, 0.04, -0.2 }, tilt = { 4, -5, 0 }, neck = { 14, 0, -8 }, look = { 14, -8, -6 }, jaw = 14, fl = { y = -0.05 }, hr = { y = 0.05 },
+        -- Its teeth in it, a shake to one side and the other as its weight comes down.
+        local held = function(t, low, back, shake)
+            return at(t, {
+                hips = { 0, -0.21 + back, -0.05 - low }, tilt = { 2 + 20 * low, 0, 0 }, chest = { 5, 0, 0.4 * shake }, neck = { reach + 8 - 60 * back, 0, shake }, look = { 12, -shake, 2 * shake }, jaw = 0, ears = -26, tail = -14,
+                fl = { y = -0.24 }, hl = { y = 0.02, z = 0.02, pitch = 14 }, hr = { y = 0.02, z = 0.03, pitch = 18 },
+            })
+        end
+        return once(0.86, {
+            at(0, {}), coil(0.13, 0), coil(0.27, 1),
+            at(0.33, {
+                hips = { 0, -0.1, -0.08 }, tilt = { 0, 0, 0 }, chest = { 2, 0, 0 }, neck = { reach * 0.7, 0, 0 }, look = { -10, 0, 0 }, jaw = 42, ears = -26, tail = -10,
+                fl = { y = -0.21, z = 0.03, pitch = -8 }, hl = { y = 0.02, z = 0.015, pitch = 10 }, hr = { y = 0.02, z = 0.02, pitch = 14 },
             }),
-            fallen(0.52, 58, flat * 0.75, 0.6),
-            fallen(0.66, 92, flat, 1),
-            fallen(0.76, 86, flat + 0.02, 1),
-            fallen(0.88, 90, flat, 1),
-            fallen(1, 90, flat, 1),
-        }, true)
+            held(0.38, 0, 0, 0), held(0.46, 0.06, 0.015, 9), held(0.54, 0.055, 0.04, -9), held(0.61, 0.04, 0.05, 3),
+            at(0.72, { hips = { 0, -0.05, -0.03 }, chest = { 1, 0, 0 }, neck = { reach * 0.3, 0, 0 }, look = { 2, 0, 0 }, ears = -8, fl = { y = -0.1, z = 0.05, pitch = 26 } }),
+            at(0.86, {}),
+        })
+    end
+    -- Up on its hind legs, where it waits, then down on its front with all its weight.
+    all.stomp = function()
+        local reared = function(t, far)
+            return at(t, {
+                hips = { 0, -0.02 - 0.02 * far, -0.05 + 0.02 * far }, tilt = { -45 - 6 * far, 0, 0 }, chest = { -7 - 2 * far, 0, 0 }, neck = { 24, 0, 0 }, look = { -6 - 4 * far, 0, 0 }, jaw = 12 + 10 * far, ears = -20, tail = 14,
+                hl = { y = -0.04 }, hr = { y = 0.06 },
+                fl = { hang = { 0, -0.24 + 0.1 * far, -0.22 - 0.05 * far }, pitch = 30 + 26 * far }, fr = { hang = { 0, -0.12 - 0.12 * far, -0.27 + 0.06 * far }, pitch = 60 - 34 * far },
+            })
+        end
+        local down = function(t, low, nod)
+            return at(t, {
+                hips = { 0, -0.05, -0.02 - low }, tilt = { 7, 0, 0 }, chest = { 4, 0, 0 }, neck = { 12 + nod, 0, 0 }, look = { 6 + nod, 0, 0 }, ears = -20, tail = -14,
+                fl = { y = -0.08 }, fr = { y = -0.05 }, hl = { y = -0.04, z = 0.03 - 0.2 * low, pitch = 14 - 90 * low }, hr = { y = 0.06, z = 0.03 - 0.2 * low, pitch = 14 - 90 * low },
+            })
+        end
+        return once(1.2, {
+            at(0, {}),
+            at(0.15, { hips = { 0, 0.07, -0.13 }, tilt = { 5, 0, 0 }, chest = { 3, 0, 0 }, neck = { 14, 0, 0 }, look = { 8, 0, 0 }, ears = -14 }),
+            reared(0.4, 0), reared(0.58, 1),
+            at(0.65, {
+                hips = { 0, -0.05, -0.02 }, tilt = { -24, 0, 0 }, chest = { -2, 0, 0 }, neck = { 26, 0, 0 }, look = { 0, 0, 0 }, jaw = 12, ears = -20, tail = 4, hl = { y = -0.04 }, hr = { y = 0.06 },
+                fl = { hang = { 0, -0.24, -0.4 }, pitch = 6 }, fr = { hang = { 0, -0.2, -0.42 }, pitch = 10 },
+            }),
+            down(0.7, 0.03, 0), down(0.78, 0.13, 14), down(0.9, 0.11, 10),
+            at(1.05, { hips = { 0, 0, 0.005 }, neck = { -3, 0, 0 }, look = { -2, 0, 0 }, fl = { y = -0.04, z = 0.03, pitch = 20 } }),
+            at(1.2, {}),
+        })
+    end
+    -- Knocked back at once, its head thrown aside, and past straight again before it stands.
+    all.hurt = function()
+        local struck = function(t, far, nods)
+            return at(t, {
+                hips = { 0.03 * far, 0.16 * far, -0.13 * far }, tilt = { -5 * far, 7 * far, 5 * far }, chest = { 6 * far, 0, 14 * far }, neck = { (-20 + nods) * far, 0, 18 * far }, look = { (-20 + nods * 1.6) * far, 16 * far, 34 * far },
+                jaw = 26 * far, ears = -34 * far, tail = 26 * far, fl = { y = 0.02 * far }, fr = { y = 0.1 * far, z = 0.09 * far, pitch = 46 * far }, hr = { y = 0.07 * far },
+            })
+        end
+        return once(0.5, {
+            struck(0, 0.35, 0), struck(0.07, 1, 0), struck(0.17, 0.9, 16),
+            at(0.33, { hips = { 0, -0.02, -0.02 }, chest = { -2, 0, -4 }, neck = { 7, 0, -5 }, look = { 5, 0, -8 }, ears = -10, fr = { y = 0.02, z = 0.03, pitch = 20 }, hr = { y = 0.03, z = 0.03, pitch = 14 } }),
+            at(0.5, {}),
+        }, false, { chest = 0.01, neck = 0.015, head = 0.03, jaw = 0.02, ear = 0.06, tail = 0.06 })
+    end
+    -- Its legs give way in front, then it goes over onto its left side, and there it stays.
+    all.die = function()
+        local flat = -m.hip[3] / m.h + m.thick * 0.8 / m.h
+        local struck = function(t, far)
+            return at(t, {
+                hips = { -0.02 * far, 0.06 * far, 0.035 * far }, tilt = { -7 * far, -5 * far, 0 }, chest = { -4 * far, 0, -7 * far }, neck = { -20 * far, 0, -12 * far }, look = { -32 * far, -10 * far, -20 * far },
+                jaw = 28 * far, ears = -30 * far, tail = -14 * far, fl = { y = -0.02, z = 0.08 * far, pitch = 40 * far },
+            })
+        end
+        -- `folds` is how far its legs are drawn up under it, as it can't roll over straight ones.
+        local fallen = function(t, over, low, stiff, head, folds)
+            local out, reach = m.thick / m.h, 1 - (folds or 0)
+            return at(t, {
+                hips = { out * over / 90, 0, low }, tilt = { 0, over, 0 }, chest = { 0, 0, 5 * stiff }, neck = { 8, (6 - 20 * head) * over / 90, 0 },
+                look = { 10, over + (6 - 34 * head) * over / 90, 0 }, jaw = 8 + 6 * head, tail = 10,
+                fl = { hang = { 0.04, -0.2 * stiff, -0.42 * reach }, pitch = 24 }, fr = { hang = { -0.02 - 0.12 * head, -0.06 - 0.1 * (1 - stiff), -0.4 * reach }, pitch = 30 + 20 * head },
+                hl = { hang = { 0.04, 0.2 * stiff, -0.37 * reach }, pitch = 26 }, hr = { hang = { -0.02 - 0.12 * head, 0.06, -0.36 * reach }, pitch = 32 + 10 * head },
+            })
+        end
+        return once(1.15, {
+            struck(0, 0.35), struck(0.08, 1),
+            at(0.27, {
+                hips = { -0.03, 0.01, -0.13 }, tilt = { 15, 6, 0 }, chest = { 4, 0, 4 }, neck = { 12, 0, 6 }, look = { 22, 8, 10 }, jaw = 14, ears = -10, tail = 8,
+                fl = { y = 0.02, z = 0.02, pitch = 50 }, fr = { y = 0.1, z = 0.04, pitch = 64 }, hl = { y = 0.02 }, hr = { y = 0.06 },
+            }),
+            fallen(0.42, 46, flat * 0.7, 0.5, 0.4, 0.6), fallen(0.56, 93, flat, 1, 0.6, 0.25), fallen(0.65, 86, flat + 0.02, 0.95, 0.3),
+            fallen(0.76, 90, flat, 0.85, 0), fallen(0.92, 90, flat - 0.005, 0.7, 0), fallen(1.15, 90, flat - 0.005, 0.66, 0),
+        }, true, FALLS)
     end
     all.eat = function()
         local reach = function(t, lift, jaw)
@@ -538,15 +592,18 @@ local function clips(m)
             reach(0, 0, 0), reach(0.15, 2, 14), reach(0.3, 0, 0), reach(0.45, 4, 12), reach(0.6, 7, 0), reach(0.75, 6, 12), reach(0.9, 2, 0),
         } }
     end
-    -- Its head thrown back to howl, roar or neigh.
+    -- Its head down, then thrown back to howl, roar or neigh.
     all.call = function()
-        local out = function(t, shake)
+        local out = function(t, far, shake)
             return at(t, {
-                hips = { 0, 0.02, -0.02 }, tilt = { -3, 0, 0 }, chest = { -4, 0, 0 }, neck = { -math.max(70 - set.up, 0) * 0.7, 0, shake }, look = { -34, 0, shake },
-                jaw = 28, ears = -26, tail = -8,
+                hips = { 0, 0.02 + 0.01 * far, -0.02 - 0.01 * far }, tilt = { -3 - far, 0, 0 }, chest = { -4 - far, 0, 0 }, neck = { -math.max(70 - set.up, 0) * (0.66 + 0.08 * far), 0, shake }, look = { -32 - 6 * far, 0, shake },
+                jaw = 24 + 8 * far, ears = -26, tail = -8,
             })
         end
-        return once(1.5, { at(0, {}), at(0.14, { neck = { 14, 0, 0 }, look = { 14, 0, 0 }, hips = { 0, 0, -0.04 } }), out(0.32, 0), out(0.45, 2), out(0.58, -2), out(0.72, 1), at(1, {}) })
+        return once(1.6, {
+            at(0, {}), at(0.2, { neck = { 15, 0, 0 }, look = { 15, 0, 0 }, chest = { 3, 0, 0 }, hips = { 0, 0, -0.045 }, ears = -8 }), at(0.3, { neck = { 17, 0, 0 }, look = { 18, 0, 0 }, chest = { 3, 0, 0 }, hips = { 0, 0, -0.05 }, ears = -10 }),
+            out(0.52, 0, 0), out(0.72, 0.6, 2), out(0.92, 0.8, -2), out(1.15, 1, 1), at(1.42, { neck = { 4, 0, 0 }, look = { 3, 0, 0 }, hips = { 0, 0, -0.012 } }), at(1.6, {}),
+        })
     end
     all.sit = function()
         local rump = -(m.hip[3] - m.hock[3] * 0.72 - m.thick * 0.3) / m.h

@@ -14,9 +14,11 @@ use crate::Component;
 /// - The entity draws where it is while the view's center is on `anchor`. So a scene whose
 ///   layers anchor where its camera starts looks as placed until the camera moves.
 /// - A `repeat` above 0 wraps that axis. The entity draws moved by whole repeats to stay within
-///   half a repeat of the view's center. A sprite a repeat wider than the view whose texture
-///   tiles by the repeat ([`Sprite::rect`] past 1, a repeating sampler) then covers the view
-///   endlessly.
+///   half a repeat of the view's center. Two ways then cover the view endlessly:
+///   - `fill` draws it again each repeat, so a picture a repeat wide is enough, such as a cell of
+///     a sheet.
+///   - A sprite a repeat wider than the view, whose texture tiles by the repeat ([`Sprite::rect`]
+///     past 1, a repeating sampler), is a single draw. A sheet's cell can't: its gutter would show.
 /// - Only drawing moves. Transforms, physics, hashes and snapshots are as without it. Picks find
 ///   the entity where it draws. Overlays (colliders, bounds) draw where it is.
 /// - The nearest `Parallax` up the hierarchy shifts an entity. One under another shifts by its
@@ -35,6 +37,11 @@ pub struct Parallax {
     pub repeat: Vec2,
     /// Where in the world the view's center sees the entity where it is.
     pub anchor: Vec2,
+    /// Whether it draws again each `repeat`, as far as the view reaches: its sprites, circles,
+    /// texts and tile maps, and those it carries, within a repeat of it. A view that is tilted or
+    /// in perspective draws it once, and any other at most 16 repeats each way.
+    #[reflect(default = false, hashed_when_set)]
+    pub fill: bool,
 }
 
 impl Default for Parallax {
@@ -44,6 +51,7 @@ impl Default for Parallax {
             scroll: Vec2::splat(0.5),
             repeat: Vec2::ZERO,
             anchor: Vec2::ZERO,
+            fill: false,
         }
     }
 }

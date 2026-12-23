@@ -56,7 +56,8 @@ pub struct Project {
     #[serde(default)]
     pub theme: Option<String>,
     /// Fonts that draw what a text's own font lacks, first to last, before the engine's, as
-    /// `.ttf` or `.otf` files by their paths from `assets`, such as `fonts/NotoSansJP-Regular.otf`.
+    /// `.ttf`, `.otf` or `.font` files by their paths from `assets`, such as
+    /// `fonts/NotoSansJP-Regular.otf`.
     ///
     /// The engine's own fall back to Noto Sans Arabic and Hebrew, then the icons. A game writing
     /// Chinese, Japanese or Korean names a font of those here. The game's package names them too,
@@ -146,8 +147,8 @@ impl Project {
     /// - `scenes`: at least one folder, each once and inside `assets`. `start`: a `.ron` file in
     ///   one of them;
     /// - `theme`, if any: a relative path ending in `.theme`;
-    /// - `fallback_fonts`: each a relative path ending in `.ttf` or `.otf`, each once, and at most
-    ///   [`MOST_FALLBACK_FONTS`](Self::MOST_FALLBACK_FONTS);
+    /// - `fallback_fonts`: each a relative path ending in `.ttf`, `.otf` or `.font`, each once,
+    ///   and at most [`MOST_FALLBACK_FONTS`](Self::MOST_FALLBACK_FONTS);
     /// - `relay`, if any: `host:port`, its host letters, digits, `.` and `-`, or an IPv6 address
     ///   in brackets, and its port 1 to 65535;
     /// - `icon`, if any: a relative path ending in `.png`;
@@ -236,9 +237,13 @@ impl Project {
         }
         for (index, font) in self.fallback_fonts.iter().enumerate() {
             relative("fallback_fonts", font)?;
-            if !(font.ends_with(".ttf") || font.ends_with(".otf")) {
+            if ![".ttf", ".otf", ".font"]
+                .iter()
+                .any(|end| font.ends_with(end))
+            {
                 return bad(format!(
-                    "`fallback_fonts` holds `{font}`, which isn't a `.ttf` or `.otf` file"
+                    "`fallback_fonts` holds `{font}`, which isn't a `.ttf`, `.otf` or `.font` \
+                     file"
                 ));
             }
             if self.fallback_fonts[..index].contains(font) {

@@ -2,8 +2,10 @@
 
 use gg_core::math::Vec2;
 
-use super::Playback;
-use crate::ecs::Mut;
+use gg_world::sheet::SheetCells;
+
+use super::{Playback, SheetClip};
+use crate::ecs::{Mut, Without};
 use crate::{Component, Sprite, Tick, World};
 
 /// Plays the cells of the sheet its entity's [`Sprite`] shows.
@@ -15,6 +17,10 @@ use crate::{Component, Sprite, Tick, World};
 /// [`SpriteSheet`](crate::SpriteSheet) cuts one. Cells are fractions of the texture, because the
 /// renderer knows the texture's size and the world doesn't. A flipped `rect` (left past right, or
 /// top below bottom) stays flipped. An entity without a `Sprite` doesn't play.
+///
+/// Beside a [`SheetClip`], it shows each cell inside its gutter. Without one, a sheet with gutters,
+/// as `gg art draw` writes, shows them, so the sprite's size takes them in. They're clear round a
+/// drawing with an outline, and repeat the edge of any other.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct Flipbook {
     /// Cells across the sheet.
@@ -106,8 +112,17 @@ impl Flipbook {
 
     /// The shown cell's part of the sheet as a sprite whose `rect` is `was` shows it: flipped
     /// where `was` is flipped.
-    pub(super) fn shown(&self, was: [Vec2; 2]) -> [Vec2; 2] {
-        let [mut min, mut max] = self.rect();
+    ///
+    /// `sheet` is what lays the cells out for a [`SheetClip`], which sizes its entity for a cell
+    /// without its gutter. It counts once the clip has set the flipbook's grid to the sheet's.
+    pub(super) fn shown(&self, was: [Vec2; 2], sheet: Option<&SheetCells>) -> [Vec2; 2] {
+        let gutters = |cells: &&SheetCells| {
+            cells.gutter > 0 && cells.grid() == [self.columns.max(1), self.rows.max(1)]
+        };
+        let [mut min, mut max] = match sheet.filter(gutters) {
+            Some(cells) => cells.rect(self.cell()),
+            None => self.rect(),
+        };
         let [was_min, was_max] = was;
         if was_min.x > was_max.x {
             (min.x, max.x) = (max.x, min.x);
@@ -156,9 +171,22 @@ impl Flipbook {
 pub(super) fn step(world: &mut World) {
     let dt = Tick::DT.as_secs_f32();
     let bits = |rect: [Vec2; 2]| rect.map(|corner| corner.to_array().map(f32::to_bits));
-    for (flipbook, mut sprite) in world.query_mut::<(&mut Flipbook, Mut<Sprite>)>() {
+    type Playing<'a> = (&'a mut Flipbook, Mut<Sprite>, Without<SheetClip>);
+    for (flipbook, mut sprite, _) in world.query_mut::<Playing<'_>>() {
         flipbook.advance(dt);
-        let rect = flipbook.shown(sprite.rect);
+        let rect = flipbook.shown(sprite.rect, None);
+        if bits(rect) != bits(sprite.rect) {
+            sprite.rect = rect;
+        }
+    }
+    if world.component::<SheetClip>().is_none() {
+        return;
+    }
+    let assets = world.shared_assets().clone();
+    type Named<'a> = (&'a mut Flipbook, Mut<Sprite>, &'a SheetClip);
+    for (flipbook, mut sprite, _) in world.query_mut::<Named<'_>>() {
+        flipbook.advance(dt);
+        let rect = super::shown(flipbook, &sprite, Some(&assets));
         if bits(rect) != bits(sprite.rect) {
             sprite.rect = rect;
         }

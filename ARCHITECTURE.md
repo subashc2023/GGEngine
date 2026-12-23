@@ -70,7 +70,7 @@ sandbox  editor  player  cook   apps/: executables; cook, gg, art in tools/
             |   \  \_________________________________|______________^
             |    \  \_________ gg-relay - relay      v              |
             |     \  \________ gg-msdf, gg-model   gg-ui            |
-            |      \__________ gg-bidi             ^   ^            |
+            |      \__________ gg-bidi, gg-type    ^   ^            |
             |       \______________________________+   |            |
           gg-sim --------------------------------------+            |
             |                                                       |
@@ -130,6 +130,9 @@ how crates depend on each other, and why each is a crate of its own.
 - **`gg-msdf`:** a crate of its own so that development builds can optimize it without optimizing
   `gg-engine`. They bake glyphs as text first draws them ([Text](#text)). Of the `gg-*` crates, it
   uses only `gg-core`.
+- **`gg-type`:** a crate of its own so that development builds can optimize it without optimizing
+  `gg-engine`, and so that `gg-art` can show the letters a game draws. They space and kern a `.font`
+  file's letters as they load it ([Text](#text)). Of the `gg-*` crates, it uses only `gg-core`.
 - **`gg-model`:** a crate of its own so that development builds can optimize it without optimizing
   `gg-engine`. They mesh `.model` files as they load them ([Art](#art)). Of the `gg-*` crates, it
   uses only `gg-core`. It runs no Luau: `gg-engine`'s script module does, and hands it shapes.
@@ -724,6 +727,8 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
   - `oblique` is the top-down view: yaw 0, pitch 45°, height stretched by √2. A metre of height
     is as tall as a metre of ground is deep, so screen y is −(y + z).
   - `side` is a platformer's view: pitch 0, its sprites the models as made, lit by a studio.
+  - Styles have looks of their own: `flat`, `toy` from above, `toy_ground` for its floors without a
+    line, `toy_side`, `hd2d` for its people, and `real` for grounds. A project's own look of the same name wins.
   - **The studio's light is painted into the colors**, by its `amount`. It gives sprites form in a game
     that lights them little or not at all, as most 2D games do. The maps still let the game's own
     lights shade them on top. Without a studio, colors are the materials' own.
@@ -737,7 +742,8 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
   exported or committed twice.
   - The VM is the engine's Luau with libm's math, a set seed and a budget, and no world. So a file
     gives the same model on every platform. Shipped games hold models cooked, and run none of it.
-  - Each error names its line and what would do, because the artist is mostly an agent.
+  - Each error names its line and what would do, because the artist is mostly an agent. The line is
+    the model's own where a module's or the engine's function was called, then the module's.
 - **Shapes are distance functions, meshed by dual contouring.** They blend, cut and repeat, and carry
   their paint, surface and bones through every operation.
   - A vertex goes where the surface's planes in its cell meet, so edges stay sharp at any step.
@@ -749,6 +755,10 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
     something thinner gets a finer step by itself.
   - A game's mesh then sheds the triangles its flat sides don't need, staying within 0.06 of a step
     of the shapes. A bake keeps them, because it draws each pose once.
+  - A game's part whose faces are all flat takes no grid: it's meshed as those faces, split only where
+    another face, a hard spot or a ramp's end crosses them. Blends, noise, soft spots and several bones
+    need the grid. A bake does so only for a part given in `facets`, `sides` or a `shading`, so that
+    other sheets stay as they are.
   - Colors are by vertex, with no UV maps or textures. A 3D ground too large for that takes its textures
     from a bake: a `gg.floor` seen straight down, whose colors, normals and surface a text glTF names.
     The showcase's desert does ([`ground.gltf`](games/showcase/models/world/ground.gltf)). A model's levels of detail come from the
@@ -777,7 +787,8 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
     whatever plays the clips shows it right. It counts for nothing at rest, and what it lies over stays.
   - A file runs only the clips it asks for. Bones that never move or change size have no channel.
 - **What an artist can't see is told.** The mesher knows what each line of a file made. So it names
-  the line whose shape hides inside another, floats, sinks or is too thin to mesh.
+  the line whose shape hides inside another, floats, sinks or is too thin to mesh. It counts the
+  triangles a game draws by line, and names the costliest of a model over 50,000.
 - **The engine's own renderer draws every sheet.** So a sheet's colors, normals and surface are what the
   engine's materials make of the model, with no second renderer to keep in step.
 - **Recipes run no modeling app.** Models as text mesh in a fraction of a second, for many agents at
@@ -816,6 +827,8 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
   it loads the normal and surface maps it names. A tile map's or tile world's sheet then needs no
   `columns` or `rows`.
   - Its cells lie inside their gutters, counted row by row of the sheet's grid.
+  - A `SheetClip` sizes its entity for the cell inside its gutter, and has its `Flipbook` show that.
+    A `Flipbook` alone cuts its texture evenly, gutters and all.
   - Each stands where its pivot says: a tile's piece has its ground square on its tile or corner,
     and what rises above stands over the rows behind. So tiles draw nearest last, row by row,
     across a tile world's chunks.
@@ -838,6 +851,29 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
     ([`Draws::fill_tiles`](crates/gg-renderer/src/draws.rs)).
   - Packages cook the description into what the engine draws by, since shipping builds read no
     gg-api format.
+- **Styles are kits in the engine, so any game has them with nothing copied.** There are seven. `gg.flat`, `gg.toys`, `gg.people`,
+  `gg.beasts` and `gg.diorama` are Luau that a `.model` file names, and `gg:tiny`, `gg:onebit` and `gg:hd2d` are kits that a
+  `.px` file `uses`.
+  - `gg.toys` holds every ramp by name, so a color is the same in a prop, a person and a beast.
+  - A mistake in what they're given is told at the artist's line, with the names there are.
+  - A recipe's stamp holds them as inputs, and those they use in turn.
+  - Their rules are the gg-art skill's `styles`, a file each, which `gg new` gives a game.
+- **HD-2D's people are posed in 3D and drawn as pixels, and its world is blocks.** One recipe bakes a cast from four sides, and
+  one drawing's `poses` cuts every frame to the kit's ramps.
+  - **A face is laid, not baked**, since eyes 2 pixels wide don't survive the cut. The model has spots of a color that no
+    pixel takes, and the drawing puts the eyes where it finds them.
+  - `gg.diorama` ([diorama.luau](crates/gg-engine/src/luau/diorama.luau)) makes each patch of color a thin block on the
+    people's grid of 24 pixels a metre, so the scene's light finds an edge on it. Nothing in the world has a texture.
+- **Flat 2D art is a drawing in layers, by the same modeler.** `gg.flat`
+  ([flat.luau](crates/gg-engine/src/luau/flat.luau)) lays shapes one before another in pixels, and
+  shades each by one rule: light on tops, shade under what hangs over.
+  - It needs no renderer or format of its own. A shape goes right through from front to back, so
+    adding, cutting and meeting work as on a drawing.
+  - Its look is level, with no studio and no ink. `lit: false` leaves out the normal and surface maps,
+    which hold nothing in art with no light.
+  - `flat.extras` makes the pieces that the 16 lack from the function that draws those: slopes at 45°
+    and thin platforms. A map lays them by their own characters, because the dual grid knows only whole
+    tiles. The game gives slopes their colliders.
 - **Ground that joins is one function, cut into pieces.** A `.model` file's `gg.ground`, `gg.cliff` or
   `gg.ledge` hands its function the ground of each of the dual grid's pieces, and the function
   finishes it ([`lot.rs`](crates/gg-model/src/lot.rs)). `gg.sides` makes the 16 pieces of
@@ -862,13 +898,17 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
   - **One sheet a tile world.** Every cell of a sheet is as tall as its tallest piece, so a
     terrain's grounds are drawn in cells as tall as its trees.
   - The showcase's terrain is made so, 292 cells from `art/terrain`'s 20 files. tools/cook's `kinds`
-    test bakes its sets and checks their seams.
+    test bakes sets of the same kinds, its own, and checks their seams.
 - **A project's `art` folder holds sources, not assets.** Where the asset root is the project's own
   folder, the asset scan skips `art`. So its `.model` files get no asset IDs, and no package holds them.
 - **`gg art view` shows art as a player sees it.** Art fails in ways a sheet on a clear ground hides:
   too small to read, lost on its backdrop, seamed, or a loop that hitches. The view stands sheets at
   the game's size on a capture, lays tile sets out as a level, and measures those faults in OKLab.
   What it can't judge, such as appeal, is for whoever looks at it.
+- **Art is held to other art by number and by eye.** `gg art compare` measures how far a piece is from
+  the one it's made after, and where. `gg art style` says where a set falls outside another's range, and
+  what to do about it. `gg art lineup` hides ours among theirs for a judge and marks the answers, because
+  only an eye that doesn't know whose is which can say that a set belongs.
 - **Recipes are source; their outputs are committed.** A recipe (`art/<name>.art`, RON, beside
   `project.ron`) names its stages and the files it writes under the asset root. Its stages run in
   this order, each optional: a bake in the look, drawings, Craft steps, then
@@ -878,6 +918,8 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
     wrote. So `gg art status` tells fresh, unbuilt, stale, missing and edited recipes apart
     without building. CI runs `gg art status --check` on the showcase to catch any recipe that
     isn't fresh.
+  - The engine's own Luau that a model names, such as `gg.biped`'s, is an input too, stamped by name
+    (`gg:biped`). So a change to a body makes stale only the recipes whose models use it.
   - `gg art build` lints the glTF models a recipe bakes, which someone else made. A lint error stops
     the build.
   - A recipe builds in a private folder under the asset root, hidden from asset scans. Craft sees
@@ -913,11 +955,17 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
     part, row and column, and a change is a line of a diff.
   - Parts make animation cheap: a frame moves them by a pixel. The outline is drawn round the whole
     frame, so limbs join.
+  - `lined` draws the same line round a door or a window inside a shape, so its corners match.
+  - `walls` makes `Joins::Walls`' 16 pieces from a top and a face, lined by the drawing's outline. So
+    every edge of a top has its line, the front one too, and no join is left to draw.
+  - The sheet's gutters repeat the edge of tiles and of what has no outline. Round an outlined shape
+    they're clear, because a sprite that shows its cell's gutter would draw the line a pixel wider.
   - A ground's 16 joining pieces come from up to 7 parts of half a tile a side.
   - A sheet of pixel art says `crisp`, and its sprites sample the nearest texel.
 - **Pixel art's rules are checked.** [`rules.rs`](tools/art/src/rules.rs) measures what artists send
   back: stray pixels, noise, uneven curves, pillow shading, banding, dull ramps, flicker. They're
-  advice, so they never fail a build.
+  advice, so they never fail a build. A test holds the showcase to two of them: outlines whole at
+  the frame's edge, and corners cut alike.
 - **A model can pose pixel art.** Its bake, `fine` times finer than the art, is drawn lit and unlit.
   The unlit color picks a pixel's ramp by vote, and the light picks its shade. Shrinking a lit
   picture instead mixes materials' colors and loses small ones. A face is drawn by hand over it.
@@ -1161,6 +1209,12 @@ lines.
     ground alike every way round, where the blob set takes 47.
   - Grounds stack in legend order, each covering the tiles of every later one, so each ground's
     edges show the one below. An object stands on its `under` tile's ground.
+  - Walls seen from above and in front are ground whose pieces stand (`Joins::Walls`). A map says
+    where a wall stands, and its top shows a row behind. So a map can't leave a gap between two tops,
+    as one that places tops and faces by hand can.
+  - Walls draw among the objects, row by row: they hide what's behind them, and what's on a wall's
+    own tile draws over its face.
+  - A cell as large as its tile fills it, whatever its sheet's pivot, so a map draws where it says.
 - **Terrain has levels, drawn as cliffs.** A tile's level is how many of `terraces` its height
   reaches, so land rises in flat steps. Levels are the generator's: edits change characters, never
   levels.
@@ -2248,7 +2302,8 @@ Physics is rapier's, in gg-sim's `physics` module.
   - Bullets meet colliders, never each other. So each costs its own sweep.
   - A hit despawns the bullet and sends the struck entity the event `BulletHit`. Events are the
     world's, so rollback and replays keep hits.
-  - A `BulletEmitter2D` fires volleys: rings, spirals and fans aimed at an entity.
+  - A `BulletEmitter2D` fires volleys: rings, spirals and fans aimed at an entity. Its bullets show a
+    cell of a sheet, so a game's shots share one texture.
 - **Hitboxes are boxes per flipbook cell, which `step_physics` resolves last.** A `Hitboxes`
   holds hurt and attack boxes, each out on a run of its entity's flipbook's cells.
   - They resolve after bodies and characters move, so boxes are where the tick leaves entities and
@@ -3020,6 +3075,8 @@ nothing.
   - The editor's own view shifts layers as the game's camera sees them, so placing by eye matches
     play while that camera stays near the layers' anchor.
   - Overlays draw where an entity is, not where it's shifted to.
+  - A layer that fills the view draws again each repeat, so a strip a repeat wide covers any view. A
+    sheet's cell can't tile as a texture, because its gutter would show between tiles.
 - **Isometric views are 2D worlds seen tilted.** Gameplay stays on the XY ground, so tile maps,
   physics, navigation and fog work unchanged. A camera turned over the ground shows it in
   isometric.
@@ -3189,6 +3246,21 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - A text missing a glyph draws nothing until all its glyphs are baked, so no text shows in part.
     The run counts the glyphs waited for as loading, so a capture waits for them.
   - Packages hold fonts' files only. The icons' outlines are code, in every build.
+- **A font can be text, a `.font` file** ([gg-type](crates/gg-type/src/lib.rs)). Reading it makes a
+  TrueType font, and a package holds that. So text shapes, wraps, outlines and falls back in it as in
+  any other font.
+  - **Letters are strokes of a pen**, not outlines. So one drawing has every weight, width and slant,
+    and an agent draws a letter in a line of text. gg-msdf joins the strokes' outlines as it bakes.
+  - **The engine spaces and kerns them**, by how near two letters' edges come. Digits take one width.
+  - A letter is drawn by its outside, so it stands on its lines at any weight.
+  - The engine's own are drawn from type design's rules, copy no font's outlines, and need no license
+    but the engine's: `gg:round`, `gg:carved`, `gg:punch`, `gg:pixel` and `gg:arcade`. A game's file
+    cuts one: `(from: "gg:round", weight: 12)`.
+  - **A pixel font is rows of pixels.** An em is 10 or so of its rows. Text whose size is a whole
+    number of times those rows, in the screen's pixels, from a whole pixel, draws with sharp edges.
+- **Text in the world takes `TextEffects`**, as the canvas's does: an outline, a shadow and tracking,
+  in a component beside its `Text`. So a name reads over a scene without a box. A `Tint` fades them
+  with the letters. Glyphs' fields reach 6 texels of an em's 48, so an outline is up to about 0.11.
 - **Pages hold the glyphs.** A page is a texture of data 1,024 texels square, shared by every
   font.
   - A run reserves 16 pages' texture slots as it starts, so no other texture's index depends on

@@ -342,6 +342,48 @@ mod tests {
         assert!(book(&world, entity).cell() > 2, "it plays");
     }
 
+    /// A cell in a gutter is sized and shown without it, so its texels keep their size as it plays,
+    /// flipped or not. A flipbook alone shows the whole cell, as it's sized by hand.
+    #[test]
+    fn a_cell_shows_without_its_gutter() {
+        let names = vec![named("boss", "fly", 1, 3, true)];
+        let (mut world, sheet) = world(Vec::new());
+        let size = [4 * 70, 2 * 62];
+        let cells = SheetCells::from_parts(
+            [size, [68, 60]],
+            (1, 4),
+            (None, 68.0 / 16.0),
+            [0.0, 0.0],
+            &[],
+        );
+        let described = Described {
+            cells: cells.with_names((1, 0.0), names),
+            normal: None,
+            surface: None,
+        };
+        world.assets_mut().set_sheet(sheet, Some(described));
+        let fly = world.baked(sheet, "fly").expect("a clip");
+        let entity = show(&mut world, fly.clone());
+        let left = show(&mut world, fly.clone().flipped());
+        let alone = world.spawn((fly.transform, fly.sprite, fly.flipbook));
+        let texels = |world: &World, entity| {
+            let [least, most] = world.get::<Sprite>(entity).expect("a sprite").rect;
+            [least, most].map(|at| (at * Vec2::from(size.map(|side| side as f32))).round())
+        };
+        for _ in 0..20 {
+            step_animation(&mut world);
+            let cell = book(&world, entity).cell() as f32;
+            let [least, most] = [Vec2::new(cell * 70.0 + 1.0, 1.0), Vec2::new(68.0, 60.0)];
+            let most = least + most;
+            assert_eq!(texels(&world, entity), [least, most]);
+            let across = [Vec2::new(most.x, least.y), Vec2::new(least.x, most.y)];
+            assert_eq!(texels(&world, left), across);
+            let scale = world.get::<Transform>(entity).expect("its place").scale;
+            assert_eq!(scale.truncate() * 16.0, most - least, "a texel is a pixel");
+            assert_eq!(texels(&world, alone), [least - 1.0, most + 1.0]);
+        }
+    }
+
     /// A clip named on the component plays from its start, facing its direction. One the sheet
     /// lacks leaves the last playing.
     #[test]

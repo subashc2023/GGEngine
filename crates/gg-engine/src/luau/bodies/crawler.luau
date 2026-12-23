@@ -216,12 +216,18 @@ local function posed(m, t, how)
     return pose
 end
 
+-- What goes first and what follows, in seconds: a sting comes over after the claws have hold.
+local TRAILS = { body = -0.02, abdomen = 0.03, fang = 0.01, fore = 0.01, claw = 0.02, thumb = 0.025, tail = 0.045 }
+
 local function clips(m)
     local set, h = m.set, m.h
     local pace = math.sqrt(9.81 * m.high)
-    local slow = math.clamp(math.sqrt(h / 0.4), 0.55, 2)
+    local slow = math.clamp(math.sqrt(h / 0.4), 0.8, 2)
     local at = function(t, how) return posed(m, t, how) end
-    local once = function(seconds, poses) return { seconds = seconds * slow, loops = false, poses = poses } end
+    -- What's done once. Its poses' times are seconds, of a body 0.4 m tall.
+    local once = function(seconds, poses, grounded)
+        return { seconds = seconds * slow, loops = false, poses = kit.trailing(seconds, poses, false, TRAILS), grounded = grounded }
+    end
     -- Legs step in two sets, neighbors and those across from each other by turns.
     local going = function(speed, stride, planted, lifted, bob)
         local seconds = stride / speed
@@ -256,41 +262,67 @@ local function clips(m)
         local speed, stride = kit.pace(set.run, 1.5 * pace, 0.95 * h, 0.3)
         return going(speed, stride, 0.5, 0.24, 0.02)
     end
-    -- Up on its hind legs, then down on what's ahead.
+    -- Up on its hind legs, where it waits, then down on what's ahead and its jaws shut.
     all.attack = function()
-        local reared = function(i, sign) return if i == 1 then { 0.05, -0.16, 0.62 } elseif i == 2 and set.pairs > 3 then { 0.04, -0.1, 0.3 } else nil end
-        local down = function(i, sign) return if i == 1 then { -0.12, -0.24, 0 } elseif i == 2 then { 0, -0.12, 0 } else { 0, -0.02, 0 } end
-        return once(0.6, {
-            at(0, { fangs = 6 }),
-            at(0.34, { body = { 0, 0.14, 0.03 }, tilt = { -26, 0, 0 }, head = -8, abdomen = 14, fangs = 34, foot = reared, arms = { -22, 34, 40 }, tail = { -8, -8, -6, 0, 0 } }),
-            at(0.5, { body = { 0, -0.26, -0.1 }, tilt = { 12, 0, 0 }, head = 12, abdomen = -8, fangs = 30, foot = down, arms = { 34, -6, 34 }, tail = { 16, 26, 26, 14, 8 } }),
-            at(0.6, { body = { 0, -0.27, -0.11 }, tilt = { 13, 0, 0 }, head = 16, abdomen = -8, fangs = -4, foot = down, arms = { 36, -8, 0 }, tail = { 18, 28, 28, 16, 10 } }),
-            at(1, { fangs = 6 }),
+        local reared = function(far)
+            return function(i, sign)
+                return if i == 1 then { 0.05 + 0.05 * far, -0.14 - 0.05 * far * sign, 0.6 + 0.08 * far } elseif i == 2 and set.pairs > 3 then { 0.04, -0.1, 0.28 + 0.05 * far } else nil
+            end
+        end
+        local down = function(lift)
+            return function(i, sign) return if i == 1 then { -0.12, -0.26, lift } elseif i == 2 then { 0, -0.14, lift } elseif i == 3 and set.pairs > 3 then { 0, -0.05, lift * 0.5 } else nil end
+        end
+        local coil = function(t, far)
+            return at(t, {
+                body = { 0, 0.15 + 0.03 * far, 0.03 + 0.02 * far }, tilt = { -24 - 6 * far, 0, 0 }, head = -8, abdomen = 14 + 4 * far, fangs = 26 + 12 * far, foot = reared(far), arms = { -20 - 6 * far, 32 + 8 * far, 34 + 10 * far },
+                tail = { -8 - 3 * far, -8 - 3 * far, -6 - 3 * far, 0, 0 },
+            })
+        end
+        local bit = function(t, low, back)
+            return at(t, {
+                body = { 0, -0.3 + back, -0.07 - low }, tilt = { 11 + 30 * low, 0, 0 }, head = 14 + 40 * low, abdomen = -6 - 60 * low, fangs = -4, foot = down(0), arms = { 38 - 60 * back, -6 - 20 * low, 0 }, tail = { 18, 28 + 40 * low, 28 + 40 * low, 16, 10 },
+            })
+        end
+        return once(0.86, {
+            at(0, { fangs = 6 }), coil(0.13, 0), coil(0.27, 1),
+            at(0.33, { body = { 0, -0.14, 0 }, tilt = { -4, 0, 0 }, head = 4, fangs = 40, foot = down(0.12), arms = { 24, 6, 44 }, tail = { 2, 8, 8, 6, 2 } }),
+            bit(0.38, 0, 0), bit(0.46, 0.07, 0.01), bit(0.58, 0.06, 0.05),
+            at(0.71, { body = { 0, -0.1, -0.02 }, tilt = { 1, 0, 0 }, fangs = 12, foot = down(0.1), arms = { 8, 4, 16 }, tail = { 4, 6, 6, 4, 2 } }),
+            at(0.86, { fangs = 6 }),
         })
     end
     all.jump = function()
         local reach = function(back, up) return function(i, sign) return { 0.02, back * (i / set.pairs), up } end end
-        return once(0.42, {
-            at(0, { body = { 0, 0.04, -0.2 }, tilt = { -4, 0, 0 } }),
-            at(0.32, { body = { 0, -0.06, 0.16 }, tilt = { -18, 0, 0 }, foot = reach(0.12, 0.02), fangs = 20 }),
-            at(1, { body = { 0, 0, 0.1 }, tilt = { -6, 0, 0 }, foot = reach(0.3, 0.2), fangs = 26, arms = { -14, 24, 34 } }),
+        return once(0.44, {
+            at(0, { body = { 0, 0.04, -0.18 }, tilt = { -4, 0, 0 } }),
+            at(0.07, { body = { 0, 0.05, -0.23 }, tilt = { -7, 0, 0 }, abdomen = 5 }),
+            at(0.18, { body = { 0, -0.07, 0.2 }, tilt = { -20, 0, 0 }, foot = reach(0.12, 0.02), fangs = 20, abdomen = -6 }),
+            at(0.44, { body = { 0, 0, 0.1 }, tilt = { -6, 0, 0 }, foot = reach(0.3, 0.2), fangs = 26, arms = { -14, 24, 34 } }),
         })
     end
+    -- Knocked back at once and flat, and up past where it stood before it settles.
     all.hurt = function()
-        return once(0.36, {
-            at(0, {}),
-            at(0.25, { body = { 0, 0.16, -0.1 }, tilt = { -12, 8, 10 }, head = -12, abdomen = 12, fangs = 26, arms = { -20, 24, 36 }, sway = 10 }),
-            at(1, {}),
+        local struck = function(t, far)
+            return at(t, {
+                body = { 0.03 * far, 0.2 * far, -0.13 * far }, tilt = { -13 * far, 9 * far, 12 * far }, head = -14 * far, turn = 10 * far, abdomen = 14 * far, fangs = 30 * far, sway = 12 * far, arms = { -22 * far, 28 * far, 14 + 26 * far },
+                foot = function(i, sign) return if i == 1 then { 0.06 * far, 0.06 * far, 0.24 * far } else nil end, tail = { 8 * far, 8 * far, 6 * far, 0, 0 },
+            })
+        end
+        return once(0.5, {
+            struck(0, 0.35), struck(0.07, 1), struck(0.17, 0.85),
+            at(0.33, { body = { 0, -0.02, 0.03 }, tilt = { 3, 0, -3 }, head = 4, turn = -4, abdomen = -4, fangs = 10 }), at(0.5, {}),
         })
     end
     -- Over onto its back, its legs drawn in, and there it stays.
     all.die = function()
         local low = -(m.high - m.thick * 0.66) / h
         local over = function(t, turn, high, curl) return at(t, { body = { 0, 0.05, high }, tilt = { 0, turn, 0 }, curl = curl, fangs = 16, abdomen = 6, arms = { 10, 10 * curl, 8 }, tail = { -20, -34, -34, -30, -24 } }) end
-        return { seconds = 0.95 * slow, loops = false, grounded = true, poses = {
-            at(0, { body = { 0, 0.05, 0 }, tilt = { -8, 0, 0 } }),
-            over(0.2, 20, 0.12, 0), over(0.42, 120, 0.1, 0.1), over(0.56, 180, low, 0.15), over(0.68, 174, low + 0.03, 0.5), over(0.86, 180, low, 1), over(1, 180, low, 0.94),
-        } }
+        return once(1.2, {
+            at(0, { body = { 0, 0.05, 0 }, tilt = { -8, 0, 0 } }), at(0.08, { body = { 0, 0.12, 0.1 }, tilt = { -20, 6, 0 }, fangs = 30, head = -12, abdomen = 10, arms = { -20, 30, 40 } }),
+            over(0.2, 40, 0.24, 0.05), over(0.36, 135, 0.2, 0.1), over(0.48, 184, low, 0.12), over(0.57, 174, low + 0.05, 0.3), over(0.67, 180, low, 0.42),
+            -- Its legs draw in slowly, let go once, and shut.
+            over(0.85, 180, low, 0.86), over(0.93, 180, low, 0.72), over(1.05, 180, low, 1), over(1.2, 180, low, 0.97),
+        }, true)
     end
     return all
 end

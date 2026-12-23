@@ -4,6 +4,8 @@
 //! the surface's planes there meet. So a box keeps its edges at any step, where marching cubes
 //! would cut them off.
 //!
+//! What's flat all over, in a game or by its maker's word, takes no grid ([`flat`](crate::flat)).
+//!
 //! Space is a tree of blocks of 8 cells a side. A block that the shape's bounds say the surface
 //! misses is skipped whole, and each one left asks only the solids near it.
 
@@ -28,6 +30,10 @@ pub struct Mesh {
     pub weights: Vec<[f32; 4]>,
     /// Three a triangle, counterclockwise seen from outside.
     pub indices: Vec<u32>,
+    /// Whether it's a shape's flat faces as they are, with no triangle to shed.
+    pub exact: bool,
+    /// The line that made most of it, with [`GIVEN`](crate::GIVEN)'s bit.
+    pub line: u32,
     /// The line that made what each vertex is of.
     pub(crate) lines: Vec<u32>,
 }
@@ -48,6 +54,47 @@ impl Mesh {
 }
 
 impl Mesh {
+    /// Says which line made most of it.
+    pub(crate) fn name(&mut self) {
+        let mut counts: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+        for &at in &self.indices {
+            *counts.entry(self.lines[at as usize]).or_default() += 1;
+        }
+        let most = counts
+            .into_iter()
+            .max_by_key(|&(line, count)| (count, line));
+        self.line = most.map_or(0, |(line, _)| line);
+    }
+
+    /// Places over the triangle of `corners`, about `apart` metres from each other, past its corners.
+    pub(crate) fn spots(&self, corners: &[u32; 3], apart: f32) -> impl Iterator<Item = Vec3> {
+        let [a, b, c] = corners.map(|at| self.positions[at as usize]);
+        let long = (b - a).length().max((c - a).length()).max((c - b).length());
+        let count = (long / apart).ceil().min(200.0) as u32;
+        (0..=count).flat_map(move |i| {
+            (0..=count - i).filter_map(move |j| {
+                let corner = [i, j, count - i - j].contains(&count);
+                let at = a + ((b - a) * i as f32 + (c - a) * j as f32) / count.max(1) as f32;
+                (!corner).then_some(at)
+            })
+        })
+    }
+
+    /// Its vertices and, over triangles wider than `apart`, places between them, with their lines.
+    pub(crate) fn places(&self, apart: f32) -> impl Iterator<Item = (Vec3, u32)> {
+        let corners = self
+            .positions
+            .iter()
+            .copied()
+            .zip(self.lines.iter().copied());
+        let wide = if self.exact { &self.indices[..] } else { &[] };
+        let between = wide.as_chunks::<3>().0.iter().flat_map(move |corners| {
+            let line = self.lines[corners[0] as usize];
+            self.spots(corners, apart).map(move |at| (at, line))
+        });
+        corners.chain(between)
+    }
+
     /// Leaves out the triangles whose vertices are all `hidden`.
     pub(crate) fn leave_out(&mut self, hidden: &[bool]) {
         if !hidden.contains(&true) {
@@ -207,6 +254,7 @@ fn find(shape: &Shape, step: f32, blocks: &mut Vec<Block>) -> Result<(), String>
     let last = ((high - aside + step) / long).floor().as_ivec3();
     let across = (last - first).max_element() + 1;
     let whole = (across.max(1) as u32).next_power_of_two() as i32;
+    let asks = shape.asks();
     let mut stack = vec![(first, whole, shape.clone())];
     while let Some((at, size, shape)) = stack.pop() {
         if at.cmpgt(last).any() {
@@ -214,8 +262,8 @@ fn find(shape: &Shape, step: f32, blocks: &mut Vec<Block>) -> Result<(), String>
         }
         let half = long * size as f32 / 2.0;
         let middle = at.as_vec3() * long + aside + half;
-        // Past its corners by a step, as slopes and refined points may be.
-        let reach = half * 1.732_051 + step;
+        // Past its corners by a step, as slopes and refined points may be, and as far as paint asks.
+        let reach = half * 1.732_051 + step + asks;
         let (near, least, most) = shape.near(middle, reach);
         if least > 0.0 || most < 0.0 {
             continue;

@@ -162,6 +162,7 @@ mod tests {
         let place = Place {
             project: dir.clone(),
             assets: dir.join("icons"),
+            engine: None,
         };
         fs::create_dir_all(place.folder()).unwrap();
         fs::create_dir_all(&place.assets).unwrap();

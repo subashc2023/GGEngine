@@ -1,7 +1,10 @@
 //! A shape's distances: at many points at once, and what of it matters in a block of space.
 
+use std::sync::Arc;
+
 use gg_core::math::{Vec2, Vec3, libm};
 
+use crate::finish::Layer;
 use crate::noise::{Pattern, Pieces};
 use crate::shape::{self, Kind, Shape, Solid};
 
@@ -66,6 +69,30 @@ impl Spare {
 }
 
 impl Shape {
+    /// How far past a point its paint asks its distances, in metres, or 0 where none does.
+    pub(crate) fn asks(&self) -> f32 {
+        match &self.0.kind {
+            Kind::Solid(..) => 0.0,
+            Kind::Any(shapes) => shapes
+                .iter()
+                .fold(0.0, |most, shape| most.max(shape.asks())),
+            Kind::Join(a, b, _) | Kind::Cut(a, b, _) | Kind::Meet(a, b, _) => {
+                a.asks().max(b.asks())
+            }
+            Kind::Place(a, place) => a.asks() * place.scale,
+            Kind::Layer(a, layer) => match &**layer {
+                Layer::Settled { reach, .. } => a.asks() + reach.abs(),
+                _ => a.asks(),
+            },
+            Kind::Grow(a, _)
+            | Kind::Shell(a, _)
+            | Kind::Twist(a, ..)
+            | Kind::Bumpy(a, ..)
+            | Kind::Warp(a, ..)
+            | Kind::Carved(a, ..) => a.asks(),
+        }
+    }
+
     /// The distance at each of `points`, into `out`.
     pub(crate) fn fill(&self, points: &Points, out: &mut [f32], spare: &mut Spare) {
         match &self.0.kind {
@@ -125,6 +152,12 @@ impl Shape {
                 let band = spare.band + amount.abs();
                 detail(points, out, band, |p| amount * noise.at(p));
             }
+            Kind::Warp(a, noise, amount) => {
+                let mut there = spare.points.pop().unwrap_or_default();
+                points.moved(&mut there, |p| noise.shift(p, *amount));
+                a.within(amount.abs(), &there, out, spare);
+                spare.points.push(there);
+            }
             Kind::Carved(a, pattern, deep) => {
                 a.within(*deep, points, out, spare);
                 let band = spare.band + deep;
@@ -143,8 +176,11 @@ impl Shape {
 
     /// How deep in a gap of `pattern` over its surface `p` is, 0 to 1.
     fn gap(&self, pattern: &Pattern, p: Vec3) -> f32 {
+        if pattern.is_within(p) {
+            return 0.0;
+        }
         let deep = pattern.at(p, Vec3::ZERO).0;
-        if deep <= 0.0 || !matches!(pattern.pieces, Pieces::Blocks { .. }) {
+        if deep <= 0.0 || pattern.above || !matches!(pattern.pieces, Pieces::Blocks { .. }) {
             return deep;
         }
         // Only a block's gap is told apart by the way the surface faces.
@@ -172,6 +208,7 @@ impl Shape {
             Kind::Place(a, place) => a.at(place.back * (p - place.offset)) * place.scale,
             Kind::Twist(a, about, rate) => a.at(untwist(p, *about, *rate)),
             Kind::Bumpy(a, noise, amount) => a.at(p) + amount * noise.at(p),
+            Kind::Warp(a, noise, amount) => a.at(noise.shift(p, *amount)),
             Kind::Carved(a, pattern, deep) => a.at(p) + deep * a.gap(pattern, p),
             Kind::Layer(a, _) => a.at(p),
         }
@@ -183,6 +220,12 @@ impl Shape {
     /// A shape no point there is nearest is left out, so a block of a large model asks a few
     /// solids. The bounds are never tighter than the truth.
     pub(crate) fn near(&self, p: Vec3, reach: f32) -> (Self, f32, f32) {
+        self.near_by(p, reach, false)
+    }
+
+    /// Like [`near`](Self::near), and with `paint`, as [`above`](crate::above) asks it: less the spots
+    /// that show nowhere there and what of the others is far off, with patterns' gaps wherever they are.
+    pub(crate) fn near_by(&self, p: Vec3, reach: f32, paint: bool) -> (Self, f32, f32) {
         let same = |kind: Kind| self.with(kind);
         match &self.0.kind {
             Kind::Solid(solid, line) => {
@@ -207,7 +250,7 @@ impl Shape {
                     if away > high {
                         continue;
                     }
-                    let near = shape.near(p, reach);
+                    let near = shape.near_by(p, reach, paint);
                     low = low.min(near.1);
                     high = high.min(near.2);
                     found.push(near);
@@ -220,7 +263,7 @@ impl Shape {
                 (same(Kind::Any(kept)), low, high)
             }
             Kind::Join(a, b, melt) => {
-                let (a, b) = (a.near(p, reach), b.near(p, reach));
+                let (a, b) = (a.near_by(p, reach, paint), b.near_by(p, reach, paint));
                 let (low, high) = (a.1.min(b.1) - melt / 4.0, a.2.min(b.2));
                 if b.1 - a.2 > *melt {
                     return (a.0, a.1, a.2);
@@ -231,7 +274,7 @@ impl Shape {
                 (same(Kind::Join(a.0, b.0, *melt)), low, high)
             }
             Kind::Cut(a, b, melt) => {
-                let (a, b) = (a.near(p, reach), b.near(p, reach));
+                let (a, b) = (a.near_by(p, reach, paint), b.near_by(p, reach, paint));
                 if a.1 + b.1 > *melt {
                     return a;
                 }
@@ -239,17 +282,17 @@ impl Shape {
                 (same(Kind::Cut(a.0, b.0, *melt)), low, high)
             }
             Kind::Meet(a, b, melt) => {
-                let (a, b) = (a.near(p, reach), b.near(p, reach));
+                let (a, b) = (a.near_by(p, reach, paint), b.near_by(p, reach, paint));
                 let (low, high) = (a.1.max(b.1), a.2.max(b.2) + melt / 4.0);
                 // One that's never outermost still says how the other is painted, so both stay.
                 (same(Kind::Meet(a.0, b.0, *melt)), low, high)
             }
             Kind::Grow(a, by) => {
-                let (a, low, high) = a.near(p, reach);
+                let (a, low, high) = a.near_by(p, reach, paint);
                 (same(Kind::Grow(a, *by)), low - by, high - by)
             }
             Kind::Shell(a, thick) => {
-                let (a, low, high) = a.near(p, reach);
+                let (a, low, high) = a.near_by(p, reach, paint);
                 let ends = [shell(low, *thick), shell(high, *thick)];
                 let least = if low <= -thick / 2.0 && high >= -thick / 2.0 {
                     -thick / 2.0
@@ -261,7 +304,7 @@ impl Shape {
             }
             Kind::Place(a, place) => {
                 let there = place.back * (p - place.offset);
-                let (a, low, high) = a.near(there, reach / place.scale);
+                let (a, low, high) = a.near_by(there, reach / place.scale, paint);
                 let scale = place.scale;
                 (same(Kind::Place(a, *place)), low * scale, high * scale)
             }
@@ -269,20 +312,40 @@ impl Shape {
                 // Points as far out as the block reaches turn past each other as they rise.
                 let out = (p.truncate() - *about).length() + reach;
                 let steep = (1.0 + (rate * out) * (rate * out)).sqrt() + (rate * out).abs();
-                let (a, low, high) = a.near(untwist(p, *about, *rate), reach * steep);
+                let (a, low, high) = a.near_by(untwist(p, *about, *rate), reach * steep, paint);
                 (same(Kind::Twist(a, *about, *rate)), low, high)
             }
             Kind::Bumpy(a, noise, amount) => {
-                let (a, low, high) = a.near(p, reach);
+                let (a, low, high) = a.near_by(p, reach, paint);
                 let by = amount.abs();
                 (same(Kind::Bumpy(a, *noise, *amount)), low - by, high + by)
             }
+            Kind::Warp(a, noise, amount) => {
+                // A block's points go no farther apart than it's strained, nor than its shift.
+                let reach = reach + (amount.abs() * 2.0 * 1.74).min(reach * noise.strain(*amount));
+                let (a, low, high) = a.near_by(noise.shift(p, *amount), reach, paint);
+                (same(Kind::Warp(a, *noise, *amount)), low, high)
+            }
             Kind::Carved(a, pattern, deep) => {
-                let (a, low, high) = a.near(p, reach);
-                (same(Kind::Carved(a, *pattern, *deep)), low, high + deep)
+                let (a, low, high) = a.near_by(p, reach, paint);
+                let above = pattern.above || paint;
+                let pattern = Pattern { above, ..*pattern };
+                (same(Kind::Carved(a, pattern, *deep)), low, high + deep)
             }
             Kind::Layer(a, layer) => {
-                let (a, low, high) = a.near(p, reach);
+                let (a, low, high) = a.near_by(p, reach, paint);
+                if paint && let Layer::Spot { shape, coat, soft } = &**layer {
+                    let (shape, away, _) = shape.near_by(p, reach, false);
+                    if away > soft / 2.0 {
+                        return (a, low, high);
+                    }
+                    let layer = Layer::Spot {
+                        shape,
+                        coat: *coat,
+                        soft: *soft,
+                    };
+                    return (same(Kind::Layer(a, Arc::new(layer))), low, high);
+                }
                 (same(Kind::Layer(a, layer.clone())), low, high)
             }
         }
@@ -385,7 +448,8 @@ fn fill(solid: &Solid, points: &Points, out: &mut [f32]) {
             thick,
             axis,
         } => points.each(out, |p| shape::torus(p - *at, *radius, *thick, *axis)),
-        Solid::Lathe { .. } | Solid::Slab { .. } | Solid::Lot(..) => {
+        Solid::Faceted(faceted) => points.each(out, |p| faceted.away(p - faceted.at)),
+        Solid::Lathe { .. } | Solid::Sided(_) | Solid::Slab { .. } | Solid::Lot(..) => {
             points.each(out, |p| solid.at(p));
         }
     }

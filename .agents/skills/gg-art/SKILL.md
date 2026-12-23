@@ -1,11 +1,37 @@
 ---
 name: gg-art
-description: "Making a GGEngine game's art with `gg art`: a look that sets its style, recipes that bake models into sprites, clips, tiles and backdrops, ground sets, SVG art, and viewing it as a player will. Read before making or changing sprites, sheets or textures."
+description: "Making a GGEngine game's art with `gg art`: a look that sets its style, recipes that bake models into sprites, clips, tiles and backdrops, ground sets, SVG art, fonts, names and signs, and viewing it as a player will. Read before making or changing sprites, sheets, textures or words in the world."
 ---
 
 # Making art
 
 `gg art` needs no running game. `gg help art` holds every option.
+
+## Pick a style
+
+Choose one before drawing anything, and keep to it. Each has a look, a kit in the engine that needs no copying, and rules.
+**Read a style's rules whole before making a piece in it.**
+
+| Style | Looks like | Choose it for | Look | Kit | Rules |
+|---|---|---|---|---|---|
+| 1-bit | White 16×16 shapes on dark, read by their holes | Tiny games, roguelikes, jam games | None: `.px` | `uses: ["gg:onebit"]` | [onebit](styles/onebit.md) |
+| Tiny | 16×16 pixel art in a thick dark line | Top-down adventures, hordes, towns | None: `.px` | `uses: ["gg:tiny"]` | [tiny](styles/tiny.md) |
+| Flat | Clean 2D shapes, a light band on top | Platformers, puzzles, icons, UI | `flat` | `gg.flat`, `gg.flat.parts` | [flat](styles/flat.md) |
+| Toys | Chunky 3D props in smooth ramps | Any 3D or baked 2D game, bright and friendly | `toy`, `toy_ground`, `toy_side` | `gg.toys` | [toys](styles/toys.md) |
+| People | Big-headed toy people, and beasts | Who lives in the toys' world | `toy`, `toy_side` | `gg.people`, `gg.beasts` | [people](styles/people.md) |
+| HD-2D | Pixel people in a lit 3D world of small blocks, as a miniature | Story games, villages, a mood of dusk or dawn | `hd2d` | `gg.diorama`, `gg.people.drawn`, `uses: ["gg:hd2d"]` | [hd2d](styles/hd2d.md) |
+| Real | Ground as in a photograph | A 3D scene's ground textures | `real` | `gg.floor` | [real](styles/real.md) |
+
+**Names, signs and any word in the world** have rules and fonts of their own, whatever the style:
+[labels](styles/labels.md). Read them before placing a `Text`.
+
+Hold each new piece to the style, by measure and beside pieces that are right:
+
+```sh
+gg art style NEW.png --like DIR            # its size, line, colors and contrast against theirs
+gg art compare NEW.png --to DIR            # beside the piece of its name: outline, color, what differs
+gg art lineup NEW... --among DIR --out L.png   # unnamed pairs: ask a fresh agent which are new
+```
 
 ## Pick the tool
 
@@ -13,8 +39,10 @@ description: "Making a GGEngine game's art with `gg art`: a look that sets its s
 |---|---|
 | Anything with volume: characters, foes, props, buildings, trees, and ground that joins | A `.model` file, shapes in Luau: read the gg-model skill |
 | Someone else's model | Its glTF file, in a recipe's `models` as it is. `gg art lint` says what the engine would read wrongly |
-| Flat by nature: icons, UI marks, signs, simple effects | An SVG, exported by VectorCraft |
+| Flat by nature: icons, UI marks, signs, tiles | A `.model` file drawn by `gg.flat`, in the look `flat` |
 | Pixel art | Text, `art/NAME.px`, drawn by `gg art draw`: read the gg-pixel skill |
+| Letters | A cut of the engine's own fonts, `fonts/NAME.font`: `(from: "gg:round")`. Read [labels](styles/labels.md). `gg art font` shows it. To draw a font of your own, `gg api gg_type::drawn` tells how: strokes of a pen, which the engine spaces and kerns |
+| A pixel font of your own | Text, `fonts/NAME.font`: `(ascent: 5, descent: 1, gap: 1, spacing: 1, space: 2, glyphs: [(letters: "Hi", rows: ["#.# #", "#.# .", "### #"])])`, letters side by side a space apart, rows from the top |
 | A light, a glow, a spark, fire | The engine: `Light`, `Tile::glow`, particles |
 
 Never write a painter of your own from shapes in numpy. It gives flat cutouts without light, and
@@ -22,12 +50,11 @@ every fix the modeler and the baker already have must be found again.
 
 ## Order of work
 
-1. **Set the look first.** `looks/NAME.ron` is the game's whole style: camera, scale, `studio` light,
-   `ink` lines and `palette`. Start from `gg art look side` for a platformer, or `oblique` or `iso`.
-   Every sheet bakes in it, so sheets made by different agents match.
+1. **Set the look first**: the style's own, by name, or `looks/NAME.ron`, copied from `gg art look NAME` and changed. It's the
+   game's camera, scale, `studio` light, `ink` lines and `palette`, and every sheet bakes in it.
 2. **Make one piece**, the hero or the ground. View it, and fix the look until that piece is right.
 3. **Then make the rest**, a recipe each, `art/NAME.art`. Several artists can work at once: give each
-   its own recipes, the finished look, and that first piece to match.
+   its own recipes, the style, the finished look, and that first piece to match.
 4. **View everything** before calling it done, on a capture of the game.
 
 ## The loop
@@ -40,7 +67,8 @@ gg art status --check                              # fails if any recipe isn't f
 ```
 
 Read the PNG `view` names, every time. Its findings catch what's cut off, flat, faint, jumpy or
-seamed. These are yours to judge:
+seamed. Ground baked straight down, or a PNG with `--repeats`, shows 3×3 and under a low sun, and its
+findings say if it lacks fine contrast or relief, or if its repeat shows. These are yours to judge:
 
 - Is the silhouette clear at the game's size, filled in black?
 - Does it have 3 tones or more, and one focal point, such as a face?
@@ -60,17 +88,20 @@ After two rounds that don't help, change the shape or the look instead of detail
 
 - `front` is where a character faces: `Some(-60.0)` faces right with its face to the player, for a side
   view. Flip the sprite to face left. A look with several `directions` turns it round instead.
+- **A prop is drawn once, from its front**: in a look with several directions, as `toy`, add
+  `directions: Some(1), front: Some(-90.0)`.
 - `rate: Some(12.0)` is the frames a second drawn of its clips. Several `models` share one sheet.
 - `clips: ["idle@6", "walk", "run"]` bakes those alone, in that order. `idle@6` is drawn at 6 frames a
-  second: a slow breath looks the same in a third of the cells. A body has over 20 clips, so always
-  name those the game plays.
+  second: a slow breath looks the same in a third of the cells. `walk:4` is 4 frames in all. A body has over
+  20 clips, so always name those the game plays.
 - `still: true` bakes a cell a model, its clips left out: a character on a sheet of props.
 - `frame: Tile(1.0)` is for a ground's pieces, of `gg.ledge`, `gg.ground` and the like.
 - `frame: Strip(METRES)` is a backdrop's layer, which repeats across. Give its noise `period = METRES`, and
-  haze far layers toward the sky (`:hazed`). A model for it is a little wider than the strip, its parts
-  apart in a list, as `games/showcase/art/climb/sky.model`.
-- A 3D scene's ground texture is a `gg.floor` baked straight down at many pixels a metre, as
-  `games/showcase/art/world_ground.art`. A text glTF beside the sheet names its PNGs.
+  haze far layers toward the sky (`:hazed`). A model for it is a list, a little wider than the strip: a box of
+  air at the back, faded to the horizon, then each ridge before the last, darker or lighter by a clear step.
+- A 3D scene's ground texture is a `gg.floor` baked straight down at many pixels a metre, as in the look `real`, by
+  `frame: Tile(1.0), directions: Some(1), shadow: false`. A text glTF beside the sheet names its PNGs. `height: true` in
+  the look adds `NAME.height.png` for ground that's `per_pixel`.
 
 A game shows a clip by name: `world.baked(sheet, "run")` gives its transform, sprite, flipbook and
 `SheetClip`, whose `play("jump")` changes it.
@@ -82,20 +113,15 @@ whatever moves it. `gg api Gait` has the names and rules.
 - Its feet don't slide up to one and a half times the clip's own speed. For a game that goes faster, set
   the body's `walk` or `run`, or slow the game down.
 - A view from above takes a look with 4 or 8 `directions`, and a side view one direction, which `Gait`
-  mirrors to go left.
+  mirrors to go left. In a 3D scene, set the gait's `y_up`.
 - A clip the game plays, such as `play("slash")`, goes on to its end, and then it walks on.
 - A colonist's `Worker` shows its work: put a `JobClip` naming a clip, such as `dig`, on the job. With a load,
   it plays `carry` and `hold`.
-- A recipe for characters is apart from one for props: their clips and directions differ.
-  `games/showcase/art/villagers.art` and `climb_actor.art` are examples.
+- A recipe for characters is apart from one for props: their clips and directions differ. From above, a village's has
+  `look: "toy", clips: ["idle@6", "walk"], rate: Some(20.0)`. From the side, a hero's has `look: "toy_side", front:
+  Some(-50.0), clips: ["idle@6", "walk", "run", "jump", "fall@10", "land"], rate: Some(20.0)`.
 
-An SVG goes through VectorCraft, `craft: Some((app: "vectorcraft", steps: "star.json", writes:
-["textures/star.png"], uses: ["star.svg"]))`, with these steps:
-
-```json
-[{"tool": "open_file", "args": {"path": "{art}/star.svg"}},
- {"tool": "export", "args": {"path": "{assets}/textures/star.png", "format": "png", "scale": 1}}]
-```
+An SVG someone else made goes through VectorCraft, by a recipe's `craft`: `gg help art` has its steps.
 
 ## Rules
 

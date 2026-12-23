@@ -1045,6 +1045,52 @@ mod tests {
         })
     }
 
+    /// Games depend on the engine, never the other way round: no file of a crate, app or tool names a
+    /// game's folder. Its tests keep what they read in their own `tests`.
+    ///
+    /// Shards may be named by its path from the root, as the example that docs and usage give.
+    #[test]
+    fn nothing_of_the_engine_reads_a_games_folder() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let list = |folder: &Path| {
+            let entries = std::fs::read_dir(folder).expect("a folder of the workspace");
+            entries.map(|entry| entry.expect("an entry").path())
+        };
+        // Put together here, so that this file holds none of them.
+        let mut paths = vec![format!("../{}/", "games")];
+        paths.extend(list(&root.join("games")).filter_map(|game| {
+            let name = game.file_name()?.to_str()?;
+            (game.is_dir() && name != "shards").then(|| format!("games/{name}/"))
+        }));
+        assert!(paths.len() > 1, "no games in {}", root.display());
+        let mut folders: Vec<PathBuf> = ["crates", "apps", "tools"].map(|of| root.join(of)).into();
+        let mut found = Vec::new();
+        while let Some(folder) = folders.pop() {
+            for path in list(&folder) {
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let bytes = std::fs::read(&path).expect("a file of the workspace");
+                if bytes.contains(&0) {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&bytes);
+                let lines = (1..).zip(text.lines());
+                found.extend(
+                    lines
+                        .filter(|(_, line)| paths.iter().any(|path| line.contains(path)))
+                        .map(|(at, line)| format!("{}:{at}: {}", path.display(), line.trim())),
+                );
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "the engine reads a game's folder:\n{}",
+            found.join("\n")
+        );
+    }
+
     #[test]
     fn counts_sum_libtests_and_the_gpu_harnesses_results() {
         let text = "\

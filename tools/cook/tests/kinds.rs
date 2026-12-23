@@ -1,5 +1,5 @@
-//! The terrain's kinds of art, the showcase's `.model` files drawn by the engine's baker in the
-//! oblique look: a ground's and a cliff's 16 dual-grid pieces meet without seams and keep to their
+//! The kinds of art a terrain is made of, `terrain`'s `.model` files drawn by the engine's baker in
+//! the oblique look: a ground's and a cliff's 16 dual-grid pieces meet without seams and keep to their
 //! tile, a ramp turns, walls and decks reach the sides they join, and a deck's ends climb to its run.
 //!
 //! `GG_SKIP_GPU_TESTS` skips it.
@@ -20,7 +20,7 @@ const SIDE: u32 = 32;
 #[test]
 #[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
 fn the_terrains_kinds_bake_into_pieces_that_meet() {
-    let art = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/showcase/art/terrain");
+    let art = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/terrain");
     let paths = SETS.map(|name| art.join(format!("{name}.model")));
     let baked = bake(
         &paths.each_ref().map(PathBuf::as_path),

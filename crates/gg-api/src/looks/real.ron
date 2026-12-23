@@ -1,0 +1,10 @@
+// Realistic ground seen straight down, for a 3D scene's textures. The scene lights it, so no light is painted in. A tile
+// is 1,024 pixels and stands for 1 to 2 m of ground: say how much in its file.
+(
+    pitch: 90.0,
+    yaw: 0.0,
+    square: false,
+    pixels_per_metre: 1024.0,
+    directions: 1,
+    light: (-0.481919, 0.700973, 0.52573),
+)

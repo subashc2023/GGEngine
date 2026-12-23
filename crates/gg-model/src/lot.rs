@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use gg_core::math::{IVec3, Vec2, Vec3, lowbias32};
 
+use crate::above::{self, Above};
 use crate::check::Finding;
 use crate::finish::Layer;
 use crate::mesh::Mesh;
@@ -92,10 +93,46 @@ pub struct Strewn {
     pub turned: bool,
     /// How far in from the edge each one's middle stays: its own reach unless given.
     pub inset: Option<f32>,
+    /// What each lands on, on ground that lies: its bumps, or bigger things. The ground's face unless
+    /// given.
+    pub onto: Option<Shape>,
+    /// What each may be painted, under the paint it has. None leaves them as they are.
+    pub colors: Vec<Vec3>,
     pub seed: u32,
 }
 
 impl Strewn {
+    /// Up to `count` places by chance, each at least `apart` metres from the others, as the metre goes
+    /// round. Fewer where no more fit.
+    pub fn apart(count: u32, apart: f32, seed: u32) -> Vec<Vec2> {
+        let mut dice = Dice::of(seed, 0x3b9d);
+        // Cells no smaller than that, so only those beside one hold what's near.
+        let cells = ((1.0 / apart) as i32).clamp(1, 256);
+        let mut held: Vec<Vec<Vec2>> = vec![Vec::new(); (cells * cells) as usize];
+        let mut places = Vec::new();
+        for _ in 0..count.saturating_mul(12) {
+            if places.len() == count as usize {
+                break;
+            }
+            let at = Vec2::new(dice.roll(-0.5, 0.5), dice.roll(-0.5, 0.5));
+            let cell = ((at + 0.5) * cells as f32).as_ivec2();
+            let index =
+                |x: i32, y: i32| (y.rem_euclid(cells) * cells + x.rem_euclid(cells)) as usize;
+            let near = (0..9).any(|way| {
+                let beside = &held[index(cell.x + way % 3 - 1, cell.y + way / 3 - 1)];
+                beside.iter().any(|other| {
+                    let way = (at - *other).abs();
+                    way.min(Vec2::ONE - way).length() < apart
+                })
+            });
+            if !near {
+                held[index(cell.x, cell.y)].push(at);
+                places.push(at);
+            }
+        }
+        places
+    }
+
     /// `count` places by chance, the same for a `seed`, kept apart where there's room.
     pub fn by_chance(count: u32, seed: u32) -> Vec<Vec2> {
         let mut dice = Dice::of(seed, 0x7a1e);
@@ -187,7 +224,7 @@ impl Lot {
             octaves: 2,
             seed: self.seed.wrapping_add(seed),
             period: Some(1.0),
-            drawn: None,
+            ..Noise::default()
         }
     }
 
@@ -261,11 +298,25 @@ impl Lot {
         let along = self.upright && how.on != On::Face;
         let size = (high - low) / 2.0;
         let mut copies = Vec::new();
+        // As it will be when it's baked.
+        let onto = how
+            .onto
+            .as_ref()
+            .map(|onto| onto.repeating(Axis::Y, Some(Axis::Z)));
+        let painted: Vec<Shape> = (how.colors.iter())
+            .map(|color| shape.with_base(&Layer::Paint(*color)))
+            .collect();
         for (index, place) in (0u32..).zip(&how.places) {
             let mut dice = Dice::of(how.seed, index);
             let scale = 1.0 + how.vary * dice.roll(-1.0, 1.0);
             let turn = dice.roll(0.0, 360.0);
-            let mut one = shape.clone();
+            let mut one = match painted.is_empty() {
+                true => shape.clone(),
+                false => {
+                    let chosen = dice.roll(0.0, painted.len() as f32) as usize;
+                    painted[chosen.min(painted.len() - 1)].clone()
+                }
+            };
             if how.turned {
                 let axis = if self.upright && !along {
                     Axis::Y
@@ -303,6 +354,18 @@ impl Lot {
                     }
                     at.y += row as f32;
                     if at.abs().max_element() > 0.5 + PAST || self.away(at) > -inset {
+                        continue;
+                    }
+                    if let Some(onto) = &onto {
+                        let (low, high) = onto.bounds();
+                        let from = at.extend(high.z + 0.01);
+                        let long = high.z - low.z + 0.02;
+                        let near = onto
+                            .near(from - Vec3::Z * (long / 2.0), long / 2.0 + 0.01)
+                            .0;
+                        if let Some(on) = met(&near, from, Vec3::NEG_Z, long) {
+                            copies.push(one.moved(on));
+                        }
                         continue;
                     }
                     copies.push(one.moved(if self.upright {
@@ -467,6 +530,7 @@ impl Shape {
             | Kind::Place(a, _)
             | Kind::Twist(a, ..)
             | Kind::Bumpy(a, ..)
+            | Kind::Warp(a, ..)
             | Kind::Carved(a, ..)
             | Kind::Layer(a, _) => a.strewn(lines),
         }
@@ -474,7 +538,7 @@ impl Shape {
 
     /// The same shape, its noise and patterns repeating every metre, and blocks that don't say which
     /// way their courses rise doing so along `up`. `through`, if given, is a way no pattern divides.
-    fn repeating(&self, up: Axis, through: Option<Axis>) -> Self {
+    pub(crate) fn repeating(&self, up: Axis, through: Option<Axis>) -> Self {
         let each = |shape: &Self| shape.repeating(up, through);
         let quiet = |noise: &Noise| Noise {
             period: noise.period.or(Some(1.0)),
@@ -492,32 +556,42 @@ impl Shape {
             Kind::Place(a, place) => Kind::Place(each(a), *place),
             Kind::Twist(a, about, rate) => Kind::Twist(each(a), *about, *rate),
             Kind::Bumpy(a, noise, amount) => Kind::Bumpy(each(a), quiet(noise), *amount),
+            Kind::Warp(a, noise, amount) => Kind::Warp(each(a), quiet(noise), *amount),
             Kind::Carved(a, pattern, deep) => Kind::Carved(each(a), laid(pattern), *deep),
             Kind::Layer(a, layer) => {
                 let layer = match &**layer {
-                    Layer::Spot { shape, color, soft } => Layer::Spot {
+                    Layer::Spot { shape, coat, soft } => Layer::Spot {
                         shape: each(shape),
-                        color: *color,
+                        coat: *coat,
                         soft: *soft,
                     },
-                    Layer::Mottled { noise, amount } => Layer::Mottled {
+                    Layer::Mottled {
+                        noise,
+                        amount,
+                        rough,
+                    } => Layer::Mottled {
                         noise: quiet(noise),
                         amount: *amount,
+                        rough: *rough,
                     },
                     Layer::Patched {
                         noise,
-                        color,
+                        coat,
                         cover,
                         soft,
                     } => Layer::Patched {
                         noise: quiet(noise),
-                        color: *color,
+                        coat: *coat,
                         cover: *cover,
                         soft: *soft,
                     },
-                    Layer::Lined { pattern, color } => Layer::Lined {
+                    Layer::Lined { pattern, coat } => Layer::Lined {
                         pattern: laid(pattern),
-                        color: *color,
+                        coat: *coat,
+                    },
+                    Layer::Colored { pattern, colors } => Layer::Colored {
+                        pattern: laid(pattern),
+                        colors: colors.clone(),
                     },
                     Layer::Varied { pattern, amount } => Layer::Varied {
                         pattern: laid(pattern),
@@ -559,6 +633,9 @@ pub struct Set {
     pub ground: Option<Lot>,
     /// Each piece in its cells' order, `None` for a clear one.
     pub pieces: Vec<Option<Model>>,
+    /// Whether its file asks for it to be drawn from its shapes at each pixel where it's seen from
+    /// straight above, and not from a mesh.
+    pub per_pixel: bool,
 }
 
 /// What [`Set::build`] makes.
@@ -583,6 +660,7 @@ impl Set {
                     joining,
                     ground,
                     pieces,
+                    per_pixel: false,
                 };
             }
             Joining::Ground | Joining::Floor => (Axis::Y, Some(Axis::Z)),
@@ -610,6 +688,7 @@ impl Set {
             joining,
             ground,
             pieces,
+            per_pixel: false,
         }
     }
 
@@ -659,6 +738,34 @@ impl Set {
             pieces: built,
             findings,
         })
+    }
+
+    /// Whether a bake from straight above takes [`from_above`](Self::from_above): ground that lies flat
+    /// and asks for it.
+    pub fn is_per_pixel(&self) -> bool {
+        self.per_pixel && matches!(self.joining, Joining::Ground | Joining::Floor)
+    }
+
+    /// Each piece's metre seen from straight above, `side` pixels across, asked of its shapes with no
+    /// mesh between. One with no parts is clear.
+    ///
+    /// # Errors
+    ///
+    /// - None of the pieces has a surface over z = 0.
+    /// - A part grows more leaves or blades than it may.
+    pub fn from_above(&self, side: usize) -> Result<Vec<Option<Above>>, String> {
+        let each = self.pieces.iter().map(|piece| {
+            let Some(piece) = piece else {
+                return Ok(None);
+            };
+            above::seen(&piece.parts, side).map(Some)
+        });
+        let seen = each.collect::<Result<Vec<_>, String>>()?;
+        let shows = |piece: &Above| piece.pixels.iter().any(|pixel| pixel.cover > 0.0);
+        if !seen.iter().flatten().any(shows) {
+            return Err("none of the set's pieces has a surface over z = 0".to_owned());
+        }
+        Ok(seen)
     }
 
     /// Cuts `pieces` off where a tile map would draw them over a row it shouldn't.

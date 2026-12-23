@@ -1,0 +1,13 @@
+// HD-2D's people: pixel drawings that stand in a lit 3D world, their poses taken from models by `.px` files. 24 pixels a
+// metre, seen a little from above, with no line or light painted in, as the world's own light falls on them.
+(
+    pitch: 12.0,
+    yaw: 0.0,
+    square: false,
+    pixels_per_metre: 24.0,
+    directions: 4,
+    front: 0.0,
+    light: (-0.481919, 0.700973, 0.52573),
+    // Drawings take a bake's colors alone.
+    lit: false,
+)

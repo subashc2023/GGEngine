@@ -16,10 +16,13 @@ gg art draw art/hero.px --over capture.png    # read the PNG it names as `view`,
 gg art build hero                             # once it's good: the recipe writes the game's sheet
 ```
 
-1. Write the largest shape and its palette. Draw it and look.
-2. Fix the silhouette first, then the shading, then the face. Then animate.
-3. Read the view after every change. Trust what you see over what you meant.
-4. Fix each finding, or know why it's right to leave it.
+1. **Pick a style first**, by the gg-art skill: `uses: ["gg:tiny"]`, `["gg:onebit"]` or `["gg:hd2d"]` gives its colors, and tiny's a person's parts.
+   Read its rules, and follow them over this page.
+2. Write the largest shape and its palette. Draw it and look.
+3. Fix the silhouette first, then the shading, then the face. Then animate.
+4. Read the view after every change. Trust what you see over what you meant.
+5. Fix each finding, or know why it's right to leave it. `px.unlined`, an outline cut off at the
+   frame's edge, and `px.corners` are never right to leave: `gg art build` tells of them too.
 
 `art/hero.art` is `(draw: [(file: "hero.px", sheet: "textures/hero")])`. Under `gg run`, saving the
 `.px` redraws it in the running game. The game shows a clip or frame by name:
@@ -32,39 +35,35 @@ a second its feet go at, as `"walk": (rate: 10, speed: 1.5, frames: [...])`, or 
 ```ron
 (
     pixels_per_metre: 16,           // or `look: "NAME"`, whose palette names colors too
-    size: (16, 16),                 // every frame's; leave a pixel clear round it for the outline
+    size: (16, 16),                 // every frame's
     palette: {
         'k': "#2a1636",
-        'd': "#2f5d6b", 'm': "#4c9a6a", 'l': "#a5d66f",
+        'd': "#4c9a6a", 'l': "#a5d66f",
         'r': "#a33b50",
         'W': "#fff8e0",
     },
-    ramps: ["dml"],                 // shades of one material, dark to light
+    ramps: ["dl"],                  // shades of one material, dark to light
     accents: "W",                   // colors that may be a single pixel
     outline: (key: 'k'),            // drawn round every frame for you; don't draw it yourself
     parts: {
         "body": "
-            . . l l l l . .
-            . l l l m m m .
-            l l l m m m m d
-            l l m m m m d d
-            m m m m m d d d
-            . m d d d d d .
+            . d l l l l d .
+            d l l l l l l d
+            l l l l l l l l
+            l l l l l l l l
+            d d d d d d d d
+            . d d d d d d .
         ",
-        "eye": "
-            W k
-            k k
-        ",
-        "foot": "r r r",
+        "face": "k . k\nk . k\n. W .",
     },
     frames: {                       // the farthest back first; `at` is a part's top left
         "stand": [
-            (part: "foot", at: (4, 13)), (part: "foot", at: (9, 13)),
-            (part: "body", at: (4, 7)), (part: "eye", at: (8, 9)),
+            (fill: 'r', at: (3, 13), size: (3, 1), pair: true),
+            (part: "body", at: (4, 7)), (part: "face", at: (7, 9)),
         ],
         "squash": [
-            (part: "foot", at: (4, 13)), (part: "foot", at: (9, 13)),
-            (part: "body", at: (4, 8)), (part: "eye", at: (8, 10)),
+            (fill: 'r', at: (3, 13), size: (3, 1), pair: true),
+            (part: "body", at: (4, 8)), (part: "face", at: (7, 10)),
         ],
     },
     clips: {                        // a frame named twice is held twice as long
@@ -75,30 +74,61 @@ a second its feet go at, as `"walk": (rate: 10, speed: 1.5, frames: [...])`, or 
 
 - `.` is clear. Spaces don't count, so put one between pixels: rows line up and are easy to count.
 - Counting starts at 0, from the top left.
-- `pair: true` draws a layer again, mirrored across the sprite's middle: wings, ears or eyes seen from
-  the front.
-- A layer also takes `flip: Across`, `swap: {'l': 'm'}` to recolor it, as for a far leg in shade, and
-  `edge: 'd'` for a line where it covers what's behind, as for an arm across a body.
-- A sheet of still things, such as items, has a frame each and no `clips`.
+- `(fill: 't')` is a layer that covers the frame. With `at` and `size` it's a box.
+- `(frame: "villager")` lays a frame from above it in the file, without its outline. Lay a new hat and
+  chest over it for the next villager.
+- A layer also takes `swap: {'l': 'm'}` to recolor it, `flip: Across`, and `pair: true` to draw it again
+  mirrored across the middle. `edge: 'd'` lines it where it covers what's behind, as an arm on a body.
+- `lined: true` draws the frame's own outline round a layer inside a shape: a door or a window in a
+  wall. Never build that line from fills, whose corners come out uneven.
+- `(clear: "eyes", at: (5, 4))` cuts a part's shape out of what's below, so one body takes many faces.
+- `outline: (key: 'k', wide: 2, open: Down)` is 2 wide, with none under what stands on the frame's
+  bottom. Leave the line's width clear at the other sides. `own: {"boulder": 's'}` in it gives a frame
+  a line of its own color.
+- `uses: ["kit.px"]` takes the palette, ramps, accents and parts of a file beside this one, under its
+  own. Keep a game's few colors and shared ramps in one.
+- A frame that no clip plays is a still of the sheet, by its name. A sheet of items has a frame each and
+  no `clips`.
 - The sprite stands on its bottom middle. `pivot: (X, Y)` moves that point.
+- The sheet has a gutter of 1 pixel round each frame. In a scene, a still's `rect` leaves it out, from
+  `(left + 1) / sheet` to `(left + 1 + frame) / sheet`, and its `scale` is the frame's pixels over
+  `pixels_per_metre`. A `SheetClip` does both by itself. A `Flipbook` alone shows the gutter, so its
+  scale takes in 2 pixels more. The gutter is clear round what has an `outline`, and repeats the edge
+  of what hasn't.
 
 ## Drawing well
 
-- **Size.** Pick one `pixels_per_metre` for the whole game, 16 to 32, and keep it. A hero is 16 to 32
-  pixels tall. Work out each thing's pixels from its metres first: at 16, a knee-high flower is 8.
+- **Size.** Pick one `pixels_per_metre` for the whole game, 16 to 32, and keep it. Work out each
+  thing's pixels from its metres first: at 16, a knee-high flower is 8.
 - **Silhouette.** Recognizable filled in black. Big simple masses, and nothing one pixel thick.
 - **What makes it that thing.** Before drawing, name the 2 or 3 parts it's known by, such as a
   beetle's feelers, split shell and separate head. Give each its own part and its own ramp. One mass
   of one ramp reads as a blob.
-- **Few colors.** Each material is a ramp of 3 or 4: shades turn toward blue or purple, lights toward
-  yellow. Share ramps between things, and share the outline's color across the game.
-- **One light,** from the upper left. Lights sit together at the upper left and shades at the lower
-  right, in whole patches with a diagonal border. Shades that follow the outline all the way round
-  look like a pillow.
-- **Clusters.** Every patch of a color is 3 pixels or more. Never scatter single pixels for texture.
-- **Curves** step evenly: runs of 1, 1, 2, 3, 5 pixels, never 3, 1, 3.
-- **Faces** carry the character. An eye is 2×3 dark pixels with one light one. Keep contrast there and
-  calm elsewhere.
+- **Clusters.** Shades lie in patches with a clean border. Never scatter single pixels for texture.
+- **Curves** step evenly: runs of 1, 1, 2, 3, 5 pixels, never 4, 1, 4, 5.
+
+The rest depends on size. Unless the style says otherwise:
+
+| | 16 pixels tall | 24 and up |
+|---|---|---|
+| Shades of a material | 2, rarely 3 | 3 or 4, darks toward blue or purple, lights toward yellow |
+| Light | From above: light top, darker front, level borders | From the upper left, with a diagonal border |
+| Rounding | A light top's two ends one shade darker | Patches of 3 or more, not a rim all round |
+| Single pixels | 2 to 5: corners, eyes, a knot, a leaf | A glint |
+| Eye | 1×2, dark | 2×3, dark with a light pixel |
+| Head | Half the height | A third |
+
+At 16 pixels, with a line 2 wide:
+
+- **An item** is one object, upright and centered, 4 to 8 colored pixels wide and 6 to 12 tall, with the
+  line all round. It has 2 or 3 parts, each its own material. A key is a ring 6 wide round a dark
+  hole, a shaft 2 wide and two teeth.
+- **A prop** shows its top and its front, and stands on row 15. A chest is a fill of 12×5 in the light
+  shade over one of 12×7 a shade darker, its bottom row darkest. Then what names it: a dark row under
+  the lid and a lock of 2×3.
+- **A tree** is a crown 12 wide, half drawn and `pair`ed, over a trunk 2 wide. It's the light green, with
+  the dark one on its lowest 2 to 4 rows, climbing a pixel at the sides. Add a 2×2 of dark in the
+  light, a pair of light in the dark, and 2 or 3 single leaves.
 
 ## Animating
 
@@ -112,8 +142,8 @@ Move parts by a pixel or two, and draw a new part only where a shape changes.
 | Hurt | 1 leaning back, eyes shut |
 | Attack | 1 drawn back and held, 1 at full reach, 1 returning |
 
-- **A stride shows only if it's wide.** Draw legs at least 4 pixels long below the body. In the apart
-  frames, put the feet at least as far apart as the body is wide.
+- **A stride shows only if it's wide.** Draw legs 4 pixels long or more below the body, 2 at 16 tall.
+  In the apart frames, put the feet at least as far apart as the body is wide.
 - **Compare silhouettes.** If two frames of a run or an attack look alike filled in black, move the
   limbs further.
 - **Everything loose follows late.** A plume, a cape or an ear moves the opposite way for a frame.
@@ -141,6 +171,29 @@ made for you, for a `TileMap` whose kind has `joins: Dual`:
 - Parts meet. The left column of `fill` and `top` continues their right column. The bottom row of
   `top` and the left column of `side` are plain `fill`, or a line shows inside the ground.
 - Other tiles, such as planks or spikes, are `frames` in the same file. They follow the ground's 16.
+- With a `tile`, a layer past one side comes in at the other, so a pattern can cross the seam. Most
+  tiles are one `fill` and 3 to 6 small motifs.
+
+## Walls
+
+A wall seen from above and in front shows its top and its face. Never draw its tops, ends and corners
+as tiles, or place them in a map: one is always missing or a row off. Give the tool a top and a face,
+and it draws the 16 pieces, lined on every side:
+
+```ron
+    size: (16, 32), tile: 1.0,      // the tile, and a wall 16 pixels high over it
+    outline: (key: 'k', wide: 2, open: Down),
+    walls: {"wall": (top: "stone", face: "bricks", rim: 'l')},
+    frames: {"banner": [(part: "banner", at: (4, 19))]},
+```
+
+- `top` and `face` are parts that repeat into a tile, as `"s"` or a course of bricks does. `rim` is the
+  light row inside the top's line.
+- The map's legend has one character for it, `joins: Walls`. Type it where the wall **stands**: its top
+  shows a row above by itself. Put it in a `TileMap` over the ground's, a little nearer.
+- What hangs on a wall is a frame of the same file, in the cell's lowest rows. Its character is
+  `under: "#"`, so the wall goes on behind it. `own: {"moss": '.'}` in the outline draws one without a line.
+- A map draws nothing past its own edges, so a wall that runs off the screen goes a tile further.
 
 ## Poses from a 3D model
 
@@ -157,6 +210,11 @@ without a face. Bake it in the recipe with `fine: 8`, and lay its frames under h
 
 In `fox.px`, name `look: "NAME"` and `base: "art/.fox/base"`, and lay `(base: "run/0")` under the
 face: `(part: "face", at: (12, 6))`. Give each material a ramp near the model's own color.
+
+**For every clip, model and direction at once**, give `poses` in place of `frames` and `clips`: the layers over each frame.
+Paint a small spot on the model in a color of its own, and a part finds it: `poses: [(part: "face", on: '!')]`, with
+`'!'` that color in the palette. Where the spot is out of sight, so is the part. The clips are `fox/run`, which a `Gait` plays
+and turns. The HD-2D style's people are made so.
 
 ## Pictures made elsewhere
 

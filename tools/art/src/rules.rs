@@ -2,31 +2,33 @@
 //!
 //! | Code | The rule it breaks |
 //! |---|---|
-//! | `px.stray` | A pixel belongs to a cluster of its color, unless it's an accent |
+//! | `px.stray` | A pixel belongs to a cluster of its color, unless it's an accent, softens a step or rounds a corner |
 //! | `px.noise` | Shapes are read from clusters, so few pixels stand in ones or twos |
-//! | `px.jagged` | A curve's steps lengthen or shorten evenly |
-//! | `px.corners` | An outline fills the corners of all its steps or of none |
+//! | `px.jagged` | A slope's steps lengthen or shorten evenly. A corner cut between straight sides is fine |
+//! | `px.corners` | An outline fills the corners of all its steps or of none, and a line inside cuts its corners as the outline does |
 //! | `px.pillow` | Shade follows a light, not the distance from the edge |
 //! | `px.banding` | Neighboring shades don't end at the same pixels, which draws the grid |
 //! | `px.ramp` | A ramp goes from dark to light in steps that show, and shifts its hue |
-//! | `px.near` | Two colors differ enough to tell apart |
+//! | `px.near` | Two colors that touch differ enough to tell apart |
 //! | `px.colors` | A frame has few colors |
-//! | `px.unused` | A color is used |
+//! | `px.unused` | A color is used, and a clip's frames are all in it |
 //! | `px.flicker` | A still pixel doesn't change for one frame and back |
 //! | `px.volume` | A shape keeps its size as it moves and squashes |
 //!
-//! They're thresholds on measures, so each finding is for the artist to judge.
+//! They're thresholds on measures, so each finding is for the artist to judge. The outline is every
+//! ramp's darkest shade: a darker corner beside it softens a step, and it makes no pillow.
 
 use gg_diag::Code;
 
 use crate::codes;
+use crate::draw::lined;
 use crate::pixel::{Picture, oklab};
 use crate::view::{Finding, found};
 
 /// The colors past which a frame has too many.
 const MOST_COLORS: usize = 32;
-/// The least two colors differ, in OKLab, to be told apart.
-const APART: f32 = 0.035;
+/// The least two colors that touch differ, in OKLab, to be told apart.
+const APART: f32 = 0.02;
 /// The least a ramp's step lightens.
 const STEP: f32 = 0.04;
 /// The least a ramp's ends differ in hue, in radians: 8°.
@@ -35,12 +37,17 @@ const SHIFT: f32 = 0.14;
 const GREY: f32 = 0.03;
 /// The share of a frame's pixels in clusters of one or two that reads as noise.
 const NOISE: f32 = 0.12;
+/// The fewest such pixels that do: a tiny sprite is mostly eyes, hands and corners.
+const SCATTERED: usize = 60;
 /// How closely lightness follows the distance from the edge to be a pillow's, as a correlation.
 const PILLOW: f32 = 0.55;
 /// How far a lit shape's light stands from its shade, in the square root of its area.
 const LIT: f32 = 0.12;
 /// How much of a shape's area one frame's step may add or take.
 const SWELL: f32 = 0.25;
+/// How many pixels in from an edge another color begins, if the edge is an outline: past a thick
+/// line's 2, and its steps.
+const OUTLINE: i64 = 5;
 /// The most places a finding names.
 const NAMED: usize = 6;
 
@@ -62,11 +69,17 @@ pub(crate) struct Set {
     pub ramps: Vec<Vec<u8>>,
     /// Colors that may stand as single pixels.
     pub accents: Vec<u8>,
+    /// Colors of a kit that others use too, so this one needn't.
+    pub shared: Vec<u8>,
+    /// The outline's colors, darker than every ramp's shades.
+    pub line: Vec<u8>,
     pub cells: Vec<Cell>,
     /// Each clip's name, its cells in order, and whether it loops.
     pub clips: Vec<(String, Vec<usize>, bool)>,
     /// Whether it's a drawing, whose palette and accents its artist can change.
     pub drawn: bool,
+    /// How many pixels wide its outline is, 0 without one.
+    pub wide: u32,
     /// Whether the cells are tiles, whose shapes go on past their sides.
     pub tiles: bool,
 }
@@ -185,8 +198,11 @@ pub(crate) fn of_picture(
             .collect(),
         ramps: Vec::new(),
         accents: Vec::new(),
+        shared: Vec::new(),
+        line: Vec::new(),
         clips: Vec::new(),
         drawn: false,
+        wide: 0,
         tiles: false,
     })
 }
@@ -207,15 +223,27 @@ fn palette(set: &Set, labs: &[[f32; 3]], findings: &mut Vec<Finding>) {
         }
     };
     let keys = 1..=set.colors.len() as u8;
+    // Two that never touch, such as skin and sand, may be close: no border is lost.
+    let count = set.colors.len() + 1;
+    let mut touch = vec![false; count * count];
+    for cell in &set.cells {
+        for at in cell.places() {
+            for step in BESIDE {
+                let [a, b] = [at, plus(at, step)].map(|at| usize::from(cell.get(at)));
+                touch[a * count + b] = true;
+            }
+        }
+    }
     let near: Vec<String> = (keys.clone())
         .flat_map(|a| (a + 1..=set.colors.len() as u8).map(move |b| (a, b)))
         .filter(|&(a, b)| distance(labs[usize::from(a) - 1], labs[usize::from(b) - 1]) < APART)
+        .filter(|&(a, b)| touch[usize::from(a) * count + usize::from(b)])
         .map(|(a, b)| format!("{} and {}", name(a), name(b)))
         .collect();
     if !near.is_empty() {
         let more = near.len().saturating_sub(NAMED);
         let mut message = format!(
-            "colors too close to tell apart: {}",
+            "colors that touch are too close to tell apart: {}",
             near[..near.len().min(NAMED)].join("; ")
         );
         if more > 0 {
@@ -223,9 +251,10 @@ fn palette(set: &Set, labs: &[[f32; 3]], findings: &mut Vec<Finding>) {
         }
         tell(codes::PX_NEAR, message);
     }
+    let used = |key: &u8| set.cells.iter().any(|cell| cell.keys.contains(key));
     if set.drawn {
         let unused: Vec<String> = keys
-            .filter(|key| !set.cells.iter().any(|cell| cell.keys.contains(key)))
+            .filter(|key| !used(key) && !set.shared.contains(key))
             .map(name)
             .collect();
         if !unused.is_empty() {
@@ -235,7 +264,7 @@ fn palette(set: &Set, labs: &[[f32; 3]], findings: &mut Vec<Finding>) {
             );
         }
     }
-    for ramp in &set.ramps {
+    for ramp in set.ramps.iter().filter(|ramp| ramp.iter().any(used)) {
         let names: String = (ramp.iter())
             .map(|key| set.colors[usize::from(*key) - 1].0.as_str())
             .collect();
@@ -292,38 +321,52 @@ fn frame(set: &Set, cell: &Cell, labs: &[[f32; 3]]) -> Vec<(Code, String)> {
         ));
     }
     let accent = |at: &At| set.accents.contains(&cell.get(*at));
-    // A shade between those at its sides softens a step, as an artist does by hand.
+    // A shade between those at its sides softens a step, as an artist does by hand. The outline is
+    // every ramp's darkest, so a darker corner beside it does too.
     let softens = |at: At| {
         set.ramps.iter().any(|ramp| {
-            let rank = |at: At| ramp.iter().position(|&key| key == cell.get(at));
+            let rank = |at: At| match set.line.contains(&cell.get(at)) {
+                true => Some(0),
+                false => ramp
+                    .iter()
+                    .position(|&key| key == cell.get(at))
+                    .map(|at| at + 1),
+            };
             let beside = || BESIDE.iter().filter_map(|&step| rank(plus(at, step)));
             rank(at).is_some_and(|of| beside().any(|it| it < of) && beside().any(|it| it > of))
         })
     };
+    // The next darker shade at a light block's corner rounds it, whatever lies past the corner.
+    let rounds = |at: At| {
+        set.ramps.iter().any(|ramp| {
+            let rank = |at: At| ramp.iter().position(|&key| key == cell.get(at));
+            let Some(of) = rank(at) else { return false };
+            let lit = |step: At| rank(plus(at, step)) == Some(of + 1);
+            lit([-1, 0]) != lit([1, 0]) && lit([0, -1]) != lit([0, 1])
+        })
+    };
+    let meant = |at: At| accent(&at) || softens(at) || rounds(at);
     let strays: Vec<At> = (places.iter().copied())
-        .filter(|at| !accent(at) && !softens(*at))
+        .filter(|&at| !meant(at))
         .filter(|&at| !around(at).any(|near| cell.get(near) == cell.get(at)))
         .collect();
     if !strays.is_empty() {
-        let meant = match set.drawn {
+        let or = match set.drawn {
             true => ", or name the color in `accents` if it's meant",
             false => "",
         };
         told.push((
             codes::PX_STRAY,
             format!(
-                "single pixels of their own color: {}. Join them to a cluster{meant}",
+                "single pixels of their own color: {}. Join them to a cluster{or}",
                 cell.told(&strays)
             ),
         ));
     }
     let small = small_clusters(cell);
-    let small = places
-        .iter()
-        .filter(|at| !accent(at) && small(**at))
-        .count();
+    let small = places.iter().filter(|&&at| !meant(at) && small(at)).count();
     let share = small as f32 / places.len().max(1) as f32;
-    if share > NOISE && small >= 12 {
+    if share > NOISE && small >= SCATTERED {
         told.push((
             codes::PX_NOISE,
             format!(
@@ -358,12 +401,23 @@ fn frame(set: &Set, cell: &Cell, labs: &[[f32; 3]]) -> Vec<(Code, String)> {
             ),
         ));
     }
+    let deep = deep_corners(cell, &set.line, i64::from(set.wide));
+    if !deep.is_empty() {
+        told.push((
+            codes::PX_CORNERS,
+            format!(
+                "a line inside it cuts its corners deeper than the outline does, at {}: give what \
+                 it rings `lined: true`, which draws it",
+                cell.told(&deep)
+            ),
+        ));
+    }
     let ramps: Vec<Vec<u8>> = match set.ramps.is_empty() {
         true => vec![used],
         false => set.ramps.clone(),
     };
     for ramp in &ramps {
-        if !set.tiles && pillowed(cell, ramp, labs, set.ramps.is_empty()) {
+        if !set.tiles && pillowed(cell, ramp, &set.line, labs, set.ramps.is_empty()) {
             let names: Vec<&str> = (ramp.iter())
                 .map(|key| set.colors[usize::from(*key) - 1].0.as_str())
                 .collect();
@@ -416,6 +470,40 @@ fn small_clusters(cell: &Cell) -> impl Fn(At) -> bool + '_ {
     }
 }
 
+/// Where a line drawn by hand inside a shape, in the outline's colors `line` and as `wide`, leaves
+/// out more of a corner than the outline does: only its far pixel.
+///
+/// Only between straight sides, as a door's: flames and leaves step as they like. A line 1 wide has
+/// no more to leave out.
+fn deep_corners(cell: &Cell, line: &[u8], wide: i64) -> Vec<At> {
+    let lines = |at: At| line.contains(&cell.get(at));
+    let colored = |at: At| cell.get(at) != 0 && !lines(at);
+    let mut deep = Vec::new();
+    if wide < 2 {
+        return deep;
+    }
+    for at in cell.places().filter(|&at| colored(at)) {
+        for [across, down] in [[-1, -1], [1, -1], [-1, 1], [1, 1]] {
+            // `x` and `y` pixels past the corner it may be.
+            let past = |x: i64, y: i64| plus(at, [across * x, down * y]);
+            let straight = (0..4).all(|back| {
+                colored(past(-back, 0))
+                    && colored(past(0, -back))
+                    && (1..=wide).all(|out| lines(past(-back, out)) && lines(past(out, -back)))
+            });
+            if straight {
+                let own = lined(wide).filter(|step| step.iter().all(|&along| along > 0));
+                let left = own.map(|[x, y]| past(x, y)).filter(|&near| colored(near));
+                // From outside the line, the corner within it is the one left out: told once.
+                deep.extend(left.map(|near| std::cmp::min_by_key(near, at, |&[x, y]| [y, x])));
+            }
+        }
+    }
+    deep.sort_unstable_by_key(|&[x, y]| [y, x]);
+    deep.dedup();
+    deep
+}
+
 /// Along the shape's edge seen from each side: steps out of order, and the outline's steps whose
 /// inner corner is filled and open.
 fn outline(cell: &Cell, tiles: bool) -> (Vec<At>, Vec<At>, Vec<At>) {
@@ -451,14 +539,21 @@ fn outline(cell: &Cell, tiles: bool) -> (Vec<At>, Vec<At>, Vec<At>) {
             (Some(from), Some(to)) if (to - from).abs() == 1 => Some(to - from),
             _ => None,
         };
-        for three in runs.windows(3) {
-            let (Some(first), Some(second)) = (step(&three[..2]), step(&three[1..])) else {
-                continue;
-            };
-            let [before, long, after] = [0, 1, 2].map(|at| three[at].1);
-            // A longer run between two is a straight side, or a curve's bend.
-            if first == second && long + 2 <= before.min(after) {
-                jagged.push(place(three[1].0, three[1].2.expect("a depth")));
+        let way = |at: usize| runs.get(at..at + 2).and_then(step);
+        let long = |at: usize| runs[at].1;
+        // A shorter run between two of a slope that steps one way.
+        let dent = |at: usize| {
+            at > 0
+                && way(at).is_some_and(|on| way(at - 1) == Some(on))
+                && long(at) + 2 <= long(at - 1).min(long(at + 1))
+        };
+        // Between straight sides it's a cut corner, so the slope must go on past one of them.
+        let goes_on = |side: usize, next: usize| long(next) >= long(side) || dent(next);
+        for at in (0..runs.len()).filter(|&at| dent(at)) {
+            let after = way(at + 1) == way(at) && goes_on(at + 1, at + 2);
+            let before = at > 1 && way(at - 2) == way(at) && goes_on(at - 1, at - 2);
+            if after || before {
+                jagged.push(place(runs[at].0, runs[at].2.expect("a depth")));
             }
         }
         for pair in runs.windows(2) {
@@ -472,7 +567,13 @@ fn outline(cell: &Cell, tiles: bool) -> (Vec<At>, Vec<At>, Vec<At>) {
                 true => place(last, to),
                 false => place(last + 1, from),
             };
-            if cell.get(a) == cell.get(b) {
+            // One color through and through has no outline, as 1-bit art hasn't.
+            let lines = |at: i64, depth: i64| {
+                let mut inward = (0..OUTLINE).map(|deeper| cell.get(place(at, depth + deeper)));
+                let key = cell.get(place(at, depth));
+                inward.find(|&it| it != key).is_some_and(|it| it != 0)
+            };
+            if cell.get(a) == cell.get(b) && (lines(last, from) || lines(last + 1, to)) {
                 match cell.get(corner) == cell.get(a) {
                     true => filled.push(corner),
                     false => open.push(corner),
@@ -489,10 +590,23 @@ fn outline(cell: &Cell, tiles: bool) -> (Vec<At>, Vec<At>, Vec<At>) {
 
 /// Whether `ramp`'s lightness follows how far a pixel is from its edge, with no side lit.
 ///
-/// Of a `whole` picture, whose ramps nobody named, the outermost pixels are taken as an outline.
-fn pillowed(cell: &Cell, ramp: &[u8], labs: &[[f32; 3]], whole: bool) -> bool {
+/// Its outline, of the colors `line`, counts as outside. Of a `whole` picture, whose ramps nobody
+/// named, that's the color most of its outermost pixels have, else those pixels.
+fn pillowed(cell: &Cell, ramp: &[u8], line: &[u8], labs: &[[f32; 3]], whole: bool) -> bool {
     let [wide, tall] = cell.size.map(i64::from);
-    let within = |at: At| ramp.contains(&cell.get(at));
+    let mut line = line.to_vec();
+    if whole {
+        let edge = |&at: &At| BESIDE.iter().any(|&step| cell.get(plus(at, step)) == 0);
+        let mut edge: Vec<u8> = cell.places().filter(edge).map(|at| cell.get(at)).collect();
+        edge.sort_unstable();
+        line.extend(
+            (edge.chunk_by(|a, b| a == b))
+                .find(|alike| alike.len() * 2 > edge.len())
+                .map(|alike| alike[0]),
+        );
+    }
+    let whole = whole && line.is_empty();
+    let within = |at: At| ramp.contains(&cell.get(at)) && !line.contains(&cell.get(at));
     let mut depth = vec![0u32; cell.keys.len()];
     let index = |[x, y]: At| (y * wide + x) as usize;
     let get = |depth: &[u32], [x, y]: At| match (0..wide).contains(&x) && (0..tall).contains(&y) {
@@ -696,9 +810,12 @@ mod tests {
             colors: colors.map(|(name, color)| (name.to_owned(), color)).into(),
             ramps: vec![vec![1, 2, 3, 4]],
             accents: vec![5],
+            shared: Vec::new(),
+            line: Vec::new(),
             cells: cells.collect(),
             clips: Vec::new(),
             drawn: false,
+            wide: 0,
             tiles: false,
         }
     }
@@ -733,11 +850,72 @@ mod tests {
         );
     }
 
-    /// Steps of 1, 1, 2, 4 make a curve. A step of 1 between longer ones is a dent.
+    /// The next darker shade rounds a light block's corners, whatever lies past them. In its middle
+    /// or along its side, it's a stray.
+    #[test]
+    fn a_darker_corner_is_no_stray() {
+        let lamp = "wwwwwwww wbccccbw wccccccw wccccccw wccccccw wwwwwwww";
+        assert_eq!(codes_of(&set(&[lamp])), Vec::<&str>::new());
+        for speck in [
+            "wwwwwwww wccccccw wccbcccw wccccccw wwwwwwww",
+            "wwwwwwww wcbccccw wccccccw wccccccw wwwwwwww",
+        ] {
+            assert_eq!(codes_of(&set(&[speck])), ["px.stray"], "{speck}");
+        }
+    }
+
+    /// The outline is every ramp's darkest: a darker pixel beside it is no stray, and its own dark
+    /// all round makes no pillow of a ramp that names it.
+    #[test]
+    fn the_outline_is_the_darkest_shade() {
+        let block = "aaaaaaaaaa acccbcccca acccccccca acccccccca acccccccca abbbbbbbba aaaaaaaaaa";
+        let mut set = set(&[block]);
+        set.ramps = vec![vec![2, 3, 4]];
+        assert_eq!(codes_of(&set), ["px.stray"]);
+        set.line = vec![1];
+        assert_eq!(codes_of(&set), Vec::<&str>::new());
+        let above = "aaaaaaaaaa aaccccccaa aaccccccaa aaccccccaa aaccccccaa aaccccccaa aabbbbbbaa \
+                     aabbbbbbaa aaaaaaaaaa";
+        set.cells = self::set(&[above]).cells;
+        set.ramps = vec![vec![1, 2, 3]];
+        assert_eq!(codes_of(&set), Vec::<&str>::new());
+        set.line.clear();
+        assert_eq!(codes_of(&set), ["px.pillow"]);
+    }
+
+    /// Two colors as good as one are found where they touch, and not on two things apart.
+    #[test]
+    fn close_colors_are_found_where_they_touch() {
+        let of = |frame: &str| {
+            let mut set = set(&[frame]);
+            set.colors[1].1 = [0x3c, 0x22, 0x50];
+            set.ramps.clear();
+            codes_of(&set)
+        };
+        assert_eq!(of("aabb aabb"), ["px.near"]);
+        assert_eq!(of("aaccbb aaccbb"), Vec::<&str>::new());
+    }
+
+    /// An outline fills all its steps' corners or none. A shape of one color has no outline.
+    #[test]
+    fn an_outlines_corners_are_alike() {
+        let mixed = "....aaa.... ...aacca... ..aacccca.. .aacccccca. aacccccccca aaaaaaaaaaa";
+        assert_eq!(codes_of(&set(&[mixed])), ["px.corners"]);
+        assert_eq!(codes_of(&set(&[&mixed.replace('c', "a")])), [""; 0]);
+        let hollow = mixed.replace('c', ".");
+        assert_eq!(codes_of(&set(&[&hollow])), [""; 0]);
+        let open = "....aaa.... ...accca... ..accccca.. .accccccca. accccccccca aaaaaaaaaaa";
+        assert_eq!(codes_of(&set(&[open])), [""; 0]);
+    }
+
+    /// Steps of 1, 1, 2, 4 make a curve. A step of 1 between longer ones is a dent, unless they are
+    /// straight sides, as a head's and an arm's are.
     #[test]
     fn a_curves_uneven_step_is_found() {
         let even = "ccccc....... ccccccc..... cccccccc.... ccccccccc... cccccccccc..";
         assert_eq!(codes_of(&set(&[even])), Vec::<&str>::new());
+        let shoulder = "..cccc.. ..cccc.. ..cccc.. ..cccc.. .cccccc. cccccccc cccccccc cccccccc";
+        assert_eq!(codes_of(&set(&[shoulder])), Vec::<&str>::new());
         let dent = "cccc.......... ccccc......... ccccccccc..... cccccccccccccc cccccccccccccc";
         let findings = check(&set(&[dent]));
         assert_eq!(findings.len(), 1, "{findings:?}");

@@ -1,0 +1,6 @@
+// `gg:onebit`: what every 1-bit piece shares, one color. A hole is '.', which shows the ground behind. The gg-art
+// skill's `styles/onebit.md` has the rules.
+(
+    palette: {'#': "#ffffff"},
+    accents: "#",                               // eyes, sparks and crumbs are single pixels
+)

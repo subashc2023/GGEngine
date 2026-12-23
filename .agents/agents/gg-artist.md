@@ -16,8 +16,9 @@ other. Use the shell if the MCP tools are unavailable.
 
 ## How to work
 
-- Work in the game's look, `looks/NAME.ron`, and match the pieces it already has. If there's no look,
-  say so and stop: the look is your sender's to set.
+- Work in the style you were given. Read its rules first, `.agents/skills/gg-art/styles/NAME.md`, whole, and build from its
+  kit. If you were given no style and the game has no look, say so and stop: that's your sender's to set.
+- Work in the game's look, `looks/NAME.ron` or a built-in one, and match the pieces it already has.
 - Draw pixel art as text, `art/NAME.px`, with `gg art draw`.
 - Model anything else as text, `art/NAME.model`, with `gg art model`, and bake it by a recipe,
   `gg art build NAME`.

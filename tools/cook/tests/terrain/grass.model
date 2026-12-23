@@ -1,0 +1,9 @@
+-- Meadow: turf over a lip of soil, with tufts.
+local kit = require("./kit")
+
+return gg.ground(kit.edge(0.05), function(ground)
+    local turf = ground:paint("#4d7a33"):patched("#53803a", 0.45, 4, 0.9):patched("#46712f", 0.35, 9, 0.7, { seed = 3 })
+        :mottled(0.08, 18, { seed = 9 }):facing({0, 0, 1}, "#4a3826", 0.5, 0.2):surface{ rough = 0.9 }
+    local tufts = ground:paint("#456f2e"):blades{ count = 70, height = 0.075, width = 0.022, tip = "#7fae4e", seed = 2 }
+    return { turf, tufts }
+end)

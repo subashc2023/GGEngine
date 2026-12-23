@@ -101,11 +101,17 @@ local function posed(m, t, how)
     return pose
 end
 
+-- What goes first and what follows, in seconds: a strike starts in its coils and gets to its jaws last.
+local TRAILS = { body = -0.02, fore = 0, head = 0.01, jaw = 0.01, tongue = 0 }
+
 local function clips(m)
     local set, long = m.set, m.long
-    local slow = math.clamp(math.sqrt(long / 1.6), 0.55, 2)
+    local slow = math.clamp(math.sqrt(long / 1.6), 0.8, 2)
     local at = function(t, how) return posed(m, t, how) end
-    local once = function(seconds, poses) return { seconds = seconds * slow, loops = false, poses = poses } end
+    -- What's done once. Its poses' times are seconds, of a body 1.6 m long.
+    local once = function(seconds, poses, grounded)
+        return { seconds = seconds * slow, loops = false, poses = kit.trailing(seconds, poses, false, TRAILS), grounded = grounded }
+    end
     -- One wave and a bit along it, which goes to its tail as fast as it goes forward.
     local size = 44 * set.wave
     local waves = 1.25
@@ -125,38 +131,50 @@ local function clips(m)
         local speed = if set.walk > 0 then set.walk else 0.62 * long / slow
         -- What a wave's length comes to once it's bent.
         local across = long * 0.92 / waves * (1 - 0.00006 * size * size)
+        -- Its middle swings aside as the path does there, so that all of it goes along one path.
+        local heads = math.rad(size * (0.55 + 0.45 * FRONT / bones))
+        local aside = long * 0.92 / waves * heads * (1 - heads * heads / 8) / (2 * math.pi)
         return kit.round(across / speed, speed, 16, function(t)
             local way = wave(t, 1)
-            return at(t, { turn = way, rears = 0.12, look = { 2, 0, way(0) * 0.25 }, tongue = if t > 0.6 and t < 0.75 then 1 else 0 })
+            local swing = -aside * cos(360 * (t - waves * FRONT / bones))
+            return at(t, { turn = way, rears = 0.12, moved = { swing, 0, 0 }, look = { 2, 0, way(0) * 0.25 }, tongue = if t > 0.6 and t < 0.75 then 1 else 0 })
         end)
     end
+    -- Up and drawn back into its coils, where it waits, then out straight, and its jaws shut.
     all.attack = function()
         local lies = wave(0.12, 0.9)
-        return once(0.6, {
-            at(0, { turn = lies, rears = 0.75, look = { 4, 0, 0 } }),
-            at(0.34, { turn = wave(0.12, 1.15), rears = 1.25, look = { 0, 0, 0 }, moved = { 0, long * 0.05, 0 }, jaw = 22 }),
-            at(0.48, { turn = wave(0.12, 0.3), rears = 0.3, look = { -6, 0, 0 }, moved = { 0, -long * 0.16, 0 }, jaw = 46 }),
-            at(0.56, { turn = wave(0.12, 0.26), rears = 0.26, look = { 8, 0, 0 }, moved = { 0, -long * 0.17, 0 }, jaw = 0 }),
-            at(1, { turn = lies, rears = 0.75, look = { 4, 0, 0 } }),
+        local coil = function(t, far)
+            return at(t, { turn = wave(0.12, 1.2 + 0.12 * far), rears = 1.15 + 0.12 * far, look = { 4, 0, 0 }, moved = { 0, long * (0.05 + 0.015 * far), 0 }, jaw = 8 + 12 * far })
+        end
+        local bit = function(t, low, back, shake)
+            return at(t, { turn = wave(0.12, 0.22 + 2 * back), rears = 0.24 - low, look = { 8, 0, shake }, moved = { 0, -long * (0.2 - back), 0 }, jaw = 0 })
+        end
+        return once(0.84, {
+            at(0, { turn = lies, rears = 0.75, look = { 4, 0, 0 } }), coil(0.13, 0), coil(0.27, 1),
+            at(0.325, { turn = wave(0.12, 0.6), rears = 0.6, look = { -10, 0, 0 }, moved = { 0, -long * 0.1, 0 }, jaw = 52 }),
+            bit(0.375, 0, 0, 0), bit(0.45, 0.1, 0.01, 7), bit(0.55, 0.08, 0.03, -7),
+            at(0.7, { turn = wave(0.12, 0.7), rears = 0.5, look = { 3, 0, 0 }, moved = { 0, -long * 0.06, 0 }, tongue = 0 }),
+            at(0.84, { turn = lies, rears = 0.75, look = { 4, 0, 0 } }),
         })
     end
     all.hurt = function()
         local lies = wave(0.12, 0.85)
-        return once(0.45, {
-            at(0, { turn = lies, rears = 0.75, look = { 4, 0, 0 } }),
-            at(0.22, { turn = wave(0.3, 1.3), rears = 0.95, look = { -26, 0, 22 }, moved = { 0, long * 0.06, 0 }, jaw = 34 }),
-            at(0.5, { turn = wave(0, 1.1), rears = 0.6, look = { 6, 0, -14 }, moved = { 0, long * 0.03, 0 }, jaw = 14 }),
-            at(1, { turn = lies, rears = 0.75, look = { 4, 0, 0 } }),
+        local struck = function(t, far, drop)
+            return at(t, { turn = wave(0.12 + 0.12 * far, 0.85 + 0.5 * far), rears = 0.75 + 0.3 * far - drop, look = { 4 - 40 * far + 60 * drop, 0, 34 * far }, moved = { 0, long * 0.06 * far, 0 }, jaw = 40 * far })
+        end
+        return once(0.52, {
+            struck(0, 0.35, 0), struck(0.07, 1, 0), struck(0.17, 0.85, 0.3),
+            at(0.34, { turn = wave(0.06, 0.95), rears = 0.7, look = { 8, 0, -10 }, moved = { 0, long * 0.01, 0 }, jaw = 6 }), at(0.52, { turn = lies, rears = 0.75, look = { 4, 0, 0 } }),
         })
     end
+    -- Its head thrown up, a writhe that runs out along it, and there it lies.
     all.die = function()
-        return once(1.1, {
-            at(0, { turn = wave(0.12, 0.85), rears = 0.75, look = { -10, 0, 0 } }),
-            at(0.2, { turn = wave(0.35, 1.3), rears = 1.1, look = { -40, 0, 20 }, jaw = 36 }),
-            at(0.42, { turn = wave(0.05, 1.25), rears = 0.3, look = { 0, 0, -30 }, jaw = 24 }),
-            at(0.6, { turn = wave(0.24, 0.9), rears = 0, look = { 0, 0, 24 }, jaw = 20 }),
-            at(0.8, { turn = wave(0.18, 0.75), rears = 0, look = { 0, 0, 16 }, jaw = 20 }),
-            at(1, { turn = wave(0.18, 0.72), rears = 0, look = { 0, 0, 16 }, jaw = 18 }),
+        return once(1.25, {
+            at(0, { turn = wave(0.14, 0.9), rears = 0.85, look = { -10, 0, 6 }, jaw = 12 }),
+            at(0.08, { turn = wave(0.2, 1.2), rears = 1.2, look = { -44, 0, 22 }, jaw = 42 }), at(0.17, { turn = wave(0.28, 1.35), rears = 1.15, look = { -52, 0, 26 }, jaw = 38 }),
+            at(0.36, { turn = wave(0, 1.3), rears = 0.1, look = { 6, 0, -30 }, jaw = 24 }), at(0.44, { turn = wave(-0.04, 1.2), rears = 0.16, look = { -4, 0, -34 }, jaw = 26 }),
+            at(0.6, { turn = wave(0.26, 1), rears = 0, look = { 0, 0, 24 }, jaw = 20 }), at(0.78, { turn = wave(0.14, 0.8), rears = 0.03, look = { -4, 0, 8 }, jaw = 24 }),
+            at(0.95, { turn = wave(0.18, 0.74), rears = 0, look = { 0, 0, 18 }, jaw = 20 }), at(1.25, { turn = wave(0.18, 0.71), rears = 0, look = { 0, 0, 19 }, jaw = 18 }),
         })
     end
     return all

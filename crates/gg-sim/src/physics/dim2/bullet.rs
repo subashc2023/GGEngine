@@ -7,7 +7,7 @@
 
 use std::f32::consts::TAU;
 
-use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4, libm};
+use gg_core::math::{DVec3, Quat, Vec2, Vec4, libm};
 use rapier2d::parry::query::ShapeCastOptions;
 use rapier2d::parry::shape::Ball;
 use rapier2d::prelude::{Pose, QueryFilter};
@@ -18,6 +18,8 @@ use crate::{
     Circle, Component, Entity, Horde2D, Light, Parent, Reflect, Sprite, Texture, Tick, Transform,
     World,
 };
+use gg_renderer::Sampler;
+use gg_world::registry::Assets;
 
 /// A bullet that 2D physics flies in the XY plane and sweeps against colliders, without a body.
 ///
@@ -148,10 +150,14 @@ pub struct BulletHit {
 /// entity's root, so a ship's guns don't hit the ship. The rest of it is this emitter's fields of
 /// its name.
 ///
+/// So that a game's bullets come from one sheet, `cell` picks one of a sheet `gg art` made. Pixel
+/// art stays crisp with a `sampler` of `NearestClamp`.
+///
 /// It keeps at most `count` bullets for each of their `ticks` alive, or for 640 volleys
 /// where `ticks` is 0, as the world's measure counts them. Its bullets count by their [`Fired`]
 /// marks, whatever scripts write of them: a volley past that most isn't fired.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(component)]
 pub struct BulletEmitter2D {
     /// Whether it fires: a game sets it, such as while a button is held.
     #[reflect(default = true)]
@@ -199,7 +205,8 @@ pub struct BulletEmitter2D {
     /// Its bullets' `filter`.
     #[reflect(default = u32::MAX)]
     pub filter: u32,
-    /// Its bullets' width and height as drawn, in units.
+    /// Its bullets' width and height as drawn, in units. A `cell` that isn't square keeps its
+    /// shape: this is its width.
     #[reflect(min = 0.0, default = 0.25)]
     pub size: f32,
     /// Its bullets' color.
@@ -207,6 +214,14 @@ pub struct BulletEmitter2D {
     pub color: Vec4,
     /// Its bullets' texture: `None` draws a disc.
     pub texture: Option<Texture>,
+    /// The cell of the texture's sheet its bullets show, without its gutter, counted row by row
+    /// from 0 at the top left. `u32::MAX`, the default, shows the whole texture, as does a texture
+    /// without a `.sheet` beside it.
+    #[reflect(default = u32::MAX, hashed_when_set)]
+    pub cell: u32,
+    /// How its bullets sample the texture: [`Sampler::LinearClamp`] by default.
+    #[reflect(default = Sampler::LinearClamp, hashed_when_set)]
+    pub sampler: Sampler,
     /// The light each of its bullets carries, from the bullet's place: `None` for none.
     ///
     /// A point light of short range lights the lit sprites round a bullet. A frame keeps at most
@@ -236,6 +251,8 @@ impl Default for BulletEmitter2D {
             size: 0.25,
             color: Vec4::ONE,
             texture: None,
+            cell: u32::MAX,
+            sampler: Sampler::LinearClamp,
             light: None,
         }
     }
@@ -250,6 +267,21 @@ impl BulletEmitter2D {
             ticks => ticks,
         };
         u64::from(self.count.max(1)).saturating_mul(u64::from(volleys))
+    }
+
+    /// The part of its texture its bullets show, and their width and height as drawn.
+    fn look(&self, assets: &Assets) -> ([Vec2; 2], Vec2) {
+        let size = Vec2::splat(self.size);
+        let sheet = (self.texture.filter(|_| self.cell != u32::MAX))
+            .and_then(|texture| assets.sheet(texture));
+        match sheet {
+            Some(sheet) => {
+                let [across, down] = sheet.cells.cell.map(|side| side.max(1) as f32);
+                let shape = Vec2::new(1.0, down / across);
+                (sheet.cells.rect(self.cell), size * shape)
+            }
+            None => (Sprite::default().rect, size),
+        }
     }
 }
 
@@ -293,9 +325,11 @@ pub(super) struct Shot {
     emitter: Entity,
     at: DVec3,
     bullet: Bullet2D,
-    size: f32,
+    size: Vec2,
     color: Vec4,
     texture: Option<Texture>,
+    rect: [Vec2; 2],
+    sampler: Sampler,
     light: Option<Light>,
 }
 
@@ -357,11 +391,13 @@ impl Physics2D {
         for shot in shots.iter() {
             let at = Transform::from_translation(shot.at)
                 .with_rotation(Quat::from_rotation_z(heading(shot.bullet.velocity)))
-                .with_scale(Vec3::new(shot.size, shot.size, 1.0));
+                .with_scale(shot.size.extend(1.0));
             if shot.texture.is_some() {
                 let sprite = Sprite {
                     color: shot.color,
                     texture: shot.texture,
+                    rect: shot.rect,
+                    sampler: shot.sampler,
                     ..Sprite::default()
                 };
                 spawn(world, shot, at, sprite);
@@ -570,6 +606,7 @@ fn volley(world: &World, entity: Entity, emitter: &BulletEmitter2D, shots: &mut 
     while let Ok(Some(parent)) = world.parent(owner) {
         owner = parent;
     }
+    let (rect, size) = emitter.look(world.assets());
     for n in 0..count {
         let way = first + apart * n as f32;
         let velocity = Vec2::new(libm::cosf(way), libm::sinf(way)) * emitter.speed;
@@ -588,9 +625,11 @@ fn volley(world: &World, entity: Entity, emitter: &BulletEmitter2D, shots: &mut 
             emitter: entity,
             at: from,
             bullet,
-            size: emitter.size,
+            size,
             color: emitter.color,
             texture: emitter.texture,
+            rect,
+            sampler: emitter.sampler,
             light: emitter.light,
         });
     }

@@ -1090,8 +1090,8 @@ struct Declared;
 ///   - `color` shows a `Vec3` or `Vec4` as a linear color, alpha not multiplied in.
 ///   - `opaque` keeps a field of a `Clone` type that isn't reflected. It reads as
 ///     [`Value::Opaque`] and takes no other hint.
-///   - `hashed_when_set`, beside `default = ..`, on a component's own integer or bool field: the
-///     world's hash reads the field, after its index, only while it isn't its default. A field
+///   - `hashed_when_set`, beside `default = ..`, on a component's own integer, bool or `Sampler`
+///     field: the world's hash reads the field, after its index, only while it isn't its default. A field
 ///     added to a component then leaves unchanged the hash of a world that doesn't set it, as a
 ///     reference hash checks. The derive refuses the hint elsewhere. In a nested type, a field
 ///     left out can't be told from the words that follow, as in a list's. A float's default

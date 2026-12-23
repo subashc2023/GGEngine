@@ -1,0 +1,10 @@
+// Isometric: 2:1 diamonds, as the engine's bake has by default.
+(
+    pitch: 30.0,
+    yaw: 45.0,
+    square: false,
+    pixels_per_metre: 128.0,
+    directions: 8,
+    front: 0.0,
+    light: (-0.481919, 0.700973, 0.52573),
+)

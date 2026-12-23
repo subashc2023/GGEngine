@@ -65,8 +65,9 @@ pub struct Sheet {
     pub look: Option<String>,
     /// The models, by their files' names without extensions, in their cells' order.
     pub models: Vec<String>,
-    /// The maps drawn: `color`, `normal` and `surface`, then those of `shadow`, `glow` and `tint`
-    /// that apply. `color` is `<name>.png`; the rest are `<name>.<map>.png`.
+    /// The maps drawn: `color`, then `normal` and `surface` unless its look isn't
+    /// [`lit`](crate::Look::lit), then those of `shadow`, `glow`, `tint` and
+    /// `height` that apply. `color` is `<name>.png`; the rest are `<name>.<map>.png`.
     pub maps: Vec<String>,
     /// The sheets' size in pixels, across then down.
     pub size: [u32; 2],
@@ -102,6 +103,9 @@ pub struct Sheet {
     pub camera: [f32; 4],
     /// The linear emission that 255 stands for in the glow map.
     pub glow: f32,
+    /// The metres over z = 0 that 0 and 255 stand for in the height map, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relief: Option<[f32; 2]>,
     /// The metres after which a backdrop's cell repeats across; `None` for any other bake.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeats: Option<f32>,
@@ -322,6 +326,9 @@ impl Sheet {
         if !self.glow.is_finite() || self.glow < 0.0 {
             return bad("`glow` must be finite and non-negative".to_owned());
         }
+        if (self.relief).is_some_and(|[low, high]| !(low <= high && (high - low).is_finite())) {
+            return bad("`relief` must be finite, its lowest first".to_owned());
+        }
         if self.maps.is_empty() {
             return bad("`maps` must name at least one map".to_owned());
         }
@@ -400,6 +407,7 @@ mod tests {
             pivot: [0.0, -0.25],
             camera: [0.382_683_4, 0.0, 0.0, 0.923_879_5],
             glow: 0.0,
+            relief: None,
             repeats: None,
             crisp: false,
             clips: Vec::new(),
@@ -468,7 +476,7 @@ mod tests {
         assert_eq!(Sheet::read(&valid_path).expect("valid reads"), sheet());
 
         type Change = fn(&mut Sheet);
-        let cases: [(Change, &str); 33] = [
+        let cases: [(Change, &str); 35] = [
             (|s| s.size = [0, 272], "size"),
             (|s| s.size = [136, 0], "size"),
             (|s| s.cell = [0, 128], "cell"),
@@ -503,6 +511,8 @@ mod tests {
             (|s| s.camera = [f32::NAN, 0.0, 0.0, 1.0], "camera"),
             (|s| s.glow = -0.5, "glow"),
             (|s| s.glow = f32::INFINITY, "glow"),
+            (|s| s.relief = Some([1.0, 0.0]), "relief"),
+            (|s| s.relief = Some([0.0, f32::NAN]), "relief"),
             (|s| s.maps.clear(), "maps"),
             (|s| s.maps = vec!["".into()], "maps"),
             (|s| s.maps = vec!["../evil".into()], "maps"),

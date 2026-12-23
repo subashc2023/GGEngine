@@ -447,6 +447,8 @@ fn pieces_that_share_tiles_meet() {
                     vary: 0.4,
                     turned: true,
                     inset: None,
+                    onto: None,
+                    colors: Vec::new(),
                     seed: 3,
                 };
                 let bricks = Pattern::new(
@@ -512,6 +514,8 @@ fn things_hang_where_there_is_an_edge() {
             vary: 0.0,
             turned: false,
             inset: None,
+            onto: None,
+            colors: Vec::new(),
             seed: 1,
         };
         let hung = lot.strewn(&drip, &how);
@@ -1028,4 +1032,287 @@ fn shapes_that_are_apart_have_a_surface_each() {
         (others + 0.15).abs() < 0.05,
         "the right one starts at {others}"
     );
+}
+
+/// Flat solids, joined and cut, are their faces alone: closed, on the shape's surface, and as few
+/// triangles as they need.
+#[test]
+fn flat_shapes_are_meshed_as_their_faces() {
+    let block = |at: Vec3, size: Vec3| Shape::block(at, size, 0.0, 1);
+    let one = block(Vec3::ZERO, Vec3::ONE);
+    let chamfered = Shape::faceted(Vec3::ZERO, Vec3::ONE, 0.1, 1, Shading::Usual, 1);
+    let round = Shape::faceted(Vec3::ZERO, Vec3::ONE, 0.1, 2, Shading::Usual, 1);
+    let post = |sides: f32| {
+        let outline = [[0.0, 0.0], [0.5, 0.0], [0.3, 1.0], [0.0, 1.0]].map(Vec2::from);
+        Shape::sided(
+            Vec3::ZERO,
+            Vec3::Z,
+            outline.to_vec(),
+            [sides, 10.0],
+            Shading::Usual,
+            1,
+        )
+    };
+    let through = one.cut(&block(Vec3::ZERO, Vec3::new(0.4, 0.4, 2.0)), 0.0);
+    let turned = block(Vec3::new(0.0, 0.0, 0.4), Vec3::new(0.3, 0.3, 1.0));
+    let turned = turned.turned(Axis::Z, 30.0, Vec3::ZERO);
+    for (shape, triangles) in [
+        (one.clone(), 12),
+        (chamfered, 44),
+        (round.clone(), 92),
+        (post(8.0), 28),
+        (through, 32),
+        (one.with_also(&turned), 28),
+        (round.cut(&post(12.0), 0.0), usize::MAX),
+    ] {
+        let built = built(&shape, 0.02);
+        let mesh = &built.meshes[0];
+        assert!(mesh.exact, "{triangles}");
+        assert_eq!(open_sides(&built), 0, "{triangles}");
+        let made = mesh.indices.len() / 3;
+        assert!(
+            made == triangles || triangles == usize::MAX,
+            "{made} for {triangles}"
+        );
+        for (at, normal) in mesh.positions.iter().zip(&mesh.normals) {
+            assert!(shape.at(*at).abs() < 1e-4, "{at} is off the surface");
+            assert!((normal.length() - 1.0).abs() < 1e-3);
+        }
+    }
+    let ball = Shape::sphere(Vec3::ZERO, 0.5, 1);
+    assert!(
+        flat::mesh(&one.with_also(&ball), false).is_none(),
+        "a ball isn't flat"
+    );
+}
+
+/// A mask that shows nowhere isn't told as hidden, nor blades that stand apart on the ground as floating.
+#[test]
+fn masks_and_what_stands_apart_are_no_mistakes() {
+    let post = |x: f32, line: u32| {
+        Shape::block(Vec3::new(x, 0.0, 0.5), Vec3::new(0.1, 0.1, 1.0), 0.0, line)
+    };
+    let mask = Shape::block(Vec3::ZERO, Vec3::splat(9.0), 0.0, 7);
+    let model = Model {
+        parts: vec![solid(post(0.0, 1).meet(&mask, 0.0)), solid(post(1.0, 2))],
+        ..Model::default()
+    };
+    assert_eq!(model.build(Fineness::Usual).expect("a model").findings, []);
+}
+
+/// Paint splits a face only where it must: at a spot's edge, sharply, and at a ramp's ends.
+#[test]
+fn flat_faces_split_where_their_paint_does() {
+    let one = Shape::block(Vec3::ZERO, Vec3::ONE, 0.0, 1);
+    let ramp = one.ramp(Axis::Z, [-0.5, 0.5], [Vec3::X, Vec3::Y]);
+    let mesh = &flat::mesh(&ramp, false).expect("flat")[0];
+    assert_eq!(mesh.indices.len() / 3, 12);
+    for (at, color) in mesh.positions.iter().zip(&mesh.colors) {
+        assert!((color.y - (at.z + 0.5)).abs() < 2e-3, "{at} is {color}");
+    }
+    let half = Shape::block(Vec3::X, Vec3::new(2.0, 2.0, 2.0), 0.0, 1);
+    let spotted = one.paint(Vec3::X).spot(&half, Vec3::Y, 0.001);
+    let mesh = &flat::mesh(&spotted, false).expect("flat")[0];
+    assert_eq!(mesh.indices.len() / 3, 20);
+    for corners in mesh.indices.as_chunks::<3>().0 {
+        let colors = corners.map(|at| mesh.colors[at as usize]);
+        assert!(
+            colors
+                .iter()
+                .all(|color| (*color - colors[0]).length() < 1e-3)
+        );
+    }
+}
+
+/// Light runs over a round of facets with no seam: each place has one normal, the round's own.
+#[test]
+fn rounds_of_facets_are_lit_as_rounds() {
+    let half = Vec3::new(0.5, 0.4, 0.3);
+    for facets in 2..=MOST_FACETS {
+        let shape = Shape::faceted(Vec3::ZERO, half * 2.0, 0.1, facets, Shading::Usual, 1);
+        let cut = shape.cut(
+            &Shape::block(Vec3::Z, Vec3::new(2.0, 2.0, 1.9), 0.0, 1),
+            0.0,
+        );
+        for shape in [shape, cut] {
+            let mesh = &flat::mesh(&shape, false).expect("flat")[0];
+            let mut lit: HashMap<[u32; 3], Vec3> = HashMap::new();
+            for (at, normal) in mesh.positions.iter().zip(&mesh.normals) {
+                let round = (*at - at.clamp(0.1 - half, half - 0.1)).normalize();
+                if normal.z > 0.999 {
+                    continue; // The cut.
+                }
+                assert!(
+                    normal.dot(round) > 0.95,
+                    "{facets}: {at} faces {normal}, not {round}"
+                );
+                let one = *lit
+                    .entry(at.to_array().map(f32::to_bits))
+                    .or_insert(*normal);
+                assert!(
+                    one.dot(*normal) > 0.9999,
+                    "{facets}: {at} faces {one} and {normal}"
+                );
+            }
+        }
+    }
+}
+
+/// A floor of `parts` seen from above, `side` pixels across.
+fn floor_of(parts: Vec<Part>, side: usize) -> Above {
+    let model = Model {
+        parts,
+        ..Model::default()
+    };
+    let set = Set::new(Joining::Floor, Some(FLOOR), vec![Some(model)]);
+    let mut seen = set.from_above(side).expect("it has a surface");
+    seen.remove(0).expect("its one piece")
+}
+
+const FLOOR: Lot = Lot {
+    corners: 15,
+    upright: false,
+    thick: 0.03,
+    rounded: 0.0,
+    soft: 0.0,
+    edge: 0.0,
+    waves: 3.0,
+    seed: 0,
+};
+
+#[test]
+fn ground_from_above_shows_what_its_shapes_say() {
+    let (gray, red) = (Vec3::splat(0.5), Vec3::new(0.8, 0.1, 0.1));
+    let ground = FLOOR.whole(1).paint(gray);
+    let ball = Shape::sphere(Vec3::new(0.0, 0.0, 0.03), 0.195, 2).paint(red);
+    let ball = ball.surface(Surface {
+        roughness: 0.2,
+        ..Surface::default()
+    });
+    let seen = floor_of(vec![solid(ground), solid(ball)], 64);
+    let at = |x: usize, y: usize| seen.pixels[y * 64 + x];
+    let (top, flat) = (at(32, 32), at(2, 2));
+    assert!((top.height - 0.225).abs() < 1e-3 && (flat.height - 0.03).abs() < 1e-4);
+    assert!((top.color - red).length() < 1e-4 && (flat.color - gray).length() < 1e-4);
+    assert!((top.roughness - 0.2).abs() < 1e-4 && flat.normal.z > 0.999);
+    // Halfway out, a ball's side leans 30°, to its left here.
+    let side = at(32 - 7, 32).normal;
+    assert!((side.x + 0.5).abs() < 0.06, "{side}");
+    // Where the two meet, a pixel is a mix.
+    let edge = (0..64).map(|x| at(x, 32).color.y);
+    assert!(edge.into_iter().any(|green| green > 0.12 && green < 0.48));
+}
+
+#[test]
+fn ground_from_above_repeats() {
+    let bumps = |scale| Noise {
+        scale,
+        ..Noise::default()
+    };
+    let pieces = Pieces::Blocks {
+        size: Vec3::new(0.25, 0.125, 1.0),
+        up: None,
+    };
+    let mut pavers = Pattern::new(pieces, 0.03, 3);
+    pavers.jitter = 0.3;
+    pavers.warp = Some((bumps(9.0), 0.01));
+    let ground = FLOOR
+        .whole(1)
+        .carved(pavers, 0.01)
+        .bumpy(bumps(20.0), 0.002);
+    let ground = ground.colored(pavers, vec![Vec3::splat(0.2), Vec3::splat(0.6)]);
+    let grit = Leaves {
+        over: ground.clone(),
+        count: 3000,
+        size: 0.02,
+        droop: 0.0,
+        vary: 0.4,
+        seed: 1,
+        lot: Some(FLOOR),
+    };
+    let seen = floor_of(vec![solid(ground), Part::Leaves(grit)], 128);
+    // Across the tile's sides, colors and heights change no more than they do inside it.
+    let step = |a: usize, b: usize| {
+        let each = (0..128).map(|row| {
+            let [a, b] = [a, b].map(|x| seen.pixels[row * 128 + x]);
+            (a.color - b.color).length() + (a.height - b.height).abs() * 20.0
+        });
+        each.sum::<f32>()
+    };
+    let inside = (0..127).map(|x| step(x, x + 1)).fold(0.0, f32::max);
+    assert!(step(127, 0) <= inside, "{} over {inside}", step(127, 0));
+}
+
+#[test]
+fn hollows_settle_and_edges_wear() {
+    let [dirt, worn] = [Vec3::X, Vec3::Y];
+    let coat = |color| Coat {
+        color,
+        rough: Some(1.0),
+    };
+    let ground = FLOOR.whole(1);
+    let block = Shape::block(Vec3::new(0.0, 0.0, 0.03), Vec3::new(0.5, 0.5, 0.1), 0.0, 2);
+    let both = ground.with_also(&block).paint(Vec3::ZERO);
+    let both = both
+        .settled(coat(dirt), 0.05, 1.0)
+        .worn(coat(worn), 0.05, 1.0);
+    let seen = floor_of(vec![solid(both)], 100);
+    let at = |x: usize| seen.pixels[50 * 100 + x];
+    // Its side is at pixel 25: dirt lies by its foot and wear is on its rim, and neither is farther off.
+    assert!(
+        at(23).color.x > 0.5 && at(23).roughness > 0.8,
+        "{:?}",
+        at(23)
+    );
+    assert!(at(26).color.y > 0.2, "{:?}", at(26));
+    assert!(at(10).color.length() < 1e-3 && at(45).color.length() < 1e-3);
+}
+
+#[test]
+fn what_is_strewn_lands_and_keeps_apart() {
+    let places = Strewn::apart(400, 0.08, 5);
+    assert!(places.len() > 60, "{}", places.len());
+    for (index, a) in places.iter().enumerate() {
+        for b in &places[..index] {
+            let way = (*a - *b).abs();
+            assert!(way.min(Vec2::ONE - way).length() >= 0.08);
+        }
+    }
+    let hill = FLOOR.whole(1).with_also(&Shape::sphere(Vec3::ZERO, 0.3, 2));
+    let how = Strewn {
+        places: vec![Vec2::ZERO],
+        on: On::Top,
+        vary: 0.0,
+        turned: false,
+        inset: None,
+        onto: Some(hill),
+        colors: vec![Vec3::X],
+        seed: 0,
+    };
+    let stone = Shape::sphere(Vec3::ZERO, 0.01, 3);
+    let (low, high) = FLOOR.strewn(&stone, &how).bounds();
+    assert!(((low.z + high.z) / 2.0 - 0.3).abs() < 2e-3, "{low} {high}");
+}
+
+#[test]
+fn every_noise_stays_within_one_and_repeats() {
+    for grain in [Grain::Smooth, Grain::Ridged, Grain::Cells] {
+        let noise = Noise {
+            scale: 7.0,
+            period: Some(1.0),
+            grain,
+            ..Noise::default()
+        };
+        let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
+        for at in 0..2000 {
+            let p = Vec3::new(at as f32 * 0.0137, at as f32 * 0.0071, 0.2);
+            let value = noise.at(p);
+            assert!((value - noise.at(p + Vec3::X)).abs() < 0.02, "{grain:?}");
+            (low, high) = (low.min(value), high.max(value));
+        }
+        assert!(
+            low >= -1.0 && high <= 1.0 && high - low > 0.9,
+            "{grain:?} {low} {high}"
+        );
+    }
 }

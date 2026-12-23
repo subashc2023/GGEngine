@@ -1,0 +1,86 @@
+// `gg:tiny`: what every tiny piece shares, 16 by 16 in a thick dark line. Its colors, the shades each material takes,
+// and a person's parts. The gg-art skill's `styles/tiny.md` has the rules.
+(
+    palette: {
+        'k': "#3f2631", 'n': "#262b44",                 // the line; eyes
+        'b': "#763b36", 'w': "#bd6c4a", 't': "#eaa56c", // wood, hair, leather
+        'y': "#cf8254", 'e': "#fec99c",                 // crumbs on sand, which is `t`
+        'c': "#e19a65", 'f': "#f7c282",                 // skin
+        'i': "#52607c", 's': "#8b9bb4", 'l': "#c0cbdc", // metal, stone, glass, white cloth
+        'o': "#5a6988",                                 // slate, under `s`
+        'r': "#e84537", 'p': "#ff706d",                 // red
+        'q': "#c34b35", 'x': "#f28462", 'X': "#fcbc8f", // clay roofs
+        'G': "#479f4a", 'g': "#84c669",                 // leaves
+        'M': "#65a556", 'L': "#8bd87d",                 // blades on grass, which is `g`
+        'a': "#e38628", 'A': "#fdbe53", 'W': "#ffffff", // gold; petals and their heart
+        'v': "#9b4ca3", 'V': "#d176d0",                 // violet cloth
+        'u': "#0099db", 'U': "#75e3ff",                 // water
+        'j': "#25956a", 'J': "#43e1b3",                 // teal liquid
+    },
+    ramps: ["bwt", "yte", "cf", "isl", "osl", "rp", "qxX", "Gg", "Mg", "aA", "vV", "uU", "jJ"],
+    accents: "nbwtfcslVW",                              // eyes, a glint on metal, a strand of hair
+    // A person's parts, in a frame of 16 by 16. Each says where it goes.
+    parts: {
+        // Heads, 8 across, turned a pixel to the right. The face at (4, 5), hair and helmet at (4, 3), long hair
+        // at (3, 3).
+        "face": "
+            f f f f f f f f
+            f f f f f f f f
+            f f n f f f n f
+            c f n c c c n c
+            . c c f f f c .
+        ",
+        "hair": "
+            . b w w w w b .
+            b w w w w w w b
+            w w . w w w . w
+            w . . . . . . .
+        ",
+        "hair_long": "
+            . . b f w w w b . .
+            . w f w f w w w w .
+            . w w f w w w w w .
+            b w w w w w . . w b
+            w w w . . . . . . w
+            w w . . . . . . . t
+            w w . . . . . . . w
+            w w w . . . . . b w
+        ",
+        "helm": "
+            . k k l l k k .
+            k s l l l l s k
+            i s l l l l s i
+            s s s s s s s s
+            s s k s k s k s
+            s s k s k s k s
+            s s s s s s s s
+        ",
+        // Bodies, 10 across the shoulders: at (3, 10), the gown at (2, 11).
+        "shirt": "
+            . l s w w w w s l .
+            l l l l l l l l l l
+            . s l l l l l l s .
+        ",
+        "apron": "
+            . l w b b b b b l .
+            l l w l l l l w l l
+            . s b w w w w b s .
+        ",
+        "mail": "
+            l l . . . . . . l l
+            l l s l l l l s l l
+            . s s l i i l s s .
+        ",
+        "gown": "
+            . f w w c c c c b v f .
+            f f f w v v V v v f f f
+            . . . w V V w V V . . .
+            . . . v v v v v v . . .
+            . . v v v v V v v . . .
+        ",
+        // Under the belt, at (5, 14), `pair: true`.
+        "leg": "b b\nw w",
+        "hand": "f f\nf f",                     // at (2, 12), `pair: true`
+        "belt": "w w w w w w",                      // at (5, 13)
+    },
+)

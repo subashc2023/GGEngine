@@ -281,7 +281,7 @@ fn structure(
         {
             return Err(syn::Error::new(
                 hint,
-                "`hashed_when_set` is for a component's own integer and bool fields: in a type \
+                "`hashed_when_set` is for a component's own integer, bool and Sampler fields: in a type \
                  nested in another, a field left out can't be told from the next field's words, \
                  as a list's, and a float's default equals its other zero, -0.0, which the hash \
                  tells apart",
@@ -424,12 +424,12 @@ fn structure(
     })
 }
 
-/// Whether `ty` is an integer or a bool, as written. Such a type is one word of the hash, and its
-/// `==` compares its bits.
+/// Whether `ty` is an integer, a bool or a `Sampler`, as written. Such a type is one word of the
+/// hash, and its `==` compares its bits.
 fn word(ty: &syn::Type) -> bool {
-    const WORDS: [&str; 13] = [
+    const WORDS: [&str; 14] = [
         "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
-        "isize",
+        "isize", "Sampler",
     ];
     match ty {
         syn::Type::Path(path) if path.qself.is_none() => {
@@ -1436,13 +1436,13 @@ mod tests {
                 parse_quote!(
                     struct Scale(#[reflect(default = 1.0, hashed_when_set)] f32);
                 ),
-                "`hashed_when_set` is for a component's own integer and bool fields",
+                "`hashed_when_set` is for a component's own integer, bool and Sampler fields",
             ),
             (
                 parse_quote!(
                     struct Inner(#[reflect(default = 1, hashed_when_set)] u32);
                 ),
-                "`hashed_when_set` is for a component's own integer and bool fields",
+                "`hashed_when_set` is for a component's own integer, bool and Sampler fields",
             ),
             (
                 parse_quote!(

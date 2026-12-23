@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use gg_core::math::{Mat3, Quat, Vec2, Vec3, Vec4, Vec4Swizzles as _, to_radians};
 
-use crate::finish::{Layer, Surface};
+use crate::facets::{Faceted, Shading, Sided};
+use crate::finish::{Coat, Layer, Surface};
 use crate::lot::{Lot, Share};
 use crate::noise::{Noise, Pattern};
 
@@ -22,7 +23,7 @@ impl Axis {
     }
 
     /// The axes across a flat outline that lies square to this one, right then up.
-    fn plane(self) -> [Vec3; 2] {
+    pub(crate) fn plane(self) -> [Vec3; 2] {
         match self {
             Self::X => [Vec3::Y, Vec3::Z],
             Self::Y => [Vec3::X, Vec3::Z],
@@ -66,6 +67,8 @@ pub(crate) enum Kind {
     Twist(Shape, Vec2, f32),
     /// Its surface pushed out and in by up to so many metres of noise.
     Bumpy(Shape, Noise, f32),
+    /// Its space bent by noise, by up to so many metres each way.
+    Warp(Shape, Noise, f32),
     /// A pattern's gaps cut this deep.
     Carved(Shape, Pattern, f32),
     Layer(Shape, Arc<Layer>),
@@ -125,7 +128,12 @@ pub(crate) enum Solid {
         bevel: f32,
         rounded: f32,
         axis: Axis,
+        shading: Shading,
     },
+    /// A box with cut edges.
+    Faceted(Faceted),
+    /// An outline turned in flat sides.
+    Sided(Sided),
     /// Ground that goes on past a piece's sides, or a share of it.
     Lot(Lot, Share),
 }
@@ -262,6 +270,7 @@ impl Shape {
             bevel,
             rounded: rounded.clamp(0.0, half),
             axis,
+            shading: Shading::Usual,
         };
         let through = axis.unit() * half;
         Self::new(
@@ -269,6 +278,127 @@ impl Shape {
             at + right * low.x + up * low.y - through,
             at + right * high.x + up * high.y + through,
         )
+    }
+
+    /// A box whose edges are cut `by` metres in, each in so many `facets`: 1 is a chamfer, and more
+    /// stand for a round.
+    pub fn faceted(
+        at: Vec3,
+        size: Vec3,
+        by: f32,
+        facets: u32,
+        shading: Shading,
+        line: u32,
+    ) -> Self {
+        let half = size / 2.0;
+        let solid = Solid::Faceted(Faceted::new(at, half, by, facets, shading));
+        Self::new(Kind::Solid(solid, line), at - half, at + half)
+    }
+
+    /// A closed outline of radii and heights along the line from `at` toward `along`, turned in
+    /// `sides` flat sides. Its corners are at the radii, one of them turned `degrees` round.
+    pub fn sided(
+        at: Vec3,
+        along: Vec3,
+        outline: Vec<Vec2>,
+        [sides, degrees]: [f32; 2],
+        shading: Shading,
+        line: u32,
+    ) -> Self {
+        let along = along.normalize_or(Vec3::Z);
+        // Its first corner is up, or to the front where it stands upright.
+        let first = if along.z.abs() > 0.99 {
+            Vec3::NEG_Y
+        } else {
+            Vec3::Z
+        };
+        let first = (first - along * first.dot(along)).normalize_or(Vec3::X);
+        let first = Quat::from_axis_angle(along, to_radians(degrees)) * first;
+        let turn = Mat3::from_cols(first, along.cross(first), along);
+        let sided = Sided::new(at, turn, outline, sides as u32, shading);
+        let corners = (0..sided.sides).flat_map(|side| {
+            let round = Quat::from_axis_angle(along, to_radians(360.0 / sides * side as f32));
+            let outline = &sided.outline;
+            outline
+                .iter()
+                .map(move |p| at + round * first * p.x + along * p.y)
+        });
+        let (low, high) = corners.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(low, high), at| {
+            (low.min(at), high.max(at))
+        });
+        Self::new(Kind::Solid(Solid::Sided(sided), line), low, high)
+    }
+
+    /// A slab's edges lit so. Other solids stay as they are.
+    pub fn shaded(&self, by: Shading) -> Self {
+        let Kind::Solid(solid, line) = &self.0.kind else {
+            return self.clone();
+        };
+        let mut solid = solid.clone();
+        if let Solid::Slab { shading, .. } = &mut solid {
+            *shading = by;
+        }
+        self.with(Kind::Solid(solid, *line))
+    }
+
+    /// Corners of the box round what's left of it where it's cut level, as an artist measures it.
+    ///
+    /// [`bounds`](Self::bounds) keeps the box of the whole, which sets a model's step.
+    pub fn extent(&self) -> (Vec3, Vec3) {
+        let bounds = self.bounds();
+        match &self.0.kind {
+            Kind::Layer(a, _) => a.extent(),
+            Kind::Any(shapes) if !shapes.is_empty() => shapes.iter().map(Self::extent).fold(
+                (Vec3::INFINITY, Vec3::NEG_INFINITY),
+                |(low, high), (from, to)| (low.min(from), high.max(to)),
+            ),
+            Kind::Place(a, place) => {
+                let ((low, high), there) = (a.extent(), place.back.inverse());
+                let corners = (0..8).map(|corner| {
+                    let to = [1, 2, 4].map(|bit| if corner & bit == 0 { 0.0 } else { 1.0 });
+                    there * (low + (high - low) * Vec3::from(to)) + place.offset
+                });
+                corners.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(low, high), at| {
+                    (low.min(at), high.max(at))
+                })
+            }
+            Kind::Cut(a, b, _) => {
+                let (mut low, mut high) = a.extent();
+                let Kind::Solid(Solid::Block { .. }, _) = &b.0.kind else {
+                    return (low, high);
+                };
+                // A box takes off an end where it spans the shape both other ways.
+                let (from, to) = b.bounds();
+                for axis in 0..3 {
+                    let others = [(axis + 1) % 3, (axis + 2) % 3];
+                    if others
+                        .iter()
+                        .all(|&i| from[i] <= low[i] && to[i] >= high[i])
+                    {
+                        if from[axis] <= low[axis] && to[axis] < high[axis] {
+                            low[axis] = low[axis].max(to[axis]);
+                        } else if to[axis] >= high[axis] && from[axis] > low[axis] {
+                            high[axis] = high[axis].min(from[axis]);
+                        }
+                    }
+                }
+                (low, high)
+            }
+            _ => bounds,
+        }
+    }
+
+    /// Whether any of it is given in facets or sides, which are its faces at any step.
+    pub(crate) fn is_faceted(&self) -> bool {
+        let mut found = false;
+        self.solids(false, &mut |solid, _, _| {
+            found |= match solid {
+                Solid::Faceted(_) | Solid::Sided(_) => true,
+                Solid::Slab { shading, .. } => *shading != Shading::Usual,
+                _ => false,
+            };
+        });
+        found
     }
 
     /// Both, meeting in a crease.
@@ -337,6 +467,7 @@ impl Shape {
             Kind::Place(a, place) => each(a, &|a| Kind::Place(a, *place)),
             Kind::Twist(a, about, rate) => each(a, &|a| Kind::Twist(a, *about, *rate)),
             Kind::Bumpy(a, noise, amount) => each(a, &|a| Kind::Bumpy(a, *noise, *amount)),
+            Kind::Warp(a, noise, amount) => each(a, &|a| Kind::Warp(a, *noise, *amount)),
             Kind::Carved(a, pattern, deep) => each(a, &|a| Kind::Carved(a, *pattern, *deep)),
             Kind::Layer(a, layer) => each(a, &|a| Kind::Layer(a, layer.clone())),
         };
@@ -474,6 +605,16 @@ impl Shape {
         Self::new(kind, self.0.low - amount, self.0.high + amount)
     }
 
+    /// Bent by `noise`, each point by up to `amount` metres each way: crooked edges, chipped corners.
+    pub fn warped(&self, noise: Noise, amount: f32) -> Self {
+        if self.is_nothing() {
+            return self.clone();
+        }
+        let kind = Kind::Warp(self.clone(), noise, amount);
+        let amount = amount.abs();
+        Self::new(kind, self.0.low - amount, self.0.high + amount)
+    }
+
     /// The gaps of `pattern` cut `deep` metres into it.
     pub fn carved(&self, pattern: Pattern, deep: f32) -> Self {
         self.with(Kind::Carved(self.clone(), pattern, deep.max(0.0)))
@@ -498,24 +639,35 @@ impl Shape {
         })
     }
 
-    /// `color` inside `shape`, its edge `soft` metres wide.
-    pub fn spot(&self, shape: &Self, color: Vec3, soft: f32) -> Self {
+    /// All of it from `foot` at `start` metres along `axis` to `head` at `end`, evenly.
+    pub fn ramp(&self, axis: Axis, [start, end]: [f32; 2], [foot, head]: [Vec3; 2]) -> Self {
+        self.layered(Layer::Ramp {
+            axis,
+            start,
+            end,
+            foot,
+            head,
+        })
+    }
+
+    /// `coat` inside `shape`, its edge `soft` metres wide.
+    pub fn spot(&self, shape: &Self, coat: impl Into<Coat>, soft: f32) -> Self {
         if shape.is_nothing() {
             return self.clone();
         }
         self.layered(Layer::Spot {
             shape: shape.clone(),
-            color,
+            coat: coat.into(),
             soft,
         })
     }
 
-    /// `color` where the surface faces `way`: from none where the cosine between them is `start` to
+    /// `coat` where the surface faces `way`: from none where the cosine between them is `start` to
     /// whole at `end`.
-    pub fn facing(&self, way: Vec3, color: Vec3, start: f32, end: f32) -> Self {
+    pub fn facing(&self, way: Vec3, coat: impl Into<Coat>, start: f32, end: f32) -> Self {
         self.layered(Layer::Facing {
             way: way.normalize_or(Vec3::Z),
-            color,
+            coat: coat.into(),
             start,
             end,
         })
@@ -523,22 +675,59 @@ impl Shape {
 
     /// Lighter and darker by up to `amount` of itself, in `noise`.
     pub fn mottled(&self, noise: Noise, amount: f32) -> Self {
-        self.layered(Layer::Mottled { noise, amount })
+        self.mottled_rough(noise, amount, 0.0)
     }
 
-    /// `color` in patches of `noise` over about `cover` of the surface, their edges `soft`.
-    pub fn patched(&self, noise: Noise, color: Vec3, cover: f32, soft: f32) -> Self {
+    /// Like [`mottled`](Self::mottled), and rougher and smoother with it by up to `rough`.
+    pub fn mottled_rough(&self, noise: Noise, amount: f32, rough: f32) -> Self {
+        self.layered(Layer::Mottled {
+            noise,
+            amount,
+            rough,
+        })
+    }
+
+    /// `coat` where the surface is closed in within `reach` metres, as dirt settles: hollows, joints, and
+    /// where a thing meets the ground. A `strength` over 1 fills shallower ones.
+    pub fn settled(&self, coat: impl Into<Coat>, reach: f32, strength: f32) -> Self {
+        self.layered(Layer::Settled {
+            coat: coat.into(),
+            reach,
+            strength,
+        })
+    }
+
+    /// `coat` where the surface stands out within `reach` metres, as wear shows: edges, corners, tops of
+    /// bumps. A `strength` over 1 wears blunter ones.
+    pub fn worn(&self, coat: impl Into<Coat>, reach: f32, strength: f32) -> Self {
+        self.layered(Layer::Settled {
+            coat: coat.into(),
+            reach: -reach,
+            strength,
+        })
+    }
+
+    /// `coat` in patches of `noise` over about `cover` of the surface, their edges `soft`.
+    pub fn patched(&self, noise: Noise, coat: impl Into<Coat>, cover: f32, soft: f32) -> Self {
         self.layered(Layer::Patched {
             noise,
-            color,
+            coat: coat.into(),
             cover,
             soft,
         })
     }
 
-    /// `color` in the gaps of `pattern`.
-    pub fn lined(&self, pattern: Pattern, color: Vec3) -> Self {
-        self.layered(Layer::Lined { pattern, color })
+    /// `coat` in the gaps of `pattern`.
+    pub fn lined(&self, pattern: Pattern, coat: impl Into<Coat>) -> Self {
+        self.layered(Layer::Lined {
+            pattern,
+            coat: coat.into(),
+        })
+    }
+
+    /// Each piece of `pattern` a color between two neighbors of `colors`.
+    pub fn colored(&self, pattern: Pattern, colors: Vec<Vec3>) -> Self {
+        self.layered(Layer::Colored { pattern, colors })
     }
 
     /// Each piece of `pattern` lighter or darker by up to `amount` of itself.
@@ -579,6 +768,7 @@ impl Shape {
             Kind::Place(a, place) => Kind::Place(each(a)?, *place),
             Kind::Twist(a, about, rate) => Kind::Twist(each(a)?, *about, *rate),
             Kind::Bumpy(a, noise, amount) => Kind::Bumpy(each(a)?, *noise, *amount),
+            Kind::Warp(a, noise, amount) => Kind::Warp(each(a)?, *noise, *amount),
             Kind::Carved(a, pattern, deep) => Kind::Carved(each(a)?, *pattern, *deep),
             Kind::Layer(a, layer) => match change(layer)? {
                 Some(layer) => Kind::Layer(each(a)?, Arc::new(layer)),
@@ -659,8 +849,35 @@ impl Shape {
             | Kind::Place(a, _)
             | Kind::Twist(a, ..)
             | Kind::Bumpy(a, ..)
+            | Kind::Warp(a, ..)
             | Kind::Carved(a, ..)
             | Kind::Layer(a, _) => a.solids(cuts, each),
+        }
+    }
+}
+
+impl Shape {
+    /// Calls `each` with the line of every solid that others are only met with.
+    pub(crate) fn masks(&self, each: &mut impl FnMut(u32)) {
+        match &self.0.kind {
+            Kind::Solid(..) => {}
+            Kind::Any(shapes) => shapes.iter().for_each(|shape| shape.masks(each)),
+            Kind::Meet(a, b, _) => {
+                a.masks(each);
+                b.solids(false, &mut |_, _, line| each(line));
+            }
+            Kind::Join(a, b, _) | Kind::Cut(a, b, _) => {
+                a.masks(each);
+                b.masks(each);
+            }
+            Kind::Grow(a, _)
+            | Kind::Shell(a, _)
+            | Kind::Place(a, _)
+            | Kind::Twist(a, ..)
+            | Kind::Bumpy(a, ..)
+            | Kind::Warp(a, ..)
+            | Kind::Carved(a, ..)
+            | Kind::Layer(a, _) => a.masks(each),
         }
     }
 }
@@ -766,6 +983,7 @@ impl Solid {
                 bevel,
                 rounded,
                 axis,
+                ..
             } => {
                 let q = p - *at;
                 let [right, up] = axis.plane();
@@ -783,6 +1001,8 @@ impl Solid {
                 let outside = (x0 * x0 + y0 * y0).sqrt();
                 outside + x.max(y).min(0.0) - rounded
             }
+            Self::Faceted(faceted) => faceted.away(p - faceted.at),
+            Self::Sided(sided) => sided.away(p),
             Self::Lot(lot, share) => lot.at(*share, p),
         }
     }
@@ -850,6 +1070,11 @@ impl Solid {
                 let (low, high) = around(outline);
                 (half * 2.0).min((high - low).min_element())
             }
+            Self::Faceted(faceted) => faceted.half.min_element() * 2.0,
+            Self::Sided(sided) => {
+                let (low, high) = around(&sided.outline);
+                (high.x * 2.0).min(high.y - low.y)
+            }
             // Its faces are flat, which a mesh keeps however near they are.
             Self::Lot(..) => f32::INFINITY,
         }
@@ -866,6 +1091,8 @@ impl Solid {
             Self::Torus { .. } => "torus",
             Self::Lathe { .. } => "lathe",
             Self::Slab { .. } => "slab",
+            Self::Faceted(_) => "box",
+            Self::Sided(_) => "cylinder",
             Self::Lot(..) => "ground",
         }
     }

@@ -18,6 +18,11 @@ pub(super) fn files() -> Vec<(String, String)> {
     let server = serde_json::json!({"mcpServers": {"gg": {"command": "gg", "args": ["mcp"]}}});
     let json =
         |value: &serde_json::Value| serde_json::to_string_pretty(value).expect("JSON value") + "\n";
+    files.extend(
+        PAGES
+            .iter()
+            .map(|&(path, text)| (path.to_owned(), text.to_owned())),
+    );
     for path in [".mcp.json", ".agents/mcp_config.json"] {
         files.push((path.to_owned(), json(&server)));
     }
@@ -32,6 +37,19 @@ pub(super) fn files() -> Vec<(String, String)> {
     ));
     files
 }
+
+/// The pages that skills link to, which their readers open as they need them.
+const PAGES: &[(&str, &str)] = &[
+    source!(".agents/skills/gg-art/styles/onebit.md"),
+    source!(".agents/skills/gg-art/styles/tiny.md"),
+    source!(".agents/skills/gg-art/styles/flat.md"),
+    source!(".agents/skills/gg-art/styles/toys.md"),
+    source!(".agents/skills/gg-art/styles/people.md"),
+    source!(".agents/skills/gg-art/styles/hd2d.md"),
+    source!(".agents/skills/gg-art/styles/real.md"),
+    source!(".agents/skills/gg-art/styles/labels.md"),
+    source!(".agents/skills/gg-model/motion.md"),
+];
 
 fn entries() -> Vec<(String, String)> {
     let mut files = Vec::new();
@@ -167,6 +185,31 @@ mod tests {
                 fs::write(&file, &text).expect("entry written");
             }
             assert_eq!(fs::read_to_string(&file).expect("an entry"), text, "{path}");
+        }
+    }
+
+    /// A game gets every page its skills link to.
+    #[test]
+    fn skills_pages_come_with_them() {
+        let game = files();
+        for (path, text) in &game {
+            let Some(folder) = path.strip_suffix("SKILL.md") else {
+                continue;
+            };
+            for link in text
+                .split("](")
+                .skip(1)
+                .filter_map(|rest| rest.split(')').next())
+            {
+                if link.ends_with(".md") && !link.starts_with("..") && !path.starts_with(".claude")
+                {
+                    let page = format!("{folder}{link}");
+                    assert!(
+                        game.iter().any(|(file, _)| *file == page),
+                        "gg new misses {page}"
+                    );
+                }
+            }
         }
     }
 

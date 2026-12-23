@@ -11,6 +11,9 @@ The unit test `luau::reference` checks this file against the code. It fails when
 
 Write a function as `gg.<name>` and a code as `` `script.bad` ``.
 
+A `.model` file is Luau too, with a `gg` of its own that makes shapes, bodies and the kits of seven styles, and reaches no world. The
+[gg-model skill](../.agents/skills/gg-model/SKILL.md) is its reference, and the [gg-art skill](../.agents/skills/gg-art/SKILL.md) lists the styles.
+
 ## A script
 
 A script is a `.luau` file that declares one component type and returns it. Adding that component
@@ -503,6 +506,13 @@ function Tally.received(entity, name, event)
         entity[Tally.hits] += event.damage
     end
 end
+```
+
+An emitter's bullets show its `texture`. Its `cell` picks one cell of a sheet that `gg art` made, so all
+of a game's bullets come from one sheet, and a `sampler` of `NearestClamp` keeps pixel art crisp:
+
+```lua
+entity[Emitter.cell] = if charged then 3 else 0
 ```
 
 A `PlatformerMotor` beside a `CharacterController2D` moves a platformer's hero from its actions,

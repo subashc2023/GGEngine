@@ -443,6 +443,30 @@ function kit.step(phase, step)
     return back, up, pitch
 end
 
+-- `poses`, at times in seconds of a clip that lasts `seconds`, as shares of it. Each bone's are as late as
+-- `trails` says by its name less its side and number, in seconds: what leads a motion goes first and what's
+-- loose last. In what `loops`, times go round. Else its first and last poses stay whole.
+function kit.trailing(seconds, poses, loops, trails)
+    local all = {}
+    for _, pose in poses do
+        local time = pose[1]
+        local ends = not loops and (time == 0 or time == seconds)
+        local parts = {}
+        for bone, stands in pose do
+            if bone == 1 then continue end
+            local late = if ends then 0 else trails[string.match(bone, "^%a+")] or 0
+            if not parts[late] then
+                -- Never past the poses at its ends.
+                local when = if loops then (time + late) % seconds else time + math.clamp(late, -time / 2, (seconds - time) / 2)
+                parts[late] = { when / seconds }
+                table.insert(all, parts[late])
+            end
+            parts[late][bone] = stands
+        end
+    end
+    return all
+end
+
 -- A clip of `count` poses evenly through it, each what `pose` gives for its time from 0 to 1.
 function kit.round(seconds, speed, count, pose)
     local poses = {}

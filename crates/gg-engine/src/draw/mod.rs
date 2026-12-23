@@ -45,12 +45,13 @@ use crate::interpolation::{self, DrawnTransforms, Past};
 use crate::jobs;
 use crate::opaque::checked;
 use crate::placed::Placements;
+use crate::registry::Assets;
 use crate::tint::Shade;
 use crate::transform::from_origin;
 use crate::{
     BELT_STEPS, Belt, Billboard, Emissive, Entity, EntityId, Flipbook, ItemLooks, MotorJuice,
-    Parallax, Parent, ParticleEmitter, Peeks, Sand, Stands, Text, Tick, TileMap, TileWorld, Tint,
-    Transform, World,
+    Parallax, Parent, ParticleEmitter, Peeks, Sand, SheetClip, Stands, Text, TextEffects, Tick,
+    TileMap, TileWorld, Tint, Transform, World,
 };
 
 /// The world's [`ItemLooks`]: the one of least ID, if any.
@@ -170,6 +171,8 @@ struct Segment {
     /// Exclusive end row (or index in `Scratch::listed` for [`By::Listed`]).
     end: u32,
     by: By,
+    /// How far from their place its rows draw: 0, or repeats of a [`Parallax`] that fills the view.
+    repeat: Vec2,
 }
 
 impl Segment {
@@ -202,6 +205,7 @@ impl PartialEq for Segment {
             && self.start == other.start
             && self.end == other.end
             && self.by == other.by
+            && self.repeat == other.repeat
     }
 }
 
@@ -336,7 +340,8 @@ pub(crate) fn draw_world(
         columns.text = columns.text.filter(|_| !scratch.hides_texts);
         scratch.cull(&drawn_transforms, columns);
         scratch.find(&drawn_transforms, columns, shaders);
-        scratch.shifts.find(&drawn_transforms, view);
+        scratch.shifts.find(&drawn_transforms, view, scratch.view);
+        scratch.repeat(world);
         scratch.squashes.find(&drawn_transforms);
         scratch.fogs.find(&drawn_transforms);
         scratch
@@ -599,6 +604,39 @@ impl Scratch {
         }
     }
 
+    /// Adds to `segments` the rows that a [`Parallax`] draws again to fill the view, a segment for
+    /// each row and repeat.
+    ///
+    /// Emitters' particles draw once, because an emitter steps as it draws. Indexed tables hold no
+    /// parallax and no children.
+    fn repeat(&mut self, world: &World) {
+        let Self {
+            segments, shifts, ..
+        } = self;
+        for index in 0..segments.len() {
+            let segment = segments[index];
+            let kinds = [Kind::Tiles, Kind::Sprite, Kind::Circle, Kind::Text];
+            if !shifts.fills(segment.table)
+                || !kinds.contains(&segment.kind)
+                || segment.by == By::Listed
+            {
+                continue;
+            }
+            let entities = world.tables()[segment.table as usize].entities();
+            for row in segment.rows() {
+                for repeat in shifts.repeats(entities[row as usize]) {
+                    segments.push(Segment {
+                        order: segments.len() as u32,
+                        start: row,
+                        end: row + 1,
+                        repeat,
+                        ..segment
+                    });
+                }
+            }
+        }
+    }
+
     /// Sorts `segments` back to front, and their rows by ID if changed.
     fn order(&mut self, world: &World) {
         let Self {
@@ -688,7 +726,7 @@ impl Scratch {
             let rows = &tables[index];
             let transforms = rows.column::<Transform>(transform).expect("indexed");
             let sprites = rows.column::<Sprite>(sprite).expect("indexed");
-            let flipbooks = flipbook.and_then(|id| rows.column::<Flipbook>(id));
+            let flipbooks = Flipbooks::of(world, rows, columns);
             let billboards = billboards_of(rows, billboard);
             let tints = tint.and_then(|id| rows.column::<Tint>(id));
             let from = drawn_transforms.from(index);
@@ -715,7 +753,7 @@ impl Scratch {
             let shown = |row: usize| {
                 let mut sprite = sprites[row];
                 if let Some(flipbooks) = flipbooks {
-                    sprite.rect = animation::shown(&flipbooks[row], sprite.rect);
+                    sprite.rect = flipbooks.shown(row, &sprite);
                 }
                 sprite.color *= tints.map_or(Vec4::ONE, |tints| tints[row].0);
                 sprite
@@ -1013,7 +1051,7 @@ type SandCols<'a> = (&'a [Transform], Drawn<'a>, Option<&'a [Tint]>);
 type SpriteCols<'a> = (
     &'a [Transform],
     &'a [Sprite],
-    Option<&'a [Flipbook]>,
+    Option<Flipbooks<'a>>,
     Option<&'a [Billboard]>,
     Drawn<'a>,
     Option<&'a [Tint]>,
@@ -1029,6 +1067,7 @@ type CircleCols<'a> = (
 type TextCols<'a> = (
     &'a [Transform],
     &'a [Text],
+    Option<&'a [TextEffects]>,
     Option<&'a [Billboard]>,
     Drawn<'a>,
     Option<&'a [Tint]>,
@@ -1125,8 +1164,12 @@ impl<'a> DrawCtx<'a> {
     /// motor's juice if at all.
     #[inline]
     fn shifted(&self, item: &Item, matrix: Mat4) -> Mat4 {
-        let table = self.segments[item.segment as usize].table;
-        self.shifted_at(table, item.row as usize, matrix)
+        let segment = &self.segments[item.segment as usize];
+        let at = self.shifted_at(segment.table, item.row as usize, matrix);
+        match segment.repeat == Vec2::ZERO {
+            true => at,
+            false => Mat4::from_translation(segment.repeat.extend(0.0)) * at,
+        }
     }
 
     #[inline]
@@ -1344,10 +1387,7 @@ impl<'a> DrawCtx<'a> {
         let sprite = self.columns.sprite.expect("a table has sprites");
         let (_, transforms, drawn, tints) = self.placing(seg_range.start);
         let sprites = table.column::<Sprite>(sprite).expect("it has sprites");
-        let flipbooks = self
-            .columns
-            .flipbook
-            .and_then(|id| table.column::<Flipbook>(id));
+        let flipbooks = Flipbooks::of(self.world, table, self.columns);
         let billboards = billboards_of(table, self.columns.billboard);
         let table_u32 = first_seg.table;
 
@@ -1360,7 +1400,7 @@ impl<'a> DrawCtx<'a> {
             }
             let mut sprite = sprites[row];
             if let Some(flipbooks) = flipbooks {
-                sprite.rect = animation::shown(&flipbooks[row], sprite.rect);
+                sprite.rect = flipbooks.shown(row, &sprite);
             }
             sprite.color *= self.tinted(tints, drawn, row);
             let at = if self.hidden_at(table_u32, row) {
@@ -1567,10 +1607,7 @@ impl<'a> DrawCtx<'a> {
         let columns = |index: u32| {
             let (table, transforms, drawn, tints) = self.placing(index);
             let sprites = table.column::<Sprite>(sprite).expect("it has sprites");
-            let flipbooks = self
-                .columns
-                .flipbook
-                .and_then(|id| table.column::<Flipbook>(id));
+            let flipbooks = Flipbooks::of(self.world, table, self.columns);
             let billboards = billboards_of(table, self.columns.billboard);
             (transforms, sprites, flipbooks, billboards, drawn, tints)
         };
@@ -1588,7 +1625,7 @@ impl<'a> DrawCtx<'a> {
             let mut sprite = sprites[row];
             // The flipbook's cell, which a tick would set. A stopped game has had none.
             if let Some(flipbooks) = flipbooks {
-                sprite.rect = animation::shown(&flipbooks[row], sprite.rect);
+                sprite.rect = flipbooks.shown(row, &sprite);
             }
             sprite.color *= self.tinted(tints, drawn, row);
             let at = self.turned(transforms, drawn, item, billboards);
@@ -1809,23 +1846,31 @@ impl<'a> DrawCtx<'a> {
         let columns = |index: u32| {
             let (table, transforms, drawn, tints) = self.placing(index);
             let texts = table.column::<Text>(text).expect("it has texts");
+            let effects = self.columns.text_effects;
             (
                 transforms,
                 texts,
+                effects.and_then(|id| table.column::<TextEffects>(id)),
                 billboards_of(table, self.columns.billboard),
                 drawn,
                 tints,
             )
         };
         for item in items {
-            let (transforms, texts, billboards, drawn, tints) =
+            let (transforms, texts, effects, billboards, drawn, tints) =
                 found(at_hand, item.segment, columns);
             let row = item.row as usize;
             let at = self.turned(transforms, drawn, item, billboards);
             let shown = &texts[row];
             let mut style = shown.style();
-            style.color *= self.tinted(tints, drawn, row);
-            let glyphs = fonts.lay_out(at, &shown.text, &style, item.id.get());
+            let tint = self.tinted(tints, drawn, row);
+            style.color *= tint;
+            let mut effects = effects.map(|effects| effects[row]).unwrap_or_default();
+            // A tint colors the letters, and fades all of the text.
+            effects.outline_color.w *= tint.w;
+            effects.shadow_color.w *= tint.w;
+            let (text, id) = (&shown.text, item.id.get());
+            let glyphs = fonts.lay_out_with(at, text, &style, id, text.len(), &effects);
             draws.extend_glyphs(shaders, glyphs);
         }
     }
@@ -1960,9 +2005,11 @@ struct Columns {
     sand: Option<ComponentId>,
     sprite: Option<ComponentId>,
     flipbook: Option<ComponentId>,
+    sheet_clip: Option<ComponentId>,
     belt: Option<ComponentId>,
     circle: Option<ComponentId>,
     text: Option<ComponentId>,
+    text_effects: Option<ComponentId>,
     mesh: Option<ComponentId>,
     emitter: Option<ComponentId>,
     parent: Option<ComponentId>,
@@ -1983,9 +2030,11 @@ impl Columns {
             sand: world.component::<Sand>(),
             sprite: world.component::<Sprite>(),
             flipbook: world.component::<Flipbook>(),
+            sheet_clip: world.component::<SheetClip>(),
             belt: world.component::<Belt>(),
             circle: world.component::<Circle>(),
             text: world.component::<Text>(),
+            text_effects: world.component::<TextEffects>(),
             mesh: world.component::<MeshDraw>(),
             emitter: world.component::<ParticleEmitter>(),
             parent: world.component::<Parent>(),
@@ -2098,6 +2147,30 @@ fn billboards_of(table: &Table, billboard: Option<ComponentId>) -> Option<&[Bill
     billboard.and_then(|id| table.column::<Billboard>(id))
 }
 
+/// A table's flipbooks, and the world's assets if its rows play them by a [`SheetClip`].
+#[derive(Clone, Copy)]
+struct Flipbooks<'a> {
+    books: &'a [Flipbook],
+    sheets: Option<&'a Assets>,
+}
+
+impl<'a> Flipbooks<'a> {
+    /// `table`'s, a table of `world`, if it has them.
+    fn of(world: &'a World, table: &'a Table, columns: Columns) -> Option<Self> {
+        let clips = columns.sheet_clip.is_some_and(|id| table.has(id));
+        Some(Self {
+            books: table.column::<Flipbook>(columns.flipbook?)?,
+            sheets: clips.then(|| world.assets()),
+        })
+    }
+
+    /// The part of its sheet row `row`'s flipbook shows on `sprite`.
+    #[inline]
+    fn shown(&self, row: usize, sprite: &Sprite) -> [Vec2; 2] {
+        animation::shown(&self.books[row], sprite, self.sheets)
+    }
+}
+
 /// Adds to `segments` the runs of consecutive `rows` of `table` at one `z`, of `kind`.
 fn cut(
     segments: &mut Vec<Segment>,
@@ -2117,6 +2190,7 @@ fn cut(
             start: rows.start as u32,
             end: rows.end as u32,
             by,
+            repeat: Vec2::ZERO,
         });
     };
     // The run so far, and its z.
@@ -2464,11 +2538,12 @@ fn radix_sort_segments(segments: &mut [Segment], buf: &mut Vec<Segment>) {
     }
 }
 
-/// Sorts `items` by `item.id.get()` using zero-allocation LSD radix sort.
+/// Sorts `items` by `item.id.get()`, those of one ID by their segments, using zero-allocation LSD
+/// radix sort. They come in their segments' order.
 fn radix_sort_items(items: &mut [Item], buf: &mut Vec<Item>) {
     let len = items.len();
     if len < RADIX_THRESHOLD {
-        items.sort_unstable_by_key(|item| item.id);
+        items.sort_unstable_by_key(|item| (item.id, item.segment));
         return;
     }
     let mut counts = [[0usize; 256]; 8];
@@ -2553,8 +2628,8 @@ fn sort(
         let kind = group[0].kind;
         let table_idx = group[0].table;
         let table = &tables[table_idx as usize];
-        let single_sorted_table =
-            table.is_id_sorted() && group.iter().all(|seg| seg.table == table_idx);
+        let whole = |seg: &Segment| seg.table == table_idx && seg.repeat == Vec2::ZERO;
+        let single_sorted_table = table.is_id_sorted() && group.iter().all(whole);
 
         if single_sorted_table && kind == Kind::Sprite {
             let count: u32 = group.iter().map(|seg| seg.end - seg.start).sum();
@@ -2603,7 +2678,7 @@ fn sort(
         if single_sorted_table {
             debug_assert!(items[start..].is_sorted_by_key(|item| item.id));
         } else {
-            // IDs are unique, so the order is the same however it's sorted.
+            // IDs are unique, except a row's repeats, which stay in their segments' order.
             radix_sort_items(&mut items[start..], item_buf);
         }
         let end = u32::try_from(items.len()).expect("fewer than 2^32 rows drawn");
@@ -2647,9 +2722,12 @@ mod tests {
     use std::path::Path;
 
     use gg_world::WorldInternal;
+    use gg_world::sheet::{Described, SheetCells};
 
     use gg_core::math::{Quat, Vec2, Vec3, Vec4};
-    use gg_renderer::{AlphaMode, Blend, CutBefore, Mesh, Meshes, Shader, Shaders, Textures};
+    use gg_renderer::{
+        AlphaMode, Blend, CutBefore, Mesh, Meshes, Mipmaps, Shader, Shaders, Textures,
+    };
 
     use super::*;
     use crate::testing::model_draw;
@@ -3371,7 +3449,13 @@ mod tests {
         let plain = world.spawn((at_x(2.0, 0.2), sprite));
         let pivot = world.spawn((at_x(3.0, 0.0), Tint(half)));
         let ringed = world.spawn((at_x(0.5, 0.3), circle, Tint(red)));
-        let label = world.spawn((at_x(-0.5, 0.4), text.clone()));
+        let effects = TextEffects {
+            outline: 0.05,
+            shadow: Vec2::new(0.0, -0.1),
+            shadow_color: Vec4::new(0.1, 0.2, 0.3, 1.0),
+            ..TextEffects::default()
+        };
+        let label = world.spawn((at_x(-0.5, 0.4), text.clone(), effects));
         for child in [ringed, label] {
             world.set_parent(child, Some(pivot)).expect("no cycle");
         }
@@ -3398,15 +3482,28 @@ mod tests {
         };
         let ring = (carried(at_x(0.5, 0.3)), both, id(ringed).get());
         want.extend_circles(&mut shaders, iter::once(ring));
+        // A text's tint fades its outline and shadow with it, and leaves them their own colors.
         let mut style = text.style();
         style.color *= half;
-        let glyphs = fonts.lay_out(
-            carried(at_x(-0.5, 0.4)),
-            &text.text,
-            &style,
-            id(label).get(),
+        let mut faded = effects;
+        faded.outline_color.w = 0.5;
+        faded.shadow_color.w = 0.5;
+        let set = |fonts: &mut Fonts| -> Vec<_> {
+            let (at, id) = (carried(at_x(-0.5, 0.4)), id(label).get());
+            let glyphs = fonts.lay_out_with(at, &text.text, &style, id, text.text.len(), &faded);
+            glyphs.collect()
+        };
+        assert!(
+            set(&mut fonts).is_empty(),
+            "drawn once its glyphs are baked"
         );
-        let glyphs: Vec<_> = glyphs.collect();
+        fonts.place(&mut textures);
+        let glyphs = set(&mut fonts);
+        assert_eq!(
+            glyphs.len(),
+            6,
+            "a glyph a letter, its outline's and its shadow's"
+        );
         want.extend_glyphs(&mut shaders, glyphs.into_iter());
         let mut draws = Draws::default();
         draw_world(
@@ -3425,8 +3522,69 @@ mod tests {
         assert_eq!(draws, want);
     }
 
+    /// A layer that fills the view draws a sheet's cell, and what it carries, again each repeat as
+    /// far as the view reaches. One that doesn't, or a view that isn't straight down, draws once.
+    #[test]
+    fn a_layer_that_fills_the_view_draws_each_repeat() {
+        let cell = [Vec2::new(1.0 / 66.0, 0.0), Vec2::new(65.0 / 66.0, 1.0)];
+        let strip = Sprite {
+            rect: cell,
+            ..Sprite::default()
+        };
+        let layer = |fill| Parallax {
+            scroll: Vec2::new(0.5, 1.0),
+            repeat: Vec2::new(8.0, 0.0),
+            fill,
+            ..Parallax::default()
+        };
+        // The game's view is at 20, so the layer draws a repeat on from 10: at 18.
+        let seen = [Vec2::new(10.0, -5.0), Vec2::new(30.0, 5.0)];
+        for (fill, view, drawn) in [
+            (true, Some(seen), &[18.0, 10.0, 26.0, 34.0][..]),
+            (false, Some(seen), &[18.0]),
+            (true, None, &[18.0]),
+        ] {
+            let mut world = World::default();
+            let far = world.spawn((at_x(0.0, 0.0), strip, layer(fill)));
+            let tree = world.spawn((at_x(1.0, 0.5), Sprite::default()));
+            world.set_parent(tree, Some(far)).expect("alive");
+            let mut want = Draws::default();
+            want.draw_scene();
+            for (entity, x, z, sprite) in
+                [(far, 0.0, 0.0, strip), (tree, 1.0, 0.5, Sprite::default())]
+            {
+                let id = world.id(entity).expect("alive");
+                for at in drawn {
+                    let at = at_x(at + x, z).matrix_from(DVec3::ZERO);
+                    sprite_of(&mut want, at, sprite, id);
+                }
+            }
+            let mut scratch = Scratch {
+                view,
+                ..Scratch::default()
+            };
+            let mut draws = Draws::default();
+            let past = Past::default();
+            draw_world(
+                &world,
+                &past,
+                &Placements::of(&world, &past, 1.0),
+                (1.0, DVec3::ZERO),
+                Some(DVec3::new(20.0, 0.0, 10.0)),
+                Quat::IDENTITY,
+                0,
+                &mut draws,
+                &mut Shaders::default(),
+                &mut Fonts::new(&mut Textures::default()),
+                &mut scratch,
+            );
+            assert_eq!(draws, want, "{fill} {view:?}");
+        }
+    }
+
     /// A sprite with a flipbook draws its cell before any tick has set its `rect`, flipped where
-    /// its `rect` is. The world keeps the `rect` it had.
+    /// its `rect` is, and inside its gutter where a sheet clip plays it. The world keeps the `rect`
+    /// it had.
     #[test]
     fn sprites_draw_their_flipbooks_cell_untouched_by_ticks() {
         let flipbook = Flipbook {
@@ -3443,21 +3601,40 @@ mod tests {
         let plain = world.spawn((at_x(1.0, 0.0), Sprite::default()));
         let played = world.spawn((at_x(2.0, 0.0), Sprite::default(), flipbook));
         let mirrored = world.spawn((at_x(3.0, 0.0), flipped, flipbook));
+        let sheet = Textures::default().add("sheet", [1, 1], &[0; 4], Mipmaps::None);
+        let sheet = sheet.expect("a texture");
+        let cells = [[16, 8], [2, 2]];
+        let cells = SheetCells::from_parts(cells, (1, 4), (None, 1.0), [0.0; 2], &[]);
+        let described = Described {
+            cells,
+            normal: None,
+            surface: None,
+        };
+        (world.assets_mut()).add_texture(sheet, "sheet.png".into(), "sheet".into());
+        world.assets_mut().set_sheet(sheet, Some(described));
+        let drawn = Sprite {
+            texture: Some(sheet),
+            ..Sprite::default()
+        };
+        let clipped = world.spawn((at_x(4.0, 0.0), drawn, flipbook, SheetClip::default()));
         let id = |entity: Entity| world.id(entity).expect("alive");
         let mut want = Draws::default();
         want.draw_scene();
         // Cell 5 is the second column of the second row.
         let cell = [Vec2::new(0.25, 0.5), Vec2::new(0.5, 1.0)];
         let mirror = [Vec2::new(0.5, 0.5), Vec2::new(0.25, 1.0)];
+        let inside = [Vec2::new(5.0 / 16.0, 0.625), Vec2::new(7.0 / 16.0, 0.875)];
         let mut drawn = [
-            (plain, 1.0, Sprite::default().rect),
-            (played, 2.0, cell),
-            (mirrored, 3.0, mirror),
+            (plain, 1.0, None, Sprite::default().rect),
+            (played, 2.0, None, cell),
+            (mirrored, 3.0, None, mirror),
+            (clipped, 4.0, Some(sheet), inside),
         ];
         // One z draws in ID order.
         drawn.sort_by_key(|&(entity, ..)| id(entity));
-        for (entity, x, rect) in drawn {
+        for (entity, x, texture, rect) in drawn {
             let sprite = Sprite {
+                texture,
                 rect,
                 ..Sprite::default()
             };
@@ -4640,6 +4817,7 @@ mod tests {
                         start: i as u32,
                         end: i as u32 + 1,
                         by: By::Roots,
+                        repeat: Vec2::ZERO,
                     }
                 })
                 .collect();
@@ -4698,6 +4876,7 @@ mod tests {
                 start: i as u32,
                 end: i as u32 + 1,
                 by: By::Roots,
+                repeat: Vec2::ZERO,
             })
             .collect();
         let mut items: Vec<Item> = (0..128)

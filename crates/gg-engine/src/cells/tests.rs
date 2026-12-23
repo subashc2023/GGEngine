@@ -1514,6 +1514,7 @@ fn shared_cell_assets_refcount_unload_and_reload_cleanly() {
             pivot: [0.0, -0.25],
             camera: [0.382_683_4, 0.0, 0.0, 0.923_879_5],
             glow: 0.0,
+            relief: None,
             repeats: None,
             crisp: false,
             clips: Vec::new(),

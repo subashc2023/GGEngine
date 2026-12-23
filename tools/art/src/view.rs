@@ -2,8 +2,9 @@
 //!
 //! A sheet's clips lie a row each. Below, its cells stand at the game's size on a dark, a light and
 //! the game's own background, then enlarged. A tile set is laid out as a level, and a backdrop's
-//! layer twice side by side, where seams show. What's found is about how art reads and moves, which
-//! a sheet's cells on a transparent ground hide.
+//! layer twice side by side, where seams show. Ground baked straight down is repeated 3 × 3 and lit
+//! from a low sun, by `ground.rs`. What's found is about how art reads and moves, which a sheet's
+//! cells on a transparent ground hide.
 //!
 //! Pixel art is a sheet that says it's `crisp`, or a PNG whose ID file says `exact`. Its frames are
 //! enlarged between rulers that count its pixels, and it's held to `rules.rs` too.
@@ -16,7 +17,9 @@ use gg_api::asset::Meta;
 use gg_api::{Failure, Sheet, SheetClip};
 use gg_diag::Code;
 
+use crate::canvas::{Canvas, DARK, GREY, LIGHT, Rect, WIDTH, shown};
 use crate::codes;
+use crate::ground::{self, Ground, Maps};
 use crate::pixel::{Picture, oklab};
 use crate::rules;
 
@@ -42,6 +45,8 @@ pub struct Viewing {
     /// The game's screen pixels a pixel of the art takes. If not given, 1, or 3 for pixel art.
     pub scale: Option<f32>,
     pub joins: Joins,
+    /// Whether the pictures are ground that repeats, though no sheet says so.
+    pub repeats: bool,
     /// Where the picture goes, a PNG.
     pub out: PathBuf,
     /// Sheets of a model standing, a cell each way it faces, shown first.
@@ -71,21 +76,18 @@ pub struct Viewed {
     pub size: [u32; 2],
     /// What each band of it shows, top to bottom: the pixel it starts at, and its words.
     pub bands: Vec<(u32, String)>,
+    /// What each ground in it measures.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub grounds: Vec<Ground>,
     pub findings: Vec<Finding>,
 }
 
-/// The view's width: what fits a screen, and an image an agent reads whole.
-const WIDTH: u32 = 1536;
 /// Clear pixels round what a band shows.
 const PAD: u32 = 12;
 /// The most rows of clips a sheet shows.
 const MOST_ROWS: usize = 24;
 /// The most frames a clip shows, but for pixel art's, which are each drawn by hand.
 const MOST_FRAMES: usize = 8;
-
-const GREY: [u8; 3] = [118, 116, 122];
-const DARK: [u8; 3] = [30, 28, 44];
-const LIGHT: [u8; 3] = [196, 214, 232];
 
 /// How far a shape's color must stand from what's behind it, in OKLab, to be seen at a glance.
 const SEEN: f32 = 0.13;
@@ -100,20 +102,21 @@ const STILL: f32 = 0.0004;
 const SEAM: f32 = 4.0;
 const SEEN_SEAM: f32 = 0.035;
 
-/// A rectangle of a picture, left, top, across and down.
-type Rect = [u32; 4];
-
 /// Art as it's viewed: a picture's pixels, its cells and what they are.
-struct Art {
-    name: String,
-    picture: Picture,
+pub(crate) struct Art {
+    pub name: String,
+    pub picture: Picture,
     /// Each model or clip: its name, its cells, and whether it loops. A clip has several.
-    rows: Vec<(String, Vec<Rect>, bool)>,
+    pub rows: Vec<(String, Vec<Rect>, bool)>,
     kind: Kind,
     /// Whether it's pixel art.
     crisp: bool,
     /// Its first model's cell facing each way, if it has no clips.
-    sides: Vec<Rect>,
+    pub sides: Vec<Rect>,
+    /// Pixel art's clips by name, in every direction it's drawn in, if that's several.
+    turned: Vec<(String, Vec<Rect>)>,
+    /// The pixels a metre of ground baked straight down is drawn at.
+    ground: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +147,7 @@ pub fn view(viewing: &Viewing) -> Result<Viewed, Failure> {
     let over = viewing.over.as_deref().map(Picture::read).transpose()?;
     let mut canvas = Canvas::default();
     let mut findings = Vec::new();
+    let mut grounds = Vec::new();
     for path in &viewing.round {
         let art = Art::read(path)?;
         let name = art.rows.first().map_or("", |(name, ..)| name);
@@ -154,6 +158,13 @@ pub fn view(viewing: &Viewing) -> Result<Viewed, Failure> {
         let art = Art::read(path)?;
         let usual = if art.crisp { 3.0 } else { 1.0 };
         let scale = viewing.scale.unwrap_or(usual);
+        if art.is_ground() || viewing.repeats {
+            grounds.extend(art.repeated(path, &mut canvas, &mut findings)?);
+            // What repeats alone is all shown.
+            if art.rows.len() < 16 {
+                continue;
+            }
+        }
         if art.crisp {
             art.ruled(&mut canvas);
             findings.extend(art.breaks());
@@ -185,6 +196,10 @@ pub fn view(viewing: &Viewing) -> Result<Viewed, Failure> {
     let mut first: Option<Art> = None;
     for (path, joins) in &viewing.sets {
         let art = Art::read(path)?;
+        if art.is_ground() && *joins == Joins::Whole {
+            grounds.extend(art.repeated(path, &mut canvas, &mut findings)?);
+            continue;
+        }
         // As much of the level as fits, no smaller than a player sees it.
         let across = art.rows.first().map_or(1, |(_, cells, _)| cells[0][2] * 16);
         let fit = (WIDTH as f32 / across.max(1) as f32).max(1.0);
@@ -194,19 +209,12 @@ pub fn view(viewing: &Viewing) -> Result<Viewed, Failure> {
         art.clips(&mut canvas);
         first.get_or_insert(art);
     }
-    let view = Picture {
-        size: [WIDTH, canvas.height],
-        pixels: canvas.pixels,
-    };
-    if let Some(folder) = viewing.out.parent() {
-        std::fs::create_dir_all(folder)
-            .map_err(|error| bad(format!("can't make {}: {error}", folder.display())))?;
-    }
-    view.write(&viewing.out)?;
+    let bands = std::mem::take(&mut canvas.bands);
     Ok(Viewed {
         view: viewing.out.clone(),
-        size: view.size,
-        bands: canvas.bands,
+        size: canvas.write(&viewing.out)?,
+        bands,
+        grounds,
         findings: grouped(findings),
     })
 }
@@ -214,12 +222,8 @@ pub fn view(viewing: &Viewing) -> Result<Viewed, Failure> {
 impl Art {
     /// The sheet or picture at `path`: a sheet's path without an extension, any of its files, or a
     /// PNG without a description.
-    fn read(path: &Path) -> Result<Self, Failure> {
-        let known = |extension: &str| path.extension().is_some_and(|its| its == extension);
-        let stem = match known("png") || known(Sheet::EXTENSION) {
-            true => path.with_extension(""),
-            false => path.to_path_buf(),
-        };
+    pub(crate) fn read(path: &Path) -> Result<Self, Failure> {
+        let stem = stem(path);
         let beside = |extension: &str| PathBuf::from(format!("{}.{extension}", stem.display()));
         let picture = Picture::read(&beside("png"))?;
         let name = stem.file_name().unwrap_or_default().to_string_lossy();
@@ -238,6 +242,8 @@ impl Art {
                 kind,
                 crisp: meta.is_some_and(|meta| meta.exact),
                 sides: vec![whole],
+                turned: Vec::new(),
+                ground: None,
             });
         }
         let sheet = Sheet::read(&described)?;
@@ -254,24 +260,31 @@ impl Art {
         }
         let [across, down] = sheet.cell;
         let cell = |[x, y]: [u32; 2]| [x, y, across, down];
+        let several = sheet.models.len() > 1;
+        let named = |clip: &SheetClip| match (several, clip.name.is_empty()) {
+            (true, false) => format!("{}/{}", clip.model, clip.name),
+            (_, true) => clip.model.clone(),
+            _ => clip.name.clone(),
+        };
+        let frames = |clip: &SheetClip, count: u32| {
+            let cells = (0..count).map(|at| cell(sheet.cell_at(clip.first + at)));
+            cells.collect::<Vec<Rect>>()
+        };
         let rows = if sheet.clips.is_empty() {
             (sheet.models.iter().enumerate())
                 .map(|(model, name)| (name.clone(), vec![cell(sheet.at(model, 0))], false))
                 .collect()
         } else {
-            let several = sheet.models.len() > 1;
-            let named = |clip: &SheetClip| match (several, clip.name.is_empty()) {
-                (true, false) => format!("{}/{}", clip.model, clip.name),
-                (_, true) => clip.model.clone(),
-                _ => clip.name.clone(),
-            };
             (sheet.clips.iter())
-                .map(|clip| {
-                    let frames = (0..clip.frames).map(|at| cell(sheet.cell_at(clip.first + at)));
-                    (named(clip), frames.collect(), clip.loops)
-                })
+                .map(|clip| (named(clip), frames(clip, clip.frames), clip.loops))
                 .collect()
         };
+        let turns = sheet
+            .clips
+            .iter()
+            .filter(|_| sheet.crisp && sheet.directions > 1);
+        let turned = turns.map(|clip| (named(clip), frames(clip, clip.frames * sheet.directions)));
+        let turned = turned.collect();
         let kind = match (sheet.repeats, sheet.tile) {
             (Some(_), _) => Kind::Backdrop,
             (None, Some(_)) => Kind::Tiles,
@@ -283,13 +296,23 @@ impl Art {
             rows,
             kind,
             crisp: sheet.crisp,
+            ground: ground::is_ground(&sheet).then_some(sheet.pixels_per_metre),
             sides: match sheet.clips.is_empty() {
                 true => (0..sheet.directions)
                     .map(|k| cell(sheet.at(0, k)))
                     .collect(),
                 false => Vec::new(),
             },
+            turned,
         })
+    }
+
+    /// Whether it's ground to look at piece by piece: one that repeats alone, a joining set, or a
+    /// scene's textures. Small floors lie side by side in any order instead.
+    fn is_ground(&self) -> bool {
+        let alone = self.rows.len() == 1 || self.rows.len() >= 16;
+        self.ground
+            .is_some_and(|fine| alone || fine >= ground::CLOSE)
     }
 
     fn about(&self, row: &str) -> String {
@@ -321,10 +344,17 @@ impl Art {
             self.cells(canvas, words, &cells, scale);
             return;
         }
-        for (name, cells, loops) in self.rows.iter().take(MOST_ROWS) {
+        let (stills, moving): (Vec<_>, Vec<_>) =
+            self.rows.iter().partition(|(_, cells, _)| cells.len() == 1);
+        for (name, cells, loops) in moving.into_iter().take(MOST_ROWS) {
             let plays = if *loops { "loops" } else { "plays once" };
             let count = cells.len();
             let mut words = format!("{}, {count} frames, {plays}", self.about(name));
+            if let Some((_, turned)) = self.turned.iter().find(|(turned, _)| turned == name) {
+                let words = format!("{words}, in {} directions", turned.len() / count);
+                self.cells(canvas, words, turned, scale);
+                continue;
+            }
             if self.crisp || count <= MOST_FRAMES {
                 self.cells(canvas, words, cells, scale);
                 continue;
@@ -337,6 +367,12 @@ impl Art {
                 .collect();
             words = format!("{words}, {MOST_FRAMES} of them shown");
             self.cells(canvas, words, &shown, scale);
+        }
+        if !stills.is_empty() {
+            let cells: Vec<Rect> = stills.iter().map(|(_, cells, _)| cells[0]).collect();
+            let names: Vec<&str> = stills.iter().map(|(name, ..)| name.as_str()).collect();
+            let words = format!("{}, stills, {size}: {}", self.name, names.join(", "));
+            self.cells(canvas, words, &cells, scale);
         }
     }
 
@@ -587,6 +623,48 @@ impl Art {
         }
     }
 
+    /// Its pieces that repeat, 3 × 3 and under a low sun, and what they measure: a joining set's
+    /// whole piece, or each of the first few. `path` is what it was read from.
+    fn repeated(
+        &self,
+        path: &Path,
+        canvas: &mut Canvas,
+        findings: &mut Vec<Finding>,
+    ) -> Result<Vec<Ground>, Failure> {
+        const MOST: usize = 4;
+        let maps = Maps::beside(&stem(path), self.picture.size)?;
+        let rows = match self.rows.len() {
+            16.. => &self.rows[15..16],
+            count => &self.rows[..count.min(MOST)],
+        };
+        let mut grounds = Vec::new();
+        for (name, cells, _) in rows {
+            let about = match self.rows.len() {
+                1 => self.name.clone(),
+                _ => self.about(name),
+            };
+            let cell = cells[0];
+            // Pixel art and small tiles are held to their own rules.
+            let close = self.ground.or(self.crisp.then_some(0.0));
+            let of = (&self.picture, cell);
+            grounds.push(ground::show(&about, of, &maps, close, canvas, findings));
+            for (down, way) in [
+                (false, "right side doesn't meet its left"),
+                (true, "bottom doesn't meet its top"),
+            ] {
+                let (gap, usual) = (self.edge(cell, cell, down), self.within(cell, down));
+                if gap > SEEN_SEAM / 2.0 && gap > usual * SEAM {
+                    let message = format!(
+                        "its {way}, {gap:.2} apart in OKLab where its neighbors are {usual:.3}: it \
+                         shows a seam as it repeats"
+                    );
+                    findings.push(found(codes::VIEW_SEAM, about.clone(), message));
+                }
+            }
+        }
+        Ok(grounds)
+    }
+
     /// A backdrop's layer twice, side by side, shrunk to fit.
     fn repeats(&self, canvas: &mut Canvas, over: Option<&Picture>) {
         let cell = self.rows[0].1[0];
@@ -700,7 +778,9 @@ impl Art {
                 .map(|lab| (lab[0] - middle[0]) * (lab[0] - middle[0]))
                 .sum::<f32>()
                 / count;
-            if varies.sqrt() < SHADED {
+            // Pixel art in one color is read by its shape and holes.
+            let one = self.crisp && opaque.iter().all(|lab| *lab == opaque[0]);
+            if varies.sqrt() < SHADED && !one {
                 let message =
                     "its lightness barely varies, so it reads as a flat cutout: light it \
                                with the look's studio, or paint it in more tones"
@@ -814,6 +894,15 @@ impl Art {
     }
 }
 
+/// The path without its extension of the sheet or picture at `path`, which may be without one.
+fn stem(path: &Path) -> PathBuf {
+    let known = |extension: &str| path.extension().is_some_and(|its| its == extension);
+    match known("png") || known(Sheet::EXTENSION) {
+        true => path.with_extension(""),
+        false => path.to_path_buf(),
+    }
+}
+
 /// A dual piece's `cell` as a tile map draws it: ground that hardly rises as its square alone, and a
 /// cliff whole.
 fn flat(cell: Rect) -> Rect {
@@ -861,20 +950,11 @@ fn grouped(findings: Vec<Finding>) -> Vec<Finding> {
     groups
 }
 
-/// `pixel` over `ground`, opaque.
-fn shown([r, g, b, a]: [u8; 4], ground: [u8; 3]) -> [u8; 3] {
-    let mix = |top: u8, under: u8| {
-        let (top, under, a) = (u32::from(top), u32::from(under), u32::from(a));
-        ((top * a + under * (255 - a) + 127) / 255) as u8
-    };
-    [mix(r, ground[0]), mix(g, ground[1]), mix(b, ground[2])]
-}
-
-fn apart(a: [u8; 3], b: [u8; 3]) -> f32 {
+pub(crate) fn apart(a: [u8; 3], b: [u8; 3]) -> f32 {
     distance(oklab(a), oklab(b))
 }
 
-fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let square: f32 = a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum();
     square.sqrt()
 }
@@ -891,124 +971,6 @@ fn mean(picture: &Picture) -> [f32; 3] {
         count += 1.0;
     }
     sum.map(|sum| sum / f32::max(count, 1.0))
-}
-
-/// The view as it grows, band by band, RGBA8 rows [`WIDTH`] across.
-#[derive(Default)]
-struct Canvas {
-    height: u32,
-    pixels: Vec<u8>,
-    bands: Vec<(u32, String)>,
-}
-
-impl Canvas {
-    /// Adds a band `tall` pixels high of `color`, showing `words`, and returns its top.
-    fn band(&mut self, words: String, tall: u32, color: [u8; 3]) -> u32 {
-        let top = self.height;
-        self.bands.push((top, words));
-        // A line between bands.
-        self.height += tall + 2;
-        let pixels = (self.height * WIDTH) as usize * 4;
-        self.pixels.resize(pixels, 255);
-        self.fill([0, top, WIDTH, tall], color);
-        self.fill([0, top + tall, WIDTH, 2], [0; 3]);
-        top
-    }
-
-    fn fill(&mut self, [left, top, wide, tall]: Rect, color: [u8; 3]) {
-        for y in top..(top + tall).min(self.height) {
-            for x in left..(left + wide).min(WIDTH) {
-                self.put(x, y, color);
-            }
-        }
-    }
-
-    fn put(&mut self, x: u32, y: u32, color: [u8; 3]) {
-        let at = (y * WIDTH + x) as usize * 4;
-        self.pixels[at..at + 3].copy_from_slice(&color);
-    }
-
-    /// Writes `number` with its top left at `at`, 10 pixels high.
-    fn number(&mut self, number: u32, [left, top]: [u32; 2]) {
-        /// Each digit's rows, 3 bits each, the top row's first.
-        const DIGITS: [u16; 10] = [
-            0b111_101_101_101_111,
-            0b010_110_010_010_111,
-            0b111_001_111_100_111,
-            0b111_001_111_001_111,
-            0b101_101_111_001_001,
-            0b111_100_111_001_111,
-            0b111_100_111_101_111,
-            0b111_001_001_010_010,
-            0b111_101_111_101_111,
-            0b111_101_111_001_111,
-        ];
-        for (at, digit) in (0u32..).zip(number.to_string().bytes()) {
-            let rows = DIGITS[usize::from(digit - b'0')];
-            for bit in (0..15u32).filter(|bit| rows >> (14 - bit) & 1 == 1) {
-                let [x, y] = [left + at * 8 + bit % 3 * 2, top + bit / 3 * 2];
-                self.fill([x, y, 2, 2], LIGHT);
-            }
-        }
-    }
-
-    /// Fills `rect` with the middle of `picture`, from its bottom up.
-    fn behind(&mut self, picture: &Picture, [left, top, wide, tall]: Rect) {
-        let [across, down] = picture.size;
-        for y in 0..tall.min(down) {
-            for x in 0..wide.min(across) {
-                let from_x = (across - wide.min(across)) / 2 + x;
-                let from_y = down - 1 - y;
-                let at = ((from_y * across + from_x) * 4) as usize;
-                let pixel = &picture.pixels[at..at + 4];
-                let pixel = [pixel[0], pixel[1], pixel[2], pixel[3]];
-                self.put(left + x, top + tall - 1 - y, shown(pixel, GREY));
-            }
-        }
-    }
-
-    /// Draws `rect` of `picture` with its top left at `at`, `scale` times its size: enlarged by
-    /// whole pixels, shrunk by averaging, as a filtered sprite is.
-    fn draw(&mut self, picture: &Picture, rect: Rect, [left, top]: [u32; 2], scale: f32) {
-        let [from_x, from_y, wide, tall] = rect;
-        let sized = |side: u32| (side as f32 * scale).ceil() as u32;
-        for y in 0..sized(tall) {
-            for x in 0..sized(wide) {
-                let (to_x, to_y) = (left + x, top + y);
-                if to_x >= WIDTH || to_y >= self.height {
-                    continue;
-                }
-                let span = |at: u32, most: u32| {
-                    let from = ((at as f32 / scale) as u32).min(most - 1);
-                    let to = (((at + 1) as f32 / scale).ceil() as u32).clamp(from + 1, most);
-                    match scale < 1.0 {
-                        true => from..to,
-                        false => from..from + 1,
-                    }
-                };
-                let (mut sum, mut cover, mut count) = ([0u32; 3], 0u32, 0u32);
-                for sy in span(y, tall) {
-                    for sx in span(x, wide) {
-                        let at = (((from_y + sy) * picture.size[0] + from_x + sx) * 4) as usize;
-                        let pixel = &picture.pixels[at..at + 4];
-                        let alpha = u32::from(pixel[3]);
-                        for (sum, &channel) in sum.iter_mut().zip(pixel) {
-                            *sum += u32::from(channel) * alpha;
-                        }
-                        cover += alpha;
-                        count += 1;
-                    }
-                }
-                if cover == 0 {
-                    continue;
-                }
-                let [r, g, b] = sum.map(|sum| (sum / cover) as u8);
-                let at = (to_y * WIDTH + to_x) as usize * 4;
-                let under = [self.pixels[at], self.pixels[at + 1], self.pixels[at + 2]];
-                self.put(to_x, to_y, shown([r, g, b, (cover / count) as u8], under));
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1056,6 +1018,7 @@ mod tests {
             pivot: [0.0, 0.0],
             camera: [0.0, 0.0, 0.0, 1.0],
             glow: 0.0,
+            relief: None,
             repeats: None,
             crisp: false,
             clips: Vec::new(),
@@ -1097,6 +1060,43 @@ mod tests {
         let grey = write("ground", [64, 64], |_, _| [150, 150, 150, 255], None);
         let over = Some(grey.with_extension("png"));
         assert_eq!(codes_of(good, over), ["view.faint"]);
+    }
+
+    /// Pixel art in one color is read by its shape, and stills beside a clip share a band.
+    #[test]
+    fn one_color_is_no_cutout_in_pixel_art() {
+        let clip = |name: &str, first: u32, frames: u32| SheetClip {
+            speed: 0.0,
+            model: "m0".into(),
+            name: name.into(),
+            first,
+            frames,
+            rate: 4.0,
+            loops: frames > 1,
+        };
+        let described = Sheet {
+            crisp: true,
+            clips: vec![clip("hop", 0, 2), clip("key", 2, 1), clip("ring", 3, 1)],
+            ..sheet([64, 16], [16, 16], 1)
+        };
+        let block = |x: u32, y: u32| {
+            let inside = (4..12).contains(&(x % 16)) && (4 + x / 32..12).contains(&y);
+            [255, 255, 255, if inside { 255 } else { 0 }]
+        };
+        let path = write("one_color", [64, 16], block, Some(described));
+        let viewed = view(&Viewing {
+            out: path.with_extension("view.png"),
+            pictures: vec![path],
+            ..Viewing::default()
+        });
+        let viewed = viewed.expect("viewed");
+        let codes: Vec<_> = viewed.findings.iter().map(|found| found.code).collect();
+        assert_eq!(codes, ["view.still"]);
+        let stills = viewed
+            .bands
+            .iter()
+            .filter(|(_, words)| words.contains("key, ring"));
+        assert!(stills.count() >= 1, "{:?}", viewed.bands);
     }
 
     /// A square that steps evenly loops well; one that leaps back is told, and one that stays.
@@ -1155,6 +1155,37 @@ mod tests {
         let ramp = |x: u32, _| [64 + x as u8, 80, 90, 255];
         let seam = write("ramp", [128, 16], ramp, Some(described()));
         assert_eq!(codes_of(seam, None), ["view.seam"]);
+    }
+
+    /// Ground baked straight down shows once, 3 × 3, measured, and is told its seam. One as fine as a
+    /// scene's texture is held to a photograph's contrast, and a small tile isn't.
+    #[test]
+    fn ground_from_above_is_shown_as_it_repeats() {
+        let ground = |name: &str, fine: f32| {
+            let described = Sheet {
+                tile: Some(1.0),
+                pixels_per_metre: fine,
+                ..sheet([64, 64], [64, 64], 1)
+            };
+            let path = write(
+                name,
+                [64, 64],
+                |x, _| [64 + x as u8 * 2, 90, 80, 255],
+                Some(described),
+            );
+            let viewed = view(&Viewing {
+                out: path.with_extension("view.png"),
+                pictures: vec![path],
+                ..Viewing::default()
+            });
+            viewed.expect("viewed")
+        };
+        let (small, fine) = (ground("small_floor", 64.0), ground("fine_floor", 512.0));
+        assert_eq!((small.bands.len(), small.grounds.len()), (1, 1));
+        assert_eq!(small.findings.len(), 1, "{:?}", small.findings);
+        let codes: Vec<&str> = fine.findings.iter().map(|found| found.code).collect();
+        assert_eq!(codes, ["view.plain", "view.repeat", "view.seam"]);
+        assert_eq!(small.findings[0].code, "view.seam");
     }
 
     /// Dual pieces cut from one ground meet; one piece of another color shows seams.

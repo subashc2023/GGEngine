@@ -75,7 +75,7 @@ pub(crate) fn api(asked: &Asked) -> Result<Answer, Failure> {
 }
 
 /// The directory of the engine that the workspace at `dir` builds against, or is.
-fn engine(dir: Option<&Path>) -> Result<PathBuf, Failure> {
+pub(crate) fn engine(dir: Option<&Path>) -> Result<PathBuf, Failure> {
     let metadata = build::metadata(true, dir)?;
     (metadata["packages"].as_array().into_iter().flatten())
         .find(|package| package["name"] == "gg-engine")

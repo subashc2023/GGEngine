@@ -21,7 +21,7 @@ pub(super) const EM: f64 = 48.0;
 /// They run from `-RANGE / 2` outside a glyph's edge to `RANGE / 2` inside, held as 0 to 1. Cells
 /// reach as far past the outline, so the field fades out before the edge. Text down to an em of
 /// `EM / RANGE` pixels keeps a pixel to smooth edges over.
-pub(super) const RANGE: f64 = 8.0;
+pub(super) const RANGE: f64 = 12.0;
 
 /// Texels between cells, holding the farthest outside a glyph.
 ///

@@ -890,6 +890,7 @@ mod tests {
             pivot: [0.0, 0.0],
             camera: [0.0, 0.0, 0.0, 1.0],
             glow: 0.0,
+            relief: None,
             repeats: None,
             crisp: false,
             clips: Vec::new(),
@@ -987,6 +988,7 @@ mod tests {
         let place = crate::recipe::Place {
             assets: dir.clone(),
             project: dir.clone(),
+            engine: None,
         };
         let icon = dir.join("icons/potion.png");
         let source = picture(

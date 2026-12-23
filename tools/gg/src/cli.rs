@@ -106,7 +106,8 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-pub(crate) const VALUED: [&str; 74] = [
+pub(crate) const VALUED: [&str; 81] = [
+    "--words",
     "--revision",
     "--recipe",
     "--loaded",
@@ -181,7 +182,16 @@ pub(crate) const VALUED: [&str; 74] = [
     "--colors",
     "--outline",
     "--normals",
+    "--to",
+    "--like",
+    "--among",
+    "--seed",
+    "--key",
+    "--answers",
 ];
+
+/// The flags of [`VALUED`] that take every argument up to the next flag, one at least.
+const LISTS: [&str; 3] = ["--to", "--like", "--among"];
 
 /// The arguments after a command's name. What follows `--` is for the game.
 #[derive(Default)]
@@ -194,7 +204,7 @@ pub(crate) struct Parsed {
 impl Parsed {
     pub(crate) fn new(args: &[String]) -> Result<Self, Failure> {
         let mut parsed = Self::default();
-        let mut args = args.iter();
+        let mut args = args.iter().peekable();
         while let Some(arg) = args.next() {
             if arg == "--" {
                 parsed.rest = args.cloned().collect();
@@ -219,7 +229,11 @@ impl Parsed {
                 (false, Some(_)) => return Err(bad(format!("`{name}` takes no value"))),
                 (false, None) => None,
             };
-            parsed.flags.push((name, value));
+            let lists = LISTS.contains(&name.as_str());
+            parsed.flags.push((name.clone(), value));
+            while let Some(more) = args.next_if(|arg| lists && !arg.starts_with("--")) {
+                parsed.flags.push((name.clone(), Some(more.clone())));
+            }
         }
         Ok(parsed)
     }
@@ -232,7 +246,7 @@ impl Parsed {
         self.take(name).flatten()
     }
 
-    fn values(&mut self, name: &str) -> Vec<String> {
+    pub(crate) fn values(&mut self, name: &str) -> Vec<String> {
         std::iter::from_fn(|| self.take(name)).flatten().collect()
     }
 

@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use gg_core::math::{DVec2, Vec3};
 use gg_msdf::Curve;
 use skrifa::instance::{LocationRef, Size};
-use skrifa::outline::DrawSettings;
+use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 use super::bake::{Cell, Pen, RANGE, outline};
@@ -451,6 +451,35 @@ fn text_lays_out_in_aligned_lines_kerned() {
     };
     let centered = drawn(&mut fonts, "B", [Align::Center, Align::Start])[0];
     assert!((b.x - centered.x).abs() < 1e-5, "{b} {centered}");
+}
+
+/// Among capitals and digits, marks that a font draws level with its small letters go to the middle of
+/// the capitals, and so does an arrow that a button has by itself.
+#[test]
+fn marks_are_level_with_capitals() {
+    let mut textures = Textures::default();
+    let mut fonts = Fonts::new(&mut textures);
+    let font = fonts.push(Some(inter()));
+    let style = TextStyle {
+        align: [Align::Start; 2],
+        ..style_of(Some(font))
+    };
+    let mut heights = |text: &str| -> Vec<f32> {
+        let drawn = middles(&fonts.baked(&mut textures, text, &style));
+        drawn.iter().map(|at| at.y / style.size).collect()
+    };
+    let close = |a: f32, b: f32| (a - b).abs() < 0.02;
+    for mark in ["‹", "›", ":", "-", "+", "←", "("] {
+        let [capital, beside] = heights(&format!("H{mark}"))[..] else {
+            panic!("two glyphs, an H and {mark}")
+        };
+        assert!(close(capital, beside), "H{mark}: {capital}, {beside}");
+        let alone = heights(mark)[0];
+        assert!(close(capital, alone), "{mark} alone: {capital}, {alone}");
+        // With a small letter in the text, it's as the font has it.
+        let low = heights(&format!("H{mark}x"))[1];
+        assert!(low < capital - 0.03, "H{mark}x: {capital}, {low}");
+    }
 }
 
 /// The line metrics of `font`'s face.
@@ -1095,4 +1124,97 @@ fn the_page_drawn_least_lately_empties_once_all_are_full() {
     );
     assert_eq!(pages.glyphs[glyphs[2] as usize].state, State::Unbaked);
     assert_eq!(pages.drawn(last).map(|(_, placed)| placed.page), Some(2));
+}
+
+const SMALL: &str = r####"(
+    ascent: 3, descent: 1, gap: 1, spacing: 1, space: 2,
+    glyphs: [(letters: "o/,", rows: ["### .#", "#.# #.", "### .."])],
+)"####;
+
+/// The outlines the engine reads are the pixels drawn, on lines as tall as the rows say.
+#[test]
+fn a_drawn_font_reads_as_its_pixels() {
+    let text = SMALL.replace("o/,", "o/");
+    let file = gg_type::read(&text).expect("a font").file();
+    let font = FontRef::new(&file).expect("it reads");
+    let place = LocationRef::default();
+    let metrics = font.metrics(Size::unscaled(), place);
+    assert_eq!(metrics.units_per_em, 5 * 64);
+    assert_eq!((metrics.ascent, metrics.descent), (4.0 * 64.0, -64.0));
+    let widths = font.glyph_metrics(Size::unscaled(), place);
+    for (letter, width, contours) in [('o', 4.0, 2), ('/', 3.0, 2), (' ', 3.0, 0)] {
+        let id = font.charmap().map(letter).expect("a glyph");
+        assert_eq!(widths.advance_width(id), Some(width * 64.0), "{letter:?}");
+        let mut pen = Pen::default();
+        let settings = DrawSettings::unhinted(Size::unscaled(), place);
+        let outline = font.outline_glyphs().get(id).expect("an outline");
+        outline.draw(settings, &mut pen).expect("it draws");
+        pen.close();
+        assert_eq!(pen.contours.len(), contours, "{letter:?}");
+        assert!(pen.contours.iter().all(|contour| contour.len() == 4));
+        // The areas its contours wind round add up to its pixels, a hole's taken away.
+        let area: f64 = (pen.contours.iter().flatten())
+            .map(|curve| curve.points())
+            .map(|points| points[0].perp_dot(points[1]) / 2.0)
+            .sum();
+        let pixels = text.matches('#').count() as f64;
+        let pixels = if letter == 'o' { pixels - 2.0 } else { 2.0 };
+        let pixels = if letter == ' ' { 0.0 } else { pixels };
+        assert_eq!(-area, pixels * 4096.0, "{letter:?}");
+        assert!(bake::glyph(&file, id.to_u32(), 320.0).is_ok());
+    }
+    assert!(Face::new("small", file.into()).is_ok());
+}
+
+/// A `.font` file loads as the font it draws, and a package holds that font.
+#[test]
+fn a_drawn_font_loads_and_packs() {
+    let path = std::env::temp_dir().join(format!("gg-drawn-{}.font", std::process::id()));
+    std::fs::write(&path, SMALL.replace("o/,", "o/")).expect("written");
+    assert!(face::read("small", &path).is_ok());
+    let packed = face::cook("small", &path).expect("it packs");
+    assert!(FontRef::new(&packed).is_ok());
+    std::fs::write(&path, "(").expect("written");
+    let error = face::read("small", &path).err().expect("refused");
+    assert_eq!(error.code(), crate::codes::ASSET_BAD_FONT);
+    std::fs::remove_file(&path).expect("removed");
+}
+
+/// The engine's own fonts bake each of their letters, and text set in one is kerned: an A and a V
+/// stand nearer than each alone would have them.
+#[test]
+fn the_engines_drawn_fonts_bake_and_kern() {
+    for (name, text) in gg_type::OWN {
+        let font = gg_type::read(text).expect(name);
+        let file = font.file();
+        let read = FontRef::new(&file).expect(name);
+        for &letter in font.letters.keys() {
+            let id = read.charmap().map(letter).expect("a glyph");
+            let outline = bake::glyph(&file, id.to_u32(), f64::from(font.units)).expect(name);
+            assert_eq!(
+                outline.is_none(),
+                letter.is_whitespace(),
+                "{name} {letter:?}"
+            );
+            let cell = outline.map(|outline| bake::cell(&outline));
+            assert!(cell.is_none_or(|cell| cell.is_ok()), "{name} {letter:?}");
+        }
+        let mut fonts = Fonts::new(&mut Textures::default());
+        let face = Face::new(name, file.into()).expect(name);
+        assert_eq!(face.weight, font.weight as f32, "{name}");
+        let font = fonts.push(Some(face));
+        let style = TextStyle {
+            font: Some(font),
+            size: 1.0,
+            color: Vec4::ONE,
+            align: [Align::Start; 2],
+        };
+        let mut wide = |text: &str| fonts.measure(text, &style).x;
+        let apart = wide("A") + wide("V") - wide("AV");
+        assert_eq!(
+            apart > 0.02,
+            !name.ends_with("pixel") && !name.ends_with("arcade"),
+            "{name}"
+        );
+    }
 }

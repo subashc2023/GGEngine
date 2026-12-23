@@ -244,11 +244,14 @@ impl Sprite {
     /// Its parameters, its colors times a light that blends smoothly between `corners`' values:
     /// linear RGB at its bottom left, bottom right, top right and top left, each 0 to 1.
     ///
-    /// An unlit sprite carries each corner's light in its unused maps' places, each channel's
-    /// square root in 5 or 6 bits, so dark light keeps its steps small. A lit sprite has no room:
-    /// its color takes the corners' mean.
+    /// A sprite without maps carries each corner's light in their places, each channel's square
+    /// root in 5 or 6 bits, so dark light keeps its steps small. A lit sprite with maps has no
+    /// room: its color takes the corners' mean.
     pub(crate) fn params_in(&self, corners: [Vec3; 4]) -> Params {
-        if self.lit {
+        let mapped = self.normal_map.is_some() || self.surface_map.is_some();
+        // The same light at every corner needs no blend, and the color holds it exactly.
+        let even = corners.iter().all(|light| *light == corners[0]);
+        if self.lit && (mapped || even) {
             let mean = corners.iter().sum::<Vec3>() / 4.0;
             let color = self.color * mean.clamp(Vec3::ZERO, Vec3::ONE).extend(1.0);
             return Sprite { color, ..*self }.params();
@@ -266,7 +269,7 @@ impl Sprite {
             surface_map: Texture {
                 index: packed[2] | packed[3] << 16,
             },
-            flags: CORNER_LIGHT | self.params().flags & !(LIT | NORMAL_MAPPED | SURFACE_MAPPED),
+            flags: CORNER_LIGHT | self.params().flags & !(NORMAL_MAPPED | SURFACE_MAPPED),
             ..self.params()
         }
     }
@@ -383,7 +386,8 @@ const LIT: u32 = 1;
 const NORMAL_MAPPED: u32 = 2;
 /// `Params::flags`: a lit sprite samples its surface map.
 const SURFACE_MAPPED: u32 = 4;
-/// `Params::flags`: an unlit sprite's maps hold its corners' light ([`Sprite::params_in`]).
+/// `Params::flags`: the places of the maps it hasn't hold its corners' light
+/// ([`Sprite::params_in`]).
 const CORNER_LIGHT: u32 = 8;
 /// `Params::flags`: the sprite is cut out below its cutoff, in the flags' high 16 bits.
 const CUT_OUT: u32 = 16;
@@ -480,6 +484,31 @@ mod tests {
         size: [2560, 1664],
         cell: [128, 128],
     };
+
+    /// A lit tile without maps blends its corners' light, as an unlit one does. With a map, it
+    /// takes their mean.
+    #[test]
+    fn a_lit_sprite_without_maps_carries_its_corners_light() {
+        let corners = [Vec3::ZERO, Vec3::ONE, Vec3::ONE, Vec3::ZERO];
+        let lit = Sprite {
+            lit: true,
+            ..Sprite::default()
+        };
+        let params = lit.params_in(corners);
+        assert_eq!(params.flags, LIT | CORNER_LIGHT);
+        assert_eq!(params.normal_map.index, 0xffff_0000);
+        assert_eq!(params.surface_map.index, 0x0000_ffff);
+        assert_eq!(params.color, lit.color.to_array());
+        let mapped = Sprite {
+            normal_map: Some(Texture::WHITE),
+            ..lit
+        };
+        let params = mapped.params_in(corners);
+        assert_eq!(params.flags, LIT | NORMAL_MAPPED);
+        assert_eq!(params.color[..3], [0.5; 3]);
+        let even = lit.params_in([Vec3::splat(0.3); 4]);
+        assert_eq!((even.flags, &even.color[..3]), (LIT, &[0.3_f32; 3][..]));
+    }
 
     #[test]
     fn a_sheets_cells_are_its_pixels_over_its_size_from_its_top_left() {

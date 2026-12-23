@@ -78,11 +78,17 @@ local function posed(m, t, how)
     return pose
 end
 
+-- What follows, in seconds: its top wobbles after the rest of it.
+local TRAILS = { body = 0, top = 0.03, arm = 0.03, tail = 0.05 }
+
 local function clips(m)
     local set, h = m.set, m.h
-    local slow = math.clamp(math.sqrt(h / 0.6), 0.55, 2)
+    local slow = math.clamp(math.sqrt(h / 0.6), 0.8, 2)
     local at = function(t, how) return posed(m, t, how) end
-    local once = function(seconds, poses) return { seconds = seconds * slow, loops = false, poses = poses } end
+    -- What's done once. Its poses' times are seconds, of a body 0.6 m tall.
+    local once = function(seconds, poses, grounded)
+        return { seconds = seconds * slow, loops = false, poses = kit.trailing(seconds, poses, false, TRAILS), grounded = grounded }
+    end
     local floats = set.floats > 0
     local all = {}
     all.idle = function()
@@ -93,11 +99,23 @@ local function clips(m)
         end
         return { seconds = 1.3 * slow, poses = { at(0, { tall = 1 }), at(0.3, { tall = 0.92, top = 0.97 }), at(0.62, { tall = 1.05, top = 1.03 }) } }
     end
-    -- A hop: down, off the ground and stretched, then down again.
+    -- A hop: down, off the ground and stretched, then down again. On the ground it stays where it landed, as
+    -- its feet would, from `lands` of the cycle to `leaves`, and it catches up in the air.
     local hop = function(speed, high, seconds)
+        local lands, leaves = -0.16, 0.22
+        local middle, reach = (lands + leaves) / 2, speed * seconds / h
+        local back = function(t)
+            if t > leaves and t < 1 + lands then return reach * (leaves - middle) * cos(180 * (t - leaves) / (1 + lands - leaves)) end
+            return reach * ((if t > 0.5 then t - 1 else t) - middle)
+        end
+        local held = function(t, how)
+            how.back = back(t)
+            return at(t, how)
+        end
         return { seconds = seconds, speed = speed, poses = {
-            at(0, { tall = 0.7, top = 0.92, back = 0.02 }), at(0.16, { tall = 0.78, lean = 9, nod = -5 }), at(0.3, { tall = 1.24, top = 1.1, up = high * 0.35, lean = 13, nod = -6 }),
-            at(0.5, { tall = 1.08, up = high, lean = 2 }), at(0.7, { tall = 1.14, top = 0.95, up = high * 0.38, lean = -7, nod = 5 }), at(0.82, { tall = 0.94, lean = -3 }), at(0.9, { tall = 0.72, top = 0.9 }),
+            held(0, { tall = 0.64, top = 0.9 }), held(0.09, { tall = 0.66, top = 0.92, lean = 5, nod = -3 }), held(0.17, { tall = 0.9, lean = 12, nod = -6 }), held(0.25, { tall = 1.3, top = 1.12, up = high * 0.16, lean = 15, nod = -6 }),
+            held(0.36, { tall = 1.2, top = 1.06, up = high * 0.72, lean = 9 }), held(0.5, { tall = 1.02, up = high, lean = 1 }), held(0.66, { tall = 1.12, top = 0.97, up = high * 0.7, lean = -6, nod = 4 }),
+            held(0.8, { tall = 1.24, top = 0.96, up = high * 0.1, lean = -9, nod = 5 }), held(0.86, { tall = 0.94, lean = -5 }), held(0.93, { tall = 0.68, top = 0.88, lean = -1 }),
         } }
     end
     all.walk = function()
@@ -110,32 +128,44 @@ local function clips(m)
         return hop(speed, 0.34, 0.62 * slow)
     end
     all.jump = function()
-        return once(0.4, { at(0, { tall = 0.62, top = 0.9 }), at(0.35, { tall = 1.38, top = 1.12, up = if floats then 0.2 else 0.06, arms = -40 }), at(1, { tall = 1.12, up = if floats then 0.2 else 0.04, arms = -20 }) })
+        local up = if floats then 0.2 else 0.05
+        return once(0.42, {
+            at(0, { tall = 0.66, top = 0.92 }), at(0.08, { tall = 0.56, top = 0.88, arms = 10 }), at(0.17, { tall = 1.42, top = 1.14, up = up, arms = -44 }), at(0.28, { tall = 1.26, top = 1.08, up = up, arms = -34 }), at(0.42, { tall = 1.12, up = up, arms = -20 }),
+        })
     end
     all.fall = function()
         return { seconds = 0.4 * slow, poses = { at(0, { tall = 1.14, top = 1.05, arms = 40 }), at(0.5, { tall = 1.2, top = 1.09, arms = 60 }) } }
     end
     all.land = function()
-        return once(0.45, { at(0, { tall = 1.1 }), at(0.2, { tall = 0.55, top = 0.85 }), at(0.48, { tall = 1.16, top = 1.05 }), at(0.72, { tall = 0.94 }), at(1, {}) })
+        return once(0.52, {
+            at(0, { tall = 1.18, top = 1.05 }), at(0.07, { tall = 0.6, top = 0.88 }), at(0.14, { tall = 0.5, top = 0.82 }), at(0.21, { tall = 0.58, top = 0.86 }), at(0.32, { tall = 1.2, top = 1.08 }), at(0.42, { tall = 0.92, top = 0.97 }), at(0.52, {}),
+        })
     end
+    -- Down like a spring, where it waits, then at them, flat against what it hits, and a hop back.
     all.attack = function()
-        return once(0.55, {
-            at(0, {}), at(0.32, { tall = 0.68, back = 0.14, lean = -14, nod = -8, arms = -50 }), at(0.48, { tall = 1.32, top = 1.12, back = -0.42, up = 0.16, lean = 26, nod = 8, arms = 60 }),
-            at(0.6, { tall = 0.8, top = 0.92, back = -0.44, lean = 10, arms = 50 }), at(0.78, { tall = 1.08, back = -0.18, up = 0.08, lean = -5 }), at(1, {}),
+        local coil = function(t, far) return at(t, { tall = 0.7 - 0.1 * far, top = 0.95 - 0.05 * far, back = 0.14 + 0.05 * far, lean = -5 - 2 * far, nod = -12 - 7 * far, arms = -44 - 16 * far, up = if floats then 0.06 else 0 }) end
+        return once(0.88, {
+            at(0, {}), coil(0.13, 0), coil(0.27, 1),
+            at(0.33, { tall = 1.38, top = 1.14, back = -0.2, up = 0.14, lean = 30, nod = 8, arms = 60 }),
+            at(0.38, { tall = 0.82, top = 0.84, back = -0.5, up = 0.05, lean = 9, nod = 14, arms = 70 }), at(0.46, { tall = 0.66, top = 0.86, back = -0.52, lean = 3, nod = 10, arms = 58 }), at(0.55, { tall = 0.72, top = 0.9, back = -0.5, lean = 2, nod = 5, arms = 50 }),
+            at(0.66, { tall = 1.16, top = 1.06, back = -0.26, up = 0.14, lean = -8, nod = -4, arms = 10 }), at(0.76, { tall = 0.84, top = 0.94, back = -0.02, lean = -2 }), at(0.83, { tall = 1.05 }), at(0.88, {}),
         })
     end
     all.hurt = function()
-        return once(0.4, { at(0, {}), at(0.2, { tall = 0.78, back = 0.14, lean = -18, nod = -12, side = 6, arms = -40 }), at(0.45, { tall = 1.14, back = 0.1, lean = 6, side = -5 }), at(0.72, { tall = 0.95, back = 0.03 }), at(1, {}) })
+        local struck = function(t, far) return at(t, { tall = 1 - 0.32 * far, top = 1 - 0.08 * far, back = 0.22 * far, lean = (if floats then -22 else -7) * far, nod = (if floats then -14 else -24) * far, side = (if floats then 8 else 3) * far, arms = -46 * far }) end
+        return once(0.52, { struck(0, 0.35), struck(0.07, 1), struck(0.17, 0.85), at(0.29, { tall = 1.2, top = 1.08, back = 0.08, lean = 7, nod = 5, side = -5 }), at(0.41, { tall = 0.93, back = 0.01, lean = -2 }), at(0.52, {}) })
     end
     -- A slime melts flat and stays. A ghost thins out and is gone.
     all.die = function()
         if floats then
-            local gone = posed(m, 1, { tall = 1.5, up = 0.7, arms = -90 })
+            local gone = posed(m, 1.1, { tall = 1.5, up = 0.7, arms = -90 })
             gone.body.scale = 0.02
-            return once(1, { at(0, { lean = -10 }), at(0.25, { tall = 0.8, up = -0.08, lean = -16, arms = -30 }), at(0.6, { tall = 1.3, up = 0.25, arms = -80 }), gone })
+            return once(1.1, { at(0, { lean = -10 }), at(0.08, { tall = 0.76, back = 0.14, lean = -24, nod = -14, arms = -40 }), at(0.26, { tall = 0.72, up = -0.08, back = 0.12, lean = -12, nod = 14, arms = -20 }), at(0.4, { tall = 0.76, up = -0.09, back = 0.1, lean = -8, nod = 18, arms = -24 }),
+                at(0.72, { tall = 1.3, up = 0.25, back = 0.06, nod = -10, arms = -80 }), gone })
         end
-        return once(0.9, {
-            at(0, { tall = 1.1, lean = -8 }), at(0.22, { tall = 0.5, top = 0.7 }), at(0.4, { tall = 0.86, top = 0.9 }), at(0.62, { tall = 0.3, top = 0.5 }), at(0.8, { tall = 0.34, top = 0.52 }), at(1, { tall = 0.26, top = 0.4 }),
+        return once(1.1, {
+            at(0, { tall = 1.08, lean = -8 }), at(0.08, { tall = 1.32, top = 1.1, back = 0.08, up = 0.05, lean = -16, nod = -12 }), at(0.22, { tall = 0.42, top = 0.66 }), at(0.29, { tall = 0.4, top = 0.64 }), at(0.42, { tall = 0.82, top = 0.9, lean = 3 }),
+            at(0.58, { tall = 0.36, top = 0.56 }), at(0.7, { tall = 0.42, top = 0.58 }), at(0.86, { tall = 0.32, top = 0.5 }), at(1.1, { tall = 0.3, top = 0.46 }),
         })
     end
     return all

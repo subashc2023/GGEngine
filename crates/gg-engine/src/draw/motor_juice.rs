@@ -5,7 +5,7 @@ use gg_renderer::{Draws, Sprite};
 
 use crate::animation;
 use crate::interpolation::DrawnTransforms;
-use crate::{Entity, Flipbook, MotorJuice, PlatformerMotor, Tick, Transform, World};
+use crate::{Entity, Flipbook, MotorJuice, PlatformerMotor, SheetClip, Tick, Transform, World};
 
 /// How much an afterimage of `motor`'s dash shows, `alpha` of the way through the tick: 1 as the
 /// dash starts, fading to 0 by `afterimage_time`.
@@ -158,7 +158,8 @@ pub(super) fn draw_afterimages(drawn_transforms: &DrawnTransforms<'_>, draws: &m
             let own = own.map(|sprite| (entity, Transform::IDENTITY, *sprite));
             for (shown, place, mut sprite) in own.into_iter().chain(shown_by(world, entity)) {
                 if let Some(flipbook) = world.get::<Flipbook>(shown) {
-                    sprite.rect = animation::shown(flipbook, sprite.rect);
+                    let sheets = world.get::<SheetClip>(shown).map(|_| world.assets());
+                    sprite.rect = animation::shown(flipbook, &sprite, sheets);
                 }
                 let count = juice.afterimages;
                 let images = (0..count).map(|image| {

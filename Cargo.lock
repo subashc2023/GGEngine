@@ -1198,6 +1198,7 @@ dependencies = [
  "gg-core",
  "gg-diag",
  "gg-sha256",
+ "gg-type",
  "libm",
  "png",
  "ron",
@@ -1263,6 +1264,7 @@ dependencies = [
  "gg-relay",
  "gg-renderer",
  "gg-sim",
+ "gg-type",
  "gg-ui",
  "gg-world",
  "gilrs",
@@ -1411,6 +1413,15 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "wide",
+]
+
+[[package]]
+name = "gg-type"
+version = "0.1.0"
+dependencies = [
+ "gg-core",
+ "ron",
+ "serde",
 ]
 
 [[package]]
@@ -3356,6 +3367,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "gg-api",
+ "gg-art",
  "gg-engine",
  "png",
 ]

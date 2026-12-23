@@ -4,6 +4,7 @@
 //! reload, the cooker and the baker of sprites. A shipped game reads neither, because its package
 //! holds models cooked.
 
+use std::collections::BTreeMap;
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use std::time::Instant;
 use gg_core::math::{Mat4, Quat, Vec3};
 use gg_core::{Error, Result};
 pub(crate) use gg_model::Fineness;
-use gg_model::{Built, Joining};
+use gg_model::{Built, GIVEN, Joining};
 use gg_renderer::Workflow;
 
 use crate::Transform;
@@ -30,6 +31,9 @@ pub(crate) const EXTENSION: &str = "model";
 /// How far, in steps, a game's mesh of a model may stray from its shapes to shed triangles.
 const SHED: f32 = 0.06;
 
+/// The most triangles a game's model has before its artist hears of it: what a large character takes.
+const HEAVY: usize = 50_000;
+
 /// The most a bone's place in metres, turn or size may stray for it to hold still.
 const STILL: f32 = 1e-5;
 
@@ -43,7 +47,12 @@ const STANDING: Quat = Quat::from_xyzw(-FRAC_1_SQRT_2, 0.0, 0.0, FRAC_1_SQRT_2);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Modeled {
     pub vertices: usize,
+    /// The triangles of its mesh as it's made here: a bake's is fine, and sheds none.
     pub triangles: usize,
+    /// The triangles a game draws, for a file that makes one model.
+    pub in_game: usize,
+    /// The lines that made them, each its file, its number and how many, the costliest first.
+    pub costs: Vec<(PathBuf, u32, usize)>,
     /// The spacing its mesh was made at, in metres.
     pub step: f32,
     /// Corners of the box that holds it, x to its left, y to its back and z up.
@@ -64,10 +73,10 @@ pub struct Modeled {
 }
 
 /// Something to look at in a model: what's hidden, thin, floating or underground, and the line that
-/// made it.
+/// made it, which is its own file's where a module's function did.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Noticed {
-    /// `thin`, `hidden`, `floats`, `below` or `seam`.
+    /// `thin`, `hidden`, `floats`, `below`, `seam` or `heavy`.
     pub kind: &'static str,
     pub file: PathBuf,
     pub line: u32,
@@ -76,6 +85,8 @@ pub struct Noticed {
 
 /// A piece of a set.
 pub(crate) struct Piece {
+    /// What its file calls it, for one of a set.
+    pub(crate) name: Option<String>,
     pub(crate) imported: Imported,
     /// Whether nothing of it shows.
     pub(crate) clear: bool,
@@ -185,42 +196,88 @@ pub(crate) fn read_set(
         high: Vec3::NEG_INFINITY,
         ..Modeled::default()
     };
+    let mut names = vec![None];
+    // The triangles a game draws of it, by line.
+    let mut costs = Vec::new();
     let (built, findings, joins) = match &ran.made {
         Made::Model(model) => {
-            let mut built = model.build(fineness).map_err(bad)?;
+            let mut built = if fineness == Fineness::Usual {
+                model.build(fineness).map_err(bad)?
+            } else {
+                // Beside the bake's own mesh, so that telling what a game's costs takes no longer.
+                let (built, counted) = std::thread::scope(|scope| {
+                    let game = scope.spawn(|| in_game(name, path, model));
+                    (model.build(fineness), game.join())
+                });
+                let built = built.map_err(bad)?;
+                costs = counted.unwrap_or_else(|panicked| std::panic::resume_unwind(panicked))?;
+                built
+            };
             let findings = std::mem::take(&mut built.findings);
             (vec![Some(built)], findings, false)
         }
         Made::Set(set) => {
             let made = set.build(fineness).map_err(bad)?;
             modeled.set = Some((called(set.joining), made.pieces.len() as u32));
+            let name = |piece: &Option<gg_model::Model>| piece.as_ref()?.name.clone();
+            names = set.pieces.iter().map(name).collect();
             (made.pieces, made.findings, set.joining != Joining::Apart)
         }
     };
     let mut pieces = Vec::with_capacity(built.len());
-    for (index, built) in built.into_iter().enumerate() {
+    for ((index, built), own) in built.into_iter().enumerate().zip(names) {
         let clear = built.is_none();
         let name = match modeled.set {
             Some(_) => format!("{name}/{index:02}"),
             None => name.to_owned(),
         };
         let imported = match built {
-            Some(built) => import(&name, path, built, fineness, joins, &mut modeled)?,
+            Some(built) => {
+                let (imported, own) = import(&name, path, built, fineness, joins, &mut modeled)?;
+                if fineness == Fineness::Usual {
+                    costs = own;
+                }
+                imported
+            }
             None => Imported::default(),
         };
-        pieces.push(Piece { imported, clear });
+        pieces.push(Piece {
+            name: own,
+            imported,
+            clear,
+        });
     }
     modeled.findings = (findings.into_iter())
         .map(|finding| {
-            let (file, line) = ran.place(finding.line);
+            let (file, line, module) = ran.place(finding.line);
+            let message = match module {
+                Some(module) => format!("{} (made in {module})", finding.message),
+                None => finding.message,
+            };
             Noticed {
                 kind: finding.kind,
                 file: file.to_path_buf(),
                 line,
-                message: finding.message,
+                message,
             }
         })
         .collect();
+    if modeled.set.is_none() {
+        modeled.in_game = costs.iter().map(|(_, triangles)| triangles).sum();
+        // A line that calls a module's functions made what each of them did.
+        for &(line, triangles) in &costs {
+            let (file, line, _) = ran.place(line);
+            let same = |(at, on, _): &&mut (PathBuf, u32, usize)| at == file && *on == line;
+            match modeled.costs.iter_mut().find(same) {
+                Some((_, _, counted)) => *counted += triangles,
+                None => modeled.costs.push((file.to_path_buf(), line, triangles)),
+            }
+        }
+        modeled
+            .costs
+            .sort_by_key(|&(_, _, triangles)| std::cmp::Reverse(triangles));
+        modeled.findings.extend(heavy(&modeled));
+    }
     modeled.printed.clone_from(&ran.printed);
     modeled.ms = start.elapsed().as_secs_f32() * 1000.0;
     Ok(Read {
@@ -231,7 +288,106 @@ pub(crate) fn read_set(
     })
 }
 
-/// `built` as a glTF file would be read, counted into `modeled`. One that `joins` others is a tile's.
+/// A file's ground seen from straight above.
+pub(crate) struct FromAbove {
+    /// Each piece's name, if its file gives one, and its metre, or `None` for one that's clear.
+    pub(crate) pieces: Vec<(Option<String>, Option<gg_model::Above>)>,
+    pub(crate) modeled: Modeled,
+}
+
+/// The most vertices that flat-sided parts share a mesh up to.
+const MOST_SHARED: usize = 60_000;
+
+/// Reads the ground that the model file at `path` makes as `side` pixels a metre show it from straight
+/// above, with no mesh. `None` if it asks for none of that or makes anything else, or with `floors`, what isn't a floor.
+///
+/// Fails with `asset.bad_model`, as [`read_set`] does.
+pub(crate) fn read_above(
+    path: &Path,
+    given: Given,
+    side: u32,
+    floors: bool,
+) -> Result<Option<FromAbove>> {
+    let zone = gg_core::zone!();
+    zone.text(path.display());
+    let start = Instant::now();
+    let name = path.display().to_string();
+    let ran = run(&name, path, &Files::default(), given)?;
+    let Made::Set(set) = &ran.made else {
+        return Ok(None);
+    };
+    if !set.is_per_pixel() || floors && set.joining != Joining::Floor {
+        return Ok(None);
+    }
+    let above = (set.from_above(side as usize)).map_err(|why| bad(&name, path, &why))?;
+    let seen = || above.iter().flatten().flat_map(|piece| &piece.pixels);
+    let (mut low, mut high, mut clear) = (f32::INFINITY, f32::NEG_INFINITY, 0);
+    for pixel in seen() {
+        if pixel.cover > 0.0 {
+            (low, high) = (low.min(pixel.height), high.max(pixel.height));
+        }
+        clear += usize::from(pixel.cover < 0.5);
+    }
+    let mut findings = Vec::new();
+    if set.joining == Joining::Floor && clear > 0 {
+        findings.push(Noticed {
+            kind: "below",
+            file: path.to_path_buf(),
+            line: 1,
+            message: format!(
+                "{:.1}% of the floor is clear, as its ground is under z = 0 there: give gg.floor a \
+                 larger `height`",
+                clear as f32 * 100.0 / seen().count() as f32
+            ),
+        });
+    }
+    let modeled = Modeled {
+        step: 1.0 / side as f32,
+        low: Vec3::new(-0.5, -0.5, low),
+        high: Vec3::new(0.5, 0.5, high),
+        set: Some((called(set.joining), above.len() as u32)),
+        printed: ran.printed.clone(),
+        findings,
+        ms: start.elapsed().as_secs_f32() * 1000.0,
+        ..Modeled::default()
+    };
+    let names = set.pieces.iter().map(|piece| piece.as_ref()?.name.clone());
+    Ok(Some(FromAbove {
+        pieces: names.zip(above).collect(),
+        modeled,
+    }))
+}
+
+/// Triangles by the number of the line that made them, the most first.
+type Costs = Vec<(u32, usize)>;
+
+/// What `model`'s mesh in a game costs.
+fn in_game(name: &str, path: &Path, model: &gg_model::Model) -> Result<Costs> {
+    let built = (model.build(Fineness::Usual)).map_err(|why| bad(name, path, &why))?;
+    let mut counted = Modeled::default();
+    Ok(import(name, path, built, Fineness::Usual, false, &mut counted)?.1)
+}
+
+/// What to say of a model that's heavy for a game to draw.
+fn heavy(modeled: &Modeled) -> Option<Noticed> {
+    let (file, line, _) = modeled.costs.first().filter(|_| modeled.in_game > HEAVY)?;
+    let most = (modeled.costs.iter().take(3))
+        .map(|(_, line, triangles)| format!("line {line} makes {triangles}"));
+    Some(Noticed {
+        kind: "heavy",
+        file: file.clone(),
+        line: *line,
+        message: format!(
+            "a game draws {} triangles of it, over {HEAVY}: {}. Give those parts a coarser `:step`, or \
+             flat faces by `facets` and `sides`, unless it's for a sprite's sheet",
+            modeled.in_game,
+            most.collect::<Vec<_>>().join(", ")
+        ),
+    })
+}
+
+/// `built` as a glTF file would be read, counted into `modeled`, and what each line cost. One that
+/// `joins` others is a tile's.
 fn import(
     name: &str,
     path: &Path,
@@ -239,7 +395,7 @@ fn import(
     fineness: Fineness,
     joins: bool,
     modeled: &mut Modeled,
-) -> Result<Imported> {
+) -> Result<(Imported, Costs)> {
     modeled.step = built.step;
     let bones = built.bones.iter().map(|bone| bone.name.to_string());
     modeled.bones = bones.collect();
@@ -283,13 +439,13 @@ fn import(
         });
     }
     let rigged = !built.bones.is_empty();
+    // Whether each mesh has the fewest triangles already, and the line that made it.
+    let mut made = Vec::new();
     for (index, mesh) in built.meshes.into_iter().enumerate() {
         let count = mesh.positions.len();
         if count == 0 {
             continue;
         }
-        modeled.vertices += count;
-        modeled.triangles += mesh.indices.len() / 3;
         // A piece goes on past its tile, which isn't its size.
         let stands = modeled.set.is_some_and(|(kind, _)| is_level(kind));
         let tile = |at: &&Vec3| {
@@ -300,7 +456,40 @@ fn import(
             modeled.low = modeled.low.min(at);
             modeled.high = modeled.high.max(at);
         }
-        let stand = |of: Vec<Vec3>| of.into_iter().map(|v| [v.x, v.z, -v.y]).collect();
+        let stand =
+            |of: Vec<Vec3>| -> Vec<[f32; 3]> { of.into_iter().map(|v| [v.x, v.z, -v.y]).collect() };
+        let material = gltf::Material {
+            workflow: Workflow::MetallicRoughness {
+                metallic: mesh.surface.metallic,
+                roughness: mesh.surface.roughness,
+            },
+            emissive: mesh.surface.glow.to_array(),
+            tint: mesh.surface.tint,
+            ..gltf::Material::default()
+        };
+        // Flat-sided parts of one surface that nothing moves share a mesh, or a house of a thousand
+        // blocks would be a thousand entities.
+        let shared = (!rigged && !joins && mesh.exact && fineness == Fineness::Usual)
+            .then(|| {
+                (imported.primitives.iter_mut().zip(&made)).find(|(primitive, (exact, _))| {
+                    *exact
+                        && primitive.positions.len() + count <= MOST_SHARED
+                        && primitive.material == material
+                })
+            })
+            .flatten();
+        if let Some((primitive, _)) = shared {
+            let from = primitive.positions.len() as u32;
+            primitive.positions.extend(stand(mesh.positions));
+            primitive.normals.extend(stand(mesh.normals));
+            (primitive.colors).extend(mesh.colors.iter().map(|c| [c.x, c.y, c.z, 1.0]));
+            primitive.uvs.resize(from as usize + count, [0.0; 2]);
+            (primitive.tangents).resize(from as usize + count, [1.0, 0.0, 0.0, 1.0]);
+            primitive.joints.extend(mesh.joints);
+            primitive.weights.extend(mesh.weights);
+            (primitive.indices).extend(mesh.indices.iter().map(|index| index + from));
+            continue;
+        }
         imported.parts.push(Part {
             name: None,
             transform: Transform::IDENTITY,
@@ -309,6 +498,7 @@ fn import(
             light: None,
             skin: rigged.then_some(0),
         });
+        made.push((mesh.exact, mesh.line));
         imported.primitives.push(Primitive {
             name: format!("{name}/{index}"),
             positions: stand(mesh.positions),
@@ -325,15 +515,7 @@ fn import(
             reach: None,
             indices: mesh.indices,
             mesh: None,
-            material: gltf::Material {
-                workflow: Workflow::MetallicRoughness {
-                    metallic: mesh.surface.metallic,
-                    roughness: mesh.surface.roughness,
-                },
-                emissive: mesh.surface.glow.to_array(),
-                tint: mesh.surface.tint,
-                ..gltf::Material::default()
-            },
+            material,
         });
     }
     // A clip poses each bone that any does, or a bone would keep the pose of the clip before.
@@ -404,15 +586,26 @@ fn import(
     if fineness == Fineness::Usual {
         // A game draws it at any size, over and over, so its flat sides shouldn't cost what its
         // curves do. A bake draws it once.
-        for primitive in &mut imported.primitives {
-            model::shed(primitive, built.step * SHED);
+        for (primitive, (exact, _)) in imported.primitives.iter_mut().zip(&made) {
+            if !exact {
+                model::shed(primitive, built.step * SHED);
+            }
         }
     }
+    let mut costs: BTreeMap<u32, usize> = BTreeMap::new();
+    for (primitive, (_, line)) in imported.primitives.iter().zip(made) {
+        let triangles = primitive.indices.len() / 3;
+        modeled.vertices += primitive.positions.len();
+        modeled.triangles += triangles;
+        *costs.entry(line & !GIVEN).or_default() += triangles;
+    }
+    let mut costs: Costs = costs.into_iter().collect();
+    costs.sort_by_key(|&(line, triangles)| (std::cmp::Reverse(triangles), line));
     // A bake poses every vertex it draws, and asks for no more.
     if fineness == Fineness::Usual {
         gltf::bound(name, path, &mut imported)?;
     }
-    Ok(imported)
+    Ok((imported, costs))
 }
 
 fn placed(translation: Vec3, rotation: Quat, scale: Vec3) -> Transform {
@@ -489,6 +682,10 @@ mod tests {
         }
         // Red stays on its side.
         for (at, color) in game.positions.iter().zip(&game.colors) {
+            if at[0].abs() < 1e-5 {
+                // Both sides of the paint's edge have a vertex there.
+                continue;
+            }
             assert_eq!(at[0] > 0.0, color[1] < 0.5, "{at:?} is {color:?}");
         }
         std::fs::remove_dir_all(&dir).expect("removed");

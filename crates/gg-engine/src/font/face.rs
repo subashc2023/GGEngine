@@ -11,6 +11,7 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::{FontRef, MetadataProvider};
 use tracing::debug;
 
+use crate::assets::has_extension;
 use crate::codes;
 use crate::dirs;
 use crate::package::{self, Files};
@@ -77,8 +78,9 @@ pub(crate) struct Face {
     pub(super) name: Box<str>,
     pub(super) bytes: Box<[u8]>,
     shaping: ShaperData,
-    /// The plans made for it so far, each for a script and a direction, as text first needed them.
-    plans: Vec<(Script, Direction, ShapePlan)>,
+    /// The plans made for it so far, as text first needed them: each for a script, a direction, and
+    /// whether among capitals.
+    plans: Vec<((Script, Direction, bool), ShapePlan)>,
     /// Font units in an em.
     pub(super) units_per_em: f32,
     pub(super) lines: Lines,
@@ -160,7 +162,8 @@ impl Face {
         })
     }
 
-    /// What shapes it, and the plan for text of `script` running `direction`, made the first time.
+    /// What shapes it, and the plan for text of `script` running `direction`, among `capitals` or
+    /// not, made the first time.
     ///
     /// Making a plan reads the font's layout tables, and allocates. A malformed font's can panic;
     /// that is caught here and returns `None`.
@@ -168,6 +171,7 @@ impl Face {
         &mut self,
         script: Script,
         direction: Direction,
+        capitals: bool,
     ) -> Option<(FontRef<'_>, &ShaperData, &ShapePlan)> {
         let Self {
             bytes,
@@ -176,37 +180,44 @@ impl Face {
             ..
         } = self;
         let font = FontRef::new(bytes).ok()?;
-        let at = match (plans.iter()).position(|&(s, d, _)| (s, d) == (script, direction)) {
+        let wanted = (script, direction, capitals);
+        let at = match plans.iter().position(|(made, _)| *made == wanted) {
             Some(at) => at,
             None => {
                 let plan = panic::catch_unwind(AssertUnwindSafe(|| {
                     let shaper = shaping.shaper(&font).build();
-                    ShapePlan::new(&shaper, direction, Some(script), None, features(script))
+                    let features = features(script, capitals);
+                    ShapePlan::new(&shaper, direction, Some(script), None, features)
                 }));
                 let plan = plan.ok()?;
-                plans.push((script, direction, plan));
+                plans.push((wanted, plan));
                 plans.len() - 1
             }
         };
-        Some((font, shaping, &plans[at].2))
+        Some((font, shaping, &plans[at].1))
     }
 }
 
-/// Features text of `script` is shaped without.
+/// The features that text of `script` is shaped with and without.
 ///
 /// Latin, Greek and Cyrillic, and characters of no script of their own, keep their optional
 /// ligatures and contextual alternates off, so carets and wraps fall between every letter. Other
 /// scripts shape with the font's defaults, such as Arabic's joined forms and required ligatures.
 /// Kerning and mark positioning stay for all.
-pub(super) fn features(script: Script) -> &'static [Feature] {
-    static OFF: LazyLock<[Feature; 5]> = LazyLock::new(|| {
-        let off = |tag: &[u8; 4]| Feature::new(Tag::new(tag), 0, ..);
+///
+/// A font draws `‹`, `:`, `-` and brackets level with its small letters. With `capitals`, for text
+/// that has no small letter, they're the font's own for capitals (`case`), so an arrow is level with
+/// what's beside it, and in the middle of a button that it's on by itself.
+pub(super) fn features(script: Script, capitals: bool) -> &'static [Feature] {
+    static SET: LazyLock<[Feature; 6]> = LazyLock::new(|| {
+        let set = |tag: &[u8; 4], to| Feature::new(Tag::new(tag), to, ..);
         [
-            off(b"liga"),
-            off(b"clig"),
-            off(b"dlig"),
-            off(b"calt"),
-            off(b"rlig"),
+            set(b"liga", 0),
+            set(b"clig", 0),
+            set(b"dlig", 0),
+            set(b"calt", 0),
+            set(b"rlig", 0),
+            set(b"case", 1),
         ]
     });
     let simple = [
@@ -218,8 +229,22 @@ pub(super) fn features(script: Script) -> &'static [Feature] {
         script::UNKNOWN,
     ];
     match simple.contains(&script) {
-        true => &*OFF,
+        true if capitals => &*SET,
+        true => &SET[..5],
         false => &[],
+    }
+}
+
+/// How far up `glyph` goes to be in the middle of `font`'s capitals, in font units.
+///
+/// It's for `‹` and `›`, which point the way on buttons. Fonts such as Inter have no form of them for
+/// capitals ([`features`]).
+pub(super) fn raised(font: &FontRef<'_>, glyph: u32) -> f32 {
+    let (size, at) = (Size::unscaled(), LocationRef::default());
+    let bounds = font.glyph_metrics(size, at).bounds(glyph.into());
+    match (font.metrics(size, at).cap_height, bounds) {
+        (Some(tall), Some(bounds)) => (tall - bounds.y_min - bounds.y_max) / 2.0,
+        _ => 0.0,
     }
 }
 
@@ -236,7 +261,7 @@ fn bad(name: &str, path: &Path, problem: &str) -> Error {
 /// - can't be read;
 /// - isn't a regular file;
 /// - is over 256 MiB;
-/// - isn't a TrueType or OpenType font with outlines.
+/// - isn't a TrueType or OpenType font with outlines, or a `.font` file that draws one.
 ///
 /// [`Context::add_font`]: crate::Context::add_font
 pub(crate) fn read(name: &str, path: &Path) -> Result<Face> {
@@ -245,7 +270,8 @@ pub(crate) fn read(name: &str, path: &Path) -> Result<Face> {
     face_of(name, path, read_file(name, path)?)
 }
 
-/// The bytes of font `name`'s file at `path`, failing as [`read`] does.
+/// The bytes of font `name`'s file at `path`, failing as [`read`] does: for a `.font` file, those
+/// of the TrueType font it draws.
 fn read_file(name: &str, path: &Path) -> Result<Box<[u8]>> {
     // One byte past the most, so a longer file is refused.
     let bytes = dirs::read_file(path, MAX_FILE + 1)
@@ -253,6 +279,12 @@ fn read_file(name: &str, path: &Path) -> Result<Box<[u8]>> {
     if bytes.len() as u64 > MAX_FILE {
         let problem = format!("is more than {} MiB", MAX_FILE >> 20);
         return Err(bad(name, path, &problem));
+    }
+    if has_extension(path, &[gg_type::EXTENSION]) {
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|error| bad(name, path, "isn't text").with_source(error))?;
+        let font = gg_type::read(text).map_err(|problem| bad(name, path, &problem))?;
+        return Ok(font.file().into_boxed_slice());
     }
     Ok(bytes.into_boxed_slice())
 }
@@ -285,8 +317,8 @@ pub(crate) fn load(name: &str, path: &Path, files: &Files) -> Result<Face> {
     face_of(name, path, bytes.into_boxed_slice())
 }
 
-/// What a game's package holds of font `name`'s file at `path`: the file, failing as [`read`]
-/// does.
+/// What a game's package holds of font `name`'s file at `path`: the file, or the font a `.font`
+/// file draws, failing as [`read`] does.
 ///
 /// It's read as a run reads it, so a font that a run would refuse isn't packed. Glyphs bake as
 /// text first draws them, in every build, so the package holds nothing baked.

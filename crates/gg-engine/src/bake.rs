@@ -74,13 +74,18 @@ pub struct Bake {
     pub studio: Option<Studio>,
     /// The lines round shapes. `None` draws none.
     pub ink: Option<Ink>,
+    /// Whether the maps that a game's lights shade a sprite by are drawn, its normals and surface.
+    /// Art in plain colors that no light shades does without.
+    pub lit: bool,
+    /// Whether a height sheet is drawn of ground that's `per_pixel`, seen from straight above.
+    pub height: bool,
     /// Frames a second drawn of a model's clips.
     pub rate: f32,
     /// The clips drawn, by name and in this order, of each model that has them. All if empty. One
-    /// is drawn at a rate of its own as `idle@6`, 6 frames a second.
+    /// is drawn at a rate of its own as `idle@6`, 6 frames a second, and as so many frames in all as
+    /// `walk:4`.
     pub clips: Vec<String>,
-    /// Whether models stand, their clips left out: as a `.model` file's `idle` clip starts, or as made
-    /// without one.
+    /// Whether models stand, their clips left out: as their `idle` clip starts, or as made without one.
     pub still: bool,
     /// Pixels round each cell that repeat its edge, so a filtered or mipmapped sheet doesn't
     /// bleed one cell into the next.
@@ -107,6 +112,8 @@ impl Default for Bake {
             light: None,
             studio: None,
             ink: None,
+            lit: true,
+            height: false,
             rate: 12.0,
             clips: Vec::new(),
             still: false,
@@ -171,9 +178,11 @@ pub struct Baked {
     ///   of each pixel a model or its ink covers.
     /// - `normals`: the sprite's normal map: each normal in the view's space, -1 to 1 as 0 to 255.
     /// - `surfaces`: occlusion, roughness and metalness, 0 to 1 as 0 to 255.
+    ///
+    /// The last two are `None` unless [`Bake::lit`].
     pub colors: Vec<u8>,
-    pub normals: Vec<u8>,
-    pub surfaces: Vec<u8>,
+    pub normals: Option<Vec<u8>>,
+    pub surfaces: Option<Vec<u8>>,
     /// The key light's shadow on the ground, the ground under a model included: black, alpha the
     /// share of each pixel where the light is blocked. Drawn under the sprites, darkest winning,
     /// so overlapping shadows don't darken twice.
@@ -187,6 +196,11 @@ pub struct Baked {
     /// Surfaces of materials named `…_tint` where they show: white, alpha their share of each
     /// pixel, for a game to color by team or player. `None` if no model has one.
     pub tints: Option<Vec<u8>>,
+    /// How high ground is, gray: 0 for the lowest of [`relief`](Self::relief) and 255 for its highest.
+    /// `None` unless [`Bake::height`] asks for it of ground that's `per_pixel`.
+    pub heights: Option<Vec<u8>>,
+    /// The metres over z = 0 that 0 and 255 stand for in the height sheet.
+    pub relief: Option<[f32; 2]>,
     /// The sheets' size in pixels, across then down.
     pub size: [u32; 2],
     /// A cell's size in pixels, without its gutters.
@@ -208,8 +222,8 @@ pub struct Baked {
     pub glow: f32,
     /// What the models play, model by model, if any has clips.
     pub clips: Vec<Motion>,
-    /// Each model's name: its file's without the extension, with its place in the set for a piece of
-    /// one, as `grass_07`.
+    /// Each model's name: its file's without the extension. A set's piece adds its own, as
+    /// `grass_slope_up`, or its place in the set if it has none, as `grass_07`.
     pub names: Vec<String>,
     /// What each `.model` file among them made.
     pub modeled: Vec<(PathBuf, Modeled)>,
@@ -284,7 +298,8 @@ const MARGIN: u32 = 3;
 /// tall rises a tile's height to the pixel.
 const PIECE: f32 = 0.5;
 
-/// The channels drawn, each a frame for each direction.
+/// The channels drawn, each a frame for each direction. The first two tell what's covered and its color,
+/// and the rest are for the surface map alone.
 const CHANNELS: [Channel; 5] = [
     Channel::Normal,
     Channel::BaseColor,
@@ -338,6 +353,9 @@ pub fn bake(models: &[&Path], bake: &Bake) -> Result<Baked> {
 pub fn bake_with(models: &[&Path], bake: &Bake, palette: &Palette) -> Result<Baked> {
     let _zone = gg_core::zone!();
     check(models.len(), bake)?;
+    if let Some(baked) = from_above(models, bake, palette)? {
+        return Ok(baked);
+    }
     let mut read = Vec::with_capacity(models.len());
     let mut modeled = Vec::new();
     let mut names = Vec::new();
@@ -358,8 +376,9 @@ pub fn bake_with(models: &[&Path], bake: &Bake, palette: &Palette) -> Result<Bak
             }
             for (index, piece) in made.pieces.into_iter().enumerate() {
                 let set = made.modeled.set.is_some();
+                let own = piece.name.unwrap_or_else(|| format!("{index:02}"));
                 let named = |of: &str, between: char| match set {
-                    true => format!("{of}{between}{index:02}"),
+                    true => format!("{of}{between}{own}"),
                     false => of.to_owned(),
                 };
                 names.push(named(&stem, '_'));
@@ -398,6 +417,104 @@ pub fn bake_with(models: &[&Path], bake: &Bake, palette: &Palette) -> Result<Bak
     baked.modeled = modeled;
     baked.names = names;
     Ok(baked)
+}
+
+/// The most pixels a metre of ground is across from straight above, which no GPU image limits.
+const MOST_GROUND: f32 = 4096.0;
+
+/// `models` baked by asking their shapes at each pixel, or `None` where a mesh is what shows them: unless
+/// each is ground whose file asks for it by `per_pixel`, a metre's tile seen from straight above in its own colors. A floor casts no
+/// shadow past itself, so it has no shadow sheet.
+fn from_above(models: &[&Path], bake: &Bake, palette: &Palette) -> Result<Option<Baked>> {
+    let straight = FRAC_PI_2 - bake.pitch < 1e-3 && bake.yaw == 0.0;
+    let scale = bake.pixels_per_metre.unwrap_or(0.0);
+    let plain = bake.studio.is_none() && bake.ink.is_none() && bake.directions == 1;
+    let square = bake.frame == Frame::Tile(1.0) && (bake.y_scale - 1.0).abs() < 1e-3;
+    let whole = scale == scale.round() && (1.0..=MOST_GROUND).contains(&scale);
+    let ground = models.iter().all(|path| modeler::is_model(path));
+    if !(straight && plain && square && whole && ground) {
+        return Ok(None);
+    }
+    let side = scale as u32;
+    let (mut names, mut modeled, mut pieces) = (Vec::new(), Vec::new(), Vec::new());
+    for path in models {
+        let given = modeler::Given {
+            palette: palette.clone(),
+        };
+        let Some(made) = modeler::read_above(path, given, side, bake.light.is_some())? else {
+            return Ok(None);
+        };
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        for (index, (name, piece)) in made.pieces.into_iter().enumerate() {
+            let own = name.unwrap_or_else(|| format!("{index:02}"));
+            names.push(format!("{stem}_{own}"));
+            pieces.push(piece);
+        }
+        modeled.push((path.to_path_buf(), made.modeled));
+    }
+    let seen = || pieces.iter().flatten().flat_map(|piece| &piece.pixels);
+    let peak = seen().fold(0.0_f32, |most, pixel| most.max(pixel.glow.max_element()));
+    let extras = Extras {
+        squash: None,
+        glow: (peak > 0.0).then_some(peak),
+        tint: seen().any(|pixel| pixel.tint > 0.0),
+        relief: bake.height.then(|| {
+            let covered = seen().filter(|pixel| pixel.cover > 0.0);
+            let heights = || covered.clone().map(|pixel| pixel.height);
+            let low = heights().reduce(f32::min).unwrap_or(0.0);
+            [low, heights().reduce(f32::max).unwrap_or(low)]
+        }),
+    };
+    // As a cell the renderer's limits don't hold is laid out.
+    let layout = Layout::of(bake, pieces.len(), None, [1, 1])?;
+    let rows = layout.size[1] / (1 + 2 * bake.gutter);
+    let size = [layout.columns, rows].map(|cells| cells.saturating_mul(side + 2 * bake.gutter));
+    if size.into_iter().any(|side| side > MOST_SHEET) {
+        let message = format!(
+            "the sheets would be {}×{} pixels, past 8,192: take fewer columns, models or pixels per \
+             metre",
+            size[0], size[1]
+        );
+        return Err(Error::new(codes::BAKE_TOO_BIG, message));
+    }
+    let layout = Layout {
+        cell: [side; 2],
+        size,
+        ..layout
+    };
+    let mut sheets = Sheets::new(&layout, extras);
+    for (index, piece) in pieces.iter().enumerate() {
+        let Some(piece) = piece else {
+            continue;
+        };
+        let mut cell = Cell::new([side; 2]);
+        cell.see(&piece.pixels, peak, &extras);
+        cell.bleed();
+        sheets.place(&cell, layout.at(index, 0));
+    }
+    sheets.gutters(&layout);
+    Ok(Some(Baked {
+        colors: sheets.colors,
+        normals: bake.lit.then_some(sheets.normals),
+        surfaces: bake.lit.then_some(sheets.surfaces),
+        shadows: None,
+        glows: sheets.glows,
+        tints: sheets.tints,
+        heights: sheets.heights,
+        relief: extras.relief,
+        size,
+        cell: [side; 2],
+        gutter: bake.gutter,
+        columns: layout.columns,
+        directions: 1,
+        pixels_per_metre: scale,
+        span: 1.0,
+        pivot: Vec2::ZERO,
+        glow: peak,
+        clips: Vec::new(),
+        names,
+        modeled,
+    }))
 }
 
 /// `bake.options` if `bake` can't show the pieces that join of model `name`, a set of `kind`.
@@ -743,6 +860,8 @@ struct Extras {
     /// The brightest emission, if any material emits.
     glow: Option<f32>,
     tint: bool,
+    /// The lowest and highest that the height sheet holds, if one's drawn.
+    relief: Option<[f32; 2]>,
 }
 
 impl Baker {
@@ -833,6 +952,7 @@ impl Baker {
                 .map(squash),
             glow: (peak > 0.0).then_some(peak),
             tint: models.iter().flat_map(&reads).any(|material| material.tint),
+            relief: None,
         };
         // Every pose of every model: its clips', or one at rest.
         let mut models = models;
@@ -840,9 +960,9 @@ impl Baker {
         if !bake.still {
             chosen(&mut models, &named)?;
         }
-        let rate = |clip: &str| {
+        let drawn = |clip: &str| {
             let given = named.iter().find(|(name, _)| *name == clip);
-            given.and_then(|&(_, rate)| rate).unwrap_or(bake.rate)
+            (given.and_then(|&(_, drawn)| drawn)).unwrap_or(pose::Drawn::Rate(bake.rate))
         };
         let mut motions = Vec::new();
         let mut poses: Vec<Vec<Placed>> = Vec::with_capacity(models.len());
@@ -851,7 +971,7 @@ impl Baker {
             let (posed, played) = match framing {
                 #[cfg(feature = "dev")]
                 Framing::Centered => (vec![Placed::of(&read.imported)], Vec::new()),
-                _ => pose::pose(&mut read.imported, rate, bake.still),
+                _ => pose::pose(&mut read.imported, drawn, bake.still),
             };
             poses.push(posed);
             motions.push((model, played));
@@ -954,6 +1074,7 @@ impl Baker {
                 extras,
                 paint,
                 ink: bake.ink,
+                lit: bake.lit,
                 repeats,
             };
             if read.clear {
@@ -988,11 +1109,13 @@ impl Baker {
         sheets.gutters(&layout);
         Ok(Baked {
             colors: sheets.colors,
-            normals: sheets.normals,
-            surfaces: sheets.surfaces,
+            normals: bake.lit.then_some(sheets.normals),
+            surfaces: bake.lit.then_some(sheets.surfaces),
             shadows: sheets.shadows,
             glows: sheets.glows,
             tints: sheets.tints,
+            heights: None,
+            relief: None,
             size: layout.size,
             cell: shape.cell,
             gutter: layout.gutter,
@@ -1102,8 +1225,10 @@ impl Baker {
             extras,
             paint,
             ink,
+            lit,
             repeats,
         } = *target;
+        let channels = if lit { &CHANNELS[..] } else { &CHANNELS[..2] };
         loader.take(&mut drawing.textures);
         // Everything streamed before the first frame read.
         let still = draws_of(0, view * faces[0]);
@@ -1131,8 +1256,8 @@ impl Baker {
         let mut cells = Vec::with_capacity(facing.len());
         for &(pose, face) in &facing {
             let draws = draws_of(pose, view * face);
-            let mut views = Vec::with_capacity(CHANNELS.len());
-            for channel in CHANNELS {
+            let mut views = Vec::with_capacity(channels.len());
+            for &channel in channels {
                 views.push(view_of(drawing, &draws, Shown::Channel(channel))?);
             }
             let covered = covered(&views);
@@ -1206,6 +1331,7 @@ struct Target<'a> {
     /// The studio's sky, and how much of its light colors take.
     paint: Option<(Texture, f32)>,
     ink: Option<Ink>,
+    lit: bool,
     /// The metres after which a strip repeats across.
     repeats: Option<f32>,
 }
@@ -1219,21 +1345,34 @@ enum Shown {
     Lit(Texture),
 }
 
-/// The clips `clips` names, each with its own rate if it says one, as `idle@6`.
+/// The clips `clips` names, each with how much of it is drawn if it says so: `idle@6` at 6 frames
+/// a second, `walk:4` as 4 frames.
 ///
-/// Fails with `bake.options` for a rate that isn't a number above 0.
-fn named(clips: &[String]) -> Result<Vec<(&str, Option<f32>)>> {
+/// Fails with `bake.options` for a rate that isn't a number above 0, or no frames.
+fn named(clips: &[String]) -> Result<Vec<(&str, Option<pose::Drawn>)>> {
     let named = clips.iter().map(|clip| {
-        let Some((name, rate)) = clip.split_once('@') else {
-            return Ok((clip.as_str(), None));
+        // A colon may be a glTF clip's own, as `Armature:walk`.
+        let counted = (clip.rsplit_once(':'))
+            .filter(|(_, count)| !count.is_empty() && count.bytes().all(|it| it.is_ascii_digit()));
+        let (name, drawn) = match (clip.split_once('@'), counted) {
+            (Some((name, rate)), _) => {
+                let rate = (rate.parse().ok()).filter(|rate| f32::is_finite(*rate) && *rate > 0.0);
+                (name, rate.map(pose::Drawn::Rate))
+            }
+            (None, Some((name, count))) => {
+                let count = count.parse().ok().filter(|count| (1..=4096).contains(count));
+                (name, count.map(pose::Drawn::Frames))
+            }
+            (None, None) => return Ok((clip.as_str(), None)),
         };
-        match rate.parse() {
-            Ok(rate) if f32::is_finite(rate) && rate > 0.0 => Ok((name, Some(rate))),
-            _ => Err(Error::new(
-                codes::BAKE_OPTIONS,
-                format!("clip {clip:?} says no rate: `{name}@6` draws 6 frames a second of it"),
-            )),
-        }
+        let bad = || {
+            let message = format!(
+                "clip {clip:?} says no rate or count: `{name}@6` draws 6 frames a second of it, and \
+                 `{name}:4` draws 4 in all"
+            );
+            Error::new(codes::BAKE_OPTIONS, message)
+        };
+        Ok((name, Some(drawn.ok_or_else(bad)?)))
     });
     named.collect()
 }
@@ -1241,7 +1380,7 @@ fn named(clips: &[String]) -> Result<Vec<(&str, Option<f32>)>> {
 /// Keeps the clips `named` of each of `models`, in that order, or all if none is named.
 ///
 /// Fails with `bake.options` for one that no model has.
-fn chosen(models: &mut [Read], named: &[(&str, Option<f32>)]) -> Result<()> {
+fn chosen(models: &mut [Read], named: &[(&str, Option<pose::Drawn>)]) -> Result<()> {
     if named.is_empty() {
         return Ok(());
     }
@@ -1840,6 +1979,7 @@ struct Cell {
     shadows: Option<Vec<u8>>,
     glows: Option<Vec<u8>>,
     tints: Option<Vec<u8>>,
+    heights: Option<Vec<u8>>,
     /// Whether any sample covers each pixel.
     covered: Vec<bool>,
 }
@@ -1856,11 +1996,54 @@ impl Cell {
             shadows: None,
             glows: None,
             tints: None,
+            heights: None,
             covered: vec![false; pixels],
         }
     }
 
-    /// Averages a direction's `views`, one per [`CHANNELS`] entry, as `sampler` says.
+    /// Takes what ground shows from straight above. `peak` is the glow that 255 stands for.
+    fn see(&mut self, pixels: &[gg_model::Seen], peak: f32, extras: &Extras) {
+        let clear = || vec![0; pixels.len() * 4];
+        let mut glows = extras.glow.map(|_| clear());
+        let mut tints = extras.tint.then(clear);
+        // What's clear is as low as any.
+        let mut heights = (extras.relief).map(|_| [0, 0, 0, 255].repeat(pixels.len()));
+        for (index, pixel) in pixels
+            .iter()
+            .enumerate()
+            .filter(|(_, pixel)| pixel.cover > 0.0)
+        {
+            let at = index * 4..index * 4 + 4;
+            let encoded = |color: Vec3| color.to_array().map(|of| byte(linear_to_srgb(of)));
+            let [r, g, b] = encoded(pixel.color);
+            self.colors[at.clone()].copy_from_slice(&[r, g, b, byte(pixel.cover)]);
+            let normal = pixel.normal.normalize_or(Vec3::Z) * 0.5 + Vec3::splat(0.5);
+            let normal = normal.to_array().map(byte);
+            self.normals[at.start..at.start + 3].copy_from_slice(&normal);
+            let rough = gg_renderer::widen_roughness(pixel.roughness, pixel.normal.to_array());
+            let surface = [255, byte(rough), byte(pixel.metallic)];
+            self.surfaces[at.start..at.start + 3].copy_from_slice(&surface);
+            let share = byte(pixel.cover);
+            if let Some(glows) = &mut glows
+                && pixel.glow != Vec3::ZERO
+            {
+                let [r, g, b] = encoded(pixel.glow / peak);
+                glows[at.clone()].copy_from_slice(&[r, g, b, share]);
+            }
+            if let Some(tints) = &mut tints {
+                tints[at.clone()].copy_from_slice(&[255, 255, 255, byte(pixel.cover * pixel.tint)]);
+            }
+            if let Some((heights, [low, high])) = heights.as_mut().zip(extras.relief) {
+                let height = byte((pixel.height - low) / (high - low).max(1e-6));
+                heights[at.start..at.start + 3].fill(height);
+            }
+            self.covered[index] = true;
+        }
+        (self.glows, self.tints, self.heights) = (glows, tints, heights);
+    }
+
+    /// Averages a direction's `views`, one per [`CHANNELS`] entry, as `sampler` says. Without those of the
+    /// surface, it stays the default.
     ///
     /// `lit` is the models as a studio lights them, and how much of that the colors take. `lines`
     /// are the ink's.
@@ -1875,7 +2058,7 @@ impl Cell {
         lines: Option<&(Ink, Lines)>,
         sampler: &Sampler,
     ) {
-        let [normals, colors, occlusion, roughness, metalness] = views else {
+        let [normals, colors, rest @ ..] = views else {
             unreachable!("a view per channel");
         };
         let width = self.width;
@@ -1918,12 +2101,16 @@ impl Cell {
                         continue;
                     }
                     normal += unit(seen) * weight;
-                    surface += Vec3::new(
-                        f32::from(occlusion[at]),
-                        f32::from(roughness[at]),
-                        f32::from(metalness[at]),
-                    ) / 255.0
-                        * weight;
+                    surface += match rest {
+                        [occlusion, roughness, metalness] => {
+                            Vec3::new(
+                                f32::from(occlusion[at]),
+                                f32::from(roughness[at]),
+                                f32::from(metalness[at]),
+                            ) / 255.0
+                        }
+                        _ => Vec3::new(1.0, 1.0, 0.0),
+                    } * weight;
                 }
                 if covered == 0.0 {
                     continue;
@@ -2020,6 +2207,7 @@ struct Sheets {
     shadows: Option<Vec<u8>>,
     glows: Option<Vec<u8>>,
     tints: Option<Vec<u8>>,
+    heights: Option<Vec<u8>>,
 }
 
 impl Sheets {
@@ -2036,6 +2224,7 @@ impl Sheets {
             shadows: extras.squash.map(|_| clear()),
             glows: extras.glow.map(|_| clear()),
             tints: extras.tint.then(clear),
+            heights: extras.relief.map(|_| clear()),
         }
     }
 
@@ -2043,9 +2232,10 @@ impl Sheets {
         [&mut self.colors, &mut self.normals, &mut self.surfaces]
             .into_iter()
             .chain(
-                [&mut self.shadows, &mut self.glows, &mut self.tints]
-                    .into_iter()
-                    .flatten(),
+                (self.shadows.iter_mut())
+                    .chain(&mut self.glows)
+                    .chain(&mut self.tints)
+                    .chain(&mut self.heights),
             )
     }
 
@@ -2061,6 +2251,7 @@ impl Sheets {
             cell.shadows.as_ref(),
             cell.glows.as_ref(),
             cell.tints.as_ref(),
+            cell.heights.as_ref(),
         ];
         let sheets = [
             Some(&mut self.colors),
@@ -2069,6 +2260,7 @@ impl Sheets {
             self.shadows.as_mut(),
             self.glows.as_mut(),
             self.tints.as_mut(),
+            self.heights.as_mut(),
         ];
         for (sheet, map) in sheets.into_iter().zip(maps) {
             let (Some(sheet), Some(map)) = (sheet, map) else {
@@ -2142,14 +2334,25 @@ pub fn png(pixels: &[u8], size: [u32; 2]) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    /// A clip's name may say its own rate, which must be one.
+    /// A clip's name may say its own rate or count of frames, which must be one.
     #[test]
     fn a_clip_may_say_its_rate() {
+        use pose::Drawn;
         let clips = |all: &[&str]| all.iter().map(|&clip| clip.to_owned()).collect::<Vec<_>>();
-        let given = clips(&["idle@6", "walk"]);
-        let read = named(&given).expect("a rate and none");
-        assert_eq!(read, [("idle", Some(6.0)), ("walk", None)]);
-        for bad in ["idle@", "idle@fast", "idle@0", "idle@-6", "idle@inf"] {
+        let given = clips(&["idle@6", "walk:4", "Rig:run", "walk"]);
+        let read = named(&given).expect("a rate, a count and none");
+        let said = [Some(Drawn::Rate(6.0)), Some(Drawn::Frames(4)), None, None];
+        assert_eq!(read.iter().map(|it| it.1).collect::<Vec<_>>(), said);
+        let names: Vec<&str> = read.iter().map(|it| it.0).collect();
+        assert_eq!(names, ["idle", "walk", "Rig:run", "walk"]);
+        for bad in [
+            "idle@",
+            "idle@fast",
+            "idle@0",
+            "idle@-6",
+            "idle@inf",
+            "idle:0",
+        ] {
             let error = named(&clips(&[bad])).expect_err(bad);
             assert_eq!(error.code(), codes::BAKE_OPTIONS, "{bad}");
         }
@@ -2189,6 +2392,69 @@ mod tests {
             let error = check(1, &bake).expect_err("non-finite bake option refused");
             assert_eq!(error.code(), codes::BAKE_OPTIONS);
         }
+    }
+
+    #[test]
+    fn a_floor_from_above_needs_no_mesh() {
+        let path = std::env::temp_dir().join(format!("gg_floor_{}.model", std::process::id()));
+        let text = "return gg.floor({ height = 0.03, per_pixel = true }, function(ground)
+            return ground:paint('#808080'):surface{ rough = 0.4 } + gg.sphere({ 0, 0, 0 }, 0.2):paint('#ff0000')
+        end)";
+        std::fs::write(&path, text).unwrap();
+        let real = Bake {
+            directions: 1,
+            pitch: FRAC_PI_2,
+            yaw: 0.0,
+            pixels_per_metre: Some(2048.0 / 64.0),
+            frame: Frame::Tile(1.0),
+            gutter: 1,
+            height: true,
+            ..Bake::default()
+        };
+        let baked = bake(&[&path], &real);
+        let baked = baked.unwrap();
+        assert_eq!((baked.size, baked.cell), ([34, 34], [32, 32]));
+        assert_eq!(baked.modeled[0].1.triangles, 0);
+        let at = |sheet: &[u8], x: usize, y: usize| sheet[(y * 34 + x) * 4..][..4].to_vec();
+        assert_eq!(at(&baked.colors, 17, 17), [255, 0, 0, 255]);
+        assert_eq!(at(&baked.colors, 2, 2), [128, 128, 128, 255]);
+        assert_eq!(at(baked.normals.as_ref().unwrap(), 2, 2)[2], 255);
+        assert_eq!(
+            at(baked.surfaces.as_ref().unwrap(), 2, 2)[..3],
+            [255, 102, 0]
+        );
+        // The floor is the lowest and the ball's top the highest.
+        let (heights, [low, high]) = (baked.heights.unwrap(), baked.relief.unwrap());
+        assert_eq!(at(&heights, 2, 2), [0, 0, 0, 255]);
+        assert!(at(&heights, 17, 17)[0] > 250);
+        assert!(
+            (low - 0.03).abs() < 0.001 && (high - 0.2).abs() < 0.005,
+            "{low} {high}"
+        );
+        let unasked = Bake {
+            height: false,
+            ..real.clone()
+        };
+        let unasked = bake(&[&path], &unasked).unwrap();
+        assert_eq!(
+            (unasked.heights, unasked.colors),
+            (None, baked.colors.clone())
+        );
+        // Seen aslant, it takes a mesh and a GPU.
+        let aslant = Bake {
+            pitch: 1.0,
+            ..real.clone()
+        };
+        assert!(
+            from_above(&[&path], &aslant, &Palette::new())
+                .unwrap()
+                .is_none()
+        );
+        // So does one that doesn't ask, whatever sees it.
+        std::fs::write(&path, text.replace(", per_pixel = true", "")).unwrap();
+        let unasked = from_above(&[&path], &real, &Palette::new());
+        std::fs::remove_file(&path).unwrap();
+        assert!(unasked.unwrap().is_none());
     }
 
     #[test]

@@ -17,7 +17,7 @@
 // linear-filtered sprites, normal-map samples average over the pixel's 4 corners and fold their
 // normal spread into roughness (Toksvig / vMF) so sub-texel bevels stay steady as the view moves.
 //
-// An unlit sprite of `CORNER_LIGHT` holds its corners' light in its maps' places, as
+// A sprite of `CORNER_LIGHT`, which has no maps, holds its corners' light in their places, as
 // src/sprite.rs's `params_in` packs it: RGB 5, 6 and 5 bits of each channel's square root, bottom
 // left and bottom right in `normal_map`'s low and high halves, top right and top left in
 // `surface_map`'s. Its color is times that light, blended bilinearly across the quad, so tiles lit

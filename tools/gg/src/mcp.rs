@@ -301,8 +301,10 @@ const TOOLS: &[Tool] = &[
         description: "Makes art, with no game; `action` picks what. `look` answers a look, the style \
                       sprites are drawn in; `model` makes `.model` files' `models` from text, shows them from \
                       all round and names their faults by line; `bake` draws models and their clips into sprite \
-                      sheets at `sheet`; `view` draws sheets as a player sees them into a PNG and \
-                      says what reads or moves badly; `lint` finds what the engine would read wrongly in them. `status` \
+                      sheets at `sheet`; `font` shows the letters `.font` files draw; `view` draws sheets as a player sees them into a PNG and \
+                      says what reads or moves badly; `compare` holds `pictures` to others by name, \
+                      `style` measures how a set looks, and `lineup` hides it among others for a \
+                      judge; `lint` finds what the engine would read wrongly in them. `status` \
                       and `build` check and build the project's recipes (art/NAME.art). `craft` \
                       runs `steps` in a headless Craft `app`; `pixel` makes sheets and `pictures` \
                       pixel art.",

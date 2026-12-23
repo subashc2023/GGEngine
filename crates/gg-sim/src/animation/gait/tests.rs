@@ -116,6 +116,37 @@ fn it_faces_the_way_it_goes() {
     }
 }
 
+/// In a world whose y is up, it faces the way it goes over the ground, and shows its back as it goes
+/// into the scene.
+#[test]
+fn it_goes_over_a_3d_scenes_ground() {
+    let (mut world, entity, child) = walker(&["idle", "walk"], (4, 0.0));
+    world.get_mut::<Gait>(entity).expect("one").y_up = true;
+    for (way, faces) in [
+        (Vec3::NEG_Z, 1),
+        (Vec3::NEG_X, 2),
+        (Vec3::Z, 3),
+        (Vec3::X, 0),
+    ] {
+        // Up a slope, too.
+        let gone = (way * Tick::SECONDS).with_y(0.01).as_dvec3();
+        for _ in 0..30 {
+            world
+                .get_mut::<Transform>(entity)
+                .expect("placed")
+                .translation += gone;
+            step_animation(&mut world);
+        }
+        let clip = world.get::<SheetClip>(child).expect("a clip");
+        assert_eq!(clip.direction, faces, "going {way}");
+        let (played, rate) = playing(&world, child);
+        assert!(
+            played == "walk" && (rate - 8.0).abs() < 0.2,
+            "{played} at {rate}"
+        );
+    }
+}
+
 /// A sheet of one direction is mirrored to go left, about its origin, and stays so as it stands or
 /// goes up.
 #[test]

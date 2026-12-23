@@ -1,4 +1,5 @@
-//! Fonts: TrueType and OpenType files that layers load or text names, and the engine's own.
+//! Fonts: TrueType and OpenType files that layers load or text names, `.font` files that draw one
+//! as text (gg-type), and the engine's own.
 //!
 //! [`Context::draw_text`] and, for a [`Text`], the world shape text with kerning, lay it out in
 //! lines, and draw it as glyphs of multi-channel signed distance fields, which gg-msdf makes. So
@@ -68,12 +69,16 @@ pub struct TextStyle {
     pub align: [Align; 2],
 }
 
-/// What text on the canvas adds to its [`TextStyle`]: spacing, a fade, an outline and a shadow.
+/// What a text adds to its [`TextStyle`]: spacing, a fade, an outline and a shadow.
 ///
+/// The canvas takes it with a text. In the world it's a component, beside an entity's [`Text`].
 /// `TextEffects::default()` adds nothing. Its lengths are in ems, so they scale with the text. An
-/// outline, or a shadow's grown edge, reaches about 0.07 em, as far as a glyph's cell does: a
+/// outline, or a shadow's grown edge, reaches about 0.11 em, as far as a glyph's cell does: a
 /// [`Panel`](crate::Panel) with soft edges makes a wider glow.
-#[derive(Clone, Copy, Debug, PartialEq)]
+///
+/// A name over a busy scene reads by an outline in a dark hue of the scene, about 0.07, and a
+/// crisp shadow of the same hue straight down, about -0.06, which makes its lower edge heavier.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct TextEffects {
     /// How much more room is between letters. 0.1 to 0.3 opens up small capitals, and a little
     /// below 0 tightens a large title.
@@ -82,18 +87,23 @@ pub struct TextEffects {
     pub line: f32,
     /// What the text's alpha is scaled by at its box's top, then its bottom, as at a scrolling
     /// list's edge. Each line takes one value, its middle's.
+    #[reflect(default = [1.0; 2])]
     pub fade: [f32; 2],
     /// How far the outline reaches past the letters. 0 has none.
+    #[reflect(min = 0.0)]
     pub outline: f32,
     /// The outline's linear RGBA. It's left out under the letters, so a text whose colors' alphas
     /// fade alike fades as one.
+    #[reflect(color, default = Vec4::W)]
     pub outline_color: Vec4,
     /// How far the shadow is set off from the letters, across then up. At 0 it's a glow.
     pub shadow: Vec2,
     /// How far the shadow's edge fades to each side.
+    #[reflect(min = 0.0)]
     pub shadow_softness: f32,
     /// The shadow's linear RGBA. An alpha of 0 has none. It falls from the letters and the outline,
     /// under all of them.
+    #[reflect(color)]
     pub shadow_color: Vec4,
 }
 

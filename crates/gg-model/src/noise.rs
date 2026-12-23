@@ -17,6 +17,19 @@ pub struct Noise {
     pub period: Option<f32>,
     /// How many times longer its bumps are along an axis: wood's grain, brushed metal.
     pub drawn: Option<(Axis, f32)>,
+    pub grain: Grain,
+}
+
+/// What noise's bumps look like.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Grain {
+    /// Round rises and hollows.
+    #[default]
+    Smooth,
+    /// Thin ridges that wander and meet: cracks, where they're cut in.
+    Ridged,
+    /// Domes with grooves between, about one to a bump: gravel, hide.
+    Cells,
 }
 
 impl Default for Noise {
@@ -27,6 +40,7 @@ impl Default for Noise {
             seed: 0,
             period: None,
             drawn: None,
+            grain: Grain::Smooth,
         }
     }
 }
@@ -49,13 +63,51 @@ impl Noise {
                 None => (drawn * scale, None),
             };
             let seed = self.seed.wrapping_add(octave.wrapping_mul(101));
-            total += share * lattice(p * scaled, seed, around);
+            total += match self.grain {
+                Grain::Smooth => share * lattice(p * scaled, seed, around),
+                // 1 along the lines where smooth noise is 0. Two thirds is what the end takes back.
+                Grain::Ridged => {
+                    let off = lattice(p * scaled, seed, around).abs() * 3.5;
+                    share * (1.0 - 2.0 * off.min(1.0)) / 1.5
+                }
+                Grain::Cells => {
+                    let (edge, _) = cells(p * scaled, seed, around.map(Vec3::as_ivec3), WILD);
+                    let off = 1.0 - (edge * 2.2).min(1.0);
+                    share * (1.0 - 2.0 * off * off) / 1.5
+                }
+            };
             whole += share;
             share *= 0.5;
             scale *= 2.0;
         }
         // Gradient noise seldom passes 0.7.
         (total / whole.max(1e-6) * 1.5).clamp(-1.0, 1.0)
+    }
+}
+
+impl Noise {
+    /// Where the point `p` is moved to by up to `amount` metres each way, by three of it.
+    pub(crate) fn shift(&self, p: Vec3, amount: f32) -> Vec3 {
+        self.shift_but(p, amount, None)
+    }
+
+    /// Like [`shift`](Self::shift), but not along `still`.
+    fn shift_but(&self, p: Vec3, amount: f32, still: Option<Axis>) -> Vec3 {
+        let way = [Axis::X, Axis::Y, Axis::Z].map(|axis| {
+            if still == Some(axis) {
+                return 0.0;
+            }
+            let more = [0, 7001, 14009][axis as usize];
+            let seed = self.seed.wrapping_add(more);
+            Self { seed, ..*self }.at(p)
+        });
+        p + Vec3::from(way) * amount
+    }
+
+    /// How much farther apart [`shift`](Self::shift) moves two points than they were, at most, as a
+    /// share.
+    pub(crate) fn strain(&self, amount: f32) -> f32 {
+        amount.abs() * self.scale * 3.0
     }
 }
 
@@ -91,31 +143,42 @@ fn lattice(p: Vec3, seed: u32, around: Option<Vec3>) -> f32 {
         None => (whole, whole + 1.0),
     };
     let ends = [first.as_ivec3().as_uvec3(), next.as_ivec3().as_uvec3()];
-    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-    // As `hash` does, each part of it taken once.
+    // As `hash` does, each part of it taken once, and the eight corners at a time, which the compiler
+    // takes several of at once.
     let (own, last) = (lowbias32(seed), seed.rotate_left(7));
-    let mut across = [0.0; 2];
-    for (z, across) in across.iter_mut().enumerate() {
-        let by_z = lowbias32(ends[z].z ^ own);
-        let mut along = [0.0; 2];
-        for (y, along) in along.iter_mut().enumerate() {
-            let by_y = lowbias32(ends[y].y ^ by_z);
-            let corner = |x: usize| {
-                let hash = lowbias32(ends[x].x ^ by_y) ^ last;
-                let away = part - Vec3::new(x as f32, y as f32, z as f32);
-                // One of the twelve ways to a cube's edges.
-                let (u, v) = match hash % 3 {
-                    0 => (away.x, away.y),
-                    1 => (away.y, away.z),
-                    _ => (away.z, away.x),
-                };
-                let sign = |bit: u32, value: f32| if hash & bit == 0 { value } else { -value };
-                sign(1 << 16, u) + sign(1 << 17, v)
-            };
-            *along = mix(corner(0), corner(1), ease.x);
-        }
-        *across = mix(along[0], along[1], ease.y);
+    let by_z = [0, 1].map(|z: usize| lowbias32(ends[z].z ^ own));
+    let by_y = [0, 1, 2, 3].map(|at: usize| lowbias32(ends[at & 1].y ^ by_z[at >> 1]));
+    let mut hashes = [0_u32; 8];
+    for (at, hash) in hashes.iter_mut().enumerate() {
+        *hash = lowbias32(ends[at & 1].x ^ by_y[at >> 1]) ^ last;
     }
+    let mut corners = [0.0_f32; 8];
+    for (at, (corner, hash)) in corners.iter_mut().zip(hashes).enumerate() {
+        let x = part.x - (at & 1) as f32;
+        let y = part.y - (at >> 1 & 1) as f32;
+        let z = part.z - (at >> 2) as f32;
+        // One of the twelve ways to a cube's edges.
+        let way = hash % 3;
+        let u = if way == 0 {
+            x
+        } else if way == 1 {
+            y
+        } else {
+            z
+        };
+        let v = if way == 0 {
+            y
+        } else if way == 1 {
+            z
+        } else {
+            x
+        };
+        let sign = |bit: u32, value: f32| f32::from_bits(value.to_bits() ^ (hash >> bit & 1) << 31);
+        *corner = sign(16, u) + sign(17, v);
+    }
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let along = [0, 2, 4, 6].map(|at: usize| mix(corners[at], corners[at + 1], ease.x));
+    let across = [0, 2].map(|at: usize| mix(along[at], along[at + 1], ease.y));
     mix(across[0], across[1], ease.z)
 }
 
@@ -138,8 +201,16 @@ pub struct Pattern {
     /// The metres between two gaps' middles that a gap takes.
     pub gap: f32,
     pub seed: u32,
+    /// How uneven its pieces are, 0 to 1. Blocks and bands have their joints moved by up to a third of
+    /// this share of a piece, and blocks' courses slid by the whole share. Cells are as uneven as
+    /// chance makes them at 0.8.
+    pub jitter: f32,
+    /// What bends its lines, by up to so many metres.
+    pub warp: Option<(Noise, f32)>,
     /// How it repeats, for a set's pieces.
     pub(crate) repeats: Option<Repeats>,
+    /// Whether it's seen from straight above, where no gap that shows lies along the surface.
+    pub(crate) above: bool,
 }
 
 /// What a pattern's pieces are.
@@ -175,7 +246,13 @@ impl Pattern {
             pieces,
             gap,
             seed,
+            jitter: match pieces {
+                Pieces::Cells(_) => WILD,
+                _ => 0.0,
+            },
+            warp: None,
             repeats: None,
+            above: false,
         }
     }
 
@@ -188,9 +265,14 @@ impl Pattern {
             Pieces::Blocks { size, up: None } => Pieces::Blocks { size, up: Some(up) },
             pieces => pieces,
         };
+        let warp = self.warp.map(|(noise, amount)| {
+            let period = noise.period.or(Some(period));
+            (Noise { period, ..noise }, amount)
+        });
         Self {
             pieces,
             repeats,
+            warp,
             ..*self
         }
     }
@@ -200,13 +282,42 @@ impl Pattern {
     /// `out` is the way out of the surface there. A block's gap that lies along the surface, as one
     /// just under a wall's face does, isn't seen as one.
     pub fn at(&self, p: Vec3, out: Vec3) -> (f32, f32) {
+        let p = match self.warp {
+            // A way it isn't divided needs no bending.
+            Some((noise, amount)) => {
+                let through = self.repeats.and_then(|repeats| repeats.through);
+                noise.shift_but(p, amount, through)
+            }
+            None => p,
+        };
+        let (edge, own) = self.laid(p, out);
+        // A gap is as wide as asked, its sides sloping over half of it.
+        let t = (1.0 - edge / (self.gap / 2.0).max(1e-6)).clamp(0.0, 1.0);
+        ((t * 2.0).min(1.0), own)
+    }
+
+    /// Whether `p` is in no gap however its lines are bent, which is quick to tell.
+    pub(crate) fn is_within(&self, p: Vec3) -> bool {
+        let Some((_, amount)) = self.warp else {
+            return false;
+        };
+        // An axis's own distance changes no more than its shift. A cell's changes by all three's.
+        let most = match self.pieces {
+            Pieces::Cells(_) => 1.74,
+            _ => 1.0,
+        };
+        self.laid(p, Vec3::ZERO).0 > self.gap / 2.0 + amount.abs() * most
+    }
+
+    /// How far `p` is from the edge of its piece, and the piece's own share.
+    fn laid(&self, p: Vec3, out: Vec3) -> (f32, f32) {
         let period = self.repeats.map(|repeats| repeats.period);
         let through = self.repeats.and_then(|repeats| repeats.through);
         let around = |at: IVec3, count: Option<IVec3>| match count {
             Some(count) => at.rem_euclid(count),
             None => at,
         };
-        let (edge, own) = match self.pieces {
+        match self.pieces {
             Pieces::Blocks { size, up } => {
                 let up = up.unwrap_or(Axis::Z);
                 let rise = up.unit();
@@ -226,14 +337,45 @@ impl Pattern {
                 };
                 // Tops lie at round numbers, where a repeating pattern has no gap.
                 let lift = if period.is_some() { 0.5 } else { 0.0 };
-                let course = (p.dot(rise) / size.dot(rise) + lift).floor();
+                let level = p.dot(rise) / size.dot(rise) + lift;
+                let course = match self.jitter > 0.0 {
+                    true => {
+                        self.between(level, count.map(|c| c.as_vec3().dot(rise)), 5)
+                            .0
+                    }
+                    false => level.floor(),
+                };
                 let odd =
                     course as i32 & 1 != 0 && count.is_none_or(|c| c.as_vec3().dot(rise) > 1.0);
                 let shift = if odd { 0.5 } else { 0.0 };
-                let q = p / size + (Vec3::ONE - rise) * shift + rise * lift;
-                let at = floor(q);
+                let mut q = p / size + (Vec3::ONE - rise) * shift + rise * lift;
+                let mut at = floor(q);
                 let part = (q - at) * size;
                 let mut edges = part.min(size - part);
+                if self.jitter > 0.0 {
+                    let around = count.map(IVec3::as_vec3);
+                    let own = |course: f32, around: Option<f32>| match around {
+                        Some(around) => course - around * (course / around).floor(),
+                        None => course,
+                    };
+                    let row = own(course, around.map(|c| c.dot(rise)));
+                    // Each course slides by its own, and has joints of its own.
+                    let slid = share(IVec3::splat(row as i32), self.seed ^ 0x51d3) * 2.0 - 1.0;
+                    q += (Vec3::ONE - rise) * slid * self.jitter;
+                    let laid = |level: f32, across: Axis| {
+                        let along = across.unit();
+                        let kind = if along == rise {
+                            5
+                        } else {
+                            11 + row as u32 * 3 + across as u32
+                        };
+                        let (at, near) = self.between(level, around.map(|c| c.dot(along)), kind);
+                        (at, near * size.dot(along))
+                    };
+                    let (x, y, z) = (laid(q.x, Axis::X), laid(q.y, Axis::Y), laid(q.z, Axis::Z));
+                    at = Vec3::new(x.0, y.0, z.0);
+                    edges = Vec3::new(x.1, y.1, z.1);
+                }
                 if let Some(through) = through {
                     edges += through.unit() * 1e3;
                 }
@@ -267,7 +409,7 @@ impl Pattern {
                     Some(through) => q - through.unit() * (q.dot(through.unit()) - 0.5),
                     None => q,
                 };
-                let (edge, at) = cells(q, self.seed, count);
+                let (edge, at) = cells(q, self.seed, count, self.jitter);
                 (edge * size, share(around(at, count), self.seed ^ 0x5bd1))
             }
             Pieces::Bands(axis, width) => {
@@ -279,24 +421,59 @@ impl Pattern {
                     None => (None, width),
                 };
                 let along = p.dot(axis.unit()) / width;
-                let at = along.floor();
-                let part = (along - at) * width;
+                let (at, edge) = if self.jitter > 0.0 {
+                    let (at, near) = self.between(along, count.map(|count| count.x as f32), 5);
+                    (at, near * width)
+                } else {
+                    let at = along.floor();
+                    let part = (along - at) * width;
+                    (at, part.min(width - part))
+                };
                 let at = around(IVec3::splat(at as i32), count);
-                (part.min(width - part), share(at, 3 ^ self.seed))
+                (edge, share(at, 3 ^ self.seed))
             }
-        };
-        // A gap is as wide as asked, its sides sloping over half of it.
-        let t = (1.0 - edge / (self.gap / 2.0).max(1e-6)).clamp(0.0, 1.0);
-        ((t * 2.0).min(1.0), own)
+        }
     }
 }
+
+impl Pattern {
+    /// The piece that `level` is in, along an axis where pieces are 1 long and their joints are moved
+    /// by chance, and how far it is from the nearer joint. They repeat after `around` pieces. `kind`
+    /// tells this axis's chance from another's.
+    fn between(&self, level: f32, around: Option<f32>, kind: u32) -> (f32, f32) {
+        let joint = |at: f32| {
+            let own = match around {
+                Some(around) => at - around * (at / around).floor(),
+                None => at,
+            };
+            let by = share(IVec3::new(own as i32, kind as i32, 0), self.seed ^ 0x2c9f);
+            at + (by * 2.0 - 1.0) * self.jitter / 3.0
+        };
+        let mut at = level.floor();
+        if level < joint(at) {
+            at -= 1.0;
+        } else if level >= joint(at + 1.0) {
+            at += 1.0;
+        }
+        (at, (level - joint(at)).min(joint(at + 1.0) - level))
+    }
+}
+
+/// How uneven cells are where nothing says.
+const WILD: f32 = 0.8;
 
 /// The cosine past which a surface lies along a block's side.
 const ALONG: f32 = 0.8;
 
 /// How far `p` is from the edge of its cell, of cells about 1 across that repeat after `count` of
-/// them, and the cell.
-fn cells(p: Vec3, seed: u32, count: Option<IVec3>) -> (f32, IVec3) {
+/// them, and the cell. Their middles stray by up to `wild` of a cell, from 0 to 1.
+fn cells(p: Vec3, seed: u32, count: Option<IVec3>, wild: f32) -> (f32, IVec3) {
+    // As it was before `wild` was asked, to the bit.
+    let least = if wild == WILD {
+        0.1
+    } else {
+        (1.0 - wild) / 2.0
+    };
     let base = floor(p).as_ivec3();
     let middle = |at: IVec3| {
         let own = match count {
@@ -309,7 +486,7 @@ fn cells(p: Vec3, seed: u32, count: Option<IVec3>) -> (f32, IVec3) {
         // Ten bits of one number for each way.
         let bits = hash(own, seed);
         let part = |shift: u32| (bits >> shift & 1023) as f32 / 1023.0;
-        at.as_vec3() + 0.1 + Vec3::new(part(0), part(10), part(20)) * 0.8
+        at.as_vec3() + least + Vec3::new(part(0), part(10), part(20)) * wild
     };
     let around =
         |of: IVec3| (0..27).map(move |at| of + IVec3::new(at % 3 - 1, at / 3 % 3 - 1, at / 9 - 1));

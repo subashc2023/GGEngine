@@ -2,7 +2,7 @@
 
 use gg_core::math::Vec3;
 
-use crate::finish::Spot;
+use crate::finish::{Finish, Spot};
 use crate::lot::{Dice, Lot};
 use crate::mesh::{Mesh, mesh};
 use crate::rig::Bone;
@@ -45,10 +45,20 @@ pub struct Blades {
 }
 
 /// The most of them a part has.
-const MOST: u32 = 100_000;
+pub(crate) const MOST: u32 = 100_000;
 
 /// Where one of them grows, and the way out of the surface there.
-type Foot = (Vec3, Vec3);
+pub(crate) type Foot = (Vec3, Vec3);
+
+/// A leaf's outline, along it and to its side.
+const OUTLINE: [(f32, f32); 6] = [
+    (0.0, 0.0),
+    (0.3, 0.32),
+    (0.65, 0.28),
+    (1.0, 0.0),
+    (0.65, -0.28),
+    (0.3, -0.32),
+];
 
 /// The feet of `count` of them over `shape`, as even as chance makes them, where the surface faces up
 /// by at least `up`, each with the numbers that shape what grows there.
@@ -125,84 +135,99 @@ impl Leaves {
     /// `over` is its shape, its bones found.
     pub(crate) fn mesh(&self, over: &Shape, bones: &[Bone]) -> Result<Mesh, String> {
         let mut mesh = Mesh::default();
-        // A leaf's outline, along it and to its side.
-        let outline = [
-            (0.0, 0.0),
-            (0.3, 0.32),
-            (0.65, 0.28),
-            (1.0, 0.0),
-            (0.65, -0.28),
-            (0.3, -0.32),
-        ];
         let feet = feet(over, self.count, None, self.seed, self.lot.as_ref())?;
         for ((at, out), mut dice) in feet {
-            let mut finish = over.finish(at, &Spot::new(at, out));
-            finish.color *= 1.0 + self.vary * dice.roll(-1.0, 1.0);
+            let finish = over.finish(at, &Spot::new(at, out));
             mesh.surface = finish.surface;
-            let down = Vec3::new(dice.roll(-0.6, 0.6), dice.roll(-0.6, 0.6), -1.0);
-            let along = (down - out * down.dot(out)).normalize_or(Vec3::X);
-            let along = along + out * dice.roll(0.1, 0.5) - Vec3::Z * self.droop;
-            let along = along.normalize_or(Vec3::NEG_Z);
-            let across = out.cross(along).normalize_or(Vec3::X);
-            let long = self.size * dice.roll(0.65, 1.15);
-            // Off the solid, as its surface bends less than its mesh may.
-            let foot = at + out * (self.size * 0.12);
-            let first = mesh.positions.len() as u32;
-            for (forth, side) in outline {
-                let place = foot + (along * forth + across * side) * long;
-                let normal = (out + across * (side * 0.6)).normalize_or(out);
-                mesh.push(place, normal, &finish, !bones.is_empty());
-            }
-            // Counterclockwise seen from outside, as `along`, `across` and `out` are a right hand's.
-            for corners in [[0, 5, 1], [1, 5, 4], [1, 4, 2], [2, 4, 3]] {
-                mesh.indices.extend(corners.map(|corner| first + corner));
-            }
+            self.grow(&mut mesh, (at, out), finish, &mut dice, !bones.is_empty());
         }
         Ok(mesh)
+    }
+
+    /// Adds the leaf at a foot, whose surface has `finish`, to `mesh`.
+    pub(crate) fn grow(
+        &self,
+        mesh: &mut Mesh,
+        (at, out): Foot,
+        mut finish: Finish,
+        dice: &mut Dice,
+        rigged: bool,
+    ) {
+        finish.color *= 1.0 + self.vary * dice.roll(-1.0, 1.0);
+        let down = Vec3::new(dice.roll(-0.6, 0.6), dice.roll(-0.6, 0.6), -1.0);
+        let along = (down - out * down.dot(out)).normalize_or(Vec3::X);
+        let along = along + out * dice.roll(0.1, 0.5) - Vec3::Z * self.droop;
+        let along = along.normalize_or(Vec3::NEG_Z);
+        let across = out.cross(along).normalize_or(Vec3::X);
+        let long = self.size * dice.roll(0.65, 1.15);
+        // Off the solid, as its surface bends less than its mesh may.
+        let foot = at + out * (self.size * 0.12);
+        let first = mesh.positions.len() as u32;
+        for (forth, side) in OUTLINE {
+            let place = foot + (along * forth + across * side) * long;
+            let normal = (out + across * (side * 0.6)).normalize_or(out);
+            mesh.push(place, normal, &finish, rigged);
+        }
+        // Counterclockwise seen from outside, as `along`, `across` and `out` are a right hand's.
+        for corners in [[0, 5, 1], [1, 5, 4], [1, 4, 2], [2, 4, 3]] {
+            mesh.indices.extend(corners.map(|corner| first + corner));
+        }
     }
 }
 
 impl Blades {
     /// `over` is its shape, its bones found.
     pub(crate) fn mesh(&self, over: &Shape, bones: &[Bone]) -> Result<Mesh, String> {
-        const LEVELS: u32 = 4;
         let mut mesh = Mesh::default();
         let feet = feet(over, self.count, Some(0.55), self.seed, self.lot.as_ref())?;
         for ((at, out), mut dice) in feet {
             let root = over.finish(at, &Spot::new(at, out));
             mesh.surface = root.surface;
-            let tall = self.height * dice.roll(0.55, 1.0);
-            let wide = self.width * dice.roll(0.7, 1.0) / 2.0;
-            let way = Vec3::new(dice.roll(-1.0, 1.0), dice.roll(-1.0, 1.0), 0.0);
-            let bend = way.normalize_or(Vec3::X) * (tall * self.lean * dice.roll(0.2, 1.0));
-            // Three sides, so it shows from all round.
-            let turn = Vec3::new(dice.roll(-1.0, 1.0), dice.roll(-1.0, 1.0), 0.0);
-            let a = turn.normalize_or(Vec3::X);
-            let b = Vec3::new(-a.y, a.x, 0.0);
-            let sides = [a, b * 0.866 - a * 0.5, -b * 0.866 - a * 0.5];
-            let first = mesh.positions.len() as u32;
-            for level in 0..=LEVELS {
-                let t = level as f32 / LEVELS as f32;
-                let middle = at + bend * (t * t) + Vec3::Z * (tall * t - self.width * 0.3);
-                let half = wide * (1.0 - t * t) + wide * 0.04;
-                let mut finish = root;
-                if let Some(tip) = self.tip {
-                    finish.color += (tip - finish.color) * t;
-                }
-                for side in sides {
-                    // Lit from above mostly, so a tuft reads as one soft mass.
-                    let normal = (side * 0.5 + out).normalize_or(out);
-                    mesh.push(middle + side * half, normal, &finish, !bones.is_empty());
-                }
-            }
-            for level in 0..LEVELS {
-                for side in 0..3 {
-                    let next = (side + 1) % 3;
-                    let [a, b] = [first + level * 3 + side, first + level * 3 + next];
-                    mesh.indices.extend([a, b, b + 3, a, b + 3, a + 3]);
-                }
-            }
+            self.grow(&mut mesh, (at, out), &root, &mut dice, !bones.is_empty());
         }
         Ok(mesh)
+    }
+
+    /// Adds the blade at a foot, whose surface has `root`, to `mesh`.
+    pub(crate) fn grow(
+        &self,
+        mesh: &mut Mesh,
+        (at, out): Foot,
+        root: &Finish,
+        dice: &mut Dice,
+        rigged: bool,
+    ) {
+        const LEVELS: u32 = 4;
+        let tall = self.height * dice.roll(0.55, 1.0);
+        let wide = self.width * dice.roll(0.7, 1.0) / 2.0;
+        let way = Vec3::new(dice.roll(-1.0, 1.0), dice.roll(-1.0, 1.0), 0.0);
+        let bend = way.normalize_or(Vec3::X) * (tall * self.lean * dice.roll(0.2, 1.0));
+        // Three sides, so it shows from all round.
+        let turn = Vec3::new(dice.roll(-1.0, 1.0), dice.roll(-1.0, 1.0), 0.0);
+        let a = turn.normalize_or(Vec3::X);
+        let b = Vec3::new(-a.y, a.x, 0.0);
+        let sides = [a, b * 0.866 - a * 0.5, -b * 0.866 - a * 0.5];
+        let first = mesh.positions.len() as u32;
+        for level in 0..=LEVELS {
+            let t = level as f32 / LEVELS as f32;
+            let middle = at + bend * (t * t) + Vec3::Z * (tall * t - self.width * 0.3);
+            let half = wide * (1.0 - t * t) + wide * 0.04;
+            let mut finish = *root;
+            if let Some(tip) = self.tip {
+                finish.color += (tip - finish.color) * t;
+            }
+            for side in sides {
+                // Lit from above mostly, so a tuft reads as one soft mass.
+                let normal = (side * 0.5 + out).normalize_or(out);
+                mesh.push(middle + side * half, normal, &finish, rigged);
+            }
+        }
+        for level in 0..LEVELS {
+            for side in 0..3 {
+                let next = (side + 1) % 3;
+                let [a, b] = [first + level * 3 + side, first + level * 3 + next];
+                mesh.indices.extend([a, b, b + 3, a, b + 3, a + 3]);
+            }
+        }
     }
 }

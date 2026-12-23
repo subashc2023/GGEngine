@@ -21,6 +21,7 @@ gg-msdf.workspace = true
 gg-relay.workspace = true
 gg-renderer.workspace = true
 gg-sim.workspace = true
+gg-type.workspace = true
 gg-ui.workspace = true
 gg-world.workspace = true
 harfrust.workspace = true

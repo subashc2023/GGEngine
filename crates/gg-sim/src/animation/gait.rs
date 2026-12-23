@@ -2,7 +2,7 @@
 
 use std::mem;
 
-use gg_core::math::{DVec3, Vec2, libm, to_radians};
+use gg_core::math::{DVec2, DVec3, Vec2, libm, to_radians};
 use gg_renderer::Sprite;
 
 use super::{Flipbook, Playback, SheetClip, baked};
@@ -51,7 +51,8 @@ const RATES: [f32; 2] = [0.5, 1.5];
 ///   each other, and so do `jump` and `fall`. A dash without its own runs. Loads and jobs without
 ///   theirs don't show.
 /// - **Facing.** A sheet of several directions shows the nearest. One of a single direction is
-///   mirrored to go left.
+///   mirrored to go left. In a 3D scene, set [`y_up`](Self::y_up): it then shows its back as it goes
+///   into the scene.
 /// - **A game's own clips.** One a game plays, such as `slash`, goes on to its end, and then the
 ///   gait does. One that loops goes on until the game plays `idle`. `die` stays on its last cell.
 /// - **What counts as going.** How far the entity went since the last tick. A character with
@@ -66,7 +67,7 @@ pub struct Gait {
     #[reflect(min = 0.0)]
     pub run_from: f32,
     /// Which way it faces, on the ground or across: the way it last went. A game turns it as it
-    /// stands by setting this.
+    /// stands by setting this. If `y_up`, its y is into the scene.
     pub facing: Vec2,
     /// How fast it goes, in metres a second, evened over a few ticks.
     pub velocity: Vec2,
@@ -76,6 +77,10 @@ pub struct Gait {
     pub air: u32,
     /// Where it was at the last tick, in its parent's space.
     pub from: Option<DVec3>,
+    /// Whether y is up, as in a 3D scene: it goes over the ground along x and z, and -z is into the
+    /// scene. Off, it goes along x and y, as in a 2D world, whose ground a tilted view may see.
+    #[reflect(default = false, hashed_when_set)]
+    pub y_up: bool,
 }
 
 /// What a [`Gait`] has its character do.
@@ -107,6 +112,7 @@ impl Default for Gait {
             pace: GaitPace::Idle,
             air: 0,
             from: None,
+            y_up: false,
         }
     }
 }
@@ -204,7 +210,11 @@ fn working(world: &World, entity: Entity, worker: &Worker) -> Option<(Entity, Op
 impl Gait {
     /// Takes in how `moving` moved since the last tick.
     fn takes(&mut self, moving: &Moving) {
-        let gone = (moving.at - self.from.unwrap_or(moving.at)).truncate();
+        let gone = moving.at - self.from.unwrap_or(moving.at);
+        let gone = match self.y_up {
+            true => DVec2::new(gone.x, -gone.z),
+            false => gone.truncate(),
+        };
         self.from = Some(moving.at);
         let mut goes = match gone.length() <= LEAP {
             true => gone.as_vec2() / Tick::SECONDS,

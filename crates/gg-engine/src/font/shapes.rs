@@ -276,6 +276,8 @@ pub(crate) struct Scratch {
     pub(super) advances: Vec<f32>,
     /// Sorted unique cluster start byte offsets for a line, reused by [`Fonts::selection`].
     pub(super) cluster_starts: Vec<u32>,
+    /// Whether the paragraph being shaped has no small letter: see [`face::features`].
+    capitals: bool,
 }
 
 /// Bytes of a line in one face, one script and one direction.
@@ -302,6 +304,8 @@ impl Shaper<'_> {
             let para_offset = para_start;
             para_start += raw_para.len() + 1;
             let paragraph = raw_para.strip_suffix('\r').unwrap_or(raw_para);
+            // By the paragraph, not the line, so that wrapping it changes no glyph's width.
+            self.scratch.capitals = !paragraph.contains(char::is_lowercase);
             if !paragraph.contains('\u{2028}') {
                 self.pieces(paragraph, way);
                 let mut width = 0.0;
@@ -468,8 +472,9 @@ impl Shaper<'_> {
             true => Direction::RightToLeft,
             false => Direction::LeftToRight,
         };
-        let features = face::features(script);
-        let Some((font, data, plan)) = face.shaping(script, direction) else {
+        let capitals = self.scratch.capitals;
+        let features = face::features(script, capitals);
+        let Some((font, data, plan)) = face.shaping(script, direction, capitals) else {
             return 0.0;
         };
         let mut unshaped = self.scratch.buffer.take().unwrap_or_default();
@@ -499,7 +504,10 @@ impl Shaper<'_> {
                 id => Some((face_id, id)),
             };
             let advance = at.x_advance as f32 / units;
-            let offset = Vec2::new(at.x_offset as f32, at.y_offset as f32) / units;
+            let mut offset = Vec2::new(at.x_offset as f32, at.y_offset as f32) / units;
+            if capitals && line[byte..].starts_with(['‹', '›', '«', '»']) {
+                offset.y += face::raised(&font, info.glyph_id) / units;
+            }
             width += push(self.pages, glyph, byte, advance, offset);
         }
         self.scratch.buffer = Some(shaped.clear());

@@ -26,6 +26,8 @@ crates/
   gg-macros/      the derives gg-engine re-exports
   gg-model/       models made of shapes that blend and ground that joins, for `.model` files,
                   optimized in development builds
+  gg-type/        fonts drawn as text, for `.font` files, and the engine's own such fonts,
+                  optimized in development builds
   gg-msdf/        glyphs' distance fields from their outlines, optimized in development builds
   gg-bidi/        text's directions and scripts by Unicode's rules, optimized in development builds
   gg-ui/          a game's UI: the language of `.ui` files and themes, layout, motion, focus
@@ -65,13 +67,14 @@ and line. It takes a crate's or module's name too, for the `//!` that opens it.
 - Art: [ARCHITECTURE.md's Art](ARCHITECTURE.md#art) and `gg help art`. Models: [gg-model's
   root](crates/gg-model/src/lib.rs), and the Luau over it,
   [modeler.rs](crates/gg-engine/src/luau/modeler.rs) and its ready
-  [bodies](crates/gg-engine/src/luau/bodies).
+  [bodies](crates/gg-engine/src/luau/bodies) and [flat art](crates/gg-engine/src/luau/flat.luau).
 - The tool API: `cargo gg help`. The protocol: [gg-api's root](crates/gg-api/src/lib.rs). How a game
   serves it: [Agents and tools](ARCHITECTURE.md#agents-and-tools) and [the
   server](crates/gg-engine/src/api/server.rs).
 - The flags every app shares: `--help`, from [args.rs](crates/gg-engine/src/args.rs).
 - Scripts and mods: [docs/LUAU.md](docs/LUAU.md). Sound files (`.sound`):
-  [synth.rs](crates/gg-engine/src/audio/synth.rs).
+  [synth.rs](crates/gg-engine/src/audio/synth.rs). Fonts drawn as text (`.font`): [gg-type's
+  root](crates/gg-type/src/lib.rs).
 - A game's UI: the language of `.ui` and `.theme` files, [gg-ui's root](crates/gg-ui/src/lib.rs);
   its components and styles, [gg.ui](crates/gg-ui/assets/gg.ui); driving one from Rust,
   [game_ui's root](crates/gg-engine/src/game_ui/mod.rs). Title, menus, settings and pause, the same
@@ -131,6 +134,7 @@ cargo run -p cook -- games/shards target/debug/gg-shards.ggpk   # for a build --
 cargo run -p cook -- bake MODEL.glb target/prop  # a sprite's sheets: colors, normals, surface
 cargo gg art view SHEET --over CAPTURE.png       # art as a player sees it, and what's wrong
 cargo gg art draw art/hero.px                    # pixel art from text, and the rules it breaks
+cargo gg art font fonts/names.font               # a font's letters, at the sizes games use
 cargo gg art model art/hero.model                # a model from text, from all round, and its faults
 ```
 

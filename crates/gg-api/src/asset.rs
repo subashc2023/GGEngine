@@ -94,7 +94,8 @@ pub enum AssetKind {
     Texture,
     /// glTF, `.gltf` or `.glb`, or shapes in Luau, `.model`, which `Context::add_model` loads.
     Model,
-    /// TrueType or OpenType, `.ttf` or `.otf`, which `Context::add_font` loads.
+    /// TrueType or OpenType, `.ttf` or `.otf`, or a pixel font drawn as text, `.font`, which
+    /// `Context::add_font` loads.
     Font,
     /// `.prefab`, a scene of one subtree, which `Context::add_prefab` loads.
     Prefab,
@@ -114,7 +115,7 @@ impl AssetKind {
         match extension.as_str() {
             "png" | "jpg" | "jpeg" | "hdr" => Some(Self::Texture),
             "gltf" | "glb" | "model" => Some(Self::Model),
-            "ttf" | "otf" => Some(Self::Font),
+            "ttf" | "otf" | "font" => Some(Self::Font),
             "prefab" => Some(Self::Prefab),
             "ui" => Some(Self::Ui),
             _ => None,
@@ -943,6 +944,7 @@ mod tests {
             ("c.GLB", AssetKind::Model),
             ("fonts/d.ttf", AssetKind::Font),
             ("d.OTF", AssetKind::Font),
+            ("fonts/pixel.font", AssetKind::Font),
             ("prefabs/lamp.prefab", AssetKind::Prefab),
             ("e.PREFAB", AssetKind::Prefab),
             ("ui/menu.ui", AssetKind::Ui),

@@ -1,0 +1,18 @@
+[package]
+name = "gg-type"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+gg-core.workspace = true
+# `.font` files are RON, as the engine's data is.
+ron.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

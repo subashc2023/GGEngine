@@ -1,0 +1,10 @@
+// Top-down, a tile 64 pixels a side and height drawn at full size.
+(
+    pitch: 45.0,
+    yaw: 0.0,
+    square: true,
+    pixels_per_metre: 64.0,
+    directions: 4,
+    front: 0.0,
+    light: (-0.481919, 0.700973, 0.52573),
+)

@@ -25,26 +25,34 @@ pub(super) struct Motion {
     pub(super) speed: f32,
 }
 
+/// How much of a clip is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Drawn {
+    /// About so many frames a second.
+    Rate(f32),
+    /// So many frames in all, 2 at least of a clip that plays once.
+    Frames(u32),
+}
+
 /// How far a part's place, scale or turn may be from where it started for a clip to loop.
 const LOOPS_WITHIN: f32 = 1e-3;
 
-/// Poses `imported` at each frame of its clips, about as many a second as `rate` says of each by
-/// name, or once at rest without clips. A `still` one stands once, as a model file's `idle` starts, or at rest.
+/// Poses `imported` at each frame of its clips, as many as `drawn` says of each by name, or once at
+/// rest without clips. A `still` one stands once, as its [`idle`] starts, or at rest.
 ///
 /// The poses are in the clips' order, each clip's frames together. Skinned primitives are added to
 /// `imported` once a pose, posed; its skins and clips are taken.
 pub(super) fn pose(
     imported: &mut Imported,
-    rate: impl Fn(&str) -> f32,
+    drawn: impl Fn(&str) -> Drawn,
     still: bool,
 ) -> (Vec<Placed>, Vec<Motion>) {
     let clips = std::mem::take(&mut imported.clips);
     let skins = std::mem::take(&mut imported.skins);
     let mut poses = Vec::new();
     if still || clips.is_empty() {
-        let idle = clips.iter().find(|clip| clip.name == "idle");
-        let idle = idle.filter(|_| !imported.said.is_empty());
-        poses.push(placed(imported, &skins, idle.map(|clip| (clip, 0.0))));
+        let stands = idle(&clips).map(|clip| (clip, 0.0));
+        poses.push(placed(imported, &skins, stands));
         let still = Motion {
             name: String::new(),
             frames: 1,
@@ -58,7 +66,7 @@ pub(super) fn pose(
     let mut motions = Vec::with_capacity(clips.len());
     let said = std::mem::take(&mut imported.said);
     for (at, clip) in clips.iter().enumerate() {
-        let motion = motion(clip, rate(&clip.name), said.get(at).copied());
+        let motion = motion(clip, drawn(&clip.name), said.get(at).copied());
         for frame in 0..motion.frames {
             // A loop's frames divide its length; a clip played once ends on its last pose.
             let steps = motion.frames - u32::from(!motion.loops);
@@ -71,6 +79,18 @@ pub(super) fn pose(
     (poses, motions)
 }
 
+/// The clip of `clips` a character stands in: `idle`, or as others' models name it, `Idle_A` or
+/// `Armature|Idle`. At rest most hold their arms straight out.
+fn idle(clips: &[Clip]) -> Option<&Clip> {
+    let after = |clip: &Clip| {
+        let name = clip.name.rsplit('|').next().unwrap_or_default();
+        Some(name.to_lowercase().strip_prefix("idle")?.to_owned())
+    };
+    let find =
+        |is: fn(&str) -> bool| (clips.iter()).find(|clip| after(clip).is_some_and(|it| is(&it)));
+    find(str::is_empty).or_else(|| find(|rest| !rest.starts_with(char::is_alphabetic)))
+}
+
 /// Clears what a posed model no longer is, so it's added as a still one.
 fn finish(imported: &mut Imported) {
     for part in &mut imported.parts {
@@ -78,11 +98,11 @@ fn finish(imported: &mut Imported) {
     }
 }
 
-/// `clip`'s frames at about `rate` a second, `said` as [`Imported::said`] has it.
-fn motion(clip: &Clip, rate: f32, said: Option<(bool, f32)>) -> Motion {
+/// `clip`'s frames, as many as `drawn` says, `said` as [`Imported::said`] has it.
+fn motion(clip: &Clip, drawn: Drawn, said: Option<(bool, f32)>) -> Motion {
     let whole = |value: f32| value.round().clamp(1.0, 4096.0) as u32;
     let long = clip.duration > 0.0 && clip.duration.is_finite();
-    if !long || rate <= 0.0 {
+    if !long || matches!(drawn, Drawn::Rate(rate) if rate <= 0.0) {
         return Motion {
             name: clip.name.clone(),
             frames: 1,
@@ -100,7 +120,10 @@ fn motion(clip: &Clip, rate: f32, said: Option<(bool, f32)>) -> Motion {
         })
     };
     let (loops, speed) = said.unwrap_or_else(|| (round(), 0.0));
-    let steps = whole(clip.duration * rate);
+    let steps = match drawn {
+        Drawn::Rate(rate) => whole(clip.duration * rate),
+        Drawn::Frames(frames) => (frames - u32::from(!loops)).max(1),
+    };
     Motion {
         name: clip.name.clone(),
         frames: if loops { steps } else { steps + 1 },
@@ -215,7 +238,7 @@ mod tests {
     fn a_clip_that_ends_where_it_starts_loops() {
         let round = clip(1.0, &[turned(0.0), turned(1.0), turned(0.0)]);
         assert_eq!(
-            motion(&round, 12.0, None),
+            motion(&round, Drawn::Rate(12.0), None),
             Motion {
                 name: "walk".into(),
                 frames: 12,
@@ -226,24 +249,53 @@ mod tests {
         );
         // A whole turn comes back as the negative quaternion.
         let whole = clip(1.0, &[turned(0.0), turned(3.0), -turned(0.0)]);
-        assert!(motion(&whole, 12.0, None).loops);
-        let once = motion(&clip(1.0, &[turned(0.0), turned(1.0)]), 8.0, None);
+        assert!(motion(&whole, Drawn::Rate(12.0), None).loops);
+        let once = motion(
+            &clip(1.0, &[turned(0.0), turned(1.0)]),
+            Drawn::Rate(8.0),
+            None,
+        );
         assert_eq!((once.frames, once.loops), (9, false));
+        let counted = |clip: &Clip| motion(clip, Drawn::Frames(4), None);
+        assert_eq!((counted(&round).frames, counted(&round).rate), (4, 4.0));
+        let once = counted(&clip(2.0, &[turned(0.0), turned(1.0)]));
+        assert_eq!((once.frames, once.rate), (4, 1.5));
     }
 
     /// A model file says itself whether a clip plays round, such as a blow that ends as it started.
     #[test]
     fn a_files_word_on_a_clip_is_taken() {
         let round = clip(1.0, &[turned(0.0), turned(1.0), turned(0.0)]);
-        let said = motion(&round, 12.0, Some((false, 2.0)));
+        let said = motion(&round, Drawn::Rate(12.0), Some((false, 2.0)));
         assert_eq!((said.loops, said.frames, said.speed), (false, 13, 2.0));
+    }
+
+    /// A character stands in its idle, however its maker names it, and not in another clip.
+    #[test]
+    fn an_idle_is_known_by_its_makers_name() {
+        let found = |names: &[&str]| {
+            let clips: Vec<Clip> = (names.iter())
+                .map(|name| Clip::new((*name).into(), 1.0, Vec::new()))
+                .collect();
+            idle(&clips).map(|clip| clip.name.clone())
+        };
+        assert_eq!(found(&["Idle_B", "walk", "idle"]).as_deref(), Some("idle"));
+        assert_eq!(
+            found(&["Run", "Armature|Idle"]).as_deref(),
+            Some("Armature|Idle")
+        );
+        assert_eq!(
+            found(&["Idle_Combat", "Walk"]).as_deref(),
+            Some("Idle_Combat")
+        );
+        assert_eq!(found(&["Walk", "Idler", "Unidle"]), None);
     }
 
     /// A clip whose length isn't whole frames still plays at its speed.
     #[test]
     fn a_motions_rate_plays_its_clips_length() {
         let short = clip(0.7, &[turned(0.0), turned(1.0), turned(0.0)]);
-        let motion = motion(&short, 12.0, None);
+        let motion = motion(&short, Drawn::Rate(12.0), None);
         assert_eq!(motion.frames, 8);
         assert!((motion.frames as f32 / motion.rate - 0.7).abs() < 1e-5);
     }

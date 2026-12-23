@@ -39,14 +39,18 @@ gg_diag::codes! {
     PIXEL_NO_SHEET = "pixel.no_sheet";
     /// A picture's size isn't its color map's.
     PIXEL_SIZE = "pixel.size";
+    /// A `.font` file can't be read, or its text isn't a font's.
+    FONT_UNREAD = "font.unread";
     /// A drawing can't be read.
     PX_READ = "px.read";
     /// A drawing's text, or what it names, is wrong.
     PX_BAD = "px.bad";
     /// A drawing's base doesn't read, or isn't a whole number of times finer.
     PX_BASE = "px.base";
-    /// A drawing's part or outline reaches past its frame.
+    /// A drawing's part reaches past its frame.
     PX_CUT = "px.cut";
+    /// A drawing's outline has no room between its shape and its frame's edge.
+    PX_UNLINED = "px.unlined";
     /// A drawing's color or frame is never shown.
     PX_UNUSED = "px.unused";
     /// A single pixel stands apart from every other of its color.
@@ -55,7 +59,7 @@ gg_diag::codes! {
     PX_NOISE = "px.noise";
     /// A curve's steps lengthen and shorten out of order.
     PX_JAGGED = "px.jagged";
-    /// An outline fills the corners of some of its steps only.
+    /// An outline fills some of its steps' corners only, or a line inside cuts its own deeper.
     PX_CORNERS = "px.corners";
     /// A shape darkens toward every edge instead of away from a light.
     PX_PILLOW = "px.pillow";
@@ -71,6 +75,12 @@ gg_diag::codes! {
     PX_FLICKER = "px.flicker";
     /// A clip's shape grows or shrinks between two frames.
     PX_VOLUME = "px.volume";
+    /// No piece of one set has the name of one in the other.
+    COMPARE_NONE = "compare.none";
+    /// A model is to be compared with a picture.
+    COMPARE_KIND = "compare.kind";
+    /// A lineup's key doesn't read, or an answer isn't a number of it and A or B.
+    LINEUP_KEY = "lineup.key";
     /// A view of no pictures, at a scale out of range, or of a sheet its picture doesn't match.
     VIEW_BAD = "view.bad";
     /// A sprite is cut off at its cell's side.
@@ -83,7 +93,13 @@ gg_diag::codes! {
     VIEW_FLAT = "view.flat";
     /// A clip's step between two frames is far larger than its others.
     VIEW_JUMP = "view.jump";
-    /// A tile set's pieces or a backdrop's sides don't meet.
+    /// A ground has no contrast between neighboring pixels, so it looks like smooth clay.
+    VIEW_PLAIN = "view.plain";
+    /// A ground's normals hardly tilt, so a low sun shows it flat.
+    VIEW_RELIEF = "view.relief";
+    /// A ground's lightness varies from place to place, which shows as it repeats.
+    VIEW_REPEAT = "view.repeat";
+    /// A tile set's pieces, a ground's or a backdrop's sides don't meet.
     VIEW_SEAM = "view.seam";
     /// A clip's frames are alike.
     VIEW_STILL = "view.still";

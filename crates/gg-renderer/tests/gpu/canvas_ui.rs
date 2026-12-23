@@ -902,7 +902,8 @@ pub(crate) fn cut_sprites_write_depth_and_cut_out() {
 ///
 /// - Two white squares side by side, sharing the light along their shared edge, show no seam.
 /// - A square lit alike at every corner shows that light, to within its packing.
-/// - A [lit](Sprite::lit) sprite takes its corners' mean as its color.
+/// - A [lit](Sprite::lit) sprite without maps blends its corners' light too. One with a map takes
+///   their mean, which `sprite.rs`'s own test checks.
 pub(crate) fn sprites_lit_at_their_corners_blend_smoothly() {
     const WIDTH: u32 = 160;
     const HEIGHT: u32 = 80;
@@ -979,12 +980,11 @@ pub(crate) fn sprites_lit_at_their_corners_blend_smoothly() {
         .iter()
         .all(|&channel| channel.abs_diff(expected) <= 6);
     assert!(within, "a quarter's light: {even:?} against {expected}");
+    // From x 1.75 to 3.25, dark to bright.
+    let lit = [2.0, 2.5, 3.0].map(|x| at(x, -1.0)[0]);
     let half = encoded(0.5);
-    let mean = at(2.0, -1.0);
-    assert!(
-        mean[..3].iter().all(|&channel| channel.abs_diff(half) <= 1),
-        "{mean:?}"
-    );
+    assert!(lit[1].abs_diff(half) <= 6, "{lit:?} against {half}");
+    assert!(lit[0] + 40 < lit[1] && lit[1] + 20 < lit[2], "{lit:?}");
     check(renderer, "corner_lit_sprites", WIDTH, HEIGHT);
 }
 

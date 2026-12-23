@@ -45,7 +45,11 @@ impl Check {
             .iter()
             .flat_map(|mesh| mesh.lines.iter().copied())
             .collect();
+        // What others are only met with says where they end, and may well not show.
         let mut told = BTreeSet::new();
+        shape.masks(&mut |line| {
+            told.insert(line);
+        });
         shape.solids(false, &mut |solid, cuts, line| {
             if line & GIVEN != 0 || shown.contains(&line) || !told.insert(line) {
                 return;
@@ -79,11 +83,16 @@ impl Check {
     /// Checks all of `meshes` together: what one part hides of another, and what floats, unless it
     /// `joins` others.
     pub(crate) fn whole(&mut self, meshes: &[&Mesh], step: f32, joins: bool) {
+        // What one part hides another may show, as a shape that parts are cut by and one is made of.
+        let shown: BTreeSet<u32> = (meshes.iter())
+            .flat_map(|mesh| mesh.lines.iter().copied())
+            .collect();
+        (self.findings).retain(|told| !(told.kind == "hidden" && shown.contains(&told.line)));
         // Each line's places, of which a few hundred tell.
         let mut lines: BTreeMap<u32, Vec<Vec3>> = BTreeMap::new();
         if self.parts.len() > 1 {
             for mesh in meshes {
-                for (&line, &at) in mesh.lines.iter().zip(&mesh.positions) {
+                for (at, line) in mesh.places(self.widest * 2.0) {
                     lines.entry(line).or_default().push(at);
                 }
             }
@@ -139,7 +148,7 @@ impl Check {
         let mut cells: Places<IVec3, u32> = Places::default();
         let mut held: Vec<(IVec3, Vec3, u32, u32)> = Vec::new();
         for mesh in meshes {
-            for (&at, &line) in mesh.positions.iter().zip(&mesh.lines) {
+            for (at, line) in mesh.places(side) {
                 let cell = (at / side).floor().as_ivec3();
                 let index = *cells.entry(cell).or_insert_with(|| {
                     held.push((cell, Vec3::ZERO, 0, line));
@@ -190,6 +199,10 @@ impl Check {
         let floating = pieces.iter().enumerate().filter(|&(own, _)| own != main);
         for (own, &(count, sum, line)) in floating.take(MOST) {
             let own = places(own);
+            // What stands on the ground, as a tuft's blades do, floats from nothing.
+            if own.iter().any(|at| at.z.abs() < side) {
+                continue;
+            }
             // A few hundred places tell how far.
             let each = (own.len() / 200).max(1);
             let gap = (own.iter().step_by(each))

@@ -883,7 +883,8 @@ impl Context {
         }
     }
 
-    /// Loads the TrueType or OpenType font at `path`, a `.ttf` or `.otf` file, to draw text in.
+    /// Loads the TrueType or OpenType font at `path`, a `.ttf` or `.otf` file, to draw text in, or
+    /// the pixel font a `.font` file draws as text.
     ///
     /// [`draw_text`](Self::draw_text) draws text in the font through the handle. Loading reads the
     /// file, and checks it's a font of outlines. Glyphs bake as text first draws them, from the
@@ -901,7 +902,8 @@ impl Context {
     /// # Errors
     ///
     /// - `asset.bad_font` if the file can't be read, isn't a regular file, is over 256 MiB, or
-    ///   isn't a TrueType or OpenType font with outlines (a bitmap-only font isn't).
+    ///   isn't a TrueType or OpenType font with outlines (a bitmap-only font isn't), or a `.font`
+    ///   file that doesn't read.
     pub fn add_font(&mut self, name: &str, path: impl AsRef<Path>) -> Result<Font> {
         // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]

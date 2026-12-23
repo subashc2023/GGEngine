@@ -71,7 +71,7 @@ fn a_repeating_layer_stays_within_half_a_repeat_of_the_view() {
     let parallax = Parallax {
         scroll: Vec2::splat(0.5),
         repeat: Vec2::new(8.0, 0.0),
-        anchor: Vec2::ZERO,
+        ..Parallax::default()
     };
     let shift = |view| parallax_shift(&parallax, Vec3::ZERO, view, DVec3::ZERO);
     let drawn_x = |x: f32| shift(Vec3::new(x, 20.0, 0.0)).x;
