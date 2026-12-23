@@ -1,0 +1,36 @@
+// The merchant of `folk.px`, breathing.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    uses: ["gg:tiny"],
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        "top": "
+            . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . .
+            . . . . . . J J J J . . . . . .
+            . . . . . J J J J J J . . . . .
+            . . . . j J J A A J J j . . . .
+            . . . j J J J J J J J J j . . .
+            . . . j j j j j j j j j j . . .
+            . . . . c c c c c c c c . . . .
+            . . . . f f n f f f n f . . . .
+            . . . . c f n c c c n c . . . .
+            . . . b w w w w w w w w b . . .
+            . . j J b w w w w w w b J j . .
+            . . j j J b w w w w b J j j . .
+            . . f f j b b A A b b j f f . .
+        ",
+        "legs": "
+            . . f f . j j . . j j . f f . .
+            . . . . . w w . . w w . . . . .
+        ",
+    },
+    frames: {
+        "stand": [(part: "legs", at: (0, 14)), (part: "top", at: (0, 0))],
+        "breathe": [(part: "legs", at: (0, 14)), (part: "top", at: (0, 1))],
+    },
+    clips: {
+        "idle": (rate: 3, frames: ["stand", "stand", "breathe", "breathe"]),
+    },
+)

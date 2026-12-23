@@ -1,16 +1,15 @@
-// The talk scene's fountain, wider than a tile.
+// The talk scene's fountain, its water running.
 (
     bake: Some((
         models: [
             "talk/fountain.model",
         ],
+        clips: ["idle"],
         sheet: "textures/talk_fountain_baked",
-        look: "oblique",
-        frame: Pivot,
+        look: "toy",
         directions: Some(1),
         front: Some(-90.0),
-        gutter: 2,
-        columns: 1,
+        columns: 4,
         shadow: false,
     )),
 )

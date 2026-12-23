@@ -1,0 +1,9 @@
+// The village's people, whose poses are `*.model`'s, baked by `diorama_folk.art`. Their eyes go on the models' marks.
+(
+    look: "hd2d",
+    size: (40, 58),
+    base: "art/.diorama/folk",
+    uses: ["gg:hd2d"],
+    outline: (key: 'k', open: Down),
+    poses: [(part: "eyes", on: '!'), (part: "eye", on: '?')],
+)

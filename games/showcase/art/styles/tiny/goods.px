@@ -1,0 +1,251 @@
+// Tiny goods: what a town sells, keeps and grows.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    uses: ["gg:tiny"],
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        "chest": "
+            . w t t t t t t t t w .
+            w t t t t t t t t t t w
+            t b t t t t t t t t b t
+            t b t t t t t t t t b t
+            t b t t l l l l t t b t
+            k k k k l l l l k k k k
+            w b w w l k k l w w b w
+            w b w w s s s s w w b w
+            w b w w w w w w w w b w
+            w b w w w w w w w w b w
+            b b b b b b b b b b b b
+        ",
+        // A chest with eyes, teeth and a tongue.
+        "mimic": "
+            . w t t t t t t t t w .
+            w t t t t t t t t t t w
+            t t k k t t t t k k t t
+            t t k k t t t t k k t t
+            w w w w w w w w w w w w
+            W W k W W k k W W k W W
+            k W k k W k k W k k W k
+            k k k k p p p p k k k k
+            k k k k r r r r k k k k
+            k W k k r r r r k k W k
+            W W k W W r r W W k W W
+            w b w w l l l l w w b w
+            w b w w l k k l w w b w
+            b b b b b b b b b b b b
+        ",
+        "double_axe": "
+            . . . . . w w . . . . .
+            . l s . . w w . . s l .
+            l s s i . w w . i s s l
+            l s s s i t t i s s s l
+            l s s s i w w i s s s l
+            l s s s i t t i s s s l
+            l s s i . w w . i s s l
+            . l s . . w w . . s l .
+            . . . . . w w . . . . .
+            . . . . . t t . . . . .
+            . . . . . w w . . . . .
+            . . . . . t t . . . . .
+        ",
+        "long_sword": "
+            . . . s l . . .
+            . . s s l l . .
+            . . s s l l . .
+            . . s s l l . .
+            . . s s l l . .
+            . . s s l l . .
+            . . s s l l . .
+            . . s s l l . .
+            l l l l l l l l
+            . . . w w . . .
+            . . . t t . . .
+            . . s l l s . .
+        ",
+        "staff": "
+            . . . U U . . .
+            . . U U U u . .
+            w . U U u u . w
+            w w . u u . w w
+            . w w w w w w .
+            . . . w w . . .
+            . . . . w w . .
+            . . . . w t . .
+            . . . w w . . .
+            . . w w . . . .
+            . . t w . . . .
+            . . . w w . . .
+        ",
+        "mushrooms": "
+            . . p p p p . . . . . .
+            . p p p p W W . . . . .
+            p p W W p W W p . . . .
+            r r W W r r r r . . . .
+            r r r r r W W r . . . .
+            r r r r r r r r . p p .
+            . . l l l l . . p p l l
+            . . l l l s . . r r r r
+            . . l l l s . . l l r r
+            . . l l l s . . . l s .
+            . s l l l s . . . l s .
+        ",
+        "beehive": "
+            . . . . a a a a . . . .
+            . . . A A A A A A . . .
+            . . A A A A A A A A . .
+            . a a a a a a a a a a .
+            . A A A A A A A A A A .
+            . A A A A A A A A A A .
+            a a a a a a a a a a a a
+            A A A A A A A A A A A A
+            A A A A k k k k A A A A
+            a a a a k k k k a a a a
+            A A A A k k k k A A A A
+            . a a a a a a a a a a .
+        ",
+        "target": "
+            . . . r r r r r r . . .
+            . r r r r r r r r r r .
+            . r r W W W W W W r r .
+            r r W W W W W W W W r r
+            r r W W r r r r W W r r
+            r r W W r r r r W W r r
+            r r W W W W W W W W r r
+            . r r W W W W W W r r .
+            . r r r r r r r r r r .
+            . . . r r r r r r . . .
+            . . w w . . . . w w . .
+            . . w w . . . . w w . .
+            . w w . . . . . . w w .
+            . b b . . . . . . b b .
+        ",
+        "sprout": "
+            g g . . . . . . . . g g
+            g g g g . . . . g g g g
+            . g g g g . . g g g g .
+            . . G g g G G g g G . .
+            . . . . G G G G . . . .
+            . . . . . G G . . . . .
+            . . . . . G G . . . . .
+            . . . w w G G w w . . .
+            . w w w w b b w w w w .
+            b b b b b b b b b b b b
+        ",
+        "stool": "
+            . w t t t t t t w .
+            t t t t t t t t t t
+            t t t t t t t t t t
+            w t t t t t t t t w
+            w w w w w w w w w w
+            b b b b b b b b b b
+            . w w k k k k w w .
+            . w w k k k k w w .
+            . b b k k k k b b .
+        ",
+        "key": "
+            . A A A A .
+            A A A A A A
+            A A . . A A
+            A A . . A A
+            a A A A A a
+            . a a a a .
+            . . A A . .
+            . . A A . .
+            . . A A A A
+            . . A A . .
+            . . A A A A
+            . . a a a a
+        ",
+        "bow": "
+            t t t . . . .
+            l w w w w . .
+            l . . w w w .
+            l . . . . w w
+            l . . . . w w
+            l . . . t t .
+            l . . . t t .
+            l . . . . w w
+            l . . . . w w
+            l . . w w w .
+            l w w w w . .
+            b b b . . . .
+        ",
+        "shovel": "
+            t t t t t t
+            w w w w w w
+            . . w w . .
+            . . w w . .
+            . . t t . .
+            . . w w . .
+            l l i i l l
+            l l s s l l
+            l l l l l l
+            l l l l l l
+            s l l l l s
+            . . l l . .
+        ",
+        "bucket_water": "
+            . . s s s s s s . .
+            . s . . . . . . s .
+            . s t t t t t t s .
+            t t U U U U U U t t
+            t U U U U U U U U t
+            t t u u u u u u t t
+            w w t t t t t t w w
+            . w w b w w b w w .
+            . s s s s s s s s .
+            . w w b w w b w w .
+            . . w b w w b w . .
+            . . w w w w w w . .
+        ",
+        "cart": "
+            t t . . . . . . t t . .
+            t t t t t t t t t t . .
+            w w b w w w w b w w . .
+            w w b w w w w b w w . .
+            t t t t t t t t t t t t
+            b w w w w w w w w w w w
+            . . . . . . . . . . . .
+            . . . t t t . . . . . .
+            . . t b w b t . . . . .
+            . t b b w b b t . . . .
+            . t w w s w w t . . . .
+            . t b b w b b t . . . .
+            . . t b w b t . . . . .
+            . . . t t t . . . . . .
+        ",
+        "scythe": "
+            . . . s s s s i w w
+            . s s s s s s i w w
+            s s s l l l l i t t
+            s s l . . . . . w w
+            s l . . . . . . w w
+            l l . . . . . . w w
+            l . . . . . . . t t
+            . . . . . . . . w w
+            . . . . . . . . w w
+            . . . . . . . . w w
+            . . . . . . . . w w
+            . . . . . . . . w w
+        ",
+    },
+    frames: {
+        "chest": [(part: "chest", at: (2, 5))],
+        "mimic": [(part: "mimic", at: (2, 2))],
+        "double_axe": [(part: "double_axe", at: (2, 2))],
+        "long_sword": [(part: "long_sword", at: (4, 2))],
+        "staff": [(part: "staff", at: (4, 2))],
+        "mushrooms": [(part: "mushrooms", at: (2, 5))],
+        "beehive": [(part: "beehive", at: (2, 4))],
+        "target": [(part: "target", at: (2, 2))],
+        "sprout": [(part: "sprout", at: (2, 6))],
+        "stool": [(part: "stool", at: (3, 7))],
+        "key": [(part: "key", at: (5, 2))],
+        "bow": [(part: "bow", at: (4, 2))],
+        "shovel": [(part: "shovel", at: (5, 2))],
+        "bucket_water": [(part: "bucket_water", at: (3, 2))],
+        "cart": [(part: "cart", at: (2, 2))],
+        "scythe": [(part: "scythe", at: (2, 2))],
+    },
+)

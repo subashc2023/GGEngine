@@ -1,0 +1,6 @@
+-- The dirt path over the grass, a dual set, so that its corners round.
+return gg.ground({ height = 0.04, seed = 3, rounded = 0.2, edge = 0.035, waves = 2 }, function(ground)
+    local crumb = gg.ellipsoid({ 0, 0, 0 }, { 0.055, 0.045, 0.02 }):paint("#dcb183"):strewn{ count = 3, seed = 4, inset = 0.14, vary = 0.3 }
+    local pebble = gg.ellipsoid({ 0, 0, 0 }, { 0.04, 0.035, 0.025 }):paint("#b78556"):strewn{ count = 3, seed = 9, inset = 0.14, vary = 0.3 }
+    return { ground:paint("#c8996a"):mottled(0.03, 2), crumb, pebble }
+end)

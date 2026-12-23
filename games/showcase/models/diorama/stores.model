@@ -1,0 +1,3 @@
+-- Goods left by a wall: two barrels, two crates and a sack.
+local Q, M = gg.diorama, require("./props")
+return Q.all(M.barrel(-14, 0, 1), M.barrel(0, 3, 2), M.crate(17, 2, 0, 15, 3), M.crate(18, 3, 15, 11, 5), Q.block(4, -12, 0, 9, 7, 8, Q.ramps.cream[3]), Q.block(5, -12.2, 7, 7, 6, 2, Q.ramps.cream[4]), Q.block(7, -11, 9, 3, 3, 2, Q.ramps.cream[2]))

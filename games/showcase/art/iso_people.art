@@ -1,0 +1,16 @@
+// The island's people, each standing and walking all eight ways.
+(
+    bake: Some((
+        models: [
+            "iso/farmer.model",
+            "iso/child.model",
+            "iso/grandmother.model",
+            "iso/mage.model",
+        ],
+        sheet: "textures/iso/people",
+        look: "iso_toy",
+        clips: ["idle@6", "walk@10"],
+        gutter: 0,
+        shadow: false,
+    )),
+)

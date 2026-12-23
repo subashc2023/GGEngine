@@ -1,16 +1,14 @@
-// The climb scene's beacon at the summit.
+// The climb scene's props, a cell each: the beacon at the summit, then a fir for the cliff.
 (
     bake: Some((
-        models: [
-            "climb/goal.model",
-        ],
+        models: ["climb/goal.model", "climb/tree.model"],
         sheet: "textures/climb_props_baked",
-        look: "level",
+        look: "toy_side",
         frame: Pivot,
         directions: Some(1),
         still: true,
         gutter: 2,
-        columns: 1,
+        columns: 2,
         shadow: false,
     )),
 )

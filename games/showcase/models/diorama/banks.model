@@ -1,0 +1,16 @@
+-- The land: grass left of the stream, right of it and behind it, with the stream's walls and bed. The origin is on the
+-- street's middle where the bridge begins.
+local Q = gg.diorama
+local e = Q.ramps.earth
+local parts = Q.all(
+    -- Left: before the street, behind it.
+    Q.lay(Q.grass(330, 150, 4), -330, -184, 0), Q.lay(Q.grass(330, 190, 6), -330, 34, 0), Q.block(-330, -184, -26, 330, 408, 24.5, e[2]),
+    -- Right: before the street. The race and the mill are behind it.
+    Q.lay(Q.grass(130, 150, 8), 58, -184, 0), Q.block(58, -184, -26, 130, 222, 24.5, e[2]),
+    Q.lay(Q.grass(188, 100, 10), 0, 124, 0), Q.block(0, 124, -26, 188, 100, 24.5, e[2]),
+    -- The walls that show: the right bank's side, the back of the race, the left bank's corner.
+    Q.stand(Q.stones(150, 26, 41, "stone", 6), 58, -34, -26, -90), Q.stand(Q.stones(60, 26, 42, "stone", 6), 0, 82, -26), Q.stand(Q.stones(150, 26, 43, "stone", 6), 0, -184, -26, 90),
+    Q.block(-7, -184, -1, 7, 150, 2.5, Q.ramps.stone[3]), Q.block(58, -184, -1, 7, 150, 2.5, Q.ramps.stone[3]), Q.block(58, 34, -1, 130, 5, 2.5, Q.ramps.stone[3]),
+    Q.block(0, -184, -27, 188, 300, 1, Q.ramps.water[1])
+)
+return parts

@@ -1,0 +1,5 @@
+-- The traveler: straw hair swept back, a scarlet cape to the knee.
+local p = gg.people.drawn({ height = 1.52, skin = "fair", stance = 1.1 })
+p:hair("crop", "straw"):trousers("coal"):boots("hide", 0.26)
+p:coat("sky", { hem = 0.42, sleeves = "long" }):hands():belt("belt", "brass"):cape("scarlet", { hem = 0.3 }):neckerchief("mustard")
+return p:model()

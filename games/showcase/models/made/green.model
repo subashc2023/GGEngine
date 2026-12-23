@@ -1,0 +1,48 @@
+-- A village green for the `models` scene: calm grass, a path from the cottage's door to the front, a well, a fence, and
+-- firs and hills behind. The cottage stands at (-3.1, 2.6), turned a little, and the oak at (3.6, 2.8).
+local L = require("./land")
+local K = L.K
+local ramp = K.ramp
+local parts = {}
+local function add(shape) table.insert(parts, shape) end
+
+add(L.disc(0, 6, 46, 0, L.lawn, 36))
+-- Wide soft patches a shade lighter or darker.
+for i, p in { { -6.5, -2.4, 2.2 }, { 5.2, -1.2, 2.6 }, { 1.5, 5.5, 2.8 }, { -8, 6, 3 }, { 8.5, 5, 2.6 }, { -1.5, 10, 4 } } do add(L.disc(p[1], p[2], p[3], 0.004 + 0.001 * i, if i % 2 == 0 then "#84c25e" else "#76b452", 14, 0.05)) end
+for _, disc in L.path({ { -3.35, 0.65, 0.75 }, { -3.0, -0.1, 0.8 }, { -2.3, -0.75, 0.85 }, { -1.4, -1.35, 0.95 }, { -0.4, -1.8, 1.05 }, { 0.6, -2.2, 1.1 }, { 1.4, -2.9, 1.1 }, { 1.9, -3.9, 1.2 }, { 2.2, -5.2, 1.3 }, { 0.6, -1.0, 0.7 }, { 1.0, -0.1, 0.65 }, { 1.05, 0.8, 0.65 }, { 0.95, 1.7, 0.75 } }, 0.01) do add(disc) end
+for i, p in { { -1.8, -0.5 }, { 0.2, -2.6 }, { 1.2, -1.7 }, { -2.7, -0.5 }, { 0.6, 0.3 }, { 2.4, -3.4 } } do
+    add(ramp(gg.box({ 0, 0, 0 }, { 0.26, 0.2, 0.07 }, 0.03, { facets = 1 }):turned("z", i * 50):moved({ p[1], p[2], 0.03 }), "sand"))
+end
+
+-- The well, at the path's other end.
+local wx, wy = 0.95, 3.1
+local ring
+for i = 0, 9 do
+    local a = i * 36
+    local stone = K.block({ 0.62, 0, 0.36 + 0.02 * (i % 2) }, { 0.3, 0.42, 0.74 }, 0.05):turned("z", a):moved({ wx, wy, 0 })
+    ring = if ring then ring + stone else stone
+end
+add(ramp(ring, "stone")); add(L.disc(wx, wy, 0.56, 0.5, "#4aa9dc", 12, 0.3))
+add(ramp(gg.box({ wx + 0.72, wy, 0.95 }, { 0.14, 0.14, 1.9 }, 0) + gg.box({ wx - 0.72, wy, 0.95 }, { 0.14, 0.14, 1.9 }, 0) + gg.cylinder({ wx - 0.95, wy, 1.5 }, { wx + 0.95, wy, 1.5 }, 0.07, 0.07, 0, { sides = 6 }), "wood"))
+for side = -1, 1, 2 do
+    for row = 0, 2 do
+        add(ramp(K.block({ 0, 0, 0 }, { 2.1, 0.42, 0.09 }, 0.02):turned("x", 38 * side):moved({ wx, wy + side * (0.62 - row * 0.25), 1.88 + row * 0.2 }), "red"))
+    end
+end
+add(ramp(gg.cylinder({ wx, wy - 0.05, 0.82 }, { wx, wy - 0.05, 1.12 }, 0.14, 0.17, 0, { sides = 8 }), "copper")); add(gg.box({ wx, wy - 0.05, 1.3 }, { 0.03, 0.03, 0.4 }, 0):paint("#efd8a1"))
+
+add(L.fence({ -12, 6.2 }, { -5.6, 5.4 }, 5)); add(L.fence({ -1.0, 5.5 }, { 7.5, 5.7 }, 7)); add(L.fence({ 7.5, 5.7 }, { 10.6, 0.4 }, 4))
+-- By the cottage: a bench of barrels and crates, bushes at its foot.
+for _, p in { { -0.98, 1.3, 0.8 }, { -0.62, 1.95, 0.72 } } do
+    add(ramp(gg.lathe({ p[1], p[2], 0 }, { { 0, 0 }, { 0.27, 0 }, { 0.34, 0.4 }, { 0.27, 0.82 }, { 0, 0.82 } }, { sides = 10, shading = "smooth" }), "copper"))
+    add(ramp(gg.cylinder({ p[1], p[2], 0.16 }, { p[1], p[2], 0.24 }, 0.33, 0.335, 0, { sides = 10 }) + gg.cylinder({ p[1], p[2], 0.58 }, { p[1], p[2], 0.66 }, 0.335, 0.33, 0, { sides = 10 }), "slate"))
+end
+add(L.bush(-5.75, 1.1, 1.05, 20)); add(L.bush(-5.6, 2.6, 1.2, 200)); add(L.bush(5.9, 3.6, 1.1, 40)); add(L.bush(-7.6, 0.2, 0.8, 100)); add(L.bush(2.55, 4.6, 0.9, 160))
+add(L.rock(5.3, 0.6, 0.9, 30)); add(L.rock(-6.6, -1.6, 0.7, 120)); add(L.rock(2.2, 3.4, 0.5, 200))
+for i, p in { { -4.3, -1.5 }, { -5.2, -0.6 }, { 3.4, -1.0 }, { 4.6, -2.3 }, { 2.7, 0.8 }, { -0.7, 0.35 }, { 5.0, 1.9 }, { -2.0, -2.9 }, { -3.6, -3.4 }, { 3.6, -4.0 }, { 0.2, 4.4 }, { 7.2, -0.6 }, { -7.2, -3.2 }, { -0.3, -4.2 }, { 6.6, 2.6 } } do add(L.tuft(p[1], p[2], 0.8 + 0.12 * (i % 4), i * 47)) end
+for i, p in { { -4.75, -1.0, "#fdfdfe" }, { 3.0, -0.4, "#fdfdfe" }, { 4.2, 1.4, "#ff9d6a" }, { -3.0, -2.3, "#ff8fa0" }, { 4.9, -1.5, "#ff8fa0" }, { -2.6, -3.7, "#fdfdfe" }, { 2.3, 1.9, "#ff8fa0" }, { -6.1, -0.6, "#ff9d6a" } } do add(L.flowers(p[1], p[2], p[3], i * 60)) end
+
+for i, p in { { -9.6, 8.4, 1.5 }, { -7.4, 9.6, 1.8 }, { -5.0, 10.6, 1.35 }, { 5.6, 9.8, 1.5 }, { 8.0, 8.6, 1.8 }, { 10.2, 7.0, 1.4 }, { -12, 6.8, 1.7 }, { 12.8, 6.4, 1.8 }, { 3.4, 11.8, 1.3 }, { -2.4, 12.6, 1.3 }, { -15.5, 9, 1.9 }, { 15.5, 9.4, 2 } } do add(L.fir(p[1], p[2], p[3], i * 33, if i % 3 == 0 then "pine" else "green")) end
+add(L.hill(-19, 31, 34, 8.5)); add(L.hill(12, 36, 42, 10)); add(L.hill(33, 26, 28, 7)); add(L.hill(-38, 22, 30, 8)); add(L.hill(-3, 40, 30, 7))
+add(L.cloud(-11, 30, 12.3, 2.3)); add(L.cloud(24, 30, 13, 2.2)); add(L.cloud(-27, 34, 18, 2.6))
+return parts

@@ -1,6 +1,21 @@
 (
     entities: {
+        "061764f90a8ada82": (
+            ModelRoot: ("d08e694cade96b7c"),
+            Name: ("Art: Ramp"),
+            Parent: ("87b341d690d7a28a"),
+            Transform: (
+                translation: (0.0, -0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.3333333, 5.0, 0.2564103),
+            ),
+        ),
         "0c43407dc177b6f7": (
+            Amble: (
+                body: Some("3e3138a54c7204a1"),
+                started: false,
+                walking: false,
+            ),
             CapsuleCollider3D: (
                 offset: (0.0, 0.0, 0.0),
                 height: 2.0,
@@ -21,7 +36,6 @@
                 grounded: false,
                 crushed: false,
             ),
-            ModelRoot: ("963ad8b306ccadf8"),
             Name: ("Agent 11"),
             NavAgent: (
                 destination: None,
@@ -54,6 +68,11 @@
             ),
         ),
         "10e2c46865e98746": (
+            Amble: (
+                body: Some("9be2f63245e6098f"),
+                started: false,
+                walking: false,
+            ),
             CapsuleCollider3D: (
                 offset: (0.0, 0.0, 0.0),
                 height: 2.0,
@@ -74,7 +93,6 @@
                 grounded: false,
                 crushed: false,
             ),
-            ModelRoot: ("963ad8b306ccadf8"),
             Name: ("Agent 6"),
             NavAgent: (
                 destination: None,
@@ -106,7 +124,22 @@
                 scale: (0.6, 0.75, 0.6),
             ),
         ),
+        "14bb2c55015750f3": (
+            ModelRoot: ("87dd6a9e239a5aa3"),
+            Name: ("Art: Step"),
+            Parent: ("9afcd44d14cf8bfe"),
+            Transform: (
+                translation: (0.0, -0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.4166667, 4.166667, 0.5555556),
+            ),
+        ),
         "14d7973c5c2a449c": (
+            Amble: (
+                body: Some("4b34e4ca8a7e40d0"),
+                started: false,
+                walking: false,
+            ),
             CapsuleCollider3D: (
                 offset: (0.0, 0.0, 0.0),
                 height: 2.0,
@@ -127,7 +160,6 @@
                 grounded: false,
                 crushed: false,
             ),
-            ModelRoot: ("963ad8b306ccadf8"),
             Name: ("Agent 7"),
             NavAgent: (
                 destination: None,
@@ -159,7 +191,21 @@
                 scale: (0.6, 0.75, 0.6),
             ),
         ),
+        "1b05c62ef277a66c": (
+            ModelRoot: ("c4a6db7a90e1d1b3"),
+            Name: ("Meadow"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "1f8410633ef306ac": (
+            Amble: (
+                body: Some("35aedfc35a99fabe"),
+                started: false,
+                walking: false,
+            ),
             CapsuleCollider3D: (
                 offset: (0.0, 0.0, 0.0),
                 height: 2.0,
@@ -180,7 +226,6 @@
                 grounded: false,
                 crushed: false,
             ),
-            ModelRoot: ("963ad8b306ccadf8"),
             Name: ("Agent 9"),
             NavAgent: (
                 destination: None,
@@ -213,6 +258,11 @@
             ),
         ),
         "2ac2ce17a5794a3b": (
+            Amble: (
+                body: Some("c8f20f37938b0e00"),
+                started: false,
+                walking: false,
+            ),
             CapsuleCollider3D: (
                 offset: (0.0, 0.0, 0.0),
                 height: 2.0,
@@ -233,7 +283,6 @@
                 grounded: false,
                 crushed: false,
             ),
-            ModelRoot: ("963ad8b306ccadf8"),
             Name: ("Agent 1"),
             NavAgent: (
                 destination: None,
@@ -265,6 +314,92 @@
                 scale: (0.6, 0.75, 0.6),
             ),
         ),
+        "32dc40450d6fe063": (
+            ModelRoot: ("1266cd3b6cf81897"),
+            Name: ("Art: Maze: Spur"),
+            Parent: ("85e7bb0f12278575"),
+            Transform: (
+                translation: (0.0, -0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.3703704, 0.8333333, 3.333333),
+            ),
+        ),
+        "35aedfc35a99fabe": (
+            AnimationPlayer: ([
+                (
+                    clip: "idle",
+                    delay: 0.0,
+                    time: 0.0,
+                    speed: 1.0,
+                    playback: Loop,
+                    weight: 1.0,
+                    target: 1.0,
+                    fade: 0.0,
+                ),
+            ]),
+            ModelRoot: ("51dcdc142a850422"),
+            Name: ("Body 9"),
+            Parent: ("1f8410633ef306ac"),
+            Transform: (
+                translation: (0.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.833333, 1.466667, 1.833333),
+            ),
+        ),
+        "391142f9f753c762": (
+            AnimationPlayer: ([
+                (
+                    clip: "idle",
+                    delay: 0.0,
+                    time: 0.0,
+                    speed: 1.0,
+                    playback: Loop,
+                    weight: 1.0,
+                    target: 1.0,
+                    fade: 0.0,
+                ),
+            ]),
+            ModelRoot: ("51dcdc142a850422"),
+            Name: ("Body 5"),
+            Parent: ("e263183773ef6508"),
+            Transform: (
+                translation: (0.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.833333, 1.466667, 1.833333),
+            ),
+        ),
+        "3e3138a54c7204a1": (
+            AnimationPlayer: ([
+                (
+                    clip: "idle",
+                    delay: 0.0,
+                    time: 0.0,
+                    speed: 1.0,
+                    playback: Loop,
+                    weight: 1.0,
+                    target: 1.0,
+                    fade: 0.0,
+                ),
+            ]),
+            ModelRoot: ("943e7e935ec417d7"),
+            Name: ("Body 11"),
+            Parent: ("0c43407dc177b6f7"),
+            Transform: (
+                translation: (0.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.833333, 1.466667, 1.833333),
+            ),
+        ),
+        "3ff85e22d1e1e0e5": (
+            ModelRoot: ("7281b1ac77ae8616"),
+            Name: ("Art: Floor"),
+            Parent: ("910a2dec89025cc1"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.5, 1.0, 0.5),
+            ),
+        ),
         "491718de357e3da8": (
             BoxCollider3D: (
                 offset: (0.0, 0.0, 0.0),
@@ -276,7 +411,6 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
-            ModelRoot: ("f1335e6995be98d7"),
             Name: ("Box"),
             RigidBody3D: (
                 body_type: Static,
@@ -292,6 +426,11 @@
             ),
         ),
         "497305c5d1aab99f": (
+            Amble: (
+                body: Some("c23216aed1c270bf"),
+                started: false,
+                walking: false,
+            ),
             CapsuleCollider3D: (
                 offset: (0.0, 0.0, 0.0),
                 height: 2.0,
@@ -312,7 +451,6 @@
                 grounded: false,
                 crushed: false,
             ),
-            ModelRoot: ("963ad8b306ccadf8"),
             Name: ("Agent 10"),
             NavAgent: (
                 destination: None,
@@ -344,6 +482,114 @@
                 scale: (0.6, 0.75, 0.6),
             ),
         ),
+        "4b34e4ca8a7e40d0": (
+            AnimationPlayer: ([
+                (
+                    clip: "idle",
+                    delay: 0.0,
+                    time: 0.0,
+                    speed: 1.0,
+                    playback: Loop,
+                    weight: 1.0,
+                    target: 1.0,
+                    fade: 0.0,
+                ),
+            ]),
+            ModelRoot: ("943e7e935ec417d7"),
+            Name: ("Body 7"),
+            Parent: ("14d7973c5c2a449c"),
+            Transform: (
+                translation: (0.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.833333, 1.466667, 1.833333),
+            ),
+        ),
+        "52eedaa855d311e1": (
+            ModelRoot: ("8245a9f1697d10dc"),
+            Name: ("Art: Wall: South"),
+            Parent: ("f893a2eefb32555e"),
+            Transform: (
+                translation: (0.0, -0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.0625, 1.0, 3.333333),
+            ),
+        ),
+        "53076b33f9591995": (
+            AnimationPlayer: ([
+                (
+                    clip: "idle",
+                    delay: 0.0,
+                    time: 0.0,
+                    speed: 1.0,
+                    playback: Loop,
+                    weight: 1.0,
+                    target: 1.0,
+                    fade: 0.0,
+                ),
+            ]),
+            ModelRoot: ("a92aac3cab48ec98"),
+            Name: ("Body 2"),
+            Parent: ("a534a6a6b7fd0b63"),
+            Transform: (
+                translation: (0.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.833333, 1.466667, 1.833333),
+            ),
+        ),
+        "5541bf22d71be47a": (
+            ModelRoot: ("6409dac20620aec8"),
+            Name: ("Art: Maze: West"),
+            Parent: ("c34d0bff90150280"),
+            Transform: (
+                translation: (0.0, -0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.333333, 0.8333333, 0.1612903),
+            ),
+        ),
+        "5c1d3bc1d26f0e97": (
+            AnimationPlayer: ([
+                (
+                    clip: "idle",
+                    delay: 0.0,
+                    time: 0.0,
+                    speed: 1.0,
+                    playback: Loop,
+                    weight: 1.0,
+                    target: 1.0,
+                    fade: 0.0,
+                ),
+            ]),
+            ModelRoot: ("943e7e935ec417d7"),
+            Name: ("Body 3"),
+            Parent: ("d0bad0da572baaf1"),
+            Transform: (
+                translation: (0.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.833333, 1.466667, 1.833333),
+            ),
+        ),
+        "64e8ae680d50bc9f": (
+            AnimationPlayer: ([
+                (
+                    clip: "idle",
+                    delay: 0.0,
+                    time: 0.0,
+                    speed: 1.0,
+                    playback: Loop,
+                    weight: 1.0,
+                    target: 1.0,
+                    fade: 0.0,
+                ),
+            ]),
+            ModelRoot: ("931fd11b1bdbf9b4"),
+            Name: ("Body 12"),
+            Parent: ("83f91ca7864a7135"),
+            Transform: (
+                translation: (0.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.833333, 1.466667, 1.833333),
+            ),
+        ),
         "6775dc7701564f61": (
             BoxCollider3D: (
                 offset: (0.0, 0.0, 0.0),
@@ -355,7 +601,6 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
-            ModelRoot: ("f1335e6995be98d7"),
             Name: ("Box"),
             RigidBody3D: (
                 body_type: Static,
@@ -385,6 +630,16 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "6f3a955edd2b648a": (
+            ModelRoot: ("4021f4d45a9604b3"),
+            Name: ("Art: Box"),
+            Parent: ("491718de357e3da8"),
+            Transform: (
+                translation: (0.0, -0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.8333333, 1.0, 0.8333333),
+            ),
+        ),
         "6f9b6dae6f4c57a8": (
             Name: ("Navmesh"),
             NavMeshVolume: (
@@ -403,6 +658,16 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "6fe8ba02374c8b3a": (
+            ModelRoot: ("3fa5f86b10173bfd"),
+            Name: ("Art: Wall: West"),
+            Parent: ("71c18690ee42c90b"),
+            Transform: (
+                translation: (0.0, -0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.333333, 1.0, 0.0877193),
+            ),
+        ),
         "71bb54d8d101b5b9": (
             BoxCollider3D: (
                 offset: (0.0, 0.0, 0.0),
@@ -414,7 +679,6 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
-            ModelRoot: ("f1335e6995be98d7"),
             Name: ("Wall: East"),
             RigidBody3D: (
                 body_type: Static,
@@ -440,7 +704,6 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
-            ModelRoot: ("f1335e6995be98d7"),
             Name: ("Wall: West"),
             RigidBody3D: (
                 body_type: Static,
@@ -466,7 +729,6 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
-            ModelRoot: ("f1335e6995be98d7"),
             Name: ("Platform"),
             RigidBody3D: (
                 body_type: Static,
@@ -483,7 +745,7 @@
         ),
         "7a4c9e1d3f2b6085": (
             Environment: (
-                exposure: 14.0,
+                exposure: 13.7,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
@@ -518,6 +780,11 @@
             Name: ("Environment"),
         ),
         "7ef1fd0ed1548fcd": (
+            Amble: (
+                body: Some("c4d39a236f22cc78"),
+                started: false,
+                walking: false,
+            ),
             CapsuleCollider3D: (
                 offset: (0.0, 0.0, 0.0),
                 height: 2.0,
@@ -538,7 +805,6 @@
                 grounded: false,
                 crushed: false,
             ),
-            ModelRoot: ("963ad8b306ccadf8"),
             Name: ("Agent 8"),
             NavAgent: (
                 destination: None,
@@ -571,6 +837,11 @@
             ),
         ),
         "83f91ca7864a7135": (
+            Amble: (
+                body: Some("64e8ae680d50bc9f"),
+                started: false,
+                walking: false,
+            ),
             CapsuleCollider3D: (
                 offset: (0.0, 0.0, 0.0),
                 height: 2.0,
@@ -591,7 +862,6 @@
                 grounded: false,
                 crushed: false,
             ),
-            ModelRoot: ("963ad8b306ccadf8"),
             Name: ("Agent 12"),
             NavAgent: (
                 destination: None,
@@ -634,7 +904,6 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
-            ModelRoot: ("f1335e6995be98d7"),
             Name: ("Maze: Spur"),
             RigidBody3D: (
                 body_type: Static,
@@ -660,7 +929,6 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
-            ModelRoot: ("f1335e6995be98d7"),
             Name: ("Ramp"),
             RigidBody3D: (
                 body_type: Static,
@@ -675,22 +943,14 @@
                 scale: (3.0, 0.2, 3.9),
             ),
         ),
-        "8b2d4f6a1c9e3075": (
-            Light: (
-                kind: Directional,
-                color: (1.0, 0.96, 0.9),
-                intensity: 100000.0,
-                range: None,
-                inner_cone: 0.0,
-                outer_cone: 0.7853982,
-                shadows: true,
-                shadow_distance: 60.0,
-            ),
-            Name: ("Sun"),
+        "8d508d3c88aa7ff0": (
+            ModelRoot: ("3fa5f86b10173bfd"),
+            Name: ("Art: Wall: East"),
+            Parent: ("71bb54d8d101b5b9"),
             Transform: (
-                translation: (0.0, 10.0, 0.0),
-                rotation: (-0.49303037, -0.34512126, 0.0, 0.79863155),
-                scale: (1.0, 1.0, 1.0),
+                translation: (0.0, -0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.333333, 1.0, 0.0877193),
             ),
         ),
         "910a2dec89025cc1": (
@@ -704,7 +964,6 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
-            ModelRoot: ("dbb3e3cdedb40fcf"),
             Name: ("Floor"),
             RigidBody3D: (
                 body_type: Static,
@@ -730,7 +989,6 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
-            ModelRoot: ("f1335e6995be98d7"),
             Name: ("Step"),
             RigidBody3D: (
                 body_type: Static,
@@ -745,7 +1003,34 @@
                 scale: (2.4, 0.24, 1.8),
             ),
         ),
+        "9be2f63245e6098f": (
+            AnimationPlayer: ([
+                (
+                    clip: "idle",
+                    delay: 0.0,
+                    time: 0.0,
+                    speed: 1.0,
+                    playback: Loop,
+                    weight: 1.0,
+                    target: 1.0,
+                    fade: 0.0,
+                ),
+            ]),
+            ModelRoot: ("a92aac3cab48ec98"),
+            Name: ("Body 6"),
+            Parent: ("10e2c46865e98746"),
+            Transform: (
+                translation: (0.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.833333, 1.466667, 1.833333),
+            ),
+        ),
         "a534a6a6b7fd0b63": (
+            Amble: (
+                body: Some("53076b33f9591995"),
+                started: false,
+                walking: false,
+            ),
             CapsuleCollider3D: (
                 offset: (0.0, 0.0, 0.0),
                 height: 2.0,
@@ -766,7 +1051,6 @@
                 grounded: false,
                 crushed: false,
             ),
-            ModelRoot: ("963ad8b306ccadf8"),
             Name: ("Agent 2"),
             NavAgent: (
                 destination: None,
@@ -798,7 +1082,32 @@
                 scale: (0.6, 0.75, 0.6),
             ),
         ),
+        "a69e22165d75627d": (
+            ModelRoot: ("8245a9f1697d10dc"),
+            Name: ("Art: Wall: North"),
+            Parent: ("beeb8da1658eec67"),
+            Transform: (
+                translation: (0.0, -0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.0625, 1.0, 3.333333),
+            ),
+        ),
+        "aa3d46219b740fa6": (
+            ModelRoot: ("6409dac20620aec8"),
+            Name: ("Art: Maze: East"),
+            Parent: ("e099ec6cd7363ca5"),
+            Transform: (
+                translation: (0.0, -0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.333333, 0.8333333, 0.1612903),
+            ),
+        ),
         "ae84379630af89ee": (
+            Amble: (
+                body: Some("f968313b83c3c5ab"),
+                started: false,
+                walking: false,
+            ),
             CapsuleCollider3D: (
                 offset: (0.0, 0.0, 0.0),
                 height: 2.0,
@@ -819,7 +1128,6 @@
                 grounded: false,
                 crushed: false,
             ),
-            ModelRoot: ("963ad8b306ccadf8"),
             Name: ("Agent 4"),
             NavAgent: (
                 destination: None,
@@ -851,6 +1159,16 @@
                 scale: (0.6, 0.75, 0.6),
             ),
         ),
+        "b966cb1e2b4cd0bf": (
+            ModelRoot: ("40d8ac0bb596be4f"),
+            Name: ("Art: Box"),
+            Parent: ("cb435c8e74616796"),
+            Transform: (
+                translation: (0.0, -0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "beeb8da1658eec67": (
             BoxCollider3D: (
                 offset: (0.0, 0.0, 0.0),
@@ -862,7 +1180,6 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
-            ModelRoot: ("f1335e6995be98d7"),
             Name: ("Wall: North"),
             RigidBody3D: (
                 body_type: Static,
@@ -877,6 +1194,28 @@
                 scale: (16.0, 1.0, 0.3),
             ),
         ),
+        "c23216aed1c270bf": (
+            AnimationPlayer: ([
+                (
+                    clip: "idle",
+                    delay: 0.0,
+                    time: 0.0,
+                    speed: 1.0,
+                    playback: Loop,
+                    weight: 1.0,
+                    target: 1.0,
+                    fade: 0.0,
+                ),
+            ]),
+            ModelRoot: ("a92aac3cab48ec98"),
+            Name: ("Body 10"),
+            Parent: ("497305c5d1aab99f"),
+            Transform: (
+                translation: (0.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.833333, 1.466667, 1.833333),
+            ),
+        ),
         "c34d0bff90150280": (
             BoxCollider3D: (
                 offset: (0.0, 0.0, 0.0),
@@ -888,7 +1227,6 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
-            ModelRoot: ("f1335e6995be98d7"),
             Name: ("Maze: West"),
             RigidBody3D: (
                 body_type: Static,
@@ -903,6 +1241,50 @@
                 scale: (0.3, 1.2, 6.2),
             ),
         ),
+        "c4d39a236f22cc78": (
+            AnimationPlayer: ([
+                (
+                    clip: "idle",
+                    delay: 0.0,
+                    time: 0.0,
+                    speed: 1.0,
+                    playback: Loop,
+                    weight: 1.0,
+                    target: 1.0,
+                    fade: 0.0,
+                ),
+            ]),
+            ModelRoot: ("931fd11b1bdbf9b4"),
+            Name: ("Body 8"),
+            Parent: ("7ef1fd0ed1548fcd"),
+            Transform: (
+                translation: (0.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.833333, 1.466667, 1.833333),
+            ),
+        ),
+        "c8f20f37938b0e00": (
+            AnimationPlayer: ([
+                (
+                    clip: "idle",
+                    delay: 0.0,
+                    time: 0.0,
+                    speed: 1.0,
+                    playback: Loop,
+                    weight: 1.0,
+                    target: 1.0,
+                    fade: 0.0,
+                ),
+            ]),
+            ModelRoot: ("51dcdc142a850422"),
+            Name: ("Body 1"),
+            Parent: ("2ac2ce17a5794a3b"),
+            Transform: (
+                translation: (0.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.833333, 1.466667, 1.833333),
+            ),
+        ),
         "cb435c8e74616796": (
             BoxCollider3D: (
                 offset: (0.0, 0.0, 0.0),
@@ -914,7 +1296,6 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
-            ModelRoot: ("f1335e6995be98d7"),
             Name: ("Box"),
             RigidBody3D: (
                 body_type: Static,
@@ -930,6 +1311,11 @@
             ),
         ),
         "d0bad0da572baaf1": (
+            Amble: (
+                body: Some("5c1d3bc1d26f0e97"),
+                started: false,
+                walking: false,
+            ),
             CapsuleCollider3D: (
                 offset: (0.0, 0.0, 0.0),
                 height: 2.0,
@@ -950,7 +1336,6 @@
                 grounded: false,
                 crushed: false,
             ),
-            ModelRoot: ("963ad8b306ccadf8"),
             Name: ("Agent 3"),
             NavAgent: (
                 destination: None,
@@ -982,6 +1367,16 @@
                 scale: (0.6, 0.75, 0.6),
             ),
         ),
+        "dc83385b06915e0b": (
+            ModelRoot: ("150c03403783383f"),
+            Name: ("Art: Platform"),
+            Parent: ("7476cf8a4baa5dc0"),
+            Transform: (
+                translation: (0.0, -0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.3333333, 0.8333333, 0.25),
+            ),
+        ),
         "e099ec6cd7363ca5": (
             BoxCollider3D: (
                 offset: (0.0, 0.0, 0.0),
@@ -993,7 +1388,6 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
-            ModelRoot: ("f1335e6995be98d7"),
             Name: ("Maze: East"),
             RigidBody3D: (
                 body_type: Static,
@@ -1009,6 +1403,11 @@
             ),
         ),
         "e263183773ef6508": (
+            Amble: (
+                body: Some("391142f9f753c762"),
+                started: false,
+                walking: false,
+            ),
             CapsuleCollider3D: (
                 offset: (0.0, 0.0, 0.0),
                 height: 2.0,
@@ -1029,7 +1428,6 @@
                 grounded: false,
                 crushed: false,
             ),
-            ModelRoot: ("963ad8b306ccadf8"),
             Name: ("Agent 5"),
             NavAgent: (
                 destination: None,
@@ -1072,7 +1470,6 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
-            ModelRoot: ("f1335e6995be98d7"),
             Name: ("Wall: South"),
             RigidBody3D: (
                 body_type: Static,
@@ -1085,6 +1482,38 @@
                 translation: (0.0, 0.5, 5.85),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (16.0, 1.0, 0.3),
+            ),
+        ),
+        "f968313b83c3c5ab": (
+            AnimationPlayer: ([
+                (
+                    clip: "idle",
+                    delay: 0.0,
+                    time: 0.0,
+                    speed: 1.0,
+                    playback: Loop,
+                    weight: 1.0,
+                    target: 1.0,
+                    fade: 0.0,
+                ),
+            ]),
+            ModelRoot: ("931fd11b1bdbf9b4"),
+            Name: ("Body 4"),
+            Parent: ("ae84379630af89ee"),
+            Transform: (
+                translation: (0.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.833333, 1.466667, 1.833333),
+            ),
+        ),
+        "ff0a8d1618e25ebb": (
+            ModelRoot: ("4a236f49b9347764"),
+            Name: ("Art: Box"),
+            Parent: ("6775dc7701564f61"),
+            Transform: (
+                translation: (0.0, -0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.7142857, 1.25, 1.25),
             ),
         ),
     },

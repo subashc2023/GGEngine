@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "art/hitboxes/fight.luau": "36f6cf46b680919c72ab4df90e2607d161f6a406144030cb2ea5ff033dbeca2e",
+    "art/hitboxes/figure.luau": "9fbbf01ee4beade6828ed40769cd869e5b425879af2bd30b00e86e4b6f1a8acf",
+    "art/hitboxes/suzu.model": "3988dba5009662aa47efcb3a857befbf5780ce604bf04818fd260996049b06b1",
+    "art/hitboxes_suzu.art": "384a83e633348d297c90c0003d198b7aba64e89fb8031b6b79dc3a9896575589",
+    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
+    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
+    "looks/arcade.ron": "f38ca53d56fc9cf9f4a3c29041f30e51d1e0ca456836d5e6d49ba861c54c6fdd"
+  },
+  "outputs": {
+    "textures/hitboxes/suzu.png": "d20dfafb87fa8b54956280982f79addf8f765d43567b58f8e62991ce461e1ebc",
+    "textures/hitboxes/suzu.sheet": "7c77602b2998096a17e51507df7017139af5c4b7b5e722828547ae8ad0c5b18c"
+  }
+}

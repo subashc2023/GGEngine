@@ -1,0 +1,24 @@
+-- Far hills against the dusk, a lit rim along their tops.
+local flat, strip = gg.flat, require("../platforms/strip")
+local layer = strip.layer()
+
+-- A hill `wide` across and `tall`, its crown `CROWN` pixels of curve over a plain foot.
+local CROWN = 200
+local function hill(x: number, wide: number, tall: number, off: number)
+    local far = wide / 2
+    local under = tall - CROWN
+    for z = 0, under, 240 do
+        layer.put(x, z, function(art) art:plain(flat.rect(-far, 0, wide, math.min(241, under - z + 1)), "#9a5c7c") end)
+    end
+    layer.put(x, under, function(art)
+        local shape = flat.outline({
+            { -far, 0 }, { -far * 0.66 + off * 0.4, CROWN * 0.5, curve = true }, { -far * 0.3 + off, CROWN * 0.9, curve = true }, { off, CROWN, curve = true },
+            { far * 0.36 + off, CROWN * 0.86, curve = true }, { far * 0.7 + off * 0.4, CROWN * 0.46, curve = true }, { far, 0 },
+        })
+        art:plain(shape, "#bd7284"):plain(shape:meet(flat.moved(shape, 0, -4)), "#9a5c7c")
+    end)
+end
+for _, at in { { -700, 520, 500, 20 }, { -360, 520, 455, -20 }, { 20, 540, 410, 15 }, { 380, 520, 470, -10 }, { 720, 520, 515, 0 } } do
+    hill(at[1], at[2], at[3], at[4])
+end
+return layer.parts

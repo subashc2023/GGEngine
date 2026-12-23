@@ -1,0 +1,27 @@
+-- What stands on the horizon, a metre for a kilometre: tablelands, buttes and mountains behind them, ahead
+-- (x) and to both sides, and the plain between. It goes where the flier goes, so it's never reached.
+local strata = require("./strata")
+local colors, roll = strata.colors, strata.chance(33)
+local tables, peaks = {}, {}
+for at = -13, 13 do
+    local way = math.rad(at * 5.4 + roll(-2, 2))
+    local out, wide = roll(8.5, 13), roll(0.35, 1.5)
+    local tall = roll(0.22, 0.52)
+    local x, y = math.cos(way) * out, math.sin(way) * out
+    local mesa = gg.slab({ 0, 0, tall / 2 }, strata.outline(0.55, wide, 11, 0.25, at + 40), tall, { axis = "z", bevel = 0.03 })
+        + gg.cylinder({ 0, 0, -0.05 }, { 0, 0, tall * 0.55 }, 1, 0.75):scaled({ 0.85, wide * 1.35, 1 }, { 0, 0, 0 })
+    table.insert(tables, mesa:turned("z", math.deg(way)):moved{ x, y, 0 })
+end
+for at = -21, 21 do
+    local way = math.rad(at * 3.6 + roll(-1.5, 1.5))
+    local out, tall = roll(23, 28), roll(0.7, 1.5) * (1 + 0.5 * math.sin(at * 0.55 + 1))
+    table.insert(peaks, gg.cylinder({ math.cos(way) * out, math.sin(way) * out, -0.1 }, { math.cos(way) * out, math.sin(way) * out, tall }, tall * roll(1.5, 2.2), 0.05))
+end
+return {
+    parts = {
+        gg.join(tables):bumpy(0.05, 2.2, { drawn = 3, axis = "z", octaves = 3 }):paint("#8a6a5c"):fade(0.1, 0, "#9c8068"):varied(gg.bands(0.09, 0.01, "z", 3), 0.25):surface{ rough = 0.95 }:step(0.05),
+        gg.join(peaks):bumpy(0.5, 0.45, { octaves = 4 }):paint("#75655f"):mottled(0.2, 1, { octaves = 3 }):surface{ rough = 0.95 }:step(0.13),
+        gg.box({ 0, 0, -0.05 }, { 90, 90, 0.1 }, 0):paint("#a98a68"):surface{ rough = 0.95 }:step(2),
+    },
+    step = 0.1,
+}

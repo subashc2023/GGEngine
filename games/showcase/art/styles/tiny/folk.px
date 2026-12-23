@@ -1,0 +1,116 @@
+// Tiny people: six more, by the rules of `characters.px`.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    uses: ["gg:tiny"],
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        // His hat bends at the tip, and his beard leaves his eyes clear.
+        "wizard": "
+            . . . . . v V . . . . .
+            . . . . v V V v . . . .
+            . . . v V V V V v . . .
+            . . v V A A V V V v . .
+            v V V V V V V V V V V v
+            . . f f f f f f f f . .
+            . . f f n f f f n f . .
+            . . s l n c c c n l . .
+            . . l l l l l l l l . .
+            . v s l l l l l l l v .
+            v V V s l l l l l V V v
+            f f v v s l l l s v f f
+            f f . v V s s V v . f f
+            . . v v v v v v v v . .
+        ",
+        "warrior": "
+            l l . . . . . . . . l l
+            l l . s l l l s . . l l
+            s l s l l l l l l s l s
+            . s s s s s s s s s s s
+            . . i i i i i i i i . .
+            . . f s f f f f f s . .
+            . . f f n f f f n f . .
+            . . c f n c c c n c . .
+            . b w w c c c c w w b .
+            w w w w w w w w w w w w
+            b b i w w w w w w i b b
+            f f b a a A A a a b f f
+            f f . b b . . b b . f f
+            . . . w w . . w w . . .
+        ",
+        "old_woman": "
+            . . . . s l l s . . . .
+            . . . . s s s s . . . .
+            . . . s l l l l l s . .
+            . . s l l l l l l l l s
+            . . s l f f f f f l l s
+            . . l f f f f f f f f l
+            . . s f n f f f n f s .
+            . . c f n c c c n c . .
+            . v V c c f f f c c V v
+            v V V V V w w V V V V v
+            v v V V V V V V V V v v
+            f f v s l l l l s v f f
+            f f . s l l l l w . f f
+            . . b b b b b b b b . .
+        ",
+        // One eye, two of white beside two dark.
+        "cyclops": "
+            . . . . . . l l . . . . . .
+            . . . . . s l l s . . . . .
+            . . . c f f f f f f c . . .
+            . . c f f f f f f f f c . .
+            . . f f b b b b b b f f . .
+            . . f f W W n n W W f f . .
+            . . c f W W n n W W f c . .
+            . . c f l l l l l l f c . .
+            . . c c c f f f f c c c . .
+            . f f c k k k k k k c f f .
+            . f f . c f l f c f . f f .
+            . f f . w b w w b w . f f .
+            . . . . w w . . w w . . . .
+            . . . f f f . . f f f . . .
+        ",
+        // A teal hat with a gold badge, and a beard.
+        "merchant": "
+            . . . . J J J J . . . .
+            . . . J J J J J J . . .
+            . . j J J A A J J j . .
+            . j J J J J J J J J j .
+            . j j j j j j j j j j .
+            . . c c c c c c c c . .
+            . . f f n f f f n f . .
+            . . c f n c c c n c . .
+            . b w w w w w w w w b .
+            j J b w w w w w w b J j
+            j j J b w w w w b J j j
+            f f j b b A A b b j f f
+            f f . j j . . j j . f f
+            . . . w w . . w w . . .
+        ",
+        "ranger": "
+            . . . . g g g g . . . .
+            . . . g g g g g g . . .
+            . . G g g g g g g G . .
+            . G g g g g g g g g G .
+            . G G G G G G G G G G .
+            . . c c c c c c c c . .
+            . . f f n f f f n f . .
+            . . c f n c c c n c . .
+            . b w w w w w w w w b .
+            G g b w w w w w w b g G
+            G G g b w w w w b g G G
+            f f G b b A A b b G f f
+            f f . G G . . G G . f f
+            . . . w w . . w w . . .
+        ",
+    },
+    frames: {
+        "wizard": [(part: "wizard", at: (2, 2))],
+        "warrior": [(part: "warrior", at: (2, 2))],
+        "old_woman": [(part: "old_woman", at: (2, 2))],
+        "cyclops": [(part: "cyclops", at: (1, 2))],
+        "merchant": [(part: "merchant", at: (2, 2))],
+        "ranger": [(part: "ranger", at: (2, 2))],
+    },
+)

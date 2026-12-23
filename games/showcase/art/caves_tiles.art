@@ -2,20 +2,33 @@
 //
 // | Cells | What |
 // |---|---|
-// | 0-15 | The back wall, a dual-grid set |
-// | 16-47 | Lava's two frames, a set each |
-// | 48-95 | Stone, dirt and turf, a set each |
-// | 96-99 | Gold to lie over stone |
-// | 100-101 | A torch's two frames |
+// | 0-47 | The back wall, three dual-grid sets to pick from |
+// | 48-143 | Lava's six frames, a set each |
+// | 144-191, 192-239 | Stone and dirt, three sets each |
+// | 240-287 | Turf, three sets |
+// | 288-319 | Gold to lie over stone: four ways, eight frames each |
+// | 320-325 | A torch's six frames |
 (
     bake: Some((
         models: [
-            "caves/back.model",
+            "caves/back1.model",
+            "caves/back2.model",
+            "caves/back3.model",
             "caves/lava1.model",
             "caves/lava2.model",
-            "caves/stone.model",
-            "caves/dirt.model",
-            "caves/turf.model",
+            "caves/lava3.model",
+            "caves/lava4.model",
+            "caves/lava5.model",
+            "caves/lava6.model",
+            "caves/stone1.model",
+            "caves/stone2.model",
+            "caves/stone3.model",
+            "caves/dirt1.model",
+            "caves/dirt2.model",
+            "caves/dirt3.model",
+            "caves/turf1.model",
+            "caves/turf2.model",
+            "caves/turf3.model",
             "caves/ore.model",
             "caves/torch.model",
         ],

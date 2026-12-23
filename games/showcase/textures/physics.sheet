@@ -1,0 +1,28 @@
+(
+    look: Some("flat"),
+    models: [
+        "toys_ball_03",
+        "toys_ball_06",
+        "toys_ball_085",
+        "toys_wrecker",
+        "toys_link",
+        "toys_bolt",
+        "toys_gear",
+        "toys_paddle",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (776, 184),
+    cell: (190, 88),
+    gutter: 2,
+    columns: 4,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 70.0,
+    y_scale: 1.0,
+    span: 2.7142856,
+    pivot: (0.0, 0.0),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+)

@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "art/factory/parts.luau": "185c3e23e69e9d17fde07ad08ac839759e10df80d8b4a68b714e26f99a1ce4b6",
+    "art/factory/puff.model": "3e1202950f4e893edd76f463678e261e96c00340ee93528ba629479ac2c74483",
+    "art/factory_puff.art": "cd9940ca1e8944161c7e9579090af6a283a4d6978be6dc186576844df8c8a247",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+  },
+  "outputs": {
+    "textures/factory_puff_baked.normal.png": "8f2525622113c08a4ea04695b4db55e1efc1f645289a3b83513cfc874f599e6a",
+    "textures/factory_puff_baked.png": "4b3fbc3ca0a4dc64be8689b2177e9c1e3cb557f35f44110b711c420bfea23322",
+    "textures/factory_puff_baked.sheet": "07e87b3a44d05efa4b88706ddbbd63dc5b57ca67c57d6598e4ecaf700e9db945",
+    "textures/factory_puff_baked.surface.png": "d2207e913febf6a9fbc06ec56ad9493a5784acea47e79583b23670ebe9446efa"
+  }
+}

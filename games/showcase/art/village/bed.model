@@ -1,6 +1,0 @@
--- A cottage bed under a red and gold quilt.
-local kit = require("../kit")
-return kit.bed(0.76, 0.98, 0.24, function(over, high)
-    local gold = gg.box({0, 0.12, high}, {2, 0.08, 1}) + gg.box({0, -0.36, high}, {2, 0.09, 1})
-    return kit.cloth(over, "#cf5a48"):spot(gold, "#efc04e", 0.01)
-end)

@@ -1,0 +1,13 @@
+{
+  "inputs": {
+    "art/styles/real/earth.model": "9873c7139d6768393d90a5396e625c5d09008c44a1f182e7c6dac0f7d3db9215",
+    "art/styles_real_earth.art": "9f4a1e915bfcdcc1ce98b54e0077ccbffab44c9cc9faad6ecc5dbcc3bb1475a3",
+    "looks/real_half.ron": "3001f4dc566031222a89ecd1e1cd7e6385adc2aa27f6553b4c98b0810a9971fe"
+  },
+  "outputs": {
+    "models/styles/real/earth.normal.png": "4438a06cbf9d8883716fcbac55332562f1305cc8fe4e1b9f7eb8f50ae395f097",
+    "models/styles/real/earth.png": "3c91664d5d47c53bf4d20a7d9192d3e0217d35be00ab5faa26be2836c4bb074a",
+    "models/styles/real/earth.sheet": "c4c1c8cfed71c3c02027af1167ccce770be4c74e83cfd1b274330401e93a6441",
+    "models/styles/real/earth.surface.png": "f2e0b1426cbab9a3eccda6021c31fc346c77bb70bbe9d5002be8bc02db033141"
+  }
+}

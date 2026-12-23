@@ -1,0 +1,66 @@
+// Tiny beasts: one mass of two shades each, with its own eyes.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    uses: ["gg:tiny"],
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        "crab": "
+            p p . p . . . . p . p p
+            p p . r . . . . r . p p
+            r r r r . . . . r r r r
+            . r r . W W . . W W r .
+            . r r . W n . . W n r .
+            . . r p p p p p p r . .
+            . p p p p p p p p p p p
+            r r r r k k k k r r r r
+            r r r r r r r r r r r r
+            q q . q q q q q q . q q
+            q q . q q . . q q . q q
+        ",
+        // The dead have holes for eyes.
+        "slime": "
+            . . . . g g g g . . . .
+            . . g L L L L L L g . .
+            . g L L g g g g g g g .
+            . g g g g g g g g g g .
+            . g g k k g g g g k k .
+            . g g k k g g g g k k .
+            g g g g g g g g g g g g
+            g g g g g g k k g g g g
+            . G g g g g g g g g G .
+            . G G . G G G G . G G .
+        ",
+        // Wings hung from its shoulders, their lower edge in points.
+        "bat": "
+            . . . . w . . w . . . .
+            w w . . w w w w . . w w
+            w w w . w w w w . w w w
+            w w w w W w w W w w w w
+            w w w w w w w w w w w w
+            b b b b w w w w b b b b
+            b . b b w w w w b b . b
+            b . . b . w w . b . . b
+            . . . . . b b . . . . .
+        ",
+        // The only red eyes.
+        "spider": "
+            . . . . s s s s . . . .
+            . . s s s s s s s s . .
+            i i s s s s s s s s i i
+            i . s s s s s s s s . i
+            i . . i i i i i i . . i
+            i i i r i i i i r i i i
+            . . i i i i i i i i . .
+            i i i i i i i i i i i i
+            i . . i l i i l i . . i
+            i . . . . . . . . . . i
+        ",
+    },
+    frames: {
+        "crab": [(part: "crab", at: (2, 5))],
+        "slime": [(part: "slime", at: (2, 4))],
+        "bat": [(part: "bat", at: (2, 4))],
+        "spider": [(part: "spider", at: (2, 4))],
+    },
+)

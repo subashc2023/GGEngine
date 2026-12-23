@@ -1,0 +1,81 @@
+// The horde's foes that fly, 18 by 18 with a clear pixel all round: a bat and a ghost.
+//
+// The line goes all round them, since they touch no ground.
+(
+    pixels_per_metre: 16,
+    size: (18, 18),
+    pivot: (9, 17),
+    uses: ["gg:tiny"],
+    accents: "kqxWvV",
+    outline: (key: 'k', wide: 2),
+    parts: {
+        "bat": "
+            x . . . . x
+            x x x x x x
+            x W x x W x
+            x W x x W x
+            x x x x x x
+            . x k k x .
+            . . q q . .
+        ",
+        // The left wing, raised, spread and beaten down. It hangs in points.
+        "wing_up": "
+            x . . . .
+            x x . . .
+            x x x x .
+            q x x x x
+            . q x x x
+            . . q . q
+        ",
+        "wing_out": "
+            . x x x x
+            x x x x x
+            x x x x x
+            q x q x x
+            . q . q q
+        ",
+        "wing_down": "
+            . x x x
+            x x x x
+            x x x x
+            x q x x
+            x . q x
+            q . . q
+        ",
+
+        "ghost": "
+            . . . V V V V . . .
+            . . V V V V V V . .
+            . V V V V V V V V .
+            . V k k V V k k V .
+            . V k k V V k k V .
+            . V V V V V V V V .
+            V V V V k k V V V V
+            V v V V k k V V v V
+            v . V V V V V V . v
+        ",
+        // Its hem, swinging behind it.
+        "hem": "
+            v V V V V v
+            v v v V v v
+            v . v v . v
+        ",
+        "hem_swung": "
+            v V V V V v
+            v v V v v v
+            . v . v v .
+        ",
+    },
+    frames: {
+        "bat_0": [(part: "wing_up", at: (3, 3), pair: true), (part: "bat", at: (6, 6))],
+        "bat_1": [(part: "wing_out", at: (3, 6), pair: true), (part: "bat", at: (6, 5))],
+        "bat_2": [(part: "wing_down", at: (3, 7), pair: true), (part: "bat", at: (6, 4))],
+        "ghost_0": [(part: "ghost", at: (4, 3)), (part: "hem", at: (6, 12))],
+        "ghost_1": [(part: "ghost", at: (4, 4)), (part: "hem_swung", at: (6, 13))],
+        "ghost_2": [(part: "ghost", at: (4, 4)), (part: "hem_swung", at: (6, 13), flip: Across)],
+    },
+    clips: {
+        "bat": (rate: 12, speed: 2.4, frames: ["bat_0", "bat_1", "bat_2", "bat_1"]),
+        "ghost": (rate: 5, speed: 2.4, frames: ["ghost_0", "ghost_1", "ghost_0", "ghost_2"]),
+    },
+)

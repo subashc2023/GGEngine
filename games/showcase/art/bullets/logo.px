@@ -1,0 +1,184 @@
+// The cabinet's name: a letter is 14 by 16, its strokes 4 wide, light above and dark below.
+(
+    pixels_per_metre: 16,
+    size: (124, 46),
+    pivot: (62, 23),
+    uses: ["shot.px"],
+    accents: "W",
+    outline: (key: 'K', wide: 2),
+    parts: {
+        "B": "
+            W W W W W W W W W W W W . .
+            W W W W W W W W W W W W . .
+            A A A A A A A A A A A A A A
+            A A A A A A A A A A A A A A
+            A A A A . . . . . . A A A A
+            A A A A . . . . . . A A A A
+            A A A A A A A A A A A A . .
+            A A A A A A A A A A A A . .
+            A A A A A A A A A A A A . .
+            a a a a a a a a a a a a . .
+            a a a a . . . . . . a a a a
+            a a a a . . . . . . a a a a
+            a a a a a a a a a a a a a a
+            a a a a a a a a a a a a a a
+            a a a a a a a a a a a a . .
+            a a a a a a a a a a a a . .
+        ",
+        "U": "
+            W W W W . . . . . . W W W W
+            W W W W . . . . . . W W W W
+            A A A A . . . . . . A A A A
+            A A A A . . . . . . A A A A
+            A A A A . . . . . . A A A A
+            A A A A . . . . . . A A A A
+            A A A A . . . . . . A A A A
+            A A A A . . . . . . A A A A
+            A A A A . . . . . . A A A A
+            a a a a . . . . . . a a a a
+            a a a a . . . . . . a a a a
+            a a a a . . . . . . a a a a
+            a a a a a a a a a a a a a a
+            a a a a a a a a a a a a a a
+            . . a a a a a a a a a a . .
+            . . a a a a a a a a a a . .
+        ",
+        "L": "
+            W W W W . . . . . . . . . .
+            W W W W . . . . . . . . . .
+            A A A A . . . . . . . . . .
+            A A A A . . . . . . . . . .
+            A A A A . . . . . . . . . .
+            A A A A . . . . . . . . . .
+            A A A A . . . . . . . . . .
+            A A A A . . . . . . . . . .
+            A A A A . . . . . . . . . .
+            a a a a . . . . . . . . . .
+            a a a a . . . . . . . . . .
+            a a a a . . . . . . . . . .
+            a a a a a a a a a a a a a a
+            a a a a a a a a a a a a a a
+            a a a a a a a a a a a a a a
+            a a a a a a a a a a a a a a
+        ",
+        "E": "
+            W W W W W W W W W W W W W W
+            W W W W W W W W W W W W W W
+            A A A A A A A A A A A A A A
+            A A A A A A A A A A A A A A
+            A A A A . . . . . . . . . .
+            A A A A . . . . . . . . . .
+            A A A A A A A A A A . . . .
+            A A A A A A A A A A . . . .
+            A A A A A A A A A A . . . .
+            a a a a a a a a a a . . . .
+            a a a a . . . . . . . . . .
+            a a a a . . . . . . . . . .
+            a a a a a a a a a a a a a a
+            a a a a a a a a a a a a a a
+            a a a a a a a a a a a a a a
+            a a a a a a a a a a a a a a
+        ",
+        "T": "
+            W W W W W W W W W W W W W W
+            W W W W W W W W W W W W W W
+            A A A A A A A A A A A A A A
+            A A A A A A A A A A A A A A
+            . . . . A A A A A A . . . .
+            . . . . A A A A A A . . . .
+            . . . . A A A A A A . . . .
+            . . . . A A A A A A . . . .
+            . . . . A A A A A A . . . .
+            . . . . a a a a a a . . . .
+            . . . . a a a a a a . . . .
+            . . . . a a a a a a . . . .
+            . . . . a a a a a a . . . .
+            . . . . a a a a a a . . . .
+            . . . . a a a a a a . . . .
+            . . . . a a a a a a . . . .
+        ",
+        "S": "
+            . . W W W W W W W W W W W W
+            . . W W W W W W W W W W W W
+            A A A A A A A A A A A A A A
+            A A A A A A A A A A A A A A
+            A A A A . . . . . . . . . .
+            A A A A . . . . . . . . . .
+            A A A A A A A A A A A A . .
+            A A A A A A A A A A A A . .
+            . . A A A A A A A A A A A A
+            . . a a a a a a a a a a a a
+            . . . . . . . . . . a a a a
+            . . . . . . . . . . a a a a
+            a a a a a a a a a a a a a a
+            a a a a a a a a a a a a a a
+            a a a a a a a a a a a a . .
+            a a a a a a a a a a a a . .
+        ",
+        "O": "
+            . . W W W W W W W W W W . .
+            . . W W W W W W W W W W . .
+            A A A A A A A A A A A A A A
+            A A A A A A A A A A A A A A
+            A A A A . . . . . . A A A A
+            A A A A . . . . . . A A A A
+            A A A A . . . . . . A A A A
+            A A A A . . . . . . A A A A
+            A A A A . . . . . . A A A A
+            a a a a . . . . . . a a a a
+            a a a a . . . . . . a a a a
+            a a a a . . . . . . a a a a
+            a a a a a a a a a a a a a a
+            a a a a a a a a a a a a a a
+            . . a a a a a a a a a a . .
+            . . a a a a a a a a a a . .
+        ",
+        "R": "
+            W W W W W W W W W W W W . .
+            W W W W W W W W W W W W . .
+            A A A A A A A A A A A A A A
+            A A A A A A A A A A A A A A
+            A A A A . . . . . . A A A A
+            A A A A . . . . . . A A A A
+            A A A A . . . . . . A A A A
+            A A A A . . . . . . A A A A
+            A A A A A A A A A A A A . .
+            a a a a a a a a a a a a . .
+            a a a a . . a a a a a a . .
+            a a a a . . a a a a a a . .
+            a a a a . . . . a a a a a a
+            a a a a . . . . a a a a a a
+            a a a a . . . . . . a a a a
+            a a a a . . . . . . a a a a
+        ",
+        "M": "
+            W W W W . . . . . . W W W W
+            W W W W . . . . . . W W W W
+            A A A A A A . . A A A A A A
+            A A A A A A . . A A A A A A
+            A A A A A A A A A A A A A A
+            A A A A A A A A A A A A A A
+            A A A A A A A A A A A A A A
+            A A A A A A A A A A A A A A
+            A A A A . . A A . . A A A A
+            a a a a . . a a . . a a a a
+            a a a a . . . . . . a a a a
+            a a a a . . . . . . a a a a
+            a a a a . . . . . . a a a a
+            a a a a . . . . . . a a a a
+            a a a a . . . . . . a a a a
+            a a a a . . . . . . a a a a
+        ",
+    },
+    frames: {
+        "logo": [
+            (part: "B", at: (5, 3)), (part: "U", at: (25, 3)), (part: "L", at: (45, 3)),
+            (part: "L", at: (65, 3)), (part: "E", at: (85, 3)), (part: "T", at: (105, 3)),
+            (part: "S", at: (15, 27), swap: {'A': 'P', 'a': 'S'}),
+            (part: "T", at: (35, 27), swap: {'A': 'P', 'a': 'S'}),
+            (part: "O", at: (55, 27), swap: {'A': 'P', 'a': 'S'}),
+            (part: "R", at: (75, 27), swap: {'A': 'P', 'a': 'S'}),
+            (part: "M", at: (95, 27), swap: {'A': 'P', 'a': 'S'}),
+        ],
+    },
+)

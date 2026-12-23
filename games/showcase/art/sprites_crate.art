@@ -1,0 +1,12 @@
+// The pale crate the sprites view tints.
+(
+    bake: Some((
+        models: ["sprites/crate.model"],
+        sheet: "textures/sprites_crate",
+        look: "flat",
+        frame: Tile(1.0),
+        gutter: 1,
+        columns: 1,
+        shadow: false,
+    )),
+)

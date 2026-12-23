@@ -1,0 +1,66 @@
+-- The rewind scene's ledges, floor, clock and hands, a cell 4 metres square each.
+local flat = gg.flat
+local function ledge(wide: number)
+    local art = flat.art()
+    local half = wide / 2
+    art:raised(flat.rect(-half, 0, wide, 35, 6), "#b98a5c")
+    art:plain(flat.rect(-half, 0, wide, 9, 4), "#8f6446")
+    for x = -half + 14, half - 14, 52 do art:plain(flat.disc(x, 21, 4), "#8f6446") end
+    return art
+end
+
+local function floor()
+    local art = flat.art()
+    local body = flat.rect(-140, 0, 280, 70)
+    art:plain(body, "#8a86a4")
+    art:plain(flat.rect(-140, 62, 280, 8), "#a9a5c2")
+    for n = -2, 1 do
+        art:plain(flat.rect(n * 70 + 2, 32, 66, 28, 4), "#7a7696")
+        art:plain(flat.rect(n * 70 + 37, 2, 66, 27, 4):meet(body), "#6f6b8b")
+    end
+    art:plain(flat.rect(-140, 2, 34, 27, 4), "#6f6b8b")
+    return art
+end
+
+local CENTER = 140
+local function face()
+    local art = flat.art()
+    art:raised(flat.disc(0, CENTER, 130), "#c99a4a")
+    art:sunk(flat.disc(0, CENTER, 114), "#efe6cc")
+    for n = 0, 11 do
+        local a = n / 12 * math.pi * 2
+        local long = if n % 3 == 0 then 26 else 12
+        local c, s = math.cos(a), math.sin(a)
+        art:plain(flat.bar(c * 102, CENTER + s * 102, c * (102 - long), CENTER + s * (102 - long), if n % 3 == 0 then 10 else 6, true), "#4a3a54")
+    end
+    return art
+end
+
+local function hand(long: number, wide: number, color: string)
+    local art = flat.art()
+    art:plain(flat.bar(0, CENTER - 22, 0, CENTER + long, wide, true), color)
+    art:plain(flat.disc(0, CENTER, wide * 1.1), color)
+    return art
+end
+
+local function cap()
+    local art = flat.art()
+    art:raised(flat.disc(0, CENTER, 13), "#c99a4a")
+    return art
+end
+
+-- The sign that time runs back: two arrows to the left.
+local function sign()
+    local art = flat.art()
+    for _, x in { -110, 20 } do
+        art:raised(flat.outline({ { x, CENTER }, { x + 100, CENTER - 70, round = 8 }, { x + 100, CENTER + 70, round = 8 } }), "#e2c8ff")
+    end
+    return art
+end
+
+local out = {}
+for _, piece in { { "ledge", ledge(210) }, { "floor", floor() }, { "face", face() },
+    { "minute", hand(68, 14, "#4a3a54") }, { "second", hand(98, 7, "#c9472e") }, { "cap", cap() }, { "sign", sign() } } do
+    table.insert(out, { name = piece[1], parts = piece[2].parts })
+end
+return gg.several(out, 9)

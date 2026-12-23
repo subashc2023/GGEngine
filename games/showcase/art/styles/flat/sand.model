@@ -1,0 +1,6 @@
+-- Pale sand over brown earth, the 16 pieces that join.
+local flat, parts = gg.flat, gg.flat.parts
+return flat.ground(function(art, ground)
+    parts.earth(art, ground, "earth")
+    art:trimmed(ground, "#e9cf87", flat.wave(52, 3), "earth_shade", 5)
+end)

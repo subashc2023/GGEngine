@@ -1,0 +1,6 @@
+-- The floor of a wood: turf in the shade of its trees, so that a wood reads as one mass from far away.
+local kit = require("./kit")
+
+return gg.ground(kit.edge(0.07), function(ground)
+    return { kit.top(ground, "shade", "#3f7f4c") }
+end)

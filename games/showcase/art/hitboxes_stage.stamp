@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "art/hitboxes/floor.model": "c66558fb5ada074ad8447ab0917d39422f94a018dc2beb18c9a61e6b22a80168",
+    "art/hitboxes/hills.model": "35db3a97c6644763cbb09d83f32a1f32bd96719d32b69e032fe90e15ebda2075",
+    "art/hitboxes/sky.model": "05ffa6fbdaa2272095039b89697877292e6e421bb99ab7d7ea2ebb0f50816459",
+    "art/hitboxes/stage.luau": "172fec65ef0a42428b36dc4fd0f348163cb8f7ba049c95002c805d9861b883f2",
+    "art/hitboxes/yard.model": "357a88fcd6ad7255078851477998bfe0087e6e3083b676fe8f58f750afedb66b",
+    "art/hitboxes_stage.art": "6ac358b108b359f7022be208bb2cea10b7468d11c61482148f88d0100213292a",
+    "looks/arcade_stage.ron": "608c7187878e7040cb7a7e650eddc70f6749d398e3580bd48ddb090efa2eb205"
+  },
+  "outputs": {
+    "textures/hitboxes/stage.png": "a458012fbc78b5b32176c675085c6d77a931dde9fa2fede957f876778f3641a6",
+    "textures/hitboxes/stage.sheet": "1c09ee30af50672487ef2fbe8271c85db994af5b0b2de8c3bccf772bce42fa59"
+  }
+}

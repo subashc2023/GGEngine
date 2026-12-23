@@ -1,0 +1,12 @@
+-- An oak in autumn, 3.9 m: a trunk that forks and six clumps of leaves, each a dark mass under cards of light and dark.
+local Q = gg.diorama
+local parts, t = {}, Q.ramps.timber
+for _, b in { { -4, -4, 0, 9, 8, 40 }, { -7, -3, 0, 4, 6, 5 }, { 5, -3, 0, 4, 6, 4 }, { -9, -2, 36, 6, 5, 22 }, { 4, -2, 34, 6, 5, 24 } } do
+    parts[#parts + 1] = Q.block(b[1], b[2], b[3], b[4], b[5], b[6], t[3])
+    parts[#parts + 1] = Q.block(b[1], b[2] - 0.3, b[3], 2, b[5], b[6], t[5])
+    parts[#parts + 1] = Q.block(b[1] + b[4] - 3, b[2] - 0.3, b[3], 2, b[5], b[6], t[2])
+end
+for i, c in { { 6, 10, 66, 26, 20, 17, 240 }, { -20, 4, 52, 17, 15, 12, 190 }, { 21, 2, 50, 18, 15, 13, 200 }, { -9, -4, 68, 19, 16, 14, 230 }, { 12, -8, 60, 17, 14, 12, 200 }, { 2, 0, 83, 17, 14, 11, 180 } } do
+    Q.leaves(parts, c[1], c[2], c[3], c[4], c[5], c[6], c[7], i + 20, "autumn")
+end
+return parts

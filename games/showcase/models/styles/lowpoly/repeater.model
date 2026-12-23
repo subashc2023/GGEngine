@@ -1,0 +1,51 @@
+-- A toy repeater, 2 m long: the blaster's bigger cousin, with a cluster of barrels and a drum under it.
+local K = gg.toys
+local plan, side = { axis = "z" }, { axis = "x" }
+
+-- Three barrels in a triangle, held by two steel bands, each with its own bore.
+local barrels, bores, rims = nil, nil, nil
+for _, p in { { 0, 0.66 }, { 0.17, 0.37 }, { -0.17, 0.37 } } do
+    local b = K.disc(8, { p[1], -0.72, p[2] }, 0.125, 0.8, "y", 22.5)
+    local rim = K.disc(8, { p[1], -1.12, p[2] }, 0.15, 0.14, "y", 22.5)
+    local hole = gg.box({ p[1], -1.2, p[2] }, { 0.11, 0.1, 0.11 }):paint(K.flat.ink)
+    barrels = barrels and barrels + b or b
+    rims = rims and rims + rim or rim
+    bores = bores and bores + hole or hole
+end
+local spindle = K.ramp(K.disc(8, { 0, -0.6, 0.47 }, 0.16, 0.6, "y"), "stone")
+local band = K.ramp(gg.slab({ 0, -0.78, 0 }, {
+    { -0.34, 0.3 }, { -0.34, 0.44 }, { -0.14, 0.81 }, { 0.14, 0.81 }, { 0.34, 0.44 }, { 0.34, 0.3 }, { 0.24, 0.2 }, { -0.24, 0.2 },
+}, 0.14), "steel")
+
+local shell = gg.slab({ 0, 0.02, 0 }, K.outline(0, 0.49, 0.72, 0.74, 0.17, 2), 0.66)
+    :meet(K.soft({ 0, 0.02, 0.49 }, { 0.78, 0.66, 0.8 }, 0.1))
+local rail = K.block({ 0, -0.08, 0.88 }, { 0.16, 0.38, 0.08 }, 0.015)
+local posts = K.block({ 0, -0.2, 0.95 }, { 0.12, 0.1, 0.14 }, 0.02) + K.block({ 0, 0.06, 0.96 }, { 0.2, 0.1, 0.16 }, 0.02)
+local stock = K.soft({ 0, 0.55, 0.38 }, { 0.54, 0.56, 0.54 }, 0.1)
+    :meet(gg.slab({ 0, 0.55, 0.38 }, K.outline(0, 0, 0.54, 0.54, { 0.21, 0.1, 0.1, 0.21 }, 4), 1)):turned("x", -11, { 0, 0.55, 0.38 })
+-- The drum hangs under the shell, its round face to the sides.
+local drum = K.disc(12, { 0, -0.04, -0.02 }, 0.27, 0.84, "x")
+local drum_cap = K.disc(8, { 0, -0.04, -0.02 }, 0.15, 0.91, "x")
+local drum_pin = K.disc(6, { 0, -0.04, -0.02 }, 0.06, 0.97, "x")
+local grip = gg.slab({ 0, 0, 0 }, { { 0.24, 0.2 }, { 0.42, 0.2 }, { 0.54, -0.22 }, { 0.36, -0.24 } }, 0.2, side)
+
+local function bolt(y, z, r)
+    return K.disc(6, { 0.39, y, z }, r, r * 1.2, "x")
+end
+local bolts = (bolt(-0.17, 0.4, 0.04) + bolt(-0.17, 0.66, 0.04) + bolt(0.21, 0.53, 0.04)):mirrored()
+local bar = K.facets(8, { 0, 0, 0 }, 0.072, 0.072, 0.4):turned("x", -90):moved({ 0.55, -0.2, 0.55 })
+local arms = K.facets(8, { 0, 0, 0 }, 0.072, 0.072, 0.22):turned("y", 90):moved({ 0.35, -0.2, 0.55 })
+    + K.facets(8, { 0, 0, 0 }, 0.072, 0.072, 0.22):turned("y", 90):moved({ 0.35, 0.2, 0.55 })
+local elbow = gg.capsule({ 0.55, -0.2, 0.55 }, { 0.55, -0.19, 0.55 }, 0.075) + gg.capsule({ 0.55, 0.19, 0.55 }, { 0.55, 0.2, 0.55 }, 0.075)
+
+local parts = {
+    spindle, K.ramp(barrels, "stone", 0.24, 0.79), K.ramp(rims - bores, "steel", 0.22, 0.81), bores, band,
+    K.ramp(shell, "steel", 0.12, 0.86), K.ramp(rail, "stone"), K.ramp(posts, "stone"), K.ramp(stock, "gold"),
+    K.ramp(drum, "stone"), K.ramp(drum_cap, "gold"), K.ramp(drum_pin, "steel"), K.ramp(grip, "gold"),
+    K.ramp(bolts, "stone", 0.3, 0.7), gg.apart({ K.ramp(bar + arms, "gold"), K.ramp(elbow, "steel") }),
+}
+-- Ramps first, then all of it stands on the ground: the drum is the lowest.
+for i, part in parts do
+    parts[i] = part:moved({ 0, 0, 0.29 })
+end
+return { step = 0.016, parts = parts }

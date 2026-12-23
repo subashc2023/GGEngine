@@ -1,11 +1,87 @@
--- A young frost dragon, 2 m tall, with ice down its back and tail.
-local b = gg.flyer{ like = "dragon", height = 2, eyes = 1.4 }
-local ice = b:spines(13, gg.cylinder({0, 0, -0.03}, {0, 0, 0.26}, 0.06, 0.002), { from = 0.02, to = 0.96, small = 0.35 })
-return {
-    body = b,
-    parts = {
-        b.skin:paint("#a6d6f0"):mottled(0.08, 5):facing({0, 0, -1}, "#eef9ff", 0, 0.7), b.wing:paint("#4b2f5e"):mottled(0.1, 4), b.fingers:paint("#7fb6e0"),
-        b.ears:paint("#eef9ff"), b.nose:paint("#3a5a7a"), b.eyes:paint("#fff0a0"):surface{ glow = 3, glow_color = "#ffd25a" }, b.pupils:paint("#241830"),
-        ice:paint("#d8f4ff"):surface{ rough = 0.15, glow = 0.3, glow_color = "#9fe0ff" },
-    },
-}
+-- A young fire dragon, 2.6 m: a great square head with swept horns, a gold belly, and wings like sails.
+local B = gg.beasts
+local ramp = B.K.ramp
+local body = gg.flyer{ like = "dragon", height = 2.6, neck = 1.35, tail = 1.7, span = 1.35, chord = 1.15, legs = 1.05, long = 1, build = 1.6, upright = 34, head = 1.6, flap = 0.9 }
+local c = B.beast(body, 0.075)
+local hip, chest, neck, head = c:at("hips", 0.4), c:at("chest", 0.7), c:at("neck"), c:at("head")
+c:legs({ "thigh.l", "shin.l", "foot.l" }, { 0.27, 0.15 }, "ember", { 0.4, 0.55, 0.2 }, "ember")
+local foot = c:at("foot.l")
+for x = -1, 1 do c:on(ramp(gg.cylinder({ foot[1] + 0.13 * x, foot[2] - 0.32, 0.09 }, { foot[1] + 0.14 * x, foot[2] - 0.54, 0.02 }, 0.075, 0, 0, { sides = 5 }), "tusk"), "foot.l", true) end
+-- The trunk, the neck and the tail in one.
+local tail = {}
+for i = 1, 6 do
+    if body.bones[`tail{i}`] then table.insert(tail, `tail{i}`) end
+end
+local tip = c:at(tail[#tail], 1)
+local line = { { head[1], head[2] + 0.1, head[3] - 0.02, 0.24 }, { neck[1], (neck[2] + head[2]) / 2 + 0.06, (neck[3] + head[3]) / 2, 0.27 }, { 0, neck[2] + 0.12, neck[3], 0.38 }, { chest[1], (chest[2] + hip[2]) / 2, (chest[3] + hip[3]) / 2 - 0.05, 0.52 }, { 0, hip[2] + 0.12, hip[3] - 0.02, 0.42 } }
+for i, name in tail do
+    local at = c:at(name, 0.5)
+    table.insert(line, { at[1], at[2], at[3], 0.3 * (1 - i / (#tail + 0.6)) + 0.05 })
+end
+table.insert(line, { tip[1], tip[2], tip[3], 0.05 })
+local trunk = gg.tube(line)
+local all = { "hips", "chest", "neck", "head" }
+for _, name in tail do table.insert(all, name) end
+c:on(ramp(trunk, "ember", 0.5, head[3] + 0.1), all, 0.25)
+-- Its belly's plates, a step out from the hide, each lighter at its head.
+local function plate(a, wide, tall, bone, tilt)
+    c:on(ramp(B.block({ 0, 0, 0 }, { wide, 0.2, tall }, 0.07), "belly"):turned("x", tilt):moved(a), bone)
+end
+local up = math.deg(math.atan2(head[2] - neck[2], head[3] - neck[3]))
+for i = 0, 2 do
+    local t = 0.12 + 0.27 * i
+    plate({ 0, neck[2] + (head[2] - neck[2]) * t - 0.27 + 0.06 * i, neck[3] + (head[3] - neck[3]) * t - 0.12 + 0.02 * i }, 0.5 - 0.06 * i, 0.27, "neck", -up)
+end
+plate({ 0, chest[2] - 0.32, chest[3] - 0.36 }, 0.66, 0.34, "chest", 28)
+plate({ 0, chest[2] - 0.12, chest[3] - 0.56 }, 0.7, 0.34, "chest", 52)
+-- Fins down its back.
+local function fin(at, size, bone)
+    c:on(ramp(gg.cylinder({ 0, 0, -0.3 }, { 0, 0.35, 0.75 }, 0.42, 0, 0, { sides = 4 }):scaled({ 0.5, 1, 1 }, { 0, 0, 0 }):scaled(size, { 0, 0, 0 }), "belly"):moved(at), bone)
+end
+fin({ 0, (neck[2] + head[2]) / 2 + 0.3, (neck[3] + head[3]) / 2 + 0.14 }, 0.3, "neck")
+fin({ 0, neck[2] + 0.42, neck[3] + 0.3 }, 0.36, "chest")
+fin({ 0, (chest[2] + hip[2]) / 2 + 0.22, (chest[3] + hip[3]) / 2 + 0.44 }, 0.38, "chest")
+fin({ 0, hip[2] + 0.3, hip[3] + 0.34 }, 0.34, "hips")
+for i, name in tail do
+    local at = c:at(name, 0.5)
+    fin({ 0, at[2], at[3] + 0.3 * (1 - i / (#tail + 0.6)) + 0.04 }, 0.3 - 0.05 * i, name)
+end
+-- A blade at the tail's end.
+c:on(ramp(gg.slab({ 0, 0, 0 }, { { -0.06, -0.1 }, { 0.06, -0.1 }, { 0.2, 0.12 }, { 0, 0.42 }, { -0.2, 0.12 } }, 0.12, { axis = "z", shading = "flat" }), "belly", -0.3, 0.1):moved(tip), tail[#tail])
+
+c:head(1.0, { 0, head[2] - 0.12, head[3] - 0.4 })
+c:face(ramp(B.block({ 0, 0, 0.56 }, { 0.98, 0.92, 0.8 }, 0.24), "ember", -0.1, 0.95))
+c:face(ramp(B.block({ 0, -0.62, 0.42 }, { 0.72, 0.66, 0.4 }, 0.14), "ember", -0.1, 0.75))
+c:face(ramp(B.block({ 0, -0.88, 0.6 }, { 0.5, 0.16, 0.13 }, 0.05), "ember", 0.2, 0.75) + B.block({ 0.14, -0.965, 0.6 }, { 0.1, 0.03, 0.05 }, 0.012):paint("#5a1424"):mirrored())
+c:face(ramp(B.block({ 0, -0.46, 0.13 }, { 0.64, 0.86, 0.2 }, 0.09), "belly", -0.1, 0.3), "jaw")
+for _, t in { { 0.27, -0.84 }, { 0.31, -0.58 } } do
+    c:face(ramp(gg.cylinder({ t[1], t[2], 0.27 }, { t[1], t[2] - 0.02, 0.07 }, 0.065, 0, 0, { sides = 4 }), "tusk"):mirrored())
+end
+local horn = gg.tube({ { 0.3, 0.12, 0.88, 0.14 }, { 0.42, 0.42, 1.08, 0.12 }, { 0.5, 0.74, 1.12, 0.08 }, { 0.52, 1.02, 1.3, 0.015 } })
+c:face(ramp(horn, "tusk", 0.8, 1.3):mirrored())
+c:face(ramp(gg.slab({ 0, 0, 0 }, { { 0, -0.18 }, { 0.42, -0.04 }, { 0.3, 0.05 }, { 0.36, 0.24 }, { 0, 0.18 } }, 0.09, { shading = "flat" }), "belly"):turned("z", -35):moved({ 0.42, 0.16, 0.5 }):mirrored())
+c:eyes{ x = 0.33, y = -0.46, z = 0.68, size = 1.5, brow = "ember", stern = 1.5 }
+
+-- The wings: a sail on each of an arm's three bones, its foot scalloped between the fingers, orange at the arm and gold
+-- at the edge. Flat faces, so they cost little however wide they are.
+local shoulder, elbow, wrist, hand = c:at("wing1.l"), c:at("wing1.l", 1), c:at("wing2.l", 1), c:at("wing3.l", 1)
+local deep, y = 1.5, shoulder[2]
+local tips = { { shoulder[1] - 0.1, y + deep * 0.72 }, { elbow[1] + 0.12, y + deep }, { wrist[1] + 0.2, y + deep * 0.98 }, { wrist[1] + (hand[1] - wrist[1]) * 0.66, y + deep * 0.78 }, { hand[1], hand[2] } }
+local function between(a, b, up) return { (a[1] + b[1]) / 2, (a[2] + b[2]) / 2 - up } end
+local function sail(points, z, bone)
+    local cloth = gg.slab({ 0, 0, z }, points, 0.05, { axis = "z", shading = "flat" })
+    c:on(cloth:ramp("#e8542f", "#ffd579", { y - 0.1, y + deep }, "y"), bone, true)
+end
+sail({ { shoulder[1] - 0.12, y - 0.04 }, { elbow[1] + 0.04, elbow[2] }, tips[2], between(tips[1], tips[2], 0.2), tips[1] }, shoulder[3] - 0.03, "wing1.l")
+sail({ { elbow[1], elbow[2] }, { wrist[1], wrist[2] }, tips[3], between(tips[2], tips[3], 0.26), tips[2] }, elbow[3], "wing2.l")
+sail({ { wrist[1], wrist[2] }, { hand[1], hand[2] }, between(tips[4], tips[5], 0.16), tips[4], between(tips[3], tips[4], 0.24), tips[3] }, wrist[3] + 0.03, "wing3.l")
+local function arm(a, b, foot, head, bone, color) c:on(ramp(B.post(a, b, foot, head, 6), color or "ember", 0.6, 2.4), bone, true) end
+arm(shoulder, elbow, 0.13, 0.1, "wing1.l")
+arm(elbow, wrist, 0.1, 0.085, "wing2.l")
+arm(wrist, hand, 0.08, 0.02, "wing3.l")
+arm({ elbow[1], elbow[2], elbow[3] }, { tips[2][1], tips[2][2] - 0.06, elbow[3] }, 0.055, 0.02, "wing2.l")
+arm(wrist, { tips[3][1], tips[3][2] - 0.06, wrist[3] + 0.03 }, 0.06, 0.02, "wing3.l")
+arm(wrist, { tips[4][1], tips[4][2] - 0.05, wrist[3] + 0.03 }, 0.06, 0.02, "wing3.l")
+c:on(ramp(B.block(wrist, { 0.2, 0.2, 0.2 }, 0.06), "ember", 0.6, 2.4), "wing2.l", true)
+c:on(ramp(gg.cylinder({ wrist[1], wrist[2] - 0.05, wrist[3] }, { wrist[1] - 0.05, wrist[2] - 0.36, wrist[3] + 0.1 }, 0.075, 0, 0, { sides = 5 }), "tusk"), "wing2.l", true)
+return c:model()

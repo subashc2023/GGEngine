@@ -1,19 +1,19 @@
 {
   "inputs": {
-    "art/building.art": "e4580e177da21c547aa74ae0a1ff58fc0eac3a7bddf739a479c0695729115609",
-    "art/building/bed.model": "a3f8bd011550ac8db8a08f93ab0432d259ac283fa04f6243f28cd9c1e3c9aadb",
-    "art/building/furnace.model": "2fb51f5f607ec131131976225fde10f9873df1cd287bb291fba6e01e1871b4e5",
-    "art/building/storehouse.model": "2fb6959c294668a5a5af189ea2b86b73e719ff3222b6c3c5afebf4bff3c1e3f9",
-    "art/building/turns.luau": "f74c6f69a27fa3c4476bdd9493fd828e2cfd0e2bd537d2876a8eb8821e618648",
-    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
-    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98"
+    "art/building.art": "d9393292ebd583a00fd015e9d7e1c5127373069abaae06125c55ac7abec72d41",
+    "art/building/bed.model": "7f946288ccfdb00250023b50c92e835698cd203b5cbba1173b31c64c7c009310",
+    "art/building/furnace.model": "9dc10b5b11bd56889be1e9b61970ba512885a0d7c31bff7444018f1e15278cda",
+    "art/building/storehouse.model": "637513cde6e19dc4eeefd47bd349f59687dea4f17fc1ee60159ec1e85483cabc",
+    "art/building/turns.luau": "2ea6b60dd75c4647884269297beb71e24b50db171b67762f6f115bcc624dd8c2",
+    "art/colony/wares.luau": "46842910dbe6e7ea91297a7d10e70a90d89558aca563b47f788c938626a08c8d",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
   },
   "outputs": {
-    "textures/building_baked.glow.png": "6e26a403d19b227b988264f894e06f0aa848f94954175e80821bdd09c5c2f077",
-    "textures/building_baked.normal.png": "dab30ca70f487f649b37432f5e14ccd232da771e966e9233541714e282b84764",
-    "textures/building_baked.png": "f5c173c4fc06e1b022a33b669f5195194fb1d4ebfaf5b178425678f940089f75",
-    "textures/building_baked.shadow.png": "153f3c4594b70f8d69f742a7cafc1c62e68d012c629b18d2ec532ceef341d171",
-    "textures/building_baked.sheet": "9a1dbc7bd4b80bcf47da4c575a698077f665594aadeadb17eac8f49b7188836b",
-    "textures/building_baked.surface.png": "d583b936ea48f80cbdeedfeaa2ee2c963f37fc9103b8356c4202960613f81fc8"
+    "textures/building_baked.glow.png": "7c347501fd82a00e988b02436de7db143ed74a8691242ee2f3ba19e03d5a47df",
+    "textures/building_baked.normal.png": "70dcec2e2f9b9a3f8a8e95e2c7792c20110229aac309c961f3896236dff46bdd",
+    "textures/building_baked.png": "fba2ec169d23ac5ae20b6e1bb2206607cf29fadf19decd21d4257a6d4ce98453",
+    "textures/building_baked.sheet": "3eafdd57374ee1f6c779a8b21f3159969f4d3de8f2c7d666783046c63a0a0d93",
+    "textures/building_baked.surface.png": "1dc7b9949c906a6ef36379f2388346d10a0e750d0b59c2b804a631f3137b07af"
   }
 }

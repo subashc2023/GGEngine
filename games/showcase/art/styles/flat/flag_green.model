@@ -1,0 +1,9 @@
+-- A flag that blows to the right.
+local flat = gg.flat
+local art = flat.art()
+local cloth = flat.outline({
+    { -23, 58 }, { -12, 61, curve = true }, { 0, 56, curve = true }, { 13, 48.5, curve = true }, { 28, 46 },
+    { 23, 38, curve = true }, { 10, 32, curve = true }, { -7, 34, curve = true }, { -23, 25 },
+})
+art:raised(cloth, "green")
+return art:raised(flat.arch(-32, 0, 9, 64, 4), "metal")

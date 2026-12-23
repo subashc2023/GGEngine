@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/artillery/guns.model": "d6ad3d5ce10aa63380aa85d99bbe816630532c2f0cfd3f6a4f864aa092320d4d",
+    "art/artillery_guns.art": "61098308aa55bcad8e04b3e484f77c5b59a5a0b5d7817d387508b8ddfa76448e",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/artillery/guns.png": "8aed067e32b5a60e6261e4ca453a2577742d1a59a4cf8d6deba40a3c9a566493",
+    "textures/artillery/guns.sheet": "8e92d01754c894c5565b2f614a02609db097f0d2171021dbee5600c73d51c839"
+  }
+}

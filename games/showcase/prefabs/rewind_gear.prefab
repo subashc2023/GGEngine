@@ -1,0 +1,36 @@
+(
+    entities: {
+        "a11a0000000000e0": (
+            Flipbook: (
+                columns: 4,
+                rows: 1,
+                first: 0,
+                frames: 1,
+                rate: 0.0,
+                playback: Once,
+                delay: 0.0,
+                time: 0.0,
+            ),
+            Name: ("Gear"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("6fbc9068d8f03bd2"),
+                rect: [
+                    (0.0, 0.0),
+                    (0.25, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

@@ -1,0 +1,2 @@
+-- A look of bare rock for a wide map, whose tiles pick among three.
+return require("./crag")({ { "stone", 0.2, 0.16, 0.2 }, { "stone", 0.04, 0.05, 0.12, 40 } })

@@ -1,0 +1,27 @@
+-- What the machines run on, a tile a piece: a mast for the lift, in its foot, its length and its wheel, and a
+-- beam for the sweeper, in its left end, its length and its right end. The beam's top is 40 pixels up.
+local flat = gg.flat
+local mast = flat.rect(-8, -2, 16, 74)
+local holes = flat.rect(-3, 10, 6, 15, 3) + flat.rect(-3, 45, 6, 15, 3)
+local beam = flat.rect(-36, 28, 72, 12)
+
+local foot, long, top = flat.art(), flat.art(), flat.art()
+foot:plain(mast:above(0), "metal_shade"):plain(holes, "iron"):raised(flat.arch(-26, 0, 52, 12, 5), "stone")
+long:plain(mast:above(0):below(1), "metal_shade"):plain(holes, "iron")
+top:plain(flat.rect(-8, 0, 16, 34), "metal_shade"):raised(flat.disc(0, 36, 19), "iron"):sunk(flat.disc(0, 36, 12), "metal"):raised(flat.disc(0, 36, 5), "gold")
+
+local function girder(art)
+    local gaps = nil
+    for _, x in { -23.33, 0, 23.33 } do
+        local gap = flat.outline({ { x - 7, 31 }, { x + 7, 31 }, { x, 37 } })
+        gaps = if gaps then gaps + gap else gap
+    end
+    return art:raised(beam:meet(flat.rect(-35, 0, 70, 70)), "metal"):plain(gaps, "metal_shade")
+end
+local left, middle, right = flat.art(), girder(flat.art()), flat.art()
+girder(left):raised(flat.rect(-35, 18, 14, 32, 3), "stone")
+girder(right):raised(flat.rect(21, 18, 14, 32, 3), "stone")
+return gg.several({
+    { name = "mast_foot", parts = foot.parts }, { name = "mast", parts = long.parts }, { name = "mast_top", parts = top.parts },
+    { name = "beam_left", parts = left.parts }, { name = "beam", parts = middle.parts }, { name = "beam_right", parts = right.parts },
+})

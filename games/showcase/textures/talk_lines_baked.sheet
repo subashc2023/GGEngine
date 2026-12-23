@@ -1,0 +1,43 @@
+(
+    look: Some("toy"),
+    models: [
+        "bunting",
+        "lanterns",
+    ],
+    maps: [
+        "color",
+        "normal",
+        "surface",
+        "glow",
+    ],
+    size: (1584, 1104),
+    cell: (396, 184),
+    gutter: 0,
+    columns: 4,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 64.0,
+    y_scale: 1.4142135,
+    span: 6.1875,
+    pivot: (0.0, -0.47826087),
+    camera: (0.38268346, 0.0, 0.0, 0.9238795),
+    glow: 1.5,
+    clips: [
+        (
+            model: "bunting",
+            name: "idle",
+            first: 0,
+            frames: 10,
+            rate: 6.25,
+            loops: true,
+        ),
+        (
+            model: "lanterns",
+            name: "idle",
+            first: 10,
+            frames: 13,
+            rate: 5.909091,
+            loops: true,
+        ),
+    ],
+)

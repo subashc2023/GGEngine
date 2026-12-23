@@ -1,0 +1,14 @@
+-- The sea and the stream: four frames of a calm tile, its short ripples drifting across.
+local frames = {}
+return gg.floor({ count = 4, height = 0.01 }, function(ground, which)
+    local parts = { ground:paint("#4fb0e0") }
+    local shift = (which - 1) * 0.25
+    for i, r in { { 0.1, 0.18, 0.22 }, { 0.62, -0.24, 0.12 } } do
+        local x = (r[1] + shift * (i == 2 and -1 or 1)) % 1 - 0.5
+        for _, wrap in { -1, 0, 1 } do
+            local at = { x + wrap, r[2], 0.01 }
+            table.insert(parts, gg.ellipsoid(at, { r[3] / 2, 0.024, 0.012 }):paint("#72c8ec"))
+        end
+    end
+    return parts
+end)

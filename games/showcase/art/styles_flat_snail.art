@@ -1,0 +1,13 @@
+// The flat square's beast, a snail: idle and on its way.
+(
+    bake: Some((
+        models: [
+            "styles/flat/snail.model",
+        ],
+        sheet: "textures/styles/flat_snail",
+        look: "flat",
+        clips: ["idle@10", "walk"],
+        rate: Some(20.0),
+        shadow: false,
+    )),
+)

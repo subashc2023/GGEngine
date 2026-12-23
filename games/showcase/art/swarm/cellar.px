@@ -1,0 +1,109 @@
+// The swarm scene's cellar: brick walls that join, a flagged floor, and the dark stone round them.
+//
+// The walls' 16 ground cells come first, then the frames in order.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    tile: 1.0,
+    uses: ["gg:tiny"],
+    accents: "klsiyebnotXxqo",
+    parts: {
+        "wall_fill": "
+            q q q q q q q q
+            q q q q q q q q
+            q q q q q b q q
+            q q q q q q q q
+            q q q q q q q q
+            q x q q q q q q
+            q q q q q q b q
+            q q q q q q q q
+        ",
+        "wall_top": "
+            k k k k k k k k
+            k k k k k k k k
+            x x x x x x x x
+            q q q q q q q q
+            q q q q q q q q
+            q q q x q q q q
+            q q q q q b q q
+            q q q q q q q q
+        ",
+        "wall_under": "
+            q q q q q q q q
+            x x x x x x x x
+            b b b b b b b b
+            q q q b q q q q
+            q q q b q q q q
+            b b b b b b b b
+            k k k k k k k k
+            k k k k k k k k
+        ",
+        "wall_side": "
+            q q q q q b k k
+            q q q q q b k k
+            q q q q q b k k
+            q q q q q b k k
+            q q q q q b k k
+            q q q q q b k k
+            q q q q q b k k
+            q q q q q b k k
+        ",
+        "wall_top_corner": "
+            k k k k k k k .
+            k k k k k k k k
+            x x x x x b k k
+            q q q q q b k k
+            q q q q q b k k
+            q q q q q b k k
+            q q q q q b k k
+            q q q q q b k k
+        ",
+        "wall_under_corner": "
+            q q q q q b k k
+            x x x x x b k k
+            b b b b b b k k
+            q q q b q q k k
+            q q q b q q k k
+            b b b b b b k k
+            k k k k k k k k
+            k k k k k k k .
+        ",
+        "wall_notch": "
+            q q q q q q k k
+            q q q q q q k k
+            q q q q q q q q
+            q q q q q q q q
+            q q q q q q q q
+            q q q q q q q q
+            q q q q q q q q
+            q q q q q q q q
+        ",
+        "floor": "
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s
+        ",
+    },
+    frames: {
+        "floor": [(part: "floor")],
+    },
+    grounds: {
+        "wall": (
+            fill: "wall_fill", top: "wall_top", side: "wall_side", under: "wall_under",
+            top_corner: "wall_top_corner", under_corner: "wall_under_corner", notch: "wall_notch",
+        ),
+    },
+)

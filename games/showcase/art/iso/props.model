@@ -1,0 +1,208 @@
+-- What stands on the island: a cottage, firs, a well, crates, a barrel, rocks, a bush, a signpost, a log
+-- seat and the bridge's two rails. Each is a piece of its own, its foot at the origin.
+local K = gg.toys
+local box, ramp = K.box, K.ramp
+
+local function cottage()
+    local parts = {}
+    local function add(...) for _, p in { ... } do table.insert(parts, p) end end
+    add(ramp(box({ 0, 0, 0.12 }, { 2.3, 1.9, 0.24 }), "stone"))
+    add(gg.box({ 0, 0, 0.9 }, { 2.1, 1.7, 1.36 }, 0):paint("#f2e3c6"):ramp("#d9c3a0", "#f8ecd4", { 0.2, 1.55 }))
+    -- Beams at the corners and under the eaves.
+    for _, p in { { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } } do
+        add(ramp(box({ p[1] * 1.04, p[2] * 0.84, 0.88 }, { 0.14, 0.14, 1.32 }), "bark"))
+    end
+    add(ramp(box({ 0, 0, 1.56 }, { 2.2, 1.8, 0.12 }), "bark"))
+    -- The gables, under a red roof whose ridge runs along x, its tiles in rows.
+    local gable = gg.slab({ 0, 0, 0 }, { { -0.86, 1.6 }, { 0, 2.36 }, { 0.86, 1.6 } }, 2.04, { axis = "x" })
+    add(gable:paint("#f2e3c6"))
+    for _, side in { -1, 1 } do
+        for row = 0, 2 do
+            local t = row / 3
+            local y0, z0 = side * (1.14 - 1.14 * t), 1.52 + 0.98 * t
+            local y1, z1 = side * (1.14 - 1.14 * (t + 0.36)), 1.52 + 0.98 * (t + 0.36)
+            local tile = gg.slab({ 0, 0, 0 }, { { y0, z0 }, { y1, z1 }, { y1, z1 + 0.14 }, { y0, z0 + 0.14 } }, 2.42, { axis = "x" })
+            add(ramp(tile, "red", z0 - 0.06, z1 + 0.14))
+        end
+    end
+    add(ramp(box({ 0, 0, 2.63 }, { 2.48, 0.18, 0.14 }), "copper"))
+    add(ramp(box({ 0.66, 0.42, 2.3 }, { 0.34, 0.34, 1.3 }), "stone"), ramp(box({ 0.66, 0.42, 2.98 }, { 0.44, 0.44, 0.1 }), "steel"))
+    -- The door and a warm window in front, a window on the right.
+    add(ramp(box({ -0.45, -0.86, 0.72 }, { 0.62, 0.08, 1.0 }), "copper", 0.1, 1.3))
+    add(ramp(box({ -0.45, -0.88, 1.25 }, { 0.76, 0.12, 0.12 }), "bark"))
+    add(gg.sphere({ -0.28, -0.92, 0.7 }, 0.055):paint("#ffd465"))
+    add(ramp(box({ -0.45, -1.05, 0.11 }, { 0.8, 0.34, 0.2 }), "steel"))
+    local function window(x, y, turned)
+        local frame = box({ 0, 0, 0 }, { 0.62, 0.1, 0.58 })
+        local pane = box({ 0, -0.035, 0 }, { 0.46, 0.06, 0.42 }):paint("#ffd465"):surface({ glow = 0.6, glow_color = "#ffb03a" })
+        local bars = (box({ 0, -0.07, 0 }, { 0.05, 0.03, 0.42 }) + box({ 0, -0.07, 0 }, { 0.46, 0.03, 0.05 })):paint("#835442")
+        local sill = box({ 0, -0.07, -0.34 }, { 0.7, 0.14, 0.09 })
+        for _, p in { ramp(frame, "bark"), pane, bars, ramp(sill, "steel") } do
+            add(p:turned("z", turned):moved({ x, y, 0.95 }))
+        end
+    end
+    window(0.5, -0.86, 0)
+    window(1.06, -0.1, 90)
+    return { name = "cottage", parts = parts }
+end
+
+local function fir(name, s, turn, ramps)
+    return { name = name, parts = { K.fir(0, 0, 0.3 * s, 3.6 * s, turn, ramps) } }
+end
+
+local function well()
+    local ring = gg.cylinder({ 0, 0, 0 }, { 0, 0, 0.55 }, 0.6, 0.6, 0, { sides = 8 }) - gg.cylinder({ 0, 0, 0.2 }, { 0, 0, 0.7 }, 0.42, 0.42, 0, { sides = 8 })
+    local parts = { ramp(ring, "steel", -0.1, 0.55), gg.cylinder({ 0, 0, 0.3 }, { 0, 0, 0.34 }, 0.45, 0.45, 0, { sides = 8 }):paint("#4aa9dc") }
+    for _, x in { -0.52, 0.52 } do
+        table.insert(parts, ramp(box({ x, 0, 1.0 }, { 0.14, 0.14, 1.7 }), "bark"))
+    end
+    for _, side in { -1, 1 } do
+        local roof = gg.slab({ 0, 0, 0 }, { { side * 0.6, 1.36 }, { 0, 1.82 }, { 0, 1.95 }, { side * 0.6, 1.49 } }, 1.34, { axis = "x" })
+        table.insert(parts, ramp(roof, "blue", 1.3, 1.95))
+    end
+    table.insert(parts, ramp(box({ 0, 0, 1.22 }, { 1.04, 0.07, 0.07 }), "copper"))
+    table.insert(parts, gg.cylinder({ 0, -0.02, 0.6 }, { 0, -0.02, 0.86 }, 0.11, 0.14, 0, { sides = 8 }):ramp("#835442", "#ef966b"))
+    table.insert(parts, gg.cylinder({ 0, -0.02, 0.86 }, { 0, -0.02, 1.22 }, 0.015):paint("#f1be98"))
+    return { name = "well", parts = parts }
+end
+
+local function crate(at, size, turn)
+    local e = size * 0.13
+    local body = box({ 0, 0, size / 2 }, { size - e * 0.6, size - e * 0.6, size - e * 0.3 })
+    local frame = box({ 0, 0, size / 2 }, { size, size, size })
+        - box({ 0, 0, size / 2 }, { size - 2 * e, size + 1, size - 2 * e })
+        - box({ 0, 0, size / 2 }, { size + 1, size - 2 * e, size - 2 * e })
+        - box({ 0, 0, size / 2 }, { size - 2 * e, size - 2 * e, size + 1 })
+    local brace = gg.slab({ 0, -size / 2 + e * 0.3, size / 2 }, {
+        { -size / 2 + e, -size / 2 + e }, { -size / 2 + 2 * e, -size / 2 + e }, { size / 2 - e, size / 2 - e }, { size / 2 - 2 * e, size / 2 - e },
+    }, e * 0.6)
+    local out = {}
+    for _, p in { ramp(body, "copper", 0, size), ramp(frame, "sand", 0, size), ramp(brace + brace:turned("z", 90), "sand", 0, size) } do
+        table.insert(out, p:turned("z", turn):moved(at))
+    end
+    return out
+end
+
+local function crates()
+    local parts = {}
+    for _, c in { crate({ -0.34, 0.1, 0 }, 0.66, 6), crate({ 0.36, -0.06, 0 }, 0.56, -14), crate({ -0.24, 0.12, 0.66 }, 0.46, 22) } do
+        for _, p in c do
+            table.insert(parts, p)
+        end
+    end
+    return { name = "crates", parts = parts }
+end
+
+local function barrel()
+    local body = gg.lathe({ 0, 0, 0 }, { { 0, 0 }, { 0.29, 0 }, { 0.36, 0.3 }, { 0.36, 0.55 }, { 0.29, 0.85 }, { 0, 0.85 } }, { sides = 10 })
+    local parts = { ramp(body, "copper") }
+    for _, z in { 0.18, 0.68 } do
+        table.insert(parts, gg.cylinder({ 0, 0, z - 0.04 }, { 0, 0, z + 0.04 }, 0.355, 0.355, 0, { sides = 10 }):paint("#767c94"))
+    end
+    table.insert(parts, gg.cylinder({ 0, 0, 0.84 }, { 0, 0, 0.87 }, 0.24, 0.24, 0, { sides = 10 }):paint("#b9734f"))
+    return { name = "barrel", parts = parts }
+end
+
+local function rocks()
+    return { name = "rocks", parts = {
+        ramp(K.facets(8, { -0.14, 0, 0 }, 0.34, 0.2, 0.32, 10), "steel"),
+        ramp(K.facets(8, { 0.25, -0.15, 0 }, 0.19, 0.1, 0.19, 40), "stone"),
+        ramp(K.facets(8, { 0.2, 0.24, 0 }, 0.14, 0.08, 0.13, 70), "steel"),
+    } }
+end
+
+local function bush()
+    local parts = {
+        ramp(K.soft({ -0.1, 0, 0.22 }, { 0.5, 0.48, 0.44 }, 0.16), "green"),
+        ramp(K.soft({ 0.22, -0.08, 0.15 }, { 0.36, 0.34, 0.3 }, 0.11), "green"),
+        ramp(K.soft({ 0.08, 0.14, 0.36 }, { 0.34, 0.32, 0.3 }, 0.11), "green"),
+    }
+    for _, p in { { -0.2, -0.24, 0.3 }, { 0.3, -0.25, 0.2 }, { 0.02, -0.12, 0.5 } } do
+        table.insert(parts, gg.sphere(p, 0.05):paint("#f178f0"))
+    end
+    return { name = "bush", parts = parts }
+end
+
+local function sign()
+    local parts = { ramp(box({ 0, 0, 0.55 }, { 0.12, 0.12, 1.1 }), "bark") }
+    local function arm(z, dir)
+        local board = gg.slab({ 0, -0.09, 0 }, { { -0.3 * dir, z - 0.11 }, { 0.3 * dir, z - 0.11 }, { 0.44 * dir, z }, { 0.3 * dir, z + 0.11 }, { -0.3 * dir, z + 0.11 } }, 0.08)
+        table.insert(parts, ramp(board, "sand", z - 0.2, z + 0.12))
+    end
+    arm(0.96, 1)
+    arm(0.68, -1)
+    return { name = "sign", parts = parts }
+end
+
+local function seat()
+    local log = gg.cylinder({ -0.5, 0, 0.17 }, { 0.5, 0, 0.17 }, 0.17, 0.17, 0, { sides = 8 })
+    local parts = { ramp(log, "bark") }
+    for _, x in { -0.505, 0.505 } do
+        table.insert(parts, gg.cylinder({ x - 0.01, 0, 0.17 }, { x + 0.01, 0, 0.17 }, 0.11, 0.11, 0, { sides = 8 }):paint("#f1be98"))
+    end
+    return { name = "seat", parts = parts }
+end
+
+-- A rail of the bridge along x, 1.5 m: the far one and the near one are pieces apart, as a walker goes
+-- between them.
+local function rail()
+    local parts = {}
+    for _, x in { -0.72, 0, 0.72 } do
+        table.insert(parts, ramp(box({ x, 0, 0.22 }, { 0.14, 0.14, 0.44 }), "bark"))
+        table.insert(parts, ramp(box({ x, 0, 0.47 }, { 0.18, 0.18, 0.08 }), "sand"))
+    end
+    table.insert(parts, ramp(box({ 0, 0, 0.33 }, { 1.44, 0.08, 0.1 }), "copper"))
+    return { name = "rail", parts = parts }
+end
+
+-- A lamp post, as the talk square's, a little shorter.
+local function lamp()
+    local side = { sides = 8, turn = 22.5 }
+    return { name = "lamp", parts = {
+        ramp(gg.lathe({ 0, 0, 0 }, { { 0, 0 }, { 0.22, 0 }, { 0.22, 0.09 }, { 0.15, 0.16 }, { 0, 0.16 } }, side), "steel"),
+        ramp(gg.lathe({ 0, 0, 0 }, { { 0, 0.14 }, { 0.09, 0.14 }, { 0.09, 0.36 }, { 0.055, 0.44 }, { 0.05, 1.42 }, { 0, 1.42 } }, side), "slate"),
+        ramp(gg.lathe({ 0, 0, 0 }, { { 0, 1.36 }, { 0.12, 1.36 }, { 0.18, 1.45 }, { 0, 1.45 } }, side), "gold"),
+        gg.lathe({ 0, 0, 0 }, { { 0, 1.45 }, { 0.15, 1.45 }, { 0.22, 1.86 }, { 0, 1.86 } }, side):ramp("#ffb648", "#fff0b0"),
+        ramp(gg.lathe({ 0, 0, 0 }, { { 0, 1.84 }, { 0.22, 1.84 }, { 0.21, 1.89 }, { 0.07, 1.96 }, { 0.04, 2.02 }, { 0, 2.02 } }, side), "slate"),
+    } }
+end
+
+-- A rowing boat with its oar, drawn up on the water.
+local function boat()
+    local hull = gg.slab({ 0, 0, 0 }, { { -0.62, 0.34 }, { -0.5, 0.02 }, { 0.42, 0.02 }, { 0.8, 0.38 } }, 0.72, { rounded = 0.05 })
+    local well = gg.box({ -0.03, 0, 0.36 }, { 0.98, 0.52, 0.3 }, 0.08)
+    local parts = { ramp(hull - well, "red", -0.05, 0.4), ramp(gg.box({ -0.04, 0, 0.16 }, { 0.98, 0.54, 0.05 }, 0), "sand") }
+    table.insert(parts, ramp(gg.box({ -0.1, 0, 0.26 }, { 0.14, 0.58, 0.05 }, 0), "copper"))
+    table.insert(parts, ramp(gg.capsule({ -0.5, -0.5, 0.42 }, { 0.42, 0.42, 0.3 }, 0.03), "bark"))
+    table.insert(parts, ramp(gg.box({ -0.56, -0.56, 0.42 }, { 0.2, 0.2, 0.04 }, 0.02), "sand"))
+    return { name = "boat", parts = parts }
+end
+
+-- Rocks that stand out of the sea, a ring of foam round each.
+local function reef()
+    local parts = {}
+    for i, r in { { -0.2, 0, 0.42, 0.5 }, { 0.38, -0.2, 0.24, 0.28 } } do
+        table.insert(parts, gg.cylinder({ r[1], r[2], 0 }, { r[1], r[2], 0.03 }, r[3] * 1.3, r[3] * 1.3, 0, { sides = 10 }):paint("#cdeef9"))
+        table.insert(parts, ramp(K.facets(7, { r[1], r[2], 0.02 }, r[3], r[3] * 0.4, r[4], i * 23), "steel"))
+    end
+    return { name = "reef", parts = parts }
+end
+
+-- Lily pads and their flowers.
+local function lilies()
+    local parts = {}
+    for i, p in { { -0.3, 0.05, 0.26 }, { 0.22, -0.18, 0.19 }, { 0.18, 0.28, 0.15 } } do
+        local pad = gg.cylinder({ p[1], p[2], 0 }, { p[1], p[2], 0.04 }, p[3], p[3], 0, { sides = 9 })
+            - gg.slab({ p[1], p[2], 0 }, { { 0, 0 }, { p[3], p[3] * 0.5 }, { p[3], -p[3] * 0.5 } }, 0.2, { axis = "z" }):turned("z", i * 100, { p[1], p[2], 0 })
+        table.insert(parts, pad:paint("#5fc98a"))
+    end
+    table.insert(parts, ramp(K.facets(6, { -0.32, 0.08, 0.03 }, 0.05, 0.1, 0.11), "pink"))
+    table.insert(parts, ramp(K.facets(6, { 0.2, 0.27, 0.03 }, 0.035, 0.07, 0.08), "white"))
+    return { name = "lilies", parts = parts }
+end
+
+return gg.several({
+    cottage(), fir("fir", 1, 8), fir("fir_small", 0.7, 30), fir("fir_dark", 0.88, 55, { "pine", "bark" }),
+    well(), crates(), barrel(), rocks(), bush(), sign(), seat(), rail(),
+    lamp(), boat(), reef(), lilies(),
+}, 16)

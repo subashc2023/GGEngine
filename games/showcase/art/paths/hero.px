@@ -1,0 +1,69 @@
+// The paths scene's hero: the tiny ranger's head and coat, with a red feather and a walk.
+(
+    pixels_per_metre: 16,
+    size: (18, 18),
+    pivot: (9, 9),
+    uses: ["../styles/tiny/characters.px"],
+    accents: "nbwtfcslVpra",
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        "hat": "
+            . . . g g g . .
+            . G g g g g g .
+            G G g g g g G G
+            G G G G G G G G
+        ",
+        "feather": "r p\nr .",
+        "tunic": "
+            . G g g g g g g G .
+            g g g G G G G g g g
+            . G g g g g g g G .
+        ",
+    },
+    frames: {
+        "stand": [
+            (part: "tunic", at: (4, 12)), (fill: 'a', at: (6, 15), size: (6, 1)),
+            (part: "leg", at: (6, 16)),
+            (part: "leg", at: (10, 16)),
+            (fill: 'f', at: (3, 14), size: (2, 2)),
+            (fill: 'f', at: (13, 14), size: (2, 2)),
+            (part: "face", at: (5, 7)), (part: "hat", at: (5, 4)), (part: "feather", at: (12, 3)),
+        ],
+        "breathe": [
+            (part: "tunic", at: (4, 13)), (fill: 'a', at: (6, 16), size: (6, 1)),
+            (part: "leg", at: (6, 16)),
+            (part: "leg", at: (10, 16)),
+            (fill: 'f', at: (3, 15), size: (2, 2)),
+            (fill: 'f', at: (13, 15), size: (2, 2)),
+            (part: "face", at: (5, 8)), (part: "hat", at: (5, 5)), (part: "feather", at: (12, 4)),
+        ],
+        "step_a": [
+            (part: "tunic", at: (4, 12)), (fill: 'a', at: (6, 15), size: (6, 1)),
+            (part: "leg", at: (5, 16)),
+            (part: "leg", at: (11, 15)),
+            (fill: 'f', at: (2, 13), size: (2, 2)),
+            (fill: 'f', at: (13, 15), size: (2, 2)),
+            (part: "face", at: (5, 7)), (part: "hat", at: (5, 4)), (part: "feather", at: (12, 3)),
+        ],
+        "pass": [
+            (part: "tunic", at: (4, 11)), (fill: 'a', at: (6, 14), size: (6, 1)),
+            (part: "leg", at: (7, 16)),
+            (part: "leg", at: (9, 16)),
+            (fill: 'f', at: (3, 13), size: (2, 2)),
+            (fill: 'f', at: (13, 13), size: (2, 2)),
+            (part: "face", at: (5, 6)), (part: "hat", at: (5, 3)), (part: "feather", at: (12, 2)),
+        ],
+        "step_b": [
+            (part: "tunic", at: (4, 12)), (fill: 'a', at: (6, 15), size: (6, 1)),
+            (part: "leg", at: (7, 15)),
+            (part: "leg", at: (11, 16)),
+            (fill: 'f', at: (4, 15), size: (2, 2)),
+            (fill: 'f', at: (14, 13), size: (2, 2)),
+            (part: "face", at: (5, 7)), (part: "hat", at: (5, 4)), (part: "feather", at: (12, 3)),
+        ],
+    },
+    clips: {
+        "idle": (rate: 4, frames: ["stand", "stand", "breathe", "breathe"]),
+        "walk": (rate: 10, speed: 4.0, frames: ["step_a", "pass", "step_b", "pass"]),
+    },
+)

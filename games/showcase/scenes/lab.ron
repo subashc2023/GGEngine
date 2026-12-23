@@ -499,13 +499,26 @@
             Name: ("Label: A texture"),
             Text: (
                 text: "A texture",
-                font: None,
+                font: Some("6f0a51c39be2d701"),
                 size: 0.24,
-                color: (0.95, 0.96, 1.0, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (318.9, -1.05, 0.8),
@@ -731,13 +744,26 @@
             Name: ("Label: Flat"),
             Text: (
                 text: "Flat",
-                font: None,
+                font: Some("6f0a51c39be2d701"),
                 size: 0.24,
-                color: (0.95, 0.96, 1.0, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (316.7, -1.05, 0.8),
@@ -839,13 +865,26 @@
             Name: ("Sign words"),
             Text: (
                 text: "In focus at 7 m",
-                font: Some("d2f1930c7b1ab233"),
+                font: Some("6f0a51c39be2d701"),
                 size: 0.2,
-                color: (0.96, 0.97, 1.0, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (160.0, 1.38, 1.9),
@@ -1199,13 +1238,26 @@
             Name: ("Label: Indexed, smooth"),
             Text: (
                 text: "Indexed, smooth",
-                font: None,
+                font: Some("6f0a51c39be2d701"),
                 size: 0.24,
-                color: (0.95, 0.96, 1.0, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (321.1, -1.05, 0.8),
@@ -1244,13 +1296,26 @@
             Name: ("Label: Unlit, two nodes"),
             Text: (
                 text: "Unlit, vertex colors\nTwo nodes",
-                font: None,
+                font: Some("6f0a51c39be2d701"),
                 size: 0.24,
-                color: (0.95, 0.96, 1.0, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (323.3, -1.05, 0.8),

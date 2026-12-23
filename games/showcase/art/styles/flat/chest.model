@@ -1,0 +1,8 @@
+-- A chest: a rounded lid over boards, iron straps and a gold lock.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+art:raised(flat.rect(-36, 0, 72, 34, 4), "wood"):sunk(flat.rect(-30, 6, 60, 26, 2), "hollow"):plain(flat.rect(-30, 17, 60, 3), "hollow_shade")
+art:raised(flat.arch(-38, 32, 76, 28, 20), "wood"):plain(flat.rect(-38, 30, 76, 4), "wood_shade")
+art:raised(flat.rect(-28, 0, 10, 58) + flat.rect(18, 0, 10, 58), "metal")
+art:raised(flat.rect(-10, 20, 20, 24, 5), "gold")
+return art:hole(parts.keyhole(0, 33, 6), "gold")

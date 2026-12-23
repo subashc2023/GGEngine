@@ -1,0 +1,6 @@
+-- A child, 1 m: hair that won't lie down, big eyes, a yellow tunic, bare knees and a wooden sword.
+local P = gg.people
+local p = P.person{ height = 1, heads = 2, build = 0.9, eyes = 1.15, skin = "fair", brow = "chestnut", stern = -0.4, bounce = 1.8 }
+p:hair("tufts", "chestnut"):trousers("moss", true):boots("rust", 0.14):coat("mustard", { hem = 0.42, flare = 1.1, collar = "cream" }):hands()
+p:belt("belt", "brass"):hold("r", "sword", "tan", "belt")
+return p:model()

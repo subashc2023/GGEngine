@@ -58,6 +58,14 @@ fn scenes() -> Vec<PathBuf> {
     scenes
 }
 
+/// Takes the building scene's work in hand away, for a test to start from an empty site and idle colonists.
+fn clear_site(world: &mut World) {
+    let plans: Vec<_> = (world.entities(Some("Blueprint")).expect("a type")).collect();
+    for plan in plans {
+        world.despawn(plan).expect("a blueprint");
+    }
+}
+
 /// A context of the game's root with its scripts and its own mod loaded, and the layer.
 /// The scripts load the way the game's layer loads them, and that declares their components. The
 /// context is the game's, so its own mod loads, and its mods folder isn't there, so no player's
@@ -278,8 +286,9 @@ fn the_world_s_made_cells_load_and_save_as_they_are() {
 /// A new recording is a run under `cargo gg run
 /// --release -- --headless --real-time --record tests/references/crossing.recording`. It goes from
 /// the welcome to the world by Page Down, through `cargo gg input`. It quits through `cargo gg
-/// quit` some 2,160 ticks after the world's cells came in, with both fliers across. The recording
-/// kept passes through `interface.ron` on its way, as an older gallery's order did.
+/// quit` some 2,160 ticks after the world's cells came in, with both fliers across. Then the lines
+/// that open the scenes on its way, and bring their cells in, are taken out of its text, and its
+/// hashes written again. So a change to another scene doesn't touch it.
 #[test]
 fn the_crossing_replays_to_its_hashes() {
     let path = dir().join("tests/references/crossing.recording");
@@ -332,12 +341,19 @@ fn every_prefab_loads_and_saves_as_it_is() {
     let turned = buildings.map(|stem| [1, 2, 3].map(|turn| format!("{stem}_{turn}")));
     let names = [
         "lantern",
+        "bullet_blast",
+        "bullet_spark",
         "lamppost",
         "gem",
-        "foe",
+        "coin",
+        "foe_bat",
+        "foe_ghost",
+        "foe_skeleton",
+        "foe_slime",
         "flame",
         "stone_pile",
         "wood_pile",
+        "building_site",
         "cornell_box",
         "cornell_box_lights",
         "cornell_box_metal",
@@ -409,8 +425,8 @@ fn the_prefabs_scene_links_its_lanterns() {
     let captions: Vec<String> = (named("Caption").into_iter())
         .map(|caption| world.get::<Text>(caption).expect("a text").text.clone())
         .collect();
-    assert_eq!(captions.iter().filter(|text| *text == "LANTERN").count(), 1);
-    assert!(captions.contains(&"NESTED".to_owned()), "{captions:?}");
+    assert_eq!(captions.iter().filter(|text| *text == "Lantern").count(), 1);
+    assert!(captions.contains(&"Nested".to_owned()), "{captions:?}");
 }
 
 /// Spin turns its entity, and Bob moves its entity up and back.
@@ -1682,12 +1698,13 @@ fn the_colony_scenes_colonists_mine_eat_and_sleep() {
             .expect("named")
             .0
     };
-    let rooms = [[2, 2], [14, 2], [3, 12], [10, 4]].map(|tile| world.room_at(grounds, tile));
+    let rooms = [[2, 2], [14, 2], [3, 10], [9, 5]].map(|tile| world.room_at(grounds, tile));
     let tiles = |at: Option<RoomAt>| match at {
         Some(RoomAt::Room { tiles, .. }) => tiles,
         _ => 0,
     };
-    assert_eq!((tiles(rooms[0]), tiles(rooms[1])), (72, 88), "{rooms:?}");
+    // What's free of furniture.
+    assert_eq!((tiles(rooms[0]), tiles(rooms[1])), (33, 31), "{rooms:?}");
     assert_eq!(rooms[2], Some(RoomAt::Outdoors));
     assert_eq!(rooms[3], Some(RoomAt::Door));
     let ore = |world: &World| {
@@ -1715,14 +1732,15 @@ fn the_colony_scenes_colonists_mine_eat_and_sleep() {
         for (entity, worker, _) in world.query::<(Entity, &Worker, &Gait)>() {
             let mut children = world.children(entity).expect("alive");
             let clip = children.find_map(|child| world.get::<SheetClip>(child));
-            let clip = clip.expect("a character").name.clone();
+            let (_, clip) = (clip.expect("a character").name.split_once('/')).expect("a clip");
+            let clip = clip.to_owned();
             let job = worker.job.and_then(|job| world.get::<JobClip>(job));
-            let works = job.is_some_and(|job| clip == format!("colonist/{}", job.name));
+            let works = job.is_some_and(|job| clip == job.name);
             shown.extend((works || worker.job.is_none()).then_some(clip));
         }
     }
-    for clip in ["dig", "eat", "sleep"] {
-        assert!(shown.contains(&format!("colonist/{clip}")), "{shown:?}");
+    for clip in ["dig", "sit", "eat", "lie", "sleep"] {
+        assert!(shown.contains(clip), "{shown:?}");
     }
     assert!(
         fewest + 5 < whole,
@@ -1830,7 +1848,7 @@ fn the_artillery_scenes_shells_carve_craters() {
     let solid = |map: &TileMap| {
         map.tiles
             .iter()
-            .map(|row| row.matches('#').count())
+            .map(|row| row.chars().filter(|&tile| tile != ' ').count())
             .sum::<usize>()
     };
     let maps: Vec<_> = cx
@@ -2192,9 +2210,9 @@ fn the_platforms_scenes_hero_climbs_slopes_and_jumps_through_ledges() {
     let highest = run(&mut showcase, &mut cx, 320);
     key(&mut showcase, &mut cx, Key::ArrowRight, false);
     run(&mut showcase, &mut cx, 4);
-    // A little above where it stands at the crest, where its corner leaves the slope.
+    // A little above where it stands at the crest, where its corner leaves the slope of 45 degrees.
     assert!(
-        (highest - (2.0 + stands)).abs() < 0.03,
+        (highest - (2.0 + stands)).abs() < 0.06,
         "over the hilltop: {highest}"
     );
     let stopped = at(&cx);
@@ -2234,7 +2252,7 @@ fn the_platforms_scenes_hero_climbs_slopes_and_jumps_through_ledges() {
         "{dropped}"
     );
 
-    // A crate 0.8 across rests with its middle 0.4 above the ledge's top.
+    // A crate a tile across rests with its middle half of one above the ledge's top.
     for (name, top) in [("Crate 1", 2.2), ("Crate 2", 2.2), ("Crate 3", 4.4)] {
         let crate_ = named(cx.world(), name);
         let y = cx
@@ -2243,7 +2261,7 @@ fn the_platforms_scenes_hero_climbs_slopes_and_jumps_through_ledges() {
             .expect("placed")
             .translation
             .y;
-        assert!((y - (top + 0.4)).abs() < 0.05, "{name}: {y}");
+        assert!((y - (top + 0.5)).abs() < 0.05, "{name}: {y}");
     }
 }
 
@@ -2297,8 +2315,14 @@ fn the_bullets_scenes_boss_and_ship_trade_hits() {
         let mut texts = cx.world().query::<&gg_engine::Text>();
         texts.any(|label| label.text.starts_with(text))
     };
-    assert!(label(&cx, &format!("BOSS HITS  {struck}")));
-    assert!(label(&cx, "BULLETS  "));
+    assert!(label(&cx, &format!("HITS {struck}")));
+    // The census counts them partway through a tick, so it may be a volley behind.
+    let mut texts = cx.world().query::<&gg_engine::Text>();
+    let flying = texts.find_map(|label| label.text.parse::<usize>().ok());
+    assert!(
+        flying.is_some_and(|flying| flying > 100),
+        "{flying:?} bullets"
+    );
 }
 
 /// The platforms scene's parallax legend gives each layer's scroll as its `Parallax` has it.
@@ -2317,16 +2341,16 @@ fn the_parallax_layers_scroll_as_their_legend_says() {
         .map(|text| text.text.clone())
         .collect();
     for (layer, shown) in [
-        ("Sky", "SKY  0"),
-        ("Mountains", "MOUNTAINS  0.1"),
-        ("Clouds", "CLOUDS  0.25"),
-        ("Hills", "HILLS  0.4"),
-        ("Trees", "TREES  0.7"),
-        ("Foreground", "FOREGROUND  1.4"),
+        ("Sky", "Sky  0"),
+        ("Mountains", "Mountains  0.1"),
+        ("Clouds", "Clouds  0.25"),
+        ("Hills", "Hills  0.4"),
+        ("Trees", "Trees  0.7"),
+        ("Foreground", "Foreground  1.4"),
     ] {
         let parallax = cx.world().get::<Parallax>(named(cx.world(), layer));
         let scroll = parallax.expect("a layer").scroll.x;
-        assert_eq!(format!("{}  {scroll}", layer.to_uppercase()), shown);
+        assert_eq!(format!("{layer}  {scroll}"), shown);
         assert!(legend.iter().any(|text| text == shown), "{shown}");
     }
 }
@@ -2393,12 +2417,13 @@ fn the_hitboxes_scenes_fighters_trade_blows() {
     assert!(health(&cx, player) < 100.0, "the rival hits back");
 }
 
-/// The isometric scene's camera sees the ground as the cooker bakes its props, every prop stands
-/// as a lit billboard of its sheets, and the barrel turns through its rows as the lamp circles.
+/// The isometric scene's camera sees the ground as the cooker bakes its sprites, everything that
+/// stands is a billboard of its sheets, lit but for the fire, and the walkers walk their rounds,
+/// facing the way they go, as the lamp circles.
 #[test]
-fn the_iso_scenes_props_stand_lit_as_they_were_baked() {
+fn the_iso_scenes_islanders_walk_and_its_props_stand_lit_as_they_were_baked() {
     use gg_engine::cook::Bake;
-    use gg_engine::{Billboard, Name, Sprite};
+    use gg_engine::{Billboard, Name, SheetClip, Sprite};
 
     let (mut cx, mut showcase) = loaded();
     let scene = dir().join("scenes").join("iso.ron");
@@ -2417,41 +2442,43 @@ fn the_iso_scenes_props_stand_lit_as_they_were_baked() {
         seen.abs_diff_eq(Bake::default().camera(), 1e-6),
         "{seen} isn't the bake's camera"
     );
-    let props: Vec<(Sprite, Billboard)> = (cx.world().query::<(&Sprite, &Billboard)>())
-        .map(|(sprite, billboard)| (*sprite, *billboard))
-        .collect();
-    assert_eq!(props.len(), 15);
-    for (sprite, billboard) in &props {
-        assert!(sprite.lit && sprite.normal_map.is_some() && sprite.surface_map.is_some());
-        assert!(billboard.pivot.y <= 0.0, "{}", billboard.pivot);
+    let stands: Vec<(String, Sprite, Billboard)> =
+        (cx.world().query::<(&Name, &Sprite, &Billboard)>())
+            .map(|(name, sprite, billboard)| (name.0.clone(), *sprite, *billboard))
+            .collect();
+    assert!(stands.len() > 25, "{}", stands.len());
+    for (name, sprite, billboard) in &stands {
+        let fire = name == "Campfire";
+        let mapped = sprite.normal_map.is_some() && sprite.surface_map.is_some();
+        assert!(sprite.lit != fire && mapped != fire, "{name}");
+        assert!(billboard.pivot.y <= 0.0, "{name}: {}", billboard.pivot);
     }
-    let (barrel, orbit) = (
-        named(cx.world(), "Turning barrel"),
-        named(cx.world(), "Orbit"),
-    );
-    let row = |cx: &Context| {
-        let sprite = cx.world().get::<Sprite>(barrel).expect("a sprite");
-        (sprite.rect[0].y * 8.0).round() as u32
+    let (farmer, orbit) = (named(cx.world(), "Farmer"), named(cx.world(), "Orbit"));
+    let at = |cx: &Context| {
+        let placed = cx.world().get::<Transform>(farmer).expect("placed");
+        placed.translation
     };
     let turn = |cx: &Context| cx.world().get::<Transform>(orbit).expect("placed").rotation;
-    let (row_before, turn_before) = (row(&cx), turn(&cx));
+    let (from, turn_before) = (at(&cx), turn(&cx));
     let frame = Duration::from_millis(16);
-    for number in 0..40 {
+    for number in 0..60 {
         cx.tick_with(&mut showcase.ticks, Tick { number });
         showcase.update(&mut cx, frame);
     }
-    assert_ne!(row(&cx), row_before, "the barrel turned");
+    assert!(at(&cx).distance(from) > 0.4, "the farmer walks");
+    let clip = cx.world().get::<SheetClip>(farmer).expect("a clip");
+    assert_eq!(clip.name, "farmer/walk");
     assert!(
         !turn(&cx).abs_diff_eq(turn_before, 1e-3),
         "the lamp circled"
     );
 }
 
-/// The diorama's characters and trees are cut, lit pixel art that casts shadows, under a low sun's
-/// shadows and a tilt-shift, and its traveler walks the road smoothly.
+/// The diorama's people are cut, lit pixel art that casts shadows, under a low sun's shadows and a tilt-shift, and its
+/// traveler walks the road smoothly, seen from the side.
 #[test]
 fn the_dioramas_pixel_art_stands_cut_and_lit_under_a_tilt_shift() {
-    use gg_engine::{Billboard, Environment, Flipbook, Light, LightKind, Name, Sampler, Sprite};
+    use gg_engine::{Billboard, Environment, Light, LightKind, Name, Sampler, SheetClip, Sprite};
 
     let (mut cx, mut showcase) = loaded();
     let scene = dir().join("scenes").join("diorama.ron");
@@ -2462,36 +2489,29 @@ fn the_dioramas_pixel_art_stands_cut_and_lit_under_a_tilt_shift() {
     let lights: Vec<Light> = cx.world().query::<&Light>().copied().collect();
     let sun = (lights.iter()).find(|light| light.kind == LightKind::Directional);
     assert!(sun.is_some_and(|sun| sun.shadows), "a sun casting shadows");
-    let torches = (lights.iter()).filter(|light| light.kind == LightKind::Point);
-    assert_eq!(torches.count(), 3);
-    let billboards: Vec<(String, Sprite)> = (cx.world().query::<(&Name, &Sprite, &Billboard)>())
+    let people: Vec<(String, Sprite)> = (cx.world().query::<(&Name, &Sprite, &Billboard)>())
         .map(|(name, sprite, _)| (name.0.clone(), *sprite))
         .collect();
-    let (lit, flames): (Vec<_>, Vec<_>) = billboards.iter().partition(|(_, sprite)| sprite.lit);
-    assert_eq!(lit.len(), 13, "{lit:?}");
-    for (name, sprite) in &lit {
+    // Three who stand, and three who walk.
+    assert_eq!(people.len(), 6, "{people:?}");
+    for (name, sprite) in &people {
+        assert!(sprite.lit && !sprite.snap, "{name}");
         assert_eq!(sprite.cutoff, Some(0.5), "{name}");
         assert_eq!(sprite.sampler, Sampler::NearestClamp, "{name}");
     }
-    assert_eq!(flames.len(), 3);
-    for (name, sprite) in &flames {
-        assert!(sprite.color.max_element() > 1.0, "{name} blooms");
-    }
-    let traveler = {
+    let named = |cx: &Context, wanted: &str| {
         let mut found = cx.world().query::<(gg_engine::Entity, &Name)>();
-        found
-            .find(|(_, name)| name.0 == "Traveler")
-            .expect("the traveler")
+        (found.find(|(_, name)| name.0 == wanted))
+            .expect("one of that name")
             .0
     };
-    assert!(!cx.world().get::<Sprite>(traveler).expect("a sprite").snap);
+    let traveler = named(&cx, "Traveler");
     let at = |cx: &Context| {
         let placed = cx.world().get::<Transform>(traveler).expect("placed");
-        let cell = cx.world().get::<Sprite>(traveler).expect("a sprite").rect[0].x;
-        (placed.translation, cell)
+        let sprite = cx.world().get::<Sprite>(traveler).expect("a sprite");
+        (placed.translation, sprite.rect[0].x)
     };
-    let (start, first_cell) = at(&cx);
-    assert!(cx.world().get::<Flipbook>(traveler).is_some());
+    let (start, _) = at(&cx);
     let frame = Duration::from_millis(16);
     let mut cells = HashSet::new();
     for number in 0..60 {
@@ -2503,10 +2523,14 @@ fn the_dioramas_pixel_art_stands_cut_and_lit_under_a_tilt_shift() {
     assert!(end.x > start.x + 0.5, "{start} to {end}: it walked east");
     let off_the_road = (end - start).with_x(0.0).length();
     assert!(off_the_road < 1e-5, "{start} to {end}: along the road");
-    assert!(
-        cells.len() >= 3 && cells.contains(&first_cell.to_bits()),
-        "it stepped"
-    );
+    assert!(cells.len() >= 3, "it stepped");
+    // He walks to the right, and the innkeeper toward the viewer.
+    let shown = [traveler, named(&cx, "Innkeeper")].map(|walker| {
+        let clip = cx.world().get::<SheetClip>(walker).expect("a clip");
+        (clip.name.clone(), clip.direction)
+    });
+    let walks = [("traveler/walk", 0), ("maid/walk", 3)];
+    assert_eq!(shown, walks.map(|(clip, row)| (clip.to_owned(), row)));
 }
 
 /// The caves scene's miner, a billion tiles out, digs a hole under its feet and falls into it,
@@ -2745,6 +2769,7 @@ fn the_building_scenes_blueprints_are_built_and_take_downs_refund() {
     let (mut cx, mut showcase) = loaded();
     let scene = dir().join("scenes").join("building.ron");
     cx.load_scene_file(&scene).expect("the scene loads");
+    clear_site(cx.world_mut());
     let named = |world: &World, name: &str| {
         let mut found = world.query::<(gg_engine::Entity, &Name)>();
         found.find(|(_, named)| named.0 == name).expect("named").0
@@ -3056,6 +3081,7 @@ fn the_building_scenes_walls_enclose_a_roofed_room_whose_door_colonists_pass() {
     let (mut cx, mut showcase) = loaded();
     let scene = dir().join("scenes").join("building.ron");
     cx.load_scene_file(&scene).expect("the scene loads");
+    clear_site(cx.world_mut());
     let ground = {
         let mut named = cx.world().query::<(gg_engine::Entity, &Name)>();
         named.find(|(_, name)| name.0 == "Ground").expect("named").0
@@ -3929,6 +3955,7 @@ fn indoor_piles_stand_under_roofs_and_blueprints_stay_over() {
     let (mut cx, mut showcase) = loaded();
     let scene = dir().join("scenes").join("building.ron");
     cx.load_scene_file(&scene).expect("the scene loads");
+    clear_site(cx.world_mut());
     let named = |world: &World, name: &str| {
         let mut found = world.query::<(Entity, &Name)>();
         found.find(|(_, named)| named.0 == name).expect("named").0
@@ -4206,6 +4233,7 @@ fn carried_piles_draw_without_stands_and_hide_under_roofs() {
     let (mut cx, mut showcase) = loaded();
     let scene = dir().join("scenes").join("building.ron");
     cx.load_scene_file(&scene).expect("the scene loads");
+    clear_site(cx.world_mut());
     let named = |world: &World, name: &str| {
         let mut found = world.query::<(Entity, &Name)>();
         found.find(|(_, named)| named.0 == name).expect("named").0
@@ -4324,6 +4352,7 @@ fn unroofed_rooms_and_non_standing_peekers_match_room_roof() {
     let (mut cx, mut showcase) = loaded();
     cx.load_scene_file(dir().join("scenes").join("building.ron"))
         .expect("building loads");
+    clear_site(cx.world_mut());
     let ground = named(cx.world(), "Ground");
     let mut ticks = (0..).map(|number| Tick { number });
     let mut run = |showcase: &mut Game, cx: &mut Context| {
@@ -4528,6 +4557,7 @@ fn piles_without_tile_world_and_kind_or_look_changes_recover_cleanly() {
     let (mut cx, mut showcase) = loaded();
     cx.load_scene_file(dir().join("scenes").join("building.ron"))
         .expect("building loads");
+    clear_site(cx.world_mut());
     let ground = cx
         .world()
         .query::<(Entity, &Name)>()

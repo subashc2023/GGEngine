@@ -1,8 +1,24 @@
--- The desert's floor, one square of it that repeats: wind-blown sand over gravel. A metre here is 128 m
--- there.
-return gg.floor({ height = 0.06 }, function(ground)
-    local dunes = { drawn = 1.5, axis = "y", seed = 3, octaves = 4 }
-    local stones = gg.ellipsoid({0, 0, 0.001}, {0.006, 0.005, 0.004}):paint("#8a6038"):mottled(0.2, 90):strewn{ count = 26, vary = 0.7, seed = 6 }
-    return ground:bumpy(0.004, 9, dunes):bumpy(0.0024, 24, dunes):bumpy(0.0009, 70, { seed = 4 }):paint("#b9905f"):mottled(0.1, 7, { seed = 5 }):patched("#ae8355", 0.35, 7, 1, { seed = 8 })
-        :patched("#c49d6c", 0.35, 15, 1, dunes):mottled(0.1, 60, { seed = 2 }):surface{ rough = 0.95 } + stones
+-- Wind-blown sand over grit: ripples a hand apart, and small stones left lying in their troughs. The tile
+-- stands for 4 m, a pixel 4 mm.
+return gg.floor({ height = 0.03, per_pixel = true }, function(ground)
+    -- One noise for a ripple's height and its color: coarse pale grains gather on the crests, and dark ones
+    -- lie between.
+    local ripples = { seed = 3, octaves = 1, drawn = 4.5, axis = "y" }
+    local lumps = { seed = 5, octaves = 3 }
+    local sand = ground:bumpy(0.0042, 44, ripples):bumpy(0.0011, 95, lumps):bumpy(0.0009, 240, { seed = 6, octaves = 2 })
+        :paint("#a88463"):patched("#b8946f", 0.42, 44, 1.2, ripples):patched("#8f6c50", 0.3, 95, 1.2, lumps)
+        :mottled(0.1, 13, { seed = 8, octaves = 2 }):mottled(0.42, 340, { seed = 9, octaves = 2, rough = 0.05 })
+        :patched("#cdb08c", 0.05, 380, 0.7, { seed = 3, octaves = 1 })
+        :patched("#6f5343", 0.08, 330, 0.7, { seed = 7, octaves = 1 }):surface{ rough = 0.92 }
+
+    -- Stones in three sizes, each lying on the sand and what's larger, with dark sand round its foot.
+    local colors = { "#8c7460", "#74594a", "#a18a74", "#6b5a50", "#98694c" }
+    local lain = sand
+    for index, size in { { 0.0125, 14 }, { 0.0072, 100 }, { 0.004, 620 } } do
+        local wide, count = unpack(size)
+        local stone = gg.ellipsoid({ 0, 0, 0.1 }, { 0.5, 0.38, 0.3 }):bumpy(0.07, 4, { seed = index, octaves = 2 })
+            :mottled(0.3, 6, { seed = index, octaves = 3 }):surface{ rough = 0.65 }
+        lain = lain + stone:scaled(wide):strewn{ count = count, apart = wide * 1.3, vary = 0.4, seed = index, onto = lain, colors = colors }
+    end
+    return lain:settled("#7d5d45", 0.004, { strength = 0.6, rough = 0.95 })
 end)

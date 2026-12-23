@@ -1,0 +1,23 @@
+(
+    look: Some("real_half"),
+    models: [
+        "paving_00",
+    ],
+    maps: [
+        "color",
+        "normal",
+        "surface",
+    ],
+    size: (512, 512),
+    cell: (512, 512),
+    gutter: 0,
+    columns: 1,
+    directions: 1,
+    tile: Some(1.0),
+    pixels_per_metre: 512.0,
+    y_scale: 1.0,
+    span: 1.0,
+    pivot: (0.0, 0.0),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+)

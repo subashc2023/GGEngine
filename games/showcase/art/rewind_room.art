@@ -1,0 +1,12 @@
+// The rewind scene's clock tower wall.
+(
+    bake: Some((
+        models: ["rewind/room.model"],
+        sheet: "textures/rewind/room",
+        look: "flat",
+        frame: Strip(24.0),
+        gutter: 0,
+        columns: 1,
+        shadow: false,
+    )),
+)

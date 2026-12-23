@@ -1,0 +1,40 @@
+(
+    look: Some("flat"),
+    models: [
+        "snail",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (936, 720),
+    cell: (156, 90),
+    gutter: 0,
+    columns: 6,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 70.0,
+    y_scale: 1.0,
+    span: 2.2285714,
+    pivot: (0.0, -0.45555556),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+    clips: [
+        (
+            model: "snail",
+            name: "idle",
+            first: 0,
+            frames: 24,
+            rate: 10.0,
+            loops: true,
+        ),
+        (
+            model: "snail",
+            name: "walk",
+            first: 24,
+            frames: 20,
+            rate: 20.0,
+            loops: true,
+            speed: 0.5,
+        ),
+    ],
+)

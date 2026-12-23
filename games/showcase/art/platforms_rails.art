@@ -1,0 +1,12 @@
+// What the platforms scene's machines run on, a tile a cell.
+(
+    bake: Some((
+        models: ["platforms/rails.model"],
+        sheet: "textures/platforms/rails",
+        look: "flat",
+        frame: Tile(1.0),
+        gutter: 2,
+        columns: 6,
+        shadow: false,
+    )),
+)

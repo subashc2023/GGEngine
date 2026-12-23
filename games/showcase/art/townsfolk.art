@@ -1,13 +1,17 @@
-// The talk scene's townsfolk, who stand where they are.
+// The talk scene's townsfolk, Pip the cat among them, each with an idle of its own.
 (
     bake: Some((
         models: [
             "talk/mira.model",
             "talk/oak.model",
+            "talk/pip.model",
+            "talk/baker.model",
+            "talk/grocer.model",
+            "talk/child.model",
         ],
-        clips: ["idle@6"],
+        clips: ["idle@8"],
         sheet: "textures/townsfolk_baked",
-        look: "oblique",
+        look: "toy",
         directions: Some(1),
         front: Some(-90.0),
         shadow: false,

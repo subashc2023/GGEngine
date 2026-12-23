@@ -1,0 +1,16 @@
+// The market's lines of pennants and of paper lanterns, which flutter and sway.
+(
+    bake: Some((
+        models: [
+            "talk/bunting.model",
+            "talk/lanterns.model",
+        ],
+        clips: ["idle@6"],
+        sheet: "textures/talk_lines_baked",
+        look: "toy",
+        directions: Some(1),
+        front: Some(-90.0),
+        columns: 4,
+        shadow: false,
+    )),
+)

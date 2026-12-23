@@ -1,0 +1,7 @@
+-- A smith, 1.6 m and as broad as a door: a black beard, bare arms, a leather apron and a hammer.
+local P = gg.people
+local p = P.person{ height = 1.6, heads = 2.45, build = 1.55, shoulders = 1.35, belly = 0.35, hands = 1.8, skin = "brown", brow = "raven", stern = 1, mouth = false }
+p:hair("ring", "raven"):beard("full", "raven")
+p:trousers("coal"):boots("cocoa", 0.26, "hide"):coat("cream", { hem = 0.36, sleeves = "none" }):hands("cocoa")
+p:apron("cocoa", { hem = 0.2, ties = "belt", pocket = "belt" }):hold("r", "hammer")
+return p:model()

@@ -1,0 +1,4 @@
+-- A plain crate.
+local art = gg.flat.art()
+gg.flat.parts.crate(art, "hollow")
+return art

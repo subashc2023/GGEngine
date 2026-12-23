@@ -1,0 +1,27 @@
+(
+    look: None,
+    models: [
+        "table",
+        "shelf",
+        "barrel",
+        "sign",
+        "tree_round",
+        "pine",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (54, 36),
+    cell: (16, 16),
+    gutter: 1,
+    columns: 3,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 16.0,
+    y_scale: 1.0,
+    span: 1.0,
+    pivot: (0.0, -0.5),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+)

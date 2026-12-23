@@ -1,0 +1,9 @@
+-- A bridge of logs seen end on, low in the tile. Three a tile, so a run joins.
+local flat = gg.flat
+local art = flat.art()
+for _, log in { { -23.4, 12, 11.6, -1.5, 1 }, { 0.2, 11.6, 11.4, 1, -1 }, { 23.4, 12.1, 11.5, -0.5, -1.5 } } do
+    local x, z, r, off, up = unpack(log)
+    art:raised(flat.disc(x, z, r), "wood"):sunk(flat.oval(x + off / 2, z, r - 3.4, r - 3.8), "post")
+    art:plain(flat.disc(x + off, z + up, 3), "wood")
+end
+return art

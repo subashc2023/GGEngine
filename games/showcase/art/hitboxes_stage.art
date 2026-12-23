@@ -1,0 +1,18 @@
+// The yard they fight in: sky, hills, yard and floor, a row each, whose halves lie side by side.
+(
+    bake: Some((
+        models: [
+            "hitboxes/sky.model",
+            "hitboxes/hills.model",
+            "hitboxes/yard.model",
+            "hitboxes/floor.model",
+        ],
+        sheet: "textures/hitboxes/stage",
+        look: "arcade_stage",
+        frame: Tile(6.4),
+        gutter: 0,
+        columns: 2,
+        still: true,
+        shadow: false,
+    )),
+)

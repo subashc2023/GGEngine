@@ -3,7 +3,7 @@
         "1d5a93e7c4b8f260": (
             Camera: (
                 projection: Orthographic(
-                    height: 14.0,
+                    height: 10.0,
                     near: 0.1,
                     far: 100.0,
                 ),
@@ -11,7 +11,7 @@
             ),
             CameraFollow: (
                 target: Some("a3e85c17f0d24b96"),
-                offset: (0.0, 1.5, 10.0),
+                offset: (0.0, 1.2, 10.0),
                 turn_with_target: false,
                 aim: (0.0, 0.0, 0.0),
                 look_at: false,
@@ -28,7 +28,7 @@
             ),
             Name: ("Camera"),
             Transform: (
-                translation: (3.0, 3.0, 10.0),
+                translation: (3.0, 2.7, 10.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -59,8 +59,8 @@
                     0.05,
                 ],
                 color: [
-                    (0.85, 0.8, 0.7, 0.8),
-                    (0.85, 0.8, 0.7, 0.0),
+                    (0.9, 0.95, 1.0, 0.85),
+                    (0.9, 0.95, 1.0, 0.0),
                 ],
                 spin: [
                     0.0,
@@ -105,8 +105,8 @@
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("a1c1000000000007"),
                 rect: [
-                    (0.018796992, 0.15172414),
-                    (0.981203, 0.8137931),
+                    (0.015151516, 0.17142858),
+                    (0.9848485, 0.85714287),
                 ],
                 sampler: LinearClamp,
                 lit: true,
@@ -133,7 +133,7 @@
             TileMap: (
                 sheet: Some("a1c1000000000001"),
                 columns: 4,
-                rows: 5,
+                rows: 6,
                 tiles: [
                     "#                  #",
                     "#                  #",
@@ -228,8 +228,8 @@
                 color: (1.3, 1.25, 1.15, 1.0),
                 texture: Some("a1c1000000000004"),
                 rect: [
-                    (0.028571429, 0.02),
-                    (0.9714286, 0.98),
+                    (0.007352941, 0.43636367),
+                    (0.49264705, 0.9818182),
                 ],
                 sampler: LinearClamp,
                 lit: false,
@@ -239,16 +239,16 @@
                 snap: false,
             ),
             Transform: (
-                translation: (9.0, 24.703125, 0.1),
+                translation: (9.0, 24.725, 0.1),
                 rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.03125, 1.5, 1.0),
+                scale: (1.65, 1.5, 1.0),
             ),
         ),
         "a1c1e00000000001": (
             Light: (
                 kind: Directional,
-                color: (0.74, 0.84, 1.0),
-                intensity: 48000.0,
+                color: (0.8, 0.88, 1.0),
+                intensity: 100000.0,
                 range: None,
                 inner_cone: 0.0,
                 outer_cone: 0.7853982,
@@ -265,8 +265,8 @@
         "a1c1e00000000002": (
             Light: (
                 kind: Directional,
-                color: (0.45, 0.56, 0.8),
-                intensity: 16000.0,
+                color: (0.55, 0.66, 1.0),
+                intensity: 62000.0,
                 range: None,
                 inner_cone: 0.0,
                 outer_cone: 0.7853982,
@@ -357,14 +357,14 @@
             TileMap: (
                 sheet: Some("a1c1000000000001"),
                 columns: 4,
-                rows: 5,
+                rows: 6,
                 tiles: [
                     "....................",
                     ".....w.......w......",
                     "....................",
                     "....................",
                     "....................",
-                    "bbbbbbbbbbbbbbbbbbbb",
+                    "bbb.bbbbbbbbbbbbbbbb",
                     "..w...t.....w.......",
                     "....................",
                     "....................",
@@ -399,7 +399,7 @@
                     (
                         symbol: ".",
                         cell: 16,
-                        variants: 1,
+                        variants: 3,
                         frames: 1,
                         rate: 4.0,
                         glow: 0.0,
@@ -410,7 +410,7 @@
                     ),
                     (
                         symbol: "w",
-                        cell: 17,
+                        cell: 19,
                         variants: 1,
                         frames: 1,
                         rate: 4.0,
@@ -422,7 +422,7 @@
                     ),
                     (
                         symbol: "b",
-                        cell: 18,
+                        cell: 20,
                         variants: 1,
                         frames: 1,
                         rate: 4.0,
@@ -434,7 +434,7 @@
                     ),
                     (
                         symbol: "t",
-                        cell: 19,
+                        cell: 21,
                         variants: 1,
                         frames: 1,
                         rate: 4.0,
@@ -463,8 +463,8 @@
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("a1c1000000000011"),
                 rect: [
-                    (0.0, 0.0068610637),
-                    (1.0, 0.9931389),
+                    (0.0, 0.008),
+                    (1.0, 0.992),
                 ],
                 sampler: LinearClamp,
                 lit: false,
@@ -476,7 +476,7 @@
             Transform: (
                 translation: (0.0, 0.0, -11.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (42.0, 24.0, 1.0),
+                scale: (28.0, 12.0, 1.0),
             ),
         ),
         "a1c1e00000000009": (
@@ -500,7 +500,7 @@
         "a1c1e0000000000a": (
             Name: ("Flame Lower Left"),
             Sprite: (
-                color: (2.4, 1.4, 0.4, 1.0),
+                color: (1.5, 0.95, 0.42, 0.36),
                 texture: Some("378f7dddb11ce002"),
                 rect: [
                     (0.0, 0.0),
@@ -514,15 +514,15 @@
                 snap: false,
             ),
             Transform: (
-                translation: (7.5, 4.72, -0.1),
+                translation: (7.5, 4.5, -0.1),
                 rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (0.75, 0.9, 1.0),
+                scale: (2.2, 2.2, 1.0),
             ),
         ),
         "a1c1e0000000000b": (
             Name: ("Flame Lower Right"),
             Sprite: (
-                color: (2.4, 1.4, 0.4, 1.0),
+                color: (1.5, 0.95, 0.42, 0.36),
                 texture: Some("378f7dddb11ce002"),
                 rect: [
                     (0.0, 0.0),
@@ -536,15 +536,15 @@
                 snap: false,
             ),
             Transform: (
-                translation: (14.5, 3.72, -0.1),
+                translation: (14.5, 3.5, -0.1),
                 rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (0.75, 0.9, 1.0),
+                scale: (2.2, 2.2, 1.0),
             ),
         ),
         "a1c1e0000000000c": (
             Name: ("Flame Shaft"),
             Sprite: (
-                color: (2.4, 1.4, 0.4, 1.0),
+                color: (1.5, 0.95, 0.42, 0.36),
                 texture: Some("378f7dddb11ce002"),
                 rect: [
                     (0.0, 0.0),
@@ -558,15 +558,15 @@
                 snap: false,
             ),
             Transform: (
-                translation: (16.5, 13.72, -0.1),
+                translation: (16.5, 13.5, -0.1),
                 rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (0.75, 0.9, 1.0),
+                scale: (2.2, 2.2, 1.0),
             ),
         ),
         "a1c1e0000000000d": (
             Name: ("Flame Upper"),
             Sprite: (
-                color: (2.4, 1.4, 0.4, 1.0),
+                color: (1.5, 0.95, 0.42, 0.36),
                 texture: Some("378f7dddb11ce002"),
                 rect: [
                     (0.0, 0.0),
@@ -580,9 +580,9 @@
                 snap: false,
             ),
             Transform: (
-                translation: (6.5, 21.72, -0.1),
+                translation: (6.5, 21.5, -0.1),
                 rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (0.75, 0.9, 1.0),
+                scale: (2.2, 2.2, 1.0),
             ),
         ),
         "a1c1e0000000000e": (
@@ -590,7 +590,7 @@
             TileMap: (
                 sheet: Some("a1c1000000000001"),
                 columns: 4,
-                rows: 5,
+                rows: 6,
                 tiles: [
                     "          ##########################",
                     "        ############################",
@@ -615,7 +615,7 @@
                         under: "",
                     ),
                 ],
-                color: (0.72, 0.76, 0.85, 1.0),
+                color: (0.82, 0.86, 0.96, 1.0),
                 sampler: LinearClamp,
                 membership: 0,
                 filter: 0,
@@ -623,6 +623,118 @@
             Transform: (
                 translation: (-12.0, 0.0, -0.22),
                 rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "a1c1e00000000010": (
+            Name: ("Fir Near"),
+            Sprite: (
+                color: (1.35, 1.38, 1.45, 1.0),
+                texture: Some("a1c1000000000004"),
+                rect: [
+                    (0.5, 0.009090909),
+                    (0.9852941, 0.9909091),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("a1c1000000000005"),
+                surface_map: Some("a1c1000000000006"),
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-5.5, -0.265, -0.24),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2275, 3.645, 1.0),
+            ),
+        ),
+        "a1c1e00000000011": (
+            Name: ("Fir Small"),
+            Sprite: (
+                color: (1.35, 1.38, 1.45, 1.0),
+                texture: Some("a1c1000000000004"),
+                rect: [
+                    (0.5, 0.009090909),
+                    (0.9852941, 0.9909091),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("a1c1000000000005"),
+                surface_map: Some("a1c1000000000006"),
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-3.55, -0.084, -0.23),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.188, 1.944, 1.0),
+            ),
+        ),
+        "a1c1e00000000012": (
+            Name: ("Fir Far"),
+            Sprite: (
+                color: (1.35, 1.38, 1.45, 1.0),
+                texture: Some("a1c1000000000004"),
+                rect: [
+                    (0.5, 0.009090909),
+                    (0.9852941, 0.9909091),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("a1c1000000000005"),
+                surface_map: Some("a1c1000000000006"),
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-9.6, -1.525, -0.24),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.8975, 3.105, 1.0),
+            ),
+        ),
+        "a1c1e00000000013": (
+            Name: ("Snowfall"),
+            ParticleEmitter: (
+                rate: 34.0,
+                burst_size: 0,
+                burst_count: 0,
+                lifetime: [
+                    5.0,
+                    8.0,
+                ],
+                speed: [
+                    0.6,
+                    1.3,
+                ],
+                shape: Box(
+                    half_extents: (7.0, 18.0, 0.1),
+                ),
+                acceleration: (0.0, 0.0, 0.0),
+                drag: 0.0,
+                size: [
+                    0.13,
+                    0.09,
+                ],
+                color: [
+                    (0.85, 0.92, 1.0, 0.95),
+                    (0.85, 0.92, 1.0, 0.0),
+                ],
+                spin: [
+                    0.0,
+                    0.0,
+                ],
+                stretch: 0.0,
+                softness: 0.0,
+                texture: None,
+                cells: [
+                    1,
+                    1,
+                ],
+                blend: Alpha,
+            ),
+            Transform: (
+                translation: (-7.2, 15.0, -0.3),
+                rotation: (0.0, 0.0, 0.9914449, 0.13052619),
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
@@ -667,6 +779,7 @@
                 pace: Idle,
                 air: 0,
                 from: None,
+                y_up: false,
             ),
             MotorJuice: (
                 squash: 0.3,
@@ -743,11 +856,11 @@
         ),
         "a3e85c17f0d24b97": (
             Flipbook: (
-                columns: 7,
-                rows: 6,
+                columns: 8,
+                rows: 7,
                 first: 0,
                 frames: 8,
-                rate: 5.714286,
+                rate: 5.8536587,
                 playback: Loop,
                 delay: 0.0,
                 time: 0.0,
@@ -758,16 +871,16 @@
                 name: "climber/idle",
                 direction: 0,
                 shown: "climber/idle",
-                rate: 5.714286,
-                span: (0.96875, 1.1875),
-                pivot: (0.0, -0.39473686),
+                rate: 5.8536587,
+                span: (1.65, 1.725),
+                pivot: (0.0, -0.32608697),
             ),
             Sprite: (
-                color: (1.0, 1.0, 1.0, 1.0),
+                color: (1.45, 1.4, 1.35, 1.0),
                 texture: Some("a1c1000000000021"),
                 rect: [
                     (0.0, 0.0),
-                    (0.14285715, 0.16666667),
+                    (0.125, 0.14285715),
                 ],
                 sampler: LinearClamp,
                 lit: true,
@@ -777,9 +890,9 @@
                 snap: false,
             ),
             Transform: (
-                translation: (0.0, -0.03125, 0.0),
+                translation: (0.0, 0.0625, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (0.96875, 1.1875, 1.0),
+                scale: (1.65, 1.725, 1.0),
             ),
         ),
         "b06d4e8f2c9a7135": (
@@ -806,8 +919,8 @@
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("a1c1000000000007"),
                 rect: [
-                    (0.018796992, 0.15172414),
-                    (0.981203, 0.8137931),
+                    (0.015151516, 0.17142858),
+                    (0.9848485, 0.85714287),
                 ],
                 sampler: LinearClamp,
                 lit: true,

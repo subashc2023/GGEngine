@@ -1,0 +1,22 @@
+(
+    look: None,
+    models: [
+        "chest",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (18, 18),
+    cell: (16, 16),
+    gutter: 1,
+    columns: 1,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 16.0,
+    y_scale: 1.0,
+    span: 1.0,
+    pivot: (0.0, -0.4375),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+)

@@ -1,0 +1,10 @@
+-- Water, two tiles: its surface, with foam on a wave, and what's under it.
+local flat = gg.flat
+local tile = flat.rect(-35, 0, 70, 70)
+local bands = (flat.wave(46, 4) - flat.wave(39, 4)) + (flat.wave(30.5, 4) - flat.wave(16.5, 4)) + flat.wave(7.5, 4)
+
+local surface, under = flat.art(), flat.art()
+surface:plain(tile:meet(flat.wave(41, 4)), "foam"):plain(tile:meet(flat.wave(37, 4)), "water")
+surface:plain(tile:meet(bands):meet(flat.wave(34, 4)), "water_band")
+under:plain(tile, "water"):plain(tile:meet(bands + (flat.wave(90, 4) - flat.wave(66, 4))), "water_band")
+return gg.several({ surface, under })

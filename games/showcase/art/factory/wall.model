@@ -1,0 +1,52 @@
+-- The factory's back wall, 1.5 m tall, a metre a piece: plain, a window, a pillar, a fan, then the two halves of a
+-- wide door and a poster. Red-brown between a stone foot and a steel gutter, its top flat and dark.
+local P = require("./parts")
+local K = P.K
+local FACE = -0.1 -- where its front is
+
+local function shell(ramp)
+    return {
+        K.ramp(gg.box({ 0, 0.25, 0.78 }, { 1.6, 0.7, 1.44 }, 0), ramp or "bark", 0, 1.5), K.ramp(gg.box({ 0, 0.22, 0.15 }, { 1.6, 0.76, 0.3 }, 0), "stone"),
+        K.ramp(gg.box({ 0, -0.12, 1.5 }, { 1.6, 0.16, 0.14 }, 0), "steel"), gg.box({ 0, 0.3, 1.5 }, { 1.6, 0.7, 0.1 }, 0):paint("#6b4038"),
+    }
+end
+local function with(parts, more)
+    for _, part in more do table.insert(parts, part) end
+    return parts
+end
+local function framed(x, z, wide, tall)
+    return K.ramp(gg.slab({ 0, FACE - 0.03, 0 }, K.outline(x, z, wide + 0.18, tall + 0.18, 0.05, 1), 0.1), "steel")
+end
+
+local window = with(shell(), {
+    framed(0, 0.88, 0.62, 0.62), K.ramp(gg.slab({ 0, FACE - 0.07, 0 }, K.outline(0, 0.88, 0.62, 0.62, 0.02, 1), 0.06), "ice"),
+    K.ramp(gg.box({ 0, FACE - 0.11, 0.88 }, { 0.07, 0.05, 0.62 }, 0) + gg.box({ 0, FACE - 0.11, 0.88 }, { 0.62, 0.05, 0.07 }, 0), "steel"),
+    K.ramp(K.block({ 0, FACE - 0.08, 0.5 }, { 0.92, 0.18, 0.1 }, 0.03), "steel"),
+})
+local pillar = with(shell(), { K.ramp(K.block({ 0, FACE - 0.02, 0.84 }, { 0.36, 0.28, 1.42 }, 0.04), "copper", 0, 1.6), K.ramp(K.block({ 0, FACE - 0.03, 0.17 }, { 0.46, 0.34, 0.34 }, 0.04), "stone"), K.ramp(K.block({ 0, FACE - 0.02, 1.55 }, { 0.46, 0.34, 0.16 }, 0.04), "stone") })
+local fan = with(shell(), {
+    K.ramp(K.disc(16, { 0, FACE - 0.04, 0.88 }, 0.42, 0.12, "y"), "steel"), K.disc(16, { 0, FACE - 0.08, 0.88 }, 0.33, 0.06, "y"):paint(K.flat.ink),
+    K.ramp(gg.apart({ K.block({ 0, FACE - 0.11, 0.88 }, { 0.13, 0.04, 0.62 }, 0.01), K.block({ 0, FACE - 0.11, 0.88 }, { 0.62, 0.04, 0.13 }, 0.01) }), "stone"),
+    K.ramp(K.disc(8, { 0, FACE - 0.13, 0.88 }, 0.1, 0.08, "y"), "gold"),
+})
+-- A roller door two metres wide: `side` is -1 for its left half.
+local function door(side)
+    local parts = shell()
+    local x = -side * 0.5
+    table.insert(parts, K.ramp(gg.slab({ 0, FACE - 0.04, 0 }, K.outline(x, 0.66, 1.84, 1.34, 0.08, 1), 0.14), "gold"))
+    table.insert(parts, gg.slab({ 0, FACE - 0.1, 0 }, K.outline(x, 0.6, 1.56, 1.2, 0.02, 1), 0.08):paint("#5a6078"))
+    for i = 0, 4 do
+        table.insert(parts, K.ramp(K.block({ x, FACE - 0.14, 0.13 + i * 0.235 }, { 1.52, 0.08, 0.2 }, 0.03), "steel"))
+    end
+    return parts
+end
+local poster = with(shell(), {
+    K.ramp(gg.slab({ 0, FACE - 0.02, 0 }, K.outline(0, 0.86, 0.62, 0.74, 0.03, 1), 0.06), "white"),
+    gg.slab({ 0, FACE - 0.06, 0 }, K.outline(0, 0.94, 0.5, 0.44, 0.02, 1), 0.03):paint("#6793d8"),
+    gg.slab({ 0, FACE - 0.08, 0 }, P.spark(0, 0.94, 0.36), 0.03):paint("#ffd465"),
+    gg.box({ 0, FACE - 0.06, 0.6 }, { 0.44, 0.03, 0.07 }, 0):paint("#6793d8"),
+})
+return gg.several({
+    { name = "plain", parts = shell() }, { name = "window", parts = window }, { name = "pillar", parts = pillar }, { name = "fan", parts = fan },
+    { name = "door_left", parts = door(-1) }, { name = "door_right", parts = door(1) }, { name = "poster", parts = poster },
+})

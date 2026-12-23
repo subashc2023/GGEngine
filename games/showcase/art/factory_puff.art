@@ -1,0 +1,13 @@
+// A puff of smoke for the factory scene's stacks, which their emitters fade and grow.
+(
+    bake: Some((
+        models: [
+            "factory/puff.model",
+        ],
+        sheet: "textures/factory_puff_baked",
+        look: "toy_ground",
+        directions: Some(1),
+        front: Some(-90.0),
+        shadow: false,
+    )),
+)

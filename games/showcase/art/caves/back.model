@@ -1,5 +1,0 @@
--- The caves' back wall, far behind and dark.
-local rock = require("./rock")
-return gg.ledge(rock.edge, function(ground)
-    return rock.of(ground:moved{0, 0.2, 0}, "#33343f", "#25262f", 0.5, 0.025)
-end)

@@ -5,9 +5,10 @@ use std::fmt::Write as _;
 use gg_engine::prelude::*;
 use gg_engine::reflect::Value;
 use gg_engine::{
-    AnimationStates, Curve, Data, Ease, EntityId, Job, JobClip, Joint3D, MeshDraw, ParamValue,
-    ParticleEmitter, Pipe, PipeNetwork, Prefab, PrefabRoot, SoundOptions, Text, TileMap, Tween,
-    Walker, Worker, step_belts, step_colony, step_fields, step_machines, step_networks, turn_looks,
+    AnimationStates, CharacterController2D, Circle, Curve, Data, Ease, EntityId, Job, JobClip,
+    Joint3D, MeshDraw, ParamValue, ParticleEmitter, Pipe, PipeNetwork, Prefab, PrefabRoot, Rewind,
+    SoundOptions, Text, TileMap, Tween, Walker, step_belts, step_colony, step_fields,
+    step_machines, step_networks, turn_looks,
 };
 
 use crate::components::{
@@ -248,19 +249,9 @@ pub(crate) fn craft(world: &mut World, tick: Tick, data: &Data) {
     shade_pipes(world);
 }
 
-/// Colors of colonists by what they do: nothing, then each kind of job.
-const DOING: [Vec4; 5] = [
-    Vec4::new(0.82, 0.82, 0.86, 1.0),
-    Vec4::new(1.0, 0.95, 0.7, 1.0),
-    Vec4::new(1.0, 0.78, 0.5, 1.0),
-    Vec4::new(0.68, 1.0, 0.66, 1.0),
-    Vec4::new(0.7, 0.84, 1.0, 1.0),
-];
-
 /// Runs `world`'s colonies: steps them and the fields on their tiles, machines trading with the
 /// fields by `data`, then has each [`Quarry`] dig what was mined, grow back what's due and post a
-/// job on each ore tile without one. Where there's a quarry, as in `colony.ron`, it tints
-/// colonists by what they do.
+/// job on each ore tile without one.
 ///
 /// `tiles` is scratch.
 pub(crate) fn colony(world: &mut World, tick: Tick, data: &Data, tiles: &mut Vec<[i64; 2]>) {
@@ -270,24 +261,8 @@ pub(crate) fn colony(world: &mut World, tick: Tick, data: &Data, tiles: &mut Vec
     step_fields(world, tick, data);
     let quarries = world.query::<(Entity, &Quarry, &TileMap)>();
     let quarries: Vec<Entity> = quarries.map(|(entity, ..)| entity).collect();
-    if quarries.is_empty() {
-        return;
-    }
     for grid in quarries {
         quarry(world, grid, tick.number, tiles);
-    }
-    let workers = world.query::<(Entity, &Worker, &Tint)>();
-    let tints: Vec<(Entity, Vec4)> = workers
-        .map(|(entity, worker, tint)| {
-            let job = worker.job.and_then(|job| world.get::<Job>(job));
-            let doing = job.map_or(0, |job| (job.kind as usize + 1).min(DOING.len() - 1));
-            (entity, DOING[doing], tint.0)
-        })
-        .filter(|&(_, tint, color)| tint != color)
-        .map(|(entity, tint, _)| (entity, tint))
-        .collect();
-    for (entity, tint) in tints {
-        world.get_mut::<Tint>(entity).expect("a worker").0 = tint;
     }
 }
 
@@ -383,3 +358,64 @@ fn shade_pipes(world: &mut World) {
         }
     }
 }
+
+/// Dresses `rewind.ron` for its time running back: a violet veil and its sign, and ghosts that
+/// trail each gear and the hero. A played-back world is the past's, so this is done over again each
+/// tick, and undone on the next forward one. It only draws: no gear moves.
+pub(crate) fn dress_rewind(world: &mut World) {
+    let Some(back) = world.query::<&Rewind>().next().map(|it| it.rewinding) else {
+        return;
+    };
+    let stale: Vec<Entity> = (world.query::<(Entity, &Name)>())
+        .filter(|(_, name)| name.0 == GHOST)
+        .map(|(entity, _)| entity)
+        .collect();
+    for ghost in stale {
+        world.despawn(ghost).expect("alive");
+    }
+    for (name, sprite) in world.query_mut::<(&Name, &mut Sprite)>() {
+        match name.0.as_str() {
+            "Time veil" => sprite.color.w = if back { 0.3 } else { 0.0 },
+            "Rewind sign" => sprite.color.w = if back { 0.9 } else { 0.0 },
+            _ => {}
+        }
+    }
+    if !back {
+        return;
+    }
+    // A gear came from where its velocity points from, and goes back there, so what trails it
+    // lies ahead of it in its own time.
+    let mut trails: Vec<(Transform, Sprite, Vec2)> = world
+        .query::<(&Circle, &RigidBody2D, &Transform, &Sprite)>()
+        .map(|(_, body, at, sprite)| (*at, *sprite, body.velocity))
+        .collect();
+    let hero = (world.query::<(&CharacterController2D, &Transform)>())
+        .next()
+        .map(|(hero, at)| (hero.velocity, at.translation));
+    if let Some((velocity, from)) = hero {
+        for (name, at, sprite) in world.query::<(&Name, &Transform, &Sprite)>() {
+            if name.0 == "Hero art" {
+                let mut at = *at;
+                at.translation += from;
+                trails.push((at, *sprite, velocity));
+            }
+        }
+    }
+    for (at, sprite, velocity) in trails {
+        if velocity.length_squared() < 1.0 {
+            continue;
+        }
+        for step in 1..=3u8 {
+            let mut ghost = at;
+            ghost.translation += (velocity * (0.045 * f32::from(step)))
+                .extend(-0.01)
+                .as_dvec3();
+            let mut look = sprite;
+            look.color = Vec4::new(0.55, 0.3, 1.0, 0.55 / f32::from(step));
+            world.spawn((Name(GHOST.into()), ghost, look));
+        }
+    }
+}
+
+/// The name of [`dress_rewind`]'s ghosts.
+const GHOST: &str = "Rewind ghost";

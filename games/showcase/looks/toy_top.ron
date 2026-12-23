@@ -1,0 +1,17 @@
+// The toy look straight down, for what turns with what carries it, as goods on a belt: its light comes from
+// overhead alone, so a sprite turned on its side isn't lit from below.
+(
+    pitch: 90.0,
+    yaw: 0.0,
+    square: false,
+    pixels_per_metre: 64.0,
+    directions: 1,
+    light: (0.0, 0.258819, 0.965926),
+    studio: Some((
+        amount: 0.7,
+        key: (color: "#fff3dc", strength: 0.7),
+        above: (color: "#f1f3ff", strength: 0.9),
+        below: (color: "#a99ac0", strength: 0.7),
+    )),
+    ink: Some((color: "#2a2233", width: 1.0)),
+)

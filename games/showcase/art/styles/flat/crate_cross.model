@@ -1,0 +1,3 @@
+-- A crate with two boards nailed across it.
+local art, parts = gg.flat.art(), gg.flat.parts
+return parts.boards(art, parts.crate(art, "hollow"), { -1, 1 })

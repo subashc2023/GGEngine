@@ -1,0 +1,18 @@
+-- A floating cloud to stand on, 2 m wide: a few fat rounded cubes, flat underneath.
+local K = gg.toys
+
+local function puff(x, y, z, w, d, h)
+    local shape = K.soft({ x, y, z + h / 2 }, { w, d, h }, math.min(w, d, h) / 2.5)
+    return K.ramp(shape, "white", z + 0.12, z + h)
+end
+
+return {
+    step = 0.02,
+    parts = {
+        puff(0, 0, 0, 1.28, 0.78, 0.48),
+        gg.apart({ puff(-0.68, -0.05, 0.07, 0.64, 0.62, 0.42) }),
+        gg.apart({ puff(0.7, 0.04, 0.04, 0.6, 0.56, 0.34) }),
+        gg.apart({ puff(-0.18, 0.03, 0.2, 0.76, 0.72, 0.72) }),
+        gg.apart({ puff(0.34, -0.08, 0.2, 0.62, 0.6, 0.52) }),
+    },
+}

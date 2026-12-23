@@ -1,0 +1,24 @@
+(
+    look: None,
+    models: [
+        "house",
+        "house_blue",
+        "barn",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (148, 120),
+    cell: (72, 58),
+    gutter: 1,
+    columns: 2,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 16.0,
+    y_scale: 1.0,
+    span: 4.5,
+    pivot: (0.0, -0.5),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+)

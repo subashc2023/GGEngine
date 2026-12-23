@@ -1,0 +1,20 @@
+-- A treasure chest, 0.9 m wide: a wooden box and a barrel lid, gold bands round both, and a fat lock.
+local K = gg.toys
+local x = { axis = "x" } -- An outline of {y, z}, seen from the side.
+
+local base = K.ramp(gg.box({ 0, 0, 0.23 }, { 0.82, 0.54, 0.34 }), "copper")
+local arc = { { -0.27, 0.44 }, { -0.27, 0.53 }, { -0.21, 0.63 }, { -0.1, 0.69 }, { 0.1, 0.69 }, { 0.21, 0.63 }, { 0.27, 0.53 }, { 0.27, 0.44 } }
+local lid = K.ramp(gg.slab({ 0, 0, 0 }, arc, 0.82, x), "bark", 0.42, 0.7)
+-- The rim between lid and box, and the two straps that go up over the lid.
+local rim = K.ramp(K.block({ 0, 0, 0.42 }, { 0.9, 0.62, 0.09 }, 0.025), "gold")
+local over = { { -0.31, 0.44 }, { -0.31, 0.54 }, { -0.24, 0.66 }, { -0.115, 0.73 }, { 0.115, 0.73 }, { 0.24, 0.66 }, { 0.31, 0.54 }, { 0.31, 0.44 } }
+local straps = K.ramp(gg.slab({ 0.27, 0, 0 }, over, 0.11, x), "gold", 0.44, 0.73):mirrored()
+local lower = K.ramp(gg.box({ 0.27, 0, 0.23 }, { 0.11, 0.6, 0.34 }), "gold", 0.06, 0.4):mirrored()
+local feet = K.ramp(K.block({ 0.36, 0.22, 0.05 }, { 0.16, 0.16, 0.1 }, 0.025), "stone"):mirrored():mirrored("y")
+local lock = K.ramp(K.plate(0, -0.3, 0.38, 0.2, 0.22, 0.05, { 0.03, 0.08, 0.08, 0.03 }, 0.025), "steel", 0.22, 0.5)
+local keyhole = K.mark(-0.35, { { -0.022, 0.32 }, { -0.014, 0.38 }, { -0.032, 0.4 }, { -0.02, 0.43 }, { 0.02, 0.43 }, { 0.032, 0.4 }, { 0.014, 0.38 }, { 0.022, 0.32 } })
+local handles = K.ramp(K.block({ 0.43, 0, 0.27 }, { 0.06, 0.2, 0.08 }, 0.015), "stone"):mirrored()
+-- A coin that didn't get in, by one front foot.
+local coin = K.ramp(K.disc(12, { -0.36, -0.42, 0.028 }, 0.095, 0.055, "z"), "gold")
+
+return { step = 0.014, parts = { base, lid, rim, straps, lower, feet, gg.apart({ lock, keyhole }), handles, coin } }

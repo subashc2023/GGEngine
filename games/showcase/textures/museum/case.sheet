@@ -1,0 +1,21 @@
+(
+    look: Some("flat"),
+    models: [
+        "case",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (108, 107),
+    cell: (104, 103),
+    gutter: 2,
+    columns: 1,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 70.0,
+    y_scale: 1.0,
+    span: 1.4857143,
+    pivot: (0.0, -0.46116504),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+)

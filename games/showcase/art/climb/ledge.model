@@ -1,8 +1,13 @@
--- A bridge a climber lands on from above: oak boards 4 m long, bound in iron. Its middle is the origin.
-local kit = require("../kit")
-local boards = kit.wood(gg.box({0, 0, 0}, {3.92, 0.4, 0.2}, 0.02), "#96683a", "x", "x", 0.49)
-local under = kit.beam(gg.box({0, 0, -0.115}, {3.8, 0.3, 0.07}, 0.012), "#5a3a20", "x")
-local band = gg.box({0, -0.2, 0}, {0.09, 0.05, 0.25}, 0.012)
-local bolt = gg.sphere({0, -0.23, 0.06}, 0.022) + gg.sphere({0, -0.23, -0.06}, 0.022)
-local ends = gg.box({1.93, 0, 0}, {0.13, 0.44, 0.27}, 0.02):mirrored()
-return { boards, under, kit.iron(band:repeated({0.98, 0, 0}, 3):moved{-0.98, 0, 0} + ends, "#33363e"), kit.iron(bolt:repeated({0.98, 0, 0}, 5):moved{-1.96, 0, 0}, "#7d838f") }
+-- A bridge a climber lands on from above: fat boards on two beams, bound in steel, 4 m long. Its middle is the origin.
+local K = require("./kit").K
+local parts = {}
+for i = 0, 7 do
+    local x = (i - 3.5) * 0.497
+    table.insert(parts, K.ramp(K.block({ x, 0, 0.045 + (i % 3 - 1) * 0.004 }, { 0.475, 0.46, 0.17 }, 0.03), "copper", -0.12, 0.13))
+end
+table.insert(parts, K.ramp(gg.box({ 0, -0.12, -0.085 }, { 3.7, 0.12, 0.1 }, 0), "bark"))
+local band = K.block({ 0, 0, 0.01 }, { 0.12, 0.54, 0.28 }, 0.03)
+table.insert(parts, K.ramp(band:moved{ 1.88, 0, 0 }:mirrored() + band:moved{ 0.62, 0, 0 }:mirrored(), "steel"))
+local bolt = gg.cylinder({ 0, -0.29, 0.02 }, { 0, -0.25, 0.02 }, 0.035, 0.035, 0, { sides = 6 })
+table.insert(parts, K.ramp(bolt:moved{ 1.88, 0, 0 }:mirrored() + bolt:moved{ 0.62, 0, 0 }:mirrored(), "stone"))
+return parts

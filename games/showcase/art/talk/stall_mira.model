@@ -1,0 +1,24 @@
+-- Mira's stall, 3 m: a red awning over potions, a sword and a shield. Its sign has her name on it in the scene.
+local M = require("./props")
+local K, ramp = M.K, M.ramp
+local goods = {}
+for i, flask in { { -1.2, "red" }, { -0.95, "lemon" }, { -0.7, "melon" }, { -1.08, "ice", 0.17 }, { -0.82, "pink", 0.17 } } do
+    table.insert(goods, M.flask({ flask[1], if flask[3] then 0.17 else -0.14, 0.755 }, if flask[3] then 0.13 else 0.115, flask[2], if flask[3] then 3 else 2.6))
+end
+-- A sword on a red cushion.
+local blade = gg.slab({ 0, 0, 0 }, { { -0.12, -0.075 }, { 0.42, -0.075 }, { 0.56, 0 }, { 0.42, 0.075 }, { -0.12, 0.075 } }, 0.05, { axis = "z", bevel = 0.02 })
+local hilt = K.box({ -0.15, 0, 0 }, { 0.06, 0.28, 0.07 }) + K.soft({ -0.41, 0, 0 }, { 0.09, 0.1, 0.08 }, 0.03)
+local set = function(shape) return shape:turned("z", 9):turned("x", 24):moved({ -0.02, -0.02, 0.93 }) end
+table.insert(goods, ramp(K.soft({ 0, 0, 0 }, { 1.0, 0.42, 0.13 }, 0.05):turned("x", 24):moved({ 0, 0, 0.84 }), "violet"))
+table.insert(goods, set(ramp(blade, "ice", -0.09, 0.09)))
+table.insert(goods, set(ramp(hilt, "gold")))
+table.insert(goods, set(ramp(K.box({ -0.28, 0, 0 }, { 0.2, 0.075, 0.075 }), "belt")))
+-- A round shield stands behind it, and a horn of plenty of rings beside.
+local shield = gg.cylinder({ 0, 0.03, 0 }, { 0, -0.03, 0 }, 0.3, 0.27, 0, { sides = 12 }) 
+local lean = function(shape) return shape:turned("x", -16):moved({ 0.88, 0.1, 1.04 }) end
+table.insert(goods, lean(ramp(shield, "steel")))
+table.insert(goods, lean(ramp(gg.cylinder({ 0, 0, 0 }, { 0, -0.05, 0 }, 0.22, 0.21, 0, { sides = 12 }), "blue")))
+table.insert(goods, lean(ramp(gg.sphere({ 0, -0.05, 0 }, 0.085), "gold")))
+table.insert(goods, ramp(gg.cylinder({ 1.27, -0.12, 0.755 }, { 1.27, -0.12, 0.98 }, 0.1, 0.12, 0.01), "bark"))
+table.insert(goods, ramp(gg.cylinder({ 1.24, -0.12, 0.9 }, { 1.2, -0.16, 1.2 }, 0.036, 0.036, 0.01) + gg.cylinder({ 1.3, -0.1, 0.9 }, { 1.37, -0.08, 1.24 }, 0.036, 0.036, 0.01), "cream"))
+return M.stall(3, "red", goods, true)

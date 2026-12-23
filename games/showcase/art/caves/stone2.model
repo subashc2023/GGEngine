@@ -1,0 +1,1 @@
+return require("./stone")(2)

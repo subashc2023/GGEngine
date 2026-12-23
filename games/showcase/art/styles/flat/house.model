@@ -1,0 +1,46 @@
+-- A house four tiles wide: a shingled roof on boards, a round-topped door and two windows. Its foot is at 0.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+local CLAY, PANE = "#d17a5c", "#a2dbf3"
+
+-- The chimney, then the wall and the beams that hold it.
+art:raised(flat.rect(62, 190, 34, 74), "stone"):raised(flat.rect(57, 254, 44, 14, 4), "stone")
+local wall = flat.rect(-122, 0, 244, 140) + flat.outline({ { -122, 139 }, { 122, 139 }, { 0, 226 } })
+art:plain(wall, "cream"):plain(flat.rect(-122, 0, 244, 24), "stone"):plain(flat.rect(-122, 22, 244, 4), "stone_shade")
+art:raised(flat.rect(-104, 4, 30, 10, 2) + flat.rect(-58, 9, 22, 9, 2) + flat.rect(64, 5, 28, 10, 2), "#a5b6b7")
+local beams = flat.rect(-122, 26, 14, 114) + flat.rect(108, 26, 14, 114) + flat.rect(-122, 126, 244, 14)
+art:raised(beams, "wood")
+
+-- The door in its arch, and a step.
+art:raised(flat.arch(-32, 0, 64, 98, 26), "wood"):sunk(flat.arch(-24, 0, 48, 90, 20), "hollow")
+art:plain(flat.rect(-9, 0, 3, 88) + flat.rect(7, 0, 3, 89), "hollow_shade")
+art:raised(flat.disc(17, 40, 4), "gold"):raised(flat.rect(-40, 0, 80, 9, 3), "stone")
+
+-- A window: a frame with a cross, and a box of flowers under it.
+local function window(x: number, z: number)
+    art:raised(flat.rect(x - 24, z, 48, 48, 4), "wood"):sunk(flat.rect(x - 17, z + 7, 34, 34, 2), PANE)
+    art:plain(flat.outline({ { x - 17, z + 18 }, { x + 6, z + 41 }, { x + 14, z + 41 }, { x - 17, z + 10 } }), "#d1edf9")
+    art:raised(flat.rect(x - 2, z + 7, 4, 34) + flat.rect(x - 17, z + 22, 34, 4), "wood")
+end
+local function flowers(x: number, z: number)
+    art:plain(flat.disc(x - 17, z + 14, 8) + flat.disc(x - 4, z + 17, 9) + flat.disc(x + 11, z + 14, 9) + flat.disc(x + 20, z + 12, 6), "#7ab71e")
+    for at, name in { "red", "gold", "red", "gold" } do
+        art:raised(flat.disc(x - 30 + 12.5 * at, z + 17 + (at % 2) * 4, 4.5), name)
+    end
+    art:raised(flat.rect(x - 27, z, 54, 13, 3), "wood")
+end
+window(-72, 52)
+window(72, 52)
+flowers(-72, 40)
+flowers(72, 40)
+
+-- The gable's round window, then the roof's two slopes and their shingles over it all.
+art:raised(flat.disc(0, 166, 21), "wood"):sunk(flat.disc(0, 166, 14), PANE):raised(flat.rect(-2, 152, 4, 28) + flat.rect(-14, 164, 28, 4), "wood")
+local roof = flat.outline({ { -152, 122, round = 5 }, { -146, 112, round = 4 }, { 0, 218 }, { 146, 112, round = 4 }, { 152, 122, round = 5 }, { 0, 248, round = 9 } })
+art:plain(wall:meet(flat.moved(roof, 0, -5)) - roof, "cream_shade")
+art:raised(roof, CLAY)
+for at = 1, 5 do
+    local x, z = 26 * at, 243 - 18.6 * at
+    art:plain((flat.bar(x, z - 24, x + 5, z + 1, 3) + flat.bar(-x, z - 24, -x - 5, z + 1, 3)):meet(flat.moved(roof, 0, -3)), "#ba664a")
+end
+return art

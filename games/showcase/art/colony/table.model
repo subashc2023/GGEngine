@@ -1,22 +1,26 @@
--- The dining hall's table, 2.6 m long, laid for four.
-local kit = require("../kit")
-local top = kit.wood(gg.box({0, 0, 0.5}, {2.64, 0.86, 0.075}, 0.015), "#7a5634", "x", "y", 0.145)
-local trestle = gg.box({1.0, 0, 0.42}, {0.12, 0.7, 0.08}, 0.012) + gg.box({1.0, -0.22, 0.22}, {0.11, 0.1, 0.4}, 0.012):mirrored("y") + gg.box({1.0, 0, 0.035}, {0.15, 0.66, 0.07}, 0.012)
-local rail = gg.box({0, 0, 0.2}, {2.0, 0.07, 0.09}, 0.012)
-local runner = kit.cloth(gg.box({0, 0, 0.543}, {2.0, 0.34, 0.014}, 0.004), "#efe6d2"):spot(gg.box({0, 0.135, 0.5}, {4, 0.026, 1}) + gg.box({0, -0.135, 0.5}, {4, 0.026, 1}), "#c0392f", 0.003)
-local function plate(x, y)
-    return gg.lathe({x, y, 0.54}, {{0, 0}, {0.1, 0}, {0.15, 0.03}, {0.135, 0.032}, {0.095, 0.014}, {0, 0.014}}):paint("#f4f1ea") + gg.torus({x, y, 0.572}, 0.142, 0.007):paint("#8fb0c8")
+-- The long table, 3 m by 1.2, laid for four: a roast, bread, a pie, fruit, bowls and a candle. Its top is 0.62 high.
+local W = require("./wares")
+local K, ramp = W.K, W.ramp
+local parts = {}
+for i = 0, 3 do table.insert(parts, ramp(K.block({ 0, -0.45 + 0.3 * i, 0.58 }, { 3, 0.29, 0.12 }, 0.02), "copper", 0.4, 0.64)) end
+for _, x in { -1.25, 1.25 } do table.insert(parts, ramp(K.block({ x, 0, 0.28 }, { 0.18, 0.9, 0.56 }, 0.03), "bark")) end
+table.insert(parts, ramp(K.block({ 0, 0, 0.2 }, { 2.4, 0.12, 0.12 }, 0.02), "bark"))
+table.insert(parts, ramp(gg.box({ 0, -0.02, 0.645 }, { 2.2, 0.5, 0.03 }, 0), "red", 0, 0.66))
+table.insert(parts, ramp(gg.box({ 1.04, -0.02, 0.652 }, { 0.08, 0.5, 0.03 }, 0) + gg.box({ -1.04, -0.02, 0.652 }, { 0.08, 0.5, 0.03 }, 0), "gold"))
+local function plate(x, y, r) return ramp(gg.cylinder({ x, y, 0.65 }, { x, y, 0.69 }, r * 0.8, r, 0, { sides = 12 }), "white", 0.6, 0.7) end
+-- The roast, on a long dish.
+table.insert(parts, ramp(gg.cylinder({ 0, 0, 0.65 }, { 0, 0, 0.7 }, 0.3, 0.34, 0, { sides = 12 }):scaled({ 1.2, 0.72, 1 }, { 0, 0, 0 }), "steel"))
+table.insert(parts, W.tone(gg.ellipsoid({ -0.03, 0, 0.8 }, { 0.26, 0.17, 0.15 }):blend(gg.ellipsoid({ 0.17, -0.05, 0.78 }, { 0.12, 0.09, 0.09 }), 0.05), "#9c4a24", "#e6924a"))
+table.insert(parts, ramp(gg.capsule({ 0.24, -0.06, 0.8 }, { 0.4, -0.08, 0.86 }, 0.03, 0.045), "white"))
+-- Loaves on a board, a pie, apples in a bowl.
+table.insert(parts, W.tone(gg.capsule({ -0.82, 0.02, 0.74 }, { -0.5, 0.08, 0.74 }, 0.1) + gg.capsule({ -0.8, -0.17, 0.72 }, { -0.56, -0.13, 0.72 }, 0.08), "#c47a35", "#f3c26c"))
+table.insert(parts, ramp(gg.cylinder({ 0.72, 0.04, 0.65 }, { 0.72, 0.04, 0.76 }, 0.17, 0.21, 0, { sides = 12 }), "steel"))
+table.insert(parts, W.tone(gg.cylinder({ 0.72, 0.04, 0.75 }, { 0.72, 0.04, 0.8 }, 0.2, 0.15, 0, { sides = 12 }), "#c47a35", "#f3c26c"))
+for _, at in { { 1.2, 0.24 }, { 1.32, 0.14 }, { 1.19, 0.1 } } do table.insert(parts, ramp(gg.sphere({ at[1], at[2], 0.71 }, 0.075), "red")) end
+for _, at in { { -1.24, 0 }, { 1.24, -0.12 }, { 0, 0.42 }, { 0, -0.42 } } do
+    table.insert(parts, plate(at[1], at[2], 0.16))
 end
-local function mug(x, y)
-    return kit.wood(gg.cylinder({x, y, 0.54}, {x, y, 0.64}, 0.045, 0.05, 0.006), "#a0723f", "z", "x", 0.028) + kit.brass(gg.torus({x, y, 0.62}, 0.05, 0.008)) + gg.cylinder({x, y, 0.62}, {x, y, 0.65}, 0.04, 0.042, 0.01):paint("#f7ecd0")
-end
-local pot = kit.iron(gg.lathe({0.36, 0.04, 0.55}, {{0, 0}, {0.1, 0}, {0.17, 0.08}, {0.155, 0.17}, {0.17, 0.18}, {0.14, 0.18}, {0.13, 0.15}, {0, 0.15}}, { smooth = true }), "#4e4a4a")
-    + gg.cylinder({0.36, 0.04, 0.6}, {0.36, 0.04, 0.72}, 0.128, 0.128):paint("#d8792c"):patched("#f2b04c", 0.35, 18, 0.2) + kit.beam(gg.capsule({0.4, 0.05, 0.68}, {0.56, 0.16, 0.86}, 0.016), "#9a6c3e")
-local loaf = gg.ellipsoid({-0.4, 0.02, 0.6}, {0.16, 0.09, 0.075}):paint("#cf8c40"):facing({0, 0, 1}, "#ebb468"):carved(gg.bands(0.07, 0.014, "x"), 0.012)
-local board = kit.beam(gg.box({-0.38, 0.01, 0.558}, {0.46, 0.26, 0.02}, 0.006), "#a57845", "x")
-local cheese = (gg.cylinder({0, 0, 0.55}, {0, 0, 0.63}, 0.1, 0.1, 0.008) - gg.box({0.08, -0.08, 0.6}, {0.16, 0.16, 0.3})):turned("z", -30):moved{-0.02, 0.02, 0}:paint("#f2c44c")
-local apples = gg.sphere({0.76, 0.03, 0.6}, 0.055) + gg.sphere({0.86, 0.0, 0.6}, 0.055) + gg.sphere({0.82, 0.1, 0.6}, 0.055) + gg.sphere({0.81, 0.04, 0.68}, 0.05)
-return {
-    top, kit.beam(trestle:mirrored() + rail, "#4f3520", "x"), runner, plate(-1.0, 0), plate(1.08, 0), plate(-0.02, 0.27), plate(0.04, -0.27),
-    mug(-1.04, 0.27), mug(-0.76, -0.24), mug(0.36, -0.28), mug(1.04, -0.27), pot, board, loaf, cheese, apples:paint("#cf2f2c"):facing({0, 0, 1}, "#f0705a"),
-}
+for _, at in { { -1.12, 0.3 }, { 0.34, 0.4 }, { -0.34, -0.4 }, { 1.05, -0.38 } } do table.insert(parts, ramp(gg.cylinder({ at[1], at[2], 0.64 }, { at[1], at[2], 0.8 }, 0.06, 0.07, 0, { sides = 8 }), "gold")) end
+table.insert(parts, ramp(gg.cylinder({ -0.36, 0.34, 0.64 }, { -0.36, 0.34, 0.92 }, 0.045, 0.04, 0, { sides = 8 }), "white"))
+table.insert(parts, gg.tube({ { -0.36, 0.34, 0.95, 0.045 }, { -0.36, 0.34, 1.06, 0.008 } }):paint("#ffd45e"):surface{ glow = 2, glow_color = "#ffc24a" })
+return gg.apart(parts)

@@ -1,20 +1,31 @@
-// The terrain scene's sheet: every piece a model drawn in the oblique look at 64 px a tile, 16 cells
-// a row, as the scene's legend counts them.
+// The toy world's ground, 64 px a tile, 16 cells a row, as the scenes' legends count them. Each cell is 160 px tall, so
+// a tree or a wall stands over its tile.
 //
 // | Cells | What |
 // |---|---|
-// | 0-10 | Trees (3), then iron, copper, coal and stone, 2 each |
-// | 16-31 | Walls, by the sides they join |
+// | 0-10 | Trees (two broad, a fir), then iron, copper, coal and stone, 2 each. 11-15 are clear |
+// | 16-31 | A house's walls, by the sides they join: plaster under a beam |
 // | 32-47 | The bridge's deck, by the sides it joins |
 // | 48-63 | Cliffs, a dual-grid set |
 // | 64-67 | Ramps climbing up, right, down and left |
-// | 80-223 | Grounds, dual-grid sets: deep water's two frames, shallow water, sand, dirt, grass, paving, stone, slate |
+// | 80-223 | Grounds, dual-grid sets: open water's two frames, shallow water, sand, dirt, grass, paving, bare rock, a mountain's mass |
 // | 224-239 | The deck's fronts: what of its rails stands in front of a walker on it |
-// | 240-271 | Grounds: a cave's floor, then a roof's shingles |
-// | 272-287 | A ground: a floor of wooden planks |
-// | 288-291 | Wooden doors, shut then open, each in a wall that runs left and right, then up and down |
+// | 240-287 | Grounds: a cave's floor, a roof's tiles, floorboards |
+// | 288-291 | Doors in a house's walls, shut then open, each in a wall that runs left and right, then up and down |
 //
-// Cells left over are clear.
+// For wide maps, whose tiles pick among looks (`variants`) or play frames, so that none repeats in a grid:
+//
+// | Cells | What |
+// |---|---|
+// | 304-383 | Grass, 5 looks |
+// | 384-431 | Dirt, 3 looks |
+// | 432-479 | Shallow water, 3 frames |
+// | 480-527 | Open water, 3 frames |
+// | 528-543 | A ruin's or a yard's walls of cut stone, by the sides they join |
+// | 544-591 | Bare rock, 3 looks |
+// | 592-639 | A mountain's mass, 3 looks |
+// | 640-647 | Trees of 8 sizes, each off its tile's middle, for a wood |
+// | 656-671 | A ground: a wood's shaded floor, for the trees' `under` |
 (
     bake: Some((
         models: [
@@ -38,9 +49,32 @@
             "terrain/roof.model",
             "terrain/planks.model",
             "terrain/doors.model",
+            "terrain/meadow0.model",
+            "terrain/meadow1.model",
+            "terrain/meadow2.model",
+            "terrain/meadow3.model",
+            "terrain/meadow4.model",
+            "terrain/soil0.model",
+            "terrain/soil1.model",
+            "terrain/soil2.model",
+            "terrain/shore0.model",
+            "terrain/shore1.model",
+            "terrain/shore2.model",
+            "terrain/sea0.model",
+            "terrain/sea1.model",
+            "terrain/sea2.model",
+            "terrain/ruins.model",
+            "terrain/crag0.model",
+            "terrain/crag1.model",
+            "terrain/crag2.model",
+            "terrain/peak0.model",
+            "terrain/peak1.model",
+            "terrain/peak2.model",
+            "terrain/forest.model",
+            "terrain/undergrowth.model",
         ],
         sheet: "textures/terrain_baked",
-        look: "oblique",
+        look: "toy_ground",
         frame: Tile(1.0),
         directions: Some(1),
         gutter: 2,

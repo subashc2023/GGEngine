@@ -1,0 +1,50 @@
+// The ship's engine flame: light, so no line holds it. Its top is under the ship's tail.
+(
+    pixels_per_metre: 16,
+    size: (8, 12),
+    pivot: (4, 0),
+    uses: ["night.px"],
+    accents: "uUW",
+    parts: {
+        "long": "
+            . W W W W .
+            U W W W W U
+            U W W W W U
+            U U W W U U
+            u U W W U u
+            . U W W U .
+            . U U U U .
+            . u U U u .
+            . . U U . .
+            . . u u . .
+            . . u u . .
+        ",
+        "mid": "
+            . W W W W .
+            U W W W W U
+            U W W W W U
+            U U W W U U
+            . U W W U .
+            . u U U u .
+            . . U U . .
+            . . u u . .
+        ",
+        "short": "
+            . W W W W .
+            U W W W W U
+            U U W W U U
+            u U W W U u
+            . u U U u .
+            . . u u . .
+        ",
+    },
+    frames: {
+        "long": [(part: "long", at: (1, 0))],
+        "mid": [(part: "mid", at: (1, 0))],
+        "short": [(part: "short", at: (1, 0))],
+    },
+    clips: {
+        "burn": (rate: 16, frames: ["long", "short", "mid", "long", "mid", "short"]),
+        "ebb": (rate: 16, frames: ["mid", "short"]),
+    },
+)

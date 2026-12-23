@@ -1,17 +1,19 @@
--- A stone furnace, two tiles across and two back: a fire in its mouth, and a chimney behind.
-local kit = require("../kit")
-local STONE, DARK = "#8a7f73", "#4b443d"
-local function block(low, high, round)
-    return gg.box({(low[1] + high[1]) / 2, (low[2] + high[2]) / 2, (low[3] + high[3]) / 2}, {high[1] - low[1], high[2] - low[2], high[3] - low[3]}, round or 0.02)
-end
-local mouth = block({0.15, -0.6, 0.24}, {0.85, -0.06, 0.7}, 0.05)
-local body = block({-0.35, -0.35, 0.1}, {1.35, 1.2, 1.02}) + block({-0.26, -0.26, 1}, {1.26, 1.12, 1.2}) - mouth
-local chimney = block({0.3, 0.7, 1.15}, {0.7, 1.1, 2.1}) + block({0.24, 0.64, 2.05}, {0.76, 1.16, 2.2}) - block({0.36, 0.76, 1.6}, {0.64, 1.04, 2.5})
-local fire = block({0.14, -0.31, 0.22}, {0.86, 0, 0.72}):paint("#ff9a2e"):fade(0.34, 0.68, "#b8330f"):patched("#ffd257", 0.4, 7, 0.4):meet(block({0, -0.4, 0.2}, {1, 0, 0.27}) + block({0, -0.1, 0.2}, {1, 0, 0.8}))
-    :surface{ glow = 5, glow_color = "#ff7a1e" }
-local logs = kit.beam(gg.capsule({0.25, -0.24, 0.3}, {0.72, -0.16, 0.32}, 0.05) + gg.capsule({0.35, -0.14, 0.32}, {0.8, -0.24, 0.3}, 0.045), "#3a2418", "x")
-return require("./turns")({
-    kit.stones(block({-0.44, -0.44, 0}, {1.44, 1.3, 0.13}, 0.03), 0.26, "#625d57", "#36322e"),
-    kit.stones(body, 0.22, STONE, DARK), kit.stones(chimney, 0.17, STONE, DARK), fire, logs,
-    kit.iron(block({0.08, -0.39, 0.7}, {0.92, -0.3, 0.79}, 0.01), "#2b2c31"),
-}, 2, 2)
+-- A smelting furnace on 2 tiles by 2, in its four turns: a stout stone body, its mouth alight, a chimney, a coal bin and
+-- a stack of gold bars.
+local W = require("../colony/wares")
+local K, ramp = W.K, W.ramp
+local body = K.block({ -0.12, 0.1, 0.72 }, { 1.4, 1.3, 1.44 }, 0.12, 2) - gg.box({ -0.12, -0.7, 0.42 }, { 0.72, 0.7, 0.62 }, 0.12)
+local bars = {}
+for i, at in { { 0, 0 }, { 0.22, 0 }, { 0.11, 0.13 } } do table.insert(bars, ramp(K.block({ 0.66 + at[1] * 0.7, -0.72, 0.07 + at[2] }, { 0.15, 0.34, 0.13 }, 0.03), "gold")) end
+local parts = {
+    ramp(K.block({ 0, 0, 0.06 }, { 1.9, 1.9, 0.12 }, 0.04), "steel"), ramp(body, "stone", 0.05, 1.45),
+    gg.box({ -0.12, -0.5, 0.42 }, { 0.72, 0.06, 0.66 }):paint("#ffb648"):fade(0.35, 0.75, "#f0532c"):surface{ glow = 1.8, glow_color = "#ff8a34" },
+    ramp(K.block({ -0.12, -0.55, 0.86 }, { 1.0, 0.12, 0.14 }, 0.03), "gold"), ramp(K.block({ -0.58, -0.56, 0.44 }, { 0.17, 0.14, 0.68 }, 0.04) + K.block({ 0.34, -0.56, 0.44 }, { 0.17, 0.14, 0.68 }, 0.04), "steel"),
+    ramp(K.block({ -0.12, 0.1, 1.46 }, { 1.52, 1.42, 0.14 }, 0.04), "steel"),
+    ramp(gg.cylinder({ -0.12, 0.3, 1.5 }, { -0.12, 0.3, 2.35 }, 0.36, 0.28, 0, { sides = 8 }), "copper"), ramp(gg.cylinder({ -0.12, 0.3, 2.3 }, { -0.12, 0.3, 2.46 }, 0.36, 0.36, 0, { sides = 8 }), "steel"),
+    gg.cylinder({ -0.12, 0.3, 2.42 }, { -0.12, 0.3, 2.47 }, 0.24, 0.24, 0, { sides = 8 }):paint("#3a2430"),
+    ramp(K.block({ 0.76, 0.42, 0.28 }, { 0.36, 0.9, 0.52 }, 0.03), "bark"), W.rocks(0.76, 0.42, 0.5, 0.36, 0.8, "slate"),
+}
+for _, bar in bars do table.insert(parts, bar) end
+for _, z in { 0.55, 1.1 } do table.insert(parts, ramp(K.block({ -0.84, 0.1, z }, { 0.08, 1.34, 0.12 }, 0.02), "steel")) end
+return require("./turns")(parts, 2, 2, { 0.5, 0.5, 0 })

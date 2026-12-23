@@ -1,0 +1,6 @@
+-- A metre block of four bricks, two one way and two the other, round a pale core that shows as mortar.
+local K = gg.toys
+local lower = K.soft({ 0.2625, 0, 0.2375 }, { 0.475, 1, 0.475 }, 0.05):mirrored()
+local upper = K.soft({ 0, 0.2625, 0.7625 }, { 1, 0.475, 0.475 }, 0.05):mirrored("y")
+local core = K.box({ 0, 0, 0.5 }, { 0.9, 0.9, 0.9 })
+return { step = 0.025, parts = { K.ramp(lower, "copper"), K.ramp(upper, "copper"), K.ramp(core, "steel", 0.05, 0.95) } }

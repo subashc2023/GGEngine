@@ -119,6 +119,8 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | A host's world or a server's states can make a game's draw show garbage. A world's `MeshDraw` text keeps a game's shader's parameters as raw bytes, which can hold any index. The engine bounds games' indices to the bindless set (`Shaders::add`), not to the game's own textures. So a forged index can name the frame's own images (attachments, aliased transients, a cube read as 2D) or the comparison sampler. Vulkan leaves those reads undefined, and drivers draw garbage | Restore draws by their assets' names, with typed parameters, as PLAN's `MeshDraw` row says | A driver faults on such a read, rather than drawing garbage |
 | A room's roof lifts alone. A room's roof in front of it, raised, still covers on screen the rows of the room behind it, so a viewer in the room behind loses its front rows under its neighbor's roof | Lift the rooms joined through doors with it, or cut a raised roof where it covers a lifted room | A game's houses have rooms one behind another that players walk into |
 | A room's roof piece between two rows draws after the objects of the row behind, before those of the row in front. An object on the row in front that rises past the roof's height and half a tile draws over the piece. Walls rise about 1.5 tiles, so a roof under a height of 1 lets them through | Split pieces at the row line, or draw a roof's pieces after every row they cover | A game draws low roofs, or tall objects under roofs |
+| Text in a pixel font isn't wholly sharp. A line centered or aligned to its end lies half a pixel off its own grid where its width is odd. At a whole scale, about 1% of its pixels, at letters' corners, are up to a fifth filled | Lay such a font's lines out in whole pixels, and cut its coverage at half | A game's text a screen's pixel or two to the font's looks soft |
+| A `Parallax` that fills the view repeats only sprites, circles, texts and tile maps. Its meshes, sand, tile worlds and particles draw once. A tilted or perspective view repeats nothing | Repeat those kinds' draws too, and find what such a view sees of the layer's plane | A layer of them must cover a view |
 
 ## Windows and the dock
 
@@ -314,6 +316,20 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | While stopped, a cell whose entities differ from its file stays in memory however far the camera goes, until saved | Let edited cells go out as text, like in play, and have a save write them | Edits between saves outgrow memory |
 | With the group pivot, Scale moves the other picks' origins along the active pick's axes but scales each along its own axes. A turned other doesn't stretch along the active one's axis | Scale each along the active one's axes where no shear is needed | Someone scales turned groups |
 
+## Art
+
+| Defect | Fix | Worth it when |
+|---|---|---|
+| Ground baked with `per_pixel` isn't checked for seams, or for what floats or hides in it, because meshes tell those. A shape set by hand across a tile's side breaks the repeat unsaid | Compare the bake's opposite sides, and ask the shapes for the rest | An artist ships ground with a seam |
+| `:warped` on thousands of strewn things is slow: a ground of stones took 73 s, and 12 s with `:bumpy`. A bump over a bump is too | Skip a warp far from its shape, as blends are | A ground needs crooked stones |
+| Each model bake counts what a game would draw of it, on a second thread. Cottages take 670 ms, and took 550 | Count for `gg art model` alone | Recipes' builds are waited for |
+| A thin part made large and then scaled down is meshed too coarsely, because `Shape::fit_step` doesn't count the scale. Beasts' eyes work round it | Take the step after scaling, and rebuild every person's sheet | A small detail goes missing in a model |
+| Far tiles of one color show faint lines, about 1.5%, where shrunken tiles leave a sliver of what's behind them | Draw a map's flat ground a hair larger, or fill what's behind with its color | A game's far view has open water |
+| A `Minimap` draws tile maps in their table's order, not by z | Sort them as the view does | Maps that lie over each other show wrong |
+| Long red cloth in HD-2D can show a brown stripe, because each pixel takes the nearest single shade, whichever ramp holds it | Match whole ramps first. It changes about 23,000 pixels of the diorama's people | HD-2D characters wear capes |
+| `gg art draw` reports about 170 findings for the diorama's six people, most of them flicker in clips of 2 and 4 frames | Judge flicker by the clip's length | An artist stops reading the findings |
+| A slope's tile has no slope for its collider, so a game adds one | A collider by a tile's shape | Levels have many slopes |
+
 ## Edits
 
 | Defect | Fix | Worth it when |
@@ -337,3 +353,4 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | A full, truncated or missing log can leave edits out of `gg wait`'s `edits_at_risk` after a crash | Keep edit numbers and the snapshot's last number apart from the game log | An editing session fills the log |
 | A process killed during publication of a recipe can leave mixed outputs and a hidden `.gg-art-*` folder with backups. Each file changes in one rename | Keep a journal of the renames and recover it on the next build | A machine or a supervisor stops during publication |
 | Cold builds compile duplicate dependency stacks: winit 0.30's objc2 0.5 families beside 0.6 on macOS; syn 2 beside syn 3. Each agent worktree pays them | Wait for winit 0.31 and upstream crates | Cold builds in agent worktrees cost too much |
+| A recipe stays fresh after a change to the engine's Rust that bakes it: the modeler, the mesher and the baker. So does one whose model finds a body of the engine's by a name it makes as it runs. Stamps hold files' hashes, and find the engine's modules by their names in the text | Stamp a version that baking changes raise, and have the cooker say which modules it ran | A change to the baker leaves old sheets in a game unnoticed |

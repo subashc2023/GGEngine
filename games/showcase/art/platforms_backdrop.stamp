@@ -1,0 +1,16 @@
+{
+  "inputs": {
+    "art/platforms/clouds.model": "b3d98dfb2924d188082a3a4591bdca0266f9d4566f8e767ed54b9b2e0899187d",
+    "art/platforms/foreground.model": "da49e935e4096bfc9bcda6fd0ebb08b08c6f8be3327be3945fae04ce6bd6c85b",
+    "art/platforms/hills.model": "bcffd48dd5004323d4cbd2eeda84d4e677d42c8b7d6a7ded6c1b13b447d976b4",
+    "art/platforms/mountains.model": "0b44b5a2170c501d7a87d4ec1a354c02e9b431cd9b149603019d2726e72e5536",
+    "art/platforms/strip.luau": "c2d4fea42cc9164dfc66e78eecbe9400ea8457876c0ae07292cb8704087cbfe1",
+    "art/platforms/trees.model": "bf64af81ea5639342729d8188b861fff04d3aa56142750ffafa5671e0aa45846",
+    "art/platforms_backdrop.art": "de5da2c2b095dad07e9e2b02f1684c596afa24ef63b6af1a7ec414ab82f52e78",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/platforms/backdrop.png": "3ba3bff90e5e2c0ae1bfe21fdca8e4b66e578062378a8f473523fe42e75652bb",
+    "textures/platforms/backdrop.sheet": "9261b053d882a54aca7b98738d35ed269f670ea943649f465e50dded1f2eabd7"
+  }
+}

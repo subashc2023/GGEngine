@@ -1,0 +1,61 @@
+// The dusk over land remembered and not seen now, on a grid of half tiles so that its edge is round.
+(
+    pixels_per_metre: 16,
+    size: (8, 8),
+    tile: 0.5,
+    uses: ["gg:tiny"],
+    palette: {'k': "#262b44"},
+    accents: "knbwtyecfislorpqxXGgMLaAWvVuUjJk",
+    parts: {
+        "dusk_fill": "
+            k k k k
+            k k k k
+            k k k k
+            k k k k
+        ",
+        "dusk_top": "
+            k k k k
+            k k k k
+            k k k k
+            k k k k
+        ",
+        "dusk_side": "
+            k k k k
+            k k k k
+            k k k k
+            k k k k
+        ",
+        "dusk_under": "
+            k k k k
+            k k k k
+            k k k k
+            k k k k
+        ",
+        "dusk_top_corner": "
+            k . . .
+            k k . .
+            k k k .
+            k k k k
+        ",
+        "dusk_under_corner": "
+            k k k k
+            k k k .
+            k k . .
+            k . . .
+        ",
+        "dusk_notch": "
+            k k k k
+            k k k k
+            k k k k
+            k k k k
+        ",
+    },
+    frames: {
+    },
+    grounds: {
+        "dusk": (
+            fill: "dusk_fill", top: "dusk_top", side: "dusk_side", under: "dusk_under",
+            top_corner: "dusk_top_corner", under_corner: "dusk_under_corner", notch: "dusk_notch",
+        ),
+    },
+)

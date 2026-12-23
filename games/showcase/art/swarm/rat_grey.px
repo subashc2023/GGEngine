@@ -1,0 +1,37 @@
+// The swarm's grey rat, 16 by 12, facing right, small enough to read by the hundred.
+(
+    pixels_per_metre: 16,
+    size: (18, 14),
+    pivot: (9, 7),
+    uses: ["gg:tiny"],
+    accents: "kwbsiofcl",
+    outline: (key: 'k', wide: 1, open: Down),
+    parts: {
+        "rat": "
+            . . . . . . o o . .
+            . . . . o o o l . .
+            . . o o o o o o k .
+            . o o o o o o o o f
+            . n n o o o n n . .
+        ",
+        "tail_up": "f . .\nf . .\n. f f",
+        "tail_down": ". . .\nf f .\n. . f",
+        "feet": "n . . . . n . .",
+        "feet_in": ". n . . n . . .",
+    },
+    frames: {
+        "a": [
+            (part: "tail_up", at: (2, 7)), (part: "rat", at: (5, 6)),
+            (fill: 'n', at: (6, 11), size: (1, 1)), (fill: 'n', at: (13, 12), size: (1, 1)),
+            (fill: 'n', at: (5, 12), size: (1, 1)), (fill: 'n', at: (12, 11), size: (1, 1)),
+        ],
+        "b": [
+            (part: "tail_down", at: (2, 7)), (part: "rat", at: (5, 5)),
+            (fill: 'n', at: (7, 10), size: (1, 3)), (fill: 'n', at: (11, 10), size: (1, 3)),
+        ],
+    },
+    clips: {
+        "idle": (rate: 3, frames: ["a", "a", "b", "b"]),
+        "walk": (rate: 12, speed: 4.0, frames: ["a", "b"]),
+    },
+)

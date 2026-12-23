@@ -1,0 +1,17 @@
+// The horde scene's hero, foes, gems, weapons and ground.
+(
+    draw: [
+        (file: "horde/hero.px", sheet: "textures/horde_hero"),
+        (file: "horde/foes.px", sheet: "textures/horde_foes"),
+        (file: "horde/flyers.px", sheet: "textures/horde_flyers"),
+        (file: "horde/pickups.px", sheet: "textures/horde_pickups"),
+        (file: "horde/sword.px", sheet: "textures/horde_sword"),
+        (file: "horde/trail.px", sheet: "textures/horde_trail"),
+        (file: "horde/bolt.px", sheet: "textures/horde_bolt"),
+        (file: "horde/aura.px", sheet: "textures/horde_aura"),
+        (file: "horde/ground.px", sheet: "textures/horde_ground"),
+        (file: "horde/path.px", sheet: "textures/horde_path"),
+        (file: "horde/stones.px", sheet: "textures/horde_stones"),
+        (file: "horde/plants.px", sheet: "textures/horde_plants"),
+    ],
+)

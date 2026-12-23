@@ -1,4 +1,4 @@
-// What the colony scene's rooms hold.
+// What the colony scene's rooms and yard hold, a cell each, in the order the scene counts them.
 (
     bake: Some((
         models: [
@@ -7,13 +7,18 @@
             "colony/crate.model",
             "colony/barrel.model",
             "colony/hearth.model",
-            "colony/door.model",
             "colony/cart.model",
+            "colony/trunk.model",
+            "colony/rug.model",
+            "colony/stump.model",
+            "colony/woodpile.model",
+            "colony/shelf.model",
+            "colony/table.model",
         ],
         sheet: "textures/colony_baked",
-        look: "oblique",
-        frame: Tile(1.0),
+        look: "toy",
         directions: Some(1),
+        front: Some(-90.0),
         still: true,
         gutter: 2,
         columns: 4,

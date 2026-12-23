@@ -1,0 +1,8 @@
+-- A bush: a clump of round tufts, each another size, flat on the ground.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+local back = flat.disc(-20, 11, 14) + flat.disc(-8, 25, 15) + flat.disc(10, 21, 18) + flat.disc(24, 9, 11)
+local front = flat.disc(-12, 2, 14) + flat.disc(5, 6, 11) + flat.disc(17, -1, 11)
+art:raised(back:above(0), "green"):plain(front:above(0), "green_shade")
+parts.speckled(art, back - front, "green", { { -11, 30, 2 }, { -5, 24, 1.5 }, { -14, 23, 1.5 }, { 16, 27, 2 }, { 20, 19, 1.5 } })
+return parts.speckled(art, front:above(0), "green_shade", { { -8, 9, 1.5 }, { -14, 6, 2 }, { 7, 11, 1.5 } })

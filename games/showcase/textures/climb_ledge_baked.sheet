@@ -1,5 +1,5 @@
 (
-    look: Some("level"),
+    look: Some("toy_side"),
     models: [
         "ledge",
     ],
@@ -8,16 +8,16 @@
         "normal",
         "surface",
     ],
-    size: (266, 29),
-    cell: (262, 25),
+    size: (330, 35),
+    cell: (326, 31),
     gutter: 2,
     columns: 1,
     directions: 1,
     tile: None,
-    pixels_per_metre: 64.0,
+    pixels_per_metre: 80.0,
     y_scale: 1.0,
-    span: 4.09375,
-    pivot: (0.0, 0.02),
+    span: 4.075,
+    pivot: (0.0, -0.016129032),
     camera: (0.70710677, 0.0, 0.0, 0.70710677),
     glow: 0.0,
 )

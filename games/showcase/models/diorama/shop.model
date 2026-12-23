@@ -1,0 +1,30 @@
+-- A narrow house whose gable faces the street: rubble below, plaster and beams above, a slate roof. Its low left front
+-- corner is the origin.
+local Q = gg.diorama
+local w, d, low, high = 74, 80, 42, 26
+local front = Q.plaster(w, high, 5)
+for _, beam in { { 0, 0, w, 5 }, { 0, high - 3, w, 4 }, { 0, 0, 4, high }, { 23, 0, 3, high }, { 48, 0, 3, high }, { w - 4, 0, 4, high } } do
+    for _, p in Q.beam(beam[1], beam[2], beam[3], beam[4], beam[1] + 3) do front[#front + 1] = p end
+end
+for _, p in Q.window(29, 7, 16, 13, { flowers = true }) do front[#front + 1] = p end
+for step = 0, 13 do
+    local wide = w * (1 - step / 14)
+    front[#front + 1] = Q.patch((w - wide) / 2, high + step * 3, wide, 3, Q.ramps.plaster[if step % 6 == 2 then 2 else 3], 0)
+end
+for _, p in Q.beam(w / 2 - 2, high, 4, 34, 5) do front[#front + 1] = p end
+for _, p in Q.beam(16, high + 13, w - 32, 3, 8, 1.4) do front[#front + 1] = p end
+local flank = Q.plaster(d, high, 12)
+for _, x in { 0, 38, d - 4 } do
+    for _, p in Q.beam(x, 0, 4, high, x + 1) do flank[#flank + 1] = p end
+end
+for _, p in Q.window(16, 7, 14, 12) do flank[#flank + 1] = p end
+local slope, eave = 62, low + high - 5
+local function gabled(list, at) return Q.lean(list, at, 0, eave, 45, if at < 0 then -90 else 90) end
+return Q.all(
+    Q.stand(Q.stones(w, low, 13), 0, 0, 0), Q.stand(Q.door(8, 18, 34), 0, 0, 0), Q.stand(Q.window(40, 14, 22, 17, { across = 3 }), 0, 0, 0),
+    Q.stand(front, 0, 0, low), Q.stand(Q.stones(d, low, 14), 0, d, 0, -90), Q.stand(flank, 0, d, low, -90),
+    Q.stand(Q.stones(d, low, 15), w, 0, 0, 90), Q.block(1, 1, 0, w - 2, d - 2, low + high, Q.ramps.stone[1]),
+    Q.lean(Q.shingles(d + 16, slope, 8, "slate"), -8, d + 8, eave, 45, -90), Q.lean(Q.shingles(d + 16, slope, 9, "slate"), w + 8, -8, eave, 45, 90),
+    Q.lean(Q.beam(d + 12, 0, 4, slope, 3, 2.5), -8, d + 8, eave, 45, -90), Q.lean(Q.beam(0, 0, 4, slope, 3, 2.5), w + 8, -8, eave, 45, 90),
+    Q.block(w / 2 - 3, -9, eave + 42, 6, d + 18, 5, Q.ramps.slate[2])
+)

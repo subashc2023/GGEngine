@@ -1,0 +1,19 @@
+// The village scene's five villagers at what each does, from the front alone: Ada tends her shop, Bram hoes, Cleo
+// tends herbs and sits, Dov swings his sword, and all eat and sleep. In four directions these would take four times the memory.
+(
+    bake: Some((
+        models: [
+            "village/ada.model",
+            "village/bram.model",
+            "village/cleo.model",
+            "village/dov.model",
+            "village/eli.model",
+        ],
+        clips: ["tend@8", "dig@12", "slash@14", "sit@3", "eat@6", "sleep@3"],
+        sheet: "textures/villagers_work_baked",
+        look: "toy",
+        directions: Some(1),
+        front: Some(-90.0),
+        shadow: false,
+    )),
+)

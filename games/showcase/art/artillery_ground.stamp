@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/artillery/ground.px": "d5d2440a3b1b476f5f6fece6eaddca8197cf603cec6616fd7ab74a51884febf2",
+    "art/artillery_ground.art": "6d7c2e44e7768a58441bfbbf089a3f9931c611b57f818850bff7257d60fd8d81"
+  },
+  "outputs": {
+    "textures/artillery/ground.png": "1f30405964405248fe8093cfeaba05649df407b07400fae972a12243c1f8ad39",
+    "textures/artillery/ground.png.meta": "f79b5d599483712d23abc4cab1772debbb675cee98e2b105c220b0ba65fbec4a",
+    "textures/artillery/ground.sheet": "077b2449b2c44237189c0221f73ccd27e5876f5bee3abb232bfb4e922ca0d677"
+  }
+}

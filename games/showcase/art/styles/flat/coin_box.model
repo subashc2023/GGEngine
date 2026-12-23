@@ -1,0 +1,6 @@
+-- A box that holds coins: a crate whose inside is gold, with a white coin on it.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+local inside = parts.crate(art, "gold")
+local coin = (flat.disc(0, 34, 13) - flat.disc(0, 34, 8)) + flat.bar(0, 30.5, 0, 36.5, 3, true)
+return art:shaded(inside, flat.moved(coin, 0, 4), "gold"):plain(coin, "foam")

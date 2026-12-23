@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/fortress/tiles.px": "7edc7e5433d3cae4af4873fd78d0a93c972b9ef0c59c53d7aa679cd561794557",
+    "art/fortress_tiles.art": "c841966cc32df91c0db61193c9318f0321c0775cfc722a4be7793cd8ccfc8798"
+  },
+  "outputs": {
+    "textures/fortress/tiles.png": "41be57f93682c445b19b8f4f795826c2d75908e608c90c7f06f8986a0285f30f",
+    "textures/fortress/tiles.png.meta": "9f05584a1a3459e0b1cd8d45d0327f1a6d3adcd0ed3cd61a467be582be27f2af",
+    "textures/fortress/tiles.sheet": "7d54d4a5ab1d58e7f479b1223e6648a681b568f003b92a77c8c5f8351b9c790e"
+  }
+}

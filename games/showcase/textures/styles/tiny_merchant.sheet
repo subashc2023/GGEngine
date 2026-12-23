@@ -1,0 +1,32 @@
+(
+    look: None,
+    models: [
+        "merchant",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (36, 36),
+    cell: (16, 16),
+    gutter: 1,
+    columns: 2,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 16.0,
+    y_scale: 1.0,
+    span: 1.0,
+    pivot: (0.0, -0.5),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+    clips: [
+        (
+            model: "merchant",
+            name: "idle",
+            first: 0,
+            frames: 4,
+            rate: 3.0,
+            loops: true,
+        ),
+    ],
+)

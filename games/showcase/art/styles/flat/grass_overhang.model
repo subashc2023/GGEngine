@@ -1,0 +1,6 @@
+-- The left end of ground that hangs over a gap, its foot cut away in a curve.
+local flat = gg.flat
+local foot = flat.outline({
+    { 35, 0 }, { 5, 4, curve = true }, { -23, 20, curve = true }, { -35, 45 }, { -35, 70, round = 10 }, { 35, 70 },
+})
+return flat.piece(foot, gg.flat.parts.grass)

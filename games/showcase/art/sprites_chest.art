@@ -1,0 +1,6 @@
+// The chest the sprites view magnifies.
+(
+    draw: [
+        (file: "sprites/chest.px", sheet: "textures/sprites_chest"),
+    ],
+)

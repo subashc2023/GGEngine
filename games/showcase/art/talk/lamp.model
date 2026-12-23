@@ -1,2 +1,12 @@
--- A lamp post, its lantern on top.
-return require("../kit").lamp(0.86)
+-- A lamp post, 2.4 m: an iron post on a stone foot, and a big lantern with a warm light.
+local M = require("./props")
+local K, ramp = M.K, M.ramp
+local side = { sides = 8, turn = 22.5 }
+return M.flat(
+    ramp(gg.lathe({ 0, 0, 0 }, { { 0, 0 }, { 0.25, 0 }, { 0.25, 0.1 }, { 0.18, 0.17 }, { 0, 0.17 } }, side), "steel"),
+    ramp(gg.lathe({ 0, 0, 0 }, { { 0, 0.15 }, { 0.11, 0.15 }, { 0.11, 0.42 }, { 0.06, 0.5 }, { 0.055, 1.72 }, { 0, 1.72 } }, side), "slate"),
+    ramp(gg.lathe({ 0, 0, 0 }, { { 0, 1.66 }, { 0.13, 1.66 }, { 0.2, 1.75 }, { 0, 1.75 } }, side), "gold"),
+    gg.lathe({ 0, 0, 0 }, { { 0, 1.75 }, { 0.17, 1.75 }, { 0.25, 2.24 }, { 0, 2.24 } }, side):ramp("#ffb648", "#fff0b0"):surface{ glow = 2.2, glow_color = "#ffc05a" },
+    ramp(gg.lathe({ 0, 0, 0 }, { { 0, 2.22 }, { 0.25, 2.22 }, { 0.24, 2.27 }, { 0.08, 2.34 }, { 0.05, 2.4 }, { 0, 2.4 } }, side), "slate"),
+    ramp(gg.sphere({ 0, 0, 2.44 }, 0.065), "gold")
+)

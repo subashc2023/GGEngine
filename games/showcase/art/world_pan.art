@@ -1,0 +1,15 @@
+// The world scene's cracked clay, for the way and the pans in `models/world/gate.gltf`.
+(
+    bake: Some((
+        models: [
+            "world/pan.model",
+        ],
+        sheet: "models/world/pan",
+        look: "ground",
+        frame: Tile(1.0),
+        directions: Some(1),
+        gutter: 0,
+        columns: 1,
+        shadow: false,
+    )),
+)

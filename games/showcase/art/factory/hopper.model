@@ -1,25 +1,45 @@
--- A sink that swallows items, from above: a dark rim in yellow hazard stripes round a black opening, five steel
--- bars across the opening, a steel intake port on the right and a green lamp at the top left corner.
-local kit = require("../kit")
+-- The packer, the factory's sink, 1.5 m tall: a green funnel over a bin, whose two rollers turn their gold teeth in
+-- its mouth. The last belt ends under the hood at its right side.
+local P = require("./parts")
+local K = P.K
 
-local YELLOW = "#e8b81f"
+local footing = K.block({ 0, 0, 0.09 }, { 1.6, 1.46, 0.18 }, 0.05)
+local bin = K.block({ 0, 0, 0.42 }, { 1.24, 1.12, 0.6 }, 0.07)
+local girdle = K.block({ 0, 0, 0.72 }, { 1.32, 1.2, 0.1 }, 0.03)
+-- The funnel, flared to a rim and hollow.
+local function flared(low, high, foot, head)
+    return gg.slab({ 0, 0, 0 }, { { -foot, low }, { -head, high }, { head, high }, { foot, low } }, 3)
+        :meet(gg.slab({ 0, 0, 0 }, { { -foot * 0.88, low }, { -head * 0.88, high }, { head * 0.88, high }, { foot * 0.88, low } }, 3, { axis = "x" }))
+end
+local funnel = flared(0.76, 1.34, 0.56, 0.92) - flared(0.84, 1.5, 0.5, 0.88)
+local rim = K.block({ 0, 0, 1.36 }, { 1.92, 1.72, 0.12 }, 0.035) - gg.box({ 0, 0, 1.36 }, { 1.62, 1.42, 0.5 }, 0)
+local floor = gg.box({ 0, 0, 0.98 }, { 1.2, 1.02, 0.04 }, 0):paint(K.flat.ink)
 
--- The rim: a dark square ring, its diagonal stripes of yellow spotted over the dark.
-local rim = (gg.box({0, 0, 0.06}, {1.0, 1.0, 0.12}, 0.03) - gg.box({0, 0, 0.06}, {0.8, 0.8, 0.2}))
-local stripes = gg.box({-1.1, 0, 0.06}, {0.1, 2.4, 0.12}):repeated({0.2, 0, 0}, 12):turned("z", 45)
-local hazard = rim:paint("#2a2d33"):spot(stripes, YELLOW, 0.002):mottled(0.04, 10):surface{ rough = 0.6 }
+-- A roller along x with six rows of teeth, so a sixth of a turn brings it back to itself.
+local function roller(at, bone)
+    local drum = K.disc(6, { 0, at, 1.1 }, 0.17, 1.2, "x")
+    local teeth = K.block({ -0.39, at, 1.31 }, { 0.2, 0.13, 0.16 }, 0.03):repeated({ 0.39, 0, 0 }, 3):around(6, "x", { 0, at, 1.1 })
+    return drum:paint("#4a4d5e"):bone(bone), teeth:paint(K.flat.gold):bone(bone)
+end
+local d1, t1 = roller(0.29, "back")
+local d2, t2 = roller(-0.29, "front")
 
--- The opening: a black floor deep under the bars.
-local opening = gg.box({0, 0, 0.01}, {0.8, 0.8, 0.02}):paint("#050506"):surface{ rough = 0.9 }
+-- A white arrow down on its front, and a lamp.
+local arrow = gg.slab({ 0, -0.56, 0 }, { { -0.1, 0.64 }, { 0.1, 0.64 }, { 0.1, 0.42 }, { 0.25, 0.42 }, { 0, 0.16 }, { -0.25, 0.42 }, { -0.1, 0.42 } }, 0.08)
+local bezel = K.ramp(K.disc(8, { 0.78, -0.68, 1.46 }, 0.13, 0.1, "z"), "slate")
+local lamp = P.lit(K.facets(8, { 0.78, -0.68, 1.5 }, 0.1, 0.06, 0.1), "#ffd45a", 1)
+local tunnel, dark = P.hood(0.8, 0.46, 0.56)
 
--- Five light steel bars across the opening, resting on the rim.
-local bars = kit.iron(gg.box({0, -0.3, 0.1}, {0.9, 0.04, 0.04}, 0.01):repeated({0, 0.15, 0}, 5), "#c9d0da")
-
--- The intake port, on the rim at the right: a steel box with a dark slot on top.
-local port = kit.iron(gg.box({0.44, 0, 0.16}, {0.12, 0.32, 0.08}, 0.02), "#c9d0da")
-local slot = gg.box({0.45, 0, 0.205}, {0.06, 0.2, 0.01}):paint("#1a1c20")
-
--- The lamp, a green bulb on the rim's top left corner.
-local lamp = gg.sphere({-0.43, 0.43, 0.16}, 0.065):paint("#3ddc5a")
-
-return { hazard, opening, bars, port, slot, lamp }
+return {
+    parts = {
+        K.ramp(footing, "stone"):bone("body"), K.ramp(bin, "green"):bone("body"), K.ramp(girdle, "steel"):bone("body"), K.ramp(funnel, "green"):bone("body"), K.ramp(rim, "steel"):bone("body"), floor:bone("body"),
+        d1, t1, d2, t2, K.ramp(arrow, "white"):bone("body"), bezel:bone("body"), lamp:bone("body"), dark:bone("body"), tunnel:bone("body"),
+    },
+    bones = {
+        body = { { 0, 0, 0 }, { 0, 0, 1 } }, back = { { -0.7, 0.29, 1.1 }, { 0.7, 0.29, 1.1 } }, front = { { -0.7, -0.29, 1.1 }, { 0.7, -0.29, 1.1 } },
+    },
+    clips = { work = { seconds = 0.5, eases = false, poses = {
+        { 0, back = { turn = { 0, 0, 0 } }, front = { turn = { 0, 0, 0 } } },
+        { 0.999, back = { turn = { 60, 0, 0 } }, front = { turn = { -60, 0, 0 } } },
+    } } },
+}

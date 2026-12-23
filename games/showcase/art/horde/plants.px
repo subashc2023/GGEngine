@@ -1,0 +1,115 @@
+// The horde's trees and lantern, 36 by 36: a bare oak, a pine, a round tree, a stump and a lamp post.
+(
+    pixels_per_metre: 16,
+    size: (36, 36),
+    pivot: (18, 35),
+    uses: ["gg:tiny"],
+    accents: "bwtGgiW",
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        "boughs": "
+            . . . . . w w . . . . . . . . . . . . w w . . . . .
+            . . . . . w w . . . . . w w . . . . . w w . . . . .
+            w w . . . w w . . . . . w w . . . . w w w . . . w w
+            w w w . . b w w . . . . w w . . . w w w b . . w w w
+            b w w w . . b w w . . w w w . . w w w b . . w w w b
+            . b w w w w . b w w . w w b . w w w b . . w w w b .
+            . . b b w w w w w w w w w w w w w b . . w w w b . .
+            . . . . b b b w w w w w w w w w b . w w w w b . . .
+            . . . . . . . b b w w w w w w w w w w w b b . . . .
+            . . . . . . . . . b w w w w w w w w b b . . . . . .
+        ",
+        "bole": "
+            . . . w w t w w w b . . .
+            . . . w w t w w w b . . .
+            . . . w w w w b w w . . .
+            . . . w w w b b w w . . .
+            . . . w w w b b w w . . .
+            . . . w w w w w w w . . .
+            . . . w w w w t w w . . .
+            . . . w w w w t w w . . .
+            . . w w w w w w w w w . .
+            . w w w b w w w b w w w .
+            w w b b b b w b b b b w w
+        ",
+        // A pine's left half, in three tiers.
+        "pine": "
+            . . . . . . . . g
+            . . . . . . . g g
+            . . . . . . . g g
+            . . . . . . g g g
+            . . . . . g g g g
+            . . . . . G g g g
+            . . . . . . G G G
+            . . . . . g g g g
+            . . . . g g g g g
+            . . . g g g g g g
+            . . . G g g g g g
+            . . . . G G G G G
+            . . . g g g g g g
+            . . g g g g g g g
+            . g g g g g g g g
+            g g g g g g g g g
+            G G g g g g g g g
+            . G G G G G G G G
+        ",
+        // A round crown's left half.
+        "crown": "
+            . . . . . . . g g g
+            . . . . g g g g g g
+            . . . g g g g g g g
+            . . g g g g g g g g
+            . g g g g g g g g g
+            . g g g g g g g g g
+            g g g g g g g g g g
+            g g g g g g g g g g
+            G g g g g g g g g g
+            G G g g g g g g g g
+            G G G G g g g g g g
+            . G G G G G G G G G
+            . G G G G G G G G G
+            . . G G G G G G G G
+            . . . . G G G G G G
+        ",
+        "stump": "
+            . t t t t t t t t .
+            w t y t t t t y t w
+            w t t y y y y t t w
+            w w w w w w w w w w
+            w w b w w w w b w w
+            w w b w w w w w w w
+            b b w w b b w w b b
+        ",
+        "lamp": "
+            . . i i i i . .
+            . i s s s s i .
+            i i i i i i i i
+            . A A A A A A .
+            . A W W W W A .
+            . A W W W W A .
+            . A A A A A A .
+            i i i i i i i i
+            . . . s s . . .
+        ",
+    },
+    frames: {
+        "oak": [(part: "bole", at: (12, 24)), (part: "boughs", at: (5, 14))],
+        "pine": [
+            (fill: 'w', at: (16, 31), size: (4, 4)), (part: "pine", at: (9, 13), pair: true),
+            (fill: 'G', at: (15, 17), size: (1, 1)), (fill: 'G', at: (20, 21), size: (2, 1)),
+            (fill: 'G', at: (14, 27), size: (2, 1)), (fill: 'G', at: (21, 27), size: (1, 1)),
+        ],
+        "tree": [
+            (fill: 'w', at: (16, 29), size: (4, 6)), (fill: 't', at: (16, 32), size: (4, 1)),
+            (part: "crown", at: (8, 14), pair: true),
+            (fill: 'G', at: (12, 18), size: (2, 2)), (fill: 'G', at: (21, 20), size: (2, 2)),
+            (fill: 'G', at: (17, 16), size: (1, 1)), (fill: 'G', at: (16, 21), size: (1, 1)),
+            (fill: 'g', at: (13, 26), size: (2, 1)), (fill: 'g', at: (22, 25), size: (2, 1)),
+        ],
+        "stump": [(part: "stump", at: (13, 28))],
+        "lamp": [
+            (fill: 'i', at: (17, 20), size: (2, 14)), (fill: 's', at: (17, 20), size: (2, 1)),
+            (fill: 'i', at: (15, 33), size: (6, 2)), (part: "lamp", at: (14, 11)),
+        ],
+    },
+)

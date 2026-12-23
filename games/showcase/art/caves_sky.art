@@ -1,12 +1,10 @@
-// The dusk over the caves, which goes round.
+// The day over the caves, which goes round.
 (
     bake: Some((
-        models: [
-            "caves/sky.model",
-        ],
+        models: ["caves/sky.model"],
         sheet: "textures/caves_sky_baked",
-        look: "level",
-        frame: Strip(16.0),
+        look: "caves_sky",
+        frame: Strip(32.0),
         gutter: 0,
         columns: 1,
         shadow: false,

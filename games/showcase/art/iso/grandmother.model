@@ -1,0 +1,7 @@
+-- A grandmother, 1.25 m and stooped: a silver bun, round glasses, a long plum dress, an apron, a shawl and a cane.
+local P = gg.people
+local p = P.person{ height = 1.25, heads = 2.15, build = 1.05, hunch = 18, bounce = 0.6, skin = "rosy", brow = "silver", stern = -1, carry = "up" }
+p:hair("bun", "silver"):glasses("brass"):boots("cocoa", 0.1)
+p:coat("plum", { hem = 0.06, flare = 1.3, cuffs = "cream", collar = "cream" }):hands()
+p:apron("cream", { low = true, hem = 0.14, ties = "cream" }):shawl("sky", "white"):hold("r", "cane")
+return p:model()

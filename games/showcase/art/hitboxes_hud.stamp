@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/hitboxes/hud.model": "119f94d26673861a7d7865e33b3f91258a4a366b3eb0449f46a1950386231cf2",
+    "art/hitboxes_hud.art": "c6c1162f7a75efe336d8f95c57d88b8baceeab616169d1acd971f5fa7b98f5ab",
+    "looks/arcade.ron": "f38ca53d56fc9cf9f4a3c29041f30e51d1e0ca456836d5e6d49ba861c54c6fdd"
+  },
+  "outputs": {
+    "textures/hitboxes/hud.png": "9ce8d496b1bc496097d8ac6577fdfde240c6f0d06ae1a02641e5ca974fa1effc",
+    "textures/hitboxes/hud.sheet": "9dd728cb6d7e118865143c1c78bab53904ea5319922949731e5e931ee766cff6"
+  }
+}

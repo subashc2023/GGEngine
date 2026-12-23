@@ -1,0 +1,13 @@
+// What the fields scene has of its own: its room's stove, burning, its basin's pump, at work, and the room's furniture.
+(
+    bake: Some((
+        models: ["fields/stove.model", "fields/pump.model", "fields/room.model"],
+        clips: ["burn", "run"],
+        sheet: "textures/fields_baked",
+        look: "toy",
+        directions: Some(1),
+        front: Some(-90.0),
+        rate: Some(10.0),
+        shadow: false,
+    )),
+)

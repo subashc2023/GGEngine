@@ -1,0 +1,23 @@
+-- Clouds: heaps of round puffs on level feet, white along their tops.
+local flat, strip = gg.flat, require("./strip")
+local layer = strip.layer()
+
+-- A cloud from `{x, z, radius}` puffs, cut level at its foot.
+local function cloud(puffs, wide: number)
+    return function(art)
+        local all = flat.rect(-wide / 2, 0, wide, 16, 8)
+        for _, puff in puffs do all = all + flat.disc(puff[1], puff[2], puff[3]) end
+        all = all:above(0)
+        local low = flat.rect(-wide / 2, 0, wide, 9, 4)
+        for _, puff in puffs do low = low + flat.disc(puff[1] + 5, puff[2] - puff[3] * 0.75, puff[3] * 0.8) end
+        art:plain(all, "#ffffff"):plain(all:meet(flat.moved(all, 0, -3)), "#f3fbfd"):plain(low:meet(all):meet(flat.moved(all, -2, -9)), "#e0f3f9")
+    end
+end
+local big = cloud({ { -52, 20, 22 }, { -22, 36, 32 }, { 18, 28, 27 }, { 50, 16, 18 } }, 150)
+local long = cloud({ { -62, 12, 15 }, { -34, 22, 21 }, { 2, 16, 17 }, { 34, 24, 23 }, { 66, 11, 14 } }, 178)
+local small = cloud({ { -20, 14, 15 }, { 4, 21, 19 }, { 25, 11, 12 } }, 84)
+
+for _, at in { { -700, 250, big }, { -440, 200, small }, { -215, 292, long }, { 14, 176, big }, { 335, 318, small }, { 560, 205, long }, { 775, 80, small } } do
+    layer.put(at[1], at[2], at[3])
+end
+return layer.parts

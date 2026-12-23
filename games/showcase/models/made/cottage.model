@@ -1,39 +1,68 @@
--- A stone cottage: bricks with their mortar cut in, planks, shingles, a lit window. 2.5 m tall.
-local bricks = gg.blocks({0.34, 0.2, 0.15}, 0.022, 3)
-local walls = gg.box({0, 0, 0.75}, {1.7, 1.3, 1.5}, 0.03):carved(bricks, 0.022)
-    :paint("#b7a48c"):varied(bricks, 0.22):mottled(0.1, 9):lined(bricks, "#6d6156")
-local footing = gg.box({0, 0, 0.12}, {1.86, 1.46, 0.24}, 0.05):bumpy(0.015, 7):paint("#7b7d84"):mottled(0.18, 6)
-local gable = gg.slab({0, 0, 1.5}, {{-0.85, -0.02}, {0.85, -0.02}, {0, 0.72}}, 1.28):carved(bricks, 0.022)
-    :paint("#b7a48c"):varied(bricks, 0.22):lined(bricks, "#6d6156")
+-- A cottage, 4.3 m to its chimney's top: cream plaster in a dark frame, a red roof of fat tiles, a round-topped door, a
+-- lit window with a box of flowers. Its gable faces the front.
+local L = require("./land")
+local K = L.K
+local ramp, box = K.ramp, K.box
+local parts = {}
+local function add(shape) table.insert(parts, shape) end
+local wide, deep, eave, ridge = 3.5, 3.0, 2.15, 3.75
+local front = -deep / 2
 
--- The roof: overlapping rows of shingles on two slopes.
-local shingle = gg.box({0, 0, 0}, {0.17, 0.05, 0.27}, 0.015)
-local rows = {}
-for row = 0, 5 do
-    local x = 1.02 - row * 0.185
-    local z = 1.36 + row * 0.158
-    local offset = (row % 2) * 0.09
-    for at = -4, 4 do
-        local shade = gg.mix("#9c4a35", "#c06a48", math.random())
-        rows[#rows + 1] = shingle:turned("z", 90):turned("y", -50 + math.random() * 5):moved({x, at * 0.18 + offset - 0.045, z}):paint(shade)
+add(ramp(K.block({ 0, 0, 0.12 }, { wide + 0.3, deep + 0.3, 0.44 }, 0.06), "stone"))
+add(ramp(box({ 0, 0, (0.3 + eave) / 2 }, { wide, deep, eave - 0.3 }) + gg.slab({ 0, 0, 0 }, { { -wide / 2, eave - 0.02 }, { wide / 2, eave - 0.02 }, { 0, ridge - 0.12 } }, deep), "plaster", 0.2, ridge))
+-- The frame: posts at the corners, a beam over them, a king post and two braces in the gable.
+local beams = box({ wide / 2 - 0.06, front + 0.06, 1.2 }, { 0.24, 0.24, 1.9 }):mirrored() + box({ wide / 2 - 0.06, -front - 0.06, 1.2 }, { 0.24, 0.24, 1.9 }):mirrored()
+    + box({ 0, front, eave }, { wide + 0.16, 0.2, 0.22 }) + box({ 0, front, 2.85 }, { 0.2, 0.16, 1.3 })
+    + box({ 0, 0, 0 }, { 0.17, 0.14, 1.2 }):turned("y", -38):moved({ 0.55, front, 2.66 }):mirrored() + box({ wide / 2, 0, eave }, { 0.18, deep, 0.2 }):mirrored()
+add(ramp(beams, "bark", 0.2, 3.6))
+
+-- The roof: six rows of tiles a side, each tile a little off, each row dark at its foot.
+local run, rise = wide / 2 + 0.42, ridge - eave + 0.42
+local slope, long = math.deg(math.atan2(rise, run)), math.sqrt(run * run + rise * rise)
+local rows, across = 6, 9
+for row = 0, rows - 1 do
+    local all
+    local t = (row + 0.5) / rows
+    local x, z = run * (1 - t), ridge + 0.1 - rise * (1 - t)
+    for i = 0, across - 1 do
+        local pitch = (deep + 0.7) / across
+        local y = front - 0.35 + pitch * (i + 0.5)
+        local tilt = slope - 7 + (i * 5 + row * 3) % 4 - 1.5
+        local tile = K.block({ 0, 0, 0 }, { long / rows * 1.32, pitch - 0.025, 0.11 }, 0.025):turned("y", tilt):moved({ x, y, z + 0.012 * ((i * 7 + row) % 3) })
+        all = if all then all + tile else tile
     end
+    add(ramp(all:mirrored(), if row % 2 == 0 then "red" else "crimson", z - 0.3, z + 0.32))
 end
-local slope = gg.join(rows)
-local roof = slope:mirrored():surface{ rough = 0.85 }
-local under = gg.slab({0, 0, 1.44}, {{-1.0, -0.12}, {0, 0.78}, {1.0, -0.12}, {0.9, -0.16}, {0, 0.62}, {-0.9, -0.16}}, 1.56):paint("#5a3323")
-local ridge = gg.capsule({0, -0.82, 2.27}, {0, 0.82, 2.27}, 0.065):paint("#7d3a2a"):carved(gg.bands(0.2, 0.03, "y"), 0.02)
+add(ramp(gg.slab({ 0, 0, 0 }, { { -run + 0.05, ridge - rise - 0.02 }, { 0, ridge - 0.02 }, { run - 0.05, ridge - rise - 0.02 }, { run - 0.2, ridge - rise - 0.1 }, { 0, ridge - 0.24 }, { -run + 0.2, ridge - rise - 0.1 } }, deep + 0.5), "bark"))
+add(ramp(K.block({ 0, 0, ridge + 0.16 }, { 0.32, deep + 0.8, 0.2 }, 0.07), "crimson"))
 
--- A plank door with iron straps, and a lit window.
-local planks = gg.bands(0.11, 0.014, "x")
-local door = gg.box({-0.3, -0.66, 0.56}, {0.5, 0.08, 0.88}, 0.015):carved(planks, 0.012):paint("#7a4f2c"):varied(planks, 0.2)
-    :mottled(0.18, 4, { drawn = 6, axis = "z" }):lined(planks, "#3c2413")
-local arch = gg.torus({-0.3, -0.66, 0.98}, 0.27, 0.05, "y"):meet(gg.box({-0.3, -0.66, 1.2}, {1, 0.4, 0.45}, 0)):paint("#8d9098"):bumpy(0.006, 20)
-local straps = gg.box({-0.3, -0.71, 0.36}, {0.46, 0.02, 0.05}, 0.008):repeated({0, 0, 0.42}, 2):paint("#33353c"):surface{ metal = 1, rough = 0.5 }
-local knob = gg.sphere({-0.12, -0.725, 0.58}, 0.028):paint("#d9a441"):surface{ metal = 1, rough = 0.3 }
-local pane = gg.box({0.42, -0.645, 0.86}, {0.4, 0.05, 0.42}, 0.01):paint("#ffcf70"):surface{ glow = 1.6, glow_color = "#ffb648" }
-local frame = (gg.box({0.42, -0.67, 0.86}, {0.5, 0.09, 0.52}, 0.012) - gg.box({0.42, -0.67, 0.86}, {0.38, 0.3, 0.4}, 0.01)
-    + gg.box({0.42, -0.67, 0.86}, {0.035, 0.06, 0.44}, 0.005) + gg.box({0.42, -0.67, 0.86}, {0.44, 0.06, 0.035}, 0.005)):paint("#5d3b20")
-local chimney = gg.box({0.5, 0.25, 2.1}, {0.32, 0.32, 0.8}, 0.02):carved(bricks, 0.02):paint("#8c7f78"):varied(bricks, 0.25):lined(bricks, "#55504e")
-    + gg.box({0.5, 0.25, 2.5}, {0.4, 0.4, 0.09}, 0.02):paint("#6d6a70")
--- The bricks' gaps are 2 cm, so these are meshed finer than a game's usual.
-return { walls:step(0.012), footing, gable:step(0.012), under, roof, ridge, door, arch, straps, knob, pane, frame, chimney }
+-- The door, round at its top, in a stone frame, up one step.
+local dx = -0.72
+local arch = function(w, tall, by) return gg.slab({ dx, 0, 0 }, K.outline(0, 0.3 + tall / 2, w, tall, { w * 0.42, 0, 0, w * 0.42 }, 4), by) end
+add(ramp(arch(1.3, 1.62, 0.2):moved({ 0, front - 0.02, 0 }), "stone", -0.2, 1.7))
+add(ramp(arch(1.0, 1.47, 0.12):moved({ 0, front - 0.1, 0 }), "wood"))
+for i = -1, 1 do add(box({ dx + i * 0.25, front - 0.163, 0.98 }, { 0.022, 0.012, 1.2 - 0.12 * math.abs(i) }):paint("#7a4630")) end
+add(ramp(box({ dx, front - 0.175, 0.66 }, { 0.86, 0.03, 0.1 }) + box({ dx, front - 0.175, 1.3 }, { 0.86, 0.03, 0.1 }), "slate"))
+add(ramp(gg.box({ dx + 0.34, front - 0.21, 0.98 }, { 0.11, 0.1, 0.11 }, 0.03, { facets = 2 }), "gold"))
+add(ramp(K.block({ dx, front - 0.42, 0.1 }, { 1.4, 0.62, 0.24 }, 0.04), "stone"))
+-- The window: a lit pane in a wide frame, a cross, two shutters, and a box of flowers.
+local wx, wz = 0.88, 1.32
+add(box({ wx, front, wz }, { 0.74, 0.06, 0.78 }):paint("#ffe08a"):surface{ glow = 0.7, glow_color = "#ffc45a" })
+add(ramp(box({ wx, front - 0.05, wz + 0.42 }, { 0.98, 0.16, 0.12 }) + box({ wx, front - 0.05, wz - 0.42 }, { 0.98, 0.16, 0.12 }) + box({ wx - 0.4, front - 0.05, wz }, { 0.1, 0.14, 0.8 }) + box({ wx + 0.4, front - 0.05, wz }, { 0.1, 0.14, 0.8 })
+    + box({ wx, front - 0.04, wz }, { 0.07, 0.08, 0.8 }) + box({ wx, front - 0.04, wz }, { 0.8, 0.08, 0.07 }), "wood"))
+add(ramp(K.block({ wx - 0.62, front - 0.05, wz }, { 0.3, 0.09, 0.86 }, 0.02) + K.block({ wx + 0.62, front - 0.05, wz }, { 0.3, 0.09, 0.86 }, 0.02), "blue"))
+add(ramp(K.block({ wx, front - 0.2, wz - 0.56 }, { 1.0, 0.28, 0.2 }, 0.03), "bark"))
+for i = -2, 2 do
+    add(L.clump({ wx + i * 0.2, front - 0.2, wz - 0.5 }, 0.26, 0.2, "green", i * 20))
+    add(ramp(gg.box({ wx + i * 0.2, front - 0.25, wz - 0.28 + 0.03 * (i % 2) }, { 0.13, 0.13, 0.12 }, 0.04, { facets = 2 }), if i % 2 == 0 then "red" else "gold"))
+end
+-- A round window under the ridge, a lamp by the door, a chimney.
+add(gg.cylinder({ 0.0, front - 0.1, 2.72 }, { 0, front - 0.14, 2.72 }, 0.2, 0.2, 0, { sides = 10 }):paint("#ffe08a"):surface{ glow = 0.7, glow_color = "#ffc45a" })
+add(ramp(gg.cylinder({ 0, front, 2.72 }, { 0, front - 0.12, 2.72 }, 0.3, 0.3, 0, { sides = 10 }), "wood"))
+add(ramp(box({ -1.52, front - 0.2, 1.86 }, { 0.07, 0.34, 0.07 }), "slate"))
+add(ramp(K.block({ -1.52, front - 0.36, 1.66 }, { 0.19, 0.19, 0.26 }, 0.03), "gold"):surface{ glow = 0.9, glow_color = "#ffc45a" })
+add(ramp(K.block({ -1.52, front - 0.36, 1.82 }, { 0.26, 0.26, 0.07 }, 0.02), "slate"))
+add(ramp(K.block({ 1.0, 0.55, 3.35 }, { 0.62, 0.62, 1.6 }, 0.05), "stone"))
+add(ramp(K.block({ 1.0, 0.55, 4.15 }, { 0.78, 0.78, 0.2 }, 0.05), "steel"))
+add(ramp(gg.cylinder({ 1.0, 0.55, 4.2 }, { 1.0, 0.55, 4.45 }, 0.19, 0.16, 0, { sides = 8 }), "copper"))
+return parts

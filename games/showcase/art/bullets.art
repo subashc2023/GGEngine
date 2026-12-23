@@ -1,0 +1,21 @@
+// The bullets scene: its two flyers, their bullets and blasts, the night they fight over, and the
+// cabinet round it.
+(
+    draw: [
+        (file: "bullets/ship.px", sheet: "textures/bullets/ship"),
+        (file: "bullets/flame.px", sheet: "textures/bullets/flame"),
+        (file: "bullets/boss.px", sheet: "textures/bullets/boss"),
+        (file: "bullets/shot_ring.px", sheet: "textures/bullets/shot_ring"),
+        (file: "bullets/shot_spiral.px", sheet: "textures/bullets/shot_spiral"),
+        (file: "bullets/shot_petal.px", sheet: "textures/bullets/shot_petal"),
+        (file: "bullets/shot_dart.px", sheet: "textures/bullets/shot_dart"),
+        (file: "bullets/shot_bolt.px", sheet: "textures/bullets/shot_bolt"),
+        (file: "bullets/spark.px", sheet: "textures/bullets/spark"),
+        (file: "bullets/blast.px", sheet: "textures/bullets/blast"),
+        (file: "bullets/sea.px", sheet: "textures/bullets/sea"),
+        (file: "bullets/clouds.px", sheet: "textures/bullets/clouds"),
+        (file: "bullets/bezel.px", sheet: "textures/bullets/bezel"),
+        (file: "bullets/panel.px", sheet: "textures/bullets/panel"),
+        (file: "bullets/logo.px", sheet: "textures/bullets/logo"),
+    ],
+)

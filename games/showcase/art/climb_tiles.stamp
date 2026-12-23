@@ -1,17 +1,16 @@
 {
   "inputs": {
-    "art/climb/back.model": "29118bac0bfd00165e17c66d017b52187c4c1795e260b54a6659fb0d7a65a1a8",
-    "art/climb/kit.luau": "3b48bfe863ed7afaff167d755830684159cc6f0786759243719a198e905568a8",
-    "art/climb/stone.model": "c25c54f8f0a03eb399cd4a55415fe42f3d37dca818fd3f0a9a298cd4079decf0",
-    "art/climb_tiles.art": "4a242f91f819d35e0dbf15fba25809b04cd248ab4c575c05f1c9d5a90541d782",
-    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
-    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98",
-    "looks/level.ron": "7c2422ae75ffd5997fd463ac661c0d63f3912c6596c76902a6281c72ead263d2"
+    "art/climb/back.model": "7b80632db5540b202cca4929871a177136fbdcdb55643404857cf7ff20923e11",
+    "art/climb/kit.luau": "ca27969d2de3e084015bebcd7dd2b19124172ce2246d82e8305abbdded268cca",
+    "art/climb/stone.model": "2194498ac48bae1130844c85ec6ba5ddc5bced3569a16701fcf56c72abe34e26",
+    "art/climb_tiles.art": "a265785d48709470d1e7c417bf63ed42106f17b0d90d28fc57e8f937100d152e",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
   },
   "outputs": {
-    "textures/climb_tiles_baked.normal.png": "537d6b4d684a44c32d363e453abf54b5586b294628e1c6144ff26c814dc4dae4",
-    "textures/climb_tiles_baked.png": "f2b93142c3e4c5e0201a921ee14dd39011d5c588c82bf7a4732a88ce046706bd",
-    "textures/climb_tiles_baked.sheet": "573ad816c49593c065f2c7f793a11332e9b08c8a22ca03ab7db0b78509423fff",
-    "textures/climb_tiles_baked.surface.png": "839445dfb8b822d96b6840f04743cf754affc29311ed1ef7d9fd9443b7d97096"
+    "textures/climb_tiles_baked.normal.png": "4e97e911bc935149091d2512f1ef3c9c5a41a83856676c630abbda6bf0a86b88",
+    "textures/climb_tiles_baked.png": "6aaea93e803c2bfabcfb82a3d0311c4d25e4bdd06a8b591ae65d1d490a2f39da",
+    "textures/climb_tiles_baked.sheet": "bc82d3c648812f34987ee275c242eaa95a476aa93df8d7829b3b28c568915ed8",
+    "textures/climb_tiles_baked.surface.png": "00065757253b9f55482288c80e30bfa6e138239c3a1ff51e07c0c268fedd582d"
   }
 }

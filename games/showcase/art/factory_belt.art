@@ -1,15 +1,15 @@
-// A metre of the factory scene's conveyor, seen straight down. It has no gutter, as a belt repeats it.
+// The factory scene's conveyor, a piece a row, 16 frames each, seen from above as the toy look sees.
 (
     bake: Some((
         models: [
-            "factory/belt.model",
+            "factory/belts.model",
         ],
         sheet: "textures/factory_belt_baked",
-        look: "ortho",
+        look: "toy_ground",
         frame: Tile(1.0),
         directions: Some(1),
-        gutter: 0,
-        columns: 1,
+        gutter: 2,
+        columns: 16,
         shadow: false,
     )),
 )

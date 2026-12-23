@@ -1,0 +1,16 @@
+-- A 3 m platform: a gold tray with a skirt cut under, a dark floor in two tones, and a few pebbles by its corners.
+local K = gg.toys
+local wide, tall = 3, 0.5
+local plan = gg.slab({ 0, 0, tall / 2 }, K.outline(0, 0, wide, wide, 0.2, 3), tall, { axis = "z" })
+-- The foot draws in by 0.12 up to 0.2 high, so that it throws a dark band and seems to float.
+local h = wide / 2
+local under = gg.slab({ 0, 0, 0 }, { { -h + 0.12, 0 }, { -h, 0.2 }, { -h, 1 }, { h, 1 }, { h, 0.2 }, { h - 0.12, 0 } }, 4)
+local tray = K.ramp(plan:meet(under):meet(under:turned("z", 90)), "gold")
+local floor = K.box({ 0, 0, tall - 0.146 }, { wide - 0.4, wide - 0.4, 0.3 }):paint(K.flat.ink)
+local inner = K.box({ 0, 0, tall - 0.142 }, { wide - 0.8, wide - 0.8, 0.3 }):paint("#44444d")
+local pebbles = {}
+for _, p in { { -0.72, -0.87, 0.167 }, { -0.5, -0.61, 0.083 }, { -0.83, -0.44, 0.167 }, { 0.88, 0.81, 0.083 } } do
+    local stone = K.facets(8, { p[1], p[2], tall - 0.01 }, p[3], p[3] * 0.93, 0.06, p[1] * 40)
+    table.insert(pebbles, K.ramp(stone, "ink", tall, tall + 0.05))
+end
+return { step = 0.045, parts = { tray, floor, inner, gg.apart(pebbles):step(0.025) } }

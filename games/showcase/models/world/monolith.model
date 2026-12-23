@@ -1,22 +1,30 @@
--- Basalt columns, broken off at different heights. 1.2 m tall.
-local function column(x: number, y: number, tall: number, wide: number, turn: number)
-    local outline = {}
-    for at = 0, 5 do
-        local way = math.rad(at * 60 + turn)
-        table.insert(outline, {math.cos(way) * wide, math.sin(way) * wide})
-    end
-    return gg.slab({0, 0, tall / 2 - 0.03}, outline, tall + 0.06, { axis = "z", bevel = 0.01 }):turned("y", x * 14):turned("x", -y * 14):moved{x, y, 0}
-end
-math.randomseed(12)
+-- The neck of an old volcano: basalt columns packed side by side, broken off at different heights. 1.2 m tall.
+local strata = require("./strata")
+local roll = strata.chance(12)
+local wide = 0.072
 local columns = {}
-for ring, many in { 1, 6, 12 } do
-    for at = 1, many do
-        local out, turn = (ring - 1) * 0.165, at / many * math.pi * 2 + ring * 0.5
-        local tall = ({ 1.14, 0.86, 0.42 })[ring] * (0.72 + math.random() * 0.32)
-        table.insert(columns, column(math.cos(turn) * out, math.sin(turn) * out, tall, 0.1, ring * 8 + math.random() * 10))
+for column = -4, 4 do
+    for row = -4, 4 do
+        local x, y = (column + row / 2) * wide * 1.76, row * wide * 1.52
+        local out = math.sqrt(x * x + y * y)
+        if out < 0.43 then
+            local tall = 1.18 * (1 - (out / 0.5) ^ 1.7) * roll(0.86, 1.06) + 0.06 + roll(0, 0.07)
+            table.insert(columns, gg.cylinder({ x, y, -0.05 }, { x * 0.8, y * 0.8, tall }, wide * 1.03, wide * 0.95, 0, { sides = 6, turn = 30 }))
+        end
     end
 end
-local joints, veins = gg.bands(0.11, 0.008, "z", 4), gg.cells(0.24, 0.004, 9)
-local rock = gg.join(columns):bumpy(0.008, 14):carved(joints, 0.006):paint("#3f4048"):mottled(0.24, 8):varied(gg.cells(0.17, 0.001, 2), 0.3):lined(joints, "#23242a"):lined(veins, "#7d7a78")
-    :fade(0.22, 0, "#a37a48"):facing({0, 0, 1}, "#8d7f6c", 0.6, 1):surface{ rough = 0.6 }:cut(gg.box({0, 0, -1}, {4, 4, 2}))
-return { parts = { rock }, step = 0.009 }
+local rubble = {}
+for at = 1, 60 do
+    local turn, out, size = roll(0, 2 * math.pi), roll(0.4, 0.66), 0.03 + 0.07 * roll(0, 1) ^ 2
+    table.insert(rubble, strata.block(at % 7):turned("x", roll(-40, 40)):turned("z", roll(0, 360)):scaled(size):moved{ math.cos(turn) * out, math.sin(turn) * out, size * 0.2 })
+end
+local joints, own = gg.bands(0.19, 0.005, "z", 4), gg.cells(0.13, 0.001, 2)
+local function basalt(shape)
+    return shape:paint("#55504f"):varied(own, 0.3):mottled(0.26, 9, { octaves = 4 }):patched("#7d6a5c", 0.3, 5, 0.7, { seed = 4, octaves = 3 })
+        :facing({ 0, 0, 1 }, "#a08568", 0.5, 1):surface{ rough = 0.75 }
+end
+local foot = gg.ellipsoid({ 0, 0, -0.04 }, { 0.68, 0.66, 0.14 }):bumpy(0.03, 6, { octaves = 3 }):paint("#8f7156"):mottled(0.25, 30, { octaves = 3 }):fade(0.07, 0.01, strata.colors.sand)
+return {
+    parts = { basalt(gg.join(columns):bumpy(0.007, 16, { octaves = 3 })):lined(joints, "#4a4441"):fade(0.2, 0, "#8a6c52"), basalt(gg.join(rubble)) + foot:above(-0.05) },
+    step = 0.0075,
+}

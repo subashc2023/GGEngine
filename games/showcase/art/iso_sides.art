@@ -1,0 +1,14 @@
+// The isometric island's sides.
+(
+    bake: Some((
+        models: ["iso/bank.model"],
+        sheet: "textures/iso/sides",
+        look: "iso_side",
+        directions: Some(1),
+        still: true,
+        front: Some(-90.0),
+        gutter: 2,
+        columns: 3,
+        shadow: false,
+    )),
+)

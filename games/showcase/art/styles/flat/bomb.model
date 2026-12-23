@@ -1,0 +1,15 @@
+-- A bomb: a grey ball, a cap on top, and a burning fuse.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+local ball = flat.disc(-4, 23, 23):above(0)
+local cap = flat.rect(-13, 41, 18, 11, 3)
+local fuse = flat.outline({
+    { -7, 50 }, { -7, 58, curve = true }, { 2, 65, curve = true }, { 15, 61 },
+    { 14, 56 }, { 3, 59, curve = true }, { -1, 55, curve = true }, { -1, 50 },
+})
+art:plain(fuse, "earth_band")
+art:raised(ball, "#7f8d90")
+parts.speckled(art, ball, "#7f8d90", { { 6, 25, 2 }, { 9, 18, 1.5 }, { 2, 15, 2 }, { 12, 26, 1 } })
+art:shaded(ball, cap, "#7f8d90", 3):raised(cap, "metal")
+art:plain(flat.outline({ { 15, 68 }, { 18, 62 }, { 25, 59 }, { 18, 56 }, { 15, 49 }, { 12, 56 }, { 6, 59 }, { 12, 62 } }), "red")
+return art:plain(flat.disc(15, 59, 4), "gold")

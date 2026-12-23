@@ -1,0 +1,51 @@
+// What the horde's foes leave: a puff of smoke that clears to a gem, 18 by 18 with a clear pixel all round.
+//
+// Blue is the gems' and the hero's magic's alone.
+(
+    pixels_per_metre: 16,
+    size: (18, 18),
+    pivot: (9, 17),
+    uses: ["gg:tiny"],
+    accents: "Wu",
+    outline: (key: 'k', wide: 2),
+    parts: {
+        "smoke": "
+            . . . W W W W . . .
+            . W W W W W W W W .
+            W W W W W W W W W W
+            W W W W W W W W W W
+            l W W W W W W W W l
+            l l W W W W W W l l
+            . l l l W W l l l .
+            . . . l l l l . . .
+        ",
+        "wisp": "
+            . W W .
+            W W W W
+            l W W l
+            . l l .
+        ",
+        "gem": "
+            . U U U U .
+            U W W U U u
+            U W U U u u
+            U U U u u u
+            . U U u u .
+            . . u u . .
+        ",
+    },
+    frames: {
+        "smoke_0": [(part: "smoke", at: (4, 5))],
+        "smoke_1": [
+            (part: "wisp", at: (3, 4)), (part: "wisp", at: (11, 6)), (part: "wisp", at: (6, 11)),
+        ],
+        "smoke_2": [
+            (fill: 'l', at: (3, 3), size: (2, 2)), (fill: 'l', at: (13, 5), size: (2, 2)),
+            (fill: 'l', at: (5, 13), size: (2, 2)), (part: "gem", at: (6, 6)),
+        ],
+        "gem": [(part: "gem", at: (6, 6))],
+    },
+    clips: {
+        "drop": (rate: 20, loops: false, frames: ["smoke_0", "smoke_1", "smoke_2", "gem"]),
+    },
+)

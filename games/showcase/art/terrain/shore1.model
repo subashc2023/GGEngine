@@ -1,0 +1,2 @@
+-- Shallow water's frame 1 of 3.
+return require("./shore")(0.5)

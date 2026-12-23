@@ -1,0 +1,2 @@
+// The stream's ripples in the diorama.
+(draw: [(file: "diorama/ripples.px", sheet: "textures/diorama/ripples")])

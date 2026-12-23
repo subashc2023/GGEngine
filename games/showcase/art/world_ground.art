@@ -1,12 +1,11 @@
-// The world scene's desert floor, for `models/world/ground.gltf`: colors, normals and surface that
-// repeat.
+// The world scene's sand, for `models/world/ground.gltf`: colors, normals and surface that repeat.
 (
     bake: Some((
         models: [
             "world/ground.model",
         ],
         sheet: "models/world/ground",
-        look: "ground",
+        look: "real",
         frame: Tile(1.0),
         directions: Some(1),
         gutter: 0,

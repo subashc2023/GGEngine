@@ -1,0 +1,23 @@
+(
+    look: None,
+    models: [
+        "stall",
+        "well",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (84, 38),
+    cell: (40, 36),
+    gutter: 1,
+    columns: 2,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 16.0,
+    y_scale: 1.0,
+    span: 2.5,
+    pivot: (0.0, -0.5),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+)

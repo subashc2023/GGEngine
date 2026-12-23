@@ -1,0 +1,5 @@
+-- The guard: tall, in mail and a kettle hat, a navy surcoat and a spear.
+local p = gg.people.drawn({ height = 1.62, heads = 2.9, build = 0.95, skin = "brown", carry = "up", marks = 0.45 })
+p:hair("crop", "raven"):hat("kettle", "iron"):trousers("coal"):boots("iron", 0.26)
+p:coat("navy", { hem = 0.3, sleeves = "long" }):hands("iron"):belt("belt", "brass"):hold("r", "spear")
+return p:model()

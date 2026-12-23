@@ -1,0 +1,20 @@
+-- A desert bush in the dry season: grey stems from one root, twigs, and few leaves left. 0.9 m tall.
+local strata = require("./strata")
+local roll = strata.chance(14)
+local stems = {}
+for at = 1, 13 do
+    local way, lean, long = at * 2.4 + roll(-0.4, 0.4), roll(0.25, 0.95), roll(0.6, 0.95)
+    local x, y = math.cos(way) * lean, math.sin(way) * lean
+    local bend = roll(-0.12, 0.12)
+    table.insert(stems, gg.tube{ { 0, 0, -0.04, 0.02 }, { x * 0.25 + bend, y * 0.25 - bend, long * 0.35, 0.014 }, { x * 0.62, y * 0.62, long * 0.72, 0.009 }, { x * 0.9 - bend, y * 0.9, long, 0.005 } })
+end
+local wood = gg.join(stems):paint("#7d6a58"):mottled(0.3, 20, { octaves = 2 }):fade(0.12, 0, "#5a4a3d"):surface{ rough = 0.9 }
+local high = wood:above(0.2)
+return {
+    parts = {
+        wood,
+        high:paint("#97836c"):blades{ count = 300, height = 0.2, width = 0.006, lean = 0.9, tip = "#b7a486", seed = 3 },
+        high:paint("#80825a"):leaves{ count = 800, size = 0.032, droop = 0.2, vary = 0.35, seed = 5 },
+    },
+    step = 0.011,
+}

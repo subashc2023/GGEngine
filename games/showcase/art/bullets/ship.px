@@ -1,0 +1,58 @@
+// The player's ship, nose up, and its engines' flame. The wings fold toward the side it banks to.
+(
+    pixels_per_metre: 16,
+    size: (24, 24),
+    pivot: (12, 12),
+    uses: ["night.px"],
+    accents: "WrUlA",
+    outline: (key: 'K', wide: 2),
+    parts: {
+        // The left half, mirrored for the right.
+        "half": "
+            . . . . . . . . . l
+            . . . . . . . . . l
+            . . . . . . . . l l
+            . . . . . . . . l l
+            . l l . . . . s l U
+            . l l . . . . s l U
+            . s s . . . . s l U
+            . s s . . U U s s u
+            . r r . U U U s s u
+            U r r U U U U i s l
+            U r r U U U U i s l
+            U r r U U U U i s l
+            U r r U U u u i s s
+            u r r u u u . i s s
+            u i i u . . . i i s
+            . i i . . . . r i i
+            . . . . . . r r i i
+            . . . . . . r . K i
+        ",
+        // Banked left: the near wing folds under, the far one shows its width.
+        "bank": "
+            . . . . . . l . . . . . . .
+            . . . . . . l l . . . . . .
+            . . . . . l l l . . . . . .
+            . . . . . l l l . . . . . .
+            . . . . s l U l . . l l . .
+            . l . . s U U l . . l l . .
+            . l . . s U U l . . s s . .
+            . s . u s u u s U . s s . .
+            . r u u s u u s U U r r . .
+            . r u u i l l s U U r r U .
+            u r u u i l l s U U r r U .
+            u r u u i l l s U U r r U .
+            u r u u i s s s U U r r U .
+            . r u . i s s s u u r r u .
+            . i . . i i s s . . i i u .
+            . . . . r i i i r . i i . .
+            . . . . r i i i r r . . . .
+            . . . . . K i . . r . . . .
+        ",
+    },
+    frames: {
+        "level": [(part: "half", at: (2, 3), pair: true)],
+        "left": [(part: "bank", at: (5, 3))],
+        "right": [(frame: "left", flip: Across)],
+    },
+)

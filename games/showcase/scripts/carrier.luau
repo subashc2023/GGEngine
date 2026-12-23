@@ -12,8 +12,9 @@ local Carrier = gg.declare("Carrier", {
 }, { on = "Worker" })
 
 -- Where the look stands on the colonist's hat, and its size.
-local OVER = vector.create(0, 1.32, 0.2)
-local SMALL = vector.create(0.75, 0.75, 1)
+-- (A cell of `textures/building_piles_baked` is 1.125 tiles by 1.36.)
+local OVER = vector.create(0, 1.58, 0.2)
+local SMALL = vector.create(0.84, 1.02, 1)
 
 function Carrier.tick(entity)
     local kind = entity[Worker.load_kind]

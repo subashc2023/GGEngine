@@ -1,0 +1,2 @@
+-- Snow over rock, the 16 pieces that join.
+return gg.flat.ground(gg.flat.parts.snow)

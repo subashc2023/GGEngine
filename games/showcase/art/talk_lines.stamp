@@ -1,0 +1,20 @@
+{
+  "inputs": {
+    "art/talk/bunting.model": "3f61874530f71a4fe4be4fcd9b3479c1f3672d0b49bb51f10a50d0e6e3d535f4",
+    "art/talk/lanterns.model": "594c97d7109cfef7164173c1928adfbf44a9590853767e88a330e25757e4836c",
+    "art/talk/props.luau": "ccfc649a1cbc62f19aeef3f95183b7600ab69e416fdfe8ecf7a9c3d209c96f8d",
+    "art/talk_lines.art": "0c50cc51b70b7e8bc2f6ba5df0520735ecca1b39781cc5a4c03df1549a504e25",
+    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
+    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+  },
+  "outputs": {
+    "textures/talk_lines_baked.glow.png": "3a9bd97fdeeb0f3198c58c562466e38e4563f26f6ace9df5f13d492439e17e40",
+    "textures/talk_lines_baked.normal.png": "a5ac3b4df05e6b279feaa8e45b0a9d05f7b19b11ed23ef0d0313fe41361ae7aa",
+    "textures/talk_lines_baked.png": "3e635d3cf1d0e306e11023d03b04bf402449ec2625553c527273cf1b3c49deec",
+    "textures/talk_lines_baked.sheet": "584ec742e88ee41f9341c503935041719fbed5337906644b91b7e06d5a6dd4cb",
+    "textures/talk_lines_baked.surface.png": "3fb44e3ab5ddea8cb53de06355971d84fdc09f51ecbd7b557fd5917ec76fa709"
+  }
+}

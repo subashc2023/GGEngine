@@ -1,6 +1,2 @@
--- A bed, a tile across and two back.
-local kit = require("../kit")
-local bed = kit.bed(0.88, 1.88, 0.28, function(over)
-    return kit.cloth(over, "#a9bfda"):spot(gg.box({0, 0.62, 0.3}, {2, 0.12, 1}), "#f0ece0", 0.006)
-end)
-return require("./turns")({ bed:moved{0, 0.5, 0} }, 1, 2)
+-- A made bed, 1 m by 2, in its four turns.
+return require("./turns")(require("../colony/wares").bed("red"), 1, 2, { 0, 0.5, 0 })

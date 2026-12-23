@@ -1,0 +1,12 @@
+-- A rock: an uneven grey lump, a smaller one before it.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+local rock = flat.outline({
+    { -31, 0 }, { -29, 11, round = 3 }, { -23, 17, round = 2 }, { -21, 29, round = 4 }, { -8, 38, round = 4 },
+    { 5, 34, round = 3 }, { 15, 30, round = 5 }, { 24, 15, round = 3 }, { 29, 0 },
+})
+local small = flat.outline({ { 6, 0 }, { 9, 10, round = 3 }, { 17, 17, round = 3 }, { 28, 13, round = 4 }, { 34, 0 } })
+art:raised(rock, "stone")
+parts.speckled(art, rock, "stone", { { -14, 26, 2 }, { -9, 20, 1.5 }, { -17, 19, 1.5 }, { -6, 28, 1 }, { -12, 13, 2 } }, true)
+art:shaded(rock, small, "stone"):raised(small, "metal")
+return parts.speckled(art, small, "metal", { { 20, 9, 1.5 }, { 24, 6, 1 } }, true)

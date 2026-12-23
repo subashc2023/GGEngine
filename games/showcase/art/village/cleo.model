@@ -1,14 +1,13 @@
--- Cleo, the village's baker: a long coral dress to the ankles, a cream apron, and auburn hair in a bun. 0.95 m tall.
-local kit = require("../kit")
-local b = gg.biped{ like = "chibi", height = 0.95, build = 1.1, walk = 1.1 }
-local dress = kit.cloth(b:cover({"trunk", "upper", "fore"}, 0.03) + b:skirt(0.1, 1.25), "#d9594f")
-local apron = kit.cloth(b:cover({"trunk", "hips", "thigh"}, 0.05):meet(gg.box({0, -0.3, 0.3}, {0.2, 0.5, 0.45}, 0.02)), "#f3e7cc")
-local shoes = kit.leather(b:cover({"foot"}, 0.02):below(0.06), "#4a2e22")
-local bun = kit.cloth(b:on("crown", gg.sphere({0, 0, 0.06}, 0.075)), "#a04e2a")
-return {
-    body = b,
-    parts = {
-        b.skin:paint("#f0c39c"):spot(b.mouth, "#a3523f", 0.004), b.eyes:paint("#ffffff"), b.pupils:paint("#3a2417"),
-        (b.brows + b.hair):paint("#8a3e22"):mottled(0.12, 12), dress, apron, shoes, bun,
-    },
-}
+-- Cleo, the village's herb woman, over 70, 1.25 m and stooped: a silver bun, round glasses, a plum gown, a sky shawl and
+-- a basket of what she picked.
+local M = require("./cast")
+local P = M.P
+local p = P.person{ height = 1.25, heads = 2.15, build = 1.05, hunch = 18, bounce = 0.6, skin = "rosy", brow = "silver", stern = -1, walk = 1.2 }
+M.doffed(p, function() p:glasses("brass") end)
+p:hair("bun", "silver"):boots("cocoa", 0.1)
+p:coat("plum", { hem = 0.06, flare = 1.3, cuffs = "cream", collar = "cream" }):hands()
+p:apron("cream", { low = true, hem = 0.14, ties = "cream" }):shawl("sky", "white")
+P.side = "l"
+p:put("hand.l", gg.apart(P.things.basket("tan", "leaf")), { without = { "sleep", "eat", "tend", "sit" } })
+M.quilt(p, "plum", "pink")
+return M.model(p, { "idle", "walk", "tend", "sit", "eat", "sleep" })

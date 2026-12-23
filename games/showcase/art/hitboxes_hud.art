@@ -1,0 +1,12 @@
+// The bout's plates: a health bar's frame, the medal between them, and the shade under a fighter.
+(
+    bake: Some((
+        models: ["hitboxes/hud.model"],
+        sheet: "textures/hitboxes/hud",
+        look: "arcade",
+        front: Some(-90.0),
+        columns: 1,
+        still: true,
+        shadow: false,
+    )),
+)

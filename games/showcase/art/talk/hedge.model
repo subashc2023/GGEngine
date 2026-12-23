@@ -1,0 +1,4 @@
+-- A clipped hedge, 2 m, which meets another at each end.
+local M = require("./props")
+local K = M.K
+return M.flat(M.ramp(K.soft({ 0, 0, 0.34 }, { 2.0, 0.62, 0.7 }, 0.13), "green"), M.crown({ { -0.62, -0.03, 0.66, 0.22, 10, "leaf" }, { 0.1, 0.04, 0.68, 0.25, 30, "leaf" }, { 0.7, -0.02, 0.65, 0.21, 0, "leaf" } }))

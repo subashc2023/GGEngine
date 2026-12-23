@@ -1,0 +1,7 @@
+-- A wooden box with a yellow face and a warning triangle on it.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+parts.crate(art, "gold")
+local sign = flat.outline({ { 0, 56, round = 4 }, { 24, 14, round = 3 }, { -24, 14, round = 3 } })
+art:raised(sign, "red")
+return art:plain(flat.bar(0, 29, 0, 42, 6, true) + flat.disc(0, 20.5, 3.5), "cream")

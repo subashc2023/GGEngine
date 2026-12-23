@@ -1,0 +1,55 @@
+-- A three-storey town house on a metre tile: green walls, a steep red gable to the front and a chimney.
+local K = gg.toys
+local storey, half, deep, front = 0.4, 0.34, 0.33, -0.33
+
+local function floor(n)
+    local z = 0.05 + (n - 1) * storey
+    return K.ramp(gg.box({ 0, 0, z + storey / 2 }, { 2 * half, 2 * deep, storey }), "green")
+end
+-- A pale frame, its top corners cut, round a dark hole, with a sill under a window.
+local function opening(x, foot, tall, wide, sill)
+    local frame = gg.slab({ 0, front - 0.0125, 0 }, K.outline(x, foot + tall / 2, wide, tall, { 0.04, 0, 0, 0.04 }), 0.05)
+        - gg.box({ x, front, foot + (tall - 0.05) / 2 - 0.02 }, { wide - 0.09, 0.2, tall - 0.01 })
+    local parts = {
+        K.ramp(frame, "steel", foot, foot + tall),
+        gg.box({ x, front, foot + tall / 2 - 0.02 }, { wide - 0.08, 0.012, tall - 0.06 }):paint(K.flat.ink),
+    }
+    if sill then
+        table.insert(parts, K.ramp(gg.box({ x, front - 0.025, foot + 0.02 }, { wide + 0.03, 0.08, 0.05 }), "steel"))
+    end
+    return gg.apart(parts)
+end
+
+local door = gg.apart({
+    K.ramp(gg.slab({ 0, front - 0.012, 0 }, K.outline(-0.15, 0.2, 0.2, 0.3, { 0.08, 0, 0, 0.08 }, 2), 0.04), "copper"),
+    K.ramp(K.block({ -0.15, front - 0.06, 0.385 }, { 0.28, 0.14, 0.06 }, 0.025), "red"),
+    K.ramp(K.block({ -0.15, front - 0.06, 0.07 }, { 0.26, 0.12, 0.05 }, 0.015), "steel"),
+})
+
+-- The roof is a gable: walls close its front, and two fat slopes overhang them.
+local gable = gg.slab({ 0, 0, 0 }, { { -half, 1.25 }, { 0, 1.62 }, { half, 1.25 } }, 2 * deep)
+local slopes = gg.slab({ 0, 0, 0 }, {
+    { -0.44, 1.23 }, { -0.44, 1.31 }, { -0.05, 1.73 }, { 0.05, 1.73 }, { 0.44, 1.31 }, { 0.44, 1.23 }, { 0.36, 1.2 },
+    { 0, 1.59 }, { -0.36, 1.2 },
+}, 0.78)
+local attic = gg.apart({
+    K.ramp(K.disc(8, { 0, front - 0.012, 1.39 }, 0.095, 0.04, "y", 22.5), "steel"),
+    K.disc(8, { 0, front - 0.034, 1.39 }, 0.055, 0.015, "y", 22.5):paint(K.flat.ink),
+})
+local chimney = gg.apart({
+    K.ramp(gg.box({ 0.22, 0.14, 1.56 }, { 0.15, 0.15, 0.4 }), "copper"),
+    K.ramp(K.block({ 0.22, 0.14, 1.78 }, { 0.2, 0.2, 0.07 }, 0.025), "steel"),
+})
+local pipe = K.ramp(gg.box({ half + 0.02, -0.22, 0.65 }, { 0.055, 0.055, 1.16 }), "steel")
+
+return {
+    step = 0.014,
+    parts = {
+        K.ramp(gg.box({ 0, 0, 0.025 }, { 1, 1, 0.05 }), "stone"):step(0.1),
+        floor(1):step(0.05), floor(2):step(0.05), floor(3):step(0.05),
+        door, opening(0.16, 0.12, 0.25, 0.22, true),
+        opening(-0.16, 0.5, 0.26, 0.21, true), opening(0.16, 0.5, 0.26, 0.21, true),
+        opening(-0.16, 0.9, 0.26, 0.21, true), opening(0.16, 0.9, 0.26, 0.21, true),
+        K.ramp(gable, "green", 1.25, 1.62), K.ramp(slopes, "red"), attic, chimney, pipe,
+    },
+}

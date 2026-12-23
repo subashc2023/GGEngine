@@ -1,34 +1,53 @@
--- An electric generator from above: a dark base with yellow corner blocks, copper windings on each side,
--- a glowing core with a steel shaft across it, and two flywheels at the top.
-local kit = require("../kit")
+-- A generator, 2.3 m long: a blue engine with a flywheel as tall as itself spinning at its front, two pistons that
+-- take turns and a spark on its side.
+local P = require("./parts")
+local K = P.K
 
-local COPPER = "#d8813f"
+local WHEEL = { -0.5, -0.64, 0.74 } -- the flywheel's middle
 
--- The base, with a yellow block at each corner.
-local base = kit.iron(gg.box({0, 0, 0.03}, {1.6, 1.1, 0.06}, 0.03), "#2a2d33")
-local block = gg.box({0.7, 0.5, 0.1}, {0.2, 0.2, 0.1}, 0.02):mirrored():mirrored("y")
-local corners = block:paint("#e8b81f"):mottled(0.05, 8):surface{ rough = 0.5 }
+local skid = K.block({ 0, 0, 0.1 }, { 2.2, 1.36, 0.2 }, 0.05)
+local ends = K.block({ 1.02, 0, 0.14 }, { 0.2, 1.42, 0.24 }, 0.04):mirrored()
+local block = K.block({ 0.12, 0.08, 0.72 }, { 1.72, 1.04, 1.06 }, 0.1)
+local belt = K.block({ 0.12, 0.08, 0.36 }, { 1.8, 1.12, 0.12 }, 0.03)
 
--- Copper windings, coils lying along x, five on each side, stacked in y.
-local coils = {}
-for _, y in ipairs({ -0.32, -0.16, 0, 0.16, 0.32 }) do
-    table.insert(coils, gg.capsule({-0.78, y, 0.12}, {-0.34, y, 0.12}, 0.065))
-    table.insert(coils, gg.capsule({0.34, y, 0.12}, {0.78, y, 0.12}, 0.065))
+-- The flywheel: a pale rim, four gold spokes over a dark well. A quarter turn brings it back to itself, so its
+-- paint has no ramp to give the turn away.
+local x, y, z = table.unpack(WHEEL)
+local rim = gg.cylinder({ x, y - 0.1, z }, { x, y + 0.1, z }, 0.66, nil, 0, { sides = 16 }) - gg.cylinder({ x, y - 0.3, z }, { x, y + 0.3, z }, 0.52, nil, 0, { sides = 16 })
+local spokes = K.block({ x, y, z }, { 0.12, 0.1, 1.12 }, 0.025):turned("y", 45, WHEEL) + K.block({ x, y, z }, { 0.12, 0.1, 1.12 }, 0.025):turned("y", -45, WHEEL)
+local hub = K.disc(8, { x, y - 0.03, z }, 0.17, 0.2, "y")
+local dark = K.disc(16, { x, y + 0.13, z }, 0.58, 0.04, "y")
+local axle = K.disc(8, { x, y + 0.2, z }, 0.12, 0.4, "y")
+
+-- The two pistons on top, on dark sleeves, then the exhaust.
+local function piston(at, bone)
+    local sleeve = K.disc(8, { at, 0.14, 1.28 }, 0.25, 0.14, "z")
+    local rod = K.disc(8, { at, 0.14, 1.42 }, 0.13, 0.4, "z")
+    local head = K.disc(8, { at, 0.14, 1.62 }, 0.23, 0.2, "z")
+    return K.ramp(sleeve, "slate"):bone("body"), K.ramp(rod, "steel", 1.2, 1.7):bone(bone), K.ramp(head, "gold"):bone(bone)
 end
-local windings = gg.join(coils):paint(COPPER):mottled(0.08, 10):surface{ rough = 0.4, metal = 0.5 }
+local s1, r1, h1 = piston(-0.36, "left")
+local s2, r2, h2 = piston(0.2, "right")
+local pipe = gg.tube({ { 0.72, 0.26, 1.2, 0.1 }, { 0.72, 0.26, 1.62, 0.1 }, { 0.78, 0.26, 1.78, 0.1 }, { 0.98, 0.26, 1.84, 0.1 } })
 
--- The core, glowing cyan, with the shaft across it from its top edge to its bottom edge.
-local core = gg.box({0, 0, 0.09}, {0.56, 0.8, 0.12}, 0.03):paint("#aef4ff")
-local shaft = kit.iron(gg.cylinder({0, -0.55, 0.19}, {0, 0.55, 0.19}, 0.04), "#c9d0da")
-local bearings = kit.iron(gg.box({0, 0.5, 0.1}, {0.2, 0.12, 0.12}, 0.02) + gg.box({0, -0.5, 0.1}, {0.2, 0.12, 0.12}, 0.02), "#4a4f58")
+local plate = gg.slab({ 0, -0.46, 0 }, K.outline(0.56, 0.8, 0.6, 0.62, 0.1, 1), 0.06)
+local mark = gg.slab({ 0, -0.5, 0 }, P.spark(0.56, 0.8, 0.46), 0.05)
 
--- Two steel flywheels at the top, each on a pillar.
-local wheels = {}
-for _, x in ipairs({ -0.45, 0.45 }) do
-    table.insert(wheels, gg.cylinder({x, 0.42, 0.06}, {x, 0.42, 0.22}, 0.05))
-    table.insert(wheels, gg.cylinder({x, 0.42, 0.22}, {x, 0.42, 0.3}, 0.17, 0.17, 0.02))
-end
-local flywheels = kit.iron(gg.join(wheels), "#9aa3af")
-local caps = gg.cylinder({-0.45, 0.42, 0.3}, {-0.45, 0.42, 0.31}, 0.06):paint("#2a2d33") + gg.cylinder({0.45, 0.42, 0.3}, {0.45, 0.42, 0.31}, 0.06):paint("#2a2d33")
-
-return { base, corners, windings, core, shaft, bearings, flywheels, caps }
+return {
+    parts = {
+        K.ramp(skid, "stone"):bone("body"), K.ramp(ends, "gold"):bone("body"), K.ramp(block, "blue"):bone("body"), K.ramp(belt, "steel"):bone("body"),
+        dark:paint(K.flat.ink):bone("body"), K.ramp(axle, "slate"):bone("body"), rim:paint("#c0c8ec"):bone("wheel"), spokes:paint(K.flat.gold):bone("wheel"), hub:paint("#e8ecff"):bone("wheel"),
+        s1, r1, h1, s2, r2, h2, K.ramp(pipe, "copper", 1.2, 1.95):bone("body"), K.ramp(plate, "slate"):bone("body"), P.lit(mark, "#ffe26a", 0.9):bone("body"),
+    },
+    bones = {
+        body = { { 0, 0.2, 0 }, { 0, 0.2, 1.2 } }, wheel = { WHEEL, { x, y, z + 0.6 } },
+        left = { { -0.36, 0.14, 1.2 }, { -0.36, 0.14, 1.7 }, "body" }, right = { { 0.2, 0.14, 1.2 }, { 0.2, 0.14, 1.7 }, "body" },
+    },
+    clips = { work = { seconds = 0.5, eases = false, poses = {
+        { 0, wheel = { turn = { 0, 0, 0 } }, left = { move = { 0, 0, 0.09 } }, right = { move = { 0, 0, -0.07 } }, body = { move = { 0, 0, 0 } } },
+        { 0.25, wheel = { turn = { 0, 45, 0 } }, left = { move = { 0, 0, 0.01 } }, right = { move = { 0, 0, 0.01 } }, body = { move = { 0, 0, 0.012 } } },
+        { 0.5, wheel = { turn = { 0, 90, 0 } }, left = { move = { 0, 0, -0.07 } }, right = { move = { 0, 0, 0.09 } }, body = { move = { 0, 0, 0 } } },
+        { 0.75, wheel = { turn = { 0, 135, 0 } }, left = { move = { 0, 0, 0.01 } }, right = { move = { 0, 0, 0.01 } }, body = { move = { 0, 0, 0.012 } } },
+        { 0.999, wheel = { turn = { 0, 180, 0 } }, left = { move = { 0, 0, 0.09 } }, right = { move = { 0, 0, -0.07 } }, body = { move = { 0, 0, 0 } } },
+    } } },
+}

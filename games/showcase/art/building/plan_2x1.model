@@ -1,0 +1,2 @@
+-- A plan staked out over 2 by 1 tiles.
+return require("./stages").plan(2, 1)

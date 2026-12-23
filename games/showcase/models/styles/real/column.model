@@ -1,0 +1,22 @@
+-- A fallen column of cut stone, 0.62 m thick: a fluted shaft snapped in two, the pieces out of line, and its square
+-- foot tipped beside it. It lies along x.
+local stone = require("./stone")
+local function shaft(from, to)
+    local drum = gg.cylinder({ from, 0, 0 }, { to, 0, 0 }, 0.31, 0.3, 0.012)
+    local flutes
+    for at = 0, 15 do
+        local turn = at / 16 * 2 * math.pi
+        local flute = gg.capsule({ from - 0.2, math.cos(turn) * 0.335, math.sin(turn) * 0.335 }, { to + 0.2, math.cos(turn) * 0.335, math.sin(turn) * 0.335 }, 0.052)
+        flutes = if flutes then flutes + flute else flute
+    end
+    return drum - flutes
+end
+local function snapped(shape, x, way, seed)
+    return shape - gg.box({ way, 0, 0 }, { 2, 2, 2 }, 0):bumpy(0.13, 3.2, { seed = seed, octaves = 4 }):turned("y", 12 * way):moved{ x, 0, 0 }
+end
+local long = snapped(shaft(-1.45, 0.62), 0.42, 1, 3):moved{ 0, 0, 0.27 }
+local short = snapped(shaft(-0.5, 0.72), -0.36, -1, 6):turned("x", 20):turned("y", 3):turned("z", -17):moved{ 1.08, -0.13, 0.25 }
+local ring = gg.cylinder({ -1.52, 0, 0.27 }, { -1.36, 0, 0.27 }, 0.37, 0.35, 0.03)
+local foot = stone.broken(gg.box({ 0, 0, 0 }, { 0.84, 0.84, 0.24 }, 0.02) + gg.cylinder({ 0, 0, 0.1 }, { 0, 0, 0.24 }, 0.39, 0.36, 0.03), 2, 0.5, 9):turned("y", 62):turned("z", 14):moved{ -2.0, 0.1, 0.36 }
+local seams = gg.bands(0.62, 0.012, "x", 4)
+return { parts = { stone.weathered((long + short + ring + foot):paint("#979084"):lined(seams, "#544c3e"), 41, 0.014) }, step = 0.0125 }

@@ -1,0 +1,15 @@
+// The village's people, from four sides: their bodies posed in 3D, then drawn as pixels.
+(
+    bake: Some((
+        models: [
+            "diorama/traveler.model", "diorama/merchant.model", "diorama/maid.model", "diorama/guard.model",
+            "diorama/girl.model", "diorama/farmer.model",
+        ],
+        sheet: "art/.diorama/folk",
+        look: "hd2d",
+        clips: ["idle:2", "walk:4"],
+        fine: 8,
+        shadow: false,
+    )),
+    draw: [(file: "diorama/folk.px", sheet: "textures/diorama/folk")],
+)

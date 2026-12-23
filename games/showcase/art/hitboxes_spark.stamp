@@ -1,0 +1,12 @@
+{
+  "inputs": {
+    "art/hitboxes/spark.model": "292cc3b2ba3cd6324f6b492d5a00f11567e04c0554a04d8f915cd7a940a65583",
+    "art/hitboxes_spark.art": "55ef5d368e7827f288c877978cb7a0752803adbaa44c3528cc22b858d7fe1600",
+    "looks/arcade.ron": "f38ca53d56fc9cf9f4a3c29041f30e51d1e0ca456836d5e6d49ba861c54c6fdd"
+  },
+  "outputs": {
+    "textures/hitboxes/spark.glow.png": "bdc8d809e030c59fd68323d5087f3044eaad04a0fe4bb91754c557f7179edddc",
+    "textures/hitboxes/spark.png": "49f816f47cf13be29c7801269be4562eaf9a88ed49cf1c85b11864e0d1602293",
+    "textures/hitboxes/spark.sheet": "67f7e06ae7d8797de6481859129829a3fd66d0b71dab8790cb767dab2c09548c"
+  }
+}

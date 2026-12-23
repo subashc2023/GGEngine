@@ -1,0 +1,72 @@
+// The flat style's set, a tile a cell, 16 cells a row.
+//
+// | Cells | What |
+// |---|---|
+// | 0-31 | Grass and snow, a dual-grid set each |
+// | 32-49 | What each set lacks: slopes, their undersides, a square corner and thin platforms |
+// | 50-71 | An overhang, water's surface and what's under it, then a thing each |
+// | 72-119 | A castle's wall, sand and violet turf, a dual-grid set each |
+// | 120-135 | Lava's surface and what's under it, then grass on gentle and on steep slopes |
+// | 136-154 | A thing each, from the bomb to the weight |
+(
+    bake: Some((
+        models: [
+            "styles/flat/grass.model",
+            "styles/flat/snow.model",
+            "styles/flat/grass_extras.model",
+            "styles/flat/snow_extras.model",
+            "styles/flat/grass_overhang.model",
+            "styles/flat/water.model",
+            "styles/flat/crate.model",
+            "styles/flat/crate_slash.model",
+            "styles/flat/crate_cross.model",
+            "styles/flat/coin_box.model",
+            "styles/flat/sign.model",
+            "styles/flat/sign_right.model",
+            "styles/flat/fence.model",
+            "styles/flat/door.model",
+            "styles/flat/door_top.model",
+            "styles/flat/lock_yellow.model",
+            "styles/flat/key_yellow.model",
+            "styles/flat/coin_gold.model",
+            "styles/flat/gem_blue.model",
+            "styles/flat/flag_green.model",
+            "styles/flat/mushroom_brown.model",
+            "styles/flat/torch_off.model",
+            "styles/flat/button_red.model",
+            "styles/flat/crystal.model",
+            "styles/flat/mailbox.model",
+            "styles/flat/castle.model",
+            "styles/flat/sand.model",
+            "styles/flat/purple.model",
+            "styles/flat/lava.model",
+            "styles/flat/grass_slopes.model",
+            "styles/flat/bomb.model",
+            "styles/flat/bush.model",
+            "styles/flat/cactus.model",
+            "styles/flat/coin_bronze.model",
+            "styles/flat/fence_broken.model",
+            "styles/flat/flag_red.model",
+            "styles/flat/gem_red.model",
+            "styles/flat/key_blue.model",
+            "styles/flat/lever.model",
+            "styles/flat/log_bridge.model",
+            "styles/flat/mushroom_red.model",
+            "styles/flat/rock.model",
+            "styles/flat/sign_exit.model",
+            "styles/flat/spikes.model",
+            "styles/flat/spring.model",
+            "styles/flat/star.model",
+            "styles/flat/torch_lit.model",
+            "styles/flat/warning_box.model",
+            "styles/flat/weight.model",
+        ],
+        sheet: "textures/styles/flat",
+        look: "flat",
+        frame: Tile(1.0),
+        directions: Some(1),
+        gutter: 2,
+        columns: 16,
+        shadow: false,
+    )),
+)

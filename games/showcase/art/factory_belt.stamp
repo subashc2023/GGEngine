@@ -1,16 +1,16 @@
 {
   "inputs": {
-    "art/factory/belt.model": "3f849807b8cd9892d28402144c69d2375f7415a361db5945f02e8140527a85ae",
-    "art/factory/track.luau": "f1330f2c07180559692c1bbc3f9b558ea288039e8a90b4b6d7d87889616bf08d",
-    "art/factory_belt.art": "43696e8932ac13502cae8f4050613834953dcecc7581cf25f5d9b39c17bda55a",
-    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
-    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98",
-    "looks/ortho.ron": "77d6301556059fe5c1bf004f8a5d3ecc7714085406778d79686703d8c35aaff3"
+    "art/factory/belt.luau": "202c72c9da09868664cd1e507a08cd2cae78ae9326b41846a058a4d165ec293e",
+    "art/factory/belts.model": "19bb9c55275d0b4ff57ade90f63fec6a065f699cf3db00d311aaae354131682f",
+    "art/factory/parts.luau": "185c3e23e69e9d17fde07ad08ac839759e10df80d8b4a68b714e26f99a1ce4b6",
+    "art/factory_belt.art": "cee48700ec5b96d31d13eae1738cdcf40c5157e0710a4474305253d6920be680",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
   },
   "outputs": {
-    "textures/factory_belt_baked.normal.png": "285c5c5df6fa65920dbd44041c06cd666d09198e1429f8e4c24d18fa626e6156",
-    "textures/factory_belt_baked.png": "e9ec91d7669da377a4ea17a0c53d95dc7b22e058d4e85e2b9b8cbe49a3ea0a46",
-    "textures/factory_belt_baked.sheet": "49bd4286ee6261068f3005d542ce520736b742fc3e996adf701b9789de7e2a32",
-    "textures/factory_belt_baked.surface.png": "7f9b248b4bc8f06c176239153d0e3df8085c27c474d6345441b9c6d89ccbe194"
+    "textures/factory_belt_baked.normal.png": "6cd047ffb7d1f827a7ea717df7d673de51e156800beac962c61f06f2a596d64c",
+    "textures/factory_belt_baked.png": "6bc9d140f6b5aff867d34d30807ea59261276eca1c97a20378701bba6e0e5317",
+    "textures/factory_belt_baked.sheet": "8c8d210bcadb4e9fdeb2caa441234a9cf5e25882f32998e8360d620df2ab5f30",
+    "textures/factory_belt_baked.surface.png": "ec8556e97706b5e393770862748524ed2da83c42fcad59a4263f0ec2c110a1d2"
   }
 }

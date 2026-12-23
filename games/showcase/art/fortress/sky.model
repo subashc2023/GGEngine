@@ -1,0 +1,49 @@
+-- The fortress's dusk into night: bands of sky, the moon and stars, far peaks and a near wood.
+local flat, strip = gg.flat, require("../platforms/strip")
+local layer = strip.layer()
+
+-- Sky, a band over the next, up to 1130 pixels.
+for _, x in { -630, -210, 210, 630 } do
+    for _, at in { { 0, "#8a6a92" }, { 270, "#8a6a92" }, { 420, "#706092" }, { 540, "#5a5588" }, { 690, "#474a7e" }, { 840, "#3a3f70" }, { 990, "#303561" } } do
+        layer.put(x, at[1], function(art) art:plain(flat.rect(-211, 0, 422, 275), at[2]) end)
+    end
+end
+layer.put(-500, 850, function(art)
+    art:plain(flat.disc(0, 0, 70), "#4d5285"):plain(flat.disc(0, 0, 48), "#fbefc8")
+    art:plain(flat.disc(16, 12, 9) + flat.disc(-14, -6, 6) + flat.disc(8, -22, 5), "#eadcb0")
+end)
+for n = 1, 46 do
+    local x = ((n * 389) % 1660) - 830
+    local z = 700 + (n * 173) % 420
+    layer.put(x, z, function(art) art:plain(flat.disc(0, 0, if n % 5 == 0 then 4 else 2.2), if n % 3 == 0 then "#fbefc8" else "#b8bce8") end)
+end
+
+-- Far peaks, their snow catching the last light.
+local function peak(x: number, wide: number, tall: number, color: string, snow: string)
+    local half = wide / 2
+    local under = tall - 180
+    for z = 0, under, 240 do
+        layer.put(x, z, function(art) art:plain(flat.rect(-half, 0, wide, math.min(241, under - z + 1)), color) end)
+    end
+    layer.put(x, under, function(art)
+        local shape = flat.outline({ { -half, 0 }, { -12, 172 }, { 0, 180, round = 8 }, { 12, 172 }, { half, 0 } })
+        art:plain(shape, color)
+        art:plain(flat.outline({ { -half * 0.34, 120 }, { -30, 190 }, { 30, 190 }, { half * 0.34, 120 }, { half * 0.16, 134 }, { 4, 112 }, { -half * 0.18, 136 } }):meet(shape), snow)
+    end)
+end
+for _, at in { { -640, 560, 470 }, { -200, 520, 400 }, { 260, 600, 500 }, { 700, 500, 420 } } do
+    peak(at[1], at[2], at[3], "#5d5284", "#a49ac2")
+end
+-- A near wood of pines, one dark shape.
+local function pine(x: number, tall: number)
+    layer.put(x, 215, function(art)
+        art:plain(flat.outline({ { -tall * 0.3, 0 }, { 0, tall * 0.7 }, { tall * 0.3, 0 } }) + flat.outline({ { -tall * 0.22, tall * 0.32 }, { 0, tall }, { tall * 0.22, tall * 0.32 } }), "#3b3460")
+    end)
+end
+for _, x in { -630, -210, 210, 630 } do
+    layer.put(x, 0, function(art) art:plain(flat.rect(-211, 0, 422, 225), "#3b3460") end)
+end
+for n = 0, 40 do
+    pine(-840 + n * 42, 70 + (n * 37) % 60)
+end
+return layer.parts

@@ -1,0 +1,20 @@
+// The letters of what stands over play: counts and what they count, and who speaks. They're the
+// names' font, outlined as names over people are, so they read over any scene without a panel.
+style count {
+    text.font: "fonts/names.font"
+    text.size: $type.head
+    text.color: #fff9e6
+    text.outline: 0.06 #2b1e1a
+    text.shadow: 0 0.06 0 #2b1e1a
+    back { text.color: $color.accent }
+}
+
+style note: count { text.size: $type.body }
+
+// A count under its name.
+component Count(label, value) {
+    column {
+        text "{label}" { style: note }
+        text "{value}" { style: count }
+    }
+}

@@ -1,0 +1,16 @@
+-- A tuft of four blades, fat and blunt, leaning apart. It takes only the light third of its ramp.
+local K = gg.toys
+-- Its four upright edges are cut, as a slab seen from above, and light runs round them.
+local function blade(x, y, wide, deep, tall, lean, turn)
+    local b = gg.slab({ 0, 0, 0 }, {
+        { -0.4 * wide, 0 }, { -0.5 * wide, 0.7 * tall }, { -0.32 * wide, 0.96 * tall }, { 0.32 * wide, tall },
+        { 0.5 * wide, 0.68 * tall }, { 0.4 * wide, 0 },
+    }, deep, { shading = "smooth" })
+        :meet(gg.slab({ 0, 0, 0 }, K.outline(0, 0, wide, deep, 0.035), 1, { axis = "z", shading = "smooth" }))
+    return b:turned("y", lean):turned("z", turn):moved({ x, y, 0 }):cut(K.box({ x, y, -0.5 }, { 1, 1, 1 }))
+end
+local tuft = gg.apart({
+    blade(-0.033, -0.14, 0.125, 0.12, 0.31, 14, -90), blade(-0.155, -0.076, 0.13, 0.12, 0.18, -10, 0),
+    blade(0.135, -0.043, 0.135, 0.12, 0.31, 14, 0), blade(0.022, 0.15, 0.125, 0.13, 0.17, 20, 90),
+})
+return { step = 0.02, parts = { K.ramp(tuft, "green", -0.6, 0.31) } }

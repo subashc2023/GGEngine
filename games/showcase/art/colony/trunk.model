@@ -1,0 +1,5 @@
+-- A chest at a bed's foot, 0.9 m wide, its lid bound in steel with a gold lock.
+local W = require("./wares")
+local K, ramp = W.K, W.ramp
+local lid = gg.slab({ 0, 0, 0 }, K.outline(0, 0.5, 0.56, 0.3, { 0.13, 0, 0, 0.13 }, 3), 0.86, { axis = "x" })
+return { ramp(K.block({ 0, 0, 0.2 }, { 0.82, 0.52, 0.4 }, 0.02), "copper"), ramp(lid, "red"), ramp(K.block({ -0.3, -0.02, 0.33 }, { 0.09, 0.62, 0.7 }, 0.02) + K.block({ 0.3, -0.02, 0.33 }, { 0.09, 0.62, 0.7 }, 0.02), "steel"), ramp(K.block({ 0, -0.29, 0.37 }, { 0.16, 0.08, 0.2 }, 0.02), "gold") }

@@ -1,0 +1,40 @@
+(
+    look: None,
+    models: [
+        "flame",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (30, 42),
+    cell: (8, 12),
+    gutter: 1,
+    columns: 3,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 16.0,
+    y_scale: 1.0,
+    span: 0.5,
+    pivot: (0.0, 0.5),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+    clips: [
+        (
+            model: "flame",
+            name: "burn",
+            first: 0,
+            frames: 6,
+            rate: 16.0,
+            loops: true,
+        ),
+        (
+            model: "flame",
+            name: "ebb",
+            first: 6,
+            frames: 2,
+            rate: 16.0,
+            loops: true,
+        ),
+    ],
+)

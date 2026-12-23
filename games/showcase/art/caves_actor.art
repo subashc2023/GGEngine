@@ -2,7 +2,7 @@
 (
     bake: Some((
         models: ["caves/miner.model"],
-        clips: ["idle@6", "walk", "run", "jump", "fall@10", "land"],
+        clips: ["idle@6", "walk", "run", "jump", "fall@10", "land", "dig"],
         sheet: "textures/caves_actor_baked",
         look: "caves",
         front: Some(-50.0),

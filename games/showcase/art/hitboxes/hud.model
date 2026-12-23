@@ -1,0 +1,19 @@
+-- The bout's plates, in a cabinet's gold and lacquer: a health bar's frame with a fighter's portrait at its
+-- end, the medal between the two bars, and the shade a fighter stands on.
+local plate = function(points, y, deep) return gg.slab({ 0, y, 0 }, points, deep, { bevel = 0.012 }) end
+local box = function(x0, z0, x1, z1, slant) return { { x0, z0 }, { x1 - (slant or 0), z0 }, { x1, z1 }, { x0, z1 } } end
+local gold = function(shape) return shape:paint("gold"):fade(0.1, -0.3, "#b8622e"):facing({ 0, -0.3, 1 }, "#fff0b0", 0.7, 1) end
+
+local bar = {
+    gold(plate(box(-1.36, -0.045, 2.1, 0.255, 0.1), 0.05, 0.08)),
+    plate(box(-1.34, -0.005, 2.043, 0.215, 0.07), -0.01, 0.06):paint("#3a1226"):fade(0.22, 0.0, "#571a30"),
+    gold(plate(box(-2.1, -0.36, -1.37, 0.36), 0.0, 0.1)),
+    plate(box(-2.06, -0.32, -1.41, 0.32), -0.06, 0.05):paint("#4b3b86"):fade(0.05, -0.32, "#c5688a"),
+}
+local ring = gg.cylinder({ 0, 0.04, 0.0 }, { 0, -0.04, 0.0 }, 0.34, 0.34, 0.02)
+local medal = { gold(ring), gg.cylinder({ 0, 0, 0 }, { 0, -0.07, 0 }, 0.285, 0.275, 0.01):paint("#a3243a"):fade(0.2, -0.28, "#4b1230") }
+for i = 0, 7 do
+    local turn = math.rad(45 * i)
+    table.insert(medal, gg.sphere({ 0.313 * math.sin(turn), -0.045, 0.313 * math.cos(turn) }, 0.02):paint("#fff0b0"))
+end
+return gg.several({ { name = "bar", parts = bar }, { name = "medal", parts = medal }, { name = "shade", parts = { gg.ellipsoid({ 0, 0, 0 }, { 0.52, 0.1, 0.075 }):paint("night") } } }, 3)

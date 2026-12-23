@@ -1,0 +1,8 @@
+-- A heavy iron weight with a ring on top.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+local ring = flat.disc(0, 40, 14) - flat.disc(0, 40, 7)
+local body = flat.outline({ { -30, 0 }, { -20, 38, round = 7 }, { 20, 38, round = 7 }, { 30, 0 } })
+art:raised(ring, "metal"):shaded(ring, body, "metal")
+art:raised(body, "#7f8d90")
+return parts.speckled(art, body, "#7f8d90", { { 11, 25, 2 }, { 16, 19, 1.5 }, { 7, 17, 1.5 }, { 14, 11, 2 }, { 20, 9, 1 } })

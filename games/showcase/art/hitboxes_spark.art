@@ -1,0 +1,12 @@
+// The star where a blow lands.
+(
+    bake: Some((
+        models: ["hitboxes/spark.model"],
+        clips: ["burst@20"],
+        sheet: "textures/hitboxes/spark",
+        look: "arcade",
+        front: Some(-90.0),
+        columns: 3,
+        shadow: false,
+    )),
+)

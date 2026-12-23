@@ -1,0 +1,7 @@
+-- A button to step on: a dome that shines, on a stone plate.
+local flat = gg.flat
+local art = flat.art()
+local dome = flat.oval(0, 17, 21.5, 25):above(0.2)
+art:raised(dome, "red")
+art:plain(flat.oval(0, 19, 17, 17):meet(flat.oval(0, 36, 40, 16)), "red_shine")
+return art:raised(flat.rect(-32, -10, 64, 25, 6):above(0), "metal")

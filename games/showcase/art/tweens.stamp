@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/tweens.art": "af27c53830a4d46741d6807958f15a0f31c46d668584ce09afb656467ece2293",
+    "art/tweens/toys.model": "9370408ea33feec1c0511b8bcce6bdb2859aaa63f0b2f039977d27e6f4ea8169",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/tweens.png": "96fce98b4a18e09dfbe86130c3ce2997b9e53fc38357c49b7b476293f4824f4d",
+    "textures/tweens.sheet": "e2cc36556d643997a5eb41cdd4fa048bcdc5ca3923e6f79eae753c02a7fa67d6"
+  }
+}

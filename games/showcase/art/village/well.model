@@ -1,15 +1,33 @@
--- The square's well: a stone ring, its water, and a shingled roof over the windlass. 1 m tall.
-local kit = require("../kit")
-local wall = kit.stones(gg.cylinder({0, 0, 0}, {0, 0, 0.3}, 0.36, 0.35, 0.02) - gg.cylinder({0, 0, -0.1}, {0, 0, 0.5}, 0.26, 0.26), 0.15, "#8f8c86", "#4d4a46")
-local rim = kit.stones(gg.cylinder({0, 0, 0.28}, {0, 0, 0.36}, 0.39, 0.39, 0.02) - gg.cylinder({0, 0, 0}, {0, 0, 0.5}, 0.26, 0.26), 0.17, "#a7a39b", "#5b5751")
-local water = gg.cylinder({0, 0, 0.1}, {0, 0, 0.22}, 0.3, 0.3):paint("#2f8fa8"):patched("#6cc4cf", 0.3, 9, 0.2):surface{ rough = 0.15 }
-local posts = gg.box({0.33, 0.02, 0.45}, {0.07, 0.07, 0.72}, 0.01):mirrored()
-local drum = gg.cylinder({-0.32, 0.02, 0.62}, {0.32, 0.02, 0.62}, 0.045, 0.045, 0.01)
-local crank = gg.tube{{0.36, 0.02, 0.62, 0.014}, {0.43, 0.02, 0.62, 0.014}, {0.43, -0.04, 0.52, 0.014}}
-local rope = gg.torus({0, 0.02, 0.62}, 0.045, 0.014, "x"):repeated({0.03, 0, 0}, 5):moved{-0.06, 0, 0} + gg.capsule({0, -0.03, 0.6}, {0, -0.03, 0.42}, 0.011)
-local bucket = kit.wood(gg.cylinder({0, -0.03, 0.3}, {0, -0.03, 0.42}, 0.055, 0.07, 0.008), "#8a6238", "z", "x", 0.035)
-    + kit.iron(gg.torus({0, -0.03, 0.4}, 0.068, 0.009))
-local slope = kit.shingles(0.96, 0.38, 0.135):turned("x", 38):moved{0, -0.27, 0.76}
-local under = gg.slab({0, 0.02, 0.8}, {{-0.27, -0.04}, {0, 0.18}, {0.27, -0.04}}, 0.86, { axis = "x" }):paint("#5a3524")
-local ridge = kit.beam(gg.box({0, 0.03, 1.02}, {0.98, 0.06, 0.05}, 0.015), "#5a3a24", "x")
-return { wall, rim, water, kit.beam(posts), kit.beam(drum, "#6e4a2c", "x"), kit.iron(crank), rope:paint("#cbb283"), bucket, slope, slope:mirrored("y"):moved{0, 0.04, 0}, under, ridge }
+-- The square's well, 1.5 m across: a ring of stones round blue water, two posts, a little red roof and a bucket on its rope.
+local R = require("./room")
+local M, K, ramp = R.M, R.K, R.ramp
+local parts = {}
+for row = 0, 1 do
+    for i = 0, 11 do
+        local stone = K.soft({ 0, -0.6, 0.18 + 0.32 * row }, { 0.33, 0.28, 0.31 }, 0.06):turned("z", 30 * i + 15 * row)
+        table.insert(parts, ramp(stone, if (i * 5 + row * 3) % 4 == 0 then "steel" else "stone", -0.1 + 0.3 * row, 0.4 + 0.32 * row))
+    end
+end
+table.insert(parts, ramp(gg.lathe({ 0, 0, 0.64 }, { { 0.45, 0 }, { 0.8, 0 }, { 0.8, 0.09 }, { 0.45, 0.09 } }, { sides = 12 }), "steel", 0.4, 0.75))
+table.insert(parts, K.disc(12, { 0, 0, 0.42 }, 0.5, 0.04, "z"):paint("#4aa9dc"))
+table.insert(parts, (gg.box({ -0.1, 0.1, 0.45 }, { 0.36, 0.06, 0.02 }, 0) + gg.box({ 0.14, -0.08, 0.45 }, { 0.26, 0.05, 0.02 }, 0)):paint("#a9e4f3"))
+table.insert(parts, ramp(K.block({ 0.66, 0.1, 1.15 }, { 0.14, 0.14, 1.1 }, 0.02):mirrored(), "bark"))
+table.insert(parts, ramp(gg.cylinder({ -0.62, 0.1, 1.42 }, { 0.62, 0.1, 1.42 }, 0.07), "tan"))
+table.insert(parts, ramp(gg.cylinder({ -0.16, 0.1, 1.42 }, { 0.16, 0.1, 1.42 }, 0.12), "cream"))
+table.insert(parts, ramp(gg.cylinder({ 0, -0.02, 1.0 }, { 0, -0.02, 1.42 }, 0.028), "cream"))
+table.insert(parts, ramp(gg.lathe({ 0, -0.02, 0.76 }, { { 0, 0 }, { 0.13, 0 }, { 0.18, 0.26 }, { 0, 0.26 } }, { sides = 10 }), "copper"))
+table.insert(parts, ramp(gg.lathe({ 0, -0.02, 0.86 }, { { 0.1, 0 }, { 0.172, 0 }, { 0.182, 0.06 }, { 0.1, 0.06 } }, { sides = 10 }), "slate"))
+-- The roof: three rows of tiles on each side of its ridge.
+for _, side in { 1, -1 } do
+    for row = 0, 2 do
+        local line
+        for i = 0, 5 do
+            local tile = K.block({ (i - 2.5) * 0.31, 0, 0 }, { 0.3, 0.34, 0.09 }, 0.025)
+            line = if line then line + tile else tile
+        end
+        line = line:turned("x", side * 38):moved({ 0, 0.1 - side * (0.56 - row * 0.21), 1.66 + row * 0.165 })
+        table.insert(parts, ramp(line, "red", 1.52 + row * 0.165, 1.86 + row * 0.165))
+    end
+end
+table.insert(parts, ramp(K.block({ 0, 0.1, 2.16 }, { 1.94, 0.18, 0.12 }, 0.03), "red"))
+return parts

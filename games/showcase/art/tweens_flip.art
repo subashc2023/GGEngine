@@ -1,0 +1,11 @@
+// The flipbook view's sheet, 8 cells by 2, cut evenly.
+(
+    bake: Some((
+        models: ["tweens/flip.model"],
+        sheet: "textures/tweens_flip",
+        look: "flat",
+        gutter: 0,
+        columns: 8,
+        shadow: false,
+    )),
+)

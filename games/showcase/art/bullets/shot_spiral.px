@@ -1,0 +1,16 @@
+// The spiral's gem, 8 squares long and 6 wide.
+(
+    pixels_per_metre: 64,
+    size: (64, 64),
+    pivot: (32, 32),
+    uses: ["shot.px"],
+    frames: {
+        "spiral": [
+            (fill: 'K', at: (24, 20), size: (16, 24)), (fill: 'K', at: (20, 24), size: (24, 16)),
+            (fill: 'K', at: (16, 28), size: (32, 8)),
+            (fill: 'S', at: (24, 24), size: (16, 16)), (fill: 'S', at: (20, 28), size: (24, 8)),
+            (fill: 'P', at: (24, 28), size: (20, 8)), (fill: 'P', at: (28, 24), size: (8, 16)),
+            (fill: 'W', at: (32, 28), size: (8, 8)),
+        ],
+    },
+)

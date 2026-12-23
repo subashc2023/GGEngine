@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/diorama/ripples.px": "9cde8ac9bdc3e90818a7c29648706ce25884b5a7605c6fccace3e7155dd3fff4",
+    "art/diorama_ripples.art": "2bbe6bf2237206a857e3ad3721a76c8403f6041f0075c3d4e506d3039b181213"
+  },
+  "outputs": {
+    "textures/diorama/ripples.png": "a601ce659c2cc77b34a78bef700b18e5583723bdd9a2fd04a9d814c681a8a71e",
+    "textures/diorama/ripples.png.meta": "1f1cdf69e6f21484a5b43fe318a2efe51ff7c719e08ef0f91edfa4fd998877d3",
+    "textures/diorama/ripples.sheet": "3fc8a2bc9d4e5bc9f9ba6859a8660b1d11041cef44fa3b0ae1f000f0123cd503"
+  }
+}

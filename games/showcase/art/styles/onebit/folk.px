@@ -1,0 +1,70 @@
+// The 1-bit square's people: a hero who walks and a merchant under a broad hat, a sack on his back.
+(
+    pixels_per_metre: 16,
+    size: (18, 19),
+    pivot: (9, 18),
+    uses: ["gg:onebit"],
+    palette: {'k': "#15131f"},                 // the night, round whoever crosses a path
+    outline: (key: 'k'),
+    parts: {
+        // The hero of `creatures.px` without his legs, which two parts here swing.
+        "hero_top": "
+            . . . . . . . . . . . . . # # .
+            . . . . . # # # # . . . . # # .
+            . . . # # # # # # # # . . # # .
+            . . . # # # # # # # # . . # # .
+            . . . # # # . . . . . . . # # .
+            . . . # # . # # . # # . . # # .
+            . . . # # . # # . # # . . # # .
+            . . . # # # # # # # # . . # # #
+            . . . . # # # # # # . . . . # #
+            . . # # . . . . . . . . # . # #
+            . # # # . # # # # # # . # # # .
+            . # # # . # # # # # # # . # . .
+            . # # # . # # # # # # . . . . .
+        ",
+        "stand": "
+            . . . . . # # . . # # . . . . .
+            . . . . . # # . . # # . . . . .
+            . . . . # # # . . # # # . . . .
+        ",
+        "stride": "
+            . . . . . # # . . # # . . . . .
+            . . . . . # # . . # # . . . . .
+            . . . . # # # . . # # . . . . .
+            . . . . . . . . . # # # . . . .
+        ",
+        "trader_top": "
+            . . . . # # # # # # . . . . . .
+            . . . # # # # # # # # . . . . .
+            . # # # # # # # # # # # # . . .
+            . . . . . . . . . . . . . . . .
+            . . . # # # # # # # # . # # # .
+            . . . # . # # . # # # . # # # #
+            . . . # # # # # # # # . # # # #
+            . . . # # . . . . # # . # # # #
+            . . # # # # # # # # # . # # # #
+            . # # . # # # # # # . # . # # #
+            . # # . # # # # # # . # # . # .
+            . # # . # # # # # # . # # . . .
+            . . . . # # # # # # . . . . . .
+        ",
+        "trader_legs": "
+            . . . . # # . . # # . . . . . .
+            . . . . # # . . # # . . . . . .
+            . . . # # # . . # # # . . . . .
+        ",
+    },
+    frames: {
+        "stand": [(part: "hero_top", at: (1, 2)), (part: "stand", at: (1, 15))],
+        "stride": [(part: "hero_top", at: (1, 1)), (part: "stride", at: (1, 14))],
+        "breathe": [(part: "hero_top", at: (1, 3)), (part: "stand", at: (1, 15))],
+        "trader": [(part: "trader_top", at: (1, 2)), (part: "trader_legs", at: (1, 15))],
+        "trader_nod": [(part: "trader_top", at: (1, 3)), (part: "trader_legs", at: (1, 15))],
+    },
+    clips: {
+        "idle": (rate: 2, frames: ["stand", "breathe"]),
+        "walk": (rate: 6, speed: 1.5, frames: ["stride", "stand"]),
+        "trader": (rate: 2, frames: ["trader", "trader_nod"]),
+    },
+)

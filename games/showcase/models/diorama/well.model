@@ -1,0 +1,11 @@
+-- The village well, 1.1 m across and 2 m tall: a ring of rubble, a pail on its rope, and a clay roof on two posts.
+local Q = gg.diorama
+local parts, c = { Q.block(-10, -8, 0, 20, 16, 13, Q.ramps.stone[1]), Q.block(-8, -6, 13, 16, 12, 0.6, Q.ramps.water[1]) }, Q.ramps.plank
+for _, p in Q.all(
+    Q.stand(Q.stones(26, 14, 61), -13, -10, 0), Q.stand(Q.stones(20, 14, 62), 13, -10, 0, 90), Q.stand(Q.stones(20, 14, 63), -13, 10, 0, -90),
+    Q.block(-14, -11, 14, 28, 4, 2, Q.ramps.stone[5]), Q.block(-14, 7, 14, 28, 4, 2, Q.ramps.stone[5]), Q.block(-14, -11, 14, 4, 22, 2, Q.ramps.stone[4]), Q.block(10, -11, 14, 4, 22, 2, Q.ramps.stone[4]),
+    Q.stand(Q.beam(0, 0, 3, 24, 4, 2), -13, 0, 14), Q.stand(Q.beam(0, 0, 3, 24, 5, 2), 10, 0, 14), Q.block(-13, -1, 31, 26, 3, 3, Q.ramps.timber[4]),
+    Q.block(-0.5, 0, 22, 1, 1, 10, Q.ramps.cream[3]), Q.block(-3, -3, 16, 6, 6, 6, c[3]), Q.block(-3.2, -3.2, 20, 6.4, 6.4, 1, Q.ramps.iron[4]),
+    Q.lean(Q.shingles(36, 20, 71, "clay"), -18, -14, 36, 48), Q.lean(Q.shingles(36, 20, 72, "clay"), 18, 14, 36, 48, 180), Q.block(-18.5, -1.5, 49, 37, 3, 2, Q.ramps.clay[5])
+) do parts[#parts + 1] = p end
+return parts

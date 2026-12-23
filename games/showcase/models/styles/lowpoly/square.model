@@ -1,0 +1,60 @@
+-- The toy square of the `styles` scene: a lawn, a path from the houses' doors round the fountain to the gate, a stall
+-- and a fence, with firs and hills behind. The houses, the wall, the fountain and the chest are models of their own.
+local L = require("../../made/land")
+local K = L.K
+local ramp = K.ramp
+local parts = {}
+local function add(shape) table.insert(parts, shape) end
+
+add(L.disc(0, 6, 46, 0, L.lawn, 36))
+for i, p in { { -7, -2.8, 2.2 }, { 6.2, -2.4, 2.4 }, { 0.5, 6.5, 2.8 }, { 9, 4, 2.6 } } do add(L.disc(p[1], p[2], p[3], 0.004 + 0.001 * i, "#87c462", 14)) end
+
+-- The square: eight-sided, of pale slabs in two shades, and a way to each door and out at the front.
+local function slab(x, y, wide, deep, shade)
+    add(ramp(K.block({ x, y, 0.03 }, { wide - 0.06, deep - 0.06, 0.09 }, 0.03), shade))
+end
+for x = -4, 4 do
+    for y = -3, 3 do
+        local far = math.abs(x) + math.abs(y)
+        if far <= 5 and far > 1 then slab(x * 0.92, y * 0.92 + 0.4, 0.92, 0.92, if (x * 3 + y * 5) % 4 == 0 then "sand" else "steel") end
+    end
+end
+for i = 0, 3 do slab(0.46 * (i % 2) - 0.3, -3.4 - i * 0.92, 1.7, 0.92, if i == 1 then "sand" else "steel") end
+for i = 0, 4 do slab(4.6 + i * 0.92, 0.45 + 0.1 * (i % 2), 0.92, 1.5, if i == 2 then "sand" else "steel") end
+
+-- The stall: a counter of boards, four posts, an awning in stripes, and crates of fruit.
+local sx, sy = 3.0, 3.0
+add(ramp(K.block({ sx, sy - 0.45, 0.45 }, { 2.3, 0.6, 0.9 }, 0.04), "copper"))
+add(ramp(K.block({ sx, sy - 0.47, 0.95 }, { 2.5, 0.78, 0.12 }, 0.03), "sand"))
+for side = -1, 1, 2 do
+    add(ramp(gg.box({ sx + 1.12 * side, sy - 0.7, 1.05 }, { 0.12, 0.12, 2.1 }) + gg.box({ sx + 1.12 * side, sy + 0.7, 1.2 }, { 0.12, 0.12, 2.4 }), "copper"))
+end
+for i = -3, 3 do
+    local cloth = K.block({ 0, 0, 0 }, { 0.39, 1.95, 0.1 }, 0.02):turned("x", 13):moved({ sx + 0.39 * i, sy - 0.08, 2.25 })
+    local hem = K.block({ sx + 0.39 * i, sy - 1.03, 1.93 }, { 0.39, 0.09, 0.3 }, 0.03)
+    if i % 2 == 0 then add(ramp(cloth + hem, "red")) else add((cloth + hem):paint("#fff6ea")) end
+end
+for i, name in { "gold", "red", "green" } do
+    local x = sx - 0.72 + 0.72 * (i - 1)
+    add(ramp(K.block({ x, sy - 0.47, 1.08 }, { 0.58, 0.5, 0.16 }, 0.02), "copper"))
+    for n = 0, 3 do add(ramp(gg.sphere({ x - 0.13 + 0.26 * (n % 2), sy - 0.58 + 0.22 * (n // 2), 1.2 }, 0.13), name)) end
+end
+-- Barrels, bushes, rocks, flowers and the fence.
+for _, p in { { 4.7, 2.7, 0.8 }, { 5.3, 3.1, 0.7 } } do
+    add(ramp(gg.lathe({ p[1], p[2], 0 }, { { 0, 0 }, { 0.27, 0 }, { 0.34, 0.4 }, { 0.27, p[3] }, { 0, p[3] } }, { sides = 10, shading = "smooth" }), "copper"))
+end
+add(L.fence({ -11, 0.4 }, { -7.4, 0.9 }, 4))
+add(L.fence({ -11, -3.4 }, { -6.2, -3.9 }, 5))
+add(L.bush(-7.1, 0.9, 1.0, 20)); add(L.bush(1.2, 4.6, 1.0, 200)); add(L.bush(-2.6, 3.1, 0.8, 90)); add(L.bush(8.6, -1.6, 1.0, 40)); add(L.bush(-5.4, -2.7, 0.8, 150))
+add(L.rock(6.9, -2.2, 0.8, 30)); add(L.rock(-7.8, -1.4, 0.7, 120)); add(L.rock(3.9, -3.2, 0.5, 200))
+for i, p in { { -5.8, -1.1 }, { -4.6, -2.4 }, { 2.6, -3.0 }, { 5.5, -1.9 }, { 4.6, -3.2 }, { -2.9, -3.3 }, { 7.7, -1.2 }, { -6.9, -2.2 }, { 1.6, -3.9 }, { -5.2, 0.4 } } do
+    add(L.flowers(p[1], p[2], ({ "#fdfdfe", "#ff8fa0", "#ffc044" })[i % 3 + 1], i * 50))
+end
+for i, p in { { -6.2, -0.4 }, { -3.8, -3.2 }, { 3.4, -2.4 }, { 6.3, -1.6 }, { 5.2, -2.8 }, { -7.6, -3.0 }, { 0.9, -3.2 }, { 8.4, -2.6 } } do add(L.tuft(p[1], p[2], 1, i * 40)) end
+for i, p in { { -10.4, 5.6, 5.2 }, { -8.6, 7.8, 6 }, { -0.4, 7.4, 5.2 }, { 1.7, 8.4, 6 }, { -3, 9.4, 5.6 }, { 4.4, 9, 5 }, { 7.4, 9.4, 6 }, { 10.6, 8, 5.6 }, { 12.4, 5.4, 5 }, { -12.8, 7, 6 } } do
+    add(L.fir(p[1], p[2], p[3] / 4, i * 37))
+end
+add(L.fir(-7.4, -0.2, 0.9, 10)); add(L.fir(9.3, 0.8, 1.05, 60))
+add(L.hill(-19, 31, 34, 8.5)); add(L.hill(12, 36, 42, 10)); add(L.hill(33, 26, 28, 7)); add(L.hill(-38, 22, 30, 8)); add(L.hill(-3, 40, 30, 7))
+add(L.cloud(-11, 30, 12.3, 2.3)); add(L.cloud(24, 30, 13, 2.2))
+return parts

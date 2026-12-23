@@ -1,0 +1,23 @@
+-- The market's round tree and its clipped hedge in the village's four seasons: spring's green, summer's deeper one,
+-- autumn's gold and rust, and snow lying on their tops in winter.
+local M = require("../talk/props")
+local K = M.K
+K.ramps.summer = { "#23704a", "#7cc25a" }
+K.ramps.frost = { "#4f7f8c", "#9cc4c4" }
+local looks = {
+    { "spring", "green", "leaf" }, { "summer", "summer", "leaf" }, { "autumn", "rust", "orange" }, { "winter", "frost", "frost" },
+}
+local list = {}
+for _, look in looks do
+    local name, a, b = look[1], look[2], look[3]
+    local crown = M.crown({ { -0.42, 0.08, 1.35, 0.62, 10, a }, { 0.48, 0, 1.45, 0.6, 35, b }, { 0, 0.02, 2.05, 0.66, 20, if name == "autumn" then "mustard" else a }, { 0.05, -0.38, 1.3, 0.45, 50, b } }, a)
+    local hedge = M.flat(M.ramp(K.soft({ 0, 0, 0.34 }, { 2.0, 0.62, 0.7 }, 0.13), if name == "autumn" then "moss" else a), M.crown({ { -0.62, -0.03, 0.66, 0.22, 10, b }, { 0.1, 0.04, 0.68, 0.25, 30, if name == "autumn" then "mustard" else b }, { 0.7, -0.02, 0.65, 0.21, 0, b } }))
+    if name == "winter" then
+        for _, shapes in { crown, hedge } do
+            for i, shape in shapes do shapes[i] = shape:facing({ 0, 0, 1 }, "#eef4fb", 0.35, 0.75) end
+        end
+    end
+    table.insert(list, { name = name, parts = M.flat(M.ramp(K.facets(6, { 0, 0, 0 }, 0.2, 0.13, 1.1), "bark"), crown) })
+    table.insert(list, { name = "hedge_" .. name, parts = hedge })
+end
+return gg.several(list)

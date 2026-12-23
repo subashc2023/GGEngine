@@ -1,36 +1,62 @@
--- A rotary drill from above: a steel base in a yellow frame, a six-bladed drill over a round pit,
--- cooling fins on the left and an ore chute on the right.
-local kit = require("../kit")
+-- A miner, 2 m tall: a gold derrick on four splayed legs. The steel screw it holds out in front turns into a pit
+-- and shakes it. A hood at its right side drops the ore on a belt.
+local P = require("./parts")
+local K = P.K
 
-local STEEL = "#3c4048"
-local YELLOW = "#e8b81f"
+local DRILL = -0.36 -- how far forward the screw is
 
--- The base plate, with the pit cut through it.
-local base = gg.box({0, 0, 0.025}, {0.92, 0.92, 0.05}, 0.02) - gg.cylinder({0, 0, -0.1}, {0, 0, 0.2}, 0.28)
-local plate = kit.iron(base, STEEL)
-local pit = gg.cylinder({0, 0, 0}, {0, 0, 0.01}, 0.28, 0.28, 0.004):paint("#0d0e11"):surface{ rough = 0.9 }
+-- The ground it stands on: a stone frame, a pit and what the screw threw up.
+local pad = K.block({ 0, -0.06, 0.08 }, { 1.72, 1.62, 0.16 }, 0.05) - K.facets(8, { 0, DRILL, -0.1 }, 0.44, 0.44, 1)
+local pit = K.facets(8, { 0, DRILL, 0 }, 0.46, 0.46, 0.03):paint("#4a3038")
+local spoil = K.facets(6, { -0.4, DRILL - 0.2, 0.06 }, 0.17, 0.06, 0.2) + K.facets(5, { 0.41, DRILL - 0.12, 0.06 }, 0.14, 0.05, 0.16, 20) + K.facets(5, { 0.2, DRILL - 0.4, 0.06 }, 0.1, 0.04, 0.14, 40)
 
--- The yellow frame, a ring round the plate, with a square foot bolted at each corner.
-local frame = (gg.box({0, 0, 0.05}, {1.2, 1.2, 0.1}, 0.03) - gg.box({0, 0, 0.05}, {0.96, 0.96, 0.3}, 0.01)):paint(YELLOW)
-    :mottled(0.05, 8):surface{ rough = 0.5 }
-local foot = gg.box({0.52, 0.52, 0.12}, {0.16, 0.16, 0.04}, 0.012):mirrored():mirrored("y")
-local bolts = gg.cylinder({0.56, 0.56, 0.14}, {0.56, 0.56, 0.16}, 0.02, 0.02, 0.004):mirrored():mirrored("y")
-local feet = kit.iron(foot, "#2e3138") + kit.iron(bolts, "#9aa1ab")
+-- The derrick: four legs, a girdle, a head with its motor and the chuck.
+local fore = gg.cylinder({ 0.72, -0.68, 0.14 }, { 0.46, -0.1, 1.3 }, 0.16, 0.13, 0, { sides = 4, turn = 45 })
+local aft = gg.cylinder({ 0.72, 0.58, 0.14 }, { 0.46, 0.4, 1.3 }, 0.16, 0.13, 0, { sides = 4, turn = 45 })
+local feet = K.block({ 0.72, -0.68, 0.19 }, { 0.32, 0.3, 0.14 }, 0.04) + K.block({ 0.72, 0.58, 0.19 }, { 0.32, 0.3, 0.14 }, 0.04)
+local girdle = K.block({ 0, 0.14, 1.28 }, { 1.24, 0.82, 0.12 }, 0.035)
+local head = K.block({ 0, 0.14, 1.54 }, { 1.12, 0.72, 0.46 }, 0.09)
+local chuck = K.disc(8, { 0, DRILL, 1.26 }, 0.27, 0.3, "z") + K.block({ 0, -0.2, 1.3 }, { 0.42, 0.3, 0.2 }, 0.04)
+local motor = K.disc(8, { -0.18, 0.18, 1.84 }, 0.27, 0.2, "z")
+local cap = K.disc(8, { -0.18, 0.18, 1.96 }, 0.17, 0.1, "z")
+local vents = {}
+for i = -1, 1 do
+    table.insert(vents, K.mark(-0.225, K.outline(i * 0.15 - 0.26, 1.55, 0.085, 0.24, 0.035), "ink"))
+end
+local lamp = P.lit(K.disc(8, { 0.32, -0.23, 1.56 }, 0.09, 0.08, "y"), "#8dffb0", 0.8)
+local bezel = K.ramp(K.disc(8, { 0.32, -0.22, 1.56 }, 0.14, 0.05, "y"), "slate")
 
--- The drill: a hub and six blades seen end on.
-local hub = gg.cylinder({0, 0, 0}, {0, 0, 0.2}, 0.05, 0.05, 0.01) + gg.cylinder({0, 0, 0.1}, {0, 0, 0.2}, 0.07, 0.07, 0.01)
-local blades = gg.box({0.17, 0, 0.14}, {0.18, 0.07, 0.05}, 0.012):around(6, "z", {0, 0, 0})
-local drill = kit.iron(hub + blades, "#b8bec8")
+-- The screw: a dark core, and a thread that winds down it to the tip.
+local thread = {}
+for i = 0, 40 do
+    local t = i / 40
+    local turn, r = t * 3 * 2 * math.pi, 0.32 * (1 - t) ^ 0.6 * math.min(1, 0.3 + t * 12) + 0.02
+    table.insert(thread, { r * math.cos(turn), DRILL + r * math.sin(turn), 1.1 - t * 1.02, 0.08 - 0.04 * t })
+end
+local screw = K.ramp(gg.cylinder({ 0, DRILL, 1.2 }, { 0, DRILL, 0.06 }, 0.29, 0.05, 0, { sides = 8 }), "slate", 0, 1.2)
+local wind = gg.tube(thread):ramp("#8a92b4", "#dde3fa", { 0, 1.0 })
 
--- Cooling fins on the left, over the frame.
-local fins = gg.box({-0.54, -0.3, 0.16}, {0.1, 0.04, 0.12}, 0.006):repeated({0, 0.1, 0}, 7)
-local cooling = kit.iron(fins, "#8d949e")
+local tunnel, dark = P.hood(0.98, 0.46, 0.56)
 
--- The output chute on the right: a light steel trough with ore in it.
-local trough = gg.box({0.45, 0, 0.1}, {0.3, 0.24, 0.2}, 0.02) - gg.box({0.45, 0, 0.14}, {0.26, 0.18, 0.2}, 0.01)
-local chute = kit.iron(trough, "#c4cad3")
-local ore = gg.ellipsoid({0.42, 0.05, 0.1}, {0.06, 0.05, 0.04}) + gg.ellipsoid({0.5, -0.04, 0.1}, {0.05, 0.045, 0.035})
-    + gg.ellipsoid({0.4, -0.06, 0.1}, {0.04, 0.035, 0.03})
-ore = ore:paint("#c9773a"):mottled(0.1, 6):surface{ rough = 0.8 }
+local parts = {
+    K.ramp(pad, "stone"):bone("ground"), pit:bone("ground"), K.ramp(spoil, "copper"):bone("ground"), dark:bone("ground"), tunnel:bone("ground"),
+    screw:bone("screw"), wind:bone("screw"),
+}
+for _, part in {
+    K.ramp(feet:mirrored(), "slate"), K.ramp((fore + aft):mirrored(), "gold", 0, 1.35), K.ramp(girdle, "steel"),
+    K.ramp(head, "gold"), K.ramp(chuck, "steel"), K.ramp(motor, "steel"), K.ramp(cap, "gold"), bezel, lamp, table.unpack(vents),
+} do
+    table.insert(parts, part:bone("body"))
+end
 
-return { plate, pit, frame, feet, drill, cooling, chute, ore }
+-- The screw turns once a loop, evenly, and the body jolts from side to side.
+local function pose(t, x, z)
+    return { t, screw = { turn = { 0, 0, -360 * t }, move = { 0, 0, z * 1.5 } }, body = { move = { x, 0, z } } }
+end
+return {
+    parts = parts,
+    bones = { ground = { { 0, 0.4, 0 }, { 0, 0.4, 0.1 } }, body = { { 0, 0, 0.1 }, { 0, 0, 1.6 } }, screw = { { 0, DRILL, 0 }, { 0, DRILL, 1.1 } } },
+    clips = { work = { seconds = 0.6, eases = false, poses = {
+        pose(0, 0, 0), pose(1 / 6, 0.016, 0.014), pose(2 / 6, 0, -0.012), pose(3 / 6, -0.016, 0.014), pose(4 / 6, 0, -0.012), pose(5 / 6, 0.016, 0.014), pose(0.999, 0, 0),
+    } } },
+}

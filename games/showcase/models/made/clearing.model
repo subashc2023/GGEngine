@@ -1,0 +1,61 @@
+-- A clearing for the `bodies` scene: a round floor of old slabs that the line-up stands on, broken pillars and firs round
+-- it, and a crag behind that the dragon hovers over.
+local L = require("./land")
+local K = L.K
+local ramp = K.ramp
+local parts = {}
+local function add(shape) table.insert(parts, shape) end
+
+add(L.disc(0, 6, 46, 0, L.lawn, 36))
+for i, p in { { -7.5, -2.4, 2.2 }, { 7.6, -1.6, 2.6 }, { -8, 6, 3 }, { 8.5, 5, 2.6 }, { 0, 9, 4 } } do add(L.disc(p[1], p[2], p[3], 0.004 + 0.001 * i, if i % 2 == 0 then "#84c25e" else "#76b452", 14, 0.05)) end
+-- The floor: three rings of slabs round a middle, their joints dark, on a step of stone.
+local cx, cy = 0, -1.6
+add(L.disc(cx, cy, 5.5, 0.03, "#c8996a", 28, 0.2)); add(ramp(gg.cylinder({ cx, cy, -0.2 }, { cx, cy, 0.075 }, 5.15, 5.05, 0, { sides = 32 }), "stone", -0.2, 0.2))
+local slabs = { {}, {}, {} }
+for ring, r in { { 0.95, 2.1, 9 }, { 2.17, 3.5, 14 }, { 3.57, 4.95, 20 } } do
+    for i = 0, r[3] - 1 do
+        local half, turn = 180 / r[3], 360 / r[3] * i + ring * 11
+        local a, b = r[1] * math.tan(math.rad(half)) - 0.035, r[2] * math.tan(math.rad(half)) * 0.985 - 0.035
+        local shade = (i * 7 + ring * 3) % 8
+        local slab = gg.slab({ cx, cy, 0.06 }, { { r[1], -a }, { r[2], -b }, { r[2], b }, { r[1], a } }, 0.08 + 0.012 * (shade % 3), { axis = "z" }):turned("z", turn, { cx, cy, 0 })
+        local set = slabs[if shade == 0 then 1 elseif shade % 2 == 0 then 2 else 3]
+        table.insert(set, slab)
+    end
+end
+for i, color in { "#c6cce0", "#b4bbd2", "#acb3cb" } do
+    local all = slabs[i][1]
+    for j = 2, #slabs[i] do all = all + slabs[i][j] end
+    add(all:paint(color))
+end
+add(gg.cylinder({ cx, cy, 0 }, { cx, cy, 0.105 }, 0.9, 0.9, 0, { sides = 12 }):paint("#c6cce0"))
+add(gg.slab({ cx, cy, 0.108 }, { { 0, 0.68 }, { 0.17, 0.17 }, { 0.68, 0 }, { 0.17, -0.17 }, { 0, -0.68 }, { -0.17, -0.17 }, { -0.68, 0 }, { -0.17, 0.17 } }, 0.02, { axis = "z" }):paint("#ffc044"))
+
+-- Broken pillars, two with banners.
+local function pillar(x, y, tall, cloth)
+    add(ramp(K.block({ x, y, 0.16 }, { 1.0, 1.0, 0.36 }, 0.06), "stone")); add(ramp(gg.cylinder({ x, y, 0.3 }, { x, y, tall }, 0.36, 0.31, 0, { sides = 10, shading = "smooth" }), "steel", -0.3, tall))
+    if cloth then
+        add(ramp(K.block({ x, y, tall + 0.14 }, { 0.95, 0.95, 0.3 }, 0.06), "stone"))
+        add(ramp(gg.cylinder({ x - 0.5, y - 0.42, tall - 0.25 }, { x + 0.5, y - 0.42, tall - 0.25 }, 0.05, 0.05, 0, { sides = 6 }), "gold"))
+        add(ramp(gg.slab({ x, y - 0.42, 0 }, { { -0.4, tall - 0.25 }, { 0.4, tall - 0.25 }, { 0.4, tall - 1.75 }, { 0, tall - 1.45 }, { -0.4, tall - 1.75 } }, 0.05), cloth)); add(gg.cylinder({ x, y - 0.4, tall - 0.8 }, { x, y - 0.46, tall - 0.8 }, 0.2, 0.2, 0, { sides = 8 }):paint("#ffd465"))
+    else
+        add(ramp(gg.cylinder({ x, y, tall - 0.05 }, { x + 0.12, y, tall + 0.22 }, 0.33, 0.16, 0, { sides = 5 }), "steel", -0.3, tall + 0.2))
+    end
+end
+pillar(-4.9, 1.9, 3.1, "blue"); pillar(4.9, 1.9, 3.1, "crimson"); pillar(-6.5, -1.2, 1.3); pillar(6.6, -1.0, 1.0)
+add(ramp(gg.cylinder({ 6.9, 0.9, 0.3 }, { 8.6, 1.7, 0.33 }, 0.33, 0.31, 0, { sides = 10, shading = "smooth" }), "steel"))
+
+-- The crag: stacked blocks with grass on their heads.
+local function crag(x, y, wide, tall, turn)
+    add(ramp(K.facets(7, { x, y, -0.1 }, wide * 0.62, wide * 0.46, tall, turn), "steel", -1.4, tall * 1.1)); add(ramp(K.facets(7, { x, y, tall - 0.12 }, wide * 0.5, wide * 0.44, 0.26, turn), "grass"))
+end
+crag(0, 5.6, 4.6, 1.15, 10); crag(-2.9, 6.6, 3.4, 2.0, 40); crag(3.1, 6.9, 3.6, 2.5, 25); crag(0.3, 8.4, 4.4, 3.2, 0)
+for i, p in { { -3.0, 6.1, 1, 2.1 }, { 3.6, 6.4, 1.1, 2.6 }, { 1.4, 5.2, 0.9, 1.25 } } do add(L.tuft(p[1], p[2], p[3] * 1.3, i * 60, p[4])) end
+
+add(L.bush(-6.6, 1.2, 1.1, 20)); add(L.bush(6.6, 2.9, 1.2, 200)); add(L.bush(-3.3, 4.2, 1, 80)); add(L.bush(3.4, 4.1, 0.9, 10)); add(L.bush(-8.4, -1.4, 0.9, 140)); add(L.bush(8.7, -0.9, 1, 60))
+add(L.rock(-5.9, -3.4, 0.7, 30)); add(L.rock(5.8, -3.7, 0.8, 200)); add(L.rock(-2.1, 4.6, 0.8, 90))
+for i, p in { { -5.6, 0.2 }, { 5.7, 0.4 }, { -6.2, -4.3 }, { 6.4, -4.4 }, { -7.4, -3.0 }, { 7.5, -2.9 }, { -2.2, 3.9 }, { 2.4, 3.8 }, { -5.0, 3.3 }, { 0.3, 4.0 }, { 5.6, 3.4 }, { -4.7, -5.5 }, { 4.4, -5.6 } } do add(L.tuft(p[1], p[2], 0.9 + 0.12 * (i % 4), i * 47)) end
+for i, p in { { -6.0, -0.4, "#fdfdfe" }, { 6.1, 1.2, "#ff9d6a" }, { -6.9, -3.9, "#ff8fa0" }, { 6.9, -3.6, "#fdfdfe" }, { 1.3, 4.2, "#fdfdfe" }, { -4.0, 3.5, "#ff8fa0" } } do add(L.flowers(p[1], p[2], p[3], i * 60)) end
+for i, p in { { -8.2, 6.2, 1.7 }, { -6.4, 9.0, 2.0 }, { -10.4, 3.4, 1.8 }, { 8.2, 6.6, 1.8 }, { 6.6, 9.6, 2.0 }, { 10.4, 3.6, 1.7 }, { -12.6, 6.6, 2.0 }, { 13, 7, 2 }, { -10.5, 9.5, 1.8 }, { 10.6, 10, 1.9 }, { -3.8, 12, 1.8 }, { 4.2, 12.4, 1.8 } } do add(L.fir(p[1], p[2], p[3], i * 33, if i % 3 == 0 then "pine" else "green")) end
+add(L.hill(-19, 31, 34, 8.5)); add(L.hill(12, 36, 42, 10)); add(L.hill(33, 26, 28, 7)); add(L.hill(-38, 22, 30, 8)); add(L.hill(-3, 40, 30, 7))
+add(L.cloud(-12, 30, 13.6, 2.4)); add(L.cloud(11, 34, 19, 3)); add(L.cloud(25, 30, 13, 2.2)); add(L.cloud(-28, 34, 19, 2.6))
+return parts

@@ -1,0 +1,94 @@
+// The horde's hero, 24 by 19: a scarf that streams behind shows which way they go.
+//
+// They wear the brightest colors of the scene, white, gold and red, which no foe has.
+(
+    pixels_per_metre: 16,
+    size: (24, 19),
+    pivot: (12, 18),
+    uses: ["gg:tiny"],
+    accents: "nbwfcsaApr",
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        "face": "
+            f f f f f f f f
+            f f f f f f f f
+            f f n f f f n f
+            c f n c c c n c
+            . c c f f f c .
+        ",
+        "hair": "
+            . . . . A A A .
+            . a A A A A A .
+            a A A A A A A a
+            A A . A A A . A
+            A . . . . . . .
+        ",
+        "coat": "
+            . r p p p p p p r .
+            l l r r r r r r l l
+            . s l l l l l l s .
+        ",
+        "leg": "b b\nw w",
+        // The scarf's end: hanging, lifted, and streaming low and high.
+        "scarf_hung": "
+            . r p
+            r r r
+            r r .
+        ",
+        "scarf_lifted": "
+            r p p
+            r r r
+            . r .
+        ",
+        "scarf_low": "
+            . . p p
+            r r r r
+            r r . .
+        ",
+        "scarf_high": "
+            r p . .
+            r r p p
+            . . r r
+        ",
+    },
+    frames: {
+        "stand": [
+            (part: "scarf_hung", at: (4, 12)),
+            (part: "leg", at: (9, 16), pair: true), (fill: 'f', at: (6, 14), size: (2, 2), pair: true),
+            (part: "coat", at: (7, 12)), (fill: 'a', at: (9, 15), size: (6, 1)),
+            (part: "face", at: (8, 7)), (part: "hair", at: (8, 4)),
+        ],
+        "breathe": [
+            (part: "scarf_lifted", at: (4, 13)),
+            (part: "leg", at: (9, 16), pair: true), (fill: 'f', at: (6, 15), size: (2, 2), pair: true),
+            (part: "coat", at: (7, 13)), (fill: 'a', at: (9, 16), size: (6, 1)),
+            (part: "face", at: (8, 8)), (part: "hair", at: (8, 5)),
+        ],
+        // Feet apart, then passing under a body a pixel higher.
+        "step_left": [
+            (part: "scarf_low", at: (3, 12)),
+            (part: "leg", at: (8, 16)), (part: "leg", at: (14, 15)),
+            (fill: 'f', at: (5, 13), size: (2, 2)), (fill: 'f', at: (17, 14), size: (2, 2)),
+            (part: "coat", at: (7, 12)), (fill: 'a', at: (9, 15), size: (6, 1)),
+            (part: "face", at: (8, 7)), (part: "hair", at: (8, 4)),
+        ],
+        "pass": [
+            (part: "scarf_high", at: (3, 10)),
+            (fill: 'b', at: (10, 15), size: (4, 2)), (fill: 'w', at: (10, 17), size: (4, 1)),
+            (fill: 'f', at: (6, 13), size: (2, 2), pair: true),
+            (part: "coat", at: (7, 11)), (fill: 'a', at: (9, 14), size: (6, 1)),
+            (part: "face", at: (8, 6)), (part: "hair", at: (8, 3)),
+        ],
+        "step_right": [
+            (part: "scarf_low", at: (3, 12)),
+            (part: "leg", at: (8, 15)), (part: "leg", at: (14, 16)),
+            (fill: 'f', at: (5, 14), size: (2, 2)), (fill: 'f', at: (17, 13), size: (2, 2)),
+            (part: "coat", at: (7, 12)), (fill: 'a', at: (9, 15), size: (6, 1)),
+            (part: "face", at: (8, 7)), (part: "hair", at: (8, 4)),
+        ],
+    },
+    clips: {
+        "idle": (rate: 4, frames: ["stand", "stand", "breathe", "breathe"]),
+        "walk": (rate: 10, speed: 5.5, frames: ["step_left", "pass", "step_right", "pass"]),
+    },
+)

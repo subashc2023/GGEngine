@@ -227,7 +227,7 @@
             Name: ("Caption"),
             Text: (
                 text: "Revolute bridge",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.36,
                 color: (0.02, 0.02, 0.03, 1.0),
                 align: [
@@ -574,7 +574,7 @@
             Name: ("Caption"),
             Text: (
                 text: "Motor door within limits",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.28,
                 color: (0.02, 0.02, 0.03, 1.0),
                 align: [
@@ -836,7 +836,7 @@
             Name: ("Caption"),
             Text: (
                 text: "Ball on a rope",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.36,
                 color: (0.02, 0.02, 0.03, 1.0),
                 align: [
@@ -1095,7 +1095,7 @@
             Name: ("Caption"),
             Text: (
                 text: "Spherical pendulum",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.36,
                 color: (0.02, 0.02, 0.03, 1.0),
                 align: [
@@ -1113,7 +1113,7 @@
             Name: ("Caption"),
             Text: (
                 text: "Continuous collision stops the green\nballs; the orange pass through",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.28,
                 color: (0.02, 0.02, 0.03, 1.0),
                 align: [
@@ -1482,7 +1482,7 @@
             Name: ("Caption"),
             Text: (
                 text: "Prismatic piston",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.28,
                 color: (0.02, 0.02, 0.03, 1.0),
                 align: [

@@ -1,13 +1,14 @@
--- The summit's beacon: a golden crystal that floats over a carved plinth. 1.4 m tall.
-local kit = require("../kit")
-local function step(z, tall, wide) return gg.box({0, 0, z + tall / 2}, {wide, wide * 0.8, tall}, 0.02) end
-local plinth = gg.join{ step(0, 0.13, 0.92), step(0.12, 0.09, 0.76), step(0.2, 0.32, 0.54), step(0.5, 0.09, 0.72) }:paint("#5a6480"):mottled(0.16, 7):lined(gg.blocks({0.3, 0.3, 0.13}, 0.02, 3), "#2e3448"):surface{ rough = 0.8 }
-local rune = gg.torus({0, -0.215, 0.36}, 0.07, 0.016, "y") + gg.sphere({0, -0.215, 0.36}, 0.03)
-local horn = gg.tube{{0.28, 0, 0.57, 0.055}, {0.4, 0, 0.72, 0.05}, {0.38, 0, 0.9, 0.034}, {0.3, 0, 0.98, 0.012}}
--- Two pyramids foot to foot, their faces cut flat.
-local function crystal(tall, wide)
-    return gg.cylinder({0, 0, 0}, {0, 0, tall}, wide, 0, 0):meet(gg.box({0, 0, 0}, {wide * 1.45, wide * 1.45, tall * 3}):turned("z", 45)) + gg.cylinder({0, 0, 0}, {0, 0, -tall * 0.7}, wide, 0, 0):meet(gg.box({0, 0, 0}, {wide * 1.45, wide * 1.45, tall * 3}):turned("z", 45))
+-- The summit's beacon: a great gold crystal over a stone plinth with a gold ring. 1.45 m tall.
+local K = require("./kit").K
+local function step(z, tall, wide, name) return K.ramp(K.block({ 0, 0, z + tall / 2 }, { wide, wide * 0.8, tall }, 0.03), name) end
+local ring = K.ramp(gg.cylinder({ 0, 0, 0.5 }, { 0, 0, 0.6 }, 0.3, 0.34, 0, { sides = 8 }), "gold")
+-- Two points foot to foot, six-sided, each face its own gold.
+local function crystal(at, tall, wide)
+    local up = gg.cylinder(at, { at[1], at[2], at[3] + tall }, wide, 0.004, 0, { sides = 6, shading = "flat" })
+    local down = gg.cylinder({ at[1], at[2], at[3] - tall * 0.62 }, at, 0.004, wide, 0, { sides = 6, shading = "flat" })
+    return (up + down):paint("#ffc53c"):facing({ -0.7, -0.5, 0.35 }, "#fff3b0", 0.55, 0.7):facing({ 0.8, -0.4, -0.2 }, "#f08c2c", 0.5, 0.65)
 end
-local gem = crystal(0.36, 0.23):paint("#ffc93a"):facing({-0.6, -0.5, 0.6}, "#fff2b0", 0.2, 0.9):facing({0.8, -0.2, -0.5}, "#d98a1a", 0.1, 0.8):surface{ rough = 0.2 }
-local sparks = crystal(0.09, 0.05):moved{0.36, -0.1, 1.12} + crystal(0.07, 0.04):moved{-0.36, -0.1, 1.2} + crystal(0.06, 0.035):moved{0.24, -0.1, 1.34}
-return { plinth, kit.brass(rune), kit.brass(horn:mirrored()), gem:moved{0, 0, 0.98}, sparks:paint("#ffe07a") }
+return {
+    step(0, 0.16, 0.92, "stone"), step(0.15, 0.27, 0.62, "steel"), step(0.41, 0.1, 0.76, "stone"), ring,
+    crystal({ 0, 0, 0.98 }, 0.44, 0.25), crystal({ 0.37, -0.1, 1.1 }, 0.1, 0.055), crystal({ -0.36, -0.1, 1.2 }, 0.085, 0.045),
+}

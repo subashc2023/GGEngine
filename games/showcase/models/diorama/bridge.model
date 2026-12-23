@@ -1,0 +1,11 @@
+-- The bridge over the stream, 2.4 m across: an arch, its cobbled deck, and two low walls. Its left end's middle is the origin.
+local Q = gg.diorama
+local parts = Q.all(Q.lay(Q.cobbles(58, 58, 9), 0, -29, 1), Q.block(0, -30, -5, 58, 60, 5, Q.ramps.stone[2]))
+for _, y in { -36, 30 } do
+    for _, p in Q.all(Q.stand(Q.stones(66, 13, y + 50), -4, y, 0), Q.block(-4, y, -4, 66, 7, 17, Q.ramps.stone[2]), Q.block(-6, y - 1.5, 13, 70, 10, 3, Q.ramps.stone[4]), Q.block(-6, y - 1.7, 15, 70, 10.2, 1.2, Q.ramps.stone[5])) do parts[#parts + 1] = p end
+    -- The arch, seven wedges.
+    for i = -3, 3 do
+        parts[#parts + 1] = Q.block(-4.4, y - 1, 18, 9, 8, 7, Q.ramps.stone[3 + i % 2]):turned("y", i * 20, { 0, 0, 0 }):scaled({ 1.12, 1, 0.75 }, { 0, 0, 0 }):moved({ 29 / 24, 0, -20 / 24 })
+    end
+end
+return parts

@@ -1,0 +1,14 @@
+// The village scene's four houses and its shop, open from above, then their front walls, which stand before whoever is in.
+(
+    bake: Some((
+        models: ["village/houses.model", "village/fronts.model"],
+        sheet: "textures/village_houses_baked",
+        look: "toy",
+        directions: Some(1),
+        front: Some(-90.0),
+        still: true,
+        gutter: 2,
+        columns: 3,
+        shadow: false,
+    )),
+)

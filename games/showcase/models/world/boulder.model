@@ -1,0 +1,16 @@
+-- A block fallen from a cliff, 1 m across: beds tipped on their edge, split along one of them, corners
+-- broken off and lying beside it. For a game to place at 1 to 5 times the size.
+local strata = require("./strata")
+local function slab(seed, wide, deep, tall)
+    return gg.slab({ 0, 0, 0 }, strata.outline(wide, deep, 7, 0.22, seed), tall, { axis = "z" })
+end
+local whole = gg.join({
+    slab(4, 0.56, 0.42, 0.24):moved{ 0, 0, -0.2 }, slab(9, 0.47, 0.4, 0.17):moved{ 0.05, 0.03, 0.02 },
+    slab(6, 0.42, 0.31, 0.2):moved{ -0.05, 0, 0.21 }, slab(12, 0.27, 0.23, 0.1):moved{ -0.1, 0.03, 0.35 },
+}):turned("y", 21):turned("x", -13) + strata.block(5):scaled(0.42):turned("x", 30):moved{ 0.6, -0.26, -0.2 } + strata.block(2):scaled(0.24):moved{ -0.36, -0.5, -0.24 }
+local rock = whole:bumpy(0.05, 3.2, { seed = 4, octaves = 5 }):paint(strata.colors.cliff):varied(gg.cells(0.22, 0.01, 3), 0.22)
+    :patched("#8f5a40", 0.4, 9, 0.6, { seed = 8, octaves = 4 })
+return {
+    parts = { strata.marked(rock, 0.09, 4, 60):mottled(0.22, 110, { octaves = 2, seed = 3 }):moved{ 0, 0, 0.27 }:spot(gg.box({ 0, 0, -0.1 }, { 4, 4, 0.24 }), "#b58d64", 0.1):above(-0.12) },
+    step = 0.0105,
+}

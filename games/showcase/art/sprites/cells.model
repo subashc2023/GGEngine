@@ -1,0 +1,42 @@
+-- Four toys on a sheet, a cell each: the sprites view shows them one by one, and flips the gem. 70
+-- pixels are a metre. The gem's faces differ left, right, top and foot, so that a flip shows.
+local flat = gg.flat
+
+local function piece(name: string, draw)
+    local art = flat.art()
+    draw(art)
+    return { name = name, parts = art.parts }
+end
+
+local heart = piece("heart", function(art)
+    local shape = flat.disc(-14, 9, 17) + flat.disc(14, 9, 17)
+        + flat.outline({ { -26.2, -2.8 }, { -14, 9 }, { 14, 9 }, { 26.2, -2.8 }, { 0, -30, round = 4 } })
+    art:raised(shape, "#e0503a"):plain(flat.oval(-16, 14, 5, 7), "#f08a74")
+end)
+
+local star = piece("star", function(art)
+    local points = {}
+    for i = 0, 9 do
+        local a = math.rad(90 + i * 36)
+        local far = if i % 2 == 0 then 33 else 16
+        table.insert(points, { far * math.cos(a), far * math.sin(a), round = 3 })
+    end
+    local shape = flat.outline(points)
+    art:raised(shape, "gold"):plain(flat.outline({ { 0, 16 }, { 4, 2 }, { 15, 0 }, { 4, -4 }, { 0, -12 }, { -4, -4 }, { -15, 0 }, { -4, 2 } }), "gold_light")
+end)
+
+local coin = piece("coin", function(art)
+    art:raised(flat.disc(0, 0, 30), "gold"):sunk(flat.disc(0, 0, 21), "gold_hollow")
+    art:raised(flat.rect(-5, -13, 10, 26, 4), "gold")
+end)
+
+local gem = piece("gem", function(art)
+    local shape = flat.outline({ { -18, 30 }, { 18, 30 }, { 32, 8 }, { 0, -32 }, { -32, 8 } })
+    art:plain(shape, "blue")
+    art:plain(shape:meet(flat.outline({ { -32, 8 }, { 0, 8 }, { 0, -32 } })), "blue_pale")
+    art:plain(flat.outline({ { -18, 30 }, { 18, 30 }, { 10, 12 }, { -14, 12 } }), "blue_light")
+    art:plain(flat.outline({ { -18, 30 }, { -14, 12 }, { -32, 8 } }), "#cdeefa")
+    art:plain(flat.disc(-9, 21, 4), "foam")
+end)
+
+return gg.several({ heart, star, coin, gem })

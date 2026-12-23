@@ -1,0 +1,83 @@
+-- The artillery scene's guns and what they stand on, a cell 4 metres square each: a cannon's barrel, its
+-- breech at the cell's middle and pointing right, its carriage, the head and foot of a stone tower,
+-- and the rock under the hills.
+local flat = gg.flat
+local IRON, IRON_SHADE = "#413b52", "#2e2a40"
+
+local function barrel()
+    local art = flat.art()
+    local tube = flat.outline({ { -20, 126 }, { 62, 130 }, { 62, 150 }, { -20, 154 } })
+    local breech = flat.disc(-20, 140, 17)
+    local mouth = flat.rect(58, 124, 13, 32, 3)
+    art:raised(breech, IRON):raised(tube, IRON):raised(mouth, IRON)
+    art:raised(flat.rect(-6, 127, 8, 26, 2), "gold"):raised(flat.rect(26, 129, 7, 22, 2), "gold")
+    art:plain(flat.disc(-40, 140, 6), IRON_SHADE)
+    return art
+end
+
+local function carriage()
+    local art = flat.art()
+    local cheek = flat.outline({ { -34, 118, round = 4 }, { -14, 154, round = 8 }, { 14, 154, round = 8 }, { 24, 118, round = 4 } })
+    art:raised(cheek, "wood")
+    local wheel, hub = flat.disc(-4, 118, 24), flat.disc(-4, 118, 7)
+    art:raised(wheel, "#8a5a38"):sunk(flat.disc(-4, 118, 16), "#b17d52")
+    art:plain(flat.rect(-7, 102, 6, 32) + flat.rect(-20, 115, 32, 6), "#8a5a38"):raised(hub, IRON):plain(flat.disc(-4, 118, 2.5), IRON_SHADE)
+    return art
+end
+
+local STONE, STONE_DARK, STONE_LIGHT = "#8a7690", "#7d6a84", "#a890a4"
+local function bricks(art, on, foot, tall)
+    for row = 0, math.floor(tall / 24) do
+        for n = -3, 3 do
+            local x = n * 52 + (if row % 2 == 0 then 0 else 26) + ((row * 7 + n * 5) % 9)
+            local wide = 30 + (row + n) % 3 * 8
+            if (row * 3 + n) % 4 ~= 0 and x < 80 and x + wide > -80 and row * 24 + 9 < tall then
+                art:plain(flat.rect(x, foot + row * 24 + 3, wide, 18, 3):meet(on), STONE_DARK)
+            end
+        end
+    end
+end
+
+-- The head: a wall 2.5 m wide (175 pixels) with teeth, its top at z = 140.
+local function head()
+    local art = flat.art()
+    local body = flat.rect(-87.5, 0, 175, 112)
+    art:plain(body, STONE)
+    bricks(art, body, 0, 112)
+    local ledge = flat.rect(-95, 108, 190, 18, 3)
+    art:shaded(body, ledge, STONE, 4):raised(ledge, STONE_LIGHT)
+    for _, x in { -95, -44, 7, 58 } do
+        art:raised(flat.rect(x, 124, 37, 16, 4) , STONE_LIGHT)
+    end
+    art:plain(flat.arch(-10, 36, 20, 40, 10), "#3d2e4a")
+    return art
+end
+
+local function shaft()
+    local art = flat.art()
+    local body = flat.rect(-87.5, 0, 175, 281)
+    art:plain(body, STONE)
+    bricks(art, body, 0, 280)
+    art:plain(flat.arch(-10, 170, 20, 40, 10), "#3d2e4a")
+    return art
+end
+
+local function bedrock()
+    local art = flat.art()
+    local body = flat.rect(-140, 0, 280, 70)
+    art:plain(body, "#4a3a50")
+    for _, at in { { -130, 36, 56 }, { -62, 34, 40 }, { -10, 40, 66 }, { 70, 34, 48 } } do
+        art:plain(flat.rect(at[1], at[2], at[3], 24, 8):meet(body), "#55435a")
+    end
+    for _, at in { { -100, 6, 60 }, { -20, 8, 44 }, { 36, 6, 70 } } do
+        art:plain(flat.rect(at[1], at[2], at[3], 22, 8):meet(body), "#55435a")
+    end
+    art:plain(flat.rect(-140, 66, 280, 4), "#6c556c")
+    return art
+end
+
+local frames = {}
+for _, piece in { { "barrel", barrel }, { "carriage", carriage }, { "head", head }, { "shaft", shaft }, { "bedrock", bedrock } } do
+    table.insert(frames, { name = piece[1], parts = piece[2]().parts })
+end
+return gg.several(frames, 6)

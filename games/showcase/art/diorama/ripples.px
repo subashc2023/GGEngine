@@ -1,0 +1,84 @@
+// Ripples on the diorama's stream, 2 m a side, joining at every side: dashes that drift 6 pixels a frame toward its foot.
+// One that crosses a side is laid at the other too.
+// It's laid cut over `models/diorama/water.model`, which mirrors the lanterns between them.
+(
+    look: "hd2d",
+    size: (48, 48),
+    pivot: (24, 24),
+    palette: {'a': "#3f8a9a", 'b': "#7cc4bf", 'c': "#e6fbec"},
+    ramps: ["abc"],
+    parts: {
+        "long": "
+            . b b b b b b b .
+            a a a . . . a a a
+        ",
+        "short": "
+            . b b b .
+            a a . a a
+        ",
+        "pale": "
+            . . c c c . .
+            b b b b b b b
+            . a a . a a .
+        ",
+    },
+    frames: {
+        "0": [
+            (part: "short", at: (47, 1)), (part: "short", at: (-1, 1)), (part: "long", at: (29, 3)), (part: "long", at: (10, 6)),
+            (part: "short", at: (30, 9)), (part: "pale", at: (34, 12)), (part: "long", at: (0, 16)),
+            (part: "pale", at: (17, 19)), (part: "pale", at: (10, 22)), (part: "long", at: (39, 26)),
+            (part: "long", at: (8, 28)), (part: "long", at: (13, 32)), (part: "long", at: (10, 36)),
+            (part: "short", at: (12, 38)), (part: "long", at: (44, 41)), (part: "long", at: (-4, 41)), (part: "pale", at: (19, 44)),
+        ],
+        "1": [
+            (part: "short", at: (47, 7)), (part: "short", at: (-1, 7)), (part: "long", at: (29, 9)), (part: "long", at: (10, 12)),
+            (part: "short", at: (30, 15)), (part: "pale", at: (34, 18)), (part: "long", at: (0, 22)),
+            (part: "pale", at: (17, 25)), (part: "pale", at: (10, 28)), (part: "long", at: (39, 32)),
+            (part: "long", at: (8, 34)), (part: "long", at: (13, 38)), (part: "long", at: (10, 42)),
+            (part: "short", at: (12, 44)), (part: "long", at: (44, 47)), (part: "long", at: (44, -1)), (part: "long", at: (-4, 47)), (part: "long", at: (-4, -1)), (part: "pale", at: (19, 2)),
+        ],
+        "2": [
+            (part: "short", at: (47, 13)), (part: "short", at: (-1, 13)), (part: "long", at: (29, 15)), (part: "long", at: (10, 18)),
+            (part: "short", at: (30, 21)), (part: "pale", at: (34, 24)), (part: "long", at: (0, 28)),
+            (part: "pale", at: (17, 31)), (part: "pale", at: (10, 34)), (part: "long", at: (39, 38)),
+            (part: "long", at: (8, 40)), (part: "long", at: (13, 44)), (part: "long", at: (10, 0)),
+            (part: "short", at: (12, 2)), (part: "long", at: (44, 5)), (part: "long", at: (-4, 5)), (part: "pale", at: (19, 8)),
+        ],
+        "3": [
+            (part: "short", at: (47, 19)), (part: "short", at: (-1, 19)), (part: "long", at: (29, 21)), (part: "long", at: (10, 24)),
+            (part: "short", at: (30, 27)), (part: "pale", at: (34, 30)), (part: "long", at: (0, 34)),
+            (part: "pale", at: (17, 37)), (part: "pale", at: (10, 40)), (part: "long", at: (39, 44)),
+            (part: "long", at: (8, 46)), (part: "long", at: (13, 2)), (part: "long", at: (10, 6)),
+            (part: "short", at: (12, 8)), (part: "long", at: (44, 11)), (part: "long", at: (-4, 11)), (part: "pale", at: (19, 14)),
+        ],
+        "4": [
+            (part: "short", at: (47, 25)), (part: "short", at: (-1, 25)), (part: "long", at: (29, 27)), (part: "long", at: (10, 30)),
+            (part: "short", at: (30, 33)), (part: "pale", at: (34, 36)), (part: "long", at: (0, 40)),
+            (part: "pale", at: (17, 43)), (part: "pale", at: (10, 46)), (part: "pale", at: (10, -2)), (part: "long", at: (39, 2)),
+            (part: "long", at: (8, 4)), (part: "long", at: (13, 8)), (part: "long", at: (10, 12)),
+            (part: "short", at: (12, 14)), (part: "long", at: (44, 17)), (part: "long", at: (-4, 17)), (part: "pale", at: (19, 20)),
+        ],
+        "5": [
+            (part: "short", at: (47, 31)), (part: "short", at: (-1, 31)), (part: "long", at: (29, 33)), (part: "long", at: (10, 36)),
+            (part: "short", at: (30, 39)), (part: "pale", at: (34, 42)), (part: "long", at: (0, 46)),
+            (part: "pale", at: (17, 1)), (part: "pale", at: (10, 4)), (part: "long", at: (39, 8)),
+            (part: "long", at: (8, 10)), (part: "long", at: (13, 14)), (part: "long", at: (10, 18)),
+            (part: "short", at: (12, 20)), (part: "long", at: (44, 23)), (part: "long", at: (-4, 23)), (part: "pale", at: (19, 26)),
+        ],
+        "6": [
+            (part: "short", at: (47, 37)), (part: "short", at: (-1, 37)), (part: "long", at: (29, 39)), (part: "long", at: (10, 42)),
+            (part: "short", at: (30, 45)), (part: "pale", at: (34, 0)), (part: "long", at: (0, 4)),
+            (part: "pale", at: (17, 7)), (part: "pale", at: (10, 10)), (part: "long", at: (39, 14)),
+            (part: "long", at: (8, 16)), (part: "long", at: (13, 20)), (part: "long", at: (10, 24)),
+            (part: "short", at: (12, 26)), (part: "long", at: (44, 29)), (part: "long", at: (-4, 29)), (part: "pale", at: (19, 32)),
+        ],
+        "7": [
+            (part: "short", at: (47, 43)), (part: "short", at: (-1, 43)), (part: "long", at: (29, 45)), (part: "long", at: (10, 0)),
+            (part: "short", at: (30, 3)), (part: "pale", at: (34, 6)), (part: "long", at: (0, 10)),
+            (part: "pale", at: (17, 13)), (part: "pale", at: (10, 16)), (part: "long", at: (39, 20)),
+            (part: "long", at: (8, 22)), (part: "long", at: (13, 26)), (part: "long", at: (10, 30)),
+            (part: "short", at: (12, 32)), (part: "long", at: (44, 35)), (part: "long", at: (-4, 35)), (part: "pale", at: (19, 38)),
+        ],
+    },
+    clips: {"flow": (rate: 6, frames: ["0", "1", "2", "3", "4", "5", "6", "7"])},
+)

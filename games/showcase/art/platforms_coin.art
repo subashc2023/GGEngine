@@ -1,0 +1,12 @@
+// The platforms scene's coin, a tile a frame, edge to edge for a `Flipbook`.
+(
+    bake: Some((
+        models: ["platforms/coin.model"],
+        sheet: "textures/platforms/coin",
+        look: "flat",
+        frame: Tile(1.0),
+        gutter: 0,
+        columns: 6,
+        shadow: false,
+    )),
+)

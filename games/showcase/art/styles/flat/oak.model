@@ -1,0 +1,11 @@
+-- A tree in front of the backdrop's, in the turf's own greens: a fat trunk and a crown of uneven puffs.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+local LEAF, LOW = "#7ab71e", "#6aa515"
+local trunk = flat.outline({ { -24, 0 }, { -11, 26, curve = true }, { -10, 120 }, { 10, 120 }, { 12, 26, curve = true }, { 26, 0 } }) + flat.bar(4, 84, 38, 122, 11)
+art:plain(trunk, "wood"):plain(trunk:meet(flat.rect(-40, 92, 100, 40)), "wood_shade")
+local crown = flat.disc(-46, 142, 42) + flat.disc(48, 138, 39) + flat.disc(0, 184, 54) + flat.oval(2, 136, 58, 32)
+art:raised(crown, LEAF)
+art:plain((flat.disc(-58, 122, 26) + flat.oval(2, 114, 48, 20) + flat.disc(56, 118, 24)):meet(crown), LOW)
+art:raised(flat.disc(-26, 160, 7) + flat.disc(34, 148, 7) + flat.disc(8, 200, 7) + flat.disc(-50, 138, 7), "red")
+return parts.speckled(art, crown, LEAF, { { -20, 206, 3 }, { -28, 196, 2 }, { 26, 180, 3 }, { 34, 172, 2 }, { -58, 156, 2.5 } })

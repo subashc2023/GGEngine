@@ -1,5 +1,5 @@
-// The climb scene's tower: its stone, a dual-grid set of 16, then its inner wall plain, with a window,
-// under beams and with a torch.
+// The climb scene's tower: its stone, a dual-grid set of 16, then its inner wall: three plain ways (16-18), with a
+// window (19), under beams (20) and with a lantern (21).
 (
     bake: Some((
         models: [
@@ -7,7 +7,7 @@
             "climb/back.model",
         ],
         sheet: "textures/climb_tiles_baked",
-        look: "level",
+        look: "toy_side",
         frame: Tile(1.0),
         directions: Some(1),
         gutter: 2,

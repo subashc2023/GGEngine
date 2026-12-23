@@ -1,0 +1,28 @@
+(
+    look: Some("arcade_stage"),
+    models: [
+        "sky_left",
+        "sky_right",
+        "hills_left",
+        "hills_right",
+        "yard_left",
+        "yard_right",
+        "floor_left",
+        "floor_right",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (2048, 4096),
+    cell: (1024, 1024),
+    gutter: 0,
+    columns: 2,
+    directions: 1,
+    tile: Some(6.4),
+    pixels_per_metre: 160.0,
+    y_scale: 1.0,
+    span: 6.4,
+    pivot: (0.0, 0.0),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+)

@@ -1,0 +1,12 @@
+-- A barrel of powder: bulging staves in two iron hoops, a tile wide.
+local flat = gg.flat
+local art = flat.art()
+local body = flat.outline({ { -26, 0 }, { -31, 34, curve = true }, { -26, 70 }, { 26, 70 }, { 31, 34, curve = true }, { 26, 0 } })
+art:raised(body, "wood")
+art:plain((flat.rect(-16, 0, 6, 70) + flat.rect(8, 0, 6, 70)):meet(body), "#9c6a3a")
+for _, z in { 10, 50 } do
+    local hoop = flat.rect(-36, z, 72, 10):meet(body)
+    art:shaded(body, hoop, "wood"):raised(hoop, "#6a6478")
+end
+art:plain(flat.disc(0, 35, 9), "#e86a17"):plain(flat.disc(0, 35, 4), "#ffcc00")
+return art

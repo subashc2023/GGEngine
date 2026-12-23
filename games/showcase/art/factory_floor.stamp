@@ -1,0 +1,16 @@
+{
+  "inputs": {
+    "art/factory/floor.model": "b4366719722929d4c51439264b347220a93ccfbc007ba4876c29fd37ff0adb74",
+    "art/factory/lines.model": "40b77afbaaa28570ea0927c637335051ad9e8a8540d19ab61d1260a1ee7c65f9",
+    "art/factory/parts.luau": "185c3e23e69e9d17fde07ad08ac839759e10df80d8b4a68b714e26f99a1ce4b6",
+    "art/factory_floor.art": "7e6cad5db9da3298a205d30b1ef87d501a2b02fb74a941b74587cc3cee60fc07",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+  },
+  "outputs": {
+    "textures/factory_floor_baked.normal.png": "758179f45017287f66c796f18666d067e1fa45c7ca3eabb52ff4a8199013c67f",
+    "textures/factory_floor_baked.png": "3728b48cdc916e866149bbc33c36f24b07fa0b2155c257145a06083c104bf0c8",
+    "textures/factory_floor_baked.sheet": "62a05457730b24187b7f3e74d93c3cbf6b6bd3cf0354b1f45c4b483fb7a6e88d",
+    "textures/factory_floor_baked.surface.png": "e94d5cbd075ebcc3235d15cbc71c8d28e771a187bc525cca17b98bd2a9e2f86e"
+  }
+}

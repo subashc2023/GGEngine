@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/rewind/gears.model": "f25884b118110aa73a1606dd7d1694f7bf24ff1c8abe795c24f75ce2d7ea12c3",
+    "art/rewind_gears.art": "4715ceba70098d32f7593074eb3f58b41097bac3fc8eb325be141b066c9cd1bf",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/rewind/gears.png": "fd3a9d90792be9a6decc83232a371c80182876aa7791b8b61bd25eeebddb5bd2",
+    "textures/rewind/gears.sheet": "51bca98de11d1212e3223cb376e1d2f7606a6a8648bf8cdbcc41931e378e2c1f"
+  }
+}

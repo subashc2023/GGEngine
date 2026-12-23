@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/sprites/chest.px": "2b024f7ac78cd62a3d114a1cda3c3fa2c5f8d9d7ac6413ba77587150066a1185",
+    "art/sprites_chest.art": "f8ec701fed832e31ff438e578840c62ad12ec94a69af32af888210db832aaee9"
+  },
+  "outputs": {
+    "textures/sprites_chest.png": "f2c79f2da0defc776fd7b4eb24089ab10ba6e148690d1879da6998f6b3e0ca78",
+    "textures/sprites_chest.png.meta": "1eab7b2d996082d627ada840d4e79a195ca02382ad03e161e229b845b8c772eb",
+    "textures/sprites_chest.sheet": "61f89de36de5a1b5efc88e5b9f1674a2881080ab656e7748145479d42050aef1"
+  }
+}

@@ -1,0 +1,35 @@
+-- A flying enemy robot, 0.8 m across: a crimson and slate shell, one glaring eye under a V brow, two thrusters.
+local K = gg.toys
+local x = { axis = "x" }
+
+local shell = K.soft({ 0, 0, 0.6 }, { 0.46, 0.44, 0.44 }, 0.09)
+local body = gg.apart({
+    K.ramp(shell:below(0.55), "slate", 0.38, 0.55), K.ramp(shell:above(0.55), "crimson", 0.55, 0.82),
+})
+-- The eye fills the front, in a raised dark socket: a gold iris and a slit.
+local socket = K.ramp(K.disc(8, { 0, -0.235, 0.555 }, 0.2, 0.06, "y", 22.5), "ink")
+local iris = K.ramp(K.disc(8, { 0, -0.275, 0.545 }, 0.14, 0.03, "y", 22.5), "gold", 0.33, 0.68)
+local pupil = K.mark(-0.292, { { -0.018, 0.44 }, { -0.042, 0.545 }, { 0, 0.65 }, { 0.042, 0.545 }, { 0.018, 0.44 } })
+-- The brow is two steel blocks that fall to the middle and cut across the top of the eye.
+local brow = K.ramp(gg.slab({ 0, -0.275, 0 }, { { 0, 0.64 }, { 0.23, 0.755 }, { 0.23, 0.82 }, { 0, 0.705 } }, 0.09), "steel", 0.64, 0.82):mirrored()
+local arm = K.ramp(gg.box({ 0.25, 0, 0.56 }, { 0.1, 0.11, 0.09 }), "steel"):mirrored()
+local pod = K.ramp(K.facets(8, { 0.33, 0, 0.45 }, 0.055, 0.09, 0.2), "stone")
+local lip = K.ramp(K.facets(8, { 0.33, 0, 0.645 }, 0.105, 0.09, 0.05), "steel")
+local flame = K.ramp(K.facets(8, { 0.33, 0, 0.37 }, 0.015, 0.05, 0.085), "gold")
+local pods = gg.apart({ pod, lip, flame }):mirrored()
+-- One bent antenna, off to a side.
+local stalk = K.ramp(gg.box({ -0.11, 0.08, 0.86 }, { 0.04, 0.04, 0.14 }):turned("y", -14, { -0.11, 0.08, 0.8 }), "ink")
+local bead = K.ramp(K.soft({ -0.145, 0.08, 0.95 }, { 0.09, 0.09, 0.09 }, 0.022), "gold")
+-- A spike under the chin.
+local sting = K.ramp(K.facets(6, { 0, 0, 0.27 }, 0.02, 0.09, 0.13), "steel")
+
+local all = gg.apart({ body, socket, iris, pupil, brow, arm, pods, stalk, bead, sting })
+return {
+    step = 0.012,
+    parts = { all:bone("body") },
+    bones = { body = { { 0, 0, 0.4 }, { 0, 0, 0.8 } } },
+    clips = { idle = { seconds = 0.9, poses = {
+        { 0, body = {} },
+        { 0.5, body = { move = { 0, 0, 0.06 }, turn = { 6, 0, 0 } } },
+    } } },
+}

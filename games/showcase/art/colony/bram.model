@@ -1,0 +1,8 @@
+-- Bram, 1.55 m and stout: a bald crown, a great chestnut beard, a moss shirt under a hide vest, and braces.
+local S = require("./settlers")
+local P, K = S.P, S.K
+local p = P.person{ height = 1.52, heads = 2.4, build = 1.35, belly = 0.5, skin = "rosy", brow = "chestnut", stern = 0.6, mouth = false, bounce = 1, walk = 1.2, run = 3 }
+p:hair("ring", "chestnut"):beard("full", "chestnut")
+p:trousers("coal"):boots("cocoa", 0.2):coat("scarlet", { hem = 0.36, sleeves = "none" }):sleeves("scarlet", "short"):hands()
+p:vest("hide"):belt("belt", "brass", 0.48)
+return S.settler(p, "leaf")

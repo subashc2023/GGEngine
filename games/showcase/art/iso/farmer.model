@@ -1,0 +1,7 @@
+-- A farmer, 1.5 m: a broad straw hat worn back, blue overalls, a red neckerchief and a fork.
+local P = gg.people
+local p = P.person{ height = 1.5, heads = 2.3, build = 1.1, skin = "tan", brow = "ginger", carry = "up" }
+p:hair("crop", "ginger"):beard("moustache", "ginger"):hat("straw", "straw", "red")
+p:trousers("blue"):boots("hide", 0.24):coat("cream", { hem = 0.4, sleeves = "short" }):hands()
+p:apron("blue", { hem = 0.32, pocket = "ice" }):neckerchief("red"):hold("r", "fork")
+return p:model()

@@ -1,0 +1,10 @@
+// The crate, 0.8 m: as large as its collider.
+(
+    pixels_per_metre: 10, size: (8, 8),
+    accents: "eb",
+    palette: {'k': "#3f2631", 'b': "#763b36", 'w': "#bd6c4a", 't': "#eaa56c", 'e': "#fec99c"},
+    parts: {
+        "crate": "k k k k k k k k\nk e t t t t w k\nk t b w w b w k\nk t w b b w w k\nk t w b b w w k\nk t b w w b w k\nk w w w w w b k\nk k k k k k k k",
+    },
+    frames: {"crate": [(part: "crate", at: (0, 0))]},
+)

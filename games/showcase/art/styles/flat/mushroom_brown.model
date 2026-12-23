@@ -1,0 +1,12 @@
+-- A mushroom: a wide cap, its underside in shade, on a pale stem.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+local cap = flat.outline({
+    { -18, 15.5 }, { -13, 23.5, curve = true }, { 0, 27.5, curve = true }, { 13, 23.5, curve = true }, { 18, 15.5 },
+    { 12, 12, curve = true }, { 0, 11, curve = true }, { -12, 12, curve = true },
+})
+local stem = flat.rect(-6, 0, 11.5, 13)
+art:plain(stem, "cream"):shaded(stem, cap, "cream", 3)
+art:raised(cap, "hollow")
+art:plain(cap - flat.oval(0, 23, 21, 10), "hollow_shade")
+return parts.speckled(art, cap, "hollow", { { -6, 23, 1.5 }, { -2, 20, 1 }, { -10, 20, 1 }, { 5, 24, 1 } })

@@ -1,0 +1,191 @@
+(
+    entities: {
+        "135f616b7c4a0fc1": (
+            ModelRoot: ("b3472c3423f45959"),
+            Name: ("Rubble, near 1"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (-1.653, 0.018, -3.144),
+                rotation: (0.0, 0.529919, 0.0, 0.848048),
+                scale: (0.8, 0.8, 0.8),
+            ),
+        ),
+        "243397f33bf11d16": (
+            ModelRoot: ("b3472c3423f45959"),
+            Name: ("Rubble, far 3"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (-9.855, 0.025, -11.181),
+                rotation: (0.0, -0.258819, 0.0, 0.965926),
+                scale: (1.4, 1.4, 1.4),
+            ),
+        ),
+        "281ffe834df08a0c": (
+            ModelRoot: ("b3472c3423f45959"),
+            Name: ("Rubble, far 2"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (-8.4, 0.062, -10.341),
+                rotation: (0.0, 0.965926, 0.0, 0.258819),
+                scale: (1.4, 1.4, 1.4),
+            ),
+        ),
+        "2bf642b8e479dcc8": (
+            ModelRoot: ("ffe4bef67ac047e4"),
+            Name: ("Wheel"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (0.75, 0.03, -2.42),
+                rotation: (0.0, 0.017452, 0.0, 0.999848),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "33d60b62541091a6": (
+            ModelRoot: ("b3472c3423f45959"),
+            Name: ("Rubble, far 1"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (-6.097, 0.067, -9.011),
+                rotation: (0.0, -0.258819, 0.0, 0.965926),
+                scale: (1.4, 1.4, 1.4),
+            ),
+        ),
+        "414c694b8a5e4cb7": (
+            ModelRoot: ("ea9e08d1284cd741"),
+            Name: ("Ruin, farther"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (9.5, -0.093, -17.0),
+                rotation: (0.0, -0.121869, 0.0, 0.992546),
+                scale: (1.9, 1.9, 1.9),
+            ),
+        ),
+        "4698078695f7beba": (
+            ModelRoot: ("b3472c3423f45959"),
+            Name: ("Rubble, farther 3"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (12.441, 0.277, -15.444),
+                rotation: (0.0, -0.121869, 0.0, 0.992546),
+                scale: (1.9, 1.9, 1.9),
+            ),
+        ),
+        "80baab20d939f04c": (
+            ModelRoot: ("b3472c3423f45959"),
+            Name: ("Rubble, farther 1"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (6.726, 0.193, -16.869),
+                rotation: (0.0, -0.121869, 0.0, 0.992546),
+                scale: (1.9, 1.9, 1.9),
+            ),
+        ),
+        "814125e837b32992": (
+            ModelRoot: ("ea9e08d1284cd741"),
+            Name: ("Ruin"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (0.7, -0.13, -3.1),
+                rotation: (0.0, -0.034899, 0.0, 0.999391),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "a71aa2eefa82d677": (
+            ModelRoot: ("bc011f451877c7db"),
+            Name: ("Boulder, small"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (-3.6, -0.03, 1.7),
+                rotation: (0.0, 0.965926, 0.0, 0.258819),
+                scale: (0.42, 0.42, 0.42),
+            ),
+        ),
+        "afaece7a63116879": (
+            ModelRoot: ("77fd9f4e705a1cdf"),
+            Name: ("Ground"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "be71b0ff8d95d8c1": (
+            ModelRoot: ("ff7f58e01d91f5bb"),
+            Name: ("Well"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (-1.75, 0.0, -0.75),
+                rotation: (0.0, 0.21644, 0.0, 0.976296),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "cbdbcbd2c47e918d": (
+            ModelRoot: ("90885d5f950c6471"),
+            Name: ("Column"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (2.1, -0.03, 0.35),
+                rotation: (0.0, -0.207912, 0.0, 0.978148),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "cd6e01c46d93dfbb": (
+            Name: ("Courtyard"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "d8b288c96eea5ba6": (
+            ModelRoot: ("b3472c3423f45959"),
+            Name: ("Rubble, farther 2"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (10.229, 0.267, -15.996),
+                rotation: (0.0, 0.992546, 0.0, 0.121869),
+                scale: (1.9, 1.9, 1.9),
+            ),
+        ),
+        "da040203e593241d": (
+            ModelRoot: ("ea9e08d1284cd741"),
+            Name: ("Ruin, far"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (-7.5, -0.183, -10.5),
+                rotation: (0.0, 0.965926, 0.0, 0.258819),
+                scale: (1.4, 1.4, 1.4),
+            ),
+        ),
+        "e5721dd829f0e82f": (
+            Light: (
+                kind: Directional,
+                color: (1.0, 0.74, 0.46),
+                intensity: 90000.0,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: true,
+                shadow_distance: 36.0,
+            ),
+            Name: ("Sun"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (0.0, 5.0, 0.0),
+                rotation: (-0.086923, -0.695685, -0.085419, 0.707934),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "ed6716a0424bc23a": (
+            ModelRoot: ("bc011f451877c7db"),
+            Name: ("Boulder"),
+            Parent: ("cd6e01c46d93dfbb"),
+            Transform: (
+                translation: (3.7, -0.12, -1.7),
+                rotation: (0.0, 0.34202, 0.0, 0.939693),
+                scale: (1.15, 1.15, 1.15),
+            ),
+        ),
+    },
+)

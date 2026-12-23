@@ -1,0 +1,8 @@
+-- Bunting strung over the museum's wall, four flags a repeat of 2 m.
+local flat = gg.flat
+local art = flat.art()
+for i, color in { "red", "gold", "blue", "green" } do
+    local x = -70 + (i - 1) * 35 + 17.5
+    art:raised(flat.outline({ { x - 14, 36 }, { x + 14, 36 }, { x, 6, round = 3 } }), color)
+end
+return art:plain(flat.rect(-70, 34, 140, 4), "wood_shade")

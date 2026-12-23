@@ -1,0 +1,18 @@
+-- A ruined wall, 4.6 m long and 2.1 at its tallest: courses of cut stone, whole at the left and
+-- broken away to the right, with two of its blocks on the ground.
+local stone = require("./stone")
+local roll = stone.chance(5)
+local wall
+-- How far each course still reaches to the right, from the foot up: it broke off at a window.
+local reach = { 2.3, 2.24, 2.05, 1.5, 1.42, 0.62, 0.5, -1.1 }
+for course = 0, 7 do
+    local left, right = -2.3 + (if course == 7 then 0.3 else 0) + roll(0, 0.07), reach[course + 1]
+    local row = gg.box({ (left + right) / 2, roll(-0.012, 0.012), course * 0.27 + 0.12 }, { right - left, 0.6, 0.29 }, 0.02)
+    wall = if wall then wall + row else row
+end
+local blocks = gg.blocks({ 0.52, 0.8, 0.27 }, 0.022, { seed = 3, jitter = 0.16 })
+wall = wall - gg.box({ -0.75, 0, 1.12 }, { 0.3, 2, 0.62 }, 0.03)
+wall = wall:carved(blocks:warped(0.012, 9, { seed = 4, octaves = 3 }), 0.035):paint(stone.colors.grey):varied(blocks, { "#8f897d", "#7c776d", "#9d9484", "#867b69" }):lined(blocks, "#4a4335")
+local fallen = stone.broken(gg.box({ 0, 0, 0 }, { 0.52, 0.42, 0.27 }, 0.02), 4, 0.27, 8):turned("x", 14):turned("z", 28):moved{ 1.55, -0.72, 0.1 }
+    + stone.broken(gg.box({ 0, 0, 0 }, { 0.4, 0.36, 0.26 }, 0.02), 5, 0.22, 11):turned("y", -20):turned("z", -40):moved{ 2.25, -0.5, 0.09 }
+return { parts = { stone.weathered(wall, 21, 0.02), stone.weathered(fallen:paint(stone.colors.grey), 31, 0.02) }, step = 0.017 }

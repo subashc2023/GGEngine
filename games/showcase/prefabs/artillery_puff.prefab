@@ -1,0 +1,48 @@
+(
+    entities: {
+        "a11a0000000000d0": (
+            Fleeting: (
+                ticks: 19.0,
+            ),
+            Name: ("Muzzle smoke"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "a11a0000000000d1": (
+            Flipbook: (
+                columns: 8,
+                rows: 1,
+                first: 3,
+                frames: 3,
+                rate: 10.0,
+                playback: Once,
+                delay: 0.0,
+                time: 0.0,
+            ),
+            Name: ("Muzzle smoke look"),
+            Parent: ("a11a0000000000d0"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("da2c87e5e46b3a87"),
+                rect: [
+                    (0.375, 0.0),
+                    (0.5, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.6, 1.6, 1.0),
+            ),
+        ),
+    },
+)

@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/tweens/flip.model": "f65efe1f4a366cfdcc36272b71918ea7d9c6e305da4277af1f1b91365ed7947e",
+    "art/tweens_flip.art": "ee3688277e4d5f1af4148d46b8e729ecbb16007582e16397bc3accd284768b38",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/tweens_flip.png": "6371d895286f590d96039651276bbd063c8744888c7711940571d577a608ff1a",
+    "textures/tweens_flip.sheet": "b741ddeff90852009c82bef1c03370ad9231e5cec12853b2d3f1983dc7c33633"
+  }
+}

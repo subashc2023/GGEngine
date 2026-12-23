@@ -1,0 +1,63 @@
+// What a bullet strikes: a flash whose four points fly apart. It's light, so no line holds it.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    pivot: (8, 8),
+    uses: ["night.px"],
+    accents: "WAa",
+    parts: {
+        "flash": "
+            . . . A A . . .
+            . . A W W A . .
+            . A W W W W A .
+            A W W W W W W A
+            A W W W W W W A
+            . A W W W W A .
+            . . A W W A . .
+            . . . A A . . .
+        ",
+        "star": "
+            . . . . . . A A . . . . . .
+            . . . . . . A A . . . . . .
+            . . . . . . W W . . . . . .
+            . . . a . . W W . . a . . .
+            . . . . A A W W A A . . . .
+            . . . . A W W W W A . . . .
+            A A W W W W W W W W W W A A
+            A A W W W W W W W W W W A A
+            . . . . A W W W W A . . . .
+            . . . . A A W W A A . . . .
+            . . . a . . W W . . a . . .
+            . . . . . . W W . . . . . .
+            . . . . . . A A . . . . . .
+            . . . . . . A A . . . . . .
+        ",
+        "apart": "
+            . . . . . . a a . . . . . .
+            . . . . . . A A . . . . . .
+            . a a . . . A A . . . a a .
+            . a a . . . . . . . . a a .
+            . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . .
+            a A A . . . . . . . . A A a
+            a A A . . . . . . . . A A a
+            . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . .
+            . a a . . . . . . . . a a .
+            . a a . . . A A . . . a a .
+            . . . . . . A A . . . . . .
+            . . . . . . a a . . . . . .
+        ",
+        "bit": "a a\nr r",
+    },
+    frames: {
+        "0": [(part: "flash", at: (4, 4))],
+        "1": [(part: "star", at: (1, 1))],
+        "2": [(part: "apart", at: (1, 1))],
+        "3": [
+            (part: "bit", at: (0, 7)), (part: "bit", at: (14, 7)), (part: "bit", at: (7, 0)),
+            (part: "bit", at: (7, 14)),
+        ],
+    },
+    clips: {"hit": (rate: 20, loops: false, frames: ["0", "1", "2", "3"])},
+)

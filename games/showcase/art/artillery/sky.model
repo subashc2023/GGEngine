@@ -1,0 +1,55 @@
+-- The artillery scene's dusk, a band of sky over the next, with a low sun, long clouds and first stars.
+local flat, strip = gg.flat, require("../platforms/strip")
+local layer = strip.layer()
+
+local WIDE, TOP = 420, 950
+-- A band from `z` to the sky's top, its foot a slow wave.
+local function band(x: number, z: number, color: string, phase: number)
+    layer.put(x, z, function(art)
+        local edge = {
+            { -212, 0 }, { -130, 9 * phase, curve = true }, { 0, 2, curve = true }, { 110, -8 * phase, curve = true }, { 212, 0 },
+            { 212, 270 }, { -212, 270 },
+        }
+        art:plain(flat.outline(edge), color)
+    end)
+end
+for _, x in { -630, -210, 210, 630 } do
+    layer.put(x, 0, function(art) art:plain(flat.rect(-211, 0, 422, 275), "#f7a860") end)
+    layer.put(x, 260, function(art) art:plain(flat.rect(-211, 0, 422, 190), "#f7a860") end)
+end
+for _, at in { { 440, "#ee8f62" }, { 540, "#d77468" }, { 640, "#a95d78" }, { 750, "#76507c" }, { 850, "#4e4272" } } do
+    for n, x in { -630, -210, 210, 630 } do
+        band(x, at[1], at[2], if n % 2 == 0 then 1 else -1)
+    end
+end
+
+-- The sun, setting, in two rings.
+layer.put(120, 505, function(art)
+    art:plain(flat.disc(0, 0, 118), "#f29a66"):plain(flat.disc(0, 0, 88), "#fab468"):plain(flat.disc(0, 0, 60), "#ffd98a")
+end)
+
+-- A long cloud of puffs, its foot level, its top lit by the sun.
+local function cloud(puffs, wide: number, body: string, light: string)
+    return function(art)
+        local all = flat.rect(-wide / 2, 0, wide, 14, 7)
+        for _, puff in puffs do all = all + flat.disc(puff[1], puff[2], puff[3]) end
+        all = all:above(0)
+        art:plain(all, body):plain(all - flat.moved(all, 0, 4), light)
+    end
+end
+local big = { { -62, 14, 17 }, { -34, 22, 24 }, { 2, 16, 19 }, { 34, 22, 21 }, { 66, 11, 14 } }
+local small = { { -20, 13, 14 }, { 4, 18, 18 }, { 25, 11, 12 } }
+layer.put(-520, 650, cloud(big, 184, "#8d5480", "#e58a78"))
+layer.put(-250, 560, cloud(small, 90, "#c56b78", "#f4a678"))
+layer.put(330, 690, cloud(big, 184, "#7b5080", "#cc7880"))
+layer.put(640, 580, cloud(small, 90, "#c56b78", "#f4a678"))
+layer.put(70, 780, cloud(small, 90, "#66487a", "#a96a86"))
+
+-- The first stars, high up.
+for n, at in { { -760, 905 }, { -605, 862 }, { -430, 930 }, { -180, 885 }, { -20, 938 }, { 250, 895 }, { 455, 925 }, { 570, 870 }, { 735, 915 } } do
+    layer.put(at[1], at[2], function(art)
+        local r = if n % 3 == 0 then 3.5 else 2.5
+        art:plain(flat.disc(0, 0, r), "#fbe6c8")
+    end)
+end
+return layer.parts

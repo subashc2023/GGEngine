@@ -1,14 +1,19 @@
 {
   "inputs": {
-    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
-    "art/talk/fountain.model": "e65d57fccfc0b1a3fb011eddace13d1a90e1653641f87a467d8ae7af43b79df3",
-    "art/talk_fountain.art": "f78357d23f054b08b0f227123c26d289010c100aabcf004e1608476e7d13ae92",
-    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98"
+    "art/talk/fountain.model": "5e5c5231fcc83277838b6455f2803676f78a3d749c72175dfba1aaf6b33dbded",
+    "art/talk/props.luau": "ccfc649a1cbc62f19aeef3f95183b7600ab69e416fdfe8ecf7a9c3d209c96f8d",
+    "art/talk_fountain.art": "42b32d6999adae53305a403f3694cfd0661e6b0148965637950eb4945b339460",
+    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
+    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
   },
   "outputs": {
-    "textures/talk_fountain_baked.normal.png": "f66e972295a0d3c43362097b6bfd908504d90a6c430cc5919db925e61d145ea5",
-    "textures/talk_fountain_baked.png": "d167f702dad6acf619c3b3f1ba465a9fb358232c1f2f9f883e63d6810f91730a",
-    "textures/talk_fountain_baked.sheet": "481c234b74a6498e738fc72e8ea11ea540c20656b803a9ebc912f6acdd603230",
-    "textures/talk_fountain_baked.surface.png": "18b5b9cf03b66362459ba8bc732d444891453bacfa26581ff6193d87f17dcf10"
+    "textures/talk_fountain_baked.glow.png": "e942089cfa2fff5bc803d98f99b9d79116c9d6d43fbb2f2ed6ef0f3a30e5e0c9",
+    "textures/talk_fountain_baked.normal.png": "eff2d53f22f846c4eec53aa35701c178b03a9a8e862f469c31ad3a720e5b61da",
+    "textures/talk_fountain_baked.png": "68813b884fe87805a24e56e60aeb9ff81ff01e58db2b73033bbb68cf806a33e0",
+    "textures/talk_fountain_baked.sheet": "4e48cfd11271f4c9f2fc97da132600065fc914ec216096acf962efee547d45a8",
+    "textures/talk_fountain_baked.surface.png": "d2507ae0beccac712c59cc01f93dc44361674b5179fc77c606aa9472f2df7d6c"
   }
 }

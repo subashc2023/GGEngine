@@ -1,0 +1,17 @@
+// What the bullets share: their colors, each pattern's its own, and an orb's rings.
+//
+// A bullet turns to face its way, to the right as drawn. So each pixel of the art is a square of 4
+// here, whose edges stay even however it's turned. Light in the middle and dark round the edge.
+(
+    pixels_per_metre: 64,
+    size: (64, 64),
+    pivot: (32, 32),
+    uses: ["night.px"],
+    palette: {
+        'R': "#f0532d", 'O': "#ff9d3c", 'Y': "#ffe38a", // the ring's orbs
+        'S': "#d92a8c", 'P': "#ff7cc4",                 // the spiral's gems
+        'E': "#1f9a4e", 'F': "#62e06a", 'H': "#d6ffb0", // the petals
+        'B': "#1f6fe0", 'C': "#6cc4ff",                 // the fans' darts
+    },
+    ramps: ["ROYW", "SPW", "EFHW", "BCW"],
+)

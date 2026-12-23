@@ -1,0 +1,17 @@
+// The flat square's house, well, stall, chest and tree, a cell each.
+(
+    bake: Some((
+        models: [
+            "styles/flat/house.model",
+            "styles/flat/well.model",
+            "styles/flat/stall.model",
+            "styles/flat/chest.model",
+            "styles/flat/oak.model",
+        ],
+        sheet: "textures/styles/flat_square",
+        look: "flat",
+        gutter: 2,
+        columns: 3,
+        shadow: false,
+    )),
+)

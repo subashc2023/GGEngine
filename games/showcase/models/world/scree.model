@@ -1,0 +1,12 @@
+-- Broken stone lying where it rolled, thick in the middle and thin at the edge, 5 m across.
+local strata = require("./strata")
+local colors, roll = strata.colors, strata.chance(21)
+local paints = { colors.cliff, colors.clay, colors.pale, colors.cap, "#8d6a58" }
+local stones = {}
+for at = 1, 130 do
+    local turn, out = roll(0, 2 * math.pi), 2.6 * roll(0, 1) ^ 0.8
+    local size = 0.05 + 0.4 * roll(0, 1) ^ 4 * (1.2 - out / 2.6)
+    local stone = strata.block(at % 9):turned("x", roll(-25, 25)):turned("z", roll(0, 360)):scaled({ size, size, size * 0.75 })
+    table.insert(stones, stone:paint(paints[at % 5 + 1]):moved{ math.cos(turn) * out, math.sin(turn) * out, size * 0.17 })
+end
+return { parts = { gg.join(stones):mottled(0.3, 14, { octaves = 3 }):facing({ 0, 0, 1 }, colors.sand, 0.7, 1.2):above(-0.03):surface{ rough = 0.88 } }, step = 0.014 }

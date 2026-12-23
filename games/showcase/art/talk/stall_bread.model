@@ -1,0 +1,19 @@
+-- The bread stall, 2.2 m: a blue awning over round loaves, a basket of long ones and a cake with a cherry.
+local M = require("./props")
+local K, ramp = M.K, M.ramp
+local function loaf(x, y, r)
+    local whole = ramp(gg.ellipsoid({ x, y, 0.75 + r * 0.55 }, { r, r * 0.85, r * 0.72 }), "crust", 0.72, 0.75 + r * 1.2)
+    local cuts = gg.box({ x, y, 0.75 + r * 1.2 }, { 0.035, r * 1.2, 0.12 }, 0.01):turned("z", 24, { x, y, 0 })
+    return whole:spot(cuts + cuts:moved({ 0.1, 0, 0 }) + cuts:moved({ -0.1, 0, 0 }), "#f8dca2", 0.01)
+end
+local long = {}
+for i, lean in { -16, -4, 7, 18 } do
+    long[i] = ramp(gg.capsule({ 0, 0, 0 }, { 0, 0, 0.44 }, 0.07):turned("y", lean):turned("x", -8):moved({ 0.05 + 0.1 * (i - 2.5), 0.06 * (i % 2), 0.82 }), "crust", 0.7, 1.35)
+end
+local cake = gg.cylinder({ 0.72, 0, 0.8 }, { 0.72, 0, 1.0 }, 0.27, 0.27, 0.03)
+local cream = gg.cylinder({ 0.72, 0, 0.95 }, { 0.72, 0, 1.04 }, 0.29, 0.28, 0.035) + gg.sphere({ 0.72 + 0.25, 0, 0.95 }, 0.075):around(9, "z", { 0.72, 0, 0 })
+return M.stall(2.2, "blue", M.flat(
+    loaf(-0.82, 0.12, 0.23), loaf(-0.45, 0.16, 0.2), loaf(-0.66, -0.16, 0.2), long,
+    ramp(gg.lathe({ 0.05, 0.03, 0.75 }, { { 0, 0 }, { 0.2, 0 }, { 0.27, 0.27 }, { 0, 0.27 } }, { sides = 10 }), "hide"), ramp(gg.torus({ 0.05, 0.03, 1.02 }, 0.255, 0.04), "belt"),
+    ramp(gg.cylinder({ 0.72, 0, 0.75 }, { 0.72, 0, 0.8 }, 0.34, 0.34, 0, { sides = 12 }), "steel"), ramp(cake, "pink"), ramp(cream, "white"), ramp(gg.sphere({ 0.72, 0, 1.1 }, 0.075), "red")
+))

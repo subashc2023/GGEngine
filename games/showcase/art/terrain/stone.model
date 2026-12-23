@@ -1,6 +1,2 @@
--- Bare rock, cracked.
-local kit = require("./kit")
-
-return gg.ground(kit.edge(0.06), function(ground)
-    return kit.stones(ground, 0.5, "#86847e", "#4b4a47"):bumpy(0.008, 8)
-end)
+-- Bare rock for a small map: one look.
+return require("./crag")({ { "plate", -0.12, 0.12, 0.44 }, { "crack", 0.2, -0.22, 0.34, 20 } })

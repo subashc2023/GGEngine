@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/museum/bunting.model": "7d246d285f621fc5bf8af70f1e87ce1a910bc8349e0fdaccbc46cfe158b2d1aa",
+    "art/museum_bunting.art": "525bcb4cd98e402a3cb90fd3219577209870594b47089967084a386f8e29683e",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/museum/bunting.png": "330042ba7ed710dfa79c073ef598e14cf072692ca0689f566bd7ab0a34f36c34",
+    "textures/museum/bunting.sheet": "946190a80e0012ebdc6e309139465c2f1512e43bc2f623424ec858530de9a9a4"
+  }
+}

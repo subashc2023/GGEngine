@@ -1,0 +1,7 @@
+-- Eight trees of unlike sizes, each a little off its tile's middle, so that a wood doesn't stand in rows.
+local tree = require("./woods").tree
+
+return gg.several({
+    tree("round", 1, 0, 0.1), tree("fir", 0.92, -0.05, -0.12), tree("tall", 0.96, 0.02, -0.04), tree("round", 0.82, -0.09, 0.14),
+    tree("round", 1.02, 0, -0.08), tree("tall", 0.92, -0.04, 0.1), tree("fir", 0.8, 0.1, 0.08), tree("round", 0.88, 0.07, 0),
+}, 16)

@@ -1,0 +1,10 @@
+-- A maple leaf, turning over as it falls.
+local points = {}
+for i = 0, 13 do
+    local turn, r = 2 * math.pi * i / 14, if i % 2 == 0 then 0.05 else 0.024
+    points[i + 1] = { r * math.sin(turn), r * math.cos(turn) }
+end
+local leaf = gg.slab({ 0, 0, 0 }, points, 0.008):blend(gg.capsule({ 0, 0, -0.02 }, { 0.01, 0, -0.07 }, 0.005), 0.004):paint("#ff8a4c"):fade(0.05, -0.05, "#d8483c"):bone("leaf")
+local poses = {}
+for i = 0, 11 do poses[i + 1] = { i / 12, leaf = { turn = { 45 * math.sin(i / 12 * 4 * math.pi), 20 * math.sin(i / 12 * 2 * math.pi), 40 * math.cos(i / 12 * 2 * math.pi) } } } end
+return { parts = { leaf }, bones = { leaf = { { 0, 0, -0.05 }, { 0, 0, 0.05 } } }, clips = { flutter = { seconds = 1, eases = false, poses = poses } } }

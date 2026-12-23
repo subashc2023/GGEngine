@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/platforms/props.model": "80fdcf8ed219ba2e430f419aaea26ad7d88085936dcaf0bfc353254ab6a4774d",
+    "art/platforms_props.art": "bd415e3b32270007acb3c2377ece1f2dd482ae43c2887d2e30e2c21bda0d3032",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/platforms/props.png": "8b0838b26b0b4b962405c4493b97e29fba1e663ceaacf2366ac3327bd4455ac1",
+    "textures/platforms/props.sheet": "9b1ec13e13f4e1594a3e388f5480b828af2e0c309944acc64aeea680d1a5794d"
+  }
+}

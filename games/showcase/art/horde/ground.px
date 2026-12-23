@@ -1,0 +1,212 @@
+// The horde's meadow: squares of 8 metres, flat grass with a few quiet things lying in it.
+//
+// Each thing keeps clear of its square's edges, so any square goes beside any other. What lies here has
+// no line round it, only a darker row of grass beneath: the thick line is for what lives.
+(
+    pixels_per_metre: 16,
+    size: (128, 128),
+    tile: 8.0,
+    uses: ["gg:tiny"],
+    accents: "MLlskWAar",
+    parts: {
+        "blades": "
+            M . M
+            . M .
+        ",
+        "blades_wide": "
+            M . M . M
+            . M . M .
+        ",
+        "tuft": "
+            L L . L L
+            L L . L L
+            M M . M M
+            . . M . .
+        ",
+        "flower": "
+            . A A .
+            A W W A
+            A W W A
+            . a a .
+            . M M .
+        ",
+        "bud": "
+            A A
+            a a
+            M .
+        ",
+        "pebble": "
+            l l
+            s s
+            M M
+        ",
+        "stone": "
+            . l l l l .
+            l l l l s s
+            s s s s s s
+            . M M M M .
+        ",
+        "stones": "
+            . . l l l . . .
+            . l l l l s . .
+            . s s s s s l l
+            . M M M M M s s
+            . . . . . . M M
+        ",
+        "slab": "
+            l l l l l l .
+            l l l s l l l
+            l l l l l l l
+            s s s s . s s
+            M M M M . M M
+        ",
+        "bone": "
+            l l . . . . l l
+            l l l l l l l l
+            s s s s s s s s
+            s s . . . . s s
+            M M M M M M M M
+        ",
+        "shin": "
+            l l . . . .
+            l l l . . .
+            . s l l . .
+            . . s l l l
+            . . . s l l
+            . . . M M M
+        ",
+        "skull": "
+            . l l l l .
+            l l l l l l
+            l k l l k l
+            s k l l k s
+            . s l l s .
+            . M M M M .
+        ",
+        "ribs": "
+            l . l . l . l .
+            l . l . l . l .
+            l l l l l l l l
+            s . s . s . s .
+            s . s . s . s .
+            M M M M M M M M
+        ",
+        "cap": "
+            . r r r .
+            r W r r r
+            r r r W r
+            . l l l .
+            . s s s .
+            . M M M .
+        ",
+    },
+    frames: {
+        "meadow_0": [
+            (fill: 'g'), (part: "blades", at: (71, 3)), (part: "blades", at: (5, 4)),
+            (part: "tuft", at: (99, 10)), (part: "blades", at: (122, 15)),
+            (part: "tuft", at: (34, 17)), (part: "blades_wide", at: (102, 28)),
+            (part: "blades", at: (59, 36)), (part: "blades_wide", at: (85, 50)),
+            (part: "blades", at: (108, 51)), (part: "bud", at: (29, 56)),
+            (part: "blades_wide", at: (59, 62)), (part: "bud", at: (122, 65)),
+            (part: "tuft", at: (19, 74)), (part: "blades", at: (57, 79)),
+            (part: "blades", at: (2, 91)), (part: "blades_wide", at: (65, 99)),
+            (part: "blades", at: (94, 104)), (part: "tuft", at: (110, 104)),
+            (part: "blades", at: (5, 116)),
+        ],
+        "meadow_1": [
+            (fill: 'g'), (part: "pebble", at: (31, 5)), (part: "blades_wide", at: (79, 6)),
+            (part: "blades", at: (117, 6)), (part: "tuft", at: (9, 13)),
+            (part: "tuft", at: (108, 23)), (part: "blades_wide", at: (79, 29)),
+            (part: "pebble", at: (24, 32)), (part: "blades_wide", at: (41, 34)),
+            (part: "blades", at: (66, 36)), (part: "blades", at: (121, 42)),
+            (part: "tuft", at: (12, 48)), (part: "blades", at: (83, 52)),
+            (part: "blades", at: (112, 67)), (part: "blades", at: (49, 71)),
+            (part: "pebble", at: (23, 73)), (part: "blades", at: (76, 89)),
+            (part: "blades", at: (104, 94)), (part: "blades_wide", at: (96, 105)),
+            (part: "tuft", at: (112, 110)), (part: "blades", at: (56, 116)),
+        ],
+        "meadow_2": [
+            (fill: 'g'), (part: "blades", at: (101, 10)), (part: "bud", at: (48, 14)),
+            (part: "tuft", at: (71, 18)), (part: "blades", at: (112, 21)),
+            (part: "blades", at: (31, 26)), (part: "flower", at: (112, 36)),
+            (part: "tuft", at: (79, 62)), (part: "blades", at: (93, 62)),
+            (part: "blades_wide", at: (109, 62)), (part: "bud", at: (104, 75)),
+            (part: "blades_wide", at: (82, 76)), (part: "tuft", at: (32, 77)),
+            (part: "blades_wide", at: (10, 79)), (part: "blades", at: (52, 83)),
+            (part: "blades", at: (51, 96)), (part: "blades", at: (22, 99)),
+            (part: "bud", at: (93, 102)), (part: "blades", at: (71, 109)),
+            (part: "blades", at: (21, 113)), (part: "blades_wide", at: (3, 118)),
+            (part: "tuft", at: (49, 119)), (part: "flower", at: (94, 119)),
+        ],
+        "meadow_3": [
+            (fill: 'g'), (part: "tuft", at: (21, 13)), (part: "blades", at: (101, 24)),
+            (part: "blades", at: (35, 29)), (part: "blades_wide", at: (9, 30)),
+            (part: "blades", at: (48, 37)), (part: "stone", at: (62, 37)),
+            (part: "blades_wide", at: (119, 39)), (part: "tuft", at: (32, 40)),
+            (part: "blades", at: (79, 45)), (part: "tuft", at: (52, 63)),
+            (part: "blades_wide", at: (68, 70)), (part: "blades", at: (39, 82)),
+            (part: "tuft", at: (15, 94)), (part: "blades_wide", at: (104, 99)),
+            (part: "blades", at: (35, 104)), (part: "blades", at: (84, 105)),
+            (part: "pebble", at: (121, 106)), (part: "blades", at: (5, 108)),
+            (part: "blades", at: (122, 120)), (part: "pebble", at: (13, 122)),
+        ],
+        "stones": [
+            (fill: 'g'), (part: "stones", at: (69, 5)), (part: "blades", at: (35, 10)),
+            (part: "blades_wide", at: (104, 11)), (part: "blades_wide", at: (18, 18)),
+            (part: "pebble", at: (117, 22)), (part: "blades", at: (55, 23)),
+            (part: "tuft", at: (37, 25)), (part: "blades", at: (2, 28)),
+            (part: "stone", at: (101, 33)), (part: "slab", at: (81, 34)),
+            (part: "blades", at: (51, 40)), (part: "blades", at: (4, 48)),
+            (part: "pebble", at: (16, 49)), (part: "pebble", at: (33, 50)),
+            (part: "blades_wide", at: (81, 58)), (part: "stone", at: (109, 61)),
+            (part: "blades_wide", at: (19, 81)), (part: "blades", at: (88, 82)),
+            (part: "slab", at: (103, 90)), (part: "blades", at: (122, 90)),
+            (part: "tuft", at: (3, 95)), (part: "tuft", at: (22, 99)),
+            (part: "blades", at: (2, 113)), (part: "blades", at: (23, 113)),
+            (part: "pebble", at: (62, 113)), (part: "tuft", at: (119, 113)),
+            (part: "stones", at: (85, 120)),
+        ],
+        "bones": [
+            (fill: 'g'), (part: "bone", at: (35, 6)), (part: "skull", at: (107, 12)),
+            (part: "shin", at: (2, 20)), (part: "blades", at: (117, 27)),
+            (part: "blades_wide", at: (95, 35)), (part: "tuft", at: (4, 36)),
+            (part: "blades", at: (56, 44)), (part: "blades", at: (83, 48)),
+            (part: "tuft", at: (96, 49)), (part: "blades_wide", at: (113, 54)),
+            (part: "blades", at: (26, 67)), (part: "ribs", at: (103, 75)),
+            (part: "blades", at: (7, 77)), (part: "shin", at: (86, 77)),
+            (part: "tuft", at: (27, 95)), (part: "blades", at: (14, 98)),
+            (part: "bone", at: (64, 99)), (part: "tuft", at: (42, 100)),
+            (part: "blades_wide", at: (91, 105)), (part: "blades_wide", at: (13, 110)),
+            (part: "blades", at: (91, 116)), (part: "blades", at: (108, 118)),
+            (part: "blades", at: (64, 121)),
+        ],
+        "mushrooms": [
+            (fill: 'g'), (part: "tuft", at: (29, 6)), (part: "bud", at: (76, 9)),
+            (part: "cap", at: (8, 11)), (part: "blades_wide", at: (111, 19)),
+            (part: "cap", at: (43, 21)), (part: "blades", at: (83, 26)),
+            (part: "blades_wide", at: (8, 30)), (part: "blades", at: (75, 40)),
+            (part: "bud", at: (14, 48)), (part: "blades", at: (60, 48)),
+            (part: "blades", at: (39, 55)), (part: "tuft", at: (72, 56)),
+            (part: "cap", at: (107, 70)), (part: "blades_wide", at: (9, 75)),
+            (part: "blades_wide", at: (82, 76)), (part: "tuft", at: (30, 82)),
+            (part: "cap", at: (52, 85)), (part: "blades", at: (106, 89)),
+            (part: "blades", at: (72, 93)), (part: "blades", at: (56, 101)),
+            (part: "blades", at: (91, 101)), (part: "tuft", at: (9, 107)),
+            (part: "blades", at: (76, 120)),
+        ],
+        "grave_field": [
+            (fill: 'g'), (part: "pebble", at: (84, 5)), (part: "blades", at: (106, 10)),
+            (part: "stone", at: (7, 12)), (part: "blades", at: (35, 14)),
+            (part: "bone", at: (50, 18)), (part: "blades", at: (91, 26)),
+            (part: "pebble", at: (19, 33)), (part: "blades", at: (58, 38)),
+            (part: "blades", at: (9, 45)), (part: "skull", at: (31, 49)),
+            (part: "tuft", at: (60, 51)), (part: "tuft", at: (108, 53)),
+            (part: "blades_wide", at: (13, 64)), (part: "tuft", at: (60, 64)),
+            (part: "pebble", at: (105, 66)), (part: "blades_wide", at: (36, 68)),
+            (part: "blades", at: (51, 81)), (part: "blades", at: (117, 85)),
+            (part: "blades_wide", at: (4, 91)), (part: "stone", at: (26, 92)),
+            (part: "blades", at: (50, 94)), (part: "tuft", at: (26, 116)),
+            (part: "blades", at: (68, 117)), (part: "blades_wide", at: (117, 118)),
+        ],
+    },
+)

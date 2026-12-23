@@ -1,0 +1,52 @@
+-- The layer behind the ground: trees of three kinds on a bank of bushes, duller and bluer than the turf.
+local flat, strip = gg.flat, require("./strip")
+local LEAF, LIGHT, DARK, TRUNK, TRUNK_DARK = "#74bf8b", "#8dd1a1", "#64b07c", "#a99378", "#968067"
+local BANK, BANK_LIGHT = "#62ad79", "#78be8d"
+local layer = strip.layer()
+
+local function trunk(art, tall: number, wide: number)
+    local shape = flat.outline({ { -wide * 0.8, -20 }, { -wide / 2, 14, curve = true }, { -wide * 0.4, tall }, { wide * 0.4, tall }, { wide / 2, 14, curve = true }, { wide * 0.9, -20 } })
+    art:plain(shape, TRUNK):plain(shape:meet(flat.rect(-40, tall - 62, 80, 50)), TRUNK_DARK)
+end
+-- A round tree of three uneven puffs.
+local function oak(tall: number, wide: number, way: number)
+    return function(art)
+        trunk(art, tall * 0.62, 13)
+        local r = wide / 2
+        local crown = flat.oval(0, tall - r * 0.95, r * 0.86, r * 0.95) + flat.disc(-way * r * 0.55, tall - r * 1.5, r * 0.56) + flat.disc(way * r * 0.62, tall - r * 1.32, r * 0.5)
+        local low = flat.oval(way * 6, tall - r * 1.72, r * 0.72, r * 0.42) + flat.disc(-way * r * 0.62, tall - r * 1.72, r * 0.3)
+        art:plain(crown, LIGHT):plain(crown:meet(flat.moved(crown, 0, -3)), LEAF):plain(low:meet(crown), DARK)
+        art:plain(flat.disc(-r * 0.3, tall - r * 0.5, 4) + flat.disc(-r * 0.12, tall - r * 0.68, 3) + flat.disc(-r * 0.42, tall - r * 0.8, 3), LIGHT)
+    end
+end
+-- A pine of three tiers, each over the one below, its boughs' ends uneven.
+local function pine(tall: number, wide: number)
+    return function(art)
+        trunk(art, tall * 0.3, 12)
+        for at = 0, 2 do
+            local foot, half, up = tall * (0.16 + 0.25 * at), wide / 2 * (1 - 0.24 * at), tall * (if at == 2 then 0.34 else 0.38)
+            local tier = flat.outline({ { -half, foot + 3 }, { 0, foot + up, round = 4 }, { half, foot }, { half * 0.55, foot + 6 }, { half * 0.2, foot - 4 }, { -half * 0.25, foot + 5 }, { -half * 0.6, foot - 2 } })
+            if at > 0 then art:plain(flat.moved(tier, 0, -7):meet(flat.rect(-half, foot - 12, 2 * half, 30)), DARK) end
+            art:plain(tier, LIGHT):plain(tier:meet(flat.moved(tier, 0, -4)), LEAF)
+        end
+    end
+end
+local function bush(wide: number, tall: number, way: number)
+    return function(art)
+        local r = wide / 4
+        local shape = flat.disc(-r * 1.1 * way, tall * 0.35, r * 0.95) + flat.oval(0, tall * 0.45, r * 1.1, tall * 0.55) + flat.disc(r * 1.05 * way, tall * 0.25, r * 0.85)
+        art:plain(shape, BANK_LIGHT):plain(shape:meet(flat.moved(shape, 0, -3)), BANK)
+    end
+end
+
+for _, at in { { -700, oak(236, 124, 1) }, { -520, pine(262, 112) }, { -432, pine(204, 92) }, { -205, oak(212, 112, -1) }, { 40, pine(236, 104) }, { 210, oak(248, 132, -1) }, { 318, oak(186, 98, 1) }, { 520, pine(272, 116) }, { 700, oak(208, 110, 1) } } do
+    layer.put(at[1], 10, at[2])
+end
+for _, at in { { -760, 190, 46 }, { -590, 150, 30 }, { -430, 180, 42 }, { -265, 140, 28 }, { -110, 200, 48 }, { 60, 150, 32 }, { 225, 180, 44 }, { 390, 150, 28 }, { 540, 190, 46 }, { 700, 140, 30 } } do
+    layer.put(at[1], 0, bush(at[2], at[3], if at[1] % 20 == 0 then 1 else -1))
+end
+-- The bank they stand in.
+for at = -1, 1 do
+    layer.put(at * 560, -30, function(art) art:plain(flat.rect(-281, 0, 562, 57), BANK) end)
+end
+return layer.parts

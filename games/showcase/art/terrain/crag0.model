@@ -1,0 +1,2 @@
+-- A look of bare rock for a wide map, whose tiles pick among three.
+return require("./crag")({})

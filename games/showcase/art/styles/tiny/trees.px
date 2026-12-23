@@ -1,0 +1,68 @@
+// The tiny square's trees, two tiles tall: a round one, the same in autumn, and a pine, half of each drawn.
+// They're darker than `props.px`'s, whose crowns are the grass's own green.
+(
+    pixels_per_metre: 16,
+    size: (24, 32),
+    uses: ["gg:tiny"],
+    outline: (key: 'k', wide: 2, open: Down),
+    accents: "GgMaALr",
+    parts: {
+        "crown": "
+            . . . . . . . . G
+            . . . . . G g g g
+            . . . . G g g g g
+            . . . . g g g g g
+            . . . G g g g g g
+            . . G G g g g g g
+            . G g g g g G G g
+            G G g g g g G g g
+            G g g g g g g g g
+            G G g g G G g g g
+            G G g g g g g G G
+            G G G G G G G G G
+            . G G G G G g g G
+            . G G G G G g g G
+            . . G g g G G G G
+            . . . G G G G G g
+            . . . . . . G G G
+            . . . . . . . . .
+        ",
+        "pine": "
+            . . . . . . . G
+            . . . . . . . G
+            . . . . . . G G
+            . . . . . . G g
+            . . . . . G g g
+            . . . . G G G G
+            . . . . M M M G
+            . . . M M M G G
+            . . . . . G G g
+            . . . . G G g G
+            . . . . G g g G
+            . . . G G G G G
+            . . M M M M M G
+            . M M M M M G G
+            . . . . . G g G
+            . . . . . g G G
+            . . . . g g G G
+            . . . G G G G G
+            . . G G G G g G
+            . . G g G G g G
+            . M M M M M M M
+            M M M M M M M M
+            . . . . . . . .
+            . . . . . . . .
+        ",
+    },
+    frames: {
+        "round": [
+            (fill: 'w', at: (10, 22), size: (4, 10)), (fill: 'b', at: (12, 22), size: (2, 10)),
+            (part: "crown", at: (3, 5), pair: true), (fill: 'g', at: (14, 17), size: (2, 1)), (fill: 'L', at: (9, 7), size: (3, 1)),
+            (fill: 'L', at: (8, 8), size: (2, 1)),
+        ],
+        "autumn": [(frame: "round", swap: {'G': 'a', 'g': 'A', 'L': 'e'})],
+        "pine": [
+            (fill: 'b', at: (11, 26), size: (2, 6)), (part: "pine", at: (4, 4), pair: true),
+        ],
+    },
+)

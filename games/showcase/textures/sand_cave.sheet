@@ -1,0 +1,22 @@
+(
+    look: None,
+    models: [
+        "cave",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (514, 258),
+    cell: (512, 256),
+    gutter: 1,
+    columns: 1,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 10.0,
+    y_scale: 1.0,
+    span: 51.2,
+    pivot: (0.0, -0.5),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+)

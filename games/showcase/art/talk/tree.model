@@ -1,0 +1,6 @@
+-- A round tree, 2.8 m: three fat clumps on a short trunk.
+local M = require("./props")
+return M.flat(
+    M.ramp(M.K.facets(6, { 0, 0, 0 }, 0.2, 0.13, 1.1), "bark"),
+    M.crown({ { -0.42, 0.08, 1.35, 0.62, 10 }, { 0.48, 0, 1.45, 0.6, 35, "leaf" }, { 0, 0.02, 2.05, 0.66, 20 }, { 0.05, -0.38, 1.3, 0.45, 50, "leaf" } }, "green")
+)

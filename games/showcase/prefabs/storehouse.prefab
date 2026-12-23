@@ -11,10 +11,10 @@
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("f2af6fc80bdbdad6"),
                 rect: [
-                    (0.0009469697, 0.6683087),
-                    (0.24905303, 0.99835795),
+                    (0.0014367816, 0.6684073),
+                    (0.24856322, 0.99825937),
                 ],
-                sampler: NearestClamp,
+                sampler: LinearClamp,
                 lit: true,
                 normal_map: None,
                 surface_map: None,

@@ -1,0 +1,9 @@
+-- A metre tile of grass with five firs of two heights, turned and leaning a little apart.
+local K = gg.toys
+local ground = K.box({ 0, 0, 0.025 }, { 1, 1, 0.05 })
+local firs = {}
+for _, t in { { -0.218, 0.211, 0.3, 15 }, { 0.222, 0.155, 0.29, 40 }, { 0.081, -0.005, 0.2, 5 },
+    { 0.411, -0.345, 0.21, 55 }, { -0.222, -0.319, 0.09, 25 } } do
+    table.insert(firs, K.fir(t[1], t[2], t[3], 1, t[4]):moved({ 0, 0, 0.05 }))
+end
+return { step = 0.016, parts = { K.ramp(ground, "green"), table.unpack(firs) } }

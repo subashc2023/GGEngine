@@ -1,0 +1,34 @@
+(
+    look: Some("iso_toy"),
+    models: [
+        "fire",
+    ],
+    maps: [
+        "color",
+        "normal",
+        "surface",
+        "glow",
+    ],
+    size: (480, 87),
+    cell: (80, 87),
+    gutter: 0,
+    columns: 6,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 80.0,
+    y_scale: 1.0,
+    span: 1.0,
+    pivot: (0.0, -0.24712643),
+    camera: (0.46193975, 0.19134173, 0.3314136, 0.8001031),
+    glow: 2.5,
+    clips: [
+        (
+            model: "fire",
+            name: "burn",
+            first: 0,
+            frames: 6,
+            rate: 10.0,
+            loops: true,
+        ),
+    ],
+)

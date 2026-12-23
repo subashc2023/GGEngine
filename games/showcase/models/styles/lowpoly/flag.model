@@ -1,0 +1,25 @@
+-- A goal's flag, 1.2 m tall: a fat foot, a pale pole, a gold knob and a red pennant.
+local K = gg.toys
+
+local foot = gg.apart({
+    K.ramp(K.facets(8, { 0, 0, 0 }, 0.2, 0.17, 0.09), "stone"),
+    K.ramp(K.facets(8, { 0, 0, 0.09 }, 0.12, 0.09, 0.06), "copper"),
+})
+local pole = K.ramp(K.facets(8, { 0, 0, 0.14 }, 0.038, 0.038, 0.94), "steel")
+local knob = K.ramp(K.soft({ 0, 0, 1.135 }, { 0.13, 0.13, 0.13 }, 0.035), "gold")
+-- The cloth is one thick pennant with a blunt tip, clearly broader than the pole.
+local cloth = gg.slab({ 0, 0, 0 }, {
+    { 0.02, 1.05 }, { 0.14, 1.05 }, { 0.52, 0.89 }, { 0.53, 0.85 }, { 0.52, 0.82 }, { 0.14, 0.66 }, { 0.02, 0.66 },
+}, 0.06)
+local hoist = K.ramp(K.block({ 0, 0, 1.01 }, { 0.11, 0.11, 0.05 }, 0.015)
+    + K.block({ 0, 0, 0.7 }, { 0.11, 0.11, 0.05 }, 0.015), "stone", 0.6, 1.04)
+local star = {}
+for i = 0, 9 do
+    local a, r = math.rad(90 - 36 * i), i % 2 == 0 and 0.085 or 0.042
+    table.insert(star, { 0.18 + r * math.cos(a), 0.855 + r * math.sin(a) })
+end
+
+return {
+    step = 0.01,
+    parts = { foot, pole, knob, K.ramp(cloth, "red"), hoist, gg.slab({ 0, -0.035, 0 }, star, 0.016):paint(K.flat.gold) },
+}

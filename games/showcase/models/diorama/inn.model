@@ -1,0 +1,57 @@
+-- The inn, 4.75 m wide: a storey of rubble, a timbered one that stands out over it, and a clay roof. Its right side shows.
+-- Its low left front corner is the origin.
+local Q = gg.diorama
+local w, d, low, high = 114, 84, 48, 42
+local function side(list) return Q.stand(list, w, 0, 0, 90) end
+
+local front = Q.all(
+    Q.stand(Q.stones(w, low, 3), 0, 0, 0),
+    Q.stand(Q.door(47, 22, 38), 0, 0, 0),
+    Q.stand(Q.window(12, 17, 20, 18, { across = 3, up = 2 }), 0, 0, 0),
+    Q.stand(Q.window(83, 17, 20, 18, { across = 3, up = 2 }), 0, 0, 0)
+)
+-- The upper storey stands out by 6.
+local frame = Q.plaster(w + 8, high, 7)
+for _, beam in {
+    { 0, 0, w + 8, 5 }, { 0, high - 4, w + 8, 4 }, { 0, 0, 5, high }, { 29, 0, 4, high }, { 59, 0, 4, high }, { 89, 0, 4, high }, { w + 3, 0, 5, high },
+    { 33, 19, 26, 3 }, { 63, 19, 26, 3 },
+} do
+    for _, p in Q.beam(beam[1], beam[2], beam[3], beam[4], beam[1] + beam[2] + 2) do frame[#frame + 1] = p end
+end
+for _, window in { { 10, 14 }, { 98, 14 } } do
+    for _, p in Q.window(window[1], window[2], 13, 16, { flowers = true }) do frame[#frame + 1] = p end
+end
+for _, p in Q.window(39, 24, 14, 10, { glow = 1.3 }) do frame[#frame + 1] = p end
+local jetty = Q.stand(frame, -4, -7, low)
+local gable = {}
+for step = 0, 12 do
+    -- The gable, narrowing a course at a time under the roof.
+    local wide = (d + 7) * (1 - step / 13)
+    gable[#gable + 1] = Q.patch((d + 7 - wide) / 2 - 7, low + high + step * 4, wide, 4, Q.ramps.plaster[if step % 5 == 1 then 2 else 3], 4)
+end
+for _, p in Q.beam(d / 2 - 6, low + high, 5, 44, 5, 5.2) do gable[#gable + 1] = p end
+local flank = Q.plaster(d + 7, high, 11)
+for _, beam in { { 0, 0, d + 7, 5 }, { 0, high - 4, d + 7, 4 }, { 0, 0, 5, high }, { 43, 0, 4, high }, { d + 2, 0, 5, high } } do
+    for _, p in Q.beam(beam[1], beam[2], beam[3], beam[4], beam[1] + 9) do flank[#flank + 1] = p end
+end
+for _, p in Q.window(17, 14, 14, 16, { shutters = "slate" }) do flank[#flank + 1] = p end
+
+-- The roof: 45 degrees, over the walls by 8.
+local slope = 74
+local roof = Q.shingles(w + 24, slope, 5, "clay")
+local eave = low + high - 3
+local parts = Q.all(
+    front, side(Q.stones(d, low, 9)), side(Q.window(30, 17, 18, 16)), jetty, Q.stand(flank, w + 4, -7, low, 90), Q.stand(gable, w, 0, 0, 90),
+    Q.block(-3, -6, low + 1, w + 6, d + 4, high - 2, Q.ramps.timber[1]), Q.block(1, 1, 0, w - 2, d - 2, low, Q.ramps.stone[1]),
+    Q.lean(roof, -12, -15, eave, 45), Q.lean(Q.shingles(w + 24, slope, 6, "clay"), w + 12, d + 9, eave, 45, 180),
+    -- Bargeboards, a ridge, and a stout chimney.
+    Q.lean(Q.beam(w + 20, 0, 4, slope, 4, 3), -12, -15, eave, 45), Q.lean(Q.beam(0, 0, 4, slope, 4, 3), -12, -15, eave, 45),
+    Q.block(-13, 34, eave + 49, w + 26, 8, 5, Q.ramps.clay[2]), Q.block(-13, 35, eave + 54, w + 26, 6, 1, Q.ramps.clay[4]),
+    Q.stand(Q.stones(16, 38, 21), 16, 26, eave + 30), Q.stand(Q.stones(14, 38, 22), 32, 26, eave + 30, 90), Q.block(17, 27, eave + 30, 14, 13, 37, Q.ramps.stone[1]),
+    Q.block(14, 24, eave + 66, 20, 18, 3, Q.ramps.stone[4]),
+    -- The step, and a sign on an iron arm with a gold mug on it.
+    Q.block(42, -11, 0, 32, 11, 3, Q.ramps.stone[3]), Q.block(42, -11, 3, 32, 11, 0.5, Q.ramps.stone[5]),
+    Q.block(78, -26, low - 8, 2, 26, 2, Q.ramps.iron[3]), Q.block(77, -25, low - 22, 3, 17, 14, Q.ramps.plank[2]), Q.block(76.6, -24, low - 21, 3.8, 15, 12, Q.ramps.plank[4]),
+    Q.block(76.2, -20, low - 19, 4.6, 7, 8, "#f0c050"), Q.block(76.2, -13, low - 17, 4.6, 2, 4, "#f0c050"), Q.block(76, -20, low - 11, 5, 7, 2, "#fff3d6")
+)
+return parts

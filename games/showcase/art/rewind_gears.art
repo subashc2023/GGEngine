@@ -1,0 +1,13 @@
+// The rewind scene's gears, a tile a color, edge to edge for a `Flipbook`.
+(
+    bake: Some((
+        models: ["rewind/gears.model"],
+        sheet: "textures/rewind/gears",
+        look: "flat",
+        frame: Tile(1.0),
+        directions: Some(1),
+        gutter: 0,
+        columns: 4,
+        shadow: false,
+    )),
+)

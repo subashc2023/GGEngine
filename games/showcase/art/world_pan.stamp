@@ -1,0 +1,13 @@
+{
+  "inputs": {
+    "art/world/pan.model": "cb45b9f4ddda976e62b199395fd634d3cd0e1c2531abb072962ec38fe20c4210",
+    "art/world_pan.art": "0e3e512b781702c60736d05e6fe9542f24037a4b2d777e9e3c8eccec9cab2558",
+    "looks/ground.ron": "1107d257d39ba2154968981b21b188d485b6698dd61dadff081c17173b6b0986"
+  },
+  "outputs": {
+    "models/world/pan.normal.png": "89c782428b003f01eedae5bafa72ceec864fcc21972618528c6233ae849982b5",
+    "models/world/pan.png": "5dd54cbc9495a380a731d68866a4d203f2cfeb4c66e264148f90148b9eaf183c",
+    "models/world/pan.sheet": "b2a01befaf9c0686e99011df81153a76064172f4923a0a2af360a93f6055b6a8",
+    "models/world/pan.surface.png": "2dc28848bf4ffd90cb514bd8f9f35f422d67c44dcc78c601be08aea0e4e425d5"
+  }
+}

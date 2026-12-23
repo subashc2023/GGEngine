@@ -1,0 +1,2 @@
+-- The scaffold round what rises over 2 by 1 tiles.
+return require("./stages").scaffold(2, 1, 0.95)

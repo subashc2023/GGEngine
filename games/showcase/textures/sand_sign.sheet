@@ -1,0 +1,22 @@
+(
+    look: None,
+    models: [
+        "sign",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (58, 19),
+    cell: (56, 17),
+    gutter: 1,
+    columns: 1,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 10.0,
+    y_scale: 1.0,
+    span: 5.6,
+    pivot: (0.0, -0.5),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+)

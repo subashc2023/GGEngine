@@ -1,30 +1,58 @@
--- A blast furnace from above: a dark iron body with a crucible of molten metal under three bars, two copper
--- chimneys at the back corners, a steel port on each side and a row of glowing vents along the front edge.
-local kit = require("../kit")
+-- A smelter, 1.8 m tall to its shoulders and 2.8 to its stack: a red furnace with a fire in its mouth. Belts end
+-- under the steel hoods at its sides.
+local P = require("./parts")
+local K = P.K
 
-local IRON = "#3a3d45"
-local MOLTEN = "#ffb04a"
+local footing = K.block({ 0, 0, 0.11 }, { 1.86, 1.56, 0.22 }, 0.05)
+-- The body, its shoulders cut deep.
+local front = K.outline(0, 0.86, 1.62, 1.36, { 0.34, 0.06, 0.06, 0.34 }, 1)
+local body = gg.slab({ 0, 0, 0 }, front, 1.36, { bevel = 0.05 })
+local band = gg.slab({ 0, 0, 0 }, K.outline(0, 0.86, 1.72, 0.14, 0.03, 1), 1.46)
+local cap = K.block({ 0, 0, 1.58 }, { 1.06, 1.16, 0.16 }, 0.05)
 
--- The body: a square of iron, its corners bevelled.
-local body = kit.iron(gg.box({0, 0, 0.2}, {1.2, 1.2, 0.4}, 0.08), IRON)
+-- The mouth: a steel arch round a dark hollow with coals in it and three flames.
+local arch = K.outline(0, 0.66, 1.0, 0.94, { 0.36, 0.05, 0.05, 0.36 }, 2)
+local hollow = K.outline(0, 0.62, 0.74, 0.78, { 0.27, 0.03, 0.03, 0.27 }, 2)
+local cut = gg.slab({ 0, -0.68, 0 }, hollow, 0.7)
+local frame = gg.slab({ 0, -0.7, 0 }, arch, 0.22, { bevel = 0.03 })
+local throat = gg.slab({ 0, -0.42, 0 }, hollow, 0.1)
+local coals = K.block({ 0, -0.6, 0.3 }, { 0.72, 0.34, 0.16 }, 0.05)
+local function flame(x, y, wide, tall, bone)
+    local shape = gg.lathe({ x, y, 0.34 }, { { 0, 0 }, { wide * 0.8, 0 }, { wide, tall * 0.28 }, { wide * 0.55, tall * 0.65 }, { 0, tall } }, { sides = 6 })
+    return P.lit(shape, "#ffe27a", 1.3):bone(bone)
+end
+local sill = K.block({ 0, -0.86, 0.2 }, { 1.12, 0.26, 0.16 }, 0.04)
 
--- The crucible: a rim of dark iron round a pool of molten metal that glows.
-local rim = kit.iron(gg.cylinder({0, 0, 0.4}, {0, 0, 0.45}, 0.325, 0.325, 0.02) - gg.cylinder({0, 0, 0.42}, {0, 0, 0.6}, 0.28), "#2a2d33")
-local molten = gg.cylinder({0, 0, 0.38}, {0, 0, 0.44}, 0.28):paint(MOLTEN)
+-- The stack, banded, on the left of the back.
+local stack = K.facets(8, { -0.42, 0.3, 1.5 }, 0.27, 0.21, 1.24)
+local bands = K.facets(8, { -0.42, 0.3, 1.94 }, 0.265, 0.25, 0.24) + K.facets(8, { -0.42, 0.3, 2.44 }, 0.245, 0.235, 0.2)
+local crown = K.disc(8, { -0.42, 0.3, 2.78 }, 0.28, 0.14, "z") - K.disc(8, { -0.42, 0.3, 2.86 }, 0.18, 0.2, "z")
+local soot = K.disc(8, { -0.42, 0.3, 2.77 }, 0.19, 0.04, "z")
 
--- Three bars across the crucible, resting on its rim.
-local bars = kit.iron(gg.box({0, -0.2, 0.47}, {0.66, 0.045, 0.04}, 0.012):repeated({0, 0.2, 0}, 3), "#2a2d33")
+-- What breaks its symmetry: a gauge by the mouth and a pipe from the cap down the right shoulder.
+local dial = K.ramp(K.disc(8, { 0.62, -0.7, 1.1 }, 0.13, 0.08, "y"), "white")
+local needle = gg.box({ 0.64, -0.745, 1.13 }, { 0.03, 0.02, 0.13 }, 0):turned("y", 35, { 0.62, 0, 1.1 }):paint(K.flat.red)
+local pipe = gg.tube({ { 0.3, 0.2, 1.6, 0.1 }, { 0.32, 0.2, 1.86, 0.1 }, { 0.62, 0.2, 1.88, 0.1 }, { 0.82, 0.2, 1.7, 0.1 }, { 0.84, 0.2, 0.7, 0.1 } })
 
--- Two chimneys at the back corners, copper, each with a dark hole.
-local stack = gg.cylinder({-0.38, 0.38, 0.4}, {-0.38, 0.38, 0.56}, 0.14) - gg.cylinder({-0.38, 0.38, 0.5}, {-0.38, 0.38, 0.6}, 0.08)
-local copper = stack:mirrored():paint("#b87333"):mottled(0.08, 10):surface{ rough = 0.4, metal = 0.6 }
-local holes = gg.cylinder({-0.38, 0.38, 0.5}, {-0.38, 0.38, 0.51}, 0.08, 0.08, 0.004):paint("#0b0c0e"):mirrored()
+local right, dark_r = P.hood(0.98, 0.42, 0.56)
+local left, dark_l = P.hood(-0.98, 0.42, 0.56)
 
--- A steel port in the middle of each side.
-local port = kit.iron(gg.box({0.62, 0, 0.2}, {0.12, 0.36, 0.24}, 0.03), "#c9d0da"):mirrored()
-
--- A row of glowing vents across the front edge, on top of the body.
-local vents = gg.box({-0.45, -0.5, 0.41}, {0.1, 0.08, 0.02}, 0.005):repeated({0.15, 0, 0}, 7)
-    :paint(MOLTEN)
-
-return { body, rim, molten, bars, copper, holes, port, vents }
+return {
+    parts = {
+        K.ramp(footing, "stone"):bone("body"), K.ramp(body - cut, "red"):bone("body"), K.ramp(band - cut, "steel"):bone("body"), K.ramp(cap, "steel"):bone("body"),
+        K.ramp(frame - cut, "steel"):bone("body"), P.lit(throat, "#dd4a1c", 0.7):bone("body"), P.lit(coals, "#ff9433", 1):bone("body"), K.ramp(sill, "slate"):bone("body"),
+        flame(-0.2, -0.56, 0.13, 0.38, "low"), flame(0.02, -0.52, 0.17, 0.56, "high"), flame(0.22, -0.58, 0.12, 0.34, "mid"),
+        K.ramp(stack, "white", 1.4, 2.7):bone("body"), K.ramp(bands, "red", 1.7, 2.7):bone("body"), K.ramp(crown, "stone"):bone("body"), soot:paint(K.flat.ink):bone("body"),
+        dial:bone("body"), needle:bone("body"), K.ramp(pipe, "copper", 0.6, 1.95):bone("body"), dark_r:bone("body"), dark_l:bone("body"), right:bone("body"), left:bone("body"),
+    },
+    bones = {
+        body = { { 0, 0, 0 }, { 0, 0, 1.5 } }, low = { { -0.2, -0.56, 0.34 }, { -0.2, -0.56, 0.7 }, "body" },
+        high = { { 0.02, -0.52, 0.34 }, { 0.02, -0.52, 0.9 }, "body" }, mid = { { 0.22, -0.58, 0.34 }, { 0.22, -0.58, 0.68 }, "body" },
+    },
+    clips = { work = { seconds = 0.8, poses = {
+        { 0, low = { stretch = 1.1 }, high = { stretch = 0.85, turn = { 0, 5, 0 } }, mid = { stretch = 1.2 } },
+        { 0.25, low = { stretch = 0.75, turn = { 0, -8, 0 } }, high = { stretch = 1.15 }, mid = { stretch = 0.8, turn = { 0, 8, 0 } } },
+        { 0.5, low = { stretch = 1.25 }, high = { stretch = 0.9, turn = { 0, -6, 0 } }, mid = { stretch = 1.05 } },
+        { 0.75, low = { stretch = 0.85, turn = { 0, 8, 0 } }, high = { stretch = 1.2 }, mid = { stretch = 0.7, turn = { 0, -8, 0 } } },
+    } } },
+}

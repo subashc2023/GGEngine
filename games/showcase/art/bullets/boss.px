@@ -1,0 +1,270 @@
+// The boss, nose down: a flying fortress of violet plates. Its core flares as each ring leaves it,
+// its rotors turn, its cannons kick and its claws open and close.
+(
+    pixels_per_metre: 16,
+    size: (68, 60),
+    pivot: (34, 27),
+    uses: ["night.px"],
+    accents: "WpAals",
+    outline: (key: 'K', wide: 2),
+    parts: {
+        // Left halves, each mirrored for the right.
+        "hull": "
+            . . . . . . . . . . . . s l
+            . . . . . . . . . . . . s l
+            . . . . . . . . . . . s l l
+            . . . . . . . . . . v V V V
+            . . . . . . . . . v V V V V
+            . . . . . . . . . V V V V V
+            . . . . . . . . v V V V V V
+            . . . . . . . . V V K K K K
+            . . . . . . . v V V K r p p
+            . . . . . . . V V V K r p p
+            . . . . . . v V V V K K K K
+            . . . . . . V V V V v v v v
+            . . . . . v V V V V V V V V
+            . . . . v V V V V V V V V V
+            . . . v V V V V V V V V V V
+            . . v V V V V V V V V V V V
+            . . V V V V V V V V V V V V
+            . . V V V V V V V V V V V V
+            . v V V V V V V V V V V V V
+            . V V V V V V V V V V V V V
+            . V V V V V V V V V V V V V
+            . V V V V V V V V V V V V V
+            . V V V V V V V V V V V V V
+            . v V V V V V V V V V V V V
+            . v v V V V V V V V V V V V
+            . v v v V V V V V V V V V V
+            . v v v v V V V V V V V V V
+            . v v v v v V V V V V V V V
+            . . v v v v v v V V V V V V
+            . . v v v v v v v v v v v v
+            . . D v v v v v v v v v v v
+            . . . v v v v v v v v v v v
+            . . . D v v v v v v v v v v
+            . . . . v v v v v v v v v v
+            . . . . D v v v K K K K K K
+            . . . . . v v v K A A A A A
+            . . . . . D v v K a a a a a
+            . . . . . . v v v K K K K K
+            . . . . . . D v v v v v v v
+            . . . . . . . D D v v v v v
+            . . . . . . . . . D D D D D
+        ",
+        "wing": "
+            . . . . . . . v V V V V V V V V V V V V
+            . . . . . v V V V V V V V V V V V V V V
+            . . . v V V V V V V V V V V V V V V V V
+            . . v V V V V V V V V V V V V V V V V V
+            . v V V V V V V V V V V V V V V V V V V
+            . V V V V V V V V V V V V V V V V V V V
+            v V V V V V V V V V V V V V V V V V V V
+            V V V V V V V V V V V V V V V V V V V V
+            V V V V V V V V V V V V V V V V V V V V
+            V V V V V V V V V V V V V V V V V V V V
+            V V V V V V V V V V V V V V V V V V V V
+            v V V V V V V V V V V V V V V V V V V V
+            v v V V V V V V V V V V V V V V V V V V
+            v v v V V V V V V V V V V V V V V V V V
+            . v v v v V V V V V V V V V V V V V V V
+            . v v v v v v v v v v v v v v v v v v v
+            . D v v v v v v v v v v v v v v v v v v
+            . . v v v v v v v v v v v v v v v v v v
+            . . D D v v v v v v v v v v v v v v v v
+            . . . . D D D v v v v v v v v v v v v v
+            . . . . . . . D D D D D D D D D D D D D
+        ",
+        // A ring of steel round the core, and a rotor's.
+        "ring": "
+            . . . . . . s s s s
+            . . . . s s l l l l
+            . . . s l l l l l l
+            . . s l l s K K K K
+            . s l l K K K K K K
+            . s l K K K K K K K
+            s l s K K K K K K K
+            s l K K K K K K K K
+            s l K K K K K K K K
+            s l K K K K K K K K
+            s s K K K K K K K K
+            i s K K K K K K K K
+            i s K K K K K K K K
+            i s s K K K K K K K
+            . i s K K K K K K K
+            . i s s K K K K K K
+            . . i s s s K K K K
+            . . . i s s s s s s
+            . . . . i i s s s s
+            . . . . . . i i i i
+        ",
+        // A rotor's well, half of it, and its blades, an eighth of their way on in each.
+        "well": "
+            . . . . . i i i
+            . . . i i s s s
+            . . i s s K K K
+            . i s K K K K K
+            . i K K K K K K
+            i s K K K K K K
+            i K K K K K K K
+            i K K K K K K K
+            s K K K K K K K
+            s K K K K K K K
+            s l K K K K K K
+            . s K K K K K K
+            . s l K K K K K
+            . . s l l K K K
+            . . . s s l l l
+            . . . . . s s s
+        ",
+        "blades_0": "
+            . . . . . l l . . . . .
+            . . . . . l l . . . . .
+            . . . . . l l . . . . .
+            . . . . . s s . . . . .
+            . . . . . s s . . . . .
+            l l l s s r r s s l l l
+            l l l s s r r s s l l l
+            . . . . . s s . . . . .
+            . . . . . s s . . . . .
+            . . . . . l l . . . . .
+            . . . . . l l . . . . .
+            . . . . . l l . . . . .
+        ",
+        "blades_1": "
+            . . . . . . . . . . . .
+            . . . . . . . l l . . .
+            . l l . . . . l l . . .
+            . l l l . . s s . . . .
+            . . . s s . s s . . . .
+            . . . . s r r . . . . .
+            . . . . . r r s . . . .
+            . . . . s s . s s . . .
+            . . . . s s . . l l l .
+            . . . l l . . . . l l .
+            . . . l l . . . . . . .
+            . . . . . . . . . . . .
+        ",
+        "blades_2": "
+            . . . . . . . . . . . .
+            . l l . . . . . . l l .
+            . l l l . . . . l l l .
+            . . l s s . . s s l . .
+            . . . s s s s s s . . .
+            . . . . s r r s . . . .
+            . . . . s r r s . . . .
+            . . . s s s s s s . . .
+            . . l s s . . s s l . .
+            . l l l . . . . l l l .
+            . l l . . . . . . l l .
+            . . . . . . . . . . . .
+        ",
+        "tip": "r\nr\nr\nd",
+        "fin": "
+            . . V V
+            . . V V
+            . V V V
+            . V V v
+            V V V v
+            V V v v
+            V v v D
+            v v D D
+        ",
+        "claw": "
+            . . . s s s s . . .
+            . . s l l l s . . .
+            . s l l l s s . . .
+            s l l l s i . . . .
+            s l l s i . . . . .
+            s l l s . . . . . .
+            s l l s . . . . . .
+            s l l s i . . . . .
+            i s l l s i . . . .
+            . i s l l s . . . .
+            . . i s l l s . . .
+            . . . i s l l s . .
+            . . . . i s l l . .
+            . . . . . i s l l .
+            . . . . . . i s l .
+            . . . . . . . . s .
+        ",
+        "cannon": "
+            s l l s
+            s l l s
+            i s s i
+            s l l s
+            s l l s
+            s l l s
+            i s s i
+            i K K i
+        ",
+        "core_low": "
+            . . . a a a a . . .
+            . a a a a a a a a .
+            . a a A A A A a a .
+            a a A A A A A A a a
+            a a A A A A A A a a
+            a a A A A A A A a a
+            a a A A A A A A a a
+            . a a A A A A a a .
+            . a a a a a a a a .
+            . . . a a a a . . .
+        ",
+        "core_high": "
+            . . . . A A A A . . . .
+            . . A A A A A A A A . .
+            . A A W W W W W W A A .
+            . A W W W W W W W W A .
+            A A W W W W W W W W A A
+            A A W W W W W W W W A A
+            A A W W W W W W W W A A
+            A A W W W W W W W W A A
+            . A W W W W W W W W A .
+            . A A W W W W W W A A .
+            . . A A A A A A A A . .
+            . . . . A A A A . . . .
+        ",
+    },
+    frames: {
+        // All that keeps still: what the claws and cannons come out from under, and the rest.
+        "under": [
+            (part: "fin", at: (18, 4), pair: true), (part: "wing", at: (4, 14), pair: true),
+            (part: "tip", at: (2, 21), pair: true),
+        ],
+        "over": [
+            (part: "well", at: (7, 16), pair: true),
+            (part: "well", at: (15, 16), flip: Across, pair: true),
+            (part: "hull", at: (20, 3), pair: true, edge: 'K'),
+            (part: "ring", at: (24, 17), pair: true, edge: 'K'),
+        ],
+
+        // Claws shut, open and between, and cannons kicked back.
+        "shut": [
+            (frame: "under"), (part: "claw", at: (15, 35), pair: true),
+            (part: "cannon", at: (27, 43), pair: true), (frame: "over"),
+        ],
+        "open": [
+            (frame: "under"), (part: "claw", at: (13, 35), pair: true),
+            (part: "cannon", at: (27, 43), pair: true), (frame: "over"),
+        ],
+        "half": [
+            (frame: "under"), (part: "claw", at: (14, 35), pair: true),
+            (part: "cannon", at: (27, 43), pair: true), (frame: "over"),
+        ],
+        "kick": [
+            (frame: "under"), (part: "claw", at: (14, 35), pair: true),
+            (part: "cannon", at: (27, 40), pair: true), (frame: "over"),
+        ],
+
+        // The core flares over eight frames, half a second, as long as from ring to ring.
+        "0": [(frame: "kick"), (part: "blades_0", at: (9, 18), pair: true), (part: "core_high", at: (28, 21))],
+        "1": [(frame: "kick"), (part: "blades_1", at: (9, 18), pair: true), (part: "core_high", at: (28, 21))],
+        "2": [(frame: "open"), (part: "blades_2", at: (9, 18), pair: true), (part: "core_low", at: (29, 22), swap: {'A': 'W', 'a': 'A'})],
+        "3": [(frame: "open"), (part: "blades_1", at: (9, 18), flip: Across, pair: true), (part: "core_low", at: (29, 22))],
+        "4": [(frame: "half"), (part: "blades_0", at: (9, 18), pair: true), (part: "core_low", at: (29, 22))],
+        "5": [(frame: "shut"), (part: "blades_1", at: (9, 18), pair: true), (part: "core_low", at: (29, 22), swap: {'A': 'a', 'a': 'r'})],
+        "6": [(frame: "shut"), (part: "blades_2", at: (9, 18), pair: true), (part: "core_low", at: (29, 22), swap: {'A': 'a', 'a': 'r'})],
+        "7": [(frame: "half"), (part: "blades_1", at: (9, 18), flip: Across, pair: true), (part: "core_low", at: (29, 22))],
+    },
+    clips: {"hover": (rate: 16, frames: ["0", "1", "2", "3", "4", "5", "6", "7"])},
+)

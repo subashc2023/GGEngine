@@ -1,16 +1,21 @@
--- Eli, the village's shopkeeper: silver-white hair, a long plum coat to the shins, an ivory collar, a gold sash and a ledger. 0.95 m tall.
-local kit = require("../kit")
-local b = gg.biped{ like = "chibi", height = 0.95, build = 1.1, walk = 1.1 }
-local coat = kit.cloth(b:cover({"trunk", "upper", "fore"}, 0.035) + b:skirt(0.14, 1.15), "#8a3f9a"):fade(0.3, 0.14, "#6e2e7c")
-local trousers = kit.cloth(b:cover({"hips", "thigh", "shin"}, 0.014), "#2e2a33")
-local shoes = kit.leather(b:cover({"foot"}, 0.024):below(0.07), "#2a1d16")
-local collar = kit.cloth(b:band("neck", 0.03, 0.04), "#f4efe0")
-local sash = kit.brass(b:band("belt", 0.05, 0.05))
-local ledger = kit.leather(gg.box({0.145, -0.01, 0.2}, {0.04, 0.13, 0.17}, 0.008), "#6b4226"):bone("hips")
-return {
-    body = b,
-    parts = {
-        b.skin:paint("#f0c39c"):spot(b.mouth, "#a3523f", 0.004), b.eyes:paint("#ffffff"), b.pupils:paint("#3a2417"),
-        (b.brows + b.hair):paint("#e6e4ec"):mottled(0.08, 12), coat, trousers, shoes, collar, sash, ledger,
-    },
+-- Eli, the night watchman, about 60, 1.7 m and upright: an iron hat, a grey moustache, a long navy coat edged in
+-- gold, a red scarf, and a lantern on a pole.
+local M = require("./cast")
+local P, K = M.P, M.K
+local p = P.person{ height = 1.7, heads = 2.6, build = 1.05, shoulders = 1.25, skin = "fair", brow = "grey", stern = 0.6, cheeks = 0.5, smile = 0, carry = "up", walk = 1.3 }
+p:hair("crop", "grey"):beard("moustache", "grey")
+M.doffed(p, function() p:hat("kettle", "iron", "polish") end, "crop", "grey")
+p:trousers("coal"):boots("cocoa", 0.2, "belt"):coat("navy", { hem = 0.16, flare = 1.2, trim = "gold", cuffs = "gold", collar = "gold" }):hands("hide")
+p:belt("belt", "brass"):neckerchief("scarlet")
+-- The pole, its hook and the lantern under it, turned out past the hat's brim.
+P.side = "r"
+local side = { sides = 6 }
+local lantern = {
+    K.ramp(gg.cylinder({ 0, 0, -0.44 }, { 0, 0, 1.2 }, 0.038, 0.034), "bark"),
+    K.ramp(gg.tube({ { 0, 0, 1.17, 0.03 }, { 0, -0.12, 1.27, 0.028 }, { 0, -0.25, 1.24, 0.026 }, { 0, -0.27, 1.14, 0.024 } }), "slate"),
+    K.ramp(gg.lathe({ 0, -0.27, 0.78 }, { { 0, 0 }, { 0.12, 0 }, { 0.12, 0.05 }, { 0, 0.05 } }, side) + gg.lathe({ 0, -0.27, 1.05 }, { { 0, 0 }, { 0.14, 0 }, { 0.04, 0.1 }, { 0, 0.1 } }, side), "slate"),
+    gg.lathe({ 0, -0.27, 0.82 }, { { 0, 0 }, { 0.09, 0 }, { 0.115, 0.23 }, { 0, 0.23 } }, side):paint("#ffe08a"),
 }
+p:put("held.r", gg.apart(lantern):turned("z", -60), { without = { "sleep", "eat" } })
+M.quilt(p, "navy", "gold")
+return M.model(p, { "idle", "walk", "eat", "sleep" })

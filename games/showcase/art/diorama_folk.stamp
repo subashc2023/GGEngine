@@ -1,0 +1,26 @@
+{
+  "inputs": {
+    "art/diorama/farmer.model": "a82c15ccf5a76a50c70b45d71197c3cd8889474737766bc189a452369a408212",
+    "art/diorama/folk.px": "ef68feee6806dc37d2120c058219e8b6694bb4e42e7bac1dbe922eab801d410b",
+    "art/diorama/girl.model": "9be7eb69fd4141aaa4cad38c88132fd710c51b2a18c6317f8105590acb403707",
+    "art/diorama/guard.model": "9b1bceb01651242a1c9c6a4d6cc835a82c1155a857b8978529d46f0a6bd85ed0",
+    "art/diorama/maid.model": "90fddf7536fc1c528e0aea380541b5b03147ff2c5f745cdca237f353b2cf674d",
+    "art/diorama/merchant.model": "a16e45895941cbe2ea0e82be288f2b54b214d77cfd12ffc899c7f0d6a4c6b222",
+    "art/diorama/traveler.model": "eb9376d12200b81696b265437b7a22146bc3580ccdea0719a02c7f195e707e36",
+    "art/diorama_folk.art": "c12a0e1fa6e388c62600e290ef79713bbe8d30a98d998a3a25f12dc8db5c1672",
+    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:hd2d.px": "7abb02d6defb73a493d11834e9806ec9f144e5d3cba8bb93734f459b1122c0c2",
+    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
+    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+  },
+  "outputs": {
+    "art/.diorama/folk.flat.png": "108b59f4b0053c4634ec9e58c17a3fcc91af0437297d29922d7a3c50ea1e5b6b",
+    "art/.diorama/folk.png": "108b59f4b0053c4634ec9e58c17a3fcc91af0437297d29922d7a3c50ea1e5b6b",
+    "art/.diorama/folk.sheet": "72ebdfecd3772ad5abeefa25667cc3993023b550f409fec0f57185ef1ee5c518",
+    "textures/diorama/folk.png": "cd00c286e4d19e68c8b4896e6716fd46fd27fc80924d60d486ba9ff60a23faa2",
+    "textures/diorama/folk.png.meta": "5c43bf4910c69eba973476af18dad18621bb7afa251301538c707ba24c8e5f21",
+    "textures/diorama/folk.sheet": "7da7ce76cbeb3c98b6fefed840c7cc9dabc2bfdf9dc0ee1167b5c5215a226310"
+  }
+}

@@ -1,0 +1,11 @@
+-- What falls from an old wall and lies along its foot, 2.4 m of it: broken blocks half sunk, and chips between them.
+local stone = require("./stone")
+local roll = stone.chance(13)
+local heap
+for at = 0, 15 do
+    local size = if at % 4 == 0 then roll(0.3, 0.44) elseif at % 2 == 0 then roll(0.17, 0.26) else roll(0.07, 0.13)
+    local piece = stone.broken(gg.box({ 0, 0, 0 }, { size, size * roll(0.65, 0.95), size * roll(0.5, 0.75) }, size * 0.05), 4, size * 0.52, at + 3)
+        :turned("x", roll(-24, 24)):turned("y", roll(-24, 24)):turned("z", roll(0, 180)):moved{ -1.15 + at * 0.153 + roll(-0.08, 0.08), roll(-0.2, 0.2), size * 0.13 }
+    heap = if heap then heap + piece else piece
+end
+return { parts = { stone.weathered(heap:paint(stone.colors.grey), 101, 0.016) }, step = 0.0125 }

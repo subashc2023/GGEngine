@@ -1,0 +1,48 @@
+(
+    entities: {
+        "882704c387988cce": (
+            Fleeting: (
+                ticks: 24.0,
+            ),
+            Name: ("Fighter spark"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "e88e262be737be53": (
+            Flipbook: (
+                columns: 3,
+                rows: 2,
+                first: 0,
+                frames: 6,
+                rate: 15.0,
+                playback: Once,
+                delay: 0.0,
+                time: 0.0,
+            ),
+            Name: ("Fighter spark look"),
+            Parent: ("882704c387988cce"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("3eb6d737bf725989"),
+                rect: [
+                    (0.0, 0.0),
+                    (0.3333, 0.5),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (0.0, -0.2321, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0011, 3.0551, 1.0),
+            ),
+        ),
+    },
+)

@@ -1,0 +1,15 @@
+// The swarm scene: its cellar's walls, the floors laid in it, what's stored there, the feast, the
+// rock and the old beast round it, and the rats.
+(
+    draw: [
+        (file: "swarm/cellar.px", sheet: "textures/swarm/cellar"),
+        (file: "swarm/floor.px", sheet: "textures/swarm/floor"),
+        (file: "swarm/stores.px", sheet: "textures/swarm/stores"),
+        (file: "swarm/feast.px", sheet: "textures/swarm/feast"),
+        (file: "swarm/seal.px", sheet: "textures/swarm/seal"),
+        (file: "swarm/rock.px", sheet: "textures/swarm/rock"),
+        (file: "swarm/fossil.px", sheet: "textures/swarm/fossil"),
+        (file: "swarm/rat_brown.px", sheet: "textures/swarm/rat_brown"),
+        (file: "swarm/rat_grey.px", sheet: "textures/swarm/rat_grey"),
+    ],
+)

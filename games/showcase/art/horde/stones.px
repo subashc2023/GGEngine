@@ -1,0 +1,99 @@
+// The horde's graveyard, 36 by 36: a crypt, three graves and a boulder, in the navy line of stone.
+(
+    pixels_per_metre: 16,
+    size: (36, 36),
+    pivot: (18, 35),
+    uses: ["gg:tiny"],
+    accents: "isolk",
+    outline: (key: 'n', wide: 2, open: Down),
+    parts: {
+        // The crypt's left half: a gable of slate over a wall of blocks, a pillar and a doorway.
+        "crypt": "
+            . . . . . . . . . . . . . l l
+            . . . . . . . . . . . l l s s
+            . . . . . . . . . l l s s o o
+            . . . . . . . l l s s o o o o
+            . . . . . l l s s o o o o o l
+            . . . l l s s o o o o o o l s
+            . l l s s o o o o o o o o o s
+            l l s s o o o o o o o o o o o
+            l l l l l l l l l l l l l l l
+            s s s s s s s s s s s s s s s
+            i i i i i i i i i i i i i i i
+            . . l l l s s s s s s i i i i
+            . . l l s s s s s s i k k k k
+            . . l l s i i i i i i k k k k
+            . . l l s s s s i s i k k k k
+            . . l l s s s s i s i k k k k
+            . . l l s i i i i i i k k k k
+            . . l l s s i s s s i k k k k
+            . . l l s s i s s s i k k k k
+            . . l l s i i i i i i k k k k
+            . . l l s s s s i s i k k k k
+            . . l l l s s s i s i k k k k
+            . l l l l l l l l l l l l l l
+            . s s s s s s s s s s s s s s
+        ",
+        "cross": "
+            . . . l l . . .
+            . . . l l . . .
+            l l l l l l l l
+            s l l l l l l s
+            . . . s s . . .
+            . . . s s . . .
+        ",
+        "slab": "
+            . . s l l l l s . .
+            . l l l l l l l l .
+            s l l l l l l l l s
+            s s s s s s s s s s
+            s s s i i i i s s s
+            s s s s s s s s s s
+            s s i i i i i i s s
+            s s s s s s s s s s
+            s s s s s s s s s s
+            i s s s s s s s s i
+        ",
+        "slab_broken": "
+            . . . . . . l l . .
+            . l l . . l l l l .
+            s l l l . l l l l s
+            s s s s l s s s s s
+            s s s i i i i s s s
+            s s s s s s s s s s
+            s s s s i i i i s s
+            i s s s s s s s s i
+        ",
+        "grave_cross": "
+            . . . l l l l . . .
+            . . . l l l l . . .
+            l l l l l l l l l l
+            l l l l l l l l l l
+            s s s s s s s s s s
+            . . . s s s s . . .
+            . . . s s s s . . .
+            . . . s s s s . . .
+            . . . s s s s . . .
+            . . i s s s s i . .
+        ",
+        "boulder": "
+            . . . l l l l l l . . .
+            . s l l l l l l l l s .
+            s l l l l l l l l l l s
+            s s s l l s s s s s s s
+            s s s s s s s s s i s s
+            i s s i s s s s s s i i
+            i i i i i i i i i i i i
+        ",
+    },
+    frames: {
+        "crypt": [
+            (part: "cross", at: (14, 5)), (part: "crypt", at: (3, 11), pair: true),
+            (fill: 'i', at: (16, 23), size: (1, 10)), (fill: 'i', at: (19, 23), size: (1, 10)),
+        ],
+        "grave": [(part: "slab", at: (13, 25))],
+        "grave_broken": [(part: "slab_broken", at: (13, 27))],
+        "grave_cross": [(part: "grave_cross", at: (13, 25))],
+        "boulder": [(part: "boulder", at: (12, 28))],
+    },
+)

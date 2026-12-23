@@ -1,0 +1,33 @@
+// The stage behind the fighters: the `arcade` look's sun and shade without its line, softer, so that whoever
+// fights stands out from it.
+(
+    pitch: 0.0,
+    yaw: 0.0,
+    square: false,
+    pixels_per_metre: 160.0,
+    directions: 1,
+    front: -90.0,
+    light: (0.42, 0.66, 0.6229),
+    lit: false,
+    studio: Some((
+        amount: 0.8,
+        key: (color: "#ffdcb4", strength: 0.7),
+        rim: Some((color: "#ffb27a", strength: 0.4)),
+        above: (color: "#c9b4e0", strength: 0.55),
+        below: (color: "#6d5590", strength: 0.5),
+    )),
+    palette: {
+        "dusk_top": "#3b2f63",
+        "dusk": "#8a5f92",
+        "glow": "#f0a98c",
+        "sun": "#ffe0ae",
+        "ridge": "#7b6399",
+        "ridge_near": "#5f4d85",
+        "plaster": "#a394b4",
+        "tile": "#4a4470",
+        "wood": "#5b3b4c",
+        "stone": "#857ba0",
+        "paper": "#ffcf8a",
+        "maple": "#b8434a",
+    },
+)

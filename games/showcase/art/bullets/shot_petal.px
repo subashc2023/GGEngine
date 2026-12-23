@@ -1,0 +1,17 @@
+// The petals' leaf, 14 squares long, blunt behind and pointed ahead.
+(
+    pixels_per_metre: 64,
+    size: (64, 64),
+    pivot: (32, 32),
+    uses: ["shot.px"],
+    frames: {
+        "petal": [
+            (fill: 'K', at: (12, 16), size: (20, 32)), (fill: 'K', at: (4, 24), size: (56, 16)),
+            (fill: 'K', at: (8, 20), size: (40, 24)),
+            (fill: 'E', at: (16, 20), size: (16, 24)), (fill: 'E', at: (12, 24), size: (32, 16)),
+            (fill: 'E', at: (8, 28), size: (48, 8)),
+            (fill: 'F', at: (16, 24), size: (20, 16)), (fill: 'F', at: (12, 28), size: (36, 8)),
+            (fill: 'H', at: (20, 28), size: (20, 8)), (fill: 'W', at: (20, 28), size: (12, 8)),
+        ],
+    },
+)

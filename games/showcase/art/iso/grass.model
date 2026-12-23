@@ -1,0 +1,26 @@
+-- The island's grass, four looks of a tile: calm, with a soft tuft or two, and one with flowers.
+local K = gg.toys
+local GRASS = "#7dbb58"
+return gg.floor({ count = 4, height = 0.03 }, function(ground, which)
+    local parts = { ground:paint(GRASS):mottled(0.025, 1.6, { seed = which }) }
+    local function tuft(x, y, color)
+        for _, o in { { -0.05, 0, 0.09 }, { 0.01, 0.02, 0.13 }, { 0.06, -0.01, 0.08 } } do
+            table.insert(parts, K.facets(4, { x + o[1], y + o[2], 0.02 }, 0.035, 0, o[3]):paint(color))
+        end
+    end
+    local spots = {
+        { { -0.22, 0.18 } },
+        { { 0.2, -0.2 }, { -0.25, -0.05 } },
+        { { 0.1, 0.22 } },
+        {},
+    }
+    for i, at in spots[which] do
+        tuft(at[1], at[2], i == 1 and "#69a84a" or "#92cc69")
+    end
+    if which == 4 then
+        for _, f in { { -0.18, 0.1, "#fdfdfe" }, { 0.14, -0.12, "#ffd465" }, { 0.22, 0.2, "#fdfdfe" }, { -0.05, -0.24, "#f178f0" } } do
+            table.insert(parts, K.facets(8, { f[1], f[2], 0.02 }, 0.045, 0.035, 0.035):paint(f[3]))
+        end
+    end
+    return parts
+end)

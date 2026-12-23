@@ -1,0 +1,27 @@
+{
+  "inputs": {
+    "art/styles/onebit/beast.px": "f78d9f32816309655291c58fcb27e603b8b1c8a69a716c55f524cf9106c827a4",
+    "art/styles/onebit/creatures.px": "cbf18a155c12a8c97cce6fc38e1f830037dbcf682085555836f940df6dd43e44",
+    "art/styles/onebit/folk.px": "a045e25d4bab60643a8ce2ded9a119a2b23f507450f85a6f7c08a2925754dfd6",
+    "art/styles/onebit/house.px": "6696c9a68d32e19d77c95d9386884ea74e95cd7cc97e53df6ac44b0d0cfe7215",
+    "art/styles/onebit/items.px": "21141445be298aed81c6cd7edb8e09a66420b0b525fcea4b37d5c5cf8fa325f2",
+    "art/styles/onebit/places.px": "97b7ccde02203c9f4dc4002fa244bb76078686c6325656655c77b0840b30bcc7",
+    "art/styles/onebit/square.px": "983d30adabdc3a40933f441b3d7f600d9c7c0bc514090d8307b2397aa971b8e6",
+    "art/styles_onebit.art": "bfc99dc5596d7807fd24f9e159659d16651b73f536dbb2ff89d5ee9c57d92a83",
+    "gg:onebit.px": "8d41cbb174f428f71e6cdcf3a23bdb0b4d42ae6e0d5e5e8d63c035b1e1072f3c"
+  },
+  "outputs": {
+    "textures/styles/onebit_beast.png": "ead18a9fa2680c60005211709803505729ae1e14204f2fa4715a6ce6e989a6fb",
+    "textures/styles/onebit_beast.png.meta": "12c561f83da708034fb8c9a2fa48daadce2a6c081f4daaa75d34b2445b285682",
+    "textures/styles/onebit_beast.sheet": "25d7b2c971d096d08ac13c035462e3a50ad3feb35bbbd274eaee0b4c8eeb6439",
+    "textures/styles/onebit_folk.png": "a55db499159af54f2d8924e95c38935a8415d97bd30c3212cbaa453b9e88134e",
+    "textures/styles/onebit_folk.png.meta": "1d96cf860c54cc557b851f0531b3f8ef6e8bc707f61cbc1a3910e9d3d0aa5a5d",
+    "textures/styles/onebit_folk.sheet": "42924b97d9c8947f889d44598f517aeff5c3f09173bf0424dfc84356523ab969",
+    "textures/styles/onebit_house.png": "14fa08af370f137fc01a64cbb7c76b352fa2ba4a7ce1f54ced6704d2ca31f790",
+    "textures/styles/onebit_house.png.meta": "8e0fc5af82c2ccf08e114ecce0a2e45f5672098e68399e6f568ffdc4c1b7415a",
+    "textures/styles/onebit_house.sheet": "64cee7c79fe065def9b8ea45563707a9467a3b5c7b4ad4c816f8e9c78dbcf346",
+    "textures/styles/onebit_square.png": "246ca38cf6a24559bec1bf671df30df08eddc2e696ea06371e22476750ebad40",
+    "textures/styles/onebit_square.png.meta": "c615cd6b949246b78a19bb9603e742a2e28110aedee4fd392279147a9bf094fc",
+    "textures/styles/onebit_square.sheet": "ec30134460ee830829317af8555b1ac118ac67d1d975b2eb83c130925494938a"
+  }
+}

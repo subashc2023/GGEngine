@@ -1,0 +1,38 @@
+// The 1-bit square's beast: the dragon of `creatures.px`, beating its wing as it goes.
+(
+    pixels_per_metre: 16,
+    size: (18, 19),
+    pivot: (9, 18),
+    uses: ["creatures.px"],
+    palette: {'k': "#15131f"},
+    outline: (key: 'k'),
+    parts: {
+        // The same beast with its wing down and its feet apart.
+        "folded": "
+            . . . . . . . . . . # . # . . .
+            . . . . . . . . . . # # # # . .
+            . . . . . . . . . # # # . # # #
+            . . . . . . . . # # # # # # . .
+            . . . . # # # # # . # # # # # #
+            . . # # # # # # # # # # . . . .
+            . # # # # # # # # # # # . . . .
+            . # # # . # . # # # # # . . . .
+            . # . # . . . # # # # . . . . .
+            . # . . # # # # # # # # . . . .
+            # . . # # # # # # # # # # . . .
+            # . # # # # # # # # # # # . . .
+            # # # . # # . . . . # # . . . .
+            . . . . # # . . . . . . # # . .
+            . . . # # # . . . . . # # # . .
+            . . . . . . . . . . . . . . . .
+        ",
+    },
+    frames: {
+        "high": [(part: "dragon", at: (1, 2))],
+        "low": [(part: "folded", at: (1, 2))],
+    },
+    clips: {
+        "idle": (rate: 2, frames: ["high", "low"]),
+        "walk": (rate: 4, speed: 0.8, frames: ["high", "low"]),
+    },
+)

@@ -1,0 +1,17 @@
+{
+  "inputs": {
+    "art/fields.art": "04c3e8715108335190e53c331e2e1218a81e00bd122de324881d1d63a3cae0f8",
+    "art/fields/pump.model": "221d662b0cc7abbd72689692fb72b42dcf1302001ca2ce26f002fc192fb369aa",
+    "art/fields/room.model": "fe7072b5ef740fa8f746404387da8a2b7e858a6b0a98ff82bb4f17fcaa49dfdf",
+    "art/fields/stove.model": "b02b0dfe789df5252d8371e635d65d1db89de07ccf541a2b879a4187c5d488b5",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+  },
+  "outputs": {
+    "textures/fields_baked.glow.png": "9c3c7d9c0a61d8c4d8d600dc6a38104c3de18fe35291c1318a785daca9b6ba6b",
+    "textures/fields_baked.normal.png": "df1382644e7add73d628ad59c86df8c851dfff2cfba9f94af0674977f16a95e3",
+    "textures/fields_baked.png": "cf0df237ed7e015e2d824d932a0ecc965844d9c5618f91fc99587c3922678448",
+    "textures/fields_baked.sheet": "ebfd41a6d29f17f09810127d828e8dd25b78f2eb8d776e8f2e233926bc9144b0",
+    "textures/fields_baked.surface.png": "0763fb5f71609bc8a9e91b9c0711c1206ee7e2e0b20505b176eb44a703e0024c"
+  }
+}

@@ -1,0 +1,35 @@
+-- The merchant: broad, bearded and hatted, an apron over a teal coat, his hands on it. 104 pixels tall, facing left.
+local flat, rig = gg.flat, require("./rig")
+local COAT, COAT_SHADE, SKIN, BEARD = "#3fae9c", "#33968a", "#ffdfc0", "#a5683f"
+local bone, pose = rig.bone, rig.pose
+local art = flat.art()
+art:plain(flat.arch(-22, 0, 20, 9, 5) + flat.arch(4, 0, 20, 9, 5), "#6d4526"):plain(flat.rect(-15, 6, 12, 12) + flat.rect(5, 6, 12, 12), "hollow_shade")
+local body = flat.outline({ { -22, 62 }, { -33, 36, curve = true }, { -34, 22, curve = true }, { -24, 12 }, { 26, 12 }, { 35, 22, curve = true }, { 34, 36, curve = true }, { 24, 62 } })
+rig.on(art, "body", function(art)
+    art:raised(body, COAT):plain(body:meet(flat.outline({ { -30, 44 }, { 12, 44 }, { 15, 12 }, { -30, 12 } })), "cream"):plain(body:meet(flat.rect(-36, 29, 72, 5)), "wood")
+end)
+rig.on(art, "arm", function(art)
+    art:raised(flat.bar(20, 52, 6, 34, 15, true), COAT_SHADE):plain(flat.disc(1, 30, 7.5), SKIN)
+end)
+rig.on(art, "head", function(art)
+    local head = flat.oval(-2, 74, 24, 22)
+    art:plain(head, SKIN):plain(flat.disc(22, 70, 5), "#f0bd97")
+    art:raised(flat.outline({ { -27, 68 }, { -28, 54, curve = true }, { -10, 38, curve = true }, { 10, 44, curve = true }, { 21, 58, curve = true }, { 22, 74 }, { 14, 68 }, { -12, 63 } }), BEARD)
+    art:plain(flat.oval(-22, 68, 7, 6), "#fbb99b"):plain(flat.bar(-24, 61, -8, 62, 6, true), "#b87a4e")
+    art:raised(flat.rect(-38, 84, 68, 9, 4), COAT_SHADE):raised(flat.outline({ { -22, 91 }, { -19, 110, round = 8 }, { 15, 113, round = 9 }, { 20, 91 } }), COAT)
+    art:plain(flat.rect(-22, 91, 42, 6), "gold")
+end)
+rig.on(art, "eyes", function(art) art:plain(flat.oval(-17, 76, 3, 5) + flat.oval(-4, 76, 3, 5), "dark") end)
+return {
+    parts = art.parts,
+    bones = {
+        body = bone(0, 12, 0, 50, nil, 6), head = bone(0, 60, 0, 90, "body", 9), eyes = bone(-10, 76, -10, 82, "head", 12), arm = bone(20, 52, 4, 32, "body", 8),
+    },
+    clips = { idle = rig.clip(2.4, 24, true, function(t)
+        local breath = math.sin(2 * math.pi * t)
+        return {
+            body = pose(0, 0, 0, 1 + 0.025 * breath), head = pose(2 * math.sin(2 * math.pi * (t - 0.12)), 0, 0.5 * breath),
+            arm = pose(4 * breath), eyes = if t > 0.6 and t < 0.68 then { stretch = 0.3, scale = 0.6 } else {},
+        }
+    end) },
+}

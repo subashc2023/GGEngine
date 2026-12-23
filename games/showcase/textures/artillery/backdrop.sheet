@@ -1,0 +1,24 @@
+(
+    look: Some("flat"),
+    models: [
+        "sky",
+        "far",
+        "near",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (1680, 3381),
+    cell: (1680, 1127),
+    gutter: 0,
+    columns: 1,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 70.0,
+    y_scale: 1.0,
+    span: 24.0,
+    pivot: (0.0, -0.4965161),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+    repeats: Some(24.0),
+)

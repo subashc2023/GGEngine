@@ -1,0 +1,314 @@
+// The fortress scene's materials, a tile each, lit as the map is. Flat art: a light top, few
+// colors. Cells: stone, wood, leaves, earth, water, fire, ash, lava, steam, obsidian, two each.
+(
+    pixels_per_metre: 30,
+    size: (12, 12), tile: 0.4,
+    palette: {
+        's': "#8d8aa0", 'S': "#b9b5c8", 'm': "#6b6880", 'w': "#b0713c", 'W': "#cd8e50", 'n': "#7c4c2a", 'g': "#5da832", 'G': "#8ed13c", 'h': "#458526", 'e': "#7a5240", 'E': "#8d6048", 'a': "#2f8fd4", 'A': "#a5e4f4", 'b': "#46a6e0", 'f': "#ee5a1c", 'y': "#ffb51f", 'Y': "#ffe68a", 'z': "#7d7580", 'Z': "#a39ba4", 'x': "#605965", 'l': "#e8551a", 'p': "#c4ccdc", 'P': "#eef2fa", 'o': "#3e2f5c", 'O': "#8b72b8", 'q': "#2a2040",
+    },
+    accents: "sSmwWngGheEaAbfyYzZxlpPoOq",
+    parts: {
+        "c00": "
+m s S S S S S S S S S S
+m s s s s s s s s s s s
+m s s s s s s s s s s s
+m s s s s s s s s s s s
+m s s s s s s s s s s s
+m m m m m m m m m m m m
+S S S S S S m s S S S S
+s s s s s s m s s s s s
+s s s s s s m s s s s s
+s s s s s s m s s s s s
+s s s s s s m s s s s s
+m m m m m m m m m m m m
+",
+        "c01": "
+S S S m s S S S S S S S
+s s s m s s s s s s s s
+s s s m s s s s s s s s
+s s s m s s s s s s s s
+s s s m s s s s s s s s
+m m m m m m m m m m m m
+S S S S S S S S S m s S
+s s s s s s s s s m s s
+s s s s s s s s s m s s
+s s s s s s s s s m s s
+s s s s s s s s s m s s
+m m m m m m m m m m m m
+",
+        "c02": "
+W W W W W W W W W W W W
+w w w w w w w w w n w w
+w w w w w w w w w n w w
+w w n n w w w w w n w w
+w w w w w w w w w n w w
+n n n n n n n n n n n n
+W W W W W W W W W W W W
+w w w n w w w w w w w w
+w w w n w w w w w w w w
+w w w n w w w w n w w w
+w w w n w w w w w w w w
+n n n n n n n n n n n n
+",
+        "c03": "
+W W W W W W W W W W W W
+w w w w n w w w w w w w
+w w w w n w n n w w w w
+w w w w n w w w w w w w
+w w w w n w w w w w w w
+n n n n n n n n n n n n
+W W W W W W W W W W W W
+w w w w w w w w w w n w
+w n n w w w w w w w n w
+w w w w w w w w w w n w
+w w w w w w w w w w n w
+n n n n n n n n n n n n
+",
+        "c04": "
+g g g g g g g g g g g g
+g G G G g g g g g g g g
+g g G G g g g g g g g g
+g h h h g g g G G G g g
+g g g g g g g g G G g g
+g g g g g g g h h h g g
+g g g g g g g g g g g g
+g g g g g g g g g g g g
+g g g G G G g g g g g g
+g g g g G G g g g G G G
+g g g h h h g g g g G G
+g g g g g g g g g h h h
+",
+        "c05": "
+g g g g G G G g g g g g
+g g g g g G G g g g g g
+g g g g h h h g g g g g
+g g g g g g g g g g g g
+g g g g g g g g g g g g
+G g g g g g g g g g G G
+G G G G g g g g g g g G
+h g G G g g g g g g h h
+g h h h g g g g g g g g
+g g g g g g G G G g g g
+g g g g g g g G G g g g
+g g g g g g h h h g g g
+",
+        "c06": "
+E E E E E E E E E E E E
+E E E E E E e E E E E E
+E E E E e e e e e E E E
+E E e e e e e e e e e E
+e e e e e e e e e e e e
+e e e e e e e e e e e e
+e e e e e e e e e e e e
+e e e e e e e e e e e e
+e e e e e e e e e e e e
+e e e e e e E e e e e e
+e e e e E E E E E e e e
+e e E E E E E E E E E e
+",
+        "c07": "
+E E E E E E E E E E E E
+E E E E E E e E E E E E
+E E E E e e e e e E E E
+E E e e e e e e e e e E
+e e e e e e e e e e e e
+e e e e e e e e e e e e
+e e e e e e e m m e e e
+e e e e e e e e e e e e
+e e e e e e e e e e e e
+e e e e e e E e e e e e
+e e e e E E E E E e e e
+e e E E E E E E E E E e
+",
+        "c08": "
+a a a a a a a a a a a a
+a a a a a a a a a a a a
+a a a a a a a A A A A A
+A a a a a a A a a a a a
+a A A A A A a a a a a a
+a a a a a a a a a a a a
+a a a a a a a a a a a a
+a a a a a a a a a a a a
+b b b b a a a a a a a b
+a a a a b a a a a a b a
+a a a a a b b b b b a a
+a a a a a a a a a a a a
+",
+        "c09": "
+a a a a a a a a a a a a
+a a a a a a a a a a a a
+a A A A A A a a a a a a
+A a a a a a A a a a a a
+a a a a a a a A A A A A
+a a a a a a a a a a a a
+a a a a a a a a a a a a
+a a a a a a a a a a a a
+a a a a a b b b b b a a
+a a a a b a a a a a b a
+b b b b a a a a a a a b
+a a a a a a a a a a a a
+",
+        "c10": "
+. . . . . . . . . . . .
+. . . . . f . . . . . .
+. . . . . f . . . . . .
+. . . . f f f . . f . .
+. . . . f f f . f f f .
+. . . . f y f . f f f .
+. . f . f y f . f y f .
+. f f f y y y f f y f f
+f f y f y y y f y y f f
+f y y f y y y f y y f y
+Y Y Y Y Y Y Y Y Y Y Y Y
+Y Y Y Y Y Y Y Y Y Y Y Y
+",
+        "c11": "
+. . . . . . . . . . . .
+. . . . . . . f . . . .
+. . . . . . . f . . . .
+. . . . . . f f f . . f
+f f . . . . f f f . f f
+f f f . . . f y f . f f
+f f f . f . f y f . f y
+f y f f f f y y y f f y
+y f f f y f y y y f y y
+y f f y y f y y y f y y
+Y Y Y Y Y Y Y Y Y Y Y Y
+Y Y Y Y Y Y Y Y Y Y Y Y
+",
+        "c12": "
+z z z z z z z z z z z z
+z z z z z z z Z Z z z z
+z Z Z z z z z x x z z z
+z x x z z z z z z z z z
+z z z z z z z z z z z z
+z z z z z z z z z z z z
+z z z z z z z z z z z z
+z z z z Z Z z z z z z z
+z z z z x x z z z Z Z z
+z z z z z z z z z x x z
+z z Z Z z z z z z z z z
+z z x x z z z z z z z z
+",
+        "c13": "
+z z z z z z z z z z z z
+z z z Z Z z z z z z z z
+z z z x x z z z z z z z
+z z z z z z z z z z z z
+z z z z z z z z z Z Z z
+z z z z z z z z z x x z
+z Z Z z z z z z z z z z
+z x x z z z z z z z z z
+z z z z z z z z z z z z
+z z z z z z Z Z z z z z
+z z z z z z x x z z Z Z
+z z z z z z z z z z x x
+",
+        "c14": "
+l l l l l l l l l l l l
+l l l l l l l l Y Y Y Y
+Y Y l l l Y Y Y y y y y
+y y Y Y Y y y y l l l l
+l l y y y l l l l l l l
+l l l l l l l l l l l l
+l l l l l l l l l l l l
+l l y Y y l l l l l l l
+l l y y y l l l l l l l
+l l l l l l l l y Y y l
+l l l l l l l l y y y l
+l l l l l l l l l l l l
+",
+        "c15": "
+l l l l l l l l l l l l
+l l Y Y Y Y l l l l l l
+Y Y y y y y Y Y l l l Y
+y y l l l l y y Y Y Y y
+l l l l l l l l y y y l
+l l l l l l l l l l l l
+y l l l l l l l l l y Y
+y l l l l l l l l l y y
+l l l l l y Y y l l l l
+l l l l l y y y l l l l
+l l l l l l l l l l l l
+l l l l l l l l l l l l
+",
+        "c16": "
+. . . . . . P P P P . .
+. . . . . P P P P P P .
+. . . P P P P P P P P P
+. P P P p p p p p p p p
+P P P P p p p p p p p p
+P P P P p p p p p p p p
+p p p p p p p p p p p .
+p p p p p p p p p p . .
+p p p p p p p p . . . .
+p p p p p p p p . . . .
+. p p p p p p . . . . .
+. . . p p . . . . . . .
+",
+        "c17": "
+. . P P P P . . . . . .
+. P P P P P P . . . . .
+P P P P P P P P P . . .
+p p p p p p p p P P . .
+p p p p p p p p P P P .
+p p p p p p p p P P P P
+. p p p p p p p p p p p
+. . p p p p p p p p p p
+. . p p p p p p p p p p
+. . . p p p p p p p p .
+. . . . p p p p p p . .
+. . . . . p p p p . . .
+",
+        "c18": "
+O O O O O O O O O O O O
+o o o o o o o o o o o o
+o o O o o o o o o o o o
+o o O O o o o o o o o o
+o o o O O o o o o o o o
+o o o o O O o o o o o o
+o o o o o O O o o o o o
+o o o o o o O o q o o o
+o o o o o o o q o o o o
+o o o o o o q o o o o o
+o o o o o o o o o o o o
+q q q q q q q q q q q q
+",
+        "c19": "
+O O O O O O O O O O O O
+o o o o o o o o o o o o
+o o o o o o O o o o o o
+o o o o o o O O o o o o
+o o o o o o o O O o o o
+o o o o o o o o O O o o
+o o o o o o o o o O O o
+o o o o o o o o o o O q
+o o o o o o o o o o q o
+o o o o o o o o o q o o
+o o o o o o o o o o o o
+q q q q q q q q q q q q
+",
+    },
+    frames: {
+        "c00": [(part: "c00", at: (0, 0))],
+        "c01": [(part: "c01", at: (0, 0))],
+        "c02": [(part: "c02", at: (0, 0))],
+        "c03": [(part: "c03", at: (0, 0))],
+        "c04": [(part: "c04", at: (0, 0))],
+        "c05": [(part: "c05", at: (0, 0))],
+        "c06": [(part: "c06", at: (0, 0))],
+        "c07": [(part: "c07", at: (0, 0))],
+        "c08": [(part: "c08", at: (0, 0))],
+        "c09": [(part: "c09", at: (0, 0))],
+        "c10": [(part: "c10", at: (0, 0))],
+        "c11": [(part: "c11", at: (0, 0))],
+        "c12": [(part: "c12", at: (0, 0))],
+        "c13": [(part: "c13", at: (0, 0))],
+        "c14": [(part: "c14", at: (0, 0))],
+        "c15": [(part: "c15", at: (0, 0))],
+        "c16": [(part: "c16", at: (0, 0))],
+        "c17": [(part: "c17", at: (0, 0))],
+        "c18": [(part: "c18", at: (0, 0))],
+        "c19": [(part: "c19", at: (0, 0))],
+    },
+)

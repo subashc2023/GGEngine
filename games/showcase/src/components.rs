@@ -1,5 +1,6 @@
 //! The showcase's components, which its scenes give entities.
 
+use crate::clouds::Cloudbank;
 use gg_engine::ecs::Writable;
 use gg_engine::prelude::*;
 #[cfg(doc)]
@@ -211,7 +212,16 @@ pub(crate) fn shown<T: Component>(world: &World) -> Option<&T> {
 /// Its scenes, the Inspector's Add Component and the tool API then know them before any entity has
 /// one.
 pub(crate) fn register(world: &mut World) -> Result<(), Error> {
-    world.register_all::<(Chime, Burster, Jukebox, Hud, Plasma, Look, NavmeshLines)>()?;
+    world.register_all::<(
+        Chime,
+        Burster,
+        Jukebox,
+        Hud,
+        Plasma,
+        Look,
+        NavmeshLines,
+        Cloudbank,
+    )>()?;
     world.register_all::<(
         StateLabel,
         Tether,

@@ -1,0 +1,12 @@
+// The museum's wallpaper, a tile that repeats.
+(
+    bake: Some((
+        models: ["museum/wall.model"],
+        sheet: "textures/museum/wall",
+        look: "flat",
+        frame: Tile(1.0),
+        gutter: 0,
+        columns: 1,
+        shadow: false,
+    )),
+)

@@ -1,0 +1,21 @@
+-- A line of pennants, 6 m, that sags 0.45 and flutters. Its ends are 2.7 m up.
+local M = require("./props")
+local K, ramp = M.K, M.ramp
+local function sag(x) return 2.7 - 0.45 * (1 - (x / 3) ^ 2) end
+local line, parts, bones = {}, {}, { line = { { -3, 0, 2.7 }, { 3, 0, 2.7 } } }
+for i = -6, 6 do table.insert(line, { i / 2, 0, sag(i / 2), 0.022 }) end
+table.insert(parts, ramp(gg.tube(line), "hide"):bone("line"))
+local poses = {}
+for i = 0, 7 do poses[i + 1] = { i / 8, line = {} } end
+local names = { "red", "cream", "gold", "sky" }
+for i = 0, 14 do
+    local x = -2.8 + i * 0.4
+    local z = sag(x)
+    parts[#parts + 1] = ramp(gg.slab({ x, 0, z }, { { -0.16, 0.01 }, { 0.16, 0.01 }, { 0, -0.36 } }, 0.04), names[i % 4 + 1]):bone(`flag{i}`)
+    bones[`flag{i}`] = { { x, 0, z }, { x, 0, z - 0.36 }, "line" }
+    for f = 0, 7 do
+        local turn = math.rad(45 * f - 50 * i)
+        poses[f + 1][`flag{i}`] = { turn = { -14 + 16 * math.sin(turn), 0, 14 * math.cos(turn) } }
+    end
+end
+return { parts = parts, bones = bones, clips = { idle = { seconds = 1.6, poses = poses } } }

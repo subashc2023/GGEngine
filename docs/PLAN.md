@@ -239,6 +239,20 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Pixel art as text**: `.px` files of palettes, parts, frames, clips and joining ground, drawn by
   `gg art draw` and a recipe's `draw` stage, checked against pixel art's rules, and posed by 3D
   models when wanted (2026-12-22)
+- **Styles, held to professionals' art** (2026-12-23). Seven styles are part of the engine, each a look, a
+  kit and rules: 1-bit, tiny pixels, flat 2D, toys, toy people and beasts, realistic ground and HD-2D.
+  `gg art compare`, `style` and `lineup` hold new art to a reference. Agents who read only the rules drew
+  51 pieces that four blind judges, agents too, set beside a professional's: two couldn't tell them apart.
+- **Models and clips to match** (2026-12-23). Flat-sided parts mesh as their own faces, so a toy truck draws
+  1,268 triangles. Ground bakes a pixel at a time, without a mesh. Bodies coil, hold and strike as an
+  animator's do. `.px` files share kits, and a pixel font is text.
+- **Words as part of the art** (2026-12-23). Five fonts of the engine's own, drawn as text in `.font`
+  files; outlines and shadows on a `Text` in the world; rules for names and signs; and keys in prompts
+  as caps that lie as on a keyboard, in every demo.
+- **Raised walls that join themselves** (2026-12-23). A map says where a wall stands, as `Joins::Walls`,
+  and its top, face and joins follow. `gg art draw` makes the 16 pieces from a top and a course of bricks.
+- **The showcase in those styles** (2026-12-23). 30 scenes have new art, and "Art through the eras" shows one
+  square in five styles.
 - **GPU and CPU performance sweep**: indexed meshlet culling on non-mesh-shader GPUs via transient
   `BufferUse::Index` buffer and core `vkCmdDrawIndexedIndirect` with first-vertex provoking,
   parallel workgroup `offsets_main` and packed multi-instance `meshlets_main`; color grading
@@ -432,7 +446,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | The terrain scene's boat baked from a model, as its tiles are; waterfalls where a river crosses a level | The flagship draws its colonists and rivers |
 | Hiding an entity's draws while it stays: games set a sprite's or circle's alpha to 0 | A game hides a model, or many draws at once |
 | Hitboxes: an owner or team a projectile's boxes pass, throw and push boxes, inputs buffered through hit-stop, hits Rust code reads outside events, a sprite flipped from a script | A game throws projectiles, grapples or turns fighters round |
-| Parallax: shifts scaled by a 2D camera's zoom; overlays and the editor's handles where layers draw; particles in flight following their layer; wrapped layers drawn more than once, in place of copies a scene places | A game zooms its 2D camera, or someone edits layers far from their anchor |
+| Parallax: shifts scaled by a 2D camera's zoom; overlays and the editor's handles where layers draw; particles in flight following their layer | A game zooms its 2D camera, or someone edits layers far from their anchor |
 | Fog of war: lines of sight walls block, soft edges between tiles, fog per player in one session | A game's walls should hide, or two players share a screen |
 | Minimaps: a click that moves the camera, a picture baked for maps of millions of tiles, a turned camera's view | A strategy game steers by its minimap, or a map outgrows a sprite per tile |
 | Destructible terrain: pieces cut loose falling as bodies, carving 3D meshes | A game drops what it undercuts |
@@ -449,7 +463,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | `VK_KHR_pipeline_binary` (ash 0.38 lacks it); the pipeline cache saved as it fills, and pruned | ash gains it, crash restarts slow, or it grows |
 | Requiring Slang 2026.11 (SDK 1.4.363), dropping `decorate_non_uniform`; dev builds run away from their build's slangc | When required, or builds move |
 | Layers' textures: mips, anisotropy, spaced sheets, one cell tiled, made from pixels, resized live; sprites snapped to the texel grid | A game's 2D art needs it |
-| Tile maps: layers, autotiled walls, sloped or one-way tiles, chunks drawn from a cache | A script digs or builds rooms, or a map's tiles cost a frame |
+| Tile maps: layers, sloped or one-way tiles, chunks drawn from a cache | A script digs or builds rooms, or a map's tiles cost a frame |
 | Building: footprints colliding on tile maps (tile worlds' collide), floors that speed or slow walkers, footprints indexed by chunk for `fits` and the colony (each now reads the grid's children) | A game builds on a map, walks by floors, or holds thousands of buildings on one grid |
 | glTF that `add_model` refuses or ignores: morph targets, over 4 joints, cameras, sparse accessors, transmission's and thickness's textures, Draco | Each with its first model |
 | Materials: back-face culling for games' meshes, emission in physical units | A game needs one |
@@ -542,7 +556,12 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| Kinds past the terrain's and characters: machines, levels, cleaned scans, LODs and impostors, vertex animation, a retro look | A game needs one |
+| Kinds past the styles': levels, cleaned scans, LODs and impostors, vertex animation, realistic people and foliage | A game needs one |
+| Textures on `.model` meshes, whose colors lie on vertices, so rock seen from up close is soft | A realistic game walks past rocks |
+| Hurt and attack boxes taken from a body's bones as its clips bake. The fighters' were measured from their pixels, so a new bake needs new ones | A second game fights by boxes |
+| A recipe's directions by clip: a sleeper faces one way and is baked in four | A sheet's size is felt |
+| Sprites sorted by where they stand. Scenes lean the camera a tenth of a degree, or set z by a script | A game seen from above has more than a few movers |
+| `Gait` for 3D models. Scenes turn walkers and pick their clips by a script | A 3D game has a crowd |
 | Console rules: palettes per area, tile and sprite budgets, sprites a scanline, hand ramps per material | A game targets an era's hardware |
 | Bakes of clips by shape keys, and turns between directions | A game's sprites need them |
 | A light map baked beside the others, for light a sprite gives the ground | A lit sprite should light its tile |

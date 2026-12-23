@@ -1,0 +1,12 @@
+// The museum's bunting, which repeats across.
+(
+    bake: Some((
+        models: ["museum/bunting.model"],
+        sheet: "textures/museum/bunting",
+        look: "flat",
+        frame: Strip(2.0),
+        gutter: 0,
+        columns: 1,
+        shadow: false,
+    )),
+)

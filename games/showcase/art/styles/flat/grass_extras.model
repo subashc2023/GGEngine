@@ -1,0 +1,2 @@
+-- Grass that the joining set doesn't have: slopes, square corners and thin platforms.
+return gg.flat.extras(gg.flat.parts.grass)

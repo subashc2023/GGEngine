@@ -1,0 +1,35 @@
+-- The beast: a snail as tall as the hero, its violet shell wound in one spiral. 76 pixels tall, facing right.
+local flat, rig = gg.flat, require("./rig")
+local bone, pose = rig.bone, rig.pose
+local FLESH, FLESH_SHADE = "#f2c879", "#dfae5c"
+local art = flat.art()
+local foot = flat.outline({ { -56, 0 }, { -44, 13, curve = true }, { -10, 18, curve = true }, { 26, 16, curve = true }, { 30, 40, curve = true }, { 42, 56, curve = true }, { 57, 46, curve = true }, { 55, 26, curve = true }, { 46, 6, curve = true }, { 36, 0 } })
+rig.on(art, { "tail", "body", "head" }, function(art) art:raised(foot, FLESH):plain(foot:meet(flat.rect(-60, 0, 110, 6)), FLESH_SHADE) end, 12)
+rig.on(art, "stalk1", function(art) art:plain(flat.bar(40, 50, 36, 74, 6, true), FLESH_SHADE):plain(flat.disc(36, 75, 6.5), "cream"):plain(flat.disc(38, 75, 3.5), "dark") end)
+rig.on(art, "stalk2", function(art) art:plain(flat.bar(51, 50, 55, 74, 6, true), FLESH):plain(flat.disc(55, 75, 6.5), "cream"):plain(flat.disc(57, 75, 3.5), "dark") end)
+rig.on(art, "head", function(art) art:plain(flat.oval(48, 33, 5, 3.5), "#f2a779") end)
+rig.on(art, "shell", function(art)
+    art:raised(flat.disc(-10, 38, 33), "violet"):sunk(flat.disc(-7, 37, 23), "#8b63a0"):raised(flat.disc(-5, 34, 17), "violet_pale"):sunk(flat.disc(-3, 34, 9), "#8b63a0")
+    art:plain(flat.disc(-26, 56, 3) + flat.disc(-19, 62, 2) + flat.disc(-33, 46, 2), "violet_light")
+end)
+local TURN = 2 * math.pi
+return {
+    parts = art.parts,
+    bones = {
+        body = bone(-20, 6, 20, 6, nil, 3), tail = bone(-20, 6, -56, 3, "body", 3), head = bone(28, 10, 46, 50, "body", 3), shell = bone(-10, 8, -10, 70, "body", 10),
+        stalk1 = bone(40, 50, 36, 74, "head", 5), stalk2 = bone(51, 50, 55, 74, "head", 7),
+    },
+    clips = {
+        idle = rig.clip(2.4, 24, true, function(t)
+            local wave = math.sin(TURN * t)
+            return { shell = pose(0, 0, 0, 1 + 0.02 * wave), head = pose(2 * wave), stalk1 = pose(-6 + 7 * wave), stalk2 = pose(6 + 7 * math.sin(TURN * (t - 0.2))) }
+        end),
+        walk = rig.clip(1, 20, true, function(t)
+            local pull = math.sin(TURN * t)
+            return {
+                head = pose(5 + 5 * pull, 2.5 * pull), tail = pose(0, 0, 0, 1 + 0.12 * pull), shell = pose(-3 * math.sin(TURN * (t - 0.15)), 1.5 * pull),
+                stalk1 = pose(-9 - 9 * math.sin(TURN * (t - 0.2))), stalk2 = pose(-3 - 9 * math.sin(TURN * (t - 0.25))),
+            }
+        end, 0.5),
+    },
+}

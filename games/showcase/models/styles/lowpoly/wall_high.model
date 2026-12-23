@@ -1,0 +1,21 @@
+-- An arena wall block, 1 by 1 m and 1.2 tall: a stone footing, a crimson body, steel corners and a steel cap.
+local K = gg.toys
+
+local footing = K.ramp(gg.box({ 0, 0, 0.09 }, { 1, 1, 0.18 }), "stone")
+local body = K.ramp(gg.box({ 0, 0, 0.62 }, { 0.9, 0.9, 0.88 }), "crimson")
+local posts = {}
+for _, p in { { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } } do
+    table.insert(posts, gg.box({ p[1] * 0.42, p[2] * 0.42, 0.62 }, { 0.14, 0.14, 0.88 }))
+end
+-- The cap has a cut top edge and a sunk dark top inside its rim.
+local cap = K.block({ 0, 0, 1.13 }, { 1, 1, 0.14 }, 0.03) - gg.box({ 0, 0, 1.2 }, { 0.7, 0.7, 0.08 })
+local lid = gg.box({ 0, 0, 1.165 }, { 0.7, 0.7, 0.03 }):paint(K.flat.stone)
+-- Each face has one raised plate with two bolts over a warning chevron.
+local plate = K.ramp(K.plate(0, -0.45, 0.6, 0.56, 0.52, 0.035, 0.06, 0.025), "steel", 0.1, 0.86)
+local chevron = K.ramp(gg.slab({ 0, -0.495, 0 }, {
+    { -0.19, 0.48 }, { 0, 0.66 }, { 0.19, 0.48 }, { 0.19, 0.6 }, { 0, 0.78 }, { -0.19, 0.6 },
+}, 0.04), "gold", 0.48, 0.78)
+local bolts = K.ramp((K.disc(6, { 0.18, -0.49, 0.41 }, 0.04, 0.04) + K.disc(6, { -0.18, -0.49, 0.41 }, 0.04, 0.04)), "stone")
+local face = gg.apart({ plate, chevron, bolts })
+
+return { step = 0.016, parts = { footing, body, K.ramp(gg.join(posts, 0), "stone"), K.ramp(cap, "steel"), lid, face:around(4) } }

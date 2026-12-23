@@ -1,0 +1,18 @@
+// The platforms scene's backdrop, a layer a row, far to near. Each goes round every 24 metres.
+(
+    bake: Some((
+        models: [
+            "platforms/clouds.model",
+            "platforms/mountains.model",
+            "platforms/hills.model",
+            "platforms/trees.model",
+            "platforms/foreground.model",
+        ],
+        sheet: "textures/platforms/backdrop",
+        look: "flat",
+        frame: Strip(24.0),
+        gutter: 0,
+        columns: 1,
+        shadow: false,
+    )),
+)

@@ -1,1 +1,1 @@
-return require("./water")("#2b6a86", "#357a94", "#64a3b2", 4)
+return require("./shore")(0.25)

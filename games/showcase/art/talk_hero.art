@@ -1,11 +1,11 @@
-// The talk scene's hero, seen from four sides.
+// The talk scene's hero, seen from four sides. The terrain and building scenes walk him too.
 (
     bake: Some((
         models: ["talk/hero.model"],
-        clips: ["idle@6", "walk", "run"],
+        clips: ["idle@8", "walk", "run"],
         sheet: "textures/talk_hero_baked",
-        look: "oblique",
-        rate: Some(20.0),
+        look: "toy",
+        rate: Some(24.0),
         shadow: false,
     )),
 )

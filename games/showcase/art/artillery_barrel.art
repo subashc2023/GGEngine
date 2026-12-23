@@ -1,0 +1,13 @@
+// The artillery scene's barrel of powder, a tile.
+(
+    bake: Some((
+        models: ["artillery/barrel.model"],
+        sheet: "textures/artillery/barrel",
+        look: "flat",
+        frame: Tile(1.0),
+        directions: Some(1),
+        gutter: 2,
+        columns: 1,
+        shadow: false,
+    )),
+)

@@ -1,22 +1,21 @@
-// The factory scene's floor, four slabs, a grating and a warning, then a pipe, a power pole, the
-// belts' two goods, and a conveyor's corner and merge. Seen straight down.
+// The factory scene's back wall and pipes, seen from above as the toy look sees.
+//
+// | Cells | What |
+// |---|---|
+// | 0-6 | The wall: plain, a window, a pillar, a fan, the door's left and right halves, a poster |
+// | 7-9 | A pipe, its glass alone, and an end with a tap |
 (
     bake: Some((
         models: [
-            "factory/floor.model",
+            "factory/wall.model",
             "factory/pipe.model",
-            "factory/pole.model",
-            "factory/ore.model",
-            "factory/plate.model",
-            "factory/corner.model",
-            "factory/merge.model",
         ],
         sheet: "textures/factory_tiles_baked",
-        look: "ortho",
+        look: "toy",
         frame: Tile(1.0),
         directions: Some(1),
         gutter: 2,
-        columns: 4,
+        columns: 5,
         shadow: false,
     )),
 )

@@ -4,13 +4,26 @@
             Name: ("Label: The bars bounce at its tempo, 120 beats a minute, once the scene plays"),
             Text: (
                 text: "The bars bounce at its tempo, 120 beats a minute",
-                font: None,
+                font: Some("6f0a51c39be2d701"),
                 size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (300.0, -2.6, 0.5),
@@ -100,13 +113,26 @@
             Name: ("Label: Hums and plucks as it sweeps across, panned with it, fading out past the view's edges"),
             Text: (
                 text: "Hums and plucks as it sweeps across, panned with it, fading out past the view's edges",
-                font: None,
+                font: Some("6f0a51c39be2d701"),
                 size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (0.0, -2.9, 0.5),
@@ -259,13 +285,26 @@
             Name: ("Label: Each is a Chime of the showcase's: its tone, the seconds between its rings, and its time"),
             Text: (
                 text: "Each has a tone and a time of its own",
-                font: None,
+                font: Some("6f0a51c39be2d701"),
                 size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (0.0, -3.8, 0.5),
@@ -296,13 +335,26 @@
             Name: ("Label: Bell to the left, 3 units off"),
             Text: (
                 text: "Bell to the left, 3 units off",
-                font: None,
+                font: Some("6f0a51c39be2d701"),
                 size: 0.16,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (-303.0, 0.3, 0.0),
@@ -405,13 +457,26 @@
             Name: ("Label: Pluck behind you, 6 units off"),
             Text: (
                 text: "Pluck behind you, 6 units off",
-                font: None,
+                font: Some("6f0a51c39be2d701"),
                 size: 0.16,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (-300.0, 0.3, 6.0),
@@ -552,13 +617,26 @@
             Name: ("Label: Left: panned left"),
             Text: (
                 text: "Left: panned left",
-                font: None,
+                font: Some("6f0a51c39be2d701"),
                 size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (-6.0, -0.1, 0.5),
@@ -570,13 +648,26 @@
             Name: ("Label: Bell to the right, 20 units off"),
             Text: (
                 text: "Bell to the right, 20 units off",
-                font: None,
+                font: Some("6f0a51c39be2d701"),
                 size: 0.16,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (-289.51, 0.6, -16.79),
@@ -679,13 +770,26 @@
             Name: ("Label: Pluck ahead, 40 units off"),
             Text: (
                 text: "Pluck ahead, 40 units off",
-                font: None,
+                font: Some("6f0a51c39be2d701"),
                 size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (-300.0, 1.2, -40.0),
@@ -733,13 +837,26 @@
             Name: ("Label: Right: panned right"),
             Text: (
                 text: "Right: panned right",
-                font: None,
+                font: Some("6f0a51c39be2d701"),
                 size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (6.0, -0.1, 0.5),
@@ -751,13 +868,26 @@
             Name: ("Label: Middle"),
             Text: (
                 text: "Middle",
-                font: None,
+                font: Some("6f0a51c39be2d701"),
                 size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (0.0, -0.1, 0.5),

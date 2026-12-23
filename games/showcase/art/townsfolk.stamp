@@ -1,15 +1,24 @@
 {
   "inputs": {
-    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
-    "art/talk/mira.model": "795ad388e3ed242b912b2f4371bf1ac90794cf464a073d9b5bc710b9ddc88de1",
-    "art/talk/oak.model": "77d85ec57d4924229bdbb4224ed2ab1468d43e92df9001eb3527a697e13c2c24",
-    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98",
-    "art/townsfolk.art": "620bc7e64a6a748fe8d136484dda724c592871ff055e94b5567ac939eff304ea"
+    "art/talk/baker.model": "9663c72a76913d71522d4b48dc928875854e1df4d566e230127e9e630b1f15a6",
+    "art/talk/cast.luau": "cfc70d38c4a4fe035b898843aa8ab1899e5bfaf79b07468409c89639196b71aa",
+    "art/talk/child.model": "c528a7265ed7b17ae369e3686549e929b4f26d73f332aaaf4a6f11864613b920",
+    "art/talk/grocer.model": "6ffc23968de9686aaeeef6cd0b915c0d35db45296b37315e5e195fc56b0d9013",
+    "art/talk/mira.model": "769528e7134b3c8a9edbdb2ba08c98c3d3e555197f2fbcc06c98573f7b8548f3",
+    "art/talk/oak.model": "6dd0449caaa6775d07004a6fdbee040a4c12bca15b7b4e6c6cfbbd120ea8d0ac",
+    "art/talk/pip.model": "c9d7a10c097932569bb7ae32fc574dbf39e9a3fb1d70f67881f60d197cdead43",
+    "art/townsfolk.art": "df35154873714376ee2488be50c679e43a3dfe745c6dd4901417b17d923d22a9",
+    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
+    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
   },
   "outputs": {
-    "textures/townsfolk_baked.normal.png": "c2050072ac14a8eefc6578c1e3a2f8b1a3435c6c371f520da446c17a6e59dcdf",
-    "textures/townsfolk_baked.png": "09f55a406ce19033bc2e49a9f1f56fd7974c88eec3fbddf3145f497ab7dcee7d",
-    "textures/townsfolk_baked.sheet": "a9695649e097c16b84e89c2e944c68003f472c4605b441bda4134208a6bdc5a8",
-    "textures/townsfolk_baked.surface.png": "d4f21027b8e598335d4ff4b8fa099cdb099caadc588c3392b1bb4782c5e41654"
+    "textures/townsfolk_baked.glow.png": "6bc5100a528fd726a2d75505c00d554c44819ba55f6e6649cca7862f61ebcedd",
+    "textures/townsfolk_baked.normal.png": "d9d918a167ce8dd09358b0864a5f99030ecc115e563ae3e93c62950399cb1e96",
+    "textures/townsfolk_baked.png": "92d967aa91b0456b7727f3701985e60a3fa5bbe7fb2e62e142ea7322b9d20c52",
+    "textures/townsfolk_baked.sheet": "1de2bdf9a61efbe5c9f54e20392c276e83eecfd6a96308e399f23d8ab4a5da7e",
+    "textures/townsfolk_baked.surface.png": "0db59482912eed542e54f6002f43c90e110833cc2e5b672f3026a13ca3b62492"
   }
 }

@@ -1,0 +1,13 @@
+// The artillery scene's cannons, towers and rock, a 4 metre cell each.
+(
+    bake: Some((
+        models: ["artillery/guns.model"],
+        sheet: "textures/artillery/guns",
+        look: "flat",
+        frame: Tile(4.0),
+        directions: Some(1),
+        gutter: 2,
+        columns: 3,
+        shadow: false,
+    )),
+)

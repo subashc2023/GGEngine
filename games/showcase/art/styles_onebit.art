@@ -1,0 +1,9 @@
+// The styles scene's 1-bit view: its tiles, its house, its people and its beast.
+(
+    draw: [
+        (file: "styles/onebit/square.px", sheet: "textures/styles/onebit_square"),
+        (file: "styles/onebit/house.px", sheet: "textures/styles/onebit_house"),
+        (file: "styles/onebit/folk.px", sheet: "textures/styles/onebit_folk"),
+        (file: "styles/onebit/beast.px", sheet: "textures/styles/onebit_beast"),
+    ],
+)

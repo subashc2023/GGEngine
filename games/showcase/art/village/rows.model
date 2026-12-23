@@ -1,0 +1,64 @@
+-- The field's four rows, 9.4 m each, one crop to a bed of dark earth: ripe wheat, cabbages, pumpkins on their vines, and
+-- carrots. Along each row they stand further on, from a sprout at the right to ripe at the left.
+local R = require("./room")
+local M, K, ramp = R.M, R.K, R.ramp
+K.ramps.earth = { "#7c4c34", "#a86f4b" }
+K.ramps.wheat = { "#c98a3c", "#ffdf7e" }
+local long = 9.4
+local function sprout(x, y, s) return { ramp(K.soft({ -0.07, 0, 0.1 }, { 0.17, 0.09, 0.1 }, 0.035):turned("y", 25):moved({ x, y, 0.12 }) + K.soft({ 0.07, 0, 0.1 }, { 0.17, 0.09, 0.1 }, 0.035):turned("y", -25):moved({ x, y, 0.12 }), "leaf") } end
+local kinds = {
+    wheat = function(x, y, age)
+        local out = {}
+        local tall = 0.3 + 0.5 * age
+        for i = -1, 1 do
+            local at, back = x + i * 0.13, y + 0.1 * ((i + 1) % 2) - 0.05
+            table.insert(out, ramp(K.box({ at, back, 0.1 + tall / 2 }, { 0.055, 0.055, tall }), if age > 0.6 then "wheat" else "leaf"))
+            if age > 0.35 then table.insert(out, ramp(K.soft({ at + 0.02 * i, back, 0.12 + tall }, { 0.12, 0.12, 0.28 }, 0.045):turned("y", i * 8, { at, back, 0.12 }), if age > 0.6 then "wheat" else "moss")) end
+        end
+        return out
+    end,
+    cabbage = function(x, y, age)
+        local s = 0.7 + 0.55 * age
+        local out = {}
+        for i = 0, 4 do table.insert(out, ramp(K.soft({ 0, -0.15 * s, 0.1 }, { 0.24 * s, 0.24 * s, 0.09 }, 0.03):turned("x", -28):turned("z", i * 72 + x * 40):moved({ x, y, 0.13 }), "green")) end
+        table.insert(out, ramp(gg.sphere({ x, y, 0.2 + 0.05 * s }, 0.17 * s), if age > 0.5 then "melon" else "leaf"))
+        return out
+    end,
+    pumpkin = function(x, y, age)
+        local out = { ramp(K.soft({ x - 0.2, y + 0.14, 0.2 }, { 0.3, 0.26, 0.12 }, 0.04), "leaf"), ramp(K.soft({ x + 0.18, y + 0.16, 0.18 }, { 0.26, 0.24, 0.11 }, 0.04), "green") }
+        if age > 0.35 then
+            local r = 0.16 + 0.15 * age
+            for i = -1, 1 do table.insert(out, ramp(gg.ellipsoid({ x + i * r * 0.55, y - 0.06, 0.12 + r * 0.8 }, { r * 0.66, r * 0.95, r * 0.85 }), if age > 0.6 then "orange" else "moss")) end
+            table.insert(out, ramp(K.box({ x, y - 0.06, 0.14 + r * 1.75 }, { 0.07, 0.07, 0.12 }), "green"))
+        else table.insert(out, ramp(gg.sphere({ x, y - 0.1, 0.2 }, 0.06), "gold")) end
+        return out
+    end,
+    carrot = function(x, y, age)
+        local out, tall = {}, 0.2 + 0.3 * age
+        for i = -1, 1 do table.insert(out, ramp(K.soft({ 0, 0, tall / 2 }, { 0.13, 0.12, tall }, 0.035):turned("y", i * 26):moved({ x, y, 0.16 }), if i == 0 then "green" else "leaf")) end
+        if age > 0.4 then table.insert(out, ramp(gg.cylinder({ x, y, 0.08 }, { x, y, 0.23 }, 0.1, 0.13, 0.02), "orange")) end
+        return out
+    end,
+}
+local function row(name, step, seed)
+    local parts = { ramp(K.soft({ 0, 0, 0.05 }, { long, 0.66, 0.18 }, 0.07), "earth", -0.04, 0.14) }
+    for i = 0, 15 do
+        local x, y = -long / 2 + 0.3 + i * 0.59 + 0.2 * M.chance(i + seed), 0.26 * (if i % 2 == 0 then -1 else 1)
+        table.insert(parts, ramp(K.soft({ x, y, 0.12 }, { 0.22, 0.14, 0.1 }, 0.035), "earth", 0.02, 0.16))
+    end
+    local count = math.floor((long - 0.3) / step)
+    for i = 1, count do
+        local x = -long / 2 + 0.15 + (i - 0.5) * (long - 0.3) / count
+        local age = math.clamp(1.12 - i / count * 0.95 + 0.16 * (M.chance(i * 3 + seed) - 0.5), 0, 1)
+        local made = if age < 0.24 then sprout(x, 0, 1) else kinds[name](x, 0.04 * (M.chance(i + seed) - 0.5), age)
+        for _, shape in made do table.insert(parts, shape) end
+    end
+    return { name = name, parts = parts }
+end
+-- A bed in winter: bare, with snow along it.
+local bare = { ramp(K.soft({ 0, 0, 0.05 }, { long, 0.66, 0.18 }, 0.07), "earth", -0.04, 0.14) }
+for i = 0, 7 do
+    local x = -long / 2 + 0.6 + i * 1.17 + 0.3 * M.chance(i + 21)
+    table.insert(bare, K.soft({ x, 0.1 * (M.chance(i) - 0.5), 0.12 }, { 0.7 + 0.35 * M.chance(i + 4), 0.3 + 0.14 * M.chance(i + 8), 0.12 }, 0.05):ramp("#c3d3e6", "#f6faff"))
+end
+return gg.several({ row("wheat", 0.42, 1), row("cabbage", 0.6, 5), row("pumpkin", 0.82, 9), row("carrot", 0.4, 13), { name = "bare", parts = bare } })

@@ -1,0 +1,7 @@
+-- A lever: a wooden stick with a red knob, leaning out of a grey base.
+local flat = gg.flat
+local art = flat.art()
+local stick = flat.bar(0, 8, 19, 42, 9)
+local base = flat.arch(-26, 0, 52, 18, 9)
+art:raised(stick, "wood"):raised(flat.disc(20, 44, 9), "red")
+return art:raised(base, "metal")

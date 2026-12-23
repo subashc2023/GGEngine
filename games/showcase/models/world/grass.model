@@ -1,0 +1,9 @@
+-- A tuft of dry bunch grass, 0.5 m tall.
+local root = gg.ellipsoid({ 0, 0, -0.02 }, { 0.13, 0.12, 0.06 })
+return {
+    parts = {
+        root:paint("#8a7349"):blades{ count = 260, height = 0.46, width = 0.007, lean = 1.1, tip = "#d5bd84", seed = 1 },
+        root:paint("#6f5f42"):blades{ count = 130, height = 0.26, width = 0.008, lean = 1.6, tip = "#a68e5c", seed = 2 },
+    },
+    step = 0.02,
+}

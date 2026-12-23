@@ -1,0 +1,11 @@
+-- A board on a post with EXIT cut in it by hand, each letter a little otherwise.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+local board = flat.rect(-35, 24, 70, 40, 8)
+local bar = flat.bar
+local e = bar(-24, 34, -25, 54, 5) + bar(-26, 52, -15.5, 53.5, 4.5) + bar(-25, 44, -17, 44.5, 4.5) + bar(-25, 36, -14.5, 35, 4.5)
+local x = bar(-11, 34, -0.5, 54, 5) + bar(-10, 55, -1, 34.5, 5)
+local i = bar(6, 34.5, 5, 53, 5)
+local t = bar(11, 51.5, 26.5, 53, 5) + bar(19, 53, 20, 34, 5)
+parts.post(art, -6, 70):shaded(flat.rect(-6, 0, 12, 30), board, "post")
+return art:raised(board, "wood"):sunk(e + x + i + t, "#c99258")

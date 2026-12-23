@@ -63,8 +63,8 @@
             Name: ("Caption"),
             Parent: ("4c1a7e93b2d05f68"),
             Text: (
-                text: "LANTERN",
-                font: None,
+                text: "Lantern",
+                font: Some("6f0a51c39be2d702"),
                 size: 0.25,
                 color: (0.95, 0.96, 1.0, 1.0),
                 align: [

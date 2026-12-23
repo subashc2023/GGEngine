@@ -1,0 +1,17 @@
+// The scout scene: its land, roads and fields, the forest, the village, both sides' camps and
+// soldiers, the watchtowers, and the cloud and dusk over them.
+(
+    draw: [
+        (file: "scout/land.px", sheet: "textures/scout/land"),
+        (file: "scout/ways.px", sheet: "textures/scout/ways"),
+        (file: "scout/trees.px", sheet: "textures/scout/trees"),
+        (file: "scout/houses.px", sheet: "textures/scout/houses"),
+        (file: "scout/camps.px", sheet: "textures/scout/camps"),
+        (file: "scout/tower.px", sheet: "textures/scout/tower"),
+        (file: "scout/scout.px", sheet: "textures/scout/scout"),
+        (file: "scout/foe.px", sheet: "textures/scout/foe"),
+        (file: "scout/cloud.px", sheet: "textures/scout/cloud"),
+        (file: "scout/puffs.px", sheet: "textures/scout/puffs"),
+        (file: "scout/dusk.px", sheet: "textures/scout/dusk"),
+    ],
+)

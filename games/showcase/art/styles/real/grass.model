@@ -1,0 +1,29 @@
+-- A mown lawn seen from above: cut blades lying every way over dark thatch. The tile stands for 1.6 m, a
+-- pixel 1.6 mm.
+
+return gg.floor({ height = 0.02, per_pixel = true }, function(ground)
+    local soil = ground:bumpy(0.0016, 90, { octaves = 3, seed = 2 }):paint("#3a3a1e"):mottled(0.6, 120, { octaves = 3, seed = 3 })
+        :surface{ rough = 0.85 }
+    -- Blades take the color of what they grow on, so its noise makes each a little different.
+    local function sward(color, seed)
+        return soil:paint(color):mottled(0.12, 6, { seed = seed, octaves = 2 }):mottled(0.7, 170, { seed = seed + 1, octaves = 2 })
+            :surface{ rough = 0.55 }
+    end
+    local parts = { soil }
+    -- From the bottom up: dark, then the usual green, then a few pale, dry and bright.
+    for index, layer in {
+        { "#39431a", "#4d5b22", 24000, 0.017 },
+        { "#56662b", "#66782f", 20000, 0.019 },
+        { "#6b7a3c", "#7f8a45", 11000, 0.021 },
+        { "#85803a", "#a39443", 7000, 0.020 },
+        { "#4d7d2c", "#6aa33e", 6000, 0.020 },
+        { "#77592f", "#8d6d3a", 3500, 0.017 },
+        { "#667c58", "#83966f", 5000, 0.022 },
+    } do
+        local foot, tip, count, height = unpack(layer)
+        table.insert(parts, sward(foot, index * 10):blades{
+            count = count, height = height, width = 0.0058, lean = 1.5, tip = tip, seed = index,
+        })
+    end
+    return parts
+end)

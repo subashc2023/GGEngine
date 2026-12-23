@@ -1,0 +1,13 @@
+// The isometric island's ground.
+(
+    bake: Some((
+        models: ["iso/grass.model", "iso/path.model", "iso/water.model", "iso/deck.model"],
+        sheet: "textures/iso/ground",
+        look: "iso_top",
+        frame: Tile(1.0),
+        directions: Some(1),
+        gutter: 2,
+        columns: 8,
+        shadow: false,
+    )),
+)

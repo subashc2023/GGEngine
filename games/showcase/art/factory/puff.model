@@ -1,0 +1,4 @@
+-- A puff of smoke: three soft lumps, pale.
+local K = require("./parts").K
+local lumps = K.soft({ 0, 0, 0 }, { 0.5, 0.5, 0.5 }, 0.17) + K.soft({ 0.2, -0.05, 0.12 }, { 0.36, 0.36, 0.36 }, 0.12) + K.soft({ -0.18, -0.08, 0.1 }, { 0.32, 0.32, 0.32 }, 0.11)
+return { lumps:ramp("#b9b7cc", "#fbfbff") }

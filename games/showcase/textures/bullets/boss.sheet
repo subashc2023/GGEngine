@@ -1,0 +1,32 @@
+(
+    look: None,
+    models: [
+        "boss",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (210, 186),
+    cell: (68, 60),
+    gutter: 1,
+    columns: 3,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 16.0,
+    y_scale: 1.0,
+    span: 4.25,
+    pivot: (0.0, 0.050000012),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+    clips: [
+        (
+            model: "boss",
+            name: "hover",
+            first: 0,
+            frames: 8,
+            rate: 16.0,
+            loops: true,
+        ),
+    ],
+)

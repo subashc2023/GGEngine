@@ -1,0 +1,5 @@
+-- A round grass platform, 5 m across, of sixteen sides: violet rock, and a flat green top inside its rim.
+local K = gg.toys
+local rock = K.facets(16, { 0, 0, 0.2 }, 2.5, 2.5, 0.3, 11.25) + K.facets(16, { 0, 0, 0 }, 2.37, 2.5, 0.2, 11.25)
+local top = K.disc(16, { 0, 0, 0.355 }, 2.3, 0.3, "z")
+return { step = 0.09, parts = { K.ramp(rock, "violet"), top:paint(K.flat.green) } }

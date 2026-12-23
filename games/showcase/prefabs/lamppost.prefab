@@ -2,7 +2,7 @@
     entities: {
         "013fb1879066bec1": (
             Text: (
-                text: "BLUE",
+                text: "Blue",
                 size: 0.36,
             ),
         ),
@@ -48,7 +48,7 @@
         ),
         "7c8e572f678692b4": (
             Text: (
-                text: "NESTED",
+                text: "Nested",
                 size: 0.36,
             ),
         ),
@@ -93,8 +93,8 @@
             Name: ("Caption"),
             Parent: ("1b8e4f2a9c7d0365"),
             Text: (
-                text: "LAMPPOST, OF TWO LANTERNS",
-                font: None,
+                text: "Lamppost, of two lanterns",
+                font: Some("6f0a51c39be2d702"),
                 size: 0.25,
                 color: (0.95, 0.96, 1.0, 1.0),
                 align: [

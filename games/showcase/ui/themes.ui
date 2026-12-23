@@ -90,4 +90,4 @@ column { anchor: start end; margin: $margin.x $space.l; gap: $space.xs
     text "{changed}" { style: hud.label; show: {changed != ""} }
 }
 
-Footer { confirm: "Select"; back: "Back"; alt: "Other theme" }
+Footer { confirm: "Select"; back: "Back"; alt: "Theme" }

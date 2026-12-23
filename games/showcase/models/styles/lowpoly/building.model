@@ -1,0 +1,49 @@
+-- A two-storey shop on a metre tile: brick below, red above, and pale stone for all that stands out.
+local K = gg.toys
+local storey, wall = 0.4, 0.4
+
+-- A storey is a plain box with a whole ramp, so a dark foot meets a light head at each floor's line.
+local function floor(n, name)
+    local z = 0.05 + (n - 1) * storey
+    return K.ramp(K.box({ 0, 0, z + storey / 2 }, { 2 * wall, 2 * wall, storey }), name)
+end
+-- A frame, its top corners cut, round a dark hole. `sill` gives a window's.
+local function opening(x, foot, tall, wide, sill)
+    local cut = { 0.03, 0, 0, 0.03 }
+    local mid = foot + tall / 2
+    local frame = gg.slab({ 0, -wall - 0.0125, 0 }, K.outline(x, mid, wide, tall, cut), 0.05)
+        - K.box({ x, -wall, foot + (tall - 0.05) / 2 - 0.02 }, { wide - 0.09, 0.2, tall - 0.01 })
+    local hole = K.box({ x, -wall, foot + tall / 2 - 0.02 }, { wide - 0.08, 0.012, tall - 0.06 }):paint(K.flat.ink)
+    local parts = { K.ramp(frame, "steel", foot, foot + tall), hole }
+    if sill then
+        local ledge = K.box({ x, -wall - 0.02, foot + 0.025 }, { wide, 0.1, 0.06 })
+        table.insert(parts, K.ramp(ledge, "steel"))
+    end
+    return gg.apart(parts)
+end
+-- A band of stone round `depth` of the walls, its edges cut flat.
+local function ledge(at, size, cut)
+    return K.ramp(K.block(at, size, cut), "steel")
+end
+
+local roof = K.block({ 0, 0, 0.9 }, { 0.9, 0.9, 0.1 }, 0.025)
+    :meet(gg.slab({ 0, 0, 0.9 }, K.outline(0, 0, 0.9, 0.9, 0.13, 2), 0.2, { axis = "z" }))
+    - K.box({ 0, 0, 0.95 }, { 0.7, 0.7, 0.1 })
+local vents = K.ramp(K.box({ 0.071, 0.177, 0.91 }, { 0.14, 0.14, 0.03 }):turned("z", 22, { 0.071, 0.177, 0 })
+    + K.box({ 0.171, -0.024, 0.91 }, { 0.095, 0.095, 0.03 }):turned("z", 20, { 0.171, -0.024, 0 }), "steel", 0.88, 0.925)
+local pipe = K.ramp(K.box({ -0.42, 0.325, 0.47 }, { 0.05, 0.05, 0.78 }), "steel", 0.08, 0.86)
+local clamp = K.block({ -0.43, 0.325, 0.175 }, { 0.09, 0.1, 0.05 }, 0.02)
+local clamps = K.ramp(clamp, "steel") + K.ramp(clamp:moved({ 0, 0, 0.6 }), "steel", 0.75, 0.8)
+local cooler = K.ramp(K.box({ 0.44, 0.177, 0.55 }, { 0.12, 0.2, 0.2 }), "steel") -- An air conditioner on a side.
+
+return {
+    step = 0.016,
+    parts = {
+        K.ramp(K.box({ 0, 0, 0.025 }, { 1, 1, 0.05 }), "stone"):step(0.1),
+        floor(1, "copper"):step(0.1), floor(2, "red"):step(0.1),
+        opening(-0.2, 0.05, 0.28, 0.25), opening(0.2, 0.08, 0.25, 0.2, true),
+        opening(-0.2, 0.5, 0.25, 0.2, true), opening(0.2, 0.5, 0.25, 0.2, true),
+        ledge({ 0, -0.4, 0.45 }, { 0.9, 0.1, 0.1 }, 0.03),
+        K.ramp(roof, "steel"), vents, gg.apart({ pipe, clamps, cooler }),
+    },
+}

@@ -1,0 +1,39 @@
+// The cyclops of `folk.px`, treading its rounds.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    uses: ["gg:tiny"],
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        "top": "
+            . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . .
+            . . . . . . . l l . . . . . . .
+            . . . . . . s l l s . . . . . .
+            . . . . c f f f f f f c . . . .
+            . . . c f f f f f f f f c . . .
+            . . . f f b b b b b b f f . . .
+            . . . f f W W n n W W f f . . .
+            . . . c f W W n n W W f c . . .
+            . . . c f l l l l l l f c . . .
+            . . . c c c f f f f c c c . . .
+            . . f f c k k k k k k c f f . .
+            . . f f . c f l f c f . f f . .
+            . . f f . w b w w b w . f f . .
+        ",
+        "leg": "
+            w w
+            f f
+        ",
+    },
+    frames: {
+        "stand": [(part: "leg", at: (5, 14), pair: true), (part: "top", at: (0, 0))],
+        "breathe": [(part: "leg", at: (5, 14), pair: true), (part: "top", at: (0, 1))],
+        "left": [(part: "leg", at: (4, 14)), (part: "leg", at: (9, 13)), (part: "top", at: (0, 0))],
+        "right": [(part: "leg", at: (5, 13)), (part: "leg", at: (10, 14)), (part: "top", at: (0, 0))],
+    },
+    clips: {
+        "idle": (rate: 3, frames: ["stand", "stand", "breathe", "breathe"]),
+        "walk": (rate: 6, speed: 0.8, frames: ["left", "breathe", "right", "breathe"]),
+    },
+)

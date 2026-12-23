@@ -1,4 +1,0 @@
--- A forged plate on the belt.
-local plate = gg.box({0, 0, 0.06}, {0.78, 0.6, 0.1}, 0.03):paint("#d8cfa8"):mottled(0.08, 14, { drawn = 6, axis = "x" }):surface{ rough = 0.35, metal = 0.3 }
-local press = gg.box({0, 0, 0.115}, {0.46, 0.09, 0.03}, 0.012):paint("#b0a47c") + gg.cylinder({0.31, 0.22, 0.1}, {0.31, 0.22, 0.125}, 0.028, 0.024, 0.005):mirrored():mirrored("y"):paint("#8f8562")
-return { plate:cut(gg.box({0, 0, 0.13}, {0.62, 0.42, 0.04}, 0.02):paint("#c8bd92"), 0.008), press }

@@ -1,0 +1,23 @@
+(
+    look: Some("toy_ground"),
+    models: [
+        "puff",
+    ],
+    maps: [
+        "color",
+        "normal",
+        "surface",
+    ],
+    size: (56, 58),
+    cell: (56, 58),
+    gutter: 0,
+    columns: 1,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 64.0,
+    y_scale: 1.4142135,
+    span: 0.875,
+    pivot: (0.0, 0.0),
+    camera: (0.38268346, 0.0, 0.0, 0.9238795),
+    glow: 0.0,
+)

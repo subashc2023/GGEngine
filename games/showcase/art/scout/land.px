@@ -1,0 +1,407 @@
+// The scout scene's land: grass, and grounds that join: water, forest, stone walls and boulders.
+//
+// Each ground's 16 cells come first, in this order, then the grass frames.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    tile: 1.0,
+    uses: ["gg:tiny"],
+    accents: "MLlskWAaiygGubw",
+    parts: {
+        "water_fill": "
+            U U U U U U U U
+            U U U U U U U U
+            U l l l U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U l l U
+            U U U U U U U U
+        ",
+        "water_top": "
+            M M M M M M M M
+            y y y y y y y y
+            u u u u u u u u
+            u u u u u u u u
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+        ",
+        "water_under": "
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            l l U U U l l l
+            y y y y y y y y
+            M M M M M M M M
+        ",
+        "water_side": "
+            U U U U U u y M
+            U U U U U u y M
+            U U U U U u y M
+            U U U U U u y M
+            U U U U U u y M
+            U U U U U u y M
+            U U U U U u y M
+            U U U U U u y M
+        ",
+        "water_top_corner": "
+            M M M M M M . .
+            y y y y y y M .
+            u u u u u u y M
+            u u u u u u y M
+            U U U U U u y M
+            U U U U U u y M
+            U U U U U u y M
+            U U U U U u y M
+        ",
+        "water_under_corner": "
+            U U U U U u y M
+            U U U U U u y M
+            U U U U U u y M
+            U U U U U u y M
+            U U U U U u y M
+            l l U U U y y M
+            y y y y y y M .
+            M M M M M M . .
+        ",
+        "water_notch": "
+            U U U U U U M M
+            U U U U U U y M
+            U l l l U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U l l U
+            U U U U U U U U
+        ",
+        "forest_fill": "
+            G G G k k G G G
+            G G k g g k G G
+            G k g g g g k G
+            k g g g g g g k
+            g g g g g g G G
+            g g G g g G G G
+            G G G G G G G G
+            k G G G G G G k
+        ",
+        "forest_top": "
+            . . . k k . . .
+            . . k g g k . .
+            . k g g g g k .
+            k g g g g g g k
+            g g g g g g G G
+            g g G g g G G G
+            G G G G G G G G
+            k G G G G G G k
+        ",
+        "forest_under": "
+            g g g g g g G G
+            g g G g g G G G
+            G G G G G G G G
+            k G G G G G G k
+            . k k G G k k .
+            . . . w w . . .
+            . . . w w . . .
+            . . . . . . . .
+        ",
+        "forest_side": "
+            G G G k k . . .
+            G G k g g k . .
+            G k g g g k . .
+            k g g g g k . .
+            g g g g G k . .
+            g g G G k . . .
+            G G G G k . . .
+            k G G k . . . .
+        ",
+        "forest_top_corner": "
+            . . . k k . . .
+            . . k g g k . .
+            . k g g g g k .
+            k g g g g g k .
+            g g g g g G k .
+            g g G g G k . .
+            G G G G k . . .
+            k G G k . . . .
+        ",
+        "forest_under_corner": "
+            G G G G G k . .
+            G G G G k . . .
+            G G G k . . . .
+            k G k . . . . .
+            . k w . . . . .
+            . . w . . . . .
+            . . w . . . . .
+            . . . . . . . .
+        ",
+        "forest_notch": "
+            G G G k k G k .
+            G G k g g k k k
+            G k g g g g k G
+            k g g g g g g k
+            g g g g g g G G
+            g g G g g G G G
+            G G G G G G G G
+            k G G G G G G k
+        ",
+        "wall_fill": "
+            s s s s s s s s
+            s s s s s s s s
+            s s s s s l l s
+            s s s s s s s s
+            s s s s s s s s
+            s i s s s s s s
+            s i s s s s s s
+            s s s s s s s s
+        ",
+        "wall_top": "
+            k k k k k k k k
+            k k k k k k k k
+            l l l k k l l l
+            l l l k k l l l
+            l l l l l l l l
+            s s s s s s s s
+            s s s s s s s s
+            s s s s s s s s
+        ",
+        "wall_under": "
+            s s s s s s s s
+            l l l l l l l l
+            i i i i i i i i
+            o o o i o o o o
+            o o o i o o o o
+            i i i i i i i i
+            k k k k k k k k
+            k k k k k k k k
+        ",
+        "wall_side": "
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+        ",
+        "wall_top_corner": "
+            k k k k k k k .
+            k k k k k k k k
+            l l l k k l k k
+            l l l k k l k k
+            l l l l l l k k
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+        ",
+        "wall_under_corner": "
+            s s s s s s k k
+            l l l l l l k k
+            i i i i i i k k
+            o o o i o o k k
+            o o o i o o k k
+            i i i i i i k k
+            k k k k k k k k
+            k k k k k k k .
+        ",
+        "wall_notch": "
+            s s s s s s k k
+            s s s s s s k k
+            s s s s s l l s
+            s s s s s s s s
+            s s s s s s s s
+            s i s s s s s s
+            s i s s s s s s
+            s s s s s s s s
+        ",
+        "rock_fill": "
+            s s s s s s s s
+            s l l l s s s s
+            s l s s s s s s
+            s s s s s s s s
+            s s s s s s i s
+            s s s s i i i s
+            s s l l s s s s
+            s s s s s s s s
+        ",
+        "rock_top": "
+            . . k k k k . .
+            . k l l l l k k
+            k l l l l l l l
+            k l l l s s s s
+            s s s s s s s s
+            s s s s s s s s
+            s s s i s s s s
+            s s i s s s s s
+        ",
+        "rock_under": "
+            s s s s s s s s
+            s s s s s s s s
+            s i s s s s i i
+            i i i s s i i i
+            i i i i i i i i
+            k i i i i i i k
+            . k k k k k k .
+            . . . . . . . .
+        ",
+        "rock_side": "
+            s s s s s i k .
+            s s s s i i k .
+            s s s s s i k .
+            s s s s s s i k
+            s s s s s i i k
+            s s s s i i k .
+            s s s s s i k .
+            s s s s s s k .
+        ",
+        "rock_top_corner": "
+            . . k k k . . .
+            . k l l l k . .
+            k l l l l l k .
+            k l l s s s i k
+            s s s s s i i k
+            s s s s s i k .
+            s s s s i i k .
+            s s s s s i k .
+        ",
+        "rock_under_corner": "
+            s s s s s i k .
+            s s s s i i k .
+            s s s s i i k .
+            s i i i i i k .
+            i i i i i k . .
+            k i i i k . . .
+            . k k k . . . .
+            . . . . . . . .
+        ",
+        "rock_notch": "
+            s s s s s s k k
+            s l l l s s i k
+            s l s s s s s s
+            s s s s s s s s
+            s s s s s s i s
+            s s s s i i i s
+            s s l l s s s s
+            s s s s s s s s
+        ",
+        "grass": "
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+        ",
+        "blades": "
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g M g M g g g g g g g g g g
+            g g g g M g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g M g M g g g
+            g g g g g g g g g g g M g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+        ",
+        "tuft": "
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g M g M g g
+            g g g g g g g g g g g g M g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g L L g L L g g g g g g g g g
+            g g L L g L L g g g g g g g g g
+            g g M M g M M g g g g g g g g g
+            g g g g M g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+        ",
+        "flowers": "
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g A A g g g g g g g g g
+            g g g g A W W A g g g g g g g g
+            g g g g A W W A g g g g g g g g
+            g g g g g a a g g g g g g g g g
+            g g g g g M M g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g A A g g g g
+            g g g g g g g g g g a a g g g g
+            g g g g g g g g g g M g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+        ",
+        "stone": "
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g M g M g g g g g g g g g g
+            g g g g M g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g l l g g g g g
+            g g g g g g g g l l l s g g g g
+            g g g g g g g g s s s s g g g g
+            g g g g g g g g M M M M g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g
+        ",
+    },
+    frames: {
+        "grass": [(part: "grass")],
+        "blades": [(part: "blades")],
+        "tuft": [(part: "tuft")],
+        "flowers": [(part: "flowers")],
+        "stone": [(part: "stone")],
+    },
+    grounds: {
+        "water": (
+            fill: "water_fill", top: "water_top", side: "water_side", under: "water_under",
+            top_corner: "water_top_corner", under_corner: "water_under_corner", notch: "water_notch",
+        ),
+        "forest": (
+            fill: "forest_fill", top: "forest_top", side: "forest_side", under: "forest_under",
+            top_corner: "forest_top_corner", under_corner: "forest_under_corner", notch: "forest_notch",
+        ),
+        "wall": (
+            fill: "wall_fill", top: "wall_top", side: "wall_side", under: "wall_under",
+            top_corner: "wall_top_corner", under_corner: "wall_under_corner", notch: "wall_notch",
+        ),
+        "rock": (
+            fill: "rock_fill", top: "rock_top", side: "rock_side", under: "rock_under",
+            top_corner: "rock_top_corner", under_corner: "rock_under_corner", notch: "rock_notch",
+        ),
+    },
+)

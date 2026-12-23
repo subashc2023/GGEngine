@@ -1,0 +1,5 @@
+-- A door's lower half, between stone posts, with a keyhole.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+art:plain(flat.rect(-35, 0, 70, 70), "metal"):plain(flat.rect(-25, 0, 50, 70), "hollow")
+return art:hole(parts.keyhole(13, 51, 8), "hollow")

@@ -1,0 +1,117 @@
+// Tiny props, 16 by 16: furniture from one box, and trees of two greens.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    uses: ["gg:tiny"],
+    accents: "wbGg",
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        "legs": "
+            b b . . . . . . . . b b
+            w w b w w w w w w b w w
+            w w . . . . . . . . w w
+            w w . . . . . . . . w w
+        ",
+        "books": "
+            w w b w w b w w
+            w w b w w b w w
+            w w b w w b w w
+        ",
+
+        // A barrel's left half: a pale lid, then staves crossed by two hoops.
+        "barrel": "
+            . . . l l l
+            . . l l w w
+            . . l w t t
+            . s l t t t
+            . s l t t t
+            . s l l t t
+            . s w l l l
+            . w l w w t
+            . s w l l l
+            . s w w w t
+            . w l w w t
+            . . w l l l
+            . . w w w t
+            . . . w w t
+        ",
+
+        "board": "
+            . . . . t t . . . .
+            t t t t w w t t t t
+            t t t t t t t t t t
+            w w w w w w w w w w
+            w w w w w w w w w w
+            w w w w w w w w w w
+            w w w w w w w w w w
+            w w w w w w w w w w
+            . . . . b b . . . .
+            . . . . w w . . . .
+            . . . . w w . . . .
+            . . . . w w . . . .
+        ",
+        "words": "
+            b . b b b b
+            . . . . . .
+            b b b b . b
+        ",
+
+        // A round crown's left half. Light over a dark base that climbs its sides.
+        "crown": "
+            . . . . . G
+            . . . g g G
+            . . g g g g
+            . . g g g g
+            . g g g g g
+            g g g g g g
+            g g g g g g
+            g g g g g g
+            G g g g g g
+            G G g g g g
+            G G G G G G
+            G G G G G G
+            . G G G G G
+            . . . G G G
+        ",
+        "pine": "
+            . . . g g . . . .
+            . . . g g . . . .
+            . . g g g g . . .
+            . G g g g g . . .
+            . . g g g g . . .
+            . g g g g g g . .
+            . g g g g g g . .
+            . g g g g g g . .
+            . g g g g g g . .
+            g g g g g g g g .
+            g g g g g g g g G
+            g g g g g g g g .
+            g g g g g g g g .
+        ",
+    },
+    frames: {
+        "table": [
+            (fill: 't', at: (2, 2), size: (12, 8)), (fill: 'w', at: (2, 10), size: (12, 2)),
+            (fill: 'w', at: (2, 2), size: (1, 1), pair: true), (part: "legs", at: (2, 12)),
+        ],
+        "shelf": [
+            (frame: "table"), (fill: 'w', at: (2, 9), size: (12, 7)),
+            (part: "books", at: (4, 4)), (part: "books", at: (4, 11), swap: {'w': 'b', 'b': 'k'}),
+            (fill: 't', at: (4, 13), size: (8, 1)),
+        ],
+        "barrel": [
+            (part: "barrel", at: (2, 2), pair: true), (fill: 'w', at: (9, 6), size: (1, 1)),
+        ],
+        "sign": [(part: "board", at: (3, 3)), (part: "words", at: (5, 7))],
+        "tree_round": [
+            (part: "crown", at: (2, 2), pair: true), (fill: 'G', at: (4, 8), size: (2, 2)),
+            (fill: 'G', at: (9, 9), size: (1, 1)), (fill: 'G', at: (7, 10), size: (1, 1)),
+            (fill: 'G', at: (4, 11), size: (1, 1)), (fill: 'G', at: (11, 11), size: (1, 1)),
+            (fill: 'g', at: (12, 12), size: (1, 1)), (fill: 'g', at: (8, 13), size: (2, 2)),
+        ],
+        "pine": [
+            (part: "pine", at: (4, 3)), (fill: 'k', at: (7, 0), size: (2, 1)),
+            (fill: 'G', at: (7, 7), size: (1, 1)), (fill: 'G', at: (8, 9), size: (1, 1)),
+        ],
+    },
+)

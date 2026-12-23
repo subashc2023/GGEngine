@@ -1,12 +1,28 @@
--- A goblin raider, 1.1 m tall.
-local b = gg.biped{ like = "goblin", height = 1.1, build = 1.1 }
-local skin = b.skin:paint("#7fae4d"):mottled(0.08, 9):spot(b.mouth, "#33401f", 0.004)
-local vest = b:cover({"trunk"}, 0.02):paint("#7a4a2c"):mottled(0.12, 12)
-local kilt = b:skirt(0.24, 1.25):paint("#5a3a4a")
-local cap = b:cover("head", 0.025):above(b.at.brow[3]):paint("#8a3a2a")
-local tuft = b:strand("crown", "tuft", {{0, 0, 0, 0.04}, {0, 0.1, 0.1, 0.05}, {0, 0.26, 0.02, 0.01}}, 0.5):paint("#d8a03a")
-local club = gg.capsule({0, 0, -0.08}, {0, 0, 0.4}, 0.025, 0.06):paint("#6b4a30")
-return {
-    body = b,
-    parts = { skin, b.eyes:paint("#fff3a8"), b.pupils:paint("#241a2e"), vest, kilt, cap, tuft, b:on("held.r", club) },
-}
+-- A goblin raider, 1.2 m: ears as wide as he's tall, a long nose, two tusks, a hide jerkin and a studded club.
+local B = gg.beasts
+local P, K, ramp = B.P, B.K, B.K.ramp
+P.things.club = function()
+    local wood = gg.cylinder({ 0, 0, -0.16 }, { 0, 0, 0.72 }, 0.045, 0.13, 0, { sides = 7, shading = "smooth" })
+    local studs = gg.cylinder({ 0, -0.06, 0.52 }, { 0, -0.21, 0.54 }, 0.045, 0, 0, { sides = 4 }):around(5)
+    local more = gg.cylinder({ 0, -0.05, 0.36 }, { 0, -0.18, 0.37 }, 0.038, 0, 0, { sides = 4 }):around(5):turned("z", 36)
+    return { ramp(wood, "bark"), ramp(studs + more, "steel"), ramp(gg.cylinder({ 0, 0, 0.68 }, { 0, 0, 0.77 }, 0.14, 0.12, 0, { sides = 7, shading = "smooth" }), "iron") }
+end
+local p = P.person{ height = 1.2, heads = 2.0, build = 1.05, belly = 0.25, skin = "goblin", brow = "moss", stern = 2, cheeks = 0, smile = 1.6, nose = 1.9, eyes = 1.25, ears = false, hands = 1.9, hunch = 12, step = 0.034 }
+-- The ears stand straight out, dark inside.
+local ear = gg.slab({ 0, 0, 0 }, { { 0, -0.13 }, { 0.24, -0.1 }, { 0.62, 0.2 }, { 0.26, 0.19 }, { 0, 0.15 } }, 0.12, { shading = "flat" })
+local inner = gg.slab({ 0.03, -0.055, 0.01 }, { { 0, -0.07 }, { 0.2, -0.05 }, { 0.44, 0.13 }, { 0.2, 0.12 }, { 0, 0.09 } }, 0.05, { shading = "flat" })
+local set = function(shape) return shape:turned("z", 14):moved({ 0.42, 0.02, 0.42 }):mirrored() end
+p:on_head(set(ramp(ear, "goblin"))):on_head(set(inner:paint("#c9776a")))
+p:on_head(ramp(gg.cylinder({ 0.105, P.face(0.1, 0.12) - 0.015, 0.13 }, { 0.115, P.face(0.1, 0.12) - 0.035, 0.27 }, 0.045, 0, 0, { sides = 5 }), "tusk"):mirrored())
+-- A tuft of hair tied on the crown.
+p:on_head(ramp(gg.cylinder({ 0, 0.03, 0.95 }, { 0, 0.05, 1.07 }, 0.1, 0.09, 0, { sides = 8, shading = "smooth" }), "scarlet"))
+for _, t in { { -34, 0 }, { 0, -8 }, { 34, 0 } } do
+    p:on_head(ramp(gg.cylinder({ 0, 0, 0 }, { 0, 0.02, 0.32 }, 0.09, 0, 0, { sides = 5 }), "raven"):turned("y", t[1]):turned("x", t[2]):moved({ 0, 0.05, 1.04 }))
+end
+p:trousers("cocoa", true):boots("hide", 0.14):coat("hide", { hem = 0.36, sleeves = "none", trim = "fur" }):hands()
+p:belt("scarlet", "brass", 0.5, 0.1):hold("r", "club")
+-- One iron pad on the left shoulder.
+local s = p:joint("shoulder")
+p:on_body(ramp(gg.box({ s[1] + 0.05, s[2], s[3] + 0.06 }, { 0.26, 0.3, 0.14 }, 0.06, { facets = 2 }):turned("y", 24, s), "iron"), "upper.l")
+p:on_body(ramp(gg.cylinder({ s[1] + 0.07, s[2], s[3] + 0.1 }, { s[1] + 0.13, s[2], s[3] + 0.28 }, 0.055, 0, 0, { sides = 5 }), "tusk"), "upper.l")
+return p:model()

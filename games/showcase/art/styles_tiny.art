@@ -1,0 +1,18 @@
+// The styles scene's tiny pixels: a town at the edge of a dungeon, its people, its beasts and its goods.
+(
+    draw: [
+        (file: "styles/tiny/square.px", sheet: "textures/styles/tiny_square"),
+        (file: "styles/tiny/walls.px", sheet: "textures/styles/tiny_walls"),
+        (file: "styles/tiny/buildings.px", sheet: "textures/styles/tiny_buildings"),
+        (file: "styles/tiny/stands.px", sheet: "textures/styles/tiny_stands"),
+        (file: "styles/tiny/trees.px", sheet: "textures/styles/tiny_trees"),
+        (file: "styles/tiny/folk.px", sheet: "textures/styles/tiny_folk"),
+        (file: "styles/tiny/beasts.px", sheet: "textures/styles/tiny_beasts"),
+        (file: "styles/tiny/goods.px", sheet: "textures/styles/tiny_goods"),
+        (file: "styles/tiny/props.px", sheet: "textures/styles/tiny_props"),
+        (file: "styles/tiny/hero.px", sheet: "textures/styles/tiny_hero"),
+        (file: "styles/tiny/merchant.px", sheet: "textures/styles/tiny_merchant"),
+        (file: "styles/tiny/cyclops.px", sheet: "textures/styles/tiny_cyclops"),
+        (file: "styles/tiny/bat.px", sheet: "textures/styles/tiny_bat"),
+    ],
+)

@@ -1,15 +1,16 @@
 {
   "inputs": {
-    "art/climb/goal.model": "c1fb54680f043bddb91fc89b2da5c82c0176c5e689e7eab9ec24edd15eee57ec",
-    "art/climb_props.art": "23abeb45372e44dd145f4a7693b5540762606e7855a50018e3b92415f084d6bd",
-    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
-    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98",
-    "looks/level.ron": "7c2422ae75ffd5997fd463ac661c0d63f3912c6596c76902a6281c72ead263d2"
+    "art/climb/goal.model": "a813510de298e6f77d14421b0f7bb084297223aa6ad697ad3bff18abd2521d16",
+    "art/climb/kit.luau": "ca27969d2de3e084015bebcd7dd2b19124172ce2246d82e8305abbdded268cca",
+    "art/climb/tree.model": "e173256a5a041718a2d08d3c26e360e608958829f911600922f6f095074e8229",
+    "art/climb_props.art": "3873e5c280af60b1014b31a53607eb574bb5f0e76e9382a93b0a5ec3187d5ebc",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
   },
   "outputs": {
-    "textures/climb_props_baked.normal.png": "6cad0ec7e0ef89caf5f5703719ddba5702c5ec0b9be5aee63e986af05250929f",
-    "textures/climb_props_baked.png": "fccb54662f27efc3299dbe160af91b69a43e5d10f59ea1edf72ef90622315a4d",
-    "textures/climb_props_baked.sheet": "d6a2ee2b2cfcf2e237ed07dc8cda11646acd1a34260b748dac321247be6f2b12",
-    "textures/climb_props_baked.surface.png": "0c3a29c7de45fa48c3aa2170a44067fffdfa3e8f10b04440061a42e2a688f179"
+    "textures/climb_props_baked.normal.png": "ba87e569d64e3c1f70bba6df3371900ea29d2aa8d32891ba0900afac18faa03c",
+    "textures/climb_props_baked.png": "73313195ed077071127b296b17da3d72a261206892303655e888bfc6876a24ba",
+    "textures/climb_props_baked.sheet": "a324aca8bde797d4f3a30bbe9d24434638bb23013db061f9d693665d57aa8bee",
+    "textures/climb_props_baked.surface.png": "9805f8514e1ffb82acfc9a85307a186d064a86824eec52cec7efd5f54588e299"
   }
 }

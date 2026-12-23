@@ -1,0 +1,16 @@
+{
+  "inputs": {
+    "art/factory/parts.luau": "185c3e23e69e9d17fde07ad08ac839759e10df80d8b4a68b714e26f99a1ce4b6",
+    "art/factory/props.model": "bc5d35ddc4fa1d60add3089778f724553c25972b605431f384e5bb7b853e7f85",
+    "art/factory_props.art": "3bf72d1f1f2bf3068bae2bb2ce2c3bbfd2406cfbe65253026745ff4d66c807b2",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+  },
+  "outputs": {
+    "textures/factory_props_baked.glow.png": "a2a77774afcfdd006d4db21d6df39a4fe3279a8abb6b7b152085aa15db0ba4e9",
+    "textures/factory_props_baked.normal.png": "1361f37050a8b67ae7d6a111a5f1a3a0c0886e28ae79a68b4f0f137d21c79e9b",
+    "textures/factory_props_baked.png": "34d74cc31dd8bb72139b54834e47aa2dee0f1bd05f657e2e4036642270e585ce",
+    "textures/factory_props_baked.sheet": "298e6982e3a71dff75850d28716c735b985eac3bf4286f83ded672d5e8a34c84",
+    "textures/factory_props_baked.surface.png": "1bd741d2273131d44a1c20649f3d2f5d8712a5354dd7fe15c678ffae1fa3afde"
+  }
+}

@@ -1,0 +1,6 @@
+-- Violet turf over grey rock, the 16 pieces that join.
+local flat, parts = gg.flat, gg.flat.parts
+return flat.ground(function(art, ground)
+    parts.earth(art, ground, "rock")
+    art:trimmed(ground, "violet", flat.zigzag(47, 58), "stone_shade", 5)
+end)

@@ -1,0 +1,13 @@
+-- A fence's length with its upper rail snapped: a stub at the right, and the rest hanging from the left.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+local low = flat.rect(-23, 18, 46, 14)
+art:raised(low, "rail")
+local stub = flat.outline({ { 5, 35 }, { 23, 35 }, { 23, 49 }, { 7, 49 }, { 12, 45 }, { 8, 42 }, { 13, 39 } })
+art:raised(stub, "rail")
+art:plain((low + stub):meet(flat.rect(-23, 18, 3, 12) + flat.rect(20, 18, 3, 12) + flat.rect(20, 35, 3, 12)), "rail_shade")
+local hung = flat.outline({ { -27, 49 }, { -18, 49 }, { -1, 9 }, { -6, 11 }, { -7, 5 }, { -11, 9 }, { -30, 43 } })
+art:plain(low:meet(flat.moved(hung, 3, -2)), "rail_shade"):raised(hung, "rail")
+parts.post(art, -35, 61)
+parts.post(art, 23, 61)
+return art

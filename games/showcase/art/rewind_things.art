@@ -1,0 +1,13 @@
+// The rewind scene's ledges, floor, clock, hands and sign, a 4 metre cell each.
+(
+    bake: Some((
+        models: ["rewind/things.model"],
+        sheet: "textures/rewind/things",
+        look: "flat",
+        frame: Tile(4.0),
+        directions: Some(1),
+        gutter: 2,
+        columns: 3,
+        shadow: false,
+    )),
+)

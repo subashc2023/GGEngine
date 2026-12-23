@@ -34,7 +34,7 @@ function Painter.tick(entity)
         local over = if brush == "air" then nil else "air"
         entity[Painter.painted] += gg.paint_sand(at, entity[Painter.radius], brush, over)
     end
-    local text = `BRUSH  {string.upper(brush)}`
+    local text = string.upper(brush)
     if entity[Text.text] ~= text then
         entity[Text.text] = text
     end

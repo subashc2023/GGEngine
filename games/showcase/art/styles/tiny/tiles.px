@@ -1,0 +1,119 @@
+// Tiny tiles, 16 by 16, without outlines: a floor, walls, roofs, grass and a path.
+//
+// A tile is one flat color and two or three small motifs. `swap` makes red roofs blue and wooden
+// walls stone.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    tile: 1.0,
+    uses: ["gg:tiny"],
+    accents: "MgyetxXsla",
+    parts: {
+        // Two courses of bricks 6 and 8 across, a mortar line above each.
+        "course": "
+            i i i i i i i i i i i i i i i i
+            s s s s s s i s l l l l s i s s
+            s s s s s s i s s s s s s i s s
+            s s s s s s i s s s s s s i s s
+            i i i i i i i i i i i i i i i i
+            l l s i s s s s s s i s l l l l
+            s s s i s s s s s s i s s s s s
+            s s s i s s s s s s i s s s s s
+        ",
+
+        // A row of a roof: two scallops, a broken one and a slat. Mirrored, it's the next row.
+        "scallops": "
+            x x x x . x x x x . x . x . x .
+            x x x x . x x x x . . x . . x .
+            X x x X . X x x X . x . x . x .
+            . X X . . . X X . . . X . . X .
+        ",
+
+        // Two chips in a wall of planks.
+        "chips": "
+            b b b . . .
+            b b b . b b
+            . . . . . .
+            . . t t t .
+            . . t t t .
+            . . b b b .
+        ",
+
+        "crumb": "y",
+        "chip": "e",
+        "blades": "M . M\n. M .",
+        "tuft": "
+            L L . L L
+            L L . L L
+            M M . M M
+            . . M . .
+        ",
+        "flower": "
+            . . A A . .
+            . a A A a .
+            A A W W A A
+            A A W W A A
+            M a A A a M
+            . . A A . .
+            . . M M . .
+        ",
+
+        // Grass at a path's left side and above it, its edge broken in two places.
+        "verge": "
+            g g M g
+            g g t g
+            g g g M
+        ",
+        "nick": "g\nM",
+        "fringe": "
+            g g g g M g g g g g g g g g g g
+            M M M g t g M M M M M g g M M M
+            . . . M M M . . . . . M M . . .
+        ",
+    },
+    frames: {
+        "floor": [(fill: 't')],
+        "flagstones": [
+            (fill: 't'),
+            (fill: 'l', at: (4, 3), size: (3, 3)), (fill: 'y', at: (4, 6), size: (3, 1)),
+            (fill: 'l', at: (9, 3), size: (5, 5)), (fill: 'y', at: (9, 8), size: (5, 1)),
+            (fill: 'l', at: (2, 8), size: (5, 5)), (fill: 'y', at: (2, 13), size: (5, 1)),
+            (fill: 'l', at: (9, 10), size: (3, 3)), (fill: 'y', at: (9, 13), size: (3, 1)),
+            (fill: 'y', at: (1, 5), size: (2, 2)), (fill: 'y', at: (13, 10), size: (2, 2)),
+        ],
+        "wall": [(part: "course"), (part: "course", at: (0, 8))],
+        // The last row goes on in the tile below, behind its eave.
+        "roof_red": [
+            (fill: 'q'), (part: "scallops", at: (0, 5)),
+            (part: "scallops", at: (0, 10), flip: Across), (part: "scallops", at: (0, 15)),
+            (fill: 'k', size: (16, 2)), (fill: 'l', at: (0, 2), size: (16, 1)),
+            (fill: 's', at: (0, 3), size: (16, 1)),
+        ],
+        "roof_blue": [(frame: "roof_red", swap: {'q': 'o', 'x': 's', 'X': 'l'})],
+        "house_wall": [
+            (fill: 'w'), (part: "chips", at: (2, 2)), (fill: 't', at: (0, 11), size: (16, 2)),
+        ],
+        "stone_house_wall": [(frame: "house_wall", swap: {'w': 's', 'b': 'o', 't': 'l'})],
+        "grass": [(fill: 'g')],
+        "grass_flowers": [
+            (frame: "grass"), (part: "flower", at: (1, 1)), (part: "flower", at: (9, 9)),
+            (part: "blades", at: (12, 1)), (part: "blades", at: (1, 13)),
+        ],
+        "grass_tufts": [
+            (frame: "grass"), (part: "tuft", at: (2, 1)), (part: "tuft", at: (10, 11)),
+            (part: "blades", at: (6, 6)), (part: "blades", at: (1, 12)),
+        ],
+        "path_top": [
+            (fill: 't'), (fill: 'g', size: (16, 1)), (part: "fringe", at: (0, 1)),
+            (part: "crumb", at: (7, 5)), (part: "chip", at: (11, 5)), (part: "crumb", at: (11, 6)),
+            (fill: 'y', at: (13, 5), size: (2, 2)),
+        ],
+        "path_left": [
+            (fill: 't'), (fill: 'g', size: (3, 16)),
+            (part: "verge", at: (0, 3)), (part: "nick", at: (3, 11)),
+            (part: "crumb", at: (5, 7)), (part: "crumb", at: (5, 11)),
+            (fill: 'y', at: (5, 13), size: (2, 2)),
+        ],
+        "path_right": [(frame: "path_left", flip: Across), (part: "chip", at: (10, 11))],
+    },
+)

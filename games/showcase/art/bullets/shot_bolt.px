@@ -1,0 +1,14 @@
+// The ship's own bolt, 12 squares long.
+(
+    pixels_per_metre: 64,
+    size: (64, 64),
+    pivot: (32, 32),
+    uses: ["shot.px"],
+    frames: {
+        "bolt": [
+            (fill: 'K', at: (8, 24), size: (48, 16)), (fill: 'K', at: (12, 20), size: (36, 24)),
+            (fill: 'a', at: (12, 24), size: (36, 16)), (fill: 'A', at: (20, 24), size: (28, 16)),
+            (fill: 'A', at: (12, 28), size: (40, 8)), (fill: 'W', at: (28, 28), size: (20, 8)),
+        ],
+    },
+)

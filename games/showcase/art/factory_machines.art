@@ -1,4 +1,4 @@
-// The factory scene's machines, seen straight down.
+// The factory scene's machines at work.
 (
     bake: Some((
         models: [
@@ -7,13 +7,12 @@
             "factory/generator.model",
             "factory/hopper.model",
         ],
+        clips: ["work"],
+        rate: Some(20.0),
         sheet: "textures/factory_machines_baked",
-        look: "ortho",
-        frame: Pivot,
+        look: "toy",
         directions: Some(1),
         front: Some(-90.0),
-        gutter: 2,
-        columns: 4,
         shadow: false,
     )),
 )

@@ -1,0 +1,28 @@
+-- Concrete pavers in running bond, with moss, earth and weeds in their joints. The tile stands for 1.9 m: 8
+-- pavers of 20 cm across and 14 courses, a pixel 2 mm.
+return gg.floor({ height = 0.02, per_pixel = true }, function(ground)
+    -- The joints wander a little. The same joints bent far more, and cut less deep, chip the edges.
+    local pavers = gg.blocks({ 1 / 8, 1 / 14, 1 }, 0.019, { seed = 4, jitter = 0.07 })
+    local joints = pavers:warped(0.002, 30, { octaves = 3, seed = 7 })
+    local chips = pavers:warped(0.0065, 30, { octaves = 3, seed = 8 })
+    local stone = ground:carved(joints, 0.008):carved(chips, 0.0035):bumpy(0.0005, 260, { octaves = 2, seed = 9 })
+        :varied(joints, { "#a09e99", "#989a9b", "#8f9399" })
+        -- Speckle from the pixel up, then stain and specks.
+        :mottled(0.09, 12, { seed = 3 }):mottled(0.27, 420, { seed = 6, octaves = 1 }):mottled(0.16, 110, { seed = 2, octaves = 2 })
+        :patched("#998a5e", 0.2, 80, 1.4, { seed = 11, octaves = 4 })
+        :patched("#c6c6c2", 0.04, 440, 0.8, { seed = 12, octaves = 1 })
+        :patched("#757578", 0.08, 430, 0.8, { seed = 13, octaves = 1 })
+        :worn("#b3b1aa", 0.003, { strength = 0.7, rough = 0.5 }):surface{ rough = 0.62 }
+
+    local clumps = { seed = 21, octaves = 3 }
+    local fill = ground:grown(-0.0045):bumpy(-0.0014, 14, clumps):bumpy(0.0022, 150, { seed = 6, octaves = 3 })
+        :paint("#726c55"):patched("#6f7b22", 0.55, 14, 1.0, clumps):patched("#86a026", 0.33, 14, 0.9, clumps)
+        :mottled(0.65, 260, { seed = 8, octaves = 2 }):patched("#a39a80", 0.1, 420, 0.8, { seed = 5, octaves = 1 })
+        :surface{ rough = 0.88 }
+    local all = (fill + stone)
+        :settled("#5c5840", 0.006, { strength = 0.9, rough = 0.9 })
+
+    -- Weeds only where the joints are.
+    local plots = gg.sphere({ 0, 0, 0 }, 0.011):strewn{ count = 130, vary = 0.6, seed = 14 }
+    return { all, fill:meet(plots):paint("#86a660"):leaves{ count = 60000, size = 0.006, droop = 0, vary = 0.3, seed = 7 } }
+end)

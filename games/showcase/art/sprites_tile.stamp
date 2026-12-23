@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/sprites/tile.model": "06b385b73753ef362676a805a465c841b40f8f9836f68821781a5d42771e82a6",
+    "art/sprites_tile.art": "6053d276174be8bfb7be4ee2000469badfd303808d10c84eb1bfdac2131a0b4f",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/sprites_tile.png": "69876c356628451abb14b9cc888c73dc09f4685b9bc52b866dd4af2f7d240845",
+    "textures/sprites_tile.sheet": "238af31131f6bcdbd113301dad31666ac3c8c7caa682d39a6879b59670bc5b8d"
+  }
+}

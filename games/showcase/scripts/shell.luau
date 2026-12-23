@@ -1,8 +1,11 @@
 -- A shell: at its first contact, carves a crater of `radius` out of every tile map, leaves a flash
--- and is gone. One that falls off the world is gone too.
+-- and a blast (`prefabs/artillery_boom.prefab`), and is gone. One that falls off the world is gone
+-- too.
 local Transform = gg.component("Transform")
 
 local Shell = gg.declare("Shell", { radius = 1.1 })
+
+local BOOM = "prefabs/artillery_boom.prefab"
 
 function Shell.tick(entity, dt)
     if entity[Transform.translation].y < -20 then
@@ -30,6 +33,9 @@ function Shell.tick(entity, dt)
                 },
                 Flash = { light = 5200000 },
             })
+            gg.spawn({
+                Transform = { translation = vector.create(at.x, at.y, 0.4) },
+            }, { prefab = BOOM })
             gg.despawn(entity)
             return
         end

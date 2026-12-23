@@ -1,0 +1,813 @@
+// The paths scene's large things: the stair, the gate, the fountain, the hoard, and what the rock holds.
+(
+    pixels_per_metre: 16,
+    size: (96, 96),
+    uses: ["gg:tiny"],
+    accents: "knbwtyecfislorpqxXGgMLaAWvVuUjJ",
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        "fountain_0": "
+            . . . . . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s l l l l l l l l l l l l l l l l l l s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s l l l l l l l l l l l l l l l l l l s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s l l n n n l l l l l n n n l s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s n n n l l l l l n n n s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s n n n s s s s s n n n s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s n n n s s s s s n n n s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s n n n s s s s s n n n s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . i i i i i i i i i i i i i i i i i i i i . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . l l l l l i i i i i i i i i i i i i i i i i i i i l l l l l . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . l l l l l l l i i i i i i i i i i i i i i i i i i i i l l l l l l l . . . . . . . . . . . . . .
+            . . . . . . . . . . . . l l l l l U U U U U U U U U U s s s s s s s s U U U U U U U U U U l l l l l . . . . . . . . . . . .
+            . . . . . . . . . . . l l l l U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U l l l l . . . . . . . . . . .
+            . . . . . . . . . . . l l l l U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U l l l l . . . . . . . . . . .
+            . . . . . . . . . . . l l l l U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U l l l l . . . . . . . . . . .
+            . . . . . . . . . . . l l l l l l U U U U U U U U U U U U U U U U U U U U U U U U U U U U l l l l l l . . . . . . . . . . .
+            . . . . . . . . . . . s l U U U l l l l l U U U U U U U U U U U U U U U U U U U U l l l l l l U U U s . . . . . . . . . . .
+            . . . . . . . . . . . s s U U U l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l U U U s . . . . . . . . . . .
+            . . . . . . . . . . . s s W W U l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l s W W U s . . . . . . . . . . .
+            . . . . . . . . l l l s s W W U s s s s s l l l l l l l l l l l l l l l l l l l l s s s s s s W W U s l l l . . . . . . . .
+            . . . . . . . l l l l l s W W U s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s W W U l l l l l . . . . . . .
+            . . . . . l l l l l l l s W W U s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s W W U l l l l l l l . . . . .
+            . . . . l l l l l l l U U W W U s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s W W U U l l l l l l l . . . .
+            . . . l l l l l l U U U U W W U s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s W W U U U U l l l l l l . . .
+            . . . l l l l l U U U U U U U U u s s s s s s s s s s s s s s s s s s s s s s s s s s s s u U U U U U U U U l l l l l . . .
+            . . l l l l l U U U U U U U U U u u u u u u s s s s s s s s s s s s s s s s s s u u u u u u u U U U U U U U U l l l l l . .
+            . l l l l l U U U U U U u U U U u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u U U U U U U U U U l l l l l .
+            . l l l l l U U U U U u u U U U u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u U U U u U U U U U l l l l l .
+            . l l l l U U U U U U U U U U U U U U u u u u l l l l s s s s s s s s s s i i u u u u u u u u U U U u u U U U U U l l l l .
+            l l l l l U U U U U u u u U U U u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u U U U u u U U U U U l l l l l
+            l l l l l U U U U u u u u U U U u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u U U U u u u U U U U l l l l l
+            l l l l l U U U U u u u u U U U u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u U U U u u u U U U U l l l l l
+            l l l l l U U U U u u u u U U U u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u U U U u u u U U U U l l l l l
+            l l l l l U U U U u u u u U U U u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u U U U u u u U U U U l l l l l
+            l l l l l U U U U u W W W W W W W W u u u u u l l l l s s s s s s s s s s i i u u u u u u u W W W W W W W W U U U l l l l l
+            l l l l l U U U U u W W W W W W W W u u u u u l l l l s s s s s s s s s s i i u u u u u u u W W W W W W W W U U U l l l l l
+            l l l l l U U U U u u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u U U U U U U U U U u u u U U U U l l l l l
+            l l l l l u U U U u u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u u u u u u u U U U u l l l l l
+            l l l l l u U U U U u u u u u u u u u u u l l l l l l l l l l l l l l l l l l l l u u u u u u u u u u u U U U U u l l l l l
+            l l l l l u u U U U u u u u u u u u u u u s s s s s s s s s s s s s s s s s s s s u u u u u u u u u u u U U U u u l l l l l
+            l l l l l u u u U U U u u u u u u u u u u s s s s s s s s s s s s s s s s s s s s u u u u u u u u u u U U U u u u l l l l l
+            l l l l l l u u u U U U u u u u u u u u u s s s s s s s s s s s s s s s s s s s s u u u u u u u u u U U U u u u l l l l l l
+            l l l l l l u u u u u U U U u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u U U U u u u u u l l l l l l
+            s l l l l l l u u u u u u u U U u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u U U u u u u u u u l l l l l l s
+            s l l l l l l u u u u u u u u u u u u U U u u U U U U U U U U U U u u u u u u u u U U u u u u u u u u u u u u l l l l l l s
+            s l l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l l s
+            s s l l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l l s s
+            s s s l l l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l l l s s s
+            s s s l l l l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l l l l s s s
+            s s s s l l l l l l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l l l l l l s s s s
+            . s s s s l l i l l l l l l l l l l l l u u u u u u u u u u u u u u u u u u u u u u l l l l l l l l l l l l i l l s s s s .
+            . s s s s s s i l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l i s s s s s s .
+            . s s s s s s i l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l i s s s s s s .
+            . . s s s s s i s s s l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l s s s i s s s s s . .
+            . . s s s s s i s s s s s s l l l l l i l l l l l l l l l l l i l l l l l l l l l l l i l l l l s s s s s s i s s s s s . .
+            . . . s s s s i s s s s s s s s s s s i l l l l l l l l l l l i l l l l l l l l l l l i s s s s s s s s s s i s s s s . . .
+            . . . s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s i s s s s . . .
+            . . . . s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s i s s s . . . .
+            . . . . . s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s i s s . . . . .
+            . . . . . . s s s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s s . . . . . .
+            . . . . . . . s s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s . . . . . . .
+            . . . . . . . . . s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s . . . . . . . . .
+            . . . . . . . . . . . s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s . . . . . . . . . . .
+            . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . .
+        ",
+        "fountain_1": "
+            . . . . . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s l l l l l l l l l l l l l l l l l l s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s l l l l l l l l l l l l l l l l l l s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s l l n n n l l l l l n n n l s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s n n n l l l l l n n n s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s n n n s s s s s n n n s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s n n n s s s s s n n n s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s n n n s s s s s n n n s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . i i i i i i i i i i i i i i i i i i i i . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . l l l l l i i i i i i i i i i i i i i i i i i i i l l l l l . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . l l l l l l l i i i i i i i i i i i i i i i i i i i i l l l l l l l . . . . . . . . . . . . . .
+            . . . . . . . . . . . . l l l l l U U U U U U U U U U s s s s s s s s U U U U U U U U U U l l l l l . . . . . . . . . . . .
+            . . . . . . . . . . . l l l l U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U l l l l . . . . . . . . . . .
+            . . . . . . . . . . . l l l l U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U l l l l . . . . . . . . . . .
+            . . . . . . . . . . . l l l l U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U l l l l . . . . . . . . . . .
+            . . . . . . . . . . . l l l l l l U U U U U U U U U U U U U U U U U U U U U U U U U U U U l l l l l l . . . . . . . . . . .
+            . . . . . . . . . . . s l U U U l l l l l U U U U U U U U U U U U U U U U U U U U l l l l l l U U U s . . . . . . . . . . .
+            . . . . . . . . . . . s s U U U l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l U U U s . . . . . . . . . . .
+            . . . . . . . . . . . s s U U U l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l s U U U s . . . . . . . . . . .
+            . . . . . . . . l l l s s U U U s s s s s l l l l l l l l l l l l l l l l l l l l s s s s s s U U U s l l l . . . . . . . .
+            . . . . . . . l l l l l s U U U s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s U U U l l l l l . . . . . . .
+            . . . . . l l l l l l l s U U U s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s U U U l l l l l l l . . . . .
+            . . . . l l l l l l l U U U W W s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s U W W U l l l l l l l . . . .
+            . . . l l l l l l U U U U U W W s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s U W W U U U l l l l l l . . .
+            . . . l l l l l U U U U U U W W u s s s s s s s s s s s s s s s s s s s s s s s s s s s s u U U W W U U U U l l l l l . . .
+            . . l l l l l U U U U U U U W W u u u u u u s s s s s s s s s s s s s s s s s s u u u u u u u U W W U U U U U l l l l l . .
+            . l l l l l U U U U U U u U W W u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u U W W U U U U U U l l l l l .
+            . l l l l l U U U U U u u U W W u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u U W W u U U U U U l l l l l .
+            . l l l l U U U U U u u u U U U u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u U U U u u U U U U U l l l l .
+            l l l l l U U U U U u u u U U U u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u U U U u u U U U U U l l l l l
+            l l l l l U U U U u u u u U U U u u u u u u u l l l l s s s s s s s s s s i i U U U U U U U U U U U u u u U U U U l l l l l
+            l l l l l U U U U u u u u U U U u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u U U U u u u U U U U l l l l l
+            l l l l l U U U U u u u u U U U U U U U U U U l l l l s s s s s s s s s s i i u u u u u u u u U U U u u u U U U U l l l l l
+            l l l l l U U U U u u u u U U U u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u U U U u u u U U U U l l l l l
+            l l l l l U U U U u u W W W W W W W W u u u u l l l l s s s s s s s s s s i i u u u u u u W W W W W W W W U U U U l l l l l
+            l l l l l U U U U u u W W W W W W W W u u u u l l l l s s s s s s s s s s i i u u u u u u W W W W W W W W U U U U l l l l l
+            l l l l l U U U U u u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u u u u u u u U U U U l l l l l
+            l l l l l u U U U u u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u u u u u u u U U U u l l l l l
+            l l l l l u U U U U u u u u u u u u u u u l l l l l l l l l l l l l l l l l l l l u u u u u u u u u u u U U U U u l l l l l
+            l l l l l u u U U U u u u u u u u u u u u s s s s s s s s s s s s s s s s s s s s u u u u u u u u u u u U U U u u l l l l l
+            l l l l l u u u U U U u u u u u u u u u u s s s s s s s s s s s s s s s s s s s s u u u u u u u u u u U U U u u u l l l l l
+            l l l l l l u u u U U U u u u u u u u u u s s s s s s s s s s s s s s s s s s s s u u u u u u u u u U U U u u u l l l l l l
+            l l l l l l u u u u u U U U u u u u u u u u u u u u u U U U U U U U U U U U U u u u u u u u u u U U U u u u u u l l l l l l
+            s l l l l l l u u u u u u u U U u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u U U u u u u u u u l l l l l l s
+            s l l l l l l u u u u u u u u u u u u U U u u u u u u u u u u u u u u u u u u u u U U u u u u u u u u u u u u l l l l l l s
+            s l l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l l s
+            s s l l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l l s s
+            s s s l l l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l l l s s s
+            s s s l l l l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l l l l s s s
+            s s s s l l l l l l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l l l l l l s s s s
+            . s s s s l l i l l l l l l l l l l l l u u u u u u u u u u u u u u u u u u u u u u l l l l l l l l l l l l i l l s s s s .
+            . s s s s s s i l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l i s s s s s s .
+            . s s s s s s i l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l i s s s s s s .
+            . . s s s s s i s s s l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l s s s i s s s s s . .
+            . . s s s s s i s s s s s s l l l l l i l l l l l l l l l l l i l l l l l l l l l l l i l l l l s s s s s s i s s s s s . .
+            . . . s s s s i s s s s s s s s s s s i l l l l l l l l l l l i l l l l l l l l l l l i s s s s s s s s s s i s s s s . . .
+            . . . s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s i s s s s . . .
+            . . . . s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s i s s s . . . .
+            . . . . . s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s i s s . . . . .
+            . . . . . . s s s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s s . . . . . .
+            . . . . . . . s s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s . . . . . . .
+            . . . . . . . . . s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s . . . . . . . . .
+            . . . . . . . . . . . s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s . . . . . . . . . . .
+            . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . .
+        ",
+        "hoard": "
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . A A A A A A . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . A A A A . . . . . . . . . . . . . . . . A A A A A A . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . A A A A . . . . . . . . . . . . . . . . A A A A A A . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . A A A . . . . A A A A . . . . A A A . . . . . . . . . A A A A A A . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . A A A . . . . A A A A . . . . A A A . . . . . . . . . . w w w w . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . A A A . . . . A A A A . . . . A A A . . . . . . . . . . w w w w . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . A A A . . . . A A A A . . . . A A A . . . . . . . . . . w w w w . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . A A A . . . . A A A A . . . . A A A . . . . . . . . . . w w w w . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . A A A . . . . A A A A . . . . A A A . . . . . . . . . . w w w w . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . A A A A A A A A A A A A A A A A A A . . . . . . . . . . w w w w . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . A A A A A A A A A A A A A A A A A A . . . . . . . . . . w w w w . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . A A A A A A A A A A A A A A A A A A . . . . . . . . . . w w w w . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . A A A A A A A A A A A A A A A A A A . . . . . w w w w w w w w w w w w w w . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . A A A A A A A A A A A A A A A A A A . . . . . w w w w w w w w w w w w w w . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . A A A A A A A A A A A A A A A A A A . . . . . w w w w w w w w w w w w w w . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . A A U U A A A r r r r A A A U U A A . . . . . . . . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . A A U U A A A r r r r A A A U U A A . . . . . . . . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . a a a a a a a r r r r a a a a a a a . . . . . . . . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . a a a a a a a a a a a a a a a a a a . . . . . . . . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . a a a a a a a a a a a a a a a a a a . . . . . . . . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . a a a a a a a a a a a a a a a a a a . . . . . . . . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . A A A A A A A A A A A A A A A A A A A A . . . . . . . . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . A A A A A A A A A A A A A A A A A A A A A A . . . . . . . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . A A A A A A A A A A A A A A A A A A A A A A A A . . . . . . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . A A A A A A A A A A A A A A A A A A A A A A A A A A . . . . . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . . . . A A A A A A A A A a a a a a a a a a a A A A A A A A A A . . . . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . . . A A A A A A A a a a a a a a a a a a a a a a a A A A A A A A . . . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . . . A A A A A a a a a a a a a a a a a a a a a a a a a A A A A A . . . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . . A A A A A a a a a a a a a a a a a a a a a a a a a a a A A A A A . . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . . A A A A a a a a a A A A a a a a a a a a a a a a a a a a A A A A . . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . A A A A A A A a a a a a a a a A A A a a a a a a a a a a a a A A A A . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . A A A a a a a a a a a a a a a A A A a a a A A A a W W W a a a A A A . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . . A A a a a a a a a a a a a a a a a a A A A A A A a W W W a a a a A A . . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . A A A a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a A A A . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . A A a a a a a a a a a a A A A a a a a a a a a a a a a a a a a a a a A A . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . A A a a a a a A A A a a a a a a a a a a a a a a a a a a a a a a a a A A . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . A a a a a a a a a a a a a a a a a a a a a a a a a A A A a a a a a a a A . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . . A a a a a A A A a a a a a a a a a a a a a a a a a a a a a a a a a a a A . . s s l l . . . . . . . .
+            . . . . . . . . . . . . . A A a a a a a a a a a a a a a a a a a J J J J a a a a a a a a a a a a a A A . s s l l . . . . . . . .
+            . . . . . . . . W W . . A A a a a a a a a a a a a a a a a A A j J W J J j a A A A a a a a a a a a a A A s s l l . . . . . . . .
+            . . . . . . . . W W . A A A a a a a a a a a A A A a a a a a a j J J J J j a a a a a a a a a a a a a A A s s l l . . . . . . . .
+            . . . . . . . . . . A A A A a a a a a a a a a a a a a a a a a j j j j j j a a a a a a a a a a a a a A A s s l l . . . . . . . .
+            . . . . . . . . . A A A A A a a a a a a a a a a a a a a a a a j j j j j j a a a a a a a a a a a a a A A s s l l . . . . . . . .
+            . . . . . . . . . A A A A A a a a a a a a a a a a a a a a a a j j j j j j a a a a a a a a a a a a a A A s s l l . . . . . . . .
+            . . . . . . . . A A A A A p p p p a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a A s s l l . . . . . . . .
+            . . . . . . . . A A A A r p W p p r a a a a a A A A a a a a a a a a a a a a a a a a a a a a a a a a a a s s l l . . . . . . . .
+            . . . . . . . A A A A a r p p p p r a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a s s l l A . . . . . . .
+            . . . . . . . A A A a a r r r r r r a a a A A A a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a A A A . . . . . . .
+            . . . . . . A A A a a a r r r r r r A a a A A A a a a a A A A a a a a a a a a a a a a a a a a U U U U a a a a A A A . . . . . .
+            . . . . . . A A A a a a r r r r r r a a a a a a a a a a a a a a a a a A A A a a a a a a a a u U W U U u a a a A A A . . . . . .
+            . . . . . . A A a a a a a a a a a a a a a a a a a a a a a a a a a A A A a a a a a A A A a a u U U U U u a a a a A A . . . . . .
+            . . . . . A A A a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a u u u u u u A a a a A A A . . . . .
+            . . . . . A A a a a a A A A a a a A A A a a a a a a a a a a a a a a a a a a a a a a a a a a u u u u u u a a a a a A A . . . . .
+            l l l l l A A a a a a a a a a a a a a a a a a V V V V a a a a a a a a a a a a a a a a a a a u u u u u u A a a a a A A l l l l l
+            l l l l l A a a a a a a a a a a a a a A A A v V W V V v a a a a a a a a a a a a a a a a a a a a a a A A A A A A a a A l l l l l
+            l l l l l A a a a a a a a a A A A a A A A a v V V V V v a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a A l l l l l
+            l l l l A A a a a a a a a a a a a a a a a a v v v v v v a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a A A l l l l
+            s s s s A a a a a a a a a a a a a a a a a a v v v v v v a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a A s s s s
+            s s s s A a a a a a a a a a a a a a a a a a v v v v v v A A A a a a a a a a a a A A A a a a a a a a a a a a a a a a a A s s s s
+            s s s s a a a a a a a a a a a a a a a a a a a a a A A A a a a a a a a a a a a a a a a A A A a a a a a a a a a a a a a a s s s s
+            s s s s a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a s s s s
+            l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l
+            l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l
+            l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l
+            s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s s
+            i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i
+            i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i
+            i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i
+        ",
+        "gate": "
+            l l l l l k k k k l l l l k k k k l l l l l . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . l l l l l k k k k l l l l k k k k l l l l l
+            l l l l l k k k k l l l l k k k k l l l l l . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . l l l l l k k k k l l l l k k k k l l l l l
+            l l l l l k k k k l l l l k k k k l l l l l . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . l l l l l k k k k l l l l k k k k l l l l l
+            l l l l l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l l l l l
+            l l l l l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l l l l l
+            l l l l l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l l l l l
+            i i i i i i i i i i i i i i i i i i i i i i . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . i i i i i i i i i i i i i i i i i i i i i i
+            i i i i i i i i i i i i i i i i i i i i i i . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . i i i i i i i i i i i i i i i i i i i i i i
+            i i i i i i i i i i i i i i i i i i i i i i . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . i i i i i i i i i i i i i i i i i i i i i i
+            . . s s s s s s s s s s s s s s s i s s s s . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s l l l l l l l i l l l l l l l l s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s l l l l l l l i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s l l l l l l l l l l s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i l l l l l l l l l l l l l l l l i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i . .
+            . . s s s s s s s s s s s s s s s i l l l l l l l l l l l l l l l i s s l l l l l l l l l l l l l l l l l l l l s s s s s s s s s i l l l l l l l l l l l l l l l i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s l l l l l l l l l l l l l l l l l l l l l l s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s l l l l l l l l l k k k k k k k k l l l l l l l l l s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s l l l l l l l k k k k k k k k k k k k k k l l l l l l l s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s s s s s s s l l l l l l l k k k k k k k k k k k k k k k k l l l l l l l s s s s i s s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s s s s s s s l l l l l k k k k k k k k k k k k k k k k k k k k l l l l l s s s s i s s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s s s s s s l l l l l k k k k k s i i i k k k s i i i k k k k k k l l l l l s s s i s s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . i i i i i i i i i i i i i i i i i i i i i i i i i i i l l l l l l k k k k k s i i i k k k s i i i k k k k k k l l l l l l i i i i i i i i i i i i i i i i i i i i i i i i i i i . .
+            . . l l l l l l l i l l l l l l l l s s s s s s s s s s s l l l l l k k k k k k s i i i k k k s i i i k k k k k k k l l l l l s s s s s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s i s s l l l l l k k k k k k k s i i i k k k s i i i k k k k k k k k l l l l l s s s s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s i s s l l l l l s i i i k k k s i i i k k k s i i i k k k s i i i k l l l l l s s s s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s i s l l l l l k s i i i k k k s i i i k k k s i i i k k k s i i i k k l l l l l s s s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s i s l l l l l k s i i i k k k s i i i k k k s i i i k k k s i i i k k l l l l l s s s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s i s l l l l k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k l l l l s s s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s i s l l l l k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k l l l l s s s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . i i i i i i i i i i i i i i i i i i i i i i i i l l l l l k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k l l l l l i i i i i i i i i i i i i i i i i i i i i i i i . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s s l l l s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s l l l s s s s s s s s s s s s s s s i l l l l l l l l . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s s l l l i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i l l l s s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s s s s s i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i s s s s s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s s l l l l k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k l l l l s s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s l l l l l k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k l l l l l s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . i i i i i i i i i i i i i i i i i i i i i i i l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l i i i i i i i i i i i i i i i i i i i i i i i . .
+            . . s s s s s s s i s s s s s s s s l l l l l l l l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l l l l l l l i l l l l l l l l s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . i i i i i i i i i i i i i i i i i i i i i i i l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l i i i i i i i i i i i i i i i i i i i i i i i . .
+            . . l l l l l l l l l l l l l l l i s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s s s s s k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k s s s s s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . i i i i i i i i i i i i i i i i i i i i i i i l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l i i i i i i i i i i i i i i i i i i i i i i i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s l l l l s s s s s s i s s s s s s s s l l l l l l l i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . i i i i i i i i i i i i i i i i i i i i i i i l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l i i i i i i i i i i i i i i i i i i i i i i i . .
+            . . s s s s s s s s s s s s s s s i l l l l l l l s s s s k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k s s s s l l l l l l l l l l l l l l i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s l l l l k k k k s i i i k k k s i i i k k k s i i i k k k s i i i k k k k k l l l l s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . s s s s s s s s s s s s s s s i s s s s s s s l l l l k k k k s s s i k k k k s s k k k k k s s k k k k s s s i k k k k k l l l l s s s s s s s s s s s s s s i s s s s s s s s . .
+            . . i i i i i i i i i i i i i i i i i i i i i i i l l l l k k k k s s s i k k k k s s k k k k k s s k k k k s s s i k k k k k l l l l i i i i i i i i i i i i i i i i i i i i i i i . .
+            . . l l l l l l l i l l l l l l l l s s s s s s s l l l l k k k k s s s i k k k k s s k k k k k s s k k k k s s s i k k k k k l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l k k k k s i i i k k k k k k k k k k k k k k k k k s i i i k k k k k l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . s s s s s s s i s s s s s s s s s s s s s s s l l l l o o o o o o o o o o o o o o o o o o o o o o o o o o o o o o o o o o l l l l s s s s s s i s s s s s s s s s s s s s s s i . .
+            . . i i i i i i i i i i i i i i i i i i i i i i i l l l l o o o o o o o o o o o o o o o o o o o o o o o o o o o o o o o o o o l l l l i i i i i i i i i i i i i i i i i i i i i i i . .
+            l l l l l l l l l l l l l l l l l l l l l l s s s l l l l i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i l l l l s s s l l l l l l l l l l l l l l l l l l l l l l
+            l l l l l l l l l l l l l l l l l l l l l l s s s l l l l i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i l l l l s s s l l l l l l l l l l l l l l l l l l l l l l
+            l l l l l l l l l l l l l l l l l l l l l l s s s l l l l i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i l l l l s s s l l l l l l l l l l l l l l l l l l l l l l
+            l l l l l l l l l l l l l l l l l l l l l l s s s l l l l i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i l l l l s s s l l l l l l l l l l l l l l l l l l l l l l
+        ",
+        "stairs": "
+            l l l l l l l l l l l l k k k k k k k W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W k k k k k k k s s s s s s s s s s s i
+            s s s s s s s s s s s s k k k k k k k W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W k k k k k k k s s s s s s s s s s s i
+            s s s s s s s s s s s s k k k k k k k W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W k k k k k k k s s s s s s s s s s s i
+            s s s s s s s s s s s s k k k k k k k W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W k k k k k k k s s s s s s s s s s s i
+            s s s s s s s s s s s s k k k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k k k s s s s s s s s s s s i
+            s s s s s s s s s s s s k k k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k k k s s s s s s s s s s s i
+            s s s s s s s s s s s s k k k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k k k s s s s s s s s s s s i
+            i i i i i i i i i i i i k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k i i i i i i i i i i i i
+            s s s s s s s i s s s s k k k k k k k W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W k k k k k k k s s s i s s s s s s s s
+            s s s s s s s i s s s s k k k k k k k W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W k k k k k k k s s s i s s s s s s s s
+            s s s s s s s i s s s s k k k k k k k W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W k k k k k k k s s s i s s s s s s s s
+            s s s s s s s i s s s s k k k k k k k W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W k k k k k k k s s s i s s s s s s s s
+            s s s s s s s i s s s s k k k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k k k s s s i s s s s s s s s
+            s s s s s s s i s s s s k k k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k k k s s s i s s s s s s s s
+            s s s s s s s i s s s s k k k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k k k s s s i s s s s s s s s
+            i i i i i i i i i i i i k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k i i i i i i i i i i i i
+            s s s s s s s s s s s s k k k k k k W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W k k k k k k l l l l l l l l l l l i
+            s s s s s s s s s s s s k k k k k k W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W k k k k k k s s s s s s s s s s s i
+            s s s s s s s s s s s s k k k k k k W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W k k k k k k s s s s s s s s s s s i
+            s s s s s s s s s s s s k k k k k k W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W W k k k k k k s s s s s s s s s s s i
+            s s s s l l l l l l l i k k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k k i l l l l l l l s s s i
+            s s s s l l l l l l l i k k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k k i l l l l l l l s s s i
+            s s s s l l l l l l l i k k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k k i l l l l l l l s s s i
+            i i i i l l l l l l l i k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k i l l l l l l l i i i i
+            l l l l s s s s s s s i k k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k k k t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t k k k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k k k t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t k k k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k k k t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t k k k k k k i s s s s s s s s s s s
+            i i i i s s s s s s s i k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k i s s s s s s s i i i i
+            s s s s s s s s s s s i k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k k k t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t k k k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k k k t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t k k k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k k k t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t k k k k k i s s s s s s s s s s i
+            i i i i s s s s s s s i k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k i s s s s s s s i i i i
+            s s s s s s s s s s s i k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k i s s s s s s s l l l l
+            s s s s s s s s s s s i k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k k e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e e k k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k k t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t k k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k k t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t k k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k k t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t k k k k k i s s s s s s s s s s s
+            i i i i s s s s s s s i k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k i s s s s s s s i i i i
+            l l l l s s s s s s s i k k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k k i s s s s s s s s s s i
+            i i i i s s s s s s s i k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k i s s s s s s s i i i i
+            s s s s s s s s s s s i k k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k k i s s s s s s s s s s s
+            i i i i s s s s s s s i k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k i s s s s s s s i i i i
+            s s s s s s s s s s s i k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k i s s s s s s s l l l i
+            s s s s s s s s s s s i k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k i s s s s s s s s s s i
+            i i i i s s s s s s s i k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k i s s s s s s s i i i i
+            l l l l s s s s s s s i k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k i s s s s s s s s s s s
+            i i i i s s s s s s s i k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k i s s s s s s s i i i i
+            s s s s s s s s s s s i k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i k k i s s s s s s s s s s i
+            s s s s s s s s s s s i k k i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i k k i s s s s s s s s s s i
+            i i i i s s s s s s s i k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k i s s s s s s s i i i i
+            s s s s s s s s s s s i k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k i s s s s s s s l l l l
+            s s s s s s s s s s s i k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k i s s s s s s s s s s s
+            s s s s s s s s s s s i k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k i s s s s s s s s s s s
+            s s s s i i i i i i i i k k i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i k k i i i i i i i i s s s s
+            s s s s i i i i i i i i k k i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i k k i i i i i i i i s s s s
+            s s s s i i i i i i i i k k i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i i k k i i i i i i i i s s s s
+            . . . . . . . . . . . . . . k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k . . . . . . . . . . . . . .
+        ",
+        "rubble": "
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w w . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w w . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w w . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w w . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w w . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k w w w w k k k k k k k k . . . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k w w w w k k k k k k k k k k k . . . . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k k w w w w w w w w w w w k k k k k k k . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k k w w w w w w w w w w w w w w w k k k k k k k . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k k w w w w w w w w w w w w w w w w w w w w k k k k k k . . . . . . . . . w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k k w w w w w w w w w w w w w w w w w w w w w w w w k k k k . . . . . . . . w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k w w w w w w w w w w b b b b b b b w w w w w w w w w w w k k . . . . . . . . w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k w w w w w w w w w w w b b b b b b b b b b w w w w w w w w b b b b b . . . . . w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k w w w w w b b b w w w w b b b b b b b b b b b b b w w w w w b b b b b . . . . . w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k w w w w b b b b w w w w b b b b b b b b b b b b b b b b w w b b b b b w w w w w w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k w w b b b b b b w w w w b b b b b b b b b b b b b b b b b b b b b b b w w w w w w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k w b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b w w w w w w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b w w w w w w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b . k k k k w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b k k k k k w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k b b b b b b b b b b b b b b b b b b b b b b b b b b b b b k b b b b b k k l l k w w w w w . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k b b b b b b b b b b b b b b b b b b b b b b b b b b k k k k b b b b b l l l l l w w w w w k k . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k b b b b b b b b b b b b b b b b b b b b b b b b k k k k k k l l l l l l l l l l w w w w w k k k k . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k b b b b b b b b b b b b b b b b b b b b b b b k k k k l l l l l l l l l l l l l w w w w w l k k k k k . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k b b b b b b b b b b b b b b b b b b b b b b b k k l l l l l l l l l l l l s s l l l l l l l l l k k k k k . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k b b b b b b b b b b b b b b b b b b b b b b k k k l l l l l l l l l s s s s s s s l l l l l l l l l k k k k k . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k b b b b b b b b b b b b b b b b b b b b k k k l l l l l l s s s s s s s s s s s s s s l l l l l l l l k k k k . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k b b b b b b b b b b b b b b b b b b k k k l l l l s s s s s s s s s s s s s s s s s s s l l l l l l l l k k . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k b b b b b b b b b b b b b b b b k k k l l l s s s s s s s s s s s s s s s s s s s s s s s l l l l l l k k . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k k b b b b b b b b b b b b b b k k l l l l s s s s s s s s s s s s s s s s s s s s s s s s s l l l l k k . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k k b b b b b b b b b b b b k k k l l l s s s s s s s s s s s s s s s s s s s s s s s s s s s s l l k k . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k b b b b b b b b b b b k k l l l s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k b b b b b b b b b k k k l l s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k . . . .
+            . . . . . . . . . . . . . . . . . . . k k k k k k k k k k k . . . . . . . . . . . k k k k k k k k k k k k k k l s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k . . . .
+            . . . . . . . . . . . . . . . k k k k k k k k k k k k k k k k k k . . . . . . . . . k k k k k k k k k k k k k l s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k . . . .
+            . . . . . . . . . . . . . . k k k k k k l l l l l l l l l k k k k k k . . . . . . . . . . . . . . . . . . k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k . . . .
+            . . . . . . . . . . . . . k k k l l l l l l l l l l l l l l l l k k k k . . . . . . . . . . . . . . . . . k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k . . . .
+            . . . . . . . . . . . . k k k l l l l l l l l l l l l l l l l l l l k k . . . . . . . . . . . . . . . . . k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k . . . .
+            . . . . . . . . . . . k k k l l l l l l s s s s s s s s s l l l l l k k k . . . . . . . . . . . . . . . . k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k . . . .
+            . . . . . . . . . . k k k l l l s s s s s s s s s s s s s s s s l l l k k . . . . . k k k k k k k k k k k k k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k . . . . .
+            . . . . . . . . . k k k l l l s s s s s s s s s s s s s s s s s s s l k k k . . . k k k k k k k k k k k k k k k k k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k . . . . .
+            . . . . . . . . . k k l l l s s s s s s s s s s s s s s s s s s s s l l k k . . k k k w w w w w w w w w w w w w k k k k k k k s s s s s s s s s s s s s s s s s s s s s s s s s k k . . . . .
+            . . . . . . . . . k k l l s s s s s s s s s s s s s s s s s s s s s s l k k k k k k w w w w w w w w w w w w w w w w w k k k k k s s s s s s s s s s s s s s s s s s s s s s s s k k . . . . .
+            . . . . . . . . . k k l s s s s s s s s s s s s s s s s s s s s s s s l l k k k k w w w w w w w w w w w w w w w w w w w w w k k k s s s s s s s s s s s s s s s s s s s s s s k k k . . . . .
+            . . . . . . . . k k k s s s s s s s s s s s s s s s s s s s s s s s s s l k k k w w w w w w w w w w w w w w w w w w w w w w w k k s s s s s s s s s s s s s s s s s s s s s s k k . . . . . .
+            . . . . . . . . k k l s s s s s s s s s s s s s s s s s s s s s s s s k k k k w w w w b b b b b b b b b b b b b w w w w w w w k k s s s s s s s s s s s s s s s s s s s s s s k k . . . . . .
+            . . . . . . . . k k l s s s s s s s s s s s s s s s s s s s s s s s k k k k w w w w b b b b b b b b b b b b b b b b b w w w w k k k s s s s s s s s s s s s s s s s s s s s s k k . . . . . .
+            . . . . . . . . k k l s s s s s s s s s s s s s s s s s s s s s s k k k w w w w w b b b b b b b b b b b b b b b b b b b b b w w k k s s s s s s k k k k k k k k s s s s s s k k k . . . . . .
+            . . . . . . . . k k s s s s s s s s s s s s s s s s s s s s s s k k k w w w w w b b b b b b b b b b b b b b b b b b b b b b b w k k k k k k k k k k k k k k k k k k k k k k k k . . . . . . .
+            . . . . . . . . k k s s s s s s s s s s s s s s s s s s s s s s k k w w w w w b b b b b b b b b b b b b b b b b b b b b b b b w k k k k k k k k k w w w w w w k k k k k k k k k . . . . . . .
+            . . . . . . . . k k k s s s s s s s s s s s s s s s s s s s s s k k w w w w b b b b b b b b b b b b b b b b b b b b b b b b b w k k k w w w w w w w w w w w w w w w w k k k k k k . . . . . .
+            . . . . . . . . . k k k s s s s s s s s s s s s s s s s s s s s k k w w b b b b b b b b b b b b b b b b b b b b b b b b b b b k k k w w w w w w w w w w w w w w w w w w w w w k k k . . . . .
+            . . . . . . . . . . k k k s s s s s s s s s s s s s s s s s s s k k w b b b b b b b b b b b b b b b b b b b b b b b b b b b b k k w w w w w w w w w w w w w w w w w w w w w w w k k k . . . .
+            . . . . . . . . . . . k k k s s s s s s s s s s s s s s s s s s k k b b b b b b b b b b b b b b b b b b b b b b b b b b b b k k k w w w w w w w w b b b b b b w w w w w w w w w w k k . . . .
+            . . . . . . . . . . . . k k k s s s s s s s s s s s s s s s s s k k b b b b b b b b b b b b b b b b b b b b b b b b b b b k k k w w w b b b b b b b b b b b b b b b b w w w w w w k k k . . .
+            . . . . . . . . . . . . . k k k s s s s s s s s s s s s s s s s k k b b b b b b b b b b b b b b b b b b b b b b b b b b b k k w w w b b b b b b b b b b b b b b b b b b b b b w w w k k . . .
+            . . . . . . . . . . . . . . k k s s s s s s s s s s s s s s s s k k b b b b b b b b b b b b b b b b b b b b b b b b b b k k k w w b b b b b b b b b b b b b b b b b b b b b b b w w k k k . .
+            . . . . . . . . . . . . . . k k k s s s s s s s s s s s s s s s k k b b b b b b b b b b b b b b b b b b b b b b b b b b k k w w w b b b b b b b b b b b b b b b b b b b b b b b b w w k k k .
+            . . . . . . . . . . . . . . . k k k s s s s s s s s s s s s s k k k b b b b b b b b b b b b b b b b b b b b b b b b b b k k w w b b b b b b b b b b b b b b b b b b b b b b b b b w w w k k .
+            . . . . . . . k k k k k k k k k k k k k k k s s s s s k k k k k k k b b b b b b b b b b b b b b b b b b b b b b b b b b k k w b b b b b b b b b b b b b b b b b b b b b b b b b b b w w k k k
+            . . . . . . k k k k k k k k k k k k k k k k k k k k k k k k k k k k k b b b b b b b b b b b b b b b b b b b b b b b b b k k w b b b b b b b b b b b b b b b b b b b b b b b b b b b w w w k k
+            . . . . . k k k w w w w w w w w w w k k k k k k k k k k . . . . . k k k b b b b b b b b b b b b b b b b b b b b b b b b k k b b b b b b b b b b b b b b b b b b b b b b b b b b b b b w w k k
+            . . . . . k k w w w w w w w w w w w w w k k k k k . . . . . . . . . k k k b b b b b b b b b b b b b b b b b b b b b b b k k b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b w k k
+            . . . . k k k w w w w w w w w w w w w w w w w k k . . . . . . . . . . k k k b b b b b b b b b b b b b b b b b b b b b b k k b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b k k k
+            . . . k k k w w b b b b b b b b b b w w w w w k k k . . . . . . . . . . k k k b b b b b b b b b b b b b b b b b b b b b k k b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b k k .
+            . . k k k w w b b b b b b b b b b b b b w w w w k k . . . . . . . . . . . k k k b b b b b b b b b b b b b b b b b b b k k k b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b k k .
+            . . k k w w w b b b b b b b b b b b b b b b b w k k . k k k k k k k k k k k k k k k k k k b b b b b b b b b b b b k k k k k b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b k k .
+            . k k k w w b b b b b b b b b b b b b b b b b w k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k b b b b b b b b b b b b b b b b b b b b b b b b b b b b b k k .
+            k k k w w b b b b b b b b b b b b b b b b b b b w k k k l l l l l l l l l l l l l l l l k k k k k k k k k k k k k k . . . k k k b b k k k k k k b b b b b b b b b b b b b b b b b b b k k k .
+            k k w w b b b b b b b b b b b b b b b b b b b b w k k l l l l l l l l l l l l l l l l l l l k k k k k k . . . . . . . . . k k k k k k k k k k k k k k k k b b b b b b b b b b b b b b k k . .
+            k k w w b b b b b b b b b b b b b b b b b b b b w k k l l l l l l l l l l l l l l l l l l l l l k k k k k . . . k k k k k k k k k k k l l l l k k k k k k k k k k b b b b b b b b b k k k . .
+            k k w b b b b b b b b b b b b b b b b b b b b b k k k l s s s s s s s s s s s s s s s s l l l l l l l k k k . k k k k k k k l l l l l l l l l l l l l l k k k k k k b b b b b b k k k k . . .
+            k k b b b b b b b b b b b b b b b b b b b b b b k k l s s s s s s s s s s s s s s s s s s s l l l l l l k k k k k l l l l l l l l l l l l l l l l l l l l l l l k k b b b b k k k k k . . . .
+            k k b b b b b b b b b b b b b b b b b b b b b k k k l s s s s s s s s s s s s s s s s s s s s s l l l l k k k k l l l l l l l l l l l s s s s l l l l l l l l l k k k b k k k k k . . . . . .
+            k k b b b b b b b b b b b b b b b b b b b b b k k l l s s s s s s s s s s s s s s s s s s s s s s s s l k k k l l l l l l l s s s s s s s s s s s s s s l l l l l k k k k k k . . . . . . . .
+            k k b b b b b b b b b b b b b b b b b b b b k k k l s s s s s s s s s s s s s s s s s s s s s s s s s k k k l l l s s s s s s s s s s s s s s s s s s s s s s s l k k k k . . . . . . . . . .
+            k k b b b b b b b b b b b b b b b b b b b b k k l l s s s s s s s s s s s s s s s s s s s s s s s s k k k l l l s s s s s s s s s s s s s s s s s s s s s s s s l l k k . . . . . . . . . . .
+            k k k b b b b b b b b b b b b b b b b b b b k k l s s s s s s s s s s s s s s s s s s s s s s s s s k k l l l s s s s s s s s s s s s s s s s s s s s s s s s s s l k k k . . . . . . . . . .
+            . k k k b b b b b b b b b b b b b b b b b b k k l s s s s s s s s s s s s s s s s s s s s s s s s s k k l l s s s s s s s s s s s s s s s s s s s s s s s s s s s l l k k . . . . . . . . . .
+            . . k k k b b b b b b b b b b b b b b b b b k k s s s s s s s s s s s s s s s s s s s s s s s s s s k k l s s s s s s s s s s s s s s s s s s s s s s s s s s s s s l k k k . . . . . . . . .
+            . . . k k k b b b b b b b b b b b b b b b b k k s s s s s s s s s s s s s s s s s s s s s s s s s s k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s l l k k . . . . . . . . .
+            . . . . k k k k b b b b b b b b b b b b b k k k s s s s s s s s s s s s s s s s s s s s s s s s s s k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s l k k . . . . . . . . .
+            . . . . . k k k k k k k k k k b b b b k k k k l s s s s s s s s s s s s s s s s s s s s s s s s s s k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s l k k . . . . . . . . .
+            . . . . . . . k k k k k k k k k k k k k k k k k s s s s s s s s s s s s s s s s s s s s s s s s s s k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k . . . . . . . . .
+            . . . . . . . . . . . . . . k k k k k k . . k k k s s s s s s s s s s s s s s s s s s s s s s s s s k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . k k k s s s s s s s s s s s s s s s s s s s s s s s s k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . k k k s s s s s s s s s s s s s s s s s s s s s s k k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . k k k s s s s s s s s s s s s s s s s s s s s s k k k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . k k k k s s s s s s s s s s s s s s s s s s k k k . k k k s s s s s s s s s s s s s s s s s s s s s s s s s s k k k . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k k s s s s s s s s s s s s s s s s k k k . . . k k k s s s s s s s s s s s s s s s s s s s s s s s s s k k . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k s s s s s s s s s s s k k k k k k . . . . . k k k s s s s s s s s s s s s s s s s s s s s s s s k k k . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k k k k k k k k k k k k k k k k . . . . . . . k k k s s s s s s s s s s s s s s s s s s s s s k k k . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k k k k k k k k k k k . . . . . . . . . . . . k k k s s s s s s s s s s s s s s s s s s k k k k . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k s s s s s s s s s s s s s s s k k k k k . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k k k k k k k k k k k k k k k k k k . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k k k k k k k k k k k k k k k k . . . . . . . . . . . . . . . . . . .
+        ",
+        "crystal": "
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . V V . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . V V V V . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . V V V V V V . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . V V V V V V V V . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . V V V V V V V V V V . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . V V V V V V V V V V V V . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . V V V V V V V V V V V V V V . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k . V V V V V V V V V V V V V V V V . k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k V V V V V V V V V V V V V V V V V V k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k V V V V V V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k V V V V V V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k V V V V V V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k V V V W W V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . k k V V V W W V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . U U . . . . . . . . . . . k k V V V W W V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . U U U U . . . . . . . . . . k k V V V W W V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . U U U U U U . . . . . . . . . k k V V V W W V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . U U U U U U U U . . . . . . . . k k V V V W W V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . U U U U U U U U U U . . . . . . . k k V V V W W V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . U U U U U U U U U U U U . . . . . . k k V V V W W V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k . U U U U U U U U U U U U U U . k k . . k k V V V W W V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U U U U U U U U U U U U U U k k . . k k V V V V V V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U U U U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U U U U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U U U U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U W W U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U W W U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U W W U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U W W U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U W W U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U W W U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U W W U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v v v k k . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U W W U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v v v k k . . . . U U . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U W W U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v v v k k . . . U U U U . . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U U U U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v v v k k . . U U U U U U . . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U U U U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v v v k k . U U U U U U U U . . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U U U U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v v v k k U U U U U U U U U U . . . . . .
+            . . . . . . . . . . . . . . . . . k k U U U U U U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v k k k U U U U U U U U U U U U . k k . .
+            . . . . . . . . . . . V V . . . . k k U U U U U U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v k k U U U U U U U U U U U U U U k k . .
+            . . . . . . . . . . V V V V . . . k k U U U U U U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . . . . . . . V V V V V V . . k k U U U U U U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . . . . . . V V V V V V V V . k k U U U U U U U u u u u u u u u u k k . . k k V V V V V V V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . . . . . V V V V V V V V V V k k U U U U U U U u u u u u u u u u k k U U k k V V V V V V V V v v v v v v v v k k U U U W W U u u u u u u u u k k . .
+            . . . k k . V V V V V V V V V V V V k k k U U U U U u u u u u u u u u k U U U U k V V V V V V V V v v v v v v v v k k U U U W W U u u u u u u u u k k . .
+            . . . k k V V V V V V V V V V V V V V k k U U U U U u u u u u u u u u U U U U U U V V V V V V V V v v v v v v v v k k U U U W W U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v v v k k U U U U U u u u u u u u u U U U U U U U U V V V V V V V v v v v v v v v k k U U U W W U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v v v k k U U U U U u u u u u u u U U U U U U U U U U V V V V V V v v v v v v v v k k U U U W W U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v v v k k U U U U U u u u k k u U U U U U U U U U U U U V k k V V v v v v v v v v k k U U U W W U u u u u u u u u k k . .
+            . . . k k V V V W W V v v v v v v v v k k U U U U U u u u k k U U U U U U U U U U U U U U k k V V v v v v v v v v k k U U U W W U u u u u u u u u k k . .
+            . . . k k V V V W W V v v v v v v v v k k U U U U U u u u k k U U U U U U u u u u u u u u k k V V v v v v v v v v k k U U U W W U u u u u u u u u k k . .
+            . . . k k V V V W W V v v v v v v v v k k U U U U U u u u k k U U U U U U u u u u u u u u k k V V v v v v v v v v k k U U U W W U u u u u u u u u k k . .
+            . . . k k V V V W W V v v v v v v v v k k U U U U U u u u k k U U U U U U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V W W V v v v v v v v v k k U U U U U u u u k k U U U W W U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V W W V v v v v v v v v k k U U U U U u u u k k U U U W W U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V W W V v v v v v v v v k k U U U U U u u u k k U U U W W U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V W W V v v v v v v v v k k U U U U U u u u k k U U U W W U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V W W V v v v v v v v v k k U U U U U u u u k k U U U W W U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v v v k k U U U U U u u u k k U U U W W U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v v v k k U U U U U u u u k k U U U W W U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v v v k k U U U U U u u u k k U U U W W U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v v v k k U U U U U u u u k k U U U W W U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v v v k k U U U U U u u u k k U U U U U U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v v v k k U U U U U u u u k k U U U U U U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v v v k k U U U U U u u u k k U U U U U U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v v v k k U U U U U u u u k k U U U U U U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v v v k k U U U U U u u u k k U U U U U U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v v v k k U U U U U u u u k k U U U U U U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v v v k k U U U U U u u u k k U U U U U U u u u u u u u u k k V V v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v v v k k U U U U U u u u k k U U U U U U u w w w w w w w w w w w v v v v v v v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V V V V v v v v v v w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w v v k k U U U U U U u u u u u u u u k k . .
+            . . . k k V V V V V V v v w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w U U U U U u u u u u u u u k k . .
+            . . . k k V V V V V V w w w w w w w w w w w w w w w w w w w w w w w w w w w b b b b b b b b b b b w w w w w w w w w w w w w w w w u u u u u u u u k k . .
+            . . . k k V V V w w w w w w w w w b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b w w w w w w w w w w w w w w w u u u k k . .
+            . . . k k w w w w w w w w b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b w w w w w w w w w w w w u k k . .
+            . . w w w w w w w w w b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b w w w w w w w w k k . .
+            . . w w w w w w b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b w w w w k . .
+            . w w w w b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b w w k . .
+            . w b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b w w . .
+            w w b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b w w .
+            w b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b w w w
+            w b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b . .
+            . b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b k k . .
+            . . . k b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b u u . . . .
+            . . . k k V V b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b u u u u u u u . . . .
+            . . . . . . . . . . b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b b . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . b b b b b b b b b b b b b b b b b b b b b b b b b b b b . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . b b b b b . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+        ",
+        "knight": "
+            . . . . . . . . . . . . . . . i s s s s s s s s s s s s s . . . . . . . . . . . . . . .
+            . . . . . . . . . . . s s s s i s s s s s s s s s s s s s s s i s . . . . . . . . . . .
+            . . . . . . . . . s s s s s s i s s s s s s s s s s s s s s s i s s s . . . . . . . . .
+            . . . . . . . s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s . . . . . . .
+            . . . . . . s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s . . . . . .
+            . . . . . s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s . . . . .
+            s s s s s s s s s s s s s s s i s k k k k k k k k k k s s s s i s s s s s s s s s s s s
+            i i i i i i i i i i i i i i k k k k k k k k k k k k k k k k i i i i i i i i i i i i i i
+            s s s s s s s i s s s s k k k k k k k k k k k k k k k k k k k k l l l l l l l i l l l l
+            s s s s s s s i s s s k k k k k k k k k k k k k k k k k k k k k k s s s s s s i s s s s
+            s s s s s s s i s s k k k k k k k k k k k k k k k k k k k k k k k k s s s s s i s s s s
+            s s s s s s s i s k k k k k k k k k k k k k k k k k k k k k k k k k k s s s s i s s s s
+            s s s s s s s i k k k k k k k k k k k k k k k k k k k k k k k k k k k k s s s i s s s s
+            s s s s s s s i k k k k k k k k k k k k k k k k k k k k k k k k k k k k s s s i s s s s
+            s s s s s s s k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k s s i s s s s
+            i i i i i i i k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k i i i i i i i
+            s s s s s s k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k s s s s s s
+            s s s s s s k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k s s s s s s
+            s s s s s s k k k k k k k k k k k l l l l l l l l l l k k k k k k k k k k k s s s s s s
+            s s s s s k k k k k k k k k k l l l l l l l l l l l l l l k k k k k k k k k k s s s s s
+            s s s s s k k k k k k k k k l l l l l l l l l l l l l l l l k k k k k k k k k s s s s s
+            s s s s s k k k k k k k k k l l l l l l l l l l l l l l l l k k k k k k k k k s s s s s
+            s s s s s k k k k k k k k k l l l l l l l l l l l l l l l l k k k k k k k k k s s s s s
+            i i i i i k k k k k k k k k l l l l l l l l l l l l l l l l k k k k k k k k k i i i i i
+            l l l l l k k k k k k k k k l l l l l l l l l l l l l l l l k k k k k k k k k i s s s s
+            s s s s s k k k k k k k k k s l l l l l l l l l l l l l l s k k k k k k k k k i s s s s
+            s s s s s k k k k k k k k k s s s l l l l l l l l l l s s s k k k k k k k k k i s s s s
+            s s s s s k k k k k k k k k s s s k k k k k k k k k k s s s k k k k k k k k k i s s s s
+            s s s s s k k k k k k k k k s s s k k k k k k k k k k s s s k k k k k k k k k i s s s s
+            s s s s s k k k k k k k k k s s s s s s s k k s s s s s s s k k k k k k k k k i s s s s
+            s s s s s k k k k k k k k k s s s s s s s k k s s s s s s s k k k k k k k k k i s s s s
+            i i i i i k k k k k k k k k k s s s s s s k k s s s s s s k k k k k k k k k k i i i i i
+            s s s s s k k k k k k k k k k s s s s s s k k s s s s s s k k k k k k k k k k l l l l l
+            s s s s s k k k k k k k k k k k s s s s s s s s s s s s k k k k k k k k k k k s s s s s
+            s s s s s k k k k k k k k k k k s s s s s s s s s s s s k k k k k k k k k k k s s s s s
+            s s s s s k k k k k k k k k k k k k s s s s s s s s k k k k k k k k k k k k k s s s s s
+            s s s s s k k k k k k k l l l l l l l l l l l l l l l l l l l l k k k k k k k s s s s s
+            s s s s s k k k k k k k l l l l l l l l l l l l l l l l l l l l k k k k k k k s s s s s
+            s s s s s k k k s s s s s l l l l l l l l l l l l l l l l l l s s s s s k k k s s s s s
+            i i i i i k k k s s s s s l l l l l l l l l l l l l l l l l l s s s s s k k k i i i i i
+            s s s s s k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k i s s s s
+            s s s s s k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k i s s s s
+            s s s s s k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k i s s s s
+            s s s s s k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k i s s s s
+            s s s s s k k k s s s s s s s s A A A A A A A A A A A A s s s s s s s s k k k i s s s s
+            s s s s s k k k s s s s s s s s A A A A A A A A A A A A s s s s s s s s k k k i s s s s
+            s s s s s k k k s s s s s s s s A A A A A A A A A A A A s s s s s s s s k k k i s s s s
+            i i i i i k k k s s s s s s s s s s s s l l l l s s s s s s s s s s s s k k k i i i i i
+            l l l l l k k k s s s s s s s s s s s s l l l l s s s s s s s s s s s s k k k s s s s s
+            s s s s s k k k s s s s s s s s s s s s l l l l s s s s s s s s s s s s k k k s s s s s
+            s s s s s k k k s s s s s s s s s s s s l l l l s s s s s s s s s s s s k k k s s s s s
+            s s s s s k k k s s s s s s s s s s s s l l l l s s s s s s s s s s s s k k k s s s s s
+            s s s s s k k k s s s s s s s s s s s s l l l l s s s s s s s s s s s s k k k s s s s s
+            s s s s s k k k s s s s s s s s s s s s l l l l s s s s s s s s s s s s k k k s s s s s
+            s s s s s k k k k k k k i i i i i i i i l l l l i i i i i i i i k k k k k k k s s s s s
+            i i i i i k k k k k k k i i i i i i i i l l l l i i i i i i i i k k k k k k k i i i i i
+            s s s s s k k k k k k k i i i i i i i i l l l l i i i i i i i i k k k k k k k i l l l l
+            s s s s s k k k k k k k s s s s s s s s l l l l s s s s s s s s k k k k k k k i s s s s
+            s s s s s k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k i s s s s
+            s s s s s k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k i s s s s
+            s s s s s k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k i s s s s
+            s s s s s k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k i s s s s
+            s s s s s k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k i s s s s
+            i i i i i k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k i i i i i
+            s s s s s k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k s s s s s
+            s s s s s k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k s s s s s
+            s s s s s k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k s s s s s
+            s s s s s k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k s s s s s
+            s s s s s k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k s s s s s
+            s s s s s k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k s s s s s
+            s s s s s k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k s s s s s
+            i i i i i k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k i i i i i
+            l l l l l k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k i s s s s
+            s s s s s k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k i s s s s
+            s s s s s k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k i s s s s
+            s s s s s k k k k k k k k k k i i i i i l l l l i i i i i k k k k k k k k k k i s s s s
+            s s s s s k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k i s s s s
+            s s s s s k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k i s s s s
+            s s s s s k k k l l l l l l l l l l l l l l l l l l l l l l l l l l l l k k k i s s s s
+            i i i i i k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k i i i i i
+            s s s s s k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k l l l l l
+            s s s s s k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k s s s s s
+            s s s s s k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k s s s s s
+            s s s s s k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k s s s s s
+            s s s s s k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k s s s s s
+            s s s s s k k k s s s s s s s s s s s s s s s s s s s s s s s s s s s s k k k s s s s s
+            s s s s s k k k i i i i i i i i i i i i i i i i i i i i i i i i i i i i k k k s s s s s
+            i i i i i k k k i i i i i i i i i i i i i i i i i i i i i i i i i i i i k k k i i i i i
+            s s s s s s s i s s s s s s s s l l l l l l l i l l l l l l l l s s s s s s s i s s s s
+            s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s
+            s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s
+            s s s s s s s i s s s s s s s s s s s s s s s i s s s s s s s s s s s s s s s i s s s s
+        ",
+        "roots": "
+            . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . .
+            . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . .
+            . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . .
+            . . . . w w w w w w w . . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . .
+            . . . . w w w w w w w . . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . .
+            . . . . w w w w w w w . . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . .
+            . . . . w w w w w w w . . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . .
+            . . . . w w w w w w w . . . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w w . . . . . . . .
+            . . . . w w w w w w w . . . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w w . . . . . . . .
+            . . . . w w w w w w w . . . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w . . . . . . . . .
+            . . . . w w w w w w . . . . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w . . . . . . . . .
+            . . . . w w w w w w . . . . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w . . . . . . . . .
+            . . . w w w w w w . . . . . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w . . . . . . . . .
+            . . . w w w w w w . . . . . . . . . . . . . . . . . . . w w w w w w w . . . . . . . . . . . . . . . w w w w w w . . . . . . . . .
+            . . . w w w w w w . . . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . .
+            . . w w w w w w . . . . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . .
+            . . w w w w w w . . . . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . .
+            . . w w w w w w . . . . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . .
+            . . w w w w w w . . . . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . .
+            . . w w w w w w . . . . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . .
+            . . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . .
+            . w w w w w . . . . . . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . .
+            . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . .
+            . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . .
+            . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . .
+            w w w w w . . . . . . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . . . . . . . . . . . . . w w w w b b b . . . . . .
+            w w w w w . . . . . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . . . . . . . . . . . . . . w w w w b b b . . . . . .
+            w w w w w . . . . . . . . . . . . . . . . . . . . . w w w w w w . . . . . . . . . . . . . . . . . . . . w w w w . b b b . . . . .
+            w w w w w . . . . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w w . b b b . . . . .
+            w w w w w . . . . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w w . . b b b . . . .
+            w w w w b b b . . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w w . . b b b . . . .
+            w w w w b b b . . . . . . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w w . . . b b b . . .
+            w w w w . b b b . . . . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w w . . . b b b . . . .
+            w w w w . b b b . . . . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w w . . . . b b b . . .
+            w w w w . . b b b . . . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w . . . . . b b b . . .
+            w w w w . . b b b . . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . b b b . .
+            w w w w . . . b b b . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . b b b . . .
+            w w w w . . . b b b . . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . b b b . .
+            w w w w . . . . b b b . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . b b b . .
+            w w w w . . . . b b b . . . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . b b b .
+            . w w w . . . . . . b b b . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . b b b .
+            . w w w . . . . . . b b b . . . . . . . . . . . w w w w w . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . . b b b
+            . w w w . . . . . . . b b b . . . . . . . . . . w w w w b b b . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . b b b .
+            . w w w . . . . . . . b b b . . . . . . . . . . w w w w b b b . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . b b b
+            . . w w w . . . . . . . . b b b . . . . . . . . w w w w . b b b . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . .
+            . . w w w . . . . . . . . b b b . . . . . . . . w w w w . b b b . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . .
+            . . w w w . . . . . . . . . b b b . . . . . . . w w w w . . b b b . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . .
+            . . w w w . . . . . . . . . b b b . . . . . . . w w w w . . b b b . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . .
+            . . w w w . . . . . . . . . . b b b . . . . . . w w w w . . . b b b . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . .
+            . . w w w . . . . . . . . . . b b b . . . . . . w w w w . . . b b b . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . .
+            . . . w w . . . . . . . . . . . . b b b . . . . . w w w w . . . . b b b . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . w w . . . . . . . . . . . . b b b . . . . . w w w w . . . . b b b . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . w w . . . . . . . . . . . . . b b b . . . . w w w w . . . . . b b b . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . w w . . . . . . . . . . . . . b b b . . . w w w w . . . . . b b b . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . w w . . . . . . . . . . . . . . . . . . . . w w w w . . . . . . b b b . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . w w . . . . . . . . . . . . . . . . . . . . w w w w . . . . . . b b b . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . w w . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . b b b . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . w w . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . b b b . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . w w . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . . b b b . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . w w . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . . b b b . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . . . b b b . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . . . b b b . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . . . . b b b . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . . . . b b b . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . . . . . b b b . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . . . . . b b b . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . . . . . . b b b . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . . . . . . b b b . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . . . . . . . b b b . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w w . . . . . . . . . . . . . . b b b . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . . . b b b . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . . . b b b . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . . . . b b b . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . . . . b b b . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . . . . . b b b . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . . . . . b b b . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . . . . . . b b b . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . . . . . . b b b . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . . . w w . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+        ",
+    },
+    frames: {
+        "fountain_0": [(part: "fountain_0", at: (17, 18))],
+        "fountain_1": [(part: "fountain_1", at: (17, 18))],
+        "hoard": [(part: "hoard", at: (16, 21))],
+        "gate": [(part: "gate", at: (2, 4))],
+        "stairs": [(part: "stairs", at: (8, 0))],
+        "rubble": [(part: "rubble", at: (1, 0))],
+        "crystal": [(part: "crystal", at: (11, 8))],
+        "knight": [(part: "knight", at: (26, 2))],
+        "roots": [(part: "roots", at: (18, 0))],
+    },
+)

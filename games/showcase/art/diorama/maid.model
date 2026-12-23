@@ -1,0 +1,5 @@
+-- The innkeeper: chestnut hair in a bun, a plum gown and a cream apron.
+local p = gg.people.drawn({ height = 1.42, skin = "fair", shoulders = 1, hips = 1.9 })
+p:hair("bun", "chestnut"):trousers("cocoa"):boots("hide", 0.16)
+p:coat("plum", { hem = 0.16, flare = 1.25, sleeves = "short" }):hands():apron("cream", { hem = 0.24 })
+return p:model()

@@ -1,7 +1,15 @@
--- A stone brazier heaped with embers, a poker at each side.
-local kit = require("../kit")
-local bowl = kit.stones(gg.lathe({0, 0, 0}, {{0, 0}, {0.3, 0}, {0.3, 0.07}, {0.2, 0.12}, {0.22, 0.22}, {0.36, 0.36}, {0.38, 0.46}, {0.29, 0.46}, {0.26, 0.36}, {0, 0.34}}, { rounded = 0.01 }), 0.18, "#96918a", "#4e4a46")
-local coals = gg.cells(0.085, 0.028, 4)
-local heap = gg.ellipsoid({0, 0, 0.37}, {0.28, 0.28, 0.15}):carved(coals, 0.02):bumpy(0.02, 16):paint("#ffb63a"):lined(coals, "#3a1a12"):varied(coals, 0.3):patched("#ff7a22", 0.4, 11, 0.2)
-local grate = gg.torus({0, 0, 0.47}, 0.34, 0.018) + gg.capsule({0.33, 0, 0.3}, {0.35, 0, 0.62}, 0.016, 0.014):around(4, "z"):turned("z", 45)
-return { bowl, heap, kit.iron(grate) }
+-- A stone hearth against a wall, 1.8 m wide, its fire lit and a pot over it.
+local W = require("./wares")
+local K, ramp = W.K, W.ramp
+local breast = K.block({ 0, 0.1, 0.62 }, { 1.7, 0.56, 1.24 }, 0.04) - gg.box({ 0, -0.2, 0.42 }, { 1.0, 0.6, 0.86 }, 0.04)
+local parts = {
+    ramp(breast, "stone"), gg.box({ 0, 0.2, 0.45 }, { 1.02, 0.3, 0.9 }):paint("#3a2430"),
+    ramp(K.block({ 0, 0.02, 1.26 }, { 1.86, 0.76, 0.13 }, 0.03), "copper"),
+    ramp(K.block({ 0, 0.16, 1.7 }, { 1.0, 0.42, 0.8 }, 0.04), "stone", 0.8, 2.1), ramp(K.block({ 0, 0.16, 2.12 }, { 1.12, 0.52, 0.12 }, 0.03), "steel"),
+    ramp(K.block({ 0, -0.32, 0.04 }, { 1.7, 0.5, 0.08 }, 0.02), "steel"),
+    W.fire(0, -0.04, 0.06, 0.95),
+    ramp(gg.cylinder({ -0.62, -0.04, 1.32 }, { -0.62, -0.04, 1.5 }, 0.1, 0.12, 0, { sides = 8 }), "blue"), ramp(gg.cylinder({ 0.55, -0.02, 1.32 }, { 0.55, -0.02, 1.52 }, 0.055, 0.05, 0, { sides = 8 }), "white"),
+}
+for _, at in { { -0.66, 0.3 }, { 0.68, 0.52 }, { -0.68, 0.86 }, { 0.66, 0.96 } } do table.insert(parts, ramp(K.block({ at[1], -0.18, at[2] }, { 0.3, 0.08, 0.2 }, 0.03), "steel")) end
+table.insert(parts, gg.sphere({ 0.55, -0.02, 1.58 }, 0.05):paint("#ffd45e"):surface{ glow = 2, glow_color = "#ffc24a" })
+return gg.apart(parts)

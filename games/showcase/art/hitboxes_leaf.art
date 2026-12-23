@@ -1,0 +1,12 @@
+// A leaf of the yard's maple, its cells the turns it makes as it falls.
+(
+    bake: Some((
+        models: ["hitboxes/leaf.model"],
+        clips: ["flutter@12"],
+        sheet: "textures/hitboxes/leaf",
+        look: "arcade_stage",
+        front: Some(-90.0),
+        columns: 4,
+        shadow: false,
+    )),
+)

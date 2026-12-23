@@ -1,0 +1,12 @@
+-- A red mushroom: a wide spotted cap, a little higher on its left, on a pale stem.
+local flat = gg.flat
+local art = flat.art()
+local cap = flat.outline({
+    { -24, 17 }, { -20, 30, curve = true }, { -4, 38, curve = true }, { 14, 32, curve = true }, { 23, 15 },
+    { 14, 12, curve = true }, { 0, 12, curve = true }, { -14, 14, curve = true },
+})
+local stem = flat.outline({ { -8, 0 }, { -6, 8, curve = true }, { -7, 16 }, { 6, 16 }, { 6, 8, curve = true }, { 8, 0 } })
+art:plain(stem, "cream"):shaded(stem, cap, "cream", 3)
+art:raised(cap, "red")
+local spots = flat.disc(-13, 26, 5) + flat.oval(5, 30, 6, 5.5) + flat.disc(17, 18, 3.5) + flat.disc(-3, 18, 2)
+return art:plain(spots:meet(flat.moved(cap, 0, -2)), "cream")

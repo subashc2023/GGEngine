@@ -1,0 +1,14 @@
+// What stands in the factory scene and doesn't move: its poles, crates, barrels, goods, desk and tank.
+(
+    bake: Some((
+        models: [
+            "factory/props.model",
+        ],
+        sheet: "textures/factory_props_baked",
+        look: "toy",
+        directions: Some(1),
+        front: Some(-90.0),
+        columns: 4,
+        shadow: false,
+    )),
+)

@@ -1,0 +1,54 @@
+-- The nearest layer: leaves, grass and mushrooms along the view's foot, darker than all behind them.
+local flat, strip = gg.flat, require("./strip")
+local BACK, BACK_LIGHT, FRONT, LIGHT = "#2f7a4b", "#3d8c5a", "#3a8f4f", "#52a864"
+local layer = strip.layer()
+
+local function bush(puffs, color: string, light: string)
+    return function(art)
+        local shape = nil
+        for _, puff in puffs do
+            local disc = flat.disc(puff[1], puff[2], puff[3])
+            shape = if shape then shape + disc else disc
+        end
+        art:plain(shape, light):plain(shape:meet(flat.moved(shape, 0, -4)), color)
+    end
+end
+-- A clump of broad blades, each bent its own way: `{lean, tall}`.
+local function blades(all, wide: number, color: string, light: string)
+    return function(art)
+        for at, blade in all do
+            local x, lean, tall = (at - (#all + 1) / 2) * wide * 0.9, blade[1], blade[2]
+            local shape = flat.outline({
+                { x - wide / 2, -10 }, { x - wide * 0.45 + lean * 0.3, tall * 0.55, curve = true }, { x + lean, tall }, { x + wide * 0.55 + lean * 0.3, tall * 0.5, curve = true }, { x + wide / 2, -10 },
+            })
+            art:plain(shape, if at % 2 == 0 then light else color)
+        end
+    end
+end
+-- A stem with leaves in pairs, bent to one side.
+local function fern(way: number)
+    return function(art)
+        local stem = flat.bar(0, -10, 6 * way, 60, 5, true) + flat.bar(6 * way, 60, 22 * way, 108, 4, true)
+        local leaves = nil
+        for at = 0, 4 do
+            local x, z, long = way * (2 + at * at * 1.3), 26 + at * 19, 34 - at * 5
+            for _, side in { 1, -1 } do
+                local leaf = flat.outline({ { x, z }, { x + side * long * 0.5, z + 15, curve = true }, { x + side * long, z + 12 }, { x + side * long * 0.55, z + 1, curve = true } })
+                leaves = if leaves then leaves + leaf else leaf
+            end
+        end
+        art:plain(stem, BACK):plain(leaves + flat.oval(24 * way, 112, 6, 11), LIGHT):plain((leaves + flat.oval(24 * way, 112, 6, 11)):meet(flat.moved(leaves + flat.oval(24 * way, 112, 6, 11), 0, -4)), FRONT)
+    end
+end
+local wide = bush({ { -88, 8, 44 }, { -36, 24, 54 }, { 30, 14, 48 }, { 84, -4, 42 } }, FRONT, LIGHT)
+local low = bush({ { -60, 0, 40 }, { -6, 16, 44 }, { 52, -6, 40 } }, FRONT, LIGHT)
+local far = bush({ { -100, 14, 52 }, { -20, 34, 60 }, { 66, 20, 54 }, { 128, 2, 40 } }, BACK, BACK_LIGHT)
+local tuft = blades({ { -34, 58 }, { -16, 86 }, { 4, 104 }, { 22, 80 }, { 40, 54 } }, 15, FRONT, LIGHT)
+local reeds = blades({ { -26, 70 }, { 8, 112 }, { 30, 76 } }, 14, BACK, BACK_LIGHT)
+
+for _, at in { { -690, far }, { -560, reeds }, { -210, far }, { 250, far }, { 390, reeds }, { 700, far } } do layer.put(at[1], 70, at[2]) end
+for at = -1, 1 do
+    layer.put(at * 560, 0, function(art) art:plain(flat.rect(-281, 0, 562, 74), FRONT) end)
+end
+for _, at in { { -770, wide }, { -600, tuft }, { -470, low }, { -330, fern(1) }, { -120, wide }, { 60, tuft }, { 170, low }, { 330, wide }, { 475, fern(-1) }, { 560, tuft }, { 660, low } } do layer.put(at[1], 64, at[2]) end
+return layer.parts

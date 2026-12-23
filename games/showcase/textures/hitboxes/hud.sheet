@@ -1,0 +1,23 @@
+(
+    look: Some("arcade"),
+    models: [
+        "hud_bar",
+        "hud_medal",
+        "hud_shade",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (750, 414),
+    cell: (750, 138),
+    gutter: 0,
+    columns: 1,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 176.0,
+    y_scale: 1.0,
+    span: 4.2613635,
+    pivot: (0.0, 0.0),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+)

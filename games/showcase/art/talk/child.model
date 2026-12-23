@@ -1,0 +1,29 @@
+-- A child of 1 m who passes by: a red wool hat with a cream bobble, a mustard coat too big for her and a paper lantern on a stick.
+local C = require("./cast")
+local P, K = C.P, C.K
+local p = P.person{ height = 1.02, heads = 2, build = 0.95, eyes = 1.25, skin = "fair", brow = "chestnut", stern = -0.8, smile = 1.3, bounce = 1.8, carry = "ahead" }
+-- The hat sits on the back of her head, so that the fringe shows.
+p:hair("bob", "chestnut")
+p.pressed = 0.94
+local tip = function(shape) return shape:turned("x", -17, { 0, 0.1, 0.6 }):moved({ 0, 0.05, 0.03 }) end
+p:on_head(K.ramp(tip(P.skull:grown(0.075):above(0.72)), "red", 0.7, 1.12))
+p:on_head(K.ramp(tip(P.skull:grown(0.115):above(0.67):below(0.82)), "cream", 0.6, 0.86)):on_head(K.ramp(tip(gg.sphere({ 0, 0.08, 1.2 }, 0.16)), "cream"))
+p:trousers("navy"):boots("sky", 0.2, "cream"):coat("mustard", { hem = 0.26, flare = 1.28, cuffs = "cream" }):hands()
+p:neckerchief("cream")
+for _, z in { 0.7, 0.54, 0.39 } do p:on_body(K.ramp(gg.sphere({ 0, -0.29, z }, 0.034), "bark"), "chest") end
+p:put("held.r", K.ramp(gg.tube({ { 0, 0, -0.14, 0.032 }, { 0, 0, 0.3, 0.032 }, { 0, -0.05, 0.62, 0.03 }, { 0, -0.17, 0.75, 0.028 }, { 0, -0.27, 0.72, 0.026 } }), "bark"))
+local globe = gg.lathe({ 0, -0.27, 0.4 }, { { 0, 0 }, { 0.1, 0 }, { 0.17, 0.09 }, { 0.17, 0.17 }, { 0.1, 0.27 }, { 0, 0.27 } }, { rounded = 0.02, smooth = true })
+p:put("held.r", globe:paint("#ffcf6b"):surface{ glow = 1.6, glow_color = "#ff9d3a" })
+p:put("held.r", K.ramp(gg.cylinder({ 0, -0.27, 0.65 }, { 0, -0.27, 0.71 }, 0.085, 0.085, 0.01) + gg.cylinder({ 0, -0.27, 0.36 }, { 0, -0.27, 0.41 }, 0.085, 0.085, 0.01), "red"))
+-- She rocks on her heels, holds the lantern up and looks all over.
+C.idle(p, 2, { 0.12, 0.46, 0.7 }, function(pose, t)
+    C.aim(pose, "upper.r", { -0.75, -0.45, -0.45 }, 1)
+    C.aim(pose, "fore.r", { -0.35 + 0.08 * C.wave(t * 2), -0.6, 0.55 }, 1)
+    C.aim(pose, "held.r", { -0.12, 0, 1 }, 1)
+    C.turn(pose, "head", 0, 5 * C.wave(t), 12 * C.wave(t, 0.1))
+    C.turn(pose, "chest", 0, 4 * C.wave(t), 0)
+    pose.hips = pose.hips or {}
+    local move = pose.hips.move or { 0, 0, 0 }
+    pose.hips.move = { move[1] + 0.012 * C.wave(t), move[2], move[3] - 0.006 + 0.006 * C.wave(t * 4) }
+end)
+return p:model()

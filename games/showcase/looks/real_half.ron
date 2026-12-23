@@ -1,0 +1,10 @@
+// `real` at half its pixels, for ground that's seen from standing height and shares a scene with others. A tile is
+// 512 pixels and stands for 1.5 to 2 m of ground. The scene lights it, so no light is painted in.
+(
+    pitch: 90.0,
+    yaw: 0.0,
+    square: false,
+    pixels_per_metre: 512.0,
+    directions: 1,
+    light: (-0.481919, 0.700973, 0.52573),
+)

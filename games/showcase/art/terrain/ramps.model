@@ -1,18 +1,28 @@
--- A ramp up a cliff, climbing up, right, down and left.
+-- Ramps up a cliff, climbing up, right, down and left: packed dirt between stone kerbs, logs across it to step on.
 local kit = require("./kit")
 
--- Its slope up to `high` at its back.
-local function wedge(high: number)
-    return gg.slab({0, 0, 0}, {{-0.5, 0}, {0.5, 0}, {0.5, high}, {-0.5, high - 0.98}}, 1, { axis = "x" })
+local LOGS = 4
+-- It climbs toward +y, `lift` over its slope and `half` to each side of `x`. The slope ends at a metre.
+local function slope(x, half, lift)
+    return gg.slab({ x, 0, 0 }, { { -0.5, 0 }, { 0.5, 0 }, { 0.5, 1 + lift }, { -0.5, lift } }, half * 2, { axis = "x" })
 end
-local ramp = kit.stones(wedge(0.985), 0.3, "#7f7c75", "#45423d")
-local dirt = wedge(1):paint("#6b5139")
-    :patched("#745940", 0.45, 3, 0.9, { period = 1 }):patched("#5f4731", 0.3, 6, 0.8, { seed = 3, period = 1 })
-    :mottled(0.1, 20, { seed = 5, period = 1 }):surface{ rough = 0.95 }
-local up = { ramp, dirt - gg.slab({0, 0, 0}, {{-0.6, -0.1}, {0.6, -0.1}, {0.6, 1.07}, {-0.5, -0.03}}, 2, { axis = "x" }) }
+local dirt = slope(0, 0.5, 0)
+local kerbs = slope(0.44, 0.06, 0.07) + slope(-0.44, 0.06, 0.07)
+local logs = {}
+for step = 1, LOGS do
+    local along = (step - 0.5) / LOGS
+    table.insert(logs, gg.box({ 0, 0, 0 }, { 0.78, 0.09, 0.07 }, 0):turned("x", 45):moved({ 0, along - 0.5, along + 0.02 }))
+end
 
 local pieces = {}
 for quarter = 0, 3 do
-    table.insert(pieces, { up[1]:turned("z", -90 * quarter), up[2]:turned("z", -90 * quarter) })
+    local degrees = -90 * quarter
+    -- What faces up its slope is painted once it's turned: `facing` goes by the piece's own space.
+    local out = { 0.7 * math.sin(math.rad(degrees)), -0.7 * math.cos(math.rad(degrees)), 0.7 }
+    local function made(shape, side, foot, top)
+        return shape:turned("z", degrees):paint(side):fade(0.7, 0, foot):facing(out, kit.seen(top), 0.7, 0.9):surface{ rough = 0.9 }
+    end
+    table.insert(pieces, { made(dirt, "#a9b0cc", "#6d7493", "dirt"), made(kerbs, "#b4bbd4", "#767d9b", "paving_light"),
+        made(gg.join(logs), "#b27a54", "#b27a54", "#ecbf92") })
 end
 return gg.several(pieces, 16)

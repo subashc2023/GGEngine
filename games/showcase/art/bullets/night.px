@@ -1,0 +1,11 @@
+// What the bullets scene's art shares beyond the tiny kit: the night and its near-black line.
+(
+    uses: ["gg:tiny"],
+    palette: {
+        'K': "#14132b",                                 // the line, by night
+        '1': "#1f2c56", '2': "#273767", '3': "#33477c", // the sea, its waves, their crests
+        '4': "#43598f", '5': "#5b74ab",                 // what the moon lights
+        'd': "#a3224f", 'D': "#6b2f86",                 // red and violet armor in shade
+    },
+    ramps: ["12345", "drp", "DvV"],
+)

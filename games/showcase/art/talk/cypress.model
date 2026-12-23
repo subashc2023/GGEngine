@@ -1,5 +1,0 @@
--- A clipped cypress in a terracotta pot.
-local pot = gg.lathe({0, 0, 0}, {{0, 0}, {0.15, 0}, {0.21, 0.24}, {0.235, 0.24}, {0.235, 0.31}, {0.2, 0.31}, {0.19, 0.27}, {0, 0.27}}, { rounded = 0.01 })
-    :paint("#c06a40"):mottled(0.14, 9):fade(0.12, 0, "#96492c"):surface{ rough = 0.9 }
-local crown = gg.lathe({0, 0, 0.24}, {{0, 0}, {0.15, 0.03}, {0.2, 0.18}, {0.15, 0.46}, {0.07, 0.68}, {0, 0.78}}, { smooth = true }):bumpy(0.03, 11, { drawn = 2 }):paint("#1f5a33"):mottled(0.22, 12):facing({0, 0, 1}, "#3f8a4a", 0.1, 0.8)
-return { pot, crown, crown:leaves{ count = 1500, size = 0.05, droop = 0.1, vary = 0.2 } }

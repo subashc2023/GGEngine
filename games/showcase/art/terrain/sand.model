@@ -1,11 +1,11 @@
--- Beach sand, wind-rippled, with a shell here and there.
+-- A beach: pale sand, wet at its edge, then a line of foam on the water. So a river's banks have them too.
 local kit = require("./kit")
 
-return gg.ground(kit.edge(0.02), function(ground)
-    local sand = ground:paint("#c3b28a"):patched("#d3c49c", 0.45, 3, 0.7)
-        :patched("#b5a47e", 0.28, 8, 0.7, { drawn = 3, axis = "x", seed = 4 }):mottled(0.05, 24, { seed = 2 })
-        :surface{ rough = 0.9 }
-    local shells = gg.ellipsoid({0, 0, 0.008}, {0.022, 0.017, 0.014}):paint("#e9dfc6")
-        :strewn{ count = 3, seed = 6 }
-    return sand + shells
+return gg.ground(kit.edge(0.03), function(ground)
+    local foam = ground:grown(0.11):below(0.012):paint(kit.seen("foam"))
+    local wet = ground:grown(0.06):below(0.02):paint(kit.seen("sand_wet"))
+    local dry = kit.top(ground, "sand", kit.colors.sand_wet)
+    local ripple = kit.crumb(0.24, 0.05, 0.034, "sand_dark")
+        :strewn{ at = { { -0.15, 0.16 }, { 0.17, -0.18 } }, turned = false, vary = 0, inset = 0.1 }
+    return { foam, wet, dry, ripple }
 end)

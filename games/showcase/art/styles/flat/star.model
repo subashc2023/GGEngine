@@ -1,0 +1,14 @@
+-- A gold star, its points blunt, with a smaller one sunk in it.
+local flat = gg.flat
+local function star(z, outer, inner, round)
+    local points = {}
+    for i = 0, 9 do
+        local r = if i % 2 == 0 then outer else inner
+        local a = math.rad(90 + i * 36)
+        table.insert(points, { math.cos(a) * r, z + math.sin(a) * r, round = if i % 2 == 0 then round else 1 })
+    end
+    return flat.outline(points)
+end
+local art = flat.art()
+art:raised(star(31, 22, 11.5, 2.5), "gold")
+return art:sunk(star(31, 11, 5.5, 1), "gold_hollow")

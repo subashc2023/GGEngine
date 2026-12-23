@@ -1,0 +1,12 @@
+-- Ada, 1.35 m, who came with the first cart: ginger hair in a bun under a blue kerchief, a plum dress and a cream apron.
+local S = require("./settlers")
+local P, K = S.P, S.K
+local p = P.person{ height = 1.35, heads = 2.15, build = 0.95, shoulders = 1.05, hips = 2, skin = "fair", brow = "ginger", stern = -0.5, eyes = 1.08, walk = 1.2, run = 3 }
+p:hair("bun", "ginger")
+p:trousers("cocoa"):boots("hide", 0.2):coat("plum", { hem = 0.24, flare = 1.25, sleeves = "none" }):sleeves("plum", "long", "cream"):hands()
+p:apron("cream", { hem = 0.27 })
+return S.settler(p, "mustard", function(hat)
+    local band = P.skull:grown(0.085):above(0.68):below(0.92)
+    p:on_head(K.ramp(band, "sky", 0.62, 0.95), hat)
+    p:on_head(K.ramp(gg.box({ 0.13, -0.42, 1.0 }, { 0.2, 0.12, 0.13 }, 0.045):turned("y", -28, { 0.13, -0.42, 1.0 }):mirrored(), "sky"), hat)
+end)

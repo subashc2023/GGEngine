@@ -1,0 +1,22 @@
+(
+    look: None,
+    models: [
+        "dart",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (66, 66),
+    cell: (64, 64),
+    gutter: 1,
+    columns: 1,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 64.0,
+    y_scale: 1.0,
+    span: 1.0,
+    pivot: (0.0, 0.0),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+)

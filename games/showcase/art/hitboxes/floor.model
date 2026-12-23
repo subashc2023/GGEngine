@@ -1,0 +1,32 @@
+-- The yard's flagstones, running away from the player: each row is nearer the eye's height than the last, by
+-- one over how far it is.
+local stage = require("./stage")
+
+local eye = 1.6
+local parts = {}
+local rows = { 0.585, 0.66, 0.76, 0.87, 0.985, 1.105, 1.23, 1.36, 1.55 }
+local up = function(far) return eye - eye / far end
+for i = 1, #rows - 1 do
+    local low, high = rows[i], rows[i + 1]
+    local z0, z1 = up(low) , up(high)
+    local shades = { {}, {}, {} }
+    local wide = 0.92
+    for k = -10, 10 do
+        local x = (k + (i % 2) * 0.5) * wide
+        if math.abs(x / high) < 7.2 then
+            local gap = 0.012
+            local a, c = x + gap, x + wide - gap
+            local tall = z1 - z0
+            local stone = gg.slab({ 0, 0, 0 }, { { a / low, z0 + tall * 0.05 }, { c / low, z0 + tall * 0.05 }, { c / high, z1 }, { a / high, z1 } }, 0.1, { bevel = 0.012 })
+            table.insert(shades[(k * 7 + i * 5) % 3 + 1], stone)
+        end
+    end
+    local haze = (i - 1) / (#rows - 1)
+    for s, list in shades do
+        local color = gg.mix(gg.mix("#6d628c", "#8c7f9f", 0.5 * (s - 1)), "#a48aa4", haze * 0.6)
+        table.insert(parts, gg.join(list):paint(color):mottled(0.05, 2.5):facing({ 0, -0.2, 1 }, "#c9a5a8", 0.55, 1))
+    end
+end
+-- What shows between them, and moss along the wall's foot.
+table.insert(parts, gg.box({ 0, 0.06, -0.3 }, { 13, 0.08, 1.76 }):paint("#4a406a"):fade(-0.2, 0.5, "#6d5b84"))
+return stage(parts)

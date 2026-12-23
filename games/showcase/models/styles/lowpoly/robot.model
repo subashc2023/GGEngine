@@ -1,0 +1,61 @@
+-- A grumpy robot, the hero's kind, 1.1 m tall: a green and white cube, a scowl, and a propeller on a stalk.
+local K = gg.toys
+
+local cube = K.soft({ 0, 0, 0.5 }, { 0.6, 0.6, 0.6 }, 0.1)
+local body = gg.apart({
+    K.ramp(cube:below(0.5), "green", 0.2, 0.5), K.ramp(cube:above(0.5), "white", 0.5, 0.8),
+})
+local plate = K.ramp(K.plate(0, -0.29, 0.5, 0.44, 0.44, 0.035, 0.1, 0.02), "gold", -0.4, 0.72)
+-- The eyes' tops slope down to the middle, and the mouth's ends turn down.
+local eye = K.mark(-0.32, { { 0.064, 0.505 }, { 0.064, 0.548 }, { 0.148, 0.59 }, { 0.148, 0.505 } }, "ink"):mirrored()
+local mouth = K.mark(-0.32, {
+    { -0.1, 0.39 }, { -0.085, 0.418 }, { -0.043, 0.434 }, { 0.043, 0.434 }, { 0.085, 0.418 }, { 0.1, 0.39 },
+    { 0.08, 0.38 }, { 0.038, 0.396 }, { -0.038, 0.396 }, { -0.08, 0.38 },
+}, "ink")
+
+local stalk = K.ramp(gg.box({ 0, 0, 0.85 }, { 0.07, 0.07, 0.14 }), "ink")
+local hub = K.ramp(K.facets(8, { 0, 0, 0.91 }, 0.075, 0.055, 0.09), "stone")
+local blade = K.ramp(gg.slab({ 0, 0, 0.96 }, { { 0.04, -0.03 }, { 0.22, -0.075 }, { 0.25, 0 }, { 0.22, 0.06 }, { 0.04, 0.03 } }, 0.045, { axis = "z" }), "red", 0.93, 0.99)
+local prop = (blade + blade:turned("z", 180)):turned("z", 20)
+
+local cuff = gg.slab({ 0.3, 0, 0.375 }, K.outline(0, 0, 0.25, 0.25, 0.055), 0.1, { axis = "x" })
+local hand = gg.slab({ 0, 0, 0 }, K.outline(0.4625, 0.375, 0.275, 0.125, { 0.025, 0, 0, 0 }), 0.15)
+local thumb = gg.slab({ 0, 0, 0.349 }, { { 0.475, -0.05 }, { 0.511, -0.125 }, { 0.548, -0.125 }, { 0.548, -0.05 } }, 0.072, { axis = "z" })
+local arm = (K.ramp(cuff, "white") + K.ramp(hand + thumb, "green", 0.313, 0.45)):bone("arm.l")
+
+local side = gg.slab({ 0.125, 0, 0 }, {
+    { 0.075, 0.3 }, { 0.075, 0 }, { -0.15, 0 }, { -0.15, 0.1 }, { -0.075, 0.15 }, { -0.075, 0.3 },
+}, 0.15, { axis = "x" })
+local leg = K.ramp(side:meet(gg.slab({ 0, 0, 0.15 }, K.outline(0.125, -0.0375, 0.15, 0.225, 0.025), 0.32, { axis = "z" })), "green", 0.3, 0.12)
+    :bone("leg.l")
+
+return {
+    step = 0.02,
+    parts = {
+        body:bone("body"), plate:bone("body"), (eye + mouth):bone("body"), stalk:bone("knob"), hub:bone("knob"), prop:bone("knob"),
+        gg.apart({ arm:mirrored(), leg:mirrored() }),
+    },
+    bones = {
+        body = { { 0, 0, 0.2 }, { 0, 0, 0.8 } },
+        knob = { { 0, 0, 0.78 }, { 0, 0, 1.0 }, "body", loose = 0.35 },
+        ["arm.l"] = { { 0.27, 0, 0.375 }, { 0.6, 0, 0.375 }, "body" },
+        ["arm.r"] = { { -0.27, 0, 0.375 }, { -0.6, 0, 0.375 }, "body" },
+        ["leg.l"] = { { 0.125, 0, 0.22 }, { 0.125, 0, 0 } },
+        ["leg.r"] = { { -0.125, 0, 0.22 }, { -0.125, 0, 0 } },
+    },
+    clips = {
+        -- It leans forward and huffs, its arms held stiffly down.
+        idle = { seconds = 0.67, poses = {
+            { 0, body = { turn = { 7, 0, 0 } }, ["arm.l"] = { turn = { 0, 48, 0 } }, ["arm.r"] = { turn = { 0, -48, 0 } } },
+            { 0.5, body = { turn = { 3, 0, 0 } }, ["arm.l"] = { turn = { 0, 38, 0 } }, ["arm.r"] = { turn = { 0, -38, 0 } } },
+        } },
+        walk = { seconds = 0.45, speed = 1.6, mirrored = true, poses = {
+            { 0, body = { turn = { 8, 0, -5 }, move = { 0, 0, 0 } }, ["leg.l"] = { turn = { -40, 0, 0 }, move = { 0, 0, 0.03 } },
+                ["leg.r"] = { turn = { 40, 0, 0 }, move = { 0, 0, 0.03 } },
+                ["arm.l"] = { turn = { 0, 17, 0 } }, ["arm.r"] = { turn = { 0, -17, 0 } } },
+            { 0.25, body = { turn = { 6, 0, 0 }, move = { 0, 0, 0.08 } }, ["leg.l"] = { move = { 0, 0, 0 } },
+                ["leg.r"] = { move = { 0, 0, 0.09 } },
+                ["arm.l"] = { turn = { 0, 45, 0 } }, ["arm.r"] = { turn = { 0, -45, 0 } } },
+        } },
+    },
+}

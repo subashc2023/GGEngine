@@ -1,0 +1,36 @@
+-- A one-storey city garage on a metre tile: a wide roller door, a low flat roof, a drive and two spare tyres.
+local K = gg.toys
+
+local front = -0.22
+local walls = K.ramp(gg.box({ -0.02, 0.11, 0.27 }, { 0.82, 0.66, 0.44 }), "blue")
+local roof = K.block({ -0.02, 0.11, 0.54 }, { 0.92, 0.76, 0.1 }, 0.025)
+    :meet(gg.slab({ -0.02, 0.11, 0.54 }, K.outline(0, 0, 0.92, 0.76, 0.12, 2), 0.2, { axis = "z" }))
+    - gg.box({ -0.02, 0.11, 0.59 }, { 0.74, 0.58, 0.08 })
+local vent = K.ramp(gg.box({ 0.1, 0.22, 0.575 }, { 0.2, 0.18, 0.07 }):turned("z", 16, { 0.1, 0.22, 0 }), "stone")
+
+-- The door is the big thing in front: a pale frame round a gold shutter of three fat slats.
+local frame = gg.slab({ 0, front - 0.02, 0 }, K.outline(-0.09, 0.23, 0.58, 0.38, { 0.06, 0, 0, 0.06 }), 0.06)
+    - gg.box({ -0.09, front, 0.19 }, { 0.48, 0.3, 0.3 })
+local slats = {}
+for i = 0, 2 do
+    local z = 0.1 + i * 0.1
+    table.insert(slats, K.ramp(K.block({ -0.09, front - 0.01, z }, { 0.485, 0.05, 0.082 }, 0.022), "gold"))
+end
+local gap = gg.box({ -0.09, front - 0.004, 0.2 }, { 0.48, 0.012, 0.3 }):paint(K.flat.ink)
+local lamp = K.ramp(K.block({ 0.29, front - 0.025, 0.36 }, { 0.09, 0.07, 0.09 }, 0.025), "gold")
+
+local drive = K.ramp(gg.box({ -0.09, -0.37, 0.055 }, { 0.54, 0.26, 0.014 }), "slate", 0.02, 0.064)
+local function tyre(z, x, y)
+    local t = K.disc(8, { x, y, z }, 0.095, 0.08, "z") - K.disc(8, { x, y, z + 0.05 }, 0.042, 0.08, "z")
+    return K.ramp(t, "ink")
+end
+
+return {
+    step = 0.012,
+    parts = {
+        K.ramp(gg.box({ 0, 0, 0.025 }, { 1, 1, 0.05 }), "stone"):step(0.1),
+        walls, K.ramp(roof, "steel"), vent,
+        K.ramp(frame, "steel", 0.04, 0.42), gap, gg.apart(slats), lamp, drive,
+        gg.apart({ tyre(0.09, 0.37, -0.31), tyre(0.172, 0.378, -0.305) }),
+    },
+}

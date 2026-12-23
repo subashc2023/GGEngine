@@ -1,0 +1,7 @@
+-- A chopping block with an axe in it, and split logs by it.
+local W = require("./wares")
+local K, ramp = W.K, W.ramp
+local handle = gg.cylinder({ 0.02, 0, 0.6 }, { 0.62, 0, 0.98 }, 0.045, 0.04, 0, { sides = 6 })
+local blade = gg.slab({ 0, 0, 0 }, { { -0.12, 0.46 }, { 0.12, 0.42 }, { 0.16, 0.62 }, { 0.02, 0.74 }, { -0.1, 0.68 } }, 0.09, { bevel = 0.03 })
+return { ramp(gg.cylinder({ 0, 0, 0 }, { 0, 0, 0.48 }, 0.4, 0.34, 0, { sides = 10 }), "bark"), ramp(gg.cylinder({ 0, 0, 0.44 }, { 0, 0, 0.51 }, 0.3, 0.3, 0, { sides = 10 }), "sand", 0.2, 0.52), ramp(handle, "copper"), ramp(blade, "steel"),
+    W.log(-0.72, -0.1, 0.13, 0.6, 0.13):turned("z", 12, { -0.72, -0.1, 0 }), W.log(0.62, -0.36, 0.12, 0.55, 0.12, "x"):turned("z", 24, { 0.62, -0.36, 0 }) }

@@ -1,13 +1,15 @@
--- An oak: a flared trunk, limbs, and leaves over a dark crown. 2.7 m tall.
-local bark = function(s) return s:bumpy(0.018, 7, { drawn = 5 }):paint("#6e4e36"):mottled(0.25, 8, { drawn = 5 }):facing({0, 0, 1}, "#6f8f4a", 0.5, 0.9) end
-local trunk = gg.tube({{0, 0, 0, 0.22}, {0.02, 0, 0.25, 0.17}, {-0.03, 0, 0.7, 0.14}, {0.04, 0, 1.2, 0.12}, {0.1, 0.02, 1.7, 0.07}})
-local roots = gg.capsule({0.1, 0, 0.12}, {0.42, 0, -0.02}, 0.09, 0.03):around(5)
-local limbs = gg.tube({{0.02, 0, 0.95, 0.08}, {-0.3, -0.05, 1.3, 0.05}, {-0.55, -0.08, 1.6, 0.03}})
-    + gg.tube({{0.03, 0, 1.1, 0.07}, {0.35, 0.1, 1.4, 0.05}, {0.6, 0.12, 1.7, 0.03}})
-local wood = bark(trunk:blend(roots, 0.12):blend(limbs, 0.08)):cut(gg.box({0, 0, -0.5}, {3, 3, 1}, 0))
-local crown = gg.join({
-    gg.sphere({0, 0, 2.0}, 0.55), gg.sphere({-0.55, -0.08, 1.75}, 0.4), gg.sphere({0.6, 0.1, 1.8}, 0.42),
-    gg.sphere({0.15, -0.3, 1.7}, 0.38), gg.sphere({-0.2, 0.3, 1.9}, 0.42), gg.sphere({0.25, 0.1, 2.35}, 0.34) }, 0.15)
-local shade = crown:grown(-0.04):paint("#2f5a2c")
-local leaves = crown:paint("#4f8f3a"):fade(1.8, 2.5, "#9cc24b"):fade(1.7, 1.3, "#2f6b3a"):leaves{ count = 1500, size = 0.13, droop = 0.4, vary = 0.18 }
-return { wood, shade, leaves }
+-- An oak, 4 m: a fat bent trunk with a fork and a crown of five clumps, each dark at its foot.
+local L = require("./land")
+local ramp = L.K.ramp
+local post = function(a, b, foot, head) return gg.cylinder(a, b, foot, head, 0, { sides = 7, shading = "smooth" }) end
+local trunk = post({ 0, 0, -0.05 }, { 0.02, 0, 0.4 }, 0.42, 0.27) + post({ 0.02, 0, 0.36 }, { -0.06, 0, 1.75 }, 0.275, 0.21)
+    + post({ -0.05, 0, 1.2 }, { -0.75, -0.1, 2.0 }, 0.14, 0.1) + post({ -0.04, 0, 1.3 }, { 0.8, 0, 2.05 }, 0.14, 0.1)
+local roots = gg.cylinder({ 0.2, 0, 0.16 }, { 0.62, 0, -0.04 }, 0.14, 0.05, 0, { sides = 5 }):around(5):turned("z", 20):above(0)
+return {
+    ramp(trunk + roots, "bark"),
+    -- A hole for an owl, and an apple or two.
+    gg.cylinder({ 0.02, -0.18, 0.95 }, { 0.02, -0.265, 0.95 }, 0.1, 0.1, 0, { sides = 8 }):paint("#4a2c2a"),
+    L.clump({ 0.02, 0.1, 1.9 }, 2.3, 1.75, "green", 0), L.clump({ -1.02, -0.05, 1.62 }, 1.55, 1.2, "green", 12), L.clump({ 1.08, 0, 1.68 }, 1.6, 1.25, "green", 25),
+    L.clump({ 0.15, -0.75, 1.6 }, 1.45, 1.05, "green", 5), L.clump({ 0.1, 0.05, 2.95 }, 1.45, 1.1, "green", 18),
+    ramp((gg.box({ -1.1, -0.82, 1.95 }, { 0.2, 0.2, 0.2 }, 0.065, { facets = 3 }) + gg.box({ 0.42, -1.44, 1.92 }, { 0.2, 0.2, 0.2 }, 0.065, { facets = 3 }) + gg.box({ 1.35, -0.77, 2.05 }, { 0.2, 0.2, 0.2 }, 0.065, { facets = 3 })), "red"),
+}

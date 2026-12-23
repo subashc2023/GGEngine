@@ -93,6 +93,9 @@ end
 -- next tick, so the press doesn't also skip its first line.
 local function wander(hero)
     local walk = gg.action.axis2("Walk")
+    -- What stands nearer the bottom of the view is in front: the scene's props have the same z for their y.
+    local at = hero[Transform.translation]
+    hero[Transform.translation] = vector.create(at.x, at.y, 0.2 - 0.01 * at.y)
     hero[Character.velocity] = vector.create(walk.x, walk.y, 0) * hero[Talker.speed]
     gg.ui.set(UI, "speaker", "")
     local near, name = nearest(hero)

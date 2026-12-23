@@ -1,0 +1,63 @@
+-- The rewind scene's clock tower: slate panels in courses, tall windows on the night, pipes and the
+-- shapes of great gears, all quiet so that what moves stands out.
+local flat, strip = gg.flat, require("../platforms/strip")
+local layer = strip.layer()
+
+local WALL, SEAM, LIT, DEEP = "#4b4666", "#433e5c", "#565174", "#3a3552"
+
+for row = 0, 17 do
+    local z = row * 64
+    for _, x in { -630, -210, 210, 630 } do
+        layer.put(x, z, function(art)
+            art:plain(flat.rect(-211, 0, 422, 65), WALL)
+            art:plain(flat.rect(-211, 0, 422, 3), SEAM)
+            for n = -1, 1 do
+                local bx = n * 140 + (if row % 2 == 0 then 0 else 70)
+                art:plain(flat.rect(bx - 1, 0, 3, 64), SEAM)
+            end
+            local k = (row * 5 + (x + 630) // 420 * 3) % 7
+            if k < 3 then
+                art:plain(flat.rect(-170 + k * 130, 12, 60, 36, 4), if k == 1 then LIT else SEAM)
+            end
+        end)
+    end
+end
+
+-- A gear's shape, for the shadows of the works on the wall.
+local function gear(r: number, teeth: number)
+    local all = flat.disc(0, 0, r)
+    for n = 1, teeth do
+        local a = n / teeth * math.pi * 2
+        all = all + flat.bar(0, 0, math.cos(a) * (r + 18), math.sin(a) * (r + 18), r * 0.26, true)
+    end
+    return all - flat.disc(0, 0, r * 0.62) + flat.disc(0, 0, r * 0.2) + flat.bar(-r * 0.7, 0, r * 0.7, 0, r * 0.14) + flat.bar(0, -r * 0.7, 0, r * 0.7, r * 0.14)
+end
+for _, at in { { -690, 800, 90, 10 }, { -540, 700, 55, 8 }, { 600, 260, 110, 12 }, { 730, 420, 60, 9 }, { -190, 250, 70, 9 } } do
+    layer.put(at[1], at[2], function(art) art:plain(gear(at[3], at[4]), DEEP) end)
+end
+
+local function window(art)
+    local outer, inner = flat.arch(-46, 0, 92, 210, 46), flat.arch(-36, 10, 72, 190, 36)
+    art:raised(outer, "#6a6488"):sunk(inner, "#262848")
+    art:plain(flat.disc(8, 148, 17), "#f4e8b8")
+    art:plain(flat.disc(17, 154, 14):meet(inner), "#262848")
+    for _, star in { { -18, 110 }, { 16, 74 }, { -12, 168 }, { -22, 40 } } do art:plain(flat.disc(star[1], star[2], 2), "#d8d4f0") end
+    art:plain(flat.rect(-3, 10, 6, 190):meet(inner) + flat.rect(-36, 96, 72, 6), "#6a6488")
+    art:raised(flat.rect(-54, -8, 108, 14, 3), "#7a7498")
+end
+for _, at in { { -360, 640 }, { 340, 640 }, { 0, 320 } } do
+    if at[2] ~= 320 then layer.put(at[1], at[2], window) end
+end
+
+-- Copper pipes with their collars.
+local function pipe(x: number, z: number, tall: number)
+    for at = 0, tall - 1, 240 do
+        layer.put(x, z + at, function(art)
+            art:plain(flat.rect(-9, 0, 18, math.min(241, tall - at)), "#7d5a5c"):plain(flat.rect(-6, 0, 4, math.min(241, tall - at)), "#976e6a")
+            art:raised(flat.rect(-13, 100, 26, 16, 3), "#976e6a")
+        end)
+    end
+end
+pipe(-780, 0, 1100)
+pipe(480, 0, 560)
+return layer.parts

@@ -1,0 +1,19 @@
+-- The mill's wheel, 2.7 m across, round its hub at the origin: two rims of twelve boards, twelve paddles, six spokes.
+local Q = gg.diorama
+local parts = Q.all(Q.block(-5, -9, -5, 10, 18, 10, Q.ramps.iron[3]), Q.block(-3, -10, -3, 6, 20, 6, Q.ramps.iron[5]))
+local function round(part, turn) parts[#parts + 1] = part:turned("y", turn, { 0, 0, 0 }) end
+local c = Q.ramps.plank
+for i = 0, 11 do
+    local turn = i * 30
+    for _, y in { -8, 5 } do
+        round(Q.block(-8, y, 25, 16, 3, 5, c[2 + i % 2]), turn)
+        round(Q.block(-8, y - 0.3, 29, 16, 3.6, 1, c[5]), turn)
+        if i % 2 == 0 then
+            round(Q.block(-2, y + 0.4, 4, 4, 2, 22, c[3]), turn)
+            round(Q.block(-2, y + 0.2, 4, 1, 2.4, 22, c[4]), turn)
+        end
+    end
+    round(Q.block(-1.5, -7, 23, 3, 14, 11, c[4]), turn + 15)
+    round(Q.block(-1.6, -7.2, 32, 3.2, 14.4, 2, c[5]), turn + 15)
+end
+return parts

@@ -1,0 +1,18 @@
+-- A pine, 4.6 m: tiers of boughs, each a ring of drooping cards, dark under the next.
+local Q = gg.diorama
+local parts, r, c = { Q.block(-3, -3, 0, 6, 6, 20, Q.ramps.timber[3]), Q.block(-3, -3.3, 0, 2, 6, 20, Q.ramps.timber[4]) }, Q.chance(8), Q.ramps.pine
+for tier = 0, 8 do
+    local z, wide = 14 + tier * 10.5, 25 - tier * 2.6
+    parts[#parts + 1] = Q.block(-wide * 0.6, -wide * 0.4, z, wide * 1.2, wide * 0.8, 9, c[1])
+    parts[#parts + 1] = Q.block(-wide * 0.35, -wide * 0.3, z + 8, wide * 0.7, wide * 0.6, 5, c[1])
+    for i = 0, 26 do
+        local angle = i / 26 * math.pi * 1.24 - 0.12 * math.pi
+        for ring = 0, 2 do
+            local far = wide * (1 - ring * 0.24) - r(3)
+            local x, y = math.floor(math.cos(angle) * far), -math.sin(angle) * far * 0.8
+            local light = -math.cos(angle) * 0.4 + ring * 0.3 + r() * 0.8
+            parts[#parts + 1] = Q.block(x - 1, y, z + ring * 3 - r(3), 2 + r(2), 1.5, 3 + r(2), c[if light > 1.15 then 5 elseif light > 0.75 then 4 elseif light > 0.3 then 3 else 2])
+        end
+    end
+end
+return parts

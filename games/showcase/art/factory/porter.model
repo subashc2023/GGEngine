@@ -1,0 +1,18 @@
+-- A porter, 1.5 m: a gold hard hat, blue overalls over a white shirt and a moustache. It carries a crate on its head.
+local P = gg.people
+local p = P.person{ height = 1.5, heads = 2.3, build = 1.15, hands = 1.3, skin = "tan", brow = "chestnut", walk = 1.2 }
+p:hair("crop", "chestnut"):beard("moustache", "chestnut")
+require("./hardhat")(p, "gold")
+p:trousers("navy"):boots("cocoa", 0.2):coat("white", { hem = 0.36 }):hands("hide")
+p:vest("orange"):belt("belt", "brass")
+
+local K = gg.toys
+local s = 0.62
+local box = K.box({ 0, 0, s / 2 }, { s * 0.9, s * 0.9, s * 0.9 })
+local bar = K.block({ (s - 0.1) / 2, 0, s / 2 }, { 0.1, s, s }, 0.02) - gg.box({ 0, 0, s / 2 }, { 2, s - 0.2, s - 0.2 }, 0)
+local frame = gg.apart({ bar, bar:turned("z", 180, { 0, 0, 0 }), bar:turned("z", 90, { 0, 0, 0 }), bar:turned("z", -90, { 0, 0, 0 }) })
+local body = p.b
+for _, part in { K.ramp(box, "copper"), K.ramp(frame, "bark") } do
+    table.insert(p.parts, body:on("crown", part:moved({ 0, 0, 0.09 }), { only = { "carry", "hold" } }))
+end
+return p:model{ clips = { "idle", "walk", "carry", "hold" } }

@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "art/hitboxes/fight.luau": "36f6cf46b680919c72ab4df90e2607d161f6a406144030cb2ea5ff033dbeca2e",
+    "art/hitboxes/figure.luau": "9fbbf01ee4beade6828ed40769cd869e5b425879af2bd30b00e86e4b6f1a8acf",
+    "art/hitboxes/goro.model": "95962864f9c523f228d056d318da25fdf0a86b555dc26f48b65257b9cf3efcb9",
+    "art/hitboxes_goro.art": "46d65ae28f2311361a04c05bdf8b9280fea63b08990f087827a0a25ca8c6fe73",
+    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
+    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
+    "looks/arcade.ron": "f38ca53d56fc9cf9f4a3c29041f30e51d1e0ca456836d5e6d49ba861c54c6fdd"
+  },
+  "outputs": {
+    "textures/hitboxes/goro.png": "ff94d32e62c81462f511a348646561076e14c69b58ee4a806909fac0f975332f",
+    "textures/hitboxes/goro.sheet": "29c7efc29b4cbac4e8a5ef64e459769dfc70ef9f6b3c9442da373d480de68650"
+  }
+}

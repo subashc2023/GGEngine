@@ -1,0 +1,13 @@
+// The styles scene's real grass, for `models/styles/real/square.gltf`.
+(
+    bake: Some((
+        models: ["styles/real/grass.model"],
+        sheet: "models/styles/real/grass",
+        look: "real_half",
+        frame: Tile(1.0),
+        directions: Some(1),
+        gutter: 0,
+        columns: 1,
+        shadow: false,
+    )),
+)

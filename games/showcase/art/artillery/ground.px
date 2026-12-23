@@ -1,0 +1,597 @@
+// The artillery scene's ground: turf that joins (cells 0 to 15), then three strata of earth, each
+// a metre square cut into 16 tiles (16 to 63), then stones and a bone (64 to 67). Flat art: two
+// close colors in zigzag bands.
+(
+    pixels_per_metre: 32,
+    size: (8, 8), tile: 0.25,
+    palette: {
+        'G': "#7fb02a", 'L': "#c8d94a", 'D': "#8a6a2c",
+        'e': "#b97f58", 'f': "#b0764f",
+        'g': "#925b4c", 'h': "#895346",
+        'i': "#634552", 'j': "#5b3e4c",
+        'p': "#d3ad89", 'q': "#a98a86", 'r': "#6e4a4a", 's': "#e8dcc4", 'v': "#c4b49c",
+    },
+    accents: "pqrsv",
+    parts: {
+        "fill": "G G G G\nG G G G\nG G G G\nG G G G",
+        "top": "L L L L\nG G G G\nG G G G\nG G G G",
+        "under": "G G G G\nG G G G\nG G G G\nD D D D",
+        "tc": ". . L L\n. L G G\nL G G G\nG G G G",
+        "uc": "G G G G\nD G G G\n. D G G\n. . D D",
+        "c00": "
+f f f f f f f f
+f f f f f f f f
+f f f f f f f f
+f f f f f f f e
+f f f f f f e e
+f f f e e e e e
+f f e e e e e e
+e e e e e e e e
+",
+        "c01": "
+f f f f f f f f
+f f f f f f f f
+f f f f f f f f
+e e f f f f f f
+e e e f f f f f
+e e e e e e f f
+e e e e e e e f
+e e e e e e e e
+",
+        "c02": "
+f f f f f f f f
+f f f f f f f f
+f f f f f f f f
+f f f f f f f e
+f f f f f f e e
+f f f e e e e e
+f f e e e e e e
+e e e e e e e e
+",
+        "c03": "
+f f f f f f f f
+f f f f f f f f
+f f f f f f f f
+e e f f f f f f
+e e e f f f f f
+e e e e e e f f
+e e e e e e e f
+e e e e e e e e
+",
+        "c04": "
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+e e e e e e e f
+e e e e e e f f
+e e e f f f f f
+e e f f f f f f
+",
+        "c05": "
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+f f e e e e e e
+f f f e e e e e
+f f f f f f e e
+f f f f f f f e
+",
+        "c06": "
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+e e e e e e e f
+e e e e e e f f
+e e e f f f f f
+e e f f f f f f
+",
+        "c07": "
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+f f e e e e e e
+f f f e e e e e
+f f f f f f e e
+f f f f f f f e
+",
+        "c08": "
+f f f f f f f f
+f f f f f f f f
+f f f f f f f f
+f f f f f f f e
+f f f f f f e e
+f f f e e e e e
+f f e e e e e e
+e e e e e e e e
+",
+        "c09": "
+f f f f f f f f
+f f f f f f f f
+f f f f f f f f
+e e f f f f f f
+e e e f f f f f
+e e e e e e f f
+e e e e e e e f
+e e e e e e e e
+",
+        "c10": "
+f f f f f f f f
+f f f f f f f f
+f f f f f f f f
+f f f f f f f e
+f f f f f f e e
+f f f e e e e e
+f f e e e e e e
+e e e e e e e e
+",
+        "c11": "
+f f f f f f f f
+f f f f f f f f
+f f f f f f f f
+e e f f f f f f
+e e e f f f f f
+e e e e e e f f
+e e e e e e e f
+e e e e e e e e
+",
+        "c12": "
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+e e e e e e e f
+e e e e e e f f
+e e e f f f f f
+e e f f f f f f
+",
+        "c13": "
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+f f e e e e e e
+f f f e e e e e
+f f f f f f e e
+f f f f f f f e
+",
+        "c14": "
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+e e e e e e e f
+e e e e e e f f
+e e e f f f f f
+e e f f f f f f
+",
+        "c15": "
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+e e e e e e e e
+f f e e e e e e
+f f f e e e e e
+f f f f f f e e
+f f f f f f f e
+",
+        "c16": "
+h h h h h h h h
+h h h h h h h h
+h h h h h h h h
+h h h h h h h g
+h h h h h h g g
+h h h g g g g g
+h h g g g g g g
+g g g g g g g g
+",
+        "c17": "
+h h h h h h h h
+h h h h h h h h
+h h h h h h h h
+g g h h h h h h
+g g g h h h h h
+g g g g g g h h
+g g g g g g g h
+g g g g g g g g
+",
+        "c18": "
+h h h h h h h h
+h h h h h h h h
+h h h h h h h h
+h h h h h h h g
+h h h h h h g g
+h h h g g g g g
+h h g g g g g g
+g g g g g g g g
+",
+        "c19": "
+h h h h h h h h
+h h h h h h h h
+h h h h h h h h
+g g h h h h h h
+g g g h h h h h
+g g g g g g h h
+g g g g g g g h
+g g g g g g g g
+",
+        "c20": "
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+g g g g g g g h
+g g g g g g h h
+g g g h h h h h
+g g h h h h h h
+",
+        "c21": "
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+h h g g g g g g
+h h h g g g g g
+h h h h h h g g
+h h h h h h h g
+",
+        "c22": "
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+g g g g g g g h
+g g g g g g h h
+g g g h h h h h
+g g h h h h h h
+",
+        "c23": "
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+h h g g g g g g
+h h h g g g g g
+h h h h h h g g
+h h h h h h h g
+",
+        "c24": "
+h h h h h h h h
+h h h h h h h h
+h h h h h h h h
+h h h h h h h g
+h h h h h h g g
+h h h g g g g g
+h h g g g g g g
+g g g g g g g g
+",
+        "c25": "
+h h h h h h h h
+h h h h h h h h
+h h h h h h h h
+g g h h h h h h
+g g g h h h h h
+g g g g g g h h
+g g g g g g g h
+g g g g g g g g
+",
+        "c26": "
+h h h h h h h h
+h h h h h h h h
+h h h h h h h h
+h h h h h h h g
+h h h h h h g g
+h h h g g g g g
+h h g g g g g g
+g g g g g g g g
+",
+        "c27": "
+h h h h h h h h
+h h h h h h h h
+h h h h h h h h
+g g h h h h h h
+g g g h h h h h
+g g g g g g h h
+g g g g g g g h
+g g g g g g g g
+",
+        "c28": "
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+g g g g g g g h
+g g g g g g h h
+g g g h h h h h
+g g h h h h h h
+",
+        "c29": "
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+h h g g g g g g
+h h h g g g g g
+h h h h h h g g
+h h h h h h h g
+",
+        "c30": "
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+g g g g g g g h
+g g g g g g h h
+g g g h h h h h
+g g h h h h h h
+",
+        "c31": "
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+g g g g g g g g
+h h g g g g g g
+h h h g g g g g
+h h h h h h g g
+h h h h h h h g
+",
+        "c32": "
+j j j j j j j j
+j j j j j j j j
+j j j j j j j i
+j j j j j j i i
+j j j i i i i i
+j j i i i i i i
+i i i i i i i i
+i i i i i i i i
+",
+        "c33": "
+j j j j j j j j
+j j j j j j j j
+i i j j j j j j
+i i i j j j j j
+i i i i i i j j
+i i i i i i i j
+i i i i i i i i
+i i i i i i i i
+",
+        "c34": "
+j j j j j j j j
+j j j j j j j j
+j j j j j j j i
+j j j j j j i i
+j j j i i i i i
+j j i i i i i i
+i i i i i i i i
+i i i i i i i i
+",
+        "c35": "
+j j j j j j j j
+j j j j j j j j
+i i j j j j j j
+i i i j j j j j
+i i i i i i j j
+i i i i i i i j
+i i i i i i i i
+i i i i i i i i
+",
+        "c36": "
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+i i i i i i i j
+i i i i i i j j
+i i i j j j j j
+i i j j j j j j
+",
+        "c37": "
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+j j i i i i i i
+j j j i i i i i
+j j j j j j i i
+j j j j j j j i
+",
+        "c38": "
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+i i i i i i i j
+i i i i i i j j
+i i i j j j j j
+i i j j j j j j
+",
+        "c39": "
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+j j i i i i i i
+j j j i i i i i
+j j j j j j i i
+j j j j j j j i
+",
+        "c40": "
+j j j j j j j j
+j j j j j j j j
+j j j j j j j i
+j j j j j j i i
+j j j i i i i i
+j j i i i i i i
+i i i i i i i i
+i i i i i i i i
+",
+        "c41": "
+j j j j j j j j
+j j j j j j j j
+i i j j j j j j
+i i i j j j j j
+i i i i i i j j
+i i i i i i i j
+i i i i i i i i
+i i i i i i i i
+",
+        "c42": "
+j j j j j j j j
+j j j j j j j j
+j j j j j j j i
+j j j j j j i i
+j j j i i i i i
+j j i i i i i i
+i i i i i i i i
+i i i i i i i i
+",
+        "c43": "
+j j j j j j j j
+j j j j j j j j
+i i j j j j j j
+i i i j j j j j
+i i i i i i j j
+i i i i i i i j
+i i i i i i i i
+i i i i i i i i
+",
+        "c44": "
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+i i i i i i i j
+i i i i i i j j
+i i i j j j j j
+i i j j j j j j
+",
+        "c45": "
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+j j i i i i i i
+j j j i i i i i
+j j j j j j i i
+j j j j j j j i
+",
+        "c46": "
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+i i i i i i i j
+i i i i i i j j
+i i i j j j j j
+i i j j j j j j
+",
+        "c47": "
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+i i i i i i i i
+j j i i i i i i
+j j j i i i i i
+j j j j j j i i
+j j j j j j j i
+",
+        "c48": "
+f f f f f f f f
+f f f f f f f f
+f f p p p f f f
+e p q q q q f f
+e q q q q q q f
+e e r r r r f f
+e e e e e e e f
+e e e e e e e e
+",
+        "c49": "
+h h h h h h h h
+h h h h h h h h
+h h h h h h h h
+h h p p h h h g
+h p q q q h g g
+h r r r r g g g
+h h g g g g g g
+g g g g g g g g
+",
+        "c50": "
+i i i i i i i i
+i i i p p i i i
+i i p q q p i i
+i p q q q q q i
+i q q q q q r j
+i i r r r r j j
+i i i j j j j j
+i i j j j j j j
+",
+        "c51": "
+i i i i i i i i
+i i i i i i i i
+i i i s s i i i
+i s s s s v i i
+j j s i v i i i
+j j j i i i i i
+j j j j j j i i
+j j j j j j j i
+",
+    },
+    grounds: {"turf": (fill: "fill", top: "top", under: "under", side: "fill", top_corner: "tc", under_corner: "uc")},
+    frames: {
+        "c00": [(part: "c00", at: (0, 0))],
+        "c01": [(part: "c01", at: (0, 0))],
+        "c02": [(part: "c02", at: (0, 0))],
+        "c03": [(part: "c03", at: (0, 0))],
+        "c04": [(part: "c04", at: (0, 0))],
+        "c05": [(part: "c05", at: (0, 0))],
+        "c06": [(part: "c06", at: (0, 0))],
+        "c07": [(part: "c07", at: (0, 0))],
+        "c08": [(part: "c08", at: (0, 0))],
+        "c09": [(part: "c09", at: (0, 0))],
+        "c10": [(part: "c10", at: (0, 0))],
+        "c11": [(part: "c11", at: (0, 0))],
+        "c12": [(part: "c12", at: (0, 0))],
+        "c13": [(part: "c13", at: (0, 0))],
+        "c14": [(part: "c14", at: (0, 0))],
+        "c15": [(part: "c15", at: (0, 0))],
+        "c16": [(part: "c16", at: (0, 0))],
+        "c17": [(part: "c17", at: (0, 0))],
+        "c18": [(part: "c18", at: (0, 0))],
+        "c19": [(part: "c19", at: (0, 0))],
+        "c20": [(part: "c20", at: (0, 0))],
+        "c21": [(part: "c21", at: (0, 0))],
+        "c22": [(part: "c22", at: (0, 0))],
+        "c23": [(part: "c23", at: (0, 0))],
+        "c24": [(part: "c24", at: (0, 0))],
+        "c25": [(part: "c25", at: (0, 0))],
+        "c26": [(part: "c26", at: (0, 0))],
+        "c27": [(part: "c27", at: (0, 0))],
+        "c28": [(part: "c28", at: (0, 0))],
+        "c29": [(part: "c29", at: (0, 0))],
+        "c30": [(part: "c30", at: (0, 0))],
+        "c31": [(part: "c31", at: (0, 0))],
+        "c32": [(part: "c32", at: (0, 0))],
+        "c33": [(part: "c33", at: (0, 0))],
+        "c34": [(part: "c34", at: (0, 0))],
+        "c35": [(part: "c35", at: (0, 0))],
+        "c36": [(part: "c36", at: (0, 0))],
+        "c37": [(part: "c37", at: (0, 0))],
+        "c38": [(part: "c38", at: (0, 0))],
+        "c39": [(part: "c39", at: (0, 0))],
+        "c40": [(part: "c40", at: (0, 0))],
+        "c41": [(part: "c41", at: (0, 0))],
+        "c42": [(part: "c42", at: (0, 0))],
+        "c43": [(part: "c43", at: (0, 0))],
+        "c44": [(part: "c44", at: (0, 0))],
+        "c45": [(part: "c45", at: (0, 0))],
+        "c46": [(part: "c46", at: (0, 0))],
+        "c47": [(part: "c47", at: (0, 0))],
+        "c48": [(part: "c48", at: (0, 0))],
+        "c49": [(part: "c49", at: (0, 0))],
+        "c50": [(part: "c50", at: (0, 0))],
+        "c51": [(part: "c51", at: (0, 0))],
+    },
+)

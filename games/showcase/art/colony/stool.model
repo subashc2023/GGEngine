@@ -1,6 +1,4 @@
--- A round oak stool.
-local kit = require("../kit")
-local seat = kit.wood(gg.cylinder({0, 0, 0.33}, {0, 0, 0.385}, 0.2, 0.2, 0.016), "#94683e", "x", "y", 0.1)
-local legs = gg.capsule({0.1, 0.1, 0.34}, {0.16, 0.16, 0.018}, 0.026, 0.02):around(4, "z")
-local rungs = gg.capsule({0.13, -0.13, 0.15}, {0.13, 0.13, 0.15}, 0.014):around(4, "z")
-return { seat, kit.iron(gg.torus({0, 0, 0.357}, 0.2, 0.012)), kit.beam(legs + rungs, "#6a4526") }
+-- A stool, 0.34 m to its seat: as high as a colonist's knees.
+local W = require("./wares")
+local leg = gg.cylinder({ 0.2, 0, 0 }, { 0.13, 0, 0.3 }, 0.055, 0.05, 0, { sides = 6 })
+return { W.ramp(leg:turned("z", 30):around(3), "bark"), W.ramp(gg.cylinder({ 0, 0, 0.26 }, { 0, 0, 0.36 }, 0.27, 0.27, 0.02, { sides = 12 }), "copper"), W.ramp(gg.cylinder({ 0, 0, 0.35 }, { 0, 0, 0.41 }, 0.22, 0.2, 0.02, { sides = 12 }), "red") }

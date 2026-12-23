@@ -1,0 +1,25 @@
+(
+    look: Some("flat"),
+    models: [
+        "house",
+        "well",
+        "stall",
+        "chest",
+        "oak",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (936, 560),
+    cell: (308, 276),
+    gutter: 2,
+    columns: 3,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 70.0,
+    y_scale: 1.0,
+    span: 4.4,
+    pivot: (0.0, -0.48550725),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+)

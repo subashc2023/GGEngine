@@ -1,0 +1,37 @@
+-- The farthest layer: a pale range behind a nearer one with snow on it. Everything here is almost the sky's color.
+local flat, strip = gg.flat, require("./strip")
+local FAR, NEAR, NEAR_DARK, SNOW, SNOW_DARK = "#b3dbea", "#97c6de", "#8bbcd7", "#f1fafc", "#d9edf4"
+local layer = strip.layer()
+
+-- A mountain `wide` and `tall`, its peak `off` from its middle, a ridge down from it. Its right face is darker,
+-- and its snow ends in teeth of uneven length.
+local function mountain(wide: number, tall: number, off: number, snow: number?)
+    return function(art)
+        local far, near = wide / 2, tall
+        local shape = flat.outline({
+            { -far, -72 }, { -far, 0 }, { -far * 0.62 + off * 0.3, near * 0.34 }, { -far * 0.4 + off * 0.5, near * 0.62 }, { -far * 0.16 + off, near * 0.86 },
+            { off, near, round = 5 }, { far * 0.2 + off * 0.9, near * 0.8 }, { far * 0.36 + off * 0.6, near * 0.52 }, { far * 0.7, near * 0.27 }, { far, 0 }, { far, -72 },
+        })
+        if not snow then
+            art:plain(shape, FAR)
+            return
+        end
+        local ridge = flat.outline({
+            { off, near + 9 }, { off + 7, near * 0.8 }, { off - 9, near * 0.6 }, { off + 14, near * 0.36 }, { off - 4, near * 0.16 }, { off + 3, -73 }, { far + 9, -73 }, { far, near },
+        })
+        local low, step = near - snow, wide / 14
+        local cap = flat.outline({
+            { -far, near + 20 }, { -far, low + 20 }, { off - step * 3, low + 8 }, { off - step * 1.9, low - 9 }, { off - step * 1.1, low + 15 }, { off - step * 0.2, low - 14 },
+            { off + step * 0.8, low + 11 }, { off + step * 1.6, low - 4 }, { off + step * 2.5, low + 20 }, { off + step * 3.3, low + 8 }, { far, low + 34 }, { far, near + 20 },
+        }):meet(shape)
+        art:plain(shape, NEAR):plain(ridge:meet(shape), NEAR_DARK):plain(cap, SNOW):plain(cap:meet(ridge), SNOW_DARK)
+    end
+end
+
+for _, at in { { -760, 470, 236, 20 }, { -450, 520, 268, -30 }, { -150, 440, 222, 25 }, { 175, 540, 272, -14 }, { 480, 480, 250, 30 }, { 760, 430, 214, -20 } } do
+    layer.put(at[1], 0, mountain(at[2], at[3], at[4]))
+end
+for _, at in { { -640, 480, 232, -18, 62 }, { 330, 440, 196, 24, 48 }, { -300, 420, 182, 22, 44 }, { 620, 520, 262, -26, 74 }, { 20, 500, 246, 10, 68 } } do
+    layer.put(at[1], 0, mountain(at[2], at[3], at[4], at[5]))
+end
+return layer.parts

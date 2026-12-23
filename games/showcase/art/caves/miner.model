@@ -1,37 +1,37 @@
--- A cave miner, seen from the side: an orange work jacket with a reflective stripe, a yellow hard hat
--- with a headlamp, and a pickaxe on the back. 1.6 m tall.
-local kit = require("../kit")
-local b = gg.biped{ like = "hero", height = 1.42, heads = 3.6, build = 1.2, run = 4 }
+-- A cave miner, 1.6 m and stout: a gold hard hat with a lamp, a chestnut beard, red overalls over a cream shirt, and
+-- a pick, which goes on the back but to dig.
+local P = gg.people
+local K = P.K
 
-local jacket = kit.cloth(b:cover({"neck", "trunk", "upper", "fore"}, 0.03), "#e0762a")
-local stripe = b:band("chest", 0.07, 0.05):paint("#f4f1c8"):surface{ rough = 0.3, metal = 0.2 }
-local trousers = kit.cloth(b:cover({"hips", "thigh", "shin"}, 0.016), "#3b4656")
-local boots = kit.leather(b:cover({"foot", "shin"}, 0.026):below(b.at["knee.l"][3] - 0.03), "#5a3a22")
-local belt = kit.leather(b:band("belt", 0.07, 0.05), "#4a3222")
-local gloves = kit.leather(b:cover({"hand"}, 0.022), "#7a4e2c")
+-- A hard hat worn high, with a lamp in a steel ring on its front, in head units.
+local function helmet(p)
+    local set = function(shape) return shape:scaled({ 1.07, 1, 1 }, { 0, 0, 0 }):turned("x", -8):moved({ 0, 0.03, 0.7 }) end
+    local bowl = gg.lathe({ 0, 0, 0 }, { { 0, 0.46 }, { 0.22, 0.43 }, { 0.41, 0.3 }, { 0.5, 0.08 }, { 0.5, 0 }, { 0, 0 } }, { rounded = 0.03, smooth = true })
+    local ridge = gg.box({ 0, 0, 0.36 }, { 0.15, 0.74, 0.24 }, 0.05)
+    local brim = gg.lathe({ 0, 0, 0 }, { { 0, 0.06 }, { 0.52, 0.06 }, { 0.62, 0.01 }, { 0.62, -0.05 }, { 0.48, -0.03 }, { 0, -0.03 } }, { rounded = 0.015 })
+    local peak = gg.ellipsoid({ 0, -0.5, 0.0 }, { 0.42, 0.26, 0.055 })
+    local ring = K.disc(12, { 0, -0.53, 0.2 }, 0.17, 0.2, "y")
+    local glass = K.disc(12, { 0, -0.64, 0.2 }, 0.12, 0.05, "y")
+    p:on_head(set(K.ramp(bowl + ridge, "gold", 0, 0.48))):on_head(set(K.ramp(brim:blend(peak, 0.05), "gold", -0.12, 0.09)))
+    p:on_head(set(K.ramp(ring, "steel"))):on_head(set(glass:paint("#fffbe0")))
+    p.pressed = 0.68
+    return p
+end
 
--- The hard hat: a yellow dome over the crown and a brim all round, with a headlamp on its front.
-local cx, cy, cz = b.at.crown[1], b.at.crown[2], b.at.crown[3]
-local R = b.radius.head + 0.03
-local dome = kit.cloth(gg.sphere({cx, cy, cz - 0.01}, R):above(b.at.brow[3] - 0.02), "#f5c518")
-local brim = kit.cloth(kit.ring({cx, cy, b.at.brow[3] + 0.005}, R + 0.03, 0.02, 0.025), "#f5c518")
-local lamp = gg.sphere({cx, cy - R - 0.005, cz + 0.02}, 0.04):paint("#ffe9a8")
-local hat = dome + brim + lamp
+-- A pick standing up z, its grip at the origin, its points along y, in body units.
+local function pick_of()
+    local handle = K.ramp(gg.cylinder({ 0, 0, -0.14 }, { 0, 0, 0.72 }, 0.045, 0.045, 0.012), "copper")
+    local iron = gg.slab({ 0, 0, 0 }, { { -0.42, 0.55 }, { -0.3, 0.69 }, { -0.12, 0.76 }, { 0.12, 0.76 }, { 0.3, 0.69 }, { 0.42, 0.55 }, { 0.27, 0.6 }, { 0.1, 0.64 }, { -0.1, 0.64 }, { -0.27, 0.6 } }, 0.11, { axis = "x", bevel = 0.025 })
+    local collar = K.block({ 0, 0, 0.7 }, { 0.14, 0.16, 0.17 }, 0.02)
+    return gg.apart({ handle, K.ramp(iron, "steel", 0.4, 0.8), K.ramp(collar, "stone") })
+end
 
--- The pickaxe: a grip up z, with a curved iron head across it.
-local handle = kit.beam(gg.capsule({0, 0, -0.06}, {0, 0, 0.62}, 0.026, 0.022), "#6b4a2c", "z")
-local head = kit.iron(gg.tube{
-    {0, -0.24, 0.6, 0.03}, {0, -0.12, 0.67, 0.036}, {0, 0, 0.7, 0.04}, {0, 0.12, 0.67, 0.036}, {0, 0.24, 0.6, 0.03},
-})
-local pick = handle + head
-
-return {
-    body = b,
-    parts = {
-        b.skin:paint("#e8b48c"):spot(b.mouth, "#a3523f", 0.004),
-        b.eyes:paint("#ffffff"),
-        b.pupils:paint("#2a1f17"),
-        jacket, stripe, belt, trousers, boots, gloves, hat,
-        b:on("back", pick:turned("z", 90):moved{0, 0.07, -0.3}:turned("y", -32):moved{0.06, 0, 0.06}),
-    },
-}
+local p = P.person{ height = 1.52, heads = 2.3, build = 1.2, belly = 0.4, skin = "fair", brow = "chestnut", mouth = false, hands = 1.7, run = 4 }
+p:hair("crop", "chestnut"):beard("full", "chestnut")
+p:trousers("red"):boots("cocoa", 0.24, "hide"):coat("cream", { hem = 0.34, sleeves = "short" }):hands("hide")
+p:apron("red", { hem = 0.3, ties = "hide" })
+helmet(p)
+local pick = pick_of()
+p:put("held.r", pick, { only = "dig" })
+p:put("back", pick:turned("z", 50):moved{ 0, 0.36, -0.3 }:turned("y", 20):moved{ -0.05, 0, 0.24 }, { without = "dig" })
+return p:model()

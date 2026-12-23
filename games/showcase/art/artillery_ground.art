@@ -1,0 +1,4 @@
+// The artillery scene's ground: turf that joins, and earth and stones a tile each.
+(
+    draw: [(file: "artillery/ground.px", sheet: "textures/artillery/ground")],
+)

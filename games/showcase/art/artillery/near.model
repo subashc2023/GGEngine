@@ -1,0 +1,38 @@
+-- Near hills, darker than the far ones, with bare trees and a broken tower on them.
+local flat, strip = gg.flat, require("../platforms/strip")
+local layer = strip.layer()
+
+local NEAR, RIM, THING = "#6d4570", "#8a5677", "#543863"
+local CROWN = 180
+local function hill(x: number, wide: number, tall: number, off: number)
+    local far = wide / 2
+    local under = tall - CROWN
+    for z = 0, under, 240 do
+        layer.put(x, z, function(art) art:plain(flat.rect(-far, 0, wide, math.min(241, under - z + 1)), NEAR) end)
+    end
+    layer.put(x, under, function(art)
+        local shape = flat.outline({
+            { -far, 0 }, { -far * 0.66 + off * 0.4, CROWN * 0.5, curve = true }, { -far * 0.3 + off, CROWN * 0.9, curve = true }, { off, CROWN, curve = true },
+            { far * 0.36 + off, CROWN * 0.86, curve = true }, { far * 0.7 + off * 0.4, CROWN * 0.46, curve = true }, { far, 0 },
+        })
+        art:plain(shape, RIM):plain(shape:meet(flat.moved(shape, 0, -4)), NEAR)
+    end)
+end
+local function tree(tall: number, lean: number)
+    return function(art)
+        art:plain(flat.bar(0, -8, lean, tall, 7) + flat.bar(lean * 0.5, tall * 0.5, lean - 22, tall * 0.82, 4)
+            + flat.bar(lean * 0.7, tall * 0.64, lean + 20, tall * 0.9, 4), THING)
+    end
+end
+local function ruin(art)
+    local wall = flat.rect(-24, -10, 48, 100) - flat.rect(-24, 76, 14, 20) - flat.rect(2, 66, 10, 30)
+    art:plain(wall, THING):plain(flat.arch(-7, 30, 14, 26, 7), "#8a5677")
+end
+layer.put(-560, 370, tree(62, 6))
+layer.put(-515, 374, tree(44, -5))
+layer.put(520, 330, ruin)
+layer.put(120, 228, tree(62, 4))
+for _, at in { { -780, 520, 330, 0 }, { -470, 540, 385, -15 }, { -80, 520, 275, 25 }, { 270, 560, 250, -15 }, { 580, 540, 345, 10 }, { 850, 420, 300, 0 } } do
+    hill(at[1], at[2], at[3], at[4])
+end
+return layer.parts

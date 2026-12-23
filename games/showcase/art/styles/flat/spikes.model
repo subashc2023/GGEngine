@@ -1,0 +1,9 @@
+-- Three metal spikes on a strip.
+local flat = gg.flat
+local art = flat.art()
+local base = flat.rect(-35, 0, 70, 8)
+for _, x in { -23, 0, 23 } do
+    local spike = flat.outline({ { x - 11.5, 6 }, { x, 36, round = 1 }, { x + 11.5, 6 } })
+    art:plain(spike, "metal_light"):plain(spike:meet(flat.rect(x, 0, 14, 40)), "metal_shade")
+end
+return art:raised(base, "#7f8d90")

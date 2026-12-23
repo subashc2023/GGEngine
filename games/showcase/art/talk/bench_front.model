@@ -1,2 +1,0 @@
--- The bench facing the viewer.
-return require("./bench")(0)

@@ -1,0 +1,8 @@
+-- Two metres of fence, from the origin to the right.
+local Q = gg.diorama
+local parts = {}
+for i = 0, 2 do
+    local x = i * 22
+    for _, p in Q.all(Q.stand(Q.beam(0, 0, 4, 18 + i % 2 * 2, i + 1, 2), x, 0, 0), Q.block(x, 0, 0, 4, 3, 18, Q.ramps.timber[2])) do parts[#parts + 1] = p end
+end
+return Q.all(parts, Q.stand(Q.beam(0, 12, 48, 3, 4, 1), 0, 1, 0), Q.stand(Q.beam(0, 5, 48, 3, 5, 1), 0, 1, 0))

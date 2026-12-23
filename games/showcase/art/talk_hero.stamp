@@ -1,14 +1,18 @@
 {
   "inputs": {
-    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
-    "art/talk/hero.model": "caad3a1d626a6fe30eb1c4c4b45199c6e6386a67444b1d684981ae25329b7afb",
-    "art/talk_hero.art": "368a1bde8619cb26291ccaceca3c690296065832c641a5e92c9317c49922d378",
-    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98"
+    "art/talk/cast.luau": "cfc70d38c4a4fe035b898843aa8ab1899e5bfaf79b07468409c89639196b71aa",
+    "art/talk/hero.model": "4a7f9a09b63f3dcf696c5d4dafb69161f6191e3983edc02f0553b9d67316376d",
+    "art/talk_hero.art": "7431913f8bcaf5a6a7bfeecc5b9e213f9679113374b0730da70e26445523cb38",
+    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
+    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
   },
   "outputs": {
-    "textures/talk_hero_baked.normal.png": "1e7f4b97d20dae789c7c73495dc5aebe83427a5a716f0d2eec61f8d0b964a82f",
-    "textures/talk_hero_baked.png": "fb501488b99e72f4027a86be19beddd76b359fbe9fc260797dc4358674be72ab",
-    "textures/talk_hero_baked.sheet": "1cd7d816fc64a91e3cef72d03571a0ebc19b061f150ca9a6bdee3afa6706d83a",
-    "textures/talk_hero_baked.surface.png": "6b995a2f0cdb8935f99045a9fae2641d1706732620f00f85c38b4e918f9d0160"
+    "textures/talk_hero_baked.normal.png": "7a2deb534e902e6d98b1c03a92f2448b1e58e3d2ed1b88232ec63a7caf5168b9",
+    "textures/talk_hero_baked.png": "852c1d87992aa17b8b62e48511815ad130de71cb40a14cbde2ef835b968924af",
+    "textures/talk_hero_baked.sheet": "2488dab6771cffa20911a08bdaf52d6c69a8e97dcd14b41c3cc7483ec9a96907",
+    "textures/talk_hero_baked.surface.png": "235406632db806d8ec37ff479213a06fff901fb185c65fa2f4d8a50601ae959f"
   }
 }

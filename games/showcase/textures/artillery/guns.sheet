@@ -1,0 +1,26 @@
+(
+    look: Some("flat"),
+    models: [
+        "guns_barrel",
+        "guns_carriage",
+        "guns_head",
+        "guns_shaft",
+        "guns_bedrock",
+        "guns_05",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (852, 568),
+    cell: (280, 280),
+    gutter: 2,
+    columns: 3,
+    directions: 1,
+    tile: Some(4.0),
+    pixels_per_metre: 70.0,
+    y_scale: 1.0,
+    span: 4.0,
+    pivot: (0.0, 0.0),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+)

@@ -1,0 +1,69 @@
+// The paths scene's slimes, 18 by 18: the horde's drop of jelly in five colors, one clip each.
+(
+    pixels_per_metre: 16,
+    size: (18, 18),
+    uses: ["gg:tiny"],
+    accents: "klsW",
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        "slime": "
+            . . J J J J J J . .
+            . J J W W J J J J .
+            J J J J J J J J J J
+            J J J J k J J k J J
+            J J J J k J J k J J
+            J J J J J J J J J J
+            j j J J J J J J j j
+            . j j j j j j j j .
+        ",
+        "low": "
+            . . J J J J J J J J . .
+            . J J W W J J J J J J .
+            J J J J J k J J k J J J
+            J J J J J k J J k J J J
+            j J J J J J J J J J J j
+            j j j j j j j j j j j j
+        ",
+        "tall": "
+            . . J J J J . .
+            . J W W J J J .
+            . J J J J J J .
+            J J J J J J J J
+            J J J k J J k J
+            J J J k J J k J
+            J J J J J J J J
+            J J J J J J J J
+            j j J J J J j j
+            . j j j j j j .
+        ",
+    },
+    frames: {
+        "green_0": [(part: "slime", at: (4, 9), swap: {'j': 'G', 'J': 'g'})],
+        "green_1": [(part: "low", at: (3, 11), swap: {'j': 'G', 'J': 'g'})],
+        "green_2": [(part: "tall", at: (5, 6), swap: {'j': 'G', 'J': 'g'})],
+        "green_3": [(part: "slime", at: (4, 7), swap: {'j': 'G', 'J': 'g'})],
+        "blue_0": [(part: "slime", at: (4, 9), swap: {'j': 'u', 'J': 'U'})],
+        "blue_1": [(part: "low", at: (3, 11), swap: {'j': 'u', 'J': 'U'})],
+        "blue_2": [(part: "tall", at: (5, 6), swap: {'j': 'u', 'J': 'U'})],
+        "blue_3": [(part: "slime", at: (4, 7), swap: {'j': 'u', 'J': 'U'})],
+        "violet_0": [(part: "slime", at: (4, 9), swap: {'j': 'v', 'J': 'V'})],
+        "violet_1": [(part: "low", at: (3, 11), swap: {'j': 'v', 'J': 'V'})],
+        "violet_2": [(part: "tall", at: (5, 6), swap: {'j': 'v', 'J': 'V'})],
+        "violet_3": [(part: "slime", at: (4, 7), swap: {'j': 'v', 'J': 'V'})],
+        "red_0": [(part: "slime", at: (4, 9), swap: {'j': 'r', 'J': 'p'})],
+        "red_1": [(part: "low", at: (3, 11), swap: {'j': 'r', 'J': 'p'})],
+        "red_2": [(part: "tall", at: (5, 6), swap: {'j': 'r', 'J': 'p'})],
+        "red_3": [(part: "slime", at: (4, 7), swap: {'j': 'r', 'J': 'p'})],
+        "teal_0": [(part: "slime", at: (4, 9), swap: {'j': 'j', 'J': 'J'})],
+        "teal_1": [(part: "low", at: (3, 11), swap: {'j': 'j', 'J': 'J'})],
+        "teal_2": [(part: "tall", at: (5, 6), swap: {'j': 'j', 'J': 'J'})],
+        "teal_3": [(part: "slime", at: (4, 7), swap: {'j': 'j', 'J': 'J'})],
+    },
+    clips: {
+        "green": (rate: 7, frames: ["green_0", "green_1", "green_0", "green_2", "green_3"]),
+        "blue": (rate: 7, frames: ["blue_0", "blue_1", "blue_0", "blue_2", "blue_3"]),
+        "violet": (rate: 7, frames: ["violet_0", "violet_1", "violet_0", "violet_2", "violet_3"]),
+        "red": (rate: 7, frames: ["red_0", "red_1", "red_0", "red_2", "red_3"]),
+        "teal": (rate: 7, frames: ["teal_0", "teal_1", "teal_0", "teal_2", "teal_3"]),
+    },
+)

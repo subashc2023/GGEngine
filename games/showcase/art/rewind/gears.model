@@ -1,0 +1,17 @@
+-- The cannon's gears, a tile a color: red, blue, gold and green.
+local flat = gg.flat
+local out = {}
+for n, color in { "#e8582f", "#1ea7e1", "#ffc21a", "#62c23f" } do
+    local art = flat.art()
+    local all = flat.disc(0, 35, 26)
+    for tooth = 0, 7 do
+        local a = tooth / 8 * math.pi * 2
+        all = all + flat.bar(0, 35, math.cos(a) * 34, 35 + math.sin(a) * 34, 14, true)
+    end
+    art:raised(all, color)
+    art:sunk(flat.disc(0, 35, 18), gg.mix(color, "#ffffff", 0.18))
+    art:plain(flat.bar(-17, 35, 17, 35, 7) + flat.bar(0, 18, 0, 52, 7), color)
+    art:plain(flat.disc(0, 35, 8), color):plain(flat.disc(0, 35, 4), "#333333")
+    out[n] = { name = `gear{n}`, parts = art.parts }
+end
+return gg.several(out)

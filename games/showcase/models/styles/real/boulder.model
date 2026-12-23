@@ -1,0 +1,9 @@
+-- A weathered grey boulder, 1.1 m across, as `models/world/` makes its rock: broken beds tipped on edge, cracked, with
+-- pieces of it lying beside it.
+local stone, strata = require("./stone"), require("../../world/strata")
+local function bed(seed, wide, deep, tall) return gg.slab({ 0, 0, 0 }, strata.outline(wide, deep, 7, 0.22, seed), tall, { axis = "z" }) end
+local rock = gg.join({
+    bed(4, 0.58, 0.45, 0.26):moved{ 0, 0, -0.2 }, bed(9, 0.5, 0.42, 0.19):moved{ 0.05, 0.03, 0.02 }, bed(6, 0.43, 0.33, 0.21):moved{ -0.05, 0, 0.21 },
+}):turned("y", 24):turned("x", -11) + strata.block(5):scaled(0.36):turned("x", 30):moved{ 0.62, -0.3, -0.18 } + strata.block(2):scaled(0.22):moved{ -0.42, -0.52, -0.22 }
+local cracks = gg.cells(0.24, 0.012, 3)
+return { parts = { stone.weathered(rock:moved{ 0, 0, 0.27 }:paint(stone.colors.grey):varied(cracks, 0.2):lined(cracks, "#4b463b"), 71, 0.045) }, step = 0.0125 }

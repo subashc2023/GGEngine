@@ -1,0 +1,24 @@
+(
+    look: Some("flat"),
+    models: [
+        "toys_star",
+        "toys_compass",
+        "toys_needle",
+        "toys_ghost",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (568, 142),
+    cell: (138, 138),
+    gutter: 2,
+    columns: 4,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 70.0,
+    y_scale: 1.0,
+    span: 1.9714285,
+    pivot: (0.0, 0.0),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+)

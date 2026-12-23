@@ -1,0 +1,6 @@
+-- A display case: a wooden frame round slate felt. The scenes cut it in nine, so its corners stay round
+-- at any size.
+local flat = gg.flat
+local art = flat.art()
+art:raised(flat.rect(-48, 0, 96, 96, 14), "wood")
+return art:sunk(flat.rect(-39, 9, 78, 78, 8), "#465f6d")

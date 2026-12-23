@@ -1,0 +1,3 @@
+-- A piece of the maze, as `pieces.luau` makes it.
+local M = require("./pieces")
+return M.wall(16, 0.3, 1, "stone")

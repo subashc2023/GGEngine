@@ -19,8 +19,9 @@ local Pile = gg.declare("Pile", {
 -- Where the look and the count stand on the pile's tile, and the look's size.
 local LOOK = vector.create(0, 0, 0.1)
 local LOOK_SCALE = vector.create(0.85, 0.85, 1)
-local LABEL = vector.create(0.3, -0.3, 0.2)
-local LABEL_COLOR = vector.create(1, 0.97, 0.85, 1)
+local LABEL = vector.create(0.34, -0.36, 0.2)
+-- The count's letters.
+local COUNT = "prefabs/count.prefab"
 -- Sentinel in `Pile.shown` while a roof hides the pile's label.
 local HIDDEN = -2
 
@@ -76,9 +77,8 @@ function Pile.tick(entity)
     end
     if not gg.alive(entity[Pile.label]) then
         entity[Pile.label] = gg.spawn({
-            Text = { text = "", size = 0.44, color = LABEL_COLOR },
             Transform = { translation = LABEL },
-        }, { parent = entity })
+        }, { prefab = COUNT, parent = entity })
         entity[Pile.shown] = -1
     end
     local shown = if Construction.room_hidden(at) then HIDDEN else count

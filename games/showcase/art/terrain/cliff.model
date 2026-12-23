@@ -1,13 +1,13 @@
--- A metre's cliff of rough stone, dirt over its edge. Its top is at a metre exactly, where the ground
--- on it is drawn.
+-- A metre's cliff of fat blocks, dark at its foot. It stands out past the ground on it, so that a cliff shows as a
+-- rim of rock from every side, the far ones too. Its top is at a metre exactly, where that ground is drawn.
 local kit = require("./kit")
 
 local shape = kit.edge(1)
-shape.soft = 0.06
+shape.soft = 0.04
 return gg.cliff(shape, function(ground)
-    local rock = kit.stones(ground:grown(-0.03), 0.3, "#7f7c75", "#45423d"):bumpy(0.02, 5)
-        :fade(0.35, 0, "#55514a")
-    local dirt = ground:meet(gg.top(0.12, 0.7)):paint("#6b5139"):patched("#745940", 0.45, 3, 0.9)
-        :patched("#5f4731", 0.3, 6, 0.8, { seed = 3 }):mottled(0.1, 20, { seed = 5 }):surface{ rough = 0.95 }
-    return { rock, dirt }
+    local blocks = gg.cells(0.5, 0.06, 4)
+    local face = ground:grown(0.11):below(0.985) + ground:grown(0.17):below(0.42)
+    local rock = face:paint("#a9b0cc"):varied(blocks, 0.08):fade(0.8, 0, "#6d7493"):lined(blocks, "#5b6180")
+        :facing({ 0, 0, 1 }, kit.seen("rock_light"), 0.7, 0.95):surface{ rough = 0.9 }:carved(blocks, 0.03)
+    return { rock, ground:meet(gg.top(0.05, 0.1)):paint(kit.seen("dirt")):surface{ rough = 0.9 } }
 end)

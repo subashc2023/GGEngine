@@ -1,0 +1,10 @@
+-- A bush in flower, a metre across.
+local Q = gg.diorama
+local parts, r = {}, Q.chance(3)
+Q.leaves(parts, -4, 0, 8, 12, 8, 9, 110, 2, "leaf")
+Q.leaves(parts, 7, -2, 6, 9, 7, 7, 80, 5, "leaf")
+for _ = 1, 9 do
+    local x, z = r(24) - 13, 4 + r(11)
+    parts[#parts + 1] = Q.block(x, -9.5, z, 2, 2, 2, if r() < 0.5 then "#f2a0b4" else "#ffd98a")
+end
+return parts

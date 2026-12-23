@@ -1,0 +1,2 @@
+-- A look of dirt for a wide map, whose tiles pick among three.
+return require("./soil")({ { "dirt_dark", -0.2, 0.14, 0.14, 0.1 }, { "dirt_light", -0.06, 0.2, 0.08, 0.06 } })

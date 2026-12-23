@@ -1,0 +1,98 @@
+// An explosion: one puff, small and large, hot at first, then cooling, then smoke that drifts apart.
+(
+    pixels_per_metre: 16,
+    size: (40, 40),
+    pivot: (20, 20),
+    uses: ["night.px"],
+    ramps: ["raAW", "nisl"],
+    accents: "AaWl",
+    outline: (key: 'K', wide: 2),
+    parts: {
+        // As smoke. A swap heats it.
+        "large": "
+            . . . . l l l l . . . .
+            . . l l l l l l l l . .
+            . l l l l l l l l l l .
+            . l l l l l l l l l l .
+            l l l l l l l l l l l l
+            l l l s l l l l s l l l
+            l s s s s l l s s s s l
+            s s s s s s s s s s s s
+            s s s s s s s s s s s s
+            . i s s s s s s s s i .
+            . i i i s s s s i i i .
+            . . . i i i i i i . . .
+        ",
+        "middle": "
+            . . l l l l . .
+            . l l l l l l .
+            l l l l l l l l
+            l l s l l l l l
+            s s s s l s s s
+            s s s s s s s s
+            . i s s s s i .
+            . . i i i i . .
+        ",
+        "small": "
+            . l l l .
+            l l l l l
+            l s l l s
+            s s s s s
+            . i i i .
+        ",
+        "bit": "l l\ni i",
+    },
+    frames: {
+        "0": [(part: "large", at: (14, 14), swap: {'l': 'W', 's': 'W', 'i': 'A'})],
+        "1": [
+            (part: "middle", at: (7, 12), swap: {'l': 'A', 's': 'A', 'i': 'a'}),
+            (part: "middle", at: (24, 9), swap: {'l': 'A', 's': 'A', 'i': 'a'}),
+            (part: "large", at: (19, 17), swap: {'l': 'A', 's': 'A', 'i': 'a'}),
+            (part: "middle", at: (11, 23), swap: {'l': 'A', 's': 'A', 'i': 'a'}),
+            (part: "large", at: (12, 10), swap: {'l': 'W', 's': 'W', 'i': 'A'}),
+            (part: "middle", at: (21, 12), swap: {'l': 'W', 's': 'W', 'i': 'A'}),
+            (part: "large", at: (13, 16), swap: {'l': 'W', 's': 'A', 'i': 'a'}),
+        ],
+        "2": [
+            (part: "middle", at: (15, 2), swap: {'l': 'A', 's': 'a', 'i': 'r'}),
+            (part: "large", at: (22, 4), swap: {'l': 'A', 's': 'a', 'i': 'r'}),
+            (part: "large", at: (4, 7), swap: {'l': 'A', 's': 'a', 'i': 'r'}),
+            (part: "middle", at: (2, 18), swap: {'l': 'A', 's': 'a', 'i': 'r'}),
+            (part: "large", at: (26, 15), swap: {'l': 'A', 's': 'a', 'i': 'r'}),
+            (part: "small", at: (32, 11), swap: {'l': 'A', 's': 'a', 'i': 'r'}),
+            (part: "large", at: (7, 23), swap: {'l': 'A', 's': 'a', 'i': 'r'}),
+            (part: "large", at: (20, 24), swap: {'l': 'A', 's': 'a', 'i': 'r'}),
+            (part: "middle", at: (15, 28), swap: {'l': 'A', 's': 'a', 'i': 'r'}),
+            (part: "large", at: (13, 18), swap: {'l': 'A', 's': 'A', 'i': 'a'}),
+            (part: "large", at: (9, 13), swap: {'l': 'A', 's': 'A', 'i': 'a'}),
+            (part: "large", at: (19, 15), swap: {'l': 'A', 's': 'A', 'i': 'a'}),
+            (part: "large", at: (15, 10), swap: {'l': 'W', 's': 'W', 'i': 'A'}),
+            (part: "middle", at: (12, 18), swap: {'l': 'W', 's': 'W', 'i': 'A'}),
+            (part: "middle", at: (20, 19), swap: {'l': 'W', 's': 'A', 'i': 'a'}),
+        ],
+        "3": [
+            (fill: 'K', at: (14, 12), size: (12, 14)), (part: "middle", at: (22, 4)), (part: "large", at: (24, 14), swap: {'l': 's', 's': 'i', 'i': 'n'}),
+            (part: "large", at: (9, 4), swap: {'l': 'A', 's': 'a', 'i': 'r'}),
+            (part: "large", at: (3, 15), swap: {'l': 's', 's': 'i', 'i': 'n'}),
+            (part: "large", at: (17, 24), swap: {'l': 'A', 's': 'a', 'i': 'r'}),
+            (part: "middle", at: (8, 26), swap: {'l': 'a', 's': 'r', 'i': 'd'}),
+            (part: "small", at: (18, 17), swap: {'l': 'A', 's': 'a', 'i': 'r'}),
+        ],
+        "4": [
+            (part: "middle", at: (9, 3), swap: {'l': 'a', 's': 'r', 'i': 'd'}),
+            (part: "small", at: (26, 4)),
+            (part: "middle", at: (28, 15), swap: {'l': 's', 's': 'i', 'i': 'n'}),
+            (part: "middle", at: (3, 17), swap: {'l': 's', 's': 'i', 'i': 'n'}),
+            (part: "middle", at: (20, 28), swap: {'l': 's', 's': 'i', 'i': 'n'}),
+            (part: "small", at: (8, 30), swap: {'l': 'a', 's': 'r', 'i': 'd'}),
+        ],
+        "5": [
+            (part: "small", at: (9, 3), swap: {'l': 's', 's': 'i', 'i': 'n'}),
+            (part: "bit", at: (29, 3), swap: {'l': 's'}),
+            (part: "small", at: (31, 16), swap: {'l': 's', 's': 'i', 'i': 'n'}),
+            (part: "small", at: (3, 19), swap: {'l': 's', 's': 'i', 'i': 'n'}),
+            (part: "bit", at: (24, 33), swap: {'l': 's'}), (part: "bit", at: (8, 34), swap: {'l': 's'}),
+        ],
+    },
+    clips: {"burst": (rate: 16, loops: false, frames: ["0", "1", "2", "3", "4", "5"])},
+)

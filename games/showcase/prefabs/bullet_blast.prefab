@@ -1,0 +1,48 @@
+(
+    entities: {
+        "5b1e7a90c3d2f411": (
+            Fleeting: (
+                ticks: 24.0,
+            ),
+            Name: ("Bullet blast"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "5b1e7a90c3d2f41a": (
+            Flipbook: (
+                columns: 3,
+                rows: 2,
+                first: 0,
+                frames: 6,
+                rate: 16.0,
+                playback: Once,
+                delay: 0.0,
+                time: 0.0,
+            ),
+            Name: ("Bullet blast look"),
+            Parent: ("5b1e7a90c3d2f411"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("867b17e9680540ef"),
+                rect: [
+                    (0.0, 0.0),
+                    (0.33333334, 0.5),
+                ],
+                sampler: NearestClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.625, 2.625, 1.0),
+            ),
+        ),
+    },
+)

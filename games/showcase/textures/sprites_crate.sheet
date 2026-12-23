@@ -1,0 +1,21 @@
+(
+    look: Some("flat"),
+    models: [
+        "crate",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (72, 72),
+    cell: (70, 70),
+    gutter: 1,
+    columns: 1,
+    directions: 1,
+    tile: Some(1.0),
+    pixels_per_metre: 70.0,
+    y_scale: 1.0,
+    span: 1.0,
+    pivot: (0.0, 0.0),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+)

@@ -93,7 +93,7 @@
         ),
         "34e16271e8ac6e3d": (
             Text: (
-                text: "RED BODY",
+                text: "Red body",
             ),
         ),
         "35cc61294f61bdef": (
@@ -238,7 +238,7 @@
         ),
         "add113cf296427e9": (
             Text: (
-                text: "GREEN FLAME",
+                text: "Green flame",
             ),
         ),
         "b5e0947c2d1a6f38": (
@@ -281,9 +281,9 @@
             Name: ("Label: A sun carrying planets, carrying a moon"),
             Text: (
                 text: "A sun carrying planets, carrying a moon",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.28,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (0.8632, 0.8228, 0.7084, 1.0),
                 align: [
                     Center,
                     Center,
@@ -367,7 +367,7 @@
         ),
         "e47cf31776d136e4": (
             Text: (
-                text: "BIG FLAME, OWN HALO",
+                text: "Big flame, own halo",
             ),
         ),
         "e9c41b7a5f3d2068": (
@@ -390,9 +390,9 @@
             Name: ("Label: A chain of joints"),
             Text: (
                 text: "A chain of joints",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.28,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (0.8632, 0.8228, 0.7084, 1.0),
                 align: [
                     Center,
                     Center,

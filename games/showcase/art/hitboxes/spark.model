@@ -1,0 +1,38 @@
+-- A blow that lands: a star that bursts in one cell, holds, and flies apart in splinters.
+local star = function(count, long, short, seed, y)
+    local points = {}
+    for i = 0, count * 2 - 1 do
+        local turn = math.pi * i / count
+        local r = if i % 2 == 0 then long * (0.78 + 0.32 * math.abs(math.sin(i * seed))) else short
+        table.insert(points, { r * math.sin(turn), r * math.cos(turn) })
+    end
+    return gg.slab({ 0, y, 0 }, points, 0.02)
+end
+local lit = function(shape, color) return shape:paint(color):surface{ glow = 1, glow_color = color } end
+local parts = {
+    lit(star(9, 0.5, 0.2, 2.1, 0.06), "#ff6a2c"):bone("star"),
+    lit(star(9, 0.36, 0.14, 3.7, 0.03), "#ffc93c"):bone("star"),
+    lit(star(7, 0.22, 0.09, 1.3, 0.0), "#fffbe6"):bone("core"),
+}
+local bones = { star = { { 0, 0, 0 }, { 0, 0, 0.3 } }, core = { { 0, 0, 0 }, { 0, 0, 0.2 } } }
+local small = { scale = 0.02 }
+local poses = {
+    { 0, star = { scale = 0.62 }, core = { scale = 1.25 } },
+    { 0.2, star = { scale = 1.12 }, core = { scale = 1.05 } },
+    { 0.4, star = { scale = 1, turn = { 0, 8, 0 } }, core = { scale = 0.7 } },
+    { 0.6, star = { scale = 0.6, turn = { 0, 16, 0 } }, core = small },
+    { 0.8, star = small, core = small },
+    { 1, star = small, core = small },
+}
+for i = 0, 8 do
+    local turn = 2 * math.pi * (i + 0.5) / 9
+    local x, z = math.sin(turn), math.cos(turn)
+    local name = `s{i}`
+    bones[name] = { { x * 0.2, 0, z * 0.2 }, { x * 0.35, 0, z * 0.35 } }
+    local long = 0.1 + 0.05 * math.sin(i * 4.1)
+    table.insert(parts, lit(gg.capsule({ x * 0.2, -0.04, z * 0.2 }, { x * (0.2 + long), -0.04, z * (0.2 + long) }, 0.02, 0.012), if i % 2 == 0 then "#ffe9a0" else "#ff9a3c"):bone(name))
+    for k, far in { 0, 0.12, 0.28, 0.4, 0.47, 0.52 } do
+        poses[k][name] = { move = { x * far, 0, z * far - 0.02 * (k - 1) ^ 2 * 0.3 }, scale = if k == 1 then 0.1 elseif k < 4 then 1.2 elseif k == 4 then 0.95 elseif k == 5 then 0.65 else 0.3 }
+    end
+end
+return { parts = parts, bones = bones, clips = { burst = { seconds = 0.25, loops = false, eases = false, poses = poses } } }

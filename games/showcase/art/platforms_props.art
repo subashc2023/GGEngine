@@ -1,0 +1,11 @@
+// The platforms scene's signs, its lift, sweeper and turner, a cell each.
+(
+    bake: Some((
+        models: ["platforms/props.model"],
+        sheet: "textures/platforms/props",
+        look: "flat",
+        gutter: 1,
+        columns: 3,
+        shadow: false,
+    )),
+)

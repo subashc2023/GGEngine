@@ -1,0 +1,40 @@
+-- What a sea left behind: the ribs and backbone of something vast, half under the sand. 9 m long, along x.
+local strata = require("./strata")
+local roll = strata.chance(8)
+local ribs, spine, cord = {}, {}, {}
+for at = 0, 8 do
+    local x, size = at * 0.86 - 3.7, 1.15 + 1.25 * math.sin((at + 1.6) / 10.5 * math.pi)
+    local back, lean = 0.22 * size, roll(-0.12, 0.12)
+    for _, side in { -1, 1 } do
+        -- Some are broken off, and one is gone.
+        local whole = if (at == 2 and side == 1) or (at == 6 and side == -1) then 0.52 else 1
+        if not (at == 7 and side == 1) then
+            local points = {}
+            for step = 0, 6 do
+                local t = step / 6 * whole
+                local turn = math.rad(-8 + 128 * t)
+                table.insert(points, { x + back * t + lean * t, side * math.sin(turn + 0.12) * size * 0.8, size * (1.0 - t * t * 1.18) - 0.02, 0.075 * size ^ 0.5 * (1.05 - 0.6 * t) })
+            end
+            table.insert(ribs, gg.tube(points))
+        end
+    end
+end
+for at = 0, 13 do
+    local x = at * 0.62 - 4
+    local size = 1.15 + 1.25 * math.sin((at * 0.72 + 1.6) / 10.5 * math.pi)
+    local up = size * 1.0
+    local disc = gg.cylinder({ x - 0.25, 0, up }, { x + 0.25, 0, up }, 0.17, 0.17, 0.04):blend(gg.capsule({ x, 0, up + 0.1 }, { x + 0.14, 0, up + 0.42 }, 0.05, 0.03), 0.06)
+        :blend(gg.capsule({ x, -0.32, up }, { x, 0.32, up }, 0.045), 0.05)
+    table.insert(spine, disc)
+    table.insert(cord, { x, 0, up, 0.1 })
+end
+local bone = (gg.join(ribs) + gg.join(spine) + gg.tube(cord)):turned("x", 13):moved{ 0, 0, -0.42 }
+local drift = gg.ellipsoid({ 0.3, 0.55, -0.12 }, { 4.6, 1.5, 0.42 }):bumpy(0.12, 0.9, { seed = 3, octaves = 3 }):paint("#a8835f"):mottled(0.16, 5, { octaves = 3 }):surface{ rough = 0.93 }
+return {
+    parts = {
+        bone:bumpy(0.016, 7, { seed = 2, octaves = 3 }):paint("#cdbda0"):patched("#a08a6c", 0.4, 2.2, 0.7, { seed = 4, octaves = 3 }):patched("#6f5a46", 0.2, 5, 0.6, { seed = 6, octaves = 3 })
+            :mottled(0.2, 16, { octaves = 3 }):fade(0.5, 0, "#a58662"):above(-0.06):surface{ rough = 0.75 },
+        drift:above(-0.06):step(0.06),
+    },
+    step = 0.021,
+}

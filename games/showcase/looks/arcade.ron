@@ -1,0 +1,36 @@
+// The fighters' look: an arcade cabinet's painted sprites, seen level. A warm low sun before the fighter,
+// violet in the shade, and a dark line round each fighter that keeps it off the stage. No lights in the
+// scene shade it, so it bakes colors alone.
+(
+    pitch: 0.0,
+    yaw: 0.0,
+    square: false,
+    pixels_per_metre: 176.0,
+    directions: 1,
+    // Side on, with the face and the chest to the player.
+    front: -34.0,
+    light: (0.42, 0.66, 0.6229),
+    lit: false,
+    studio: Some((
+        amount: 0.95,
+        key: (color: "#ffe9c4", strength: 0.95),
+        rim: Some((color: "#ffb27a", strength: 0.8)),
+        above: (color: "#c9cdf5", strength: 0.45),
+        below: (color: "#7a5a9c", strength: 0.42),
+    )),
+    ink: Some((color: "#1b1022", width: 2.0, creases: 0.35)),
+    palette: {
+        "jade": "#1fa08c",
+        "jade_dark": "#0d5f63",
+        "cream": "#f3e6c8",
+        "gold": "#f0b43c",
+        "coral": "#ee4f4a",
+        "raven": "#2b2540",
+        "fair": "#f0b48c",
+        "tan": "#c97f55",
+        "vermilion": "#c8362c",
+        "wine": "#7a1f33",
+        "rope": "#ead9ae",
+        "night": "#1b1022",
+    },
+)

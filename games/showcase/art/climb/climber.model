@@ -1,30 +1,29 @@
--- A jolly mountain climber, seen from the side: a thick red parka with its hood up and a cream fur rim,
--- a tan rope coil across the chest, and cream mittens. 1 m tall.
-local kit = require("../kit")
-local b = gg.biped{ like = "chibi", height = 0.93, build = 1.2, run = 3.4 }
+-- A mountain climber, 1.3 m with the bobble: a red wool hat, a red scarf that streams behind, a cream coat and a green pack.
+local P = gg.people
+local K = P.K
+local p = P.person{ height = 1.17, heads = 2.15, build = 1.02, skin = "rosy", brow = "chestnut", eyes = 1.12, bounce = 1.5, run = 3.6 }
+p:hair("crop", "chestnut"):hat("wool", "red", "white")
+p:trousers("navy"):boots("hide", 0.22, "white"):coat("cream", { hem = 0.33, flare = 1.15, trim = "rust", cuffs = "white" }):hands("red")
+p:belt("belt", "brass", 0.5)
+p:pack("leaf", "mustard")
 
-local parka = kit.cloth(b:cover({"neck", "trunk", "upper", "fore", "hips"}, 0.05) + b:skirt(0.22, 1.1), "#d1402c")
-local trousers = kit.cloth(b:cover({"thigh", "shin"}, 0.016), "#2e3a5c")
-local boots = kit.leather(b:cover({"foot", "shin"}, 0.026):below(b.at["knee.l"][3] - 0.02), "#5a3a22")
-local mittens = kit.cloth(b:cover({"hand"}, 0.035), "#efe2c4")
-
--- The hood: over the head and neck, open at the face, with a fur rim round the opening.
-local fx, fy, fz = b.at.face[1], b.at.face[2], b.at.face[3]
-local wide = b.radius.head * 0.76
-local opening = gg.cylinder({fx, fy - 0.3, fz + 0.01}, {fx, fy + 0.06, fz + 0.01}, wide)
-local hood = kit.cloth(b:cover({"head", "neck"}, 0.07) - opening, "#d1402c")
-local fur = kit.cloth(gg.torus({fx, fy + 0.005, fz + 0.01}, wide + 0.01, 0.036, "y"):bumpy(0.014, 24), "#f3e6c8"):bone("head")
-
--- The rope: a coil from the left shoulder across the chest to the right hip, tilted.
-local coil = gg.torus(b.at.belt, b.radius.belt + 0.075, 0.03):turned("y", -42, b.at.belt):moved{0, 0, 0.05}
-local rope = kit.cloth(coil + coil:moved{0.02, 0, 0.05}, "#d8b078"):carved(gg.bands(0.045, 0.012, "x"), 0.005):bone("chest")
-
-return {
-    body = b,
-    parts = {
-        b.skin:paint("#f0c39c"):spot(b.mouth, "#a3523f", 0.004),
-        b.eyes:paint("#ffffff"),
-        b.pupils:paint("#2a1f17"),
-        parka, trousers, boots, mittens, hood, fur, rope,
-    },
-}
+-- The scarf: a roll at the neck and two ends that fly behind on bones of their own.
+p:on_body(K.ramp(gg.torus({ 0, -0.01, 0.955 }, 0.24, 0.075):scaled({ 1, 0.98, 1 }, { 0, -0.01, 0.955 }), "red", 0.86, 1.03), "chest")
+local high = p.high
+for i, tail in {
+    { { -0.2, 0.16, 0.98 }, { -0.22, 0.5, 1.06 }, { -0.22, 0.84, 0.98 }, { -0.22, 1.16, 1.04 } },
+    { { -0.12, 0.18, 0.93 }, { -0.12, 0.46, 0.9 }, { -0.1, 0.72, 0.78 }, { -0.1, 0.94, 0.76 } },
+} do
+    local bones, cloth = {}, nil
+    for n = 1, 3 do
+        local a, b = tail[n], tail[n + 1]
+        bones[n] = `scarf{i}{n}`
+        p.b.bones[bones[n]] = { { a[1] * high, a[2] * high, a[3] * high }, { b[1] * high, b[2] * high, b[3] * high }, if n == 1 then "chest" else bones[n - 1], loose = 0.3 + 0.15 * n }
+        local up, on = math.deg(math.atan2(b[3] - a[3], b[2] - a[2])), math.sqrt((b[2] - a[2]) ^ 2 + (b[3] - a[3]) ^ 2)
+        local wide = 0.17 + 0.02 * n
+        local piece = gg.box({ 0, on / 2, 0 }, { 0.07, on + 0.06, wide }, 0.03):turned("x", up):moved{ a[1], a[2], a[3] }
+        cloth = if cloth then cloth:blend(piece, 0.03) else piece
+    end
+    p:on_body(K.ramp(cloth, if i == 1 then "red" else "crimson", tail[4][3] - 0.12, tail[1][3] + 0.14), bones, 0.1)
+end
+return p:model()

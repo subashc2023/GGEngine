@@ -1,0 +1,9 @@
+-- Two crystals that grow from one root, each with a pale face and a dark one.
+local flat = gg.flat
+local art = flat.art()
+for _, way in { -1, 1 } do
+    local whole = flat.outline({ { way * 26.5, 28 }, { way * 6, 22 }, { 0, 4 }, { 0, 0 }, { way * 21, 8 } })
+    art:plain(whole, "violet_light"):plain(whole:meet(flat.moved(whole, 0, -2)), "violet")
+    art:plain(flat.outline({ { way * 26.5, 26 }, { way * 5.5, 20 }, { 0, 3 } }), "violet_pale")
+end
+return art

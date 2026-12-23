@@ -1,0 +1,48 @@
+(
+    entities: {
+        "a11a0000000000c0": (
+            Fleeting: (
+                ticks: 32.0,
+            ),
+            Name: ("Blast"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "a11a0000000000c1": (
+            Flipbook: (
+                columns: 8,
+                rows: 1,
+                first: 0,
+                frames: 8,
+                rate: 16.0,
+                playback: Once,
+                delay: 0.0,
+                time: 0.0,
+            ),
+            Name: ("Blast look"),
+            Parent: ("a11a0000000000c0"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("da2c87e5e46b3a87"),
+                rect: [
+                    (0.0, 0.0),
+                    (0.125, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.5, 3.5, 1.0),
+            ),
+        ),
+    },
+)

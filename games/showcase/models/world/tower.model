@@ -1,13 +1,13 @@
--- A watchtower the desert has half buried: dressed stone, bronze bands and a broken crown. 1.35 m tall.
+-- A watchtower the desert has half buried: dressed stone, worn by the wind, and a broken crown. 1.35 m tall.
 local function block(at, size, round) return gg.box(at, size, round or 0.008) end
 -- A square block with its corners cut off.
 local function tier(from: number, to: number, wide: number)
     local square = block({0, 0, (from + to) / 2}, {wide, wide, to - from})
     return square:meet(gg.box({0, 0, (from + to) / 2}, {wide * 1.22, wide * 1.22, to - from + 0.1}):turned("z", 45))
 end
-local laid = gg.blocks({0.17, 0.17, 0.078}, 0.02, 6)
+local laid = gg.blocks({0.105, 0.105, 0.047}, 0.008, 6)
 local function stone(shape, color)
-    return shape:carved(laid, 0.009):bumpy(0.006, 18):paint(color):varied(laid, 0.26):mottled(0.16, 9):lined(laid, "#74583c"):facing({0, 0, 1}, "#d9b27a", 0.4, 0.9):surface{ rough = 0.95 }
+    return shape:carved(laid, 0.005):bumpy(0.011, 9, { octaves = 4 }):paint(color):varied(laid, 0.26):mottled(0.24, 30, { octaves = 3 }):patched("#6b513e", 0.3, 7, 0.7, { seed = 3, drawn = 5, axis = "z", octaves = 3 }):lined(laid, "#74583c"):facing({0, 0, 1}, "#d9b27a", 0.4, 0.9):surface{ rough = 0.95 }
 end
 local shaft = tier(0.12, 0.62, 0.5) + tier(0.6, 1.04, 0.43)
 local door = block({0, -0.25, 0.2}, {0.13, 0.2, 0.24}) + gg.cylinder({0, -0.35, 0.32}, {0, -0.15, 0.32}, 0.065)
@@ -24,11 +24,13 @@ for turn = 0, 3 do
 end
 local bands = tier(0.585, 0.63, 0.53) + tier(1.0, 1.04, 0.47)
 local sand = gg.ellipsoid({0.06, 0.03, -0.02}, {0.42, 0.38, 0.1}):bumpy(0.02, 7):paint("#c99650"):mottled(0.12, 10)
+-- What fell from the crown took a corner of the wall with it.
+local gone = gg.ellipsoid({0.27, -0.2, 1.2}, {0.2, 0.24, 0.3})
 return {
     parts = {
-        stone((shaft:cut(door:paint("#1c1410")):cut(gg.join(slits):paint("#1c1410"))), "#c09a6a"), stone(tier(0, 0.14, 0.62), "#8d7250"),
-        stone(tier(1.03, 1.15, 0.56) - block({0, 0, 1.2}, {0.4, 0.4, 0.2}), "#a98a60"), stone(gg.join(crown), "#b8945f"),
-        bands:paint("#8a6a3a"):patched("#4f9a84", 0.45, 12, 0.3):surface{ metal = 1, rough = 0.5 }, sand:cut(gg.box({0, 0, -1}, {4, 4, 2})),
+        stone(((shaft - gone):cut(door:paint("#1c1410")):cut(gg.join(slits):paint("#1c1410"))), "#b0906e"), stone(tier(0, 0.14, 0.62), "#8d7250"),
+        stone(tier(1.03, 1.15, 0.56) - block({0, 0, 1.2}, {0.4, 0.4, 0.2}) - gone, "#a98a60"), stone(gg.join(crown) - gone, "#a88a68"),
+        stone(bands, "#9a7d5f"), sand:cut(gg.box({0, 0, -1}, {4, 4, 2})),
     },
     step = 0.008,
 }

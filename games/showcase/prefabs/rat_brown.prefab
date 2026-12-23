@@ -1,0 +1,53 @@
+(
+    entities: {
+        "e88d109714340a51": (
+            Flipbook: (
+                columns: 3,
+                rows: 2,
+                first: 0,
+                frames: 4,
+                rate: 3.0,
+                playback: Loop,
+                delay: 0.0,
+                time: 0.0,
+            ),
+            Gait: (
+                run_from: 0.0,
+                facing: (0.0, -1.0),
+                velocity: (0.0, 0.0),
+                pace: Idle,
+                air: 0,
+                from: None,
+                y_up: false,
+            ),
+            Name: ("Rat"),
+            SheetClip: (
+                name: "idle",
+                direction: 0,
+                shown: "",
+                rate: 0.0,
+                span: (0.0, 0.0),
+                pivot: (0.0, 0.0),
+            ),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("fee69218d3deea59"),
+                rect: [
+                    (0.0, 0.0),
+                    (0.33333334, 0.5),
+                ],
+                sampler: NearestClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

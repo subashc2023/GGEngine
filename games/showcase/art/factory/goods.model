@@ -1,0 +1,16 @@
+-- What rides the belts, half a metre across, a cell each: a lump of ore, then a plate. They turn with their belt,
+-- so each looks much the same from any side.
+local K = require("./parts").K
+
+-- Orange rock, dark at its foot: a big lump and two that lean on it.
+local lump = K.facets(6, { -0.03, -0.02, 0 }, 0.21, 0.11, 0.24, 12)
+local small = K.facets(5, { 0.13, 0.1, 0 }, 0.13, 0.06, 0.17, 30)
+local chip = K.facets(5, { 0.12, -0.14, 0 }, 0.1, 0.05, 0.12)
+local ore = { name = "ore", parts = { lump:ramp("#a8432f", "#ff9a5c"), small:ramp("#a8432f", "#ffb070"), chip:ramp("#a8432f", "#f08a55") } }
+
+-- A square ingot of pale steel, its top pressed in.
+local base = K.outline(0, 0, 0.46, 0.46, 0.07, 1)
+local top = K.outline(0, 0, 0.32, 0.32, 0.05, 1)
+local plate = gg.slab({ 0, 0, 0.05 }, base, 0.1, { axis = "z" }):ramp("#5b7cc6", "#9dbff5", { 0, 0.1 })
+local face = gg.slab({ 0, 0, 0.12 }, top, 0.05, { axis = "z" }):paint("#d2e3fb")
+return gg.several({ ore, { name = "plate", parts = { plate, face } } })

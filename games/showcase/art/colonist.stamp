@@ -1,14 +1,19 @@
 {
   "inputs": {
-    "art/colonist.art": "dc8403745f377d804b9cbf5f1bd807183771f95a990ba488596cd4d5845f47f9",
-    "art/colony/colonist.model": "350e655070bbfe0e68b6af249b8c575c2a7a811a49aebeb5660989caf9032a8a",
-    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
-    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98"
+    "art/colonist.art": "5ba5b0c61027d9f9df72e054cbd9aed249e7e2d2c8f804cff9a18d25ee2d94c3",
+    "art/colony/ada.model": "a7fcfc66bfac39977c9b0b5742ecdec30ccd08634fe36d9dfcd3a2ecb85bd1ae",
+    "art/colony/bram.model": "6d741d95f25981a6203707586b8dc3ff54159d6c072f3c8d4a5ac2a46f504222",
+    "art/colony/colonist.model": "6d2e454be2120065711302898f16f90804145d54c7dabde5fb34e5e455e65975",
+    "art/colony/settlers.luau": "4818e60e9d0fb4a16d690ef3c7c03164d829ab4ae18488e2fc536ac547488895",
+    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
+    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6",
+    "looks/toy_plain.ron": "2ba06a22f53a34f8aa3fb2b2e9dee0a7135f072e22ca1513ba823c2e771fa83e"
   },
   "outputs": {
-    "textures/colonist_baked.normal.png": "161412d9b8878cf1dab4d32dfb793e82b276f7b224848476f5976e8229371094",
-    "textures/colonist_baked.png": "b8488f9b63193ee29ac8014f9c70672653e5e2c146a4acae67f4806ce47d3d2e",
-    "textures/colonist_baked.sheet": "5bb65c4c7cc4a0cda92497de258bea7c6b9e7448a60ca6a66fc6ba42bdb640f9",
-    "textures/colonist_baked.surface.png": "871ae392759d2909454a4197e5bdde7448196e53fc7a531848917ae1ad6f9bf9"
+    "textures/colonist_baked.png": "275a2bfd9dcb523b18fb4cee7fabe573d3996c52a890d2c4b2ef12cdde049485",
+    "textures/colonist_baked.sheet": "56920e299998136e559a1a966feb7d673b3adf2a1687da1b880c1fd6287cd159"
   }
 }

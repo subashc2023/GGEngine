@@ -1,18 +1,20 @@
-// The caves scene's look: seen from the side, with light painted in, as nothing there but its tiles
-// is lit.
+// The caves' look: the toy style seen from the side, with the light, the ramps and the thin outer line of `toy`, its
+// camera level. Its sheets are colors alone: `TileLight` blends smoothly over tiles that no other light shades.
 (
     pitch: 0.0,
     yaw: 0.0,
     square: false,
-    pixels_per_metre: 64.0,
+    pixels_per_metre: 80.0,
     directions: 1,
     front: -90.0,
     light: (-0.481919, 0.700973, 0.52573),
+    lit: false,
     studio: Some((
-        amount: 0.85,
-        key: (color: "#fff1dc", strength: 0.75),
-        rim: Some((color: "#ffe2c4", strength: 0.5)),
-        above: (color: "#e6ecff", strength: 0.6),
-        below: (color: "#8a7f9c", strength: 0.45),
+        amount: 0.7,
+        key: (color: "#fff3dc", strength: 0.75),
+        rim: Some((color: "#ffffff", strength: 0.3)),
+        above: (color: "#f1f3ff", strength: 0.8),
+        below: (color: "#a99ac0", strength: 0.6),
     )),
+    ink: Some((color: "#2a2233", width: 1.0)),
 )

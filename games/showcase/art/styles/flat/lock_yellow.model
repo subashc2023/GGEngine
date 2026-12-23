@@ -1,0 +1,8 @@
+-- A block that a key opens.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+art:raised(flat.rect(-35, 0, 70, 70, 9), "gold")
+for _, x in { -25, 25 } do
+    art:plain(flat.disc(x, 10, 4) + flat.disc(x, 60, 4), "gold_shade")
+end
+return art:hole(parts.keyhole(0, 39.5, 16), "gold")

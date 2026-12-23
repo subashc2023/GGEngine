@@ -1,0 +1,24 @@
+(
+    look: Some("flat"),
+    models: [
+        "gears_gear1",
+        "gears_gear2",
+        "gears_gear3",
+        "gears_gear4",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (280, 70),
+    cell: (70, 70),
+    gutter: 0,
+    columns: 4,
+    directions: 1,
+    tile: Some(1.0),
+    pixels_per_metre: 70.0,
+    y_scale: 1.0,
+    span: 1.0,
+    pivot: (0.0, 0.0),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+)

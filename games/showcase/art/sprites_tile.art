@@ -1,0 +1,12 @@
+// The tiled pattern of the sprites view.
+(
+    bake: Some((
+        models: ["sprites/tile.model"],
+        sheet: "textures/sprites_tile",
+        look: "flat",
+        frame: Tile(1.0),
+        gutter: 0,
+        columns: 1,
+        shadow: false,
+    )),
+)

@@ -1,0 +1,32 @@
+(
+    look: Some("arcade"),
+    models: [
+        "spark",
+    ],
+    maps: [
+        "color",
+        "glow",
+    ],
+    size: (834, 566),
+    cell: (278, 283),
+    gutter: 0,
+    columns: 3,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 176.0,
+    y_scale: 1.0,
+    span: 1.5795455,
+    pivot: (0.0, 0.07597173),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 1.0,
+    clips: [
+        (
+            model: "spark",
+            name: "burst",
+            first: 0,
+            frames: 6,
+            rate: 18.749998,
+            loops: false,
+        ),
+    ],
+)

@@ -1,9 +1,15 @@
--- A torch on the cave's wall, two frames of its flame.
-local kit = require("../kit")
-return gg.wall({ count = 2 }, function(_, frame)
-    local side = frame == 1 and 1 or -1
-    local stick = kit.beam(gg.capsule({0, -0.2, 0.1}, {0, -0.24, 0.5}, 0.035, 0.045), "#6b4526")
-    local cage = kit.iron(gg.torus({0, -0.24, 0.5}, 0.055, 0.018) + gg.torus({0, -0.23, 0.36}, 0.05, 0.016) + gg.tube{{0.05, -0.23, 0.36, 0.014}, {0.12, -0.2, 0.4, 0.014}, {0.13, -0.2, 0.48, 0.012}}:mirrored(), "#4a4c56")
-    local flame = gg.tube{{0, -0.24, 0.52, 0.06}, {0.012 * side, -0.24, 0.63, 0.09}, {0.03 * side, -0.24, 0.77, 0.05}, {0.05 * side, -0.24, 0.92, 0.008}}
-    return { stick, cage, flame:paint("#ff7a1e"):fade(0.78, 0.56, "#ffc23e"), gg.ellipsoid({0.008 * side, -0.31, 0.62}, {0.045, 0.03, 0.08}):paint("#fff0b0") }
+-- A torch on the cave's wall, six frames of its flame.
+local K = require("./kit").K
+return gg.wall({ count = 6 }, function(_, frame)
+    local round = (frame - 1) / 6 * 2 * math.pi
+    local s, c = math.sin(round), math.cos(round)
+    local stick = K.ramp(gg.cylinder({ 0, -0.24, 0.06 }, { 0, -0.24, 0.46 }, 0.05, 0.065, 0, { sides = 6 }), "copper")
+    local cup = K.ramp(gg.cylinder({ 0, -0.24, 0.38 }, { 0, -0.24, 0.48 }, 0.09, 0.115, 0, { sides = 8 }), "stone")
+    local function tongue(size, lean, tall)
+        return gg.tube{ { 0, -0.24, 0.5, 0.1 * size }, { 0.012 * s, -0.24, 0.6, 0.135 * size }, { lean * 0.5, -0.24, 0.6 + 0.17 * tall, 0.085 * size }, { lean, -0.24, 0.6 + 0.34 * tall, 0.012 } }
+    end
+    local flame = tongue(1, 0.05 * s, 1 + 0.12 * c):paint("#ff7a22")
+    local middle = tongue(0.68, 0.035 * s, 0.72 + 0.12 * c):moved{ 0, -0.1, 0 }:paint("#ffb52e")
+    local heart = tongue(0.38, 0.02 * s, 0.4 + 0.1 * c):moved{ 0, -0.2, 0 }:paint("#fff0a0")
+    return { stick, cup, gg.apart{ flame, middle, heart } }
 end)

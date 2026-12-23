@@ -1,23 +1,29 @@
 {
   "inputs": {
-    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
-    "art/talk.art": "fd65a94d15a5e3b0148bc9ffd95cb1daf7bde4cf333808ea38f1e26bcb6758b7",
-    "art/talk/bench.luau": "f631793d7c7955368ed70369ee5aeb281618ff083b51b9dd0b8db3d005083082",
-    "art/talk/bench_front.model": "02b3fe51eb8c20e5c4a75cb7c3cb5f289e18c2b26a6d7a1251e27b7b7c7638ce",
-    "art/talk/bench_left.model": "e4307d390d2011dfa4e595602efc26b00f5d00421399810d8e29296f9e4b07e9",
-    "art/talk/bench_right.model": "ed6a3054264c98b6c56d661edc22c511c2eeee318d5509ec725cff00b31e034a",
-    "art/talk/cypress.model": "79325073616bb60e292945a0ec10ac60d6906e3b34dd5b08c5f3c87b7c45d41f",
-    "art/talk/goods.model": "519b6cc47d52d153d34880137ea317f1656af4ee449335b44ecbc54ae8390d3e",
-    "art/talk/lamp.model": "d31b55f22552b60e3e2dd8f4a0d7f80d94ae70d621e301fe732645e90bb44384",
-    "art/talk/pip.model": "ea38307a5736d72a6bac85ea84fbfc6a18944e75086651cc71e1341ec2d2f6fc",
-    "art/talk/shrub.model": "2227ece504439ed89a119b4a005f2d121feaff411f2dac4f9d9635ef673b69cb",
-    "art/talk/stalls.model": "7d08787a0ba7f0670bfae824a27752c9eebe21ce7ffb7640fd37832209dd2dd4",
-    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98"
+    "art/talk.art": "3830c6012af1dab035320af1399dc7c4e933be12a2d1e34b3d3cbae0a892e2af",
+    "art/talk/bench.model": "00ca922ccbfddfd7f7981cbad9a857a1261302e2d4cba1215983b3832e28cf8e",
+    "art/talk/hedge.model": "908b681125c65448c6df0f0d5de648a91a24cf880a891fa2cb965048c9bbbe83",
+    "art/talk/lamp.model": "287f3cf27b5888fd2fee5ab2cc4aa580a54a1ee58ad5f972492800cc354cffa1",
+    "art/talk/planter.model": "392267e5f3f0c842c34174d2bc8994573a2993f508d3d1108c9aafd71d534d55",
+    "art/talk/pole.model": "c571ff96f84d409f3dac197ef9e3b1120ad9256a58d6db69031181c80ff59342",
+    "art/talk/props.luau": "ccfc649a1cbc62f19aeef3f95183b7600ab69e416fdfe8ecf7a9c3d209c96f8d",
+    "art/talk/stall_bread.model": "7adb78c414da02b0ddc1ece6e805236a2e4d5b8da63125e2d6301843d30b7c54",
+    "art/talk/stall_fruit.model": "062f6dddb16066684645cce611ac2be72cb5e84e0eb3ec8ab35f88e9dbd52165",
+    "art/talk/stall_mira.model": "b30cfe59dcb799d73bad2530b1484e8b25da4bc109f3bf04aca70c18d2f42d8d",
+    "art/talk/stores.model": "f8e2f95f56c2134aa10763f8d24635ab010b40a55ad14d399e6284bddfa2c8fa",
+    "art/talk/tree.model": "ea4d895af3849c234b5ac5c8d7e3c1953ce9098db2a981b5ecea707ae803568d",
+    "art/talk/tub.model": "94197d54776f7b868905f5670bc4d814cc74b1edd39ba8ddc4681b1b314d8fc3",
+    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
+    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
   },
   "outputs": {
-    "textures/talk_baked.normal.png": "73d672d4a0370c256ca9dee3fb986760548c905723eacd69ba08f4d4275afb8b",
-    "textures/talk_baked.png": "ddea3fdb8d75e17c9478a8ee4c990817e832060775f1e6a8ab7daef17c580690",
-    "textures/talk_baked.sheet": "9de52862897dfe73d3832f9b6439339137bc8273ee60d5b49225acae7efc222f",
-    "textures/talk_baked.surface.png": "8341c0ea146afa1ab5172325dcbe1fa6f4b396ba6ea099040c2f561e0ec99a8a"
+    "textures/talk_baked.glow.png": "1e45cc3bf2db329ed34ecc784ea31f51b5dcd894aaca66b8164943047393179e",
+    "textures/talk_baked.normal.png": "1919afd1e1e8c9d38e50f02c9a285319a22dd867cbe1586b793b6be6e8797a47",
+    "textures/talk_baked.png": "a6534798479e7f81a84ab26a1b333402f396d022aa23b89d90c49a4912cdc832",
+    "textures/talk_baked.sheet": "751f01a8ae419199eb2305325affd1ee1a52a2ca6c53608a6d25b7c397fc3734",
+    "textures/talk_baked.surface.png": "dca9bf3c8e3857baa302fdc31363e6e65d944716c734e76295bdfa4b66873863"
   }
 }

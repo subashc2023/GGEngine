@@ -32,21 +32,34 @@
 //!     blends.
 //!   - Shapes: circles, discs and rings, crisp and faded.
 //!   - Shader: the game's own shader, `shaders/plasma.slang`, reloading as it's saved.
+//! - `styles.ron`, five views: art through the eras. Four show one square with a house, a tree, a
+//!   well or a fountain, a chest, a wall, a merchant and a hero and a beast on their rounds
+//!   (`scripts/rounds.luau`), each in a style the engine's art tools make. The last is a
+//!   courtyard, for its ground. Each view's place is a prefab, its [`Scenery`].
+//!   - 1-bit (`scenery/styles_onebit.prefab`): pixel art in one color, `art/styles/onebit/`.
+//!   - Tiny pixels (`scenery/styles_tiny.prefab`): 16 by 16 pixels under a thick line,
+//!     `art/styles/tiny/`.
+//!   - Flat (`scenery/styles_flat.prefab`): `gg.flat`'s shapes, `art/styles/flat/`, before the
+//!     platforms scene's backdrop.
+//!   - Toys (`scenery/styles_toys.prefab`): low-polygon models in 3D, `models/styles/`, whose
+//!     walkers turn and step by `scripts/march.luau`.
+//!   - Real ground (`scenery/styles_real.prefab`): a courtyard in ruins, its grounds baked from
+//!     `art/styles/real/` onto `models/styles/real/square.gltf`, which a script outside the
+//!     repository laid out.
 //! - `tweens.ron`, two views:
 //!   - Tweens: along each curve, of a size, a turn, a color and an alpha. A script pops a crate.
-//!   - Flipbooks: sheet animation looping, back and forth and once, at its own rates, flipped. Its
-//!     sheet, `textures/flipbook.png`, comes from a script outside the repository.
+//!   - Flipbooks: sheet animation looping, back and forth and once, at its own rates, flipped.
 //! - `text.ron`, two views:
-//!   - Text: the engine's font and the project's, aligned, sized, colored and turned.
+//!   - Text: the engine's own drawn fonts, as the project's `.font` files cut them (`fonts/`),
+//!     outlined, shadowed, aligned, colored and turned.
 //!   - Languages: Arabic and Hebrew running right to left, with Latin and digits among them and
 //!     they among Latin. A bold font falls back to the engine's bold Noto, and a button's picture
 //!     draws inside a sentence. Two texts set at Start show each direction's start side.
 //! - `physics.ron`: 2D boxes and circles, dynamic, kinematic and static.
-//! - `iso.ron`: an isometric plaza at night. Its props are lit billboards of sheets baked from 3D
-//!   models (`gg-cook bake`, at the default 8 directions and a 96-pixel cell), each showing one
-//!   direction's row: `models/crate.gltf`, and a barrel, rock, column and gear from glTF models
-//!   outside the repository. A barrel turns through its rows as a lamp circles (`Spin`), lighting
-//!   the faces turned toward it.
+//! - `iso.ron`: an isometric island at dusk. Its props and people are lit billboards of sheets
+//!   baked from `art/iso/`'s models, over tile maps of the ground and upright sprites of its
+//!   cliffs. Two people walk their rounds (`scripts/rounds.luau`, `Gait`) as a lamp circles
+//!   (`Spin`), lighting the faces turned toward it.
 //!
 //! # UI
 //!
@@ -117,11 +130,10 @@
 //! - `atmosphere.ron`: Hillaire's atmosphere through a two-minute day, haze deepening on towers
 //!   300 m to 12 km off. Its second view adapts its exposure, down to two lamps at night, faster to
 //!   light than to dark.
-//! - `diorama.ron`: HD-2D, a village at sundown seen as a miniature through a tilt-shift. Its
-//!   folk and trees are pixel art (`textures/diorama`), cut lit billboards that cast long shadows
-//!   from the low sun and take the houses'. A traveler walks the road
-//!   (`scripts/stroll.luau`), and torches and windows glow. A script outside the repository drew
-//!   the pixel art.
+//! - `diorama.ron`: HD-2D, a village street at dusk seen as a miniature through a tilt-shift. Its people are pixel art
+//!   posed by 3D bodies (`art/diorama`), cut lit billboards that cast long shadows. Its houses, ground and trees are
+//!   `gg.diorama`'s blocks on the same grid of pixels (`models/diorama`). Three of the people walk (`scripts/stroll.luau`), and
+//!   lanterns, windows, a stream and a water wheel are alive.
 //!
 //! # Physics, navigation and worlds
 //!
@@ -129,35 +141,45 @@
 //!   - Tumbling: boxes, balls and capsules, dynamic, kinematic and static, down a ramp.
 //!   - Joints: revolute, spherical and prismatic joints, motors and limits, a rope, and continuous
 //!     collision against a thin turning plate.
-//! - `navigation.ron`: a navmesh baked from a maze, a dozen agents walking it, shown as lines.
+//! - `navigation.ron`: a navmesh baked from a maze, a dozen agents walking it, its mesh and paths
+//!   shown as lines. Each agent's body walks and stands as it does (`scripts/amble.luau`), and the
+//!   maze's pieces are `models/navigation/`'s, a child of each collider's entity.
 //! - `paths.ron`: a 2D navmesh baked from a dungeon's tile map. Slimes find their way round its
 //!   walls to the hero, whom the `Walk` keys move (`scripts/roam.luau`, `scripts/chase.luau`).
+//!   Each room has its own floor, furniture and `Light`. The camera leans a tenth of a degree, so
+//!   that what stands lower in the view draws in front.
 //! - `talk.ron`: a town square whose folk talk in `ui/dialogue.ui`: wrapped lines typed out,
 //!   choices, and Mira's shop spending the hero's gold (`scripts/talker.luau`,
 //!   `scripts/conversations.luau`). `Walk` walks, and `Talk` or `Jump` talks and goes on.
 //! - `platforms.ron`: a run past slopes, one too steep to climb, one-way ledges to jump up through
 //!   and drop through, crates resting on them, a lift, a platform sweeping over a pit and a turning
 //!   bar (`scripts/hop.luau`, `scripts/shuttle.luau`). `Walk` runs, `Jump` jumps, and down with
-//!   `Jump` drops. Behind it are sky, mountains, clouds, hills, trees and a foreground, each a
-//!   `Parallax` layer scrolling by its own share of the camera's movement, the far ones wrapping
-//!   endlessly, and a legend of each layer's share.
+//!   `Jump` drops. Its art is flat: tiles, a hero whose clips a `Gait` plays and whose feet keep to
+//!   the slopes (`scripts/planted.luau`), and coins to take (`scripts/coin.luau`). Behind it are
+//!   sky, mountains, clouds, hills, trees and a foreground, each a `Parallax` layer scrolling by its
+//!   own share of the camera's movement, all but the sky wrapping endlessly, and a legend of each
+//!   layer's share.
 //! - `bullets.ron`: a boss whose four emitters fill an arena with hundreds of bullets: a ring, a
 //!   spiral, curving petals and fans aimed at the ship. The ship flies by `Walk` and fires while
 //!   `Jump` is held (`scripts/pilot.luau`). Each side counts the hits it takes
 //!   (`scripts/tally.luau`).
-//! - `swarm.ron`: 400 units spawned in a hall, following one flow field through doors and round
-//!   pillars to a flag, and settling round it (`scripts/rally.luau`). `Walk` moves the flag, and
-//!   the Navigation overlay shows the field's arrows.
+//! - `swarm.ron`: 400 rats spawned in a cellar's hall, following one flow field through doors and
+//!   round pillars to a cheese, and settling round it (`scripts/rally.luau`). `Walk` moves the
+//!   cheese, and the Navigation overlay shows the field's arrows.
 //! - `hitboxes.ron`: two fighters whose hurt boxes (blue) and attack boxes (red) change with each
-//!   cell of their sheet, `textures/fighter.png` (`scripts/fighter.luau`). `Walk` steps, `Jump`
-//!   punches and `Talk` kicks; the rival closes in and swings. Each hit lands once a swing, holds
-//!   both in hit-stop and takes from a health bar. A script outside the repository drew the sheet.
-//! - `rewind.ron`: a cannon fires bouncing balls into an arena while a hero hops about. Holding
-//!   `Rewind` plays the last 10 seconds back a tick at a time: the balls fly back into the cannon
-//!   (`scripts/cannon.luau`, `Rewind`).
+//!   cell of their sheets, baked by `art/hitboxes_suzu.art` and `art/hitboxes_goro.art`
+//!   (`scripts/fighter.luau`). `Walk` steps, jumps and blocks, `Jump` punches and `Talk` kicks. The
+//!   rival closes in and swings. Each hit lands once a swing, holds both in hit-stop and takes
+//!   from a health bar. The camera follows the two over a yard in parallax
+//!   (`scripts/ringside.luau`).
+//! - `rewind.ron`: a cannon fires bouncing gears into a clock tower while a hero hops about. Holding
+//!   `Rewind` plays the last 10 seconds back a tick at a time: the gears fly back into the cannon,
+//!   and the clock runs backwards (`scripts/cannon.luau`, `scripts/clock_hand.luau`, `Rewind`). A
+//!   violet veil and trailing ghosts show it (`dress_rewind`).
 //! - `scout.ron`: three scouts walk their routes over a map under fog of war, each a `Sight` that
 //!   explores the tiles round it (`scripts/scout.luau`). Foes stay hidden until a scout sees them.
-//!   A minimap in the top right shows the map, the fog, everyone seen and the camera's view.
+//!   What none has seen lies under cloud, and what they remember in dusk (`Cloudbank`). A minimap
+//!   in the top right shows the map, the fog, everyone seen and the camera's view.
 //! - `artillery.ron`: two mortars lob shells over hills of tiles (`scripts/mortar.luau`). Each
 //!   shell carves a crater out of the tile maps where it lands (`scripts/shell.luau`,
 //!   `gg.carve`), and crates fall into the holes.
@@ -169,7 +191,7 @@
 //!   walking character. The mouse or a pad's right stick turns the camera round it
 //!   (`scripts/orbit.luau`), and `Walk` walks it the way the camera looks (`scripts/walk.luau`).
 //! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers 1,000
-//!   km apart cross the world in 32 s, and each is a streaming source. A gate of the cells' models
+//!   km apart cross the world in 25 s, after 7 s in which the camera walks, and each is a streaming source. A gate of the cells' models
 //!   at the east one's start keeps them loaded, as a server's session loads nothing as it plays.
 //! - `caves.ron`: a world of tiles without edges (`TileWorld`), its columns from a billion, made
 //!   from a seed (`TileGen`) a chunk at a time round the miner (`StreamingSource`) and where the
@@ -188,9 +210,11 @@
 //! - `village.ron`: a village of houses, a shop, a square and a field under a `Clock` whose day
 //!   lasts four and a half minutes. Five villagers keep `Schedule`s, walking round walls to work,
 //!   meals and bed, some otherwise on weekends or in winter (`scripts/villager.luau`). Each has a
-//!   `Gait`, which plays its walk the way it goes. The daylight tints the village from dawn to
-//!   night (`scripts/daylit.luau`), and the HUD shows the day and time. `Time` halves and doubles
-//!   the time scale (`scripts/timekeeper.luau`).
+//!   `Gait`, which plays its walk the way it goes, and each place says what's done there
+//!   (`scripts/station.luau`). The sun follows the daylight and lamps light at dusk
+//!   (`scripts/daylit.luau`). Trees, beds and grass change with the season
+//!   (`scripts/seasonal.luau`), and the HUD shows the day and time. `Time` halves and doubles the
+//!   time scale (`scripts/timekeeper.luau`).
 //! - `climb.ron`: a climb of tiles against the clock, moved by a `PlatformerMotor`: a step, one-way
 //!   ledges, a gap to jump and dash over, a shaft to wall-jump up, and a hole in a ceiling that
 //!   corner correction gets a dash up through. The goal at the top starts the run again, and a
@@ -198,10 +222,13 @@
 //!   and trails its dashes, and its `Gait` runs, jumps, falls and lands it; landings raise dust, and hard ones shake the camera. `Walk` runs,
 //!   `Jump` jumps, `Dash` dashes and `Roll` rolls.
 //! - `horde.ron`: a hero beset by a horde that grows to 30,000 foes over two minutes
-//!   (`scripts/waves.luau`), spawning past the view's edge (`prefabs/foe.prefab`). Its aura and
-//!   two orbiting blades strike the foes round it, and its gun fires at the nearest
-//!   (`scripts/aim.luau`). Foes drop gems (`prefabs/gem.prefab`) that fly to the hero as it comes
-//!   near. `Walk` walks, and the HUD shows the foes, the gems and what the horde's step costs.
+//!   (`scripts/waves.luau`), of four kinds (`prefabs/foe_*.prefab`), each spawned past the view's
+//!   edge by a spawner of its own. Its aura and two orbiting swords strike the foes round it, and
+//!   its bolts fly at the nearest (`scripts/aim.luau`). Foes leave a puff and a gem
+//!   (`prefabs/gem.prefab`) that flies to the hero as it comes near. The pixel art is
+//!   `art/horde/*.px`. A foe plays its cells by a `Flipbook` alone, which costs a horde next to
+//!   nothing, and the camera leans a tenth of a degree, so that what stands lower in the view
+//!   draws in front. `Walk` walks, and the HUD shows the foes and the gems.
 //!
 //! - `factory.ron`: a factory whose items ride transport lines (`Belt`): miners put ore on, a
 //!   line turns two corners, and another side-loads onto it. The machines (`Machine`) craft the
@@ -262,7 +289,7 @@
 //!   (`PathGrid`). They mine the quarry's ore from beside it (`Quarry`, `Job`), and it grows back.
 //!   Hunger and rest fall (`Needs`), and send them to the table's seats and the beds. Each walks
 //!   paths round the walls (`Walker`) and plays its job's clip there (`JobClip`), such as a pick's
-//!   swings. Its tint says it from afar: orange mines, green eats, blue sleeps and grey waits.
+//!   swings. A seat's and a bed's clip begins by sitting or lying down (`scripts/settles.luau`).
 //!
 //! # Paths traced
 //!
@@ -329,6 +356,7 @@
 // run. Output piped to another process still arrives.
 #![cfg_attr(not(feature = "dev"), windows_subsystem = "windows")]
 
+mod clouds;
 mod components;
 mod gallery;
 mod systems;
@@ -350,7 +378,7 @@ use gg_engine::{Data, GameMod, Grant, Mods};
 use components::{Hud, Jukebox, NavmeshLines, Themes, Tone, View, register, shown};
 #[cfg(doc)]
 use components::{Plasma, Scenery};
-use systems::apply;
+use systems::{apply, dress_rewind};
 use ui::{draw_hud, drive_dialogue, drive_hud, drive_themes, drive_views, on_button, said};
 
 #[cfg(test)]
@@ -761,11 +789,14 @@ impl Ticker for Play {
             apply(world, &command);
         }
         // A tick played back is the past's: nothing else runs.
-        if step_rewind(world) {
+        let back = step_rewind(world);
+        dress_rewind(world);
+        if back {
             return;
         }
         self.scripts.run(world);
         self.mods.run(world);
+        clouds::drift(world);
         self.data = self.mods.data();
         self.ring(world);
         Self::burst(world);

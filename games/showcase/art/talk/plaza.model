@@ -1,0 +1,19 @@
+-- The ground round the fountain, 6.6 m across: rings of pale sandstone slabs, a dark band between them.
+local M = require("./props")
+local parts = {}
+local shades = { "#d8cbb8", "#cdbfab", "#c4b5a1" }
+local function ring(from, to, count, turn, colors)
+    for i = 0, count - 1 do
+        local a, gap = 360 * i / count + turn, 0.018
+        local p = {}
+        local wide = math.rad(180 / count)
+        for s = -2, 2 do local t = wide * s / 2 table.insert(p, { to * math.sin(t) - gap * math.sign(s), to * math.cos(t) }) end
+        for s = 2, -2, -1 do local t = wide * s / 2 table.insert(p, { from * math.sin(t) - gap * math.sign(s), from * math.cos(t) }) end
+        table.insert(parts, gg.slab({ 0, 0, 0.01 }, p, 0.02, { axis = "z" }):turned("z", a):paint(colors[math.floor(M.chance(i + count) * #colors) + 1]))
+    end
+end
+table.insert(parts, gg.cylinder({ 0, 0, 0 }, { 0, 0, 0.012 }, 3.3, 3.3, 0, { sides = 64 }):paint("#9a8c80"))
+ring(1.4, 2.12, 16, 0, shades)
+ring(2.16, 2.36, 32, 0, { "#8d93b0", "#9ba2bd" })
+ring(2.4, 3.26, 24, 7.5, shades)
+return parts

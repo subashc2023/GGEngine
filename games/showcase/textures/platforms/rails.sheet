@@ -1,0 +1,26 @@
+(
+    look: Some("flat"),
+    models: [
+        "rails_mast_foot",
+        "rails_mast",
+        "rails_mast_top",
+        "rails_beam_left",
+        "rails_beam",
+        "rails_beam_right",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (444, 74),
+    cell: (70, 70),
+    gutter: 2,
+    columns: 6,
+    directions: 1,
+    tile: Some(1.0),
+    pixels_per_metre: 70.0,
+    y_scale: 1.0,
+    span: 1.0,
+    pivot: (0.0, 0.0),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+)

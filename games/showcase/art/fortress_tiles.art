@@ -1,0 +1,4 @@
+// The fortress scene's materials, a tile a cell, as its map's legend numbers them.
+(
+    draw: [(file: "fortress/tiles.px", sheet: "textures/fortress/tiles")],
+)

@@ -1,0 +1,674 @@
+// The paths scene's floors, which join over its sand: worn ways, pavers, planks, tiles, a rug, slime, the
+// drain and puddles. Then what lies on them.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    tile: 1.0,
+    uses: ["gg:tiny"],
+    accents: "knbwtyecfislorpqxXGgMLaAWvVuUjJ",
+    parts: {
+        "shade": "
+            k k k k k k k k k k k k k k k k
+            k k k k k k k k k k k k k k k k
+            k k k k k k k k k k k k k k k k
+        ",
+        "crack": "
+            y . . . . . .
+            . y y . . . .
+            . . y . . . .
+            . . . y y . .
+            . . . . . y .
+            . . . . . y y
+        ",
+        "crumbs": "
+            y y y . . . . . . y
+            y y y . . . . . . .
+            . . . . . . . . . .
+            . . . . . . . . . .
+            . . . . . . . . . .
+            . . . . . . . . . .
+            . . . . . . . y y .
+            . . . . . . . y y .
+        ",
+        "bone": "
+            l l . . . . . .
+            l l l l . . l l
+            . l . l l l l l
+            . . . . . . l l
+            y y y y . . y y
+        ",
+        "coin": "
+            A A . . . . . .
+            a a . . . . A A
+            . . . . . . a a
+            . . . . . . . .
+            . . . A A . . .
+            . . . a a . . .
+        ",
+        "straw": "
+            A A . . A . A
+            . A A . A A .
+            a . a A a . .
+            . . a . . a a
+        ",
+        "grate": "
+            n n n n n n n n n n n n n n
+            n n l l n l l n l l n l l n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n n n n n n n n n n n n n
+        ",
+        "worn_fill": "
+            e e e e e e e e
+            e e e e e t e e
+            e e e e e e e e
+            e e e e e e e e
+            e t e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+        ",
+        "worn_top": "
+            e e e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+            e t e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+        ",
+        "worn_side": "
+            e e e e e e e e
+            e e e e e t e e
+            e e e e e e e e
+            e e e e e e e e
+            e t e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+        ",
+        "worn_under": "
+            e e e e e e e e
+            e e e e e t e e
+            e e e e e e e e
+            e e e e e e e e
+            e t e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+        ",
+        "worn_top_corner": "
+            e e e e . . . .
+            e e e e e . . .
+            e e e e e e . .
+            e e e e e e e .
+            e t e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+        ",
+        "worn_under_corner": "
+            e e e e e e e e
+            e e e e e t e e
+            e e e e e e e e
+            e e e e e e e e
+            e t e e e e e .
+            e e e e e e . .
+            e e e e e . . .
+            e e e e . . . .
+        ",
+        "worn_notch": "
+            e e e e e e e e
+            e e e e e t e e
+            e e e e e e e e
+            e e e e e e e e
+            e t e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+        ",
+        "paver_fill": "
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e y
+            y y y y y y y y y y y y y y y y
+        ",
+        "paver_top": "
+            y y y y y y y y y y y y y y y y
+            e e e e e e e e e e e e e e e e
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e y
+            y y y y y y y y y y y y y y y y
+        ",
+        "paver_side": "
+            e e e e e e e y
+            e e e e e e e y
+            e e e e e e e y
+            e e e e e e e y
+            e e e e e e e y
+            e e e e e e e y
+            e e e e e e e y
+            y y y y y y e y
+        ",
+        "paver_under": "
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e y
+            e e e e e e e e e e e e e e e e
+            y y y y y y y y y y y y y y y y
+        ",
+        "paver_top_corner": "
+            y y y y y y . .
+            e e e e e e y .
+            e e e e e e e y
+            e e e e e e e y
+            e e e e e e e y
+            e e e e e e e y
+            e e e e e e e y
+            y y y y y y e y
+        ",
+        "paver_under_corner": "
+            e e e e e e e y
+            e e e e e e e y
+            e e e e e e e y
+            e e e e e e e y
+            e e e e e e e y
+            e e e e e e e y
+            e e e e e e y .
+            y y y y y y . .
+        ",
+        "paver_notch": "
+            e e e e e e e y
+            e e e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+            e e e e e e e e
+            y y y y y y y y
+        ",
+        "plank_fill": "
+            w w w w w b w w w w w w w w w w
+            w w w w w b w w w w w w w w w w
+            w w w w w b w w w w w w w w w w
+            b b b b b b b b b b b b b b b b
+            w w w w w w w w w w w w b w w w
+            w w w w w w w w w w w w b w w w
+            w w w w w w w w w w w w b w w w
+            b b b b b b b b b b b b b b b b
+        ",
+        "plank_top": "
+            b b b b b b b b b b b b b b b b
+            w w w w w w w w w w w w w w w w
+            w w w w w b w w w w w w w w w w
+            b b b b b b b b b b b b b b b b
+            w w w w w w w w w w w w b w w w
+            w w w w w w w w w w w w b w w w
+            w w w w w w w w w w w w b w w w
+            b b b b b b b b b b b b b b b b
+        ",
+        "plank_side": "
+            w w w w w b w b
+            w w w w w b w b
+            w w w w w b w b
+            b b b b b b w b
+            w w w w w w w b
+            w w w w w w w b
+            w w w w w w w b
+            b b b b b b w b
+        ",
+        "plank_under": "
+            w w w w w b w w w w w w w w w w
+            w w w w w b w w w w w w w w w w
+            w w w w w b w w w w w w w w w w
+            b b b b b b b b b b b b b b b b
+            w w w w w w w w w w w w b w w w
+            w w w w w w w w w w w w b w w w
+            w w w w w w w w w w w w w w w w
+            b b b b b b b b b b b b b b b b
+        ",
+        "plank_top_corner": "
+            b b b b b b b .
+            w w w w w w w b
+            w w w w w b w b
+            b b b b b b w b
+            w w w w w w w b
+            w w w w w w w b
+            w w w w w w w b
+            b b b b b b w b
+        ",
+        "plank_under_corner": "
+            w w w w w b w b
+            w w w w w b w b
+            w w w w w b w b
+            b b b b b b w b
+            w w w w w w w b
+            w w w w w w w b
+            w w w w w w w b
+            b b b b b b b .
+        ",
+        "plank_notch": "
+            w w w w w b w b
+            w w w w w b w w
+            w w w w w b w w
+            b b b b b b b b
+            w w w w w w w w
+            w w w w w w w w
+            w w w w w w w w
+            b b b b b b b b
+        ",
+        "tile_fill": "
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            s s s s s s s s
+        ",
+        "tile_top": "
+            i i i i i i i i
+            s s s s s s s s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            s s s s s s s s
+        ",
+        "tile_side": "
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            s s s s s s s i
+        ",
+        "tile_under": "
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            s s s s s s s s
+            i i i i i i i i
+        ",
+        "tile_top_corner": "
+            i i i i i i . .
+            s s s s s s i .
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            s s s s s s s i
+        ",
+        "tile_under_corner": "
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            s s s s s s i .
+            i i i i i i . .
+        ",
+        "tile_notch": "
+            l l l l l l s i
+            l l l l l l s s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            s s s s s s s s
+        ",
+        "rug_fill": "
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r p p r r r
+            r r r p p r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+        ",
+        "rug_top": "
+            a a a a a a a a
+            A A A A A A A A
+            r r r r r r r r
+            r r r p p r r r
+            r r r p p r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+        ",
+        "rug_side": "
+            r r r r r r A a
+            r r r r r r A a
+            r r r r r r A a
+            r r r p p r A a
+            r r r p p r A a
+            r r r r r r A a
+            r r r r r r A a
+            r r r r r r A a
+        ",
+        "rug_under": "
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r p p r r r
+            r r r p p r r r
+            r r r r r r r r
+            A A A A A A A A
+            a a a a a a a a
+        ",
+        "rug_top_corner": "
+            a a a a a a a .
+            A A A A A A A a
+            r r r r r r A a
+            r r r p p r A a
+            r r r p p r A a
+            r r r r r r A a
+            r r r r r r A a
+            r r r r r r A a
+        ",
+        "rug_under_corner": "
+            r r r r r r A a
+            r r r r r r A a
+            r r r r r r A a
+            r r r p p r A a
+            r r r p p r A a
+            r r r r r r A a
+            A A A A A A A a
+            a a a a a a a .
+        ",
+        "rug_notch": "
+            r r r r r r A a
+            r r r r r r A A
+            r r r r r r r r
+            r r r p p r r r
+            r r r p p r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+        ",
+        "goo_fill": "
+            J J J J J J J J
+            J J J J J J J J
+            J J W J J J J J
+            J J J J J J J J
+            J J J J J J J J
+            J J J J J j j J
+            J J J J J J J J
+            J J J J J J J J
+        ",
+        "goo_top": "
+            j j j j j j j j
+            J J J J J J J J
+            J J W J J J J J
+            J J J J J J J J
+            J J J J J J J J
+            J J J J J j j J
+            J J J J J J J J
+            J J J J J J J J
+        ",
+        "goo_side": "
+            J J J J J J J j
+            J J J J J J J j
+            J J W J J J J j
+            J J J J J J J j
+            J J J J J J J j
+            J J J J J j J j
+            J J J J J J J j
+            J J J J J J J j
+        ",
+        "goo_under": "
+            J J J J J J J J
+            J J J J J J J J
+            J J W J J J J J
+            J J J J J J J J
+            J J J J J J J J
+            J J J J J j j J
+            J J J J J J J J
+            j j j j j j j j
+        ",
+        "goo_top_corner": "
+            j j j . . . . .
+            J J J j . . . .
+            J J W J j . . .
+            J J J J J j . .
+            J J J J J J j .
+            J J J J J j J j
+            J J J J J J J j
+            J J J J J J J j
+        ",
+        "goo_under_corner": "
+            J J J J J J J j
+            J J J J J J J j
+            J J W J J J J j
+            J J J J J J j .
+            J J J J J j . .
+            J J J J j . . .
+            J J J j . . . .
+            j j j . . . . .
+        ",
+        "goo_notch": "
+            J J J J J J J j
+            J J J J J J J J
+            J J W J J J J J
+            J J J J J J J J
+            J J J J J J J J
+            J J J J J j j J
+            J J J J J J J J
+            J J J J J J J J
+        ",
+        "drain_fill": "
+            u u u u u u u u
+            u u U u u u u u
+            u u U u u u u u
+            u u U u u u u u
+            u u u u u u U u
+            u u u u u u U u
+            u u u u u u u u
+            u u u u u u u u
+        ",
+        "drain_top": "
+            s s s s s s s s
+            n n n n n n n n
+            n n n n n n n n
+            u u U u u u u u
+            u u u u u u U u
+            u u u u u u U u
+            u u u u u u u u
+            u u u u u u u u
+        ",
+        "drain_side": "
+            u u u u u n n s
+            u u U u u n n s
+            u u U u u n n s
+            u u U u u n n s
+            u u u u u n n s
+            u u u u u n n s
+            u u u u u n n s
+            u u u u u n n s
+        ",
+        "drain_under": "
+            u u u u u u u u
+            u u U u u u u u
+            u u U u u u u u
+            u u U u u u u u
+            u u u u u u U u
+            u u u u u u U u
+            s s s s s s s s
+            l l l l l l l l
+        ",
+        "drain_top_corner": "
+            s s s s s s s .
+            n n n n n n n s
+            n n n n n n n s
+            u u U u u n n s
+            u u u u u n n s
+            u u u u u n n s
+            u u u u u n n s
+            u u u u u n n s
+        ",
+        "drain_under_corner": "
+            u u u u u n n s
+            u u U u u n n s
+            u u U u u n n s
+            u u U u u n n s
+            u u u u u n n s
+            n n n n n n n s
+            s s s s s s s s
+            l l l l l l l .
+        ",
+        "drain_notch": "
+            u u u u u n n s
+            u u U u u n n n
+            u u U u u n n n
+            u u U u u u u u
+            u u u u u u U u
+            u u u u u u U u
+            u u u u u u u u
+            u u u u u u u u
+        ",
+        "puddle_fill": "
+            U U U U U U U U
+            U U W W U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+        ",
+        "puddle_top": "
+            u u u u u u u u
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+        ",
+        "puddle_side": "
+            U U U U U U U u
+            U U W W U U U u
+            U U U U U U U u
+            U U U U U U U u
+            U U U U U U U u
+            U U U U U U U u
+            U U U U U U U u
+            U U U U U U U u
+        ",
+        "puddle_under": "
+            U U U U U U U U
+            U U W W U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            u u u u u u u u
+        ",
+        "puddle_top_corner": "
+            u u u . . . . .
+            U U U u . . . .
+            U U U U u . . .
+            U U U U U u . .
+            U U U U U U u .
+            U U U U U U U u
+            U U U U U U U u
+            U U U U U U U u
+        ",
+        "puddle_under_corner": "
+            U U U U U U U u
+            U U W W U U U u
+            U U U U U U U u
+            U U U U U U u .
+            U U U U U u . .
+            U U U U u . . .
+            U U U u . . . .
+            u u u . . . . .
+        ",
+        "puddle_notch": "
+            U U U U U U U u
+            U U W W U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+            U U U U U U U U
+        ",
+    },
+    frames: {
+        "shade": [(part: "shade", at: (0, 0))],
+        "crack": [(part: "crack", at: (3, 3))],
+        "crumbs": [(part: "crumbs", at: (3, 4))],
+        "bone": [(part: "bone", at: (3, 5))],
+        "coin": [(part: "coin", at: (4, 2))],
+        "straw": [(part: "straw", at: (2, 6))],
+        "grate": [(part: "grate", at: (1, 1))],
+    },
+    grounds: {
+        "worn": (
+            fill: "worn_fill", top: "worn_top", side: "worn_side", under: "worn_under",
+            top_corner: "worn_top_corner", under_corner: "worn_under_corner", notch: "worn_notch",
+        ),
+        "paver": (
+            fill: "paver_fill", top: "paver_top", side: "paver_side", under: "paver_under",
+            top_corner: "paver_top_corner", under_corner: "paver_under_corner", notch: "paver_notch",
+        ),
+        "plank": (
+            fill: "plank_fill", top: "plank_top", side: "plank_side", under: "plank_under",
+            top_corner: "plank_top_corner", under_corner: "plank_under_corner", notch: "plank_notch",
+        ),
+        "tile": (
+            fill: "tile_fill", top: "tile_top", side: "tile_side", under: "tile_under",
+            top_corner: "tile_top_corner", under_corner: "tile_under_corner", notch: "tile_notch",
+        ),
+        "rug": (
+            fill: "rug_fill", top: "rug_top", side: "rug_side", under: "rug_under",
+            top_corner: "rug_top_corner", under_corner: "rug_under_corner", notch: "rug_notch",
+        ),
+        "goo": (
+            fill: "goo_fill", top: "goo_top", side: "goo_side", under: "goo_under",
+            top_corner: "goo_top_corner", under_corner: "goo_under_corner", notch: "goo_notch",
+        ),
+        "drain": (
+            fill: "drain_fill", top: "drain_top", side: "drain_side", under: "drain_under",
+            top_corner: "drain_top_corner", under_corner: "drain_under_corner", notch: "drain_notch",
+        ),
+        "puddle": (
+            fill: "puddle_fill", top: "puddle_top", side: "puddle_side", under: "puddle_under",
+            top_corner: "puddle_top_corner", under_corner: "puddle_under_corner", notch: "puddle_notch",
+        ),
+    },
+)

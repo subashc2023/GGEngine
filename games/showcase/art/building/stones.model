@@ -1,0 +1,8 @@
+-- A pile of cut stone, 0.9 m wide.
+local W = require("../colony/wares")
+local K, ramp = W.K, W.ramp
+local parts = {}
+for i, at in { { -0.24, 0.16, 0 }, { 0.24, 0.18, 0 }, { -0.26, -0.18, 0 }, { 0.24, -0.16, 0 }, { -0.02, 0, 1 }, { 0.3, 0.04, 1 } } do
+    table.insert(parts, ramp(K.block({ 0, 0, 0 }, { 0.44, 0.31, 0.24 }, 0.045):turned("z", ({ 6, -8, -5, 9, 20, 78 })[i]):moved({ at[1], at[2], 0.12 + 0.235 * at[3] }), "steel"))
+end
+return gg.apart(parts)

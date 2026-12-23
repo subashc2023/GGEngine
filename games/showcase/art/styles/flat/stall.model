@@ -1,0 +1,23 @@
+-- A market stall: a counter of boards with three goods on it, under a striped awning with a scalloped edge.
+local flat = gg.flat
+local art = flat.art()
+art:raised(flat.rect(-70, 0, 11, 150), "post"):raised(flat.rect(59, 0, 11, 150), "post")
+-- Goods: a flask of blue, a flask of red, and a stack of bread.
+local function flask(x: number, name: string)
+    art:raised(flat.disc(x, 72, 13), name):plain(flat.rect(x - 4, 82, 8, 13, 1), "stone_light"):raised(flat.rect(x - 6, 93, 12, 7, 2), "wood")
+end
+flask(-38, "blue")
+flask(-8, "red")
+art:raised(flat.oval(35, 66, 21, 10), "rail"):raised(flat.oval(33, 80, 16, 8), "rail")
+art:raised(flat.rect(-72, 0, 144, 52), "wood"):sunk(flat.rect(-64, 7, 128, 38, 2), "hollow")
+art:plain(flat.rect(-23, 7, 4, 38) + flat.rect(19, 7, 4, 38), "hollow_shade")
+art:raised(flat.rect(-80, 48, 160, 12, 4), "post")
+-- The awning, seven stripes wide.
+local cloth = flat.outline({ { -78, 168, round = 4 }, { 78, 168, round = 4 }, { 91, 124 }, { -91, 124 } })
+for at = -3, 3 do cloth += flat.disc(26 * at, 124, 13) end
+art:raised(cloth, "cream")
+for at = -3, 3, 2 do
+    local stripe = flat.outline({ { 22.3 * at - 11.1, 170 }, { 22.3 * at + 11.1, 170 }, { 26 * at + 13, 124 }, { 26 * at + 13, 105 }, { 26 * at - 13, 105 }, { 26 * at - 13, 124 } })
+    art:raised(cloth:meet(stripe), "red")
+end
+return art

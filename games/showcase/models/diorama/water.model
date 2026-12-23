@@ -1,0 +1,5 @@
+-- The stream's face, still and smooth, for the view to be mirrored in: the ripples are `textures/diorama/ripples`. The
+-- origin is on the bridge's left, at the street's height.
+local Q = gg.diorama
+local function sheet(x, y, w, d) return Q.block(x, y, -15, w, d, 1, Q.ramps.water[3]):surface{ rough = 0.12 } end
+return { sheet(0, -184, 58, 218), sheet(0, 34, 188, 48) }

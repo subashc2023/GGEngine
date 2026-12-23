@@ -1,0 +1,26 @@
+-- The fruit stall, 2 m wide: a striped awning on posts, a counter of boards and boxes of fruit. The middle of its front
+-- foot is the origin.
+local Q = gg.diorama
+local parts, r = {}, Q.chance(4)
+local function add(...) for _, p in Q.all(...) do parts[#parts + 1] = p end end
+for _, x in { -24, 21 } do
+    add(Q.stand(Q.beam(0, 0, 3, 46, x, 0), x, 0, 0), Q.stand(Q.beam(0, 0, 3, 56, x + 3, 0), x, 22, 0))
+end
+add(Q.block(-22, 2, 0, 44, 16, 15, Q.ramps.plank[1]), Q.stand(Q.boards(44, 15, 8, "plank", 5, true), -22, 1, 0), Q.block(-24, -2, 15, 48, 21, 2, Q.ramps.plank[4]), Q.block(-24, -2.3, 16, 48, 21, 1.2, Q.ramps.plank[5]))
+-- The awning, a stripe 6 wide, its edge hanging in scallops.
+for i = 0, 8 do
+    local c = Q.ramps[if i % 2 == 0 then "red" else "cream"]
+    add(Q.lean({ Q.patch(i * 6, 0, 6, 32, c[4], 0.6), Q.patch(i * 6, 27, 6, 5, c[5], 0.8) }, -27, -5, 45, 68), Q.block(-27 + i * 6, -6, 40, 6, 1.5, 6, c[3]), Q.block(-26 + i * 6, -6, 38, 4, 1.5, 2, c[3]))
+end
+-- Four boxes: apples, pears, plums and oranges, heaped.
+for i, fruit in { { "#c93a3c", "#ef6a52" }, { "#8fae45", "#c6d867" }, { "#7a3f86", "#a866a8" }, { "#dd7a2a", "#f9b04a" } } do
+    local x = -23 + (i - 1) * 11.5
+    add(Q.block(x, 0, 17, 10.5, 15, 3, Q.ramps.plank[2]), Q.block(x, -0.4, 17, 10.5, 1, 4, Q.ramps.plank[5]))
+    for a = 0, 2 do
+        for b = 0, 2 do
+            local up = 19 + b + r(2) / 2
+            add(Q.block(x + 0.7 + a * 3.1, 1.5 + b * 4, up, 2.8, 3, 3, fruit[1]), Q.block(x + 0.8 + a * 3.1, 1.4 + b * 4, up + 1.4, 1.6, 2, 1.8, fruit[2]))
+        end
+    end
+end
+return parts

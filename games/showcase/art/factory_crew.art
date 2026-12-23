@@ -1,0 +1,14 @@
+// The factory scene's two people, seen from four sides.
+(
+    bake: Some((
+        models: [
+            "factory/porter.model",
+            "factory/foreman.model",
+        ],
+        clips: ["idle@6", "walk", "hold@6", "carry"],
+        rate: Some(20.0),
+        sheet: "textures/factory_crew_baked",
+        look: "toy",
+        shadow: false,
+    )),
+)

@@ -1,0 +1,226 @@
+(
+    entities: {
+        "00c9d775f96f52ee": (
+            PrefabRoot: ("7f5f85c236c7682d"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "648a9db65d064b92": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.6457718,
+                    near: 0.1,
+                ),
+                primary: false,
+            ),
+            Environment: (
+                exposure: 13.9,
+                auto_exposure: None,
+                tonemapper: PbrNeutral,
+                antialiasing: Taa,
+                sky: Atmosphere((
+                    rayleigh: (5.802, 13.558, 33.1),
+                    mie: 3.996,
+                    mie_absorption: 0.444,
+                    mie_anisotropy: 0.8,
+                    ozone: (0.65, 1.881, 0.085),
+                    ground_albedo: (0.3, 0.3, 0.3),
+                    altitude: 0.0,
+                    sun_size: 0.00935,
+                )),
+                sky_luminance: 30000.0,
+                sky_rotation: 0.0,
+                bloom: 0.03,
+                color_grading: (
+                    temperature: 0.0,
+                    tint: 0.0,
+                    contrast: 1.0,
+                    saturation: 1.0,
+                    slope: (1.0, 1.0, 1.0),
+                    offset: (0.0, 0.0, 0.0),
+                    power: (1.0, 1.0, 1.0),
+                ),
+                ambient_occlusion: Some((
+                    radius: 0.5,
+                    strength: 1.0,
+                )),
+                bounce_light: None,
+                fog: None,
+                reflections: None,
+                depth_of_field: None,
+                motion_blur: None,
+                lens: (
+                    vignette: 0.0,
+                    chromatic_aberration: 0.0,
+                    grain: 0.0,
+                ),
+            ),
+            Name: ("Toys, today"),
+            Scenery: (
+                prefab: Some("5a57f00dd8aca1d5"),
+            ),
+            Transform: (
+                translation: (1.5, 4.9, 13.2),
+                rotation: (-0.115669, -0.003449, -0.000402, 0.993282),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 4,
+                caption: "Low polygons in 3D: fat shapes, each a ramp from dark to light.",
+            ),
+        ),
+        "704cf7085e92bfaf": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.8901179,
+                    near: 0.1,
+                ),
+                primary: false,
+            ),
+            Environment: (
+                exposure: 12.3,
+                auto_exposure: None,
+                tonemapper: PbrNeutral,
+                antialiasing: Taa,
+                sky: Atmosphere((
+                    rayleigh: (5.802, 13.558, 33.1),
+                    mie: 3.996,
+                    mie_absorption: 0.444,
+                    mie_anisotropy: 0.8,
+                    ozone: (0.65, 1.881, 0.085),
+                    ground_albedo: (0.3, 0.3, 0.3),
+                    altitude: 0.0,
+                    sun_size: 0.00935,
+                )),
+                sky_luminance: 30000.0,
+                sky_rotation: 0.0,
+                bloom: 0.05,
+                color_grading: (
+                    temperature: 0.0,
+                    tint: 0.0,
+                    contrast: 1.04,
+                    saturation: 1.0,
+                    slope: (1.0, 1.0, 1.0),
+                    offset: (0.0, 0.0, 0.0),
+                    power: (1.0, 1.0, 1.0),
+                ),
+                ambient_occlusion: Some((
+                    radius: 0.5,
+                    strength: 1.0,
+                )),
+                bounce_light: None,
+                fog: Some((
+                    density: 0.026,
+                    falloff: 0.35,
+                    height: 0.0,
+                    start: 5.0,
+                    opacity: 0.9,
+                    color: (1.0, 0.82, 0.6),
+                    luminance: 7000.0,
+                    sun: 1.0,
+                    anisotropy: 0.6,
+                    volume: 0.0,
+                )),
+                reflections: None,
+                depth_of_field: None,
+                motion_blur: None,
+                lens: (
+                    vignette: 0.0,
+                    chromatic_aberration: 0.0,
+                    grain: 0.0,
+                ),
+            ),
+            Name: ("Real ground, today"),
+            Scenery: (
+                prefab: Some("a134602e9173d7a1"),
+            ),
+            Transform: (
+                translation: (0.35, 1.5, 4.3),
+                rotation: (-0.138109, 0.005502, 0.000767, 0.990401),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 5,
+                caption: "Pavers, earth and grass from code, under a low sun.",
+            ),
+        ),
+        "a8dfc00157a04e7e": (
+            Camera: (
+                projection: Orthographic(
+                    height: 11.25,
+                    near: 0.1,
+                    far: 100.0,
+                ),
+                primary: false,
+            ),
+            Name: ("Tiny pixels, 1990"),
+            PixelArt: (
+                texels_per_unit: 16.0,
+            ),
+            Scenery: (
+                prefab: Some("09acbe56d635e3fb"),
+            ),
+            Transform: (
+                translation: (0.0, 0.25, 10.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 2,
+                caption: "16 by 16 pixels, flat colors and a thick dark line.",
+            ),
+        ),
+        "ef04a7e3583702a7": (
+            Camera: (
+                projection: Orthographic(
+                    height: 11.25,
+                    near: 0.1,
+                    far: 100.0,
+                ),
+                primary: true,
+            ),
+            Name: ("1-bit, 1980"),
+            PixelArt: (
+                texels_per_unit: 16.0,
+            ),
+            Scenery: (
+                prefab: Some("7f5f85c236c7682d"),
+            ),
+            Transform: (
+                translation: (0.0, 0.25, 10.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 1,
+                caption: "One color on black. Shape and holes do all the work.",
+            ),
+        ),
+        "feb524bf0cc02ca1": (
+            Camera: (
+                projection: Orthographic(
+                    height: 10.28571,
+                    near: 0.1,
+                    far: 100.0,
+                ),
+                primary: false,
+            ),
+            Name: ("Flat, 2010"),
+            Scenery: (
+                prefab: Some("053e0c066381c1b1"),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 10.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 3,
+                caption: "Clean shapes in plain colors, with light along their tops.",
+            ),
+        ),
+    },
+)

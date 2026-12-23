@@ -1,0 +1,5 @@
+-- The farmer: a wide straw hat, a cream shirt and brown braces, tanned.
+local p = gg.people.drawn({ height = 1.52, skin = "tan", build = 0.95 })
+p:hair("crop", "chestnut"):hat("straw", "straw", "red")
+p:trousers("navy"):boots("hide", 0.24):coat("cream", { hem = 0.42, sleeves = "short" }):hands():vest("rust")
+return p:model()

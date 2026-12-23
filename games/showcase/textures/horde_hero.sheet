@@ -1,0 +1,41 @@
+(
+    look: None,
+    models: [
+        "hero",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (78, 63),
+    cell: (24, 19),
+    gutter: 1,
+    columns: 3,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 16.0,
+    y_scale: 1.0,
+    span: 1.5,
+    pivot: (0.0, -0.44736844),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+    clips: [
+        (
+            model: "hero",
+            name: "idle",
+            first: 0,
+            frames: 4,
+            rate: 4.0,
+            loops: true,
+        ),
+        (
+            model: "hero",
+            name: "walk",
+            first: 4,
+            frames: 4,
+            rate: 10.0,
+            loops: true,
+            speed: 5.5,
+        ),
+    ],
+)

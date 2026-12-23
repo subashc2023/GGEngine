@@ -1,0 +1,9 @@
+-- The bridge's planks, a metre of it from bank to bank along x, seen from above.
+local K = gg.toys
+return gg.floor({ count = 1, height = 0.06 }, function()
+    local parts = { gg.box({ 0, 0, 0.01 }, { 1.2, 1.2, 0.02 }, 0):paint("#835442") }
+    for i = 0, 4 do
+        table.insert(parts, K.ramp(gg.box({ -0.4 + 0.2 * i, 0, 0.04 }, { 0.17, 1.2, 0.04 }, 0), "copper", 0, 0.07))
+    end
+    return parts
+end)

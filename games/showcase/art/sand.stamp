@@ -1,0 +1,27 @@
+{
+  "inputs": {
+    "art/sand.art": "2b53f17c30e963e5b9449aab723e02534f4bd3b9d653d6994188537ea20387f8",
+    "art/sand/cave.px": "689679570324f8bed01e2ab309ba5ed84f40128bd3cc2071b1fef6380e85a71b",
+    "art/sand/crate.px": "8d5dd022ea860ae02b5d7172c90cdd95130336a5278e24bee4bfe8f151b84145",
+    "art/sand/lantern.px": "338755c66287d48f4d967192fc6af7fc92448a46bc11942ca0e0de62fbbf8d24",
+    "art/sand/sign.px": "3a15a3b810b398d9ca8c828f73632dd46ef5448177195e7ac8116cf645bca255",
+    "art/sand/still.px": "ed42e8f6b04ee565bcc0a213e60c45081f66a6f474ababa00b3ecb466c842380"
+  },
+  "outputs": {
+    "textures/sand_cave.png": "d9630827e805b82bec99a78aebac7018e29f5bfe7ee210488e8922867ad6937b",
+    "textures/sand_cave.png.meta": "a506dfb72c03a8b8aa739f34e6cdaef45641975796402672b56a6e448dcfe993",
+    "textures/sand_cave.sheet": "8aa0461919117ef3375984693c3e75f83559e298194f52344c772fd8731c6fb6",
+    "textures/sand_crate.png": "86be2f4eadddeb557366a5a5714ffb6680e9ef3bb4a520c1051974bd2458302f",
+    "textures/sand_crate.png.meta": "63b672a66c4dd47cd272baadd54f9fcf9f0ab04851d873f9c6eb95bbcd464510",
+    "textures/sand_crate.sheet": "ef2eba1418a335ef5f0f0fa3146f187ebb81700fbd4160d24a30634890d74930",
+    "textures/sand_lantern.png": "a0ec901825a5b3fa32aa947691de8cdc054b677d09b7d1ed07b2a61626cebbff",
+    "textures/sand_lantern.png.meta": "3c8f5e2d21b4e111de1376f3794d74502f178332cb623a62471781a07efc7537",
+    "textures/sand_lantern.sheet": "a88f16f9f6a0deda28fa73730d28d1fd814e115bc63b53fe83df10e1592b314c",
+    "textures/sand_sign.png": "b7011fa5a962b84c3ed997f3e7058a52dea272148d62e01081a5337dc2189347",
+    "textures/sand_sign.png.meta": "346ea1dd6527f7d004e21b7de798c122f2de9b9772f2d2c833626bf5fc24b887",
+    "textures/sand_sign.sheet": "6ca5dc1b13cda4eaf49b6788455c3a1eec28c244aee78faf9a0409b8f770aa03",
+    "textures/sand_still.png": "032de9825b8dbfb789bb48bb5b53d6abc3699401c3db2adf466ef13c8696d659",
+    "textures/sand_still.png.meta": "857f6141963a595c9eb382ea3ae1a4888b4956cd6eebfbb0c3825ae3cfdaefce",
+    "textures/sand_still.sheet": "afdb7eb97f4ed3bfec4bf959b9f0027252d0e3333a39895378b0e714642fa1b1"
+  }
+}

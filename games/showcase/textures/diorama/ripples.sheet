@@ -1,0 +1,32 @@
+(
+    look: Some("hd2d"),
+    models: [
+        "ripples",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (150, 150),
+    cell: (48, 48),
+    gutter: 1,
+    columns: 3,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 24.0,
+    y_scale: 1.0,
+    span: 2.0,
+    pivot: (0.0, 0.0),
+    camera: (0.6293204, 0.0, 0.0, 0.7771459),
+    glow: 0.0,
+    crisp: true,
+    clips: [
+        (
+            model: "ripples",
+            name: "flow",
+            first: 0,
+            frames: 8,
+            rate: 6.0,
+            loops: true,
+        ),
+    ],
+)

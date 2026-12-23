@@ -1,19 +1,55 @@
--- The night behind the tower: a crescent moon over snowy peaks. 16 m wide, 9 m tall, and it goes round.
-local sky = require("../sky")
-local WIDE, TALL = 16, 9
+-- The night behind the tower: a crescent moon over faceted peaks under snow, and a forest at their feet. 28 m wide, 12 m tall,
+-- and it goes round.
+local hills = require("../caves/hills")
+local WIDE, TALL = 28, 12
 math.randomseed(4)
-local moon = gg.cylinder({-2.8, 1, 6}, {-2.8, 1.2, 6}, 0.46) - gg.cylinder({-2.6, 0, 6.1}, {-2.6, 2, 6.1}, 0.4)
--- The air is lighter low down, and round the moon.
-local air = gg.box({0, 3, TALL / 2}, {WIDE + 0.2, 0.2, TALL}):paint("#0c1236"):fade(TALL, 3.6, "#2f4f96"):spot(gg.sphere({-2.8, 3, 6}, 0.4), "#7f9ce6", 2.6):mottled(0.03, 60, { period = WIDE })
-local FAR, MID = {{1.5, 2, 0.2}, {0.7, 5, 0.5}, {0.25, 11, 0.1}, {0.08, 29, 0.3}}, {{1.1, 3, 0.62}, {0.5, 7, 0.1}, {0.16, 16, 0.4}, {0.05, 37, 0.2}}
-local near = sky.ridge(WIDE, -0.2, 0.7, {{0.8, 3, 0.1}, {0.4, 8, 0.7}, {0.2, 23, 0.4}, {0.1, 47, 0.1}})
--- A ridge whose snow lies down it from its crest, `deep` of it.
-local function snowy(at: number, base: number, waves, snow: string, rock: string, deep: number)
-    local under = sky.ridge(WIDE, at, base, waves, 2):moved{0.05, 0, -deep}
-    return sky.ridge(WIDE, at, base, waves):paint(snow):spot(under, rock, deep * 1.4)
+local MOON = { -4.6, 8.7 }
+local air = gg.box({ 0, 60, TALL / 2 }, { WIDE + 0.2, 0.2, TALL }):paint("#24366f"):fade(TALL, 5, "#4a6cb4"):fade(7, 3.4, "#7f9fd8")
+    :spot(gg.sphere({ MOON[1], 60, MOON[2] }, 0.5), "#7f9fdf", 3)
+local moon = gg.cylinder({ MOON[1], 20, MOON[2] }, { MOON[1], 20.2, MOON[2] }, 1.05) - gg.cylinder({ MOON[1] + 0.52, 19, MOON[2] + 0.24 }, { MOON[1] + 0.52, 21, MOON[2] + 0.24 }, 0.9)
+local parts = { air, moon:ramp("#ffe3a0", "#fff6d8") }
+
+-- Stars, a few of them great ones with four points, none on the moon.
+local stars, great = {}, {}
+for at = 1, 70 do
+    local x, z = (math.random() - 0.5) * (WIDE - 0.8), 5 + 6.6 * math.random()
+    if (x - MOON[1]) ^ 2 + (z - MOON[2]) ^ 2 < 2.6 then continue end
+    if at % 8 == 0 then
+        local ray = gg.ellipsoid({ x, 30, z }, { 0.17, 0.02, 0.035 })
+        table.insert(great, ray + ray:turned("y", 90, { x, 30, z }) + gg.sphere({ x, 30, z }, 0.055))
+    else
+        table.insert(stars, gg.sphere({ x, 30, z }, 0.025 + 0.02 * math.random()))
+    end
 end
-return {
-    air, sky.stars(WIDE, 2.8, 90, 4.6, 8.8):step(0.016), moon:paint("#fff4d2"):mottled(0.05, 4):step(0.012),
-    snowy(0.6, 3.3, FAR, "#a9bfe6", "#3a5494", 0.12):fade(4.6, 2.4, "#26386e"):step(0.018), snowy(0.2, 1.9, MID, "#4f68a4", "#1f2f62", 0.07):fade(2.9, 1.2, "#141f48"):step(0.018),
-    near:paint("#101a3c"):fade(1.6, 0.2, "#080d24"):step(0.018),
-}
+table.insert(parts, gg.join(stars):paint("#c9dafa"))
+table.insert(parts, gg.join(great):paint("#fdfdfe"))
+
+-- A peak in facets: a light side, a dark side and a cap of snow with a cut edge.
+local function peak(x, deep, tall, wide, light, dark, snow, shade)
+    local ridge = 0.12 * wide
+    local function flat(points, color) return gg.slab({ x, deep, 0 }, points, 0.1):paint(color) end
+    local at = function(share, side) return { side * wide * share, tall * (1 - share) } end
+    local whole = flat({ { -wide, 0 }, { 0, tall }, { wide, 0 } }, light)
+    local dim = gg.slab({ x, deep - 0.1, 0 }, { { 0, tall }, { ridge * 0.6, tall * 0.66 }, { -ridge * 0.4, tall * 0.36 }, { ridge, 0 }, { wide, 0 } }, 0.1):paint(dark)
+    local cap = gg.slab({ x, deep - 0.2, 0 }, { { 0, tall }, at(0.36, 1), { wide * 0.2, tall * 0.72 }, { wide * 0.1, tall * 0.58 }, { -wide * 0.06, tall * 0.7 }, { -wide * 0.2, tall * 0.56 }, at(0.4, -1) }, 0.1):paint(snow)
+    local lee = gg.slab({ x, deep - 0.3, 0 }, { { 0, tall }, at(0.36, 1), { wide * 0.2, tall * 0.72 }, { wide * 0.1, tall * 0.58 }, { ridge * 0.4, tall * 0.7 } }, 0.1):paint(shade)
+    return gg.apart{ whole, dim, cap, lee }
+end
+-- A peak past one side is there again past the other.
+local function peaks(list, ...)
+    for _, one in list do
+        for _, round in { -WIDE, 0, WIDE } do
+            local x = one[1] + round
+            if math.abs(x) - one[3] < WIDE / 2 then table.insert(parts, peak(x, one[4], one[2], one[3], ...)) end
+        end
+    end
+end
+peaks({ { -11.5, 6.6, 4.4, 12 }, { -4.4, 5.6, 3.8, 13 }, { 2.6, 7, 4.6, 12 }, { 9.4, 5.9, 4.2, 13 } }, "#6d87c4", "#5a73b2", "#dbe6fb", "#a9bfe8")
+peaks({ { -7.6, 4.4, 3.2, 8 }, { -0.6, 3.9, 3, 9 }, { 5.8, 4.6, 3.4, 8 }, { 12.6, 4.1, 3.2, 9 } }, "#4f68aa", "#435a98", "#b4c8ee", "#8ea8da")
+local WAVES = { { 0.3, 3, 0.2 }, { 0.16, 7, 0.5 } }
+table.insert(parts, hills.row(WIDE, 4, 2, WAVES, "#30447f", "#3d5494", 0.6))
+for at = 1, 46 do
+    local x = (at / 46 - 0.5) * (WIDE - 1) + (math.random() - 0.5) * 0.4
+    table.insert(parts, hills.fir(x, 2, hills.height(WIDE, x, 2, WAVES) - 0.3, 1 + math.random() * 0.7, "#263a70", "#3f5a98"))
+end
+return parts

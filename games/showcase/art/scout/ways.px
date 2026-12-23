@@ -1,0 +1,218 @@
+// The roads and tilled fields that join over the scout scene's grass, its crops and its lilies.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    tile: 1.0,
+    uses: ["gg:tiny"],
+    accents: "knbwtyecfislorpqxXGgMLaAWvVuUjJ",
+    parts: {
+        "wheat": "
+            . A . A A . A . . A . A A . A .
+            A A A A A A A A A A A A A A A A
+            . a A a a A a . . a A a a A a .
+            . a . a a . a . . a . a a . a .
+            . M . M M . M . . M . M M . M .
+            . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . .
+            . A . A A . A . . A . A A . A .
+            A A A A A A A A A A A A A A A A
+            . a A a a A a . . a A a a A a .
+            . a . a a . a . . a . a a . a .
+            . M . M M . M . . M . M M . M .
+        ",
+        "cabbage": "
+            . L L L . . . . . L L L .
+            L g g g L . . . L g g g L
+            g G g G g . . . g G g G g
+            . G G G . . . . . G G G .
+            . . . . . . . . . . . . .
+            . . . . . . . . . . . . .
+            . . . . . . . . . . . . .
+            . . . . . . . . . . . . .
+            . L L L . . . . . L L L .
+            L g g g L . . . L g g g L
+            g G g G g . . . g G g G g
+            . G G G . . . . . G G G .
+        ",
+        "pumpkin": "
+            . . G . . . . . . . G . . .
+            . a A a a . . . . a A a a .
+            a A a a a a . . a A a a a a
+            a a a a a a . . a a a a a a
+            . w w w w . . . . w w w w .
+            . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . .
+            . . G . . . . . . . G . . .
+            . a A a a . . . . a A a a .
+            a A a a a a . . a A a a a a
+            a a a a a a . . a a a a a a
+            . w w w w . . . . w w w w .
+        ",
+        "lily": "
+            g g g . . . . .
+            g g G g . g g .
+            . G G . . g G g
+            . . . . . . . .
+            . . . . . . . .
+            . . . W . . . .
+        ",
+        "road_fill": "
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t y y t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t y t t t t
+            t t t t t t e t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+        ",
+        "road_top": "
+            M M M M M M M M M M M M M M M M
+            y y y y y y y y y y y y y y y y
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t y t t t t
+            t t t t t t e t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+        ",
+        "road_side": "
+            t t t t t t y M
+            t t t t t t y M
+            t t t y y t y M
+            t t t t t t y M
+            t t t t t t y M
+            t t t t t t y M
+            t t t t t t y M
+            t t t t t t y M
+        ",
+        "road_under": "
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t y y t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            y y y y y y y y y y y y y y y y
+            M M M M M M M M M M M M M M M M
+        ",
+        "road_top_corner": "
+            M M M M M . . .
+            y y y y y M . .
+            t t t t t y M .
+            t t t t t t y M
+            t t t t t t y M
+            t t t t t t y M
+            t t t t t t y M
+            t t t t t t y M
+        ",
+        "road_under_corner": "
+            t t t t t t y M
+            t t t t t t y M
+            t t t y y t y M
+            t t t t t t y M
+            t t t t t t y M
+            t t t t t y M .
+            y y y y y M . .
+            M M M M M . . .
+        ",
+        "road_notch": "
+            t t t t t t y M
+            t t t t t t y y
+            t t t y y t t t
+            t t t t t t t t
+            t t t t t t t t
+            t t t t t t t t
+            t t t t t t e t
+            t t t t t t t t
+        ",
+        "field_fill": "
+            y y y y y y y y
+            w w w w w w w w
+            w w w w w w w w
+            b b b b b b b b
+            y y y y y y y y
+            w w w w w w w w
+            w w w w w w w w
+            b b b b b b b b
+        ",
+        "field_top": "
+            b b b b b b b b
+            w w w w w w w w
+            w w w w w w w w
+            b b b b b b b b
+            y y y y y y y y
+            w w w w w w w w
+            w w w w w w w w
+            b b b b b b b b
+        ",
+        "field_side": "
+            y y y y y y w b
+            w w w w w w w b
+            w w w w w w w b
+            b b b b b b w b
+            y y y y y y w b
+            w w w w w w w b
+            w w w w w w w b
+            b b b b b b w b
+        ",
+        "field_under": "
+            y y y y y y y y
+            w w w w w w w w
+            w w w w w w w w
+            b b b b b b b b
+            y y y y y y y y
+            w w w w w w w w
+            w w w w w w w w
+            b b b b b b b b
+        ",
+        "field_top_corner": "
+            b b b b b b b .
+            w w w w w w w b
+            w w w w w w w b
+            b b b b b b w b
+            y y y y y y w b
+            w w w w w w w b
+            w w w w w w w b
+            b b b b b b w b
+        ",
+        "field_under_corner": "
+            y y y y y y w b
+            w w w w w w w b
+            w w w w w w w b
+            b b b b b b w b
+            y y y y y y w b
+            w w w w w w w b
+            w w w w w w w b
+            b b b b b b b .
+        ",
+        "field_notch": "
+            y y y y y y w b
+            w w w w w w w w
+            w w w w w w w w
+            b b b b b b b b
+            y y y y y y y y
+            w w w w w w w w
+            w w w w w w w w
+            b b b b b b b b
+        ",
+    },
+    frames: {
+        "wheat": [(part: "wheat", at: (0, 0))],
+        "cabbage": [(part: "cabbage", at: (1, 1))],
+        "pumpkin": [(part: "pumpkin", at: (1, 0))],
+        "lily": [(part: "lily", at: (2, 4))],
+    },
+    grounds: {
+        "road": (
+            fill: "road_fill", top: "road_top", side: "road_side", under: "road_under",
+            top_corner: "road_top_corner", under_corner: "road_under_corner", notch: "road_notch",
+        ),
+        "field": (
+            fill: "field_fill", top: "field_top", side: "field_side", under: "field_under",
+            top_corner: "field_top_corner", under_corner: "field_under_corner", notch: "field_notch",
+        ),
+    },
+)

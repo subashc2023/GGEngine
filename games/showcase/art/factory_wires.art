@@ -1,0 +1,14 @@
+// The factory scene's wires, each from tie to tie.
+(
+    bake: Some((
+        models: [
+            "factory/wires.model",
+        ],
+        sheet: "textures/factory_wires_baked",
+        look: "toy_ground",
+        directions: Some(1),
+        front: Some(-90.0),
+        columns: 4,
+        shadow: false,
+    )),
+)

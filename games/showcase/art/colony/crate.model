@@ -1,2 +1,3 @@
--- A supply crate.
-return require("../kit").crate(0.7, 0.56, 0.62)
+-- A crate and a smaller one on it, askew.
+local W = require("./wares")
+return { W.crate(0, 0, 0, 1), W.crate(-0.05, 0.02, 0.84, 0.66):turned("z", 14) }

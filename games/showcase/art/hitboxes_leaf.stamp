@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/hitboxes/leaf.model": "c8220a8ca83826e6f8896dac135ea74144ac598fb2b61c8378cbc43031c2fef3",
+    "art/hitboxes_leaf.art": "a9bcf92c25da41907cc16e0e937fb75bd5748275224fd68bbdd6d00e4f9dc213",
+    "looks/arcade_stage.ron": "608c7187878e7040cb7a7e650eddc70f6749d398e3580bd48ddb090efa2eb205"
+  },
+  "outputs": {
+    "textures/hitboxes/leaf.png": "f5039fd466add08fd668d16a13ca77a2be9798dae7afee6fa7f2eb121e0ae581",
+    "textures/hitboxes/leaf.sheet": "774f4658eadf0a0033958fb0945550a1e6053bcadc20bef48d2924966071813e"
+  }
+}

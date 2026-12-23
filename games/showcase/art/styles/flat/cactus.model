@@ -1,0 +1,19 @@
+-- A cactus: a fat trunk that leans a little, and two arms turned up at different heights.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+local left = flat.outline({
+    { -4, 20 }, { -22, 21, curve = true }, { -30, 30, curve = true }, { -30, 45, curve = true }, { -25, 50, curve = true },
+    { -19, 45, curve = true }, { -18, 34, curve = true }, { -12, 32, curve = true }, { -4, 32 },
+})
+local right = flat.outline({
+    { 4, 30 }, { 20, 32, curve = true }, { 29, 40, curve = true }, { 30, 53, curve = true }, { 25, 59, curve = true },
+    { 19, 54, curve = true }, { 17, 45, curve = true }, { 12, 42, curve = true }, { 4, 42 },
+})
+local trunk = flat.outline({
+    { -9, 0 }, { -10, 24, curve = true }, { -9, 50, curve = true }, { -7, 62, curve = true }, { 1, 67, curve = true },
+    { 9, 61, curve = true }, { 9.5, 44, curve = true }, { 8, 22, curve = true }, { 9, 0 },
+})
+art:raised(left, "green"):raised(right, "green")
+art:shaded(left, trunk, "green"):shaded(right, trunk, "green"):raised(trunk, "green")
+parts.speckled(art, trunk, "green", { { -4, 52, 1.5 }, { 3, 46, 1.5 }, { -3, 38, 2 }, { 4, 30, 1.5 }, { -4, 20, 1.5 } }, true)
+return parts.speckled(art, left + right, "green", { { -25, 40, 1.5 }, { -22, 28, 1.5 }, { 25, 49, 1.5 }, { 22, 39, 1.5 } }, true)

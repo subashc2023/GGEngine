@@ -1,0 +1,5 @@
+-- The merchant: stout, in a mustard coat and a flat cap, with a full white beard.
+local p = gg.people.drawn({ height = 1.5, heads = 2.6, build = 1.12, belly = 0.7, skin = "rosy", legs = 1, marks = 0.47 })
+p:hair("crop", "silver"):beard("full", "silver"):hat("flat", "plum")
+p:trousers("cocoa"):boots("hide", 0.2):coat("mustard", { hem = 0.3, sleeves = "long" }):hands():apron("rust", { hem = 0.36 }):belt("belt", "brass")
+return p:model()

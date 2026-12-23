@@ -1,0 +1,10 @@
+-- A stack of planks laid crosswise, 0.95 m wide.
+local W = require("../colony/wares")
+local K, ramp = W.K, W.ramp
+local parts = {}
+for row = 0, 3 do for i = -1, 1 do
+    local size, at = { 0.92, 0.23, 0.11 }, { 0.02 * ((row + i) % 2), i * 0.25, 0.06 + row * 0.115 }
+    if row % 2 == 1 then size, at = { 0.23, 0.86, 0.11 }, { i * 0.27, 0, 0.06 + row * 0.115 } end
+    table.insert(parts, ramp(K.block(at, size, 0.015), if (row + i) % 2 == 0 then "sand" else "copper"))
+end end
+return gg.apart(parts)

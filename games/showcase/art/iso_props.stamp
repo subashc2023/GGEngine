@@ -1,0 +1,16 @@
+{
+  "inputs": {
+    "art/iso/props.model": "58c5f5e7838c6c3ccdc79933a69f95eb980bbcce1e1072f7d35136f4e11ceadf",
+    "art/iso_props.art": "a71dec4877544c2645fd0e557053f3dac49665f01bfc0f9fddaff63d2176fd71",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6",
+    "looks/iso_toy.ron": "ea516f98b8c0a3fc425262497afebcdb8090b7fac2a89a844b15e972328d6cb6"
+  },
+  "outputs": {
+    "textures/iso/props.glow.png": "e79a5e6add8ffbe8b15f3b7c6346ab02238d066f9dbd72a4e0c9ec29c33cfbf2",
+    "textures/iso/props.normal.png": "29f16733aa77a383bc38fba65022c9e2972e806addb5e279b0bd69fe07a344b0",
+    "textures/iso/props.png": "155a1841e395f03c1ce1cb737daeb9b29f6abdf4aaa0c3b4d6f036cbc4316203",
+    "textures/iso/props.sheet": "a2a035dfef9c5ed530298815eb3b78225a53f8a161ebd0b6017232d34f661620",
+    "textures/iso/props.surface.png": "52b775737fee6402ffecc9eac631f4dfa1781626de92c7f7d98e4636546cf907"
+  }
+}

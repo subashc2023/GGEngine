@@ -1,0 +1,16 @@
+-- A barrel, a crate with a cloth sack on it and another sack, 1.6 m across.
+local M = require("./props")
+local K, ramp = M.K, M.ramp
+local function sack(x, y, z, s)
+    local bag = gg.lathe({ 0, 0, 0 }, { { 0, 0 }, { 0.22, 0 }, { 0.28, 0.12 }, { 0.24, 0.32 }, { 0.09, 0.42 }, { 0.15, 0.52 }, { 0, 0.5 } }, { rounded = 0.04, smooth = true }):scaled(s, { 0, 0, 0 }):moved({ x, y, z })
+    return ramp(bag, "cream"), ramp(gg.torus({ x, y, z + 0.41 * s }, 0.085 * s, 0.032 * s), "belt")
+end
+local slats = {}
+for _, z in { 0.13, 0.4, 0.67 } do table.insert(slats, ramp(K.block({ -0.4, 0.05, z }, { 0.78, 0.72, 0.24 }, 0.02), "copper")) end
+return M.flat(
+    slats, ramp(K.block({ -0.76, -0.3, 0.4 }, { 0.1, 0.1, 0.82 }, 0.02) + K.block({ -0.04, -0.3, 0.4 }, { 0.1, 0.1, 0.82 }, 0.02), "bark"), ramp(K.block({ -0.4, 0.05, 0.8 }, { 0.84, 0.78, 0.06 }, 0.02), "tan"),
+    { sack(-0.42, 0.06, 0.82, 0.95) }, { sack(-0.12, -0.52, 0, 0.85) },
+    ramp(gg.lathe({ 0.5, 0.05, 0 }, { { 0, 0 }, { 0.27, 0 }, { 0.36, 0.3 }, { 0.36, 0.56 }, { 0.28, 0.88 }, { 0, 0.88 } }, { sides = 10 }), "copper"),
+    ramp(gg.lathe({ 0.5, 0.05, 0 }, { { 0.2, 0.16 }, { 0.335, 0.16 }, { 0.365, 0.26 }, { 0.2, 0.26 } }, { sides = 10 }) + gg.lathe({ 0.5, 0.05, 0 }, { { 0.2, 0.6 }, { 0.37, 0.6 }, { 0.34, 0.71 }, { 0.2, 0.71 } }, { sides = 10 }), "slate"),
+    ramp(gg.cylinder({ 0.5, 0.05, 0.86 }, { 0.5, 0.05, 0.9 }, 0.23, 0.23, 0, { sides = 10 }), "tan")
+)

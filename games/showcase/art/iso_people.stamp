@@ -1,0 +1,22 @@
+{
+  "inputs": {
+    "art/iso/child.model": "0c3aa6714005da9fb0bdffe026241aad2ee1d4b058489e104c36efbe1a482a27",
+    "art/iso/farmer.model": "9fd6bd61335ae11b0da736ec8372f0efd6803dc1efd465c291106ede54880c11",
+    "art/iso/grandmother.model": "9905a1891dcc2e256677c10dac85243a101254c0d57bee53b411efcd4e60b821",
+    "art/iso/mage.model": "638690b694d43e88519a75063836233c981cb9eef5ed58c428c32fda290afb69",
+    "art/iso_people.art": "f5797af53a3c8bed3070864d2610900459eaaf6c2a1959bc7566cd64ee3fa255",
+    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
+    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6",
+    "looks/iso_toy.ron": "ea516f98b8c0a3fc425262497afebcdb8090b7fac2a89a844b15e972328d6cb6"
+  },
+  "outputs": {
+    "textures/iso/people.glow.png": "1cdef8b9a99be4383ef352e93c5473fd6dd6f84e3d8aee98722e042e39e228f1",
+    "textures/iso/people.normal.png": "dab803debe1fea010c2e8dbff017bf4d67a010a2b346b2f2ba6f64f3ce2a0e73",
+    "textures/iso/people.png": "5fd936257bab252860846a0d127eb0e087ee49e7c09145536b736b2d916741fb",
+    "textures/iso/people.sheet": "bd7f2c12bcb049d60fb1d92b3bf7d387c6ba3b3068df1feb8a4807170635c479",
+    "textures/iso/people.surface.png": "5b3ef5201eee2d2b23863e0adc94d66de3b4dc0e79a5cfbfcf652c6ba28c5bf0"
+  }
+}

@@ -1,0 +1,26 @@
+(
+    look: Some("toy"),
+    models: [
+        "inn",
+        "shop",
+        "plaza",
+    ],
+    maps: [
+        "color",
+        "normal",
+        "surface",
+        "glow",
+    ],
+    size: (1308, 559),
+    cell: (432, 555),
+    gutter: 2,
+    columns: 3,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 64.0,
+    y_scale: 1.4142135,
+    span: 6.75,
+    pivot: (0.0, -0.11081081),
+    camera: (0.38268346, 0.0, 0.0, 0.9238795),
+    glow: 2.0,
+)

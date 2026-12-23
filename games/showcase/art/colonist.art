@@ -1,12 +1,12 @@
-// The colonist of the colony, building and fields scenes, seen from four sides. It's near white, for a
-// scene to tint by what it does.
+// The colony scene's three people, seen from four sides: `colonist`, a miner in a hard hat, then `ada` and `bram`. It has
+// only the clips that scene plays, because a clip costs its frames times twelve cells. `builder.art` has the building scene's.
 (
     bake: Some((
-        models: ["colony/colonist.model"],
-        clips: ["idle@6", "walk", "run", "dig@14", "build@14", "tend@12", "carry", "hold@6", "eat@10", "sleep@4"],
+        models: ["colony/colonist.model", "colony/ada.model", "colony/bram.model"],
+        clips: ["idle@3", "walk", "dig@7.5", "sit@8", "eat@4", "lie@7", "sleep@1"],
         sheet: "textures/colonist_baked",
-        look: "oblique",
-        rate: Some(20.0),
+        look: "toy_plain",
+        rate: Some(12.0),
         shadow: false,
     )),
 )

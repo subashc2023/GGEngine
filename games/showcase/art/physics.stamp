@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/physics.art": "22ea88b0ec9cd448d735acb6eb6338aa2f72643a20feff59634bfdc378349c79",
+    "art/physics/toys.model": "bf68c78d5746dfabcf4cf50628119965665eec571468656538c62f665c312da4",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/physics.png": "6b4cee47e3ee2448ec42bf94cb33efc05420cdb60596401dd111133d3f4c6223",
+    "textures/physics.sheet": "966d41ec6566d464530a14e9ddd1f7f86a6936a611b2852046e0f96fa65809ea"
+  }
+}

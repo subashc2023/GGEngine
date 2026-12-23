@@ -293,8 +293,14 @@ const GROUPS: [Group; 7] = [
         "DRAWING",
         &[
             (
+                "styles",
+                "Art through the eras",
+                "Five art styles, from 1-bit pixels to realistic ground.",
+                &[],
+            ),
+            (
                 "iso",
-                "Night plaza",
+                "Night island",
                 "Isometric baked sprites lit by a moving lamp.",
                 &[],
             ),

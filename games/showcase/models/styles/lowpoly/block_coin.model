@@ -1,0 +1,13 @@
+-- A gold metre block to hit from below: a coin's sign on each side, and a stud by each corner.
+local K = gg.toys
+local cube = K.ramp(K.soft({ 0, 0, 0.5 }, { 1, 1, 1 }, 0.1), "gold")
+local at = { 0, -0.5, 0.5 }
+local ring = K.disc(12, at, 0.208, 0.083) - K.disc(12, at, 0.125, 0.2)
+local sign = K.ramp(ring, "white", 0.292, 0.708) + K.ramp(K.box(at, { 0.056, 0.05, 0.14 }), "white", 0.43, 0.57)
+local studs = {}
+for _, p in { { 0.327, 0.173 }, { -0.327, 0.173 }, { 0.327, 0.827 }, { -0.327, 0.827 } } do
+    local stud = K.disc(8, { p[1], -0.5, p[2] }, 0.073, 0.05, "y", 22.5)
+    table.insert(studs, K.ramp(stud, "copper", p[2] - 0.073, p[2] + 0.073))
+end
+local side = gg.join({ sign, table.unpack(studs) }, 0)
+return { step = 0.025, parts = { cube, side:around(4) } }

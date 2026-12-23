@@ -1,0 +1,41 @@
+(
+    entities: {
+        "e88d109714340a4e": (
+            Coin: (
+                by: "Hero",
+                reach: 0.8,
+                taken: 0.0,
+            ),
+            Flipbook: (
+                columns: 6,
+                rows: 1,
+                first: 0,
+                frames: 6,
+                rate: 9.0,
+                playback: Loop,
+                delay: 0.0,
+                time: 0.0,
+            ),
+            Name: ("Coin"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("796e0c0fe8d289c8"),
+                rect: [
+                    (0.0, 0.0),
+                    (0.16666667, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

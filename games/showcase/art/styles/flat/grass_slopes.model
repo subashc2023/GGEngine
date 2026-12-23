@@ -1,0 +1,22 @@
+-- Grass on slopes that aren't 45 degrees, for a tile map's `Alone`, each laid as `grass_extras`' are:
+-- - `gentle_up` rises half a tile a tile, in two tiles, the second beside the ground it climbs to. `gentle_down`
+--   falls so. Each tile lies on its own `_under`.
+-- - `gentle_up2_under` is earth alone. Put it in the ground beside any slope's `_under` too, on the side the
+--   slope is higher, or the turf that the joining set draws there shows through as a line.
+-- - `steep_up` rises two tiles a tile, its foot under its head, on its `_under`. `steep_down` falls so.
+local flat, parts = gg.flat, gg.flat.parts
+local FAR = 140
+
+-- A tile of the ground under a line that's at height `left` on the tile's left side and `right` on its right.
+local function tile(name: string, left: number, right: number)
+    local up = (right - left) / 70
+    local hill = flat.outline({ { -FAR, -2 * FAR }, { -FAR, left - up * (FAR - 35) }, { FAR, right + up * (FAR - 35) }, { FAR, -2 * FAR } })
+    return flat.piece(hill, parts.grass_slope, name)
+end
+
+return gg.several({
+    tile("gentle_up", 0, 35), tile("gentle_up2", 35, 70), tile("gentle_up_under", 70, 105), tile("gentle_up2_under", 105, 140),
+    tile("gentle_down", 70, 35), tile("gentle_down2", 35, 0), tile("gentle_down_under", 140, 105), tile("gentle_down2_under", 105, 70),
+    tile("steep_up", 0, 140), tile("steep_up2", -70, 70), tile("steep_up_under", 70, 210),
+    tile("steep_down", 140, 0), tile("steep_down2", 70, -70), tile("steep_down_under", 210, 70),
+})

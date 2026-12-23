@@ -1,0 +1,11 @@
+// The museum's display case, which `physics`, `tweens`, `sprites` and `text` cut in nine.
+(
+    bake: Some((
+        models: ["museum/case.model"],
+        sheet: "textures/museum/case",
+        look: "flat",
+        gutter: 2,
+        columns: 1,
+        shadow: false,
+    )),
+)

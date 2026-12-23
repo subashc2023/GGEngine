@@ -1,0 +1,13 @@
+// The fortress scene's flag, window and door, two tiles a cell.
+(
+    bake: Some((
+        models: ["fortress/decor.model"],
+        sheet: "textures/fortress/decor",
+        look: "flat",
+        frame: Tile(2.0),
+        directions: Some(1),
+        gutter: 0,
+        columns: 4,
+        shadow: false,
+    )),
+)

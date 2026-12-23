@@ -1,0 +1,2 @@
+-- A look of the meadow for a wide map, whose tiles pick among five.
+return require("./turf")({ { "dark", 0.24, -0.2 }, { "small", 0.02, 0.2 } })

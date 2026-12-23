@@ -1,0 +1,4 @@
+-- The girl: a ginger curls and a leaf-green frock, small and quick.
+local p = gg.people.drawn({ height = 1.12, heads = 2.3, skin = "fair", bounce = 1.8, legs = 1, marks = 0.36 })
+p:hair("curls", "ginger"):trousers("cream"):boots("hide", 0.18):coat("leaf", { hem = 0.27, flare = 1.3, sleeves = "short" }):hands():belt("belt")
+return p:model()

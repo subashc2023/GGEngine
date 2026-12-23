@@ -1,0 +1,15 @@
+-- A well: a ring of stone with water in it, and a bucket on a rope under a small roof.
+local flat = gg.flat
+local art = flat.art()
+art:raised(flat.rect(-46, 30, 11, 92, 2) + flat.rect(35, 30, 11, 92, 2), "post")
+art:raised(flat.bar(-44, 104, 44, 104, 8), "wood"):plain(flat.rect(-2, 74, 4, 30), "cream_shade")
+art:raised(flat.rect(-8, 100, 16, 9, 3), "rail")
+art:raised(flat.outline({ { -15, 74, round = 2 }, { -12, 50, round = 3 }, { 12, 50, round = 3 }, { 15, 74, round = 2 } }), "wood"):plain(flat.rect(-14, 62, 28, 5), "metal")
+local ring = flat.rect(-52, 0, 104, 42)
+art:raised(ring, "stone")
+art:raised(flat.rect(-46, 20, 24, 12, 3) + flat.rect(-16, 23, 18, 10, 3) + flat.rect(10, 18, 30, 12, 3) + flat.rect(-36, 4, 28, 11, 3) + flat.rect(0, 5, 20, 10, 3) + flat.rect(28, 3, 18, 10, 3), "#a5b6b7")
+art:raised(flat.rect(-58, 36, 116, 14, 5), "stone")
+local roof = flat.outline({ { -66, 118, round = 4 }, { -62, 108, round = 4 }, { 62, 108, round = 4 }, { 66, 118, round = 4 }, { 0, 158, round = 7 } })
+art:raised(roof, "#d17a5c")
+art:plain((flat.rect(-34, 110, 3, 24) + flat.rect(-11, 110, 3, 34) + flat.rect(11, 110, 3, 34) + flat.rect(33, 110, 3, 24)):meet(flat.moved(roof, 0, -3)), "#ba664a")
+return art

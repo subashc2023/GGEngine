@@ -1,10 +1,23 @@
--- A shop's counter, whose ends meet the next one's: brass scales, a bolt of cloth and a ledger on it.
-local kit = require("../kit")
-local front = kit.wood(gg.box({0, 0.02, 0.2}, {1.4, 0.4, 0.4}), "#76522f", "z", "x", 0.125)
-local top = kit.wood(gg.box({0, 0, 0.42}, {1.4, 0.54, 0.05}, 0.01), "#96714a", "x", "y", 0.14)
-local skirting = kit.beam(gg.box({0, -0.2, 0.04}, {1.4, 0.05, 0.08}, 0.008), "#4c3220", "x")
-local bolt = kit.cloth(gg.capsule({-0.36, 0.04, 0.49}, {-0.36, 0.2, 0.49}, 0.05), "#c8413c") + kit.cloth(gg.box({-0.31, 0.04, 0.45}, {0.1, 0.2, 0.012}, 0.004), "#d85a50")
-local ledger = gg.box({-0.13, 0.02, 0.46}, {0.16, 0.2, 0.03}, 0.006):turned("z", 8, {-0.13, 0, 0}):paint("#f3ecd8") + gg.box({-0.13, 0.02, 0.448}, {0.18, 0.22, 0.012}, 0.004):turned("z", 8, {-0.13, 0, 0}):paint("#6b3a2a")
-local stand = gg.cylinder({0.24, 0.08, 0.445}, {0.24, 0.08, 0.47}, 0.07, 0.06, 0.006) + gg.capsule({0.24, 0.08, 0.46}, {0.24, 0.08, 0.72}, 0.013) + gg.capsule({0.1, 0.08, 0.7}, {0.38, 0.08, 0.7}, 0.011) + gg.sphere({0.24, 0.08, 0.735}, 0.022)
-local pan = gg.lathe({0.1, 0.08, 0.53}, {{0, 0}, {0.05, 0.01}, {0.075, 0.035}, {0.066, 0.035}, {0, 0.02}}) + gg.capsule({0.1, 0.08, 0.7}, {0.035, 0.08, 0.56}, 0.005) + gg.capsule({0.1, 0.08, 0.7}, {0.165, 0.08, 0.56}, 0.005)
-return { front, top, skirting, bolt, ledger, kit.brass(stand + pan + pan:moved{0.28, 0, 0}) }
+-- The shop's counter, 5.2 m: planks under a pale top with a blue cloth, and on it scales, a till, bread, fruit and flasks.
+local R = require("./room")
+local M, K, ramp = R.M, R.K, R.ramp
+local parts = {}
+local function add(...) for _, shape in { ... } do table.insert(parts, shape) end end
+for i = 0, 15 do add(ramp(K.block({ -2.44 + i * 0.325, 0, 0.34 }, { 0.31, 0.6, 0.68 }, 0.02), if i % 2 == 0 then "copper" else "bark")) end
+add(ramp(K.block({ 0, 0, 0.72 }, { 5.36, 0.82, 0.1 }, 0.03), "tan", 0.4, 0.78))
+local cloth = {}
+for i = 0, 6 do
+    table.insert(cloth, { -1.05 + i * 0.3, 0.4 }) if i < 7 then table.insert(cloth, { -0.9 + i * 0.3, 0.28 }) end
+end
+table.insert(cloth, { 1.05, 0.4 }) table.insert(cloth, { 1.05, 0.78 }) table.insert(cloth, { -1.05, 0.78 })
+add(ramp(gg.slab({ 0, -0.43, 0 }, cloth, 0.05), "blue"), ramp(K.box({ 0, -0.02, 0.775 }, { 2.1, 0.84, 0.02 }), "blue", 0.3, 0.8))
+-- Scales: a post, a beam and two pans.
+add(ramp(gg.cylinder({ 0.7, 0, 0.78 }, { 0.7, 0, 1.3 }, 0.04), "gold"), ramp(K.disc(10, { 0.7, 0, 0.81 }, 0.15, 0.06, "z"), "gold"), ramp(K.box({ 0.7, 0, 1.28 }, { 0.72, 0.06, 0.06 }), "gold"))
+for _, x in { 0.38, 1.02 } do add(ramp(K.box({ x, 0, 1.14 }, { 0.03, 0.03, 0.26 }), "bark"), ramp(gg.lathe({ x, 0, 0.98 }, { { 0, 0 }, { 0.1, 0 }, { 0.17, 0.07 }, { 0, 0.05 } }, { sides = 10 }), "polish")) end
+-- A box for the takings, coins beside it.
+add(ramp(K.block({ -0.62, 0.02, 0.88 }, { 0.44, 0.34, 0.2 }, 0.025), "red"), ramp(K.block({ -0.62, -0.15, 0.9 }, { 0.12, 0.04, 0.1 }, 0.01), "gold"))
+for i, at in { { -0.2, -0.1, 3 }, { -0.03, 0.08, 2 }, { -0.12, -0.24, 1 } } do for n = 1, at[3] do add(ramp(K.disc(10, { at[1], at[2], 0.76 + n * 0.045 }, 0.075, 0.04, "z"), "gold")) end end
+for _, list in { M.heap({ -1.5, 0, 0.78 }, 0.6, 0.6, 0.12, { "red" }), { M.tray({ -1.5, 0, 0.78 }, 0.68, 0.7) }, M.heap({ -2.24, 0, 0.78 }, 0.6, 0.6, 0.12, { "gold", "lemon" }), { M.tray({ -2.24, 0, 0.78 }, 0.68, 0.7) } } do for _, shape in list do add(shape) end end
+for i = 0, 2 do add(ramp(gg.ellipsoid({ 1.55 + i * 0.07, 0.16 - i * 0.19, 0.87 }, { 0.24, 0.11, 0.11 }), "crust")) end
+add(M.flask({ 2.1, 0.1, 0.78 }, 0.12, "violet"), M.flask({ 2.38, 0.16, 0.78 }, 0.1, "sky"), M.flask({ 2.3, -0.18, 0.78 }, 0.12, "red"))
+return parts

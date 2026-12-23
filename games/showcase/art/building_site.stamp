@@ -1,0 +1,25 @@
+{
+  "inputs": {
+    "art/building/plan_1x1.model": "78585a28e36d99deb498f4d479041d8d99177b17b2abfe165e3c2e5db77f5e9d",
+    "art/building/plan_1x2.model": "2f0dfacddc81b229728b226f6c1b0b45dfdfd36c87e33948ea4a560a07be0004",
+    "art/building/plan_2x1.model": "4437e7993734e500bf287cc65a6d79e7d2feb362b850147608f38ff02630c959",
+    "art/building/plan_2x2.model": "c6310b380a53e287aee14f94c6df310dff35b058f34686e5e8e98f929df9cae2",
+    "art/building/plan_3x3.model": "cdca992a08ea19d918a6337daa01e447cd87a8220932d6b4e091f3cfbca5a068",
+    "art/building/scaffold_1x1.model": "c835866c167f27bb2cb7531dbcf4aabd8ab16d4259875d0e84679f675dd632d0",
+    "art/building/scaffold_1x2.model": "4f10281353b337ae594ca07d98ab3f796dd774852f662db3fda87a5946c7b977",
+    "art/building/scaffold_2x1.model": "1ad5af71e83fd87499d7c4d8780a388288f461cf70280e3301638f2af4da2298",
+    "art/building/scaffold_2x2.model": "ea33070637e20a00dde4fc9db3ea2c0344d4cb440f2ad3c2b91f38d6e85de7d3",
+    "art/building/scaffold_3x3.model": "60a8b0753aab207ad9a53867fff5d2aa4aaf99270e4f601a3ecd2ec4fd0a4160",
+    "art/building/stages.luau": "c3e967008d074b5ae71eb1340d1edc21772ce105e4c27889541833ca0c2bb818",
+    "art/building_site.art": "62fc935d0a224b94e6d93a59e0944fc9ed1816cb26fd94ded531a9f5459e240b",
+    "art/colony/wares.luau": "46842910dbe6e7ea91297a7d10e70a90d89558aca563b47f788c938626a08c8d",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+  },
+  "outputs": {
+    "textures/building_site_baked.normal.png": "600bac55a9127528bcc97b8f426d982e95dd5aa596e7c69422b1f9a039ddace8",
+    "textures/building_site_baked.png": "e06129b77485643c7ad9a2b7689f928673318bdfb0035a68e23c199d594bda2f",
+    "textures/building_site_baked.sheet": "1285d8d02e9a0819c9113920c9ef4d3230c84b9e93c4e5986d2bb8ba4cbd865b",
+    "textures/building_site_baked.surface.png": "65ab7bce5e609d8c92bb72e8847f6aa92e7151f1a90e4db91b36eb1268edd4cb"
+  }
+}

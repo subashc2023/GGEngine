@@ -1,0 +1,76 @@
+-- The village's signs, each as wide as its name is, which the scene writes on it: a pale board in a dark frame, its
+-- corners scooped out, with a picture of what it names on a medal over its left end. Those of places stand on legs.
+-- A name goes in the middle of what the medal leaves of the board, 0.29 right of the board's own middle, and a sign is
+-- 1.28 wider than its name, so that three quarters of a capital's height are clear at both its ends.
+local R = require("./room")
+local M, K, ramp = R.M, R.K, R.ramp
+for name, pair in { board = { "#f9e8c2", "#fffaf0" }, frame = { "#7a4424", "#b06c3a" }, willow = { "#4f9a3c", "#b9e36a" }, fir = { "#1f6b52", "#4cb07c" } } do K.ramps[name] = pair end
+local TALL = 0.76
+
+-- A rectangle round the origin with a quarter circle of radius `scoop` out of each corner.
+local function ticket(wide, tall, scoop)
+    local points = {}
+    for corner = 0, 3 do
+        local x, z = if corner == 0 or corner == 3 then wide / 2 else -wide / 2, if corner < 2 then tall / 2 else -tall / 2
+        for step = 0, 4 do
+            local turn = -math.pi / 2 * (step / 4) - math.pi / 2 + corner * math.pi / 2 + math.pi / 2
+            local at = turn - math.pi / 2
+            table.insert(points, { x + scoop * math.cos(at), z + scoop * math.sin(at) })
+        end
+    end
+    return points
+end
+
+-- Each picture stands before the medal, whose middle is the origin.
+local pictures = {
+    willow = function()
+        local out = { ramp(gg.cylinder({ -0.02, 0, 0.23 }, { 0.03, 0, 0.02 }, 0.018), "bark") }
+        for _, leaf in { { -0.1, 0.05, -0.35 }, { 0.09, 0.06, 0.4 }, { -0.06, -0.09, -0.12 }, { 0.08, -0.1, 0.16 } } do
+            table.insert(out, ramp(gg.ellipsoid({ leaf[1], -0.02, leaf[2] }, { 0.05, 0.03, 0.14 }):turned("y", -leaf[3], { leaf[1], 0, leaf[2] }), "willow", -0.25, 0.25))
+        end
+        return out
+    end,
+    oak = function()
+        return { ramp(gg.ellipsoid({ 0, 0, -0.06 }, { 0.125, 0.07, 0.17 }), "crust", -0.24, 0.1), ramp(gg.ellipsoid({ 0, -0.02, 0.07 }, { 0.165, 0.08, 0.085 }), "bark", -0.05, 0.16), ramp(gg.cylinder({ 0, 0, 0.13 }, { 0.03, 0, 0.23 }, 0.024), "bark") }
+    end,
+    birch = function()
+        local crown = gg.sphere({ -0.09, 0, 0.08 }, 0.11) + gg.sphere({ 0.09, 0, 0.07 }, 0.11) + gg.sphere({ 0, 0, 0.16 }, 0.12)
+        local marks = K.box({ -0.02, -0.055, -0.1 }, { 0.04, 0.02, 0.022 }) + K.box({ 0.02, -0.055, -0.17 }, { 0.04, 0.02, 0.022 })
+        return { ramp(gg.cylinder({ 0, 0, -0.25 }, { 0, 0, 0.05 }, 0.05), "marble"), marks:paint("#4a4256"), ramp(crown, "lemon", -0.02, 0.27) }
+    end,
+    pine = function()
+        local out = { ramp(gg.cylinder({ 0, 0, -0.26 }, { 0, 0, -0.1 }, 0.04), "bark") }
+        for i, tier in { { -0.17, 0.2 }, { -0.04, 0.165 }, { 0.08, 0.125 } } do
+            table.insert(out, ramp(gg.slab({ 0, -0.01 * i, tier[1] }, { { -tier[2], 0 }, { tier[2], 0 }, { 0, 0.19 } }, 0.06, { bevel = 0.012 }), "fir", tier[1] - 0.05, tier[1] + 0.2))
+        end
+        return out
+    end,
+    shop = function() return { M.flask({ 0, 0, -0.24 }, 0.15, "grape") } end,
+    square = function()
+        return { ramp(gg.sphere({ 0, 0, -0.07 }, 0.15):blend(gg.cylinder({ 0, 0, 0.0 }, { 0, 0, 0.24 }, 0.11, 0.005), 0.06), "water", -0.24, 0.2), gg.ellipsoid({ -0.06, -0.13, -0.08 }, { 0.022, 0.02, 0.05 }):paint("#ffffff") }
+    end,
+    field = function()
+        local ribs = gg.ellipsoid({ 0, 0, -0.05 }, { 0.09, 0.1, 0.15 }) + gg.ellipsoid({ 0.1, 0.02, -0.05 }, { 0.09, 0.09, 0.14 }):mirrored()
+        return { ramp(ribs, "orange", -0.22, 0.12), ramp(gg.cylinder({ 0, 0, 0.08 }, { 0.04, 0, 0.21 }, 0.034, 0.026), "green") }
+    end,
+}
+
+local function sign(name, wide, legs)
+    local middle = -wide / 2 + 0.24
+    local parts = {
+        ramp(gg.slab({ 0, 0, 0 }, ticket(wide, TALL, 0.13), 0.1, { bevel = 0.02 }), "frame", -0.4, 0.4),
+        ramp(gg.slab({ 0, -0.06, 0 }, ticket(wide - 0.13, TALL - 0.13, 0.13), 0.04, { bevel = 0.01 }), "board", -0.35, 0.35),
+        ramp(gg.cylinder({ middle, 0.02, 0 }, { middle, -0.12, 0 }, 0.41, 0.4, 0.02, { sides = 28 }), "frame", -0.4, 0.4),
+        ramp(gg.cylinder({ middle, -0.1, 0 }, { middle, -0.15, 0 }, 0.335, 0.33, 0.01, { sides = 28 }), "board", -0.5, 0.3),
+    }
+    for _, shape in pictures[name]() do table.insert(parts, shape:moved({ middle, -0.2, 0.09 })) end
+    if legs then
+        for at, shape in parts do parts[at] = shape:moved({ 0, 0, 0.72 }) end
+        table.insert(parts, ramp(K.block({ wide / 2 - 0.42, 0.06, 0.32 }, { 0.14, 0.13, 0.7 }, 0.02):mirrored(), "bark"))
+    end
+    return { name = name, parts = parts }
+end
+return gg.several({
+    sign("willow", 2.98), sign("oak", 2.24), sign("birch", 2.46), sign("pine", 2.28), sign("shop", 2.42),
+    sign("square", 2.84, true), sign("field", 2.36, true),
+})

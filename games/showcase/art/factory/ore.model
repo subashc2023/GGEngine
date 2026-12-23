@@ -1,5 +1,0 @@
--- A lump of ore on the belt.
-local rock = gg.ellipsoid({0, 0, 0.16}, {0.3, 0.27, 0.2}):blend(gg.ellipsoid({0.14, 0.12, 0.16}, {0.2, 0.17, 0.17}), 0.03):blend(gg.ellipsoid({-0.17, -0.12, 0.14}, {0.17, 0.18, 0.15}), 0.03):above(0)
-local cracks = gg.cells(0.2, 0.03, 3)
-local nuggets = gg.sphere({0.12, -0.08, 0.31}, 0.1) + gg.sphere({-0.1, 0.12, 0.32}, 0.09) + gg.sphere({0.18, 0.17, 0.27}, 0.075)
-return { rock:carved(cracks, 0.03):bumpy(0.015, 12):paint("#7d5a42"):varied(cracks, 0.25):lined(cracks, "#3f2b20"), nuggets:bumpy(0.015, 16):paint("#e8963c"):mottled(0.16, 12):surface{ rough = 0.4, metal = 0.3 } }

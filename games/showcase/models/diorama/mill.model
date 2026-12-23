@@ -1,0 +1,19 @@
+-- The mill: rubble to the first floor, boards above and a slate roof, with the hub its wheel turns on. Its low left front
+-- corner is the origin, at the street's height, and its foot goes down to the race.
+local Q = gg.diorama
+local w, d, low, high = 104, 70, 38, 38
+local upper = Q.boards(w + 4, high, 4, "plank", 6)
+for _, beam in { { 0, 0, w + 4, 4 }, { 0, high - 4, w + 4, 4 }, { 0, 0, 4, high }, { w, 0, 4, high } } do
+    for _, p in Q.beam(beam[1], beam[2], beam[3], beam[4], beam[1] + 4, 2) do upper[#upper + 1] = p end
+end
+for _, p in Q.window(16, 13, 14, 13) do upper[#upper + 1] = { p[1], p[2], p[3], p[4], p[5], p[6] + 0.8, p[7] } end
+for _, p in Q.window(70, 13, 14, 13) do upper[#upper + 1] = { p[1], p[2], p[3], p[4], p[5], p[6] + 0.8, p[7] } end
+local slope, eave = 62, low + high - 4
+return Q.all(
+    Q.stand(Q.stones(w, low + 22, 31, "stone", 6), 0, 0, -22), Q.stand(Q.stones(d, low + 22, 32, "stone", 6), 0, d, -22, -90),
+    Q.stand(Q.window(78, 14, 14, 13), 0, 0, 0), Q.stand(upper, -2, -3, low), Q.stand(Q.boards(d + 3, high, 6, "plank", 6), -2, d, low, -90),
+    Q.block(1, 1, -22, w - 2, d - 2, low + high + 22, Q.ramps.stone[1]),
+    Q.lean(Q.shingles(w + 24, slope, 18, "slate"), -12, -12, eave, 45), Q.lean(Q.beam(0, 0, 4, slope, 3, 2.5), -12, -12, eave, 45),
+    Q.lean(Q.beam(w + 20, 0, 4, slope, 3, 2.5), -12, -12, eave, 45), Q.block(-13, 28, eave + 41, w + 26, 8, 5, Q.ramps.slate[2]),
+    Q.block(38, -20, 13, 5, 21, 5, Q.ramps.timber[4])
+)

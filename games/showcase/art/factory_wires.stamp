@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "art/factory/parts.luau": "185c3e23e69e9d17fde07ad08ac839759e10df80d8b4a68b714e26f99a1ce4b6",
+    "art/factory/wires.model": "d2053874633ad8d276cbccd3aafa1434a0ae2ab7eb43e8dcbc3ece1233b14a7e",
+    "art/factory_wires.art": "064abb0c8df5aab2fd1225becb19f7a6be78d7d54f4654137fb9f01278bee887",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+  },
+  "outputs": {
+    "textures/factory_wires_baked.normal.png": "8100a6899880aa64d5773042d61034f1ef113d53a76c5d1c6b19f0f889b874bf",
+    "textures/factory_wires_baked.png": "847bd10c43906880f37f31fa880e8b39fa7c921d88de30346eb3760da4d7458f",
+    "textures/factory_wires_baked.sheet": "e1da4820121123ebd0b6b3822880d2a73cc7bec993a30e133d6bfd0b19f34fcb",
+    "textures/factory_wires_baked.surface.png": "e41905cd3fe59bc66363ead44ea440897ebaf1e63aaaab9c6557abe88c411dd5"
+  }
+}

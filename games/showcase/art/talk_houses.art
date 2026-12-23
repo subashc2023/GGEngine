@@ -1,0 +1,18 @@
+// The inn and the shop at the market's edge, and the round pavement under its fountain.
+(
+    bake: Some((
+        models: [
+            "talk/inn.model",
+            "talk/shop.model",
+            "talk/plaza.model",
+        ],
+        sheet: "textures/talk_houses_baked",
+        look: "toy",
+        directions: Some(1),
+        front: Some(-90.0),
+        still: true,
+        gutter: 2,
+        columns: 3,
+        shadow: false,
+    )),
+)

@@ -1,0 +1,45 @@
+(
+    entities: {
+        "b51d0a3c77e2946f": (
+            Flipbook: (
+                columns: 5,
+                rows: 2,
+                first: 0,
+                frames: 1,
+                rate: 0.0,
+                playback: Loop,
+                delay: 0.0,
+                time: 0.0,
+            ),
+            Name: ("Site"),
+            SheetClip: (
+                name: "plan_1x1",
+                direction: 0,
+                shown: "plan_1x1",
+                rate: 0.0,
+                span: (5.28125, 5.65625),
+                pivot: (0.0, -0.33977902),
+            ),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("edb56a098411a872"),
+                rect: [
+                    (0.0011695906, 0.0027322404),
+                    (0.19883041, 0.49726775),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Stands: (),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

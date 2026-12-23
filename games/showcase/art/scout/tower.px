@@ -1,0 +1,37 @@
+// A watchtower, 16 by 26, with its banner: it stands where the walls end.
+(
+    pixels_per_metre: 16,
+    size: (20, 28),
+    pivot: (10, 14),
+    uses: ["gg:tiny"],
+    accents: "klsiAuUr",
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        "top": "
+            l l . l l . . l l . l l
+            l l . l l . . l l . l l
+            l l l l l l l l l l l l
+            s s s s s s s s s s s s
+            i i i i i i i i i i i i
+        ",
+        "shaft": "
+            . l s s s s s s s s s .
+            . s s s i s s s s s s .
+            . s s s s s s k k s s .
+            . s s s s s s k k s s .
+            . s s s s s s s s s s .
+            . s i s s s s s s i s .
+            . s s s s s s s s s s .
+            . o o o o o o o o o o .
+        ",
+        "flag_a": "u U U U U\nu U U U U\nu U U . .\nw . . . .\nw . . . .",
+        "flag_b": "u U U . .\nu U U U U\nu U U U U\nw . . . .\nw . . . .",
+    },
+    frames: {
+        "tower_0": [(part: "shaft", at: (4, 19)), (part: "top", at: (4, 14)), (part: "flag_a", at: (9, 9))],
+        "tower_1": [(part: "shaft", at: (4, 19)), (part: "top", at: (4, 14)), (part: "flag_b", at: (9, 9))],
+    },
+    clips: {
+        "wave": (rate: 3, frames: ["tower_0", "tower_1"]),
+    },
+)

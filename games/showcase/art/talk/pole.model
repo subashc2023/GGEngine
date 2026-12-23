@@ -1,0 +1,4 @@
+-- A pole for bunting, 2.8 m, a gold ball on it.
+local M = require("./props")
+local side = { sides = 6 }
+return M.flat(M.ramp(gg.cylinder({ 0, 0, 0 }, { 0, 0, 0.16 }, 0.2, 0.15, 0, side), "steel"), M.ramp(gg.cylinder({ 0, 0, 0.1 }, { 0, 0, 2.78 }, 0.07, 0.055, 0, side), "bark"), M.ramp(gg.sphere({ 0, 0, 2.84 }, 0.1), "gold"))

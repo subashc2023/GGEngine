@@ -1,0 +1,15 @@
+// The village field's four rows of crops, the shop's counter, and the round of paving the well stands on: the scene's
+// wide pieces.
+(
+    bake: Some((
+        models: ["village/rows.model", "village/counter.model", "talk/plaza.model"],
+        sheet: "textures/village_rows_baked",
+        look: "toy",
+        directions: Some(1),
+        front: Some(-90.0),
+        still: true,
+        gutter: 2,
+        columns: 2,
+        shadow: false,
+    )),
+)

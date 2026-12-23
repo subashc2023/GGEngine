@@ -1,0 +1,20 @@
+// The hero's orbiting sword, lying along +X: its point outward from the hero it circles.
+(
+    pixels_per_metre: 16,
+    size: (22, 12),
+    pivot: (11, 6),
+    uses: ["gg:tiny"],
+    accents: "wsAa",
+    outline: (key: 'k', wide: 2),
+    parts: {
+        "sword": "
+            . . . A A . . . . . . . . . . .
+            . . . A A l l l l l l l l l . .
+            w t w A A W W W W W W W W W W .
+            w t w a a l l l l l l l l l l .
+            . . . a a s s s s s s s s s . .
+            . . . a a . . . . . . . . . . .
+        ",
+    },
+    frames: {"sword": [(part: "sword", at: (3, 3))]},
+)

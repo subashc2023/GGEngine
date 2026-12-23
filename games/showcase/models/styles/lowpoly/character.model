@@ -1,0 +1,68 @@
+-- A robot hero, 1.1 m tall: a cube with a face plate, stub limbs, and a knob on a stalk.
+local K = gg.toys
+
+-- The body is one cube in two colors, each with a ramp of its own.
+local cube = K.soft({ 0, 0, 0.5 }, { 0.6, 0.6, 0.6 }, 0.1)
+local body = gg.apart({
+    K.ramp(cube:below(0.5), "violet", 0.2, 0.5), K.ramp(cube:above(0.5), "white", 0.5, 0.8),
+})
+
+-- The face takes only the light end of its ramp, so that it stays the brightest thing in front.
+local plate = K.ramp(K.plate(0, -0.29, 0.5, 0.44, 0.44, 0.035, 0.1, 0.02), "gold", -0.4, 0.72)
+local eye = K.mark(-0.32, K.outline(0.105, 0.543, 0.075, 0.075, 0), "ink"):mirrored()
+local mouth = K.mark(-0.32, {
+    { -0.098, 0.445 }, { -0.09, 0.458 }, { -0.075, 0.459 }, { -0.038, 0.449 }, { 0.038, 0.449 }, { 0.075, 0.459 },
+    { 0.09, 0.458 }, { 0.098, 0.445 }, { 0.085, 0.422 }, { 0.043, 0.411 }, { -0.043, 0.411 }, { -0.085, 0.422 },
+}, "ink")
+
+local stalk = K.ramp(gg.slab({ 0, 0, 0 }, { { -0.028, 0.75 }, { -0.037, 0.92 }, { 0.037, 0.92 }, { 0.028, 0.75 } }, 0.07), "ink")
+local knob = K.ramp(K.soft({ 0, 0, 1 }, { 0.2, 0.2, 0.2 }, 0.05), "violet")
+
+-- An arm points straight out at rest: an eight-sided cuff, a square hand and a thumb.
+local cuff = gg.slab({ 0.3, 0, 0.375 }, K.outline(0, 0, 0.25, 0.25, 0.055), 0.1, { axis = "x" })
+local hand = gg.slab({ 0, 0, 0 }, K.outline(0.4625, 0.375, 0.275, 0.125, { 0.025, 0, 0, 0 }), 0.15)
+local thumb = gg.slab({ 0, 0, 0.349 }, { { 0.475, -0.05 }, { 0.511, -0.125 }, { 0.548, -0.125 }, { 0.548, -0.05 } }, 0.072, { axis = "z" })
+local arm = (K.ramp(cuff, "white") + K.ramp(hand + thumb, "violet", 0.313, 0.5)):bone("arm.l")
+
+-- A leg and its foot are one block, seen from the side as an L.
+local side = gg.slab({ 0.125, 0, 0 }, {
+    { 0.075, 0.3 }, { 0.075, 0 }, { -0.15, 0 }, { -0.15, 0.1 }, { -0.075, 0.15 }, { -0.075, 0.3 },
+}, 0.15, { axis = "x" })
+local leg = K.ramp(side:meet(gg.slab({ 0, 0, 0.15 }, K.outline(0.125, -0.0375, 0.15, 0.225, 0.025), 0.32, { axis = "z" })), "violet", 0.3, 0.12)
+    :bone("leg.l")
+
+return {
+    step = 0.025,
+    parts = {
+        body:bone("body"), plate:bone("body"), (eye + mouth):bone("body"), (stalk + knob):bone("knob"),
+        gg.apart({ arm:mirrored(), leg:mirrored() }),
+    },
+    bones = {
+        body = { { 0, 0, 0.2 }, { 0, 0, 0.8 } },
+        knob = { { 0, 0, 0.78 }, { 0, 0, 1.1 }, "body", loose = 0.35 },
+        ["arm.l"] = { { 0.27, 0, 0.375 }, { 0.6, 0, 0.375 }, "body" },
+        ["arm.r"] = { { -0.27, 0, 0.375 }, { -0.6, 0, 0.375 }, "body" },
+        ["leg.l"] = { { 0.125, 0, 0.22 }, { 0.125, 0, 0 } },
+        ["leg.r"] = { { -0.125, 0, 0.22 }, { -0.125, 0, 0 } },
+    },
+    clips = {
+        idle = { seconds = 0.67, poses = {
+            { 0, body = { turn = { 4, 0, 0 } }, ["arm.l"] = { turn = { 0, 45, 0 } }, ["arm.r"] = { turn = { 0, -45, 0 } } },
+            { 0.5, body = {}, ["arm.l"] = { turn = { 0, 30, 0 } }, ["arm.r"] = { turn = { 0, -30, 0 } } },
+        } },
+        walk = { seconds = 0.45, speed = 1.6, mirrored = true, poses = {
+            { 0, body = { turn = { 2, 0, -4 }, move = { 0, 0, 0 } }, ["leg.l"] = { turn = { -40, 0, 0 }, move = { 0, 0, 0.03 } },
+                ["leg.r"] = { turn = { 40, 0, 0 }, move = { 0, 0, 0.03 } },
+                ["arm.l"] = { turn = { 0, 18, 0 } }, ["arm.r"] = { turn = { 0, -18, 0 } } },
+            { 0.25, body = { turn = { 0, 0, 0 }, move = { 0, 0, 0.08 } }, ["leg.l"] = { move = { 0, 0, 0 } },
+                ["leg.r"] = { move = { 0, 0, 0.09 } },
+                ["arm.l"] = { turn = { 0, 45, 0 } }, ["arm.r"] = { turn = { 0, -45, 0 } } },
+        } },
+        jump = { seconds = 0.5, poses = {
+            { 0, body = { turn = { 5, 0, 0 } }, ["leg.l"] = { turn = { -30, 0, 0 } }, ["leg.r"] = { turn = { 33, 0, 0 } },
+                ["arm.l"] = { turn = { 0, -15, 0 } }, ["arm.r"] = { turn = { 0, 15, 0 } } },
+            { 0.5, body = {}, ["leg.l"] = { turn = { -14, 0, 0 } }, ["leg.r"] = { turn = { 57, 0, 0 } },
+                ["arm.l"] = {}, ["arm.r"] = {} },
+        } },
+    },
+}

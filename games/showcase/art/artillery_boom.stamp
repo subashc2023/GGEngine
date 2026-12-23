@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/artillery/boom.model": "8fc0ff21db8cb2b22c5e756c6f46179e9f4c3bd0954a9bf8bc83f708cbf9a5b7",
+    "art/artillery_boom.art": "a8c115be8eb6f2829be7e085f5afeac872dae2785c2ed484cb56b9425660b94b",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/artillery/boom.png": "bafba8dac5753013e076ac2d7394f6fdfd3a57556dafac5da7ed1df72839f1ba",
+    "textures/artillery/boom.sheet": "7903ce9d8641b984b4c6e7bd0bb6d5530c8f5ebccf69d288b6a9d6d71aa54c79"
+  }
+}

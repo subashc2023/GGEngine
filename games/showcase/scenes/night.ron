@@ -550,9 +550,9 @@
             Name: ("Label: 1×"),
             Text: (
                 text: "1×",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (0.8632, 0.8228, 0.7084, 1.0),
                 align: [
                     Center,
                     Center,
@@ -856,9 +856,9 @@
             Name: ("Label: 0.5×"),
             Text: (
                 text: "0.5×",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (0.8632, 0.8228, 0.7084, 1.0),
                 align: [
                     Center,
                     Center,
@@ -901,9 +901,9 @@
             Name: ("Label: 16×"),
             Text: (
                 text: "16×",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (0.8632, 0.8228, 0.7084, 1.0),
                 align: [
                     Center,
                     Center,
@@ -928,9 +928,9 @@
             Name: ("Label: 8×"),
             Text: (
                 text: "8×",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (0.8632, 0.8228, 0.7084, 1.0),
                 align: [
                     Center,
                     Center,
@@ -1111,9 +1111,9 @@
             Name: ("Label: 2×"),
             Text: (
                 text: "2×",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (0.8632, 0.8228, 0.7084, 1.0),
                 align: [
                     Center,
                     Center,
@@ -1129,9 +1129,9 @@
             Name: ("Label: 4×"),
             Text: (
                 text: "4×",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (0.8632, 0.8228, 0.7084, 1.0),
                 align: [
                     Center,
                     Center,
@@ -1147,9 +1147,9 @@
             Name: ("Label: 0.25×"),
             Text: (
                 text: "0.25×",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (0.8632, 0.8228, 0.7084, 1.0),
                 align: [
                     Center,
                     Center,

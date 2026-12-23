@@ -1,0 +1,26 @@
+(
+    look: None,
+    models: [
+        "cheese_0",
+        "cheese_1",
+        "table_0",
+        "table_1",
+        "wheels",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (438, 228),
+    cell: (144, 112),
+    gutter: 1,
+    columns: 3,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 16.0,
+    y_scale: 1.0,
+    span: 9.0,
+    pivot: (0.0, -0.5),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+)

@@ -1,0 +1,43 @@
+-- What furnishes the room: a bed, a table with a stool, a barrel, a crate, split logs for the stove, and a rug, whose
+-- origin is the middle of its back edge, so that whoever stands on it draws over it.
+local K = gg.toys
+
+local function toned(shape, foot, head)
+    return shape:ramp(foot, head):surface{ rough = 0.85 }
+end
+local function wood(shape)
+    return toned(shape, "#8a5642", "#c8875f")
+end
+
+local legs = gg.join{ K.box({ 0.42, 0.9, 0.12 }, { 0.14, 0.14, 0.24 }), K.box({ -0.42, 0.9, 0.12 }, { 0.14, 0.14, 0.24 }),
+    K.box({ 0.42, -0.9, 0.12 }, { 0.14, 0.14, 0.24 }), K.box({ -0.42, -0.9, 0.12 }, { 0.14, 0.14, 0.24 }) }
+local bed = gg.join{ wood(legs), wood(K.block({ 0, 0, 0.27 }, { 1, 1.96, 0.18 }, 0.03)), wood(K.block({ 0, 0.94, 0.5 }, { 1, 0.12, 0.74 }, 0.04)),
+    toned(K.soft({ 0, 0, 0.44 }, { 0.9, 1.8, 0.2 }, 0.07), "#cfd3e6", "#fdfdfe"), toned(K.soft({ 0, -0.3, 0.49 }, { 0.97, 1.22, 0.24 }, 0.08), "#5a78d0", "#8db8f0"),
+    toned(K.soft({ 0, 0.62, 0.58 }, { 0.62, 0.36, 0.16 }, 0.06), "#d8dbea", "#ffffff") }
+
+local table_top = gg.join{ wood(K.box({ 0.52, 0.22, 0.33 }, { 0.13, 0.13, 0.66 }) + K.box({ -0.52, 0.22, 0.33 }, { 0.13, 0.13, 0.66 })
+        + K.box({ 0.52, -0.22, 0.33 }, { 0.13, 0.13, 0.66 }) + K.box({ -0.52, -0.22, 0.33 }, { 0.13, 0.13, 0.66 })),
+    toned(K.block({ 0, 0, 0.7 }, { 1.36, 0.74, 0.11 }, 0.03), "#a96a4a", "#e0a578"),
+    toned(K.facets(8, { -0.3, 0.02, 0.75 }, 0.17, 0.2, 0.09), "#d0534f", "#fe7d50"), toned(K.facets(8, { 0.28, 0.05, 0.75 }, 0.08, 0.07, 0.2), "#8f97b4", "#e4e9fb"),
+    toned(K.soft({ -0.28, 0.02, 0.86 }, { 0.15, 0.15, 0.13 }, 0.05), "#ff932d", "#ffd465") }
+local barrel = gg.join{ toned(gg.lathe({ 0, 0, 0 }, { { 0, 0 }, { 0.28, 0 }, { 0.36, 0.25 }, { 0.36, 0.6 }, { 0.29, 0.86 }, { 0, 0.86 } }, { sides = 10 }), "#9a5f45", "#d99468"),
+    toned(K.facets(10, { 0, 0, 0.16 }, 0.355, 0.375, 0.09) + K.facets(10, { 0, 0, 0.6 }, 0.385, 0.365, 0.09), "#767c96", "#b9c1de") }
+local crate = gg.join{ toned(K.box({ 0, 0, 0.38 }, { 0.68, 0.68, 0.72 }), "#a96a4a", "#dca27a") }
+for _, x in { -0.34, 0.34 } do
+    for _, y in { -0.34, 0.34 } do
+        crate = crate + toned(K.box({ x, y, 0.38 }, { 0.13, 0.13, 0.76 }), "#8a5642", "#c8875f")
+    end
+end
+crate = crate + toned(K.box({ 0, 0, 0.72 }, { 0.8, 0.8, 0.1 }), "#a9694c", "#d99a70") + toned(K.box({ 0, 0, 0.06 }, { 0.8, 0.8, 0.12 }), "#8a5642", "#a96a4a")
+local logs = {}
+for row, count in { 3, 2, 1 } do
+    for at = 1, count do
+        local x, z = (at - (count + 1) / 2) * 0.27, 0.14 + (row - 1) * 0.23
+        table.insert(logs, toned(K.disc(8, { x, 0, z }, 0.14, 0.66, "y", 22.5), "#835442", "#b0684a"))
+        table.insert(logs, K.disc(8, { x, -0.33, z }, 0.1, 0.02, "y", 22.5):paint("#f3cfa0"))
+    end
+end
+local rug = gg.join{ gg.box({ 0, -0.95, 0.012 }, { 3, 1.9, 0.024 }, 0):paint("#5a78c8"), gg.box({ 0, -0.95, 0.02 }, { 2.7, 1.6, 0.024 }, 0):paint("#c9d4f2"),
+    gg.box({ 0, -0.95, 0.028 }, { 2.46, 1.36, 0.024 }, 0):paint("#7492da") }
+return gg.several{ { name = "bed", parts = { bed } }, { name = "table", parts = { table_top } }, { name = "barrel", parts = { barrel } },
+    { name = "crate", parts = { crate } }, { name = "logs", parts = { gg.join(logs) } }, { name = "rug", parts = { rug } } }

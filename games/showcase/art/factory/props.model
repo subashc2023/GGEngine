@@ -1,0 +1,115 @@
+-- What fills the factory, a cell each: a power pole, crates, barrels, a pallet of plates, a heap of ore, a desk of
+-- levers, a pump's tank, a loader over a belt's start and a cone.
+local P = require("./parts")
+local K = P.K
+
+-- A pole 2.3 m tall: a trunk in a stone foot, an arm across and two white insulators the wires hang from.
+local function pole()
+    local trunk = K.facets(4, { 0, 0, 0.1 }, 0.12, 0.09, 2.2, 0)
+    local arm = K.block({ 0, -0.02, 2.0 }, { 1.0, 0.15, 0.14 }, 0.03)
+    local brace = K.block({ 0, -0.03, 1.72 }, { 0.5, 0.1, 0.1 }, 0.02):turned("y", 45, { 0, 0, 1.72 }):moved({ 0.18, 0, 0.02 })
+    local cup = K.disc(8, { 0.38, 0, 2.13 }, 0.1, 0.14, "z") + K.disc(8, { 0.38, 0, 2.25 }, 0.07, 0.12, "z")
+    return { K.ramp(K.facets(8, { 0, 0, 0 }, 0.27, 0.2, 0.2), "stone"), K.ramp(trunk, "bark"), K.ramp(arm, "copper"), K.ramp(brace, "bark"), K.ramp(cup:mirrored(), "white"), K.ramp(K.block({ 0, -0.12, 0.98 }, { 0.26, 0.1, 0.3 }, 0.03), "gold") }
+end
+
+-- A crate `size` a side at `x`, `y`, `z`: planks in a darker frame.
+local function crate(x, y, z, size, turn)
+    local s = size or 0.72
+    local w = s * 0.17
+    local at = { x, y, z + s / 2 }
+    local inner = K.box(at, { s * 0.9, s * 0.9, s * 0.9 })
+    local bar = K.block({ x + (s - w) / 2, y, z + s / 2 }, { w, s, s }, 0.02) - gg.box(at, { s * 3, s - w * 2, s - w * 2 }, 0)
+    local frame = bar + bar:turned("z", 180, at) + bar:turned("z", 90, at) + bar:turned("z", -90, at)
+    local slat = K.box({ x, y - s * 0.46, z + s / 2 }, { s * 0.13, s * 0.06, s * 0.95 }):turned("y", 45, at)
+    local lid = K.box({ x, y, z + s * 0.965 }, { s * 0.13, s * 0.95, s * 0.05 }):turned("z", 45, at)
+    return gg.apart({ K.ramp(inner, "copper", z, z + s), K.ramp(frame, "bark", z, z + s), K.ramp(slat + lid, "bark", z, z + s) }):turned("z", turn or 0, at)
+end
+
+local function barrel(x, y, name)
+    local side = { { 0, 0 }, { 0.27, 0 }, { 0.32, 0.22 }, { 0.32, 0.62 }, { 0.27, 0.84 }, { 0, 0.84 } }
+    local body = gg.lathe({ x, y, 0 }, side, { sides = 12 })
+    local hoops = K.disc(12, { x, y, 0.22 }, 0.345, 0.07, "z") + K.disc(12, { x, y, 0.62 }, 0.345, 0.07, "z")
+    return gg.apart({ K.ramp(body, name, 0, 0.84), K.ramp(hoops, "steel", 0, 0.8), K.ramp(K.disc(8, { x + 0.1, y - 0.06, 0.86 }, 0.07, 0.06, "z"), "steel") })
+end
+
+-- An ingot, as it lies on the belt.
+local function ingot(x, y, z)
+    local shape = gg.slab({ x, y, z + 0.08 }, K.outline(0, 0, 0.4, 0.4, 0.06, 1), 0.16, { axis = "z", bevel = 0.05 })
+    return shape:ramp("#6f8ed2", "#d2e3fb", { z, z + 0.16 })
+end
+local function pallet()
+    local parts = {}
+    for i = -1, 1 do
+        table.insert(parts, K.ramp(K.box({ i * 0.42, 0, 0.13 }, { 0.3, 1.0, 0.08 }), "copper", 0, 0.2))
+        table.insert(parts, K.ramp(K.box({ 0, i * 0.4, 0.05 }, { 1.14, 0.14, 0.1 }), "bark", -0.05, 0.12))
+    end
+    for i = 0, 5 do
+        table.insert(parts, ingot((i % 3 - 1) * 0.42 - 0.02, (i // 3) * 0.44 - 0.22, 0.17))
+    end
+    for i, at in { { -0.2, 0.2 }, { 0.24, 0.2 }, { -0.22, -0.22 } } do
+        table.insert(parts, ingot(at[1], at[2], 0.33))
+    end
+    return parts
+end
+
+local function heap()
+    local parts = {}
+    for i, at in { { 0, 0.1, 0.42, 0.5, 6 }, { -0.42, 0.02, 0.28, 0.3, 5 }, { 0.42, 0.06, 0.3, 0.34, 5 }, { -0.16, -0.26, 0.24, 0.24, 6 }, { 0.24, -0.3, 0.22, 0.2, 5 }, { -0.62, -0.2, 0.14, 0.13, 5 }, { 0.66, -0.24, 0.13, 0.12, 6 } } do
+        table.insert(parts, K.facets(at[5], { at[1], at[2], 0 }, at[3], at[3] * 0.45, at[4], i * 23):ramp("#a8432f", "#ff9a5c"))
+    end
+    return parts
+end
+
+-- A desk of levers, its top tilted to the viewer.
+local function desk()
+    local side = { { -0.3, 0 }, { 0.3, 0 }, { 0.3, 0.94 }, { 0.12, 0.98 }, { -0.36, 0.7 }, { -0.36, 0.6 } }
+    local body = gg.slab({ 0, 0, 0 }, side, 1.2, { axis = "x", bevel = 0.03 })
+    local parts = { K.ramp(body, "steel"), K.ramp(K.block({ 0, 0, 0.06 }, { 1.28, 0.72, 0.12 }, 0.03), "slate") }
+    local tilt = function(shape) return shape:turned("x", 30, { 0, -0.12, 0.84 }) end
+    table.insert(parts, tilt(K.block({ -0.3, -0.12, 0.85 }, { 0.42, 0.36, 0.05 }, 0.015):paint(K.flat.ink)))
+    table.insert(parts, tilt(P.lit(gg.box({ -0.3, -0.12, 0.88 }, { 0.32, 0.26, 0.02 }, 0), "#8dffb0", 0.7)))
+    for i, name in { "red", "gold", "blue" } do
+        local x = 0.02 + (i - 1) * 0.2
+        table.insert(parts, tilt(K.ramp(K.disc(8, { x, -0.2, 0.87 }, 0.07, 0.07, "z"), name)))
+        table.insert(parts, tilt(K.ramp(K.block({ x, 0.02, 0.96 }, { 0.05, 0.05, 0.22 }, 0.01), "slate")))
+        table.insert(parts, tilt(K.ramp(K.soft({ x, 0.02, 1.08 }, { 0.11, 0.11, 0.11 }), name)))
+    end
+    return parts
+end
+
+-- A tank of water with a dark glass in its front that shows how full it is, and a pump at its foot.
+local function tank()
+    local body = gg.cylinder({ 0, 0, 0.14 }, { 0, 0, 1.4 }, 0.56, nil, 0, { sides = 12 })
+    local dome = gg.lathe({ 0, 0, 1.4 }, { { 0, 0 }, { 0.6, 0 }, { 0.6, 0.1 }, { 0.36, 0.26 }, { 0, 0.26 } }, { sides = 12 })
+    local glass = gg.slab({ 0, -0.55, 0 }, K.outline(0, 0.82, 0.22, 0.86, 0.08, 1), 0.1)
+    local water = gg.slab({ 0, -0.6, 0 }, K.outline(0, 0.72, 0.13, 0.56, 0.03, 1), 0.06)
+    local out = gg.cylinder({ 0.4, 0, 0.36 }, { 0.95, 0, 0.36 }, 0.17, nil, 0, { sides = 12 })
+    return {
+        K.ramp(K.disc(12, { 0, 0, 0.08 }, 0.66, 0.16, "z"), "stone"), K.ramp(body, "white"), K.ramp(K.disc(12, { 0, 0, 0.36 }, 0.6, 0.12, "z") + K.disc(12, { 0, 0, 1.2 }, 0.6, 0.12, "z"), "steel", 0, 1.3), K.ramp(dome, "blue", 1.3, 1.7),
+        glass:paint(K.flat.ink), P.lit(water, "#5fb4f2", 0.4), K.ramp(out, "steel"), K.ramp(K.disc(8, { 0, 0, 1.72 }, 0.12, 0.14, "z"), "red"),
+    }
+end
+
+-- What a miner's hood drops ore through on a belt that runs away from the viewer.
+local function loader()
+    return { K.ramp(K.block({ 0, 0, 0.3 }, { 1.12, 0.66, 0.6 }, 0.06), "stone"), K.ramp(K.block({ 0, 0, 0.6 }, { 0.8, 0.44, 0.1 }, 0.03), "gold"), K.ramp(P.bolt(-0.4, -0.34, 0.4) + P.bolt(0.4, -0.34, 0.4), "steel") }
+end
+
+local function cone()
+    local side = K.facets(8, { 0, 0, 0.08 }, 0.2, 0.05, 0.56)
+    return { K.ramp(K.block({ 0, 0, 0.04 }, { 0.5, 0.5, 0.08 }, 0.02), "orange"), K.ramp(side, "orange", 0, 0.6), K.ramp(K.facets(8, { 0, 0, 0.26 }, 0.165, 0.125, 0.16), "white") }
+end
+
+return gg.several({
+    { name = "pole", parts = pole() },
+    { name = "crate", parts = { crate(0, 0, 0) } },
+    { name = "crates", parts = { crate(-0.42, 0, 0, 0.8), crate(0.46, 0.06, 0, 0.72, 6), crate(-0.02, 0.06, 0.8, 0.66, -8) } },
+    { name = "barrel", parts = { barrel(0, 0, "blue") } },
+    { name = "barrels", parts = { barrel(-0.36, 0.1, "red"), barrel(0.36, 0.16, "blue"), barrel(0.04, -0.42, "green") } },
+    { name = "pallet", parts = pallet() },
+    { name = "heap", parts = heap() },
+    { name = "desk", parts = desk() },
+    { name = "tank", parts = tank() },
+    { name = "loader", parts = loader() },
+    { name = "cone", parts = cone() },
+})

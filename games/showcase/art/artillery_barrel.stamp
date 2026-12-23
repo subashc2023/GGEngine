@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/artillery/barrel.model": "b67d71f144f75b30aaf5bdb084b0425264f28117204a435802553875453e9652",
+    "art/artillery_barrel.art": "8df0d06ff1b63887d4f381ad385bbc6a44cbb11ec23907846f4dc8c0977523a0",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/artillery/barrel.png": "423358ce9cbc1aa6728b7015e1de066b4c952fcb5accd71dac32b62df8794f29",
+    "textures/artillery/barrel.sheet": "a1f6eb881fef514d1a1a3fba4a8a70c4642b20b9894a8e757c9366687ac144ad"
+  }
+}

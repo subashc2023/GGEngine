@@ -1,0 +1,32 @@
+(
+    look: None,
+    models: [
+        "tower",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (44, 30),
+    cell: (20, 28),
+    gutter: 1,
+    columns: 2,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 16.0,
+    y_scale: 1.0,
+    span: 1.25,
+    pivot: (0.0, 0.0),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+    clips: [
+        (
+            model: "tower",
+            name: "wave",
+            first: 0,
+            frames: 2,
+            rate: 3.0,
+            loops: true,
+        ),
+    ],
+)

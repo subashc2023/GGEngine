@@ -1,0 +1,13 @@
+-- The conveyor's seven pieces, 16 frames each: right, up, left and down, the corners from right to down and from
+-- down to left, and where a belt from below joins one that runs left.
+local B = require("./belt")
+local cells = {}
+for _, piece in {
+    function(f) return B.straight(0, f) end, function(f) return B.straight(90, f) end, function(f) return B.straight(180, f) end, function(f) return B.straight(-90, f) end,
+    function(f) return B.corner(0, f) end, function(f) return B.corner(-90, f) end, B.merge,
+} do
+    for frame = 0, B.frames - 1 do
+        table.insert(cells, piece(frame))
+    end
+end
+return gg.several(cells)

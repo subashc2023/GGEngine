@@ -1,0 +1,16 @@
+{
+  "inputs": {
+    "art/building/planks.model": "398991218437fe63d065d843b23e26b9ed9c3f75e5132e309d902626d49cea34",
+    "art/building/stones.model": "5be481a131b58f726e5eed3b4ef6d0466470352efb7d07ea4e97101bbb2b8ec9",
+    "art/building_piles.art": "308ffac889394d0d70cae6000093cf441f7476804f6bdbb51b9cfdf482753bd8",
+    "art/colony/wares.luau": "46842910dbe6e7ea91297a7d10e70a90d89558aca563b47f788c938626a08c8d",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+  },
+  "outputs": {
+    "textures/building_piles_baked.normal.png": "ed77132702ae7b5a6f21a737765fa18cec3450e6ab6ebc9b6a70e7c1f262da8c",
+    "textures/building_piles_baked.png": "5cb7b6cc9a323b6b0a777746ddad0f5baeaa723ae2c3a47cba234191a7770e49",
+    "textures/building_piles_baked.sheet": "0558a7e9afb853a17cac36bd7e189d1653507567039e31780bf104d98c3def4e",
+    "textures/building_piles_baked.surface.png": "9557816baf55875abc92af077a9afbec04887a241bb96ecb793ab2f66522ef25"
+  }
+}

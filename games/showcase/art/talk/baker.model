@@ -1,0 +1,22 @@
+-- The baker, 1.6 m and round: a tall white hat, a dark moustache, a cream apron over a blue shirt and a loaf in his arm.
+local C = require("./cast")
+local P, K = C.P, C.K
+local p = P.person{ height = 1.5, heads = 2.35, build = 1.35, belly = 0.75, skin = "brown", brow = "raven", stern = -0.3, bounce = 1 }
+p:hair("crop", "raven"):beard("moustache", "raven")
+p.pressed = 0.72
+local puff = gg.sphere({ 0, 0, 1.18 }, 0.24)
+for i = 0, 5 do puff = puff:blend(gg.sphere({ 0.3 * math.cos(i * 1.047), 0.04 + 0.28 * math.sin(i * 1.047), 1.13 }, 0.21), 0.03) end
+p:on_head(K.ramp(puff, "white", 0.85, 1.4)):on_head(K.ramp(P.skull:grown(0.07):above(0.76):below(1.02), "white", 0.6, 1.2))
+p:trousers("coal"):boots("cocoa", 0.14):coat("sky", { hem = 0.36, sleeves = "short" }):hands()
+p:apron("cream", { hem = 0.18, ties = "cream" }):neckerchief("red")
+C.idle(p, 2, { 0.4, 0.9 }, function(pose, t)
+    -- He pats what he bakes, then looks up.
+    local pat = C.pulse(t, 0.05, 0.6, 0.1)
+    local tap = math.max(0, C.wave(t * 10))
+    for side, sign in { l = 1, r = -1 } do
+        C.aim(pose, `upper.{side}`, { 0.55 * sign, -0.55, -0.7 }, 1)
+        C.aim(pose, `fore.{side}`, { -0.25 * sign, -0.95, -0.1 + 0.25 * tap * pat }, 1)
+    end
+    C.turn(pose, "head", 8 * pat, 0, 12 * (1 - pat) * C.wave(t * 2))
+end)
+return p:model()

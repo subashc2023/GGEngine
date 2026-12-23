@@ -1,17 +1,11 @@
--- A wizard, 1.6 m tall, with a staff he carries upright.
-local b = gg.biped{ height = 1.6, heads = 3.8, build = 0.8, carry = "up", hunch = 8 }
-local cloth = function(s, color) return s:paint(color):mottled(0.08, 6):surface{ rough = 0.9 } end
-local robe = cloth(b:cover({"trunk", "upper", "fore"}, 0.035):blend(b:skirt(0.06, 1.35), 0.05), "#4a4f9a"):fade(0.5, 0.05, "#2f2a5a")
-local beard = b.beard:blend(b:strand("chin", "beard", {{0, 0.03, 0, 0.075}, {0, 0, -0.14, 0.06}, {0, 0, -0.32, 0.01}}, 0.3), 0.06)
-    :paint("#e8e4dc"):bumpy(0.008, 12)
-local hat = b:fit("crown", gg.lathe({0, 0, -0.35}, {{0, 0.1}, {1.7, 0}, {1.65, 0.12}, {0.98, 0.2}, {0.55, 1.2}, {0, 1.9}}, { rounded = 0.03 }))
-hat = cloth(hat, "#4a4f9a"):spot(b:fit("crown", gg.torus({0, 0, -0.1}, 0.95, 0.11)), "#e5b84b", 0.004)
-local staff = gg.capsule({0, 0, -0.68}, {0, 0, 0.6}, 0.022):paint("#6b4329"):mottled(0.12, 10)
-    + gg.sphere({0, 0, 0.68}, 0.07):paint("#7ae0ff"):surface{ glow = 3, glow_color = "#5ad0ff" }
-return {
-    body = b,
-    parts = {
-        b.skin:paint("#e0b090"), b.eyes:paint("#ffffff"), b.pupils:paint("#26304a"), b.brows:paint("#e8e4dc"), robe, beard, hat,
-        b:on("held.r", staff), cloth(b:cape(0.12, 1.5), "#7a2d4a"),
-    },
-}
+-- An old wizard, 1.6 m: a tall blue hat that folds over, a white beard to his belt, a wide-sleeved robe, a lit staff.
+local P = gg.people
+local ramp = P.K.ramp
+local p = P.person{ height = 1.6, heads = 2.2, skin = "rosy", brow = "silver", stern = -0.4, cheeks = 1.2, mouth = false, eyes = 1.05, carry = "up", hunch = 6, step = 0.045 }
+p:hair("long", "silver"):hat("pointed", "blue", "gold"):beard("full", "silver")
+-- The beard goes on down to a point.
+p:on_head(ramp(gg.box({ 0, -0.42, -0.2 }, { 0.42, 0.22, 0.4 }, 0.1):blend(gg.cylinder({ 0, -0.43, -0.25 }, { 0, -0.47, -0.6 }, 0.17, 0.03, 0.02), 0.06), "silver", -0.7, 0.25))
+p:trousers("coal"):boots("cocoa", 0.14):coat("blue", { hem = 0.08, flare = 1.25, sleeves = "wide", cuffs = "gold", trim = "gold" }):hands()
+p:belt("belt", "brass", 0.44, 0.08):pouch("hide", 0.44)
+p:cape("navy", { hem = 0.12, trim = "gold" }):hold("r", "staff", "#5cc8ff")
+return p:model()

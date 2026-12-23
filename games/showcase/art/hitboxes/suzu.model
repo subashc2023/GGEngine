@@ -1,0 +1,99 @@
+-- Suzu, the lean one: a long braid, a jade jacket without sleeves, cream trousers tied at the ankle.
+local F = require("./fight")
+local figure = require("./figure")
+
+local b = gg.biped{
+    like = "hero", height = 1.72, heads = 5.35, build = 0.84, shoulders = 1.02, waist = 0.8, hips = 1.1, arms = 1.22, legs = 1.06,
+    hands = 1.35, feet = 1.15, ears = "round", nose = 0.8,
+}
+local at, m = b.at, b.measures
+local head = m.head
+local function z(share) return m.chin + head * share end
+
+local skin = figure.skin(b):paint("fair"):spot(gg.ellipsoid({ 0, -head * 0.3, m.chin - head * 0.14 }, { head * 0.6, head * 0.42, head * 0.1 }), "#c97b66", 0.03)
+    :spot(gg.ellipsoid({ head * 0.27, -head * 0.42, z(0.3) }, { head * 0.1, head * 0.2, head * 0.05 }):mirrored(), "#e8866c", 0.03)
+local fists = figure.fists(b, 0.122, "fair", "#b06a58")
+local face = figure.face(b, { wide = 0.1, tall = 0.064, brow = 0.8, stern = 1.2, hair = "raven", lips = "#b03a40", iris = "#3a2030" })
+
+-- Hair drawn back over the skull, a fringe parted at one side, a lock before each ear, and the braid.
+local shine = "#6a62a8"
+local cap = b:cover({ "head" }, head * 0.07) - gg.box({ 0, -head * 0.6, z(0.18) }, { head * 0.82, head * 0.9, head * 1.05 }, head * 0.3) - gg.box({ 0, 0, m.chin - head * 0.2 }, { head * 2, head * 2, head * 0.74 })
+cap = cap:blend(gg.ellipsoid({ 0, head * 0.2, z(0.66) }, { head * 0.4, head * 0.36, head * 0.36 }), head * 0.1):paint("raven"):bone("head")
+local wisp = function(points)
+    local made = {}
+    for i, p in points do made[i] = { head * p[1], head * p[2], z(p[3]), head * p[4] } end
+    return gg.tube(made):paint("raven"):bone("head")
+end
+local fringe = gg.join({
+    wisp({ { -0.12, -0.3, 0.97, 0.08 }, { 0.08, -0.47, 0.84, 0.085 }, { 0.27, -0.42, 0.68, 0.05 }, { 0.36, -0.36, 0.56, 0.01 } }),
+    wisp({ { -0.12, -0.3, 0.97, 0.08 }, { -0.05, -0.49, 0.8, 0.07 }, { 0.05, -0.51, 0.67, 0.01 } }),
+    wisp({ { -0.14, -0.28, 0.97, 0.07 }, { -0.29, -0.41, 0.82, 0.07 }, { -0.37, -0.35, 0.62, 0.01 } }),
+}, head * 0.03)
+local lock = wisp({ { 0.36, -0.2, 0.74, 0.07 }, { 0.43, -0.2, 0.42, 0.06 }, { 0.41, -0.24, 0.02, 0.01 } }):mirrored()
+local tie = gg.torus({ 0, head * 0.56, z(0.66) }, head * 0.1, head * 0.05, "y"):paint("coral"):bone("head")
+local links = {}
+for i = 0, 12 do
+    local t = i / 12
+    table.insert(links, { 0, head * 0.6 + 0.09 * math.sin(t * 2.2) - at.head[2], z(0.66) - 0.8 * t - at.head[3], 0.05 - 0.018 * t + (if i % 2 == 0 then 0.008 else -0.007) })
+end
+local braid = b:strand("head", "braid", links, 0.16):paint("raven"):facing({ 0.3, -0.5, 0.7 }, shine, 0.6, 1)
+cap, fringe, lock = cap:facing({ 0.3, -0.5, 0.8 }, shine, 0.72, 1), fringe:facing({ 0.3, -0.5, 0.8 }, shine, 0.55, 1), lock:facing({ 0.4, -0.7, 0.4 }, shine, 0.7, 1)
+
+-- The jacket: a high collar, cream along its opening and its hem, and a sash whose end flies.
+local bust = gg.ellipsoid({ 0.07, at.chest[2] + 0.028, at.chest[3] - 0.005 }, { 0.078, 0.064, 0.068 }):mirrored():bone("chest")
+local slant = gg.slab({ 0, 0, 0 }, { { 0.0, m.neck + 0.02 }, { 0.022, m.neck + 0.02 }, { 0.135, at.chest[3] - 0.02 }, { 0.12, m.waist_z }, { 0.095, m.waist_z }, { 0.108, at.chest[3] - 0.02 } }, 0.9):meet(gg.box({ 0, -0.5, 1 }, { 1, 1, 2 }))
+local coat = b:cover({ "trunk" }, 0.016):blend(bust, 0.05):paint("jade"):fade(at.chest[3] - 0.04, m.hip_z, "jade_dark"):spot(slant, "cream", 0.004)
+local hem = m.hip_z - 0.17
+local skirt = b:skirt(hem, 1.14)
+skirt = skirt:paint("jade"):fade(m.hip_z + 0.02, hem, "jade_dark"):spot(gg.box({ 0, 0, hem }, { 2, 2, 0.05 }), "cream", 0.004)
+local collar = gg.torus({ 0, at.neck[2], m.neck + 0.006 }, 0.056, 0.022):paint("cream"):bone("chest")
+local cuffs = gg.torus({ 0, 0, 0 }, 0.058, 0.017, "x"):turned("y", 28):moved({ m.shoulder[1] - 0.004, m.shoulder[2], m.shoulder[3] + 0.008 }):paint("cream"):mirrored():bone("chest")
+local sash = b:band("belt", 0.075, 0.026):paint("coral")
+local knot = b:strand("belt", "sash", { { -0.12, -0.1, 0.0, 0.034 }, { -0.17, -0.12, -0.14, 0.034 }, { -0.18, -0.11, -0.3, 0.042 }, { -0.18, -0.1, -0.42, 0.02 } }, 0.4):paint("coral"):fade(0.8, 0.5, "#a82a44")
+
+local trousers = b:cover({ "hips", "thigh", "shin" }, 0.03):above(at["ankle.l"][3] + 0.03):paint("cream"):fade(m.knee_z + 0.08, m.ankle, "#c9ac9c")
+local ties = b:band("ankle.l", 0.05, 0.03):paint("coral") + b:band("ankle.r", 0.05, 0.03):paint("coral")
+local shoes = b:cover({ "foot" }, 0.012):paint("raven"):facing({ 0, 0, 1 }, "#5d5490", 0.5, 0.9)
+local wraps = b:cover({ "fore" }, 0.01):below(at["wrist.l"][3] + 0.13):paint("cream"):lined(gg.bands(0.03, 0.006, "z"), "#b08e80")
+
+local clips = F.clips(b, {
+    reach = 0.62, strike = 0.77, kick = 0.72, kick_z = 0.68,
+    hips = { 0, 0.01, -0.035 }, tilt = { 2, 0, -22 }, chest = { 4, 0, -14 }, look = { 3, 0, -6 },
+    l = { x = 0.0, y = -0.13, z = 0, yaw = 6 }, r = { x = 0.02, y = 0.13, z = 0, yaw = 38, heel = 10 },
+    lh = { 0.09, -0.3, 0.74 }, le = { 0.7, 0.3, -1 }, rh = { 0.12, -0.14, 0.7 }, re = { 1, 0.3, -0.7 },
+}, function(s, with, mix)
+    -- An axe kick: the leg straight up past the ear, held, and down through whoever is there.
+    local dip = with(s, { hips = { 0, 0.02, -0.07 }, tilt = { 10, 0, -22 }, chest = { 10, 0, -14 }, r = with(s.r, { heel = 30 }), lh = { 0.16, -0.12, 0.6 }, rh = { 0.2, 0.08, 0.55 } })
+    local high = function(far)
+        return with(s, {
+            hips = { 0, -0.05, 0.03 }, tilt = { -26 - 4 * far, 0, 4 }, chest = { 4, 0, -8 }, look = { 0, 0, -6 },
+            l = with(s.l, { y = -0.06, yaw = 40, heel = 12 }), r = { x = -0.03, y = -0.26 + 0.05 * far, z = 0.92 + 0.02 * far, pitch = -76, yaw = 0, knee = { 0, -0.6, 1 } },
+            lh = { 0.2, 0.02, 0.62 }, le = { 1, 0.4, 0 }, rh = { 0.26, 0.2, 0.54 }, re = { 1, 0.6, 0 },
+        })
+    end
+    local chop = with(high(0), { hips = { 0, -0.08, 0.02 }, tilt = { -12, 0, 8 }, chest = { 10, 0, -4 }, r = { x = -0.03, y = -0.62, z = 0.6, pitch = -40, yaw = 0, knee = { 0, -0.6, 1 } } })
+    local lands = function(sunk)
+        return with(s, {
+            hips = { 0, -0.12, -0.05 - 0.02 * sunk }, tilt = { 14 + 3 * sunk, 0, 16 }, chest = { 16 + 4 * sunk, 0, 8 }, look = { 4, 0, 0 },
+            l = with(s.l, { y = 0.02, yaw = 40, heel = 26 }), r = { x = -0.01, y = -0.4, z = 0.01, yaw = 0 },
+            lh = { 0.24, 0.0, 0.6 }, le = { 1, 0.6, 0 }, rh = { 0.18, -0.06, 0.5 }, re = { 1, 0.6, 0 },
+        })
+    end
+    local back = with(mix(lands(0.4), s, 0.5), { r = { x = 0.02, y = -0.12, z = 0.05, pitch = 10, yaw = 20 }, l = with(s.l, { heel = 8 }) })
+    return { mix(s, dip, 0.7), dip, mix(dip, high(0), 0.62), high(0), high(0.5), high(1), chop, lands(0), lands(0.7), lands(1), lands(0.9), back, mix(back, s, 0.6), s }
+end, function(s, with, mix, cells)
+    -- A fist to the sky, the braid still swinging.
+    local up = function(t)
+        local goes = math.cos(2 * math.pi * t)
+        return with(s, {
+            hips = { 0.01, 0, -0.004 + 0.004 * goes }, tilt = { 0, 2, -16 }, chest = { -4 + goes, -3, -12 }, look = { -8, 4, 10 },
+            l = { x = 0.0, y = -0.03, z = 0, yaw = 6 }, r = { x = 0.03, y = 0.04, z = 0, yaw = 34 },
+            lh = { 0.15, -0.05, 0.56 }, le = { 1, 0.7, 0 }, rh = { 0.13, -0.05, 1.05 + 0.006 * goes }, re = { 1, -0.2, 0 },
+        })
+    end
+    local poses = {}
+    for i = 0, 7 do table.insert(poses, up(i / 8)) end
+    return cells(8, poses, true)
+end)
+
+return { body = b, parts = { skin, fists, face, cap, fringe, lock, tie, braid, coat, skirt, collar, cuffs, sash, knot, trousers, ties, shoes, wraps }, clips = clips }

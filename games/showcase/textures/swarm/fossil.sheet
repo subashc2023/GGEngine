@@ -1,0 +1,22 @@
+(
+    look: None,
+    models: [
+        "fossil",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (182, 278),
+    cell: (180, 276),
+    gutter: 1,
+    columns: 1,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 16.0,
+    y_scale: 1.0,
+    span: 11.25,
+    pivot: (0.0, -0.49275362),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+)

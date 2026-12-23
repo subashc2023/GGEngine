@@ -1,0 +1,12 @@
+-- A fence's length: two rails between two posts.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+for _, foot in { 18, 35 } do
+    local rail = flat.rect(-23, foot, 46, 14)
+    art:raised(rail, "rail")
+    -- The posts shade the rails' ends.
+    art:plain(rail:meet(flat.rect(-23, foot, 3, 12) + flat.rect(20, foot, 3, 12)), "rail_shade")
+end
+parts.post(art, -35, 61)
+parts.post(art, 23, 61)
+return art

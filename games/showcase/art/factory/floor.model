@@ -1,43 +1,21 @@
--- The factory's floor, tile by tile: four slabs of concrete, a steel grating, then a slab with a warning
--- painted at its corners.
-local kit = require("../kit")
+-- The factory's floor: slabs two metres a side, a quarter a tile. The first four are the quarters of a plain slab,
+-- by rows from its upper left, the next four of a lighter one, and the last a drain in the lower right quarter.
+local K = require("./parts").K
+local PLAIN, PALE, JOINT = "#b4bbd2", "#bec5da", "#a3abc5"
 
-local function slab(ground, which: number)
-    local joint = gg.box({0.5, 0, 0}, {0.03, 3, 1}) + gg.box({-0.5, 0, 0}, {0.03, 3, 1}) + gg.box({0, 0.5, 0}, {3, 0.03, 1}) + gg.box({0, -0.5, 0}, {3, 0.03, 1})
-    local top = ground:paint("#6b6f76"):mottled(0.09, 5):patched("#64686f", 0.35, 3, 0.4):surface{ rough = 0.85 }
-        :cut(joint:paint("#33363b"), 0.012)
-    local bolts = gg.cylinder({0.41, 0.41, 0.05}, {0.41, 0.41, 0.068}, 0.022, 0.018, 0.004):mirrored():mirrored("y")
-    local parts = { top, kit.iron(bolts, "#4a4d54") }
-    if which == 2 then
-        parts[1] = top:cut(gg.capsule({-0.36, 0, 0.06}, {0.36, 0, 0.06}, 0.02):paint("#3a3d42"), 0.01)
-    elseif which == 3 then
-        -- A hatch.
-        table.insert(parts, kit.iron(gg.box({0, 0, 0.06}, {0.34, 0.34, 0.025}, 0.01), "#454950"))
-        table.insert(parts, kit.iron(gg.box({0, 0, 0.074}, {0.2, 0.03, 0.014}, 0.005) + gg.cylinder({0.13, 0.13, 0.06}, {0.13, 0.13, 0.08}, 0.018):mirrored():mirrored("y"), "#2f3238"))
-    elseif which == 4 then
-        parts[1] = top:cut(gg.capsule({-0.3, 0.2, 0.06}, {0.3, 0.2, 0.06}, 0.016):paint("#44474d"), 0.01)
+return gg.floor({ count = 9, height = 0.03 }, function(ground, which)
+    local quarter = (which - 1) % 4
+    if which == 9 then
+        quarter = 3
+    end
+    local right, low = quarter % 2 == 1, quarter >= 2
+    local joint = gg.box({ if right then 0.5 else -0.5, 0, 0 }, { 0.05, 3, 1 }, 0) + gg.box({ 0, if low then -0.5 else 0.5, 0 }, { 3, 0.05, 1 }, 0)
+    local parts = { ground:paint(if which > 4 and which < 9 then PALE else PLAIN):spot(joint, JOINT) }
+    if which == 9 then
+        table.insert(parts, gg.slab({ 0, 0, 0.03 }, K.outline(0, 0, 0.5, 0.5, 0.08, 1), 0.02, { axis = "z" }):paint("#99a1bc"))
+        for i = -1, 1 do
+            table.insert(parts, gg.box({ i * 0.13, 0, 0.045 }, { 0.06, 0.34, 0.01 }, 0):paint("#6f7793"))
+        end
     end
     return parts
-end
-
-local function grating(ground)
-    local bed = ground:moved{0, 0, -0.04}:paint("#1f2126"):mottled(0.1, 6)
-    local bars = gg.box({0, -0.4375, 0.05}, {0.86, 0.032, 0.03}, 0.006):repeated({0, 0.125, 0}, 8) + gg.box({-0.375, 0, 0.042}, {0.035, 0.86, 0.03}, 0.006):repeated({0.125, 0, 0}, 7)
-    local rim = gg.box({0, 0, 0.05}, {0.98, 0.98, 0.05}, 0.012) - gg.box({0, 0, 0.05}, {0.87, 0.87, 0.2}, 0.01)
-    return { bed, kit.iron(bars, "#8b9099"), kit.iron(rim, "#5b5f68"), kit.iron(gg.cylinder({0.46, 0.46, 0.07}, {0.46, 0.46, 0.085}, 0.02):mirrored():mirrored("y"), "#a8adb6") }
-end
-
-local function warned(ground)
-    local parts = slab(ground, 1)
-    local stripe = gg.box({0.36, 0.42, 0}, {0.2, 0.08, 1}) + gg.box({0.42, 0.36, 0}, {0.08, 0.2, 1})
-    local black = gg.box({0.36, 0.36, 0}, {0.06, 1, 1}):turned("z", 45, {0.36, 0.36, 0})
-    parts[1] = parts[1]:spot(stripe:mirrored():mirrored("y"), "#e8b81f", 0.004):spot((stripe:meet(black)):mirrored():mirrored("y"), "#26282c", 0.004)
-    parts[2] = nil
-    return parts
-end
-
-return gg.floor({ count = 6, height = 0.055 }, function(ground, which)
-    if which == 5 then return grating(ground) end
-    if which == 6 then return warned(ground) end
-    return slab(ground, which)
 end)

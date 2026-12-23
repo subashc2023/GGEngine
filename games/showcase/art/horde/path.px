@@ -1,0 +1,139 @@
+// The horde's trodden path, 16 by 16: sand laid over the meadow, whose edges the grass breaks.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    tile: 1.0,
+    uses: ["gg:tiny"],
+    accents: "tyeMg",
+    parts: {
+        "sand": "
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t y y t t t t t t t t t t t t
+            t t y y t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+        ",
+        "sand_flat": "
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+        ",
+        "sand_chips": "
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t e e t t t
+            t t t t t t t t t t t y y t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t y t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+        ",
+        "rim": "
+            M M M g M M M M M M M M g g M M
+            t t t M t t t t t t t t M M t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+        ",
+        "bank": "
+            t t t t t t t .
+            t t t t t t t .
+            t t t t t t M .
+            t t t t t t t .
+            t t t t t t t .
+            t t t t t t t .
+            t t t t t t t .
+            t t t t t t t .
+        ",
+        "foot": "
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t g t t t t t t
+            . . . . . . . . . . . . . . . .
+        ",
+        "rim_end": "
+            M M M M M . . .
+            t t t t t M . .
+            t t t t t t M .
+            t t t t t t t .
+            t t t t t t t .
+            t t t t t t t .
+            t t t t t t t .
+            t t t t t t t .
+        ",
+        "foot_end": "
+            t t t t t t t .
+            t t t t t t t .
+            t t t t t t t .
+            t t t t t t t .
+            t t t t t t . .
+            t t t t t t . .
+            t t t t . . . .
+            . . . . . . . .
+        ",
+        "nook": "
+            t t t t t t t M
+            t t t t t t t t
+            t t t t t t t t
+            t t t t t t t t
+            t t t t t t t t
+            t t t t t t t t
+            t t t t t t t t
+            t t t t t t t t
+        ",
+    },
+    // Three alike but for their insides, which a map takes as variants.
+    grounds: {
+        "path_0": (
+            fill: "sand_flat", top: "rim", side: "bank", under: "foot",
+            top_corner: "rim_end", under_corner: "foot_end", notch: "nook",
+        ),
+        "path_1": (
+            fill: "sand", top: "rim", side: "bank", under: "foot",
+            top_corner: "rim_end", under_corner: "foot_end", notch: "nook",
+        ),
+        "path_2": (
+            fill: "sand_chips", top: "rim", side: "bank", under: "foot",
+            top_corner: "rim_end", under_corner: "foot_end", notch: "nook",
+        ),
+    },
+)

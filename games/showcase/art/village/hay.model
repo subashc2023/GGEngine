@@ -1,0 +1,9 @@
+-- Two bales of straw and a third on them, bound in red.
+local R = require("./room")
+local K, ramp = R.K, R.ramp
+local out = {}
+for _, at in { { -0.46, 0, 0 }, { 0.46, 0.04, 0 }, { 0.02, 0.05, 0.54 } } do
+    table.insert(out, ramp(K.soft({ at[1], at[2], at[3] + 0.27 }, { 0.88, 0.6, 0.54 }, 0.09), "straw"))
+    table.insert(out, ramp(K.box({ at[1] - 0.2, at[2], at[3] + 0.275 }, { 0.06, 0.63, 0.57 }) + K.box({ at[1] + 0.2, at[2], at[3] + 0.275 }, { 0.06, 0.63, 0.57 }), "rust"))
+end
+return out

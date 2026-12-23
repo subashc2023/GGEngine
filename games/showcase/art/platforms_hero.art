@@ -1,0 +1,11 @@
+// The platforms scene's hero, facing right.
+(
+    bake: Some((
+        models: ["platforms/hero.model"],
+        clips: ["idle@10", "walk", "run", "jump", "fall", "land"],
+        sheet: "textures/platforms/hero",
+        look: "flat",
+        rate: Some(20.0),
+        shadow: false,
+    )),
+)

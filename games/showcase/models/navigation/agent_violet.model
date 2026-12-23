@@ -1,0 +1,2 @@
+-- A walker of the maze, violet.
+return require("./agent")("violet")

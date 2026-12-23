@@ -1,0 +1,17 @@
+-- A lit torch in its bracket on a wall.
+local flat = gg.flat
+local art = flat.art()
+local head = flat.rect(-11.5, 30.5, 22.5, 9.5, 3)
+local shaft = flat.outline({ { -9, 32 }, { 8.5, 32 }, { 3.5, 6, round = 3 }, { -4, 6, round = 3 } })
+local band = flat.rect(-10, 17, 18.5, 6)
+local flame = flat.outline({
+    { -10, 38 }, { -13, 46, curve = true }, { -9, 55, curve = true }, { 1, 61, curve = true }, { 6, 69 },
+    { 7, 60, curve = true }, { 13, 50, curve = true }, { 9, 38 },
+})
+local core = flat.outline({
+    { -5, 38 }, { -7, 44, curve = true }, { -1, 49, curve = true }, { 2, 55 }, { 6, 45, curve = true }, { 4, 38 },
+})
+art:raised(flame, "red"):plain(core, "gold")
+art:plain(flat.rect(-11, 10, 21, 24, 3), "iron")
+art:plain(shaft, "earth_band"):shaded(shaft, head, "rail"):shaded(shaft, band, "rail")
+return art:raised(band, "stone"):raised(head, "rail")

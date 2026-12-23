@@ -1,0 +1,39 @@
+-- Hills: a far row and a near one, round and grassy, with the shapes of far trees on them.
+local flat, strip = gg.flat, require("./strip")
+local layer = strip.layer()
+
+local function hill(wide: number, tall: number, off: number, color: string, light: string)
+    local far = wide / 2
+    local shape = flat.outline({
+        { -far, -2 }, { -far * 0.66 + off * 0.4, tall * 0.5, curve = true }, { -far * 0.3 + off, tall * 0.9, curve = true }, { off, tall, curve = true },
+        { far * 0.36 + off, tall * 0.86, curve = true }, { far * 0.7 + off * 0.4, tall * 0.46, curve = true }, { far, -2 },
+    })
+    return function(art)
+        art:plain(shape, light):plain(shape:meet(flat.moved(shape, 0, -3)), color)
+    end
+end
+-- A far tree, a pine of two tiers or a round one, all one color.
+local function pine(tall: number, color: string)
+    return function(art)
+        art:plain(flat.rect(-2, -6, 4, 16) + flat.outline({ { -tall * 0.27, 7 }, { 0, tall * 0.7 }, { tall * 0.27, 7 } }) + flat.outline({ { -tall * 0.2, tall * 0.38 }, { 0, tall }, { tall * 0.2, tall * 0.38 } }), color)
+    end
+end
+local function round(tall: number, color: string)
+    return function(art) art:plain(flat.rect(-2, -6, 4, tall * 0.6) + flat.oval(0, tall * 0.62, tall * 0.3, tall * 0.38), color) end
+end
+
+local FAR, FAR_LIGHT, FAR_TREE = "#a7d9cf", "#bae4da", "#93cbc0"
+local NEAR, NEAR_LIGHT, NEAR_TREE = "#94d0ae", "#a9debf", "#7dbf9c"
+for _, tree in { { -505, 158, pine, 34 }, { -484, 160, pine, 44 }, { -60, 172, round, 34 }, { 372, 171, pine, 40 }, { 394, 173, pine, 30 } } do
+    layer.put(tree[1], tree[2], tree[3](tree[4], FAR_TREE))
+end
+for _, at in { { -740, 520, 140, 20 }, { -460, 500, 166, -20 }, { -90, 540, 178, 15 }, { 370, 540, 176, -10 }, { 160, 420, 132, 10 }, { 700, 500, 150, 0 } } do
+    layer.put(at[1], 0, hill(at[2], at[3], at[4], FAR, FAR_LIGHT))
+end
+for _, tree in { { -655, 98, round, 46 }, { -628, 101, round, 36 }, { -250, 84, pine, 52 }, { -226, 88, pine, 40 }, { 190, 100, round, 50 }, { 214, 98, pine, 44 }, { 560, 86, pine, 54 }, { 540, 82, pine, 38 } } do
+    layer.put(tree[1], tree[2], tree[3](tree[4], NEAR_TREE))
+end
+for _, at in { { -640, 550, 108, 0 }, { -230, 500, 94, 25 }, { 190, 550, 110, -15 }, { 590, 520, 96, 10 }, { 850, 380, 70, 0 }, { 0, 380, 64, 0 }, { -420, 380, 62, 0 }, { 400, 380, 66, 0 } } do
+    layer.put(at[1], 0, hill(at[2], at[3], at[4], NEAR, NEAR_LIGHT))
+end
+return layer.parts

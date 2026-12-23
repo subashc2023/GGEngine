@@ -1,0 +1,6 @@
+-- A gold coin, half a tile across: a rim, a dish sunk in it, and a bar standing in the dish.
+local flat = gg.flat
+local art = flat.art()
+art:raised(flat.disc(0, 32, 16), "gold")
+art:sunk(flat.disc(0, 32, 10), "gold_hollow")
+return art:plain(flat.bar(0, 30, 0, 37, 4, true), "gold")

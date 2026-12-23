@@ -1,0 +1,43 @@
+// A bat on the wing: its wings beat round a body that rises as they fall.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    uses: ["gg:tiny"],
+    outline: (key: 'k', wide: 2),
+    parts: {
+        "body": "
+            w . . w
+            w w w w
+            W w w W
+            w w w w
+            w w w w
+            b w w b
+            . w w .
+            . b b .
+        ",
+        "wing_up": "
+            . w . .
+            w w . .
+            w w w .
+            w w w w
+            b w w w
+            . b b w
+        ",
+        "wing_down": "
+            . . w w
+            . w w w
+            w w w w
+            w b w w
+            b . b w
+            . . . b
+        ",
+    },
+    frames: {
+        "up": [(part: "wing_up", at: (2, 2), pair: true), (part: "body", at: (6, 4))],
+        "level": [(part: "wing_down", at: (2, 4), pair: true), (part: "body", at: (6, 3))],
+        "down": [(part: "wing_down", at: (2, 6), pair: true), (part: "body", at: (6, 2))],
+    },
+    clips: {
+        "fly": (rate: 9, frames: ["up", "level", "down", "level"]),
+    },
+)

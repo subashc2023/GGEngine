@@ -1,0 +1,15 @@
+// What rides the factory scene's belts: ore, then a plate, straight down, as they turn with their belt.
+(
+    bake: Some((
+        models: [
+            "factory/goods.model",
+        ],
+        sheet: "textures/factory_goods_baked",
+        look: "toy_top",
+        frame: Tile(1.0),
+        directions: Some(1),
+        gutter: 2,
+        columns: 2,
+        shadow: false,
+    )),
+)

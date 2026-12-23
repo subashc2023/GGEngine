@@ -1,0 +1,6 @@
+-- A blank board on a post.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+local board = flat.rect(-35, 24, 70, 40, 8)
+parts.post(art, -6, 70):shaded(flat.rect(-6, 0, 12, 30), board, "post")
+return art:raised(board, "wood")

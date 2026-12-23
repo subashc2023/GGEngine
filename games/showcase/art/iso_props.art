@@ -1,0 +1,14 @@
+// What stands on the isometric island.
+(
+    bake: Some((
+        models: ["iso/props.model"],
+        sheet: "textures/iso/props",
+        look: "iso_toy",
+        still: true,
+        directions: Some(1),
+        front: Some(-90.0),
+        gutter: 2,
+        columns: 4,
+        shadow: false,
+    )),
+)

@@ -1,0 +1,85 @@
+// The tiny square's ground, a cell each, for its `TileMap`: grass, a path and its bends, and the dungeon's floor.
+// `walls.px` has what stands on it.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    tile: 1.0,
+    uses: ["tiles.px"],
+    accents: "MGygiAal",
+    frames: {
+        "grass": [
+            (fill: 'g'),
+        ],
+        "tufts": [
+            (fill: 'g'), (part: "tuft", at: (2, 1)), (part: "blades", at: (9, 10)),
+        ],
+        "blades": [
+            (fill: 'g'), (part: "blades", at: (4, 4)), (part: "blades", at: (11, 11)),
+        ],
+        "flowers": [
+            (fill: 'g'), (part: "flower", at: (1, 1)), (part: "flower", at: (9, 9)),
+            (part: "blades", at: (12, 1)),
+        ],
+        "path": [
+            (fill: 't'),
+        ],
+        "path_worn": [
+            (fill: 't'), (part: "crumb", at: (4, 3)), (fill: 'y', at: (10, 9), size: (2, 2)),
+            (fill: 'y', at: (3, 11), size: (1, 1)),
+        ],
+        "path_top": [
+            (fill: 't'), (fill: 'g', at: (0, 0), size: (16, 1)), (part: "fringe", at: (0, 1)),
+            (part: "crumb", at: (7, 8)),
+        ],
+        "path_bottom": [
+            (fill: 't'), (fill: 'g', at: (0, 13), size: (16, 3)), (fill: 'g', at: (4, 12), size: (2, 1)),
+            (fill: 'g', at: (11, 12), size: (1, 1)), (fill: 'y', at: (9, 5), size: (2, 2)),
+        ],
+        "path_left": [
+            (fill: 't'), (fill: 'g', at: (0, 0), size: (3, 16)), (part: "verge", at: (0, 3)),
+            (part: "nick", at: (3, 11)), (part: "crumb", at: (9, 6)),
+        ],
+        "path_right": [
+            (frame: "path_left", flip: Across),
+        ],
+        "path_top_left": [
+            (frame: "path_left"), (fill: 'g', at: (0, 0), size: (16, 1)), (part: "fringe", at: (0, 1)),
+            (fill: 'g', at: (0, 0), size: (3, 3)), (fill: 'g', at: (3, 3), size: (1, 1)),
+        ],
+        "path_top_right": [
+            (frame: "path_top_left", flip: Across),
+        ],
+        "path_bottom_left": [
+            (frame: "path_left"), (fill: 'g', at: (0, 13), size: (16, 3)),
+            (fill: 'g', at: (3, 12), size: (2, 1)),
+        ],
+        "path_bottom_right": [
+            (frame: "path_bottom_left", flip: Across),
+        ],
+        "path_turn_left": [
+            (fill: 't'), (fill: 'g', at: (0, 0), size: (3, 3)), (fill: 'M', at: (0, 2), size: (3, 1)),
+            (fill: 'M', at: (2, 0), size: (1, 3)),
+        ],
+        "path_turn_right": [
+            (frame: "path_turn_left", flip: Across),
+        ],
+        "path_under_left": [
+            (fill: 't'), (fill: 'g', at: (0, 13), size: (3, 3)),
+        ],
+        "path_under_right": [
+            (frame: "path_under_left", flip: Across),
+        ],
+        "slab": [
+            (fill: 'o'), (fill: 'i', at: (0, 15), size: (16, 1)), (fill: 'i', at: (15, 0), size: (1, 16)),
+        ],
+        "slab_worn": [
+            (frame: "slab"), (fill: 'i', at: (4, 5), size: (3, 1)), (fill: 'i', at: (5, 6), size: (1, 1)),
+            (fill: 's', at: (10, 10), size: (2, 1)),
+        ],
+        "bones": [
+            (frame: "slab"), (fill: 'l', at: (5, 9), size: (6, 2)), (fill: 'l', at: (4, 8), size: (2, 1)),
+            (fill: 'l', at: (4, 11), size: (2, 1)), (fill: 'l', at: (10, 8), size: (2, 1)),
+            (fill: 'l', at: (10, 11), size: (2, 1)),
+        ],
+    },
+)

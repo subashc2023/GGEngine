@@ -1,0 +1,28 @@
+(
+    look: Some("flat"),
+    models: [
+        "decor_flag0",
+        "decor_flag1",
+        "decor_flag2",
+        "decor_flag3",
+        "decor_window",
+        "decor_door",
+        "decor_06",
+        "decor_07",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (560, 280),
+    cell: (140, 140),
+    gutter: 0,
+    columns: 4,
+    directions: 1,
+    tile: Some(2.0),
+    pixels_per_metre: 70.0,
+    y_scale: 1.0,
+    span: 2.0,
+    pivot: (0.0, 0.0),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+)

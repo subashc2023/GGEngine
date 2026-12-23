@@ -1,0 +1,79 @@
+-- The scene's signs and machines, a cell each. Signs stand on the ground. A machine's middle, where its
+-- entity is, is 60 pixels up.
+local flat = gg.flat
+local MIDDLE = 60
+
+-- A bare board nailed on posts, cut by hand: no two of its sides quite level. `foot` is how high it hangs.
+local function sign(name: string, wide: number, tall: number, foot: number, posts, lean: number)
+    local art = flat.art()
+    local w = wide / 2
+    local board = flat.outline({
+        { -w, foot + lean, round = 7 }, { -w + 2, foot + tall, round = 8 }, { w - 1, foot + tall - lean, round = 7 }, { w, foot, round = 9 },
+    })
+    for _, x in posts do
+        local post = flat.arch(x - 6, 0, 12, foot + tall + 7, 5)
+        art:raised(post, "post"):shaded(flat.rect(x - 6, 0, 12, foot + 6), board, "post", 3)
+    end
+    art:raised(board, "wood")
+    return { name = name, parts = art.parts }
+end
+
+-- The layers' board, hung from over the view, with a dot of each layer's color down its left.
+local function legend()
+    local art = flat.art()
+    for _, x in { -70, 70 } do art:plain(flat.rect(x - 3, 200, 6, 90), "post_shade") end
+    art:raised(flat.rect(-101, 0, 202, 212, 9), "wood"):sunk(flat.rect(-93, 8, 186, 196, 4), "hollow")
+    for at, color in { "#b9e6f4", "#97c6de", "#f3fbfd", "#a7d9cf", "#74bf8b", "grass", "#3a8f4f" } do
+        art:plain(flat.disc(-63, 184 - (at - 1) * 26, 7), color)
+    end
+    return { name = "legend", parts = art.parts }
+end
+
+-- A steel plate that carries, `wide` across and 21 thick as its collider is, with yellow ends.
+local function plate(art, wide: number, thick: number)
+    local w, h = wide / 2, thick / 2
+    local all = flat.rect(-w, MIDDLE - h, wide, thick, 6)
+    art:raised(all, "metal")
+    for _, x in { -w, w - 26 } do art:raised(flat.rect(x, MIDDLE - h, 26, thick):meet(all), "gold") end
+    for _, x in { -w + 40, w - 40 } do art:plain(flat.disc(x, MIDDLE - 1, 3), "metal_shade") end
+    return all
+end
+local function wheel(art, x: number, z: number, r: number)
+    art:raised(flat.disc(x, z, r), "iron"):plain(flat.disc(x, z, r * 0.4), "stone")
+end
+
+local lift = flat.art()
+local box = flat.outline({ { -40, MIDDLE - 6 }, { -30, MIDDLE - 33, round = 5 }, { 30, MIDDLE - 33, round = 5 }, { 40, MIDDLE - 6 } })
+lift:plain(box, "iron"):plain(box:meet(flat.rect(-60, MIDDLE - 14, 120, 10)), "#6f7e7e")
+wheel(lift, -17, MIDDLE - 21, 9)
+wheel(lift, 17, MIDDLE - 21, 9)
+plate(lift, 175, 21)
+
+local sweeper = flat.art()
+sweeper:plain(flat.rect(-62, MIDDLE - 19, 124, 14, 3), "iron"):plain(flat.rect(-62, MIDDLE - 14, 124, 8), "#6f7e7e")
+wheel(sweeper, -44, MIDDLE - 21, 11)
+wheel(sweeper, 44, MIDDLE - 21, 11)
+plate(sweeper, 175, 21)
+
+local turner = flat.art()
+plate(turner, 350, 21)
+turner:raised(flat.disc(0, MIDDLE, 21), "iron"):sunk(flat.disc(0, MIDDLE, 14), "metal"):raised(flat.disc(0, MIDDLE, 6), "gold")
+
+-- What holds the turner, its axle 175 up.
+local stand = flat.art()
+local legs = flat.outline({ { -46, 6 }, { -9, 180 }, { 9, 180 }, { 46, 6 }, { 32, 6 }, { 0, 150 }, { -32, 6 } })
+stand:plain(legs, "metal_shade"):plain(flat.rect(-27, 58, 54, 9), "metal"):raised(flat.arch(-56, 0, 112, 10, 5), "stone")
+
+return gg.several({
+    sign("slopes", 132, 42, 30, { 0 }, 2),
+    sign("steep", 158, 42, 30, { 0 }, -2),
+    sign("ledges", 330, 64, 28, { -110, 110 }, 2),
+    sign("lift", 92, 42, 30, { 0 }, -2),
+    sign("sweeper", 150, 42, 30, { 0 }, 2),
+    sign("turning", 146, 42, 30, { 0 }, -2),
+    legend(),
+    { name = "lift_plate", parts = lift.parts },
+    { name = "sweeper_plate", parts = sweeper.parts },
+    { name = "turner", parts = turner.parts },
+    { name = "stand", parts = stand.parts },
+})

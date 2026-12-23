@@ -1,0 +1,8 @@
+-- A mailbox on a post, its red flag up.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+local post, box = flat.rect(-6, 0, 12, 40), flat.arch(-26, 28, 52, 32, 14)
+local flag = flat.rect(8, 40, 3, 26) + flat.rect(8, 56, 15, 10, 1)
+parts.post(art, -6, 40):shaded(post, box, "post"):raised(box, "metal")
+art:sunk(flat.arch(-22, 32, 16, 24, 8), "stone")
+return art:shaded(box, flag, "metal"):raised(flag, "red")

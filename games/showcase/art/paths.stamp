@@ -1,0 +1,37 @@
+{
+  "inputs": {
+    "art/paths.art": "593775942c5c0d460d2c9ec2fd3d4c226c82595106a90775c84c097233207c02",
+    "art/paths/big.px": "04cc6310b091cd4d3abdcd8f12de36e7f14cb64e0d8f27ca9c608ab59b4a108d",
+    "art/paths/dungeon.px": "e682175b3e515790c31fb463842c21c52128750265d408ff40d7e72a99a9fd7a",
+    "art/paths/floor.px": "70e536529b3243f7fe2ab20d0bcfb73ad405574e3355b05aeb0bf7103ba0e401",
+    "art/paths/hero.px": "77dab32b08ca3eb433c224b3e84db51222cec15319870844c572dbcfdcb44946",
+    "art/paths/props.px": "b79d7efda0b2688b03335dad604a21e34215ecdd04b018543fe1ad061148c131",
+    "art/paths/rock.px": "7582e604a04071e5939392384cfaaed453de161e315a92fcaf77e5b631b01094",
+    "art/paths/slimes.px": "dafaf810b02736203979f34df505ab5e20187fa715da7900b83586d29f2d5b8d",
+    "art/styles/tiny/characters.px": "78ffb1beacd53f18e1ae3f59ea97ffad5fa5c975d6cf7623a02e94332fb9441f",
+    "gg:tiny.px": "eba306e3dc295f2f6bc433103077672b4ec10e00e0cae982013f00fca7ee18aa"
+  },
+  "outputs": {
+    "textures/paths/big.png": "e065e40cbd74f27c4f7d9330153ddeb26476fa2a060945fb3e47e13e2fd0f178",
+    "textures/paths/big.png.meta": "91ec8d62cc51e0d9cf395a8bb20ddde20e8162860973dc533b6e2bc250006c45",
+    "textures/paths/big.sheet": "88d6982e278dbbc822e09ee05fce4339356da6a6a3a3f6543dd7ddd8a6ea5b6c",
+    "textures/paths/dungeon.png": "70224f8a1ccfbc136d8196b061cd976372f3fe20035eb34c2490b6536c7223f7",
+    "textures/paths/dungeon.png.meta": "361fc7af5fdc4c7232c5030d103970f0bebb415fb800797a8ffc39dbd9be8594",
+    "textures/paths/dungeon.sheet": "ef7de2bb8c4c75b7c24d0aa3df9fc4d26fe1f6edb0ef1180d9b145d119c98be7",
+    "textures/paths/floor.png": "f99c675521af40dad26deb5f50e460aa2b2532f36445fa77485d61aeffbd199e",
+    "textures/paths/floor.png.meta": "b1a888ba74c185d4d10ab7502bcb416a8d276fe02fd2439a7063eb24e181a58c",
+    "textures/paths/floor.sheet": "251f8aefd91a3426e789c7d38d4e33f780ed119688dfea8a6815e7745b8dc668",
+    "textures/paths/hero.png": "34216dc0cdf8fe325eb9315e1e7de2fff1607bd657af0102d7be9c2703e2a3ab",
+    "textures/paths/hero.png.meta": "9d00191d3321794b054b519e0dc563dd6bff88d2788ec8125c67dc274d4785ae",
+    "textures/paths/hero.sheet": "77f6ca1c8c608699ac44437584f0228d4969dc1c4f849f30f7a967cde0008d93",
+    "textures/paths/props.png": "681d031bdbbffe63debf4516c44ff91578c6180af9dca322af4aa922c6693207",
+    "textures/paths/props.png.meta": "8a717de35686b47766a0d430d39fc8788eba5f3c2ac30b2f9d88fd9c409b8999",
+    "textures/paths/props.sheet": "ff23a2a36dabe40c278f2c5a05de361f753e552c5b8ea66a61a39c5f2c458d36",
+    "textures/paths/rock.png": "560a8a2997d2586f0bf9f452c57a785e4a1ea557ac33b02708757083ed268edb",
+    "textures/paths/rock.png.meta": "93cbc591c6a0bc0a4c54fc61a9978368fe63b4073e0edafc6cb947c8b18db2bf",
+    "textures/paths/rock.sheet": "725517edf79b0616a685e1f07d8809fd26dee6b027b80c81343fa5689ac03f6c",
+    "textures/paths/slimes.png": "f50e3c1145dd42367aac38fe2b4fd385662ff3d0949eab8bc606b36147bbd33c",
+    "textures/paths/slimes.png.meta": "f07ce138c11e8c55ef31e28526b6cef176e75738f374854e05f210c5dee1452d",
+    "textures/paths/slimes.sheet": "a88f05a301068d15a762d5ccaa93aed0c087401bd204ce9783a598c3d1b02700"
+  }
+}

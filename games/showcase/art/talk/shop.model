@@ -1,0 +1,2 @@
+-- A shop, 5 m wide: a blue roof, two lit windows and a red door.
+return require("./house"){ wide = 5, roof = "slateblue", shutter = "leaf", door = 0, paint = "crimson", windows = { -1.6, 1.6 }, flowers = true }

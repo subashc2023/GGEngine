@@ -1,0 +1,669 @@
+// The swarm's floors, which join over its flagstones: slabs, planks, a kitchen's tiles, straw, the cistern,
+// a carpet, the cat's mat and the rats' burrow. Then what lies on them.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    tile: 1.0,
+    uses: ["gg:tiny"],
+    accents: "knbwtyecfislorpqxXGgMLaAWvVuUjJ",
+    parts: {
+        "shade": "
+            n n n n n n n n n n n n n n n n
+            n n n n n n n n n n n n n n n n
+            n n n n n n n n n n n n n n n n
+        ",
+        "crack": "
+            o . . . .
+            . o o . .
+            . . . o .
+            . . . o o
+            . . . . o
+        ",
+        "grit": "
+            o o o . . . . . . l
+            o o o . . . . . . .
+            . . . . . . . . . .
+            . . . . . . . . . .
+            . . . . . . . . . .
+            . . . . . . . . . .
+            . . . . . . . o o .
+            . . . . . . . o o .
+        ",
+        "wisp": "
+            A A . . A . A
+            . A A . A A .
+            a . a A a . .
+            . . a . . a a
+        ",
+        "crumb": "
+            . A A A .
+            A A A a A
+            a a a a a
+            a b a a a
+        ",
+        "bone": "
+            l l . . . . . .
+            l l l l l l l l
+            l l . . . . l l
+        ",
+        "grate": "
+            n n n n n n n n n n n n n n
+            n n l l n l l n l l n l l n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n s s n s s n s s n s s n
+            n n n n n n n n n n n n n n
+        ",
+        "slab_fill": "
+            s l l l s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s o
+            o o o o o o o o o o o o o o o o
+        ",
+        "slab_top": "
+            o o o o o o o o o o o o o o o o
+            s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s o
+            o o o o o o o o o o o o o o o o
+        ",
+        "slab_side": "
+            s l l l s s s o
+            s s s s s s s o
+            s s s s s s s o
+            s s s s s s s o
+            s s s s s s s o
+            s s s s s s s o
+            s s s s s s s o
+            o o o o o o s o
+        ",
+        "slab_under": "
+            s l l l s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s o
+            s s s s s s s s s s s s s s s s
+            o o o o o o o o o o o o o o o o
+        ",
+        "slab_top_corner": "
+            o o o o o o o .
+            s s s s s s s o
+            s s s s s s s o
+            s s s s s s s o
+            s s s s s s s o
+            s s s s s s s o
+            s s s s s s s o
+            o o o o o o s o
+        ",
+        "slab_under_corner": "
+            s l l l s s s o
+            s s s s s s s o
+            s s s s s s s o
+            s s s s s s s o
+            s s s s s s s o
+            s s s s s s s o
+            s s s s s s s o
+            o o o o o o o .
+        ",
+        "slab_notch": "
+            s l l l s s s o
+            s s s s s s s s
+            s s s s s s s s
+            s s s s s s s s
+            s s s s s s s s
+            s s s s s s s s
+            s s s s s s s s
+            o o o o o o o o
+        ",
+        "plank_fill": "
+            t t t t t y t t t t t t t t t t
+            t t t t t y t t t t t t t t t t
+            t t t t t y t t t t t t t t t t
+            y y y y y y y y y y y y y y y y
+            t t t t t t t t t t t t y t t t
+            t t t t t t t t t t t t y t t t
+            t t t t t t t t t t t t y t t t
+            y y y y y y y y y y y y y y y y
+        ",
+        "plank_top": "
+            w w w w w w w w w w w w w w w w
+            t t t t t t t t t t t t t t t t
+            t t t t t y t t t t t t t t t t
+            y y y y y y y y y y y y y y y y
+            t t t t t t t t t t t t y t t t
+            t t t t t t t t t t t t y t t t
+            t t t t t t t t t t t t y t t t
+            y y y y y y y y y y y y y y y y
+        ",
+        "plank_side": "
+            t t t t t y t w
+            t t t t t y t w
+            t t t t t y t w
+            y y y y y y t w
+            t t t t t t t w
+            t t t t t t t w
+            t t t t t t t w
+            y y y y y y t w
+        ",
+        "plank_under": "
+            t t t t t y t t t t t t t t t t
+            t t t t t y t t t t t t t t t t
+            t t t t t y t t t t t t t t t t
+            y y y y y y y y y y y y y y y y
+            t t t t t t t t t t t t y t t t
+            t t t t t t t t t t t t y t t t
+            t t t t t t t t t t t t t t t t
+            w w w w w w w w w w w w w w w w
+        ",
+        "plank_top_corner": "
+            w w w w w w w .
+            t t t t t t t w
+            t t t t t y t w
+            y y y y y y t w
+            t t t t t t t w
+            t t t t t t t w
+            t t t t t t t w
+            y y y y y y t w
+        ",
+        "plank_under_corner": "
+            t t t t t y t w
+            t t t t t y t w
+            t t t t t y t w
+            y y y y y y t w
+            t t t t t t t w
+            t t t t t t t w
+            t t t t t t t w
+            w w w w w w w .
+        ",
+        "plank_notch": "
+            t t t t t y t w
+            t t t t t y t t
+            t t t t t y t t
+            y y y y y y y y
+            t t t t t t t t
+            t t t t t t t t
+            t t t t t t t t
+            y y y y y y y y
+        ",
+        "check_fill": "
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            s s s s s s s s
+        ",
+        "check_top": "
+            i i i i i i i i
+            s s s s s s s s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            s s s s s s s s
+        ",
+        "check_side": "
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            s s s s s s s i
+        ",
+        "check_under": "
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            s s s s s s s s
+            i i i i i i i i
+        ",
+        "check_top_corner": "
+            i i i i i i i .
+            s s s s s s s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            s s s s s s s i
+        ",
+        "check_under_corner": "
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            l l l l l l s i
+            s s s s s s s i
+            i i i i i i i .
+        ",
+        "check_notch": "
+            l l l l l l s i
+            l l l l l l s s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            l l l l l l l s
+            s s s s s s s s
+        ",
+        "straw_fill": "
+            e e e A e e e e
+            e A A e e e e e
+            e e e e e a e e
+            e e e e a e e e
+            A e e e e e e e
+            e e e e e e A A
+            e e a a e e e e
+            e e e e e e e e
+        ",
+        "straw_top": "
+            A A A A A A A A
+            e e e e e e e e
+            e e e e e a e e
+            e e e e a e e e
+            A e e e e e e e
+            e e e e e e A A
+            e e a a e e e e
+            e e e e e e e e
+        ",
+        "straw_side": "
+            e e e A e e e A
+            e A A e e e e A
+            e e e e e a e A
+            e e e e a e e A
+            A e e e e e e A
+            e e e e e e e A
+            e e a a e e e A
+            e e e e e e e A
+        ",
+        "straw_under": "
+            e e e A e e e e
+            e A A e e e e e
+            e e e e e a e e
+            e e e e a e e e
+            A e e e e e e e
+            e e e e e e A A
+            e e e e e e e e
+            A A A A A A A A
+        ",
+        "straw_top_corner": "
+            A A A A . . . .
+            e e e e A . . .
+            e e e e e A . .
+            e e e e a e A .
+            A e e e e e e A
+            e e e e e e e A
+            e e a a e e e A
+            e e e e e e e A
+        ",
+        "straw_under_corner": "
+            e e e A e e e A
+            e A A e e e e A
+            e e e e e a e A
+            e e e e a e e A
+            A e e e e e A .
+            e e e e e A . .
+            e e e e A . . .
+            A A A A . . . .
+        ",
+        "straw_notch": "
+            e e e A e e e A
+            e A A e e e e e
+            e e e e e a e e
+            e e e e a e e e
+            A e e e e e e e
+            e e e e e e A A
+            e e a a e e e e
+            e e e e e e e e
+        ",
+        "pool_fill": "
+            u u u u u u u u u u u u u u u u
+            u u u u u u u u u u u u u u u u
+            u u U U U U u u u u u u u u u u
+            u u u u u u u u u u u u u u u u
+            u u u u u u u u u u u u u u u u
+            u u u u u u u u u u u u u u u u
+            u u u u u u u u u u U U U u u u
+            u u u u u u u u u u u u u u u u
+        ",
+        "pool_top": "
+            i i i i i i i i i i i i i i i i
+            l l l l l l l l l l l l l l l l
+            l l l l l l l l l l l l l l l l
+            n n n n n n n n n n n n n n n n
+            n n n n n n n n n n n n n n n n
+            u u u u u u u u u u u u u u u u
+            u u u u u u u u u u U U U u u u
+            u u u u u u u u u u u u u u u u
+        ",
+        "pool_side": "
+            u u u n n l l i
+            u u u n n l l i
+            u u U n n l l i
+            u u u n n l l i
+            u u u n n l l i
+            u u u n n l l i
+            u u u n n l l i
+            u u u n n l l i
+        ",
+        "pool_under": "
+            u u u u u u u u u u u u u u u u
+            u u u u u u u u u u u u u u u u
+            u u U U U U u u u u u u u u u u
+            u u u u u u u u u u u u u u u u
+            u u u u u u u u u u u u u u u u
+            s s s s s s s s s s s s s s s s
+            l l l l l l l l l l l l l l l l
+            i i i i i i i i i i i i i i i i
+        ",
+        "pool_top_corner": "
+            i i i i i i . .
+            l l l l l l i .
+            l l l l l l l i
+            n n n n n l l i
+            n n n n n l l i
+            u u u n n l l i
+            u u u n n l l i
+            u u u n n l l i
+        ",
+        "pool_under_corner": "
+            u u u n n l l i
+            u u u n n l l i
+            u u U n n l l i
+            n n n n n l l i
+            n n n n n l l i
+            s s s s s s l i
+            l l l l l l i .
+            i i i i i i . .
+        ",
+        "pool_notch": "
+            u u u n n l l i
+            u u u n n l l l
+            u u U n n l l l
+            u u u n n n n n
+            u u u n n n n n
+            u u u u u u u u
+            u u u u u u u u
+            u u u u u u u u
+        ",
+        "carpet_fill": "
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+        ",
+        "carpet_top": "
+            A A A A A A A A
+            r r r r r r r r
+            A A A A A A A A
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+        ",
+        "carpet_side": "
+            r r r r r A r A
+            r r r r r A r A
+            r r r r r A r A
+            r r r r r A r A
+            r r r r r A r A
+            r r r r r A r A
+            r r r r r A r A
+            r r r r r A r A
+        ",
+        "carpet_under": "
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+            A A A A A A A A
+            r r r r r r r r
+            A A A A A A A A
+        ",
+        "carpet_top_corner": "
+            A A A A A A A .
+            r r r r r r r A
+            A A A A A A r A
+            r r r r r A r A
+            r r r r r A r A
+            r r r r r A r A
+            r r r r r A r A
+            r r r r r A r A
+        ",
+        "carpet_under_corner": "
+            r r r r r A r A
+            r r r r r A r A
+            r r r r r A r A
+            r r r r r A r A
+            r r r r r A r A
+            A A A A A A r A
+            r r r r r r r A
+            A A A A A A A .
+        ",
+        "carpet_notch": "
+            r r r r r A r A
+            r r r r r A r r
+            r r r r r A A A
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+            r r r r r r r r
+        ",
+        "mat_fill": "
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+        ",
+        "mat_top": "
+            V V V V V V V V
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+        ",
+        "mat_side": "
+            v v v v v v v V
+            v v v v v v v V
+            v v v v v v v V
+            v v v v v v v V
+            v v v v v v v V
+            v v v v v v v V
+            v v v v v v v V
+            v v v v v v v V
+        ",
+        "mat_under": "
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            V V V V V V V V
+        ",
+        "mat_top_corner": "
+            V V V V V . . .
+            v v v v v V . .
+            v v v v v v V .
+            v v v v v v v V
+            v v v v v v v V
+            v v v v v v v V
+            v v v v v v v V
+            v v v v v v v V
+        ",
+        "mat_under_corner": "
+            v v v v v v v V
+            v v v v v v v V
+            v v v v v v v V
+            v v v v v v v V
+            v v v v v v v V
+            v v v v v v V .
+            v v v v v V . .
+            V V V V V . . .
+        ",
+        "mat_notch": "
+            v v v v v v v V
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+            v v v v v v v v
+        ",
+        "burrow_fill": "
+            y y y y y y y y
+            y y y y y y y y
+            y y t t y y y y
+            y y y y y y y y
+            y y y y y y y y
+            y y y y y y w y
+            y y y y y y y y
+            y y y y y y y y
+        ",
+        "burrow_top": "
+            k k k k k k k k
+            k k k k k k k k
+            w w w w w w w w
+            y y y y y y y y
+            y y y y y y y y
+            y y y y y y w y
+            y y y y y y y y
+            y y y y y y y y
+        ",
+        "burrow_side": "
+            y y y y y w k k
+            y y y y y w k k
+            y y t t y w k k
+            y y y y y w k k
+            y y y y y w k k
+            y y y y y w k k
+            y y y y y w k k
+            y y y y y w k k
+        ",
+        "burrow_under": "
+            y y y y y y y y
+            y y y y y y y y
+            y y t t y y y y
+            y y y y y y y y
+            y y y y y y y y
+            t t t t t t t t
+            k k k k k k k k
+            k k k k k k k k
+        ",
+        "burrow_top_corner": "
+            k k k . . . . .
+            k k k k . . . .
+            w w w k k . . .
+            y y y w k k . .
+            y y y y w k k .
+            y y y y y w k k
+            y y y y y w k k
+            y y y y y w k k
+        ",
+        "burrow_under_corner": "
+            y y y y y w k k
+            y y y y y w k k
+            y y t t y w k k
+            y y y y w k k .
+            y y y w k k . .
+            t t t k k . . .
+            k k k k . . . .
+            k k k . . . . .
+        ",
+        "burrow_notch": "
+            y y y y y w k k
+            y y y y y w k k
+            y y t t y w w w
+            y y y y y y y y
+            y y y y y y y y
+            y y y y y y w y
+            y y y y y y y y
+            y y y y y y y y
+        ",
+    },
+    frames: {
+        "shade": [(part: "shade", at: (0, 0))],
+        "crack": [(part: "crack", at: (4, 3))],
+        "grit": [(part: "grit", at: (3, 4))],
+        "wisp": [(part: "wisp", at: (2, 6))],
+        "crumb": [(part: "crumb", at: (4, 4))],
+        "bone": [(part: "bone", at: (3, 6))],
+        "grate": [(part: "grate", at: (1, 1))],
+    },
+    grounds: {
+        "slab": (
+            fill: "slab_fill", top: "slab_top", side: "slab_side", under: "slab_under",
+            top_corner: "slab_top_corner", under_corner: "slab_under_corner", notch: "slab_notch",
+        ),
+        "plank": (
+            fill: "plank_fill", top: "plank_top", side: "plank_side", under: "plank_under",
+            top_corner: "plank_top_corner", under_corner: "plank_under_corner", notch: "plank_notch",
+        ),
+        "check": (
+            fill: "check_fill", top: "check_top", side: "check_side", under: "check_under",
+            top_corner: "check_top_corner", under_corner: "check_under_corner", notch: "check_notch",
+        ),
+        "straw": (
+            fill: "straw_fill", top: "straw_top", side: "straw_side", under: "straw_under",
+            top_corner: "straw_top_corner", under_corner: "straw_under_corner", notch: "straw_notch",
+        ),
+        "pool": (
+            fill: "pool_fill", top: "pool_top", side: "pool_side", under: "pool_under",
+            top_corner: "pool_top_corner", under_corner: "pool_under_corner", notch: "pool_notch",
+        ),
+        "carpet": (
+            fill: "carpet_fill", top: "carpet_top", side: "carpet_side", under: "carpet_under",
+            top_corner: "carpet_top_corner", under_corner: "carpet_under_corner", notch: "carpet_notch",
+        ),
+        "mat": (
+            fill: "mat_fill", top: "mat_top", side: "mat_side", under: "mat_under",
+            top_corner: "mat_top_corner", under_corner: "mat_under_corner", notch: "mat_notch",
+        ),
+        "burrow": (
+            fill: "burrow_fill", top: "burrow_top", side: "burrow_side", under: "burrow_under",
+            top_corner: "burrow_top_corner", under_corner: "burrow_under_corner", notch: "burrow_notch",
+        ),
+    },
+)

@@ -1,0 +1,9 @@
+-- A cut red gem: a pale crown over two darker faces, all cut from one outline.
+local flat = gg.flat
+local art = flat.art()
+local gem = flat.outline({
+    { -11, 44, round = 1 }, { 11, 44, round = 1 }, { 18, 33.5, round = 2 }, { 0, 20 }, { -18, 33.5, round = 2 },
+})
+local crown = gem:meet(flat.rect(-20, 34, 40, 20))
+art:plain(gem, "red_shine"):plain(gem:meet(flat.rect(0, 10, 20, 30)), "red_shade")
+return art:plain(crown, "red_light"):plain(crown:meet(flat.moved(gem, 0, -2)), "#f2a577")

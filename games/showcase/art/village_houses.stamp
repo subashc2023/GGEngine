@@ -1,0 +1,22 @@
+{
+  "inputs": {
+    "art/talk/props.luau": "ccfc649a1cbc62f19aeef3f95183b7600ab69e416fdfe8ecf7a9c3d209c96f8d",
+    "art/village/fronts.model": "fc18f40eba3b731d231cc7ae7579f1d30de2f624ee8bfef47ee79d7f19978359",
+    "art/village/homes.luau": "5b937d7a0cede588b0495b8084e94ed08051da39549c7fd324b5628c573be611",
+    "art/village/houses.model": "0d1b7fd2eb008b4bd49cc91e7057b7d1d8df199252e68cb235a256c2238a1019",
+    "art/village/room.luau": "880040f1bfc856d874ea237dff886a551b7fc1e4d2a46e476bf1264ac436e9b7",
+    "art/village_houses.art": "59c58f6a061177286223f97d3bdf51cff1dff152bbd79eef6e16ab627cc00b0d",
+    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
+    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+  },
+  "outputs": {
+    "textures/village_houses_baked.glow.png": "ba41dfb1f0c65c12d2154e62f569d919a485371307275f112f403904ea96b77f",
+    "textures/village_houses_baked.normal.png": "577080dbfcd4e9aaadbe00e978cb2f0347dbec55cda32fc06edb4acb55dac80b",
+    "textures/village_houses_baked.png": "ef46e0365859f463239dba91ac13c4ce90b6db6aef11649744ad8bc711e055c3",
+    "textures/village_houses_baked.sheet": "d0cf6ece133d297e0d9e398844383dbf7bd41a19625f3857a946cb75fe5b7a5e",
+    "textures/village_houses_baked.surface.png": "847089261fc5e2bfb174dff66cc4ee3b92580dc96f03f248e53e5c48a618245b"
+  }
+}

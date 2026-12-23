@@ -1,30 +1,35 @@
--- Wooden doors in a wall, shut then open: each across a way that runs up and down, then one that
--- runs left and right.
-local kit = require("./kit")
+-- Doors in a house's walls, shut then open: each across a way that runs up and down, then one that runs left and right.
+-- The frame stands over the wall under a bright hood, so a door is found at a glance, one seen from its end too.
+local kit, walls = require("./kit"), require("./walls")
+local K = kit.K
 
-local HALF, INNER, LEAF = 0.165, 0.38, 0.05
+local TALL, HALF = walls.HEIGHT + 0.2, walls.HALF + 0.05
+local frame = gg.join{
+    gg.box({ 0.42, 0, TALL / 2 }, { 0.16, HALF * 2, TALL }, 0),
+    gg.box({ -0.42, 0, TALL / 2 }, { 0.16, HALF * 2, TALL }, 0),
+    gg.box({ 0, 0, TALL - 0.09 }, { 1, HALF * 2, 0.18 }, 0),
+}:ramp("#7d4e3f", "#9c6550", { 0, TALL }):surface{ rough = 0.85 }
+local hood = gg.box({ 0, 0, TALL }, { 1, HALF * 2 + 0.14, 0.09 }, 0):paint("#d9604a"):surface{ rough = 0.85 }
+local sill = gg.box({ 0, 0, 0.02 }, { 0.68, HALF * 2 + 0.06, 0.05 }, 0):paint(kit.seen("paving"))
 
-local function jambs()
-    local jamb = gg.box({0.44, 0, 0.36}, {0.12, HALF * 2, 0.72}, 0.01)
-    local cap = gg.box({0.44, 0, 0.75}, {0.12, HALF * 2 + 0.04, 0.1}, 0.015)
-    return (kit.masonry(jamb) + cap:paint("#98958c"):mottled(0.14, 8)):mirrored()
+-- A leaf of boards from its hinge at x = 0, `wide`, with a gold knob near its end.
+local function leaf(wide)
+    local tall = TALL - 0.2
+    local boards = gg.bands(0.17, 0.018, "x", 3)
+    local body = gg.box({ wide / 2, 0, tall / 2 + 0.03 }, { wide, 0.09, tall - 0.04 }, 0)
+        :ramp("#d9604a", "#ff9360", { 0, tall }):lined(boards, "#c0553f"):surface{ rough = 0.8 }
+    local knob = K.disc(8, { wide - 0.1, 0, 0.6 }, 0.055, 0.19, "y"):paint("#ffc24a")
+    return body + knob
 end
 
--- Boards from its hinge at x = 0 to x = `wide`, battened on both faces.
-local function leaf(wide: number)
-    local boards = kit.wood(gg.box({wide / 2, 0, 0.37}, {wide, LEAF * 2, 0.74}, 0.008), "#80603f", "z", "x", 0.095)
-    local battens = gg.join{
-        gg.box({wide / 2, 0, 0.16}, {wide - 0.04, LEAF * 2 + 0.05, 0.08}, 0.006),
-        gg.box({wide / 2, 0, 0.58}, {wide - 0.04, LEAF * 2 + 0.05, 0.08}, 0.006),
-    }:paint("#4b3522"):mottled(0.2, 12)
-    return boards + battens
+local parts = { shut = leaf(0.68):moved({ -0.34, -0.04, 0 }), open = leaf(0.6):turned("z", -100):moved({ -0.3, -0.06, 0 }) }
+-- A piece turned by `degrees`. One seen from its end shows no sill.
+local function piece(state, degrees)
+    local all = if degrees == 0 then { sill } else {}
+    for _, part in { frame, parts[state], hood:facing({ 0, 0, 1 }, kit.seen("#e8795a"), 0.5, 0.8) } do
+        table.insert(all, part:turned("z", degrees))
+    end
+    return all
 end
-
-local ring = gg.torus({0, 0, 0}, 0.032, 0.011, "y"):paint("#3f3f45"):surface{ rough = 0.4, metal = 1 }
-local sill = gg.box({0, 0, 0.01}, {0.8, HALF * 2, 0.02}, 0.004):paint("#85827a"):mottled(0.14, 8)
-local shut = jambs() + sill + leaf(INNER * 2):moved({-INNER, 0, 0}) + ring:moved({0.25, -LEAF - 0.03, 0.38})
--- Two halves swung back against the jambs.
-local half = leaf(INNER) + ring:moved({INNER - 0.08, -LEAF - 0.03, 0.38})
-local swung = jambs() + sill + half:turned("z", 90):moved({-INNER + LEAF, LEAF, 0}):mirrored()
-
-return gg.several{ shut, shut:turned("z", -90), swung, swung:turned("z", -90) }
+-- Clear cells fill its row.
+return gg.several({ piece("shut", 0), piece("shut", -90), piece("open", 0), piece("open", -90) }, 16)

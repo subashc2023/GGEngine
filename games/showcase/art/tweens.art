@@ -1,0 +1,11 @@
+// The toys the tweens view eases.
+(
+    bake: Some((
+        models: ["tweens/toys.model"],
+        sheet: "textures/tweens",
+        look: "flat",
+        gutter: 2,
+        columns: 4,
+        shadow: false,
+    )),
+)

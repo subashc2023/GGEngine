@@ -1,0 +1,11 @@
+// The sprites view's sheet of four, cut evenly.
+(
+    bake: Some((
+        models: ["sprites/cells.model"],
+        sheet: "textures/sprites_cells",
+        look: "flat",
+        gutter: 0,
+        columns: 4,
+        shadow: false,
+    )),
+)

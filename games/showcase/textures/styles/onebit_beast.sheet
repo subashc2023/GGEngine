@@ -1,0 +1,41 @@
+(
+    look: None,
+    models: [
+        "beast",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (40, 42),
+    cell: (18, 19),
+    gutter: 1,
+    columns: 2,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 16.0,
+    y_scale: 1.0,
+    span: 1.125,
+    pivot: (0.0, -0.44736844),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+    clips: [
+        (
+            model: "beast",
+            name: "idle",
+            first: 0,
+            frames: 2,
+            rate: 2.0,
+            loops: true,
+        ),
+        (
+            model: "beast",
+            name: "walk",
+            first: 2,
+            frames: 2,
+            rate: 4.0,
+            loops: true,
+            speed: 0.8,
+        ),
+    ],
+)

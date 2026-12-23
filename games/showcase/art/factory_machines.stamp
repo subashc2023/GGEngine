@@ -1,18 +1,19 @@
 {
   "inputs": {
-    "art/factory/generator.model": "862c3e4a97a89923df2b83bb04332527562c65b70db5a0951dbc65c4094d42c2",
-    "art/factory/hopper.model": "5ef0e2abb5ec82cae47548fd397019f271a704cc7481ec7d0051ade4054764ab",
-    "art/factory/miner.model": "92ff4d8e127808a593836793855a8611daafde3a87b537909b4bd228b213f9d6",
-    "art/factory/smelter.model": "bc74e1c8a21ee5416ae09ff874f44fb24e694b4208100e648502902f2c948891",
-    "art/factory_machines.art": "833391e0e7ca575563b830d51600be3dc43fe202438b9977e13f07d7248c5b8a",
-    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
-    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98",
-    "looks/ortho.ron": "77d6301556059fe5c1bf004f8a5d3ecc7714085406778d79686703d8c35aaff3"
+    "art/factory/generator.model": "b515d1b58355beff9271d3269c12f5a4b39b51541f6cf3a6749ec9c4ca688238",
+    "art/factory/hopper.model": "d305bf37b3f6eedf6eb5a12106dbb4a889121421a2a191c796acecf7b80f65b9",
+    "art/factory/miner.model": "f107e0d9ee1956e9808f6de7c1194a303d42f182ab85e5581248db83c48f54cf",
+    "art/factory/parts.luau": "185c3e23e69e9d17fde07ad08ac839759e10df80d8b4a68b714e26f99a1ce4b6",
+    "art/factory/smelter.model": "498906a23213a8ab43500f42248eabf150060622acd733984662875f4f96bc2a",
+    "art/factory_machines.art": "098de03e757a80d3c69dda56f4215c57ec1194432ac5757a31543b326d986fcb",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
   },
   "outputs": {
-    "textures/factory_machines_baked.normal.png": "fbecbb33a5d243e571ebb088d2c7932f3a4f4e53ba50d67716ad2958eb502174",
-    "textures/factory_machines_baked.png": "fbe63d1cce48f48316cacba42c682e80e4043c3efab6ae5d031d9a5a10e3f25f",
-    "textures/factory_machines_baked.sheet": "138353fc721eaab7bd2f59b8590a09a582c38996359057a4f3c3878992f602ef",
-    "textures/factory_machines_baked.surface.png": "b0ab1f38b7f7ad1d0d00e322daae78d943b815525a0fe69d5f3943c61e678fa7"
+    "textures/factory_machines_baked.glow.png": "f4ce2f2cacdfa4c6e3c81e8261276d23077ebfd225b04aeb200ba66190b6a517",
+    "textures/factory_machines_baked.normal.png": "6c14de01486a437da1e4dcd7310b5269b648239b99cca0481e0333552aa5b972",
+    "textures/factory_machines_baked.png": "a4bdecb1359f94426f3bc6e234369b4cf1fced2e018ecf2a497b9cda24118593",
+    "textures/factory_machines_baked.sheet": "6b5ac3800cde2e9a4ba4cdd0dcbeea35c12616308db38cad34bfd7d775a03641",
+    "textures/factory_machines_baked.surface.png": "5dfe88d245b1425ad218e5aa605607995330d4d36659b774aabe0e10d0b5c11a"
   }
 }

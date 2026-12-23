@@ -1,0 +1,33 @@
+-- The island's cliffs, three looks of a metre: grass hanging over earth with stones in it, darker rock
+-- below, and foam where the water laps it. Each stands on z = 0, a metre wide and tall.
+local K = gg.toys
+
+local function bank(which)
+    local rock = gg.box({ 0, 0, 0.18 }, { 1, 0.2, 0.36 }, 0):ramp("#565c74", "#858aa0", { 0, 0.36 })
+    local earth = gg.box({ 0, 0, 0.68 }, { 1, 0.2, 0.64 }, 0):ramp("#8a5238", "#b78556", { 0.36, 0.95 })
+    local teeth = {}
+    local drops = { { 0.2, 0.15, 0.11 }, { 0.17, 0.11, 0.19 }, { 0.12, 0.21, 0.14 } }
+    for i, d in drops[which] do
+        local x = -0.5 + (i - 1) / 3
+        table.insert(teeth, { x, 1 - 0.09 })
+        table.insert(teeth, { x + 0.1, 1 - 0.09 - d })
+        table.insert(teeth, { x + 0.23, 1 - 0.09 - d * 0.8 })
+        table.insert(teeth, { x + 1 / 3, 1 - 0.09 })
+    end
+    table.insert(teeth, { 0.5, 1 })
+    table.insert(teeth, { -0.5, 1 })
+    local lip = gg.slab({ 0, -0.12, 0 }, teeth, 0.06):ramp("#69a84a", "#92cc69", { 0.7, 1 })
+    local stones = {}
+    local at = { { { -0.22, 0.52, 0.13 }, { 0.24, 0.36, 0.17 } }, { { 0.14, 0.55, 0.11 }, { -0.28, 0.34, 0.15 } }, { { 0.28, 0.56, 0.1 }, { -0.05, 0.4, 0.18 } } }
+    for i, s in at[which] do
+        table.insert(stones, K.ramp(gg.box({ s[1], -0.11, s[2] }, { s[3] * 1.5, 0.08, s[3] }, 0.035, { facets = 1 }), i == 1 and "sand" or "steel"))
+    end
+    local foam = gg.box({ 0, -0.12, 0.025 }, { 1, 0.05, 0.05 }, 0):paint("#e6f7fd")
+    local parts = { rock, earth, lip, foam }
+    for _, s in stones do
+        table.insert(parts, s)
+    end
+    return { name = "b" .. which, parts = parts }
+end
+
+return gg.several({ bank(1), bank(2), bank(3) }, 3)

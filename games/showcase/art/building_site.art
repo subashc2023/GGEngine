@@ -1,0 +1,26 @@
+// What stands on a site before its building does, a plan or a scaffold by the tiles it covers, each drawn round the middle
+// of its front-left tile. `scripts/blueprint.luau` picks them by name.
+(
+    bake: Some((
+        models: [
+            "building/plan_1x1.model",
+            "building/plan_1x2.model",
+            "building/plan_2x1.model",
+            "building/plan_2x2.model",
+            "building/plan_3x3.model",
+            "building/scaffold_1x1.model",
+            "building/scaffold_1x2.model",
+            "building/scaffold_2x1.model",
+            "building/scaffold_2x2.model",
+            "building/scaffold_3x3.model",
+        ],
+        sheet: "textures/building_site_baked",
+        look: "toy",
+        frame: Pivot,
+        directions: Some(1),
+        front: Some(-90.0),
+        gutter: 2,
+        columns: 5,
+        shadow: false,
+    )),
+)

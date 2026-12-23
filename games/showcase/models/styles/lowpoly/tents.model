@@ -1,0 +1,42 @@
+-- Two camping tents on a patch of grass, 2 m across, each turned its own way.
+local K = gg.toys
+
+local ground = K.ramp(gg.slab({ 0, 0, 0.05 }, K.outline(0, 0, 2, 1.7, 0.2, 2), 0.1, { axis = "z" }), "green", -0.02, 0.1)
+
+-- A tent: a fat triangle of cloth, a dark mouth in a pale edge, a flap, and the ridge pole's two ends.
+local function tent(name, x, y, turn, s)
+    local w, h, d = 0.4 * s, 0.6 * s, 0.82 * s
+    local z, face = 0.09, -d / 2
+    local cloth = gg.slab({ 0, 0, z }, { { -w, 0 }, { -0.05, h }, { 0.05, h }, { w, 0 } }, d)
+    local hem = gg.slab({ 0, face - 0.012, z }, { { -w * 0.68, 0 }, { -0.03, h * 0.82 }, { 0.03, h * 0.82 }, { w * 0.68, 0 } }, 0.035)
+    local mouth = gg.slab({ 0, face - 0.032, z }, { { -w * 0.48, 0 }, { 0, h * 0.66 }, { w * 0.48, 0 } }, 0.015)
+    local flap = gg.slab({ 0, face - 0.05, z }, { { w * 0.02, h * 0.64 }, { w * 0.5, 0.01 }, { w * 0.18, 0.01 } }, 0.035)
+    local pole = gg.box({ 0, 0, z + h }, { 0.07, d + 0.16, 0.07 })
+    local function place(shape)
+        return shape:turned("z", turn):moved({ x, y, 0 })
+    end
+    return gg.apart({
+        K.ramp(place(cloth), name),
+        K.ramp(place(hem), "white", z - 0.2, z + h * 0.82),
+        place(mouth):paint(K.flat.ink),
+        K.ramp(place(flap), name),
+        K.ramp(place(pole), "copper"),
+    })
+end
+
+local function peg(x, y)
+    return K.ramp(K.block({ x, y, 0.12 }, { 0.08, 0.08, 0.09 }, 0.02), "copper")
+end
+local function pebble(x, y, size, turn)
+    return K.ramp(K.facets(8, { x, y, 0.09 }, size, size * 0.6, size * 0.9, turn), "stone")
+end
+
+return {
+    step = 0.018,
+    parts = {
+        ground,
+        tent("orange", -0.45, 0.14, -20, 1.05), tent("blue", 0.48, -0.04, 24, 0.9),
+        gg.apart({ peg(-0.88, -0.3), peg(0.93, 0.27) }),
+        gg.apart({ pebble(-0.08, -0.62, 0.1, 10), pebble(0.1, -0.68, 0.065, 30), pebble(0.72, 0.6, 0.08, 0) }),
+    },
+}

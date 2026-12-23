@@ -1,0 +1,22 @@
+// The factory scene's floor, seen from above as the toy look sees, without its line.
+//
+// | Cells | What |
+// |---|---|
+// | 0-3, 4-7 | A plain slab's quarters by rows, then a paler one's |
+// | 8 | A drain, in a plain slab's lower right quarter |
+// | 9-24 | Painted lines, by the sides they join |
+(
+    bake: Some((
+        models: [
+            "factory/floor.model",
+            "factory/lines.model",
+        ],
+        sheet: "textures/factory_floor_baked",
+        look: "toy_ground",
+        frame: Tile(1.0),
+        directions: Some(1),
+        gutter: 2,
+        columns: 16,
+        shadow: false,
+    )),
+)

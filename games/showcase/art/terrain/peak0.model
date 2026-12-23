@@ -1,0 +1,2 @@
+-- A look of a mountain's mass for a wide map, whose tiles pick among three.
+return require("./peak")({})

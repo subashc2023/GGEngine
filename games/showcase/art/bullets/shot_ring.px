@@ -1,0 +1,17 @@
+// The ring's orb, 10 squares across.
+(
+    pixels_per_metre: 64,
+    size: (64, 64),
+    pivot: (32, 32),
+    uses: ["shot.px"],
+    frames: {
+        "ring": [
+            (fill: 'K', at: (24, 12), size: (16, 40)), (fill: 'K', at: (16, 16), size: (32, 32)),
+            (fill: 'K', at: (12, 24), size: (40, 16)),
+            (fill: 'R', at: (24, 16), size: (16, 32)), (fill: 'R', at: (20, 20), size: (24, 24)),
+            (fill: 'R', at: (16, 24), size: (32, 16)),
+            (fill: 'O', at: (24, 20), size: (16, 24)), (fill: 'O', at: (20, 24), size: (24, 16)),
+            (fill: 'Y', at: (24, 24), size: (16, 16)), (fill: 'W', at: (28, 28), size: (8, 8)),
+        ],
+    },
+)

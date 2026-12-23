@@ -1,0 +1,31 @@
+(
+    look: Some("arcade_stage"),
+    models: [
+        "leaf",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (120, 81),
+    cell: (30, 27),
+    gutter: 0,
+    columns: 4,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 160.0,
+    y_scale: 1.0,
+    span: 0.1875,
+    pivot: (0.0, 0.09259259),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+    clips: [
+        (
+            model: "leaf",
+            name: "flutter",
+            first: 0,
+            frames: 12,
+            rate: 12.0,
+            loops: true,
+        ),
+    ],
+)

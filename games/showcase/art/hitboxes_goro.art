@@ -1,0 +1,11 @@
+// The hitboxes scene's broad fighter, cell for cell as `hitboxes_suzu.art`, so that one table of moves plays both.
+(
+    bake: Some((
+        models: ["hitboxes/goro.model"],
+        clips: ["guard@8", "advance@10", "retreat@10", "jump@12", "punch@15", "kick@15", "heavy@15", "block@15", "hurt@15", "die@12", "rise@12", "win@8"],
+        sheet: "textures/hitboxes/goro",
+        look: "arcade",
+        columns: 10,
+        shadow: false,
+    )),
+)

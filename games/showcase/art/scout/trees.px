@@ -1,0 +1,224 @@
+// The scout scene's forest: round trees and pines, each a little off its place, so rows overlap unevenly.
+(
+    pixels_per_metre: 16,
+    size: (40, 48),
+    uses: ["gg:tiny"],
+    accents: "knbwtyecfislorpqxXGgMLaAWvVuUjJ",
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        "round_0": "
+            . . . . . . . . . g g g g g g g g g g . . . . . . . . .
+            . . . . . . g g g g g g g g g g g g g g g g . . . . . .
+            . . . . g g g g g g g g g g g g g g g g g g g g . . . .
+            . . . g g g g g g g g g g g g g g g g g g g g g g . . .
+            . . g g g g g g g G G G g G G G g g g g g g g g g g . .
+            . g g g g g g g g G G G g G G G g g g g g g g g g g g .
+            . g g g g g g g g g g g g g g g g g g g g g g g g g g .
+            . g g g g g g g g g g g g g g g g g g g g g g g g g g .
+            g g g g g g g g g g g g g g g g g g g g g g g g g g g g
+            G g g g g g g g g g g g g g g g g g g g g g g g g g g g
+            G G g g g g g g g g g g g g g g g g g g G G G g g g g g
+            G G G g g g g g g g g g g g g g g g g g G G G g g g G G
+            G G G g g g g g g g g g g g g g g g g g g g g g G G G G
+            G G G G G g G g g g g g g g g g g g g g g g g g G G G G
+            G G G G G G G G G g g g g g g g g g g g G g G G G G G G
+            G G G G G G G G G g g g G G G g g g G G G G G G G G G G
+            . G G G G G G G G G G g g G G G G G G G g g G G G G G .
+            . G G G G G G G G G G G G G G G G G G G G G G G G G G .
+            . G G G G G G G G G G G G G G G G G G G G G G G G G G .
+            . . G G G G G G G G G G G G G G G G G G g g G G G G . .
+            . . . G G G G G G G G G G G G G G G G G G G G G G . . .
+            . . . . G G G G G G G G G G G G G G G G G G G G . . . .
+            . . . . . . G G G G G G G G G G G G G G G G . . . . . .
+            . . . . . . . . . G G G G G G G G G G . . . . . . . . .
+            . . . . . . . . . . . . w w w w . . . . . . . . . . . .
+            . . . . . . . . . . . . w w w w . . . . . . . . . . . .
+            . . . . . . . . . . . . w w w w . . . . . . . . . . . .
+            . . . . . . . . . . . . w w w w . . . . . . . . . . . .
+            . . . . . . . . . . . . w w w w . . . . . . . . . . . .
+            . . . . . . . . . . . . b b b b . . . . . . . . . . . .
+            . . . . . . . . . . . . b b b b . . . . . . . . . . . .
+        ",
+        "round_1": "
+            . . . . . . . . g g g g g g g g g g . . . . . . . .
+            . . . . . g g g g g g g g g g g g g g g g . . . . .
+            . . . . g g g g g g g g g g g g g g g g g g . . . .
+            . . g g g g g g g g g g g g g g g g G G G g g g . .
+            . . g g g g G G G g g g g g g g g g G G G g g g . .
+            . g g g g g G G G g G G G g g g g g g g g g g g g .
+            . g g g g g g g g g G G G g g g g g g g g g g g g .
+            g g g g g g g g g g g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g g g g g g g g g g g
+            G g g g g g g g g g g g g g g g g g g g g g g g g g
+            G G g g g g g g g g g g g g g g g g g g g g g g g G
+            G G G G G g g g g g g g g g g g g g g g g g G G G G
+            G G G G G G g g g g g g g g g g g g g g g G G G G G
+            G G G G G G G g g g g g g g g g g g g g G G G G G G
+            G G G G G G G G G G G G g g g G G G G G G G G G G G
+            . G G G G G G G G G G G G G G G G G G G G G G G G .
+            . G G G G G G G G G G G G G G G g g G G G G G G G .
+            . . G G G G G G G G G G G G G G G G G G G G G G . .
+            . . G G G G G G g g g G G G G G G G G G G G G G . .
+            . . . . G G G G G G G G G G G G G G G G G G . . . .
+            . . . . . G G G G G G G G G G G G G G G G . . . . .
+            . . . . . . . . G G G G G G G G G G . . . . . . . .
+            . . . . . . . . . . . w w w w . . . . . . . . . . .
+            . . . . . . . . . . . w w w w . . . . . . . . . . .
+            . . . . . . . . . . . w w w w . . . . . . . . . . .
+            . . . . . . . . . . . w w w w . . . . . . . . . . .
+            . . . . . . . . . . . w w w w . . . . . . . . . . .
+            . . . . . . . . . . . b b b b . . . . . . . . . . .
+            . . . . . . . . . . . b b b b . . . . . . . . . . .
+        ",
+        "round_2": "
+            . . . . . . . . . . g g g g g g g g g g . . . . . . . . . .
+            . . . . . . . g g g g g g g g g g g g g g g g . . . . . . .
+            . . . . . g g g g g g g g g g g g g g g g g g g g . . . . .
+            . . . g g g g g g g g g g g g g g g g g g g g g g g g . . .
+            . . . g g g g g g g g g g g g g g g g g g g g g g g g . . .
+            . . g g g g g g g g g g g g g g g g g g g g G G G g g g . .
+            . g g g g g g g g g g g g g g g g g g g g g G G G g g g g .
+            . g g g g g g g g g g g g g g g g g g g g g g g g g g g g .
+            . g g g g g g g g g g g g g g g g g g g g g g g g g g g g .
+            g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g
+            g g g g g g g g g g g g g g g g g g g g g g g g g g g g g G
+            G G g g g g g g g g g g G G G g G G G g g g g g g g g g G G
+            G G G G G g g g g g g g G G G g G G G g g g g g g g g G G G
+            G G G G G G g g g g g g g g g g g g g g g g g g g g G G G G
+            G G G G G G G g g g g g g g g g g g g g g g G G G G G G G G
+            G G G G G G G G G G G G g g g g g g g g g G G G G G G G G G
+            . G G G G G G G G G G G G g g G G G G G G G G G G G G G G .
+            . G G G G G G G G G G G G G G G G G G G G G G G G G G G G .
+            . G G G G G G G G G G G G G G G G G G G G G G G G G G G G .
+            . . G G G g g G G G G G G G G G G G G G G G G G G G G G . .
+            . . . G G G G g g G G G G G G G G G G G G G G G G G G . . .
+            . . . G G G G G G G G G G G G G G G G G g g G G G G G . . .
+            . . . . . G G G G G G G G G G G G G G G G G G G G . . . . .
+            . . . . . . . G G G G G G G G G G G G G G G G . . . . . . .
+            . . . . . . . . . . G G G G G G G G G G . . . . . . . . . .
+            . . . . . . . . . . . . . w w w w . . . . . . . . . . . . .
+            . . . . . . . . . . . . . w w w w . . . . . . . . . . . . .
+            . . . . . . . . . . . . . w w w w . . . . . . . . . . . . .
+            . . . . . . . . . . . . . w w w w . . . . . . . . . . . . .
+            . . . . . . . . . . . . . w w w w . . . . . . . . . . . . .
+            . . . . . . . . . . . . . b b b b . . . . . . . . . . . . .
+            . . . . . . . . . . . . . b b b b . . . . . . . . . . . . .
+        ",
+        "round_3": "
+            . . . . . . . g g g g g g g g g g . . . . . . .
+            . . . . . g g g g g g g g g g g g g g . . . . .
+            . . . . g g g g g g g g g g g g g g g g . . . .
+            . . . g g g g g g g g g g g g g g g g g g . . .
+            . . g g g g g g g g g g g g g g g g g g g g . .
+            . g g g g g g g g g g g G G G g g g g g g g g .
+            . g g g g g g g g g g g G G G g g g g g g g g .
+            g g g g g g g g G G G g g g g g g g g g g g g g
+            g g g g g g g g G G G g g g g g g g g g g g g g
+            g g g g g g G G G g g g g g g g g g g g g g g g
+            G g g g g g G G G g g g g g g g g g g g g g g G
+            G G g g g g g g g g g g g g g g g g g g g g G G
+            G G G G g g g g g g g g g g g g g g g g g G G G
+            G G G G G G g g g g g g g g g g g g g g g G G G
+            G G G G G G g g g g g g g g g g g G g G G G G G
+            G G G G G G G G g G G G g g g G G G G G G G G G
+            G G G G G G g g G G G G G G G G G G G G G G G G
+            . G G G G G G G G G G G G G G G G G G G G G G .
+            . G G G G G G G G G G G G g g G G G G G G G G .
+            . . G G G g g G G G G G G G G G G G G G G G . .
+            . . . G G G G G G G G G G G G G G G G G G . . .
+            . . . . G G G G G G G G G G G G G G G G . . . .
+            . . . . . G G G G G G G G G G G G G G . . . . .
+            . . . . . . . G G G G G G G G G G . . . . . . .
+            . . . . . . . . . . w w w w . . . . . . . . . .
+            . . . . . . . . . . w w w w . . . . . . . . . .
+            . . . . . . . . . . w w w w . . . . . . . . . .
+            . . . . . . . . . . w w w w . . . . . . . . . .
+            . . . . . . . . . . w w w w . . . . . . . . . .
+            . . . . . . . . . . b b b b . . . . . . . . . .
+            . . . . . . . . . . b b b b . . . . . . . . . .
+        ",
+        "pine_0": "
+            . . . . . . . . . . . . . g g . . . . . . . . . . . . .
+            . . . . . . . . . . . . . g g . . . . . . . . . . . . .
+            . . . . . . . . . . . . . g g . . . . . . . . . . . . .
+            . . . . . . . . . . . . g g g g . . . . . . . . . . . .
+            . . . . . . . . . . . . g g g g . . . . . . . . . . . .
+            . . . . . . . . . . . g g g g g g . . . . . . . . . . .
+            . . . . . . . . . . . G G g g G G . . . . . . . . . . .
+            . . . . . . . . . . G G G g g G G G . . . . . . . . . .
+            . . . . . . . . . G G G g g g g G G G . . . . . . . . .
+            . . . . . . . . . . . g g g g g g . . . . . . . . . . .
+            . . . . . . . . . . g g g g g g g g . . . . . . . . . .
+            . . . . . . . . . g g G G g g g g g g . . . . . . . . .
+            . . . . . . . . . g g g g g g g g g g . . . . . . . . .
+            . . . . . . . . G G G G G g g G G G G G . . . . . . . .
+            . . . . . . . G G G G G g g g g G G G G G . . . . . . .
+            . . . . . . G G G G G g g g g g g G G G G G . . . . . .
+            . . . . . . . . . . g g g g g g g g . . . . . . . . . .
+            . . . . . . . . . g g g g g g g g g g . . . . . . . . .
+            . . . . . . . . g g g g g g g g g g G G . . . . . . . .
+            . . . . . . . g g g g g g g g g g g g g g . . . . . . .
+            . . . . . . g g g g g g g g g g g g g g g g . . . . . .
+            . . . . . G G G G G G G G g g G G G G G G G G . . . . .
+            . . . . G G G G G G G G g g g g G G G G G G G G . . . .
+            . . . G G G G G G G G g g g g g g G G G G G G G G . . .
+            . . . . . . . . . g g g g g g g g g g . . . . . . . . .
+            . . . . . . . G G g g g g g g g g g g g . . . . . . . .
+            . . . . . . . g g g g g g g g g g g g g g . . . . . . .
+            . . . . . . g g g g g g g g g g g g g g g g . . . . . .
+            . . . . g g g g g g g g g g g g g g g g G G g g . . . .
+            . . . G G G G G G G G G G G G G G G G G G G G G G . . .
+            . . G G G G G G G G G G G G G G G G G G G G G G G G . .
+            G G G G G G G G G G G G G G G G G G G G G G G G G G G G
+            . . . . . . . . . . . . w w w w . . . . . . . . . . . .
+            . . . . . . . . . . . . w w w w . . . . . . . . . . . .
+            . . . . . . . . . . . . w w w w . . . . . . . . . . . .
+            . . . . . . . . . . . . w w w w . . . . . . . . . . . .
+            . . . . . . . . . . . . w w w w . . . . . . . . . . . .
+            . . . . . . . . . . . . b b b b . . . . . . . . . . . .
+        ",
+        "gold": "
+            . . . . . . . . A A A A A A A A A A . . . . . . . .
+            . . . . . A A A A A A A A A A A A A A A A . . . . .
+            . . . . A A A A A A A A A A A A A A A A A A . . . .
+            . . . A A A A A A A A A A A A A A a a a A A A . . .
+            . . A A A A A A A A A A A A A A A a a a A A A A . .
+            . A A A A A A A A A A A A A A A A A A A A A A A A .
+            . A A A A A A A A A A A A A A A A A A A A A A A A .
+            A A A A A A A A A A A A A A a a a A A A A A A A A A
+            A A A A A A A A A A A A A A a a a a a A A A A A A A
+            a A A A A A A A A A A A A A A A a a a A A A A A A A
+            a a A A A A A A A A A A A A A A A A A A A A A A a a
+            a a a A A A A A A A A A A A A A A A A A A A A a a a
+            a a a a A a A A A A A A A A A A A A A A A A A a a a
+            a a a a a a a a A A A A A A A A A A A a A a a a a a
+            a a a a a a a a A A A A A A A A A a a a a a a a a a
+            a a a a a a a a a a a a a a A A A a a a a a a a a a
+            . a a a a a a a a a a a a a a a a A A a a a a a a .
+            . a a a a a a a a a a a a a a a a a a a a a a a a .
+            . . a a a a a a a a a a a a a a a a A A a a a a . .
+            . . . a a a a a a a a a a a a a a a a a a a a . . .
+            . . . . a a a a a a a a a a a a a a a a a a . . . .
+            . . . . . a a a a a a a a a a a a a a a a . . . . .
+            . . . . . . . . a a a a a a a a a a . . . . . . . .
+            . . . . . . . . . . . w w w w . . . . . . . . . . .
+            . . . . . . . . . . . w w w w . . . . . . . . . . .
+            . . . . . . . . . . . w w w w . . . . . . . . . . .
+            . . . . . . . . . . . w w w w . . . . . . . . . . .
+            . . . . . . . . . . . w w w w . . . . . . . . . . .
+            . . . . . . . . . . . b b b b . . . . . . . . . . .
+            . . . . . . . . . . . b b b b . . . . . . . . . . .
+        ",
+    },
+    frames: {
+        "round_0": [(part: "round_0", at: (6, 16))],
+        "round_1": [(part: "round_1", at: (9, 15))],
+        "round_2": [(part: "round_2", at: (3, 13))],
+        "round_3": [(part: "round_3", at: (9, 14))],
+        "pine_0": [(part: "pine_0", at: (6, 9))],
+        "pine_1": [(part: "pine_0", at: (8, 7))],
+        "pine_2": [(part: "pine_0", at: (4, 8))],
+        "gold": [(part: "gold", at: (7, 16))],
+    },
+)

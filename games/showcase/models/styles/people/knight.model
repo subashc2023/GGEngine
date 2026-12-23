@@ -1,0 +1,8 @@
+-- The study's knight, 2.3 m to the crown of his bare head: one body, dressed in plate.
+local P = gg.people
+local p = P.person{ height = 2.315, heads = 2.105, skin = "fair", brow = "blond", stern = 1.2, cheeks = 0, mouth = false, spread = 36 }
+p:hat("helm"):coat("iron", { hem = 0.31, sleeves = "none" }):sleeves("coal"):hands("iron"):trousers("coal"):boots("iron", 0.24, "polish")
+p:armor{ chest = "iron", trim = "polish", shoulders = "polish", arms = "iron", straps = "belt", knees = "polish" }
+p:belt("belt", "polish"):cape("scarlet", { hem = 0.12, torn = true, trim = "polish" })
+p:badge("scarlet"):hold("r", "sword"):hold("l", "shield")
+return p:model()

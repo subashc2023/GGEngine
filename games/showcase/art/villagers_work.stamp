@@ -1,0 +1,22 @@
+{
+  "inputs": {
+    "art/village/ada.model": "5a523da61cf94cc23037d50b2d706cab887c8b5c0a33904a52ae2e53593bfe1d",
+    "art/village/bram.model": "913f7bac7763bc82360d45249d1bc9e82c5b89682c51466f2a1dd5984261ccb9",
+    "art/village/cast.luau": "af2cc38bf41a3cb9d0725a6ccd3875c39eb647c7e4ff62db1bcb0a4b113ff234",
+    "art/village/cleo.model": "df2c15157953769cf9e6fce33fb66c164a5b0116d93032e37c9fdf6e6cb909de",
+    "art/village/dov.model": "4bcce902743562de161a24216531e8f1237161e41d842316b0d0331dd797193e",
+    "art/village/eli.model": "ab1b27b4e85dbd84b5ed38dd583b27ef26677e1233d213942743772db505ba11",
+    "art/villagers_work.art": "ceec197edb1ec7e4438abc4f1de1f99020babfb614864ea76b63a475254e3697",
+    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
+    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
+  },
+  "outputs": {
+    "textures/villagers_work_baked.normal.png": "7ec9a53ba0178f666802f10338b23b54041a57ce89b5c21b167df6cac41a0a69",
+    "textures/villagers_work_baked.png": "055ae4df22accd59cb0a51d421aa118f2db498fe7d34202acd1aedd31d013d34",
+    "textures/villagers_work_baked.sheet": "9c6f5223dfaa57dd66af1fe8850032809bf27de2d19867b1d75af4ecb1a01827",
+    "textures/villagers_work_baked.surface.png": "068358a880038217d212e138f56c06d84735f61a27ebd297378ac52a17ccd50e"
+  }
+}

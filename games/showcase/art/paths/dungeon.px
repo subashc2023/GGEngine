@@ -1,0 +1,147 @@
+// The paths scene's dungeon: stone walls that join, sandy floors, and the dark wall and rock round them.
+//
+// The walls' 16 ground cells come first, then the frames in order.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    tile: 1.0,
+    uses: ["gg:tiny"],
+    accents: "klsiyebnoAWa",
+    parts: {
+        "wall_fill": "
+            s s s s s s s s
+            s s s s s s s s
+            s s s s s l l s
+            s s s s s s s s
+            s s s s s s s s
+            s i s s s s s s
+            s i s s s s s s
+            s s s s s s s s
+        ",
+        "wall_top": "
+            k k k k k k k k
+            k k k k k k k k
+            l l l l l l l l
+            s s s s s s s s
+            s s s s s s s s
+            s s s l s s s s
+            s s s s s s s s
+            s s s s s s s s
+        ",
+        "wall_under": "
+            s s s s s s s s
+            l l l l l l l l
+            i i i i i i i i
+            o o o i o o o o
+            o o o i o o o o
+            i i i i i i i i
+            k k k k k k k k
+            k k k k k k k k
+        ",
+        "wall_side": "
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+        ",
+        "wall_top_corner": "
+            k k k k k k k .
+            k k k k k k k k
+            l l l l l i k k
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+            s s s s s i k k
+        ",
+        "wall_under_corner": "
+            s s s s s i k k
+            l l l l l i k k
+            i i i i i i k k
+            o o o i o i k k
+            o o o i o i k k
+            i i i i i i k k
+            k k k k k k k k
+            k k k k k k k .
+        ",
+        "wall_notch": "
+            s s s s s s k k
+            s s s s s s k k
+            s s s s s l l s
+            s s s s s s s s
+            s s s s s s s s
+            s i s s s s s s
+            s i s s s s s s
+            s s s s s s s s
+        ",
+        "floor": "
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+        ",
+        "crumbs": "
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t y t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t y y t t t
+            t t t t t t t t t t t y y t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t e t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+        ",
+        "chips": "
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t y t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t e e e t t t t t t t t t t t
+            t t y y y t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t y t t
+            t t t t t t t t t t t t t t t t
+            t t t t t t t t t t t t t t t t
+        ",
+    },
+    frames: {
+        "floor": [(part: "floor")],
+        "crumbs": [(part: "crumbs")],
+        "chips": [(part: "chips")],
+    },
+    grounds: {
+        "wall": (
+            fill: "wall_fill", top: "wall_top", side: "wall_side", under: "wall_under",
+            top_corner: "wall_top_corner", under_corner: "wall_under_corner", notch: "wall_notch",
+        ),
+    },
+)

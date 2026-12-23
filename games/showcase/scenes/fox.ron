@@ -56,9 +56,9 @@
             Name: ("Label: Walk"),
             Text: (
                 text: "Walk",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.26,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (0.8632, 0.8228, 0.7084, 1.0),
                 align: [
                     Center,
                     Center,
@@ -83,9 +83,9 @@
             Name: ("Label: Walk and run blended, half each"),
             Text: (
                 text: "Walk and run blended, half each",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.26,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (0.8632, 0.8228, 0.7084, 1.0),
                 align: [
                     Center,
                     Center,
@@ -331,13 +331,26 @@
             Name: ("Label: Cross-fading"),
             Text: (
                 text: "Cross-fading from clip to clip every three seconds",
-                font: None,
+                font: Some("6f0a51c39be2d701"),
                 size: 0.24,
-                color: (0.02, 0.02, 0.03, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (50.0, 0.22, 3.25),
@@ -349,9 +362,9 @@
             Name: ("Label: Survey"),
             Text: (
                 text: "Survey",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.26,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (0.8632, 0.8228, 0.7084, 1.0),
                 align: [
                     Center,
                     Center,
@@ -422,13 +435,26 @@
             ),
             Text: (
                 text: "Idle  ·  speed 0.0",
-                font: Some("d2f1930c7b1ab233"),
+                font: Some("6f0a51c39be2d701"),
                 size: 0.18,
-                color: (0.02, 0.02, 0.03, 1.0),
+                color: (1.0, 0.9473, 0.7913, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
             ),
             Transform: (
                 translation: (0.0, 0.35, 2.6),
@@ -458,9 +484,9 @@
             Name: ("Label: Run"),
             Text: (
                 text: "Run",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.26,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (0.8632, 0.8228, 0.7084, 1.0),
                 align: [
                     Center,
                     Center,

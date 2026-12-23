@@ -1,0 +1,12 @@
+{
+  "inputs": {
+    "art/platforms/strip.luau": "c2d4fea42cc9164dfc66e78eecbe9400ea8457876c0ae07292cb8704087cbfe1",
+    "art/rewind/room.model": "6c355d1bab6490cd3458f8a6991c01e8223fdc21071870d5813fbf275dca88e1",
+    "art/rewind_room.art": "fe49494076e96c0dba7354fbba014265cb46af837e84b4d02c889be8cfbecc60",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/rewind/room.png": "51e2b0bea01b40b33c0a4afc16dba303a5d2c2cb6afdc6ad19d4f8d1553e2e2c",
+    "textures/rewind/room.sheet": "66d5f4e47746a2e2f15275a5a75da2894b5ab34624602efd47fd952607a50020"
+  }
+}

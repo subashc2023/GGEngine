@@ -1,0 +1,17 @@
+-- A pump on a tile: a blue drum, a gold piston that works it, and a spout over the basin's wall.
+local K = gg.toys
+
+local function toned(shape, foot, head)
+    return shape:ramp(foot, head):surface{ rough = 0.8 }
+end
+local base = toned(K.block({ 0, 0, 0.08 }, { 0.82, 0.74, 0.16 }, 0.03), "#767c96", "#c4cdf5")
+local drum = toned(K.facets(8, { -0.06, 0, 0.14 }, 0.32, 0.3, 0.5), "#4f63c4", "#84b4ee")
+local lid = toned(K.facets(8, { -0.06, 0, 0.62 }, 0.36, 0.36, 0.1), "#8f97b4", "#d8dffa")
+local spout = toned(gg.tube{ { 0.16, 0, 0.42, 0.09 }, { 0.36, 0, 0.44, 0.09 }, { 0.4, 0, 0.24, 0.09 } }, "#8f97b4", "#d8dffa")
+local rod = toned(K.facets(8, { -0.06, 0, 0.7 }, 0.07, 0.07, 0.3), "#8f97b4", "#d8dffa")
+local head = toned(K.block({ -0.06, 0, 1.04 }, { 0.46, 0.28, 0.17 }, 0.04), "#ff932d", "#ffd465")
+return {
+    parts = { gg.join{ base, drum, lid, spout }:bone("body"), gg.join{ rod, head }:bone("piston") },
+    bones = { body = { { 0, 0, 0 }, { 0, 0, 0.6 } }, piston = { { 0, 0, 0.7 }, { 0, 0, 1.1 }, "body" } },
+    clips = { run = { seconds = 1, poses = { { 0, piston = {} }, { 0.45, piston = { move = { 0, 0, -0.22 } } }, { 0.6, piston = { move = { 0, 0, -0.22 } } } } } },
+}

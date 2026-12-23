@@ -1,0 +1,24 @@
+(
+    look: Some("toy"),
+    models: [
+        "stones",
+        "planks",
+    ],
+    maps: [
+        "color",
+        "normal",
+        "surface",
+    ],
+    size: (152, 91),
+    cell: (72, 87),
+    gutter: 2,
+    columns: 2,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 64.0,
+    y_scale: 1.4142135,
+    span: 1.125,
+    pivot: (0.0, -0.18965517),
+    camera: (0.38268346, 0.0, 0.0, 0.9238795),
+    glow: 0.0,
+)

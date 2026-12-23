@@ -1,0 +1,10 @@
+-- The field's fence: 2 m across, 2 m along, and a post for its corners and its gate.
+local R = require("./room")
+local K, ramp = R.K, R.ramp
+local function post(x, y) return ramp(K.block({ x, y, 0.4 }, { 0.17, 0.17, 0.8 }, 0.03), "bark"), ramp(K.block({ x, y, 0.8 }, { 0.22, 0.22, 0.07 }, 0.02), "copper") end
+local a, b = post(-0.5, 0) local c, d = post(0.5, 0) local e, f = post(0, 0.5) local g, h = post(0, -0.5)
+return gg.several({
+    { name = "across", parts = { ramp(K.block({ 0, 0, 0.58 }, { 2, 0.09, 0.13 }, 0.02), "tan"), ramp(K.block({ 0, 0, 0.3 }, { 2, 0.09, 0.13 }, 0.02), "copper"), a, b, c, d } },
+    { name = "along", parts = { ramp(K.block({ 0, 0, 0.58 }, { 0.09, 2, 0.13 }, 0.02), "tan"), ramp(K.block({ 0, 0, 0.3 }, { 0.09, 2, 0.13 }, 0.02), "copper"), e, f, g, h } },
+    { name = "post", parts = { ramp(K.block({ 0, 0, 0.5 }, { 0.22, 0.22, 1.0 }, 0.03), "bark"), ramp(gg.sphere({ 0, 0, 1.06 }, 0.12), "gold") } },
+})

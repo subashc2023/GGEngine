@@ -2,9 +2,9 @@
 (
     bake: Some((
         models: ["climb/climber.model"],
-        clips: ["idle@6", "walk", "run", "jump", "fall@10", "land"],
+        clips: ["idle@6", "walk", "run", "jump", "fall@10", "land", "roll"],
         sheet: "textures/climb_actor_baked",
-        look: "level",
+        look: "toy_side",
         front: Some(-50.0),
         rate: Some(20.0),
         shadow: false,

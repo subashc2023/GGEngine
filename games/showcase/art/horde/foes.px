@@ -1,0 +1,88 @@
+// The horde's foes that walk, 18 by 18 with a clear pixel all round: a skeleton and a slime.
+//
+// Each faces the viewer, so none turns. Its shape and its one color name it among thousands.
+(
+    pixels_per_metre: 16,
+    size: (18, 18),
+    pivot: (9, 17),
+    uses: ["gg:tiny"],
+    accents: "klsW",
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        // Bones are `l`, and `s` where they turn from the light.
+        "skull": "
+            . s l l l l s .
+            l l l l l l l l
+            l l l l l l l l
+            l k k l l k k l
+            l k k l l k k l
+            s l l k k l l s
+            . l l k l l l .
+        ",
+        "ribs": "
+            s l l l l s
+            . k l l k .
+            l l l l l l
+            . s l l s .
+        ",
+        "arm": "l s\ns s\nl l",
+        "shin": "l l\ns s",
+
+        // A drop of jelly: whole, landing and leaping.
+        "slime": "
+            . . J J J J J J . .
+            . J J W W J J J J .
+            J J J J J J J J J J
+            J J J J k J J k J J
+            J J J J k J J k J J
+            J J J J J J J J J J
+            j j J J J J J J j j
+            . j j j j j j j j .
+        ",
+        "slime_low": "
+            . . J J J J J J J J . .
+            . J J W W J J J J J J .
+            J J J J J k J J k J J J
+            J J J J J k J J k J J J
+            j J J J J J J J J J J j
+            j j j j j j j j j j j j
+        ",
+        "slime_tall": "
+            . . J J J J . .
+            . J W W J J J .
+            . J J J J J J .
+            J J J J J J J J
+            J J J k J J k J
+            J J J k J J k J
+            J J J J J J J J
+            J J J J J J J J
+            j j J J J J j j
+            . j j j j j j .
+        ",
+    },
+    frames: {
+        // It waddles: it leans over the foot it stands on, and the other foot and hand rise.
+        "bones_0": [
+            (part: "shin", at: (6, 15), pair: true), (part: "arm", at: (3, 11), pair: true),
+            (part: "ribs", at: (6, 11)), (part: "skull", at: (5, 3)),
+        ],
+        "bones_1": [
+            (part: "shin", at: (6, 15)), (part: "shin", at: (11, 14)),
+            (part: "arm", at: (2, 11)), (part: "arm", at: (12, 10), flip: Across),
+            (part: "ribs", at: (5, 11)), (part: "skull", at: (4, 3)),
+        ],
+        "bones_2": [
+            (part: "shin", at: (5, 14)), (part: "shin", at: (10, 15)),
+            (part: "arm", at: (4, 10)), (part: "arm", at: (14, 11), flip: Across),
+            (part: "ribs", at: (7, 11)), (part: "skull", at: (6, 3)),
+        ],
+        "slime_0": [(part: "slime", at: (4, 9))],
+        "slime_1": [(part: "slime_low", at: (3, 11))],
+        "slime_2": [(part: "slime_tall", at: (5, 6))],
+        "slime_3": [(part: "slime", at: (4, 6))],
+    },
+    clips: {
+        "bones": (rate: 7, speed: 2.4, frames: ["bones_0", "bones_1", "bones_0", "bones_2"]),
+        "slime": (rate: 7, speed: 2.4, frames: ["slime_0", "slime_1", "slime_2", "slime_3"]),
+    },
+)

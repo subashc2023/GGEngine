@@ -1,0 +1,15 @@
+-- A crate of pale wood, so that a sprite's tint shows its true color.
+local flat = gg.flat
+local art = flat.art()
+local inside = flat.rect(-27, 8, 54, 52, 3)
+art:raised(flat.rect(-35, 0, 70, 70, 9), "#d9cdb4"):sunk(inside, "#c4b396")
+for _, way in { 1, -1 } do
+    local board = flat.bar(-40 * way, -1, 40 * way, 69, 14.5):meet(inside)
+    art:shaded(inside, board, "#c4b396", 3):raised(board, "#efe6d2")
+end
+for _, x in { -28, 28 } do
+    for _, z in { 8, 62 } do
+        art:plain(flat.disc(x, z, 3.5), "#8d7d62")
+    end
+end
+return art

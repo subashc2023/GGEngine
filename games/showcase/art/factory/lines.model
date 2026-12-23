@@ -1,0 +1,8 @@
+-- Safety lines painted on the floor, 0.12 m wide, by the sides they join.
+return gg.sides(function(joins)
+    local line = gg.box({ 0, 0.3, 0.002 }, { 0.12, 0.72, 0.004 }, 0):toward(joins)
+    if joins.count == 0 then
+        return { gg.box({ 0, 0, 0.002 }, { 0.12, 0.12, 0.004 }, 0):paint("#e6c878") }
+    end
+    return { line:paint("#e6c878") }
+end)

@@ -1,2 +1,0 @@
--- The bench facing left.
-return require("./bench")(-1)

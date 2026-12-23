@@ -1,0 +1,25 @@
+(
+    look: Some("iso_side"),
+    models: [
+        "bank_b1",
+        "bank_b2",
+        "bank_b3",
+    ],
+    maps: [
+        "color",
+        "normal",
+        "surface",
+    ],
+    size: (324, 108),
+    cell: (104, 104),
+    gutter: 2,
+    columns: 3,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 96.0,
+    y_scale: 1.0,
+    span: 1.0833334,
+    pivot: (0.0, -0.46153846),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+)

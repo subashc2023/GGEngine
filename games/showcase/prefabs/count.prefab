@@ -1,0 +1,35 @@
+(
+    entities: {
+        "0000000000000001": (
+            Name: ("Count"),
+            Text: (
+                text: "",
+                font: Some("6f0a51c39be2d701"),
+                size: 0.46,
+                color: (1.0, 0.9216, 0.7454, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.075,
+                outline_color: (0.0232, 0.0144, 0.008, 1.0),
+                shadow: (0.0, -0.06),
+                shadow_softness: 0.0,
+                shadow_color: (0.0232, 0.0144, 0.008, 1.0),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

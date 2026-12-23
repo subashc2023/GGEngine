@@ -1,0 +1,14 @@
+// The materials that colonists haul: cut stone and planks, as they lie and as they're carried.
+(
+    bake: Some((
+        models: ["building/stones.model", "building/planks.model"],
+        sheet: "textures/building_piles_baked",
+        look: "toy",
+        frame: Pivot,
+        directions: Some(1),
+        front: Some(-90.0),
+        gutter: 2,
+        columns: 2,
+        shadow: false,
+    )),
+)

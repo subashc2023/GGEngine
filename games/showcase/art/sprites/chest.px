@@ -1,0 +1,42 @@
+// A treasure chest of 16 pixels, shown large twice: once sampled nearest, once linear.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    palette: {
+        'k': "#2a1c24",
+        'd': "#7a4429", 'w': "#a8652f", 'l': "#d18c42",
+        'm': "#b98a1e", 'g': "#ffcc00", 'h': "#ffe98a",
+        'r': "#e0503a", 'b': "#1ea7e1", 'e': "#73cd4b",
+    },
+    ramps: ["dwl", "mgh"],
+    accents: "rbeh",
+    outline: (key: 'k'),
+    parts: {
+        "heap": "
+            . . . . h g . . . . . .
+            . . g r g h g . b g . .
+            . g h g g g e g g h g .
+            g g g g h g g g g g g g
+        ",
+        "lid": "
+            . . w l l l l l l w . .
+            . w w w w w w w w w w .
+            d d d d d d d d d d d d
+        ",
+        "box": "
+            m g g g g g g g g g g g g m
+            d w w w w w g g w w w w w d
+            d w l l w w g k w w l l w d
+            d w w w w w m m w w w w w d
+            d d d d d d d d d d d d d d
+            m m . . . . . . . . . . m m
+        ",
+    },
+    frames: {
+        "chest": [
+            (part: "lid", at: (2, 1)),
+            (part: "heap", at: (2, 4)),
+            (part: "box", at: (1, 8)),
+        ],
+    },
+)

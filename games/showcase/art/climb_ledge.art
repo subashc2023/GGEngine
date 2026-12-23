@@ -1,11 +1,9 @@
 // The climb scene's bridge that a climber jumps up through.
 (
     bake: Some((
-        models: [
-            "climb/ledge.model",
-        ],
+        models: ["climb/ledge.model"],
         sheet: "textures/climb_ledge_baked",
-        look: "level",
+        look: "toy_side",
         frame: Pivot,
         directions: Some(1),
         gutter: 2,

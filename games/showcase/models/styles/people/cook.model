@@ -1,0 +1,9 @@
+-- A village inn's cook, a woman of about 40, 1.5 m and stout: a puffed white cap, a red dress, a long apron and a ladle.
+local P = gg.people
+
+local p = P.person{ height = 1.5, heads = 2.3, build = 1.2, belly = 0.45, hips = 2.0, skin = "rosy", brow = "chestnut", stern = -0.5, cheeks = 1.3, smile = 1.2, carry = "up" }
+p:hair("parted", "chestnut"):hat("puff", "white", "cream")
+
+p:trousers("cocoa"):boots("cocoa", 0.14):coat("scarlet", { hem = 0.2, flare = 1.25, sleeves = "short", collar = "cream" }):hands()
+p:apron("cream", { hem = 0.23, ties = "mustard", pocket = "mustard" }):hold("r", "ladle")
+return p:model()

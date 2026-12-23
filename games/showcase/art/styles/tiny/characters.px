@@ -1,0 +1,134 @@
+// Tiny characters, 16 by 16: seven of them from one body.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    uses: ["gg:tiny"],
+    accents: "nbwtfcslV",
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        // Heads, 8 across and 7 down, turned a pixel to the right.
+        "face": "
+            f f f f f f f f
+            f f f f f f f f
+            f f n f f f n f
+            c f n c c c n c
+            . c c f f f c .
+        ",
+        "face_shaded": "
+            c n c c c n c
+            f n f f f n f
+            f f c c c f f
+        ",
+        "face_fair": "
+            . . . . f f .
+            . n f f f n f
+            f n f f f n f
+            f f f c f f f
+            . f f f f f .
+        ",
+        "face_bald": "
+            . c f f f f c .
+            c f f f f f f c
+            w f f f f f f w
+            w f f f f f f w
+            f f n n f n n f
+            b f f w b w f b
+            . b b b f b b .
+        ",
+        "hair": "
+            . b w w w w b .
+            b w w w w w w b
+            w w . w w w . w
+            w . . . . . . .
+        ",
+        "hair_long": "
+            . . b f w w w b . .
+            . w f w f w w w w .
+            . w w f w w w w w .
+            b w w w w w . . w b
+            w w w . . . . . . w
+            w w . . . . . . . t
+            w w . . . . . . . w
+            w w w . . . . . b w
+        ",
+        // What a helmet leaves dark covers the hair.
+        "helm": "
+            . k k l l k k .
+            k s l l l l s k
+            i s l l l l s i
+            s s s s s s s s
+            s s k s k s k s
+            s s k s k s k s
+            s s s s s s s s
+        ",
+        "visor": "
+            . l s s s s s l
+            k s k s k s k s
+            i s k s k s k s
+            s s s s s s s s
+            s . . . . . . .
+            s . . . . . . .
+            s . . . . . . .
+        ",
+
+        // Bodies, 10 across the shoulders. The hands stand a dark pixel away from the belt.
+        "shirt": "
+            . l s w w w w s l .
+            l l l l l l l l l l
+            . s l l l l l l s .
+        ",
+        "apron": "
+            . l w b b b b b l .
+            l l w l l l l w l l
+            . s b w w w w b s .
+        ",
+        "bare": "
+            . f b w w w w w f .
+            f f f k k k k f f f
+            . c f f w w f f c .
+        ",
+        "mail": "
+            l l . . . . . . l l
+            l l s l l l l s l l
+            . s s l i i l s s .
+        ",
+        "gown": "
+            . f w w c c c c b v f .
+            f f f w v v V v v f f f
+            . . . w V V w V V . . .
+            . . . v v v v v v . . .
+            . . v v v v V v v . . .
+        ",
+        "leg": "b b\nw w",
+    },
+    frames: {
+        "villager": [
+            (part: "shirt", at: (3, 10)), (fill: 'w', at: (5, 13), size: (6, 1)),
+            (part: "leg", at: (5, 14), pair: true),
+            (fill: 'f', at: (2, 12), size: (2, 2), pair: true),
+            (part: "face", at: (4, 5)), (part: "hair", at: (4, 3)),
+        ],
+        "ranger": [
+            (frame: "villager"), (part: "bare", at: (3, 10)),
+            (fill: 'w', at: (7, 2), size: (3, 1)), (fill: 'w', at: (11, 9), size: (1, 1)),
+        ],
+        "squire": [
+            (part: "mail", at: (3, 10)), (fill: 'w', at: (5, 13), size: (6, 1)),
+            (part: "leg", at: (5, 14), pair: true, swap: {'b': 'i', 'w': 'l'}),
+            (fill: 'i', at: (2, 12), size: (2, 2), pair: true),
+            (part: "face", at: (4, 5)), (part: "hair", at: (4, 3)),
+        ],
+        "knight": [(frame: "squire"), (part: "helm", at: (4, 3))],
+        "visored_knight": [
+            (frame: "squire"), (part: "face_shaded", at: (5, 7)), (part: "visor", at: (4, 3)),
+        ],
+        "bald_villager": [
+            (frame: "villager"), (part: "apron", at: (3, 10)), (part: "face_bald", at: (4, 3)),
+            (fill: 'b', at: (5, 14), size: (6, 1)), (fill: 'w', at: (5, 15), size: (6, 1)),
+        ],
+        "princess": [
+            (fill: 'f', at: (2, 12), size: (2, 2), pair: true), (part: "gown", at: (2, 11)),
+            (part: "face_fair", at: (5, 6)), (part: "hair_long", at: (3, 3)),
+        ],
+    },
+)

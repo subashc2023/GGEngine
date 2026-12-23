@@ -1,27 +1,42 @@
--- A skeleton archer, 1.6 m tall: a hood, a torn cape, a quiver on the back and a bow in the left hand.
-local b = gg.biped{ like = "skeleton", height = 1.6, eyes = 1.25 }
-local cloth = function(s, color) return s:paint(color):mottled(0.14, 6):surface{ rough = 0.95 } end
-local bone = b.skin:paint("#e6dcc2"):mottled(0.08, 12):facing({0, 0, -1}, "#b5a586", 0.2, 0.9):spot(b.mouth, "#17131d", 0.003)
-local eye, brow = b.at.face[3], b.at.brow
-local hood = b:cover({"head", "neck"}, 0.045):blend(gg.capsule({0, 0.16, brow[3] + 0.04}, {0, 0.3, brow[3] - 0.04}, 0.09, 0.02):bone("head"), 0.1)
-    - gg.box({0, brow[2] - 0.06, eye - 0.07}, {0.27, 0.36, 0.34}, 0.1):paint("#2a1c38")
-local cape = b:cape(0.22, 1.4)
-for i, x in { -0.21, -0.08, 0.07, 0.2 } do
-    cape = cape:cut(gg.slab({x, b.at.back[2] + 0.15, 0.1}, {{-0.07, 0}, {0.06, 0}, {0.012, 0.22 + 0.07 * (i % 3)}}, 0.3))
+-- A skeleton archer, 1.55 m: a great plain skull with embers in its eyes, a plum hood and cape, a bow and a quiver.
+local B = gg.beasts
+local P, K, ramp = B.P, B.K, B.K.ramp
+local p = P.person{ height = 1.55, heads = 2.2, build = 0.85, skin = "bone", brow = "bone", stern = 1.4, cheeks = 0, mouth = false, nose = 0, eyes = 1.75, ears = false, spread = 24, step = 0.038 }
+-- Embers in the sockets, a hole for a nose, and teeth: a pale block with dark gaps.
+p:on_head(gg.ellipsoid({ 0.195, P.face(0.195, 0.385) - 0.03, 0.37 }, { 0.042, 0.02, 0.055 }):paint("#ffd98a"):surface{ glow = 2.5, glow_color = "#ff9a2e" }:mirrored(), "eyes")
+p:on_head(gg.slab({ 0, P.face(0, 0.26), 0.26 }, { { 0, 0.05 }, { 0.045, -0.035 }, { -0.045, -0.035 } }, 0.04, { shading = "flat" }):paint(P.ink))
+local y = P.face(0, 0.1)
+p:on_head(ramp(gg.box({ 0, y + 0.03, 0.1 }, { 0.5, 0.12, 0.15 }, 0.03, { facets = 2 }), "bone", -0.1, 0.12))
+for i = -2, 2 do p:on_head(gg.box({ i * 0.09, y - 0.03, 0.105 }, { 0.016, 0.02, 0.1 }, 0):paint("#4b3d3a")) end
+p:hat("hood", "plum", "violet")
+
+-- The bones, all fat: a spine, three ribs, hips, limbs with a knob at each joint.
+local rib = function(z, wide, deep) return gg.box({ 0, 0, z }, { wide, deep, 0.075 }, 0.03, { facets = 2 }) end
+p:on_body(ramp(gg.cylinder({ 0, 0.03, 0.4 }, { 0, 0.03, 0.98 }, 0.055, 0.055, 0, { sides = 6, shading = "smooth" }), "bone"), "chest")
+p:on_body(ramp(rib(0.86, 0.42, 0.32) + rib(0.75, 0.46, 0.34) + rib(0.64, 0.4, 0.3) + gg.box({ 0, -0.15, 0.76 }, { 0.09, 0.07, 0.3 }, 0.025, { facets = 2 }), "bone", 0.4, 0.95), "chest")
+p:on_body(ramp(gg.box({ 0, 0, 0.75 }, { 0.34, 0.26, 0.3 }, 0.05, { facets = 1 }), "night"), "chest")
+p:on_body(ramp(gg.box({ 0, 0.01, 0.38 }, { 0.36, 0.24, 0.14 }, 0.045, { facets = 2 }), "bone", 0.2, 0.5), "hips")
+local pair = function(shape, bone) table.insert(p.parts, shape:scaled(p.high, { 0, 0, 0 }):bone(bone):mirrored()) end
+local limb = function(a, b, thick, bone)
+    pair(ramp(B.post(a, b, thick, thick * 0.9, 6) + gg.box(b, { thick * 2.7, thick * 2.7, thick * 2.5 }, thick * 0.7, { facets = 2 }), "bone", b[3] - 0.15, a[3] + 0.05), bone)
 end
-local quiver = gg.cylinder({0, 0.05, -0.24}, {0, 0.05, 0.16}, 0.055, 0.07):paint("#6e4e36"):mottled(0.1, 8)
-    + gg.torus({0, 0.05, 0.13}, 0.07, 0.014):paint("#a8762e")
-for i, x in { -0.03, 0.005, 0.035 } do
-    quiver += gg.capsule({x, 0.05, 0.1}, {x, 0.05 + i * 0.006, 0.32}, 0.008):paint("#c9b48c")
-        + gg.slab({x, 0.05 + i * 0.006, 0.31}, {{-0.022, -0.04}, {0.022, -0.02}, {0.022, 0.05}, {-0.022, 0.03}}, 0.008, { axis = "y" }):paint("#b23a3a")
+local s, e, w = p:joint("shoulder"), p:joint("elbow"), p:joint("wrist")
+local h, k, a = p:joint("hip"), p:joint("knee"), p:joint("ankle_at")
+limb(s, e, 0.045, "upper.l"); limb(e, w, 0.042, "fore.l"); limb({ h[1], 0, h[3] }, k, 0.052, "thigh.l"); limb(k, { a[1], a[2], a[3] + 0.02 }, 0.048, "shin.l")
+p:boots("bone", 0.13)
+-- Hands alone, by the kit's own mittens, over a wrap of cloth.
+local size = p.m.hand / p.high
+local palm = p:joint("hand_at")
+pair(ramp(gg.box(palm, { size * 1.5, size * 2, size * 2 }, size * 0.5, { facets = 2 }) + gg.box({ palm[1] - size * 0.4, palm[2] - size * 0.95, palm[3] + size * 0.4 }, { size * 0.8, size * 0.8, size }, size * 0.3, { facets = 2 }), "bone"), "hand.l")
+
+p.coat_points = false
+p:belt("belt", "brass", 0.46, 0.09):cape("plum", { hem = 0.14, torn = true, trim = "violet" })
+-- A quiver over the right shoulder.
+local set = function(shape) return shape:turned("y", -24):moved({ -0.1, 0.42, 0.72 }) end
+p:on_body(set(ramp(gg.cylinder({ 0, 0, -0.32 }, { 0, 0, 0.28 }, 0.1, 0.125, 0, { sides = 8, shading = "smooth" }), "belt")), "chest")
+p:on_body(set(ramp(gg.cylinder({ 0, 0, 0.2 }, { 0, 0, 0.29 }, 0.14, 0.14, 0, { sides = 8, shading = "smooth" }), "brass")), "chest")
+for i, at in { { -0.05, 0.02 }, { 0.05, 0.03 }, { 0, -0.05 } } do
+    p:on_body(set(ramp(gg.box({ at[1], at[2], 0.36 }, { 0.022, 0.022, 0.3 }, 0), "tan") + ramp(gg.box({ at[1], at[2], 0.46 + 0.03 * i }, { 0.09, 0.024, 0.15 }, 0), "scarlet") + ramp(gg.box({ at[1], at[2], 0.46 + 0.03 * i }, { 0.024, 0.09, 0.15 }, 0), "scarlet")), "chest")
 end
-local bow = gg.tube({{0, 0.06, -0.52, 0.01}, {0, -0.02, -0.34, 0.016}, {0, 0, 0, 0.02}, {0, -0.02, 0.34, 0.016}, {0, 0.06, 0.52, 0.01}}):paint("#6e4e36")
-    + gg.capsule({0, 0.06, -0.52}, {0, 0.06, 0.52}, 0.004):paint("#e6dcc2")
-return {
-    body = b,
-    parts = {
-        bone, b.eyes:paint("#ffb04a"):surface{ glow = 4, glow_color = "#ff8a2a" }, cloth(hood, "#4b2f5e"), cloth(cape, "#4b2f5e"),
-        cloth(b:cover({"chest", "belly"}, 0.012):below(b.at.chest[3] - 0.02):above(b.at.belt[3] - 0.02):bumpy(0.006, 14), "#3a2f38"),
-        b:band("belt", 0.05, 0.025):paint("#6e4e36"), b:on("back", quiver:turned("y", 18)), b:on("held.l", bow),
-    },
-}
+p:hold("l", "bow", "bark", "scarlet")
+return p:model()

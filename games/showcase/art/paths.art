@@ -1,0 +1,13 @@
+// The paths scene: its walls and sand, the floors laid over it, its rooms' things, the large things
+// and the rock round them, the adventurer and the slimes after them.
+(
+    draw: [
+        (file: "paths/dungeon.px", sheet: "textures/paths/dungeon"),
+        (file: "paths/floor.px", sheet: "textures/paths/floor"),
+        (file: "paths/props.px", sheet: "textures/paths/props"),
+        (file: "paths/big.px", sheet: "textures/paths/big"),
+        (file: "paths/rock.px", sheet: "textures/paths/rock"),
+        (file: "paths/hero.px", sheet: "textures/paths/hero"),
+        (file: "paths/slimes.px", sheet: "textures/paths/slimes"),
+    ],
+)

@@ -1,6 +1,8 @@
--- Flagstones of worn sandstone.
-local kit = require("./kit")
+-- Paving: broad pale slabs, one a shade lighter.
+local kit, slabs = require("./kit"), require("./slabs")
 
-return gg.ground(kit.edge(0.05), function(ground)
-    return kit.stones(ground, 0.34, "#aa9a82", "#6a5d4d")
+return gg.ground(kit.laid(0.05), function(ground)
+    return slabs(ground, { { deep = 0.5, wide = { 0.55, 0.45 } }, { deep = 0.5, wide = { 0.45, 0.55 }, shift = 0.28 } },
+        { height = 0.05, gap = 0.028, color = "paving", joint = "paving_joint", side = kit.colors.paving_side,
+            tones = { [3] = "paving_light" } })
 end)

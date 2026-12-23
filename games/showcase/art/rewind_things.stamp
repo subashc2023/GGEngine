@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/rewind/things.model": "14f3295dae4a8ce8574a098133d26803cfa52f7035f3bf0a4554c4055c8ac1a9",
+    "art/rewind_things.art": "90c48bd18088252b4b422dd5b5b8ce6c5173a2f5d4f2add0fbd8dd8ea673eb86",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/rewind/things.png": "227ed5ee52ea1734e2b9769d96c4bdf2349f88b7397b8edb14997741a2355f42",
+    "textures/rewind/things.sheet": "12582528ac271260ecd73132aa3a2b006cec2c6147961f4cc04a3844a1f4cf76"
+  }
+}

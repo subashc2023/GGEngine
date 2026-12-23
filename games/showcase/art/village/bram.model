@@ -1,23 +1,15 @@
--- Bram, the village's craftsman: a cobalt tunic over dark trousers, a tool belt with a hammer, a slate cap and a short beard. 0.95 m tall.
-local kit = require("../kit")
-local b = gg.biped{ like = "chibi", height = 0.95, build = 1.1, walk = 1.1 }
-local tunic = kit.cloth(b:cover({"trunk", "upper", "fore"}, 0.03), "#3f7fc4")
-local trousers = kit.cloth(b:cover({"hips", "thigh", "shin"}, 0.014), "#34323d")
-local boots = kit.leather(b:cover({"foot", "shin"}, 0.024):below(b.at["knee.l"][3] - 0.02), "#3a2719")
-local belt = kit.leather(b:band("belt", 0.04, 0.05), "#5a3820")
-local buckle = kit.brass(gg.box({0, -0.12, 0.329}, {0.05, 0.02, 0.045}, 0.006))
-local pouch = kit.leather(gg.box({0.1, -0.01, 0.3}, {0.05, 0.07, 0.085}, 0.02), "#6b4226")
-    + kit.leather(gg.box({0.1, -0.02, 0.35}, {0.055, 0.075, 0.02}, 0.008), "#56331c")
-local hammer = kit.beam(gg.capsule({0, 0, 0.02}, {0, 0, -0.15}, 0.012), "#6a4a2c")
-    + kit.iron(gg.box({0, 0, -0.17}, {0.06, 0.026, 0.04}, 0.006))
-hammer = hammer:moved({-0.14, -0.02, 0.31}):bone("hips")
-local cap = kit.cloth(gg.ellipsoid({0, 0.01, 0.925}, {0.19, 0.185, 0.05}), "#5b6f8c")
-local brim = kit.cloth(gg.ellipsoid({0, -0.12, 0.9}, {0.17, 0.12, 0.013}), "#4e6180")
-return {
-    body = b,
-    parts = {
-        b.skin:paint("#f0c39c"):spot(b.mouth, "#a3523f", 0.004), b.eyes:paint("#ffffff"), b.pupils:paint("#3a2417"),
-        b.beard:paint("#6b4226"):mottled(0.12, 12), b.brows:paint("#4a2c18"),
-        tunic, trousers, boots, belt, buckle, pouch, hammer, cap, brim,
-    },
-}
+-- Bram, who works the field, about 45, 1.55 m and stout: a broad straw hat, a ginger beard, blue overalls and a hoe.
+local M = require("./cast")
+local p = M.P.person{ height = 1.55, heads = 2.3, build = 1.25, belly = 0.45, skin = "tan", brow = "ginger", carry = "up", walk = 1.35 }
+p:hair("crop", "ginger"):beard("full", "ginger")
+M.doffed(p, function() p:hat("straw", "straw", "red") end, "crop", "ginger")
+p:trousers("blue"):boots("hide", 0.24):coat("cream", { hem = 0.4, sleeves = "short" }):hands()
+p:apron("blue", { hem = 0.32, pocket = "ice" })
+-- A hoe, shorter than the kit's, so that its swing doesn't widen every cell of the sheet.
+M.P.side = "r"
+p:put("held.r", gg.apart({
+    M.K.ramp(gg.cylinder({ 0, 0, -0.42 }, { 0, 0, 0.72 }, 0.04, 0.036), "bark"),
+    M.K.ramp(M.K.block({ 0, -0.09, 0.7 }, { 0.22, 0.24, 0.055 }, 0.015), "iron"),
+}), { without = { "sleep", "eat" } })
+M.quilt(p, "blue", "ice")
+return M.model(p, { "idle", "walk", "dig", "eat", "sleep" })

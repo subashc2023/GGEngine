@@ -1,0 +1,16 @@
+{
+  "inputs": {
+    "art/factory/goods.model": "f55bff4f1c4574b81af1cd1f3570dda8a19059693ab75096b4835f8913f8e810",
+    "art/factory/parts.luau": "185c3e23e69e9d17fde07ad08ac839759e10df80d8b4a68b714e26f99a1ce4b6",
+    "art/factory_goods.art": "d21e421432616dde0ccbbdfcc55091751687817afbb1297da9f67920f84000b9",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6",
+    "looks/toy_top.ron": "c8a0b3f31248392c9174dc4db02ec203ed573bbc4f8ee691231ef7d5fcc72d42"
+  },
+  "outputs": {
+    "textures/factory_goods_baked.normal.png": "1b93ec2806a0a481b6fda114d2c18d862f9fa8cbc92648e99729138972c8d907",
+    "textures/factory_goods_baked.png": "85c2aba3babb4286e1ab8bd0934f792aabd2ac41f61b6a3113c2baab05ecf97b",
+    "textures/factory_goods_baked.sheet": "bd05e25695e36826a365927d2db9521a6041dcba3e9301d01df561e4e96735f9",
+    "textures/factory_goods_baked.surface.png": "5555a1f0a8cb9bb53cbc947f00b6aec8b3cb01bd93945a3f25f3aebef420735d"
+  }
+}

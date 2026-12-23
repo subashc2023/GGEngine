@@ -1,6 +1,16 @@
 (
     entities: {
         "9537ea35620fbf4a": (
+            Flipbook: (
+                columns: 2,
+                rows: 2,
+                first: 0,
+                frames: 4,
+                rate: 20.0,
+                playback: Once,
+                delay: 0.0,
+                time: 0.0,
+            ),
             Name: ("Gem"),
             Pickup2D: (
                 value: 1,
@@ -9,13 +19,13 @@
                 toward: None,
             ),
             Sprite: (
-                color: (0.35, 0.95, 0.85, 1.0),
-                texture: None,
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("2bd4602d7e3ee30e"),
                 rect: [
                     (0.0, 0.0),
-                    (1.0, 1.0),
+                    (0.5, 0.5),
                 ],
-                sampler: LinearClamp,
+                sampler: NearestClamp,
                 lit: false,
                 normal_map: None,
                 surface_map: None,
@@ -24,8 +34,8 @@
             ),
             Transform: (
                 translation: (0.0, 0.0, 0.0),
-                rotation: (0.0, 0.0, 0.38268343, 0.9238795),
-                scale: (0.22, 0.22, 1.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.25, 1.25, 1.0),
             ),
         ),
     },

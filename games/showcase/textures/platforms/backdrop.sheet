@@ -1,0 +1,26 @@
+(
+    look: Some("flat"),
+    models: [
+        "clouds",
+        "mountains",
+        "hills",
+        "trees",
+        "foreground",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (1680, 2185),
+    cell: (1680, 437),
+    gutter: 0,
+    columns: 1,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 70.0,
+    y_scale: 1.0,
+    span: 24.0,
+    pivot: (0.0, -0.32652003),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+    repeats: Some(24.0),
+)

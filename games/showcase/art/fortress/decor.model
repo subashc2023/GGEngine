@@ -1,0 +1,43 @@
+-- The fortress scene's trimmings, which fall as their floor burns: a flag in four frames, a glass
+-- window and a door.
+local flat = gg.flat
+local out = {}
+
+local function flag(n: number)
+    local art = flat.art()
+    art:raised(flat.rect(-30, 0, 6, 130, 3), "#c99869")
+    art:raised(flat.disc(-27, 132, 6), "gold")
+    local a = n / 4 * math.pi * 2
+    local w1, w2 = math.sin(a) * 6, math.sin(a + 2) * 7
+    local cloth = flat.outline({
+        { -24, 124 }, { 4, 124 + w1, curve = true }, { 42, 118 + w2 }, { 26, 101 + w2 }, { 42, 84 + w2 }, { 4, 88 + w1, curve = true }, { -24, 82 },
+    })
+    art:raised(cloth, "#d9432f"):plain(flat.disc(-4, 104 + w1 * 0.5, 9), "gold")
+    return art
+end
+
+local function window()
+    local art = flat.art()
+    art:raised(flat.arch(-48, 8, 96, 108, 46), "#e8d9c0")
+    local glass = flat.arch(-38, 18, 76, 88, 38)
+    art:sunk(glass, "#8fd3e8")
+    art:plain((flat.bar(-40, 40, 20, 110, 11) + flat.bar(-10, 14, 44, 76, 6)):meet(glass), "#d8f4fa")
+    art:plain(flat.rect(-3, 18, 6, 90):meet(glass) + flat.rect(-38, 60, 76, 6), "#e8d9c0")
+    art:raised(flat.rect(-56, 0, 112, 12, 3), "#c99869")
+    return art
+end
+
+local function door()
+    local art = flat.art()
+    art:raised(flat.arch(-44, 0, 88, 140, 40), "post")
+    local inner = flat.arch(-34, 0, 68, 128, 34)
+    art:sunk(inner, "wood")
+    art:plain((flat.rect(-12, 0, 3, 130) + flat.rect(10, 0, 3, 130)):meet(inner), "wood_shade")
+    art:raised(flat.disc(20, 56, 6), "gold")
+    return art
+end
+
+for n = 0, 3 do table.insert(out, { name = `flag{n}`, parts = flag(n).parts }) end
+table.insert(out, { name = "window", parts = window().parts })
+table.insert(out, { name = "door", parts = door().parts })
+return gg.several(out, 8)

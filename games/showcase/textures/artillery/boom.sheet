@@ -1,0 +1,28 @@
+(
+    look: Some("flat"),
+    models: [
+        "boom_boom1",
+        "boom_boom2",
+        "boom_boom3",
+        "boom_boom4",
+        "boom_boom5",
+        "boom_boom6",
+        "boom_boom7",
+        "boom_boom8",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (1680, 210),
+    cell: (210, 210),
+    gutter: 0,
+    columns: 8,
+    directions: 1,
+    tile: Some(3.0),
+    pixels_per_metre: 70.0,
+    y_scale: 1.0,
+    span: 3.0,
+    pivot: (0.0, 0.0),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+)

@@ -1,0 +1,9 @@
+-- A jump pad, up: a red plate on a coil on a grey foot.
+local flat = gg.flat
+local art = flat.art()
+local foot = flat.arch(-27, 0, 54, 10, 5)
+local pad = flat.rect(-30, 32, 60, 12, 5)
+local coil = flat.rect(-19, 15, 38, 6, 3) + flat.rect(-19, 25, 38, 6, 3)
+art:plain(flat.rect(-8, 8, 16, 26), "iron"):raised(coil, "metal"):shaded(coil, pad, "metal", 3)
+art:raised(foot, "stone")
+return art:raised(pad, "red")

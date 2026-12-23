@@ -1,0 +1,12 @@
+{
+  "inputs": {
+    "art/styles/flat/merchant.model": "f039c167e210530c61049b35a25fc4b01134da597fac72cae34f9484bf9d5b52",
+    "art/styles/flat/rig.luau": "e9ed1dafb293c45ceae3875a2cb894a5bb61de923da0f0c1c6ed9d25d444a596",
+    "art/styles_flat_merchant.art": "a267646eaf4ebea78c6a514a74d54f51ac3c7a51ce5350c919876644b1598fc2",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/styles/flat_merchant.png": "57e506a3f90eeef127f9b531a60284d9b1d6b53d571f56d3a55db63e381b44ae",
+    "textures/styles/flat_merchant.sheet": "e12198f1c5833a8b41e5bbd37e1ac55336bb0af6c761511048d6cb1f32d9e671"
+  }
+}

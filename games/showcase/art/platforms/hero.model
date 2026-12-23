@@ -1,0 +1,143 @@
+-- Pip: a child in a berry-red cap, whose long tail has a ball at its end. 88 pixels tall, facing right.
+local flat, rig = gg.flat, require("../styles/flat/rig")
+local BERRY, SHADE, DEEP, DEEPER = "#e2437c", "#c83069", "#8e2c56", "#6f2044"
+local SKIN, SKIN_SHADE = "#ffdfc0", "#f0bd97"
+local bone, pose, reach, level, keys, path = rig.bone, rig.pose, rig.reach, rig.level, rig.keys, rig.path
+
+local art = flat.art()
+local head = flat.oval(1, 60, 31, 28)
+local body = flat.outline({
+    { -11, 40 }, { -15, 28, curve = true }, { -16, 20, curve = true }, { -10, 16 },
+    { 10, 16 }, { 16, 20, curve = true }, { 15, 28, curve = true }, { 11, 40 },
+})
+local face = flat.oval(13, 54, 19, 17):meet(head)
+
+-- A leg from its hip at `x`, and its boot, the toe to the right.
+local function leg(side: string, x: number, cloth: string, boot: string)
+    rig.on(art, { `thigh.{side}`, `shin.{side}` }, function(art) art:plain(flat.bar(x, 21, x, 6, 11, true), cloth) end, 3)
+    rig.on(art, `foot.{side}`, function(art)
+        art:plain(flat.outline({
+            { x - 7, 0, round = 2 }, { x - 7, 10, round = 3 }, { x + 4, 10, round = 4 }, { x + 13, 7, round = 5 }, { x + 13, 0, round = 2 },
+        }), boot)
+    end)
+end
+local function arm(side: string, x: number, sleeve: string, hand: string)
+    rig.on(art, `arm.{side}`, function(art)
+        art:plain(flat.bar(x, 34, x, 20, 10, true), sleeve):plain(flat.disc(x, 17, 6.5), hand)
+    end)
+end
+
+arm("r", 6, DEEP, SKIN_SHADE)
+leg("r", 6, DEEPER, "#5a1838")
+leg("l", -5, DEEP, DEEPER)
+rig.on(art, { "head", "tail1", "tail2", "tail3" }, function(art)
+    art:raised(flat.outline({
+        { -4, 87 }, { -24, 86, curve = true }, { -42, 74, curve = true }, { -51, 58 }, { -46, 55 },
+        { -36, 63, curve = true }, { -26, 65, curve = true }, { -14, 54 },
+    }), SHADE)
+end, 5)
+rig.on(art, "tail3", function(art) art:raised(flat.disc(-50, 53, 8), "cream") end)
+rig.on(art, "body", function(art) art:plain(body, BERRY):plain(body:meet(flat.moved(head, 0, -4)), SHADE) end)
+rig.on(art, "head", function(art)
+    art:raised(head, BERRY):plain(face, SKIN_SHADE):plain(face:meet(flat.moved(face, 0, -3)), SKIN)
+    art:plain(flat.oval(27, 46, 4, 3):meet(face) + flat.oval(3, 46, 4, 3), "#fbb99b")
+end)
+rig.on(art, "eyes", function(art) art:plain(flat.oval(9, 55, 3.5, 5.5) + flat.oval(23, 55, 3.5, 5.5), "dark") end)
+arm("l", -3, SHADE, SKIN)
+
+local TURN = 2 * math.pi
+
+-- The eyes, shut or not.
+local function blink(shut: boolean)
+    return if shut then { stretch = 0.3, scale = 0.6 } else {}
+end
+
+-- The cap's tail: raised `up` degrees by the air, and a wave of `sway` running down it, `beat` a round.
+local function tail(p, t: number, up: number, sway: number, beat: number?)
+    for at = 1, 3 do
+        p[`tail{at}`] = pose(up * (0.7 + 0.15 * at) + sway * at * 0.6 * math.sin(TURN * ((beat or 1) * t - 0.16 * at)))
+    end
+    return p
+end
+
+-- Both feet: `x`, `z` from under their hips, and how far each toe is down.
+local function feet(p, lx: number, lz: number, ldown: number, rx: number, rz: number, rdown: number)
+    p["shin.l"], p["foot.l"] = reach(lx - 3, lz + 6), level(ldown)
+    p["shin.r"], p["foot.r"] = reach(rx + 4, rz + 6), level(rdown)
+    return p
+end
+local function stride(p, t: number, places)
+    local lx, lz, ldown = path(t, places)
+    local rx, rz, rdown = path(t + 0.5, places)
+    return feet(p, lx, lz, ldown, rx, rz, rdown)
+end
+local WALK = { { 0, 12, 1, -18 }, { 0.08, 9, 0, 0 }, { 0.42, -9, 0, 0 }, { 0.52, -13, 3, 35 }, { 0.68, -6, 8, 30 }, { 0.86, 9, 6, -10 } }
+local RUN = { { 0, 14, 0, 0 }, { 0.16, -13, 1, 20 }, { 0.3, -22, 10, 70 }, { 0.46, -16, 19, 80 }, { 0.66, 6, 16, 30 }, { 0.84, 19, 9, -15 } }
+
+return {
+    parts = art.parts,
+    bones = {
+        hips = bone(0, 16, 0, 26, nil, 6), body = bone(0, 18, 0, 36, "hips", 6),
+        head = bone(0, 38, 0, 84, "body", 9), eyes = bone(16, 55, 16, 62, "head", 14),
+        tail1 = bone(-12, 76, -26, 75, "head", 4), tail2 = bone(-26, 75, -39, 68, "tail1", 4), tail3 = bone(-39, 68, -50, 54, "tail2", 4),
+        ["arm.l"] = bone(-3, 34, -3, 17, "body", 14), ["arm.r"] = bone(6, 34, 6, 17, "body"),
+        ["thigh.l"] = bone(-5, 21, -4, 13, "hips", 4), ["shin.l"] = bone(-4, 13, -5, 6, "thigh.l", 4), ["foot.l"] = bone(-5, 6, 6, 6, "shin.l", 4),
+        ["thigh.r"] = bone(6, 21, 7, 13, "hips", 2), ["shin.r"] = bone(7, 13, 6, 6, "thigh.r", 2), ["foot.r"] = bone(6, 6, 17, 6, "shin.r", 2),
+    },
+    clips = {
+        idle = rig.clip(2.4, 24, true, function(t)
+            local breath = math.sin(TURN * t)
+            return tail({
+                body = pose(0, 0, 0, 1 + 0.03 * breath), head = pose(1.5 * math.sin(TURN * (t - 0.1)), 0, 0.5 * breath),
+                ["arm.l"] = pose(10 + 4 * breath), ["arm.r"] = pose(-12 - 4 * breath),
+                eyes = blink(t > 0.7 and t < 0.78),
+            }, t, 0, 4)
+        end),
+        -- Down as each foot lands and up as they pass, twice a stride.
+        walk = rig.clip(0.5, 10, true, function(t)
+            local bob, swing = math.cos(2 * TURN * t), math.cos(TURN * t)
+            return stride(tail({
+                hips = pose(0, 0, -2.5 - 1.2 * bob), body = pose(4), head = pose(-2 + 2 * math.sin(2 * TURN * (t - 0.1)), 0, -0.6 * bob),
+                ["arm.l"] = pose(32 * swing), ["arm.r"] = pose(-32 * swing),
+            }, t, 7, 5, 2), t, WALK)
+        end, 1.4),
+        run = rig.clip(0.4, 8, true, function(t)
+            local swing = math.cos(TURN * (t - 0.04))
+            return stride(tail({
+                hips = pose(0, 0, 0.5 - 3.5 * math.cos(2 * TURN * (t - 0.08))), body = pose(16), head = pose(-10 + 2 * math.sin(2 * TURN * t), 1),
+                ["arm.l"] = pose(-15 + 68 * swing), ["arm.r"] = pose(-15 - 68 * swing),
+            }, t, 13, 7, 2), t, RUN)
+        end, 6),
+        -- Off the ground at a stretch, one knee up and an arm up, then held.
+        jump = rig.clip(0.3, 6, false, function(t)
+            local up = keys(t, { { 0, 0 }, { 0.35, 1 }, { 1, 0.7 } })
+            local p = {
+                hips = pose(0, 0, 0, 1), body = pose(8 * up, 0, 0, 1 + 0.14 * up), head = pose(-10 * up, 0, 2 * up),
+                ["arm.l"] = pose(60 * up), ["arm.r"] = pose(-100 * up),
+                tail1 = pose(-14 * up), tail2 = pose(-22 * up), tail3 = pose(-18 * up),
+            }
+            return feet(p, -4 - 8 * up, 0, 65 * up, 4 + 5 * up, 13 * up, 15 * up)
+        end),
+        -- Down with arms and tail up, feet out for the ground.
+        fall = rig.clip(0.4, 8, true, function(t)
+            local wave = math.sin(TURN * t)
+            local p = {
+                body = pose(-4), head = pose(8, 0, 1), ["arm.l"] = pose(128 + 12 * wave), ["arm.r"] = pose(-128 + 12 * wave),
+                eyes = pose(1, 0, -2, 1.1),
+            }
+            tail(p, t, 34, 7)
+            return feet(p, -4, 5 + wave, -8, 9, 9 - wave, -12)
+        end),
+        -- Squashed as it lands, up past its height, then still.
+        land = rig.clip(0.3, 6, false, function(t)
+            local down = keys(t, { { 0, 0.7 }, { 0.2, 1 }, { 0.65, -0.18 }, { 1, 0 } })
+            local p = {
+                hips = pose(0, 0, -5 * down), body = pose(6 * down, 0, 0, 1 - 0.15 * down), head = pose(5 * down, 0, -2 * down, 1 - 0.03 * down),
+                ["arm.l"] = pose(10 + 52 * down), ["arm.r"] = pose(-12 - 52 * down),
+                eyes = blink(t < 0.45),
+            }
+            tail(p, 0, 14 * keys(t, { { 0, 2 }, { 0.45, -0.8 }, { 1, 0 } }), 0)
+            return feet(p, -3, 0, 0, 3, 0, 0)
+        end),
+    },
+}

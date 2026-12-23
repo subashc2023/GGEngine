@@ -1,5 +1,0 @@
--- Subsoil: earth with stones in it.
-local rock = require("./rock")
-return gg.ledge(rock.edge, function(ground)
-    return require("./earth")(ground)
-end)

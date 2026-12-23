@@ -1,11 +1,24 @@
--- A cave spider, knee high.
-local b = gg.crawler{ like = "spider", height = 0.42 }
-local back = b.at.abdomen
-return {
-    body = b,
-    parts = {
-        b.skin:paint("#3d3148"):mottled(0.14, 14):spot(gg.sphere({0, back[2], back[3] + b.radius.abdomen}, 0.055) + gg.sphere({0, back[2] + 0.1, back[3] + b.radius.abdomen * 0.75}, 0.035), "#d8453a", 0.008)
-            :bumpy(0.003, 40),
-        b.fangs:paint("#d8c8a0"), b.eyes:paint("#fdf6ee"), b.pupils:paint("#1b1218"), b.small_eyes:paint("#e04a3a"):surface{ glow = 1.5, glow_color = "#ff5a3a" },
-    },
-}
+-- A cave spider, 0.62 m: a fat round back with a red mark, eight thick legs, and four eyes that glow.
+local B = gg.beasts
+local ramp = B.K.ramp
+local c = B.beast(gg.crawler{ like = "spider", height = 0.62, reach = 0.95, knees = 1.05 }, 0.03)
+local back, head = c:at("abdomen", 0.62), c:at("head", 0.5)
+c:on(ramp(gg.box({ 0, back[2], back[3] + 0.04 }, { 0.56, 0.6, 0.5 }, 0.2, { facets = 4 }), "night"), "abdomen")
+-- The mark: an arrow of three red bars down its back.
+for i = 0, 2 do
+    local bar = B.block({ 0, 0, 0 }, { 0.17 - 0.03 * i, 0.075, 0.07 }, 0.025):turned("z", 28):moved({ 0.06 - 0.01 * i, back[2] - 0.12 + 0.12 * i, back[3] + 0.275 }):mirrored()
+    c:on(ramp(bar, "venom"), "abdomen")
+end
+c:on(ramp(B.block({ 0, c:at("body", 0.4)[2] + 0.03, 0.32 }, { 0.36, 0.36, 0.26 }, 0.1), "soot"), "body")
+for i = 1, 4 do
+    local hip, knee, foot = c:at(`leg{i}.l`), c:at(`leg{i}.l`, 1), c:at(`shin{i}.l`, 1)
+    c:on(ramp(B.post(hip, knee, 0.05, 0.058, 6) + B.block(knee, { 0.13, 0.13, 0.13 }, 0.045), "night", 0.2, 0.62), `leg{i}.l`, true)
+    c:on(ramp(B.post(knee, { foot[1], foot[2], 0 }, 0.056, 0.012, 6), "venom", 0.62, -0.1):paint("#2b2436"):ramp("#ff7a5c", "#2b2436", { 0.0, 0.22 }), `shin{i}.l`, true)
+end
+c:head(0.42, { 0, head[2] - 0.07, head[3] - 0.17 })
+c:face(ramp(B.block({ 0, 0, 0.5 }, { 1.12, 0.86, 0.9 }, 0.26), "night", -0.1, 1))
+c:face(ramp(B.block({ 0.17, -0.42, 0.12 }, { 0.22, 0.24, 0.24 }, 0.07), "soot"):mirrored())
+c:face(ramp(gg.cylinder({ 0.17, -0.5, 0.06 }, { 0.13, -0.5, -0.2 }, 0.09, 0, 0, { sides = 6 }), "tusk"):mirrored(), { "fang.l", "fang.r" })
+c:eyes{ x = 0.24, y = -0.43, z = 0.5, size = 1.9, glow = "#ff3b3b" }
+c:eyes{ x = 0.4, y = -0.36, z = 0.78, size = 0.95, glow = "#ff3b3b" }
+return c:model()

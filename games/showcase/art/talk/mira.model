@@ -1,18 +1,37 @@
--- Mira, the market merchant: a plum dress with a gold hem and belt, a cream apron, auburn braids and a coin pouch. 1.0 m tall.
-local kit = require("../kit")
-local b = gg.biped{ like = "chibi", height = 1.0, build = 1.1 }
-local skirt = b:skirt(0.04, 1.35)
-local dress = kit.cloth(b:cover({"trunk", "upper", "fore"}, 0.03) + skirt, "#9a3f7a"):fade(0.125, 0.115, "#dba840")
-local belt = kit.brass(b:band("belt", 0.045, 0.05))
-local apron = kit.cloth(b:cover({"trunk"}, 0.045):meet(gg.box({0, -0.3, 0.4}, {0.2, 0.5, 0.22}, 0.02)), "#f1e6cc")
-local pouch = kit.leather(b:on("belt", gg.ellipsoid({0, 0, 0}, {0.05, 0.04, 0.055}):moved({0.12, -0.1, -0.06})), "#6b4226")
-local braid_l = kit.cloth(b:strand("crown", "braid.l", {{0.09, -0.04, -0.12, 0.05}, {0.11, -0.12, -0.3, 0.048}, {0.11, -0.15, -0.45, 0.044}, {0.1, -0.16, -0.56, 0.04}}, 0.4), "#8a3b22")
-local braid_r = kit.cloth(b:strand("crown", "braid.r", {{-0.09, -0.04, -0.12, 0.05}, {-0.11, -0.12, -0.3, 0.048}, {-0.11, -0.15, -0.45, 0.044}, {-0.1, -0.16, -0.56, 0.04}}, 0.4), "#8a3b22")
-return {
-    body = b,
-    parts = {
-        b.skin:paint("#f0c39c"):spot(b.mouth, "#a3523f", 0.004), b.eyes:paint("#ffffff"), b.pupils:paint("#3a2417"),
-        (b.brows + b.hair):paint("#8a3b22"):mottled(0.14, 14),
-        dress, belt, apron, pouch, braid_l, braid_r,
-    },
-}
+-- Mira, who keeps the stall, 1.5 m: a teal kerchief over red hair, a rose dress with bare arms and a cream apron.
+-- She holds a potion up to the light and gives it a shake.
+local C = require("./cast")
+local P, K = C.P, C.K
+local p = P.person{ height = 1.5, heads = 2.25, build = 1.18, belly = 0.25, hips = 2.1, eyes = 1.05, skin = "rosy", brow = "ginger", stern = -0.5, bounce = 1.1 }
+-- Her hair parts over the brow and lies on both shoulders in fat plaits.
+P.hairs.plaits = function()
+    local whole = C.mop(0.76, 0.42, 0.2, 0.05)
+    for i, at in { { 0.47, 0.02, 0.24, 0.125 }, { 0.5, -0.09, 0.06, 0.13 }, { 0.48, -0.15, -0.12, 0.12 }, { 0.44, -0.18, -0.27, 0.095 } } do
+        whole = whole:blend(gg.sphere({ at[1], at[2], at[3] }, at[4]):mirrored(), 0.02)
+    end
+    return whole
+end
+p:hair("plaits", "ginger")
+-- The kerchief leaves the fringe out, and its knot stands up on top.
+local cloth = P.skull:grown(0.085):above(0.8) - gg.box({ 0, -0.95, 0.6 }, { 2, 1.2, 0.68 }, 0.02):turned("x", -14, { 0, -0.4, 0.8 })
+local bow = gg.ellipsoid({ 0.16, -0.12, 1.12 }, { 0.17, 0.1, 0.12 }):turned("y", -24, { 0, -0.12, 1.1 }):mirrored() + gg.sphere({ 0, -0.14, 1.1 }, 0.085)
+local dots = gg.sphere({ -0.27, -0.33, 0.93 }, 0.07) + gg.sphere({ 0.3, -0.3, 0.95 }, 0.07)
+for _, at in { { -0.38, 0.05, 0.98 }, { 0.38, 0.06, 0.98 }, { 0, 0.14, 1.07 }, { -0.2, 0.38, 0.98 }, { 0.22, 0.38, 0.97 }, { -0.5, 0.2, 0.86 }, { 0.5, 0.2, 0.86 } } do dots = dots + gg.sphere(at, 0.075) end
+p:on_head(K.ramp(cloth, "sky", 0.7, 1.1):spot(dots, "#f8ecd4")):on_head(K.ramp(bow, "sky", 0.95, 1.25))
+p:boots("cocoa", 0.12):coat("scarlet", { hem = 0.1, flare = 1.28, sleeves = "short", collar = "cream" }):hands()
+p:apron("cream", { hem = 0.18, pocket = "sky", ties = "cream" })
+-- The potion: a round flask, its cork up.
+local flask = gg.sphere({ 0, 0, 0.1 }, 0.115):blend(gg.cylinder({ 0, 0, 0.18 }, { 0, 0, 0.3 }, 0.05, 0.05), 0.03)
+p:put("held.r", K.ramp(flask, "pink"):surface{ glow = 0.5, glow_color = "#f178f0" })
+p:put("held.r", K.ramp(gg.cylinder({ 0, 0, 0.29 }, { 0, 0, 0.36 }, 0.05, 0.042, 0.01), "tan"))
+C.idle(p, 2, { 0.3, 0.78 }, function(pose, t)
+    local up = C.pulse(t, 0.08, 0.62, 0.12)
+    local shake = C.pulse(t, 0.24, 0.5, 0.04) * math.sin(math.rad(360 * 8 * t))
+    -- Between looks she holds it before her.
+    C.aim(pose, "upper.r", { -0.75, -0.45, -0.7 + 0.35 * up }, 1)
+    C.aim(pose, "fore.r", { -0.2 + 0.3 * shake, -0.75, 0.3 + 0.6 * up }, 1)
+    C.aim(pose, "hand.r", { 0.2 * shake, -0.4, 0.6 + 0.3 * up }, 1)
+    C.aim(pose, "held.r", { 0.25 * shake, -0.05, 1 }, 1)
+    C.turn(pose, "head", 0, 7 * up, -14 * up)
+end)
+return p:model()

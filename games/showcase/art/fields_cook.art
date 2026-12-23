@@ -1,0 +1,11 @@
+// The cook who runs the errands of the fields scene, seen from four sides.
+(
+    bake: Some((
+        models: ["models/styles/people/cook.model"],
+        clips: ["idle@6", "walk", "run"],
+        sheet: "textures/fields_cook",
+        look: "toy",
+        rate: Some(16.0),
+        shadow: false,
+    )),
+)

@@ -1,0 +1,12 @@
+// The building scene's three builders, who are the colony's people with a hammer and a load: `colonist.art` has them at
+// their other work.
+(
+    bake: Some((
+        models: ["colony/colonist.model", "colony/ada.model", "colony/bram.model"],
+        clips: ["idle@4", "walk", "build@9", "carry", "hold@4"],
+        sheet: "textures/builder_baked",
+        look: "toy_plain",
+        rate: Some(12.0),
+        shadow: false,
+    )),
+)

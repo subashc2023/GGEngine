@@ -1,10 +1,8 @@
--- The tower's walls and floors: dressed stone, mossy where it's open to the sky.
-local tower = require("./kit")
-return gg.ledge({ rounded = 0.04, edge = 0.012, soft = 0.05, seed = 3 }, function(ground)
-    local wall = tower.ashlar(ground, "#a59a83", "#868894", "#3c3a3c")
-    local cap = ground:grown(0.035):meet(gg.top(0.1, 0)):paint("#b8ae98"):mottled(0.16, 8):lined(gg.blocks({0.333, 1, 1}, 0.026, 4), "#4a4643"):surface{ rough = 0.9 }
-        :carved(gg.blocks({0.333, 1, 1}, 0.026, 4), 0.014)
-    local moss = ground:grown(0.055):meet(gg.top(0.07, 1)):paint("#4c8538"):mottled(0.2, 12)
-    local tufts = gg.ellipsoid({0, -0.2, 0.0}, {0.12, 0.1, 0.045}):bumpy(0.02, 18):paint("#5c9a42"):mottled(0.2, 14):strewn{ count = 3, on = "top", vary = 0.4, turned = false, seed = 5 }
-    return { wall, cap, moss:meet(gg.inside(-1)), tufts }
+-- The tower's walls and floors: courses of pale stone under a thick cap of snow.
+local kit = require("./kit")
+return gg.ledge(kit.edge, function(ground)
+    local wall = kit.ashlar(ground, "#8f97bd", "#6d7499", 7)
+    local shade = kit.snow(ground, 0.03, 0.22):paint("#7178a0")
+    local snow = kit.snow(ground, 0.06, 0.15):paint("#dfe6fb"):facing({ 0, 0, 1 }, "#ffffff", 0.3, 0.9)
+    return { wall, shade, snow }
 end)

@@ -1,0 +1,6 @@
+-- A ruin's walls, or a yard's: cut stone.
+local walls = require("./walls")
+
+return gg.sides(function(joins)
+    return walls.ruin(joins)
+end)

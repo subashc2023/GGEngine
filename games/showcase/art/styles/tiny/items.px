@@ -1,0 +1,111 @@
+// Tiny items, 16 by 16: four potions from one flask, and tools and blades that share handles.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    pivot: (8, 16),
+    uses: ["gg:tiny"],
+    outline: (key: 'k', wide: 2),
+    parts: {
+        // Its liquid is `r`, lit at `p`: swap both.
+        "flask": "
+            . w t t w .
+            . w t t w .
+            . . s s . .
+            . . l l . .
+            . p p p p .
+            r p p p p r
+            r r r r r r
+            r r r r r r
+            . r r r r .
+        ",
+        "coin": "
+            . A A A A .
+            A a a A a A
+            A a A a a A
+            A A a a A A
+            A a a A A A
+            A a A A a A
+            A A A a a A
+            . A A A A .
+        ",
+        "shield": "
+            s l l l l s
+            l w w w w l
+            l w l l w l
+            l w l l w l
+            l w w w w l
+            s l l l l s
+        ",
+        "blade": "
+            . s l .
+            s s l l
+            s s l l
+            s s l l
+            s s l l
+            s s l l
+            s s l l
+            s s l l
+            . s s .
+        ",
+        "blade_short": "
+            . l
+            l l
+            l l
+            l l
+            l l
+            s s
+        ",
+        "hilt": "
+            l l l l
+            . w w .
+            . w w .
+        ",
+        "hammer_head": "
+            s l l l l i l s
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            s l i l l l l s
+            . . . b b . . .
+        ",
+        "axe_head": "
+            . . l l .
+            . l s s .
+            l s s s i
+            l s s s i
+            l s s s i
+            l s s s i
+            . l s s .
+            . . l l .
+        ",
+        "pick_arm": "
+            . s s s i
+            s s s s i
+            s s k k k
+            k k k k k
+        ",
+    },
+    frames: {
+        "potion_red": [(part: "flask", at: (5, 4))],
+        "potion_blue": [(frame: "potion_red", swap: {'r': 'u', 'p': 'U'})],
+        "potion_green": [(frame: "potion_red", swap: {'r': 'j', 'p': 'J'})],
+        "potion_empty": [(frame: "potion_red", swap: {'r': 's', 'p': 'l'})],
+        "short_sword": [(part: "blade", at: (6, 2)), (part: "hilt", at: (6, 11))],
+        "dagger": [(part: "blade_short", at: (7, 4)), (part: "hilt", at: (6, 10))],
+        "hammer": [
+            (fill: 'w', at: (7, 2), size: (2, 12)), (fill: 't', at: (7, 10), size: (2, 1)),
+            (fill: 't', at: (7, 12), size: (2, 1)), (part: "hammer_head", at: (4, 3)),
+        ],
+        "axe": [
+            (fill: 'w', at: (7, 2), size: (2, 12)), (fill: 't', at: (7, 4), size: (2, 1)),
+            (fill: 't', at: (7, 7), size: (2, 1)), (part: "axe_head", at: (2, 2)),
+        ],
+        "pickaxe": [
+            (fill: 'w', at: (7, 2), size: (2, 12)), (fill: 't', at: (7, 5), size: (2, 1)),
+            (part: "pick_arm", at: (2, 3), pair: true),
+            (fill: 'k', at: (0, 7), size: (1, 1), pair: true),
+        ],
+        "shield_square": [(part: "shield", at: (5, 5))],
+        "coin": [(part: "coin", at: (5, 4))],
+    },
+)

@@ -1,0 +1,24 @@
+-- A line of paper lanterns, 6 m, that sags 0.4 and sways. Its ends are 2.7 m up.
+local M = require("./props")
+local ramp = M.ramp
+local function sag(x) return 2.7 - 0.4 * (1 - (x / 3) ^ 2) end
+local line, parts, bones = {}, {}, { line = { { -3, 0, 2.7 }, { 3, 0, 2.7 } } }
+for i = -6, 6 do table.insert(line, { i / 2, 0, sag(i / 2), 0.022 }) end
+table.insert(parts, ramp(gg.tube(line), "hide"):bone("line"))
+local poses = {}
+for i = 0, 7 do poses[i + 1] = { i / 8, line = {} } end
+local colors = { { "#ff9a3d", "#ffe08a" }, { "#f0503f", "#ffb06a" }, { "#ffc247", "#fff2b8" } }
+for i = 0, 5 do
+    local x = -2.5 + i
+    local z = sag(x)
+    local c = colors[i % 3 + 1]
+    local globe = gg.lathe({ x, 0, z - 0.45 }, { { 0, 0 }, { 0.12, 0 }, { 0.21, 0.12 }, { 0.21, 0.22 }, { 0.12, 0.34 }, { 0, 0.34 } }, { sides = 8, shading = "smooth" })
+    table.insert(parts, globe:ramp(c[1], c[2]):surface{ glow = 1.5, glow_color = c[1] }:bone(`lamp{i}`))
+    table.insert(parts, ramp(gg.cylinder({ x, 0, z - 0.12 }, { x, 0, z }, 0.09, 0.07) + gg.cylinder({ x, 0, z - 0.5 }, { x, 0, z - 0.44 }, 0.1, 0.1), "bark"):bone(`lamp{i}`))
+    bones[`lamp{i}`] = { { x, 0, z }, { x, 0, z - 0.4 }, "line" }
+    for f = 0, 7 do
+        local turn = math.rad(45 * f - 70 * i)
+        poses[f + 1][`lamp{i}`] = { turn = { 0, 7 * math.sin(turn), 0 } }
+    end
+end
+return { parts = parts, bones = bones, clips = { idle = { seconds = 2.2, poses = poses } } }

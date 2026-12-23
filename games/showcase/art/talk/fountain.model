@@ -1,37 +1,55 @@
--- The courtyard's fountain: an eight-sided basin, two bowls over it, and water falling from bowl to
--- bowl. 2.4 m across.
-local kit = require("../kit")
-local STONE, DARK = "#c2b8a4", "#847a6a"
--- An eight-sided block, `r` from its middle to its sides, a side toward the viewer.
-local function eight(r: number, from: number, to: number)
-    local block = gg.box({0, 0, (from + to) / 2}, {r * 2, r * 2, to - from}, 0.02)
-    return block:meet(block:turned("z", 45))
-end
-local wall = kit.stones(eight(1.12, 0, 0.42) - eight(0.98, 0.1, 1), 0.24, STONE, DARK)
-local rim = kit.stones(eight(1.19, 0.4, 0.5) - eight(0.95, 0.1, 1), 0.3, "#d6cdb9", DARK)
-local plinth = kit.stones(eight(1.2, 0, 0.09), 0.28, "#a69c8a", DARK)
-local posts = kit.stones(gg.box({0, 0, 0.24}, {0.15, 0.15, 0.46}, 0.02):turned("z", 22.5):moved{1.13, 0, 0}:around(8, "z"):turned("z", 22.5), 0.2, "#d6cdb9", DARK)
-
-local function bowl(z: number, r: number)
-    return kit.stones(gg.lathe({0, 0, z}, {{0, -0.16}, {r * 0.35, -0.14}, {r * 0.95, 0}, {r, 0.07}, {r * 0.86, 0.07}, {r * 0.8, 0.01}, {0, 0.0}}, { rounded = 0.01 }), 0.2, "#d6cdb9", DARK)
-end
-local function ripples(z: number, r: number, about: number)
-    local rings = {}
-    for at = 1, math.floor(r / 0.1) do
-        table.insert(rings, gg.torus({0, 0, z}, at * 0.1 + about, 0.014))
+-- The square's fountain, 3 m across: an eight-sided marble basin, a bowl on a pillar, a gold finial, and water that falls
+-- in arcs, rings where it lands and beads that run down it.
+local M = require("./props")
+local K, ramp = M.K, M.ramp
+local parts, bones = {}, { base = { { 0, 0, 0 }, { 0, 0, 0.3 } } }
+local function add(shape, bone) table.insert(parts, shape:bone(bone or "base")) end
+local function ring(profile, name, low, high) add(ramp(gg.lathe({ 0, 0, 0 }, profile, { sides = 8, turn = 22.5 }), name, low, high)) end
+-- A step, the basin's wall and its rim.
+ring({ { 0, 0 }, { 1.62, 0 }, { 1.62, 0.07 }, { 1.56, 0.11 }, { 0, 0.11 } }, "stone")
+ring({ { 1.1, 0.1 }, { 1.4, 0.1 }, { 1.44, 0.2 }, { 1.4, 0.46 }, { 1.1, 0.46 } }, "marble", -0.1, 0.5)
+ring({ { 1.2, 0.44 }, { 1.5, 0.44 }, { 1.53, 0.48 }, { 1.53, 0.55 }, { 1.48, 0.59 }, { 1.24, 0.59 }, { 1.2, 0.55 } }, "marble", 0.3, 0.6)
+-- A gold stud on each side of the wall.
+add(ramp(gg.sphere({ 0, -1.36, 0.28 }, 0.085):around(8, "z"), "gold"))
+-- The water in the basin and in the bowl, darker at its edge.
+local pool = gg.cylinder({ 0, 0, 0.2 }, { 0, 0, 0.42 }, 1.24, 1.24, 0, { sides = 8, turn = 22.5 })
+add(pool:paint("#58b8e6"):spot(gg.cylinder({ 0, 0, 0 }, { 0, 0, 1 }, 0.92), "#7fd6f0", 0.12):surface{ glow = 0.55, glow_color = "#4fc3f0" })
+ring({ { 0, 0.4 }, { 0.36, 0.4 }, { 0.36, 0.52 }, { 0.2, 0.6 }, { 0.17, 0.98 }, { 0.3, 1.06 }, { 0, 1.06 } }, "marble")
+ring({ { 0, 1.0 }, { 0.3, 1.0 }, { 0.62, 1.16 }, { 0.68, 1.24 }, { 0.66, 1.31 }, { 0.54, 1.31 }, { 0.5, 1.22 }, { 0, 1.22 } }, "marble", 0.95, 1.33)
+add(gg.cylinder({ 0, 0, 1.2 }, { 0, 0, 1.27 }, 0.53, 0.53, 0, { sides = 8, turn = 22.5 }):paint("#8fdcf3"):surface{ glow = 0.7, glow_color = "#7fe0ff" })
+ring({ { 0, 1.2 }, { 0.14, 1.2 }, { 0.1, 1.5 }, { 0.16, 1.56 }, { 0, 1.56 } }, "marble")
+add(ramp(gg.sphere({ 0, 0, 1.66 }, 0.14) + gg.cylinder({ 0, 0, 1.76 }, { 0, 0, 1.92 }, 0.05, 0.015), "gold"))
+-- Eight arcs fall from the bowl's rim into the basin. A bead runs down each, and rings spread where it lands.
+local frames, count, beads = 12, 8, 3
+local function arc(t) return 0.6 + 0.4 * t, 1.33 + 0.3 * t - 1.2 * t * t end
+local poses = {}
+for i = 0, frames - 1 do poses[i + 1] = { i / frames, base = {} } end
+for n = 0, count - 1 do
+    local turn = math.rad(360 * (n + 0.5) / count)
+    local c, s = math.cos(turn), math.sin(turn)
+    local at = function(t, r) local out, z = arc(t) return { out * c, out * s, z, r } end
+    add(gg.tube({ at(0, 0.055), at(0.25, 0.05), at(0.5, 0.05), at(0.75, 0.055), at(1, 0.07) }):ramp("#bdeafa", "#e9fbff", { 0.4, 1.4 }):surface{ glow = 0.7, glow_color = "#b8f0ff" })
+    for b = 0, beads - 1 do
+        local bone = `bead{n}_{b}`
+        bones[bone] = { { 0, 0, 0 }, { 0, 0, 0.1 }, "base" }
+        table.insert(parts, gg.ellipsoid({ 0, 0, 0 }, { 0.075, 0.075, 0.1 }):paint("#ffffff"):surface{ glow = 0.9, glow_color = "#e8fbff" }:bone(bone))
+        for i = 0, frames - 1 do
+            local p = at(((b + i / frames) / beads + 0.13 * n) % 1, 0)
+            poses[i + 1][bone] = { move = { p[1], p[2], p[3] } }
+        end
     end
-    return gg.cylinder({0, 0, z - 0.06}, {0, 0, z}, r, r):paint("#23a0b4"):mottled(0.14, 6):surface{ rough = 0.12 }
-        + gg.join(rings):paint("#7fdfe6"):surface{ rough = 0.15 }
+    -- Two rings a landing, half a turn apart.
+    local x, y = at(1, 0)[1], at(1, 0)[2]
+    for r = 0, 1 do
+        local bone = `ring{n}_{r}`
+        bones[bone] = { { x, y, 0.425 }, { x, y, 0.5 }, "base" }
+        table.insert(parts, gg.torus({ x, y, 0.42 }, 0.22, 0.02):paint("#dff6ff"):surface{ glow = 0.7, glow_color = "#c8f4ff" }:bone(bone))
+        for i = 0, frames - 1 do
+            local t = (i / frames + 0.5 * r + 0.31 * n) % 1
+            poses[i + 1][bone] = { scale = 0.3 + 0.7 * t, move = { 0, 0, -0.03 * math.max(0, t - 0.7) / 0.3 } }
+        end
+    end
+    -- Foam where it lands.
+    table.insert(parts, gg.ellipsoid({ x, y, 0.42 }, { 0.1, 0.1, 0.05 }):paint("#ffffff"):surface{ glow = 0.8, glow_color = "#e8fbff" }:bone("base"))
 end
--- `count` streams from a bowl's rim to the water below, and the splash each makes.
-local function falls(count: number, r: number, from: number, to: number)
-    local stream = gg.tube{{r - 0.03, 0, from + 0.03, 0.022}, {r + 0.09, 0, from + 0.02, 0.026}, {r + 0.17, 0, (from + to) / 2, 0.024}, {r + 0.19, 0, to, 0.022}}
-        + gg.ellipsoid({r + 0.19, 0, to + 0.01}, {0.065, 0.065, 0.03})
-    return stream:around(count, "z"):turned("z", 180 / count + 90):paint("#d8f6fa"):surface{ rough = 0.1 }
-end
-local column = kit.stones(gg.cylinder({0, 0, 0.1}, {0, 0, 0.74}, 0.14, 0.1, 0.02) + gg.cylinder({0, 0, 0.8}, {0, 0, 1.18}, 0.075, 0.055, 0.01), 0.16, STONE, DARK)
-local spout = gg.ellipsoid({0, 0, 1.36}, {0.07, 0.07, 0.11}):blend(gg.sphere({0, 0, 1.46}, 0.045), 0.04):paint("#e4fafc")
-return {
-    wall, rim, plinth, posts, ripples(0.34, 0.97, 0.03), column, bowl(0.78, 0.55), ripples(0.835, 0.46, 0.05), bowl(1.2, 0.27), ripples(1.25, 0.21, 0.03),
-    falls(8, 0.55, 0.84, 0.35), falls(6, 0.27, 1.26, 0.85), spout,
-}
+return { parts = parts, bones = bones, clips = { idle = { seconds = 0.9, eases = false, poses = poses } } }

@@ -1,22 +1,28 @@
-// The village scene's four crops, and what stands in its square, houses and shop.
+// What stands in the village: its well, the shop's counter, a table to each house, the field's fence and scarecrow, signs,
+// trees and hedges in four seasons, and lamps, benches and stores by the market scene's models.
 (
     bake: Some((
         models: [
-            "village/crops.model",
             "village/well.model",
-            "village/stall.model",
-            "village/lamp.model",
-            "village/bed.model",
-            "village/table.model",
-            "village/counter.model",
+            "village/tables.model",
+            "village/fences.model",
+            "village/scarecrow.model",
+            "village/hay.model",
+            "village/sign.model",
+            "talk/lamp.model",
+            "talk/bench.model",
+            "village/trees.model",
+            "talk/tub.model",
+            "talk/planter.model",
+            "talk/stores.model",
         ],
         sheet: "textures/village_baked",
-        look: "oblique",
-        frame: Tile(1.0),
+        look: "toy",
         directions: Some(1),
+        front: Some(-90.0),
         still: true,
         gutter: 2,
-        columns: 4,
+        columns: 6,
         shadow: false,
     )),
 )

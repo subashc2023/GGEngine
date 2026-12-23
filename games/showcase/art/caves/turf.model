@@ -1,6 +1,0 @@
--- The surface: earth under grass.
-local rock = require("./rock")
-return gg.ledge(rock.edge, function(ground)
-    local grass = ground:grown(0.035):meet(gg.top(0.2, 0.7)):paint("#5fae3a"):mottled(0.16, 7):facing({0, 0, 1}, "#8fd455", 0.2, 0.8)
-    return { require("./earth")(ground), grass, grass:blades{ count = 110, height = 0.13, width = 0.04, tip = "#b4e86a", seed = 3 } }
-end)

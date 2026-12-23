@@ -7,8 +7,8 @@
             ),
             Light: (
                 kind: Point,
-                color: (1.0, 0.36, 0.06),
-                intensity: 320000.0,
+                color: (1.0, 0.3, 0.08),
+                intensity: 110000.0,
                 range: Some(3.0),
                 inner_cone: 0.0,
                 outer_cone: 0.7853982,
@@ -17,7 +17,7 @@
             ),
             Name: ("Flame"),
             ParticleEmitter: (
-                rate: 22.0,
+                rate: 30.0,
                 burst_size: 0,
                 burst_count: 0,
                 lifetime: [
@@ -30,17 +30,17 @@
                 ],
                 shape: Cone(
                     angle: 0.35,
-                    radius: 0.25,
+                    radius: 0.32,
                 ),
                 acceleration: (0.0, 2.2, 0.0),
                 drag: 1.0,
                 size: [
-                    0.28,
-                    0.06,
+                    0.42,
+                    0.08,
                 ],
                 color: [
-                    (1.8, 0.72, 0.16, 0.9),
-                    (0.9, 0.22, 0.03, 0.0),
+                    (2.2, 0.8, 0.14, 0.95),
+                    (1.0, 0.16, 0.03, 0.0),
                 ],
                 spin: [
                     -1.5,

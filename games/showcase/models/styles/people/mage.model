@@ -1,0 +1,11 @@
+-- A wizard's apprentice, 1.3 m: a tall floppy hat too big for them, a violet robe and a staff with a blue stone.
+local P = gg.people
+
+local p = P.person{ height = 1.3, heads = 2.1, build = 0.95, skin = "fair", brow = "chestnut", stern = -0.6, eyes = 1.15, ears = false, carry = "up" }
+p:hair("bob", "chestnut")
+p:hat("pointed", "violet", "gold")
+
+p:trousers("coal"):boots("cocoa", 0.14):coat("violet", { hem = 0.08, flare = 1.25, sleeves = "wide", cuffs = "gold", trim = "gold" }):hands()
+p:shawl("navy", "gold"):belt("belt", "brass", 0.47, 0.08):pouch("cream", 0.46)
+p:hold("r", "staff")
+return p:model()

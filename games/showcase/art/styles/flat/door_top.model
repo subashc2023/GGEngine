@@ -1,0 +1,5 @@
+-- A doorway's stone arch.
+local flat = gg.flat
+local art = flat.art()
+art:raised(flat.arch(-31, 0, 61, 67, 28), "stone")
+return art:hole(flat.arch(-21, 14, 41, 43, 18), "stone")

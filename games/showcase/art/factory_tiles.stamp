@@ -1,22 +1,16 @@
 {
   "inputs": {
-    "art/factory/corner.model": "20697ac3c187f941ea24e3ea87941867e4fcee70cba7e313b29e9238edc5991b",
-    "art/factory/floor.model": "6efe17aeee8b91f5568d0fdf1846f96f30229a8a991f5b81a45c71423679043b",
-    "art/factory/merge.model": "eb045cefb148aa8fc1d162d551670a86546cb4c8e1f7631912816a8882df3b16",
-    "art/factory/ore.model": "e79d6738169d3780cd147c387e3a200156ac08cce52e641fbc773370bbd0392b",
-    "art/factory/pipe.model": "fc6cfb804a569d29c14e9138f0c092c115ca838906a926927c3ab2b41094c8f0",
-    "art/factory/plate.model": "40082fb7ad532da5608c0ee97f185c5c988eee390de49b9e1831e6ae94bc2277",
-    "art/factory/pole.model": "f21cd6668893b7d818485ff357e6b1df38b9127cc2e4be22799f9b642161a47b",
-    "art/factory/track.luau": "f1330f2c07180559692c1bbc3f9b558ea288039e8a90b4b6d7d87889616bf08d",
-    "art/factory_tiles.art": "cc4416fed87a67288ee3316f1adeec356edf72c9b4ba3f308b0ca0cd2485a84e",
-    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
-    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98",
-    "looks/ortho.ron": "77d6301556059fe5c1bf004f8a5d3ecc7714085406778d79686703d8c35aaff3"
+    "art/factory/parts.luau": "185c3e23e69e9d17fde07ad08ac839759e10df80d8b4a68b714e26f99a1ce4b6",
+    "art/factory/pipe.model": "508df84f7550c22fed4aed408f67b160dfd3ed926474b969be53a23f7cfff3bb",
+    "art/factory/wall.model": "5873728b24a6bb95aca9c2e96b7a7ffaf38eb705033eec9d2153fef0f7c6a2e6",
+    "art/factory_tiles.art": "94bd67771aef87ddcd966101ce1cd18bead1bfb1d3e1fae7f3d6e15b7cdb09c7",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6"
   },
   "outputs": {
-    "textures/factory_tiles_baked.normal.png": "9d814734f0cc08c4e10963403213d19008a08b7c37a560ff9dc746f3bc1e9dd2",
-    "textures/factory_tiles_baked.png": "a5a9b768603c3cffb3f6c76f52ff7d786eb3e24282a5872b29469fe906b07f75",
-    "textures/factory_tiles_baked.sheet": "ea7bb27858ac8ef2426eca0a5659dd04f392d4b4e144c9b97a43beb7d3deb03b",
-    "textures/factory_tiles_baked.surface.png": "9518de30fb94ddc4c332cbeb22f1b810c739815ae605421f6050458f31db5b6d"
+    "textures/factory_tiles_baked.normal.png": "13ffe49c047057e152ecc367b89d8009729749973daeaa7393ec8b0020dbbe76",
+    "textures/factory_tiles_baked.png": "9436a77dca2a775b7e949782bfb1874700eaf2d7c54a94cda7ce1a3cca6f8e33",
+    "textures/factory_tiles_baked.sheet": "4f1332bfb49c40bd4a2d011ece56b7411e112f59588dc902bcfd4815c75c5300",
+    "textures/factory_tiles_baked.surface.png": "84139151420fa3c515ec14b05c99349c35defe4713e66aaa38cb3a3e47409612"
   }
 }

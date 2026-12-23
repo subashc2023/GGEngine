@@ -1,19 +1,63 @@
--- Pip, a ginger tabby cat, sitting and facing the viewer, his tail round his side. 0.42 m tall.
-local GINGER, DARK, WHITE = "#e08a3a", "#a9541c", "#fbf0dc"
-local stripes = gg.bands(0.075, 0.026, "z", 2)
-local function fur(shape) return shape:paint(GINGER):mottled(0.1, 18):lined(stripes, DARK) end
-local trunk = gg.capsule({0, 0.05, 0.1}, {0, -0.01, 0.23}, 0.115, 0.08):blend(gg.ellipsoid({0.085, 0.03, 0.07}, {0.065, 0.1, 0.075}):mirrored(), 0.04)
-local chest = gg.ellipsoid({0, -0.08, 0.17}, {0.055, 0.05, 0.085})
-local head = gg.ellipsoid({0, -0.05, 0.315}, {0.115, 0.095, 0.09}):blend(gg.ellipsoid({0.04, -0.12, 0.285}, {0.04, 0.035, 0.03}):mirrored(), 0.02)
-local ear = gg.cylinder({0.066, -0.035, 0.37}, {0.086, -0.03, 0.46}, 0.042, 0.004, 0.004)
-local inner = gg.cylinder({0.066, -0.058, 0.375}, {0.083, -0.046, 0.44}, 0.024, 0.003, 0.002):paint("#f0a8a0")
-local legs = gg.capsule({0.042, -0.1, 0.17}, {0.045, -0.13, 0.03}, 0.032, 0.03)
-local paws = gg.ellipsoid({0.045, -0.15, 0.025}, {0.034, 0.045, 0.026}) + gg.ellipsoid({0.125, -0.08, 0.025}, {0.034, 0.055, 0.026})
-local tail = gg.tube{{0.05, 0.13, 0.05, 0.035}, {0.2, 0.08, 0.045, 0.035}, {0.235, -0.04, 0.05, 0.033}, {0.25, -0.03, 0.15, 0.032}, {0.215, -0.02, 0.21, 0.02}}
-local eye = gg.ellipsoid({0.047, -0.137, 0.33}, {0.024, 0.014, 0.026})
-return {
-    fur(trunk):spot(chest:grown(0.01), WHITE, 0.02), chest:paint(WHITE):mottled(0.05, 20), fur(head):spot(gg.ellipsoid({0, -0.14, 0.275}, {0.06, 0.05, 0.034}), WHITE, 0.012),
-    ear:paint(DARK):mirrored(), inner:mirrored(), fur(legs):mirrored(), paws:paint(WHITE):mirrored(), fur(tail):spot(gg.sphere({0.21, -0.02, 0.215}, 0.04), WHITE, 0.01),
-    eye:paint("#6fc04a"):mirrored(), gg.ellipsoid({0.047, -0.149, 0.33}, {0.01, 0.008, 0.019}):paint("#1a1a20"):mirrored(),
-    gg.ellipsoid({0, -0.155, 0.297}, {0.014, 0.01, 0.01}):paint("#d8706a"),
-}
+-- Pip, the square's cat, 0.75 m as it sits: ginger with a cream bib and socks, a red collar and its gold bell. It sweeps
+-- its tail, licks a paw, wipes its ear with it, and shuts its eyes slowly at whoever comes near.
+local C = require("./cast")
+local P, K = C.P, C.K
+local ramp = K.ramp
+-- Everything is made for a cat of 0.55 m, then sized.
+local big = 1.3
+local parts, bones = {}, {}
+local function add(shape, bone, soft)
+    shape = shape:scaled(big, { 0, 0, 0 })
+    table.insert(parts, if soft then shape:bone(bone, soft * big) else shape:bone(bone))
+end
+local function joint(name, from, to, parent, only)
+    bones[name] = { { from[1] * big, from[2] * big, from[3] * big }, { to[1] * big, to[2] * big, to[3] * big }, parent, only = only }
+end
+joint("root", { 0, 0, 0 }, { 0, 0, 0.05 })
+joint("body", { 0, 0, 0.05 }, { 0, 0, 0.3 }, "root")
+joint("head", { 0, -0.02, 0.31 }, { 0, -0.02, 0.6 }, "body")
+joint("eyes", { 0, -0.19, 0.43 }, { 0, -0.19, 0.5 }, "head")
+joint("lids", { 0, -0.17, 0.43 }, { 0, -0.17, 0.5 }, "head", "idle")
+joint("tongue", { 0, -0.18, 0.36 }, { 0, -0.26, 0.35 }, "head", "idle")
+joint("paw", { -0.085, -0.1, 0.17 }, { -0.085, -0.15, 0.03 }, "root")
+joint("tail", { 0.06, 0.17, 0.07 }, { 0.27, 0.08, 0.06 }, "root")
+joint("tip", { 0.27, 0.08, 0.06 }, { 0.3, -0.18, 0.05 }, "tail")
+
+add(ramp(K.soft({ 0, 0.04, 0.17 }, { 0.31, 0.34, 0.34 }, 0.11), "ginger", -0.05, 0.4):spot(gg.ellipsoid({ 0, -0.16, 0.2 }, { 0.095, 0.1, 0.13 }), "#f8ecd4", 0.015), "body")
+-- The left leg stands, and the right is the paw it licks.
+local leg = gg.capsule({ 0.085, -0.12, 0.17 }, { 0.085, -0.13, 0.05 }, 0.048, 0.044):blend(K.soft({ 0.085, -0.155, 0.045 }, { 0.095, 0.12, 0.09 }, 0.035), 0.02)
+    :spot(gg.box({ 0.085, -0.14, 0 }, { 0.3, 0.3, 0.16 }), "#f8ecd4", 0.01)
+local fur = leg:paint("#cf5f2c"):spot(gg.box({ 0.085, -0.14, 0 }, { 0.3, 0.3, 0.18 }), "#f8ecd4", 0.01)
+add(fur, "root")
+add(fur:moved({ -0.17, 0, 0 }), "paw")
+local ear = gg.cylinder({ 0.12, -0.02, 0.52 }, { 0.15, -0.01, 0.68 }, 0.08, 0.014, 0.012):scaled({ 1, 0.6, 1 }, { 0.12, 0, 0.5 }):mirrored()
+local inner = gg.ellipsoid({ 0.133, -0.075, 0.59 }, { 0.03, 0.03, 0.045 }):mirrored()
+local stripes = gg.box({ 0, -0.02, 0.58 }, { 0.035, 0.2, 0.09 }, 0.01) + gg.box({ 0.075, 0, 0.58 }, { 0.03, 0.14, 0.09 }, 0.01):mirrored()
+add(ramp(K.soft({ 0, -0.05, 0.43 }, { 0.39, 0.3, 0.27 }, 0.1) + ear, "ginger", 0.2, 0.62):spot(stripes, "#93381c", 0.01):spot(inner, "#f2a08c", 0.01), "head")
+add(ramp(gg.ellipsoid({ 0.038, -0.2, 0.375 }, { 0.055, 0.037, 0.038 }):mirrored(), "cream"), "head")
+add(gg.ellipsoid({ 0, -0.228, 0.402 }, { 0.022, 0.015, 0.015 }):paint("#d8605e"), "head")
+add(gg.apart({ gg.ellipsoid({ 0.1, -0.2, 0.445 }, { 0.029, 0.016, 0.042 }):paint(P.ink):mirrored(), gg.ellipsoid({ 0.092, -0.213, 0.462 }, { 0.01, 0.008, 0.013 }):paint("#ffffff"), gg.ellipsoid({ -0.108, -0.213, 0.462 }, { 0.01, 0.008, 0.013 }):paint("#ffffff") }), "eyes")
+add(gg.tube({ { 0.068, -0.2, 0.448, 0.01 }, { 0.09, -0.207, 0.435, 0.011 }, { 0.112, -0.205, 0.435, 0.011 }, { 0.134, -0.195, 0.448, 0.01 } }):paint(P.ink):mirrored(), "lids")
+add(gg.ellipsoid({ 0, -0.235, 0.345 }, { 0.026, 0.045, 0.014 }):paint("#e8747a"), "tongue")
+add(ramp(gg.torus({ 0, -0.02, 0.31 }, 0.13, 0.027), "red"), "body")
+add(ramp(gg.sphere({ 0, -0.165, 0.29 }, 0.034), "gold"), "body")
+add(ramp(gg.tube({ { 0.06, 0.17, 0.07, 0.05 }, { 0.22, 0.14, 0.06, 0.052 }, { 0.32, 0, 0.055, 0.05 }, { 0.3, -0.14, 0.05, 0.046 } }), "ginger", 0, 0.14):spot(gg.sphere({ 0.3, -0.15, 0.05 }, 0.08), "#f8ecd4", 0.01), { "tail", "tip" }, 0.03)
+
+-- 4 s: it looks about, licks the paw three times, wipes its ear twice, and blinks slowly.
+local poses, count = {}, 32
+for i = 0, count - 1 do
+    local t = i / count
+    local up = C.pulse(t, 0.22, 0.74, 0.07)
+    local lick = C.pulse(t, 0.29, 0.52, 0.03) * (0.5 - 0.5 * math.cos(math.rad(360 * (t - 0.29) / 0.0767)))
+    local wipe = C.pulse(t, 0.53, 0.72, 0.05)
+    local rub = wipe * math.sin(math.rad(360 * (t - 0.53) / 0.095))
+    local shut = (t > 0.31 and t < 0.7) or t > 0.86
+    poses[i + 1] = {
+        t, body = { stretch = 1 + 0.02 * C.wave(2 * t), turn = { 0, 3 * up, 0 } },
+        head = { turn = { 12 * up + 5 * lick - 8 * C.pulse(t, 0.8, 0.99, 0.06), -9 * up - 6 * rub + 5 * C.pulse(t, 0.03, 0.2, 0.06), -12 * up + 14 * C.pulse(t, 0.03, 0.2, 0.06) }, move = { 0, 0, 0.008 * C.wave(2 * t) } },
+        paw = { turn = { -122 * up - 26 * wipe - 9 * rub, -16 * wipe, 0 }, move = { -0.035 * up * big, -0.05 * up * big, (0.105 * up + 0.1 * wipe + 0.02 * rub) * big } },
+        tongue = { scale = 0.01 + 0.99 * lick }, eyes = { scale = if shut then 0.01 else 1 }, lids = { scale = if shut then 1 else 0.01 },
+        tail = { turn = { 0, 0, 9 * C.wave(2 * t) } }, tip = { turn = { -30 * math.max(0, C.wave(2 * t, 0.1)), 0, 18 * C.wave(2 * t, 0.15) } },
+    }
+end
+return { parts = parts, bones = bones, clips = { idle = { seconds = 4, poses = poses } } }

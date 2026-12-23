@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "art/museum/wall.model": "67d5b11656d864220381c9635d3a28557630c096c83b98afd2596048f49cb126",
+    "art/museum_wall.art": "1db99f1ae469e76b7719860fafc13f4a3c5da32efc899862b3ba6dfb189c43dc",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/museum/wall.png": "bbe88cb65ff260c80689b91cec51809d8229579913e08577152759fcf0e34461",
+    "textures/museum/wall.sheet": "d110e5e306f1ba42c5c53f6cf87c004beca521626601ef96244122680c4618c1"
+  }
+}

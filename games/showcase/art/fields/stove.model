@@ -1,0 +1,48 @@
+-- A stove for a whole room, on two tiles by two: a fat stone body, a fire behind its arch, and an iron pipe. Its
+-- origin is the middle of its lower left tile, which is where its scene puts it.
+local K = gg.toys
+
+local function toned(shape, foot, head)
+    return shape:ramp(foot, head):surface{ rough = 0.85 }
+end
+
+local foot = toned(K.block({ 0, 0, 0.09 }, { 1.84, 1.5, 0.18 }, 0.03), "#767c96", "#a3abc8")
+local arch = {}
+for i = 0, 8 do
+    local turn = math.rad(180 - 180 * i / 8)
+    table.insert(arch, { 0.4 * math.cos(turn), 0.62 + 0.3 * math.sin(turn) })
+end
+table.insert(arch, { 0.4, 0.24 })
+table.insert(arch, { -0.4, 0.24 })
+local mouth = gg.slab({ 0, -0.7, 0 }, arch, 0.9)
+local body = toned(K.soft({ 0, 0.02, 0.72 }, { 1.6, 1.3, 1.16 }, 0.12), "#8f97b4", "#c6cde2") - mouth:paint("#5a2c33")
+local ring = mouth:grown(0.09) - mouth:grown(0.005) - gg.box({ 0, 0, 0.6 }, { 3, 1.24, 3 }, 0)
+ring = ring - gg.box({ 0, -1.2, 0.6 }, { 3, 0.96, 3 }, 0)
+local top = K.block({ 0, 0.02, 1.34 }, { 1.76, 1.44, 0.14 }, 0.03):paint("#a8604a"):facing({ 0, 0, 1 }, "#d98a66", 0.6, 0.9):surface{ rough = 0.8 }
+local pipe = gg.join{
+    toned(K.facets(8, { 0.38, 0.3, 1.36 }, 0.2, 0.2, 1.02), "#6d7490", "#aab3d2"),
+    toned(K.facets(8, { 0.38, 0.3, 1.38 }, 0.28, 0.24, 0.13), "#7d84a0", "#c4cdf5"),
+    toned(K.facets(8, { 0.38, 0.3, 2.3 }, 0.29, 0.29, 0.13), "#7d84a0", "#c4cdf5"),
+}
+local kettle = gg.join{
+    toned(K.facets(8, { -0.4, -0.12, 1.4 }, 0.24, 0.17, 0.26), "#d0534f", "#fe7d50"),
+    gg.box({ -0.4, -0.12, 1.7 }, { 0.09, 0.09, 0.09 }, 0.02, { facets = 1 }):paint("#ffc24a"),
+}
+local logs = gg.join{ gg.cylinder({ -0.3, -0.6, 0.3 }, { 0.3, -0.6, 0.3 }, 0.07):paint("#8a4a32"), gg.cylinder({ -0.24, -0.5, 0.34 }, { 0.24, -0.5, 0.34 }, 0.07):paint("#7a3f2c") }
+local function flame(x, y, tall, wide, color, glow)
+    return gg.cylinder({ x, y, 0.32 }, { x * 0.8, y, 0.32 + tall }, wide, 0.01, 0, { sides = 6 }):paint(color):surface{ glow = glow, glow_color = color }
+end
+
+-- Its tiles' middle is half a metre right of its origin and half behind it.
+local parts = {
+    gg.join{ foot, body, top, toned(ring, "#a8604a", "#e09470"), pipe, kettle, logs }:moved({ 0.5, 0.5, 0 }):bone("body"),
+    gg.join{ flame(-0.17, -0.5, 0.36, 0.14, "#ff8a2a", 1.6), flame(0.15, -0.5, 0.42, 0.15, "#ff8a2a", 1.6), flame(-0.01, -0.58, 0.3, 0.11, "#ffe08a", 2.2) }
+        :moved({ 0.5, 0.5, 0 }):bone("fire"),
+}
+return {
+    parts = parts,
+    bones = { body = { { 0.5, 0.5, 0 }, { 0.5, 0.5, 1 } }, fire = { { 0.5, 0, 0.3 }, { 0.5, 0, 0.8 }, "body" } },
+    clips = { burn = { seconds = 0.9, poses = {
+        { 0, fire = {} }, { 0.3, fire = { stretch = 1.25, turn = { 0, 7, 0 } } }, { 0.6, fire = { stretch = 0.86, turn = { 0, -6, 0 } } },
+    } } },
+}

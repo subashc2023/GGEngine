@@ -1,9 +1,0 @@
--- A merchant's stock: a barrel, a crate and a sack.
-local kit = require("../kit")
-local sack = gg.ellipsoid({0, 0, 0.12}, {0.115, 0.1, 0.14}):blend(gg.capsule({0, 0, 0.24}, {0, 0, 0.32}, 0.03, 0.055), 0.05):cut(gg.box({0, 0, -0.5}, {2, 2, 1})):paint("#c8ab74"):mottled(0.14, 12):lined(gg.blocks({0.03, 0.03, 0.03}, 0.006), "#b0935c")
-    + gg.torus({0, 0, 0.255}, 0.036, 0.012):paint("#8a6a3c")
-return {
-    kit.barrel(0.5, 0.42):moved{-0.16, 0.2, 0},
-    kit.crate(0.4, 0.34, 0.34):turned("z", -12):moved{0.18, -0.02, 0},
-    sack:moved{-0.17, -0.24, 0},
-}

@@ -1,0 +1,40 @@
+-- A blast, eight frames: a flash, a ball of fire, then smoke that rises and thins. A cell is 3 m square,
+-- the blast's middle in its middle.
+local flat = gg.flat
+local MID = 105
+
+-- Puffs round the middle, `spread` from it, `size` across, rising by `rise`.
+local function puffs(spread: number, size: number, rise: number, turn: number)
+    local all = nil
+    for n = 0, 6 do
+        local a = n / 7 * math.pi * 2 + turn
+        local r = size * (0.72 + 0.28 * ((n * 3) % 4) / 3)
+        local disc = flat.disc(math.cos(a) * spread, MID + rise + math.sin(a) * spread * 0.8, r)
+        all = if all then all + disc else disc
+    end
+    return all + flat.disc(0, MID + rise, spread * 0.8 + size * 0.3)
+end
+
+local function frame(draw)
+    local art = flat.art()
+    draw(art)
+    return art.parts
+end
+
+local function lit(art, shape, color: string, light: string)
+    art:plain(shape, light):plain(shape:meet(flat.moved(shape, 0, -5)), color)
+end
+
+local frames = {
+    frame(function(art) art:plain(puffs(20, 17, 0, 0), "#ffcc00"):plain(puffs(12, 12, 0, 0), "#fff6c8") end),
+    frame(function(art) art:plain(puffs(34, 26, 0, 0.2), "#e86a17"):plain(puffs(26, 20, 0, 0.2), "#ffcc00"):plain(puffs(12, 14, 0, 0.6), "#fff6c8") end),
+    frame(function(art) lit(art, puffs(44, 32, 3, 0.4), "#d85522", "#f37828") art:plain(puffs(28, 22, 3, 0.4), "#ffab1a"):plain(puffs(9, 14, 3, 1), "#ffe57f") end),
+    frame(function(art) lit(art, puffs(50, 34, 7, 0.55), "#8a5068", "#a8627a") art:plain(puffs(28, 22, 4, 0.9), "#e86a17"):plain(puffs(12, 12, 2, 1.4), "#ffcc00") end),
+    frame(function(art) lit(art, puffs(54, 34, 14, 0.7), "#76506c", "#99667c") art:plain(puffs(18, 17, 8, 1.6), "#c4632c") end),
+    frame(function(art) lit(art, puffs(56, 27, 23, 0.85) - flat.disc(0, MID + 14, 20), "#725470", "#8f6a80") end),
+    frame(function(art) lit(art, puffs(58, 18, 32, 1) - flat.disc(0, MID + 26, 42), "#76607c", "#8c728a") end),
+    frame(function(art) lit(art, puffs(60, 9, 40, 1.15) - flat.disc(0, MID + 36, 52), "#7c6884", "#8f7a92") end),
+}
+local out = {}
+for n, parts in frames do out[n] = { name = `boom{n}`, parts = parts } end
+return gg.several(out)

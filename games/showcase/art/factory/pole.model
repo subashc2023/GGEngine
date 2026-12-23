@@ -1,7 +1,0 @@
--- A power pole from above: a steel cross on a footing, a copper coil at each end.
-local kit = require("../kit")
-local foot = gg.cylinder({0, 0, 0}, {0, 0, 0.08}, 0.36, 0.34, 0.02)
-local arms = gg.box({0, 0, 0.42}, {0.8, 0.1, 0.07}, 0.015):turned("z", 45) + gg.box({0, 0, 0.42}, {0.8, 0.1, 0.07}, 0.015):turned("z", -45)
-local coil = kit.iron(gg.cylinder({0.25, 0.25, 0.4}, {0.25, 0.25, 0.5}, 0.115, 0.1, 0.015), "#d98a52") + gg.torus({0.25, 0.25, 0.51}, 0.066, 0.02):paint("#f3ece2") + gg.sphere({0.25, 0.25, 0.51}, 0.036):paint("#f3ece2")
-local post = gg.cylinder({0, 0, 0}, {0, 0, 0.5}, 0.13, 0.11, 0.02)
-return { gg.box({0, 0, 0.03}, {0.8, 0.8, 0.06}, 0.1):paint("#5d6168"):mottled(0.1, 9):meet(foot:grown(0.05)), kit.iron(arms, "#b4bac5"), coil:mirrored():mirrored("y"), kit.iron(post, "#6b717c"), gg.cylinder({0, 0, 0.5}, {0, 0, 0.53}, 0.06, 0.05, 0.01):paint("#e8b81f") }

@@ -1,9 +1,17 @@
--- A slime that hops.
-local b = gg.blob{ like = "slime", height = 0.55 }
-return {
-    body = b,
-    parts = {
-        b.skin:paint("#5fc06a"):fade(0.35, 0.02, "#2f8a56"):surface{ rough = 0.15 }, b.eyes:paint("#fdf6ee"), b.pupils:paint("#1b2a22"), b.mouth:paint("#1f5a34"),
-        gg.capsule({-0.12, -0.14, 0.44}, {-0.05, -0.2, 0.47}, 0.018):paint("#d8ffdc"):surface{ rough = 0.1 }:bone("top"),
-    },
-}
+-- A slime, 0.7 m: a wet blue drop with a curl on top and a face that means no harm.
+local B = gg.beasts
+local ramp = B.K.ramp
+local c = B.beast(gg.blob{ like = "slime", height = 0.7, wide = 1.05 }, 0.034)
+local drop = gg.box({ 0, 0, 0.27 }, { 0.86, 0.78, 0.54 }, 0.2):blend(gg.box({ 0, 0, 0.2 }, { 0.9, 0.82, 0.3 }, 0.13), 0.06)
+    :blend(gg.tube({ { 0, 0.02, 0.46, 0.13 }, { 0.02, 0.03, 0.6, 0.075 }, { 0.07, 0.04, 0.68, 0.045 }, { 0.13, 0.04, 0.69, 0.028 } }), 0.1):above(0)
+c:on(ramp(drop, "jelly", -0.05, 0.66):surface{ rough = 0.16 }, { "body", "top" }, 0.2)
+c:head(0.62, { 0, 0, -0.02 }, "body")
+local y = -0.655
+c:eyes{ x = 0.26, y = y, z = 0.44, size = 1.55 }
+c:face(gg.box({ 0, y + 0.01, 0.23 }, { 0.24, 0.05, 0.13 }, 0.06, { facets = 3 }):paint("#17406f"), "body")
+c:face(gg.box({ 0, y - 0.005, 0.2 }, { 0.12, 0.05, 0.05 }, 0.02, { facets = 2 }):paint("#ff8f9a"), "body")
+c:face(ramp(gg.ellipsoid({ 0.42, y + 0.02, 0.27 }, { 0.075, 0.03, 0.04 }), "pink"):paint("#7bc6f2"):mirrored(), "body")
+-- Two windows of light on its shoulder.
+c:face(gg.box({ -0.3, -0.42, 0.72 }, { 0.2, 0.06, 0.07 }, 0.03, { facets = 2 }):turned("x", -48, { -0.3, -0.42, 0.72 }):paint("#e9ffff"):surface{ rough = 0.1 }, "top")
+c:face(gg.box({ -0.47, -0.42, 0.68 }, { 0.07, 0.06, 0.06 }, 0.028, { facets = 2 }):turned("x", -48, { -0.47, -0.42, 0.68 }):paint("#e9ffff"):surface{ rough = 0.1 }, "top")
+return c:model()

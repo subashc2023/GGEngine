@@ -1,0 +1,20 @@
+-- A thief, 1.5 m and lean: a deep plum hood, a red scarf, a torn cloak and a dagger in each hand.
+local P = gg.people
+local ramp = P.K.ramp
+
+local p = P.person{ height = 1.5, heads = 2.35, build = 0.9, skin = "tan", brow = "raven", stern = 1.4, cheeks = 0, smile = 0.8, carry = "down", hunch = 8 }
+p:hat("hood", "plum", "slate")
+-- A slanted fringe under the hood's edge.
+local fringe = gg.box({ -0.1, P.face(-0.1, 0.8) - 0.0, 0.82 }, { 0.56, 0.1, 0.13 }, 0.045):turned("y", -13, { -0.1, -0.4, 0.82 })
+p:on_head(ramp(fringe, "raven", 0.7, 0.92))
+
+local bare = #p.parts
+p:trousers("coal"):boots("cocoa", 0.25, "hide"):coat("plum", { hem = 0.34, flare = 1.15, sleeves = "long" }):hands("cocoa")
+p:vest("hide", 0.36):belt("scarlet", "brass", 0.47, 0.1):pouch("belt", 0.45)
+p:cape("slate", { hem = 0.14, torn = true, trim = "scarlet" }):neckerchief("scarlet")
+-- Cloth is meshed coarser, to keep a game's triangles down.
+for i = bare + 1, #p.parts do p.parts[i] = p.parts[i]:step(0.024) end
+-- The hood's peak, drawn out to a point behind.
+p:on_head(ramp(gg.tube({ { 0, 0.26, 0.9, 0.24 }, { 0, 0.48, 0.86, 0.13 }, { 0, 0.68, 0.66, 0.025 } }), "plum", 0.5, 1.15))
+p:hold("r", "dagger"):hold("l", "dagger")
+return p:model()

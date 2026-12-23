@@ -1,0 +1,34 @@
+-- A northern axe fighter, 1.7 m and broad: a horned iron cap, a ginger beard, a fur mantle and cape, a great axe.
+local P = gg.people
+local ramp = P.K.ramp
+
+local p = P.person{
+    height = 1.7, heads = 2.45, build = 1.45, shoulders = 1.4, hands = 1.75, skin = "rosy", brow = "ginger",
+    stern = 1.6, cheeks = 0, mouth = false, carry = "up", bounce = 0.8,
+}
+p:hair("crop", "ginger"):beard("full", "ginger")
+-- A lighter drooping moustache and two braids, so that the beard isn't one blot.
+local droop = gg.tube({ { 0.0, P.face(0, 0.22) - 0.07, 0.23, 0.065 }, { 0.14, P.face(0.14, 0.21) - 0.07, 0.205, 0.06 }, { 0.25, -0.43, 0.08, 0.035 } })
+p:on_head(ramp(droop:mirrored(), "straw", -0.15, 0.32))
+local braid = gg.tube({ { 0.14, -0.46, 0.04, 0.085 }, { 0.16, -0.47, -0.12, 0.065 }, { 0.17, -0.47, -0.27, 0.045 } })
+p:on_head(ramp(braid:mirrored(), "ginger", -0.4, 0.15))
+p:on_head(ramp(gg.cylinder({ 0.162, -0.47, -0.19 }, { 0.158, -0.47, -0.12 }, 0.077, 0.077, 0.01):mirrored(), "brass"))
+
+p:hat("horned")
+
+local bare = #p.parts
+p:trousers("coal"):boots("hide", 0.24, "fur"):coat("navy", { hem = 0.27, flare = 1.12, sleeves = "none", trim = "rust" }):hands()
+p:belt("belt", "brass", 0.47, 0.11)
+p:cape("hide", { hem = 0.13, torn = true, trim = "fur" })
+-- Cloth is meshed coarser, to keep a game's triangles down.
+for i = bare + 1, #p.parts do p.parts[i] = p.parts[i]:step(0.024) end
+
+-- Wristbands of fur.
+local e, w = p:joint("elbow"), p:joint("wrist")
+local at = function(t) return { e[1] + (w[1] - e[1]) * t, e[2] + (w[2] - e[2]) * t, e[3] + (w[3] - e[3]) * t } end
+p:on_body(ramp(gg.cylinder(at(0.45), at(1.0), 0.12, 0.13, 0.03), "hide"):mirrored(), { "fore.l", "fore.r" }, 0.01)
+
+p:mantle("fur")
+
+p:hold("r", "axe")
+return p:model()

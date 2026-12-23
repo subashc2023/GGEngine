@@ -1,0 +1,12 @@
+-- The museum's wallpaper: a tile of pale wall with faint dots, which repeats both ways.
+local flat = gg.flat
+local art = flat.art()
+local tile = flat.rect(-35, 0, 70, 70)
+art:plain(tile, "#d6e6e3")
+local dots = flat.disc(0, 35, 3)
+for _, x in { -35, 35 } do
+    for _, z in { 0, 70 } do
+        dots += flat.disc(x, z, 3)
+    end
+end
+return art:plain(dots:meet(tile), "#c6dad8")

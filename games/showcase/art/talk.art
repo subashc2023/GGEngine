@@ -1,24 +1,26 @@
-// The talk scene's cat, Pip, its market of four stalls, and what stands round its square.
+// The market's three stalls, and what stands round its square: lamps, benches, plants and stores.
 (
     bake: Some((
         models: [
-            "talk/pip.model",
-            "talk/stalls.model",
-            "talk/bench_front.model",
-            "talk/cypress.model",
-            "talk/goods.model",
+            "talk/stall_mira.model",
+            "talk/stall_fruit.model",
+            "talk/stall_bread.model",
             "talk/lamp.model",
-            "talk/bench_right.model",
-            "talk/bench_left.model",
-            "talk/shrub.model",
+            "talk/bench.model",
+            "talk/tub.model",
+            "talk/planter.model",
+            "talk/stores.model",
+            "talk/tree.model",
+            "talk/hedge.model",
+            "talk/pole.model",
         ],
         sheet: "textures/talk_baked",
-        look: "oblique",
-        frame: Tile(1.0),
+        look: "toy",
         directions: Some(1),
+        front: Some(-90.0),
         still: true,
         gutter: 2,
-        columns: 4,
+        columns: 5,
         shadow: false,
     )),
 )

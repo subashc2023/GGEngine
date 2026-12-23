@@ -1,0 +1,8 @@
+-- The inn, 6 m wide: a red roof, two lit windows, a round-topped door and a sign with a mug.
+local M = require("./props")
+local ramp, K = M.ramp, M.K
+return M.flat(
+    require("./house"){ wide = 6, roof = "tile", shutter = "blue", door = 1.1, paint = "blue", windows = { -1.75 }, posts = { -0.35 }, flowers = true },
+    ramp(K.box({ 2.55, -0.32, 2.0 }, { 0.07, 0.6, 0.07 }), "slate"), ramp(gg.slab({ 2.55, -0.42, 1.68 }, K.outline(0, 0, 0.56, 0.5, 0.1, 2), 0.09), "gold"),
+    ramp(K.block({ 2.52, -0.49, 1.66 }, { 0.22, 0.06, 0.26 }, 0.01) + gg.torus({ 2.67, -0.49, 1.66 }, 0.07, 0.022, "y"), "bark"), ramp(K.soft({ 2.52, -0.5, 1.81 }, { 0.26, 0.08, 0.09 }, 0.03), "white")
+)

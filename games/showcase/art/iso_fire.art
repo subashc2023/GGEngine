@@ -1,0 +1,14 @@
+// The island's campfire.
+(
+    bake: Some((
+        models: ["iso/fire.model"],
+        sheet: "textures/iso/fire",
+        look: "iso_toy",
+        clips: ["burn@10"],
+        directions: Some(1),
+        front: Some(-90.0),
+        gutter: 0,
+        columns: 6,
+        shadow: false,
+    )),
+)

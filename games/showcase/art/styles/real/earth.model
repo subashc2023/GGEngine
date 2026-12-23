@@ -1,0 +1,28 @@
+-- A trodden path: packed earth with stones pressed into it. The tile stands for 1.5 m, a pixel 1.5 mm.
+return gg.floor({ height = 0.03, per_pixel = true }, function(ground)
+    -- One noise for the relief and for the color, so that high ground is dry and pale and hollows are dark.
+    -- The large one's colors are close, since what's large shows the repeat.
+    local swells, lumps = { seed = 4, octaves = 3 }, { seed = 5, octaves = 4 }
+    local earth = ground:bumpy(-0.004, 7, swells):bumpy(0.0026, 38, lumps):bumpy(0.0012, 190, { seed = 6, octaves = 2 })
+        :paint("#79644f"):patched("#816c56", 0.45, 7, 1.4, swells):patched("#5f4c3b", 0.36, 38, 1.4, lumps)
+        :mottled(0.22, 34, { seed = 8, octaves = 3 }):mottled(0.4, 330, { seed = 9, octaves = 2, rough = 0.05 })
+        :patched("#a08d74", 0.05, 380, 0.7, { seed = 3, octaves = 1 })
+        :patched("#54463a", 0.07, 330, 0.7, { seed = 7, octaves = 1 }):surface{ rough = 0.92 }
+
+    -- Stones in four sizes, each many times as many as the last. Each lies on the earth and what's larger, a
+    -- third of it sunk.
+    local colors = { "#8a837a", "#958b7e", "#776e62", "#8c7762", "#736c66" }
+    local lain = earth
+    for index, size in { { 0.032, 24 }, { 0.017, 130 }, { 0.0085, 800 }, { 0.0045, 2600 } } do
+        local wide, count = unpack(size)
+        local stone = gg.ellipsoid({ 0, 0, 0.12 }, { 0.5, 0.4, 0.34 }):bumpy(0.09, 3.2, { seed = index, octaves = 3 })
+            :mottled(0.35, 7, { octaves = 4, seed = index }):surface{ rough = 0.62 }
+        lain = lain:blend(stone:scaled(wide):strewn{
+            count = count, apart = wide * 1.2, vary = 0.4, seed = index, onto = lain, colors = colors,
+        }, wide * 0.06)
+    end
+    local straw = earth:paint("#9a8658")
+        :blades{ count = 160, height = 0.02, width = 0.002, lean = 2, tip = "#ab9a6e", seed = 9 }
+    -- Dirt gathers round each stone.
+    return { lain:settled("#4d3c2b", 0.005, { strength = 0.9, rough = 0.95 }), straw }
+end)

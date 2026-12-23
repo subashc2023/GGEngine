@@ -33,10 +33,10 @@
             ),
             Sprite: (
                 color: (1.0, 1.0, 1.0, 1.0),
-                texture: Some("d8c5ed37db09113b"),
+                texture: Some("b7a3327a5d0bd8d0"),
                 rect: [
-                    (0.0, 0.0),
-                    (1.0, 1.0),
+                    (0.4391892, 0.3027027),
+                    (0.4983108, 0.3972973),
                 ],
                 sampler: LinearClamp,
                 lit: false,
@@ -197,9 +197,9 @@
             Name: ("Label: The world, under the canvas"),
             Text: (
                 text: "The world, under the canvas",
-                font: None,
+                font: Some("6f0a51c39be2d702"),
                 size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                color: (0.8632, 0.8228, 0.7084, 1.0),
                 align: [
                     Center,
                     Center,

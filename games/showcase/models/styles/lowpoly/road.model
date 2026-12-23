@@ -1,0 +1,14 @@
+-- A metre of road between two kerbs, with a lamp on each side bent over it.
+local K = gg.toys
+local bed = K.box({ 0, 0, 0.01 }, { 0.8, 1, 0.02 }):paint(K.flat.ink)
+local line = K.box({ 0.3, 0, 0.012 }, { 0.05, 1, 0.024 }):paint(K.flat.steel):mirrored()
+local dash = K.box({ 0, 0.25, 0.012 }, { 0.05, 0.25, 0.024 }):paint(K.flat.stone):mirrored("y")
+local kerb = gg.slab({ 0, 0, 0 }, { { 0.375, 0 }, { 0.375, 0.022 }, { 0.403, 0.05 }, { 0.5, 0.05 }, { 0.5, 0 } }, 1)
+-- The lamp is one flat outline seen from the front: a post that bends once, and a blunt head.
+local foot = K.block({ 0.45, 0, 0.12 }, { 0.1, 0.1, 0.18 }, 0.025)
+local post = gg.slab({ 0, 0, 0 }, {
+    { 0.425, 0.1 }, { 0.425, 0.48 }, { 0.4, 0.505 }, { 0.36, 0.505 }, { 0.36, 0.54 }, { 0.43, 0.545 }, { 0.475, 0.5 }, { 0.475, 0.1 },
+}, 0.05)
+local head = K.block({ 0.31, 0, 0.525 }, { 0.12, 0.1, 0.05 }, 0.02)
+local lamp = gg.apart({ K.ramp(foot, "steel", 0.05, 0.2), K.ramp(post, "steel", 0.1, 0.55), K.ramp(head, "steel") })
+return { step = 0.012, parts = { bed, line, dash, K.ramp(kerb:mirrored(), "stone", 0, 0.05), lamp:mirrored() } }

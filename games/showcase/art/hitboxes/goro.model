@@ -1,0 +1,144 @@
+-- Goro, the broad one: a topknot and a beard, a bare chest under prayer beads, a rope round his middle and
+-- wide vermilion trousers.
+local F = require("./fight")
+local figure = require("./figure")
+
+local b = gg.biped{
+    like = "ogre", height = 1.86, heads = 5, build = 1.55, belly = 0.5, shoulders = 1.42, waist = 1.05, hips = 1.25, arms = 1.2, legs = 0.96,
+    hands = 1.3, feet = 1.25, ears = "round", nose = 1.5, neck = 0.8, hunch = 0,
+}
+local at, m = b.at, b.measures
+local head = m.head
+local function z(share) return m.chin + head * share end
+local sx, sy, sz = m.shoulder[1], m.shoulder[2], m.shoulder[3]
+local ball = function(place, size, bone) return gg.ellipsoid(place, size):bone(bone):mirrored() end
+local between = function(from, to, t) return { from[1] + (to[1] - from[1]) * t, from[2] + (to[2] - from[2]) * t, from[3] + (to[3] - from[3]) * t } end
+
+-- Slabs of muscle over the bare body: chest, shoulders, neck, and both halves of the arm.
+local arm, fore = between(m.shoulder, m.elbow, 0.55), between(m.elbow, m.wrist, 0.3)
+local front = at.chest[2]
+local muscle = gg.join({
+    ball({ sx * 0.47, front + 0.035, at.chest[3] + 0.035 }, { 0.125, 0.07, 0.085 }, "chest"),
+    ball({ sx * 0.5, sy + 0.03, sz + 0.05 }, { 0.11, 0.075, 0.06 }, "chest"),
+}, 0.02)
+local limbs = gg.join({
+    ball({ sx + 0.012, sy, sz + 0.002 }, { 0.098, 0.1, 0.105 }, "upper.l"),
+    ball({ arm[1] + 0.005, arm[2] - 0.022, arm[3] }, { 0.07, 0.072, 0.095 }, "upper.l"),
+    ball(fore, { 0.076, 0.076, 0.1 }, "fore.l"),
+}, 0.02)
+local mid = m.waist_z
+local skin = figure.skin(b, gg.join({ muscle, limbs }, 0.02), 0.035):paint("tan")
+    :spot(gg.ellipsoid({ 0, front - 0.02, at.chest[3] - 0.055 }, { 0.2, 0.12, 0.012 }), "#9a5640", 0.018)
+    :spot(gg.ellipsoid({ 0, front - 0.02, at.chest[3] + 0.03 }, { 0.008, 0.14, 0.07 }), "#9a5640", 0.016)
+    :spot(gg.ellipsoid({ 0, -head * 0.3, m.chin - head * 0.1 }, { head * 0.7, head * 0.42, head * 0.09 }), "#8f4c3c", 0.03)
+    :spot(gg.ellipsoid({ 0, at.belt[2] - 0.36, mid + 0.09 }, { 0.012, 0.3, 0.014 }), "#8f4c3c", 0.01)
+local fists = figure.fists(b, 0.2, "tan", "#8a4a38")
+local face = figure.face(b, { wide = 0.085, tall = 0.045, z = 0.5, brow = 2, stern = 3, hair = "raven", iris = "#2a1a20" })
+
+-- His hair is shaved at the brow and drawn up into a knot. The beard is one jutting wedge.
+local shine = "#6a5f96"
+local cap = b:cover({ "head" }, head * 0.045) - gg.box({ 0, -head * 0.62, z(0.3) }, { head * 1.2, head * 0.96, head * 1.1 }, head * 0.16) - gg.box({ 0, 0, m.chin - head * 0.2 }, { head * 2, head * 2, head * 0.9 })
+cap = cap:paint("raven"):bone("head")
+local knot = gg.capsule({ 0, head * 0.12, z(0.98) }, { 0, head * 0.1, z(1.13) }, head * 0.1, head * 0.075)
+    :blend(gg.ellipsoid({ 0, head * 0.08, z(1.24) }, { head * 0.17, head * 0.2, head * 0.13 }), head * 0.05)
+    :blend(gg.capsule({ 0, head * 0.02, z(1.28) }, { 0, -head * 0.22, z(1.3) }, head * 0.09, head * 0.05), head * 0.05):paint("raven"):bone("head")
+local tie = gg.torus({ 0, head * 0.11, z(1.08) }, head * 0.095, head * 0.04):paint("gold"):bone("head")
+local jaw = function(x, up, off) return { head * x, b.skin:touch({ head * x, -2, z(up) }, { 0, 1, 0 })[2] - head * (off or 0), z(up) } end
+local beard = gg.join({
+    gg.ellipsoid(jaw(0, 0.05, -0.05), { head * 0.3, head * 0.17, head * 0.13 }),
+    gg.capsule(jaw(0, 0.02, 0.0), { 0, -head * 0.62, z(-0.24) }, head * 0.15, head * 0.045),
+    gg.capsule({ head * 0.37, -head * 0.1, z(0.42) }, { head * 0.26, -head * 0.34, z(0.08) }, head * 0.07, head * 0.1):mirrored(),
+}, head * 0.09):paint("raven"):bone("head")
+local whiskers = gg.tube({ { 0, jaw(0, 0.225)[2] - head * 0.03, z(0.235), head * 0.045 }, { head * 0.13, jaw(0.13, 0.2)[2] - head * 0.03, z(0.21), head * 0.05 }, { head * 0.27, jaw(0.25, 0.12)[2] - head * 0.05, z(0.1), head * 0.012 } }):paint("raven"):mirrored():bone("head")
+local lit = function(shape, start) return shape:facing({ 0.3, -0.5, 0.8 }, shine, start or 0.6, 1) end
+
+-- Beads as big as plums, hung from the neck over the chest.
+local beads = {}
+for i = 0, 17 do
+    local turn = 360 * i / 18
+    local x, back = math.sin(math.rad(turn)), math.cos(math.rad(turn))
+    local up = sz + 0.085 - 0.15 * ((1 - back) / 2) ^ 1.6
+    local y = if back > 0.4 then sy + 0.13 * back else b.skin:touch({ x * 0.17, -2, up }, { 0, 1, 0 })[2] - 0.012
+    if back < 0.4 and back > -0.3 then y = math.min(y, sy - 0.03 + back * 0.12) end
+    table.insert(beads, gg.sphere({ x * 0.17, y, up }, if i == 9 then 0.042 else 0.031):paint(if i == 9 then "gold" else "wine"):bone("chest"))
+end
+
+-- A rope thick as his wrist, its knot in front with two tufts, and trousers that hang wide to the shin.
+local belt = m.waist_z - 0.075
+local bare = b:cover({ "trunk" }, 0)
+local girth = function(turn)
+    local x, y = math.sin(math.rad(turn)), -math.cos(math.rad(turn))
+    local hit = bare:touch({ x * 2, y * 2, belt }, { -x, -y, 0 })
+    return { hit[1] + x * 0.022, hit[2] + y * 0.022, belt + (if y < 0 then -0.02 * -y else 0) }
+end
+local twist = {}
+for strand = 0, 1 do
+    local points = {}
+    for i = 0, 40 do
+        local turn = 9 * i
+        local place, way = girth(turn), math.rad(turn * 10 + strand * 180)
+        local x, y = math.sin(math.rad(turn)), -math.cos(math.rad(turn))
+        points[i + 1] = { place[1] + x * 0.024 * math.cos(way), place[2] + y * 0.024 * math.cos(way), place[3] + 0.024 * math.sin(way), 0.034 }
+    end
+    table.insert(twist, gg.tube(points):paint(if strand == 0 then "rope" else "#cdb27c"):bone("hips"))
+end
+local middle = girth(0)
+local bow = gg.ellipsoid({ 0, middle[2] - 0.02, belt - 0.02 }, { 0.075, 0.05, 0.06 }):paint("rope"):bone("hips")
+local tuft = function(x, name)
+    return b:strand("belt", name, { { x * 0.4, middle[2] - 0.03 - at.belt[2], belt - at.belt[3] - 0.03, 0.026 }, { x, middle[2] - 0.05 - at.belt[2], belt - at.belt[3] - 0.18, 0.03 }, { x * 1.2, middle[2] - 0.04 - at.belt[2], belt - at.belt[3] - 0.3, 0.046 } }, 0.3)
+        :paint("rope"):fade(belt - 0.16, belt - 0.32, "vermilion")
+end
+
+local cuff = m.ankle + 0.13
+local trousers = b:cover({ "hips", "thigh", "shin" }, 0.05):above(cuff)
+local wide = gg.capsule({ m.knee[1], m.knee[2], m.knee[3] + 0.16 }, { m.knee[1] + 0.01, m.knee[2] + 0.015, m.knee[3] - 0.13 }, 0.125, 0.14):mirrored():bone({ "thigh.l", "shin.l", "thigh.r", "shin.r" }, 0.1)
+trousers = trousers:blend(wide, 0.05):above(cuff):paint("vermilion"):fade(m.knee[3] + 0.1, cuff, "wine"):lined(gg.bands(0.085, 0.007, "x"), "#8e2430")
+local wraps = b:cover({ "shin" }, 0.018):below(cuff + 0.03):paint("cream"):lined(gg.bands(0.034, 0.007, "z"), "#b08e80")
+local feet = b:cover({ "foot" }, 0.0):paint("tan"):bone({ "foot.l", "foot.r" })
+local straps = b:cover({ "foot" }, 0.012):meet(gg.box({ 0, m.ankle_at[2] - m.foot * 0.2, 0.05 }, { 2, 0.05, 0.4 })):paint("night")
+local sole = b:cover({ "foot" }, 0.014):below(0.026):paint("#6b4a38")
+local bands = b:cover({ "fore" }, 0.012):below(at["wrist.l"][3] + 0.1):paint("cream"):lined(gg.bands(0.036, 0.007, "z"), "#b08e80")
+
+local clips = F.clips(b, {
+    reach = 0.62, strike = 0.68, kick = 0.56, kick_z = 0.5,
+    hips = { 0, 0.01, -0.06 }, tilt = { 4, 0, -22 }, chest = { 8, 0, -12 }, look = { 6, 0, -4 },
+    l = { x = 0.03, y = -0.15, z = 0, yaw = 10 }, r = { x = 0.04, y = 0.14, z = 0, yaw = 40, heel = 6 },
+    lh = { 0.13, -0.31, 0.67 }, le = { 1, 0.1, -0.8 }, rh = { 0.17, -0.16, 0.62 }, re = { 1, 0.3, -0.5 },
+}, function(s, with, mix)
+    -- Both fists together, up over his head and down like a hammer.
+    local lift = with(s, { hips = { 0, 0.02, -0.05 }, tilt = { 6, 0, -16 }, chest = { 10, 0, -10 }, lh = { 0.03, -0.3, 0.6 }, rh = { 0.03, -0.29, 0.58 } })
+    local high = function(far)
+        return with(s, {
+            hips = { 0, 0.03 + 0.01 * far, -0.01 + 0.008 * far }, tilt = { -6 - 3 * far, 0, -12 }, chest = { -14 - 5 * far, 0, -10 }, look = { -4, 0, -4 },
+            l = with(s.l, { z = 0.04 + 0.015 * far, y = -0.13, pitch = -12 }), r = with(s.r, { heel = 12 }),
+            lh = { 0.045, 0.05 + 0.03 * far, 1.04 }, le = { 1, -0.4, 0.2 }, rh = { 0.045, 0.06 + 0.03 * far, 1.03 }, re = { 1, -0.4, 0.2 },
+        })
+    end
+    local slam = function(sunk)
+        return with(s, {
+            hips = { 0, -0.1, -0.13 - 0.02 * sunk }, tilt = { 20 + 2 * sunk, 0, -4 }, chest = { 30 + 4 * sunk, 0, 0 }, look = { 12, 0, 0 },
+            l = with(s.l, { y = -0.24 }), r = with(s.r, { heel = 34 }),
+            lh = { 0.04, -0.53, 0.27 - 0.02 * sunk }, le = { 1, 0, 0 }, rh = { 0.04, -0.52, 0.25 - 0.02 * sunk }, re = { 1, 0, 0 },
+        })
+    end
+    local over = with(high(0), { hips = { 0, -0.05, -0.02 }, tilt = { 6, 0, -8 }, chest = { 8, 0, -6 }, l = with(s.l, { y = -0.22 }), r = with(s.r, { heel = 26 }), lh = { 0.04, -0.44, 0.92 }, rh = { 0.04, -0.43, 0.9 }, le = { 1, 0, -0.3 }, re = { 1, 0, -0.3 } })
+    return { lift, mix(lift, high(0), 0.6), high(0), high(0.4), high(0.7), high(1), over, slam(0), slam(0.7), slam(1), slam(0.9), with(mix(slam(0.3), s, 0.45), { l = with(s.l, { y = -0.19, z = 0.03 }) }), mix(slam(0), s, 0.8), s }
+end, function(s, with, mix, cells)
+    -- Both arms flexed and a laugh that shakes his belly.
+    local poses = {}
+    for i = 0, 7 do
+        local goes = math.cos(2 * math.pi * i / 4)
+        table.insert(poses, with(s, {
+            hips = { 0, 0, -0.03 + 0.006 * goes }, tilt = { 0, 0, -10 }, chest = { -10 + 3 * goes, 0, -8 }, look = { -14 + 3 * goes, 0, 0 },
+            l = { x = 0.07, y = -0.04, z = 0, yaw = 26 }, r = { x = 0.07, y = 0.05, z = 0, yaw = 34 },
+            lh = { 0.27, -0.09, 0.98 + 0.006 * goes }, le = { 1, 0.1, -0.35 }, rh = { 0.27, -0.09, 0.98 + 0.006 * goes }, re = { 1, 0.1, -0.35 },
+        }))
+    end
+    return cells(8, poses, true)
+end)
+
+return {
+    body = b,
+    parts = { skin, fists, face, lit(cap), lit(knot, 0.4), tie, lit(beard), lit(whiskers), gg.apart(beads), gg.apart(twist), bow, tuft(0.05, "tuft1"), tuft(-0.05, "tuft2"), trousers, wraps, feet, straps, sole, bands },
+    clips = clips,
+}

@@ -1,0 +1,35 @@
+-- Two ridges in the haze and a pagoda on the nearer, its windows lit.
+local stage = require("./stage")
+
+local ridge = function(y, points, color, haze, top, low)
+    local outline = { { -6.4, 0 } }
+    for _, p in points do table.insert(outline, p) end
+    table.insert(outline, { 6.4, 0 })
+    return gg.slab({ 0, y, 0 }, outline, 0.1):paint(color):fade(top, low, haze)
+end
+local far = ridge(0.6, { { -6.4, 1.3 }, { -5.1, 1.75 }, { -4.2, 1.4 }, { -3.1, 2.0 }, { -2.5, 1.86 }, { -1.5, 1.3 }, { -0.4, 1.12 }, { 0.8, 1.3 }, { 1.9, 1.12 }, { 3.1, 1.66 }, { 3.9, 2.12 }, { 4.6, 1.74 }, { 5.5, 1.9 }, { 6.4, 1.5 } }, "ridge", "#c08a9c", 1.9, 0.7)
+local near = ridge(0.3, { { -6.4, 1.4 }, { -5.2, 1.5 }, { -4.0, 1.28 }, { -2.6, 1.44 }, { -1.2, 1.2 }, { 0.6, 1.14 }, { 2.2, 1.3 }, { 3.4, 1.2 }, { 4.8, 1.5 }, { 6.4, 1.35 } }, "ridge_near", "#8d6b98", 1.45, 0.9)
+-- Pines along the nearer ridge, in clumps, no more than teeth.
+local height = { { -6.4, 1.4 }, { -5.2, 1.5 }, { -4.0, 1.28 }, { -2.6, 1.44 }, { -1.2, 1.2 }, { 0.6, 1.14 }, { 2.2, 1.3 }, { 3.4, 1.2 }, { 4.8, 1.5 }, { 6.4, 1.35 } }
+local on = function(x)
+    for i = 2, #height do
+        local a, b = height[i - 1], height[i]
+        if x <= b[1] then return a[2] + (b[2] - a[2]) * (x - a[1]) / (b[1] - a[1]) end
+    end
+    return 1.3
+end
+local pines = {}
+for i = 0, 84 do
+    local x = -6.2 + i * 0.147 + 0.05 * math.sin(i * 7.3)
+    local tall = 0.09 + 0.05 * math.sin(i * 5.1) + 0.07 * math.sin(i * 0.42 + 1)
+    if tall > 0.05 then table.insert(pines, gg.slab({ x, 0.28, on(x) }, { { -0.06, -0.12 }, { 0.06, -0.12 }, { 0.0, tall } }, 0.05)) end
+end
+local wood = gg.join(pines):paint("ridge_near"):fade(1.45, 0.9, "#7f6496")
+local tower = {}
+for i = 0, 2 do
+    local z, w = 1.36 + i * 0.25, 0.34 - i * 0.07
+    table.insert(tower, gg.box({ -2.75, 0.1, z + 0.08 }, { w, 0.2, 0.2 }):paint("#574575"):spot(gg.box({ -2.75, 0, z + 0.08 }, { w * 0.5, 0.6, 0.08 }), "#e9a87c", 0.01))
+    table.insert(tower, gg.slab({ -2.75, 0.08, z + 0.18 }, { { -w * 0.98, 0.02 }, { -w * 0.62, 0.05 }, { -w * 0.3, 0.13 }, { w * 0.3, 0.13 }, { w * 0.62, 0.05 }, { w * 0.98, 0.02 }, { w * 0.6, -0.01 }, { -w * 0.6, -0.01 } }, 0.3):paint("#463a6a"))
+end
+table.insert(tower, gg.capsule({ -2.75, 0.1, 2.1 }, { -2.75, 0.1, 2.36 }, 0.018, 0.006):paint("#463a6a"))
+return stage({ far, near, wood, gg.apart(tower) })

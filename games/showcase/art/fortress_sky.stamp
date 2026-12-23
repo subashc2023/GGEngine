@@ -1,0 +1,12 @@
+{
+  "inputs": {
+    "art/fortress/sky.model": "5a9039fd64c46b2b88be77d0a42443eeaff18fa0ec5fcf35af16609049be389f",
+    "art/fortress_sky.art": "0d1ef447ec2b654e74a169e0d12639c31642751bf4bc2ce28c58a7546055b51f",
+    "art/platforms/strip.luau": "c2d4fea42cc9164dfc66e78eecbe9400ea8457876c0ae07292cb8704087cbfe1",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/fortress/sky.png": "62ca2e4495d61ed0f826eab0b80ddc2e868ce35814cf6e2813f76603cd185be1",
+    "textures/fortress/sky.sheet": "a96b458e262979f1330027625595d76c4c88a45dc8b23c5f923b9ae96c0ca1ef"
+  }
+}

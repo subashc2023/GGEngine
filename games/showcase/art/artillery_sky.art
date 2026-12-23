@@ -1,0 +1,12 @@
+// The artillery scene's backdrop, a layer a row, far to near.
+(
+    bake: Some((
+        models: ["artillery/sky.model", "artillery/far.model", "artillery/near.model"],
+        sheet: "textures/artillery/backdrop",
+        look: "flat",
+        frame: Strip(24.0),
+        gutter: 0,
+        columns: 1,
+        shadow: false,
+    )),
+)

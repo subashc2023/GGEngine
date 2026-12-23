@@ -1,0 +1,12 @@
+// The fortress scene's sky, a layer 24 metres wide.
+(
+    bake: Some((
+        models: ["fortress/sky.model"],
+        sheet: "textures/fortress/sky",
+        look: "flat",
+        frame: Strip(24.0),
+        gutter: 0,
+        columns: 1,
+        shadow: false,
+    )),
+)

@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "art/styles/flat/chest.model": "5f2acc561105dbf1a5bb4349656a6bb0b3d20fdb4ed901bf1ab4d5eb86947595",
+    "art/styles/flat/house.model": "6295a5b33738c492444ac78771119215a78f3dce15eff18ac627d7ac020a56ff",
+    "art/styles/flat/oak.model": "2dc665cc85b451fcf08a03bc3553e5d1e269addb8807d03be77872d23c0f96bb",
+    "art/styles/flat/stall.model": "5eb9b034cbb88034f1d298d314f22fec25a4d104952638e90782cfb25f923860",
+    "art/styles/flat/well.model": "479f5adad05624a0be81e0bbe1e77ba59b6172da334891fccd6ea992524d2fa8",
+    "art/styles_flat_square.art": "ffc323d45c4e0226e1302c306c42c771096e3b5ddaf36d14c7dc26bc1eb93131",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/styles/flat_square.png": "0bc831bdbb43ed570d847814fd04464554fa1c4201da3b2c7d1f9d083780dbac",
+    "textures/styles/flat_square.sheet": "7af9417890155d0011de0047670e7609ed72dd41add1c16ae1424600aeb86437"
+  }
+}

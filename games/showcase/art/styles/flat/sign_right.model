@@ -1,0 +1,9 @@
+-- An arrow on a post.
+local flat, parts = gg.flat, gg.flat.parts
+local art = flat.art()
+local arrow = flat.outline({
+    { -32, 60, round = 1 }, { 10, 60 }, { 10, 72, round = 1 }, { 33, 45, round = 5 }, { 10, 17, round = 1 }, { 10, 28 },
+    { -32, 28, round = 1 },
+})
+parts.post(art, -15, 70):shaded(flat.rect(-15, 0, 12, 40), arrow, "post")
+return art:raised(arrow, "wood")

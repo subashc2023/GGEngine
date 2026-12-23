@@ -1,0 +1,16 @@
+{
+  "inputs": {
+    "art/iso/fire.model": "d9f748bc5a8e27c42e3de053ebac290b9480281ca865f6d20304680752d54bc4",
+    "art/iso_fire.art": "f47bba55718ff533bcdcd152b7bdcfe7845b89d38d46042327ed4808dbfa715a",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6",
+    "looks/iso_toy.ron": "ea516f98b8c0a3fc425262497afebcdb8090b7fac2a89a844b15e972328d6cb6"
+  },
+  "outputs": {
+    "textures/iso/fire.glow.png": "8d719f9b2ae4e378d389fbc38b4e44e04dcf5f91230f6d6f25bcea3dd52d0908",
+    "textures/iso/fire.normal.png": "073c8020fb4adba7873246f55b4abe1941c40c773742271505b26315ada84ade",
+    "textures/iso/fire.png": "5344a5bd9dcc9ded38de8e633f8a4acbd4bf8c4da50cc445804d593b2131f801",
+    "textures/iso/fire.sheet": "8f7bd02e8a7faf6cbfe60fe796636119b00691e6b9f8e124253a04717cd9ba04",
+    "textures/iso/fire.surface.png": "a54240ef2f766a8ce0218da668dd8b737244c2683d38b40c9530543a4cb92728"
+  }
+}

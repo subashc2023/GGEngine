@@ -1,0 +1,17 @@
+{
+  "inputs": {
+    "art/fields_cook.art": "53e9398822c496945b526ce50a134f6ed812a65f74ca008617192dbd73794bf1",
+    "gg:biped": "d011a00425848ef693028cdeaf895fa3d0c9e83643c2bd18e342698ba0fe2bf2",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1",
+    "gg:kit": "c26a92db3ddfb14cd5a765edb082a58f4b4514a744459fbc39e0465e836b4400",
+    "gg:people": "c97fb734a5165a8c08ea573192991c8247c88f80c3d68364f30f3432325bbf10",
+    "gg:toys": "770ce059e1b89f88ec6003ab9b193a4c1ee632dfc0d96cbc1fa33d0b5e3b03b6",
+    "models/styles/people/cook.model": "67bb324e1dd17d7250ea0f7ed8df9e828afdef55b8244f615c3c74ad0d49a1f7"
+  },
+  "outputs": {
+    "textures/fields_cook.normal.png": "1076c17c8ce670552a6f896c54372159c537183c881ff4309292f6c18794cebc",
+    "textures/fields_cook.png": "8c845dddd30dc8a82b5d9015e33809cf856be260ec4dfc17b98fa474462c11f1",
+    "textures/fields_cook.sheet": "e8244be73ff4dcfff9cb94adb87682263c2681f9993bfb3b59dd5de221130028",
+    "textures/fields_cook.surface.png": "90ce7521d5ff76e0b3f06982ccc1f2ba19d46d8555d1d673987c552e4e120a04"
+  }
+}

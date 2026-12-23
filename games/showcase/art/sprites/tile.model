@@ -1,0 +1,13 @@
+-- A toy block with a star, a tile of the sprites view's tiled pattern. It repeats both ways.
+local flat = gg.flat
+local art = flat.art()
+art:plain(flat.rect(-35, 0, 70, 70), "#2e3f49")
+local block = flat.rect(-32, 3, 64, 64, 10)
+art:raised(block, "#e5a53c"):sunk(flat.rect(-23, 12, 46, 46, 6), "#f0c35e")
+local points = {}
+for i = 0, 9 do
+    local a = math.rad(90 + i * 36)
+    local far = if i % 2 == 0 then 18 else 8.5
+    table.insert(points, { far * math.cos(a), 34 + far * math.sin(a), round = 1.5 })
+end
+return art:plain(flat.outline(points), "#fff3cf")

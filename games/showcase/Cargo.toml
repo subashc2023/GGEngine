@@ -31,6 +31,8 @@ dev = ["gg-engine/dev"]
 # Reads the game's project manifest, as tools do, and its assets' ID files, as development
 # builds do.
 gg-api.workspace = true
+# Draws its pixel art again, to check that its outlines are whole.
+gg-art.workspace = true
 # Encodes the textures of the Cornell box models its tests write.
 png.workspace = true
 

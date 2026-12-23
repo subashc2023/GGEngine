@@ -1,0 +1,6 @@
+-- The front walls of the village's houses, cut low, each on its own: people in a room stand behind them.
+local R = require("./room")
+local H = require("./homes")
+local list = {}
+for _, name in { "ada", "bram", "cleo", "eli", "shop" } do table.insert(list, { name = name, parts = R.front(H[name]) }) end
+return gg.several(list)

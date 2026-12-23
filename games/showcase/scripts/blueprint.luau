@@ -1,10 +1,11 @@
 -- A blueprint the builder placed (`builder.luau`): a wall, door, floor or building that colonists
 -- build. Its `Stock` holds what was brought to it.
 --
+-- - **Planned.** It's staked out in chalk and string (`site`), under a ghost of a building.
 -- - **Supplied.** It asks for its materials a haul at a time, each from the nearest pile with
 --   items no other haul has asked for, ties to the pile of least ID.
 -- - **A frame.** Once everything is brought, it posts a job, and a colonist builds it over `work`
---   ticks. It shows more solid as the work goes on.
+--   ticks. A scaffold stands round it, and it shows more solid as the work goes on.
 -- - **Built.** The tile, floor or building it plans goes in, as the builder once placed it at
 --   once, and what it replaced comes back as its materials, piled on its tile.
 --
@@ -18,6 +19,8 @@ local Stock = gg.component("Stock")
 local Job = gg.component("Job")
 local Haul = gg.component("Haul")
 local Worker = gg.component("Worker")
+local SheetClip = gg.component("SheetClip")
+local Footprint = gg.component("Footprint")
 
 local Blueprint = gg.declare("Blueprint", {
     -- What it plans: `"tile"` a wall or door, `"floor"` or `"building"`.
@@ -33,12 +36,14 @@ local Blueprint = gg.declare("Blueprint", {
     job = gg.entity,
     -- The progress its look shows, in hundredths: -1 before it's a frame.
     shown = -2,
+    -- What's drawn on its tiles until it's built: the plan staked out, then the scaffold.
+    site = gg.entity,
 })
 
 -- A blueprint's look: a planned tile's or floor's square, a frame's, and a planned building's tint.
-local PLANNED = vector.create(0.45, 0.7, 1, 0.55)
-local FRAME = vector.create(0.95, 0.8, 0.55, 1)
-local PLANNED_BUILDING = vector.create(0.55, 0.8, 1, 0.45)
+local PLANNED = vector.create(0.45, 0.7, 1, 0)
+local FRAME = vector.create(0.72, 0.42, 0.26, 1)
+local PLANNED_BUILDING = vector.create(0.6, 0.82, 1, 0.5)
 local BUILDING = vector.create(1, 1, 1, 1)
 
 -- Ticks a colonist takes to put a load down.
@@ -47,6 +52,24 @@ local PUT_DOWN = 8
 -- The tile `entity` stands on, in its parent's space.
 local function tile_of(entity)
     return gg.tile_at(entity[Transform.translation])
+end
+
+-- Draws the plan or the scaffold that fits `entity`'s tiles: a plan behind its building's ghost, a scaffold before it.
+local function stake(entity, framed)
+    local columns, rows = 1, 1
+    if gg.has(entity, "Footprint") then
+        columns, rows = entity[Footprint.columns], entity[Footprint.rows]
+    end
+    local name = `{if framed then "scaffold" else "plan"}_{columns}x{rows}`
+    local at = entity[Transform.translation]
+    local where = vector.create(at.x, at.y + (if framed then -0.002 else 0.002), 0)
+    if not gg.alive(entity[Blueprint.site]) then
+        local placed = { Transform = { translation = where } }
+        entity[Blueprint.site] = gg.spawn(placed, { prefab = "prefabs/building_site.prefab", parent = gg.find("Ground") })
+    end
+    local site = entity[Blueprint.site]
+    site[Transform.translation] = where
+    site[SheetClip.name] = name
 end
 
 -- Shows `entity` planned, for a `progress` of -1, else as a frame `progress` hundredths built.
@@ -62,6 +85,14 @@ local function show(entity, progress)
         color = vector.create(color.x, color.y, color.z, 0.3 + 0.65 * progress / 100)
     end
     entity[Sprite.color] = color
+    -- A floor has no scaffold: its boards show more solid on the plan.
+    stake(entity, progress >= 0 and entity[Blueprint.layer] ~= "floor")
+end
+
+function Blueprint.removed(_, last)
+    if gg.alive(last[Blueprint.site]) then
+        gg.despawn(last[Blueprint.site])
+    end
 end
 
 -- The hundredths of `job`'s work done, or nil when `work` isn't positive.

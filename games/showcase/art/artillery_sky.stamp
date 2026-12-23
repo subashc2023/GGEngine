@@ -1,0 +1,14 @@
+{
+  "inputs": {
+    "art/artillery/far.model": "53c40bbda5ce32749cd4945e59676d26e00ed975505cc80814b1bf291d797abc",
+    "art/artillery/near.model": "5ab8ca075c5a1cb4a5ba5ba9493ed3f1f647bf5f8dd7b75c4c56b341d188120f",
+    "art/artillery/sky.model": "6174b33334d89b3866831d7e2e4e0f409fd67b04c8cbe55cdc368d08d4bef3c7",
+    "art/artillery_sky.art": "b940a420cc6920a00330159095d25742e4fe7f6c4eaccaf144fdfb5476877ab2",
+    "art/platforms/strip.luau": "c2d4fea42cc9164dfc66e78eecbe9400ea8457876c0ae07292cb8704087cbfe1",
+    "gg:flat": "b4c5ea47f6fe0387df0213cb5be582b3ac159830525c4f33e77e89cb1d6711a1"
+  },
+  "outputs": {
+    "textures/artillery/backdrop.png": "b549949ceff8bfdc5f7e100dc20ebf072681464adaf174d10f02296a3ee50182",
+    "textures/artillery/backdrop.sheet": "ca190a6811027cfe5d6429b4eab02ff7d263299a32f9477e5ae025c63d071b35"
+  }
+}

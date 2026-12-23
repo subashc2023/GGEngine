@@ -1,0 +1,167 @@
+// The cloud over what no scout has seen, under its puffs, and the shadow it throws on the land.
+(
+    pixels_per_metre: 16,
+    size: (16, 16),
+    tile: 1.0,
+    uses: ["gg:tiny"],
+    palette: {'h': "#e4edf9"},
+    accents: "knbwtyecfislorpqxXGgMLaAWvVuUjJh",
+    parts: {
+        "swirl": "
+            h h h h h h h h
+        ",
+        "cloud_fill": "
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+        ",
+        "cloud_top": "
+            h h h h h h h h
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+        ",
+        "cloud_side": "
+            l l l l l l l h
+            l l l l l l l h
+            l l l l l l l h
+            l l l l l l l h
+            l l l l l l l h
+            l l l l l l l h
+            l l l l l l l h
+            l l l l l l l h
+        ",
+        "cloud_under": "
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            h h h h h h h h
+        ",
+        "cloud_top_corner": "
+            h h h h . . . .
+            l l l l h . . .
+            l l l l l h . .
+            l l l l l l h .
+            l l l l l l l h
+            l l l l l l l h
+            l l l l l l l h
+            l l l l l l l h
+        ",
+        "cloud_under_corner": "
+            l l l l l l l h
+            l l l l l l l h
+            l l l l l l l h
+            l l l l l l l h
+            l l l l l l h .
+            l l l l l h . .
+            l l l l h . . .
+            h h h h . . . .
+        ",
+        "cloud_notch": "
+            l l l l l l l h
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+            l l l l l l l l
+        ",
+        "shadow_fill": "
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+        ",
+        "shadow_top": "
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+        ",
+        "shadow_side": "
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+        ",
+        "shadow_under": "
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+        ",
+        "shadow_top_corner": "
+            k k k . . . . .
+            k k k k . . . .
+            k k k k k . . .
+            k k k k k k . .
+            k k k k k k k .
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+        ",
+        "shadow_under_corner": "
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k .
+            k k k k k k . .
+            k k k k k . . .
+            k k k k . . . .
+            k k k . . . . .
+        ",
+        "shadow_notch": "
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+            k k k k k k k k
+        ",
+    },
+    frames: {
+        "swirl": [(part: "swirl", at: (3, 6))],
+    },
+    grounds: {
+        "cloud": (
+            fill: "cloud_fill", top: "cloud_top", side: "cloud_side", under: "cloud_under",
+            top_corner: "cloud_top_corner", under_corner: "cloud_under_corner", notch: "cloud_notch",
+        ),
+        "shadow": (
+            fill: "shadow_fill", top: "shadow_top", side: "shadow_side", under: "shadow_under",
+            top_corner: "shadow_top_corner", under_corner: "shadow_under_corner", notch: "shadow_notch",
+        ),
+    },
+)

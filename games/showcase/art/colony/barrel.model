@@ -1,2 +1,1 @@
--- An oak barrel.
-return require("../kit").barrel(0.72, 0.6)
+return require("./wares").barrel(0, 0)

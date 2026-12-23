@@ -1,14 +1,39 @@
--- A mesa: cliffs in tiers over a slope of fallen rock. As wide as it is long, about 1 m, for a game to
--- place at any size.
+-- A butte: a cliff of one thick bed on a slope of shale and fallen rock, capped by thin beds. About 1.2 m
+-- across, for a game to place at any size.
 local strata = require("./strata")
-local slope = gg.cylinder({0, 0, -0.05}, {0, 0, 0.26}, 0.52, 0.33, 0.03):scaled({1, 0.86, 1})
-local low = gg.cylinder({0.01, 0, 0.1}, {0.01, 0, 0.5}, 0.33, 0.3, 0.03):scaled({1, 0.84, 1})
-local high = gg.cylinder({-0.04, 0.01, 0.4}, {-0.04, 0.01, 0.74}, 0.24, 0.225, 0.02):scaled({1, 0.9, 1})
-local shoulder = gg.cylinder({0.2, -0.06, 0.2}, {0.2, -0.06, 0.6}, 0.13, 0.11, 0.02)
-local rocks = {}
-math.randomseed(3)
-for at = 1, 16 do
-    local turn, size = at * 0.393 + math.random() * 0.2, 0.018 + math.random() * 0.03
-    table.insert(rocks, gg.ellipsoid({math.cos(turn) * (0.42 + math.random() * 0.08), math.sin(turn) * (0.36 + math.random() * 0.06), size * 0.5}, {size, size * 0.9, size * 0.8}))
+local colors, roll = strata.colors, strata.chance(5)
+
+local function wall(low, high, wide, deep, seed)
+    return gg.slab({ 0, 0, (low + high) / 2 }, strata.outline(wide, deep, 15, 0.2, seed), high - low, { axis = "z" })
 end
-return { parts = { strata(slope:blend(low, 0.06):blend(high, 0.03):blend(shoulder, 0.03), 5), strata(gg.join(rocks), 8) }, step = 0.009 }
+local face = wall(0.26, 0.63, 0.29, 0.225, 3)
+local cap = wall(0.62, 0.7, 0.275, 0.21, 3)
+local spire = gg.slab({ 0.4, -0.08, 0.32 }, strata.outline(0.05, 0.043, 8, 0.2, 8), 0.44, { axis = "z" })
+
+-- The slope: gullies run down it, and hard beds break out of it.
+local skirt = gg.lathe({ 0, 0, 0 }, { { 0, 0.4 }, { 0.28, 0.39 }, { 0.35, 0.27 }, { 0.45, 0.13 }, { 0.57, 0.02 }, { 0.63, -0.05 }, { 0, -0.05 } }, { smooth = true })
+    :scaled({ 1, 0.84, 1 }, { 0, 0, 0 })
+local slope = skirt:bumpy(0.04, 6, { seed = 4, drawn = 3, axis = "z", octaves = 3 }):paint(colors.shale):patched(colors.clay, 0.45, 9, 0.6, { seed = 5, octaves = 2 })
+    :patched("#a8724f", 0.36, 14, 0.7, { seed = 7, octaves = 3 }):mottled(0.25, 45, { seed = 2, octaves = 2 })
+    :fade(0.14, 0.01, colors.sand):surface{ rough = 0.95 }
+local rocks = {}
+for at = 1, 70 do
+    local turn, out = roll(0, 2 * math.pi), roll(0.32, 0.6)
+    local size = 0.014 + 0.05 * roll(0, 1) ^ 3
+    local x, y = math.cos(turn) * out, math.sin(turn) * out * 0.84
+    local z = strata.over(skirt, x, y)
+    if z < 0.36 then
+        table.insert(rocks, strata.block(at % 7):turned("x", roll(-40, 40)):turned("z", roll(0, 360)):scaled(size):moved{ x, y, z + size * 0.2 })
+    end
+end
+local fallen = gg.join(rocks):paint(colors.cliff):varied(gg.cells(0.05, 0.0001, 4), 0.35):mottled(0.25, 50, { octaves = 2 })
+    :facing({ 0, 0, 1 }, colors.sand, 0.6, 1):surface{ rough = 0.9 }
+
+return {
+    parts = {
+        strata.cliff(face + spire, 5, 0.12, 60):step(0.0075), wall(0.3, 0.66, 0.2, 0.15, 3):paint(colors.cap),
+        strata.beds(cap, 0.625, 0.71, 0.014, 0.6, 7):step(0.0075),
+        slope + strata.beds(skirt:grown(-0.006), 0.04, 0.37, 0.022, 0.45, 12) + fallen,
+    },
+    step = 0.009,
+}

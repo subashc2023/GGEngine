@@ -1,0 +1,11 @@
+// The sand scene's alchemist's cave: the wall behind the cells, the lamp, the still, the crates and
+// the brush's board.
+(
+    draw: [
+        (file: "sand/cave.px", sheet: "textures/sand_cave"),
+        (file: "sand/lantern.px", sheet: "textures/sand_lantern"),
+        (file: "sand/still.px", sheet: "textures/sand_still"),
+        (file: "sand/crate.px", sheet: "textures/sand_crate"),
+        (file: "sand/sign.px", sheet: "textures/sand_sign"),
+    ],
+)

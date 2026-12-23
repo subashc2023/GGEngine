@@ -13,13 +13,11 @@ local Rally = gg.declare("Rally", {
     spawned = false,
 })
 
--- The units' colors, taken in turn.
-local COLORS = {
-    vector.create(0.95, 0.45, 0.35, 1),
-    vector.create(0.35, 0.75, 0.95, 1),
-    vector.create(0.85, 0.4, 0.9, 1),
-    vector.create(0.4, 0.9, 0.75, 1),
-    vector.create(0.95, 0.85, 0.4, 1),
+-- The units' looks, taken in turn: more brown rats than grey.
+local RATS = {
+    "prefabs/rat_brown.prefab",
+    "prefabs/rat_grey.prefab",
+    "prefabs/rat_brown.prefab",
 }
 
 function Rally.tick(entity)
@@ -38,11 +36,7 @@ function Rally.tick(entity)
             local x = from.x + (i % columns) * spacing
             local y = from.y - math.floor(i / columns) * spacing
             gg.spawn({
-                Transform = {
-                    translation = vector.create(x, y, from.z),
-                    scale = vector.create(0.4, 0.4, 1),
-                },
-                Circle = { color = COLORS[i % #COLORS + 1], thickness = 1, fade = 0.1 },
+                Transform = { translation = vector.create(x, y, from.z) },
                 NavAgent = {
                     destination = goal,
                     speed = 4 + (i % 7) * 0.2,
@@ -50,7 +44,7 @@ function Rally.tick(entity)
                     stopping_distance = 0.3,
                     flow = true,
                 },
-            })
+            }, { prefab = RATS[i % #RATS + 1] })
         end
         return
     end

@@ -4,13 +4,13 @@
             Name: ("Stone"),
             Sprite: (
                 color: (1.0, 1.0, 1.0, 1.0),
-                texture: Some("cdffbf9c4a6ea671"),
+                texture: Some("c8978709377f7127"),
                 rect: [
-                    (0.5625, 0.0),
-                    (0.625, 0.125),
+                    (0.013157895, 0.021978023),
+                    (0.4868421, 0.978022),
                 ],
-                sampler: NearestClamp,
-                lit: false,
+                sampler: LinearClamp,
+                lit: true,
                 normal_map: None,
                 surface_map: None,
                 cutoff: None,

@@ -1,0 +1,88 @@
+-- The toys of the physics scene, a cell each, each round its own middle: they turn as they roll and
+-- swing, so none has a band along its top. 70 pixels are a metre.
+local flat = gg.flat
+
+local function piece(name: string, draw)
+    local art = flat.art()
+    draw(art)
+    return { name = name, parts = art.parts }
+end
+
+local ball = flat.disc(0, 0, 21)
+
+-- The least bouncy: a green ball with a cream seam.
+local seam = piece("ball_03", function(art)
+    art:plain(ball, "green"):plain(ball:meet(flat.rect(-25, -5, 50, 10)), "cream")
+    art:plain(flat.disc(0, 14, 3.5) + flat.disc(0, -14, 3.5), "green_shade")
+end)
+
+-- A blue ball with a star.
+local star = {}
+for i = 0, 9 do
+    local angle = math.rad(90 + i * 36)
+    local r = if i % 2 == 0 then 13 else 6
+    table.insert(star, { r * math.cos(angle), r * math.sin(angle) })
+end
+local starred = piece("ball_06", function(art)
+    art:plain(ball, "blue"):plain(flat.outline(star), "cream")
+end)
+
+-- The bounciest: a beach ball in six wedges.
+local beach = piece("ball_085", function(art)
+    art:plain(ball, "cream")
+    for i, color in { "red_deep", "gold", "blue" } do
+        local a = math.rad((i - 1) * 120)
+        local b = a + math.rad(60)
+        local wedge = flat.outline({
+            { 0, 0 }, { 40 * math.cos(a), 40 * math.sin(a) }, { 40 * math.cos(b), 40 * math.sin(b) },
+        })
+        art:plain(ball:meet(wedge), if color == "red_deep" then "#e0503a" else color)
+    end
+    art:plain(flat.disc(0, 0, 5), "cream")
+end)
+
+-- The chain's wrecking ball, its eye at the top where the last link holds it.
+local wrecker = piece("wrecker", function(art)
+    art:plain(ball, "#6b7a84")
+    art:plain(flat.disc(-7, 7, 6), "#7b8b95")
+    art:plain(flat.disc(8, -6, 3) + flat.disc(3, -12, 2) + flat.disc(12, 2, 2), "#5c6a73")
+    art:plain(flat.disc(0, 15, 5), "#4d5a62"):plain(flat.disc(0, 15, 2), "metal")
+end)
+
+-- A link of the chain, 0.12 by 0.5 m.
+local link = piece("link", function(art)
+    local body = flat.rect(-4, -17.5, 8, 35, 4)
+    art:plain(body, "metal"):plain(flat.rect(-1.5, -10, 3, 20, 1.5), "iron")
+    art:plain(flat.disc(0, -13.5, 1.8) + flat.disc(0, 13.5, 1.8), "iron")
+end)
+
+-- A brass bolt, the pin and the paddle's axle.
+local bolt = piece("bolt", function(art)
+    art:plain(flat.disc(0, 0, 9), "gold_shade"):plain(flat.disc(0, 0, 6.5), "gold")
+    art:plain(flat.rect(-4.5, -1.5, 9, 3, 1.5), "gold_shade")
+end)
+
+-- A gear that turns behind the paddle.
+local gear = piece("gear", function(art)
+    local teeth = flat.disc(0, 0, 33)
+    for i = 0, 9 do
+        local a = math.rad(i * 36)
+        teeth += flat.bar(28 * math.cos(a), 28 * math.sin(a), 41 * math.cos(a), 41 * math.sin(a), 12)
+    end
+    art:plain(teeth, "#8fa1a8"):plain(flat.disc(0, 0, 22), "#7c9199")
+    for i = 0, 4 do
+        local a = math.rad(i * 72 + 18)
+        art:plain(flat.disc(13.5 * math.cos(a), 13.5 * math.sin(a), 5), "#465f6d")
+    end
+end)
+
+-- The kinematic paddle, 2.6 by 0.25 m, alike either way up.
+local paddle = piece("paddle", function(art)
+    local plank = flat.rect(-91, -8.75, 182, 17.5, 6)
+    art:plain(plank, "red")
+    for _, x in { -72, -48, 48, 72 } do
+        art:plain(plank:meet(flat.bar(x - 5, -10, x + 5, 10, 8)), "cream")
+    end
+end)
+
+return gg.several({ seam, starred, beach, wrecker, link, bolt, gear, paddle })

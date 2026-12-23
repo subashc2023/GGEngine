@@ -1,10 +1,19 @@
--- Lava at one of its two frames: a dark crust that breaks over the glow, its cracks drifting.
+-- Lava at `frame` of its `FRAMES`: bright under its skin, deep red below, with crusts that ride up through it. Each goes a
+-- metre in the whole, so the last frame meets the first.
+local kit = require("./kit")
+local FRAMES = 6
 return function(frame: number)
-    return gg.ledge({ rounded = 0.12, edge = 0.03, waves = 2, soft = 0.1, seed = 11 }, function(ground)
-        local cracks = gg.cells(0.34, 0.1, 20 + frame)
-        local melt = ground:paint("#f0641a"):mottled(0.3, 4, { seed = frame }):patched("#ffc23a", 0.4, 5, 0.4, { seed = frame })
-        local crust = ground:moved{0, -0.03, 0}:meet(gg.inside(0.03)):carved(cracks, 0.12):blend(ground:moved{0, 0.05, 0}, 0.02):paint("#8c2a12"):mottled(0.3, 7):lined(cracks, "#ff9a2a"):bumpy(0.01, 12)
-        local top = ground:grown(0.02):meet(gg.top(0.08, 0.6)):paint("#ffd860")
-        return { melt, crust, top }
+    local part = (frame - 1) / FRAMES
+    local round = part * 2 * math.pi
+    return gg.ledge({ rounded = 0.16, edge = 0.03, waves = 2, soft = 0.05, seed = 11 }, function(ground)
+        local melt = ground:paint("#ffb52e"):spot(gg.inside(0.14), "#ff7a22", 0.12):spot(gg.inside(0.5), "#ef5320", 0.4)
+        -- One great soft bubble and one small.
+        local function bubble(x, from, size, color)
+            local z = (from + part) % 1 - 0.5
+            return gg.ellipsoid({ 0, 0, 0 }, { size, 0.03, size * 0.7 }):paint(color):strewn{ at = { { x + 0.04 * math.sin(round), z } }, on = "face", turned = false, inset = size }
+        end
+        melt = melt + bubble(-0.2, 0.15, 0.17, "#ff8f2c") + bubble(0.27, 0.68, 0.09, "#ffa53a")
+        local skin = ground:grown(0.02 + 0.008 * math.sin(round)):meet(gg.top(0.09, 0)):paint("#fff0a0")
+        return { melt, skin }
     end)
 end

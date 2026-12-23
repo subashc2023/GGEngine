@@ -1,0 +1,14 @@
+-- A castle's wall: a darker cap of cut stone over grey stone with loose bricks, the 16 pieces that join.
+local flat = gg.flat
+local bricks = flat.rect(-31, 32, 22, 11, 2) + flat.rect(9, 24, 14, 9, 2) + flat.rect(-13, 9, 18, 10, 2) + flat.rect(17, 3, 17, 11, 2)
+-- The cap's blocks, a long one and a short one a tile, parted by seams.
+local seams = flat.rect(-21, 49, 4, 22) + flat.rect(13, 49, 4, 22)
+return flat.ground(function(art, ground)
+    local line = flat.under(function()
+        return 49
+    end, 35)
+    art:plain(ground, "stone")
+    art:raised(ground:meet(art:tiled(bricks)), "#a5b6b7")
+    art:trimmed(ground, "#869595", line, "stone_shade", 4)
+    art:plain(ground:meet(art:tiled(seams)):meet(flat.moved(ground, 0, -2)) - flat.moved(ground, 0, -19), "#6f7e7e")
+end)

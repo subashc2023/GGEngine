@@ -1,5 +1,7 @@
 // talk.ron's UI: what the hero carries, whom it can talk to, and the conversation. The `Talker`
 // script sets all of it, and reads which choice was pressed.
+use "ui/words.ui"
+
 data {
     gold: 30
     potions: 0
@@ -19,32 +21,45 @@ data {
 }
 wasd: true
 
-// A strip along the view's foot, tall enough for four choices, so it never grows as they come.
+// A card at the view's foot in the evening's own dark, tall enough for four choices, so it never
+// grows as they come.
 style speech {
-    anchor: start end
+    anchor: center end
     width: fill; min_height: 9.4em
-    padding: $margin.x $space.l
+    margin: $margin.x $space.l
+    padding: $space.xl $space.l
     gap: $space.xl
-    fill: $color.black
+    fill: #2a2140
+    radius: 28
+    border: 3 #5b4a86
     enter { opacity: 0; offset: 0 48; motion: $motion.enter }
     leave { opacity: 0; motion: $motion.page }
 }
 
+// Who speaks, on a tag of their own.
+style speaker {
+    padding: 0.75em 0.22em
+    fill: #5561d6
+    radius: 0.8em
+    text.font: "fonts/names.font"
+    text.color: #fffae4
+}
+
 row { anchor: end start; margin: $margin.x $margin.y; gap: $space.xl
-    if sword { text "Sword" { style: hud.label } }
-    if potions > 0 { Stat { label: "Potions"; value: {potions} } }
-    Stat { label: "Gold"; value: {gold} }
+    if sword { text "Sword" { style: note } }
+    if potions > 0 { Count { label: "Potions"; value: {potions} } }
+    Count { label: "Gold"; value: {gold} }
 }
 
 if speaker != "" {
     row { style: speech
         column { width: fill 2; height: fill; gap: $space.s
-            text "{speaker}" { style: hud.label; text.color: $color.text.dim }
+            text "{speaker}" { style: speaker }
             text "{line}" {
-                width: fill; text.size: $type.item; text.line: 1.4; wrap: true; reveal: {shown} }
+                width: fill; text.font: "fonts/captions.font"; text.size: $type.item; text.line: 1.4; wrap: true; reveal: {shown} }
             if choosing {
                 spacer
-                row choice_prompts { style: fade; gap: $space.l
+                row choice_prompts { style: fade; gap: $space.l; align: start center
                     Prompt prompt_move { control: move; label: "Navigate" }
                     Prompt prompt_confirm { control: confirm; label: "Select" }
                 }
@@ -55,7 +70,7 @@ if speaker != "" {
                 column { width: fill; focus: group trap         // takes the focus as it shows
                     Menu {
                         for choice in choices {
-                            button choice "{choice.label}" { style: list.item }
+                            button choice "{choice.label}" { style: list.item; text.font: "fonts/captions.font" }
                         }
                     }
                 }
@@ -64,7 +79,7 @@ if speaker != "" {
         }
     }
 } else {
-    row { style: fade; anchor: center end; margin: $space.l $margin.y; gap: $space.xl
+    row { style: fade; anchor: center end; margin: $space.l $margin.y; gap: $space.xl; align: start center
         Prompt { action: "Walk"; label: "Walk" }
         if near != "" { Prompt { action: "Talk"; label: "Talk to {near}" } }
     }

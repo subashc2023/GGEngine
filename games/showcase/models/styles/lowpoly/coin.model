@@ -1,0 +1,8 @@
+-- A coin to take, 0.42 m across: twelve sides, a sunk middle, and a bar raised in it.
+local K = gg.toys
+local at = { 0, 0, 0.2085 }
+local rim = K.disc(12, at, 0.2145, 0.1667, "y", 15) - K.disc(12, at, 0.125, 0.2, "y", 15):moved({ 0, -0.142, 0 })
+    - K.disc(12, at, 0.125, 0.2, "y", 15):moved({ 0, 0.142, 0 })
+local bar = K.box(at, { 0.056, 0.142, 0.13 })
+-- Bigger than life for its worth: the darkest gold lies in the sunk middle, so that it reads from afar.
+return { step = 0.02, parts = { gg.apart({ K.ramp(rim, "gold", 0, 0.5), K.ramp(bar, "gold", 0.14, 0.4) }) } }

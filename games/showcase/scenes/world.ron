@@ -9,17 +9,17 @@
         ),
         "5ce2f00000000002": (
             Environment: (
-                exposure: 14.2,
+                exposure: 12.95,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
                 sky: Atmosphere((
                     rayleigh: (5.802, 13.558, 33.1),
-                    mie: 4.5,
+                    mie: 3.6,
                     mie_absorption: 0.444,
                     mie_anisotropy: 0.78,
                     ozone: (0.65, 1.881, 0.085),
-                    ground_albedo: (0.55, 0.36, 0.2),
+                    ground_albedo: (0.42, 0.3, 0.2),
                     altitude: 0.0,
                     sun_size: 0.012,
                 )),
@@ -27,10 +27,10 @@
                 sky_rotation: 0.0,
                 bloom: 0.05,
                 color_grading: (
-                    temperature: 0.04,
+                    temperature: 0.0,
                     tint: 0.0,
-                    contrast: 1.06,
-                    saturation: 1.1,
+                    contrast: 1.08,
+                    saturation: 1.0,
                     slope: (1.0, 1.0, 1.0),
                     offset: (0.0, 0.0, 0.0),
                     power: (1.0, 1.0, 1.0),
@@ -41,14 +41,14 @@
                 )),
                 bounce_light: None,
                 fog: Some((
-                    density: 0.0014,
-                    falloff: 0.025,
-                    height: 40.0,
-                    start: 180.0,
+                    density: 0.00016,
+                    falloff: 0.02,
+                    height: 0.0,
+                    start: 60.0,
                     opacity: 1.0,
-                    color: (1.0, 0.96, 0.9),
+                    color: (0.8, 0.92, 1.0),
                     luminance: 30000.0,
-                    sun: 0.85,
+                    sun: 0.6,
                     anisotropy: 0.65,
                     volume: 0.0,
                 )),
@@ -66,18 +66,18 @@
         "5ce2f00000000003": (
             Light: (
                 kind: Directional,
-                color: (1.0, 0.91, 0.76),
-                intensity: 155000.0,
+                color: (1.0, 0.86, 0.68),
+                intensity: 110000.0,
                 range: None,
                 inner_cone: 0.0,
                 outer_cone: 0.7853982,
                 shadows: true,
-                shadow_distance: 1000.0,
+                shadow_distance: 700.0,
             ),
             Name: ("Sun"),
             Transform: (
                 translation: (0.0, 12.0, 0.0),
-                rotation: (-0.1798948, -0.1491206, -0.0276009, 0.9719255),
+                rotation: (-0.024434332, -0.97553575, -0.15057114, 0.15830766),
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
@@ -100,11 +100,11 @@
                     field: "translation.x",
                     from: Number(512.0),
                     to: Number(998912.0),
-                    duration: 32.0,
+                    duration: 25.0,
                     curve: Linear,
                     ease: InOut,
                     playback: Once,
-                    delay: 0.0,
+                    delay: 7.0,
                     time: 0.0,
                 ),
             ]),
@@ -120,10 +120,60 @@
             Name: ("Camera"),
             Parent: ("5ce2f00000000004"),
             Transform: (
-                translation: (0.0, 0.0, 0.0),
-                rotation: (-0.06162842, -0.70441604, -0.06162842, 0.70441604),
+                translation: (0.0, -37.351, 0.0),
+                rotation: (0.009255742, -0.7070462, 0.009255742, 0.7070462),
                 scale: (1.0, 1.0, 1.0),
             ),
+            Tweens: ([
+                (
+                    component: "Transform",
+                    field: "translation.x",
+                    from: Number(0.0),
+                    to: Number(24.0),
+                    duration: 7.0,
+                    curve: Sine,
+                    ease: InOut,
+                    playback: Once,
+                    delay: 0.0,
+                    time: 0.0,
+                ),
+                (
+                    component: "Transform",
+                    field: "translation.y",
+                    from: Number(-37.351),
+                    to: Number(-36.851),
+                    duration: 5.0,
+                    curve: Sine,
+                    ease: InOut,
+                    playback: Once,
+                    delay: 0.0,
+                    time: 0.0,
+                ),
+                (
+                    component: "Transform",
+                    field: "translation.y",
+                    from: Number(-36.851),
+                    to: Number(0.0),
+                    duration: 1.8,
+                    curve: Quad,
+                    ease: In,
+                    playback: Once,
+                    delay: 5.2,
+                    time: 0.0,
+                ),
+                (
+                    component: "Transform",
+                    field: "translation.y",
+                    from: Number(0.0),
+                    to: Number(-36.151),
+                    duration: 4.0,
+                    curve: Sine,
+                    ease: InOut,
+                    playback: Once,
+                    delay: 32.0,
+                    time: 0.0,
+                ),
+            ]),
         ),
         "5ce2f00000000006": (
             Name: ("West"),
@@ -144,11 +194,11 @@
                     field: "translation.x",
                     from: Number(999936.0),
                     to: Number(1536.0),
-                    duration: 32.0,
+                    duration: 25.0,
                     curve: Linear,
                     ease: InOut,
                     playback: Once,
-                    delay: 0.0,
+                    delay: 7.0,
                     time: 0.0,
                 ),
             ]),
@@ -157,26 +207,26 @@
             ModelRoot: ("a4c4000000000001"),
             Name: ("Gate: Ground"),
             Transform: (
-                translation: (1024.0, -0.05, 512.0),
+                translation: (1536.0, -9.0, 512.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (2048.0, 1.0, 2048.0),
+                scale: (1024.0, 1.0, 1024.0),
             ),
         ),
         "5ce2f00000000008": (
             ModelRoot: ("a4c4000000000002"),
             Name: ("Gate: Mesa"),
             Transform: (
-                translation: (1060.0, 0.5, 610.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (68.0, 68.0, 68.0),
+                translation: (985.0, 0.884, 655.0),
+                rotation: (0.0, 0.17364818, 0.0, 0.9848077),
+                scale: (115.0, 115.0, 115.0),
             ),
         ),
         "5ce2f00000000009": (
             ModelRoot: ("a4c4000000000003"),
             Name: ("Gate: Arch"),
             Transform: (
-                translation: (735.0, 0.5, 465.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
+                translation: (646.0, 1.486, 473.0),
+                rotation: (0.0, 0.104528464, 0.0, 0.9945219),
                 scale: (52.0, 52.0, 52.0),
             ),
         ),
@@ -184,18 +234,1558 @@
             ModelRoot: ("a4c4000000000004"),
             Name: ("Gate: Tower"),
             Transform: (
-                translation: (810.0, 0.5, 595.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (44.0, 44.0, 44.0),
+                translation: (1005.0, 1.636, 352.0),
+                rotation: (0.0, 0.13052619, 0.0, 0.9914449),
+                scale: (52.0, 52.0, 52.0),
             ),
         ),
         "5ce2f0000000000b": (
             ModelRoot: ("a4c4000000000005"),
             Name: ("Gate: Monolith"),
             Transform: (
-                translation: (920.0, 0.5, 370.0),
+                translation: (835.0, 2.575, 700.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (62.0, 62.0, 62.0),
+            ),
+        ),
+        "5ce2f00000000010": (
+            ModelRoot: ("06a4d1d4720a430f"),
+            Name: ("Gate: Way"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "5ce2f00000000011": (
+            ModelRoot: ("76331191b235494f"),
+            Name: ("Far: Range"),
+            Parent: ("5ce2f00000000004"),
+            Transform: (
+                translation: (0.0, -42.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1000.0, 1000.0, 1000.0),
+            ),
+        ),
+        "5ce2f00000000012": (
+            ModelRoot: ("a4c4000000000002"),
+            Name: ("Butte: Beyond the arch"),
+            Transform: (
+                translation: (1290.0, 2.085, 330.0),
+                rotation: (0.0, 0.9396926, 0.0, 0.34202015),
+                scale: (150.0, 150.0, 150.0),
+            ),
+        ),
+        "5ce2f00000000013": (
+            ModelRoot: ("a4c4000000000002"),
+            Name: ("Butte: South"),
+            Transform: (
+                translation: (1420.0, 1.04, 1010.0),
+                rotation: (0.0, 0.6087614, 0.0, 0.7933533),
+                scale: (170.0, 170.0, 170.0),
+            ),
+        ),
+        "5ce2f00000000014": (
+            ModelRoot: ("a4c4000000000002"),
+            Name: ("Butte: Far north"),
+            Transform: (
+                translation: (1750.0, 1.208, 60.0),
+                rotation: (0.0, 0.95371693, 0.0, -0.3007058),
+                scale: (190.0, 190.0, 190.0),
+            ),
+        ),
+        "5ce2f00000000015": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: Split block"),
+            Transform: (
+                translation: (539.0, 0.563, 503.486),
+                rotation: (0.0, 0.976296, 0.0, -0.21643962),
+                scale: (4.4, 4.4, 4.4),
+            ),
+        ),
+        "5ce2f00000000016": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: Its half"),
+            Transform: (
+                translation: (541.5, 0.557, 508.041),
+                rotation: (-0.018151177, 0.97941285, -0.10294044, -0.17269692),
+                scale: (1.7, 1.7, 1.7),
+            ),
+        ),
+        "5ce2f00000000017": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: Leaning"),
+            Transform: (
+                translation: (546.0, 0.583, 498.594),
+                rotation: (0.0, 0.81915206, 0.0, 0.57357645),
+                scale: (3.4, 3.4, 3.4),
+            ),
+        ),
+        "5ce2f00000000018": (
+            ModelRoot: ("12bc7a9bf3c74e4a"),
+            Name: ("Scree: Under the block"),
+            Transform: (
+                translation: (538.0, 0.557, 507.642),
+                rotation: (0.0, 0.17364818, 0.0, 0.9848077),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "5ce2f00000000019": (
+            ModelRoot: ("12bc7a9bf3c74e4a"),
+            Name: ("Scree: Beside it"),
+            Transform: (
+                translation: (543.0, 0.564, 502.253),
+                rotation: (0.0, 0.9848077, 0.0, 0.17364818),
+                scale: (1.3, 1.3, 1.3),
+            ),
+        ),
+        "5ce2f0000000001a": (
+            ModelRoot: ("8f771969d6dd49bf"),
+            Name: ("Bones"),
+            Transform: (
+                translation: (553.0, 0.55, 518.194),
+                rotation: (0.0, -0.20791169, 0.0, 0.9781476),
+                scale: (1.12, 1.12, 1.12),
+            ),
+        ),
+        "5ce2f0000000001b": (
+            ModelRoot: ("12bc7a9bf3c74e4a"),
+            Name: ("Scree: By the bones"),
+            Transform: (
+                translation: (561.0, 0.558, 517.637),
+                rotation: (0.0, 0.57357645, 0.0, 0.81915206),
+                scale: (0.8, 0.8, 0.8),
+            ),
+        ),
+        "5ce2f0000000001c": (
+            ModelRoot: ("12bc7a9bf3c74e4a"),
+            Name: ("Scree: On the way"),
+            Transform: (
+                translation: (527.0, 0.54, 518.671),
+                rotation: (0.0, 0.9659258, 0.0, -0.25881904),
+                scale: (0.55, 0.55, 0.55),
+            ),
+        ),
+        "5ce2f0000000001d": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: Right"),
+            Transform: (
+                translation: (531.5, 0.539, 520.332),
+                rotation: (0.0, 0.57357645, 0.0, -0.81915206),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "5ce2f0000000001e": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: Bend"),
+            Transform: (
+                translation: (577.0, 0.591, 505.244),
+                rotation: (0.0, 0.81915206, 0.0, -0.57357645),
+                scale: (2.4, 2.4, 2.4),
+            ),
+        ),
+        "5ce2f0000000001f": (
+            ModelRoot: ("12bc7a9bf3c74e4a"),
+            Name: ("Scree: Bend"),
+            Transform: (
+                translation: (577.0, 0.59, 505.844),
+                rotation: (0.0, 0.8660254, 0.0, 0.5),
+                scale: (0.9, 0.9, 0.9),
+            ),
+        ),
+        "5ce2f00000000020": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: Far left"),
+            Transform: (
+                translation: (571.0, 0.676, 487.228),
+                rotation: (0.0, 0.5, 0.0, 0.8660254),
+                scale: (5.2, 5.2, 5.2),
+            ),
+        ),
+        "5ce2f00000000021": (
+            ModelRoot: ("12bc7a9bf3c74e4a"),
+            Name: ("Scree: Far left"),
+            Transform: (
+                translation: (572.0, 0.614, 491.808),
+                rotation: (0.0, 0.81915206, 0.0, -0.57357645),
+                scale: (1.4, 1.4, 1.4),
+            ),
+        ),
+        "5ce2f00000000022": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: Under the arch 1"),
+            Transform: (
+                translation: (612.0, 1.074, 477.076),
+                rotation: (0.0, 0.9659258, 0.0, 0.25881904),
+                scale: (6.0, 6.0, 6.0),
+            ),
+        ),
+        "5ce2f00000000023": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: Under the arch 2"),
+            Transform: (
+                translation: (618.0, 0.691, 494.563),
+                rotation: (0.0, 0.42261827, 0.0, -0.9063078),
+                scale: (7.5, 7.5, 7.5),
+            ),
+        ),
+        "5ce2f00000000024": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: Under the arch 3"),
+            Transform: (
+                translation: (628.0, 1.514, 465.776),
+                rotation: (0.0, 0.17364818, 0.0, 0.9848077),
+                scale: (9.0, 9.0, 9.0),
+            ),
+        ),
+        "5ce2f00000000025": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: Under the arch 4"),
+            Transform: (
+                translation: (634.0, 0.759, 491.653),
+                rotation: (0.0, 0.64278764, 0.0, 0.76604444),
+                scale: (5.0, 5.0, 5.0),
+            ),
+        ),
+        "5ce2f00000000026": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: Under the arch 5"),
+            Transform: (
+                translation: (640.0, 1.588, 468.703),
+                rotation: (0.0, 0.70710677, 0.0, -0.70710677),
+                scale: (4.0, 4.0, 4.0),
+            ),
+        ),
+        "5ce2f00000000027": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: Under the arch 6"),
+            Transform: (
+                translation: (655.0, 0.95, 489.123),
+                rotation: (0.0, 0.9848077, 0.0, -0.17364818),
+                scale: (8.0, 8.0, 8.0),
+            ),
+        ),
+        "5ce2f00000000028": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Shrub 1"),
+            Transform: (
+                translation: (526.0, 0.554, 509.448),
+                rotation: (0.0, 0.9263821, 0.0, -0.37658492),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "5ce2f00000000029": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Shrub 2"),
+            Transform: (
+                translation: (533.5, 0.542, 517.512),
+                rotation: (0.0, 0.7251141, 0.0, -0.68862873),
+                scale: (1.15, 1.15, 1.15),
+            ),
+        ),
+        "5ce2f0000000002a": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Shrub 3"),
+            Transform: (
+                translation: (545.0, 0.558, 508.224),
+                rotation: (0.0, 0.5999338, 0.0, -0.8000496),
+                scale: (0.8, 0.8, 0.8),
+            ),
+        ),
+        "5ce2f0000000002b": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Shrub 4"),
+            Transform: (
+                translation: (549.0, 0.551, 515.442),
+                rotation: (0.0, 0.1798144, 0.0, -0.9837006),
+                scale: (1.2, 1.2, 1.2),
+            ),
+        ),
+        "5ce2f0000000002c": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Shrub 5"),
+            Transform: (
+                translation: (558.0, 0.576, 500.885),
+                rotation: (0.0, 0.7291867, 0.0, -0.6843148),
+                scale: (1.35, 1.35, 1.35),
+            ),
+        ),
+        "5ce2f0000000002d": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Shrub 6"),
+            Transform: (
+                translation: (566.0, 0.572, 509.425),
+                rotation: (0.0, 0.2416086, 0.0, -0.9703738),
+                scale: (1.1, 1.1, 1.1),
+            ),
+        ),
+        "5ce2f0000000002e": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Shrub 7"),
+            Transform: (
+                translation: (563.0, 0.555, 521.764),
+                rotation: (0.0, 0.09099656, 0.0, 0.9958512),
+                scale: (1.4, 1.4, 1.4),
+            ),
+        ),
+        "5ce2f0000000002f": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Shrub 8"),
+            Transform: (
+                translation: (583.0, 0.623, 492.612),
+                rotation: (0.0, 0.9941737, 0.0, 0.10778979),
+                scale: (1.3, 1.3, 1.3),
+            ),
+        ),
+        "5ce2f00000000030": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Shrub 9"),
+            Transform: (
+                translation: (590.0, 0.615, 504.045),
+                rotation: (0.0, 0.17701244, 0.0, -0.98420864),
+                scale: (1.5, 1.5, 1.5),
+            ),
+        ),
+        "5ce2f00000000031": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Shrub 10"),
+            Transform: (
+                translation: (597.0, 0.89, 480.393),
+                rotation: (0.0, 0.89246446, 0.0, -0.45111772),
+                scale: (1.6, 1.6, 1.6),
+            ),
+        ),
+        "5ce2f00000000032": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Shrub 11"),
+            Transform: (
+                translation: (541.0, 0.536, 529.641),
+                rotation: (0.0, 0.30632526, 0.0, -0.9519269),
+                scale: (1.3, 1.3, 1.3),
+            ),
+        ),
+        "5ce2f00000000033": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Shrub 12"),
+            Transform: (
+                translation: (552.0, 0.662, 488.0),
+                rotation: (0.0, 0.34819698, 0.0, 0.9374214),
+                scale: (1.5, 1.5, 1.5),
+            ),
+        ),
+        "5ce2f00000000034": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Shrub 13"),
+            Transform: (
+                translation: (604.0, 0.646, 509.523),
+                rotation: (0.0, 0.9952825, 0.0, 0.0970196),
+                scale: (1.7, 1.7, 1.7),
+            ),
+        ),
+        "5ce2f00000000035": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Shrub 14"),
+            Transform: (
+                translation: (575.0, 0.568, 526.611),
+                rotation: (0.0, 0.6994527, 0.0, 0.7146789),
+                scale: (1.6, 1.6, 1.6),
+            ),
+        ),
+        "5ce2f00000000036": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Shrub 15"),
+            Transform: (
+                translation: (620.0, 1.502, 456.766),
+                rotation: (0.0, 0.99056464, 0.0, -0.13704613),
+                scale: (1.8, 1.8, 1.8),
+            ),
+        ),
+        "5ce2f00000000037": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 1"),
+            Transform: (
+                translation: (522.5, 0.549, 511.123),
+                rotation: (0.0, 0.9731411, 0.0, -0.23020963),
+                scale: (0.9, 0.9, 0.9),
+            ),
+        ),
+        "5ce2f00000000038": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 2"),
+            Transform: (
+                translation: (524.0, 0.541, 517.144),
+                rotation: (0.0, 0.041187786, 0.0, 0.9991514),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "5ce2f00000000039": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 3"),
+            Transform: (
+                translation: (529.0, 0.552, 510.749),
+                rotation: (0.0, 0.6294745, 0.0, 0.7770211),
+                scale: (1.2, 1.2, 1.2),
+            ),
+        ),
+        "5ce2f0000000003a": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 4"),
+            Transform: (
+                translation: (530.4, 0.554, 510.074),
+                rotation: (0.0, 0.76947564, 0.0, 0.63867617),
+                scale: (0.8, 0.8, 0.8),
+            ),
+        ),
+        "5ce2f0000000003b": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 5"),
+            Transform: (
+                translation: (536.0, 0.545, 516.123),
+                rotation: (0.0, 0.2597939, 0.0, -0.9656641),
+                scale: (0.9, 0.9, 0.9),
+            ),
+        ),
+        "5ce2f0000000003c": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 6"),
+            Transform: (
+                translation: (539.5, 0.547, 515.804),
+                rotation: (0.0, 0.6713251, 0.0, -0.741163),
+                scale: (1.2, 1.2, 1.2),
+            ),
+        ),
+        "5ce2f0000000003d": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 7"),
+            Transform: (
+                translation: (543.0, 0.548, 515.653),
+                rotation: (0.0, 0.4806637, 0.0, 0.876905),
+                scale: (0.8, 0.8, 0.8),
+            ),
+        ),
+        "5ce2f0000000003e": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 8"),
+            Transform: (
+                translation: (548.0, 0.559, 508.203),
+                rotation: (0.0, 0.5950128, 0.0, -0.80371624),
+                scale: (1.1, 1.1, 1.1),
+            ),
+        ),
+        "5ce2f0000000003f": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 9"),
+            Transform: (
+                translation: (551.0, 0.555, 513.091),
+                rotation: (0.0, 0.42227238, 0.0, 0.906469),
+                scale: (0.9, 0.9, 0.9),
+            ),
+        ),
+        "5ce2f00000000040": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 10"),
+            Transform: (
+                translation: (555.0, 0.566, 505.821),
+                rotation: (0.0, 0.9326928, 0.0, -0.3606717),
+                scale: (1.2, 1.2, 1.2),
+            ),
+        ),
+        "5ce2f00000000041": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 11"),
+            Transform: (
+                translation: (556.0, 0.56, 511.957),
+                rotation: (0.0, 0.3876099, 0.0, 0.9218235),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "5ce2f00000000042": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 12"),
+            Transform: (
+                translation: (560.0, 0.573, 503.462),
+                rotation: (0.0, 0.005575865, 0.0, 0.99998444),
+                scale: (0.9, 0.9, 0.9),
+            ),
+        ),
+        "5ce2f00000000043": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 13"),
+            Transform: (
+                translation: (565.0, 0.572, 507.773),
+                rotation: (0.0, 0.39309385, 0.0, -0.9194983),
+                scale: (1.2, 1.2, 1.2),
+            ),
+        ),
+        "5ce2f00000000044": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 14"),
+            Transform: (
+                translation: (570.0, 0.593, 499.156),
+                rotation: (0.0, 0.6115567, 0.0, 0.7912006),
+                scale: (1.3, 1.3, 1.3),
+            ),
+        ),
+        "5ce2f00000000045": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 15"),
+            Transform: (
+                translation: (580.0, 0.598, 502.318),
+                rotation: (0.0, 0.6264217, 0.0, 0.7794844),
+                scale: (1.3, 1.3, 1.3),
+            ),
+        ),
+        "5ce2f00000000046": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 16"),
+            Transform: (
+                translation: (533.0, 0.536, 523.262),
+                rotation: (0.0, 0.05519765, 0.0, -0.99847543),
+                scale: (1.1, 1.1, 1.1),
+            ),
+        ),
+        "5ce2f00000000047": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 17"),
+            Transform: (
+                translation: (546.0, 0.563, 504.594),
+                rotation: (0.0, 0.3901945, 0.0, -0.92073244),
+                scale: (1.2, 1.2, 1.2),
+            ),
+        ),
+        "5ce2f00000000048": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Grass 18"),
+            Transform: (
+                translation: (586.0, 0.625, 492.914),
+                rotation: (0.0, 0.7888152, 0.0, 0.6146304),
+                scale: (1.2, 1.2, 1.2),
+            ),
+        ),
+        "5ce2f00000000049": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 1"),
+            Transform: (
+                translation: (674.222, 1.676, 473.21),
+                rotation: (0.0, 0.59986615, 0.0, 0.8001004),
+                scale: (2.4167457, 2.4167457, 2.4167457),
+            ),
+        ),
+        "5ce2f0000000004a": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 2"),
+            Transform: (
+                translation: (671.146, 1.009, 492.141),
+                rotation: (0.0, 0.32765487, 0.0, -0.94479746),
+                scale: (2.8498464, 2.8498464, 2.8498464),
+            ),
+        ),
+        "5ce2f0000000004b": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 3"),
+            Transform: (
+                translation: (574.818, 0.743, 484.024),
+                rotation: (0.0, 0.44191834, 0.0, 0.89705527),
+                scale: (1.6489341, 1.6489341, 1.6489341),
+            ),
+        ),
+        "5ce2f0000000004c": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 4"),
+            Transform: (
+                translation: (539.771, 0.663, 489.021),
+                rotation: (0.0, 0.010628182, 0.0, 0.9999435),
+                scale: (2.304665, 2.304665, 2.304665),
+            ),
+        ),
+        "5ce2f0000000004d": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 5"),
+            Transform: (
+                translation: (631.69, 1.614, 459.001),
+                rotation: (0.0, 0.5397518, 0.0, -0.8418242),
+                scale: (1.864937, 1.864937, 1.864937),
+            ),
+        ),
+        "5ce2f0000000004e": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 6"),
+            Transform: (
+                translation: (602.112, 1.247, 468.216),
+                rotation: (0.0, 0.80030835, 0.0, -0.5995887),
+                scale: (2.1218276, 2.1218276, 2.1218276),
+            ),
+        ),
+        "5ce2f0000000004f": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 7"),
+            Transform: (
+                translation: (538.55, 0.853, 570.07),
+                rotation: (0.0, 0.70756197, 0.0, -0.7066513),
+                scale: (1.4342984, 1.4342984, 1.4342984),
+            ),
+        ),
+        "5ce2f00000000050": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 8"),
+            Transform: (
+                translation: (656.732, 1.791, 413.999),
+                rotation: (0.0, 0.9129283, 0.0, 0.40812007),
+                scale: (2.5816073, 2.5816073, 2.5816073),
+            ),
+        ),
+        "5ce2f00000000051": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 9"),
+            Transform: (
+                translation: (616.778, 1.559, 425.151),
+                rotation: (0.0, 0.5382635, 0.0, 0.8427766),
+                scale: (1.4700906, 1.4700906, 1.4700906),
+            ),
+        ),
+        "5ce2f00000000052": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 10"),
+            Transform: (
+                translation: (673.277, 1.843, 432.333),
+                rotation: (0.0, 0.21919988, 0.0, -0.97568),
+                scale: (2.5336046, 2.5336046, 2.5336046),
+            ),
+        ),
+        "5ce2f00000000053": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 11"),
+            Transform: (
+                translation: (671.307, 1.849, 450.553),
+                rotation: (0.0, 0.9969904, 0.0, -0.07752519),
+                scale: (1.9321898, 1.9321898, 1.9321898),
+            ),
+        ),
+        "5ce2f00000000054": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 12"),
+            Transform: (
+                translation: (646.34, 1.775, 426.879),
+                rotation: (0.0, 0.59481156, 0.0, -0.8038652),
+                scale: (2.522597, 2.522597, 2.522597),
+            ),
+        ),
+        "5ce2f00000000055": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 13"),
+            Transform: (
+                translation: (658.954, 1.796, 415.866),
+                rotation: (0.0, 0.28254867, 0.0, 0.95925295),
+                scale: (2.8187003, 2.8187003, 2.8187003),
+            ),
+        ),
+        "5ce2f00000000056": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 14"),
+            Transform: (
+                translation: (581.111, 0.591, 511.606),
+                rotation: (0.0, 0.87624544, 0.0, 0.4818651),
+                scale: (2.7771308, 2.7771308, 2.7771308),
+            ),
+        ),
+        "5ce2f00000000057": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 15"),
+            Transform: (
+                translation: (668.63, 1.573, 475.218),
+                rotation: (0.0, 0.8388986, 0.0, 0.54428774),
+                scale: (1.8686756, 1.8686756, 1.8686756),
+            ),
+        ),
+        "5ce2f00000000058": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 16"),
+            Transform: (
+                translation: (556.622, 0.942, 457.807),
+                rotation: (0.0, 0.8285353, 0.0, -0.55993676),
+                scale: (1.6233021, 1.6233021, 1.6233021),
+            ),
+        ),
+        "5ce2f00000000059": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 17"),
+            Transform: (
+                translation: (679.509, 1.813, 426.305),
+                rotation: (0.0, 0.041773822, 0.0, -0.9991271),
+                scale: (1.4728283, 1.4728283, 1.4728283),
+            ),
+        ),
+        "5ce2f0000000005a": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 18"),
+            Transform: (
+                translation: (610.03, 1.107, 475.631),
+                rotation: (0.0, 0.9567484, 0.0, -0.2909166),
+                scale: (1.7560049, 1.7560049, 1.7560049),
+            ),
+        ),
+        "5ce2f0000000005b": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 19"),
+            Transform: (
+                translation: (653.944, 1.704, 466.987),
+                rotation: (0.0, 0.17411742, 0.0, 0.9847249),
+                scale: (2.032636, 2.032636, 2.032636),
+            ),
+        ),
+        "5ce2f0000000005c": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 20"),
+            Transform: (
+                translation: (667.41, 1.805, 413.966),
+                rotation: (0.0, 0.48607197, 0.0, -0.8739188),
+                scale: (2.1403463, 2.1403463, 2.1403463),
+            ),
+        ),
+        "5ce2f0000000005d": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 21"),
+            Transform: (
+                translation: (549.586, 0.542, 538.484),
+                rotation: (0.0, 0.9172557, 0.0, -0.39829883),
+                scale: (2.8246977, 2.8246977, 2.8246977),
+            ),
+        ),
+        "5ce2f0000000005e": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 22"),
+            Transform: (
+                translation: (648.201, 1.786, 426.258),
+                rotation: (0.0, 0.45187682, 0.0, 0.89208037),
+                scale: (2.0518327, 2.0518327, 2.0518327),
+            ),
+        ),
+        "5ce2f0000000005f": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 23"),
+            Transform: (
+                translation: (656.71, 1.83, 447.212),
+                rotation: (0.0, 0.0021992761, 0.0, -0.99999756),
+                scale: (2.0797324, 2.0797324, 2.0797324),
+            ),
+        ),
+        "5ce2f00000000060": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 24"),
+            Transform: (
+                translation: (657.838, 0.68, 528.771),
+                rotation: (0.0, 0.99930817, 0.0, 0.037191026),
+                scale: (2.0803099, 2.0803099, 2.0803099),
+            ),
+        ),
+        "5ce2f00000000061": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 25"),
+            Transform: (
+                translation: (573.653, 0.636, 489.591),
+                rotation: (0.0, 0.9262666, 0.0, 0.37686884),
+                scale: (1.6197596, 1.6197596, 1.6197596),
+            ),
+        ),
+        "5ce2f00000000062": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 26"),
+            Transform: (
+                translation: (678.258, 0.686, 522.492),
+                rotation: (0.0, 0.99999774, 0.0, 0.0021285824),
+                scale: (2.3404474, 2.3404474, 2.3404474),
+            ),
+        ),
+        "5ce2f00000000063": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 27"),
+            Transform: (
+                translation: (580.772, 1.088, 449.129),
+                rotation: (0.0, 0.632524, 0.0, -0.7745408),
+                scale: (1.8084652, 1.8084652, 1.8084652),
+            ),
+        ),
+        "5ce2f00000000064": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 28"),
+            Transform: (
+                translation: (660.108, 1.83, 454.645),
+                rotation: (0.0, 0.64969146, 0.0, -0.760198),
+                scale: (2.5790339, 2.5790339, 2.5790339),
+            ),
+        ),
+        "5ce2f00000000065": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 29"),
+            Transform: (
+                translation: (634.19, 0.732, 497.27),
+                rotation: (0.0, 0.9093648, 0.0, 0.41599962),
+                scale: (2.539458, 2.539458, 2.539458),
+            ),
+        ),
+        "5ce2f00000000066": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 30"),
+            Transform: (
+                translation: (635.67, 1.656, 450.792),
+                rotation: (0.0, 0.6619067, 0.0, -0.74958616),
+                scale: (2.1285279, 2.1285279, 2.1285279),
+            ),
+        ),
+        "5ce2f00000000067": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 31"),
+            Transform: (
+                translation: (633.632, 1.633, 453.041),
+                rotation: (0.0, 0.89144516, 0.0, -0.45312855),
+                scale: (2.8183212, 2.8183212, 2.8183212),
+            ),
+        ),
+        "5ce2f00000000068": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 32"),
+            Transform: (
+                translation: (617.099, 1.561, 425.319),
+                rotation: (0.0, 0.70864296, 0.0, 0.70556724),
+                scale: (2.2204864, 2.2204864, 2.2204864),
+            ),
+        ),
+        "5ce2f00000000069": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 33"),
+            Transform: (
+                translation: (630.746, 1.321, 474.34),
+                rotation: (0.0, 0.8946332, 0.0, -0.4468014),
+                scale: (2.6250196, 2.6250196, 2.6250196),
+            ),
+        ),
+        "5ce2f0000000006a": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 34"),
+            Transform: (
+                translation: (649.644, 1.782, 454.889),
+                rotation: (0.0, 0.73362404, 0.0, -0.6795556),
+                scale: (2.3660946, 2.3660946, 2.3660946),
+            ),
+        ),
+        "5ce2f0000000006b": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 35"),
+            Transform: (
+                translation: (654.228, 1.807, 454.262),
+                rotation: (0.0, 0.39740375, 0.0, -0.91764385),
+                scale: (2.6643193, 2.6643193, 2.6643193),
+            ),
+        ),
+        "5ce2f0000000006c": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 36"),
+            Transform: (
+                translation: (633.251, 0.683, 535.045),
+                rotation: (0.0, 0.9983767, 0.0, -0.056955863),
+                scale: (2.8347747, 2.8347747, 2.8347747),
+            ),
+        ),
+        "5ce2f0000000006d": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 37"),
+            Transform: (
+                translation: (609.401, 1.391, 447.137),
+                rotation: (0.0, 0.19545485, 0.0, -0.9807127),
+                scale: (2.6549304, 2.6549304, 2.6549304),
+            ),
+        ),
+        "5ce2f0000000006e": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 38"),
+            Transform: (
+                translation: (601.586, 0.638, 513.512),
+                rotation: (0.0, 0.74937636, 0.0, -0.6621443),
+                scale: (2.4795296, 2.4795296, 2.4795296),
+            ),
+        ),
+        "5ce2f0000000006f": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 39"),
+            Transform: (
+                translation: (555.774, 0.547, 542.385),
+                rotation: (0.0, 0.8677644, 0.0, -0.4969758),
+                scale: (2.271268, 2.271268, 2.271268),
+            ),
+        ),
+        "5ce2f00000000070": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 40"),
+            Transform: (
+                translation: (593.119, 0.618, 508.731),
+                rotation: (0.0, 0.90897435, 0.0, -0.416852),
+                scale: (2.562057, 2.562057, 2.562057),
+            ),
+        ),
+        "5ce2f00000000071": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 41"),
+            Transform: (
+                translation: (638.062, 1.746, 419.624),
+                rotation: (0.0, 0.9829107, 0.0, 0.1840832),
+                scale: (1.6400346, 1.6400346, 1.6400346),
+            ),
+        ),
+        "5ce2f00000000072": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 42"),
+            Transform: (
+                translation: (627.518, 1.572, 446.237),
+                rotation: (0.0, 0.9166718, 0.0, -0.39964086),
+                scale: (2.4289358, 2.4289358, 2.4289358),
+            ),
+        ),
+        "5ce2f00000000073": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 43"),
+            Transform: (
+                translation: (563.936, 0.958, 451.845),
+                rotation: (0.0, 0.8398393, 0.0, 0.5428351),
+                scale: (1.6002903, 1.6002903, 1.6002903),
+            ),
+        ),
+        "5ce2f00000000074": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 44"),
+            Transform: (
+                translation: (557.232, 0.91, 471.391),
+                rotation: (0.0, 0.9940742, 0.0, 0.10870328),
+                scale: (1.4534863, 1.4534863, 1.4534863),
+            ),
+        ),
+        "5ce2f00000000075": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 45"),
+            Transform: (
+                translation: (587.045, 0.603, 509.547),
+                rotation: (0.0, 0.67959946, 0.0, 0.73358333),
+                scale: (2.2852466, 2.2852466, 2.2852466),
+            ),
+        ),
+        "5ce2f00000000076": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 46"),
+            Transform: (
+                translation: (665.477, 1.8, 410.473),
+                rotation: (0.0, 0.76755744, 0.0, 0.6409802),
+                scale: (2.0080636, 2.0080636, 2.0080636),
+            ),
+        ),
+        "5ce2f00000000077": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 47"),
+            Transform: (
+                translation: (591.506, 1.197, 448.295),
+                rotation: (0.0, 0.9225269, 0.0, 0.3859328),
+                scale: (2.6470551, 2.6470551, 2.6470551),
+            ),
+        ),
+        "5ce2f00000000078": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 48"),
+            Transform: (
+                translation: (535.409, 0.535, 527.125),
+                rotation: (0.0, 0.9899257, 0.0, -0.14158814),
+                scale: (1.5422325, 1.5422325, 1.5422325),
+            ),
+        ),
+        "5ce2f00000000079": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 49"),
+            Transform: (
+                translation: (580.906, 0.594, 508.09),
+                rotation: (0.0, 0.53974146, 0.0, -0.84183085),
+                scale: (2.8374507, 2.8374507, 2.8374507),
+            ),
+        ),
+        "5ce2f0000000007a": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 50"),
+            Transform: (
+                translation: (592.865, 0.607, 531.536),
+                rotation: (0.0, 0.91705793, 0.0, 0.39875403),
+                scale: (2.3634448, 2.3634448, 2.3634448),
+            ),
+        ),
+        "5ce2f0000000007b": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 51"),
+            Transform: (
+                translation: (551.317, 0.545, 521.712),
+                rotation: (0.0, 0.13401617, 0.0, -0.99097914),
+                scale: (2.2457888, 2.2457888, 2.2457888),
+            ),
+        ),
+        "5ce2f0000000007c": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 52"),
+            Transform: (
+                translation: (675.2, 1.435, 481.266),
+                rotation: (0.0, 0.32847005, 0.0, -0.9445144),
+                scale: (1.9266741, 1.9266741, 1.9266741),
+            ),
+        ),
+        "5ce2f0000000007d": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 53"),
+            Transform: (
+                translation: (530.142, 0.918, 466.941),
+                rotation: (0.0, 0.9352573, 0.0, -0.35396862),
+                scale: (2.248718, 2.248718, 2.248718),
+            ),
+        ),
+        "5ce2f0000000007e": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 54"),
+            Transform: (
+                translation: (551.105, 0.543, 525.795),
+                rotation: (0.0, 0.9248961, 0.0, 0.3802199),
+                scale: (2.7369227, 2.7369227, 2.7369227),
+            ),
+        ),
+        "5ce2f0000000007f": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 55"),
+            Transform: (
+                translation: (594.753, 1.232, 460.422),
+                rotation: (0.0, 0.086428374, 0.0, -0.9962581),
+                scale: (1.8372419, 1.8372419, 1.8372419),
+            ),
+        ),
+        "5ce2f00000000080": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 56"),
+            Transform: (
+                translation: (586.967, 0.668, 551.496),
+                rotation: (0.0, 0.9550417, 0.0, -0.2964715),
+                scale: (2.7706208, 2.7706208, 2.7706208),
+            ),
+        ),
+        "5ce2f00000000081": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 57"),
+            Transform: (
+                translation: (568.974, 0.808, 560.821),
+                rotation: (0.0, 0.9649639, 0.0, 0.26238272),
+                scale: (2.1444583, 2.1444583, 2.1444583),
+            ),
+        ),
+        "5ce2f00000000082": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 58"),
+            Transform: (
+                translation: (577.873, 0.761, 557.627),
+                rotation: (0.0, 0.78316957, 0.0, 0.6218082),
+                scale: (2.1376321, 2.1376321, 2.1376321),
+            ),
+        ),
+        "5ce2f00000000083": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 59"),
+            Transform: (
+                translation: (601.54, 1.313, 445.186),
+                rotation: (0.0, 0.9842702, 0.0, 0.17666948),
+                scale: (2.33253, 2.33253, 2.33253),
+            ),
+        ),
+        "5ce2f00000000084": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 60"),
+            Transform: (
+                translation: (573.965, 0.565, 534.818),
+                rotation: (0.0, 0.041467488, 0.0, 0.99913985),
+                scale: (2.640208, 2.640208, 2.640208),
+            ),
+        ),
+        "5ce2f00000000085": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 61"),
+            Transform: (
+                translation: (609.885, 1.394, 459.842),
+                rotation: (0.0, 0.6327958, 0.0, -0.7743187),
+                scale: (2.8028798, 2.8028798, 2.8028798),
+            ),
+        ),
+        "5ce2f00000000086": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 62"),
+            Transform: (
+                translation: (566.849, 0.86, 476.168),
+                rotation: (0.0, 0.035099447, 0.0, -0.9993838),
+                scale: (1.6321485, 1.6321485, 1.6321485),
+            ),
+        ),
+        "5ce2f00000000087": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("Brush 63"),
+            Transform: (
+                translation: (573.978, 0.577, 513.973),
+                rotation: (0.0, 0.898198, 0.0, -0.43959108),
+                scale: (2.111947, 2.111947, 2.111947),
+            ),
+        ),
+        "5ce2f00000000088": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("Brush 64"),
+            Transform: (
+                translation: (620.578, 0.701, 511.758),
+                rotation: (0.0, 0.68363357, 0.0, -0.72982544),
+                scale: (1.5772685, 1.5772685, 1.5772685),
+            ),
+        ),
+        "5ce2f00000000089": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: South 1"),
+            Transform: (
+                translation: (603.0, 0.643, 520.948),
+                rotation: (0.0, 0.34202015, 0.0, 0.9396926),
+                scale: (4.2, 4.2, 4.2),
+            ),
+        ),
+        "5ce2f0000000008a": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: South 2"),
+            Transform: (
+                translation: (609.0, 0.665, 523.37),
+                rotation: (0.0, 0.9848077, 0.0, -0.17364818),
+                scale: (2.6, 2.6, 2.6),
+            ),
+        ),
+        "5ce2f0000000008b": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: South 3"),
+            Transform: (
+                translation: (640.0, 0.69, 527.703),
+                rotation: (0.0, 0.8660254, 0.0, 0.5),
+                scale: (6.5, 6.5, 6.5),
+            ),
+        ),
+        "5ce2f0000000008c": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: South 4"),
+            Transform: (
+                translation: (592.0, 0.606, 540.302),
+                rotation: (0.0, 0.5, 0.0, -0.8660254),
+                scale: (1.8, 1.8, 1.8),
+            ),
+        ),
+        "5ce2f0000000008d": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("Rock: South 5"),
+            Transform: (
+                translation: (660.0, 0.728, 509.303),
+                rotation: (0.0, 0.087155744, 0.0, 0.9961947),
+                scale: (3.2, 3.2, 3.2),
+            ),
+        ),
+        "5ce2f0000000008e": (
+            ModelRoot: ("12bc7a9bf3c74e4a"),
+            Name: ("Scree: South 1"),
+            Transform: (
+                translation: (603.0, 0.644, 517.948),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.6, 1.6, 1.6),
+            ),
+        ),
+        "5ce2f0000000008f": (
+            ModelRoot: ("12bc7a9bf3c74e4a"),
+            Name: ("Scree: South 2"),
+            Transform: (
+                translation: (639.0, 0.702, 522.013),
+                rotation: (0.0, 0.57357645, 0.0, 0.81915206),
+                scale: (2.0, 2.0, 2.0),
+            ),
+        ),
+        "5ce2f00000000090": (
+            ModelRoot: ("12bc7a9bf3c74e4a"),
+            Name: ("Scree: South 3"),
+            Transform: (
+                translation: (612.0, 0.979, 480.076),
+                rotation: (0.0, 0.9396926, 0.0, 0.34202015),
+                scale: (1.6, 1.6, 1.6),
+            ),
+        ),
+        "5ce2f00000000091": (
+            ModelRoot: ("a4c4000000000004"),
+            Name: ("End: Tower"),
+            Transform: (
+                translation: (999472.0, 1.781, 384.0),
+                rotation: (0.0, 0.9848077, 0.0, -0.17364818),
                 scale: (56.0, 56.0, 56.0),
+            ),
+        ),
+        "5ce2f00000000092": (
+            ModelRoot: ("a4c4000000000002"),
+            Name: ("End: Mesa"),
+            Transform: (
+                translation: (999312.0, 2.36, 632.0),
+                rotation: (0.0, 0.57357645, 0.0, 0.81915206),
+                scale: (130.0, 130.0, 130.0),
+            ),
+        ),
+        "5ce2f00000000093": (
+            ModelRoot: ("a4c4000000000005"),
+            Name: ("End: Neck"),
+            Transform: (
+                translation: (999332.0, 2.167, 182.0),
+                rotation: (0.0, 0.25881904, 0.0, 0.9659258),
+                scale: (75.0, 75.0, 75.0),
+            ),
+        ),
+        "5ce2f00000000094": (
+            ModelRoot: ("a4c4000000000002"),
+            Name: ("End: Butte"),
+            Transform: (
+                translation: (999732.0, 1.785, 492.0),
+                rotation: (0.0, 0.9848077, 0.0, -0.17364818),
+                scale: (150.0, 150.0, 150.0),
+            ),
+        ),
+        "5ce2f00000000095": (
+            ModelRoot: ("a4c4000000000003"),
+            Name: ("End: Arch"),
+            Transform: (
+                translation: (999062.0, 1.756, 466.0),
+                rotation: (0.0, -0.12186934, 0.0, 0.99254614),
+                scale: (54.0, 54.0, 54.0),
+            ),
+        ),
+        "5ce2f00000000096": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("End: Block"),
+            Transform: (
+                translation: (998956.0, 0.582, 499.0),
+                rotation: (0.0, 0.9396926, 0.0, 0.34202015),
+                scale: (3.6, 3.6, 3.6),
+            ),
+        ),
+        "5ce2f00000000097": (
+            ModelRoot: ("12bc7a9bf3c74e4a"),
+            Name: ("End: Scree"),
+            Transform: (
+                translation: (998958.0, 0.572, 503.0),
+                rotation: (0.0, 0.34202015, 0.0, 0.9396926),
+                scale: (1.2, 1.2, 1.2),
+            ),
+        ),
+        "5ce2f00000000098": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("End: Stone"),
+            Transform: (
+                translation: (998970.0, 0.561, 526.0),
+                rotation: (0.0, 0.5, 0.0, -0.8660254),
+                scale: (2.2, 2.2, 2.2),
+            ),
+        ),
+        "5ce2f00000000099": (
+            ModelRoot: ("12bc7a9bf3c74e4a"),
+            Name: ("End: Stones"),
+            Transform: (
+                translation: (998968.0, 0.56, 522.0),
+                rotation: (0.0, 0.70710677, 0.0, 0.70710677),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "5ce2f0000000009a": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("End: Fallen"),
+            Transform: (
+                translation: (999010.0, 0.661, 506.0),
+                rotation: (0.0, 0.17364818, 0.0, 0.9848077),
+                scale: (6.0, 6.0, 6.0),
+            ),
+        ),
+        "5ce2f0000000009b": (
+            ModelRoot: ("14ce76e9e7f1484e"),
+            Name: ("End: Fallen too"),
+            Transform: (
+                translation: (999002.0, 1.248, 468.0),
+                rotation: (0.0, 0.9396926, 0.0, -0.34202015),
+                scale: (5.0, 5.0, 5.0),
+            ),
+        ),
+        "5ce2f0000000009c": (
+            ModelRoot: ("8f771969d6dd49bf"),
+            Name: ("End: Bones"),
+            Transform: (
+                translation: (998978.0, 0.572, 529.0),
+                rotation: (0.0, -0.2419219, 0.0, 0.9702957),
+                scale: (1.2, 1.2, 1.2),
+            ),
+        ),
+        "5ce2f0000000009d": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("End: Brush 1"),
+            Transform: (
+                translation: (998974.167, 0.575, 515.685),
+                rotation: (0.0, 0.80310863, 0.0, 0.5958326),
+                scale: (1.3025094, 1.3025094, 1.3025094),
+            ),
+        ),
+        "5ce2f0000000009e": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 2"),
+            Transform: (
+                translation: (998996.397, 0.625, 508.077),
+                rotation: (0.0, 0.71808875, 0.0, -0.6959516),
+                scale: (1.3249354, 1.3249354, 1.3249354),
+            ),
+        ),
+        "5ce2f0000000009f": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 3"),
+            Transform: (
+                translation: (999002.308, 1.304, 461.007),
+                rotation: (0.0, 0.9902935, 0.0, 0.13899215),
+                scale: (1.2271806, 1.2271806, 1.2271806),
+            ),
+        ),
+        "5ce2f000000000a0": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("End: Brush 4"),
+            Transform: (
+                translation: (999033.908, 0.868, 554.673),
+                rotation: (0.0, 0.04572726, 0.0, 0.99895394),
+                scale: (1.4910331, 1.4910331, 1.4910331),
+            ),
+        ),
+        "5ce2f000000000a1": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 5"),
+            Transform: (
+                translation: (999020.503, 0.691, 504.05),
+                rotation: (0.0, 0.7936442, 0.0, -0.6083822),
+                scale: (1.5180776, 1.5180776, 1.5180776),
+            ),
+        ),
+        "5ce2f000000000a2": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 6"),
+            Transform: (
+                translation: (999006.327, 0.653, 510.007),
+                rotation: (0.0, 0.9359684, 0.0, 0.35208398),
+                scale: (1.8205438, 1.8205438, 1.8205438),
+            ),
+        ),
+        "5ce2f000000000a3": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("End: Brush 7"),
+            Transform: (
+                translation: (998983.011, 0.652, 550.709),
+                rotation: (0.0, 0.8024088, 0.0, 0.59677476),
+                scale: (1.1768214, 1.1768214, 1.1768214),
+            ),
+        ),
+        "5ce2f000000000a4": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 8"),
+            Transform: (
+                translation: (999025.512, 1.504, 464.266),
+                rotation: (0.0, 0.8188329, 0.0, -0.57403195),
+                scale: (1.7526507, 1.7526507, 1.7526507),
+            ),
+        ),
+        "5ce2f000000000a5": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 9"),
+            Transform: (
+                translation: (998986.984, 0.677, 488.5),
+                rotation: (0.0, 0.27695224, 0.0, -0.9608837),
+                scale: (1.7026563, 1.7026563, 1.7026563),
+            ),
+        ),
+        "5ce2f000000000a6": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("End: Brush 10"),
+            Transform: (
+                translation: (998958.84, 0.565, 509.625),
+                rotation: (0.0, 0.9999735, 0.0, 0.0072823893),
+                scale: (1.4941858, 1.4941858, 1.4941858),
+            ),
+        ),
+        "5ce2f000000000a7": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 11"),
+            Transform: (
+                translation: (998977.081, 0.945, 473.888),
+                rotation: (0.0, 0.5573373, 0.0, -0.8302862),
+                scale: (1.527267, 1.527267, 1.527267),
+            ),
+        ),
+        "5ce2f000000000a8": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 12"),
+            Transform: (
+                translation: (998951.637, 0.754, 482.302),
+                rotation: (0.0, 0.60855246, 0.0, -0.79351366),
+                scale: (1.7376344, 1.7376344, 1.7376344),
+            ),
+        ),
+        "5ce2f000000000a9": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("End: Brush 13"),
+            Transform: (
+                translation: (999009.369, 1.389, 459.811),
+                rotation: (0.0, 0.06690991, 0.0, -0.99775904),
+                scale: (1.6503388, 1.6503388, 1.6503388),
+            ),
+        ),
+        "5ce2f000000000aa": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 14"),
+            Transform: (
+                translation: (999041.838, 0.678, 534.137),
+                rotation: (0.0, 0.47606516, 0.0, -0.87941),
+                scale: (1.0440036, 1.0440036, 1.0440036),
+            ),
+        ),
+        "5ce2f000000000ab": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 15"),
+            Transform: (
+                translation: (998966.266, 0.556, 528.031),
+                rotation: (0.0, 0.7854271, 0.0, -0.61895424),
+                scale: (1.8570205, 1.8570205, 1.8570205),
+            ),
+        ),
+        "5ce2f000000000ac": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("End: Brush 16"),
+            Transform: (
+                translation: (998958.059, 0.64, 489.174),
+                rotation: (0.0, 0.45323458, 0.0, 0.8913913),
+                scale: (1.8261981, 1.8261981, 1.8261981),
+            ),
+        ),
+        "5ce2f000000000ad": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 17"),
+            Transform: (
+                translation: (999004.229, 0.645, 502.533),
+                rotation: (0.0, 0.9269685, 0.0, -0.37513906),
+                scale: (1.1450619, 1.1450619, 1.1450619),
+            ),
+        ),
+        "5ce2f000000000ae": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 18"),
+            Transform: (
+                translation: (998949.226, 0.933, 468.904),
+                rotation: (0.0, 0.22428283, 0.0, 0.9745241),
+                scale: (1.3412791, 1.3412791, 1.3412791),
+            ),
+        ),
+        "5ce2f000000000af": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("End: Brush 19"),
+            Transform: (
+                translation: (998950.583, 0.547, 520.278),
+                rotation: (0.0, 0.37262693, 0.0, -0.92798126),
+                scale: (1.6681038, 1.6681038, 1.6681038),
+            ),
+        ),
+        "5ce2f000000000b0": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 20"),
+            Transform: (
+                translation: (998958.03, 0.57, 504.484),
+                rotation: (0.0, 0.950845, 0.0, -0.30966717),
+                scale: (1.2831126, 1.2831126, 1.2831126),
+            ),
+        ),
+        "5ce2f000000000b1": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 21"),
+            Transform: (
+                translation: (998992.489, 0.923, 560.239),
+                rotation: (0.0, 0.17425351, 0.0, 0.9847008),
+                scale: (1.3367784, 1.3367784, 1.3367784),
+            ),
+        ),
+        "5ce2f000000000b2": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("End: Brush 22"),
+            Transform: (
+                translation: (999012.638, 1.188, 473.622),
+                rotation: (0.0, 0.99983144, 0.0, -0.018358761),
+                scale: (1.5682113, 1.5682113, 1.5682113),
+            ),
+        ),
+        "5ce2f000000000b3": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 23"),
+            Transform: (
+                translation: (999033.311, 0.716, 518.038),
+                rotation: (0.0, 0.73591286, 0.0, 0.6770762),
+                scale: (1.5587901, 1.5587901, 1.5587901),
+            ),
+        ),
+        "5ce2f000000000b4": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 24"),
+            Transform: (
+                translation: (998998.513, 0.785, 484.961),
+                rotation: (0.0, 0.9985749, 0.0, -0.05336822),
+                scale: (1.6755208, 1.6755208, 1.6755208),
+            ),
+        ),
+        "5ce2f000000000b5": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("End: Brush 25"),
+            Transform: (
+                translation: (998957.977, 0.743, 482.786),
+                rotation: (0.0, 0.7359137, 0.0, -0.6770753),
+                scale: (1.3340927, 1.3340927, 1.3340927),
+            ),
+        ),
+        "5ce2f000000000b6": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 26"),
+            Transform: (
+                translation: (998962.394, 0.551, 535.463),
+                rotation: (0.0, 0.2646104, 0.0, 0.9643554),
+                scale: (1.5895123, 1.5895123, 1.5895123),
+            ),
+        ),
+        "5ce2f000000000b7": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 27"),
+            Transform: (
+                translation: (999009.791, 1.329, 467.03),
+                rotation: (0.0, 0.9567356, 0.0, -0.2909588),
+                scale: (1.1123124, 1.1123124, 1.1123124),
+            ),
+        ),
+        "5ce2f000000000b8": (
+            ModelRoot: ("57a86cda4eed4106"),
+            Name: ("End: Brush 28"),
+            Transform: (
+                translation: (998968.143, 0.645, 553.462),
+                rotation: (0.0, 0.8498147, 0.0, 0.52708155),
+                scale: (1.4324211, 1.4324211, 1.4324211),
+            ),
+        ),
+        "5ce2f000000000b9": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 29"),
+            Transform: (
+                translation: (999022.257, 1.511, 460.241),
+                rotation: (0.0, 0.16777804, 0.0, 0.9858248),
+                scale: (1.652506, 1.652506, 1.652506),
+            ),
+        ),
+        "5ce2f000000000ba": (
+            ModelRoot: ("d2cefacace5145f9"),
+            Name: ("End: Brush 30"),
+            Transform: (
+                translation: (998959.628, 0.793, 561.725),
+                rotation: (0.0, 0.64486885, 0.0, 0.76429325),
+                scale: (1.6130013, 1.6130013, 1.6130013),
             ),
         ),
     },

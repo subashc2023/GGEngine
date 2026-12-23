@@ -1,66 +1,16 @@
--- A space colony's worker: white and light greys but for its skin and tools, so the game can tint it.
--- A white jumpsuit, light grey gloves, boots and belt, a white hard hat, a grey backpack. 1.0 m tall.
---
--- What it works with shows as it's used: a pick to dig, a hammer to build, a bowl and spoon to eat. It
--- sleeps bareheaded under a blanket.
-local kit = require("../kit")
-local b = gg.biped{ like = "chibi", height = 1.0, build = 1.15, walk = 1.2, run = 3 }
-
--- Its seams are cut in grey: down the front, and round the arms.
-local seams = gg.box({0, -0.3, 0.4}, {0.018, 0.6, 0.6}) + gg.box({0, -0.3, b.at.chest[3] + 0.02}, {0.24, 0.6, 0.016})
-local suit = kit.cloth(b:cover({"neck", "trunk", "upper", "fore", "hips", "thigh"}, 0.03), "#f2f2f2"):spot(seams, "#a8a8a8", 0.002)
-local gloves = kit.cloth(b:cover({"hand"}, 0.03), "#b9b9b9")
-local boots = kit.cloth(b:cover({"foot", "shin"}, 0.024):below(b.at["knee.l"][3] - 0.02), "#b9b9b9")
-local belt = kit.cloth(b:band("belt", 0.04, 0.05), "#b9b9b9")
-local pack = kit.cloth(gg.box({0, 0.02, -0.02}, {0.2, 0.1, 0.26}, 0.03), "#b9b9b9")
-
--- The hat: a dome over the crown, a brim all round, and a ridge from front to back on its top.
-local cx, cy, cz = b.at.crown[1], b.at.crown[2], b.at.crown[3]
-local R = b.radius.head + 0.02
-local dome = kit.cloth(gg.ellipsoid({cx, cy, cz - 0.05}, {R, R, R * 0.8}):above(b.at.brow[3]), "#f2f2f2")
-local brim = kit.cloth(kit.ring({cx, cy, b.at.brow[3] + 0.005}, R + 0.012, 0.024, 0.02), "#c4c4c4")
-local arc = {}
-for _, t in ipairs({-0.8, -0.4, 0, 0.4, 0.8}) do
-    arc[#arc + 1] = {cx, cy + t * R, cz - 0.05 + R * 0.8 * math.sqrt(1 - t * t), 0.032}
-end
-local ridge = kit.cloth(gg.tube(arc), "#cfcfcf")
-
--- Tools stand up z in the hand.
-local wood, steel = "#c9b79c", "#8f8f96"
-local pick = gg.capsule({0, 0, -0.2}, {0, 0, 0.3}, 0.02):paint(wood)
-    + gg.tube({{0, -0.2, 0.22, 0.008}, {0, -0.1, 0.29, 0.024}, {0, 0, 0.31, 0.032}, {0, 0.1, 0.29, 0.024}, {0, 0.2, 0.22, 0.008}}):paint(steel)
-local hammer = gg.capsule({0, 0, -0.04}, {0, 0, 0.2}, 0.018):paint(wood)
-    + gg.box({0, 0, 0.21}, {0.055, 0.15, 0.06}, 0.012):paint(steel)
-local spoon = gg.capsule({0, 0, -0.03}, {0, 0, 0.12}, 0.011):paint(steel) + gg.ellipsoid({0, 0, 0.14}, {0.026, 0.016, 0.034}):paint(steel)
-local bowl = gg.lathe({0, 0, 0}, {{0, 0}, {0.06, 0}, {0.105, 0.075}, {0.09, 0.075}, {0.05, 0.02}, {0, 0.02}}, { smooth = true }):paint("#a9743f")
-    + gg.ellipsoid({0, 0, 0.055}, {0.088, 0.088, 0.02}):paint("#ffe2a0")
-
--- Over the sleeper, from its chest to past its feet.
-local blanket = gg.box({0, -0.23, 0.08}, {0.58, 0.62, 0.16}, 0.07)
-    :blend(gg.tube({{0, 0, 0.1, 0.12}, {0, -0.2, 0.1, 0.13}, {0, -0.4, 0.14, 0.17}}), 0.12):paint("#dfe3ea")
-    + gg.box({0, 0.04, 0.11}, {0.59, 0.1, 0.2}, 0.05):paint("#f6f6f6")
-
-local hatted = { without = "sleep" }
-return {
-    body = b,
-    bones = {
-        hat = {{cx, cy, cz - 0.1}, {cx, cy, cz}, "head", without = "sleep"},
-        blanket = {{0, -0.2, 0}, {0, -0.2, 0.2}, only = "sleep"},
-        hair = {{cx, cy, cz - 0.12}, {cx, cy, cz - 0.02}, "head", only = "sleep"},
-    },
-    parts = {
-        b.skin:paint("#efc7a4"),
-        b.eyes:paint("#ffffff"),
-        b.pupils:paint("#33271f"),
-        b.lids:paint("#5c3d2c"),
-        suit, gloves, boots, belt,
-        b:on("back", pack, hatted),
-        (dome + ridge):bone("hat"), brim:bone("hat"),
-        b.hair:paint("#6e4a30"):bone("hair"),
-        b:on("held.r", pick, { only = "dig" }),
-        b:on("held.r", hammer, { only = "build" }),
-        b:on("held.r", spoon, { only = "eat" }),
-        b:on("held.l", bowl:moved({0, 0, 0.05}), { only = "eat" }),
-        blanket:bone("blanket"),
-    },
-}
+-- The colony's miner and builder, 1.4 m: a gold hard hat with a lamp, blue overalls over a cream shirt, big gloves.
+local S = require("./settlers")
+local P, K = S.P, S.K
+local p = P.person{ height = 1.4, heads = 2.2, build = 1.1, skin = "tan", brow = "chestnut", stern = 0.2, walk = 1.2, run = 3 }
+p:hair("crop", "chestnut")
+p.pressed = 0.62
+p:trousers("blue"):boots("cocoa", 0.22, "belt"):coat("cream", { hem = 0.4, sleeves = "none" }):sleeves("cream", "short"):hands("belt")
+p:apron("blue", { hem = 0.3 }):belt("belt", "brass", 0.47)
+return S.settler(p, "red", function(hat)
+    local dome = P.skull:grown(0.075):above(0.66)
+    local brim = P.skull:grown(0.15):above(0.64):below(0.72) + gg.box({ 0, -0.46, 0.68 }, { 0.62, 0.3, 0.075 }, 0.03)
+    p:on_head(K.ramp(dome, "gold", 0.5, 1.05), hat):on_head(K.ramp(brim, "orange", 0.5, 0.75), hat)
+    p:on_head(K.ramp(gg.box({ 0, 0.02, 1.03 }, { 0.17, 0.72, 0.12 }, 0.04), "orange", 0.9, 1.1), hat)
+    p:on_head(K.ramp(K.disc(8, { 0, -0.5, 0.86 }, 0.13, 0.14, "y"), "steel"), hat)
+    p:on_head(gg.cylinder({ 0, -0.6, 0.86 }, { 0, -0.54, 0.86 }, 0.09, 0.09, 0.01):paint("#fff6d0"), hat)
+end)

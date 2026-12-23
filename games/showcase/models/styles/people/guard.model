@@ -1,0 +1,7 @@
+-- A town guard, 1.7 m and upright: an iron hat, a navy surcoat edged in gold over mail, a spear and a shield.
+local P = gg.people
+local p = P.person{ height = 1.7, heads = 2.6, build = 1.1, shoulders = 1.3, skin = "fair", brow = "blond", stern = 1, cheeks = 0.5, smile = 0, carry = "up" }
+p:hair("crop", "blond"):hat("kettle", "iron", "polish")
+p:trousers("coal"):boots("iron", 0.2, "polish"):coat("navy", { hem = 0.28, flare = 1.12, trim = "gold", sleeves = "none" }):sleeves("iron", "long"):hands("hide")
+p:armor{ shoulders = "polish" }:belt("belt", "brass"):hold("r", "spear"):hold("l", "shield", "navy", "brass")
+return p:model()

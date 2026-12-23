@@ -1,0 +1,11 @@
+// The physics scene's balls, chain and gear.
+(
+    bake: Some((
+        models: ["physics/toys.model"],
+        sheet: "textures/physics",
+        look: "flat",
+        gutter: 2,
+        columns: 4,
+        shadow: false,
+    )),
+)

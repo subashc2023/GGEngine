@@ -1,0 +1,10 @@
+-- A rug, 3.2 m by 2, flat on the floor: a gold border and three lozenges.
+local W = require("./wares")
+local K = W.K
+local function flat(wide, deep, z, color, cut) return gg.slab({ 0, 0, z }, K.outline(0, 0, wide, deep, cut or 0.12, 2), 0.02, { axis = "z" }):paint(color) end
+local parts = { flat(3.2, 2, 0.01, "#b9473f"), flat(2.96, 1.76, 0.016, "#e2b25a"), flat(2.8, 1.6, 0.022, "#c9554a") }
+for _, x in { -0.85, 0, 0.85 } do
+    table.insert(parts, flat(0.62, 0.62, 0.028, "#e2b25a", 0):turned("z", 45):scaled({ 0.8, 1.15, 1 }, { 0, 0, 0 }):moved({ x, 0, 0 }))
+    table.insert(parts, flat(0.36, 0.36, 0.034, "#8f3440", 0):turned("z", 45):scaled({ 0.8, 1.15, 1 }, { 0, 0, 0 }):moved({ x, 0, 0 }))
+end
+return parts

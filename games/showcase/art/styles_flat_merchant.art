@@ -1,0 +1,12 @@
+// The flat square's merchant, breathing.
+(
+    bake: Some((
+        models: [
+            "styles/flat/merchant.model",
+        ],
+        sheet: "textures/styles/flat_merchant",
+        look: "flat",
+        clips: ["idle@10"],
+        shadow: false,
+    )),
+)

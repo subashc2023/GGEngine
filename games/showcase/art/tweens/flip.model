@@ -1,0 +1,82 @@
+-- The flipbook view's sheet: a coin that spins, eight cells, then the numbers 0 to 7 on tiles of their
+-- own colors, eight more. Every cell is framed round its middle. 70 pixels are a metre.
+local flat = gg.flat
+
+local function piece(name: string, draw)
+    local art = flat.art()
+    draw(art)
+    return { name = name, parts = art.parts }
+end
+
+-- A G cut by hand, so that a flip shows its mirror.
+local function letter(art, color: string)
+    local ring = flat.disc(0, 0, 32) - flat.disc(0, 0, 19)
+    ring = ring - flat.outline({ { 0, 0 }, { 50, 6 }, { 40, 40 } })
+    art:plain(ring + flat.rect(2, -9, 30, 13, 2), color)
+end
+
+local all = {}
+
+-- The turn, 45° a cell: how wide the coin shows, and which face.
+local turns = { { 1, "front", 0 }, { 0.72, "front", 7 }, { 0.14, "edge", 0 }, { 0.72, "back", -7 }, { 1, "back", 0 },
+    { 0.72, "back", 7 }, { 0.14, "edge", 0 }, { 0.72, "front", -7 } }
+for i, turn in turns do
+    local wide, face, side = unpack(turn)
+    table.insert(all, piece(`coin_{i}`, function(art)
+        -- The rim's thickness, seen past the face as it turns.
+        if face == "edge" then
+            art:raised(flat.rect(-8, -60, 16, 120, 8), "gold")
+            return
+        end
+        if side ~= 0 then
+            art:plain(flat.oval(side, 0, 60 * wide, 60), "gold_shade")
+        end
+        local coin = flat.oval(0, 0, 60 * wide, 60)
+        art:raised(coin, "gold")
+        art:sunk(flat.oval(0, 0, 46 * wide, 46), if face == "front" then "gold_hollow" else "gold_hollow")
+        if face == "front" then
+            local art_letter = flat.art()
+            letter(art_letter, "gold_light")
+            for _, part in art_letter.parts do
+                table.insert(art.parts, part:scaled({ wide, 1, 1 }, { 0, 0, 0 }):moved({ 0, -0.3, 0 }))
+            end
+        else
+            art:raised(flat.oval(0, 0, 24 * wide, 24), "gold")
+            art:sunk(flat.oval(0, 0, 13 * wide, 13), "gold_hollow")
+        end
+    end))
+end
+
+-- Each digit as strokes from place to place, in a box 40 by 60.
+local DIGITS = {
+    { { -16, 18 }, { -8, 28 }, { 8, 28 }, { 16, 18 }, { 16, -18 }, { 8, -28 }, { -8, -28 }, { -16, -18 }, { -16, 18 } },
+    { { -12, 16 }, { 3, 28 }, { 3, -28 } },
+    { { -16, 16 }, { -8, 28 }, { 9, 28 }, { 16, 16 }, { 12, 6 }, { -16, -28 }, { 17, -28 } },
+    { { -15, 26 }, { 14, 27 }, { -1, 5 }, { 11, 3 }, { 17, -10 }, { 10, -26 }, { -8, -28 }, { -16, -20 } },
+    { { 9, -28 }, { 9, 28 }, { -17, -10 }, { 18, -10 } },
+    { { 14, 28 }, { -13, 28 }, { -15, 2 }, { 3, 6 }, { 15, -4 }, { 15, -18 }, { 6, -28 }, { -15, -25 } },
+    { { 11, 28 }, { -6, 14 }, { -15, -5 }, { -14, -19 }, { -4, -28 }, { 8, -27 }, { 15, -16 }, { 12, -3 }, { -2, 1 }, { -14, -8 } },
+    { { -16, 28 }, { 17, 28 }, { -2, -28 } },
+}
+
+local function digit(n: number)
+    local points = DIGITS[n + 1]
+    local shape = nil
+    for i = 1, #points - 1 do
+        local a, b = points[i], points[i + 1]
+        local stroke = flat.bar(a[1] * 1.15, a[2] * 1.15, b[1] * 1.15, b[2] * 1.15, 13, true)
+        shape = if shape then shape + stroke else stroke
+    end
+    return shape
+end
+
+local colors = { "#e0503a", "#e86a17", "#e5ac00", "#5cb236", "#24a99a", "#1c8fd0", "#8a63b5", "#d9578c" }
+for i, color in colors do
+    table.insert(all, piece(`number_{i - 1}`, function(art)
+        art:raised(flat.rect(-60, -60, 120, 120, 17), color)
+        art:plain(flat.moved(digit(i - 1), 0, -5), gg.mix(color, "#000000", 0.3))
+        art:plain(digit(i - 1), "#fffaf0")
+    end))
+end
+
+return gg.several(all)
