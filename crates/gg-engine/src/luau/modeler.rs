@@ -236,11 +236,14 @@ fn machine(read_file: impl Fn(&Path) -> io::Result<String> + Send + 'static) -> 
         if let Some(&(name, text)) = STYLES.iter().find(|(name, _)| *name == asked) {
             return style(lua, name, text);
         }
+        if asked == MOTION {
+            return kit(lua)?.get(MOTION);
+        }
         let known: Vec<&str> = (MAKERS.iter().map(|(name, _)| *name))
             .chain(PATTERNS.iter().map(|(name, _)| *name))
             .chain(SETS.iter().map(|(name, _)| *name))
             .chain(BODIES.iter().map(|(name, _)| *name))
-            .chain(["mix", FLAT])
+            .chain(["mix", FLAT, MOTION])
             .chain(STYLES.iter().map(|(name, _)| *name))
             .collect();
         let why = format!("a model's gg has no `{asked}`: it has {}", known.join(", "));
@@ -311,6 +314,9 @@ const KIT: &str = include_str!("bodies/kit.luau");
 /// What draws flat art, in `gg` and among the engine's own Luau.
 const FLAT: &str = "flat";
 
+/// What a file writes a body's clips by, in `gg` and in what the bodies share.
+const MOTION: &str = "motion";
+
 /// The styles' modules in `gg`, each run when a file first names it, as making their shapes takes a
 /// file that runs.
 const STYLES: &[(&str, &str)] = &[
@@ -336,13 +342,16 @@ fn own(lua: &Lua, name: &str, text: &'static str) -> mlua::Result<mlua::Function
         .into_function()
 }
 
-/// The module `name` of [`STYLES`], whose Luau is `text`.
+/// The module `name` of [`STYLES`], whose Luau is `text` and is given the names of the look's colors.
 fn style(lua: &Lua, name: &str, text: &'static str) -> mlua::Result<Lua_> {
     let held = lua.named_registry_value::<Lua_>(name)?;
     if !held.is_nil() {
         return Ok(held);
     }
-    let made: Lua_ = own(lua, name, text)?.call(())?;
+    let room = lua.app_data_ref::<Room>().expect("set by `run`");
+    let colors: Vec<String> = room.palette.keys().cloned().collect();
+    drop(room);
+    let made: Lua_ = own(lua, name, text)?.call(colors)?;
     lua.set_named_registry_value(name, &made)?;
     Ok(made)
 }
@@ -367,23 +376,26 @@ fn failing(lua: &Lua) -> mlua::Result<mlua::Function> {
     lua.create_function(|lua, why: String| told::<()>(lua, Err(why)))
 }
 
+/// What the bodies share, run once.
+fn kit(lua: &Lua) -> mlua::Result<Table> {
+    if let Lua_::Table(kit) = lua.named_registry_value("kit")? {
+        return Ok(kit);
+    }
+    let kit: Table = own(lua, "kit", KIT)?.call(failing(lua)?)?;
+    lua.set_named_registry_value("kit", &kit)?;
+    Ok(kit)
+}
+
 /// Makes body `name` as the table `given` says.
 fn body(lua: &Lua, name: &'static str, given: Lua_) -> mlua::Result<Lua_> {
     let held = lua.named_registry_value::<Lua_>(name)?;
     let make = match held {
         Lua_::Function(make) => make,
         _ => {
-            let kit = match lua.named_registry_value::<Lua_>("kit")? {
-                Lua_::Nil => {
-                    let kit: Lua_ = own(lua, "kit", KIT)?.call(failing(lua)?)?;
-                    lua.set_named_registry_value("kit", &kit)?;
-                    kit
-                }
-                kit => kit,
-            };
             let text = BODIES.iter().find(|(known, _)| *known == name);
             let text = text.expect("one of the bodies").1;
-            let make: mlua::Function = own(lua, name, text)?.call(kit)?;
+            let shared = kit(lua)?;
+            let make: mlua::Function = own(lua, name, text)?.call(shared)?;
             lua.set_named_registry_value(name, &make)?;
             make
         }
@@ -2299,6 +2311,9 @@ fn posed(lua: &Lua, name: &str, table: &Table) -> Told<Pose> {
 }
 
 #[cfg(test)]
+mod kits;
+
+#[cfg(test)]
 mod tests {
     use gg_core::math::Quat;
     use gg_model::Fineness;
@@ -2637,7 +2652,11 @@ mod tests {
     }
 
     /// Where each bone starts and ends in `track`'s frame `frame`.
-    fn stands(bones: &[gg_model::Bone], track: &gg_model::Track, frame: usize) -> Vec<[Vec3; 2]> {
+    pub(super) fn stands(
+        bones: &[gg_model::Bone],
+        track: &gg_model::Track,
+        frame: usize,
+    ) -> Vec<[Vec3; 2]> {
         use gg_core::math::Affine3A;
         let mut places: Vec<Affine3A> = Vec::with_capacity(bones.len());
         for (at, bone) in bones.iter().enumerate() {
@@ -3086,7 +3105,7 @@ mod tests {
             ("gg.peoples", "a model's gg has no `peoples`: it has"),
             (
                 "gg.people.person{ skn = 'tan' }",
-                "biped has no `skn`: it takes like,",
+                "a person has no \"skn\": it takes brow,",
             ),
             (
                 "gg.people.person{}:hatt('rain', 'gold')",
@@ -3119,29 +3138,6 @@ mod tests {
         ] {
             let why = wrong(&format!("local x = 1\nreturn {text}"));
             assert!(why.starts_with(&format!("hero.model:2: {said}")), "{why}");
-        }
-    }
-
-    /// The files the styles' pages give to copy are models as they stand.
-    #[test]
-    fn the_styles_examples_build() {
-        for (page, count) in [
-            (
-                include_str!("../../../../.agents/skills/gg-art/styles/people.md"),
-                2,
-            ),
-            (
-                include_str!("../../../../.agents/skills/gg-art/styles/toys.md"),
-                1,
-            ),
-        ] {
-            let examples = page.split("```lua\n").skip(1);
-            let examples: Vec<&str> = examples.filter_map(|it| it.split("```").next()).collect();
-            assert_eq!(examples.len(), count);
-            for text in examples {
-                let built = model_of(ran(text)).build(Fineness::Across(40.0));
-                assert!(built.is_ok(), "{:?}: {text}", built.err());
-            }
         }
     }
 

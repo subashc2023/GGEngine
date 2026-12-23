@@ -2123,6 +2123,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             MapMarker: (
                 color: (0.35, 0.7, 1.0, 1.0),
@@ -2514,6 +2515,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             MapMarker: (
                 color: (0.35, 0.7, 1.0, 1.0),
@@ -2583,6 +2585,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             MapMarker: (
                 color: (0.35, 0.7, 1.0, 1.0),

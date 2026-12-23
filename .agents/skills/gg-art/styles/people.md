@@ -15,7 +15,7 @@ A recipe needs `clips`, and no `directions`: the look turns it to four sides.
 
 ## The six that matter most
 
-1. **The head is 40 to 48% of the height**, as wide as it's tall, and flat in front. Never an egg.
+1. **The head is 38 to 50% of the height**, `heads` 2.6 to 2, as wide as it's tall, and flat in front. Never an egg.
 2. **Eyes are two plain black ovals, low and wide apart.** No whites, no lashes. One white glint each.
 3. **One big mark a person, on or by the head**: a brimmed hat, a beard, a bun, spikes of hair, a helmet.
 4. **Every part is one ramp, dark at its foot and light at its head.** Parts that touch differ in lightness.
@@ -29,10 +29,11 @@ has `?` may be left out. A wrong name's error lists the right ones.
 
 | Call | What it takes |
 |---|---|
-| `P.person{...}` | `height` in metres, `heads`, `build`, `belly`, `skin`, `brow`, `stern`, `smile`, `mouth`, `cheeks`, `eyes`, `nose`, `ears`, `spread` (its arms, 30°), and `gg.biped`'s: `shoulders`, `hips`, `hunch`, `bounce`, `carry`, `walk` |
+| `P.person{...}` | `height` in metres, `heads`, `build`, `belly`, `skin`, `brow`, `stern`, `smile`, `cheeks`, [the head and face](#another-head-another-face), `girth`, `limbs`, and `gg.biped`'s: `shoulders`, `hips`, `arms`, `legs`, `hands`, `feet`, `hunch`, `bounce`, `spread` (its arms, 30°), `carry`, `walk` |
 | `p:hair(style, color)` | `crop` `tufts` `swept` `curls` `ring`, which is bald on top; `bob` `parted` `bun` `long` |
 | `p:beard(style, color)` | `short` `full` `goatee` `moustache` |
 | `p:hat(style, color, trim?)` | `straw` `rain` `wool` `flat` `puff` (a cook's) `scarf` `band` `hood` `pointed` (a wizard's) `hard` `miner` `kettle` `helm` `horned` |
+| `p:doff(clip, function() p:hat(...) end)` | What's put on in there is off in that clip, or a list of them, and the hair whole: a hat in `"sleep"` |
 | `p:trousers(color, short?)`, `p:boots(color, tall?, top?)` | `tall` is 0.12 for a shoe, 0.3 to the knee |
 | `p:coat(color, {hem, flare, sleeves, cuffs, collar, trim}?)` | A shirt, a tunic, a gown. `sleeves` are `"long"`, `"short"`, `"wide"` or `"none"`, the last three colors |
 | `p:hands(color?)` | Arms and hands, always. With a color they're gloves |
@@ -49,7 +50,7 @@ has `?` may be left out. A wrong name's error lists the right ones.
 | `p:on_head(shape)` | The chin's middle is 0 and the crown z = 1. The face is at y = -0.39, `P.face(x, z)` exactly |
 | `p:on_body(shape, "chest" or "hips")` | The ground is z = 0 and the chin z = 1 |
 | `p:put(place, shape)` | Body units, made at the origin. A wrong place's error lists them |
-| `p:hold("r", function() return shape end)` | Body units, the grip at 0, standing up z. `hair`, `beard` and `hat` take one too |
+| `p:hold("r", function() return shape end)` | Body units, the grip at 0, standing up z. `hair`, `beard` and `hat` take one too. A hat's fourth argument, `press`, is how high it comes down on the hair, 0.7: without it, hair shows through |
 
 ## Proportions and the face
 
@@ -62,7 +63,43 @@ farmer is 130 tall, his hat with him.
 - **Brows carry the mood**: `stern = 1` drops their inner ends 5°, 2 is angry, -1 is kind or worried. `smile` is 1, 0 for a guard.
   A stern man has `cheeks = 0`. A child has `eyes = 1.15`. Under a big beard, set `mouth = false`.
 
+## Another head, another face
+
+A game's people needn't have this face, and rules 1 and 2 above are this face's alone. Settle one with the look, keep it in a
+module, and hold everyone to it.
+
+| Setting | Names | Its settings, times the usual but for `up`, in heads |
+|---|---|---|
+| `head` | `"toy"` `"round"` `"square"` `"long"` `"heart"` `"broad"` | `wide`, `deep`, `tall`, `jaw`, `square` (-1 a ball, 1 a block) |
+| `eyes` | `"oval"` `"round"` `"dot"` `"almond"` `"narrow"` `"open"` (with whites) | `size`, `wide`, `tall`, `apart`, `up`, `tilt` in degrees, `color`, `white`, `glint`, `pointed` |
+| `brows` | `"thick"` `"thin"` `"bushy"` `"short"` | `wide`, `thick`, `up` |
+| `nose` | `"wedge"` `"long"` `"broad"` `"button"` | `size`, `wide`, `long`, `up` |
+| `mouth` | `"line"` `"small"` `"broad"` `"open"` | `wide`, `up` |
+| `ears` | `"round"` `"pointed"` | |
+
+- Each takes a name, `"none"`, or a table that may be `like` a name: `eyes = { like = "almond", color = "moss", apart = 0.9 }`. `eyes = 1.15`
+  and `nose = 1.4` are sizes alone.
+- Each takes a function too. `head = function() return gg.ellipsoid({0, 0, 0.5}, {0.5, 0.4, 0.5}) end` gives the bare skull, its chin at 0 and its
+  crown near 1, which the kit paints in the skin. In a list, the shapes after it are laid as you painted them. The others give a shape at the
+  origin, painted, its front to -y.
+- **Hair, hats, beards, ears and glasses fit whatever head it has.** They're made round `P.skull`, which is then this person's.
+- **`heads` over 3 is taller and slimmer**, down to a usual body's limbs and hands at 6. `girth` and `limbs` thicken or thin
+  its trunk and its arms and legs, and `hands` and `feet` are its own.
+
+An elf, 2 m tall, in a look whose palette has an `elf`:
+
+```lua
+local P = gg.people
+gg.toys.color("elf", "#7f9fc4")   -- or in the look's palette
+return P.person{ height = 2, heads = 4.4, build = 0.7, skin = "elf", brow = "bone", cheeks = 0, carry = "up", head = "long", ears = "pointed",
+        eyes = { like = "almond", color = "cocoa", apart = 0.9 }, brows = "thin", nose = { like = "long", size = 0.8 }, mouth = "small" }
+    :trousers("cocoa"):boots("cocoa", 0.3, "plum"):coat("plum", { hem = 0.24, trim = "bone" }):belt("cocoa", "steel"):hands()
+    :hair("long", "bone"):hold("r", "staff", "elf"):model()
+```
+
 ## Color
+
+[Toys](toys.md#color) says how a game's own colors come from its look. The kit's:
 
 | For | Ramps |
 |---|---|
@@ -151,17 +188,17 @@ them on a ready body's bones and clips. Leave out the body's own skin: it's too 
   one stands off the ground it's met on: no green beast on grass, unless its clothes break it, as a goblin's do.
 - **Pale parts are ivory, `tusk`**, never white. Bellies are plates that stand out, each a ramp of its own.
 - **A mouth is two teeth.** Two tusks up from the jaw or two fangs down. No tongue, no row of teeth.
-- **Goblins and skeletons are people**: `P.person` with a ramp for skin, `ears = false`, and their own ears, sockets or bones.
+- **Goblins and skeletons are people**: `P.person` with a ramp for skin, `ears = "pointed"` or `"none"`, and their own sockets or bones.
 
 | Call, in metres | What it does |
 |---|---|
-| `B.beast(body, step?)` | `gg.quadruped`, `flyer`, `crawler` or `blob`, which the gg-model skill lists. `step` is for a 3D game |
+| `B.beast(body, step?)` | `gg.quadruped`, `flyer`, `crawler` or `blob`, which [the bodies' page](../../gg-model/bodies.md) lists. `step` is for a 3D game |
 | `c:at(bone, along?)` | Where a bone is, as `{x, y, z}`, from 0 to 1 along it. `gg art model` prints a body's bones |
 | `c:on(shape, bone, soft?)` | A block on a bone. `{"hips", "chest"}` bends it. `true` puts a left one on a left bone, and the right one |
 | `c:legs(bones, {top, foot}, color, {wide, deep, tall}, shoe?)` | A pair of legs, and their feet's size |
 | `c:tail(color, foot, tip, tipped?)` | Two thicknesses, and its end's color |
 | `c:spikes(a, b, count, tall, color, bone)` | A row from place to place |
-| `c:wings(color, {deep, edge, skin, out}?)` | A flyer's, open as it flies and shut on its sides as it stands, `out` from its middle. `skin = true` for a bat's |
+| `c:wings(color, {deep, edge, skin, out}?)` | A flyer's, open as it flies and shut on its sides as it stands (never, with `legs = 0`), `out` from its middle. `skin = true` for a bat's |
 | `c:walkers(color, tips, thick)`, `c:claws(color, size)` | A crawler's legs, and its pincers if it has `claws` |
 | `c:head(size, from?, bone?)` | How tall, and its chin's place if not the body's own. A crab's or a slime's is on `"body"` |
 | `c:face(shape)` | On the head, in its units, as a person's. First the block that has the eyes: the head, or a crab's stalks |

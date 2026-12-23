@@ -4,7 +4,7 @@
 -- 1.28 wider than its name, so that three quarters of a capital's height are clear at both its ends.
 local R = require("./room")
 local M, K, ramp = R.M, R.K, R.ramp
-for name, pair in { board = { "#f9e8c2", "#fffaf0" }, frame = { "#7a4424", "#b06c3a" }, willow = { "#4f9a3c", "#b9e36a" }, fir = { "#1f6b52", "#4cb07c" } } do K.ramps[name] = pair end
+for name, pair in { board = { "#f9e8c2", "#fffaf0" }, frame = { "#7a4424", "#b06c3a" }, willow = { "#4f9a3c", "#b9e36a" }, fir = { "#1f6b52", "#4cb07c" } } do K.color(name, pair[1], pair[2]) end
 local TALL = 0.76
 
 -- A rectangle round the origin with a quarter circle of radius `scoop` out of each corner.

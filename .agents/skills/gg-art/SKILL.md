@@ -22,6 +22,17 @@ Choose one before drawing anything, and keep to it. Each has a look, a kit in th
 | HD-2D | Pixel people in a lit 3D world of small blocks, as a miniature | Story games, villages, a mood of dusk or dawn | `hd2d` | `gg.diorama`, `gg.people.drawn`, `uses: ["gg:hd2d"]` | [hd2d](styles/hd2d.md) |
 | Real | Ground as in a photograph | A 3D scene's ground textures | `real` | `gg.floor` | [real](styles/real.md) |
 
+**A style of the game's own is a look, a module and a page**, and stands beside these:
+
+1. The look, `looks/NAME.ron`: copy the nearest style's from `gg art look NAME`. Change the camera, the light, the `ink` and the `palette`. The
+   palette's names are the kits' colors too, so `"red"`, `"skin"` or `"leaf"` there repaints toys, people, beasts and dioramas.
+2. The module, `art/kit.luau`: functions that give this game's pieces, over a kit or `gg` alone. `require("./kit")` reads it. People keep the
+   kit with another head, face and proportions: [people](styles/people.md#another-head-another-face) says how.
+3. The page, `art/STYLE.md`: what each piece is measured by, in 5 to 10 rules with numbers, and one whole file to copy. Then every artist
+   gets the look's name and that page.
+
+Make one piece by all three, and hold it to a style's own as below, before the rest.
+
 **Names, signs and any word in the world** have rules and fonts of their own, whatever the style:
 [labels](styles/labels.md). Read them before placing a `Text`.
 
@@ -73,7 +84,7 @@ asset IDs and removes the old files. Ground baked straight down, or a PNG with `
 findings say if it lacks fine contrast or relief, or if its repeat shows. These are yours to judge:
 
 - Is the silhouette clear at the game's size, filled in black?
-- Does it have 3 tones or more, and one focal point, such as a face?
+- Does it have 3 tones or more, where its style isn't fewer (1-bit has one, flat two), and one focal point, such as a face?
 - Does it stand out from the backdrop, and does the backdrop stay behind?
 - Does it stand on the ground, with nothing floating or cut?
 - Does the clip have weight: a squash, a stretch, a pause?
@@ -112,6 +123,8 @@ A game shows a clip by name: `world.baked(sheet, "run")` gives its transform, sp
 a child's. It stands, walks, runs, jumps, falls and lands by the clips' names and faces the way it goes,
 whatever moves it. `gg api Gait` has the names and rules.
 
+- What flies plays `fly` as it goes and `hover` as it stays. A sheet without `walk` does by itself. A bat's or a dragon's has both, so set the
+  gait's `flies`, and unset it as it lands.
 - Its feet don't slide up to one and a half times the clip's own speed. For a game that goes faster, set
   the body's `walk` or `run`, or slow the game down.
 - A view from above takes a look with 4 or 8 `directions`, and a side view one direction, which `Gait`

@@ -19,7 +19,7 @@ gg art build hero                          # a 2D game: the recipe bakes the gam
 
 0. Pick a style in the gg-art skill, and read its rules: `gg.toys`, `gg.people`, `gg.beasts`, `gg.diorama` and `gg.flat` make its pieces.
 1. Name the 3 to 5 parts the thing is known by: a bat's ears, two wings, fangs. Make those first.
-2. For anything that lives or walks, start from [a body](#bodies): it has the bones and the clips.
+2. For anything that lives or walks, start from [a body](bodies.md): it has the bones and the clips.
 3. Block out the rest in big shapes with flat paint. Look at the view: eight sides, then the clips.
 4. Fix the proportions, then blend, detail and paint. Then add bones and clips of its own.
 5. Read the view after every change. Trust what you see over what you meant.
@@ -33,122 +33,11 @@ beside its recipe, `art/hero.art`:
 
 ## Bodies
 
-A body is made, rigged and animated: you set its proportions and dress it. Bodies of one kind have the
-same bones and clips, so a game swaps one for another and keeps its code.
-
-```lua
--- A goblin raider, 1.1 m tall.
-local b = gg.biped{ like = "goblin", height = 1.1, build = 1.1 }
-local skin = b.skin:paint("#7fae4d"):mottled(0.08, 9):spot(b.mouth, "#33401f", 0.004)
-local vest = b:cover({"trunk"}, 0.02):paint("#7a4a2c"):mottled(0.12, 12)
-local kilt = b:skirt(0.24, 1.25):paint("#5a3a4a")
-local cap = b:cover("head", 0.025):above(b.at.brow[3]):paint("#8a3a2a")
-local tuft = b:strand("crown", "tuft", {{0, 0, 0, 0.04}, {0, 0.1, 0.1, 0.05}, {0, 0.26, 0.02, 0.01}}, 0.5):paint("#d8a03a")
-local club = gg.capsule({0, 0, -0.08}, {0, 0, 0.4}, 0.025, 0.06):paint("#6b4a30")
-return {
-    body = b,
-    parts = { skin, b.eyes:paint("#fff3a8"), b.pupils:paint("#241a2e"), vest, kilt, cap, tuft, b:on("held.r", club) },
-}
-```
-
-| Make | `like` | Clips |
-|---|---|---|
-| `gg.biped` | `hero` `child` `chibi` `toy` `adult` `dwarf` `goblin` `ogre` `skeleton` `robot` | `idle` `guard` `walk` `run` `sneak` `jump` `fall` `land` `roll` `slash` `stab` `smash` `punch` `bow` `shoot` `cast` `block` `hurt` `die` `cheer` `wave` `talk` `sit` `climb` `swim` `dig` `build` `tend` `carry` `hold` `eat` `sleep` |
-| `gg.quadruped` | `wolf` `dog` `cat` `horse` `deer` `cow` `pig` `bear` `mouse` | `idle` `walk` `trot` `run` `sneak` `jump` `fall` `land` `bite` `stomp` `hurt` `die` `eat` `call` `sit` `sleep` |
-| `gg.flyer` | `bird` `eagle` `duck` `bat` `bee` `dragon` | `idle` `walk` `rise` `fly` `hover` `glide` `dive` `attack` `hurt` `die` |
-| `gg.crawler` | `spider` `beetle` `ant` `crab` `scorpion` | `idle` `walk` `run` `jump` `attack` `hurt` `die` |
-| `gg.blob` | `slime` `ghost` | `idle` `walk` `jump` `fall` `land` `attack` `hurt` `die` |
-| `gg.serpent` | `snake` `cobra` `worm` `eel` | `idle` `walk` `attack` `hurt` `die` |
-
-**Settings** go over `like`'s, so give only what differs. `height` alone is in metres, to a quadruped's
-shoulder and to any other's crown (a serpent has `long`). The rest are **times the usual, not metres**:
-`span = 1.2` is a wing a fifth longer, 0.7 is slight and 1.5 is a lot. A wrong name's error lists them all.
-
-- Biped: `heads` tall (3 a cartoon, 5 a hero, 7.5 a person), `build` (how thick), `shoulders`, `waist`,
-  `hips`, `belly` (from 0), `neck`, `arms`, `legs`, `hands`, `feet`, `eyes`, `nose` (0 for none), `ears`
-  (`"round"`, `"pointed"`, `"none"`), `stern` (its brows: 1 usual, 0 calm, -1 gentle, 2 angry). `flesh = "bones"` is a skeleton: skull, ribs and limb bones. `carry` is
-  how it holds things as it walks: `"down"` for a sword, `"up"` for a staff or a torch, `"ahead"` for a gun or
-  a lantern.
-- Quadruped: `long`, `build`, `front` (how heavy its chest is), `belly` (from 0), `legs`, `limbs` (how thick),
-  `feet` (`"paw"`, `"hoof"`), `neck` (its length), `head`, `muzzle`, `snout` (how broad), `ears`, `tail`,
-  `bush`. In degrees, `up` is how the neck rises and `lift` how the tail does.
-- Flyer: `span`, `chord`, `wings` (`"feather"`, `"skin"`, `"insect"`), `mouth` (`"beak"`, `"muzzle"`,
-  `"none"`), `ears` (`"none"`, `"pointed"`, `"horns"`), `long`, `build`, `neck`, `tail`, `legs`. `upright` is how it
-  stands, in degrees.
-- Crawler: `pairs` of legs, `reach`, `knees`, `abdomen`, `mouth` (`"fangs"`, `"jaws"`, `"none"`), and from 0
-  `claws`, `sting`, `feelers`. Blob: `wide`, and from 0 `floats`, `arms`. Serpent: `thick`, `raised`, and from
-  0 `hood`.
-- How it moves: a biped's `hunch`, `lean` and `spread` in degrees, the last to hang its arms clear of a wide coat,
-  `blink`, the breaths of `idle` to a blink (0 for none), and its `stance`, `bounce`, `sway` and `swing`. `walk`,
-  `run` and `fly` are the game's own speeds in metres a second. Give them, and its feet don't slide.
-
-**Its shapes** are bare. Paint them, and they carry their bones.
-
-- As a biped sleeps, and as it blinks with `blink` set or `like = "toy"`, its eyes shut: `b.eyes` and `b.pupils` go, and `b.lids` shows, once you paint it.
-- `b.skin` is all of its body, melted together. `b.eyes`, `b.pupils`, `b.brows`, `b.hair` (short), `b.beard`,
-  `b.beak`, `b.wing`, `b.fangs`, `b.hooves` and the like are apart. `b.mouth` is for `:spot`,
-  as `b.skin:paint("bone"):spot(b.mouth, "ink", 0.004)`: a biped's lips, or a skeleton's sockets and teeth.
-  Size eyes by the `eyes` setting. A pale belly is `b.skin:paint(back):facing({0, 0, -1}, belly)`.
-- `b:cover({"trunk", "upper"}, 0.02)` is clothes: those parts, that much larger. A biped's parts are
-  `head`, `neck`, `chest`, `belly`, `hips`, `upper` (arm), `fore`, `hand`, `thigh`, `shin`, `foot`. Its `trunk`,
-  `arms` and `legs` are three each. Give an outer garment 0.015 more than what's under it.
-  - Its sleeves and trouser legs are surfaces of their own, so they don't tear from what they touch as
-    the body moves. For shapes of your own that touch at rest and part in a clip, `gg.apart({a, b})`.
-  - Cut it level, by the body's places: boots are `b:cover({"foot", "shin"}, 0.02):below(b.at["knee.l"][3] - 0.05)`.
-  - Trousers are `{"hips", "thigh", "shin"}`, and a shirt `{"trunk", "upper"}`, or skin shows between.
-  - A hood is `b:cover({"head", "neck"}, 0.04)` less a big box before the face, as `- gg.box(...)`. Cut below the
-    brow, or the face goes too.
-  - Keep a piece of it with `:meet(gg.box(...))`: an apron is `b:cover({"trunk", "thigh"}, 0.04)` met with a
-    box in front, a face plate the head's cover met with one over the brow.
-- `b:band(place, wide, thick)` wraps the body there: a belt, a collar, a harness, a cuff.
-- `b:skirt(hem_z, flare?)` and `b:cape(hem_z, width?)`, a biped's, swing as it moves. `hem_z` is how high over
-  the ground they end: 0.1 reaches the ankles. For a torn hem, `:cut` notches into it.
-- `b:strand(place, name, {{x, y, z, radius}, ...}, loose?)` hangs a plume, a braid, a tail of hair, a scarf or
-  a chain from a place, its points from there. It swings by itself. A braid's radius is 0.03 to 0.05.
-- `b:spines(count, shape, { from = 0.1, to = 0.9, small = 0.45 }?)` stands a row of a shape down the back, on
-  the skin: a mane, a dragon's plates, crystals. 0 is the head and 1 the tail's end. `small` is the end
-  ones' size. Make the shape standing up z at the origin, such as a cone.
-- `b:on(place, shape)` puts a shape made round the origin there, on its bone. `b:fit(place, shape)` sizes it
-  too: make it for a part 1 m from its middle to its side, and one hat fits every head.
-- **A tool shows only as it's used**: `b:on("held.r", pick, { only = "dig" })`, or `{ only = {"dig", "smash"} }`. What's
-  taken off is `{ without = "sleep" }`, as a hat or a pack. `b:fit` takes them too, and so does a bone: a blanket's is
-  `blanket = {{0, -0.2, 0}, {0, -0.2, 0.2}, only = "sleep"}`.
-- `b.at.belt` is a place's `{x, y, z}`, and `b.radius.head` how wide the part there is. Bands go round those
-  in bold. Those after "sides" take `.l` or `.r`, as `b.at["knee.l"]`.
-
-  | | Places |
-  |---|---|
-  | Biped | `head` `crown` `brow` `face` `chin` **`neck`** **`chest`** `back` **`belt`** `tail`; sides `shoulder` `elbow` **`wrist`** `hand` `held` `shield` (outside the forearm) **`knee`** **`ankle`** `foot` |
-  | Quadruped | `head` `crown` `brow` `nose` `mouth` **`neck`** `mane` `withers` `chest` **`girth`** `back` `rump` `root` `tail`; sides `tusk` `horn` `ear` `shoulder` **`wrist`** `hip` **`hock`** |
-  | Flyer | `head` `crown` `brow` `mouth` **`neck`** `chest` `back` `belly` `root` `tail`; sides `foot` |
-  | Crawler | `head` `crown` `mouth` `shell` `abdomen` `back` `sting`; sides `claw`, `knee1` on |
-  | Blob, serpent | `crown` `face` `middle`; `head` `crown` `mouth` `middle` `tail` |
-
-- **Its bones**, for `shape:bone(...)` and clips of your own. Biped: `hips` `chest` `head`, and sides `thigh` `shin`
-  `foot` `upper` `fore` `hand` `held`. `gg art model` prints every body's.
-
-- Make what's `held` standing up, its grip at the origin: a sword's blade goes up z, its edge toward y. A
-  tusk or a horn curves up z from the origin too.
-
-- What's apart, by kind. Quadruped: `eyes` `pupils` `nose` `hooves`. Flyer: `eyes` `pupils` `wing` `coverts`
-  `beak` `jaw` `tail`, and with skin wings `fingers` `nose` `ears` (a dragon's horns, claws and teeth, or a bat's ears). Crawler: `eyes` `small_eyes` `pupils`
-  `fangs` `feelers` `sting`. Blob: `eyes` `pupils` `mouth`. Serpent: `eyes` `pupils` `tongue`.
-
-**Its clips** all come unless you list some: `clips = { "idle", "run", spin = {...} }` takes two and adds one.
-One of your own with a body's name goes over it. `gg art model` shows `idle`, `walk` and `run`. For the
-rest, `--clips slash,die` or `--clips all`. A recipe bakes those its `clips: ["idle", "run"]` names, in
-that order. Bake a few to a sheet: a clip costs its frames times its directions.
-
-A biped's work, each a loop. Put each tool on for its own clip: `b:on("held.r", pick, { only = "dig" })`.
-
-| Clip | What it does | In its hands |
-|---|---|---|
-| `dig` | Swings from over a shoulder to what's in front | Right: a pick, an axe or a hoe, in both |
-| `build` | Taps at what's in front | Right: a hammer |
-| `tend` | Busy at a bench or a stove, waist high | |
-| `carry`, `hold` | Walks and stands under a load on its head, both hands up to it | |
-| `eat` | Sits on a seat as high as its knees | Left: a bowl. Right: a spoon |
-| `sleep` | Lies on its back on the ground, its middle over the origin, its head to the back | |
+For anything that lives, `gg.biped`, `gg.quadruped`, `gg.flyer`, `gg.crawler`, `gg.blob` and `gg.serpent` make a body with
+its bones and its clips, 6 to 32 of them, from a table of settings: `gg.biped{ like = "goblin", height = 1.1 }`. You dress it and
+return `{ body = b, parts = {...} }`. **Read [bodies.md](bodies.md) before you make one**: its settings, clips, places, how
+clothes and tools go on, and how to write clips of your own on it. `gg.people` and `gg.beasts` dress bodies in the toy
+style, and their page, [people](../gg-art/styles/people.md), is enough for those.
 
 ## Space
 
@@ -232,7 +121,7 @@ the look's palette. Prefer the names, so that art made apart matches.
 | `:paint(color)` | |
 | `:ramp(foot, head, {from, to}?, axis?)` | An even gradient over the shape's own height, or between two heights. It splits no flat face |
 | `:fade(from, to, color, axis?)` | Toward `color` from `from` metres to `to`. `from` above `to` fades down |
-| `:mottled(amount?, scale?, {...}?)`, `:patched(color, cover?, scale?, softness?)` | Never leave a large surface flat |
+| `:mottled(amount?, scale?, {...}?)`, `:patched(color, cover?, scale?, softness?)` | Break up a large surface, unless its style is plain: toys and flat art have none of it |
 | `:settled(color, reach, {strength, rough}?)`, `:worn(color, reach, {...}?)` | Dirt in hollows and joints within `reach` metres; wear on edges |
 | `rough = 0.9` in the last table of `:patched`, `:spot`, `:lined`, `:facing` | How rough that paint is. In `:mottled`, how much rougher and smoother |
 | `:varied(pattern, {"#a", "#b"})` | Each piece its own color among these |
@@ -358,54 +247,6 @@ The recipe bakes a set as tiles, 16 cells a file, in the order of the files:
 Some(1), gutter: 2, columns: 16, shadow: false)))`. A tile map's legend joins them by `Dual`, `Sides` for
 `gg.sides`, or `Alone` for `gg.floor` and `gg.wall`. A ledge and a wall need a level look, and the rest one
 from above.
-
-## Flat art
-
-`gg.flat` draws 2D art as a clean vector pack's: plain colors, no lines, light along the top. Its look has
-`pitch: 0.0`, no `studio`, no `ink` and `lit: false`, which leaves out the maps that lights need. The
-engine's own look `flat` suits it, and `gg.flat.parts` has crates, posts, keyholes, earth and turf in its colors.
-
-```lua
--- A mailbox on a post, its red flag up.
-local flat = gg.flat              -- or gg.flat{ tile = 64, band = 2 }, kept in a module
-local post, box = flat.rect(-6, 0, 12, 40), flat.arch(-26, 28, 52, 32, 14)
-local flag = flat.rect(8, 40, 3, 26) + flat.rect(8, 56, 15, 10, 1)
-return flat.art():raised(post, "post"):shaded(post, box, "post"):raised(box, "metal")
-    :sunk(flat.arch(-22, 32, 16, 24, 8), "stone"):shaded(box, flag, "metal"):raised(flag, "red")
-```
-
-- **Places are pixels of a tile**: x from its middle, z up from its foot. `tile` is the look's pixels a metre.
-- **Shapes**: `rect(x, z, wide, tall, round?)` and `arch` (round at the top alone) go from the lower left
-  corner. `disc(x, z, r)` and `oval(x, z, rx, rz)` go from the middle. `bar(x0, z0, x1, z1, wide, round?)` is a stick.
-  `outline{ {x, z}, {x, z, round = 4}, {x, z, curve = true} }` is any other. `moved(shape, x, z)`, `+`, `-` and `:meet`
-  work on all.
-- **Lay them back to front, by the one rule of light**: it comes from straight above, so a band goes along
-  tops alone.
-
-  | | |
-  |---|---|
-  | `art:raised(shape, "wood")` | It stands out: `wood_light` along its top |
-  | `art:sunk(shape, "wood")` | It's cut in: `wood_shade` along its top |
-  | `art:shaded(under, over, "wood", deep?)` | Shade on `under`, below what's laid on it next |
-  | `art:hole(shape, "wood")` | Right through: `dark`, its lower lip lit |
-  | `art:plain(shape, "wood")` | One color, no band |
-
-  A color without its `_light` or `_shade` in the look has them mixed.
-- **Fat and few**: 3 to 7 shapes, none under 3 pixels, corners round by size, surfaces left empty. The
-  world's colors are quiet, and what a player takes or presses is bright.
-- **Ground** is one function, `draw(art, ground)`, for both sets:
-  - `flat.ground(draw)` makes the 16 that join. In `draw`, `art:trimmed(ground, "grass", flat.zigzag(47, 58), "earth_shade", 5)`
-    puts grass over the top, down to a line, and `art:tiled(shape)` is what's drawn by a tile's places. `flat.wave` is a
-    softer line.
-  - `flat.extras(draw)` makes `slope_up`, `slope_down`, `slope_up_under`, `slope_down_under`, `square`, `thin_left`,
-    `thin_middle`, `thin_right` and `thin_alone`, in that order. Each is a character of its own in the map's
-    legend, joined `Alone`. Put a slope's `_under` below it and `square` where it ends at the top, both
-    with `under` the ground's character. The map gives a slope no collider.
-  - `flat.extras(draw, true)` adds slopes of 1 in 2 and 2 in 1 after those: `gentle_up`, `gentle_up2`, `steep_up`,
-    `steep_up2`, their `_down`s and their `_under`s.
-  - `flat.piece(shape, draw)` is the same ground in any shape.
-
-`gg art model` shows it from the front alone, at its size and enlarged.
 
 ## What makes it good
 

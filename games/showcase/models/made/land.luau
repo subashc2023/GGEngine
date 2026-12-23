@@ -3,10 +3,10 @@
 local K = gg.toys
 local ramp = K.ramp
 local L = { K = K }
-K.ramps.grass = { "#69a84a", "#92cc69" }
-K.ramps.wood = { "#8a5238", "#c07c50" }
-K.ramps.far = { "#6fae6c", "#8fc98a" }
-K.ramps.plaster = { "#d9bf97", "#fbf1da" }
+K.color("grass", "#69a84a", "#92cc69")
+K.color("wood", "#8a5238", "#c07c50")
+K.color("far", "#6fae6c", "#8fc98a")
+K.color("plaster", "#d9bf97", "#fbf1da")
 L.lawn, L.dirt = "#7dbb58", "#c8996a"
 
 -- A disc of the ground, `thick` deep, its top at `z`.

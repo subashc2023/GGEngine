@@ -144,6 +144,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Name: ("Hero"),
             Talker: (

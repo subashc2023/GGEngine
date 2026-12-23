@@ -239,6 +239,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Name: ("Colonist"),
             Parent: ("9e4b0d7a2c61f835"),

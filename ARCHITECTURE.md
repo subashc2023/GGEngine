@@ -841,7 +841,7 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
     a script or `gg set` changes a clip by its name, and a sheet baked again plays on, in a running
     game and in one restored from a snapshot.
   - [`Gait`](crates/gg-sim/src/animation/gait.rs) on what moves has its character stand, walk, run,
-    jump and fall by itself, facing the way it goes, its stride as fast as it goes within limits.
+    jump, fall or fly by itself, facing the way it goes, its stride as fast as it goes within limits.
     It goes by the entity's own movement, so whatever moves it needs no code for its picture: an
     agent, a colonist, a motor, a script or a tween. It finds clips by the names the ready bodies use.
     A colonist's shows its load and its work too: the job says which clip, so one body does any work.
@@ -854,7 +854,11 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
 - **Styles are kits in the engine, so any game has them with nothing copied.** There are seven. `gg.flat`, `gg.toys`, `gg.people`,
   `gg.beasts` and `gg.diorama` are Luau that a `.model` file names, and `gg:tiny`, `gg:onebit` and `gg:hd2d` are kits that a
   `.px` file `uses`.
-  - `gg.toys` holds every ramp by name, so a color is the same in a prop, a person and a beast.
+  - `gg.toys` holds every ramp by name, so a color is the same in a prop, a person and a beast. The look's
+    `palette` comes before the kits' own colors, so a game's look repaints all of them.
+  - A person's head and face are settings, and hats and hair are made round whatever head it has. So a game's
+    people can have a look of their own on the kit's bones, clips and clothes.
+  - `gg.motion` and a biped's `pose` and `cells` are how a game writes clips of its own on a ready body.
   - A mistake in what they're given is told at the artist's line, with the names there are.
   - A recipe's stamp holds them as inputs, and those they use in turn.
   - Their rules are the gg-art skill's `styles`, a file each, which `gg new` gives a game.

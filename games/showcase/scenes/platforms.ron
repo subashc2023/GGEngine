@@ -1185,6 +1185,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Hop: (
                 cut: 0.5,

@@ -2423,6 +2423,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Layered: (
                 foot: 0.1,
@@ -2502,6 +2503,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Layered: (
                 foot: 0.1,
@@ -2581,6 +2583,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Layered: (
                 foot: 0.1,
@@ -2660,6 +2663,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Layered: (
                 foot: 0.1,
@@ -2739,6 +2743,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Layered: (
                 foot: 0.1,

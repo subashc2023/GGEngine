@@ -9,7 +9,9 @@ local KNOWN = {
     height = { 0.4, 0.03, 30 }, build = { 1, 0.4, 2.5 }, long = { 1, 0.5, 2.5 }, upright = { 35, 0, 80 },
     span = { 1, 0.3, 2.5 }, wings = { "feather", { "feather", "skin", "insect" } }, chord = { 1, 0.4, 2.5 },
     neck = { 1, 0, 6 }, head = { 1, 0.4, 2.5 }, eyes = { 1, 0.3, 3 }, mouth = { "beak", { "beak", "muzzle", "none" } }, beak = { 1, 0.2, 3 },
-    ears = { "none", { "none", "pointed", "horns" } }, tail = { 1, 0, 5 }, fan = { "feather", { "feather", "thin", "none" } }, legs = { 1, 0, 2.5 },
+    ears = { "none", { "none", "pointed", "horns" } }, tail = { 1, 0, 5 }, fan = { "feather", { "feather", "thin", "spade", "none" } }, legs = { 1, 0, 2.5 },
+    -- On a bird's legs, or an animal's, deep in its chest.
+    stands = { "bird", { "bird", "beast" } },
     flap = { 1, 0.3, 3 }, fly = { 0, 0, 200 },
 }
 local LIKE = {
@@ -18,14 +20,13 @@ local LIKE = {
     duck = { height = 0.45, long = 1.25, upright = 12, neck = 2.33, head = 0.9, beak = 1.3, span = 0.85, tail = 0.5, legs = 0.7 },
     bat = { height = 0.35, wings = "skin", mouth = "muzzle", ears = "pointed", head = 1.35, eyes = 1.2, neck = 0.17, tail = 0.2, fan = "thin", span = 1.3, chord = 1.2, upright = 60, legs = 0.6 },
     bee = { height = 0.3, wings = "insect", mouth = "none", ears = "none", head = 1.15, eyes = 1.7, neck = 0.07, build = 1.35, tail = 0, fan = "none", span = 0.62, upright = 8, legs = 0.5, flap = 3 },
-    dragon = { height = 2.4, wings = "skin", mouth = "muzzle", ears = "horns", head = 1.2, eyes = 0.75, neck = 2.7, tail = 2.7, fan = "thin", span = 1.6, chord = 1.25, long = 1.2, upright = 24, build = 1.05, legs = 1.3, flap = 0.8 },
+    dragon = { height = 2.4, wings = "skin", mouth = "muzzle", ears = "horns", head = 1.2, eyes = 0.75, neck = 2.7, tail = 2.7, fan = "spade", stands = "beast", span = 1.6, chord = 1.25, long = 1.2, upright = 24, build = 1.05, legs = 1.3, flap = 0.8 },
 }
 
 local function measured(set)
     local h = set.height
     local m = { set = set, h = h }
-    -- One with a long bare tail stands on an animal's legs, deep in the chest.
-    m.beast = set.fan == "thin" and set.tail > 0.83
+    m.beast = set.stands == "beast"
     -- The trunk is an egg, its middle over the feet.
     m.thick = h * 0.2 * set.build
     m.long = h * 0.32 * set.long
@@ -279,7 +280,7 @@ local function shaped(m)
                 { 0, m.root[2] - long * 0.2, m.root[3] + long * 0.1, fat }, { 0, ends[2][2], ends[2][3], fat * 0.72 }, { 0, ends[3][2], ends[3][3], fat * 0.42 },
                 { 0, ends[4][2], ends[4][3], fat * 0.12 },
             })
-            if m.beast then
+            if set.fan == "spade" then
                 -- A spade at its end.
                 local wide = thick * 0.42
                 p.tail = p.tail:blend(gg.slab({ 0, 0, 0 }, { { 0, -wide * 0.9 }, { wide, wide * 0.1 }, { wide * 0.45, wide * 0.35 }, { 0, wide * 1.9 }, { -wide * 0.45, wide * 0.35 }, { -wide, wide * 0.1 } }, thick * 0.12,

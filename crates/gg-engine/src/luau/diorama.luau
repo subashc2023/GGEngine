@@ -31,6 +31,18 @@ Q.ramps = K.strict({
     water = { "#14304a", "#1c4660", "#2a6278", "#4a8f98", "#a5d6cc" },
 }, "gg.diorama.ramps")
 
+-- `color`'s five, and what they're mixed toward, as the ramps above go.
+local function five(foot, color, head)
+    return { gg.mix(foot, "#00002a", 0.54), foot, color, head, gg.mix(head, "#ffffb6", 0.2) }
+end
+
+-- Adds ramp `name`, or replaces the kit's, from one color, or from a dark one through `color` to a light one.
+function Q.color(name, color, dark, light)
+    Q.ramps[name] = five(dark or gg.mix(color, "#00002e", 0.41), gg.mix(color, color, 0), light or gg.mix(color, "#ffffb1", 0.09))
+end
+-- The look's palette comes before the kit's own, as `gg.toys` has it.
+for name, given in K.look do Q.color(name, given[2], given[1], given[3]) end
+
 local function shades(name) return K.named(Q.ramps, name, "ramp") end
 
 -- Numbers by chance, the same each time: `r()` is from 0 to 1, `r(n)` from 1 to n.
@@ -81,7 +93,9 @@ end
 -- Lists into one.
 function Q.all(...)
     local parts = {}
-    for _, list in { ... } do
+    for i = 1, select("#", ...) do
+        local list = select(i, ...)
+        if list == nil then error(`all's list {i} is nothing`) end
         if type(list) == "table" then
             for _, part in list do parts[#parts + 1] = part end
         else
@@ -257,7 +271,7 @@ end
 
 -- A window's frame, its panes alight, and its sill. Panes are paler toward their middle, as a lamp behind them makes them.
 function Q.window(u, v, w, h, how)
-    how = how or {}
+    how = K.settings(how, "across, up, glow, shutters, flowers", "a window")
     local c, glow = Q.ramps.timber, how.glow or 1.5
     local list = { patch(u - 2, v - 2, w + 4, h + 4, c[2], 1.2), patch(u - 2, v + h + 1, w + 4, 1, c[4], 1.5), patch(u - 3, v - 4, w + 6, 2, c[4], 3) }
     local across, up = how.across or 2, how.up or 2
@@ -302,10 +316,10 @@ function Q.door(u, w, h, ramp)
 end
 
 -- Leaves on a clump: small flat cards that face the viewer, so that from the front they read as clusters of pixels.
--- Light ones gather at the upper left. `list` takes them; the clump's middle and half sizes are in pixels.
-function Q.leaves(list, x, y, z, rx, ry, rz, count, seed, ramp)
+-- Light ones gather at the upper left. The clump's middle and half sizes are in pixels.
+function Q.leaves(x, y, z, rx, ry, rz, count, seed, ramp)
     local r, c = Q.chance(seed), shades(ramp or "leaf")
-    list[#list + 1] = Q.block(x - rx * 0.62, y - ry * 0.5, z - rz * 0.62, rx * 1.24, ry, rz * 1.24, c[1])
+    local list = { Q.block(x - rx * 0.62, y - ry * 0.5, z - rz * 0.62, rx * 1.24, ry, rz * 1.24, c[1]) }
     for i = 1, count do
         -- Over the ball by the golden angle, the back third left out.
         local up = 1 - 2 * (i - 0.5) / count
@@ -321,6 +335,31 @@ function Q.leaves(list, x, y, z, rx, ry, rz, count, seed, ramp)
             list[#list + 1] = Q.block(px + (if r() < 0.5 then -1 else 1), py + 0.3, pz - 1, wide - 1, 1.5, tall, c[math.max(shade - (if r() < 0.5 then 1 else 0), 1)])
         end
     end
+    return list
 end
+
+local HOLDS = { list = "table", how = "table", color = "string", dark = "string", light = "string", name = "string", ramp = "string", bare = "boolean", level = "boolean" }
+-- `make`, called `called`, which takes what `takes` lists. All are numbers but those `HOLDS` names, and one too many is told.
+local function checked(called, takes, make)
+    local all = {}
+    for name, spare in string.gmatch(takes, "([%w_]+)(%??)") do table.insert(all, { name, HOLDS[name] or "number", spare == "" }) end
+    return function(...)
+        for i, about in all do
+            local value = select(i, ...)
+            if value == nil and about[3] then error(`{about[1]} is missing: it's {called}({takes})`) end
+            if value ~= nil and type(value) ~= about[2] then error(`{about[1]} must be a {about[2]}, not a {type(value)}: it's {called}({takes})`) end
+        end
+        if select("#", ...) > #all then error(`{called} takes no more than {called}({takes})`) end
+        return make(...)
+    end
+end
+
+for name, takes in {
+    color = "name, color, dark?, light?", block = "x, y, z, w, d, h, color, glow?", patch = "u, v, w, h, color, out?, glow?",
+    stand = "list, x, y, z, yaw?", lay = "list, x, y, z", lean = "list, x, y, z, degrees, yaw?",
+    stones = "w, h, seed, ramp?, course?", plaster = "w, h, seed", beam = "u, v, w, h, seed, out?, ramp?", boards = "w, h, seed, ramp?, wide?, level?",
+    shingles = "w, h, seed, ramp?", grass = "w, d, seed, bare?", cobbles = "w, d, seed", window = "u, v, w, h, how?", door = "u, w, h, ramp?",
+    leaves = "x, y, z, rx, ry, rz, count, seed, ramp?",
+} do Q[name] = checked(name, takes, Q[name]) end
 
 return K.strict(Q, "gg.diorama")

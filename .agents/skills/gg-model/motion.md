@@ -48,9 +48,9 @@ the share in the table.
 - **A walk sinks once a foot has landed and rises before the next one does**: lowest 0.14 to 0.25 of the cycle after a foot is most
   ahead. Lowest just before the next foot lands, it glides.
 - **A bounce is what a small sprite shows of a walk.** Hips rise and fall by 0.024 in a walk and 0.06 in a run. Under 0.02 it's lost.
-- A foot is down for half of a walk's cycle and a third of a run's or less. A run leans 19 to 29, a walk 3.
+- A foot is down for 0.6 of a walk's cycle and a third of a run's or less. A run leans 19 to 29, a walk 3.
 - **An idle breathes with the whole body**, by 0.013 every 1.7, the hands an eighth of a loop later.
-- **A seated body rocks**: its chest leans to and fro by 6 over 3.6, its head a little after.
+- **A seated body rocks**: its chest leans to and fro by 6 over 2.7, its head a little after.
 - **Work waits at the top.** `dig` and `build` go up slowly, wait, and come down in 0.14 to 0.17.
 
 ## Falls, hits and jumps
@@ -88,7 +88,7 @@ A blow lands 42 to 48% through its attack, and 60% through `stomp`.
 | Wolf `bite` | 0.86 | 0.15 | 0.11 | 0.23, with a shake |
 | Dragon `attack` | 1.58 | 0.27 | 0.20 | 0.33, with a shake |
 | Spider, crab `attack` | 0.86 | 0.15 | 0.13 | 0.20 |
-| Slime `attack` | 0.88 | 0.25 | 0.15 | 0.17 |
+| Slime `attack` | 0.88 | 0.14 | 0.15 | 0.17 |
 | Snake `attack` | 0.84 | 0.15 | 0.13 | 0.17 |
 
 - **An animal strikes with its head.** Its coil draws the head back and the weight onto the haunches. Its jaws are

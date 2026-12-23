@@ -4,106 +4,14 @@
 -- the sheet shows is what's written here: a coil that holds, a blow in one cell, a hold past it, and the
 -- way back.
 --
--- A pose's places are in the body's heights: x out to a side, y back, z up from the ground. The body faces
--- -Y with its left foot ahead, so its chest opens to the player. A pose is:
---
--- - `hips` moved from rest, and `tilt`, `chest` and `look` turned: `look` is the head, whatever is under it.
--- - `l`, `r`: each foot's ankle, `x`, `y`, `z` over its rest, its `yaw` and `pitch`, or how far its `heel` is up.
--- - `lh`, `rh`: each wrist, `{x, y, z}`, and `le`, `re`, the way its elbow points.
+-- The body faces -Y with its left foot ahead, so its chest opens to the player. The poses are `b:pose`'s.
 local F = {}
+local cos, sin, mix, with = gg.motion.cos, gg.motion.sin, gg.motion.mix, gg.motion.with
 
-local sin, cos = function(a) return math.sin(math.rad(a)) end, function(a) return math.cos(math.rad(a)) end
-
-local function mix(a, b, t)
-    if type(a) == "table" then
-        local made = {}
-        for key, value in a do made[key] = mix(value, if b[key] == nil then value else b[key], t) end
-        for key, value in b do if a[key] == nil then made[key] = value end end
-        return made
-    end
-    return a + (b - a) * t
-end
-
--- `pose` with `more` over it.
-local function with(pose, more)
-    local made = table.clone(pose)
-    for name, value in more do made[name] = value end
-    return made
-end
-
-local function add(a, b) return { a[1] + b[1], a[2] + b[2], a[3] + b[3] } end
-local function sub(a, b) return { a[1] - b[1], a[2] - b[2], a[3] - b[3] } end
-local function times(a, by) return { a[1] * by, a[2] * by, a[3] * by } end
-local function dot(a, b) return a[1] * b[1] + a[2] * b[2] + a[3] * b[3] end
-local function long(a) return math.sqrt(dot(a, a)) end
--- `v` turned as a bone is: about x, then y, then z.
-local function turned(v, by)
-    local x, y, z = v[1], v[2], v[3]
-    y, z = y * cos(by[1]) - z * sin(by[1]), y * sin(by[1]) + z * cos(by[1])
-    x, z = x * cos(by[2]) + z * sin(by[2]), z * cos(by[2]) - x * sin(by[2])
-    return { x * cos(by[3]) - y * sin(by[3]), x * sin(by[3]) + y * cos(by[3]), z }
-end
-
--- The ways an arm's two bones point for its wrist to be at `to`, or as near as it reaches, from the shoulder
--- at `from`. A target only a `to` gives would leave the hand as it is at rest, pointing down.
-local function arm(from, to, upper, fore, elbow)
-    local reach = sub(to, from)
-    local far = math.clamp(long(reach), math.abs(upper - fore) + 0.001, (upper + fore) * 0.999)
-    local along = times(reach, 1 / math.max(long(reach), 0.001))
-    local side = sub(elbow, times(along, dot(elbow, along)))
-    side = times(side, 1 / math.max(long(side), 0.001))
-    local forth = (upper * upper - fore * fore + far * far) / (2 * far)
-    local joint = add(times(along, forth), times(side, math.sqrt(math.max(upper * upper - forth * forth, 0))))
-    return joint, sub(times(along, far), joint)
-end
-
-local function posed(b, t, how)
-    local m, high = b.measures, b.measures.set.height
-    local tilt, chest, look = how.tilt or { 0, 0, 0 }, how.chest or { 0, 0, 0 }, how.look or { 0, 0, 0 }
-    local pose = {
-        t,
-        hips = { move = { how.hips[1] * high, how.hips[2] * high, how.hips[3] * high }, turn = tilt },
-        chest = { turn = chest, stretch = how.puff },
-        head = { turn = { look[1] - tilt[1] - chest[1], look[2] - tilt[2] - chest[2], look[3] - tilt[3] - chest[3] } },
-    }
-    for side, sign in { l = 1, r = -1 } do
-        local foot = how[side]
-        local x, y, z = m.foot_x + foot.x * high, foot.y * high, m.ankle + (foot.z or 0) * high
-        local turn = { foot.pitch or 0, 0, (foot.yaw or 0) * sign }
-        if foot.heel then
-            -- What's down stays put: the foot turns about its ball.
-            local back = m.ball * cos(foot.heel) - m.ankle * sin(foot.heel) - m.ball
-            x += -back * sin(foot.yaw or 0)
-            y += back * cos(foot.yaw or 0)
-            z += m.ball * sin(foot.heel) + m.ankle * cos(foot.heel) - m.ankle
-            turn[1] = foot.heel
-        end
-        pose["shin." .. side] = { to = { x * sign, y, z }, bend = foot.knee or { 0.35 * sign, -1, 0 } }
-        pose["foot." .. side] = { turn = turn }
-        local hand, elbow = how[side .. "h"], how[side .. "e"] or { 0.6, 0.3, -1 }
-        local shoulder = turned({ m.shoulder[1] * sign, m.shoulder[2], (m.shoulder[3] - m.waist_z) * (how.puff or 1) }, chest)
-        shoulder = add(turned(add({ 0, 0, m.waist_z - m.hip_z }, shoulder), tilt), { how.hips[1] * high, how.hips[2] * high, how.hips[3] * high + m.hip_z })
-        local upper, fore = arm(shoulder, { hand[1] * high * sign, hand[2] * high, hand[3] * high }, m.upper, m.fore, { elbow[1] * sign, elbow[2], elbow[3] })
-        pose["upper." .. side], pose["fore." .. side] = { aim = upper }, { aim = fore }
-        if how[side .. "w"] then pose["hand." .. side] = { turn = how[side .. "w"] } end
-    end
-    return pose
-end
-
--- A clip of `rate` cells a second, a pose each. Looped, the first follows the last.
-local function cells(b, rate, poses, loops)
-    local count = #poses
-    local list = {}
-    for i, how in poses do
-        table.insert(list, posed(b, (i - 1) / (if loops then count else count - 1), how))
-    end
-    return { seconds = (if loops then count else count - 1) / rate, loops = loops or false, poses = list, eases = false }
-end
-
--- Every clip of body `b`, which stands as `stance` says: a pose, with how far its `reach` and its `kick` go and
--- how high it strikes, `strike` and `kick_z`. `heavy` is its heavy blow and `won` how it stands
--- as it wins: functions of the stance. The first gives its poses, and the second its clip.
-function F.clips(b, stance, heavy, won)
+-- Every clip of body `b`, which stands as `stance` says. `blow` is how far its `reach` and its `kick` go and how high it strikes,
+-- `strike` and `kick_z`. `heavy` is its heavy blow and `won` how it stands as it wins: functions of the stance. The
+-- first gives its poses, and the second its clip.
+function F.clips(b, blow, stance, heavy, won)
     local clips = {}
 
     local guard = {}
@@ -116,7 +24,7 @@ function F.clips(b, stance, heavy, won)
             rh = { stance.rh[1], stance.rh[2], stance.rh[3] + 0.01 * goes(0.22) },
         }))
     end
-    clips.guard = cells(b, 8, guard, true)
+    clips.guard = b:cells(8, guard, true)
 
     -- A step in guard: the foot on the way it goes reaches first, and the other closes up. Going back is the
     -- same, the other way round.
@@ -144,7 +52,7 @@ function F.clips(b, stance, heavy, won)
                 rh = { stance.rh[1], stance.rh[2], stance.rh[3] + 0.01 * cos(720 * t + 60) },
             }))
         end
-        return cells(b, 10, poses, true)
+        return b:cells(10, poses, true)
     end
     clips.advance, clips.retreat = step(1), step(-1)
 
@@ -159,10 +67,10 @@ function F.clips(b, stance, heavy, won)
     local hit = function(far, sunk)
         return with(s, {
             hips = { s.hips[1], s.hips[2] - 0.115, s.hips[3] - 0.03 - 0.014 * sunk }, tilt = { 10, 0, 24 }, chest = { 10 + 3 * sunk, 0, 34 + 4 * sunk }, look = { 2, 0, -4 },
-            lh = { 0.1, -0.13, s.strike }, rh = { -0.03, -s.reach * far, s.strike - 0.008 * sunk }, re = { 1, 0, -0.4 }, r = with(s.r, { heel = 40, yaw = 14 }), l = with(s.l, { y = s.l.y - 0.08 }),
+            lh = { 0.1, -0.13, blow.strike }, rh = { -0.03, -blow.reach * far, blow.strike - 0.008 * sunk }, re = { 1, 0, -0.4 }, r = with(s.r, { heel = 40, yaw = 14 }), l = with(s.l, { y = s.l.y - 0.08 }),
         })
     end
-    clips.punch = cells(b, 15, { coil(0), coil(0.7), coil(1), hit(1, 0), hit(0.97, 1), hit(0.95, 1.2), with(mix(hit(0.7, 0.6), s, 0.45), { l = with(s.l, { y = s.l.y - 0.04, z = 0.03, pitch = -8 }) }), mix(hit(0.7, 0.4), s, 0.8), s })
+    clips.punch = b:cells(15, { coil(0), coil(0.7), coil(1), hit(1, 0), hit(0.97, 1), hit(0.95, 1.2), with(mix(hit(0.7, 0.6), s, 0.45), { l = with(s.l, { y = s.l.y - 0.04, z = 0.03, pitch = -8 }) }), mix(hit(0.7, 0.4), s, 0.8), s })
 
     -- The rear leg's kick, side on: the knee comes up across the body, waits, and the leg snaps out level.
     local up = function(far)
@@ -175,15 +83,15 @@ function F.clips(b, stance, heavy, won)
     local kicks = function(far, sunk)
         return with(s, {
             hips = { s.hips[1] + 0.02, s.hips[2] - 0.12, s.hips[3] + 0.03 }, tilt = { -30 - 3 * sunk, 0, 20 }, chest = { 2, 0, -12 }, look = { 4, 0, -8 },
-            l = with(s.l, { y = s.l.y + 0.05, yaw = 64, heel = 16 }), r = { x = -0.05, y = -s.kick * far, z = s.kick_z - 0.012 * sunk, pitch = -62, yaw = 0, knee = { -0.4, -0.6, 1 } },
+            l = with(s.l, { y = s.l.y + 0.05, yaw = 64, heel = 16 }), r = { x = -0.05, y = -blow.kick * far, z = blow.kick_z - 0.012 * sunk, pitch = -62, yaw = 0, knee = { -0.4, -0.6, 1 } },
             lh = { 0.14, -0.04, 0.78 }, rh = { 0.24, 0.2, 0.56 }, re = { 1, 0.6, 0.2 },
         })
     end
     local down = mix(up(0), s, 0.5)
     down.r = { x = s.r.x, y = 0.02, z = 0.09, pitch = 26, yaw = 10 }
-    clips.kick = cells(b, 15, { mix(s, up(0), 0.6), up(0.2), up(1), kicks(1, 0), kicks(1, 1), kicks(0.96, 1.6), mix(kicks(0.7, 1), up(0.4), 0.7), down, mix(down, s, 0.75), s })
+    clips.kick = b:cells(15, { mix(s, up(0), 0.6), up(0.2), up(1), kicks(1, 0), kicks(1, 1), kicks(0.96, 1.6), mix(kicks(0.7, 1), up(0.4), 0.7), down, mix(down, s, 0.75), s })
 
-    clips.heavy = cells(b, 15, heavy(s, with, mix))
+    clips.heavy = b:cells(15, heavy(s, with, mix))
 
     -- Behind both forearms, sunk and drawn back.
     local shut = function(far)
@@ -192,7 +100,7 @@ function F.clips(b, stance, heavy, won)
             lh = { 0.035, -0.17, 0.83 }, le = { 0.5, -0.5, -1 }, rh = { 0.05, -0.14, 0.79 }, re = { 0.7, -0.3, -1 },
         })
     end
-    clips.block = cells(b, 15, { mix(s, shut(0), 0.6), shut(0), shut(0.6), shut(1) })
+    clips.block = b:cells(15, { mix(s, shut(0), 0.6), shut(0), shut(0.6), shut(1) })
 
     -- What's hit moves at once: the head snaps back, the body folds after it and hangs there.
     local reels = function(far, nods)
@@ -202,7 +110,7 @@ function F.clips(b, stance, heavy, won)
             lh = { 0.26, -0.2 - 0.03 * far, 0.68 - 0.04 * far }, le = { 1, 0.2, -0.3 }, rh = { 0.3, -0.03, 0.6 + 0.04 * far }, re = { 1, 0.5, 0 },
         })
     end
-    clips.hurt = cells(b, 15, { reels(1, -34), reels(1.12, -26), reels(1, -8), mix(reels(0.8, 6), s, 0.35), mix(reels(0.5, 12), s, 0.7), s })
+    clips.hurt = b:cells(15, { reels(1, -34), reels(1.12, -26), reels(1, -8), mix(reels(0.8, 6), s, 0.35), mix(reels(0.5, 12), s, 0.7), s })
 
     -- Off its feet and onto its back. The back lands first, then the head and the arms.
     local m, high = b.measures, b.measures.set.height
@@ -222,7 +130,7 @@ function F.clips(b, stance, heavy, won)
         lh = { 0.26, -0.16, 0.82 }, le = { 1, 0, 0 }, rh = { 0.3, -0.06, 0.78 }, re = { 1, 0.3, 0 },
     })
     local flat = lies(-90, floor, 0.3, 0.35, 0, -2)
-    clips.die = cells(b, 12, {
+    clips.die = b:cells(12, {
         reels(1.1, -34), reels(1.35, -40), flung, lies(-62, floor * 0.5, 0.26, 1.6, 1.5, 0), lies(-88, floor * 0.94, 0.3, 1.8, 1, 14),
         lies(-84, floor + 0.035, 0.31, 1.5, 0.6, 6), lies(-90, floor, 0.31, 0.9, 0.2, -4), lies(-90, floor, 0.3, 0.5, 0.05, -2), flat, flat,
     })
@@ -237,7 +145,7 @@ function F.clips(b, stance, heavy, won)
         hips = { 0, 0.08, floor * 0.62 }, tilt = { 10, 0, -12 }, chest = { 26, 0, -6 }, look = { 6, 0, 0 },
         l = with(s.l, { z = 0 }), r = with(s.r, { heel = 52 }), lh = { 0.1, -0.2, 0.42 }, le = { 1, 0.2, 0 }, rh = { 0.18, -0.08, 0.38 }, re = { 1, 0.4, 0 },
     })
-    clips.rise = cells(b, 12, { mix(flat, sits, 0.35), mix(flat, sits, 0.8), sits, sits, mix(sits, kneels, 0.6), kneels, mix(kneels, s, 0.25), mix(kneels, s, 0.7), s })
+    clips.rise = b:cells(12, { mix(flat, sits, 0.35), mix(flat, sits, 0.8), sits, sits, mix(sits, kneels, 0.6), kneels, mix(kneels, s, 0.25), mix(kneels, s, 0.7), s })
 
     -- A jump, less its height, which the game adds: a crouch, up at full stretch, tucked at the top, and down.
     local crouch = function(deep)
@@ -263,9 +171,9 @@ function F.clips(b, stance, heavy, won)
         l = { x = 0.03, y = -0.15, z = 0.1, pitch = 6, yaw = 4 }, r = { x = 0.05, y = 0.08, z = 0.05, pitch = 34, yaw = 14 },
         lh = { 0.26, -0.14, 0.84 }, le = { 1, 0.2, 0 }, rh = { 0.3, 0.02, 0.82 }, re = { 1, 0.4, 0 },
     })
-    clips.jump = cells(b, 12, { crouch(0.8), leaps, mix(leaps, tucks(0), 0.55), tucks(0), tucks(1), mix(tucks(1), falls, 0.6), falls, crouch(1), mix(crouch(0.7), s, 0.5) })
+    clips.jump = b:cells(12, { crouch(0.8), leaps, mix(leaps, tucks(0), 0.55), tucks(0), tucks(1), mix(tucks(1), falls, 0.6), falls, crouch(1), mix(crouch(0.7), s, 0.5) })
 
-    clips.win = won(s, with, mix, function(rate, poses, loops) return cells(b, rate, poses, loops) end)
+    clips.win = won(s, with, mix, function(rate, poses, loops) return b:cells(rate, poses, loops) end)
     return clips
 end
 

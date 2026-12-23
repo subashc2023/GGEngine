@@ -360,6 +360,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Name: ("Child"),
             Rounds: (
@@ -582,6 +583,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Name: ("Grandmother"),
             SheetClip: (
@@ -1131,6 +1133,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Name: ("Mage"),
             SheetClip: (
@@ -2038,6 +2041,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Name: ("Farmer"),
             Rounds: (

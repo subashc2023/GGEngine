@@ -26,8 +26,8 @@ gg art build hero                             # once it's good: the recipe write
 
 `art/hero.art` is `(draw: [(file: "hero.px", sheet: "textures/hero")])`. Under `gg run`, saving the
 `.px` redraws it in the running game. The game shows a clip or frame by name:
-`world.baked(texture, "run")`. A `Gait` on what moves plays `idle`, `walk`, `run`, `jump` and `fall` by
-itself. Draw a character facing right, and it's mirrored to go left. Give a walk its `speed`, the metres
+`world.baked(texture, "run")`. A `Gait` on what moves plays its clips by their names, as the
+gg-art skill says. Draw a character facing right, and it's mirrored to go left. Give a walk its `speed`, the metres
 a second its feet go at, as `"walk": (rate: 10, speed: 1.5, frames: [...])`, or they slide.
 
 ## The file
@@ -162,17 +162,7 @@ The rest depends on size. Unless the style says otherwise:
 | Eye | 1×2, dark | 2×3, dark with a light pixel |
 | Head | Half the height | A third |
 
-At 16 pixels, with a line 2 wide:
-
-- **An item** is one object, upright and centered, 4 to 8 colored pixels wide and 6 to 12 tall, with the
-  line all round. It has 2 or 3 parts, each its own material. A key is a ring 6 wide round a dark
-  hole, a shaft 2 wide and two teeth.
-- **A prop** shows its top and its front, and stands on row 15. A chest is a fill of 12×5 in the light
-  shade over one of 12×7 a shade darker, its bottom row darkest. Then what names it: a dark row under
-  the lid and a lock of 2×3.
-- **A tree** is a crown 12 wide, half drawn and `pair`ed, over a trunk 2 wide. It's the light green, with
-  the dark one on its lowest 2 to 4 rows, climbing a pixel at the sides. Add a 2×2 of dark in the
-  light, a pair of light in the dark, and 2 or 3 single leaves.
+At 16 pixels with a line 2 wide, items, props and trees are drawn by [tiny's rules](../gg-art/styles/tiny.md#items-props-and-trees).
 
 ## Animating
 

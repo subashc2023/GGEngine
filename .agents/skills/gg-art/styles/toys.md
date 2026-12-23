@@ -1,7 +1,7 @@
 # Toys: chunky things in smooth ramps
 
 Every piece is a chunky toy: a few fat blocks with cut edges, each in one smooth color ramp, dark at its
-foot and light at its head. There's no texture, no outline and no noise. Shape and ramp do all the work.
+foot and light at its head. There's no texture and no noise. The look inks a thin line round the whole, never inside it. Shape and ramp do all the work.
 
 Build from `gg.toys` in a `.model` file: `local K = gg.toys`. Start from the [mailbox](#a-worked-example-a-mailbox-1-m-tall), a whole file
 to copy and change. See it with `gg art model FILE.model --look toy --out x.png`.
@@ -51,7 +51,7 @@ nearly three quarters of its storey.
 | A brick, a stone | 0.05 on a 0.475 brick, a tenth, in one facet | `K.soft(at, size, 0.05)` |
 | Metal, stone trim | 0.025 to 0.03 on 0.1, flat at 45° | `K.block(at, size, cut)` |
 | Corners seen from above: platforms, roofs, bumpers | 0.1 to 0.2 in 2 or 3 facets, the top edge sharp | `K.outline(...)` in a slab with `axis = "z"` |
-| Walls, ground tiles, posts, planks | None. Sharp | `gg.box` |
+| Walls, ground tiles, posts, planks | None. Sharp | `K.box(at, size)`. `gg.box` rounds its edges a little |
 
 A rounded thing has few sides: 4 for trunks and posts, 6 for bolts, 8 for wheels, crowns, cuffs and
 pebbles, 12 for a coin, 16 for a platform 5 m across. The outline shows its corners on purpose.
@@ -66,6 +66,7 @@ What has `?` may be left out. An `at` or a `size` is `{x, y, z}`: x to the piece
 |---|---|
 | `K.ramp(shape, "gold", low?, high?)` | The shape in a ramp, from its own foot to its head, or from `low` to `high` |
 | `K.flat(shape, "green")` | It in one color: `green` `pine` `steel` `stone` `ink` `gold` `white` `red`, or `"#rrggbb"` |
+| `K.hue("gold", dark?)` | A ramp's light end, or its dark one, as `"#rrggbb"`: for `:paint`, `:spot` and what glows |
 | `K.box(at, size)`, `K.block(at, size, cut)`, `K.soft(at, size, r?)` | A box round `at`: sharp, cut, rounded |
 | `K.facets(sides, at, foot, head, tall, turn?)` | A post, a cone or a crown that stands on `at`. `foot` and `head` are its radii |
 | `K.disc(sides, at, radius, thick, axis?)` | A wheel or a coin round `at`, facing the front. With `"z"` it lies flat, with `"x"` it faces the side |
@@ -80,6 +81,11 @@ What has `?` may be left out. An `at` or a `size` is `{x, y, z}`: x to the piece
 - A file returns a list of painted shapes.
 
 ## Color
+
+**A game's own colors come from its look's `palette`, by name.** `"red": "#a04848"` there turns every kit's `red`, and `"moor": "#5d6b50"`
+adds a ramp. Its foot and head are mixed from it, or give them as `"moor_shade"` and `"moor_light"`. A game with its own look and no
+palette wears the colors below, which are every game's. Change the ones it uses most, and skin and hair with them. One file adds a
+ramp by `K.color("moor", "#3f4a3a", "#7d8f68")`, or from one color.
 
 Ramps, foot and head. A piece takes 2 or 3 of them, and ink or white for its marks.
 

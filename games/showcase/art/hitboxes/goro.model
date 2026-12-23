@@ -99,8 +99,7 @@ local straps = b:cover({ "foot" }, 0.012):meet(gg.box({ 0, m.ankle_at[2] - m.foo
 local sole = b:cover({ "foot" }, 0.014):below(0.026):paint("#6b4a38")
 local bands = b:cover({ "fore" }, 0.012):below(at["wrist.l"][3] + 0.1):paint("cream"):lined(gg.bands(0.036, 0.007, "z"), "#b08e80")
 
-local clips = F.clips(b, {
-    reach = 0.62, strike = 0.68, kick = 0.56, kick_z = 0.5,
+local clips = F.clips(b, { reach = 0.62, strike = 0.68, kick = 0.56, kick_z = 0.5 }, {
     hips = { 0, 0.01, -0.06 }, tilt = { 4, 0, -22 }, chest = { 8, 0, -12 }, look = { 6, 0, -4 },
     l = { x = 0.03, y = -0.15, z = 0, yaw = 10 }, r = { x = 0.04, y = 0.14, z = 0, yaw = 40, heel = 6 },
     lh = { 0.13, -0.31, 0.67 }, le = { 1, 0.1, -0.8 }, rh = { 0.17, -0.16, 0.62 }, re = { 1, 0.3, -0.5 },

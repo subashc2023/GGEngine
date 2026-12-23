@@ -3,6 +3,9 @@
 --
 --     local K = gg.toys
 --     return { K.ramp(K.soft({0, 0, 0.5}, {1, 1, 1}, 0.1), "gold") }
+--
+-- `named` lists the colors of the look's palette. Each is a ramp too, in place of the kit's own of its name.
+local named = ...
 local K = {}
 
 local function listed(all)
@@ -57,7 +60,8 @@ function K.takes(called, takes, make, method)
     end
 end
 
--- Every part takes one ramp, dark at its foot and light at its head. A few flat marks take `K.flat`.
+-- Every part takes one ramp, dark at its foot and light at its head. A few flat marks take `K.flat`. A game's own colors
+-- come from its look's palette, or from `K.color`.
 K.ramps = {
     skin = { "#f3c997", "#fde3c6" },
     green = { "#1a8368", "#5fc98a" },
@@ -133,6 +137,41 @@ setmetatable(K.flat, {
     __call = function(_, shape, name) return shape:paint(flat(name)) end,
     __index = function(_, name) return K.named(K.flat, name, "flat color") end,
 })
+
+-- What a color's dark foot and its light head are mixed toward, and how far: the middle of what the kit's own are.
+local FOOT, HEAD = { "#000021", 0.36 }, { "#ffffdb", 0.065 }
+
+-- Adds ramp `name`, or replaces the kit's, from `foot` to `head`. From one color, both are mixed. A flat mark of that name
+-- is the color between. A color is a "#rrggbb" or a name in the look's palette.
+function K.color(name, foot, head)
+    local color = if head then gg.mix(foot, head) else gg.mix(foot, foot, 0)
+    K.ramps[name] = if head then { gg.mix(foot, foot, 0), gg.mix(head, head, 0) } else { gg.mix(color, FOOT[1], FOOT[2]), gg.mix(color, HEAD[1], HEAD[2]) }
+    K.flat[name] = color
+end
+
+-- The look's, by name: each one's foot, the color and its head. A palette's `NAME_shade` and `NAME_light` are the ends of
+-- `NAME`, as they are in flat art, and what it leaves out is mixed.
+K.look = {}
+do
+    local has = {}
+    for _, name in named or {} do has[name] = true end
+    for name in has do
+        local base = string.match(name, "^(.+)_shade$") or string.match(name, "^(.+)_light$")
+        local shade, light = `{base or name}_shade`, `{base or name}_light`
+        if base and (has[base] or has[shade] and has[light]) then name = base else shade, light = `{name}_shade`, `{name}_light` end
+        local color = if has[name] then name else gg.mix(shade, light)
+        K.color(name, color)
+        local mixed = K.ramps[name]
+        K.ramps[name] = { if has[shade] then gg.mix(shade, shade, 0) else mixed[1], if has[light] then gg.mix(light, light, 0) else mixed[2] }
+        K.look[name] = { K.ramps[name][1], K.flat[name], K.ramps[name][2] }
+    end
+end
+
+-- The light end of ramp `color`, or its dark one, for what's painted plain or glows. A "#rrggbb" is itself.
+function K.hue(color, dark)
+    if string.sub(color, 1, 1) == "#" then return color end
+    return K.named(K.ramps, color, "ramp")[if dark then 1 else 2]
+end
 
 -- `shape` in a ramp, dark at `low` and light at `high`: its own foot and head unless given. A `low` over `high`
 -- turns it over, for legs, which are dark where they meet the body.
@@ -223,7 +262,7 @@ function K.fir(x, y, trunk, size, turn, ramps)
 end
 
 for name, takes in {
-    ramp = "shape, color, low?, high?", box = "at, size", block = "at, size, cut, steps?", soft = "at, size, radius?",
+    ramp = "shape, color, low?, high?", color = "name, foot, head?", hue = "color, dark?", box = "at, size", block = "at, size, cut, steps?", soft = "at, size, radius?",
     outline = "x, z, wide, tall, cut, steps?", plate = "x, y, z, wide, tall, out, corner, cut?", mark = "y, points, color?",
     facets = "sides, at, foot, head, tall, turn?", disc = "sides, at, radius, thick, axis?, turn?", fir = "x, y, trunk, size?, turn?, ramps?",
 } do K[name] = K.takes(name, takes, K[name]) end

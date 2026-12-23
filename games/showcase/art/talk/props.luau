@@ -7,7 +7,7 @@ for name, ramp in {
     plaster = { "#e0c89f", "#fff0d2" }, tile = { "#b9434a", "#f0683f" }, slateblue = { "#3f4b8f", "#6f9ad6" }, marble = { "#a9adc8", "#eef0fb" },
     inside = { "#f9e8c2", "#fffaf0" }, crust = { "#a85a26", "#eba952" }, melon = { "#2f7d4f", "#8fd07a" }, grape = { "#5a2f86", "#9a63c8" }, lemon = { "#e6a52a", "#ffe27a" }, water = { "#3f9fd4", "#9be4f5" },
 } do
-    K.ramps[name] = ramp
+    K.color(name, ramp[1], ramp[2])
 end
 local ramp = K.ramp
 M.ramp = ramp

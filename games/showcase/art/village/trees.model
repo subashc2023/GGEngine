@@ -2,8 +2,8 @@
 -- autumn's gold and rust, and snow lying on their tops in winter.
 local M = require("../talk/props")
 local K = M.K
-K.ramps.summer = { "#23704a", "#7cc25a" }
-K.ramps.frost = { "#4f7f8c", "#9cc4c4" }
+K.color("summer", "#23704a", "#7cc25a")
+K.color("frost", "#4f7f8c", "#9cc4c4")
 local looks = {
     { "spring", "green", "leaf" }, { "summer", "summer", "leaf" }, { "autumn", "rust", "orange" }, { "winter", "frost", "frost" },
 }

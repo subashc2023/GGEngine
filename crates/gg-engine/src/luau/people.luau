@@ -23,12 +23,52 @@ local function post(from, to, foot, head, rounded) return gg.cylinder(from, to, 
 
 ------------------------------------------------------------------------------------------------ The head
 
--- The head: nearly a cube, its crown a dome, its jaw drawn in and its face flat.
-local skull = gg.box({ 0, 0, 0.56 }, { 0.95, 0.79, 0.83 }, 0.2):meet(gg.ellipsoid({ 0, -0.03, 0.42 }, { 0.68, 0.55, 0.58 }), 0.08)
-P.skull = skull:blend(gg.box({ 0, -0.03, 0.25 }, { 0.8, 0.72, 0.48 }, 0.13), 0.12)
+-- What a head is unless it's told: nearly a cube, its crown a dome, its jaw drawn in and its face flat. `like` names one of
+-- `P.heads`. `wide`, `deep` and `tall` are times the usual, and so is `jaw`, how broad the chin is. `square` goes from -1, a
+-- ball, to 1, a block.
+local HEAD = { wide = 1, deep = 1, tall = 1, jaw = 1, square = 0 }
+P.heads = {
+    toy = {},
+    round = { square = -0.9, wide = 1.03, jaw = 0.95 },
+    square = { square = 1, wide = 1.02, jaw = 1.12 },
+    long = { wide = 0.82, deep = 0.94, tall = 1.1, jaw = 0.72 },
+    heart = { jaw = 0.55, wide = 1.04 },
+    broad = { wide = 1.16, deep = 1.04, tall = 0.9, jaw = 1.14 },
+}
+local function headed(how)
+    local hard, soft = math.max(how.square, 0), math.max(-how.square, 0)
+    local dome = 1 + 0.6 * hard - 0.17 * soft
+    local made = gg.box({ 0, 0, 0.56 }, { 0.95, 0.79, 0.83 }, 0.2 - 0.12 * hard + 0.14 * soft):meet(gg.ellipsoid({ 0, -0.03, 0.42 }, { 0.68 * dome, 0.55 * dome, 0.58 * dome }), 0.08)
+    made = made:blend(gg.box({ 0, -0.03, 0.25 }, { (0.8 + 0.12 * hard) * math.max(how.jaw, 1), 0.72, 0.48 }, 0.13 - 0.05 * hard), 0.12)
+    if how.jaw < 1 then
+        -- Cheeks that draw in to the chin.
+        local chin = 0.34 * how.jaw
+        made = made:meet(gg.slab({ 0, 0, 0 }, { { -0.62, 1.3 }, { -0.62, 0.62 }, { -chin, -0.06 }, { chin, -0.06 }, { 0.62, 0.62 }, { 0.62, 1.3 } }, 3), 0.12)
+    end
+    if how.wide == 1 and how.deep == 1 and how.tall == 1 then return made end
+    return made:scaled({ how.wide, how.deep, how.tall }, { 0, 0, 0 })
+end
+
+-- The head that hair, beards and hats are made round: the usual one, or, as a person's own are made, that person's, sized to
+-- the usual one's width, depth and height. What's made for one so fits every other.
+P.skull = headed(HEAD)
+local USUAL = P.skull
 -- How far forward the face is at `x`, `z`.
 local function face(x, z) return P.skull:touch({ x, -3, z }, { 0, 1, 0 })[2] end
 P.face = face
+-- How wide, deep and tall a skull is, and its middle front to back.
+local function spans(skull)
+    local _, high = skull:bounds()
+    local top = skull:touch({ 0, 0, high[3] + 1 }, { 0, 0, -1 })[3]
+    local wide, front, back = 0, math.huge, -math.huge
+    for _, share in { 0.35, 0.5, 0.65 } do
+        wide = math.max(wide, skull:touch({ high[1] + 1, 0, share * top }, { -1, 0, 0 })[1])
+        front = math.min(front, skull:touch({ 0, -high[2] - 3, share * top }, { 0, 1, 0 })[2])
+        back = math.max(back, skull:touch({ 0, high[2] + 3, share * top }, { 0, -1, 0 })[2])
+    end
+    return wide, back - front, top, (front + back) / 2
+end
+
 local function cap(by) return P.skull:grown(by or 0.035) end
 
 ------------------------------------------------------------------------------------------------ A person
@@ -38,34 +78,37 @@ person.__index = K.methods(person, "a person")
 
 -- A body with a face, bare. `set` has `gg.biped`'s settings and these:
 --
--- - `skin`, a ramp. `cheeks`, 0 for none. `smile`, 1 usual, 0 flat, -1 down. `mouth`, false for none.
+-- - `skin`, a ramp. `cheeks`, 0 for none. `smile`, 1 usual, 0 flat, -1 down.
+-- - `head`, `eyes`, `brows`, `nose`, `mouth` and `ears`: a name in `P.heads`, `P.eyes` and so on, "none", a table of settings,
+--   which may be `like` a name, or a function of your own. `eyes` and `nose` may be a size, times the usual.
 -- - `brow`, the brows' ramp, and `stern`, how they slope: 0 level, 2 angry, -1 worried.
+-- - `girth` and `limbs`, how thick its body and its arms and legs are, times the usual. One of over 3 `heads` is slimmer and
+--   has less of a toy's hands and feet, the more the taller, unless it says.
 -- - `step`, for a 3D game: how fine it's meshed, in metres. A 40th of the height draws 6,000 to 12,000 triangles
 --   rather than 50,000, and looks the same. A sheet's needs none.
--- - `eyes` and `nose`, times the usual. `spread`, how far out the arms hang, in degrees over the biped's own.
 -- - `marks`, how high on the head a `.px` file lays eyes: `P.marks`' two colors show it, on the face's middle and at
 --   each side's eye.
+local OWN = {
+    skin = "fair", cheeks = 1, smile = 1, brow = "chestnut", stern = 0, head = "toy", eyes = 1, brows = "thick", nose = 1, mouth = true, ears = true,
+    girth = 1, limbs = 1, step = false, marks = false,
+}
+local BODY = "height, build, heads, shoulders, hips, belly, neck, arms, legs, hands, feet, hunch, stance, bounce, sway, swing, lean, carry, spread, blink, walk, run"
 function P.person(set)
-    local own = { skin = "fair", cheeks = 1, smile = 1, mouth = true, brow = "chestnut", stern = 0, eyes = 1, nose = 1, spread = 30, ears = true, step = false, marks = false }
-    local biped = {
-        like = "chibi", height = 1.5, heads = 2.3, build = 1, shoulders = 1.2, hips = 1.95, legs = 0.92, arms = 0.84,
-        hands = 1.6, feet = 1.7, stern = 0, bounce = 1.3, sway = 1.4,
-    }
-    for name, value in set do
-        if own[name] ~= nil then own[name] = value else biped[name] = value end
+    local own, biped = table.clone(OWN), { like = "toy", blink = 0 }
+    for name, value in set or {} do
+        if own[name] ~= nil then own[name] = value
+        elseif string.find(`, {BODY}, `, `, {name}, `, 1, true) then biped[name] = value
+        else error(`a person has no "{name}": it takes {K.names(own)}, {BODY}`) end
     end
-    local made, b = pcall(gg.biped, biped)
-    if not made then
-        local why = string.split(tostring(b), "\nstack traceback")[1]
-        error(if string.find(why, "biped has no", 1, true) then `{why}. A person takes these too: {K.names(own)}` else why, 0)
-    end
+    local b = gg.biped(biped)
     local m = b.measures
+    local slim = math.min(3 / m.set.heads, 1)
     local self = setmetatable({
-        b = b, m = m, set = own, high = m.body, head = m.head, parts = {}, wide = 0.62 + 0.38 * biped.build, belly = biped.belly or 0,
+        b = b, m = m, set = own, high = m.body, head = m.head, parts = {}, wide = (0.62 + 0.38 * m.set.build) * slim * own.girth, belly = m.set.belly,
+        slim = slim * own.girth, limb = slim * own.limbs, skull = USUAL, fits = false, eye = false,
         -- What it wears, once it does.
-        ears = false, locks = false, pressed = false, seat = false, hem = false, coat_points = false, bends = false, soft = false,
+        ears = false, locks = false, pressed = false, seat = false, hem = false, coat_points = false, bends = false, soft = false, doffed = false, bare = false,
     }, person)
-    self:spread_arms(own.spread)
     self:face_of(own)
     return self
 end
@@ -83,10 +126,34 @@ function P.drawn(set)
     return P.person(own)
 end
 
--- `shape`, made in head units, on the head.
-function person.on_head(self, shape, bone)
+-- `make`, a method that makes what fits a head, run with `P.skull` this person's.
+local function fitted(make)
+    return function(self, ...)
+        local was = P.skull
+        P.skull = self.skull
+        local made = make(self, ...)
+        P.skull = was
+        return made
+    end
+end
+
+-- Where a place on or by `P.skull` is on this person's own head.
+local function at(self, x, y, z)
+    local f = self.fits
+    return if f then { x * f[1], (y - f[5]) * f[2] + f[4], z * f[3] } else { x, y, z }
+end
+
+-- `shape`, in this head's own units, on the head as it is.
+local function lay(self, shape, bone)
     table.insert(self.parts, shape:scaled(self.head, { 0, 0, 0 }):moved({ 0, 0, self.high }):bone(bone or "head"))
     return self
+end
+
+-- `shape`, made in head units round `P.skull`, on the head.
+function person.on_head(self, shape, bone)
+    local f = self.fits
+    if f then shape = shape:moved({ 0, -f[5], 0 }):scaled({ f[1], f[2], f[3] }, { 0, 0, 0 }):moved({ 0, f[4], 0 }) end
+    return lay(self, shape, bone)
 end
 
 -- `shape`, made in body units, on `bone` or bent by several, `soft` body units about each joint.
@@ -109,33 +176,6 @@ function person.joint(self, name)
     return { at[1] / self.high, at[2] / self.high, at[3] / self.high }
 end
 
--- Arms hang clear of a wide coat: a biped's own go down through it.
-function person.spread_arms(self, degrees)
-    local clips = self.b.clips
-    for _, name in { "idle", "walk", "run", "sneak", "talk", "land", "hurt" } do
-        local made = clips[name]
-        if not made then continue end
-        clips[name] = function()
-            local clip = made()
-            for _, pose in clip.poses do
-                for side, sign in { l = 1, r = -1 } do
-                    for part, share in { upper = 1, fore = 0.55 } do
-                        local bone = pose[`{part}.{side}`]
-                        local aim = bone and bone.aim
-                        if not aim then continue end
-                        -- The more it hangs, the more it turns out.
-                        local long = math.sqrt(aim[1] ^ 2 + aim[2] ^ 2 + aim[3] ^ 2)
-                        local turn = math.rad(degrees * share * math.max(-aim[3] / long, 0)) * sign
-                        local s, c = math.sin(turn), math.cos(turn)
-                        bone.aim = { aim[1] * c - aim[3] * s, aim[2], aim[1] * s + aim[3] * c }
-                    end
-                end
-            end
-            return clip
-        end
-    end
-end
-
 -- What `marks` paints, as the kit `gg:hd2d` has them: `!` and `?`.
 P.marks = { front = "#00ffc8", side = "#00c8ff" }
 
@@ -146,45 +186,197 @@ local function marked(shape, z)
     return shape:spot(gg.box({ 0, -0.6, z }, { 0.12, 0.6, 0.12 }, 0.01), P.marks.front, 0):spot(side, P.marks.side, 0)
 end
 
-function person.face_of(self, own)
-    local head = P.skull
-    if own.ears then
-        local ear = gg.ellipsoid({ 0.485, 0.04, 0.3 }, { 0.055, 0.075, 0.1 }):turned("z", -15, { 0.485, 0.04, 0.3 })
+-- The parts of a face, by name. Each is settings over the usual, times it unless said.
+P.eyes = {
+    -- `size`, `wide` and `tall`. `apart`, and `up`, how high in heads. `tilt` lifts their outer ends, in degrees. `color`, and
+    -- `white`, what's round it. `glint`, whether they catch light. `pointed`, whether they end in corners.
+    oval = {}, round = { wide = 1.1, tall = 0.78 }, dot = { wide = 0.72, tall = 0.5, glint = false },
+    almond = { wide = 1.5, tall = 0.74, tilt = 12, pointed = true }, narrow = { wide = 1.35, tall = 0.46, glint = false },
+    open = { size = 1.3, wide = 1.15, tall = 0.95, white = "#ffffff", color = "#3a5a8c" },
+}
+P.brows = { thick = {}, thin = { thick = 0.5 }, bushy = { thick = 1.45, wide = 1.12 }, short = { wide = 0.6 } }
+P.noses = {
+    -- `size`, `wide`, and `up`, how high in heads. `long` draws it down and out.
+    wedge = {}, long = { long = 1.7, wide = 0.85 }, broad = { wide = 1.7, size = 1.05 }, button = { made = function() return gg.ellipsoid({ 0, -0.02, 0 }, { 0.065, 0.06, 0.055 }) end },
+}
+P.mouths = {
+    -- `wide`, and `up`, how high in heads.
+    line = {}, small = { wide = 0.5 }, broad = { wide = 1.5 },
+    open = { made = function() return gg.ellipsoid({ 0, 0, 0 }, { 0.1, 0.03, 0.06 }):below(0.02):paint("#5a1f28") + gg.ellipsoid({ 0, -0.004, -0.035 }, { 0.06, 0.03, 0.025 }):paint("#d8606a") end },
+}
+P.ears = {
+    round = { made = function() return gg.ellipsoid({ 0.485, 0.04, 0.3 }, { 0.055, 0.075, 0.1 }):turned("z", -15, { 0.485, 0.04, 0.3 }) end },
+    pointed = { made = function() return gg.tube({ { 0.45, 0.03, 0.29, 0.085 }, { 0.6, 0.08, 0.4, 0.075 }, { 0.8, 0.15, 0.62, 0.012 } }):scaled({ 1, 0.75, 1 }, { 0.45, 0.03, 0.29 }) end },
+}
+local EYES = { size = 1, wide = 1, tall = 1, apart = 1, up = 0.385, tilt = 0, color = false, white = false, glint = true, pointed = false }
+local BROWS, MOUTH, EARS = { wide = 1, thick = 1, up = 0 }, { wide = 1, up = 0.17 }, {}
+local NOSE = { size = 1, wide = 1, long = 1, up = 0.3 }
+
+-- What a person was `given` for a part of the face, over `usual`: one of `kinds`, a size, settings or a function. None is nil.
+local function part_of(given, kinds, usual, what)
+    if given == false or given == "none" or type(given) == "number" and given <= 0 then return nil end
+    if given == true then given = nil end
+    if type(given) == "number" then
+        if usual.size == nil then error(`{what} are "none" or like {K.names(kinds)}, not {given}`) end
+        given = { size = given }
+    elseif type(given) == "string" then given = { like = given }
+    elseif type(given) == "function" then given = { made = given } end
+    local all = table.clone(usual)
+    for name, value in if given and given.like then K.named(kinds, given.like, what) else {} do all[name] = value end
+    for name, value in given or {} do
+        if name ~= "like" and name ~= "made" and usual[name] == nil then error(`{what} has no "{name}": it takes like{if next(usual) then `, {K.names(usual)}` else ""}`) end
+        all[name] = value
+    end
+    return all
+end
+
+-- Has the head be as `given`, and `P.skull` it. Returns what a function of the artist's lays on it besides.
+local function heads_as(self, given)
+    if given == "toy" or given == nil then return {} end
+    local skull, more = nil, {}
+    if type(given) == "function" then
+        more = several(given())
+        skull = table.remove(more, 1)
+    else
+        skull = headed(part_of(given, P.heads, HEAD, "a head"))
+    end
+    local wide, deep, tall, middle = spans(skull)
+    local usual_wide, usual_deep, usual_tall, usual_middle = spans(USUAL)
+    local f = { wide / usual_wide, deep / usual_deep, tall / usual_tall, middle, usual_middle }
+    self.fits = f
+    self.skull = skull:moved({ 0, -middle, 0 }):scaled({ 1 / f[1], 1 / f[2], 1 / f[3] }, { 0, 0, 0 }):moved({ 0, usual_middle, 0 })
+    P.skull = self.skull
+    return more
+end
+
+-- Eyes shut, as a line `thick`, on the face `P.skull` has.
+local function lids(self, thick)
+    local eye = self.eye
+    local line = {}
+    for i, by in { { -0.055, 0 }, { -0.02, -0.022 }, { 0.02, -0.022 }, { 0.055, 0 } } do
+        local x = eye.x + by[1] * eye.lid
+        line[i] = at(self, x, face(x, eye.z) - 0.004, eye.z + by[2] * eye.lid)
+        line[i][4] = thick
+    end
+    return gg.tube(line):paint(P.ink):mirrored()
+end
+
+person.face_of = fitted(function(self, own)
+    K.named(K.ramps, own.skin, "ramp")
+    local more = heads_as(self, own.head)
+    local ears = part_of(own.ears, P.ears, EARS, "ears")
+    if ears then
+        -- As far out as the head is there.
+        local out = if self.fits then P.skull:touch({ 3, 0.04, 0.3 }, { -1, 0, 0 })[1] - USUAL:touch({ 3, 0.04, 0.3 }, { -1, 0, 0 })[1] else 0
+        local ear = (ears.made or P.ears.round.made)()
+        if out ~= 0 then ear = ear:moved({ out, 0, 0 }) end
         self.ears = ramp(ear, own.skin, 0, 0.9):mirrored()
     end
-    head = ramp(head, own.skin, 0, 0.9)
+    local head = ramp(P.skull, own.skin, 0, 0.9)
     local dark = K.ramps[own.skin][1]
     if own.cheeks > 0 then
         local blush = gg.mix(dark, "#e8503f", 0.35)
         head = head:spot(gg.ellipsoid({ 0.29, -0.4, 0.235 }, { 0.055, 0.2, 0.035 }):mirrored(), blush, 0.06)
     end
     self:on_head(marked(head, own.marks))
+    self.bare = { #self.parts, head }
+    for _, shape in more do lay(self, shape) end
     -- Eyes are plain tall ovals, low on the face and well apart.
-    local e, x, z = own.eyes, 0.195, 0.385
-    local eye = gg.ellipsoid({ x, face(x, z) + 0.004, z }, { 0.05 * e, 0.024, 0.073 * e }):paint(P.ink)
-    local glint = gg.ellipsoid({ x - 0.014 * e, face(x, z) - 0.018, z + 0.03 * e }, { 0.015 * e, 0.01, 0.019 * e }):paint("#ffffff")
-    self:on_head(gg.apart({ eye:mirrored(), glint, glint:moved({ -2 * x, 0, 0 }) }), "eyes")
-    local shut = function(dx, dz) return { x + dx, face(x + dx, z) - 0.004, z + dz, 0.013 } end
-    self:on_head(gg.tube({ shut(-0.055, 0), shut(-0.02, -0.022), shut(0.02, -0.022), shut(0.055, 0) }):paint(P.ink):mirrored(), "lids")
+    local eyes = part_of(own.eyes, P.eyes, EYES, "eyes")
+    local how = eyes or EYES
+    local e, x, z = how.size, 0.195 * how.apart, how.up
+    self.eye = { x = x, z = z, lid = if type(own.eyes) == "table" or type(own.eyes) == "string" then e * how.wide else 1 }
+    if eyes then
+        local place = at(self, x, face(x, z), z)
+        if eyes.made then
+            lay(self, eyes.made():moved(place):mirrored(), "eyes")
+        else
+            local wide, tall = 0.05 * e * eyes.wide, 0.073 * e * eyes.tall
+            local function oval(share, out, thick, color)
+                local middle = { place[1], place[2] + out, place[3] }
+                local made
+                if eyes.pointed and share == 1 then
+                    -- Where two ovals meet it ends in corners.
+                    local lens = function(by) return gg.ellipsoid({ middle[1], middle[2], middle[3] + by }, { wide * 1.08, thick, tall * 1.5 }) end
+                    made = lens(tall * 0.5):meet(lens(-tall * 0.5))
+                else
+                    made = gg.ellipsoid(middle, { wide * share, thick, tall * share })
+                end
+                if eyes.tilt ~= 0 then made = made:turned("y", -eyes.tilt, middle) end
+                return made:paint(color)
+            end
+            local eye, color = nil, if eyes.color then K.hue(eyes.color, true) else P.ink
+            if eyes.white then
+                eye = gg.apart({ oval(1, 0.004, 0.024, K.hue(eyes.white)), oval(0.64, -0.006, 0.024, color), oval(0.34, -0.013, 0.022, P.ink) })
+            else
+                eye = oval(1, 0.004, 0.024, color)
+            end
+            local all = { eye:mirrored() }
+            if eyes.glint then
+                local glint = gg.ellipsoid({ place[1] - 0.014 * e, place[2] - 0.018 - (if eyes.white then 0.016 else 0), place[3] + 0.03 * e * eyes.tall }, { 0.015 * e, 0.01, 0.019 * e }):paint("#ffffff")
+                table.insert(all, glint)
+                table.insert(all, glint:moved({ -2 * place[1], 0, 0 }))
+            end
+            lay(self, gg.apart(all), "eyes")
+        end
+        lay(self, lids(self, 0.013), "lids")
+    end
     -- Brows are thick blocks. They say more of the mood than the mouth does.
-    local bz = z + 0.073 * e + 0.06
-    local brow = gg.box({ 0, 0, 0 }, { 0.215, 0.07, 0.075 }, 0.026):turned("y", -9 * own.stern + 4):moved({ x + 0.012, face(x, bz) - 0.004, bz })
-    self:on_head(ramp(brow, own.brow):mirrored())
-    if own.nose > 0 then
-        local n = own.nose
-        local nose = gg.slab({ 0, 0, 0 }, { { 0.05, 0.14 }, { -0.018, 0.09 }, { -0.07 * n, 0.015 }, { -0.06 * n, -0.03 }, { 0.05, -0.035 } }, 0.115 * n, { axis = "x", rounded = 0.022 })
-            :moved({ 0, face(0, 0.27), 0.3 })
-        self:on_head(marked(ramp(nose, own.skin, 0.15, 0.39), own.marks))
+    local brows = part_of(own.brows, P.brows, BROWS, "brows")
+    if brows then
+        local tall = if self.fits then self.fits[3] else 1
+        local bz = z + 0.073 * e * how.tall / tall + 0.06 / tall + brows.up
+        local brow = if brows.made then brows.made() else gg.box({ 0, 0, 0 }, { 0.215 * brows.wide, 0.07, 0.075 * brows.thick }, 0.026 * math.min(brows.thick, 1))
+        brow = brow:turned("y", -9 * own.stern + 4):moved(at(self, x + 0.012, face(x, bz) - 0.004, bz))
+        lay(self, ramp(brow, own.brow):mirrored())
     end
-    if own.mouth then
-        local wide, curl = 0.13, 0.026 * own.smile
-        local lip = function(dx, dz) return { dx, face(dx, 0.17 + dz) + 0.004, 0.17 + dz, 0.019 } end
-        self:on_head(gg.tube({ lip(-wide, curl), lip(-wide * 0.5, -curl * 0.25), lip(wide * 0.5, -curl * 0.25), lip(wide, curl) }):paint(gg.mix(dark, "#4a1a20", 0.75)))
+    local nose = part_of(own.nose, P.noses, NOSE, "a nose")
+    if nose then
+        local n, long, low = nose.size, nose.long, nose.up - 0.03
+        local shape = if nose.made then nose.made():scaled(n) else gg.slab({ 0, 0, 0 }, { { 0.05, 0.14 }, { -0.018, 0.09 }, { -0.07 * n * long, 0.015 * (2 - long) }, { -0.06 * n * long, -0.03 * long }, { 0.05, -0.035 * long } }, 0.115 * n * nose.wide, { axis = "x", rounded = 0.022 })
+        shape = shape:moved(at(self, 0, face(0, low), nose.up))
+        lay(self, marked(ramp(shape, own.skin, 0.15, 0.39), own.marks))
     end
+    local mouth = part_of(own.mouth, P.mouths, MOUTH, "a mouth")
+    if mouth then
+        local up = mouth.up
+        if mouth.made then
+            lay(self, mouth.made():moved(at(self, 0, face(0, up), up)))
+        else
+            local wide, curl = 0.13 * mouth.wide, 0.026 * own.smile
+            local lip = function(dx, dz)
+                local place = at(self, dx, face(dx, up + dz) + 0.004, up + dz)
+                place[4] = 0.019
+                return place
+            end
+            lay(self, gg.tube({ lip(-wide, curl), lip(-wide * 0.5, -curl * 0.25), lip(wide * 0.5, -curl * 0.25), lip(wide, curl) }):paint(gg.mix(dark, "#4a1a20", 0.75)))
+        end
+    end
+end)
+
+-- What `wear` puts on the head, as `function() p:hat("wool", "red"):glasses() end`, comes off in `clips`, a name or a list of
+-- them, and the hair is whole there.
+function person.doff(self, clips, wear)
+    clips = if type(clips) == "table" then clips else { clips }
+    local first, top = #self.parts + 1, self.high + self.head
+    wear()
+    for i = first, #self.parts do self.parts[i] = self.parts[i]:bone("doffed") end
+    self.b.bones.doffed = { { 0, 0, top - 0.05 }, { 0, 0, top + 0.05 }, "head", without = clips }
+    -- What the hat pressed, as it is without.
+    self.b.bones.unpressed = { { 0, 0, top - 0.05 }, { 0, 0, top + 0.05 }, "head", only = clips }
+    self.doffed = clips
+    return self
 end
 
 -- The model, once it's dressed. `more` may add `clips` of its own.
-function person.model(self, more)
+person.model = fitted(function(self, more)
+    -- Hats go over the usual head, so what's up in one is no broader than that.
+    if self.fits and self.pressed and self.pressed > 0 and self.pressed < 1 then
+        local head, count = self.bare[2], #self.parts
+        self:on_head(head:meet(USUAL + gg.box({ 0, 0, self.pressed - 5 }, { 10, 10, 10 })), if self.doffed then "doffed" else nil)
+        self.parts[self.bare[1]] = table.remove(self.parts, count + 1)
+        if self.doffed then self:on_head(head, "unpressed") end
+    end
     -- What comes down over the ears hides them.
     if self.ears and (self.pressed or 1) > 0 then self:on_head(self.ears) end
     if self.locks then
@@ -193,13 +385,16 @@ function person.model(self, more)
         -- What's under a hat goes, or it would show through.
         if low then hair = hair:below(low) end
         self:on_head(ramp(hair, self.locks[2], 0.15, 1))
+        if low and self.doffed then
+            self:on_head(ramp(self.locks[1](false), self.locks[2], 0.15, 1), "unpressed")
+        end
     end
     -- A coat to the thighs covers the seat of the trousers.
     if self.seat and (self.hem or 1) > 0.38 then self:on_body(self.seat, "hips") end
     local made = { body = self.b, parts = self.parts, step = self.set.step or nil }
     for name, value in more or {} do made[name] = value end
     return made
-end
+end)
 
 ------------------------------------------------------------------------------------------------ Hair
 
@@ -330,7 +525,7 @@ function person.coat(self, color, how)
         end
     end
     if how.collar then
-        self:on_body(ramp(gg.torus({ 0, 0, 0.965 }, 0.19, 0.045):scaled({ self.wide, 0.95, 1 }, { 0, 0, 0.965 }), how.collar), "chest")
+        self:on_body(ramp(gg.torus({ 0, 0, 0.965 }, 0.19, 0.045):scaled({ self.wide, 0.95 * self.slim, 1 }, { 0, 0, 0.965 }), how.collar), "chest")
     end
     if how.sleeves ~= "none" then self:sleeves(color, how.sleeves, how.cuffs) end
     return self
@@ -340,7 +535,7 @@ end
 function person.sleeves(self, color, kind, cuffs)
     if kind and not table.find({ "long", "short", "wide" }, kind) then error(`sleeves are "long", "short", "wide" or "none", not "{tostring(kind)}"`) end
     local s, e, w = self:joint("shoulder"), self:joint("elbow"), self:joint("wrist")
-    local thick = 0.098 * (0.55 + 0.45 * self.wide)
+    local thick = 0.098 * (0.55 + 0.45 * self.wide) * self.limb
     local at = function(a, b, t) return { mix(a[1], b[1], t), mix(a[2], b[2], t), mix(a[3], b[3], t) } end
     local upper = gg.capsule(s, at(s, e, 0.9), thick * 1.02, thick)
     if kind == "short" then
@@ -367,7 +562,7 @@ function person.hands(self, color)
         :blend(gg.box({ -size * 0.35, -size * 0.95, size * 0.35 }, { size * 0.8, size * 0.8, size * 1.1 }, size * 0.36), size * 0.2)
         :turned("y", -lean):moved(h)
     self:on_body(ramp(palm, color or self.set.skin):mirrored(), { "hand.l", "hand.r" }, 0.01)
-    local thick = 0.078 * (0.55 + 0.45 * self.wide)
+    local thick = 0.078 * (0.55 + 0.45 * self.wide) * self.limb
     local arm = gg.capsule(s, e, thick, thick):blend(gg.capsule(e, h, thick, thick * 0.9), 0.02)
     self:on_body(ramp(arm, self.set.skin, 0.45, 0.95):mirrored(), { "upper.l", "fore.l", "upper.r", "fore.r" }, 0.05)
     return self
@@ -376,7 +571,7 @@ end
 -- Trouser legs. `short` ones end at the knee, and the shin is bare.
 function person.trousers(self, color, short)
     local h, k, a = self:joint("hip"), self:joint("knee"), self:joint("ankle_at")
-    local thick = 0.09 * (0.5 + 0.5 * self.wide)
+    local thick = 0.09 * (0.5 + 0.5 * self.wide) * self.limb
     local legs = { "thigh.l", "shin.l", "thigh.r", "shin.r" }
     local seat = gg.box({ 0, 0.01, h[3] + 0.03 }, { 2 * (h[1] + thick * 0.9), 0.36, 0.2 }, 0.07)
     self.seat = ramp(seat, color, 0, h[3] + 0.1)
@@ -395,7 +590,7 @@ function person.boots(self, color, tall, top)
     local a = self:joint("ankle_at")
     tall = tall or 0.25
     local long = self.m.foot / self.high
-    local thick = 0.1 * (0.6 + 0.4 * self.wide)
+    local thick = 0.1 * (0.6 + 0.4 * self.wide) * self.limb
     -- The sole is a flat block with a round toe, and the instep slopes up to the shaft.
     local sole = gg.slab({ a[1], 0, 0.065 }, K.outline(0, -long * 0.2, thick * 2.05, long * 0.96, { 0.06, 0.09, 0.09, 0.06 }, 3), 0.13, { axis = "z", rounded = 0.03 })
     local wedge = gg.slab({ a[1], 0, 0 }, { { long * 0.24, 0 }, { long * 0.26, 0.2 }, { -long * 0.12, 0.21 }, { -long * 0.42, 0.12 }, { -long * 0.62, 0.1 }, { -long * 0.68, 0 } }, thick * 1.9, { axis = "x", rounded = 0.03 })
@@ -662,7 +857,7 @@ function person.cape(self, color, how)
     cloth = ramp(cloth, color, hem - 0.05, 0.95)
     self:on_body(cloth, bones, 0.12)
     self:coarse(1.2)
-    local collar = gg.torus({ 0, 0.01, 0.965 }, 0.235, 0.05):scaled({ wide, 0.95, 1 }, { 0, 0.01, 0.965 })
+    local collar = gg.torus({ 0, 0.01, 0.965 }, 0.235, 0.05):scaled({ wide, 0.95 * self.slim, 1 }, { 0, 0.01, 0.965 })
     return self:on_body(ramp(collar, how.trim or color, 0.85, 1.02), "chest")
 end
 
@@ -678,7 +873,7 @@ end
 
 -- A scarf wound at the neck, with an end that hangs in front.
 function person.neckerchief(self, color)
-    local roll = gg.torus({ 0, -0.01, 0.945 }, 0.225, 0.062):scaled({ self.wide, 0.98, 1 }, { 0, -0.01, 0.945 })
+    local roll = gg.torus({ 0, -0.01, 0.945 }, 0.225, 0.062):scaled({ self.wide, 0.98 * self.slim, 1 }, { 0, -0.01, 0.945 })
     local tail = gg.box({ 0.09, -0.3, 0.8 }, { 0.12, 0.05, 0.26 }, 0.02):turned("x", -12, { 0.09, -0.3, 0.9 })
     return self:on_body(ramp(roll, color, 0.84, 1), "chest"):on_body(ramp(tail, color), "chest")
 end
@@ -751,7 +946,7 @@ end
 
 -- Round glasses, low on the nose.
 function person.glasses(self, color)
-    local z, x = 0.36, 0.195
+    local z, x = self.eye.z - 0.025, self.eye.x
     local y = face(x, z) - 0.05
     local rim = gg.torus({ x, y, z }, 0.125, 0.016, "y"):mirrored()
     local bridge = gg.box({ 0, y, z + 0.01 }, { 0.15, 0.03, 0.028 }, 0.01) + gg.box({ 0.36, y + 0.16, z + 0.02 }, { 0.13, 0.36, 0.028 }, 0.01):turned("z", 38, { 0.31, y, z }):mirrored()
@@ -809,6 +1004,7 @@ P.things = {
         color = color or "#5cc8ff"
         local pole = gg.tube({ { 0, 0, -0.42, 0.036 }, { 0.015, 0, 0.3, 0.042 }, { -0.01, 0, 0.82, 0.044 }, { 0, 0, 1.0, 0.052 } })
         local claw = gg.tube({ { 0, 0, 0.98, 0.05 }, { 0.12, 0, 1.07, 0.042 }, { 0.13, 0, 1.2, 0.034 }, { 0.08, 0, 1.29, 0.018 } })
+        color = K.hue(color)
         local stone = gg.sphere({ 0, 0, 1.18 }, 0.105):paint(gg.mix(color, "#ffffff", 0.35)):surface{ glow = 1.2, glow_color = color }
         return P.turned_out({ ramp(pole + claw + claw:mirrored(), wood or "bark", -0.4, 1.3), stone }, 0, 12, 0.07)
     end,
@@ -944,7 +1140,7 @@ end
 
 -- A fat scarf wound at the neck, whose two ends fly behind on bones of their own. The lower end is in ramp `under`.
 function person.scarf(self, color, under)
-    self:on_body(ramp(gg.torus({ 0, -0.01, 0.955 }, 0.24, 0.075):scaled({ 1, 0.98, 1 }, { 0, -0.01, 0.955 }), color, 0.86, 1.03), "chest")
+    self:on_body(ramp(gg.torus({ 0, -0.01, 0.955 }, 0.24, 0.075):scaled({ self.slim, 0.98 * self.slim, 1 }, { 0, -0.01, 0.955 }), color, 0.86, 1.03), "chest")
     local high = self.high
     local function sized(at) return { at[1] * high, at[2] * high, at[3] * high } end
     for i, tail in {
@@ -990,16 +1186,15 @@ end
 
 -- An idle of its own, over `breaths` breaths, 2 unless given. `blinks` are when its eyes shut, from 0 to 1 through the
 -- whole. `change(pose, t)` adds what this person does as it stands, by `P.turn`, `P.aim` and `P.pulse`.
-function person.idle(self, how)
+person.idle = fitted(function(self, how)
     how = K.settings(how, "breaths, blinks, change", "an idle")
     local breaths, blinks, change = how.breaths or 2, how.blinks or {}, how.change
     local made = self.b.clips.idle
     if #blinks > 0 then
         -- The usual lids show in `sleep` alone. These are too small to see until they shut.
-        local x, z, high = 0.195, 0.385, self.high + 0.385 * self.head
-        local at = function(dx, dz) return { x + dx, face(x + dx, z) - 0.004, z + dz, 0.018 } end
+        local high = self.high + self.eye.z * self.head
         self.b.bones.blink = { { 0, 0, high }, { 0, 0, high + 0.1 }, "head", only = "idle" }
-        self:on_head(gg.tube({ at(-0.055, 0), at(-0.02, -0.022), at(0.02, -0.022), at(0.055, 0) }):paint(P.ink):mirrored(), "blink")
+        lay(self, lids(self, 0.018), "blink")
     end
     self.b.clips.idle = function()
         local all, clip = {}, nil
@@ -1018,14 +1213,14 @@ function person.idle(self, how)
         return { seconds = clip.seconds * breaths, poses = all }
     end
     return self
-end
+end)
 
 for name, takes in {
     on_head = "shape, bone?", on_body = "shape, bone, soft?", put = "place, shape, shows?", joint = "name", hair = "style, color", beard = "style, color",
     hat = "style, color?, trim?, press?", coat = "color, how?", sleeves = "color, kind?, cuffs?", hands = "color?", trousers = "color, short?",
     boots = "color, tall?, top?", belt = "color, buckle?, z?, tall?", apron = "color, how?", vest = "color, hem?", cape = "color, how?", mantle = "color?",
     neckerchief = "color", shawl = "color, trim?", armor = "how", pack = "color, roll?", badge = "color", glasses = "color?", pouch = "color, z?",
-    hold = "side, name", tool = "name, clip", scarf = "color, under?",
-} do person[name] = K.takes(name, takes, person[name], true) end
+    hold = "side, name", tool = "name, clip", scarf = "color, under?", doff = "clips, wear",
+} do person[name] = K.takes(name, takes, if name == "beard" or name == "hat" or name == "glasses" then fitted(person[name]) else person[name], true) end
 
 return K.strict(P, "gg.people")

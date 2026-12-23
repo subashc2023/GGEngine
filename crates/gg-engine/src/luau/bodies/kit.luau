@@ -479,4 +479,33 @@ function kit.round(seconds, speed, count, pose)
     return { seconds = seconds, speed = speed, poses = poses }
 end
 
+-- `a` some `share` of the way to `b`: numbers, or tables of them, such as two poses. What only one has is as it is there.
+local function between(a, b, share)
+    if type(a) ~= "table" or type(b) ~= "table" then
+        if type(a) == "number" and type(b) == "number" then return mix(a, b, share) end
+        return if share < 0.5 then a else b
+    end
+    local made = {}
+    for key, value in a do made[key] = if b[key] == nil then value else between(value, b[key], share) end
+    for key, value in b do if a[key] == nil then made[key] = value end end
+    return made
+end
+
+-- `gg.motion`: what a file writes clips of its own by, on any body. The gg-model skill's `bodies.md` says how.
+kit.motion = setmetatable({
+    sin = sin, cos = cos, smooth = smooth, mix = between, turned = turned, way = kit.way, step = kit.step,
+    -- `pose` with `more` over it.
+    with = function(pose, more)
+        local made = table.clone(pose)
+        for name, value in more do made[name] = value end
+        return made
+    end,
+    -- The ways a limb's two bones point for its end to be at `to`, or as near as it reaches, from `start`.
+    reach = function(start, to, upper, lower, bend)
+        local joint, tip = kit.joint({ 0, 0, 0 }, sub(to, start), upper, lower, bend)
+        return joint, sub(tip, joint)
+    end,
+    round = kit.round,
+}, { __index = function(_, name) fail(`gg.motion has no \`{name}\`: it has sin, cos, smooth, mix, with, turned, way, reach, step, round`) end })
+
 return kit

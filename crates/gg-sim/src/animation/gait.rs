@@ -39,6 +39,7 @@ const RATES: [f32; 2] = [0.5, 1.5];
 /// |---|---|
 /// | `idle` | As it stands |
 /// | `walk`, `run` | As it goes, as much faster than their own speed as it is |
+/// | `fly`, `hover` | As one that [`flies`](Self::flies) goes, as `walk` does, and as it stays |
 /// | `jump`, `fall`, `land` | In the air by a [`CharacterController2D`] with gravity, and as it lands standing |
 /// | `roll`, `dash` | As its motor rolls and dashes |
 /// | `carry`, `hold` | As it goes and stands with a [`Worker`]'s load |
@@ -50,6 +51,8 @@ const RATES: [f32; 2] = [0.5, 1.5];
 /// - **Missing clips.** A sheet needs only those its character uses. `walk` and `run` stand in for
 ///   each other, and so do `jump` and `fall`. A dash without its own runs. Loads and jobs without
 ///   theirs don't show.
+/// - **Flying.** A sheet with `fly` or `hover` and neither `walk` nor `run` flies. A bat's or a bird's has
+///   both, so say it with [`flies`](Self::flies), and unset that as it lands.
 /// - **Facing.** A sheet of several directions shows the nearest. One of a single direction is
 ///   mirrored to go left. In a 3D scene, set [`y_up`](Self::y_up): it then shows its back as it goes
 ///   into the scene.
@@ -81,6 +84,10 @@ pub struct Gait {
     /// scene. Off, it goes along x and y, as in a 2D world, whose ground a tilted view may see.
     #[reflect(default = false, hashed_when_set)]
     pub y_up: bool,
+    /// Whether it flies: it plays `fly` as it goes and `hover` as it stays, up and down too, and never
+    /// jumps or falls.
+    #[reflect(default = false, hashed_when_set)]
+    pub flies: bool,
 }
 
 /// What a [`Gait`] has its character do.
@@ -101,6 +108,10 @@ pub enum GaitPace {
     Hold,
     /// Working at a job with a [`JobClip`].
     Work,
+    /// Going through the air by itself.
+    Fly,
+    /// Staying where it is in the air.
+    Hover,
 }
 
 impl Default for Gait {
@@ -113,6 +124,7 @@ impl Default for Gait {
             air: 0,
             from: None,
             y_up: false,
+            flies: false,
         }
     }
 }
@@ -133,12 +145,14 @@ impl GaitPace {
             Self::Hold => &["hold", "idle"],
             // Its job names its clip.
             Self::Work => &["idle"],
+            Self::Fly => &["fly", "hover", "run", "walk", "idle"],
+            Self::Hover => &["hover", "fly", "idle"],
         }
     }
 
-    /// Whether its feet go over the ground.
+    /// Whether its clip goes as fast as it does.
     fn goes(self) -> bool {
-        matches!(self, Self::Walk | Self::Run | Self::Carry)
+        matches!(self, Self::Walk | Self::Run | Self::Carry | Self::Fly)
     }
 }
 
@@ -220,7 +234,7 @@ impl Gait {
             true => gone.as_vec2() / Tick::SECONDS,
             false => Vec2::ZERO,
         };
-        self.air = match moving.falls() {
+        self.air = match moving.falls().filter(|_| !self.flies) {
             Some(body) => {
                 let means = body.velocity.x;
                 goes = match goes.x.abs() > means.abs() * 0.1 {
@@ -263,6 +277,19 @@ impl Gait {
                 return GaitPace::Dash;
             }
         }
+        let speed = self.velocity.length();
+        let still = match self.pace.goes() {
+            true => 0.08,
+            false => 0.15,
+        };
+        if self.flies || clips.fly() {
+            let own = clips.named("fly").map_or(0.0, |named| named.speed * size);
+            let slowest = if own > 0.0 { own } else { 1.0 };
+            return match speed < slowest * still {
+                true => GaitPace::Hover,
+                false => GaitPace::Fly,
+            };
+        }
         if let Some(body) = moving.falls()
             && self.air > 0
         {
@@ -273,7 +300,6 @@ impl Gait {
                 return GaitPace::Fall;
             }
         }
-        let speed = self.velocity.length();
         let [walk, run] = ["walk", "run"].map(|name| {
             let speed = clips.named(name).map_or(0.0, |named| named.speed);
             speed * size
@@ -282,10 +308,6 @@ impl Gait {
             (true, _) => walk,
             (false, true) => run,
             (false, false) => 1.0,
-        };
-        let still = match self.pace.goes() {
-            true => 0.08,
-            false => 0.15,
         };
         if speed < slowest * still {
             let lands = match self.pace {
@@ -358,6 +380,12 @@ impl<'a> Clips<'a> {
     fn named(self, name: &str) -> Option<&'a NamedCells> {
         let mut names = self.cells.names.iter();
         names.find(|named| named.clip == name && named.model == self.model)
+    }
+
+    /// Whether they're of what only flies.
+    fn fly(self) -> bool {
+        let has = |name| self.named(name).is_some();
+        (has("fly") || has("hover")) && !has("walk") && !has("run")
     }
 
     fn of(self, pace: GaitPace) -> Option<&'a NamedCells> {
@@ -460,6 +488,7 @@ fn walk(world: &mut World, entity: Entity, drawn: &mut Vec<Entity>) {
         }
         // Once it's done with a job, what it played there isn't known, but that it went round.
         let its = ["idle", "walk", "run"].contains(&&*shown.clip)
+            || (gait.flies || clips.fly()) && ["fly", "hover"].contains(&&*shown.clip)
             || clips.of(was.pace).is_some_and(|named| named == shown)
             || was.pace == GaitPace::Work && works.map_or(shown.loops, |works| works == shown);
         let held = !its && (!over(book) || shown.clip == "die");

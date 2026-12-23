@@ -81,7 +81,7 @@ One recipe bakes the whole cast from four sides at 8 times the grid, and one dra
 
 `local Q = gg.diorama`. A surface is a list of patches, in pixels. `Q.stand(list, x, y, z, yaw)` stands it as a wall,
 `Q.lay(list, x, y, z)` lays it as ground and `Q.lean(list, x, y, z, degrees, yaw)` leans it as a roof. `Q.block(x, y, z, w, d, h, color)` is
-one block by its low corner. `Q.all(...)` joins lists, and a file returns one. -y is toward the viewer.
+one block by its low corner. Every surface below gives a list. `Q.all(...)` joins lists, and a file returns one. -y is toward the viewer.
 
 | Surface | How | `Q.` |
 |---|---|---|
@@ -92,11 +92,12 @@ one block by its low corner. `Q.all(...)` joins lists, and a file returns one. -
 | Shingles | Rows of 5, 6 wide, every other row half a shingle on, four shades by chance, a bright lower edge | `shingles(w, h, seed, ramp)` |
 | Cobbles | 4 to 8 by 3 or 4, worn to earth in patches, grass coming in by 1 to 5 at both sides | `cobbles(w, d, seed)` |
 | Grass | One green. A tuft each 78 pixels, two shades off, 1 to 4 tall. A flower each thirtieth tuft | `grass(w, d, seed)` |
-| Leaves | A dark mass under flat cards 3 to 5 by 1 to 3 that face the viewer, light at the upper left | `leaves(list, x, y, z, rx, ry, rz, count, seed, ramp)` |
+| Leaves | A dark mass under flat cards 3 to 5 by 1 to 3 that face the viewer, light at the upper left | `leaves(x, y, z, rx, ry, rz, count, seed, ramp)` |
 | Windows | 13 to 20 wide, panes in two yellows, glow 1.5 and 1.9. An orange glow turns pink | `window(u, v, w, h, { flowers = true })` |
 | Doors | Boards in a frame, two iron straps, a brass latch | `door(u, w, h)` |
 
-- `Q.ramps` has the colors, 5 shades each, dark to light: `Q.ramps.timber[4]`. They shift hue: foot to violet, head to yellow. Never
+- `Q.ramps` has the colors, 5 shades each, dark to light: `Q.ramps.timber[4]`. A game's own come from its look's `palette` by the same
+  names, or from `Q.color("timber", "#6d5040")`. They shift hue: foot to violet, head to yellow. Never
   darken with black.
 - A house is 74 to 114 wide, its storeys 42 to 48 tall, its door 34 to 38, its roof at 45° and out by 8 to 12.
 - One warm roof and two cool ones. The stripe of an awning is the loudest thing, so it stands by the focus.

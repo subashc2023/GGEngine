@@ -56,8 +56,7 @@ local ties = b:band("ankle.l", 0.05, 0.03):paint("coral") + b:band("ankle.r", 0.
 local shoes = b:cover({ "foot" }, 0.012):paint("raven"):facing({ 0, 0, 1 }, "#5d5490", 0.5, 0.9)
 local wraps = b:cover({ "fore" }, 0.01):below(at["wrist.l"][3] + 0.13):paint("cream"):lined(gg.bands(0.03, 0.006, "z"), "#b08e80")
 
-local clips = F.clips(b, {
-    reach = 0.62, strike = 0.77, kick = 0.72, kick_z = 0.68,
+local clips = F.clips(b, { reach = 0.62, strike = 0.77, kick = 0.72, kick_z = 0.68 }, {
     hips = { 0, 0.01, -0.035 }, tilt = { 2, 0, -22 }, chest = { 4, 0, -14 }, look = { 3, 0, -6 },
     l = { x = 0.0, y = -0.13, z = 0, yaw = 6 }, r = { x = 0.02, y = 0.13, z = 0, yaw = 38, heel = 10 },
     lh = { 0.09, -0.3, 0.74 }, le = { 0.7, 0.3, -1 }, rh = { 0.12, -0.14, 0.7 }, re = { 1, 0.3, -0.7 },

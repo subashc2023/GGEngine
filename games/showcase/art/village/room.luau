@@ -4,7 +4,7 @@ local M = require("../talk/props")
 local K, ramp = M.K, M.ramp
 local R = { M = M, K = K, ramp = ramp }
 R.high = 1.6
-for name, pair in { inside = { "#efe0c2", "#fff8ea" }, floor = { "#d39d76", "#d39d76" }, eaves = { "#c39a6f", "#dcb68c" }, straw = { "#c98a3c", "#f4d077" } } do K.ramps[name] = pair end
+for name, pair in { inside = { "#efe0c2", "#fff8ea" }, floor = { "#d39d76", "#d39d76" }, eaves = { "#c39a6f", "#dcb68c" }, straw = { "#c98a3c", "#f4d077" } } do K.color(name, pair[1], pair[2]) end
 
 -- The floor, the back wall with a row of roof left on it, and the side walls. `how`: `wide`, `deep`, `roof` a ramp, and
 -- `windows`, a list of { x, curtain }. `things` stand in it.

@@ -66,6 +66,68 @@ end
 
 local methods = {}
 
+-- A pose at `t`, from 0 to 1 through its clip, from `how` it stands. Places are in the body's heights, x out to a side, y back and z up
+-- from the ground, so that one pose fits every biped. What's left out is as at rest.
+--
+-- - `hips`: moved from rest. `tilt` and `chest`: turned, in degrees about x, y and z. `look`: the head, whatever is
+--   under it. `puff`: how long the chest is, 1 usual.
+-- - `l`, `r`: each foot, moved `x` out, `y` and `z` from rest, its `yaw` out and its `pitch`, toes down. Or `heel`, how far that's up as
+--   its ball stays put. `knee` is the way it bends.
+-- - `lh`, `rh`: where each wrist is, `x` out to its own side. `le`, `re`: the way its elbow points. `lw`, `rw`: the hand turned.
+function methods.pose(body, t, how)
+    local m, high = body.measures, body.measures.set.height
+    local tilt, chest, look = how.tilt or { 0, 0, 0 }, how.chest or { 0, 0, 0 }, how.look or { 0, 0, 0 }
+    for name in how do
+        if not table.find({ "hips", "tilt", "chest", "look", "puff", "l", "r", "lh", "rh", "le", "re", "lw", "rw" }, name) then
+            kit.fail(`a pose has no \`{name}\`: it takes hips, tilt, chest, look, puff, and l, h, e and w of each side, as l, lh, le, lw`)
+        end
+    end
+    local moved = times(how.hips or { 0, 0, 0 }, high)
+    local pose = {
+        t,
+        hips = { move = moved, turn = tilt },
+        chest = { turn = chest, stretch = how.puff },
+        head = { turn = { look[1] - tilt[1] - chest[1], look[2] - tilt[2] - chest[2], look[3] - tilt[3] - chest[3] } },
+    }
+    for side, sign in { l = 1, r = -1 } do
+        local foot = how[side] or {}
+        local x, y, z = m.foot_x + (foot.x or 0) * high, (foot.y or 0) * high, m.ankle + (foot.z or 0) * high
+        local turn = { foot.pitch or 0, 0, (foot.yaw or 0) * sign }
+        if foot.heel then
+            -- What's down stays put: the foot turns about its ball.
+            local back = m.ball * cos(foot.heel) - m.ankle * sin(foot.heel) - m.ball
+            x += -back * sin(foot.yaw or 0)
+            y += back * cos(foot.yaw or 0)
+            z += m.ball * sin(foot.heel) + m.ankle * cos(foot.heel) - m.ankle
+            turn[1] = foot.heel
+        end
+        pose["shin." .. side] = { to = { x * sign, y, z }, bend = foot.knee or { 0.35 * sign, -1, 0 } }
+        pose["foot." .. side] = { turn = turn }
+        local hand, elbow = how[side .. "h"], how[side .. "e"] or { 0.6, 0.3, -1 }
+        local upper, fore
+        if hand then
+            local shoulder = turned({ m.shoulder[1] * sign, m.shoulder[2], (m.shoulder[3] - m.waist_z) * (how.puff or 1) }, chest)
+            shoulder = add(turned(add({ 0, 0, m.waist_z - m.hip_z }, shoulder), tilt), { moved[1], moved[2], moved[3] + m.hip_z })
+            upper, fore = kit.motion.reach(shoulder, { hand[1] * high * sign, hand[2] * high, hand[3] * high }, m.upper, m.fore, { elbow[1] * sign, elbow[2], elbow[3] })
+        else
+            upper, fore = way(3, 14), way(19, 6)
+            upper[1], fore[1] = upper[1] * sign, fore[1] * sign
+        end
+        pose["upper." .. side], pose["fore." .. side] = { aim = upper }, { aim = fore }
+        if how[side .. "w"] then pose["hand." .. side] = { turn = how[side .. "w"] } end
+    end
+    return pose
+end
+
+-- A clip of `rate` cells a second, one of `poses` a cell, each as `pose` takes it: what a sheet shows is what's written. In one that
+-- `loops`, the first follows the last.
+function methods.cells(body, rate, poses, loops)
+    local last, list = if loops then #poses else #poses - 1, {}
+    if last < 1 then kit.fail("cells takes a rate and 2 poses or more, as body:cells(12, { coil, hit, hit })") end
+    for i, how in poses do list[i] = methods.pose(body, (i - 1) / last, how) end
+    return { seconds = last / rate, loops = loops or false, poses = list, eases = false }
+end
+
 -- A cloak from the shoulders down to the height `to`, `wide` times as wide as they are at its hem,
 -- which trails and swings by itself.
 function methods.cape(body, to, wide, loose)
@@ -526,29 +588,6 @@ local TRAILS = { hips = -0.035, chest = -0.015, head = -0.02, fore = 0.01, hand 
 -- The same as it falls over: its head and its arms get there after its back.
 local FALLS = { hips = -0.03, head = 0.06, upper = 0.05, fore = 0.09, hand = 0.1, held = 0.1 }
 
--- `poses`, at times in seconds of a clip that lasts `seconds`, with each bone's as late as `trails` says and
--- all as shares of the clip. In what `loops`, times go round. Else its first and last poses stay whole.
-local function trailing(seconds, poses, loops, trails)
-    local all = {}
-    for _, pose in poses do
-        local time = pose[1]
-        local ends = not loops and (time == 0 or time == seconds)
-        local parts = {}
-        for bone, stands in pose do
-            if bone == 1 then continue end
-            local late = if ends then 0 else (trails or TRAILS)[string.match(bone, "^%a+")] or 0
-            if not parts[late] then
-                -- Never past the poses at its ends.
-                local when = if loops then (time + late) % seconds else time + math.clamp(late, -time / 2, (seconds - time) / 2)
-                parts[late] = { when / seconds }
-                table.insert(all, parts[late])
-            end
-            parts[late][bone] = stands
-        end
-    end
-    return all
-end
-
 local function clips(m)
     local set, leg = m.set, m.leg
     local pace = math.sqrt(9.81 * leg)
@@ -558,10 +597,10 @@ local function clips(m)
     local wide = 0.05 * set.stance
     -- What's done once and what goes round. Their poses' times are seconds, of a body whose legs are 0.6 m long.
     local once = function(seconds, poses, grounded, trails)
-        return { seconds = seconds * slow, loops = false, poses = trailing(seconds, poses, false, trails), grounded = grounded }
+        return { seconds = seconds * slow, loops = false, poses = kit.trailing(seconds, poses, false, trails or TRAILS), grounded = grounded }
     end
     local again = function(seconds, poses, trails)
-        return { seconds = seconds * slow, poses = trailing(seconds, poses, true, trails) }
+        return { seconds = seconds * slow, poses = kit.trailing(seconds, poses, true, trails or TRAILS) }
     end
     -- How far the body rises as it breathes, as every size of it shows.
     local breath = 0.0045 * set.height / leg
@@ -1144,8 +1183,16 @@ local function clips(m)
     return all
 end
 
+-- What makes a toy squat. Over 3 heads tall it's less of one the taller it is, and at 6 it has a usual body's.
+local SQUAT = { "shoulders", "hips", "legs", "arms", "hands", "feet", "spread", "bounce", "sway" }
+
 return function(given)
     local set = kit.settings("biped", given, KNOWN, LIKE)
+    if given and given.like == "toy" and set.heads > 3 then
+        for _, name in SQUAT do
+            if given[name] == nil then set[name] = mix(set[name], KNOWN[name][1], math.min((set.heads - 3) / 3, 1)) end
+        end
+    end
     local m = measured(set)
     local body = shaped(m)
     body.clips = clips(m)

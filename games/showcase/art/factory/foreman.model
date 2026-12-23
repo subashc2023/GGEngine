@@ -2,6 +2,6 @@
 local P = gg.people
 local p = P.person{ height = 1.35, heads = 2.2, build = 0.95, skin = "fair", brow = "ginger", smile = 1 }
 p:hair("bun", "ginger")
-require("./hardhat")(p, "white")
+p:hat("hard", "white")
 p:trousers("coal"):boots("hide", 0.22):coat("plum", { hem = 0.24, trim = "cream" }):hands():belt("belt", "brass"):hold("r", "hammer")
 return p:model{ clips = { "idle", "talk" } }

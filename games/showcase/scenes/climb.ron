@@ -780,6 +780,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             MotorJuice: (
                 squash: 0.3,

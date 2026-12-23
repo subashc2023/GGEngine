@@ -66,10 +66,12 @@ end
 -- left, the top's own `nod`, and `arms` raised.
 local function posed(m, t, how)
     local soft = m.set.soft
-    local tall = 1 + ((how.tall or 1) - 1) * soft
+    -- However soft, it's never flatter than 0.45, or than it usually is there: its face would leave it.
+    local by = function(size) return math.max(1 + (size - 1) * soft, if soft > 1 then math.min(size, 0.45) else 0) end
+    local tall = by(how.tall or 1)
     local pose = {
         t, body = { move = { 0, (how.back or 0) * m.h, (how.up or 0) * m.h }, stretch = tall, turn = { how.lean or 0, how.side or 0, how.turn or 0 } },
-        top = { turn = { how.nod or 0, (how.side or 0) * 0.6, 0 }, stretch = 1 + ((how.top or 1) - 1) * soft },
+        top = { turn = { how.nod or 0, (how.side or 0) * 0.6, 0 }, stretch = by(how.top or 1) },
     }
     if m.set.floats > 0 then pose.tail1, pose.tail2 = {}, {} end
     if m.set.arms > 0 then

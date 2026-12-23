@@ -61,6 +61,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Name: ("Eli"),
             NavAgent: (
@@ -482,6 +483,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Name: ("Cleo"),
             NavAgent: (
@@ -641,6 +643,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Name: ("Bram"),
             NavAgent: (
@@ -1026,6 +1029,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Name: ("Ada"),
             NavAgent: (
@@ -8370,6 +8374,7 @@
                 air: 0,
                 from: None,
                 y_up: false,
+                flies: false,
             ),
             Name: ("Dov"),
             NavAgent: (

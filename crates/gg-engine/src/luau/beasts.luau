@@ -70,7 +70,8 @@ function beast.eyes(self, how)
     local y = how.y or (self.front or error("eyes lie on a head: put its block on by `face` before them")):touch({ x, -9, z }, { 0, 1, 0 })[2]
     local oval = function(at, size) return gg.ellipsoid(at, size) end
     if how.glow then
-        self:face(oval({ x, y, z }, { 0.05 * s, 0.03, 0.065 * s }):paint(gg.mix(how.glow, "#ffffff", 0.2)):surface{ glow = 2.2, glow_color = how.glow }:mirrored())
+        local glow = K.hue(how.glow)
+        self:face(oval({ x, y, z }, { 0.05 * s, 0.03, 0.065 * s }):paint(gg.mix(glow, "#ffffff", 0.2)):surface{ glow = 2.2, glow_color = glow }:mirrored())
         fine(self, 0.06)
     else
         self:face(oval({ x, y, z }, { 0.055 * s, 0.026, 0.078 * s }):paint(P.ink):mirrored())
@@ -184,6 +185,8 @@ function beast.wings(self, color, how)
     how = K.settings(how, "deep, edge, skin, out", "wings")
     local bones = self.b.bones
     if not bones["wing3.l"] then error("`wings` go on a `gg.flyer`") end
+    -- One without legs never stands, so its wings never shut.
+    local shuts = self.b.measures.set.legs > 0
     local a, b, c, d = self:at("wing1.l"), self:at("wing1.l", 1), self:at("wing2.l", 1), self:at("wing3.l", 1)
     local deep = how.deep or self.b.measures.chord
     local thick = deep * 0.14
@@ -203,13 +206,14 @@ function beast.wings(self, color, how)
         local sail = gg.slab({ 0, 0, a[3] + z }, points, thick, { axis = "z", bevel = thick * 0.3 })
         for _, side in { "l", "r" } do
             local held = bones[`wing{n}.{side}`]
-            bones[`sail{n}.{side}`] = { held[1], held[2], `wing{n}.{side}`, without = SHUT }
+            bones[`sail{n}.{side}`] = { held[1], held[2], `wing{n}.{side}`, without = if shuts then SHUT else nil }
         end
         self:on(sail:ramp(from[1], to[2], { p[2], p[2] + math.max(near, far) }, "y"), `sail{n}.l`, true)
     end
     panel(a, b, deep * 0.8, deep * 0.9, 2, 0, 1)
     panel(b, c, deep * 0.9, deep, 2, -thick * 0.5, 2)
     panel(c, d, deep, deep * 0.35, 3, -thick, 3)
+    if not shuts then return self end
     -- Shut, it's one fat leaf down the trunk's side, its long feathers a step behind the short ones.
     local m = self.b.measures
     local long, out = m.long * 1.75, how.out or m.thick * 1.05

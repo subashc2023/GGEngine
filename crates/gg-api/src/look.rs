@@ -162,7 +162,11 @@ pub struct Look {
     /// from its lowest to its highest, for a scene that shifts or displaces by it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub height: bool,
-    /// The game's colors by name, which recipes' scripts read as `args["look"]["palette"]`.
+    /// The game's colors by name, which recipes' scripts read as `args["look"]["palette"]` and `.model`
+    /// files paint in.
+    ///
+    /// Each is a ramp of the style kits too, in place of their own of its name. `NAME_shade` and
+    /// `NAME_light` are its dark and light ends, which are mixed from it where they're missing.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub palette: BTreeMap<String, Hex>,
 }

@@ -48,6 +48,7 @@ const PAGES: &[(&str, &str)] = &[
     source!(".agents/skills/gg-art/styles/hd2d.md"),
     source!(".agents/skills/gg-art/styles/real.md"),
     source!(".agents/skills/gg-art/styles/labels.md"),
+    source!(".agents/skills/gg-model/bodies.md"),
     source!(".agents/skills/gg-model/motion.md"),
 ];
 

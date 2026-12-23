@@ -8,7 +8,7 @@ use crate::{WorldAnimation, step_animation};
 
 /// A world with an entity that has a [`Gait`], and its child that shows a character of a sheet.
 ///
-/// Each clip has 8 cells at 8 a second. A walk goes at 1 metre a second and a run at 4.
+/// Each clip has 8 cells at 8 a second. A walk goes at 1 metre a second, a run at 4 and what flies at 2.
 fn walker(clips: &[&str], directions: (u32, f32)) -> (World, Entity, Entity) {
     let mut textures = Textures::default();
     let texture = textures.add("sheet", [1, 1], &[0; 4], Mipmaps::None);
@@ -23,6 +23,7 @@ fn walker(clips: &[&str], directions: (u32, f32)) -> (World, Entity, Entity) {
         let speed = match clip {
             "walk" | "carry" => 1.0,
             "run" => 4.0,
+            "fly" => 2.0,
             _ => 0.0,
         };
         (names, [at * 8 * directions.0, 8, 8], (8.0, loops, speed))
@@ -56,6 +57,41 @@ fn playing(world: &World, child: Entity) -> (&str, f32) {
         clip.name.split_once('/').map_or("", |(_, clip)| clip),
         book.rate,
     )
+}
+
+/// What can't walk flies, up and down too, as fast as it goes. What can does once it's told, and even as gravity
+/// pulls it.
+#[test]
+fn what_flies_flies_as_fast_as_it_goes() {
+    for (clips, told) in [
+        (&["fly", "hover"][..], false),
+        (&["idle", "walk", "jump", "fall", "fly", "hover"][..], true),
+    ] {
+        let (mut world, entity, child) = walker(clips, (1, 0.0));
+        let body = CharacterController2D {
+            gravity: if told { -9.8 } else { 0.0 },
+            ..CharacterController2D::default()
+        };
+        world.insert(entity, body).expect("alive");
+        world.get_mut::<Gait>(entity).expect("one").flies = told;
+        for (velocity, clip, rate) in [
+            (Vec2::ZERO, "hover", 8.0),
+            (Vec2::X * 2.0, "fly", 8.0),
+            (Vec2::new(-1.8, 2.4), "fly", 12.0),
+            (Vec2::NEG_Y, "fly", 4.0),
+            (Vec2::ZERO, "hover", 8.0),
+        ] {
+            go(&mut world, entity, velocity, 60);
+            let (played, at) = playing(&world, child);
+            assert_eq!(played, clip, "{clips:?} at {velocity} m/s");
+            assert!((at - rate).abs() < 0.2, "{clip} at {at}, not {rate}");
+        }
+        let sprite = world.get::<Sprite>(child).expect("a sprite");
+        assert!(baked::mirrored(sprite), "it went left last");
+    }
+    let (mut world, entity, child) = walker(&["idle", "walk", "fly", "hover"], (1, 0.0));
+    go(&mut world, entity, Vec2::X, 60);
+    assert_eq!(playing(&world, child).0, "walk", "it isn't told it flies");
 }
 
 /// It stands, walks and runs by how fast its entity goes, its clip as much faster as it goes than

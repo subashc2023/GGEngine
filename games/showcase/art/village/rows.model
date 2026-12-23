@@ -2,8 +2,8 @@
 -- carrots. Along each row they stand further on, from a sprout at the right to ripe at the left.
 local R = require("./room")
 local M, K, ramp = R.M, R.K, R.ramp
-K.ramps.earth = { "#7c4c34", "#a86f4b" }
-K.ramps.wheat = { "#c98a3c", "#ffdf7e" }
+K.color("earth", "#7c4c34", "#a86f4b")
+K.color("wheat", "#c98a3c", "#ffdf7e")
 local long = 9.4
 local function sprout(x, y, s) return { ramp(K.soft({ -0.07, 0, 0.1 }, { 0.17, 0.09, 0.1 }, 0.035):turned("y", 25):moved({ x, y, 0.12 }) + K.soft({ 0.07, 0, 0.1 }, { 0.17, 0.09, 0.1 }, 0.035):turned("y", -25):moved({ x, y, 0.12 }), "leaf") } end
 local kinds = {

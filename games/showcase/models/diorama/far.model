@@ -3,7 +3,7 @@ local Q = gg.diorama
 local parts, r = { Q.block(-460, -260, -4, 920, 460, 3, Q.ramps.grass[2]) }, Q.chance(12)
 for i = 0, 11 do
     local x = -330 + i * 60 + r(20)
-    Q.leaves(parts, x, r(40), 34 + r(16), 34 + r(10), 24, 36 + r(16), 150, i, if i % 3 == 1 then "leaf" else "pine")
+    parts = Q.all(parts, Q.leaves(x, r(40), 34 + r(16), 34 + r(10), 24, 36 + r(16), 150, i, if i % 3 == 1 then "leaf" else "pine"))
 end
 for _, h in { { -96, -30, 60, 50, "clay" }, { 40, -20, 50, 58, "slate" } } do
     local x, y, w, tall = h[1], h[2], h[3], h[4]
