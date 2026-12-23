@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use gg_core::math::Vec2;
+
 use super::haul::{Ends, ready};
 use super::search::octile;
 use crate::ecs::Writable;
@@ -87,6 +89,25 @@ impl Component for Job {
 }
 
 impl Writable for Job {}
+
+/// How a [`Worker`] looks as it works its entity's [`Job`]: a clip of its sheet, such as `dig`,
+/// which a [`Gait`](crate::Gait) on the worker plays from when it's there until the job is done or
+/// let go.
+///
+/// A worker whose sheet lacks the clip stands. One that doesn't loop plays once, and holds its last
+/// cell. A haul's shows as its load is put down.
+#[derive(Clone, Debug, Default, PartialEq, Reflect)]
+pub struct JobClip {
+    /// The clip's name, as `dig` of the sheet's `miner/dig`.
+    pub name: String,
+    /// The way it faces, on the ground or across. At 0 it faces the job from a tile beside it, and
+    /// on the job's own tile the way it came.
+    pub facing: Vec2,
+}
+
+impl Component for JobClip {}
+
+impl Writable for JobClip {}
 
 /// Works [`Job`]s of its `kinds`, walking to them with the [`Walker`](crate::Walker) on its
 /// entity.

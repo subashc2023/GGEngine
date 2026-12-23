@@ -47,8 +47,10 @@ pub struct SheetCells {
     pub surface: bool,
     /// Whether it's pixel art, which its sprites sample by the nearest pixel.
     pub crisp: bool,
-    /// Directions each model faces.
+    /// Directions each model faces, a row each, counterclockwise from `front`.
     pub directions: u32,
+    /// Where row 0 faces, in degrees counterclockwise from the ground's +X.
+    pub front: f32,
     /// Its models and their clips, in their cells' order.
     pub names: Vec<NamedCells>,
 }
@@ -69,6 +71,8 @@ pub struct NamedCells {
     pub rate: f32,
     /// Whether the clip ends where it starts.
     pub loops: bool,
+    /// Metres a second a walk or run goes forward at, played at its rate. 0 for any other.
+    pub speed: f32,
 }
 
 impl SheetCells {
@@ -99,6 +103,7 @@ impl SheetCells {
             surface: has("surface"),
             crisp: false,
             directions: 1,
+            front: -90.0,
             names: Vec::new(),
         }
     }
@@ -108,17 +113,17 @@ impl SheetCells {
         Self { crisp, ..self }
     }
 
-    /// The same cells, named and facing `directions` directions.
+    /// The same cells, named and facing `directions` directions, from `front` degrees on.
     ///
     /// Each of `names` is as gg-api's `Sheet::cells` gives it: its model and clip; its first cell,
-    /// frames and cells a turn; its rate and whether it loops.
+    /// frames and cells a turn; its rate, whether it loops and its speed.
     pub fn with_names(
         self,
-        directions: u32,
-        names: impl IntoIterator<Item = ([String; 2], [u32; 3], (f32, bool))>,
+        (directions, front): (u32, f32),
+        names: impl IntoIterator<Item = ([String; 2], [u32; 3], (f32, bool, f32))>,
     ) -> Self {
         let mut named = Vec::new();
-        for ([model, clip], [first, frames, turn], (rate, loops)) in names {
+        for ([model, clip], [first, frames, turn], (rate, loops, speed)) in names {
             named.push(NamedCells {
                 model,
                 clip,
@@ -127,10 +132,12 @@ impl SheetCells {
                 turn,
                 rate,
                 loops,
+                speed,
             });
         }
         Self {
             directions,
+            front,
             names: named,
             ..self
         }
@@ -337,10 +344,13 @@ impl SheetCells {
         if !self.pivot.into_iter().all(f32::is_finite) {
             return Err(bad("pivot must be finite"));
         }
-        let fits = |named: &NamedCells| named.frames > 0 && named.rate.is_finite();
-        if self.directions == 0 || !self.names.iter().all(fits) {
+        let fits = |named: &NamedCells| {
+            named.frames > 0 && named.rate.is_finite() && named.speed.is_finite()
+        };
+        if self.directions == 0 || !self.front.is_finite() || !self.names.iter().all(fits) {
             return Err(bad(
-                "directions and a clip's frames must be at least 1, its rate finite",
+                "directions and a clip's frames must be at least 1, its rate, its speed and the \
+                 front finite",
             ));
         }
         Ok(())

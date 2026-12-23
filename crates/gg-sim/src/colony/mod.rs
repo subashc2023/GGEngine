@@ -50,7 +50,7 @@ pub use haul::{Haul, Stock};
 pub use needs::{Need, Needs};
 pub use rooms::{RoomAt, RoomId};
 pub use walk::{TILE_STEPS, Walker};
-pub use work::{Job, Worker};
+pub use work::{Job, JobClip, Worker};
 
 use self::grid::{BLOCKED, DOOR, Source, changed_since, decks_of, width};
 use self::regions::{RegionKey, Regions};

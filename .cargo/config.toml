@@ -50,6 +50,12 @@ opt-level = 3
 [profile.dev.package.gg-msdf]
 opt-level = 3
 
+# Debug builds mesh `.model` files as a layer adds them, evaluating distances at about a million
+# places a model: 45,000 vertices of 41 blended shapes in 2.3 s unoptimized, 0.07 s so, on one thread
+# of an M5 Max.
+[profile.dev.package.gg-model]
+opt-level = 3
+
 # Debug builds resolve the directions and scripts of each text they shape, so of a text drawn anew
 # each frame, such as a counter, every frame: each of the algorithm's rules passes over the text,
 # and each character past Latin-1 searches the tables. gg-bidi's tests run some 860,000 of

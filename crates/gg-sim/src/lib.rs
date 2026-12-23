@@ -77,16 +77,17 @@ use gg_renderer::{Circle, Sprite, Texture};
 
 pub use animation::{
     AnimationParam, AnimationPlayer, AnimationState, AnimationStates, BakedSprite, BlendPoint,
-    Curve, Ease, Flipbook, ParamCondition, ParamTest, ParamValue, Play, Playback, SheetClip,
-    StateMotion, StateTransition, Tween, TweenValue, Tweens, WorldAnimation, step_animation,
+    Curve, Ease, Flipbook, Gait, GaitPace, ParamCondition, ParamTest, ParamValue, Play, Playback,
+    SheetClip, StateMotion, StateTransition, Tween, TweenValue, Tweens, WorldAnimation,
+    step_animation,
 };
 pub use belts::{BELT_STEPS, Belt, BeltItem, BeltItems, ItemLooks, step_belts};
 pub use camera_rig::{CameraFollow, CameraShake, step_cameras};
 pub use chunk_index::{CHUNK, ChunkIndex, WorldChunks};
 pub use clock::{Clock, Daylight, WorldClock};
 pub use colony::{
-    Colony, Haul, Job, Need, Needs, PathGrid, RoomAt, RoomId, Stock, TILE_STEPS, Walker, Worker,
-    WorldColony, step_colony,
+    Colony, Haul, Job, JobClip, Need, Needs, PathGrid, RoomAt, RoomId, Stock, TILE_STEPS, Walker,
+    Worker, WorldColony, step_colony,
 };
 pub use data::{Data, DataValue, Prototype};
 pub use fields::{

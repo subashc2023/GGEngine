@@ -28,6 +28,8 @@ pub enum Joins {
     Dual,
     /// A piece a tile: bits 1 up, 2 right, 4 down, 8 left.
     Sides,
+    /// Whole tiles, side by side in any order.
+    Whole,
 }
 
 /// What [`view`] shows.
@@ -42,6 +44,11 @@ pub struct Viewing {
     pub joins: Joins,
     /// Where the picture goes, a PNG.
     pub out: PathBuf,
+    /// Sheets of a model standing, a cell each way it faces, shown first.
+    pub round: Vec<PathBuf>,
+    /// Sheets of 16 pieces, and how each's join, shown last, each after the first over the first's
+    /// ground.
+    pub sets: Vec<(PathBuf, Joins)>,
 }
 
 /// Something in a picture that reads or moves badly.
@@ -73,6 +80,8 @@ const WIDTH: u32 = 1536;
 const PAD: u32 = 12;
 /// The most rows of clips a sheet shows.
 const MOST_ROWS: usize = 24;
+/// The most frames a clip shows, but for pixel art's, which are each drawn by hand.
+const MOST_FRAMES: usize = 8;
 
 const GREY: [u8; 3] = [118, 116, 122];
 const DARK: [u8; 3] = [30, 28, 44];
@@ -103,6 +112,8 @@ struct Art {
     kind: Kind,
     /// Whether it's pixel art.
     crisp: bool,
+    /// Its first model's cell facing each way, if it has no clips.
+    sides: Vec<Rect>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,12 +138,18 @@ pub fn view(viewing: &Viewing) -> Result<Viewed, Failure> {
     {
         return Err(bad(format!("a scale is 0.05 to 16, not {scale}")));
     }
-    if viewing.pictures.is_empty() {
+    if viewing.pictures.is_empty() && viewing.sets.is_empty() {
         return Err(bad("a view takes 1 or more sheets or pictures".to_owned()));
     }
     let over = viewing.over.as_deref().map(Picture::read).transpose()?;
     let mut canvas = Canvas::default();
     let mut findings = Vec::new();
+    for path in &viewing.round {
+        let art = Art::read(path)?;
+        let name = art.rows.first().map_or("", |(name, ..)| name);
+        let words = format!("{name} from all round, its front first, turning to its left");
+        art.cells(&mut canvas, words, &art.sides, 1.0);
+    }
     for path in &viewing.pictures {
         let art = Art::read(path)?;
         let usual = if art.crisp { 3.0 } else { 1.0 };
@@ -154,7 +171,7 @@ pub fn view(viewing: &Viewing) -> Result<Viewed, Failure> {
             Kind::Tiles => {
                 // A set that joins has 16 pieces first; other tiles stand alone.
                 if art.rows.len() >= 16 {
-                    art.level(&mut canvas, viewing.joins, scale);
+                    art.level(&mut canvas, viewing.joins, scale, None);
                     art.meets(viewing.joins, &mut findings);
                 }
                 art.clips(&mut canvas);
@@ -164,6 +181,18 @@ pub fn view(viewing: &Viewing) -> Result<Viewed, Failure> {
                 art.closes(&mut findings);
             }
         }
+    }
+    let mut first: Option<Art> = None;
+    for (path, joins) in &viewing.sets {
+        let art = Art::read(path)?;
+        // As much of the level as fits, no smaller than a player sees it.
+        let across = art.rows.first().map_or(1, |(_, cells, _)| cells[0][2] * 16);
+        let fit = (WIDTH as f32 / across.max(1) as f32).max(1.0);
+        let scale = viewing.scale.unwrap_or(fit);
+        art.level(&mut canvas, *joins, scale, first.as_ref());
+        art.meets(*joins, &mut findings);
+        art.clips(&mut canvas);
+        first.get_or_insert(art);
     }
     let view = Picture {
         size: [WIDTH, canvas.height],
@@ -208,6 +237,7 @@ impl Art {
                 rows,
                 kind,
                 crisp: meta.is_some_and(|meta| meta.exact),
+                sides: vec![whole],
             });
         }
         let sheet = Sheet::read(&described)?;
@@ -253,6 +283,12 @@ impl Art {
             rows,
             kind,
             crisp: sheet.crisp,
+            sides: match sheet.clips.is_empty() {
+                true => (0..sheet.directions)
+                    .map(|k| cell(sheet.at(0, k)))
+                    .collect(),
+                false => Vec::new(),
+            },
         })
     }
 
@@ -287,8 +323,20 @@ impl Art {
         }
         for (name, cells, loops) in self.rows.iter().take(MOST_ROWS) {
             let plays = if *loops { "loops" } else { "plays once" };
-            let words = format!("{}, {} frames, {plays}", self.about(name), cells.len());
-            self.cells(canvas, words, cells, scale);
+            let count = cells.len();
+            let mut words = format!("{}, {count} frames, {plays}", self.about(name));
+            if self.crisp || count <= MOST_FRAMES {
+                self.cells(canvas, words, cells, scale);
+                continue;
+            }
+            // Evenly through it, the last too if it's held.
+            let steps = MOST_FRAMES - usize::from(!*loops);
+            let span = count - usize::from(!*loops);
+            let shown: Vec<Rect> = (0..MOST_FRAMES)
+                .map(|at| cells[at * span / steps])
+                .collect();
+            words = format!("{words}, {MOST_FRAMES} of them shown");
+            self.cells(canvas, words, &shown, scale);
         }
     }
 
@@ -440,8 +488,9 @@ impl Art {
         }
     }
 
-    /// A tile set laid out as a level of steps, a pit, an island and a cave.
-    fn level(&self, canvas: &mut Canvas, joins: Joins, scale: f32) {
+    /// A tile set laid out as a level of steps, a pit, an island and a cave, over `ground`'s whole
+    /// piece if there's another.
+    fn level(&self, canvas: &mut Canvas, joins: Joins, scale: f32, ground: Option<&Self>) {
         const LEVEL: [&str; 7] = [
             "................",
             "...........###..",
@@ -456,11 +505,43 @@ impl Art {
             let row = LEVEL[y.clamp(0, LEVEL.len() as i32 - 1) as usize].as_bytes();
             row[x.clamp(0, row.len() as i32 - 1) as usize] == b'#'
         };
-        let side = self.rows[0].1[0][2] as f32 * scale;
+        let first = self.rows[0].1[0];
+        let side = first[2] as f32 * scale;
+        // Room for what rises over the topmost row's squares.
+        let head = match flat(first) {
+            [_, _, wide, tall] if tall > wide => ((tall - wide) as f32 * scale).ceil() as u32,
+            _ => 0,
+        };
         let (wide, tall) = (LEVEL[0].len() as i32, LEVEL.len() as i32);
         let words = format!("{} laid out as a level, {scale}×", self.name);
-        let top = canvas.band(words, (side * (tall as f32 - 1.0)) as u32, LIGHT);
+        let high = (side * (tall as f32 - 1.0)) as u32;
+        let above = canvas.band(words, high + head, LIGHT);
+        let top = above + head;
         let bit = |on: bool, bit: usize| if on { bit } else { 0 };
+        if let Some(ground) = ground.filter(|ground| ground.rows.len() >= 16) {
+            let cell = flat(ground.rows[15].1[0]);
+            let scale = side / cell[2].max(1) as f32;
+            // Over what rises too, from as many whole rows up, cut at the band's top.
+            let rows = (head as f32 / side).ceil() as i32;
+            for y in -rows..tall - 1 {
+                let y = (y as f32 * side).round() as i32 + top as i32;
+                let cut = ((above as i32 - y).max(0) as f32 / scale).round() as u32;
+                let [left, from, across, down] = cell;
+                if cut >= down {
+                    continue;
+                }
+                let part = [left, from + cut, across, down - cut];
+                for x in 0..wide {
+                    let x = (x as f32 * side).round() as u32;
+                    canvas.draw(
+                        &ground.picture,
+                        part,
+                        [x, y.max(above as i32) as u32],
+                        scale,
+                    );
+                }
+            }
+        }
         for y in 0..tall {
             for x in 0..wide {
                 let (piece, at) = match joins {
@@ -478,13 +559,22 @@ impl Art {
                             | bit(solid(x - 1, y), 8),
                         [x, y - 1],
                     ),
+                    // Each by chance, the same at every look.
+                    Joins::Whole if y > 0 => {
+                        let pick =
+                            ((x as u32 * 7919) ^ (y as u32 * 104_729)).wrapping_mul(0x9e37_79b9);
+                        ((pick >> 16) as usize % self.rows.len(), [x, y - 1])
+                    }
                     _ => continue,
                 };
                 if joins == Joins::Dual && piece == 0 {
                     continue;
                 }
-                let cell = self.rows[piece].1[0];
+                let mut cell = self.rows[piece].1[0];
                 let [x, y] = at.map(|at| (at as f32 * side).round() as u32);
+                if joins == Joins::Dual {
+                    cell = flat(cell);
+                }
                 // A piece taller than its square rises over the one above.
                 let rise = ((cell[3].saturating_sub(cell[2])) as f32 * scale).round() as u32;
                 canvas.draw(
@@ -638,17 +728,26 @@ impl Art {
             (Joins::Dual, true) => (a >> 2 & 1, a >> 3 & 1) == (b & 1, b >> 1 & 1),
             (Joins::Sides, false) => a & 2 != 0 && b & 8 != 0,
             (Joins::Sides, true) => a & 4 != 0 && b & 1 != 0,
+            (Joins::Whole, _) => true,
         };
         let mut worst: Option<(f32, usize, usize, bool)> = None;
         let mut broken = 0;
-        for a in 0..16 {
-            for b in 0..16 {
+        let pieces = match joins {
+            Joins::Whole => self.rows.len(),
+            _ => 16,
+        };
+        for a in 0..pieces {
+            for b in 0..pieces {
                 for down in [false, true] {
                     let empty = joins == Joins::Dual && (a == 0 || b == 0);
                     if empty || !matches(a, b, down) {
                         continue;
                     }
-                    let (one, two) = (self.rows[a].1[0], self.rows[b].1[0]);
+                    let (one, two) = (flat(self.rows[a].1[0]), flat(self.rows[b].1[0]));
+                    // One that stands covers what lies behind it, so their edges don't meet on screen.
+                    if down && two[3] > two[2] {
+                        continue;
+                    }
                     let gap = self.edge(one, two, down);
                     let usual = self.within(one, down).max(self.within(two, down));
                     if gap > SEEN_SEAM && gap > usual * SEAM {
@@ -712,6 +811,18 @@ impl Art {
             }
         }
         sum / count.max(1) as f32
+    }
+}
+
+/// A dual piece's `cell` as a tile map draws it: ground that hardly rises as its square alone, and a
+/// cliff whole.
+fn flat(cell: Rect) -> Rect {
+    let [left, top, wide, tall] = cell;
+    let rise = tall.saturating_sub(wide);
+    if rise * 4 < wide {
+        [left, top + rise, wide, tall - rise]
+    } else {
+        cell
     }
 }
 
@@ -937,6 +1048,7 @@ mod tests {
             gutter: 0,
             columns: size[0] / cell[0],
             directions: 1,
+            front: Sheet::AS_MADE,
             tile: None,
             pixels_per_metre: 32.0,
             y_scale: 1.0,
@@ -991,6 +1103,7 @@ mod tests {
     #[test]
     fn a_clip_is_told_to_jump_or_stand_still() {
         let clip = |loops| SheetClip {
+            speed: 0.0,
             model: "m0".into(),
             name: "run".into(),
             first: 0,
@@ -1064,5 +1177,77 @@ mod tests {
         assert_eq!(codes_of(clean, None), [""; 0]);
         let odd = write("odd16", [128, 128], ground(200), Some(described()));
         assert_eq!(codes_of(odd, None), ["view.seam"]);
+    }
+
+    /// A second set is laid out over the first one's ground, and one that rises has room above.
+    #[test]
+    fn a_set_lies_over_the_first() {
+        let set = |name: &str, tall: u32, color: [u8; 3]| {
+            let described = Sheet {
+                tile: Some(1.0),
+                ..sheet([128, tall * 4], [32, tall], 16)
+            };
+            let [r, g, b] = color;
+            let pixel = move |x: u32, y: u32| {
+                let piece = y / tall * 4 + x / 32;
+                let quadrant = (x % 32 / 16) + 2 * (y % tall / (tall / 2));
+                [r, g, b, if piece >> quadrant & 1 == 1 { 255 } else { 0 }]
+            };
+            write(name, [128, tall * 4], pixel, Some(described))
+        };
+        let (lava, cliff) = (
+            set("lava", 32, [250, 90, 20]),
+            set("cliff", 64, [60, 60, 66]),
+        );
+        let viewed = view(&Viewing {
+            out: lava.with_extension("view.png"),
+            sets: vec![(lava, Joins::Dual), (cliff, Joins::Dual)],
+            scale: Some(1.0),
+            ..Viewing::default()
+        });
+        let viewed = viewed.expect("viewed");
+        let picture = Picture::read(&viewed.view).expect("read");
+        let at = |x: u32, y: u32| picture.pixels[((y * WIDTH + x) * 4) as usize];
+        let tops: Vec<u32> = viewed.bands.iter().map(|(top, _)| *top).collect();
+        let [first, below, second, last] = tops[..] else {
+            panic!("two bands a set: {:?}", viewed.bands);
+        };
+        // Open sky over the first set, and its ground behind the second, up to the band's top.
+        assert_eq!((at(4, first + 2), at(4, second + 2)), (LIGHT[0], 250));
+        assert_eq!(last - second, below - first + 32, "room for a tile's rise");
+    }
+
+    /// Whole tiles are laid side by side, and one that doesn't meet another is told.
+    #[test]
+    fn whole_tiles_lie_side_by_side() {
+        let tiles = |name: &str, last: u8| {
+            let described = Sheet {
+                tile: Some(1.0),
+                ..sheet([96, 32], [32, 32], 3)
+            };
+            let pixel = move |x: u32, _: u32| [if x < 64 { 90 } else { last }, 70, 60, 255];
+            let tiles = write(name, [96, 32], pixel, Some(described));
+            let viewed = view(&Viewing {
+                out: tiles.with_extension("view.png"),
+                sets: vec![(tiles, Joins::Whole)],
+                ..Viewing::default()
+            });
+            viewed.expect("viewed")
+        };
+        let codes = |viewed: &Viewed| {
+            let codes = viewed.findings.iter().map(|found| found.code);
+            codes.collect::<Vec<_>>()
+        };
+        let clean = tiles("slabs", 90);
+        assert_eq!(codes(&clean), [""; 0]);
+        // Every place of the level has one.
+        let picture = Picture::read(&clean.view).expect("read");
+        let top = clean.bands[0].0;
+        let rows = (top + 2..clean.bands[1].0 - 2).step_by(8);
+        for (x, y) in rows.flat_map(|y| (0..WIDTH).step_by(16).map(move |x| (x, y))) {
+            let at = ((y * WIDTH + x) * 4) as usize;
+            assert_eq!(picture.pixels[at..at + 3], [90, 70, 60], "{x}, {y}");
+        }
+        assert_eq!(codes(&tiles("odd_slabs", 200)), ["view.seam"]);
     }
 }

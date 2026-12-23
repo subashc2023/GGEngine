@@ -376,14 +376,40 @@ pub(crate) fn pack_ahead(name: &str, imported: &mut Imported) {
 /// the visibility buffer: the FPS demo's 17 shapes took 2.65 ms of GPU time a frame forward and
 /// 3.25 by meshlets, at 3024×1890 on an M5 Max.
 ///
-/// # Panics
+/// A bake packs its models so too, because it draws each pose once, at one size.
 ///
-/// - If a primitive's vertices don't pack. A shape's do.
-pub(crate) fn pack_whole(name: &str, imported: &mut Imported) {
+/// Fails like [`pack_levels`].
+pub(crate) fn pack_whole(name: &str, imported: &mut Imported) -> Result<()> {
     for primitive in &mut imported.primitives {
-        let mesh = pack_levels(name, primitive, Vec::new());
-        primitive.mesh = Some(mesh.expect("a shape's vertices pack"));
+        primitive.mesh = Some(pack_levels(name, primitive, Vec::new())?);
     }
+    Ok(())
+}
+
+/// Merges `primitive`'s identical vertices and drops those no triangle uses, for [`pack_whole`].
+pub(crate) fn trim(primitive: &mut Primitive) {
+    let (vertices, indices) = vertices_of(primitive);
+    optimize::dedup(vertices, indices);
+}
+
+/// Sheds the triangles of `primitive` that move its surface by at most `error` and hardly change its
+/// colors ([`optimize::shed`]).
+pub(crate) fn shed(primitive: &mut Primitive, error: f32) {
+    let (vertices, indices) = vertices_of(primitive);
+    optimize::shed(vertices, indices, error);
+}
+
+fn vertices_of(primitive: &mut Primitive) -> (optimize::Vertices<'_>, &mut Vec<u32>) {
+    let vertices = optimize::Vertices {
+        positions: &mut primitive.positions,
+        uvs: &mut primitive.uvs,
+        colors: &mut primitive.colors,
+        normals: &mut primitive.normals,
+        tangents: &mut primitive.tangents,
+        joints: &mut primitive.joints,
+        weights: &mut primitive.weights,
+    };
+    (vertices, &mut primitive.indices)
 }
 
 /// `primitive`'s mesh as the cooker made it or [`pack_ahead`] did, taken from it, else packed from
@@ -412,16 +438,7 @@ pub(crate) fn model_mesh(name: &str, primitive: &mut Primitive) -> Result<ModelM
 /// Fails like `pack_levels`.
 pub(crate) fn pack(name: &str, primitive: &mut Primitive) -> Result<ModelMesh> {
     let blends = primitive.blends();
-    let vertices = optimize::Vertices {
-        positions: &mut primitive.positions,
-        uvs: &mut primitive.uvs,
-        colors: &mut primitive.colors,
-        normals: &mut primitive.normals,
-        tangents: &mut primitive.tangents,
-        joints: &mut primitive.joints,
-        weights: &mut primitive.weights,
-    };
-    optimize::dedup(vertices, &mut primitive.indices);
+    trim(primitive);
     let mut mesh = pack_levels(name, primitive, Vec::new())?;
     optimize::optimize(&mut mesh, blends);
     if !blends && mesh.skin.is_empty() {
@@ -709,6 +726,7 @@ pub(crate) mod tests {
             ignored: Vec::new(),
             skins: Vec::new(),
             clips: Vec::new(),
+            said: Vec::new(),
         }
     }
 
@@ -772,6 +790,7 @@ pub(crate) mod tests {
             ignored: Vec::new(),
             skins: Vec::new(),
             clips: Vec::new(),
+            said: Vec::new(),
         }
     }
 

@@ -395,7 +395,7 @@ impl Context {
                 sheet.pivot,
                 &sheet.maps,
             )?;
-            let cells = cells.with_names(sheet.directions, sheet.cells());
+            let cells = cells.with_names((sheet.directions, sheet.front), sheet.cells());
             Ok(Some(cells.with_crisp(sheet.crisp)))
         }
         #[cfg(not(feature = "dev"))]
@@ -694,7 +694,7 @@ impl Context {
                     materials: &mut self.gpu.materials,
                 };
                 let (path, mut imported) = (Path::new(name), shape.imported());
-                model::pack_whole(name, &mut imported);
+                model::pack_whole(name, &mut imported).expect("a shape's vertices pack");
                 let added = model::add(name, path, imported, stores, &mut self.gpu.loader);
                 // It has no image to find room for, and its mesh packs.
                 let (nodes, made) = added.expect("a shape adds");

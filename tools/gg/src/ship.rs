@@ -308,7 +308,7 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
         .collect();
     let built = build::build_with(&package.binary, &args, &envs, dir)?;
     let ggpk = built.exe.with_extension("ggpk");
-    let cooker = cooker(engine, &package.root, &package.target);
+    let cooker = cooker(engine, &package.root, &package.target, false);
     cook(project_dir, &ggpk, &cooker, dir)?;
 
     let name = project.name();
@@ -416,10 +416,14 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
 ///
 /// They name the cooker's `tools/cook` manifest. For an engine outside the game's workspace
 /// `root`, they also name `target/gg-cook`, because the engine's own may sit in cargo's git
-/// checkout.
-pub(crate) fn cooker(engine: &Path, root: &Path, target: &Path) -> Vec<OsString> {
+/// checkout. `optimized` builds it so, for a bake, whose time is its own code's: the first build
+/// takes a minute or two more, and each bake a third of the time.
+pub(crate) fn cooker(engine: &Path, root: &Path, target: &Path, optimized: bool) -> Vec<OsString> {
     let manifest = engine.join("tools").join("cook").join("Cargo.toml");
     let mut args: Vec<OsString> = vec!["run".into(), "--manifest-path".into(), manifest.into()];
+    if optimized {
+        args.push("--release".into());
+    }
     if engine != root {
         args.extend(["--target-dir".into(), target.join("gg-cook").into()]);
     }
@@ -1717,7 +1721,7 @@ mod tests {
     fn the_cooker_is_the_engines_built_apart_for_an_engine_outside() {
         let args = |engine: &str, root: &str| -> Vec<PathBuf> {
             let target = Path::new(root).join("target");
-            let args = cooker(Path::new(engine), Path::new(root), &target);
+            let args = cooker(Path::new(engine), Path::new(root), &target, false);
             args.into_iter().map(PathBuf::from).collect()
         };
         let paths = |args: &[&str]| -> Vec<PathBuf> { args.iter().map(PathBuf::from).collect() };

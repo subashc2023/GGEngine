@@ -601,6 +601,8 @@ them through these calls and fields.
   `job[Haul.from]` and `job[Haul.count]`, and what a worker carries, `entity[Worker.load]` of
   `entity[Worker.load_kind]`. A worker that lets a haul go while it carries puts its load down
   where it stands, as a new entity with a `Stock`, a child of its grid, which the game draws.
+- A job's worker with a `Gait` plays the clip the job names while it works there:
+  `gg.add(job, "JobClip", { name = "dig" })`. It faces the job, or the way `facing` says.
 - A haul is open while its source holds items and its destination is a stock of their kind. A
   haul that can't go on is left for the game to cancel, as a done job is.
 - Item kinds are the mods' data's ([Reading data](#reading-data)): `gg.item_kind("plate")`.

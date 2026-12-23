@@ -166,9 +166,9 @@ mod tests {
         fs::create_dir_all(place.folder()).unwrap();
         fs::create_dir_all(&place.assets).unwrap();
         let source = place.recipe("disc").unwrap();
-        let recipe = r#"(blender: Some((script: "draw.py", writes: ["a.png", "b.png"])))"#;
+        let recipe = r#"(craft: Some((app: "vectorcraft", steps: "draw.json", writes: ["a.png", "b.png"])))"#;
         fs::write(&source, recipe).unwrap();
-        let script = place.folder().join("draw.py");
+        let script = place.folder().join("draw.json");
         fs::write(&script, "first").unwrap();
         let a = place.asset("a.png");
         let b = place.asset("b.png");

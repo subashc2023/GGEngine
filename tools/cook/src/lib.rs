@@ -537,8 +537,8 @@ fn sheet(path: &str, file: &Path) -> Result<Vec<u8>> {
         sheet.pivot,
         &sheet.maps,
     )?;
-    let cells = (cells.with_names(sheet.directions, sheet.cells())).with_crisp(sheet.crisp);
-    Ok(cells.cooked())
+    let cells = cells.with_names((sheet.directions, sheet.front), sheet.cells());
+    Ok(cells.with_crisp(sheet.crisp).cooked())
 }
 
 /// Finds the font, texture or sound, as `kind` says, that UI or theme `ui` names `name`.
@@ -1012,6 +1012,7 @@ Targets fragment_main(Varyings input) {
             gutter: 2,
             columns: 2,
             directions: 1,
+            front: gg_api::Sheet::AS_MADE,
             tile: Some(1.0),
             pixels_per_metre: 64.0,
             y_scale: std::f32::consts::SQRT_2,
@@ -1049,9 +1050,15 @@ Targets fragment_main(Varyings input) {
             [0.0, -0.25],
             &sheet.maps,
         );
-        let still =
-            |model: &str, first| ([model.into(), String::new()], [first, 1, 2], (0.0, false));
-        let expected = expected.with_names(1, [still("cliff_00", 0), still("cliff_01", 1)]);
+        let still = |model: &str, first| {
+            (
+                [model.into(), String::new()],
+                [first, 1, 2],
+                (0.0, false, 0.0),
+            )
+        };
+        let expected =
+            expected.with_names((1, -90.0), [still("cliff_00", 0), still("cliff_01", 1)]);
         assert_eq!(cooked, expected.cooked());
         let Made::Entry(Kind::Sheet, Err(error)) = make(
             &found("art/bad.sheet"),
@@ -1078,6 +1085,7 @@ Targets fragment_main(Varyings input) {
             gutter: 0,
             columns: 1,
             directions: 1,
+            front: gg_api::Sheet::AS_MADE,
             tile: Some(1.0),
             pixels_per_metre: 2.0,
             y_scale: 1.0,

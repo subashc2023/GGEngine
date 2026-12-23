@@ -1,32 +1,6 @@
 gg_diag::codes! {
-    /// The Blender scripts' folder has no `serve.py`.
-    ART_NO_SCRIPTS = "art.no_scripts";
     /// The user's folders can't be told: HOME, or LOCALAPPDATA on Windows, is unset.
     ART_NO_HOME = "art.no_home";
-    /// No Blender was found where it was looked for.
-    ART_NO_BLENDER = "art.no_blender";
-    /// The Blender found is older than workers need.
-    ART_OLD_BLENDER = "art.old_blender";
-    /// A worker's Blender didn't start, or didn't listen within 2 minutes.
-    ART_START_FAILED = "art.start_failed";
-    /// No worker runs, or none listens on the port asked for.
-    ART_NO_WORKER = "art.no_worker";
-    /// Every worker is running a request.
-    ART_BUSY = "art.busy";
-    /// A script for a worker to run can't be read.
-    ART_READ = "art.read";
-    /// A worker's script raised, with what it printed.
-    ART_SCRIPT = "art.script";
-    /// A worker didn't answer in time, and may still be running the request.
-    ART_TIMEOUT = "art.timeout";
-    /// A worker refused or dropped a request, or answered what isn't JSON.
-    ART_CRASHED = "art.crashed";
-    /// A worker refused its token.
-    ART_REFUSED = "art.refused";
-    /// A worker didn't quit, and isn't killed: its start time is unknown, or it outlived a kill.
-    ART_UNKILLABLE = "art.unkillable";
-    /// A worker's files can't be read or written.
-    ART_IO = "art.io";
     /// There's no Craft app of that name.
     CRAFT_NO_APP = "craft.no_app";
     /// A Craft app isn't installed where it was looked for.

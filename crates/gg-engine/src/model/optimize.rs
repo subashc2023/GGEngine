@@ -15,7 +15,8 @@ use meshopt::{
     SimplifyOptions, VertexDataAdapter, VertexStream, build_meshlets, compute_meshlet_bounds,
     generate_vertex_remap_multi, optimize_overdraw_in_place_decoder,
     optimize_vertex_cache_in_place, optimize_vertex_fetch_remap, remap_index_buffer,
-    remap_vertex_buffer, simplify_decoder, typed_to_bytes,
+    remap_vertex_buffer, simplify_decoder, simplify_with_attributes_and_locks_decoder,
+    typed_to_bytes,
 };
 
 /// The most levels a chain holds, level 0 among them: the renderer's
@@ -73,6 +74,19 @@ pub(super) struct Vertices<'a> {
 }
 
 impl Vertices<'_> {
+    /// The same vertices, for a call that takes them.
+    fn again(&mut self) -> Vertices<'_> {
+        Vertices {
+            positions: self.positions,
+            uvs: self.uvs,
+            colors: self.colors,
+            normals: self.normals,
+            tangents: self.tangents,
+            joints: self.joints,
+            weights: self.weights,
+        }
+    }
+
     /// Moves vertex `i` to `remap[i]`, of `count` after the move.
     fn remap(&mut self, count: usize, remap: &[u32]) {
         *self.positions = remap_vertex_buffer(self.positions, count, remap);
@@ -129,6 +143,92 @@ pub(super) fn dedup(mut vertices: Vertices<'_>, indices: &mut Vec<u32>) {
     vertices.remap(count, &remap);
 }
 
+/// Sheds triangles that hardly change what a primitive shows, in place: its surface moves by at most
+/// `error`, in its own units, and its colors and normals by as little.
+///
+/// It's for a mesh made of cells of one size, as `.model` files' are, whose flat sides need few. Its
+/// open edges stay, where a mesh of another material meets it, and so do vertices that several joints
+/// pull, where it bends.
+///
+/// # Panics
+///
+/// - The vertex arrays differ in length, or `indices` aren't whole triangles within them.
+pub(super) fn shed(mut vertices: Vertices<'_>, indices: &mut Vec<u32>, error: f32) {
+    dedup(vertices.again(), indices);
+    let positions: &[[f32; 3]] = vertices.positions;
+    let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    for &position in positions {
+        low = low.min(Vec3::from(position));
+        high = high.max(Vec3::from(position));
+    }
+    let extent = (high - low).max_element();
+    if extent.is_nan() || extent <= 0.0 {
+        return;
+    }
+    // meshoptimizer compares an attribute's change, by its weight, with a distance over the extent.
+    // So these say what change is as bad as `error`: a normal's by a tenth, a color's by a fortieth.
+    let weigh = |change: f32| error / change / extent;
+    let weights = [[weigh(0.1); 3], [weigh(0.025); 3]].concat();
+    let attributes: Vec<f32> = (vertices.normals.iter())
+        .zip(vertices.colors.iter())
+        .flat_map(|(n, c)| [n[0], n[1], n[2], c[0], c[1], c[2]])
+        .collect();
+    let mut locked = vec![false; positions.len()];
+    for (locked, weights) in locked.iter_mut().zip(vertices.weights.iter()) {
+        *locked = weights.iter().all(|&weight| weight < 0.999);
+    }
+    *indices = simplify_with_attributes_and_locks_decoder(
+        indices,
+        positions,
+        &attributes,
+        &weights,
+        size_of::<[f32; 6]>(),
+        &locked,
+        0,
+        error,
+        SimplifyOptions::ErrorAbsolute | SimplifyOptions::LockBorder,
+        None,
+    );
+    dedup(vertices, indices);
+}
+
+/// How far a surface moving is as bad as its color going from none to whole, sRGB-encoded, as a share of
+/// the mesh's extent. A place that another joint moves is worse, as it goes elsewhere.
+const COLOR_ERROR: f32 = 0.15;
+const JOINT_ERROR: f32 = 0.3;
+
+/// What each vertex of `mesh` keeps in a coarser level beside its place: its color, and a point of its
+/// joints' own, mixed by their weights, which is near another's where the same joints move both as much.
+/// Empty if all are alike.
+fn traits(mesh: &ModelMesh) -> Vec<[f32; 6]> {
+    // Far from the others' whatever its index.
+    let own = |joint: u16| {
+        let mixed = u32::from(joint).wrapping_add(1).wrapping_mul(0x9e37_79b1);
+        [0, 10, 20].map(|bits| (mixed >> bits & 1023) as f32 / 1023.0)
+    };
+    let traits: Vec<[f32; 6]> = (mesh.vertices.iter().enumerate())
+        .map(|(at, vertex)| {
+            let mut all = [0.0; 6];
+            for (kept, color) in all.iter_mut().zip(&vertex.color[..3]) {
+                *kept = f32::from(*color) / 255.0;
+            }
+            if let Some(skin) = mesh.skin.get(at) {
+                for (joint, weight) in skin.joints.into_iter().zip(skin.weights) {
+                    let share = f32::from(weight) / f32::from(u16::MAX);
+                    for (kept, own) in all[3..].iter_mut().zip(own(joint)) {
+                        *kept += own * share;
+                    }
+                }
+            }
+            all
+        })
+        .collect();
+    match traits.windows(2).any(|pair| pair[0] != pair[1]) {
+        true => traits,
+        false => Vec::new(),
+    }
+}
+
 /// Optimizes a packed mesh's triangles in place, and builds its levels of detail, finest first.
 ///
 /// - Vertices identical in every packed attribute, skin too, merge. Vertices no triangle uses go.
@@ -139,6 +239,8 @@ pub(super) fn dedup(mut vertices: Vertices<'_>, indices: &mut Vec<u32>) {
 ///   coincident seam vertices that differed by floating-point noise (such as `sin(2π)`) share one
 ///   exact position, so the simplifier keeps them welded as a seam instead of tearing them apart as
 ///   two open borders.
+/// - A level's error counts how far its vertices' colors stray too, and the joints that move them. So a
+///   stripe stays where it is, and cloth bends as the finest level's does.
 /// - The chain ends at [`MAX_LEVELS`], or before a level that would shed less than [`MIN_SHED`].
 ///   No level is simplified toward fewer than [`MIN_TRIANGLES`], though the simplifier may land a
 ///   few short.
@@ -191,6 +293,9 @@ pub(super) fn optimize(mesh: &mut ModelMesh, keep_order: bool) {
         optimize_overdraw_in_place_decoder(&mut mesh.indices, &positions, OVERDRAW_THRESHOLD);
     }
 
+    let traits = traits(mesh);
+    let weights = [[COLOR_ERROR; 3], [JOINT_ERROR; 3]];
+
     let mut finer = new_lod(0, mesh.indices.len(), 0.0);
     let mut lods = vec![finer];
     while lods.len() < MAX_LEVELS {
@@ -206,14 +311,30 @@ pub(super) fn optimize(mesh: &mut ModelMesh, keep_order: bool) {
         // for a whole mesh. With no error limit, Prune removes parts that topology holds: all of a
         // mesh stuck above the target. Without Prune, a mesh stuck in part sheds the rest.
         let mut step = 0.0;
-        let mut level = simplify_decoder(
-            &mesh.indices[range(&finer)],
-            &positions,
-            (triangles / 2).max(MIN_TRIANGLES) * 3,
-            f32::MAX,
-            SimplifyOptions::ErrorAbsolute | SimplifyOptions::Sparse,
-            Some(&mut step),
-        );
+        let target = (triangles / 2).max(MIN_TRIANGLES) * 3;
+        let options = SimplifyOptions::ErrorAbsolute | SimplifyOptions::Sparse;
+        let mut level = match traits.is_empty() {
+            false => simplify_with_attributes_and_locks_decoder(
+                &mesh.indices[range(&finer)],
+                &positions,
+                traits.as_flattened(),
+                weights.as_flattened(),
+                size_of::<[f32; 6]>(),
+                &vec![false; count],
+                target,
+                f32::MAX,
+                options,
+                Some(&mut step),
+            ),
+            true => simplify_decoder(
+                &mesh.indices[range(&finer)],
+                &positions,
+                target,
+                f32::MAX,
+                options,
+                Some(&mut step),
+            ),
+        };
         let error = finer.error + step;
         let shed = triangles.saturating_sub(level.len() / 3) as f32;
         // No draw's size on screen is within an error that isn't finite, such as one from opposite
@@ -585,6 +706,56 @@ mod tests {
             assert!(pair[1].error > pair[0].error, "{lods:?}");
         }
         assert_eq!(triangles(&packed, &packed.indices[range(&lods[0])]), input);
+    }
+
+    /// What only a stripe's color or its joint holds doesn't smear in coarser levels: few of their
+    /// triangles are partly of it.
+    #[test]
+    fn a_stripe_stays_sharp_in_every_level() {
+        let smears = |by_joint: bool| {
+            let mut mesh = grid(64);
+            mesh.colors.iter_mut().for_each(|color| *color = [1.0; 4]);
+            let mut packed = mesh.pack_raw().expect("packs");
+            let within: Vec<bool> = (packed.positions().iter())
+                .map(|at| (0.4..0.6).contains(&at.x))
+                .collect();
+            for (vertex, &within) in packed.vertices.iter_mut().zip(&within) {
+                vertex.color[0] = if within && !by_joint { 0 } else { 255 };
+            }
+            if by_joint {
+                let skin = |&within: &bool| {
+                    gg_renderer::SkinVertex::new([u16::from(within), 0, 0, 0], [1.0, 0.0, 0.0, 0.0])
+                };
+                packed.skin = within.iter().map(skin).collect();
+            }
+            optimize(&mut packed, false);
+            let positions = packed.positions();
+            let smeared = |lod: &Lod| {
+                let (mut all, mut mixed) = (0.0, 0.0);
+                for corners in packed.indices[range(lod)].as_chunks::<3>().0 {
+                    let corners = corners.map(|at| at as usize);
+                    let [a, b, c] = corners.map(|at| positions[at]);
+                    let area = (b - a).cross(c - a).length();
+                    let [x, y, z] = corners.map(|at| {
+                        let joint = packed.skin.get(at).map(|skin| skin.joints);
+                        (packed.vertices[at].color, joint)
+                    });
+                    all += area;
+                    mixed += if x == y && y == z { 0.0 } else { area };
+                }
+                mixed / all
+            };
+            let levels = packed.lods.levels.iter().take(5);
+            levels.map(smeared).collect::<Vec<f32>>()
+        };
+        for by_joint in [false, true] {
+            let shares = smears(by_joint);
+            assert_eq!(shares.len(), 5);
+            assert!(
+                shares.iter().all(|&share| share < 0.08),
+                "{by_joint}: {shares:?}"
+            );
+        }
     }
 
     /// A small grid's chain ends at the floor, before the cap.

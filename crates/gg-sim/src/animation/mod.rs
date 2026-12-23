@@ -7,12 +7,14 @@
 
 mod baked;
 mod flipbook;
+mod gait;
 mod player;
 mod states;
 mod tween;
 
 pub use baked::{BakedSprite, SheetClip};
 pub use flipbook::Flipbook;
+pub use gait::{Gait, GaitPace};
 pub use player::{AnimationPlayer, Play};
 
 /// `flipbook`'s shown cell's rectangle, flipped where `was` is flipped.
@@ -147,8 +149,8 @@ pub struct Stepped;
 /// Run it after what starts tweens, plays clips and sets state machines' parameters, such as
 /// scripts. Run it before physics, because physics takes in bodies where animation put them. It
 /// fills [`TileGen`](crate::TileGen)s' maps, steps [`TileRules`](crate::TileRules), then
-/// [`Sand`](crate::Sand) grids, then [`SheetClip`]s and [`Flipbook`]s, then [`Clock`](crate::Clock)s, then
-/// [`Tweens`], then [`AnimationStates`] (which set their animation players' plays), then
+/// [`Sand`](crate::Sand) grids, then [`Gait`]s, [`SheetClip`]s and [`Flipbook`]s, then
+/// [`Clock`](crate::Clock)s, then [`Tweens`], then [`AnimationStates`] (which set their animation players' plays), then
 /// [`AnimationPlayer`]s. Last, it despawns the one-shot particle effects that are done
 /// ([`DespawnWhenDone`](crate::DespawnWhenDone)).
 pub fn step_animation(world: &mut World) {
@@ -160,6 +162,7 @@ pub fn step_animation(world: &mut World) {
     crate::tile_world::stream(world);
     crate::tile_rules::step(world);
     crate::sand::step(world);
+    gait::step(world);
     baked::step(world);
     flipbook::step(world);
     crate::clock::step(world);

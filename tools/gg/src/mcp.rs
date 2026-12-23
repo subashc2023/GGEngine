@@ -103,7 +103,7 @@ back. `scene`'s `save` writes the world as edited, never what play did.
 - After saving an edit to the game's code, scenes, scripts, UIs or prefabs, call `wait` before \
 checking what it did: it answers rustc's errors and the game's warnings.
 - `viewport` settings are shared with the editor: give back, as null, what you set.
-- `art` needs no game: it runs Python in headless Blenders and bakes sprites. Nor does `ui` with \
+- `art` needs no game: it makes models, sprites and pixel art from text. Nor does `ui` with \
 `check`, which checks UI files.";
 
 /// Serves until stdin ends, then until each call under way is answered.
@@ -298,11 +298,9 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "art",
-        description: "Makes art, with no game; `action` picks what. `run` runs Python (`file` or \
-                      `code`) in a headless Blender, a worker, with `bpy`, the engine's modeling \
-                      library `gg` and `args`, and answers what it sets `result` to; `up`, `ls` \
-                      and `down` start, list and stop workers. `look` answers a look, the style \
-                      sprites are drawn in; `bake` draws glTF `models` and their clips into sprite \
+        description: "Makes art, with no game; `action` picks what. `look` answers a look, the style \
+                      sprites are drawn in; `model` makes `.model` files' `models` from text, shows them from \
+                      all round and names their faults by line; `bake` draws models and their clips into sprite \
                       sheets at `sheet`; `view` draws sheets as a player sees them into a PNG and \
                       says what reads or moves badly; `lint` finds what the engine would read wrongly in them. `status` \
                       and `build` check and build the project's recipes (art/NAME.art). `craft` \
@@ -1803,11 +1801,10 @@ fn validate_api_args(name: &str, arguments: &Map<String, Value>) -> Result<(), F
 /// Fails with `gg.args` for an unknown tool or invalid arguments. Otherwise fails like the call it
 /// makes.
 fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran, Failure> {
-    // `art` runs Python as the user, so its grant check runs before parsing its arguments.
+    // `art` writes the user's files, so its grant check runs before parsing its arguments.
     if name == "art" {
         game::granted(pick, name, None)?;
-        let timeout = Duration::from_secs(TIMEOUT_S);
-        let asked = crate::art::from_arguments(arguments, pick.project.as_deref(), timeout)?;
+        let asked = crate::art::from_arguments(arguments, pick.project.as_deref())?;
         return crate::art::art(&asked).map(|done| Ran::Json(done.to_string()));
     }
     check_keys(name, &arguments)?;

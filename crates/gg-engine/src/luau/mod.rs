@@ -51,6 +51,7 @@ mod finding;
 mod hooks;
 mod host;
 mod levels;
+pub(crate) mod modeler;
 mod mods;
 mod modules;
 mod patterns;

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Renders a scene file with Cycles, as a reference the engine's paths and raster are held to.
 
-Run it in a worker::
+Run it in Blender 5.3 or later, without a window or the user's settings::
 
-    gg art run tools/blender/cycles_reference.py --args '{"scene": SCENE, "out": OUT,
+    blender --background --factory-startup --python-exit-code 1 \\
+        --python tools/blender/cycles_reference.py -- '{"scene": SCENE, "out": OUT,
         "bounces": 8, "batches": 16, "samples": 16384, "shadows": true, "filter": "box"}'
 
 `scene` is a file of the format crates/gg-renderer/tests/references/cornell_box.txt describes,
@@ -57,12 +58,14 @@ take MikkTSpace's tangents along the quads' texture coordinates. Bump Map Correc
 mapped normal shades as it is: on, it bends normals toward the view and softens Lambertian light at
 grazing angles, which the textbook paths don't.
 
-It sets `result` to what it rendered: Blender's version, the device, the seconds each batch took,
-and each channel's mean over the image.
+It prints a line of JSON saying what it rendered: Blender's version, the device, the seconds each
+batch took, and each channel's mean over the image.
 """
 
+import json
 import math
 import os
+import sys
 import tempfile
 import time
 
@@ -765,4 +768,9 @@ def main(args):
     }
 
 
-result = main(args)
+if __name__ == '__main__':
+    # Blender leaves what follows `--` to the script.
+    given = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+    if len(given) != 1:
+        raise SystemExit('takes one JSON object after `--`, as its docstring shows')
+    print(json.dumps(main(json.loads(given[0]))))

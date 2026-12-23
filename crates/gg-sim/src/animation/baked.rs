@@ -4,8 +4,8 @@ use gg_core::math::{Vec2, Vec3};
 use gg_renderer::{Sampler, Sprite, Texture};
 
 use super::{Flipbook, Playback};
-use crate::ecs::Mut;
-use crate::{Component, Transform, World, codes};
+use crate::ecs::{Mut, Without};
+use crate::{Component, Stands, Transform, World, codes};
 use gg_world::sheet::{NamedCells, SheetCells};
 
 /// Shows a model of a baked sheet, or plays one of its clips, by name.
@@ -17,7 +17,8 @@ use gg_world::sheet::{NamedCells, SheetCells};
 ///
 /// It needs a `Sprite`, a `Flipbook` and a [`Transform`], as [`WorldAnimation::baked`] gives them.
 /// The transform sizes the cell: a bake of another size scales it by as much, which keeps what the
-/// game did to it.
+/// game did to it. One that [`Stands`] on a tile world keeps its own, as that draws its cell at its
+/// size.
 ///
 /// [`WorldAnimation::baked`]: super::WorldAnimation::baked
 #[derive(Clone, Debug, Default, PartialEq, Component)]
@@ -35,7 +36,7 @@ pub struct SheetClip {
     pub rate: f32,
     /// The size in metres of the cell the transform fits. 0 before the first tick sizes it.
     pub span: Vec2,
-    /// Where the model's origin is in that cell, from -0.5 to 0.5, across then up.
+    /// Where the model's origin is in that cell as shown, from -0.5 to 0.5, across then up.
     pub pivot: Vec2,
 }
 
@@ -64,10 +65,13 @@ pub struct BakedSprite {
 }
 
 impl BakedSprite {
-    /// It mirrored, left for right.
+    /// It mirrored, left for right, about the model's origin.
     pub fn flipped(mut self) -> Self {
         let [left, right] = &mut self.sprite.rect;
         std::mem::swap(&mut left.x, &mut right.x);
+        let across = 2.0 * self.clip.pivot.x * self.transform.scale.x;
+        self.transform.translation += (self.transform.rotation * Vec3::X * across).as_dvec3();
+        self.clip.pivot.x = -self.clip.pivot.x;
         self
     }
 }
@@ -86,7 +90,7 @@ pub(super) fn baked(world: &World, sheet: Texture, name: &str) -> Option<BakedSp
         ..SheetClip::default()
     };
     let mut transform = Transform::IDENTITY;
-    fit(&mut clip, &mut transform, cells);
+    fit(&mut clip, &mut transform, cells, false);
     let mut flipbook = Flipbook::default();
     start(&mut flipbook, named);
     aim(&mut flipbook, cells, named, 0);
@@ -110,7 +114,7 @@ pub(super) fn baked(world: &World, sheet: Texture, name: &str) -> Option<BakedSp
 }
 
 /// Starts `book` on `named`'s clip.
-fn start(book: &mut Flipbook, named: &NamedCells) {
+pub(super) fn start(book: &mut Flipbook, named: &NamedCells) {
     book.rate = named.rate;
     book.playback = match named.loops {
         true => Playback::Loop,
@@ -129,9 +133,24 @@ fn aim(book: &mut Flipbook, cells: &SheetCells, named: &NamedCells, direction: u
     (book.first, book.frames) = (named.first.saturating_add(first), named.frames);
 }
 
-/// Sizes `transform` for `cells`' cell, from the one it fit.
-fn fit(clip: &mut SheetClip, transform: &mut Transform, cells: &SheetCells) {
-    let (span, pivot) = (Vec2::from(cells.tiles), Vec2::from(cells.pivot));
+/// Whether `sprite` shows its cell mirrored, left for right.
+pub(super) fn mirrored(sprite: &Sprite) -> bool {
+    let [left, right] = sprite.rect;
+    left.x > right.x
+}
+
+/// Where the models' origin is in a cell of `cells` shown `mirrored` or not.
+fn pivot(cells: &SheetCells, mirrored: bool) -> Vec2 {
+    let [across, up] = cells.pivot;
+    match mirrored {
+        true => Vec2::new(-across, up),
+        false => Vec2::new(across, up),
+    }
+}
+
+/// Sizes `transform` for `cells`' cell, shown `mirrored` or not, from the one it fit.
+fn fit(clip: &mut SheetClip, transform: &mut Transform, cells: &SheetCells, mirrored: bool) {
+    let (span, pivot) = (Vec2::from(cells.tiles), pivot(cells, mirrored));
     if clip.span == span && clip.pivot == pivot {
         return;
     }
@@ -161,44 +180,60 @@ pub(super) fn step(world: &mut World) {
         &'a Sprite,
         &'a mut Flipbook,
         Mut<Transform>,
+        Without<Stands>,
     );
-    for (clip, sprite, book, mut transform) in world.query_mut::<Playing<'_>>() {
+    for (clip, sprite, book, mut transform, _) in world.query_mut::<Playing<'_>>() {
         let Some(sheet) = sprite.texture.and_then(|texture| assets.sheet(texture)) else {
             continue;
         };
         let cells = &sheet.cells;
-        let named = cells.named(&clip.name);
-        if clip.shown != clip.name {
-            match named {
-                Some(named) => {
-                    start(book, named);
-                    clip.rate = named.rate;
-                }
-                // Said once, as the name changes.
-                None => tracing::warn!(
-                    code = codes::ANIMATION_NO_CLIP.as_str(),
-                    clip = &*clip.name,
-                    "A sheet clip plays {:?}, which its sheet hasn't: it stays on what it showed",
-                    clip.name
-                ),
-            }
-            clip.shown.clone_from(&clip.name);
-        }
-        let Some(named) = named else {
-            continue;
-        };
-        if clip.rate != named.rate {
-            book.rate = match clip.rate > 0.0 {
-                true => named.rate * (book.rate / clip.rate),
-                false => named.rate,
-            };
-            clip.rate = named.rate;
-        }
-        aim(book, cells, named, clip.direction);
-        if clip.span != Vec2::from(cells.tiles) || clip.pivot != Vec2::from(cells.pivot) {
-            fit(clip, &mut transform, cells);
+        play(clip, book, cells);
+        let mirrored = mirrored(sprite);
+        if cells.named(&clip.name).is_some()
+            && (clip.span != Vec2::from(cells.tiles) || clip.pivot != pivot(cells, mirrored))
+        {
+            fit(clip, &mut transform, cells, mirrored);
         }
     }
+    // What stands on a tile world draws at its cell's size, whatever its transform.
+    type Standing<'a> = (&'a mut SheetClip, &'a Sprite, &'a mut Flipbook, &'a Stands);
+    for (clip, sprite, book, _) in world.query_mut::<Standing<'_>>() {
+        if let Some(sheet) = sprite.texture.and_then(|texture| assets.sheet(texture)) {
+            play(clip, book, &sheet.cells);
+        }
+    }
+}
+
+/// Has `book` play the clip `clip` names in `cells`, from its start if it's new.
+fn play(clip: &mut SheetClip, book: &mut Flipbook, cells: &SheetCells) {
+    let named = cells.named(&clip.name);
+    if clip.shown != clip.name {
+        match named {
+            Some(named) => {
+                start(book, named);
+                clip.rate = named.rate;
+            }
+            // Said once, as the name changes.
+            None => tracing::warn!(
+                code = codes::ANIMATION_NO_CLIP.as_str(),
+                clip = &*clip.name,
+                "A sheet clip plays {:?}, which its sheet hasn't: it stays on what it showed",
+                clip.name
+            ),
+        }
+        clip.shown.clone_from(&clip.name);
+    }
+    let Some(named) = named else {
+        return;
+    };
+    if clip.rate != named.rate {
+        book.rate = match clip.rate > 0.0 {
+            true => named.rate * (book.rate / clip.rate),
+            false => named.rate,
+        };
+        clip.rate = named.rate;
+    }
+    aim(book, cells, named, clip.direction);
 }
 
 #[cfg(test)]
@@ -211,11 +246,11 @@ mod tests {
     use crate::{Entity, WorldAnimation, step_animation};
     use gg_world::sheet::Described;
 
-    type Named = ([String; 2], [u32; 3], (f32, bool));
+    type Named = ([String; 2], [u32; 3], (f32, bool, f32));
 
     fn named(model: &str, clip: &str, first: u32, frames: u32, loops: bool) -> Named {
         let names = [model, clip].map(String::from);
-        (names, [first, frames, frames], (12.0, loops))
+        (names, [first, frames, frames], (12.0, loops, 0.0))
     }
 
     /// A sheet of 4 by 2 cells, each a metre across and `tall` metres up, and its texture.
@@ -238,7 +273,7 @@ mod tests {
             &[],
         );
         let described = Described {
-            cells: cells.with_names(2, names),
+            cells: cells.with_names((2, 0.0), names),
             normal: None,
             surface: None,
         };
@@ -289,6 +324,24 @@ mod tests {
         assert_eq!(run.flipped().sprite.rect, flipped);
     }
 
+    /// What stands on a tile world draws at its cell's size already, so its clip plays without
+    /// sizing or moving it.
+    #[test]
+    fn what_stands_on_a_tile_world_keeps_its_transform() {
+        let (mut world, sheet) = world(vec![named("cat", "run", 2, 3, true)]);
+        let mut run = world.baked(sheet, "run").expect("a clip");
+        run.transform = Transform::from_xyz(3.5, -2.5, 0.3);
+        run.clip.span = Vec2::ZERO;
+        let placed = run.transform;
+        let entity = show(&mut world, run);
+        world.insert(entity, Stands).expect("alive");
+        for _ in 0..9 {
+            step_animation(&mut world);
+        }
+        assert_eq!(world.get::<Transform>(entity), Some(&placed));
+        assert!(book(&world, entity).cell() > 2, "it plays");
+    }
+
     /// A clip named on the component plays from its start, facing its direction. One the sheet
     /// lacks leaves the last playing.
     #[test]
@@ -330,8 +383,13 @@ mod tests {
         place.scale *= 2.0;
         place.translation *= 2.0;
         step_animation(&mut world);
-        let (names, cells, (_, loops)) = named("cat", "run", 0, 3, true);
-        set(&mut world, sheet, 96, vec![(names, cells, (16.0, loops))]);
+        let (names, cells, (_, loops, speed)) = named("cat", "run", 0, 3, true);
+        set(
+            &mut world,
+            sheet,
+            96,
+            vec![(names, cells, (16.0, loops, speed))],
+        );
         step_animation(&mut world);
         let runs = book(&world, entity);
         assert_eq!((runs.first, runs.frames, runs.rate), (0, 3, 8.0));

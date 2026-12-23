@@ -18,7 +18,7 @@ pub use gg_sha256::sha256;
 use serde::{Deserialize, Serialize};
 
 use crate::codes;
-use crate::{Failure, UNBUILT};
+use crate::{Failure, Project, UNBUILT};
 
 /// An asset's ID: a 64-bit number, never 0.
 ///
@@ -92,7 +92,7 @@ impl FromStr for AssetId {
 pub enum AssetKind {
     /// `.png`, `.jpg`, `.jpeg` or `.hdr`, which `Context::add_texture` loads.
     Texture,
-    /// glTF, `.gltf` or `.glb`, which `Context::add_model` loads.
+    /// glTF, `.gltf` or `.glb`, or shapes in Luau, `.model`, which `Context::add_model` loads.
     Model,
     /// TrueType or OpenType, `.ttf` or `.otf`, which `Context::add_font` loads.
     Font,
@@ -113,7 +113,7 @@ impl AssetKind {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         match extension.as_str() {
             "png" | "jpg" | "jpeg" | "hdr" => Some(Self::Texture),
-            "gltf" | "glb" => Some(Self::Model),
+            "gltf" | "glb" | "model" => Some(Self::Model),
             "ttf" | "otf" => Some(Self::Font),
             "prefab" => Some(Self::Prefab),
             "ui" => Some(Self::Ui),
@@ -452,7 +452,8 @@ pub struct Unread {
 ///
 /// - those starting `.`;
 /// - those named `target`;
-/// - at its top, [`UNBUILT`]'s, which a package's root holds.
+/// - at its top, [`UNBUILT`]'s, which a package's root holds;
+/// - `art` beside a project's manifest, whose recipes and models are what its art is made from.
 ///
 /// It never goes through a link. It finds each ID file by its exact name. Asking the file system
 /// instead would answer differently on Windows' and macOS's file systems, which ignore case, than
@@ -470,6 +471,7 @@ pub fn scan(root: &Path) -> Scan {
         let Some(entries) = entries(&dir, &at, &mut scan.unread) else {
             continue;
         };
+        let sources = at.is_empty() && entries.contains_key(Project::FILE);
         // Each ID file, its extension in any case, by its lowercase name, except those named
         // exactly for an entry beside them. An asset without its own ID file finds one whose name
         // differs from its own only in case.
@@ -547,7 +549,7 @@ pub fn scan(root: &Path) -> Scan {
             }
         }
         for (name, &entry) in &entries {
-            if entry == Entry::Folder && !unbuilt(&at, name) {
+            if entry == Entry::Folder && !unbuilt(&at, name) && !(sources && name == RECIPES) {
                 folders.push((dir.join(name), join(&at, name)));
             }
         }
@@ -579,13 +581,14 @@ pub fn files(root: &Path) -> (Vec<Found>, Vec<Unread>) {
         let Some(entries) = entries(&dir, &at, &mut unread) else {
             continue;
         };
+        let sources = at.is_empty() && entries.contains_key(Project::FILE);
         for (name, &entry) in &entries {
             match entry {
                 Entry::File(_) => found.push(Found {
                     path: join(&at, name),
                     file: dir.join(name),
                 }),
-                Entry::Folder if !unbuilt(&at, name) => {
+                Entry::Folder if !unbuilt(&at, name) && !(sources && name == RECIPES) => {
                     folders.push((dir.join(name), join(&at, name)));
                 }
                 _ => {}
@@ -597,17 +600,22 @@ pub fn files(root: &Path) -> (Vec<Found>, Vec<Unread>) {
     (found, unread)
 }
 
-/// Whether [`scan`] and [`files`] reach the file at `path` from the asset root, by its names.
+/// Whether [`scan`] and [`files`] reach the file at `path` from the asset root `root`, by its names.
 ///
 /// It holds when no name is hidden and no folder is one they skip as built. Then an asset a game
 /// writes there is in the next scan and in its package. They never go through a link. Looking for
 /// a link on the way is the caller's job, because a path the disk resolved has none.
-pub fn reached(path: &str) -> bool {
+pub fn reached(root: &Path, path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let (_, folders) = parts.split_last().expect("a split gives a part at least");
-    !parts.iter().any(|part| hidden(part.as_bytes()))
+    let sources = folders.first() == Some(&RECIPES) && root.join(Project::FILE).is_file();
+    !sources
+        && !parts.iter().any(|part| hidden(part.as_bytes()))
         && !(folders.iter().enumerate()).any(|(at, name)| unbuilt(&parts[..at].join("/"), name))
 }
+
+/// The folder of a project's recipes, beside its manifest.
+const RECIPES: &str = "art";
 
 /// Whether a scan skips the folder `name` as built.
 ///
@@ -1025,7 +1033,10 @@ mod tests {
         write("ui/title.otf", "");
         write("notes.meta", "notes");
         write("shaders/a.slang", "");
-        for skipped in ["target", "sub/target", "tests", ".hidden"] {
+        // A project's own folder holds its recipes, which aren't assets.
+        const SKIPPED: [&str; 5] = ["target", "sub/target", "tests", ".hidden", "art"];
+        write(Project::FILE, "");
+        for skipped in SKIPPED {
             write(&format!("{skipped}/x.png"), "");
         }
         write("sub/tests/y.png", "");
@@ -1090,18 +1101,19 @@ mod tests {
             "models/tree.gltf",
             "models/truck.glb",
             "notes.meta",
+            "project.ron",
             "shaders/a.slang",
             "sub/tests/y.png",
             "ui/title.otf",
         ];
         assert_eq!(paths, walked);
         // What they reach, by only the names on the way, as a game that saves an asset asks.
-        assert!(paths.iter().all(|path| reached(path)), "{paths:?}");
-        for skipped in ["target", "sub/target", "tests", ".hidden"] {
+        assert!(paths.iter().all(|path| reached(&root, path)), "{paths:?}");
+        for skipped in SKIPPED {
             let path = format!("{skipped}/x.png");
-            assert!(!reached(&path), "{path}");
+            assert!(!reached(&root, &path), "{path}");
         }
-        assert!(!reached(".x.png") && reached("sub/tests/y.png"));
+        assert!(!reached(&root, ".x.png") && reached(&root, "sub/tests/y.png"));
         assert_eq!(every[7].file, file);
         assert_eq!(unread, []);
         let Some(Err(misnamed)) = &found.assets[0].meta else {

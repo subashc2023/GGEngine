@@ -237,6 +237,7 @@ mod memory;
 mod message_box;
 mod minimap;
 mod model;
+mod modeler;
 mod mods_in_play;
 mod mouse_look;
 #[cfg(test)]
@@ -345,8 +346,9 @@ pub use actions::{
 };
 pub use animation::{
     AnimationParam, AnimationPlayer, AnimationState, AnimationStates, BakedSprite, BlendPoint,
-    Curve, Ease, Flipbook, ParamCondition, ParamTest, ParamValue, Play, Playback, SheetClip,
-    StateMotion, StateTransition, Tween, TweenValue, Tweens, WorldAnimation, step_animation,
+    Curve, Ease, Flipbook, Gait, GaitPace, ParamCondition, ParamTest, ParamValue, Play, Playback,
+    SheetClip, StateMotion, StateTransition, Tween, TweenValue, Tweens, WorldAnimation,
+    step_animation,
 };
 pub use audio::{Bus, Music, Place, Sound, SoundLoop, SoundOptions, WorldAudio};
 #[cfg(feature = "dev")]
@@ -366,8 +368,8 @@ pub use cell_state::{Cell, Cells, Streamed, StreamingSource, WorldCells};
 pub use chunk_index::{CHUNK, ChunkIndex, WorldChunks};
 pub use clock::{Clock, Daylight, WorldClock};
 pub use colony::{
-    Colony, Haul, Job, Need, Needs, PathGrid, RoomAt, RoomId, Stock, TILE_STEPS, Walker, Worker,
-    WorldColony, step_colony,
+    Colony, Haul, Job, JobClip, Need, Needs, PathGrid, RoomAt, RoomId, Stock, TILE_STEPS, Walker,
+    Worker, WorldColony, step_colony,
 };
 pub use data::{Data, DataValue, Prototype};
 pub use debug_overlays::DebugOverlays;

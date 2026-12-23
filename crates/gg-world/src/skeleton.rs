@@ -226,7 +226,7 @@ pub fn place(
 
 /// Bounds a skinned mesh's vertices in any pose without revisiting each vertex.
 ///
-/// The vertices each joint moves are parted into leaves of at most `LEAF` near vertices. The
+/// The vertices each joint moves are parted into leaves of a few near vertices, such as [`LEAF`]. The
 /// vertices are placed in the joint's space as the mesh was bound. Each leaf is held in a box and
 /// in a sphere from the box's center. Boxes also hold the vertices no joint moves, and all vertices
 /// as they are. The joints' spaces have four dimensions, because every row of an inverse bind
@@ -255,7 +255,11 @@ struct Leaf {
 /// It's few enough that a box turned with its joint holds little more than the vertices reach. A
 /// box of a whole limb's vertices wouldn't. It's enough that a pose costs a few of a mesh's
 /// vertices.
-const LEAF: usize = 16;
+pub const LEAF: usize = 16;
+
+/// Like [`LEAF`], for a mesh of many vertices that plays many clips, whose poses would take long. Its box
+/// is a few hundredths larger.
+pub const LARGE_LEAF: usize = 256;
 
 /// A box that holds nothing: growing it by any box gives that box.
 const EMPTY: [Vec3; 2] = [Vec3::INFINITY, Vec3::NEG_INFINITY];
@@ -294,18 +298,19 @@ impl Influences {
 
     /// The most bytes [`new`](Self::new) holds besides its own, for a `count`-joint skin moving
     /// vertices `moved` times. The bytes hold each joint's place of each vertex, and the leaves.
-    pub fn bytes(count: usize, moved: usize) -> usize {
-        moved * size_of::<(u32, Vec4)>() + Self::most_leaves(count, moved) * size_of::<Leaf>()
+    pub fn bytes(count: usize, moved: usize, leaf: usize) -> usize {
+        let leaves = Self::most_leaves(count, moved, leaf);
+        moved * size_of::<(u32, Vec4)>() + leaves * size_of::<Leaf>()
     }
 
-    /// The most leaves a `count`-joint skin moving vertices `moved` times parts them into. A
-    /// joint's leaves are each at least half of `LEAF`, except that a joint's only leaf may be
+    /// The most leaves, of at most `leaf` vertices, a `count`-joint skin moving vertices `moved` times
+    /// parts them into. A joint's leaves are each at least half of that, except that a joint's only leaf may be
     /// smaller.
-    pub fn most_leaves(count: usize, moved: usize) -> usize {
-        moved / (LEAF / 2) + count
+    pub fn most_leaves(count: usize, moved: usize, leaf: usize) -> usize {
+        moved / (leaf / 2) + count
     }
 
-    /// Bounds `positions` as `skin`'s joints carry them.
+    /// Bounds `positions` as `skin`'s joints carry them, in leaves of at most `most` vertices.
     ///
     /// Each vertex is moved by `joints` and `weights`, like the skin pass moves it:
     ///
@@ -317,6 +322,7 @@ impl Influences {
         positions: &[[f32; 3]],
         joints: &[[u16; 4]],
         weights: &[[f32; 4]],
+        most: usize,
     ) -> Self {
         let count = skin.joints.len();
         let moved = Self::moved(count, joints, weights);
@@ -338,9 +344,9 @@ impl Influences {
         // Sorts each joint's places together. Like each sort here, it's unstable: it needs no
         // memory of its own, and it parts the same way every time a model is read.
         bound.sort_unstable_by_key(|&(joint, _)| joint);
-        let mut leaves = Vec::with_capacity(Self::most_leaves(count, moved));
+        let mut leaves = Vec::with_capacity(Self::most_leaves(count, moved, most));
         for each in bound.chunk_by_mut(|a, b| a.0 == b.0) {
-            leaf(each, &mut leaves);
+            leaf(each, most, &mut leaves);
         }
         Self {
             leaves,
@@ -386,17 +392,17 @@ impl Influences {
 }
 
 /// Adds to `leaves` the leaves of `bound`, a joint's vertex places. That's one leaf for at most
-/// [`LEAF`] places, else the leaves of each half, split along the box's longest axis.
-fn leaf(bound: &mut [(u32, Vec4)], leaves: &mut Vec<Leaf>) {
+/// `most` places, else the leaves of each half, split along the box's longest axis.
+fn leaf(bound: &mut [(u32, Vec4)], most: usize, leaves: &mut Vec<Leaf>) {
     let (low, high) = (bound.iter()).fold((Vec4::INFINITY, Vec4::NEG_INFINITY), |(l, h), p| {
         (l.min(p.1), h.max(p.1))
     });
-    if bound.len() > LEAF {
+    if bound.len() > most {
         let axis = (high - low).max_position();
         bound.sort_unstable_by(|a, b| a.1[axis].total_cmp(&b.1[axis]));
         let (first, second) = bound.split_at_mut(bound.len() / 2);
-        leaf(first, leaves);
-        leaf(second, leaves);
+        leaf(first, most, leaves);
+        leaf(second, most, leaves);
         return;
     }
     let center = (low + high) / 2.0;
@@ -478,7 +484,7 @@ mod tests {
             .collect();
         let weights: Vec<[f32; 4]> = (0..positions.len()).map(|i| kinds[i % 8]).collect();
         let joints = vec![[0, 1, 0, 0]; positions.len()];
-        let influences = Influences::new(&skin, &positions, &joints, &weights);
+        let influences = Influences::new(&skin, &positions, &joints, &weights, LEAF);
         assert!(
             influences.leaves.len() > 2,
             "{} leaves",

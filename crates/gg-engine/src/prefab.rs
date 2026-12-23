@@ -155,7 +155,7 @@ impl crate::Context {
         let scanned = |dir: &Path, name: &OsStr, given: &Path| -> Result<Arc<str>> {
             let within = dir.strip_prefix(&base).expect("checked under the root");
             let path = crate::assets::name_of(None, &within.join(name));
-            if !gg_api::asset::reached(&path) {
+            if !gg_api::asset::reached(&base, &path) {
                 let why = "which the asset scan skips, as hidden or built, so that no run would \
                            find it nor a package hold it";
                 return Err(outside(given, why));

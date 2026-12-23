@@ -40,6 +40,7 @@ fn entries() -> Vec<(String, String)> {
         source!(".agents/skills/gg-debug/SKILL.md"),
         source!(".agents/skills/gg-sound/SKILL.md"),
         source!(".agents/skills/gg-art/SKILL.md"),
+        source!(".agents/skills/gg-model/SKILL.md"),
         source!(".agents/skills/gg-pixel/SKILL.md"),
     ] {
         let (header, _) = text.split_once("\n---\n").expect("skill frontmatter");

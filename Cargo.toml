@@ -16,7 +16,7 @@ members = [
     "games/topdown",
     "games/tps",
 ]
-# Python that runs inside Blender, GPL-3.0-or-later: no crate (ARCHITECTURE.md's Art). Luau's C++ as
+# A script that runs inside Blender, GPL-3.0-or-later: no crate (tools/blender/AGENTS.md). Luau's C++ as
 # the engine patches it, a crate of its own that `[patch.crates-io]` names.
 exclude = ["tools/blender", "crates/gg-engine/vendor/luau0-src"]
 
@@ -40,6 +40,7 @@ gg-gpu = { path = "crates/gg-gpu" }
 gg-renderer = { path = "crates/gg-renderer" }
 gg-engine = { path = "crates/gg-engine" }
 gg-macros = { path = "crates/gg-macros" }
+gg-model = { path = "crates/gg-model" }
 gg-msdf = { path = "crates/gg-msdf" }
 gg-relay = { path = "crates/gg-relay" }
 gg-sha256 = { path = "crates/gg-sha256" }

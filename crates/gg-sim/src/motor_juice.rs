@@ -14,6 +14,8 @@ mod tests;
 /// Draws its entity's [`PlatformerMotor`] with juice: its sprite squashes as it lands and
 /// stretches as it jumps, and afterimages trail its dashes.
 ///
+/// An entity without a sprite has its children's drawn so, as a character of a baked sheet is.
+///
 /// Only drawing changes. The entity's transform stays as physics left it, and the world holds
 /// nothing of the effects but this component. The motor's events (`Landed` and the rest) are for
 /// what the world does hold, such as a particle burst of dust or a camera's shake.

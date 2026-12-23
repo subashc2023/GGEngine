@@ -30,14 +30,16 @@ use std::path::{Path, PathBuf};
 use gg_core::{Error, Result};
 use gg_diag::Code;
 use gg_renderer::Map;
+use tracing::info;
 
 use crate::codes;
 #[cfg(doc)]
 use crate::image;
 use crate::image::Image;
+use crate::modeler;
 pub(crate) use crate::models::Part;
 use crate::package::Files;
-use crate::skeleton::{Clip, Skin};
+use crate::skeleton::{Clip, LARGE_LEAF, LEAF, Skin};
 
 /// What `read` gives: the default scene's parts, the primitives they draw and the images those
 /// primitives sample. The cooker reads it through [`cook`](crate::cook).
@@ -56,6 +58,9 @@ pub struct Imported {
     pub(crate) skins: Vec<Skin>,
     /// Each animation in the file's order, with its channels of nodes in the scene.
     pub(crate) clips: Vec<Clip>,
+    /// What a `.model` file says of each clip, which a glTF file can't: whether it plays round, and
+    /// the metres a second it goes forward at.
+    pub(crate) said: Vec<(bool, f32)>,
     /// What the engine ignores, for an info event: "1 camera", "extension KHR_texture_transform".
     pub(crate) ignored: Vec<String>,
 }
@@ -92,7 +97,8 @@ impl Imported {
 /// though a byte indexes it.
 pub(crate) const MAX_MEMORY: u64 = 8 << 30;
 
-/// Like [`read`] through [`Files::read`], from `from` (the disk or the game's package).
+/// Like [`read`] through [`Files::read`], from `from` (the disk or the game's package). A `.model`
+/// file is read as [`modeler`] makes it.
 ///
 /// Also lists the files read, the model's own first, each once. Hot reload watches these files and
 /// a package holds them. A file the model names that a link leads out of its folder can't be read
@@ -102,6 +108,23 @@ pub(crate) fn read_listing(
     path: &Path,
     from: &Files,
 ) -> Result<(Imported, Vec<PathBuf>)> {
+    if modeler::is_model(path) {
+        let given = modeler::Given::default();
+        let (imported, files, modeled) =
+            modeler::read(name, path, from, given, modeler::Fineness::Usual)?;
+        for noticed in &modeled.findings {
+            info!(
+                code = codes::ENGINE_MODEL_NOTICED.as_str(),
+                model = name,
+                path = %noticed.file.display(),
+                line = noticed.line,
+                "Model {name:?}, line {}: {}",
+                noticed.line,
+                noticed.message
+            );
+        }
+        return Ok((imported, files));
+    }
     let files: RefCell<Vec<PathBuf>> = RefCell::default();
     let folder = (path.parent()).filter(|folder| !folder.as_os_str().is_empty());
     let folder = folder.unwrap_or(Path::new("."));
@@ -192,8 +215,22 @@ pub(crate) fn read(
     };
     reader.scene()?;
     reader.animations()?;
-    reader.reach()?;
+    animation::reach(model, &mut reader.imported, &mut reader.memory, LEAF)?;
     Ok(reader.imported)
+}
+
+/// Gives the skinned primitives of `imported`, model `name` from `path` made by other than [`read`],
+/// their reach, by large leaves, as it may play dozens of clips.
+///
+/// Fails as `read` does for one that takes too many steps to bound.
+pub(crate) fn bound(name: &str, path: &Path, imported: &mut Imported) -> Result<()> {
+    let model = Model { name, path };
+    let mut memory = Memory {
+        model,
+        held: 0,
+        most: MAX_MEMORY,
+    };
+    animation::reach(model, imported, &mut memory, LARGE_LEAF)
 }
 
 /// The most memory parsing `json` into glTF's types can take, in bytes, counted before parsing it.

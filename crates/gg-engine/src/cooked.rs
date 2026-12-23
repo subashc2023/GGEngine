@@ -551,6 +551,7 @@ impl<'a> Reader<'a> {
             skins,
             clips,
             ignored,
+            ..Imported::default()
         })
     }
 
@@ -1063,6 +1064,7 @@ mod range_tests {
             skins: Vec::new(),
             clips: Vec::new(),
             ignored: Vec::new(),
+            ..Imported::default()
         };
         encode(&imported, &[])
     }

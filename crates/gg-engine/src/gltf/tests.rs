@@ -1418,7 +1418,13 @@ fn a_skinned_meshs_leaves_hold_its_vertices_in_every_pose() {
     assert!(!positions.is_empty());
     assert_eq!(joints.len(), positions.len());
     assert_eq!(primitive.weights.len(), positions.len());
-    let influences = Influences::new(skin, positions, joints, &primitive.weights);
+    let influences = Influences::new(
+        skin,
+        positions,
+        joints,
+        &primitive.weights,
+        crate::skeleton::LEAF,
+    );
     let rest: Vec<Transform> = (imported.parts.iter()).map(|p| p.transform).collect();
     let parents: Vec<Option<usize>> = imported.parts.iter().map(|p| p.parent).collect();
     let all: Vec<usize> = (0..rest.len()).collect();

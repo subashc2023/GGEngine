@@ -882,6 +882,7 @@ mod tests {
             gutter: 0,
             columns: 1,
             directions: 1,
+            front: Sheet::AS_MADE,
             tile: None,
             pixels_per_metre: 64.0,
             y_scale: 1.0,

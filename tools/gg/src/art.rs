@@ -1,5 +1,4 @@
-//! `gg art`: workers, headless Blenders that run code sent to them, the Craft apps, pixel-art
-//! passes, and looks (ARCHITECTURE.md's Art). The work is gg-art's; this module parses and shows
+//! `gg art`: models and pixel art from text, sheets, recipes, looks and the Craft apps (ARCHITECTURE.md's Art). The work is gg-art's; this module parses and shows
 //! it, for the command and `gg mcp`'s `art` tool alike.
 //!
 //! The tool's arguments are defined once, here: [`properties`] lists them, [`from_arguments`]
@@ -29,14 +28,10 @@ use gg_art::lint;
 use gg_art::pixel::{self, Passes};
 use gg_art::recipe::{self, Frame, Place, Recipe};
 use gg_art::view::{self, Joins, Viewing};
-use gg_art::worker::{self, Record, Script, State};
 use serde_json::{Map, Value, json};
 
 use crate::codes;
 use crate::{Parsed, bad, build, ship};
-
-/// How long `gg art run` waits for a script, unless given `--timeout`.
-const RUN_TIMEOUT_S: u64 = 3600;
 
 /// How long a Craft app's session waits for each answer, unless given `--timeout`.
 const CRAFT_TIMEOUT_S: u64 = 300;
@@ -44,21 +39,6 @@ const CRAFT_TIMEOUT_S: u64 = 300;
 /// What `gg art` does.
 #[derive(Debug)]
 pub enum Art {
-    /// Starts `count` workers, tagged `tag`.
-    Up { count: u32, tag: Option<String> },
-    /// Lists the workers.
-    Ls,
-    /// Stops the workers on these ports, or every one.
-    Down(Vec<u16>),
-    /// Runs a script on the worker on `port`, else an idle one, else one started for it alone
-    /// and stopped after, unless `keep`.
-    Run {
-        script: Script,
-        args: Value,
-        port: Option<u16>,
-        timeout: Duration,
-        keep: bool,
-    },
     /// The look named `name`, or every look, of the project whose asset root is `assets`.
     Look {
         name: Option<String>,
@@ -80,7 +60,6 @@ pub enum Art {
         names: Vec<String>,
         force: bool,
         manifest: Option<PathBuf>,
-        timeout: Duration,
     },
     /// Works in a headless session of a Craft app, confined to the project's folders, or to the
     /// current folder outside a project.
@@ -100,6 +79,18 @@ pub enum Art {
         /// How they're shown. Its pictures are the sheets drawn.
         viewing: Viewing,
         /// The project's manifest, whose asset root has the looks.
+        manifest: Option<PathBuf>,
+    },
+    /// Makes `.model` files' models and shows them from all round and moving, with what their
+    /// artist should know.
+    Model {
+        models: Vec<PathBuf>,
+        /// The look whose colors, light and scale they're shown in.
+        look: String,
+        /// The clips shown, all if it's `all` alone. If empty, all of a few, or [`USUAL`] of more.
+        clips: Vec<String>,
+        viewing: Viewing,
+        /// The project's manifest, whose asset root has the look and whose engine has the cooker.
         manifest: Option<PathBuf>,
     },
     /// Shows art as a player sees it, and measures it.
@@ -141,6 +132,10 @@ pub struct Baking {
     pub front: Option<f32>,
     /// Frames a second drawn of clips, if not the cooker's.
     pub rate: Option<f32>,
+    /// The clips drawn, by name and in this order, or all if empty.
+    pub clips: Vec<String>,
+    /// Whether models stand, a cell each, their clips left out.
+    pub still: bool,
     pub gutter: u32,
     pub columns: u32,
     /// Whether a shadow sheet is drawn, from the look's light.
@@ -151,14 +146,13 @@ pub struct Baking {
     pub manifest: Option<PathBuf>,
 }
 
-const USAGE: &str = "art up [N] [--tag NAME] | art ls | art down [PORT...] | art run [FILE.py] \
-                     [--code CODE] [--args JSON] [--port P] [--timeout S] [--keep] | art look \
-                     [NAME] | art bake MODEL... --sheet PATH --look NAME [--tile M | --strip M] [--directions \
-                     N] [--front DEGREES] [--rate N] [--gutter PX] [--columns N] [--no-shadow] [--fine N] | art lint MODEL... | art \
-                     status [RECIPE...] [--check] | art build [RECIPE...] [--force] [--timeout S] \
+const USAGE: &str = "art look [NAME] | art bake MODEL... --sheet PATH --look NAME [--tile M | --strip M] [--directions \
+                     N] [--front DEGREES] [--rate N] [--clips NAME,... | --still] [--gutter PX] [--columns N] [--no-shadow] [--fine N] | art lint MODEL... | art \
+                     status [RECIPE...] [--check] | art build [RECIPE...] [--force] \
                      | art craft APP tools|commands [FILTER]|call TOOL [JSON]|run STEPS.json [--images DIR] \
                      [--timeout S] | art draw FILE.px... [--sheet PATH] [--over PNG] [--scale X] \
-                     [--joins dual|sides] [--out PNG] | art view \
+                     [--joins dual|sides] [--out PNG] | art model FILE.model... [--look NAME] [--clips NAME,...|all] [--over PNG] \
+                     [--scale X] [--out PNG] | art view \
                      PICTURE... [--over PNG] [--scale X] [--joins dual|sides] [--out PNG] | art pixel \
                      [PICTURE...] [--sheet PATH] [--alpha N|none] \
                      [--colors N] [--outline #RRGGBB] [--normals N] [--inexact]";
@@ -171,19 +165,12 @@ enum Given {
     Number,
     /// As `Number`, or `none` for null.
     NumberOrNone,
-    Json,
     /// A switch, which gives this.
     Switch(bool),
 }
 
 /// Each action's options: the action, the flag, and the `art` tool's argument it gives.
 const OPTIONS: [(&str, &str, &str, Given); 36] = [
-    ("up", "--tag", "tag", Given::Text),
-    ("run", "--code", "code", Given::Text),
-    ("run", "--args", "args", Given::Json),
-    ("run", "--port", "port", Given::Number),
-    ("run", "--timeout", "timeout_s", Given::Number),
-    ("run", "--keep", "keep", Given::Switch(true)),
     ("bake", "--sheet", "sheet", Given::Text),
     ("bake", "--look", "look", Given::Text),
     ("bake", "--tile", "tile", Given::Number),
@@ -191,19 +178,25 @@ const OPTIONS: [(&str, &str, &str, Given); 36] = [
     ("bake", "--directions", "directions", Given::Number),
     ("bake", "--front", "front", Given::Number),
     ("bake", "--rate", "rate", Given::Number),
+    ("bake", "--clips", "clips", Given::Text),
+    ("bake", "--still", "still", Given::Switch(true)),
     ("bake", "--gutter", "gutter", Given::Number),
     ("bake", "--columns", "columns", Given::Number),
     ("bake", "--no-shadow", "shadow", Given::Switch(false)),
     ("bake", "--fine", "fine", Given::Number),
     ("status", "--check", "check", Given::Switch(true)),
     ("build", "--force", "force", Given::Switch(true)),
-    ("build", "--timeout", "timeout_s", Given::Number),
     ("craft", "--timeout", "timeout_s", Given::Number),
     ("draw", "--sheet", "sheet", Given::Text),
     ("draw", "--over", "over", Given::Text),
     ("draw", "--scale", "scale", Given::Number),
     ("draw", "--joins", "joins", Given::Text),
     ("draw", "--out", "out", Given::Text),
+    ("model", "--look", "look", Given::Text),
+    ("model", "--clips", "clips", Given::Text),
+    ("model", "--over", "over", Given::Text),
+    ("model", "--scale", "scale", Given::Number),
+    ("model", "--out", "out", Given::Text),
     ("view", "--over", "over", Given::Text),
     ("view", "--scale", "scale", Given::Number),
     ("view", "--joins", "joins", Given::Text),
@@ -235,11 +228,8 @@ pub fn parse(parsed: &mut Parsed) -> Result<Art, Failure> {
     };
     match (action, rest) {
         ("ls" | "up" | "run" | "look" | "pixel", []) => {}
-        ("up", [count]) => put("count", number(count)),
-        ("run", [file]) => put("file", json!(file)),
         ("look", [name]) => put("name", json!(name)),
-        ("down", ports) => put("ports", ports.iter().map(|port| number(port)).collect()),
-        ("bake" | "lint", models) => put("models", json!(models)),
+        ("bake" | "lint" | "model", models) => put("models", json!(models)),
         ("status" | "build", recipes) => put("recipes", json!(recipes)),
         ("draw", drawings) => put("drawings", json!(drawings)),
         ("pixel" | "view", pictures) => put("pictures", json!(pictures)),
@@ -278,7 +268,7 @@ pub fn parse(parsed: &mut Parsed) -> Result<Art, Failure> {
                 "`gg art craft` takes an app: it's `gg {USAGE}`"
             )));
         }
-        ("ls" | "up" | "run" | "look", _) => return Err(bad(format!("it's `gg {USAGE}`"))),
+        ("look", _) => return Err(bad(format!("it's `gg {USAGE}`"))),
         (other, _) => {
             return Err(bad(format!(
                 "there's no `gg art {other}`: it's `gg {USAGE}`"
@@ -291,7 +281,6 @@ pub fn parse(parsed: &mut Parsed) -> Result<Art, Failure> {
             _ => parsed.value(flag).map(|text| match given {
                 Given::NumberOrNone if text == "none" => Value::Null,
                 Given::Number | Given::NumberOrNone => number(&text),
-                Given::Json => serde_json::from_str(&text).unwrap_or_else(|_| json!(text)),
                 _ => json!(text),
             }),
         };
@@ -300,16 +289,12 @@ pub fn parse(parsed: &mut Parsed) -> Result<Art, Failure> {
         }
     }
     let manifest = match action {
-        "look" | "bake" | "draw" | "status" | "build" | "craft" => parsed.scope()?,
+        "look" | "bake" | "draw" | "model" | "status" | "build" | "craft" => parsed.scope()?,
         _ => None,
     };
     let manifest = manifest.map(|scope| scope.manifest);
     let images = (action == "craft").then(|| parsed.value("--images"));
-    let mut art = from_arguments(
-        arguments,
-        manifest.as_deref(),
-        Duration::from_secs(RUN_TIMEOUT_S),
-    )?;
+    let mut art = from_arguments(arguments, manifest.as_deref())?;
     if let Art::Craft { images: saved, .. } = &mut art {
         *saved = images.flatten().map(PathBuf::from);
     }
@@ -320,20 +305,12 @@ pub fn parse(parsed: &mut Parsed) -> Result<Art, Failure> {
 /// [`parse`] give from the command's.
 pub fn properties() -> Value {
     let mut properties = json!({
-        "action": {"type": "string", "enum": ["run", "up", "ls", "down", "look", "bake", "lint", "status", "build", "craft", "draw", "view", "pixel"]},
-        "file": {"type": "string", "description": "A Python file to run"},
-        "code": {"type": "string", "description": "Python to run"},
-        "args": {"type": "object", "description": "The script's `args`"},
-        "port": {"type": "integer", "description": "The worker to run on"},
-        "timeout_s": {"type": "integer", "minimum": 1},
-        "keep": {"type": "boolean", "description": "Keep a worker started for this run"},
-        "count": {"type": "integer", "minimum": 1},
-        "tag": {"type": "string"},
-        "ports": {"type": "array", "items": {"type": "integer"}},
+        "action": {"type": "string", "enum": ["look", "bake", "lint", "status", "build", "craft", "draw", "model", "view", "pixel"]},
+        "timeout_s": {"type": "integer", "minimum": 1, "description": "Seconds each answer of a Craft app may take (300)"},
         "name": {"type": "string", "description": "A look's name"},
-        "models": {"type": "array", "items": {"type": "string"}, "description": "glTF models' paths"},
+        "models": {"type": "array", "items": {"type": "string"}, "description": "Models' paths: glTF, or `.model` files, which `model` takes alone"},
         "sheet": {"type": "string", "description": "The sheets' path, without extension"},
-        "look": {"type": "string", "description": "The look to bake in"},
+        "look": {"type": "string", "description": "The look to bake in, or to show models in (side)"},
         "tile": {"type": "number", "description": "Metres a side of the tile cells are framed round"},
         "strip": {"type": "number", "description": "Metres after which a backdrop's layer repeats across"},
         "directions": {"type": "integer", "minimum": 1},
@@ -362,6 +339,8 @@ pub fn properties() -> Value {
     });
     // Apart, as one `json!` holds no more.
     properties["fine"] = json!({"type": "integer", "minimum": 1, "maximum": 32, "description": "Times the look's pixels a metre, without ink, to pose pixel art (1)"});
+    properties["clips"] = json!({"type": "string", "description": "The models' clips to draw, by name with commas between, as `idle,run`. All to bake. To show, `all`, or idle, walk and run of more than 6"});
+    properties["still"] = json!({"type": "boolean", "description": "Bake models standing, a cell each, their clips left out (false)"});
     properties["drawings"] = json!({"type": "array", "items": {"type": "string"}, "description": "Pixel art's `.px` files"});
     properties
 }
@@ -372,60 +351,16 @@ pub fn properties() -> Value {
 pub fn from_arguments(
     mut arguments: Map<String, Value>,
     manifest: Option<&Path>,
-    timeout: Duration,
 ) -> Result<Art, Failure> {
     let action = match take(&mut arguments, "action") {
         Some(Value::String(action)) => action,
         _ => {
-            let message = "`action` is one of `up`, `ls`, `down`, `run`, `look`, `bake`, `lint`, \
-                           `status`, `build`, `craft`, `draw`, `view` and `pixel`";
+            let message = "`action` is one of `look`, `bake`, `lint`, `status`, \
+                           `build`, `craft`, `draw`, `model`, `view` and `pixel`";
             return Err(bad(message.to_owned()));
         }
     };
-    let port = |value: Option<Value>| -> Result<Option<u16>, Failure> {
-        value
-            .map(|value| {
-                (value.as_u64().and_then(|port| u16::try_from(port).ok()))
-                    .ok_or_else(|| bad(format!("a port is a whole number, not {value}")))
-            })
-            .transpose()
-    };
     let art = match action.as_str() {
-        "up" => Art::Up {
-            count: whole(take(&mut arguments, "count"), "count", 1, u32::MAX)?.unwrap_or(1),
-            tag: optional_string(take(&mut arguments, "tag"), "tag")?,
-        },
-        "ls" => Art::Ls,
-        "down" => {
-            let ports = match take(&mut arguments, "ports") {
-                Some(Value::Array(ports)) => {
-                    let ports = ports.into_iter().map(|value| port(Some(value)));
-                    ports
-                        .map(|port| port.map(|port| port.expect("given")))
-                        .collect::<Result<_, _>>()?
-                }
-                Some(other) => return Err(bad(format!("`ports` is an array, not {other}"))),
-                None => Vec::new(),
-            };
-            Art::Down(ports)
-        }
-        "run" => {
-            let file = optional_string(take(&mut arguments, "file"), "file")?.map(PathBuf::from);
-            let code = optional_string(take(&mut arguments, "code"), "code")?;
-            let script = match (file, code) {
-                (Some(file), None) => Script::File(file),
-                (None, Some(code)) => Script::Code(code),
-                _ => return Err(bad("`run` takes a `file` or `code`, one".to_owned())),
-            };
-            let timeout = timeout_of(take(&mut arguments, "timeout_s"), timeout)?;
-            Art::Run {
-                script,
-                args: object(take(&mut arguments, "args").unwrap_or_else(|| json!({})))?,
-                port: port(take(&mut arguments, "port"))?,
-                timeout,
-                keep: optional_bool(take(&mut arguments, "keep"), "keep", false)?,
-            }
-        }
         "look" => {
             let name = optional_string(take(&mut arguments, "name"), "name")?;
             no_extra(&arguments)?;
@@ -435,6 +370,7 @@ pub fn from_arguments(
             }
         }
         "bake" => {
+            let clips = listed(take(&mut arguments, "clips"), "clips")?;
             // A number that passes `fits`, which `what` says in words.
             let mut real = |name: &str, what: &str, fits: fn(f32) -> bool| {
                 take(&mut arguments, name)
@@ -464,6 +400,8 @@ pub fn from_arguments(
                 strip,
                 front,
                 rate,
+                clips,
+                still: optional_bool(take(&mut arguments, "still"), "still", false)?,
                 directions: whole(
                     take(&mut arguments, "directions"),
                     "directions",
@@ -492,15 +430,10 @@ pub fn from_arguments(
         "build" => {
             let names = names(take(&mut arguments, "recipes"))?;
             let force = optional_bool(take(&mut arguments, "force"), "force", false)?;
-            let timeout = timeout_of(
-                take(&mut arguments, "timeout_s"),
-                Duration::from_secs(RUN_TIMEOUT_S),
-            )?;
             no_extra(&arguments)?;
             Art::Build {
                 names,
                 force,
-                timeout,
                 manifest: Some(project_of(manifest)?),
             }
         }
@@ -538,9 +471,13 @@ pub fn from_arguments(
                 timeout,
             }
         }
-        "draw" | "view" => {
+        "draw" | "model" | "view" => {
             let drawing = action == "draw";
-            let named = if drawing { "drawings" } else { "pictures" };
+            let named = match action.as_str() {
+                "draw" => "drawings",
+                "model" => "models",
+                _ => "pictures",
+            };
             let pictures = paths(take(&mut arguments, named), named)?;
             let sheet = match drawing {
                 true => optional_string(take(&mut arguments, "sheet"), "sheet")?,
@@ -577,19 +514,30 @@ pub fn from_arguments(
             let over = optional_string(take(&mut arguments, "over"), "over")?.map(PathBuf::from);
             let viewing = |pictures| Viewing {
                 pictures,
+                round: Vec::new(),
+                sets: Vec::new(),
                 over,
                 scale,
                 joins,
                 out,
             };
-            match drawing {
-                true => Art::Draw {
+            let manifest = manifest.map(Path::to_path_buf);
+            match action.as_str() {
+                "draw" => Art::Draw {
                     drawings: pictures,
                     sheet: sheet.map(PathBuf::from),
                     viewing: viewing(Vec::new()),
-                    manifest: manifest.map(Path::to_path_buf),
+                    manifest,
                 },
-                false => Art::View(viewing(pictures)),
+                "model" => Art::Model {
+                    models: pictures,
+                    look: optional_string(take(&mut arguments, "look"), "look")?
+                        .unwrap_or_else(|| "side".to_owned()),
+                    clips: listed(take(&mut arguments, "clips"), "clips")?,
+                    viewing: viewing(Vec::new()),
+                    manifest,
+                },
+                _ => Art::View(viewing(pictures)),
             }
         }
         "pixel" => {
@@ -626,8 +574,8 @@ pub fn from_arguments(
             }
         }
         _ => {
-            let message = "`action` is one of `up`, `ls`, `down`, `run`, `look`, `bake`, `lint`, \
-                           `status`, `build`, `craft`, `draw`, `view` and `pixel`";
+            let message = "`action` is one of `look`, `bake`, `lint`, `status`, \
+                           `build`, `craft`, `draw`, `model`, `view` and `pixel`";
             return Err(bad(message.to_owned()));
         }
     };
@@ -654,6 +602,16 @@ fn optional_string(value: Option<Value>, name: &str) -> Result<Option<String>, F
         Some(Value::String(text)) => Ok(Some(text)),
         Some(other) => Err(bad(format!("`{name}` is a string, not {other}"))),
     }
+}
+
+/// Names with commas between.
+fn listed(value: Option<Value>, name: &str) -> Result<Vec<String>, Failure> {
+    let names = optional_string(value, name)?.unwrap_or_default();
+    let names = names.split(',').map(str::trim);
+    Ok(names
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect())
 }
 
 fn required_string(value: Option<Value>, name: &str, action: &str) -> Result<String, Failure> {
@@ -713,75 +671,6 @@ fn timeout_of(value: Option<Value>, default: Duration) -> Result<Duration, Failu
 /// Fails like gg-art's calls fail.
 pub fn art(art: &Art) -> Result<Value, Failure> {
     match art {
-        Art::Up { count, tag } => {
-            let started = (0..*count)
-                .map(|_| worker::start(tag.as_deref()).map(|record| record.shown()))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(Value::Array(started))
-        }
-        Art::Ls => {
-            let workers = worker::list()?.into_iter().map(|(record, state)| {
-                let mut shown = record.shown();
-                shown["state"] = json!(match state {
-                    State::Idle => "idle",
-                    State::Busy => "busy",
-                });
-                shown
-            });
-            Ok(Value::Array(workers.collect()))
-        }
-        Art::Down(ports) => {
-            let workers = worker::list()?;
-            let mut stopped = Vec::new();
-            for port in ports {
-                if !workers.iter().any(|(record, _)| record.port == *port) {
-                    let message = format!("no worker on port {port}: `gg art ls` lists them");
-                    return Err(Failure::new(gg_art::codes::ART_NO_WORKER, message));
-                }
-            }
-            for (record, _) in &workers {
-                if ports.is_empty() || ports.contains(&record.port) {
-                    worker::stop(record)?;
-                    stopped.push(record.port);
-                }
-            }
-            Ok(json!({"stopped": stopped}))
-        }
-        Art::Run {
-            script,
-            args,
-            port,
-            timeout,
-            keep,
-        } => {
-            let found = match worker::find(*port) {
-                Ok(record) => Some(record),
-                Err(failure)
-                    if failure.code == gg_art::codes::ART_NO_WORKER.as_str() && port.is_none() =>
-                {
-                    None
-                }
-                Err(failure) => return Err(failure),
-            };
-            let (record, started) = match found {
-                Some(record) => (record, false),
-                None => (worker::start(None)?, true),
-            };
-            let ran = worker::run(&record, script, args, Some(*timeout));
-            if started && !keep {
-                worker::stop(&record)?;
-            }
-            let mut ran = ran?;
-            ran["port"] = json!(record.port);
-            if started {
-                ran["worker"] = json!(if *keep {
-                    "started, kept"
-                } else {
-                    "started, stopped"
-                });
-            }
-            Ok(ran)
-        }
         Art::Look { name, assets } => {
             let root = assets.as_deref().unwrap_or(Path::new(""));
             match name {
@@ -822,6 +711,13 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
             viewing,
             manifest,
         } => draw(drawings, sheet.as_deref(), viewing, manifest.as_deref()),
+        Art::Model {
+            models,
+            look,
+            clips,
+            viewing,
+            manifest,
+        } => model(models, look, clips, viewing, manifest.as_deref()),
         Art::View(viewing) => {
             Ok(serde_json::to_value(view::view(viewing)?).expect("a view serializes"))
         }
@@ -871,8 +767,7 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
             names,
             force,
             manifest,
-            timeout,
-        } => build_all(&place_of(manifest.as_deref())?, names, *force, *timeout),
+        } => build_all(&place_of(manifest.as_deref())?, names, *force),
         Art::Craft {
             app,
             crafting,
@@ -976,7 +871,7 @@ impl Cooker {
             let package = build::package(&project.game, Some(dir))?;
             if let Some(engine) = &package.engine {
                 return Ok(Self {
-                    args: ship::cooker(engine, &package.root, &package.target),
+                    args: ship::cooker(engine, &package.root, &package.target, true),
                     dir: dir.to_path_buf(),
                 });
             }
@@ -992,7 +887,7 @@ impl Cooker {
             return Err(Failure::new(codes::ART_NO_COOKER, message));
         }
         Ok(Self {
-            args: ship::cooker(&engine, &engine, &engine.join("target")),
+            args: ship::cooker(&engine, &engine, &engine.join("target"), true),
             dir: engine,
         })
     }
@@ -1051,6 +946,135 @@ fn draw(
     Ok(viewed)
 }
 
+/// Pixels a side of the cells a model is shown from all round in.
+const ROUND: u32 = 224;
+
+/// The clips shown of a model with more than [`FEW`], as a body has, where it has them.
+const USUAL: [&str; 3] = ["idle", "walk", "run"];
+const FEW: usize = 6;
+
+/// Makes each of `models`, `.model` files, and shows it standing from eight sides, then its clips
+/// `clips` as look `look` draws them. Returns what [`view::view`] does, with what each made and what its artist
+/// should know, by line.
+///
+/// # Errors
+///
+/// - `gg.args`: a file isn't a `.model` file.
+/// - `asset.bad_model`: one has a mistake, with its line.
+/// - As baking and viewing fail.
+fn model(
+    models: &[PathBuf],
+    look: &str,
+    clips: &[String],
+    viewing: &Viewing,
+    manifest: Option<&Path>,
+) -> Result<Value, Failure> {
+    let dir = manifest.and_then(Path::parent);
+    let assets = assets(manifest)?.unwrap_or_else(|| PathBuf::from("."));
+    // A look that says no front turns its sprites from the right, which shows a model's side alone.
+    let facing = (Look::find(&assets, look)?.front == 0.0).then_some(-90.0);
+    let cooker = Cooker::of(dir)?;
+    let folder = gg_art::state_dir()?.join("modeled");
+    let (mut pictures, mut rounds, mut sets) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut made, mut findings) = (Vec::new(), Vec::new());
+    for path in models {
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        if extension != Some(recipe::MODEL) {
+            return Err(bad(format!("{} isn't a .model file", path.display())));
+        }
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let round = Baking {
+            models: vec![path.clone()],
+            sheet: folder.join(format!("{name}.round")),
+            look: look.to_owned(),
+            tile: None,
+            strip: None,
+            directions: Some(8),
+            front: Some(-90.0),
+            rate: None,
+            clips: Vec::new(),
+            still: true,
+            gutter: 0,
+            columns: 0,
+            shadow: false,
+            fine: 1,
+            manifest: None,
+        };
+        let extra = [
+            "--fit".to_owned(),
+            ROUND.to_string(),
+            "--sets".to_owned(),
+            "tiles".to_owned(),
+        ];
+        let line = baked(&round, &cooker, &assets, &round.sheet, &extra)?;
+        // Pieces that join are drawn as tiles, to lay out as a level.
+        let set = line["modeled"][0]["set"].as_str().map(str::to_owned);
+        let joins = match set.as_deref() {
+            None | Some("several") => None,
+            Some("sides") => Some(view::Joins::Sides),
+            Some("floor" | "wall") => Some(view::Joins::Whole),
+            Some(_) => Some(view::Joins::Dual),
+        };
+        let mut told = line["modeled"][0].clone();
+        findings.extend(
+            told["findings"]
+                .take()
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        if let Some(joins) = joins {
+            sets.push((round.sheet, joins));
+        } else {
+            rounds.push(round.sheet.clone());
+            let has: Vec<&str> = (told["clips"].as_array().into_iter().flatten())
+                .filter_map(|clip| clip["name"].as_str())
+                .collect();
+            let shown: Vec<String> = match clips {
+                [all] if all == "all" => Vec::new(),
+                [] if has.len() > FEW => {
+                    let usual = USUAL.iter().filter(|name| has.contains(name));
+                    let usual: Vec<String> = usual.map(|name| (*name).to_owned()).collect();
+                    match usual.is_empty() {
+                        true => has[..FEW].iter().map(|name| (*name).to_owned()).collect(),
+                        false => usual,
+                    }
+                }
+                clips => clips.to_vec(),
+            };
+            if !shown.is_empty() {
+                told["shown"] = json!(shown);
+            }
+            let played = Baking {
+                clips: shown,
+                still: false,
+                sheet: folder.join(&*name),
+                directions: Some(1),
+                front: facing,
+                ..round
+            };
+            baked(&played, &cooker, &assets, &played.sheet, &[])?;
+            pictures.push(played.sheet);
+        }
+        if let Some(told) = told.as_object_mut() {
+            told.remove("findings");
+        }
+        made.push(told);
+    }
+    let viewed = view::view(&Viewing {
+        pictures,
+        round: rounds,
+        sets,
+        ..viewing.clone()
+    })?;
+    let mut viewed = serde_json::to_value(viewed).expect("a view serializes");
+    let seen = viewed["findings"].take();
+    findings.extend(seen.as_array().cloned().unwrap_or_default());
+    viewed["findings"] = Value::Array(findings);
+    viewed["modeled"] = Value::Array(made);
+    Ok(viewed)
+}
+
 /// Bakes as `baking` says with `cooker`, looks from asset root `assets`. Returns the cooker's
 /// line: the sheets written and their description.
 ///
@@ -1059,58 +1083,23 @@ fn draw(
 /// - `art.cook`: cargo can't run, or the cooker fails without saying why.
 /// - As the cooker fails: `bake.*`, `look.*`, `cook.*`.
 fn bake(baking: &Baking, cooker: &Cooker, assets: &Path) -> Result<Value, Failure> {
-    let absolute = |path: &Path| {
-        std::path::absolute(path)
-            .map_err(|error| bad(format!("can't tell where {} is: {error}", path.display())))
-    };
-    let sheet = absolute(&baking.sheet)?;
-    if let Some(folder) = sheet.parent() {
-        std::fs::create_dir_all(folder).map_err(|error| {
-            let message = format!("can't make {}: {error}", folder.display());
-            Failure::new(codes::ART_COOK, message)
-        })?;
-    }
     let fine = match baking.fine {
         0 | 1 => None,
         times => Some(Look::find(assets, &baking.look)?.pixels_per_metre * times as f32),
     };
-    let baked = |sheet: &Path, studio: Option<&str>| {
-        let mut command = build::cargo(Some(&cooker.dir));
-        command.args(&cooker.args).arg("bake");
-        for model in &baking.models {
-            command.arg(absolute(model)?);
-        }
-        command.arg(sheet);
-        command
-            .arg("--look")
-            .arg(&baking.look)
-            .arg("--assets")
-            .arg(absolute(assets)?);
-        let numbers = [
-            ("--pixels-per-metre", fine.map(|scale| scale.to_string())),
-            ("--ink", fine.map(|_| "none".to_owned())),
-            ("--studio", studio.map(str::to_owned)),
-            ("--tile", baking.tile.map(|side| side.to_string())),
-            ("--strip", baking.strip.map(|width| width.to_string())),
-            ("--directions", baking.directions.map(|n| n.to_string())),
-            ("--front", baking.front.map(|degrees| degrees.to_string())),
-            ("--rate", baking.rate.map(|rate| rate.to_string())),
-            ("--gutter", Some(baking.gutter.to_string())),
-            ("--columns", Some(baking.columns.to_string())),
-            ("--light", (!baking.shadow).then(|| "none".to_owned())),
-        ];
-        for (flag, value) in numbers {
-            if let Some(value) = value {
-                command.arg(flag).arg(value);
-            }
-        }
-        cooked(command)
-    };
-    let mut line = baked(&sheet, None)?;
+    let extra = fine.map(|scale| {
+        ["--pixels-per-metre", &scale.to_string(), "--ink", "none"]
+            .map(str::to_owned)
+            .to_vec()
+    });
+    let mut extra = extra.unwrap_or_default();
+    let sheet = &baking.sheet;
+    let mut line = baked(baking, cooker, assets, sheet, &extra)?;
     if fine.is_some() {
         // A drawing it poses picks materials by their own colors. Only those are kept.
         let own = sheet.with_added_extension("flat");
-        baked(&own, Some("none"))?;
+        extra.extend(["--studio".to_owned(), "none".to_owned()]);
+        baked(baking, cooker, assets, &own, &extra)?;
         for extension in [
             "sheet",
             "normal.png",
@@ -1135,8 +1124,62 @@ fn bake(baking: &Baking, cooker: &Cooker, assets: &Path) -> Result<Value, Failur
     Ok(line)
 }
 
+/// Runs `cooker` once to bake `baking` into sheets at `sheet`, with `extra` arguments last, and
+/// returns its line.
+fn baked(
+    baking: &Baking,
+    cooker: &Cooker,
+    assets: &Path,
+    sheet: &Path,
+    extra: &[String],
+) -> Result<Value, Failure> {
+    let absolute = |path: &Path| {
+        std::path::absolute(path)
+            .map_err(|error| bad(format!("can't tell where {} is: {error}", path.display())))
+    };
+    let sheet = absolute(sheet)?;
+    if let Some(folder) = sheet.parent() {
+        std::fs::create_dir_all(folder).map_err(|error| {
+            let message = format!("can't make {}: {error}", folder.display());
+            Failure::new(codes::ART_COOK, message)
+        })?;
+    }
+    let mut command = build::cargo(Some(&cooker.dir));
+    command.args(&cooker.args).arg("bake");
+    for model in &baking.models {
+        command.arg(absolute(model)?);
+    }
+    command.arg(sheet);
+    command
+        .arg("--look")
+        .arg(&baking.look)
+        .arg("--assets")
+        .arg(absolute(assets)?);
+    let numbers = [
+        ("--tile", baking.tile.map(|side| side.to_string())),
+        ("--strip", baking.strip.map(|width| width.to_string())),
+        ("--directions", baking.directions.map(|n| n.to_string())),
+        ("--front", baking.front.map(|degrees| degrees.to_string())),
+        ("--rate", baking.rate.map(|rate| rate.to_string())),
+        (
+            "--clips",
+            (!baking.clips.is_empty()).then(|| baking.clips.join(",")),
+        ),
+        ("--still", baking.still.then(|| "yes".to_owned())),
+        ("--gutter", Some(baking.gutter.to_string())),
+        ("--columns", Some(baking.columns.to_string())),
+        ("--light", (!baking.shadow).then(|| "none".to_owned())),
+    ];
+    for (flag, value) in numbers {
+        if let Some(value) = value {
+            command.arg(flag).arg(value);
+        }
+    }
+    cooked(command.args(extra))
+}
+
 /// Runs the cooker's `command`, echoing what cargo prints on stderr, and returns its line.
-fn cooked(mut command: std::process::Command) -> Result<Value, Failure> {
+fn cooked(command: &mut std::process::Command) -> Result<Value, Failure> {
     let failed = |message: String| Failure::new(codes::ART_COOK, message);
     let mut child = (command.stdout(Stdio::piped()).stderr(Stdio::piped()))
         .spawn()
@@ -1180,56 +1223,14 @@ fn cooked(mut command: std::process::Command) -> Result<Value, Failure> {
         .ok_or_else(|| failed(format!("the cooker printed no line of JSON: {out:?}")))
 }
 
-/// A worker for a build, found or started as first needed, and stopped after if started.
-#[derive(Default)]
-struct Worker {
-    record: Option<Record>,
-    started: bool,
-}
-
-impl Worker {
-    fn get(&mut self) -> Result<&Record, Failure> {
-        if self.record.is_none() {
-            let found = match worker::find(None) {
-                Ok(record) => Some(record),
-                Err(failure)
-                    if failure.code == gg_art::codes::ART_NO_WORKER.as_str()
-                        || failure.code == gg_art::codes::ART_BUSY.as_str() =>
-                {
-                    None
-                }
-                Err(failure) => return Err(failure),
-            };
-            self.started = found.is_none();
-            self.record = Some(match found {
-                Some(record) => record,
-                None => worker::start(Some("build"))?,
-            });
-        }
-        Ok(self.record.as_ref().expect("found or started"))
-    }
-
-    fn done(self) -> Result<(), Failure> {
-        match self.record {
-            Some(record) if self.started => worker::stop(&record),
-            _ => Ok(()),
-        }
-    }
-}
-
 /// Builds recipes `names` of `place`, or every one that isn't fresh, stopping at the first that
 /// fails. Returns what each did.
 ///
 /// # Errors
 ///
-/// - As [`build_one`] fails, and as the worker it started fails to stop.
-fn build_all(
-    place: &Place,
-    names: &[String],
-    force: bool,
-    timeout: Duration,
-) -> Result<Value, Failure> {
-    build_all_until(place, names, force, timeout, None)
+/// - As [`build_one`] fails.
+fn build_all(place: &Place, names: &[String], force: bool) -> Result<Value, Failure> {
+    build_all_until(place, names, force, None)
 }
 
 /// A watcher can detach from a long bake. Hold its completion lock during publication so a
@@ -1258,7 +1259,6 @@ fn build_all_until(
     place: &Place,
     names: &[String],
     force: bool,
-    timeout: Duration,
     shutdown: Option<Shutdown<'_>>,
 ) -> Result<Value, Failure> {
     let names = if names.is_empty() {
@@ -1269,55 +1269,33 @@ fn build_all_until(
         }
         names.to_vec()
     };
-    let mut worker = Worker::default();
     let mut cooker = None;
     let mut built = Vec::new();
-    let mut result = Ok(());
     for name in &names {
         if shutdown.is_some_and(Shutdown::requested) {
             break;
         }
-        match build_one(
-            place,
-            name,
-            force,
-            &mut worker,
-            &mut cooker,
-            timeout,
-            shutdown,
-        ) {
-            Ok(done) => built.push(done),
-            Err(failure) => {
-                result = Err(failure);
-                break;
-            }
-        }
+        built.push(build_one(place, name, force, &mut cooker, shutdown)?);
     }
-    let stopped = worker.done();
-    result?;
-    stopped?;
     Ok(Value::Array(built))
 }
 
 /// Builds recipe `name` of `place`, unless it's fresh, or its outputs were edited, and not
-/// `force`d. Runs its script on `worker`, waiting `timeout`, and bakes with `cooker`, found as
-/// first needed.
+/// `force`d. Bakes with `cooker`, found as first needed.
 ///
 /// # Errors
 ///
 /// - `art.edited`: its outputs changed since it built them and it isn't forced, or an output or
 ///   stamp changed while it built.
 /// - `art.stale`: inputs changed while it built.
-/// - `art.unwritten`: its script or steps didn't write a file they list.
-/// - `art.lint`: a model its script wrote has errors the lint finds.
-/// - As reading it, its script's run, the bake, the steps, the passes and its stamp's write fail.
+/// - `art.unwritten`: its steps didn't write a file they list.
+/// - `art.lint`: a glTF model it bakes has errors the lint finds.
+/// - As reading it, the bake, the steps, the passes and its stamp's write fail.
 fn build_one(
     place: &Place,
     name: &str,
     force: bool,
-    worker: &mut Worker,
     cooker: &mut Option<Cooker>,
-    timeout: Duration,
     shutdown: Option<Shutdown<'_>>,
 ) -> Result<Value, Failure> {
     let start = Instant::now();
@@ -1343,68 +1321,17 @@ fn build_one(
         watch.digest.set(Some(digest(&inputs)));
     }
     let mut draft = staging::Draft::new(place, name, &recipe)?;
-    let mut warnings = Vec::new();
-    if let Some(blender) = &recipe.blender {
-        let writes: Vec<PathBuf> = blender
-            .writes
-            .iter()
-            .map(|path| draft.assets.join(path))
-            .collect();
-        let mut args = blender.args.clone();
-        args["writes"] = json!(writes);
-        args["assets"] = json!(draft.assets);
-        args["source_assets"] = json!(place.assets);
-        if let Some(stage) = &recipe.bake {
-            // The game's colors and scale, so scripts take them instead of their own.
-            args["look"] = json!(Look::find(&place.assets, &stage.look)?);
-        }
-        let script = Script::File(place.folder().join(&blender.script));
-        worker::run(worker.get()?, &script, &args, Some(timeout)).map_err(|failure| {
-            Failure::new(
-                failure.code,
-                format!("{name}'s script: {}", failure.message),
-            )
-        })?;
-        for path in &writes {
-            let shown = draft.record(path, "script")?;
-            let model = (path.extension().and_then(|extension| extension.to_str()))
-                .is_some_and(|extension| matches!(extension, "glb" | "gltf"));
-            if model {
-                let linted = lint::lint(path)?;
-                let findings: Vec<String> = (linted.findings.iter())
-                    .map(|finding| format!("{}: {}", finding.code, finding.message))
-                    .collect();
-                if linted.failed() {
-                    let message = format!("{shown} has errors: {}", findings.join("; "));
-                    return Err(Failure::new(codes::ART_LINT, message));
-                }
-                // A tile's or strip's pieces go on past their square, for their neighbors' light.
-                let cut = (recipe.bake.as_ref()).is_some_and(|bake| bake.frame != Frame::Pivot);
-                let below = gg_art::codes::LINT_BELOW.as_str();
-                let kept =
-                    (linted.findings.into_iter()).filter(|finding| !(cut && finding.code == below));
-                warnings.extend(kept.map(|finding| {
-                    json!({"model": shown, "code": finding.code, "message": finding.message})
-                }));
-            }
-        }
-    }
+    let warnings = match &recipe.bake {
+        Some(stage) => linted(place, stage)?,
+        None => Vec::new(),
+    };
+    let mut findings: Vec<Value> = Vec::new();
     if let Some(stage) = &recipe.bake {
         let baking = Baking {
             models: stage
                 .models
                 .iter()
-                .map(|model| {
-                    if recipe
-                        .blender
-                        .as_ref()
-                        .is_some_and(|blender| blender.writes.contains(model))
-                    {
-                        draft.assets.join(model)
-                    } else {
-                        place.asset(model)
-                    }
-                })
+                .map(|model| place.model(model))
                 .collect(),
             sheet: draft.assets.join(&stage.sheet),
             look: stage.look.clone(),
@@ -1419,6 +1346,8 @@ fn build_one(
             directions: stage.directions,
             front: stage.front,
             rate: stage.rate,
+            clips: stage.clips.clone(),
+            still: stage.still,
             gutter: stage.gutter,
             columns: stage.columns,
             shadow: stage.shadow,
@@ -1442,8 +1371,16 @@ fn build_one(
         for sheet in sheets {
             draft.record(Path::new(sheet.as_str().unwrap_or_default()), "bake")?;
         }
+        // A tile's or strip's pieces go on past their square, for their neighbors' light.
+        let cut = stage.frame != Frame::Pivot;
+        for modeled in line["modeled"].as_array().into_iter().flatten() {
+            let told = modeled["findings"].as_array().into_iter().flatten();
+            findings.extend(
+                told.filter(|told| !(cut && told["code"] == "model.below"))
+                    .cloned(),
+            );
+        }
     }
-    let mut findings = Vec::new();
     if !recipe.draw.is_empty() {
         draft.seed_ids()?;
     }
@@ -1460,7 +1397,8 @@ fn build_one(
         for path in drawn.write(&draft.assets.join(&stage.sheet))? {
             draft.record(&path, "drawing")?;
         }
-        findings.extend(drawn.findings);
+        let told = drawn.findings.iter().map(|finding| json!(finding));
+        findings.extend(told);
     }
     if let Some(stage) = &recipe.craft {
         let app = App::named(&stage.app)?;
@@ -1543,6 +1481,39 @@ fn build_one(
         built["palette"] = json!(palette);
     }
     Ok(built)
+}
+
+/// What the lint warns of in the glTF models that `stage` bakes, made by someone else.
+///
+/// # Errors
+///
+/// - `art.lint`: one has errors.
+/// - As a model's read fails.
+fn linted(place: &Place, stage: &recipe::Bake) -> Result<Vec<Value>, Failure> {
+    let mut warnings = Vec::new();
+    for path in stage.models.iter().map(|model| place.model(model)) {
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        if !matches!(extension, Some("glb" | "gltf")) {
+            continue;
+        }
+        let shown = place.shown(&path);
+        let linted = lint::lint(&path)?;
+        if linted.failed() {
+            let told: Vec<String> = (linted.findings.iter())
+                .map(|finding| format!("{}: {}", finding.code, finding.message))
+                .collect();
+            let message = format!("{shown} has errors: {}", told.join("; "));
+            return Err(Failure::new(codes::ART_LINT, message));
+        }
+        // A tile's or strip's pieces go on past their square, for their neighbors' light.
+        let cut = stage.frame != Frame::Pivot;
+        let below = gg_art::codes::LINT_BELOW.as_str();
+        let kept = (linted.findings.into_iter()).filter(|finding| !(cut && finding.code == below));
+        warnings.extend(kept.map(
+            |finding| json!({"model": shown, "code": finding.code, "message": finding.message}),
+        ));
+    }
+    Ok(warnings)
 }
 
 /// How long dropping [`ArtWatch`] waits for the watcher thread before detaching it.
@@ -1629,7 +1600,6 @@ pub fn watch(
                     &recipes.place,
                     std::slice::from_ref(&name),
                     false,
-                    Duration::from_secs(RUN_TIMEOUT_S),
                     Some(Shutdown {
                         stop: &stopping,
                         done: lock,
@@ -1817,56 +1787,44 @@ mod tests {
         Ok(art)
     }
 
+    /// Every option that takes a value takes it as the next argument.
     #[test]
-    fn runs_take_a_file_or_code() {
-        let Art::Run { script, args, .. } =
-            parsed(&["run", "make.py", "--args", r#"{"seed":3}"#]).expect("parsed")
-        else {
-            panic!("a run");
-        };
-        assert!(matches!(script, Script::File(path) if path == Path::new("make.py")));
-        assert_eq!(args, json!({"seed": 3}));
+    fn options_take_their_values() {
+        for (action, flag, _, given) in OPTIONS {
+            let switch = matches!(given, Given::Switch(_));
+            assert_eq!(
+                crate::cli::VALUED.contains(&flag),
+                !switch,
+                "{action} {flag}"
+            );
+        }
+        let model = parsed(&["model", "a.model", "--clips", "slash, die"]);
+        assert!(
+            matches!(model, Ok(Art::Model { clips, .. }) if clips == ["slash", "die"]),
+            "its clips are apart"
+        );
+        let bake = [
+            "bake", "a.glb", "--sheet", "a", "--look", "side", "--fine", "2", "--still",
+        ];
         assert!(matches!(
-            parsed(&["run", "--code", "result = 1"]),
-            Ok(Art::Run {
-                script: Script::Code(_),
+            parsed(&bake),
+            Ok(Art::Bake(Baking {
+                fine: 2,
+                still: true,
                 ..
-            })
+            }))
         ));
-        for wrong in [
-            &["run"][..],
-            &["run", "a.py", "--code", "x"],
-            &["run", "a.py", "--args", "[1]"],
-        ] {
+    }
+
+    #[test]
+    fn unknown_actions_are_refused() {
+        for wrong in [&["nope"][..], &[], &["run", "make.py"], &["look", "a", "b"]] {
             assert_eq!(
                 parsed(wrong).expect_err("refused").code,
                 codes::GG_ARGS.as_str(),
                 "{wrong:?}"
             );
         }
-    }
-
-    #[test]
-    fn ups_and_downs_take_numbers() {
-        assert!(matches!(
-            parsed(&["up", "2", "--tag", "trees"]),
-            Ok(Art::Up { count: 2, .. })
-        ));
-        assert!(
-            matches!(parsed(&["down", "5000", "5001"]), Ok(Art::Down(ports)) if ports == [5000, 5001])
-        );
-        assert_eq!(
-            parsed(&["up", "0"]).expect_err("refused").code,
-            codes::GG_ARGS.as_str()
-        );
-        assert_eq!(
-            parsed(&["nope"]).expect_err("refused").code,
-            codes::GG_ARGS.as_str()
-        );
-        assert_eq!(
-            parsed(&[]).expect_err("refused").code,
-            codes::GG_ARGS.as_str()
-        );
     }
 
     /// The command's options become the tool's arguments; an option of another action is refused.
@@ -1898,6 +1856,8 @@ mod tests {
             directions: Some(4),
             front: Some(-50.0),
             rate: None,
+            clips: Vec::new(),
+            still: false,
             gutter: 0,
             columns: 0,
             shadow: false,
@@ -1912,14 +1872,13 @@ mod tests {
         assert_eq!((passes.alpha, passes.exact), (Some(200), false));
         assert_eq!(sheet, Some(PathBuf::from("s")));
         for wrong in [
-            &["up", "--keep"][..],
-            &["ls", "--tag", "x"],
-            &["look", "--images", "x"],
+            &["look", "--images", "x"][..],
+            &["view", "a.png", "--timeout", "5"],
             &[
                 "bake", "a.glb", "--sheet", "s", "--look", "iso", "--tile", "wide",
             ],
             &["pixel", "--sheet", "s", "--alpha", "300"],
-            &["run", "--code", "x", "--timeout", "0"],
+            &["craft", "anicraft", "tools", "--timeout", "0"],
         ] {
             let code = parsed(wrong).expect_err("refused").code;
             assert_eq!(code, codes::GG_ARGS.as_str(), "{wrong:?}");
@@ -1945,22 +1904,19 @@ mod tests {
     #[test]
     fn the_tool_takes_the_commands_arguments() {
         let arguments = |value: Value| value.as_object().expect("an object").clone();
-        let run = from_arguments(
-            arguments(json!({"action": "run", "code": "result = 2", "timeout_s": 5})),
-            None,
-            Duration::from_secs(50),
+        let craft = json!({"action": "craft", "app": "anicraft", "list": "tools", "timeout_s": 5});
+        let craft = from_arguments(arguments(craft), None);
+        assert!(
+            matches!(craft, Ok(Art::Craft { timeout, .. }) if timeout == Duration::from_secs(5))
         );
-        assert!(matches!(run, Ok(Art::Run { timeout, .. }) if timeout == Duration::from_secs(5)));
-        let down = from_arguments(
-            arguments(json!({"action": "down", "ports": [7]})),
+        let lint = from_arguments(
+            arguments(json!({"action": "lint", "models": ["a.glb"]})),
             None,
-            Duration::ZERO,
         );
-        assert!(matches!(down, Ok(Art::Down(ports)) if ports == [7]));
+        assert!(matches!(lint, Ok(Art::Lint(models)) if models == [Path::new("a.glb")]));
         let stray = from_arguments(
-            arguments(json!({"action": "ls", "code": "x"})),
+            arguments(json!({"action": "lint", "models": ["a.glb"], "force": true})),
             None,
-            Duration::ZERO,
         );
         assert_eq!(stray.expect_err("refused").code, codes::GG_ARGS.as_str());
     }
@@ -2011,7 +1967,6 @@ mod tests {
         let listed = from_arguments(
             arguments(json!({"action": "craft", "app": "vectorcraft", "list": "tools"})),
             None,
-            Duration::ZERO,
         );
         assert!(matches!(
             listed,
@@ -2024,7 +1979,6 @@ mod tests {
         let stepped = from_arguments(
             arguments(json!({"action": "craft", "app": "vectorcraft", "steps": steps})),
             None,
-            Duration::ZERO,
         );
         assert!(
             matches!(stepped, Ok(Art::Craft { crafting: Crafting::Steps(steps), .. }) if steps.len() == 1)
@@ -2032,7 +1986,6 @@ mod tests {
         let passes = from_arguments(
             arguments(json!({"action": "pixel", "sheet": "s/rock", "alpha": null, "normals": 6})),
             None,
-            Duration::ZERO,
         );
         assert!(matches!(
             passes,
@@ -2079,7 +2032,7 @@ mod tests {
         )"##;
         std::fs::write(dir.join("art/disc.art"), recipe).expect("a recipe");
         let place = Place::of(&dir).expect("a place");
-        let built = build_all(&place, &[], false, Duration::from_secs(60))
+        let built = build_all(&place, &[], false)
             .unwrap_or_else(|failure| panic!("{}: {}", failure.code, failure.message));
         assert_eq!(built[0]["state"], "built", "{built}");
         assert_eq!(
@@ -2111,10 +2064,10 @@ mod tests {
         let meta = gg_api::asset::Meta::read(&dir.join("icons/disc.png.meta")).expect("an ID file");
         assert!(meta.exact);
         assert_eq!(recipe::status(&place, "disc"), Ok(recipe::State::Fresh));
-        let again = build_all(&place, &[], false, Duration::from_secs(60)).expect("built");
+        let again = build_all(&place, &[], false).expect("built");
         assert_eq!(again[0]["state"], "fresh");
         // Rebuilding in an empty directory still has to preserve the picture's ID.
-        build_all(&place, &[], true, Duration::from_secs(60)).expect("rebuilt");
+        build_all(&place, &[], true).expect("rebuilt");
         let id = dir.join("icons/disc.png.meta");
         assert_eq!(gg_api::asset::Meta::read(&id).expect("same ID"), meta);
 
@@ -2127,8 +2080,7 @@ mod tests {
         let kept = contents();
         let broken = json!([steps[0], {"tool": "missing_tool", "args": {}}]);
         std::fs::write(dir.join("art/disc.json"), broken.to_string()).expect("break after startup");
-        let failure =
-            build_all(&place, &[], false, Duration::from_secs(60)).expect_err("steps failed");
+        let failure = build_all(&place, &[], false).expect_err("steps failed");
         assert_eq!(failure.code, gg_art::codes::CRAFT_ERROR.as_str());
         assert_eq!(contents(), kept, "no earlier output or stamp was touched");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2173,8 +2125,7 @@ mod tests {
         )"#;
         std::fs::write(dir.join("art/disc.art"), recipe).expect("a recipe");
         let place = Place::of(&dir).expect("a place");
-        let failure = build_all(&place, &[], true, Duration::from_secs(5))
-            .expect_err("the steps file is missing");
+        let failure = build_all(&place, &[], true).expect_err("the steps file is missing");
         assert_eq!(failure.code, gg_art::codes::RECIPE_MISSING.as_str());
         assert!(failure.message.contains("missing.json"), "{failure:?}");
         assert_eq!(std::fs::read(&out).ok().as_deref(), Some(&b"kept-art"[..]));
@@ -2210,8 +2161,7 @@ mod tests {
             .expect_err(bad);
             assert_eq!(err.code, gg_art::codes::RECIPE_BAD.as_str(), "{bad:?}");
 
-            let err =
-                build_all(&place, &[bad.to_owned()], false, Duration::from_secs(5)).expect_err(bad);
+            let err = build_all(&place, &[bad.to_owned()], false).expect_err(bad);
             assert_eq!(err.code, gg_art::codes::RECIPE_BAD.as_str(), "{bad:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -2229,11 +2179,12 @@ mod tests {
         Place::of(&dir).expect("project")
     }
 
-    const MODEL: &str = r#"(blender: Some((script: "rock.py", writes: ["models/rock.glb"])))"#;
+    const MODEL: &str =
+        r#"(craft: Some((app: "anicraft", steps: "rock.json", writes: ["models/rock.glb"])))"#;
     const SHEET: &str =
         r#"(bake: Some((models: ["models/rock.glb"], sheet: "rock", look: "iso")))"#;
 
-    /// A drawing builds into its sheet without Blender. Its look is an input, and a rebuild keeps the
+    /// A drawing builds into its sheet. Its look is an input, and a rebuild keeps the
     /// picture's ID.
     #[test]
     fn a_drawing_builds_and_its_look_makes_it_stale() {
@@ -2256,22 +2207,7 @@ mod tests {
         std::fs::write(place.folder().join("coin.px"), coin).unwrap();
         let recipe = r#"(draw: [(file: "coin.px", sheet: "textures/coin")])"#;
         std::fs::write(place.recipe("coin").unwrap(), recipe).unwrap();
-        let mut worker = Worker {
-            record: None,
-            started: false,
-        };
-        let mut build = || {
-            let built = build_one(
-                &place,
-                "coin",
-                false,
-                &mut worker,
-                &mut None,
-                Duration::from_secs(1),
-                None,
-            );
-            built.expect("built")
-        };
+        let build = || build_one(&place, "coin", false, &mut None, None).expect("built");
         let id = || std::fs::read_to_string(place.asset("textures/coin.png.meta")).unwrap();
         let leaf = || {
             let picture = pixel::Picture::read(&place.asset("textures/coin.png")).expect("reads");
@@ -2307,11 +2243,11 @@ mod tests {
         let status = parsed(&["status", "--project", dir]).expect("status");
         std::fs::create_dir_all(place.folder()).expect("art");
         std::fs::write(place.folder().join("model.art"), MODEL).expect("model recipe");
-        std::fs::write(place.folder().join("rock.py"), "pass").expect("script");
+        std::fs::write(place.folder().join("rock.json"), "pass").expect("steps");
         let model = place.asset("models/rock.glb");
         std::fs::write(&model, "baked").expect("output");
         let stamp = Stamp {
-            inputs: Stamp::hashes(&place, &["art/model.art".into(), "art/rock.py".into()])
+            inputs: Stamp::hashes(&place, &["art/model.art".into(), "art/rock.json".into()])
                 .expect("inputs"),
             outputs: Stamp::hashes(&place, &["assets/models/rock.glb".into()]).expect("output"),
         };
@@ -2328,97 +2264,68 @@ mod tests {
                 .expect("arguments")
                 .clone(),
             Some(&place.project.join(Project::FILE)),
-            Duration::ZERO,
         )
         .expect("tool");
         assert!(art(&tool).is_ok(), "only the model was requested");
-        std::fs::write(place.folder().join("rock.py"), "# changed").expect("edit");
+        std::fs::write(place.folder().join("rock.json"), "# changed").expect("edit");
         let failure = art(&check).expect_err("two recipes to build");
         assert_eq!(failure.code, codes::ART_STALE.as_str());
         assert!(failure.message.contains("model (stale)"));
         assert!(failure.message.contains("sheet (unbuilt)"));
         assert_eq!(
             art(&status).expect("states")[0]["changed"],
-            json!(["art/rock.py"])
+            json!(["art/rock.json"])
         );
         std::fs::write(&model, "painted").expect("hand edit");
         let failure = art(&tool).expect_err("edited output");
         assert_eq!(failure.code, codes::ART_STALE.as_str());
         assert!(failure.message.contains("model (edited)"));
-        let failure = build_all(&place, &[], false, Duration::ZERO).expect_err("refused");
+        let failure = build_all(&place, &[], false).expect_err("refused");
         assert_eq!(failure.code, codes::ART_EDITED.as_str());
         assert_eq!(std::fs::read_to_string(&model).expect("kept"), "painted");
         let _ = std::fs::remove_dir_all(&place.project);
     }
 
+    /// A watcher detached during a long build leaves the last one's outputs and stamp in place.
     #[test]
-    #[cfg_attr(gg_skip_blender_tests, ignore = "GG_SKIP_BLENDER_TESTS is set")]
-    fn a_script_that_skips_an_output_cannot_stamp_the_previous_one() {
-        let test = "a_script_that_skips_an_output_cannot_stamp_the_previous_one";
-        if !gg_art::test_runs(
-            test,
-            "GG_SKIP_BLENDER_TESTS",
-            gg_art::blender::Blender::find,
-        ) {
-            return;
-        }
-        let place = project("missing-write");
+    fn a_build_cancelled_before_it_publishes_leaves_the_last_one() {
+        let place = project("cancel");
         std::fs::create_dir_all(place.folder()).unwrap();
-        let recipe = MODEL.replace("rock.glb", "rock.txt");
-        std::fs::write(place.recipe("model").unwrap(), recipe).unwrap();
-        let script = place.folder().join("rock.py");
-        let first = r#"from pathlib import Path
-out = Path(args["assets"]) / "models" / "rock.txt"
-assert out == Path(args["writes"][0])
-out.write_text("original")
-"#;
-        std::fs::write(&script, first).unwrap();
-        let mut worker = Worker {
-            record: Some(worker::start(Some(test)).expect("started")),
-            started: true,
+        let coin = |color: &str| {
+            let text = format!(
+                r##"(look: "side", size: (2, 2), palette: {{'l': "{color}"}},
+                    parts: {{"dot": "l l"}}, frames: {{"dot": [(part: "dot", at: (0, 0))]}})"##
+            );
+            std::fs::write(place.folder().join("coin.px"), text).unwrap();
         };
-        let stop = AtomicBool::new(false);
-        let done = Mutex::new(false);
-        let mut build = || {
-            build_one(
-                &place,
-                "model",
-                false,
-                &mut worker,
-                &mut None,
-                Duration::from_secs(60),
-                Some(Shutdown {
-                    stop: &stop,
-                    done: &done,
-                    digest: &Cell::new(None),
-                }),
-            )
+        let recipe = r#"(draw: [(file: "coin.px", sheet: "textures/coin")])"#;
+        std::fs::write(place.recipe("coin").unwrap(), recipe).unwrap();
+        let (stop, done) = (AtomicBool::new(false), Mutex::new(false));
+        let build = || {
+            let digest = Cell::new(None);
+            let shutdown = Shutdown {
+                stop: &stop,
+                done: &done,
+                digest: &digest,
+            };
+            build_one(&place, "coin", false, &mut None, Some(shutdown)).expect("built")
         };
-        let original = build();
-        let stamp = Stamp::read(&place, "model").unwrap();
-        std::fs::write(&script, "pass").unwrap();
-        let missing = build();
-        // A watcher detached during a long script must leave the last build in place too.
-        std::fs::write(&script, first.replace("original", "late")).unwrap();
+        coin("#4c9a6a");
+        assert_eq!(build()["state"], "built");
+        let kept = || {
+            let picture = std::fs::read(place.asset("textures/coin.png")).unwrap();
+            (picture, Stamp::read(&place, "coin").unwrap())
+        };
+        let first = kept();
+        coin("#a5d66f");
         stop.store(true, Ordering::Release);
-        let cancelled = build();
-        worker.done().expect("stopped");
-        assert_eq!(
-            original.unwrap()["outputs"],
-            json!(["assets/models/rock.txt"])
-        );
-        assert_eq!(cancelled.unwrap()["state"], "cancelled");
-        assert_eq!(missing.unwrap_err().code, codes::ART_UNWRITTEN.as_str());
-        assert_eq!(
-            std::fs::read_to_string(place.asset("models/rock.txt")).unwrap(),
-            "original"
-        );
-        assert_eq!(Stamp::read(&place, "model").unwrap(), stamp);
+        assert_eq!(build()["state"], "cancelled");
+        assert_eq!(kept(), first);
         assert!(matches!(
-            recipe::status(&place, "model"),
+            recipe::status(&place, "coin"),
             Ok(recipe::State::Stale { .. })
         ));
-        let _ = std::fs::remove_dir_all(&place.project);
+        std::fs::remove_dir_all(&place.project).unwrap();
     }
 
     /// No app is needed to exercise the publication checks on every CI host.
@@ -2428,7 +2335,7 @@ out.write_text("original")
         let place = project("publish");
         fs::create_dir_all(place.folder()).unwrap();
         fs::write(place.recipe("model").unwrap(), MODEL).unwrap();
-        let script = place.folder().join("rock.py");
+        let script = place.folder().join("rock.json");
         fs::write(&script, "first").unwrap();
         let (recipe, inputs) = place.build_inputs("model").unwrap();
         let model = place.asset("models/rock.glb");
@@ -2436,9 +2343,16 @@ out.write_text("original")
             let mut draft = staging::Draft::new(&place, "model", &recipe).unwrap();
             let out = draft.assets.join("models/rock.glb");
             fs::write(&out, text).unwrap();
-            draft.record(&out, "script").unwrap();
+            draft.record(&out, "steps").unwrap();
             draft
         };
+        // One that wrote nothing can't stamp the file an earlier build left.
+        let mut skipped = staging::Draft::new(&place, "model", &recipe).unwrap();
+        let out = skipped.assets.join("models/rock.glb");
+        assert_eq!(
+            skipped.record(&out, "steps").unwrap_err().code,
+            codes::ART_UNWRITTEN.as_str()
+        );
         let first = make("first");
         let slower = make("second");
         first.publish(inputs.clone(), false).unwrap();
@@ -2466,7 +2380,7 @@ out.write_text("original")
         }
         fs::write(&stamp, "{").unwrap();
         for force in [false, true] {
-            let err = build_all(&place, &[], force, Duration::ZERO).unwrap_err();
+            let err = build_all(&place, &[], force).unwrap_err();
             assert_eq!(err.code, gg_art::codes::RECIPE_READ.as_str());
         }
         fs::remove_file(&stamp).unwrap();
@@ -2488,9 +2402,9 @@ out.write_text("original")
         std::fs::create_dir_all(place.folder()).expect("first art in the project");
         std::fs::write(place.folder().join("model.art"), MODEL).expect("model recipe");
         std::fs::write(place.folder().join("sheet.art"), SHEET).expect("sheet recipe");
-        let script = place.folder().join("rock.py");
+        let script = place.folder().join("rock.json");
         let model = place.asset("models/rock.glb");
-        std::fs::write(&script, "pass").expect("script");
+        std::fs::write(&script, "pass").expect("steps");
         assert_eq!(recipes.ready(at(0)), None);
         assert_eq!(recipes.ready(at(300)).as_deref(), Some("model"));
         assert_eq!(recipes.ready(at(300)).as_deref(), Some("sheet"));
@@ -2499,7 +2413,7 @@ out.write_text("original")
         std::fs::write(&script, "# change").expect("first save");
         assert_eq!(recipes.ready(at(700)), None);
         assert_eq!(recipes.ready(at(1000)).as_deref(), Some("model"));
-        // The script changes again while Blender is busy. Its output feeds the sheet.
+        // The steps change again while their app is busy. Its output feeds the sheet.
         std::fs::write(&script, "# changed again").expect("second save");
         std::fs::write(&model, "a new model").expect("output");
         let removed = place.folder().join("temporary.art");
@@ -2586,7 +2500,6 @@ out.write_text("original")
             &place,
             &["missing".to_owned()],
             false,
-            Duration::from_secs(5),
             Some(Shutdown {
                 stop: &stop,
                 done: &Mutex::new(false),
@@ -2618,7 +2531,6 @@ out.write_text("original")
                 "shadow": false,
             })),
             None,
-            Duration::from_secs(10),
         );
         assert!(matches!(
             valid,
@@ -2639,7 +2551,6 @@ out.write_text("original")
                 "exact": false,
             })),
             None,
-            Duration::from_secs(10),
         );
         assert!(matches!(
             valid_pixel,
@@ -2657,10 +2568,6 @@ out.write_text("original")
 
         for wrong in [
             // Wrong-typed fields across actions.
-            json!({"action": "up", "tag": 123}),
-            json!({"action": "run", "code": "x", "file": 123}),
-            json!({"action": "run", "file": "a.py", "code": 123}),
-            json!({"action": "run", "code": "x", "keep": "true"}),
             json!({"action": "look", "name": 42}),
             json!({"action": "bake", "models": ["a.glb"], "sheet": "s", "look": "iso", "shadow": "false"}),
             json!({"action": "build", "force": "yes"}),
@@ -2680,20 +2587,16 @@ out.write_text("original")
             json!({"action": "pixel", "sheet": "s", "normals": 0}),
             json!({"action": "pixel", "sheet": "s", "normals": 257}),
             // Unknown keys and stray keys from other actions (including `null` values).
-            json!({"action": "ls", "unknown": 1}),
-            json!({"action": "ls", "unknown": null}),
-            json!({"action": "up", "bogus": true}),
+            json!({"action": "look", "unknown": 1}),
+            json!({"action": "look", "unknown": null}),
+            json!({"action": "lint", "models": ["a.glb"], "bogus": true}),
             json!({"action": "status", "bogus": 1}),
             json!({"action": "build", "bogus": 1}),
             json!({"action": "craft", "app": "anicraft", "list": "tools", "filter": "draw"}),
             json!({"action": "pixel", "sheet": "s", "bogus": "x"}),
         ] {
-            let err = from_arguments(
-                arguments(wrong.clone()),
-                Some(manifest),
-                Duration::from_secs(10),
-            )
-            .expect_err(&format!("must reject {wrong}"));
+            let err = from_arguments(arguments(wrong.clone()), Some(manifest))
+                .expect_err(&format!("must reject {wrong}"));
             assert_eq!(
                 err.code,
                 codes::GG_ARGS.as_str(),
@@ -2708,7 +2611,7 @@ out.write_text("original")
             json!({"action": "build", "bogus": 1}),
             json!({"action": "look", "bogus": 1}),
         ] {
-            let err = from_arguments(arguments(outside.clone()), None, Duration::from_secs(10))
+            let err = from_arguments(arguments(outside.clone()), None)
                 .expect_err(&format!("must reject {outside}"));
             assert_eq!(
                 err.code,

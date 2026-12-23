@@ -14,11 +14,12 @@ pub use gg_renderer::{
     Map, Mipmaps, ModelMesh, Texels, add_levels, add_map_mipmaps, mip_sizes, widen_by_normals,
 };
 
-pub use crate::bake::{Bake, Baked, Frame, Ink, Motion, Studio, bake, png};
+pub use crate::bake::{Bake, Baked, Frame, Ink, Motion, Palette, Studio, bake, bake_with, png};
 use crate::game_ui;
 pub use crate::gltf::{Imported, Primitive};
 pub use crate::image::{Compressed, Format, Image, decode_ktx2};
 pub use crate::jobs::in_order;
+pub use crate::modeler::{Modeled, Noticed};
 use crate::package::Files;
 pub use crate::package::{Kind, Writer};
 pub use crate::sheet::{
@@ -34,6 +35,17 @@ pub use crate::sheet::{
 /// Fails as `add_font` does.
 pub fn read_font(name: &str, path: &Path) -> Result<Vec<u8>> {
     crate::font::cook(name, path)
+}
+
+/// What the set that the `.model` file at `path` makes is, `ground`, `cliff`, `ledge`, `sides` or
+/// `several`, or `None` for one model. It runs the file and meshes nothing.
+///
+/// Fails with `asset.bad_model`, the file's line in its message.
+pub fn set_of(path: &Path, palette: &Palette) -> Result<Option<&'static str>> {
+    let given = crate::modeler::Given {
+        palette: palette.clone(),
+    };
+    crate::modeler::set_of(path, given)
 }
 
 /// What a UI file or a theme names, which a run loads.

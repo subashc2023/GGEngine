@@ -275,6 +275,10 @@ pub struct Clip {
     pub rate: f32,
     #[serde(default = "yes")]
     pub loops: bool,
+    /// Metres a second a walk or run goes forward at, for a game to keep its feet from sliding.
+    /// 0 for any other.
+    #[serde(default)]
+    pub speed: f32,
 }
 
 fn eight() -> f32 {
@@ -843,7 +847,14 @@ impl Drawing {
             if cells.len() > MOST_CELLS {
                 return Err(bad(format!("its clips have over {MOST_CELLS} frames")));
             }
+            if !(played.speed.is_finite() && played.speed >= 0.0) {
+                return Err(bad(format!(
+                    "clip {clip:?}'s speed is {}, not 0 or more",
+                    played.speed
+                )));
+            }
             clips.push(SheetClip {
+                speed: played.speed,
                 model: name.to_owned(),
                 name: clip.clone(),
                 first,
@@ -891,6 +902,7 @@ impl Drawing {
             gutter: GUTTER,
             columns: columns as u32,
             directions: 1,
+            front: Sheet::AS_MADE,
             tile: self.tile,
             pixels_per_metre: scale,
             y_scale: 1.0,
@@ -1321,7 +1333,7 @@ mod tests {
             "low": [(part: "body", at: (1, 3)), (part: "eye", at: (3, 3))],
             "high": [(part: "body", at: (1, 1), flip: Across, swap: {'l': 'd'})],
         },
-        clips: {"hop": (rate: 6, loops: false, frames: ["low", "low", "high"])},
+        clips: {"hop": (rate: 6, loops: false, speed: 1.5, frames: ["low", "low", "high"])},
     )"##;
 
     fn draw(text: &str) -> Result<Drawn, Failure> {
@@ -1384,8 +1396,8 @@ mod tests {
         assert!(sheet.crisp);
         let clip = sheet.clip(None, "hop").expect("hop");
         assert_eq!(
-            (clip.first, clip.frames, clip.rate, clip.loops),
-            (0, 3, 6.0, false)
+            (clip.first, clip.frames, clip.rate, clip.loops, clip.speed),
+            (0, 3, 6.0, false, 1.5)
         );
         for (cell, frame) in [(0, 0), (1, 0), (2, 1)] {
             let [left, top] = sheet.cell_at(cell);
@@ -1408,7 +1420,7 @@ mod tests {
     #[test]
     fn frames_without_clips_go_by_their_names() {
         let still = BLOB.replace(
-            r#"clips: {"hop": (rate: 6, loops: false, frames: ["low", "low", "high"])},"#,
+            r#"clips: {"hop": (rate: 6, loops: false, speed: 1.5, frames: ["low", "low", "high"])},"#,
             "tile: 0.75,",
         );
         let sheet = draw(&still).expect("draws").sheet;
@@ -1562,6 +1574,7 @@ mod tests {
             gutter: 0,
             columns: 1,
             directions: 1,
+            front: Sheet::AS_MADE,
             tile: None,
             pixels_per_metre: 32.0,
             y_scale: 1.0,

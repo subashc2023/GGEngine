@@ -7,7 +7,7 @@ description: "Making a GGEngine game's pixel art as text: characters, foes, item
 
 You draw pixel art by writing it: a `.px` file holds a palette, small pictures in rows of letters,
 and frames that place them. `gg art draw` draws it, enlarges it with rulers, and says which of pixel
-art's rules it breaks, by part, row and column. It takes under a second and needs no Blender.
+art's rules it breaks, by part, row and column. It takes under a second.
 
 ## The loop
 
@@ -23,7 +23,9 @@ gg art build hero                             # once it's good: the recipe write
 
 `art/hero.art` is `(draw: [(file: "hero.px", sheet: "textures/hero")])`. Under `gg run`, saving the
 `.px` redraws it in the running game. The game shows a clip or frame by name:
-`world.baked(texture, "run")`.
+`world.baked(texture, "run")`. A `Gait` on what moves plays `idle`, `walk`, `run`, `jump` and `fall` by
+itself. Draw a character facing right, and it's mirrored to go left. Give a walk its `speed`, the metres
+a second its feet go at, as `"walk": (rate: 10, speed: 1.5, frames: [...])`, or they slide.
 
 ## The file
 
@@ -142,13 +144,13 @@ made for you, for a `TileMap` whose kind has `joins: Dual`:
 
 ## Poses from a 3D model
 
-For a character with many frames or directions, model and rig it plainly with the gg-art skill,
+For a character with many frames or directions, dress a body plainly by the gg-model skill,
 without a face. Bake it in the recipe with `fine: 8`, and lay its frames under hand-drawn parts:
 
 ```ron
 (
-    blender: Some((script: "fox.py", writes: ["art/.fox/fox.glb"])),
-    bake: Some((models: ["art/.fox/fox.glb"], sheet: "art/.fox/base", look: "NAME", fine: 8, rate: Some(8.0))),
+    bake: Some((models: ["fox.model"], clips: ["idle", "run"], sheet: "art/.fox/base", look: "NAME", fine: 8,
+        rate: Some(8.0))),
     draw: [(file: "fox.px", sheet: "textures/fox")],
 )
 ```

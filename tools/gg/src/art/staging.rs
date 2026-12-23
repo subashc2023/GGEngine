@@ -118,11 +118,7 @@ impl<'a> Draft<'a> {
         }
         // Keep declared read paths working under {assets} when the recipe folder is itself
         // under the asset root. Other source assets are available through {source_assets}.
-        let uses = recipe
-            .blender
-            .iter()
-            .flat_map(|stage| &stage.uses)
-            .chain(recipe.craft.iter().flat_map(|stage| &stage.uses));
+        let uses = recipe.craft.iter().flat_map(|stage| &stage.uses);
         for file in uses {
             let source = place.folder().join(file);
             if let Ok(path) = source.strip_prefix(&place.assets)

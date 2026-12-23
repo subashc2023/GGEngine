@@ -20,13 +20,13 @@ rough, and [cornell_box_thin_glass.txt](tests/references/cornell_box_thin_glass.
 of glass, smooth and frosted. `paths_traced_under_the_sky_match_cycles` holds them alike under an
 image sky: [open_sky.txt](tests/references/open_sky.txt), open ground under a sky made in code, its
 sun in its image.
-After changing a scene file, render each of its references again in a headless Blender, by
-absolute paths:
+After changing a scene file, render each of its references again in Blender 5.3 or later, from the
+repository's root. On macOS, `blender` is `/Applications/Blender.app/Contents/MacOS/Blender`.
 
 ```sh
-gg art run tools/blender/cycles_reference.py --args \
-  '{"scene": "<repo>/crates/gg-renderer/tests/references/cornell_box.txt",
-    "out": "<repo>/crates/gg-renderer/tests/references/cornell_box_8", "bounces": 8}'
+blender --background --factory-startup --python-exit-code 1 --python tools/blender/cycles_reference.py -- \
+  '{"scene": "crates/gg-renderer/tests/references/cornell_box.txt",
+    "out": "crates/gg-renderer/tests/references/cornell_box_8", "bounces": 8}'
 ```
 
 - It takes 20 to 60 s a reference on an M5 Max's GPU.
@@ -48,9 +48,9 @@ normal-mapped. Each reference is Cycles' direct light, with no object casting sh
 at each pixel's middle. After changing a box, render it again:
 
 ```sh
-gg art run tools/blender/cycles_reference.py --args \
-  '{"scene": "<repo>/crates/gg-renderer/tests/references/cornell_box_gold.txt",
-    "out": "<repo>/crates/gg-renderer/tests/references/cornell_box_gold_direct",
+blender --background --factory-startup --python-exit-code 1 --python tools/blender/cycles_reference.py -- \
+  '{"scene": "crates/gg-renderer/tests/references/cornell_box_gold.txt",
+    "out": "crates/gg-renderer/tests/references/cornell_box_gold_direct",
     "bounces": 0, "shadows": false, "filter": "point"}'
 ```
 

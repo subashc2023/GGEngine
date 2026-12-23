@@ -7,7 +7,7 @@ use gg_core::Result;
 use gg_core::math::{Mat4, Quat, Vec3};
 
 use super::scene::unit;
-use super::{Imported, Reader};
+use super::{Imported, Memory, Model, Reader};
 use crate::Transform;
 use crate::skeleton::{Channel, Clip, Influences, Interpolation, Path as Moved, Skin, place};
 
@@ -195,135 +195,134 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         }
         Ok(())
     }
+}
 
-    /// Gives each primitive that a skinned part draws its reach.
-    ///
-    /// The reach is the box its vertices span as the skin moves them. It covers them at rest and
-    /// posed at each clip's key times (or [`Clip::pose_times`]'), each clip from the model at rest.
-    /// The box grows a tenth of its longest side each way, for poses between those times and for
-    /// clips blended.
-    ///
-    /// A pose bounds the vertices by the leaves [`Influences`] parts each joint's into, so it costs
-    /// some of the vertices. Poses are found one at a time, of only the parts placing the joints,
-    /// in counted memory. So many clips and parts can't ask for their product. Past
-    /// [`MAX_POSE_WORK`] steps, a model is refused like one taking too much memory.
-    pub(super) fn reach(&mut self) -> Result<()> {
-        let Self {
-            model,
-            imported,
-            memory,
-            ..
-        } = self;
-        let Imported {
-            parts,
-            primitives,
-            skins,
-            clips,
-            ..
-        } = imported;
-        let skinned = || {
-            (parts.iter().enumerate())
-                .filter_map(|(part, skinned)| Some((part, skinned.skin?, skinned.primitive?)))
-        };
-        if skinned().next().is_none() {
-            return Ok(());
+/// Gives each primitive that a skinned part draws its reach.
+///
+/// The reach is the box its vertices span as the skin moves them. It covers them at rest and
+/// posed at each clip's key times (or [`Clip::pose_times`]'), each clip from the model at rest.
+/// The box grows a tenth of its longest side each way, for poses between those times and for
+/// clips blended.
+///
+/// A pose bounds the vertices by the leaves of `leaf` vertices [`Influences`] parts each joint's into, so it costs
+/// some of the vertices. Poses are found one at a time, of only the parts placing the joints,
+/// in counted memory. So many clips and parts can't ask for their product. Past
+/// [`MAX_POSE_WORK`] steps, a model is refused like one taking too much memory.
+pub(super) fn reach(
+    model: Model<'_>,
+    imported: &mut Imported,
+    memory: &mut Memory<'_>,
+    leaf: usize,
+) -> Result<()> {
+    let Imported {
+        parts,
+        primitives,
+        skins,
+        clips,
+        ..
+    } = imported;
+    let skinned = || {
+        (parts.iter().enumerate())
+            .filter_map(|(part, skinned)| Some((part, skinned.skin?, skinned.primitive?)))
+    };
+    if skinned().next().is_none() {
+        return Ok(());
+    }
+    // Held while posing: each part's rest, posed and placed transforms, parent, needed flag
+    // and order. Also each skinned part's leaves and box, and a clip's key times.
+    let each_part = 2 * size_of::<Transform>()
+        + size_of::<Option<usize>>()
+        + size_of::<bool>()
+        + size_of::<usize>()
+        + size_of::<Mat4>();
+    let each_skinned =
+        size_of::<(usize, usize, usize)>() + size_of::<Influences>() + size_of::<[Vec3; 2]>();
+    let (mut leaves, mut leaf_bytes) = (0, 0);
+    for (_, skin, primitive) in skinned() {
+        let (count, primitive) = (skins[skin].joints.len(), &primitives[primitive]);
+        let moved = Influences::moved(count, &primitive.joints, &primitive.weights);
+        leaves += Influences::most_leaves(count, moved, leaf);
+        leaf_bytes += each_skinned + Influences::bytes(count, moved, leaf);
+    }
+    let keys = clips.iter().map(Clip::keys).max().unwrap_or(0);
+    let held = parts.len() * each_part + leaf_bytes + keys * size_of::<f32>();
+    memory.hold_for(held, "its skinned meshes' poses")?;
+    let skinned: Vec<(usize, usize, usize)> = skinned().collect();
+    let rest: Vec<Transform> = parts.iter().map(|part| part.transform).collect();
+    let parents: Vec<Option<usize>> = parts.iter().map(|part| part.parent).collect();
+    let mut needed = vec![false; parts.len()];
+    for &(part, skin, _) in &skinned {
+        needed[part] = true;
+        for &joint in &skins[skin].joints {
+            needed[joint as usize] = true;
         }
-        // Held while posing: each part's rest, posed and placed transforms, parent, needed flag
-        // and order. Also each skinned part's leaves and box, and a clip's key times.
-        let each_part = 2 * size_of::<Transform>()
-            + size_of::<Option<usize>>()
-            + size_of::<bool>()
-            + size_of::<usize>()
-            + size_of::<Mat4>();
-        let each_skinned =
-            size_of::<(usize, usize, usize)>() + size_of::<Influences>() + size_of::<[Vec3; 2]>();
-        let (mut leaves, mut leaf_bytes) = (0, 0);
-        for (_, skin, primitive) in skinned() {
-            let (count, primitive) = (skins[skin].joints.len(), &primitives[primitive]);
-            let moved = Influences::moved(count, &primitive.joints, &primitive.weights);
-            leaves += Influences::most_leaves(count, moved);
-            leaf_bytes += each_skinned + Influences::bytes(count, moved);
+    }
+    // Each part's parent after it: parents come first.
+    for part in (0..parts.len()).rev() {
+        if let (true, Some(parent)) = (needed[part], parents[part]) {
+            needed[parent] = true;
         }
-        let keys = clips.iter().map(Clip::keys).max().unwrap_or(0);
-        let held = parts.len() * each_part + leaf_bytes + keys * size_of::<f32>();
-        memory.hold_for(held, "its skinned meshes' poses")?;
-        let skinned: Vec<(usize, usize, usize)> = skinned().collect();
-        let rest: Vec<Transform> = parts.iter().map(|part| part.transform).collect();
-        let parents: Vec<Option<usize>> = parts.iter().map(|part| part.parent).collect();
-        let mut needed = vec![false; parts.len()];
-        for &(part, skin, _) in &skinned {
-            needed[part] = true;
-            for &joint in &skins[skin].joints {
-                needed[joint as usize] = true;
-            }
+    }
+    let order: Vec<usize> = (0..parts.len()).filter(|&part| needed[part]).collect();
+    // What each pose takes: its clip's channels set, its parts placed and its leaves posed.
+    let each_pose = (order.len() + leaves) as u64;
+    let work = (clips.iter()).fold(each_pose, |work, clip| {
+        let pose = each_pose + clip.channels.len() as u64;
+        work.saturating_add(pose.saturating_mul(clip.most_poses() as u64))
+    });
+    if work > MAX_POSE_WORK {
+        return Err(model.unsupported(format!(
+            "takes {work} steps to bound its skinned meshes as its clips pose them, past the \
+             {MAX_POSE_WORK} the engine takes: each pose's parts placed and leaves of vertices \
+             posed"
+        )));
+    }
+    let influences: Vec<Influences> = (skinned.iter())
+        .map(|&(_, skin, primitive)| {
+            let primitive = &primitives[primitive];
+            let (positions, joints) = (&primitive.positions, &primitive.joints);
+            Influences::new(&skins[skin], positions, joints, &primitive.weights, leaf)
+        })
+        .collect();
+    let mut boxes = vec![[Vec3::INFINITY, Vec3::NEG_INFINITY]; skinned.len()];
+    let mut locals = rest.clone();
+    let mut placed = vec![Mat4::IDENTITY; parts.len()];
+    let mut bound = |placed: &[Mat4]| {
+        for ((&(part, skin, _), influences), [low, high]) in
+            (skinned.iter().zip(&influences)).zip(&mut boxes)
+        {
+            let [l, h] = influences.posed(placed, part, &skins[skin]);
+            (*low, *high) = (low.min(l), high.max(h));
         }
-        // Each part's parent after it: parents come first.
-        for part in (0..parts.len()).rev() {
-            if let (true, Some(parent)) = (needed[part], parents[part]) {
-                needed[parent] = true;
-            }
-        }
-        let order: Vec<usize> = (0..parts.len()).filter(|&part| needed[part]).collect();
-        // What each pose takes: its clip's channels set, its parts placed and its leaves posed.
-        let each_pose = (order.len() + leaves) as u64;
-        let work = (clips.iter()).fold(each_pose, |work, clip| {
-            let pose = each_pose + clip.channels.len() as u64;
-            work.saturating_add(pose.saturating_mul(clip.most_poses() as u64))
-        });
-        if work > MAX_POSE_WORK {
-            return Err(model.unsupported(format!(
-                "takes {work} steps to bound its skinned meshes as its clips pose them, past the \
-                 {MAX_POSE_WORK} the engine takes: each pose's parts placed and leaves of vertices \
-                 posed"
-            )));
-        }
-        let influences: Vec<Influences> = (skinned.iter())
-            .map(|&(_, skin, primitive)| {
-                let primitive = &primitives[primitive];
-                let (positions, joints) = (&primitive.positions, &primitive.joints);
-                Influences::new(&skins[skin], positions, joints, &primitive.weights)
-            })
-            .collect();
-        let mut boxes = vec![[Vec3::INFINITY, Vec3::NEG_INFINITY]; skinned.len()];
-        let mut locals = rest.clone();
-        let mut placed = vec![Mat4::IDENTITY; parts.len()];
-        let mut bound = |placed: &[Mat4]| {
-            for ((&(part, skin, _), influences), [low, high]) in
-                (skinned.iter().zip(&influences)).zip(&mut boxes)
-            {
-                let [l, h] = influences.posed(placed, part, &skins[skin]);
-                (*low, *high) = (low.min(l), high.max(h));
-            }
-        };
-        place(&rest, &parents, &order, &mut placed);
-        bound(&placed);
-        let mut times = Vec::with_capacity(keys);
-        for clip in clips.iter() {
-            let channels = || (clip.channels.iter()).filter(|c| needed[c.part as usize]);
-            clip.pose_times(&mut times);
-            for &time in &times {
-                for channel in channels() {
-                    locals[channel.part as usize] = rest[channel.part as usize];
-                }
-                for channel in channels() {
-                    let local = &mut locals[channel.part as usize];
-                    channel.apply(local, channel.sample(time));
-                }
-                place(&locals, &parents, &order, &mut placed);
-                bound(&placed);
-            }
+    };
+    place(&rest, &parents, &order, &mut placed);
+    bound(&placed);
+    let mut times = Vec::with_capacity(keys);
+    for clip in clips.iter() {
+        let channels = || (clip.channels.iter()).filter(|c| needed[c.part as usize]);
+        clip.pose_times(&mut times);
+        for &time in &times {
             for channel in channels() {
                 locals[channel.part as usize] = rest[channel.part as usize];
             }
+            for channel in channels() {
+                let local = &mut locals[channel.part as usize];
+                channel.apply(local, channel.sample(time));
+            }
+            place(&locals, &parents, &order, &mut placed);
+            bound(&placed);
         }
-        for (&(_, _, primitive), &posed) in skinned.iter().zip(&boxes) {
-            let primitive = &mut primitives[primitive];
-            let [low, high] =
-                (primitive.reach.into_iter()).fold(posed, |[l, h], [a, b]| [l.min(a), h.max(b)]);
-            let spare = Vec3::splat((high - low).max_element() / 10.0);
-            primitive.reach = Some([low - spare, high + spare]);
+        for channel in channels() {
+            locals[channel.part as usize] = rest[channel.part as usize];
         }
-        memory.release(held);
-        Ok(())
     }
+    for (&(_, _, primitive), &posed) in skinned.iter().zip(&boxes) {
+        let primitive = &mut primitives[primitive];
+        let [low, high] =
+            (primitive.reach.into_iter()).fold(posed, |[l, h], [a, b]| [l.min(a), h.max(b)]);
+        let spare = Vec3::splat((high - low).max_element() / 10.0);
+        primitive.reach = Some([low - spare, high + spare]);
+    }
+    memory.release(held);
+    Ok(())
 }

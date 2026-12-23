@@ -1,6 +1,6 @@
 ---
 name: gg-art
-description: "Making a GGEngine game's art with `gg art`: a look that sets its style, models and rigs from Python in headless Blenders, sprites, clips, tiles and backdrops baked from them, SVG art, pixel art, and viewing it as a player will. Read before making or changing models, sprites, sheets or textures."
+description: "Making a GGEngine game's art with `gg art`: a look that sets its style, recipes that bake models into sprites, clips, tiles and backdrops, ground sets, SVG art, and viewing it as a player will. Read before making or changing sprites, sheets or textures."
 ---
 
 # Making art
@@ -11,13 +11,14 @@ description: "Making a GGEngine game's art with `gg art`: a look that sets its s
 
 | Art | Make it with |
 |---|---|
-| Anything with volume: characters, foes, props, trees, tiles, hills | A Blender model from the kit, baked |
+| Anything with volume: characters, foes, props, buildings, trees, and ground that joins | A `.model` file, shapes in Luau: read the gg-model skill |
+| Someone else's model | Its glTF file, in a recipe's `models` as it is. `gg art lint` says what the engine would read wrongly |
 | Flat by nature: icons, UI marks, signs, simple effects | An SVG, exported by VectorCraft |
 | Pixel art | Text, `art/NAME.px`, drawn by `gg art draw`: read the gg-pixel skill |
 | A light, a glow, a spark, fire | The engine: `Light`, `Tile::glow`, particles |
 
 Never write a painter of your own from shapes in numpy. It gives flat cutouts without light, and
-every fix the kit and the baker already have must be found again.
+every fix the modeler and the baker already have must be found again.
 
 ## Order of work
 
@@ -32,8 +33,8 @@ every fix the kit and the baker already have must be found again.
 ## The loop
 
 ```sh
-gg art run art/hero.py --args '{"assets":"."}'    # Python in a headless Blender, with `bpy` and `gg`
-gg art build hero                                  # the recipe: script, lint, bake, stamp
+gg art model art/hero.model --look dusk             # the model from all round, its clips, its faults
+gg art build hero                                  # the recipe: bake it into the game's sheet, stamp
 gg art view textures/hero --over capture.png --scale 0.5   # as a player sees it, and what's wrong
 gg art status --check                              # fails if any recipe isn't fresh
 ```
@@ -49,46 +50,44 @@ seamed. These are yours to judge:
 
 After two rounds that don't help, change the shape or the look instead of details.
 
-## Modeling
-
-The kit's docs are in its files, `shape.py`, `rig.py` and `ledge.py`, in the folder
-`gg art run --code 'result = gg.__path__[0]'` answers. Metres, +Z up, a model's front is -Y, its feet
-on the origin.
-
-```python
-gg.empty()
-wax = gg.Paint("#f6e2bc").fade(0.2, 0.5, "#c58f7e", flip=True).mottled(0.05)
-body = gg.capsule((0, 0, 0.35), (0, 0, 0.65), 0.3, 0.27).blend(gg.torus((0, 0, 0.8), 0.22, 0.07), 0.1)
-body = gg.solid("body", body, wax, gg.surface("wax", roughness=0.45))
-eyes = gg.solid("eyes", gg.ellipsoid((0.1, -0.31, 0.56), (0.05, 0.03, 0.08)).mirrored(), "#21122b", step=0.006)
-rig = gg.rig("hero", {"root": ((0, 0, 0), (0, 0, 0.8))})
-for part in (body, eyes):
-    gg.bind(part, rig, "root")
-gg.clip(rig, "idle", 1.6, [(0, {}), (0.5, {"root": gg.pose(stretch=0.95)})])
-gg.export_glb([rig, body, eyes], args["writes"][0])
-```
-
-- **Colors** are the `Paint`'s, by vertex: nothing needs a UV map or a bake. Layer `fade`, `mottled`,
-  `patched`, `facing` and `where`, as one flat color looks unfinished.
-- **Foliage** is `gg.leaves` over a darker solid. Grass is `gg.blades`.
-- **A platformer's ground** is `gg.ledges`: 16 pieces for `Joins::Dual`, baked with `frame: Tile(1.0)`.
-- **A backdrop's layer** is baked with `frame: Strip(METRES)`, which repeats across. Give its noise
-  `period=METRES`. Haze far layers toward the sky (`hazed`), and leave out their ink.
-- **A character** in a side view faces right with its face to the player at `front: Some(-60.0)`.
-  Flip the sprite to face left.
-
 ## A recipe
 
+`art/hero.art` bakes `art/hero.model`:
+
 ```ron
-(
-    blender: Some((script: "hero.py", writes: ["art/.hero/hero.glb"])),
-    bake: Some((models: ["art/.hero/hero.glb"], sheet: "textures/hero", look: "dusk",
-                front: Some(-60.0), rate: Some(12.0))),
-)
+(bake: Some((models: ["hero.model"], sheet: "textures/hero", look: "dusk", front: Some(-60.0))))
 ```
+
+- `front` is where a character faces: `Some(-60.0)` faces right with its face to the player, for a side
+  view. Flip the sprite to face left. A look with several `directions` turns it round instead.
+- `rate: Some(12.0)` is the frames a second drawn of its clips. Several `models` share one sheet.
+- `clips: ["idle@6", "walk", "run"]` bakes those alone, in that order. `idle@6` is drawn at 6 frames a
+  second: a slow breath looks the same in a third of the cells. A body has over 20 clips, so always
+  name those the game plays.
+- `still: true` bakes a cell a model, its clips left out: a character on a sheet of props.
+- `frame: Tile(1.0)` is for a ground's pieces, of `gg.ledge`, `gg.ground` and the like.
+- `frame: Strip(METRES)` is a backdrop's layer, which repeats across. Give its noise `period = METRES`, and
+  haze far layers toward the sky (`:hazed`). A model for it is a little wider than the strip, its parts
+  apart in a list, as `games/showcase/art/climb/sky.model`.
+- A 3D scene's ground texture is a `gg.floor` baked straight down at many pixels a metre, as
+  `games/showcase/art/world_ground.art`. A text glTF beside the sheet names its PNGs.
 
 A game shows a clip by name: `world.baked(sheet, "run")` gives its transform, sprite, flipbook and
 `SheetClip`, whose `play("jump")` changes it.
+
+**Put a `Gait` on what moves, and its character walks.** The character is the entity's own sprite or
+a child's. It stands, walks, runs, jumps, falls and lands by the clips' names and faces the way it goes,
+whatever moves it. `gg api Gait` has the names and rules.
+
+- Its feet don't slide up to one and a half times the clip's own speed. For a game that goes faster, set
+  the body's `walk` or `run`, or slow the game down.
+- A view from above takes a look with 4 or 8 `directions`, and a side view one direction, which `Gait`
+  mirrors to go left.
+- A clip the game plays, such as `play("slash")`, goes on to its end, and then it walks on.
+- A colonist's `Worker` shows its work: put a `JobClip` naming a clip, such as `dig`, on the job. With a load,
+  it plays `carry` and `hold`.
+- A recipe for characters is apart from one for props: their clips and directions differ.
+  `games/showcase/art/villagers.art` and `climb_actor.art` are examples.
 
 An SVG goes through VectorCraft, `craft: Some((app: "vectorcraft", steps: "star.json", writes:
 ["textures/star.png"], uses: ["star.svg"]))`, with these steps:
@@ -100,13 +99,10 @@ An SVG goes through VectorCraft, `craft: Some((app: "vectorcraft", steps: "star.
 
 ## Rules
 
-- Never drive the user's open Blender or Craft apps. Workers start from factory settings and an
-  empty file, and run until `gg art down`. Stop those you start.
-- Write to `args["writes"]` or under `args["assets"]` in Blender and `{assets}` in Craft. These
-  paths belong to the build. Read original files through `args["source_assets"]` or
-  `{source_assets}`. The look is `args["look"]`.
+- Never drive the user's open Craft apps: `gg art craft` starts a headless one.
+- Craft steps write under `{assets}`, which belongs to the build. They read original files through
+  `{source_assets}`.
 - Under `gg run`, a recipe builds as it or its sources change, and a sheet's playing clips go on.
 - Check edited and unstamped outputs before using `--force`, which overwrites them. Restore a
   damaged stamp if possible. A concurrent edit still stops the build.
-- The design: the engine's ARCHITECTURE.md, its Art section. Blender's traps that fail silently: the
-  engine's `tools/blender/AGENTS.md`.
+- The design: the engine's ARCHITECTURE.md, its Art section.

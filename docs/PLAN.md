@@ -215,8 +215,27 @@ Each phase's milestones, and what each deferred, are in git history.
   `factory`, `village`, `talk`, `world`) to B+/A- with freshly recorded `crossing.recording`
   (2026-12-19)
 - **2D art pipeline**: looks with light, ink and palette, a platformer's `side` view, rigs' clips
-  baked to frames that `World::baked` plays by name, backdrops that repeat, a kit of blended shapes,
-  painted colors, rigs and side-view ground, and `gg art view` (2026-12-22)
+  baked to frames that `World::baked` plays by name, backdrops that repeat, and `gg art view`
+  (2026-12-22)
+- **The engine's own modeler**: `.model` files of shapes that blend, cut and repeat, with paint,
+  patterns, bones, reaching limbs and clips, meshed with sharp edges and read wherever glTF is, by
+  games, hot reload, packages and sprite bakes. `gg art model` shows one from all round and names
+  what hides, floats or is too thin (2026-12-22)
+- **Ground that joins, without Blender**: `gg.ledge`, `gg.ground`, `gg.cliff` and `gg.sides` make a tile
+  map's 16 pieces from one function, cut so that they meet, their seams checked by line. The
+  showcase's terrain is made of them, and Blender's modeling kit is gone (2026-12-22)
+- **Ready bodies**: bipeds, quadrupeds, flyers, crawlers, blobs and serpents at any proportions, rigged,
+  with 78 clips between them. An artist dresses one, and capes and tails swing by themselves (2026-12-22)
+- **All the showcase's art from text**: its 15 last Blender recipes are `.model` files, skies and the
+  desert's landmarks included, built in under a minute. `gg.floor` and `gg.wall` make tiles that repeat,
+  and a recipe's `still` bakes a body standing. The engine's Blender workers, library and recipe stage
+  are gone; Blender renders only the tracer's references (2026-12-22)
+- **2D characters that walk**: a `Gait` on whatever moves plays its character's clips, by name, as fast as
+  it goes and facing that way. The showcase's villagers, colonists, hero,
+  climber and miner walk by it. Clothes no longer tear between limbs (2026-12-22)
+- **Colonists that work**: a job's `JobClip` names what its worker plays there, and a load is carried and
+  held. Bipeds dig, build, tend, carry, hold, eat and sleep, and tools show only as they're used. The
+  showcase's colony, building and fields scenes play them all (2026-12-22)
 - **Pixel art as text**: `.px` files of palettes, parts, frames, clips and joining ground, drawn by
   `gg art draw` and a recipe's `draw` stage, checked against pixel art's rules, and posed by 3D
   models when wanted (2026-12-22)
@@ -410,7 +429,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Several views (split screen, the editor's beside the game's), a camera's own aspect, glTF's `zfar` | A game or the editor draws several |
 | Picks: the world point under the cursor, more than 64 a frame, answers a frame sooner | Placing at the cursor, many touches, or hover latency |
 | Depth modes: draws that ignore it, skyboxes that test it, decals | Each with its first user |
-| The terrain scene's boat and walker baked from models, as its tiles are; waterfalls where a river crosses a level | The flagship draws its colonists and rivers |
+| The terrain scene's boat baked from a model, as its tiles are; waterfalls where a river crosses a level | The flagship draws its colonists and rivers |
 | Hiding an entity's draws while it stays: games set a sprite's or circle's alpha to 0 | A game hides a model, or many draws at once |
 | Hitboxes: an owner or team a projectile's boxes pass, throw and push boxes, inputs buffered through hit-stop, hits Rust code reads outside events, a sprite flipped from a script | A game throws projectiles, grapples or turns fighters round |
 | Parallax: shifts scaled by a 2D camera's zoom; overlays and the editor's handles where layers draw; particles in flight following their layer; wrapped layers drawn more than once, in place of copies a scene places | A game zooms its 2D camera, or someone edits layers far from their anchor |
@@ -449,7 +468,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | The tile grid drawn in 3D at scale: machines, belts and items as instanced models, culled by chunk, measured first at 100,000 machines; walls cut away near the cursor | A 3D flagship begins |
 | Drawing at scale: culling for tilted and perspective views; children, parallax, motor-juiced rows and tables with other drawn kinds indexed; textures, lights and tile maps on the map, and picks on it; the index's scan of moving rows (0.8 ms at a million) and `Placements` visiting every row | A game draws a large world at an angle, a large world's drawn rows aren't plain sprites, or a profile asks |
 | Particles sorted back to front by view depth (now by age); what blends taken by depth of field, AO, reflections, shadows | A game blends in 3D |
-| Isometric views: props wider than a tile sorted by their footprints or per pixel; flat decals sorted by more than their origin; lit tile maps; a sprite's row picked from where it faces | A game's props overlap wrongly, its floor should take light, or its units turn |
+| Isometric views: props wider than a tile sorted by their footprints or per pixel; flat decals sorted by more than their origin; lit tile maps | A game's props overlap wrongly, or its floor should take light |
 | The clustered light loop walked uniformly across a wave (`WaveActiveBitOr`): 13% slower on an M5 Max, and the model modules' vertex and mesh entry points refuse subgroup ops. It needs fragment and compute shading in modules of their own | A profile on AMD or NVIDIA shows light divergence |
 | Particles: lit, colliding, forced, ribbons, curves over life, drawn by layers or on the canvas, playing while stopped, faded near the camera, soft against what blends | A game's effect needs it |
 | Particle pools that shrink, and bursts faster than a lifetime | A game's peak or burst rate needs it |
@@ -502,6 +521,11 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 |---|---|
 | Loading off the main thread: assets' files, sounds' decoding one at a time, music's reads, meshes' vertices; models over 8 GiB | A game's reads hitch |
 | Streaming small mips first, a game's own upload budget (16 MiB a frame), a staging ring, copies started before submit | Pop-in shows, or a profile |
+| `Gait`: clips for a wall slide and a ladder, a 3D world's billboards, half the rows of a sheet mirrored from the other half | A platformer climbs, an HD-2D game walks, or sheets grow large |
+| Bodies: marks in clips for a blow landing or a footfall, a walk's upper body posed for what's held, faces that blink and speak, a clip's `speed` read by a 3D game | A game times hits or steps by them, or its characters talk close up |
+| Sets of pieces as 3D tiles: `add_model` takes one, its pieces placed by a tile map | A 3D game's ground is built of tiles |
+| Several pieces for the same place in a set, chosen by chance, so that a large ground doesn't show its repeat every metre | A game's plains look tiled |
+| The modeler: textures and UV maps, a glTF model as a shape's base, Luau definitions for editors | A close-up needs detail finer than its vertices, or an artist brings a scan |
 | Pixel art: normal maps for `.px` art, so a scene's lights shade it; Aseprite files read and written; a PNG turned to text; a finding for a clip whose silhouettes hardly change | A game lights its pixel art, an artist works in Aseprite, or clips stay stiff |
 | Removing shaders and fonts, and any asset through the tool API | A game swaps them as it plays, or an agent frees one |
 | Model and prefab edits taken live in recorded and lockstep runs and across restarts; nodes matched by name; retargeted images | Such edits are made |
@@ -520,10 +544,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 |---|---|
 | Kinds past the terrain's and characters: machines, levels, cleaned scans, LODs and impostors, vertex animation, a retro look | A game needs one |
 | Console rules: palettes per area, tile and sprite budgets, sprites a scanline, hand ramps per material | A game targets an era's hardware |
-| `gg art` driving the user's open Blender, through Blender Lab's MCP add-on | An agent edits a scene the user is working in |
 | Bakes of clips by shape keys, and turns between directions | A game's sprites need them |
 | A light map baked beside the others, for light a sprite gives the ground | A lit sprite should light its tile |
-| Workers kept warm under `gg run`, so a rebuild skips Blender's start | Rebuilds on save feel slow |
 | Palettes fitted per material or per model, or picked by hand, beside one fitted to a whole sheet | A sheet's small model loses its colors to a large one's, as a rock's greys did to a tree's greens |
 | Dithered palettes, and pixel art's clean-up of stray pixels, jaggies and banding | A game's pixel art needs them |
 | A tile map's or world's cells from several baked sheets, so flat ground needn't take the tallest piece's cell | A sheet's empty cells cost memory a game feels |

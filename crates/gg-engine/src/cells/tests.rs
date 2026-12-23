@@ -1506,6 +1506,7 @@ fn shared_cell_assets_refcount_unload_and_reload_cleanly() {
             gutter: 2,
             columns: 1,
             directions: 1,
+            front: gg_api::Sheet::AS_MADE,
             tile: Some(1.0),
             pixels_per_metre: 64.0,
             y_scale: std::f32::consts::SQRT_2,

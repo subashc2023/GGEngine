@@ -11,6 +11,7 @@ mod ink;
 mod pose;
 mod studio;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::path::{Path, PathBuf};
 
@@ -36,10 +37,11 @@ use crate::gltf;
 use crate::gltf::Imported;
 use crate::loader::Loader;
 use crate::model::{self, Stores};
+use crate::modeler::{self, Fineness, Modeled};
 use crate::package::Files;
 
 /// How [`bake`] draws models.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Bake {
     /// The directions each model faces, a row each: row `k` faces `k` of `directions` turns
     /// counterclockwise from `front`, seen from above. A [`Frame::Tile`] or [`Frame::Strip`]
@@ -74,6 +76,12 @@ pub struct Bake {
     pub ink: Option<Ink>,
     /// Frames a second drawn of a model's clips.
     pub rate: f32,
+    /// The clips drawn, by name and in this order, of each model that has them. All if empty. One
+    /// is drawn at a rate of its own as `idle@6`, 6 frames a second.
+    pub clips: Vec<String>,
+    /// Whether models stand, their clips left out: as a `.model` file's `idle` clip starts, or as made
+    /// without one.
+    pub still: bool,
     /// Pixels round each cell that repeat its edge, so a filtered or mipmapped sheet doesn't
     /// bleed one cell into the next.
     pub gutter: u32,
@@ -100,6 +108,8 @@ impl Default for Bake {
             studio: None,
             ink: None,
             rate: 12.0,
+            clips: Vec::new(),
+            still: false,
             gutter: 0,
             columns: 0,
         }
@@ -146,8 +156,10 @@ pub struct Motion {
     pub frames: u32,
     /// Cells a second that play it at its speed.
     pub rate: f32,
-    /// Whether it ends where it starts.
+    /// Whether it plays round.
     pub loops: bool,
+    /// Metres a second it goes forward at, in place, where its file says.
+    pub speed: f32,
 }
 
 /// The sheets [`bake`] drew, and how to show them.
@@ -196,6 +208,11 @@ pub struct Baked {
     pub glow: f32,
     /// What the models play, model by model, if any has clips.
     pub clips: Vec<Motion>,
+    /// Each model's name: its file's without the extension, with its place in the set for a piece of
+    /// one, as `grass_07`.
+    pub names: Vec<String>,
+    /// What each `.model` file among them made.
+    pub modeled: Vec<(PathBuf, Modeled)>,
 }
 
 impl Baked {
@@ -216,6 +233,12 @@ impl Baked {
         layout.at(model, direction)
     }
 }
+
+/// Colors by name, linear RGB, which a `.model` file may name: a look's palette.
+pub type Palette = BTreeMap<String, Vec3>;
+
+/// The steps a `.model` file is meshed at along a pixel, where it doesn't say. Finer shows nothing.
+const STEPS: f32 = 1.0;
 
 /// How many pixels across and down a baked pixel averages, at no stretch.
 const SAMPLES: u32 = 4;
@@ -257,6 +280,10 @@ const MAX_Y_SCALE: f32 = 16.0;
 /// Clear pixels round what a model draws and its ink, at a fixed scale framed round its origin.
 const MARGIN: u32 = 3;
 
+/// Half a piece's side in metres. What a piece shows past it doesn't size its cells, so a cliff a metre
+/// tall rises a tile's height to the pixel.
+const PIECE: f32 = 0.5;
+
 /// The channels drawn, each a frame for each direction.
 const CHANNELS: [Channel; 5] = [
     Channel::Normal,
@@ -291,6 +318,8 @@ const CHANNELS: [Channel; 5] = [
 ///
 /// # Errors
 ///
+/// - `bake.options`: a set's pieces that join in any frame but a metre's tile, or in a view that
+///   can't show them.
 /// - `bake.options`: no models or directions, a cell of no pixels or past 1,024 to fit into, no
 ///   pixels per metre to frame a tile or strip, a stretch outside 0.25 to 16, a scale, tile, strip
 ///   or rate that isn't positive, a non-finite angle or light, a studio's or ink's number out of
@@ -302,16 +331,57 @@ const CHANNELS: [Channel; 5] = [
 /// - As a model's read ([`Context::add_model`](crate::Context::add_model)) fails, and as the
 ///   renderer starts and renders.
 pub fn bake(models: &[&Path], bake: &Bake) -> Result<Baked> {
+    bake_with(models, bake, &Palette::new())
+}
+
+/// Like [`bake`], its `.model` files' colors named by `palette`.
+pub fn bake_with(models: &[&Path], bake: &Bake, palette: &Palette) -> Result<Baked> {
     let _zone = gg_core::zone!();
     check(models.len(), bake)?;
     let mut read = Vec::with_capacity(models.len());
+    let mut modeled = Vec::new();
+    let mut names = Vec::new();
     for path in models {
         let name = path.display().to_string();
-        let (imported, _) = gltf::read_listing(&name, path, &Files::default())?;
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        if modeler::is_model(path) {
+            let given = modeler::Given {
+                palette: palette.clone(),
+            };
+            let fine = match bake.pixels_per_metre {
+                Some(scale) => Fineness::Step(1.0 / (scale * STEPS)),
+                None => Fineness::Across(bake.cell as f32 * STEPS),
+            };
+            let made = modeler::read_set(&name, path, &Files::default(), given, fine)?;
+            if let Some((kind, _)) = made.modeled.set.filter(|_| made.joins) {
+                fits(kind, &name, bake)?;
+            }
+            for (index, piece) in made.pieces.into_iter().enumerate() {
+                let set = made.modeled.set.is_some();
+                let named = |of: &str, between: char| match set {
+                    true => format!("{of}{between}{index:02}"),
+                    false => of.to_owned(),
+                };
+                names.push(named(&stem, '_'));
+                read.push(Read {
+                    name: named(&name, '/'),
+                    path: path.to_path_buf(),
+                    imported: piece.imported,
+                    joins: made.joins,
+                    clear: piece.clear,
+                });
+            }
+            modeled.push((path.to_path_buf(), made.modeled));
+            continue;
+        }
+        names.push(stem.into_owned());
+        let imported = gltf::read_listing(&name, path, &Files::default())?.0;
         read.push(Read {
             name,
             path: path.to_path_buf(),
             imported,
+            joins: false,
+            clear: false,
         });
     }
     let framing = match bake.frame {
@@ -323,7 +393,27 @@ pub fn bake(models: &[&Path], bake: &Bake) -> Result<Baked> {
         Some(_) => Tracing::Best,
         None => Tracing::Off,
     };
-    Baker::new("gg-cook bake", bake.cell.min(MOST_CELL), tracing)?.draw_all(read, bake, framing)
+    let mut baker = Baker::new("gg-cook bake", bake.cell.min(MOST_CELL), tracing)?;
+    let mut baked = baker.draw_all(read, bake, framing)?;
+    baked.modeled = modeled;
+    baked.names = names;
+    Ok(baked)
+}
+
+/// `bake.options` if `bake` can't show the pieces that join of model `name`, a set of `kind`.
+fn fits(kind: &str, name: &str, bake: &Bake) -> Result<()> {
+    let problem = if !matches!(bake.frame, Frame::Tile(side) if side == 1.0) {
+        "its pieces are a metre square, so its bake takes `frame: Tile(1.0)`"
+    } else if modeler::is_level(kind) && !is_level(bake) {
+        "it's a side view's, so its look has a pitch of 0"
+    } else if !modeler::is_level(kind) && kind != "sides" && is_level(bake) {
+        "ground seen level shows its edge alone, so its look has a pitch: a side view's ground is \
+         gg.ledge, and its back wall gg.wall"
+    } else {
+        return Ok(());
+    };
+    let message = format!("{name} makes a gg.{kind}: {problem}");
+    Err(Error::new(codes::BAKE_OPTIONS, message))
 }
 
 /// `bake.options` for a bake of `models` models as `bake` says, if it can't be drawn.
@@ -394,6 +484,10 @@ pub(crate) struct Read {
     pub(crate) name: String,
     pub(crate) path: PathBuf,
     pub(crate) imported: Imported,
+    /// Whether it goes on past the metre of ground it's for, as a set's piece that joins does.
+    pub(crate) joins: bool,
+    /// Whether its cells are clear.
+    pub(crate) clear: bool,
 }
 
 /// How [`Baker::draw_all`] frames models in a cell.
@@ -699,6 +793,8 @@ impl Baker {
             name: name.to_owned(),
             path: path.to_path_buf(),
             imported,
+            joins: false,
+            clear: false,
         };
         self.draw_all(vec![read], bake, framing)
     }
@@ -740,13 +836,22 @@ impl Baker {
         };
         // Every pose of every model: its clips', or one at rest.
         let mut models = models;
+        let named = named(&bake.clips)?;
+        if !bake.still {
+            chosen(&mut models, &named)?;
+        }
+        let rate = |clip: &str| {
+            let given = named.iter().find(|(name, _)| *name == clip);
+            given.and_then(|&(_, rate)| rate).unwrap_or(bake.rate)
+        };
         let mut motions = Vec::new();
         let mut poses: Vec<Vec<Placed>> = Vec::with_capacity(models.len());
         for (model, read) in models.iter_mut().enumerate() {
+            read.imported.primitives.iter_mut().for_each(model::trim);
             let (posed, played) = match framing {
                 #[cfg(feature = "dev")]
                 Framing::Centered => (vec![Placed::of(&read.imported)], Vec::new()),
-                _ => pose::pose(&mut read.imported, bake.rate),
+                _ => pose::pose(&mut read.imported, rate, bake.still),
             };
             poses.push(posed);
             motions.push((model, played));
@@ -754,9 +859,11 @@ impl Baker {
         let clips = clips(motions, bake.directions)?;
         if !clips.is_empty() {
             let problem = if bake.gutter > 0 {
-                Some("a clip's cells play edge to edge, so they take no gutter")
+                Some(
+                    "a clip's cells play edge to edge, so they take no gutter: bake without one, or `still`",
+                )
             } else if !matches!(framing, Framing::Pivot) {
-                Some("a tile or strip is still, and a model of it has clips")
+                Some("a tile or strip doesn't play, and a model of it has clips: bake it `still`")
             } else {
                 None
             };
@@ -773,8 +880,15 @@ impl Baker {
             for (placed, (part, primitive)) in drawn {
                 for &position in &read.imported.primitives[primitive].positions {
                     let at = placed.places[part].transform_point3(Vec3::from(position));
+                    // What a piece shows past its own metre is its neighbors' to frame.
+                    let past = read.joins && at.x.abs().max(at.z.abs()) > PIECE;
                     for face in &faces {
-                        model.add((view * *face).transform_point3(at));
+                        let seen = (view * *face).transform_point3(at);
+                        if past {
+                            model.reach = model.reach.max(seen.length());
+                        } else {
+                            model.add(seen);
+                        }
                         if let Some(squash) = extras.squash {
                             extent.add((view * squash * *face).transform_point3(at));
                         }
@@ -782,7 +896,7 @@ impl Baker {
                 }
             }
             let empty = poses.iter().all(|placed| placed.drawn.is_empty());
-            if empty || model.reach.is_nan() || model.reach <= 0.0 {
+            if !read.clear && (empty || model.reach.is_nan() || model.reach <= 0.0) {
                 return Err(Error::new(
                     codes::BAKE_EMPTY,
                     format!("{} draws nothing", read.name),
@@ -842,6 +956,12 @@ impl Baker {
                 ink: bake.ink,
                 repeats,
             };
+            if read.clear {
+                for direction in 0..bake.directions {
+                    sheets.place(&Cell::new(shape.cell), layout.at(index, direction));
+                }
+                continue;
+            }
             let drawn = self.cells(read, poses, &target)?;
             // The cells are by pose, then direction.
             let mut cells = drawn.iter().enumerate();
@@ -883,6 +1003,8 @@ impl Baker {
             pivot: shape.pivot,
             glow: peak,
             clips,
+            names: Vec::new(),
+            modeled: Vec::new(),
         })
     }
 
@@ -892,8 +1014,11 @@ impl Baker {
         let Read {
             name,
             path,
-            imported,
+            mut imported,
+            ..
         } = read;
+        // Each pose is drawn once, so levels of detail would take most of a bake to no end.
+        model::pack_whole(&name, &mut imported)?;
         let materials: Vec<gltf::Material> = (imported.primitives.iter())
             .map(|primitive| primitive.material)
             .collect();
@@ -1094,6 +1219,58 @@ enum Shown {
     Lit(Texture),
 }
 
+/// The clips `clips` names, each with its own rate if it says one, as `idle@6`.
+///
+/// Fails with `bake.options` for a rate that isn't a number above 0.
+fn named(clips: &[String]) -> Result<Vec<(&str, Option<f32>)>> {
+    let named = clips.iter().map(|clip| {
+        let Some((name, rate)) = clip.split_once('@') else {
+            return Ok((clip.as_str(), None));
+        };
+        match rate.parse() {
+            Ok(rate) if f32::is_finite(rate) && rate > 0.0 => Ok((name, Some(rate))),
+            _ => Err(Error::new(
+                codes::BAKE_OPTIONS,
+                format!("clip {clip:?} says no rate: `{name}@6` draws 6 frames a second of it"),
+            )),
+        }
+    });
+    named.collect()
+}
+
+/// Keeps the clips `named` of each of `models`, in that order, or all if none is named.
+///
+/// Fails with `bake.options` for one that no model has.
+fn chosen(models: &mut [Read], named: &[(&str, Option<f32>)]) -> Result<()> {
+    if named.is_empty() {
+        return Ok(());
+    }
+    let has = |read: &Read, name: &str| read.imported.clips.iter().any(|clip| clip.name == name);
+    let lacks = |name: &&str| !models.iter().any(|read| has(read, name));
+    if let Some(name) = named.iter().map(|&(name, _)| name).find(lacks) {
+        let known: BTreeSet<&str> = (models.iter())
+            .flat_map(|read| read.imported.clips.iter().map(|clip| clip.name.as_str()))
+            .collect();
+        let known: Vec<&str> = known.into_iter().collect();
+        let known = match known.is_empty() {
+            true => "none".to_owned(),
+            false => known.join(", "),
+        };
+        let message = format!("no model baked has a clip {name:?}: they have {known}");
+        return Err(Error::new(codes::BAKE_OPTIONS, message));
+    }
+    for read in models {
+        let imported = &mut read.imported;
+        let at = |&(name, _): &(&str, _)| imported.clips.iter().position(|clip| clip.name == name);
+        let kept: Vec<usize> = named.iter().filter_map(at).collect();
+        imported.said = (kept.iter())
+            .filter_map(|&at| imported.said.get(at).copied())
+            .collect();
+        imported.clips = kept.iter().map(|&at| imported.clips[at].clone()).collect();
+    }
+    Ok(())
+}
+
 /// `motions`, each model's clips in turn, as cells one after another, each clip's frames for each
 /// of `directions` directions together. None if no model has clips.
 ///
@@ -1114,6 +1291,7 @@ fn clips(motions: Vec<(usize, Vec<pose::Motion>)>, directions: u32) -> Result<Ve
                 frames: motion.frames,
                 rate: motion.rate,
                 loops: motion.loops,
+                speed: motion.speed,
             });
             let cells = motion.frames.checked_mul(directions);
             let next = cells.and_then(|cells| first.checked_add(cells));
@@ -1963,6 +2141,19 @@ pub fn png(pixels: &[u8], size: [u32; 2]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A clip's name may say its own rate, which must be one.
+    #[test]
+    fn a_clip_may_say_its_rate() {
+        let clips = |all: &[&str]| all.iter().map(|&clip| clip.to_owned()).collect::<Vec<_>>();
+        let given = clips(&["idle@6", "walk"]);
+        let read = named(&given).expect("a rate and none");
+        assert_eq!(read, [("idle", Some(6.0)), ("walk", None)]);
+        for bad in ["idle@", "idle@fast", "idle@0", "idle@-6", "idle@inf"] {
+            let error = named(&clips(&[bad])).expect_err(bad);
+            assert_eq!(error.code(), codes::BAKE_OPTIONS, "{bad}");
+        }
+    }
 
     #[test]
     fn check_rejects_bad_y_scale_and_non_finite_angles_or_light() {

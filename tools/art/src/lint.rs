@@ -1,5 +1,5 @@
-//! A glTF lint: what in a model Blender exported the engine or its baker would read wrongly or
-//! not at all.
+//! A glTF lint: what in a model made elsewhere the engine or its baker would read wrongly or not at
+//! all.
 //!
 //! It reads the file's JSON and its images' headers, not its geometry, so it runs in a moment on
 //! any model. The engine's own read, gg-engine's `gltf` module, is the final word: the lint finds
@@ -197,7 +197,7 @@ impl<'a> Linter<'a> {
             .collect();
         if !external.is_empty() {
             let message = format!(
-                "it names files beside it ({}): a model Blender exports holds them, as a GLB",
+                "it names files beside it ({}): a GLB holds them, so none is left behind",
                 external.join(", ")
             );
             self.found(codes::LINT_EXTERNAL, Level::Warning, message);
@@ -327,10 +327,8 @@ impl<'a> Linter<'a> {
             Some([least, most]) => {
                 let size = (0..3).map(|i| most[i] - least[i]).fold(0.0, f64::max);
                 if !(SMALLEST..=LARGEST).contains(&size) {
-                    let message = format!(
-                        "it's {size:.3} m across at most: the engine's units are metres, as \
-                         Blender's are by default"
-                    );
+                    let message =
+                        format!("it's {size:.3} m across at most: the engine's units are metres");
                     self.found(codes::LINT_SIZE, Level::Warning, message);
                 }
                 if least[1] < -0.001 {

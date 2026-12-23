@@ -69,7 +69,7 @@ sandbox  editor  player  cook   apps/: executables; cook, gg, art in tools/
             |  \  \        +-------------------------|---+----+-> gg-api - gg-sha256
             |   \  \_________________________________|______________^
             |    \  \_________ gg-relay - relay      v              |
-            |     \  \________ gg-msdf             gg-ui            |
+            |     \  \________ gg-msdf, gg-model   gg-ui            |
             |      \__________ gg-bidi             ^   ^            |
             |       \______________________________+   |            |
           gg-sim --------------------------------------+            |
@@ -130,6 +130,9 @@ how crates depend on each other, and why each is a crate of its own.
 - **`gg-msdf`:** a crate of its own so that development builds can optimize it without optimizing
   `gg-engine`. They bake glyphs as text first draws them ([Text](#text)). Of the `gg-*` crates, it
   uses only `gg-core`.
+- **`gg-model`:** a crate of its own so that development builds can optimize it without optimizing
+  `gg-engine`. They mesh `.model` files as they load them ([Art](#art)). Of the `gg-*` crates, it
+  uses only `gg-core`. It runs no Luau: `gg-engine`'s script module does, and hands it shapes.
 - **`gg-bidi`:** a crate of its own so that development builds can optimize it without optimizing
   `gg-engine`. They resolve each text's directions and scripts as it's shaped ([Text](#text)). It
   uses no `gg-*` crate.
@@ -169,10 +172,9 @@ how crates depend on each other, and why each is a crate of its own.
   - It isn't installed as `cargo-gg`, because the alias would shadow that name.
 - **`tools/cook`:** `gg-cook`, the offline cooker of a game's [package](#project-state). It reuses
   `gg-engine`'s code to make each asset, so a package holds what a run would make.
-- **`tools/art`:** `gg-art`, `gg art`'s work ([Art](#art)): headless Blenders as workers, and
-  looks. It needs `gg-api` and `gg-core`, not `gg-engine`, so `gg` builds without the engine.
-- **`tools/blender`:** Python that runs inside Blender, GPL-3.0-or-later. It's no crate: the
-  workspace excludes it.
+- **`tools/art`:** `gg-art`, `gg art`'s work ([Art](#art)): recipes, pixel art and views. It needs `gg-api` and `gg-core`, not `gg-engine`, so `gg` builds without the engine.
+- **`tools/blender`:** the script that renders the [tracer's references](#reference-path-tracer) in
+  Blender's Cycles, GPL-3.0-or-later. It's no crate: the workspace excludes it.
 
 Games build on `gg-engine` like apps do ([Game code](#game-code)). The v0.1 loop is tested on
 Shards. The showcase has a scene for each feature and grows with the engine.
@@ -703,13 +705,14 @@ time.
 ### Art
 
 Agents make a game's art the way they make its code: from source in the game's repository,
-rebuilt on save. Blender makes models, the Craft apps make 2D art, and the engine's own baker
-draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
+rebuilt on save. The engine's own modeler makes models from text, and its baker draws sprites of
+them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives them all, from a shell or through `gg mcp`.
 
 | Part | Where | Language |
 |---|---|---|
-| Workers, recipes and stamps, glTF lint, views, pixel art and its rules, the Craft apps' client | `tools/art` | Rust |
-| The worker's server, the modeling library, recipes' Blender stages | `tools/blender` | Python, GPL-3.0-or-later |
+| Recipes and stamps, glTF lint, views, pixel art and its rules, the Craft apps' client | `tools/art` | Rust |
+| `.model` files: shapes, meshing, paint, bones, clips, ground that joins, checks | [`gg-model`](crates/gg-model/src/lib.rs) | Rust |
+| The Luau that makes them, and the model an engine reads | gg-engine's [`luau/modeler.rs`](crates/gg-engine/src/luau/modeler.rs) and [`modeler.rs`](crates/gg-engine/src/modeler.rs) | Rust |
 | Looks, and sheets' descriptions (`.sheet`) | gg-api | Rust |
 | Sprite sheets of models: drawing, framing, maps, packing | gg-engine's [`bake.rs`](crates/gg-engine/src/bake.rs) | Rust |
 
@@ -728,14 +731,57 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
     shadows are soft, light bounces, and a flame lights its own wax. It's the renderer's path tracer,
     so no second renderer.
   - **Ink** is a line round the silhouette, outside it, and along folds of the surface.
-- **Blender makes models; the engine draws them.** A recipe's Blender stage ends in glTF files,
-  with procedural materials baked to textures by Cycles. The baker draws every sheet from them
-  through the renderer's own shading.
-  - So a sheet's colors, normals and surface are what the engine's materials make of the model,
-    with no second renderer to keep in step.
-  - Blender's sprite renders aren't kept. The baker does what they did, listed below.
-  - Cycles bakes on the CPU, the same to the bit each run, so a rebuild rewrites only the models
-    that changed. Metal's bakes differ in a few texels each run.
+- **A `.model` file is a model format, not a tool's source.** It's Luau that returns shapes, bones and
+  clips, and the one reader of models takes it as it takes glTF. So a game loads it, hot reload
+  follows it and its modules, the cooker packs what it makes, and the baker draws it. Nothing is
+  exported or committed twice.
+  - The VM is the engine's Luau with libm's math, a set seed and a budget, and no world. So a file
+    gives the same model on every platform. Shipped games hold models cooked, and run none of it.
+  - Each error names its line and what would do, because the artist is mostly an agent.
+- **Shapes are distance functions, meshed by dual contouring.** They blend, cut and repeat, and carry
+  their paint, surface and bones through every operation.
+  - A vertex goes where the surface's planes in its cell meet, so edges stay sharp at any step.
+  - Space is a tree of blocks. Each keeps only the shapes that its bounds say can matter there, so
+    400 shingles cost little more than a few.
+  - Where shapes melt together, so do their colors and their pull on bones. Where they meet in a
+    crease, the colors meet in a line.
+  - The baker asks for a step a pixel, and a game for a 110th of the model's length. A part with
+    something thinner gets a finer step by itself.
+  - A game's mesh then sheds the triangles its flat sides don't need, staying within 0.06 of a step
+    of the shapes. A bake keeps them, because it draws each pose once.
+  - Colors are by vertex, with no UV maps or textures. A 3D ground too large for that takes its textures
+    from a bake: a `gg.floor` seen straight down, whose colors, normals and surface a text glTF names.
+    The showcase's desert does ([`ground.gltf`](games/showcase/models/world/ground.gltf)). A model's levels of detail come from the
+    engine's own simplifier, as a glTF model's do. A level's error counts how far colors and joints
+    stray, not places alone, so a belt stays sharp and a robe bends right from afar.
+- **Bones move along the model's axes, and limbs may reach.** A bone's `to` puts its end at a point,
+  and it and its parent bend there. So a planted foot stays planted, which turns alone never manage.
+  A mirrored clip makes a walk's second half from its first.
+  - A bone may `aim` a way in the model instead, whatever its parent does and however it rests. So one
+    clip fits any proportions.
+  - A `loose` bone takes no poses. It's a damped spring, stepped as a clip is sampled and settled over a
+    loop's rounds, blown by the clip's `speed`. So a cape or a tail moves in clips that never heard of it.
+- **Bodies are Luau in the engine, on the modeler's own functions.** `gg.biped`, `gg.quadruped`,
+  `gg.flyer`, `gg.crawler`, `gg.blob` and `gg.serpent` ([bodies](crates/gg-engine/src/luau/bodies)) each
+  give shapes, bones and clips made for the proportions asked.
+  - A clip is a function of the body's measures, not keys moved over from another skeleton. Lengths are
+    shares of a leg, and time goes by the root of its length, as a pendulum's does. So feet hold the
+    ground on every body, and a test checks that they do at the farthest settings.
+  - Bodies of a kind have the same bones and clips. A state machine, a script or a weapon's bone made
+    for one works for all.
+  - Clothes are the body's parts grown and melted together. So they carry its bones and fit any
+    proportions. What they cover is left out of the mesh, because it would show through at a bend.
+    Sleeves and trouser legs are surfaces of their own (`Shape::apart`), because one surface would
+    tear between limbs that touch at rest.
+  - A tool shows in its own clips and not in the rest, where its bone is a thousandth of its size. So
+    whatever plays the clips shows it right. It counts for nothing at rest, and what it lies over stays.
+  - A file runs only the clips it asks for. Bones that never move or change size have no channel.
+- **What an artist can't see is told.** The mesher knows what each line of a file made. So it names
+  the line whose shape hides inside another, floats, sinks or is too thin to mesh.
+- **The engine's own renderer draws every sheet.** So a sheet's colors, normals and surface are what the
+  engine's materials make of the model, with no second renderer to keep in step.
+- **Recipes run no modeling app.** Models as text mesh in a fraction of a second, for many agents at
+  once, which an app's start, bakes and exports don't allow. A model made elsewhere is taken as glTF.
 - **The baker draws in the look.** `gg art bake` and a recipe's bake call it through the cooker.
   - **The square stretch.** A look's stretched height is drawn at one scale both ways, then
     averaged down across. So normals stay true, and only the pixels stretch.
@@ -745,12 +791,16 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
     scale. Without pixels per metre, a pivot frame fits the cell. In a level view, a tile's square is a
     wall's and stands on the origin. A strip frame is a backdrop's layer: a cell as wide as it
     repeats, where what crosses one side comes in at the other.
+  - **A bake packs each pose whole**, with no levels of detail or meshlets, since it draws each once.
+    `gg art` runs the cooker optimized.
   - **Clips.** A model with clips is a cell a frame, clip by clip, edge to edge for a `Flipbook`. Skins
     are posed on the CPU, because every pose frames the cell. A clip that ends where it starts loops
-    and leaves out its last pose. The sheet's description names each clip.
+    and leaves out its last pose. A `.model` file says so itself, because a blow ends as it started and
+    plays once. The sheet's description names each clip, with the speed a walk goes at. A recipe names
+    the clips it bakes, one at its own rate as `idle@6`, since a slow breath needs few cells.
   - **Directions.** A sprite's row 0 faces +X, as a turning sprite's rows count from there. A
     tile's piece belongs to the grid, so its row 0 is the model as made, front to −Y, and later
-    rows turn it from there.
+    rows turn it from there. The sheet's `front` says where row 0 faces.
   - **Shadow.** The key light squashes each model onto the ground. The map is black, its alpha
     the shadow's coverage, so the game draws it under the sprite at any strength. A light below
     the horizon draws none.
@@ -777,84 +827,62 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
     Its entity keeps the name, in a `SheetClip`, and each tick finds the cells under it. So a scene,
     a script or `gg set` changes a clip by its name, and a sheet baked again plays on, in a running
     game and in one restored from a snapshot.
+  - [`Gait`](crates/gg-sim/src/animation/gait.rs) on what moves has its character stand, walk, run,
+    jump and fall by itself, facing the way it goes, its stride as fast as it goes within limits.
+    It goes by the entity's own movement, so whatever moves it needs no code for its picture: an
+    agent, a colonist, a motor, a script or a tween. It finds clips by the names the ready bodies use.
+    A colonist's shows its load and its work too: the job says which clip, so one body does any work.
   - Flat maps viewed straight down can filter across tile edges. Without TAA or scene lights,
     opaque samples share a pixel by coverage. Bright steps fade over a wider area. Filters follow
     neighbors across chunks and stay inside each cell on the sheet
     ([`Draws::fill_tiles`](crates/gg-renderer/src/draws.rs)).
   - Packages cook the description into what the engine draws by, since shipping builds read no
     gg-api format.
-- **The terrain's kinds are library functions.** `tools/blender`'s `gg` makes each from a seed,
-  and tools/cook's `kinds` test bakes them all in the engine and checks them.
+- **Ground that joins is one function, cut into pieces.** A `.model` file's `gg.ground`, `gg.cliff` or
+  `gg.ledge` hands its function the ground of each of the dual grid's pieces, and the function
+  finishes it ([`lot.rs`](crates/gg-model/src/lot.rs)). `gg.sides` makes the 16 pieces of
+  `Joins::Sides`: walls, fences, bridges. `gg.floor` and `gg.wall` make whole tiles that lie side by
+  side in any order, `Joins::Alone`.
+  - **Pieces meet by how they're made.** A piece's outline depends only on the two tiles beside each
+    of its sides. Noise, patterns and what's scattered repeat every metre. A step is a whole share
+    of a metre, so the vertices of two pieces that meet are the same.
+  - **A seam is told by its line.** The modeler compares the vertices of every two pieces that may lie
+    side by side. So an artist who places a thing by hand across a side learns which one.
+  - **A piece goes on 0.3 m past its square** where the baker cuts it off, so a studio's light falls on
+    it as it would among its neighbors. What a tile map would draw over a row it shouldn't is cut
+    from the mesh: its back, its underside, and the front of what rises.
   - **Ground sets** are `Joins::Dual`'s 16 pieces, never `Turned`'s 5. Pieces are lit by their
     normals, which a quarter turn would point wrong.
-  - **Seams.** Materials repeat every tile through 4D noise on a torus, and masks through numpy
-    noise made periodic by its spectrum. A piece's edge reads only the two tiles beside it. So
-    any two pieces that share those tiles meet.
-  - **Cliffs** are a dual-grid set too: each piece raises its quadrants a level, a metre by
-    default, which is a tile's height on screen in `oblique`. It keeps only the raised top and
-    its walls, which stand on the ground set's pieces.
-  - **Ramps** are one wedge, turned in Blender for each side it climbs, since a tile's piece
-    can't be turned once lit. **Walls and decks** are `Joins::Sides` sets of boxes: a deck's rail
-    runs along a side only when neither it nor the side across joins, so its ends stay open.
-    A deck's ends slope from the land up to a run half a metre up, on piers, so a bridge reads
-    as raised over a river at its banks' level. A flat crossing would be a dam, or a river far
-    below. Each deck piece is baked whole, then split: its front, the rails in front of the
-    tile's middle row, is a set of its own, which draws over what crosses.
-    **Props** (rocks, trees, grass tufts) stand on their pivot within budgets of 400, 1,000 and
-    100 triangles.
+  - **Cliffs** rise a metre by default, which is a tile's height on screen in `oblique`. Nothing of
+    one rises over its height, because the ground on it is drawn there.
+  - **A bridge's front is a set of its own**, the rails in front of the tile's middle row, which draws
+    over what crosses. Its ends slope up from the land to a run half a metre up, so it reads as
+    raised over a river at its banks' level.
+  - **A game's 3D world takes no set yet.** `add_model` refuses one, because a set is tiles for a sheet.
   - **One sheet a tile world.** Every cell of a sheet is as tall as its tallest piece, so a
-    terrain's grounds are drawn in cells as tall as its trees. A recipe's intermediate models go
-    in a hidden folder (the showcase's `art/.terrain`), which the asset scan skips: no ID files,
-    and no models in packages.
-- **Characters and side views have a kit.** `tools/blender`'s `shape`, `rig` and `ledge` make models
-  from code that an agent writes well.
-  - **Shapes are distance functions** that blend, cut and turn, meshed at a step. Their normals are the
-    functions' own, so coarse meshes look smooth. Colors are painted on vertices, so nothing waits
-    for UV maps or a Cycles bake: a character models in about a second.
-  - **Poses are in the model's axes**, never a bone's, whose own axes depend on its roll.
-  - **A side view's ground** is a dual-grid set of walls. Near a side, a piece depends only on the
-    quadrants beside it, and its noise repeats every metre, so any two that meet match.
+    terrain's grounds are drawn in cells as tall as its trees.
+  - The showcase's terrain is made so, 292 cells from `art/terrain`'s 20 files. tools/cook's `kinds`
+    test bakes its sets and checks their seams.
+- **A project's `art` folder holds sources, not assets.** Where the asset root is the project's own
+  folder, the asset scan skips `art`. So its `.model` files get no asset IDs, and no package holds them.
 - **`gg art view` shows art as a player sees it.** Art fails in ways a sheet on a clear ground hides:
   too small to read, lost on its backdrop, seamed, or a loop that hitches. The view stands sheets at
   the game's size on a capture, lays tile sets out as a level, and measures those faults in OKLab.
   What it can't judge, such as appeal, is for whoever looks at it.
-- **Python runs only inside Blender.** Blender runs only Python, so `tools/blender` and recipes'
-  Blender stages are Python. Everything outside Blender is Rust.
-- **Licenses.** Blender treats scripts that use its Python API as GPL when they're distributed.
-  - `tools/blender` is GPL-3.0-or-later, under its own license file.
-  - The engine only starts Blender as a program and never links it, so everything else stays MIT
-    OR Apache-2.0.
-  - A game's recipes that import `bpy` are GPL if the game distributes them; their outputs aren't.
-- **Workers are headless Blenders that `gg art` starts.** Each runs `tools/blender`'s server with
-  `--background --factory-startup`, listening on the loopback for code to run.
-  - A request is JSON then a NUL byte, and so is its reply. Each carries the worker's token,
-    which reaches Blender through its environment, never its command line, which `ps` shows.
-  - Blender's data persists between calls; Python's globals don't.
-  - Factory startup reads none of the user's settings or add-ons.
-  - Logs go to a file, never to a pipe: a pipe nobody reads blocks Blender.
-  - A worker is killed only while its pid and start time match its record. So a reused pid, such
-    as the user's own Blender, is never killed.
-  - `gg` finds `tools/blender` in the engine checkout it was built from, so scripts and `gg` stay
-    one version. `GG_BLENDER_SCRIPTS` names another.
-  - Workers' records are in the user's GGEngine folder, so any `gg` process of the user's, `gg mcp`
-    included, finds them. A record holds its worker's token and is the user's alone to read.
-  - A worker reads `tools/blender`'s library anew when one of its files changes, so an edit to it
-    shows on the next run.
-- **The user's open Blender is theirs.** `gg art` never drives it. Blender Lab's MCP add-on stays
-  the user's own tool for it.
 - **Recipes are source; their outputs are committed.** A recipe (`art/<name>.art`, RON, beside
   `project.ron`) names its stages and the files it writes under the asset root. Its stages run in
-  this order, each optional: a Blender script, a bake in the look, drawings, Craft steps, then
-  pixel-art passes. Craft steps come after the bake, so they can paint over its sheets.
+  this order, each optional: a bake in the look, drawings, Craft steps, then
+  pixel-art passes. A bake takes `.model` files from beside the recipes, and each module they require
+  is an input too. Craft steps come after the bake, so they can paint over its sheets.
   - A stamp beside each recipe (`art/<name>.stamp`) holds the SHA-256 of every file it read and
     wrote. So `gg art status` tells fresh, unbuilt, stale, missing and edited recipes apart
-    without Blender. CI runs `gg art status --check` on the showcase to catch any recipe
-    that isn't fresh.
-  - `gg art build` runs a stale recipe's script in an idle worker, else one it starts and stops.
-    It lints the models the script wrote, and a lint error stops the build.
-  - A recipe builds in a private folder under the asset root, hidden from asset scans. Blender
-    and Craft see that folder as `assets` and can read the original assets through `source_assets`.
-    The baker takes this build's models. Pixel passes keep existing asset IDs.
+    without building. CI runs `gg art status --check` on the showcase to catch any recipe that
+    isn't fresh.
+  - `gg art build` lints the glTF models a recipe bakes, which someone else made. A lint error stops
+    the build.
+  - A recipe builds in a private folder under the asset root, hidden from asset scans. Craft sees
+    that folder as `assets` and can read the original assets through `source_assets`. Pixel passes
+    keep existing asset IDs.
   - A build checks the inputs, outputs and stamp again before publishing. A damaged stamp stops
     the build. Replacing edited or unstamped art requires `--force`, even for a new recipe.
     A concurrent edit stops publication even with `--force`.
@@ -863,8 +891,7 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
     backup folder named in the error.
   - Under `gg run`, saving a recipe or any input rebuilds it once its files settle. The watcher
     checks again after each build to catch saves during a bake and changes to other recipes' inputs.
-  - Packages cook the committed outputs, so cooking and CI need neither Blender nor the Craft
-    apps.
+  - Packages cook the committed outputs, so cooking and CI need no Craft apps.
 - **The Craft apps are installed tools.** PhotoCraft, VectorCraft and AniCraft are storytold's,
   MIT OR Apache-2.0. `gg setup` installs their command-line tools on macOS, each a release
   gg-art pins with its digest, as slangc's is. storytold ships them for macOS only, so elsewhere
@@ -875,10 +902,10 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
     private folder. Standalone `gg art craft` writes under the asset root.
     Steps use absolute paths through `{assets}` and `{art}`, and in recipes `{source_assets}` too.
   - The variables named for an app are removed from its server's environment, because they could
-    bridge it to the user's open window. The user's open apps are theirs, as their Blender is.
+    bridge it to the user's open window. The user's open apps are theirs.
   - Images a tool answers with are saved as files and named, so an agent opens them.
   - The apps take what is flat to begin with: icons, pickups, UI, effects, and paint-overs of
-    baked sheets. What has volume is a Blender model.
+    baked sheets. What has volume is a `.model` file.
 - **Pixel art is text.** A `.px` file ([`draw.rs`](tools/art/src/draw.rs)) holds a palette, parts in
   rows of characters, and frames that place the parts. A recipe's `draw` stage draws it into a sheet
   like any other, so clips, tile maps, hot reload and packages need nothing of their own.
@@ -905,7 +932,7 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
     facets: cel shading under any light. Its normal and surface maps take its colors' alpha.
   - Each picture's ID file says `exact`, so a package keeps its pixels.
 - **Checks run against the engine.** A bake must land on the pixels the engine draws. Tests that
-  need Blender run where it's found and skip elsewhere, CI's jobs included.
+  need a Craft app run where it's found and skip elsewhere, CI's jobs included.
 
 ## Project state
 
@@ -2285,7 +2312,7 @@ Physics is rapier's, in gg-sim's `physics` module.
 
 Animation is gg-sim's `animation` module.
 
-- Its state is in components: `Flipbook`, `SheetClip`, `Tweens`, `AnimationPlayer` and
+- Its state is in components: `Flipbook`, `SheetClip`, `Gait`, `Tweens`, `AnimationPlayer` and
   `AnimationStates`. So
   snapshots, replays and peers see it alike.
 - `step_animation` steps it. `step_animation` is a system that a layer's tick runs.
@@ -2489,6 +2516,7 @@ Colonists walk tile grids, claim jobs, tend needs and haul items, as RimWorld's 
 | `Needs` | A colonist | Levels that fall by the tick, and the job kinds that fill them |
 | `Job` | An entity of its own | Its tile, kind, priority, work and claimant |
 | `Haul` | A job's entity | The stocks it carries from and to, the tile it's brought to, and how many at once |
+| `JobClip` | A job's entity | The clip a `Gait` has its worker play there, and the way it faces |
 | `Stock` | A pile, a building, a blueprint | A count of items of one kind |
 
 - **Grids sit beside the navmesh, not on it.** A navmesh is a float mesh baked whole from a
@@ -3003,7 +3031,7 @@ nothing.
   - `gg-cook bake` draws a glTF model offscreen through the renderer's shading views into sheets
     of base color, normals and surface: a row per direction, 4 by 4 samples a pixel, edges bled.
     Its default camera is the isometric one, pitched 30° and turned 45°, whose tiles are 2:1
-    diamonds. It draws every sheet [Art](#art) makes; Blender makes only the models.
+    diamonds. It draws every sheet [Art](#art) makes of models.
 - **HD-2D is pixel-art sprites in a lit 3D world.** Sprites stand among models as billboards,
   shadowed and casting shadows, under a tilt-shift.
   - A sprite with a `cutoff` draws opaque through its own engine shader, `sprite cut`. Below the

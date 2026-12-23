@@ -29,14 +29,14 @@ struct Mover {
     turn: Quat,
     target: Option<Entity>,
     label: String,
-    gait: Gait,
+    gait: Tempo,
     /// A kind scripts can't reach: no handle.
     path: Vec<f32>,
 }
 
 /// An enum whose variants have no fields, which scripts reach by name.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
-pub(super) enum Gait {
+pub(super) enum Tempo {
     #[default]
     Walk,
     Run,
@@ -53,7 +53,7 @@ impl Mover {
             turn: Quat::IDENTITY,
             target: None,
             label: String::new(),
-            gait: Gait::Walk,
+            gait: Tempo::Walk,
             path: Vec::new(),
         }
     }
@@ -4941,7 +4941,7 @@ fn a_script_reaches_strings_and_enums_by_name_and_keeps_strings_of_its_own() {
     world.add_default(entity, "Mood").expect("added");
     host.run(&mut world);
     let moved = world.get::<Mover>(entity).expect("a mover");
-    assert_eq!((moved.label.as_str(), moved.gait), ("moved", Gait::Run));
+    assert_eq!((moved.label.as_str(), moved.gait), ("moved", Tempo::Run));
     let field = |world: &World, name| world.get_field(entity, "Mood", name).expect("a field");
     assert_eq!(
         field(&world, "seen"),
@@ -4973,7 +4973,10 @@ fn a_script_reaches_strings_and_enums_by_name_and_keeps_strings_of_its_own() {
     assert_eq!(code, Some("reflect.wrong_kind"), "{message}");
     let (code, message) = tried("mover[M.gait] = true");
     assert_eq!(code, Some("reflect.wrong_kind"), "{message}");
-    assert_eq!(world.get::<Mover>(entity).expect("a mover").gait, Gait::Run);
+    assert_eq!(
+        world.get::<Mover>(entity).expect("a mover").gait,
+        Tempo::Run
+    );
 }
 
 /// Sends itself an event half a second on, beside one at once, and notes when each comes.

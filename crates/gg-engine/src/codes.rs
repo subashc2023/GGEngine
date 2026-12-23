@@ -276,6 +276,8 @@ gg_diag::codes! {
     ENGINE_LOADER = "engine.loader";
     /// A model draws without what the engine ignores of it.
     ENGINE_MODEL_IGNORED = "engine.model_ignored";
+    /// A `.model` file's shape hides, floats or is too thin to show.
+    ENGINE_MODEL_NOTICED = "engine.model_noticed";
     /// No window shows a file dialog over it, so it isn't shown.
     ENGINE_NO_DIALOG = "engine.no_dialog";
     /// The sprite map can't make another page.

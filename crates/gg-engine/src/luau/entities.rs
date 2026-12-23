@@ -749,7 +749,7 @@ mod tests {
 
     use gg_core::math::{DVec3, Quat, Vec3, Vec4};
 
-    use super::super::tests::{Gait, called, code_of};
+    use super::super::tests::{Tempo, called, code_of};
     use super::super::{Held, Host, Scripts};
     use super::*;
     use crate::dirs::tests::Scratch;
@@ -776,7 +776,7 @@ mod tests {
     /// A component holding an enum.
     #[derive(Clone, Component)]
     struct Stride {
-        gait: Gait,
+        gait: Tempo,
         length: f32,
     }
 
@@ -1042,7 +1042,7 @@ return Kid
         let spawned: LightUserData = called(host, cx.world_mut(), text, held(bare)).expect("made");
         for (made, length) in [(bare, 2.0), (entity(spawned), 0.0)] {
             let stride = cx.world().get::<Stride>(made).expect("a stride");
-            assert_eq!((stride.gait, stride.length), (Gait::Run, length));
+            assert_eq!((stride.gait, stride.length), (Tempo::Run, length));
         }
         let before = ids(cx.world());
         let text = "gg.spawn({ Stride = { gait = \"Gallop\" } })";

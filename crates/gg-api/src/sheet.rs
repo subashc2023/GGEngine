@@ -19,8 +19,8 @@ use crate::project::is_folder_name;
 ///
 /// - Its model and name.
 /// - Its first cell, its frames and the cells from one direction's first to the next's.
-/// - Its frames a second, and whether it loops.
-pub type ClipCells = ([String; 2], [u32; 3], (f32, bool));
+/// - Its frames a second, whether it loops, and its [`SheetClip::speed`].
+pub type ClipCells = ([String; 2], [u32; 3], (f32, bool, f32));
 
 /// A clip baked into a sheet: a model's animation as cells played in order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,6 +39,22 @@ pub struct SheetClip {
     pub rate: f32,
     /// Whether it ends where it starts, so it plays round.
     pub loops: bool,
+    /// Metres a second a walk or run goes forward at, played at its rate: a game that moves it
+    /// faster plays it faster by as much, for its feet not to slide. 0 for any other.
+    #[serde(default, skip_serializing_if = "none")]
+    pub speed: f32,
+}
+
+fn none(speed: &f32) -> bool {
+    *speed == 0.0
+}
+
+fn as_made() -> f32 {
+    Sheet::AS_MADE
+}
+
+fn is_as_made(front: &f32) -> bool {
+    *front == Sheet::AS_MADE
 }
 
 /// A set of sprite sheets' description, as its `.sheet` file holds it.
@@ -61,9 +77,12 @@ pub struct Sheet {
     /// Models across a sheet: model `m` is column `m % columns`.
     pub columns: u32,
     /// Cells a model has, one per direction, down: row `k` faces `k` of them counterclockwise
-    /// from the ground's +X. A tile's pieces turn from the model as made instead, its front to
-    /// -Y.
+    /// from `front`.
     pub directions: u32,
+    /// Where row 0 faces, in degrees counterclockwise from the ground's +X.
+    /// [`AS_MADE`](Self::AS_MADE) unless the file says, and always for a tile's pieces.
+    #[serde(default = "as_made", skip_serializing_if = "is_as_made")]
+    pub front: f32,
     /// The side in metres of the ground's square that framed each cell, for a tile's pieces;
     /// `None` for cells framed round the models' origin.
     pub tile: Option<f32>,
@@ -99,6 +118,9 @@ impl Sheet {
     /// The extension of a sheet's description.
     pub const EXTENSION: &str = "sheet";
 
+    /// The [`front`](Self::front) of a model as made, which faces the ground's -Y.
+    pub const AS_MADE: f32 = -90.0;
+
     /// The most bytes a `.sheet` file may hold: 1 MiB.
     pub const MOST_BYTES: u64 = 1 << 20;
 
@@ -117,7 +139,7 @@ impl Sheet {
                 .map(|(at, model)| {
                     let first = at / columns * self.directions * columns + at % columns;
                     let names = [model.clone(), String::new()];
-                    (names, [first, 1, columns], (0.0, false))
+                    (names, [first, 1, columns], (0.0, false, 0.0))
                 })
                 .collect();
         }
@@ -125,7 +147,7 @@ impl Sheet {
             .map(|clip| {
                 let names = [clip.model.clone(), clip.name.clone()];
                 let cells = [clip.first, clip.frames, clip.frames];
-                (names, cells, (clip.rate, clip.loops))
+                (names, cells, (clip.rate, clip.loops, clip.speed))
             })
             .collect()
     }
@@ -201,6 +223,9 @@ impl Sheet {
         if self.directions == 0 {
             return bad("`directions` must be at least 1".to_owned());
         }
+        if !self.front.is_finite() {
+            return bad("`front` must be finite".to_owned());
+        }
         let Some(double_gutter) = self.gutter.checked_mul(2) else {
             return bad("`gutter` overflows".to_owned());
         };
@@ -231,6 +256,12 @@ impl Sheet {
                 if !clip.rate.is_finite() || clip.rate < 0.0 {
                     return bad(format!(
                         "clip `{}`'s rate must be finite and not below 0",
+                        clip.name
+                    ));
+                }
+                if !clip.speed.is_finite() || clip.speed < 0.0 {
+                    return bad(format!(
+                        "clip `{}`'s speed must be finite and not below 0",
                         clip.name
                     ));
                 }
@@ -361,6 +392,7 @@ mod tests {
             gutter: 2,
             columns: 2,
             directions: 1,
+            front: Sheet::AS_MADE,
             tile: Some(1.0),
             pixels_per_metre: 64.0,
             y_scale: std::f32::consts::SQRT_2,
@@ -394,6 +426,7 @@ mod tests {
     #[test]
     fn clips_lie_row_by_row() {
         let clip = |model: &str, name: &str, first, frames| SheetClip {
+            speed: 0.0,
             model: model.into(),
             name: name.into(),
             first,
@@ -435,7 +468,7 @@ mod tests {
         assert_eq!(Sheet::read(&valid_path).expect("valid reads"), sheet());
 
         type Change = fn(&mut Sheet);
-        let cases: [(Change, &str); 32] = [
+        let cases: [(Change, &str); 33] = [
             (|s| s.size = [0, 272], "size"),
             (|s| s.size = [136, 0], "size"),
             (|s| s.cell = [0, 128], "cell"),
@@ -454,6 +487,7 @@ mod tests {
             (|s| s.size = [135, 272], "size"),
             (|s| s.size = [136, 263], "size"),
             (|s| s.directions = 2, "size"),
+            (|s| s.front = f32::NAN, "front"),
             (|s| s.tile = Some(0.0), "tile"),
             (|s| s.tile = Some(-1.0), "tile"),
             (|s| s.tile = Some(f32::NAN), "tile"),

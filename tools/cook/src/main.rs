@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use gg_engine::cook::{Bake, Frame, Ink, Kind, Studio};
+use gg_engine::cook::{Bake, Frame, Ink, Kind, Palette, Studio};
 use gg_engine::math::Vec3;
 use serde_json::json;
 
@@ -26,7 +26,7 @@ its path, kind, ID and size once read; one, `cook.model_images`, for the images 
 one for the package, whose own size is smaller, as it compresses what it can; and an error as a line
 of JSON on stderr.
 
-`bake` draws the glTF models on the GPU into sprite sheets, every cell framed alike: SHEETS.png of
+`bake` draws models, glTF's or `.model` files, on the GPU into sprite sheets, every cell framed alike: SHEETS.png of
 their colors, SHEETS.normal.png of their normals and SHEETS.surface.png of their occlusion,
 roughness and metalness. With a light, SHEETS.shadow.png of their shadows on the ground; where a
 material emits, SHEETS.glow.png; where one is named `..._tint`, SHEETS.tint.png. SHEETS.sheet
@@ -41,6 +41,12 @@ clip, which SHEETS.sheet names. It prints a line of JSON of the files and the de
   --front DEGREES           Where row 0 faces, counterclockwise from the ground's +X, 0 by default;
                             -90 is the model as made
   --rate N                  Frames a second drawn of clips, 12 by default
+  --clips NAME,...          The clips drawn, in this order, all by default; `idle@6` at 6 a second
+  --still yes               Models stand, their clips left out: as a `.model` file's `idle` starts,
+                            or as made
+  --fit PIXELS              Models fit a cell of so many pixels, whatever the look's scale
+  --sets tiles              A `.model` file whose set joins is drawn as tiles instead, at the look's
+                            scale, or a built-in look's if NAME can't show it
   --pitch DEGREES           How far the view looks down, 30 by default
   --yaw DEGREES             How far it turns about the ground's up, 45 by default
   --y-scale X               What screen y is stretched by, 1 by default
@@ -159,6 +165,7 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
     let assets = (flags.iter().find(|(flag, _)| *flag == "--assets"))
         .map_or_else(|| PathBuf::from("."), |(_, dir)| PathBuf::from(dir));
     let mut options = Bake::default();
+    let mut palette = Palette::new();
     let look = flags
         .iter()
         .find(|(flag, _)| *flag == "--look")
@@ -168,30 +175,14 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
             Ok(look) => look,
             Err(failure) => return failed(&failure.code, failure.message),
         };
-        options = Bake {
-            directions: look.directions,
-            pitch: gg_engine::math::to_radians(look.pitch),
-            yaw: gg_engine::math::to_radians(look.yaw),
-            y_scale: look.y_scale(),
-            pixels_per_metre: Some(look.pixels_per_metre),
-            front: gg_engine::math::to_radians(look.front),
-            light: Some(Vec3::from(look.light)),
-            studio: look.studio.map(|studio| Studio {
-                amount: studio.amount,
-                toward: Vec3::from(look.light),
-                key: Vec3::from(studio.key.light()),
-                above: Vec3::from(studio.above.light()),
-                below: Vec3::from(studio.below.light()),
-                rim: (studio.rim).map_or(Vec3::ZERO, |rim| Vec3::from(rim.light())),
-            }),
-            ink: look.ink.map(|ink| Ink {
-                color: ink.color.0,
-                width: ink.width,
-                creases: ink.creases,
-            }),
-            ..options
-        };
+        palette = (look.palette.iter())
+            .map(|(name, color)| (name.clone(), Vec3::from(color.linear())))
+            .collect();
+        options = looked(&look);
     }
+    let mut look = look;
+    let own = options.clone();
+    let mut tiles = false;
     for &(flag, value) in &flags {
         let number = || {
             value
@@ -208,6 +199,16 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
             "--yaw" => degrees().map(|angle| options.yaw = angle),
             "--front" => degrees().map(|angle| options.front = angle),
             "--rate" => number().map(|rate| options.rate = rate),
+            "--sets" => (value == "tiles").then(|| tiles = true),
+            "--clips" => {
+                options.clips = value.split(',').map(str::to_owned).collect();
+                Some(())
+            }
+            "--still" => (value == "yes").then(|| options.still = true),
+            "--fit" => value.parse().ok().map(|n| {
+                options.cell = n;
+                options.pixels_per_metre = None;
+            }),
             "--y-scale" => number().map(|scale| options.y_scale = scale),
             "--pixels-per-metre" => number().map(|scale| options.pixels_per_metre = Some(scale)),
             "--tile" => number().map(|side| options.frame = Frame::Tile(side)),
@@ -243,7 +244,35 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
         );
     };
     let models: Vec<&std::path::Path> = paths.iter().map(PathBuf::as_path).collect();
-    let baked = match gg_engine::cook::bake(&models, &options) {
+    if tiles {
+        let set = match gg_engine::cook::set_of(models[0], &palette) {
+            Ok(set) => set.filter(|set| *set != "several"),
+            Err(error) => return failed(error.code().as_str(), format!("{error:#}")),
+        };
+        if let Some(set) = set {
+            // A side view's is seen level, and any other from above.
+            let level = own.pitch.abs() < 0.1;
+            let stands = matches!(set, "ledge" | "wall");
+            let mut shown = own.clone();
+            if level != stands {
+                let name = if stands { "side" } else { "oblique" };
+                shown = match gg_api::Look::find(&assets, name) {
+                    Ok(found) => looked(&found),
+                    Err(failure) => return failed(&failure.code, failure.message),
+                };
+                look = Some(name);
+            }
+            options = Bake {
+                directions: 1,
+                frame: Frame::Tile(1.0),
+                light: None,
+                gutter: 2,
+                columns: 16,
+                ..shown
+            };
+        }
+    }
+    let baked = match gg_engine::cook::bake_with(&models, &options, &palette) {
         Ok(baked) => baked,
         Err(error) => return failed(error.code().as_str(), format!("{error:#}")),
     };
@@ -279,21 +308,20 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
         written.push(path);
         drawn.push(map.to_owned());
     }
-    let stem = |path: &std::path::Path| {
-        let stem = path
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned());
-        stem.unwrap_or_default()
-    };
     let sheet = gg_api::Sheet {
         look: look.map(str::to_owned),
-        models: models.iter().map(|model| stem(model)).collect(),
+        models: baked.names.clone(),
         maps: drawn,
         size: baked.size,
         cell: baked.cell,
         gutter: baked.gutter,
         columns: baked.columns,
         directions: baked.directions,
+        front: match options.frame {
+            // To the thousandth, for the degrees given to read back as they were.
+            Frame::Pivot => (gg_engine::math::to_degrees(options.front) * 1000.0).round() / 1000.0,
+            Frame::Tile(_) | Frame::Strip(_) => gg_api::Sheet::AS_MADE,
+        },
         tile: match options.frame {
             Frame::Tile(side) => Some(side),
             Frame::Pivot | Frame::Strip(_) => None,
@@ -311,12 +339,13 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
         crisp: false,
         clips: (baked.clips.iter())
             .map(|clip| gg_api::SheetClip {
-                model: stem(models[clip.model]),
+                model: baked.names[clip.model].clone(),
                 name: clip.name.clone(),
                 first: clip.first,
                 frames: clip.frames,
                 rate: clip.rate,
                 loops: clip.loops,
+                speed: clip.speed,
             })
             .collect(),
     };
@@ -328,13 +357,83 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
         );
     }
     written.push(path);
-    let line = json!({
+    let modeled: Vec<_> = baked
+        .modeled
+        .iter()
+        .map(|(path, made)| modeled(path, made))
+        .collect();
+    let mut line = json!({
         "baked": paths,
         "sheets": written,
         "sheet": sheet,
     });
+    if !modeled.is_empty() {
+        line["modeled"] = json!(modeled);
+    }
     print(&line.to_string());
     ExitCode::SUCCESS
+}
+
+/// How `look` has models baked.
+fn looked(look: &gg_api::Look) -> Bake {
+    Bake {
+        directions: look.directions,
+        pitch: gg_engine::math::to_radians(look.pitch),
+        yaw: gg_engine::math::to_radians(look.yaw),
+        y_scale: look.y_scale(),
+        pixels_per_metre: Some(look.pixels_per_metre),
+        front: gg_engine::math::to_radians(look.front),
+        light: Some(Vec3::from(look.light)),
+        studio: look.studio.map(|studio| Studio {
+            amount: studio.amount,
+            toward: Vec3::from(look.light),
+            key: Vec3::from(studio.key.light()),
+            above: Vec3::from(studio.above.light()),
+            below: Vec3::from(studio.below.light()),
+            rim: (studio.rim).map_or(Vec3::ZERO, |rim| Vec3::from(rim.light())),
+        }),
+        ink: look.ink.map(|ink| Ink {
+            color: ink.color.0,
+            width: ink.width,
+            creases: ink.creases,
+        }),
+        ..Bake::default()
+    }
+}
+
+/// What the `.model` file at `path` made, as JSON.
+fn modeled(path: &std::path::Path, made: &gg_engine::cook::Modeled) -> serde_json::Value {
+    let round = |value: f32| (f64::from(value) * 1000.0).round() / 1000.0;
+    let at = |at: Vec3| at.to_array().map(round);
+    let findings = made.findings.iter().map(|noticed| {
+        json!({
+            "code": format!("model.{}", noticed.kind),
+            "file": noticed.file,
+            "line": noticed.line,
+            "message": noticed.message,
+        })
+    });
+    let mut said = json!({
+        "model": path,
+        "triangles": made.triangles,
+        "step": f64::from((made.step * 1e5).round()) / 1e5,
+        "box": [at(made.low), at(made.high)],
+        "bones": made.bones,
+        "clips": made.clips.iter().map(|(name, seconds, speed)| match *speed > 0.0 {
+            true => json!({"name": name, "seconds": round(*seconds), "speed": round(*speed)}),
+            false => json!({"name": name, "seconds": round(*seconds)}),
+        }).collect::<Vec<_>>(),
+        "ms": made.ms.round(),
+        "findings": findings.collect::<Vec<_>>(),
+    });
+    if !made.printed.is_empty() {
+        said["printed"] = json!(made.printed);
+    }
+    if let Some((kind, count)) = made.set {
+        said["set"] = json!(kind);
+        said["pieces"] = json!(count);
+    }
+    said
 }
 
 /// Parses `--light`'s `x,y,z` vector, rejecting non-finite components or extra values.

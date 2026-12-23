@@ -24,6 +24,8 @@ crates/
   gg-engine/      what games use: main loop, window, input, scene, assets, hot reload, tool API;
                   vendor/luau0-src, Luau's C++ as the engine patches it
   gg-macros/      the derives gg-engine re-exports
+  gg-model/       models made of shapes that blend and ground that joins, for `.model` files,
+                  optimized in development builds
   gg-msdf/        glyphs' distance fields from their outlines, optimized in development builds
   gg-bidi/        text's directions and scripts by Unicode's rules, optimized in development builds
   gg-ui/          a game's UI: the language of `.ui` files and themes, layout, motion, focus
@@ -35,8 +37,9 @@ apps/             sandbox (up to 100,000 sprites), editor, player (a package's s
 games/            the engine's demos: shards (2D, networked), showcase (each feature once), and
                   six one-file genre demos: cards, fps, platformer, rts, topdown, tps. Games for
                   players are repositories of their own (ARCHITECTURE.md's Game code)
-tools/            gg/ (`cargo gg`), cook/ (the cooker of games' packages), art/ (`gg art`'s headless
-                  Blenders), blender/ (Python run inside Blender, GPL-3.0-or-later; no crate)
+tools/            gg/ (`cargo gg`), cook/ (the cooker of games' packages), art/ (`gg art`: recipes,
+                  views, pixel art), blender/ (the script that renders the tracer's references
+                  in Blender, GPL-3.0-or-later; no crate)
 docs/             PLAN.md (roadmap), DEFECTS.md (known defects), LUAU.md (the Luau API)
 ```
 
@@ -59,8 +62,10 @@ and line. It takes a crate's or module's name too, for the `//!` that opens it.
   root](crates/gg-renderer/src/lib.rs), and each shader's header in [its
   shaders](crates/gg-renderer/shaders). Vulkan: [gg-gpu's root](crates/gg-gpu/src/lib.rs).
   Profiling and GPU captures: [gg-renderer's AGENTS.md](crates/gg-renderer/AGENTS.md).
-- Art made in Blender: [ARCHITECTURE.md's Art](ARCHITECTURE.md#art), `gg help art`, and
-  [tools/blender's AGENTS.md](tools/blender/AGENTS.md).
+- Art: [ARCHITECTURE.md's Art](ARCHITECTURE.md#art) and `gg help art`. Models: [gg-model's
+  root](crates/gg-model/src/lib.rs), and the Luau over it,
+  [modeler.rs](crates/gg-engine/src/luau/modeler.rs) and its ready
+  [bodies](crates/gg-engine/src/luau/bodies).
 - The tool API: `cargo gg help`. The protocol: [gg-api's root](crates/gg-api/src/lib.rs). How a game
   serves it: [Agents and tools](ARCHITECTURE.md#agents-and-tools) and [the
   server](crates/gg-engine/src/api/server.rs).
@@ -126,6 +131,7 @@ cargo run -p cook -- games/shards target/debug/gg-shards.ggpk   # for a build --
 cargo run -p cook -- bake MODEL.glb target/prop  # a sprite's sheets: colors, normals, surface
 cargo gg art view SHEET --over CAPTURE.png       # art as a player sees it, and what's wrong
 cargo gg art draw art/hero.px                    # pixel art from text, and the rules it breaks
+cargo gg art model art/hero.model                # a model from text, from all round, and its faults
 ```
 
 Requirements are in [README.md](README.md#requirements); `cargo gg setup` installs what it can. The
@@ -144,6 +150,7 @@ Read the relevant `SKILL.md` before each task if your client hasn't loaded it.
 | [gg-debug](.agents/skills/gg-debug/SKILL.md) | Reading logs, measuring frames and memory, overlays, captures and view modes, replays |
 | [gg-sound](.agents/skills/gg-sound/SKILL.md) | Making or checking sounds and music, which an agent can't hear |
 | [gg-art](.agents/skills/gg-art/SKILL.md) | Making a game's look, models, clips, sprites, tiles and backdrops with `gg art` |
+| [gg-model](.agents/skills/gg-model/SKILL.md) | Making anything with volume as text, `.model` files: characters, props, buildings, their bones and clips, and ground that joins |
 | [gg-pixel](.agents/skills/gg-pixel/SKILL.md) | Making pixel art as text, `.px` files: characters, items, tiles and their animations |
 
 Two subagents report in words so images stay out of the main context.
@@ -206,7 +213,7 @@ CI ([ci.yml](.github/workflows/ci.yml)) runs on every push that changes more tha
 
 | Where | What runs |
 |---|---|
-| Windows and Linux (x86-64 and ARM64), macOS (ARM64) | The tests and the showcase's art stamps. The gates skip GPU tests outside Linux x86-64. Every job sets `GG_SKIP_BLENDER_TESTS` and `GG_SKIP_CRAFT_TESTS` |
+| Windows and Linux (x86-64 and ARM64), macOS (ARM64) | The tests and the showcase's art stamps. The gates skip GPU tests outside Linux x86-64. Every job sets `GG_SKIP_CRAFT_TESTS` |
 | Linux ARM64 | Also the offscreen hardware checks on lavapipe and native patches with dx |
 | Windows x86-64 | Also the plain clippy and native patches with dx |
 | Windows ARM64 | Also native patches with dx |

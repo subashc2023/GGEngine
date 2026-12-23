@@ -16,6 +16,7 @@ gg-api = { workspace = true, optional = true }
 gg-bidi.workspace = true
 gg-core.workspace = true
 gg-diag.workspace = true
+gg-model.workspace = true
 gg-msdf.workspace = true
 gg-relay.workspace = true
 gg-renderer.workspace = true

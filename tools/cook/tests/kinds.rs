@@ -1,279 +1,150 @@
-//! The terrain's kinds of art, made in a real Blender by `tools/blender`'s library and drawn by the
-//! engine's baker in the oblique look: a ground's and a cliff's 16 dual-grid pieces meet without
-//! seams, a ramp turns, walls and decks reach the sides they join, a deck's ends climb to its run,
-//! and props keep their budgets.
+//! The terrain's kinds of art, the showcase's `.model` files drawn by the engine's baker in the
+//! oblique look: a ground's and a cliff's 16 dual-grid pieces meet without seams and keep to their
+//! tile, a ramp turns, walls and decks reach the sides they join, and a deck's ends climb to its run.
 //!
-//! `GG_SKIP_GPU_TESTS` skips it, and so does `GG_SKIP_BLENDER_TESTS`, which CI's jobs set. Without
-//! that, a missing Blender fails it in CI and skips it elsewhere, saying so.
-
-#![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
+//! `GG_SKIP_GPU_TESTS` skips it.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use gg_art::blender::Blender;
-use gg_art::worker::{self, Script};
 use gg_engine::cook::{Bake, Baked, Frame, bake};
-use serde_json::json;
 
 mod support;
 use support::{oblique, pixel};
 
-/// Makes each kind and exports it to `args["out"]`.
-const MAKE: &str = r#"
-import os
-out = args["out"]
-gg.empty()
-grass = gg.materials.ground("grass", "grass", seed=1)
-gg.export_set(gg.dual(grass, "grass", size=64, seed=1), out, "grass")
-top = gg.materials.ground("top", "grass", seed=1)
-side = gg.materials.stone("side", period=1.0, seed=2)
-gg.export_set(gg.cliffs("cliff", top, side, seed=1, size=64), out, "cliff")
-ramp = gg.ramp("ramp", gg.materials.ground("slope", "dirt"), side, size=64)
-gg.export_glb(ramp, os.path.join(out, "ramp.glb"))
-rock = gg.rock("rock", seed=3, moss=(0.05, 0.1, 0.02))
-gg.finish(rock, "rock", size=64)
-gg.export_glb(rock, os.path.join(out, "rock.glb"))
-tree = gg.tree("tree", seed=4)
-gg.finish(tree, "tree", size=128)
-gg.export_glb(tree, os.path.join(out, "tree.glb"))
-gg.export_glb(gg.grass("tuft", seed=5), os.path.join(out, "tuft.glb"))
-gg.export_set(gg.walls("wall", gg.materials.stone("wall_stone", seed=3)), out, "wall")
-trim = gg.materials.wood("deck_trim", color=(0.06, 0.03, 0.012), seed=5)
-decks, fronts = gg.deck("deck", gg.materials.wood("deck_wood", seed=4), trim)
-gg.export_set(decks, out, "deck")
-gg.export_set(fronts, out, "deck_front")
-turned = gg.turned(ramp, 1, "ramp_right")
-gg.export_glb(turned, os.path.join(out, "ramp_right.glb"))
-"#;
+/// The sets baked, 16 pieces each, in the sheet's order.
+const SETS: [&str; 6] = ["grass", "cliff", "ramps", "walls", "deck", "deck_front"];
 
-/// Each kind made, linted, baked and checked.
+/// A tile's side in pixels, half the look's, which is quicker and shows as much.
+const SIDE: u32 = 32;
+
 #[test]
-#[cfg_attr(
-    all(gg_skip_gpu_tests, gg_skip_blender_tests),
-    ignore = "GG_SKIP_GPU_TESTS and GG_SKIP_BLENDER_TESTS are set"
-)]
-#[cfg_attr(
-    all(gg_skip_gpu_tests, not(gg_skip_blender_tests)),
-    ignore = "GG_SKIP_GPU_TESTS is set"
-)]
-#[cfg_attr(
-    all(not(gg_skip_gpu_tests), gg_skip_blender_tests),
-    ignore = "GG_SKIP_BLENDER_TESTS is set"
-)]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
 fn the_terrains_kinds_bake_into_pieces_that_meet() {
-    let test = "the_terrains_kinds_bake_into_pieces_that_meet";
-    if !gg_art::test_runs(test, "GG_SKIP_BLENDER_TESTS", Blender::find) {
-        return;
-    }
-    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("kinds");
-    let _ = std::fs::remove_dir_all(&out);
-    std::fs::create_dir_all(&out).expect("the folder");
-    let record = worker::start(Some("test")).expect("a worker");
-    let made = worker::run(
-        &record,
-        &Script::Code(MAKE.to_owned()),
-        &json!({"out": out}),
-        Some(Duration::from_secs(600)),
-    );
-    let _ = worker::stop(&record);
-    if let Err(failure) = made {
-        panic!("{}: {}", failure.code, failure.message);
-    }
-
-    let set = |stem: &str| -> Vec<PathBuf> {
-        (0..16)
-            .map(|k| out.join(format!("{stem}_{k:02}.glb")))
-            .collect()
-    };
-    let (grounds, cliffs) = (set("grass"), set("cliff"));
-    let (walls, decks, fronts) = (set("wall"), set("deck"), set("deck_front"));
-    let props = ["ramp", "rock", "tree", "tuft"].map(|name| out.join(format!("{name}.glb")));
-    // Budgets of triangles, by kind.
-    for (paths, most) in [
-        (&grounds[..], 2),
-        (&cliffs[..], 1_000),
-        (&props[..1], 12),
-        (&props[1..2], 400),
-        (&props[2..3], 1_000),
-        (&props[3..], 100),
-        (&walls[..], 60),
-        (&decks[..], 160),
-        (&fronts[..], 160),
-    ] {
-        for path in paths {
-            let lint = gg_art::lint::lint(path).expect("lints");
-            assert!(!lint.failed(), "{}: {:?}", path.display(), lint.findings);
-            assert!(
-                lint.triangles <= most,
-                "{} has {} triangles",
-                path.display(),
-                lint.triangles
-            );
-        }
-    }
-
-    let tiles = Bake {
-        frame: Frame::Tile(1.0),
-        columns: 16,
-        light: None,
-        ..oblique()
-    };
-    let ground = bake(&refs(&grounds), &tiles).expect("the ground bakes");
-    assert_eq!(ground.cell, [64, 64], "flat pieces are a tile");
-    assert_eq!(coverage(&ground, 15, 0), 1.0, "piece 15 is whole");
-    for k in [1, 2, 4, 8] {
-        let share = coverage(&ground, k, 0);
-        assert!((0.12..0.4).contains(&share), "piece {k} covers {share}");
-    }
-    meet(&ground, "ground", true);
-
-    let cliff = bake(&refs(&cliffs), &tiles).expect("the cliffs bake");
-    assert_eq!(cliff.cell, [64, 128], "a metre's cliff rises a tile");
-    meet(&cliff, "cliff", false);
-
-    let ramp = bake(
-        &[&props[0]],
+    let art = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/showcase/art/terrain");
+    let paths = SETS.map(|name| art.join(format!("{name}.model")));
+    let baked = bake(
+        &paths.each_ref().map(PathBuf::as_path),
         &Bake {
             frame: Frame::Tile(1.0),
-            directions: 4,
+            columns: 16,
             light: None,
+            pixels_per_metre: Some(SIDE as f32),
             ..oblique()
         },
     )
-    .expect("the ramp bakes");
-    assert_eq!(ramp.cell, [64, 128]);
-    assert!(
-        coverage(&ramp, 0, 0) > 0.99,
-        "seen from its foot, it fills its cell"
-    );
+    .unwrap_or_else(|error| panic!("{error:#}"));
+    for (path, made) in &baked.modeled {
+        assert_eq!(made.findings, [], "{}", path.display());
+    }
+    assert_eq!(baked.names.len(), SETS.len() * 16);
+    assert_eq!(baked.names[7], "grass_07");
+    // The tallest is a metre's cliff, which rises a tile and no more, or it would draw over the row
+    // behind.
+    assert_eq!(baked.cell, [SIDE, 2 * SIDE]);
+    let set = |name: &str| SETS.iter().position(|set| *set == name).expect("baked") * 16;
+    let last = SIDE - 1;
 
-    // Blender turns clockwise. The baker turns counterclockwise, so row 3 climbs right.
-    let right = bake(&[&out.join("ramp_right.glb")], &tiles).expect("the turned ramp bakes");
-    for (sheet, row, high) in [
-        (&ramp, 1, [true, false]),
-        (&ramp, 3, [false, true]),
-        (&right, 0, [false, true]),
-    ] {
-        let side = coverage(sheet, 0, row);
+    let grass = set("grass");
+    let whole = coverage(&baked, grass + 15, SIDE);
+    assert_eq!(whole, 1.0, "piece 15 covers its square");
+    for k in [1, 2, 4, 8] {
+        let share = coverage(&baked, grass + k, SIDE);
+        assert!((0.12..0.5).contains(&share), "piece {k} covers {share}");
+    }
+    meet(&baked, grass, "ground", true);
+    meet(&baked, set("cliff"), "cliff", false);
+
+    // Climbing up, right, down and left.
+    let ramps = set("ramps");
+    let whole = coverage(&baked, ramps, 0);
+    assert!(whole > 0.97, "seen from its foot, it fills its cell");
+    for (ramp, high) in [(1, [false, true]), (3, [true, false])] {
+        let side = coverage(&baked, ramps + ramp, 0);
         assert!((0.4..0.9).contains(&side), "seen from a side, {side}");
-        let [left, top] = sheet.at(0, row);
-        let seen = [16, 48].map(|x| pixel(sheet, &sheet.colors, left + x, top + 32)[3] > 128);
-        assert_eq!(seen, high, "high end of the ramp in row {row}");
+        let seen = [SIDE / 4, SIDE * 3 / 4].map(|x| covered(&baked, ramps + ramp, x, SIDE / 2));
+        assert_eq!(seen, high, "the high end of ramp {ramp}");
     }
 
-    // A wall or deck reaches its cell's side where it joins, and stops short where it doesn't.
-    for (paths, name) in [(&walls, "wall"), (&decks, "deck")] {
-        let sides = bake(&refs(paths), &tiles).expect("the set bakes");
-        let edge = |k: usize, x: u32| -> usize {
-            let [left, top] = sides.at(k, 0);
-            (0..sides.cell[1])
-                .filter(|&y| pixel(&sides, &sides.colors, left + x, top + y)[3] > 128)
-                .count()
-        };
-        let last = sides.cell[0] - 1;
-        // Bits 2 and 8 join right and left. A deck joined on neither has rails along both.
-        assert!(
-            edge(2, last) > 0 && edge(8, 0) > 0,
-            "{name}s reach their joins"
-        );
-        if name == "wall" {
-            assert_eq!(edge(8, last), 0, "a left arm stops short on the right");
-            assert_eq!(edge(2, 0), 0, "a right arm stops short on the left");
-        }
-        assert!(
-            edge(10, last) > 0 && edge(10, 0) > 0,
-            "{name}: a run reaches both ends"
-        );
-        if name == "deck" {
-            // The lowest pixel drawn in column `x`, from the cell's top.
-            let lowest = |k: usize, x: u32| -> u32 {
-                let [left, top] = sides.at(k, 0);
-                (0..sides.cell[1])
-                    .rev()
-                    .find(|&y| pixel(&sides, &sides.colors, left + x, top + y)[3] > 128)
-                    .expect("a column drawn")
-            };
-            // An end climbs toward its join, a third of a tile or more, to the run's height.
-            let third = sides.cell[0] / 3;
-            for (k, open, joined) in [(2, 0, last), (8, last, 0)] {
-                assert!(
-                    lowest(k, open) >= lowest(k, joined) + third,
-                    "deck end {k} climbs toward its join: {} to {}",
-                    lowest(k, open),
-                    lowest(k, joined)
-                );
-            }
-            assert!(
-                lowest(10, 0).abs_diff(lowest(2, last)) <= 2,
-                "an end meets the run"
-            );
-        }
+    // A wall or deck reaches its cell's side where it joins, and a wall stops short where it doesn't.
+    let edge = |piece: usize, x: u32| (0..2 * SIDE).any(|y| covered(&baked, piece, x, y));
+    let (walls, deck) = (set("walls"), set("deck"));
+    // Bits 2 and 8 join right and left. A deck joined on neither has rails along both.
+    for (piece, x) in [(2, last), (8, 0), (10, 0), (10, last)] {
+        assert!(edge(walls + piece, x), "wall {piece} reaches its join");
+        assert!(edge(deck + piece, x), "deck {piece} reaches its join");
     }
+    assert!(
+        !edge(walls + 8, last),
+        "a left arm stops short on the right"
+    );
+    assert!(!edge(walls + 2, 0), "a right arm stops short on the left");
+
+    // The lowest pixel a deck draws in column `x`, from the cell's top. An end climbs toward its
+    // join, a third of a tile or more, to the run's height.
+    let lowest = |piece: usize, x: u32| -> u32 {
+        let mut rows = (0..2 * SIDE).rev();
+        rows.find(|&y| covered(&baked, deck + piece, x, y))
+            .expect("a column drawn")
+    };
+    for (end, open, joined) in [(2, 0, last), (8, last, 0)] {
+        let (open, joined) = (lowest(end, open), lowest(end, joined));
+        assert!(
+            open >= joined + SIDE / 3,
+            "deck end {end} climbs toward its join: {open} to {joined}"
+        );
+    }
+    let run = lowest(10, 0);
+    assert!(run.abs_diff(lowest(2, last)) <= 1, "an end meets the run");
 
     // A deck's front holds its rails in front of the middle row: the near rail of a run across
     // the view, a side rail's near half along it, and nothing where every side joins.
-    let front = bake(&refs(&fronts), &tiles).expect("the fronts bake");
-    for (k, drawn) in [(10, true), (5, true), (15, false)] {
-        let covered = coverage(&front, k, 0);
-        assert_eq!(covered > 0.0, drawn, "deck front {k} covers {covered}");
+    for (piece, drawn) in [(10, true), (5, true), (15, false)] {
+        let share = coverage(&baked, set("deck_front") + piece, 0);
+        assert_eq!(share > 0.0, drawn, "deck front {piece} covers {share}");
     }
-
-    let standing = bake(&refs(&props[1..]), &oblique()).expect("the props bake");
-    let shadows = standing
-        .shadows
-        .as_ref()
-        .expect("the look's light casts shadows");
-    for (model, name) in ["rock", "tree", "tuft"].iter().enumerate() {
-        assert!(coverage(&standing, model, 0) > 0.0, "the {name} draws");
-        let [left, top] = standing.at(model, 0);
-        let shaded = (0..standing.cell[1])
-            .flat_map(|y| (0..standing.cell[0]).map(move |x| (x, y)))
-            .filter(|&(x, y)| pixel(&standing, shadows, left + x, top + y)[3] > 128)
-            .count();
-        assert!(shaded > 0, "the {name} casts a shadow");
-    }
-    let _ = std::fs::remove_dir_all(&out);
 }
 
-fn refs(paths: &[PathBuf]) -> Vec<&Path> {
-    paths.iter().map(PathBuf::as_path).collect()
+/// Whether model `model` covers the pixel at `x` and `y` of its cell.
+fn covered(baked: &Baked, model: usize, x: u32, y: u32) -> bool {
+    let [left, top] = baked.at(model, 0);
+    pixel(baked, &baked.colors, left + x, top + y)[3] > 128
 }
 
-/// The share of model `model`'s cell facing row `direction` that it covers.
-fn coverage(baked: &Baked, model: usize, direction: u32) -> f64 {
-    let [left, top] = baked.at(model, direction);
+/// The share of model `model`'s cell from row `from` down that it covers.
+fn coverage(baked: &Baked, model: usize, from: u32) -> f64 {
     let [width, height] = baked.cell;
-    let covered = (0..height)
+    let count = (from..height)
         .flat_map(|y| (0..width).map(move |x| (x, y)))
-        .filter(|&(x, y)| pixel(baked, &baked.colors, left + x, top + y)[3] > 128)
+        .filter(|&(x, y)| covered(baked, model, x, y))
         .count();
-    covered as f64 / f64::from(width * height)
+    count as f64 / f64::from(width * (height - from))
 }
 
 /// Every two pieces of a dual-grid set that may sit side by side meet: across their seam,
 /// coverage changes in at most 3 pixels, and color little more than between the lines either side
-/// of it. With `rows`, pieces above and below meet too.
+/// of it. The set's first piece is model `first`. Pieces of `flat` ground, drawn as their squares
+/// alone, meet above and below too.
 ///
 /// Piece `a` sits left of piece `b` when `a`'s right quadrants (bits 2 and 8) are `b`'s left
 /// (bits 1 and 4); above it when `a`'s lower quadrants (4 and 8) are `b`'s upper (1 and 2).
-fn meet(baked: &Baked, name: &str, rows: bool) {
+fn meet(baked: &Baked, first: usize, name: &str, flat: bool) {
     for piece in 0..16 {
         assert_eq!(
-            coverage(baked, piece, 0) > 0.0,
+            coverage(baked, first + piece, 0) > 0.0,
             piece != 0,
             "{name} piece {piece}"
         );
     }
     let [width, height] = baked.cell;
+    let over = if flat { height - width } else { 0 };
     let column = |k: usize, x: u32| -> Vec<[u8; 4]> {
-        let [left, top] = baked.at(k, 0);
-        (0..height)
+        let [left, top] = baked.at(first + k, 0);
+        (over..height)
             .map(|y| pixel(baked, &baked.colors, left + x, top + y))
             .collect()
     };
     let row = |k: usize, y: u32| -> Vec<[u8; 4]> {
-        let [left, top] = baked.at(k, 0);
+        let [left, top] = baked.at(first + k, 0);
         (0..width)
             .map(|x| pixel(baked, &baked.colors, left + x, top + y))
             .collect()
@@ -298,7 +169,7 @@ fn meet(baked: &Baked, name: &str, rows: bool) {
         for b in 1..16_usize {
             let pairs = [
                 (a >> 1 & 1 == b & 1 && a >> 3 & 1 == b >> 2 & 1, true),
-                (rows && a >> 2 & 3 == b & 3, false),
+                (flat && a >> 2 & 3 == b & 3, false),
             ];
             for (beside, across) in pairs {
                 if !beside {
@@ -308,10 +179,11 @@ fn meet(baked: &Baked, name: &str, rows: bool) {
                     if across { column(k, at) } else { row(k, at) }
                 };
                 let last = if across { width } else { height } - 1;
-                let (seam, differ) = apart(&lines(a, last), &lines(b, 0));
+                let near = if across { 0 } else { over };
+                let (seam, differ) = apart(&lines(a, last), &lines(b, near));
                 // Neighbouring lines on each side, which differ as the art does there.
                 let inside = apart(&lines(a, last - 1), &lines(a, last)).0
-                    + apart(&lines(b, 0), &lines(b, 1)).0;
+                    + apart(&lines(b, near), &lines(b, near + 1)).0;
                 let way = if across { "left of" } else { "above" };
                 assert!(
                     differ <= 3,

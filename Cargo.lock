@@ -446,7 +446,6 @@ dependencies = [
  "bcdec_rs",
  "ctt",
  "gg-api",
- "gg-art",
  "gg-core",
  "gg-diag",
  "gg-engine",
@@ -1259,6 +1258,7 @@ dependencies = [
  "gg-bidi",
  "gg-core",
  "gg-diag",
+ "gg-model",
  "gg-msdf",
  "gg-relay",
  "gg-renderer",
@@ -1324,6 +1324,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "gg-model"
+version = "0.1.0"
+dependencies = [
+ "gg-core",
 ]
 
 [[package]]

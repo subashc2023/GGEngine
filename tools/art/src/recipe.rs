@@ -4,17 +4,16 @@
 //! A recipe is `art/<name>.art` beside the project's `project.ron`, as RON. Its stages run in
 //! order:
 //!
-//! 1. `blender`: a Python script in a headless Blender that writes models.
-//! 2. `bake`: models drawn into sprite sheets in a look.
-//! 3. `draw`: pixel art drawn from text into sheets, over the bake's poses if it takes any.
-//! 4. `craft`: steps in a Craft app, headless, that write pictures: flat art, or paint over the
+//! 1. `bake`: models drawn into sprite sheets in a look.
+//! 2. `draw`: pixel art drawn from text into sheets, over the bake's poses if it takes any.
+//! 3. `craft`: steps in a Craft app, headless, that write pictures: flat art, or paint over the
 //!    sheets.
-//! 5. `pixel`: pixel-art passes over the bake's sheets and the pictures stages wrote.
+//! 4. `pixel`: pixel-art passes over the bake's sheets and the pictures stages wrote.
 //!
 //! Its stamp, `art/<name>.stamp`, holds the SHA-256 of each file it read and wrote, so [`status`]
-//! tells what's stale without Blender or the Craft apps.
+//! tells what's stale without the Craft apps.
 //!
-//! Paths of scripts and steps are from the recipe's folder. Paths of models, sheets and pictures
+//! Paths of drawings and steps are from the recipe's folder. Paths of models, sheets and pictures
 //! are from the asset root, with `/` between folders.
 
 use std::{
@@ -25,7 +24,6 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use gg_api::{Failure, Look, Project};
 
@@ -43,12 +41,13 @@ pub const EXTENSION: &str = "art";
 /// A stamp's extension.
 pub const STAMP: &str = "stamp";
 
+/// The extension of the engine's own model files, Luau that makes shapes.
+pub const MODEL: &str = "model";
+
 /// A recipe, as its file holds it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
-    #[serde(default)]
-    pub blender: Option<Blender>,
     #[serde(default)]
     pub bake: Option<Bake>,
     #[serde(default)]
@@ -57,29 +56,6 @@ pub struct Recipe {
     pub craft: Option<Craft>,
     #[serde(default)]
     pub pixel: Option<Pixel>,
-}
-
-/// A recipe's Blender stage: a script run in a worker.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Blender {
-    /// The script, from the recipe's folder. It reaches Blender as `bpy`, the engine's library
-    /// as `gg`, and `args`.
-    pub script: String,
-    /// The script's `args`, a map. `gg art build` adds the private output root `assets`, its
-    /// absolute output paths `writes` and the original asset root `source_assets` for reads.
-    #[serde(default = "empty")]
-    pub args: Value,
-    /// The files it writes, from the asset root. Each must exist after it runs; models among
-    /// them are linted.
-    pub writes: Vec<String>,
-    /// Other files it reads, such as modules it imports, from the recipe's folder.
-    #[serde(default)]
-    pub uses: Vec<String>,
-}
-
-fn empty() -> Value {
-    Value::Object(serde_json::Map::new())
 }
 
 /// A recipe's bake stage: models drawn into sheets in a look.
@@ -104,6 +80,13 @@ pub struct Bake {
     /// Frames a second drawn of the models' clips; 12 if none is given.
     #[serde(default)]
     pub rate: Option<f32>,
+    /// The clips drawn, by name and in this order, of each model that has them. All if none is
+    /// named. `idle@6` is drawn at 6 frames a second, whatever `rate` is.
+    #[serde(default)]
+    pub clips: Vec<String>,
+    /// Whether models stand, a cell each, their clips left out: a character on a sheet of props.
+    #[serde(default)]
+    pub still: bool,
     /// Pixels round each cell that repeat its edge.
     #[serde(default)]
     pub gutter: u32,
@@ -162,8 +145,8 @@ pub struct Craft {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pixel {
-    /// Pictures, from the asset root, taken as colors. Each is one the Blender or Craft stage
-    /// writes, because the passes change it in place.
+    /// Pictures, from the asset root, taken as colors. Each is one the Craft stage writes,
+    /// because the passes change it in place.
     #[serde(default)]
     pub pictures: Vec<String>,
     /// As [`Passes::alpha`].
@@ -244,34 +227,19 @@ impl Recipe {
     ///
     /// # Errors
     ///
-    /// - `recipe.bad`: no stage; args that aren't a map; a Blender or Craft stage that writes
-    ///   nothing; a bake of no models, zero directions, or an invalid look name; a Craft app that
+    /// - `recipe.bad`: no stage; a Craft stage that writes nothing; a bake of no models, zero directions, or an invalid look name; a Craft app that
     ///   isn't one; a pixel stage with nothing to pass over, a picture no stage writes, or passes
     ///   that don't check; a path that isn't a safe cross-OS relative path inside its folder.
     pub fn check(&self) -> Result<(), Failure> {
         let bad = |message: String| Err(Failure::new(codes::RECIPE_BAD, message));
-        if self.blender.is_none()
-            && self.bake.is_none()
+        if self.bake.is_none()
             && self.draw.is_empty()
             && self.craft.is_none()
             && self.pixel.is_none()
         {
-            return bad(
-                "it has no stage: give it `blender`, `bake`, `draw`, `craft` or `pixel`".to_owned(),
-            );
+            return bad("it has no stage: give it `bake`, `draw`, `craft` or `pixel`".to_owned());
         }
         let mut paths = Vec::new();
-        if let Some(blender) = &self.blender {
-            if !blender.args.is_object() {
-                return bad(format!("its script's args are a map, not {}", blender.args));
-            }
-            if blender.writes.is_empty() {
-                return bad("its Blender stage writes nothing: list what it writes".to_owned());
-            }
-            paths.push(&blender.script);
-            paths.extend(&blender.uses);
-            paths.extend(&blender.writes);
-        }
         if let Some(bake) = &self.bake {
             if bake.models.is_empty() {
                 return bad("its bake has no models".to_owned());
@@ -333,7 +301,7 @@ impl Recipe {
                 (pixel.pictures.iter()).find(|picture| !written.contains(picture))
             {
                 return bad(format!(
-                    "its pixel stage's {picture} isn't a file its Blender or Craft stage writes: \
+                    "its pixel stage's {picture} isn't a file its Craft stage writes: \
                      the passes change it in place"
                 ));
             }
@@ -353,13 +321,54 @@ impl Recipe {
         Ok(())
     }
 
-    /// The files its Blender and Craft stages write, from the asset root.
+    /// The files its Craft stage writes, from the asset root.
     pub fn writes(&self) -> Vec<&String> {
-        let blender = self.blender.iter().flat_map(|blender| &blender.writes);
-        blender
-            .chain(self.craft.iter().flat_map(|craft| &craft.writes))
+        (self.craft.iter())
+            .flat_map(|craft| &craft.writes)
             .collect()
     }
+}
+
+/// The modules that the `.model` file at `path` requires by a string, and those they do, each once.
+///
+/// A path made as the file runs isn't found, so a save of its module leaves a recipe fresh.
+fn required(path: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut left = vec![path.to_path_buf()];
+    while let Some(file) = left.pop() {
+        // One that can't be read fails its build.
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        for (at, word) in text.match_indices("require") {
+            let rest = text[at + word.len()..].trim_start_matches(['(', ' ']);
+            let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+                continue;
+            };
+            let Some(spec) = rest[1..]
+                .split(quote)
+                .next()
+                .filter(|spec| spec.starts_with('.'))
+            else {
+                continue;
+            };
+            let mut module = file.parent().unwrap_or(Path::new("")).to_path_buf();
+            for part in spec.trim_end_matches(".luau").split('/') {
+                match part {
+                    "." | "" => {}
+                    ".." => {
+                        module.pop();
+                    }
+                    part => module.push(part),
+                }
+            }
+            module.set_extension("luau");
+            if module.is_file() && !found.contains(&module) {
+                found.push(module.clone());
+                left.push(module);
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 /// Whether `path` is a safe cross-OS relative path inside its folder, with `/` between parts.
@@ -482,26 +491,23 @@ impl Place {
 
     /// The recipe's inputs, with the recipe itself first.
     ///
-    /// The rest are its script and steps and what they use, the models it bakes that its script
-    /// doesn't write, its look's file if the project has one, and its drawings with the looks and
-    /// bases they take. Paths use `/` from the project.
+    /// The rest are its steps and what they use, the models it bakes, the modules those in Luau
+    /// require, its look's file if the project has one, and its drawings with the looks and bases
+    /// they take. Paths use `/` from the project.
     pub fn inputs(&self, name: &str, recipe: &Recipe) -> Vec<String> {
         let mut inputs = vec![format!("{FOLDER}/{name}.{EXTENSION}")];
-        let written: &[String] = recipe
-            .blender
-            .as_ref()
-            .map_or(&[], |blender| &blender.writes);
-        if let Some(blender) = &recipe.blender {
-            inputs.push(format!("{FOLDER}/{}", blender.script));
-            inputs.extend(blender.uses.iter().map(|path| format!("{FOLDER}/{path}")));
-        }
         if let Some(craft) = &recipe.craft {
             inputs.push(format!("{FOLDER}/{}", craft.steps));
             inputs.extend(craft.uses.iter().map(|path| format!("{FOLDER}/{path}")));
         }
         if let Some(bake) = &recipe.bake {
-            let models = bake.models.iter().filter(|model| !written.contains(model));
-            inputs.extend(models.map(|model| self.shown(&self.asset(model))));
+            for model in &bake.models {
+                let file = self.model(model);
+                inputs.push(self.shown(&file));
+                if file.extension().is_some_and(|extension| extension == MODEL) {
+                    inputs.extend(required(&file).iter().map(|module| self.shown(module)));
+                }
+            }
             let look = self
                 .assets
                 .join(Look::FOLDER)
@@ -526,6 +532,16 @@ impl Place {
         let mut seen = std::collections::BTreeSet::new();
         inputs.retain(|input| seen.insert(input.clone()));
         inputs
+    }
+
+    /// Where the model `path` of a bake is: a `.model` file beside the recipes, as drawings
+    /// are, if one is there, else in the asset root.
+    pub fn model(&self, path: &str) -> PathBuf {
+        let own = self.folder().join(path);
+        match path.ends_with(&format!(".{MODEL}")) && own.is_file() {
+            true => own,
+            false => self.asset(path),
+        }
     }
 
     /// Reads a recipe and hashes its inputs for the build's stamp.
@@ -770,14 +786,14 @@ mod tests {
     use super::*;
 
     const ROCK: &str = r#"(
-        // A rock, modelled and baked.
-        blender: Some((
-            script: "rock.py",
-            args: {"seed": 3},
-            writes: ["models/rock.glb"],
+        // A stump baked, and a rock painted.
+        craft: Some((
+            app: "photocraft",
+            steps: "rock.json",
+            writes: ["icons/rock.png"],
         )),
         bake: Some((
-            models: ["models/rock.glb", "models/stump.glb"],
+            models: ["models/stump.glb"],
             sheet: "sprites/rocks",
             look: "oblique",
             frame: Tile(1.0),
@@ -790,6 +806,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join(FOLDER)).expect("a project");
         fs::create_dir_all(dir.join("models")).expect("a folder for models");
+        fs::create_dir_all(dir.join("icons")).expect("a folder for pictures");
         Place {
             assets: dir.clone(),
             project: dir,
@@ -804,8 +821,8 @@ mod tests {
         assert_eq!(bake.frame, Frame::Tile(1.0));
         assert!(bake.shadow);
         assert_eq!(bake.directions, None);
-        let blender = recipe.blender.as_ref().expect("a script");
-        assert_eq!(blender.args, serde_json::json!({"seed": 3}));
+        let craft = recipe.craft.as_ref().expect("steps");
+        assert!(craft.uses.is_empty());
     }
 
     const POTION: &str = r##"(
@@ -821,6 +838,40 @@ mod tests {
             outline: Some("#16111a"),
         )),
     )"##;
+
+    /// A `.model` file bakes from beside its recipe, and an edit to a module that it requires, or
+    /// that module does, makes the recipe stale.
+    #[test]
+    fn a_model_files_modules_are_inputs() {
+        let place = place("modules");
+        let write = |file: &str, text: &str| {
+            let path = place.folder().join(file);
+            fs::create_dir_all(path.parent().expect("a folder")).expect("made");
+            fs::write(path, text).expect("written");
+        };
+        write(
+            "foes/bat.model",
+            "local kit = require('../kit')\nrequire(kit.other)\nreturn kit.bat",
+        );
+        write(
+            "kit.luau",
+            "local paint = require \"./shared/paint.luau\"\nreturn {}",
+        );
+        write("shared/paint.luau", "return {}");
+        let recipe = r#"(bake: Some((models: ["foes/bat.model", "models/box.glb"],
+            sheet: "textures/bat", look: "side")))"#;
+        write("bat.art", recipe);
+        let read = Recipe::read(&place.recipe("bat").expect("a path")).expect("a recipe");
+        let inputs = place.inputs("bat", &read);
+        let expected = [
+            "art/bat.art",
+            "art/foes/bat.model",
+            "art/kit.luau",
+            "art/shared/paint.luau",
+        ];
+        assert_eq!(inputs[..4], expected);
+        assert_eq!(inputs[4], place.shown(&place.asset("models/box.glb")));
+    }
 
     #[test]
     fn a_craft_and_pixel_recipe_reads() {
@@ -855,9 +906,9 @@ mod tests {
 
     #[test]
     fn recipes_stay_inside_their_folders() {
-        for wrong in ["../rock.py", "/rock.py", ""] {
+        for wrong in ["../rock.json", "/rock.json", ""] {
             let mut recipe: Recipe = ron::from_str(ROCK).expect("reads");
-            recipe.blender.as_mut().expect("a script").script = wrong.to_owned();
+            recipe.craft.as_mut().expect("steps").steps = wrong.to_owned();
             assert_eq!(
                 recipe.check().expect_err("refused").code,
                 codes::RECIPE_BAD.as_str(),
@@ -865,7 +916,6 @@ mod tests {
             );
         }
         let none = Recipe {
-            blender: None,
             bake: None,
             draw: Vec::new(),
             craft: None,
@@ -881,21 +931,24 @@ mod tests {
     fn stamps_tell_fresh_stale_missing_and_edited() {
         let place = place("states");
         fs::write(place.recipe("rock").expect("valid"), ROCK).expect("the recipe");
-        fs::write(place.folder().join("rock.py"), "pass").expect("the script");
+        fs::write(place.folder().join("rock.json"), "[]").expect("the steps");
         fs::write(place.asset("models/stump.glb"), "stump").expect("a model");
         assert_eq!(status(&place, "rock"), Ok(State::Unbuilt));
         assert_eq!(place.names(), Ok(vec!["rock".to_owned()]));
 
         let (recipe, hashes) = place.build_inputs("rock").expect("ready to build");
         let inputs = place.inputs("rock", &recipe);
-        assert_eq!(inputs, ["art/rock.art", "art/rock.py", "models/stump.glb"]);
+        assert_eq!(
+            inputs,
+            ["art/rock.art", "art/rock.json", "models/stump.glb"]
+        );
         // An option changes while the bake is running, with the same files on both sides.
         let file = place.recipe("rock").expect("valid");
         fs::write(&file, ROCK.replace("gutter: 2", "gutter: 3")).expect("save");
-        fs::write(place.asset("models/rock.glb"), "rock").expect("an output");
+        fs::write(place.asset("icons/rock.png"), "rock").expect("an output");
         let stamp = Stamp {
             inputs: hashes,
-            outputs: Stamp::hashes(&place, &["models/rock.glb".to_owned()]).expect("hashed"),
+            outputs: Stamp::hashes(&place, &["icons/rock.png".to_owned()]).expect("hashed"),
         };
         stamp.write(&place, "rock").expect("written");
         assert_eq!(Stamp::read(&place, "rock"), Ok(Some(stamp)));
@@ -908,26 +961,26 @@ mod tests {
         fs::write(file, ROCK).expect("undo");
         assert_eq!(status(&place, "rock"), Ok(State::Fresh));
 
-        fs::write(place.folder().join("rock.py"), "pass # changed").expect("an edit");
+        fs::write(place.folder().join("rock.json"), "[] ").expect("an edit");
         let stale = State::Stale {
-            changed: vec!["art/rock.py".to_owned()],
+            changed: vec!["art/rock.json".to_owned()],
         };
         assert_eq!(status(&place, "rock"), Ok(stale));
-        fs::write(place.asset("models/rock.glb"), "painted").expect("an edit");
+        fs::write(place.asset("icons/rock.png"), "painted").expect("an edit");
         let edited = State::Edited {
-            outputs: vec!["models/rock.glb".to_owned()],
+            outputs: vec!["icons/rock.png".to_owned()],
         };
         assert_eq!(status(&place, "rock"), Ok(edited));
-        fs::remove_file(place.asset("models/rock.glb")).expect("removed");
-        fs::write(place.folder().join("rock.py"), "pass").expect("undone");
+        fs::remove_file(place.asset("icons/rock.png")).expect("removed");
+        fs::write(place.folder().join("rock.json"), "[]").expect("undone");
         let missing = State::Missing {
-            outputs: vec!["models/rock.glb".to_owned()],
+            outputs: vec!["icons/rock.png".to_owned()],
         };
         assert_eq!(status(&place, "rock"), Ok(missing));
-        fs::create_dir(place.asset("models/rock.glb")).expect("an unreadable output");
+        fs::create_dir(place.asset("icons/rock.png")).expect("an unreadable output");
         let failure = status(&place, "rock").expect_err("an unreadable output isn't missing");
         assert_eq!(failure.code, codes::RECIPE_READ.as_str());
-        assert!(failure.message.contains("rock.glb"));
+        assert!(failure.message.contains("rock.png"));
         let _ = fs::remove_dir_all(&place.project);
     }
 
@@ -935,7 +988,7 @@ mod tests {
     fn an_unreadable_stamp_never_makes_a_recipe_unbuilt() {
         let place = place("damage");
         fs::write(place.recipe("rock").expect("valid"), ROCK).expect("the recipe");
-        fs::write(place.asset("models/rock.glb"), "painted").expect("a hand edit");
+        fs::write(place.asset("icons/rock.png"), "painted").expect("a hand edit");
         let path = place.stamp("rock").expect("valid");
         let refused = || {
             let failure = status(&place, "rock").expect_err("keep the hand edit");
@@ -945,7 +998,7 @@ mod tests {
         for text in [
             "{",
             r#"{"inputs":{},"outputs":{}}"#,
-            r#"{"inputs":{},"outputs":{"models/rock.glb":"broken"}}"#,
+            r#"{"inputs":{},"outputs":{"icons/rock.png":"broken"}}"#,
         ] {
             fs::write(&path, text).expect("a damaged stamp");
             refused();
@@ -965,7 +1018,7 @@ mod tests {
         fs::hard_link(&path, &previous).expect("another name for the old stamp");
         let stamp = Stamp {
             inputs: BTreeMap::new(),
-            outputs: BTreeMap::from([("models/rock.glb".to_owned(), gg_sha256::sha256(b"rock"))]),
+            outputs: BTreeMap::from([("icons/rock.png".to_owned(), gg_sha256::sha256(b"rock"))]),
         };
         stamp.write(&place, "rock").expect("replaced");
         assert_eq!(
@@ -1070,7 +1123,7 @@ mod tests {
     fn recipe_paths_enforce_cross_os_safety() {
         for ok in [
             "models/rock.glb",
-            "art/.building/bed.glb",
+            "art/.made/bed.glb",
             "sprites/my prop_01-v2",
             "console/com10.glb",
         ] {
@@ -1104,7 +1157,7 @@ mod tests {
             "models/",
         ] {
             let mut recipe: Recipe = ron::from_str(ROCK).expect("reads");
-            recipe.blender.as_mut().expect("a script").writes = vec![wrong.to_owned()];
+            recipe.craft.as_mut().expect("steps").writes = vec![wrong.to_owned()];
             assert_eq!(
                 recipe.check().expect_err(wrong).code,
                 codes::RECIPE_BAD.as_str(),

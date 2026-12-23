@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gg_engine::cook::{Bake, Frame, Ink, Studio, bake};
+use gg_engine::cook::{Bake, Frame, Ink, Palette, Studio, bake, bake_with};
 use gg_engine::math::Vec3;
 
 mod support;
@@ -464,7 +464,7 @@ fn a_studio_lights_what_it_bakes() {
     };
     let lit = Bake {
         studio: Some(studio),
-        ..flat
+        ..flat.clone()
     };
     let alone = model("lit_block", &[block(1.0)]);
     let shown = |path: &PathBuf, options: &Bake| {
@@ -658,4 +658,72 @@ fn a_level_tile_is_a_wall_square() {
     let alpha = |x, y| pixel(&baked, &baked.colors, x, y)[3];
     assert_eq!([alpha(0, 15), alpha(0, 16), alpha(31, 31)], [0, 255, 255]);
     assert_eq!([alpha(32, 0), alpha(63, 31)], [255, 255]);
+}
+
+/// A `.model` file bakes like a glTF model: its left is on the right seen from its front, its colors
+/// may be the look's by name, its clip moves it, and what's hidden in it is told.
+#[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
+fn a_model_file_bakes_as_its_text_says() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("model_file");
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let path = dir.join("post.model");
+    let text = r##"
+        local post = gg.box({0.4, 0, 0.5}, {0.2, 0.2, 1}, 0):paint("leaf"):bone("post")
+        local hidden = gg.sphere({0.4, 0, 0.5}, 0.05)
+        return {
+            parts = { gg.box({0, 0, 0.1}, {1, 0.2, 0.2}, 0):paint("#ff0000") , post + hidden },
+            bones = { post = {{0.4, 0, 0}, {0.4, 0, 1}} },
+            clips = { slide = { seconds = 0.5, poses = { {0, post = {}}, {0.5, post = { move = {-0.8, 0, 0} }} } } },
+        }"##;
+    std::fs::write(&path, text).expect("written");
+    let palette = Palette::from([("leaf".to_owned(), Vec3::new(0.0, 1.0, 0.0))]);
+    let options = Bake {
+        directions: 1,
+        front: -std::f32::consts::FRAC_PI_2,
+        pitch: 0.0,
+        yaw: 0.0,
+        pixels_per_metre: Some(32.0),
+        rate: 4.0,
+        columns: 2,
+        ..Bake::default()
+    };
+    let baked = bake_with(&[&path], &options, &palette).expect("bakes");
+    let [(_, made)] = &baked.modeled[..] else {
+        panic!("one model file");
+    };
+    let found: Vec<_> = made
+        .findings
+        .iter()
+        .map(|found| (found.kind, found.line))
+        .collect();
+    assert_eq!(found, [("hidden", 3)]);
+    // Frame by frame, whether the post stands on the right, then on the left.
+    let [across, down] = baked.cell;
+    let green = |frame: u32, x: u32| {
+        let [r, g, _, a] = pixel(&baked, &baked.colors, frame * across + x, down / 2);
+        a == 255 && g > 200 && r < 60
+    };
+    let middle = across / 2;
+    let (left, right) = (middle - 13, middle + 12);
+    assert_eq!((baked.clips[0].frames, baked.size[0]), (2, across * 2));
+    assert!(
+        green(0, right) && !green(0, left),
+        "the post starts on its left"
+    );
+    assert!(green(1, left) && !green(1, right), "it slides across");
+
+    let still = Bake {
+        still: true,
+        ..options.clone()
+    };
+    let baked = bake_with(&[&path], &still, &palette).expect("bakes");
+    assert!(baked.clips.is_empty() && baked.size == baked.cell);
+
+    let error = bake(&[&path], &options).expect_err("no palette");
+    assert_eq!(error.code().as_str(), "asset.bad_model");
+    assert!(
+        format!("{error}").contains("post.model:2: paint's color"),
+        "{error}"
+    );
 }

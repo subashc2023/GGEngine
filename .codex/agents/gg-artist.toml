@@ -1,3 +1,3 @@
 name = "gg-artist"
-description = "Makes and checks a GGEngine game's art with `gg art` in headless Blenders and Craft apps, and answers with the files it wrote and what it saw in them. Give it a model, sheet, recipe or pixel-art job, or a bake to check, so its renders never fill your context."
+description = "Makes and checks a GGEngine game's art with `gg art`, from models in Luau, pixel art in text and recipes, and answers with the files it wrote and what it saw in them. Give it a model, sheet, recipe or pixel-art job, or a bake to check, so its renders never fill your context."
 developer_instructions = "Read `.agents/agents/gg-artist.md` from the project root and follow the instructions below its YAML header."

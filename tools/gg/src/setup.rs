@@ -7,7 +7,6 @@
 //! | dx, for patches on Linux and Windows | The workspace's subsecond | `cargo install` |
 //! | cargo-about, for `gg ship`'s notices | [`ship::CARGO_ABOUT`] | `cargo install` |
 //! | The Craft apps' command-line tools, for `gg art craft`, on macOS | gg-art's [`craft::APPS`], checked against their digests | The tools folder's `craft` |
-//! | Blender, for `gg art`'s workers | 5.3 or later | Found, not installed: the user installs it |
 //!
 //! - The tools folder ([`tools_dir`]) holds each release in a folder named by it. One already there
 //!   is kept, so setup runs again cheaply.
@@ -21,8 +20,6 @@
 //! - On Linux and Windows the Vulkan loader and driver come with the GPU's driver. The validation
 //!   layer comes from the distribution on Linux and from LunarG's SDK on Windows. Setup says so,
 //!   because installing them takes admin rights.
-//! - Blender is a large app the user installs. Setup only says where it found one, or that it
-//!   found none, which leaves `gg art` alone unusable.
 //! - On Linux, dx's build needs OpenSSL: setup skips dx where pkg-config finds no OpenSSL, naming
 //!   the packages to install. On macOS gg builds patchable executables and patches itself, so setup
 //!   installs dx there only when `GG_DX_PATCHES=1`.
@@ -60,8 +57,8 @@ struct Pinned {
 /// do next.
 ///
 /// A tool's line has `installed` or `kept`, or for an optional tool `failed` with the failure's
-/// `code` and `why`. Off macOS, each Craft app's line is `unavailable`, with `why`. On Linux and Windows a `vulkan` line says what to install by hand. A
-/// `blender` line says where `gg art` finds Blender, if anywhere.
+/// `code` and `why`. Off macOS, each Craft app's line is `unavailable`, with `why`. On Linux and
+/// Windows a `vulkan` line says what to install by hand.
 ///
 /// Fails with:
 /// - `gg.setup`: slangc or the SDK can't be fetched, checked, unpacked or installed, the user's
@@ -115,7 +112,6 @@ pub(crate) fn setup() -> Result<(), Failure> {
         }
         crate::print(&tool_line(app.name, app.version, installed).to_string());
     }
-    crate::print(&blender_line().to_string());
     let next = if cfg!(windows) {
         format!(
             "add `. \"{}\"` to your PowerShell profile ($PROFILE), then open a new shell",
@@ -146,24 +142,6 @@ fn tool_line(tool: &str, release: &str, installed: Result<&str, Failure>) -> ser
         Err(failure) => json!({
             tool: release,
             "state": "failed",
-            "code": failure.code,
-            "why": failure.message,
-        }),
-    }
-}
-
-/// Where `gg art` finds Blender: `state` `found`, with its path and version, or `missing`, with its
-/// failure's `code` and `why`.
-fn blender_line() -> serde_json::Value {
-    match gg_art::blender::Blender::find() {
-        Ok(blender) => json!({
-            "blender": blender.version_text(),
-            "path": blender.path,
-            "state": "found",
-        }),
-        Err(failure) => json!({
-            "blender": null,
-            "state": "missing",
             "code": failure.code,
             "why": failure.message,
         }),

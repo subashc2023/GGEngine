@@ -184,6 +184,7 @@ fn model() -> (Imported, Vec<Vec<u8>>) {
                 },
             ],
         )],
+        said: Vec::new(),
     };
     (imported, vec![colors, normals])
 }

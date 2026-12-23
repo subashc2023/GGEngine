@@ -70,7 +70,7 @@ pub(super) const GAME_MEMORY: usize = 1 << 30;
 /// - What reads the clock, the VM's state or garbage.
 /// - What loads code or files.
 /// - What would let a chunk change how others are compiled.
-const REMOVED: [&str; 7] = [
+pub(super) const REMOVED: [&str; 7] = [
     "collectgarbage",
     "gcinfo",
     "getfenv",
@@ -176,41 +176,13 @@ impl Host {
         // Drawn from the world's stream, whose seed is the run's.
         math.raw_set("random", hooks::function(&lua, random::random)?)?;
         math.raw_remove("randomseed")?;
-        type Unary = fn(f64) -> f64;
-        let unary: [(&str, Unary); 11] = [
-            ("sin", libm::sin),
-            ("cos", libm::cos),
-            ("tan", libm::tan),
-            ("asin", libm::asin),
-            ("acos", libm::acos),
-            ("atan", libm::atan),
-            ("sinh", libm::sinh),
-            ("cosh", libm::cosh),
-            ("tanh", libm::tanh),
-            ("exp", libm::exp),
-            ("log10", libm::log10),
-        ];
-        for (name, f) in unary {
-            math.raw_set(name, hooks::function(&lua, move |_, x: f64| Ok(f(x)))?)?;
-        }
-        let atan2 = hooks::function(&lua, |_, (y, x): (f64, f64)| Ok(libm::atan2(y, x)))?;
-        math.raw_set("atan2", atan2)?;
+        exact_math(&lua, &math)?;
         // The function `^` calls.
         let pow = hooks::function(&lua, |lua, (x, y): (f64, f64)| {
             super::charge(lua, hooks::POW)?;
             Ok(hooks::gg_luau_pow(x, y))
         })?;
         math.raw_set("pow", pow)?;
-        // Luau's `log` on libm; bases 2 and 10 use their own functions.
-        let log = hooks::function(&lua, |_, (x, base): (f64, Option<f64>)| {
-            Ok(match base {
-                None => libm::log(x),
-                Some(2.0) => libm::log2(x),
-                Some(10.0) => libm::log10(x),
-                Some(base) => libm::log(x) / libm::log(base),
-            })
-        })?;
-        math.raw_set("log", log)?;
         let vector: Table = globals.raw_get("vector")?;
         vector.raw_remove("angle")?;
         hooks::check_library(&lua)?;
@@ -1472,6 +1444,41 @@ pub(super) fn environment(lua: &Lua) -> mlua::Result<Table> {
     env.set_metatable(Some(meta))?;
     env.set_safeenv(true);
     Ok(env)
+}
+
+/// Puts libm's functions in place of those of `math` whose precision is the platform's, except
+/// `pow`.
+pub(super) fn exact_math(lua: &Lua, math: &Table) -> mlua::Result<()> {
+    type Unary = fn(f64) -> f64;
+    let unary: [(&str, Unary); 11] = [
+        ("sin", libm::sin),
+        ("cos", libm::cos),
+        ("tan", libm::tan),
+        ("asin", libm::asin),
+        ("acos", libm::acos),
+        ("atan", libm::atan),
+        ("sinh", libm::sinh),
+        ("cosh", libm::cosh),
+        ("tanh", libm::tanh),
+        ("exp", libm::exp),
+        ("log10", libm::log10),
+    ];
+    for (name, f) in unary {
+        math.raw_set(name, hooks::function(lua, move |_, x: f64| Ok(f(x)))?)?;
+    }
+    let atan2 = hooks::function(lua, |_, (y, x): (f64, f64)| Ok(libm::atan2(y, x)))?;
+    math.raw_set("atan2", atan2)?;
+    // Luau's `log` on libm; bases 2 and 10 use their own functions.
+    let log = hooks::function(lua, |_, (x, base): (f64, Option<f64>)| {
+        Ok(match base {
+            None => libm::log(x),
+            Some(2.0) => libm::log2(x),
+            Some(10.0) => libm::log10(x),
+            Some(base) => libm::log(x) / libm::log(base),
+        })
+    })?;
+    math.raw_set("log", log)?;
+    Ok(())
 }
 
 /// Starts `entity`'s component `id` for its script, running `added` if the script hasn't come to

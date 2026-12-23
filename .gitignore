@@ -2,7 +2,7 @@
 # Written by `gg run` and `gg types --luau`: a game's own, and the engine's games'.
 /gg.d.luau
 /games/*/gg.d.luau
-# Python that Blender compiles from tools/blender.
+# Python that Blender compiles.
 __pycache__/
 # macOS Finder metadata.
 .DS_Store

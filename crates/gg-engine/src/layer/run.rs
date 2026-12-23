@@ -277,6 +277,7 @@ impl Context {
             world.register::<crate::Needs>()?;
             world.register::<crate::Stock>()?;
             world.register::<crate::Haul>()?;
+            world.register::<crate::JobClip>()?;
             world.register::<crate::Stands>()?;
             world.register::<crate::Peeks>()?;
             world.register::<crate::Footprint>()?;
@@ -284,6 +285,7 @@ impl Context {
             world.register::<crate::FieldSource>()?;
             world.register::<crate::Fired>()?;
             world.register::<crate::SheetClip>()?;
+            world.register::<crate::Gait>()?;
             world.register_saved::<Physics2D>()?;
             world.register_saved::<Physics3D>()?;
             world.register_saved::<crate::scene_change::SceneIn>()?;

@@ -122,6 +122,7 @@ pub fn from_half(half: u16) -> f32 {
 /// Chris Wellons's lowbias32 hash: each bit of `x` flips about half the result's.
 ///
 /// Tests, probes and demos scatter things with it, the same on every platform.
+#[inline]
 pub fn lowbias32(mut x: u32) -> u32 {
     x ^= x >> 16;
     x = x.wrapping_mul(0x7feb_352d);

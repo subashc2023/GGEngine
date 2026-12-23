@@ -1411,60 +1411,51 @@ ignores keys.
         "Make art",
         &[Help {
             name: "art",
-            usage: "art up [N] [--tag NAME] | art ls | art down [PORT...]
-                art run [FILE.py] [--code CODE] [--args JSON] [--port P] [--timeout S] [--keep]
-                art look [NAME]
+            usage: "art look [NAME]
                 art bake MODEL... --sheet PATH --look NAME [--tile M | --strip M] [--directions N]
-                    [--front DEGREES] [--rate N] [--gutter PX] [--columns N] [--no-shadow]
-                    [--fine N]
+                    [--front DEGREES] [--rate N] [--clips NAME,... | --still] [--gutter PX] [--columns N]
+                    [--no-shadow] [--fine N]
                 art lint MODEL...
-                art status [RECIPE...] [--check] | art build [RECIPE...] [--force] [--timeout S]
+                art status [RECIPE...] [--check] | art build [RECIPE...] [--force]
                 art craft APP tools | commands [FILTER] | call TOOL [JSON] | run STEPS.json
                     [--images DIR] [--timeout S]
                 art draw FILE.px... [--sheet PATH] [--over PNG] [--scale X] [--joins dual|sides]
                     [--out PNG]
+                art model FILE.model... [--look NAME] [--clips NAME,...|all] [--over PNG] [--scale X]
+                    [--out PNG]
                 art view PICTURE... [--over PNG] [--scale X] [--joins dual|sides] [--out PNG]
                 art pixel [PICTURE...] [--sheet PATH] [--alpha N|none] [--colors N]
                     [--outline #RRGGBB] [--normals N] [--inexact]",
-            summary: "Make art: run code in headless Blenders and Craft apps, bake sprites, make \
-                      pixel art, build recipes",
-            details: "  up [N]      Start N workers (1): Blenders without windows, reading none of the user's
-              settings, that run code sent to them. They run on until `art down`
-  ls          The workers: port, pid, Blender's version, log, and `idle` or `busy`
-  down        Stop the workers on these ports, or every one, killing one that doesn't quit in
-              10 s; never a process the OS gave a worker's pid since
-  run         Run FILE.py, or CODE, inside Blender with `bpy`, `gg` (the engine's tools/blender
-              library) and `args` (--args' object) in scope, and print what it sets `result` to,
-              with what it printed. On the worker on --port, else an idle one, else on one
-              started for the run and stopped after it, unless --keep. Blender's data persists
-              between runs on a worker; Python's globals don't. --timeout: seconds (3600)
-  look        The look NAME, or every look: the project's `looks/NAME.ron`, else a built-in one
+            summary: "Make art: models and pixel art from text, sprites baked from models, recipes, \
+                      and pictures from headless Craft apps",
+            details: "  look        The look NAME, or every look: the project's `looks/NAME.ron`, else a built-in one
               (`iso`, `oblique`, or `side` for a platformer), with its camera's rotation and where
               a metre along each axis lands on screen. It's a game's style: its camera, the
               `studio` light painted into sprites, the `ink` round them and its `palette`
-  bake        Draw glTF models into sprite sheets in look NAME, with the cooker of the engine the
-              project builds with: PATH.png of colors, PATH.normal.png, PATH.surface.png, and
+  bake        Draw models, glTF's or `.model` files, into sprite sheets in look NAME, with the
+              cooker of the engine the project builds with, optimized, whose first build takes a
+              minute or two: PATH.png of colors, PATH.normal.png, PATH.surface.png, and
               PATH.shadow.png, PATH.glow.png (emissive materials) and PATH.tint.png (materials
               named `..._tint`) where they apply. PATH.sheet describes them. A model is a column
               of a cell per direction, every cell framed alike: round the models' origin, or
               --tile M, a square of ground M metres a side that tiles (a wall's, seen level), or
               --strip M, a backdrop's layer that repeats every M metres. A model with clips is a
               cell a frame instead, --rate N (12) a second, which PATH.sheet names for the game to
-              play. --front turns models: 0 faces right, -90 the viewer. --gutter repeats each
-              cell's edge PX pixels round it; --columns wraps models into rows. --fine N draws N
-              times the look's pixels a metre, without ink, and PATH.flat.png of unlit colors, for
-              pixel art to take its poses from
+              play, with the speed a walk's feet go at. --clips draws those named, in that order,
+              and `idle@6` at 6 a second. --still leaves clips out: a cell each, as `idle` starts.
+              --front turns models: 0 faces right, -90 the viewer. --gutter repeats each cell's edge PX pixels round it;
+              --columns wraps models into rows. --fine N draws N times the look's pixels a metre,
+              without ink, and PATH.flat.png of unlit colors, for pixel art to take its poses from
   lint        What in each glTF model the engine or the baker would read wrongly: errors and
               warnings, with the triangles it draws and its bounds
   status      Each recipe, `art/NAME.art` beside the project's manifest, and its state: fresh,
               unbuilt, stale (the files that changed), missing or edited (outputs changed since
               it built them). Reads only the files and their stamps, `art/NAME.stamp`.
               --check fails with `art.stale` if any selected recipe isn't fresh
-  build       Build those recipes, or every one that isn't fresh: run its script in a worker
-              (an idle one, else one started for the build), lint the models it writes, bake its
-              sheets, draw its `.px` files, run its Craft steps and passes in a private folder. Only then
-              replace its outputs and write its stamp. --force rebuilds fresh recipes and replaces
-              edited or unstamped outputs. A change during the build still stops publication.
+  build       Build those recipes, or every one that isn't fresh: lint the glTF models it bakes,
+              bake its sheets, draw its `.px` files, run its Craft steps and passes, all in a private
+              folder. Only then replace its outputs and write its stamp. --force rebuilds fresh
+              recipes and replaces edited or unstamped outputs. A change during the build still stops publication.
               Restore a damaged stamp or check the outputs before moving it aside.
               Under `gg run`, saving a recipe or an input builds it
   craft       Work in a headless session of Craft APP: photocraft, vectorcraft or anicraft. It
@@ -1480,6 +1471,13 @@ ignores keys.
               folder's `drawn`. Then show it as `view` does, enlarged between rulers. Its
               `findings` name what breaks pixel art's rules, by part, row and column: stray pixels,
               noise, jagged curves, pillow shading, banding, dull ramps, flicker and more
+  model       Make models from text, FILE.model, whose shapes, paint, bones and clips the
+              gg-model skill describes, and show each standing from eight sides, then its clips
+              as look NAME (side) draws them: those of --clips, or `all`. Of more than 6, as a body
+              has, idle, walk and run if none is named. A set of pieces that join shows as a level instead,
+              in a built-in look if NAME can't show it. `modeled` says each one's triangles, box,
+              bones and clips. Its `findings` name the line of what hides inside another shape,
+              floats, sinks under the ground, is too thin to mesh, or shows a seam
   view        Draw sheets and PNGs as a player sees them into one PNG (--out, else the state
               folder's `views`): each clip's frames, at the game's size (--scale screen pixels an
               art pixel) on dark, on light and --over a capture, and enlarged; a tile set as a
@@ -1492,15 +1490,13 @@ ignores keys.
               an --outline inside the silhouette, a sheet's normals cut to --normals directions.
               A sheet's normal and surface maps take its colors' alpha. Their ID files say
               `exact`, so packages keep them as RGBA8 rather than BC7, unless --inexact
-Blender is GG_BLENDER, else the OS's usual install, else `blender` on the PATH; version 5.3 or
-later. A Craft app's command-line tool is GG_PHOTOCRAFT, GG_VECTORCRAFT or GG_ANICRAFT, else the
-one `gg setup` installed. Workers' records and logs are in the user's GGEngine folder, under
-`art`. A recipe is RON: `blender: Some((script, args, writes, uses))`, `bake: Some((models,
-sheet, look, frame, directions, front, rate, gutter, columns, shadow, fine))`, whose frame is `Pivot`,
-`Tile(METRES)` or `Strip(METRES)`, `draw: [(file, sheet)]`, `craft: Some((app, steps, writes,
-uses))` and `pixel: Some((pictures, alpha, colors, outline, normals, exact))`, run in that
-order. In a recipe, Blender's args and Craft's placeholders name the private folder as `assets`
-and the original asset root for reads as `source_assets`. Blender's `look` arg is the bake's look. ARCHITECTURE.md's Art says more.
+A Craft app's command-line tool is GG_PHOTOCRAFT, GG_VECTORCRAFT or GG_ANICRAFT, else the
+one `gg setup` installed. A recipe is RON: `bake: Some((models, sheet, look, frame, directions, front,
+rate, clips, still, gutter, columns, shadow, fine))`, whose frame is `Pivot`, `Tile(METRES)` or
+`Strip(METRES)`, `draw: [(file, sheet)]`, `craft: Some((app, steps, writes, uses))` and `pixel:
+Some((pictures, alpha, colors, outline, normals, exact))`, run in that order. A bake's `.model` files are
+beside the recipe, in `art/`, or in the asset root. In a recipe, Craft's placeholders name the private
+folder as `assets` and the original asset root for reads as `source_assets`. ARCHITECTURE.md's Art says more.
 ",
         }],
     ),

@@ -5,7 +5,7 @@ use gg_renderer::{Draws, Sprite};
 
 use crate::animation;
 use crate::interpolation::DrawnTransforms;
-use crate::{Entity, Flipbook, MotorJuice, PlatformerMotor, Tick, Transform};
+use crate::{Entity, Flipbook, MotorJuice, PlatformerMotor, Tick, Transform, World};
 
 /// How much an afterimage of `motor`'s dash shows, `alpha` of the way through the tick: 1 as the
 /// dash starts, fading to 0 by `afterimage_time`.
@@ -56,15 +56,32 @@ impl Squashes {
                 if scale == Vec2::ONE {
                     continue;
                 }
-                let slot = entity.slot();
-                if self.by_slot.len() <= slot {
-                    self.by_slot
-                        .resize(slot + 1, (Entity::DEAD, Vec2::ONE, Vec2::ZERO));
-                }
-                self.by_slot[slot] = (entity, scale, juice.pivot);
-                self.set.push(slot as u32);
+                self.squash(entity, scale, juice.pivot);
+                self.squash_shown(world, entity, scale, juice.pivot);
             }
         }
+    }
+
+    /// Has the children that show `motor` draw as it would, squashed by `scale` about its `pivot`.
+    fn squash_shown(&mut self, world: &World, motor: Entity, scale: Vec2, pivot: Vec2) {
+        for (child, at, _) in shown_by(world, motor) {
+            // The pivot, in the child's space.
+            let pivot = (pivot - at.xy()) / at.scale.truncate();
+            if pivot.is_finite() {
+                self.squash(child, scale, pivot);
+            }
+        }
+    }
+
+    /// Has `entity` draw `scale` times its size about `pivot`.
+    fn squash(&mut self, entity: Entity, scale: Vec2, pivot: Vec2) {
+        let slot = entity.slot();
+        if self.by_slot.len() <= slot {
+            self.by_slot
+                .resize(slot + 1, (Entity::DEAD, Vec2::ONE, Vec2::ZERO));
+        }
+        self.by_slot[slot] = (entity, scale, pivot);
+        self.set.push(slot as u32);
     }
 
     /// `matrix`, squashed as `entity` is.
@@ -87,36 +104,45 @@ impl Squashes {
     }
 }
 
-/// Draws the afterimages of each dash of a [`PlatformerMotor`] with a [`MotorJuice`], a
-/// [`Sprite`] and a [`Transform`], where its entity draws.
+/// The children whose sprites show `motor`, an entity without one of its own, each with its place
+/// under it.
+fn shown_by(world: &World, motor: Entity) -> impl Iterator<Item = (Entity, Transform, Sprite)> {
+    let children = match world.get::<Sprite>(motor) {
+        Some(_) => None,
+        None => world.children(motor).ok(),
+    };
+    children.into_iter().flatten().filter_map(|child| {
+        let at = *world.get::<Transform>(child)?;
+        Some((child, at, *world.get::<Sprite>(child)?))
+    })
+}
+
+/// Draws the afterimages of each dash of a [`PlatformerMotor`] with a [`MotorJuice`] and a
+/// [`Transform`], of its [`Sprite`] or its children's, where they draw.
 ///
-/// Each is its sprite as drawn, the flipbook's cell included, tinted. It draws over the world's
-/// sprites, and a pick of it finds its entity.
+/// Each is the sprite as drawn, the flipbook's cell included, tinted. It draws over the world's
+/// sprites, and a pick of it finds the motor's entity.
 pub(super) fn draw_afterimages(drawn_transforms: &DrawnTransforms<'_>, draws: &mut Draws) {
     let world = drawn_transforms.world();
-    let (Some(juice), Some(motor), Some(sprite), Some(transform)) = (
+    let (Some(juice), Some(motor), Some(transform)) = (
         world.component::<MotorJuice>(),
         world.component::<PlatformerMotor>(),
-        world.component::<Sprite>(),
         world.component::<Transform>(),
     ) else {
         return;
     };
-    let flipbook = world.component::<Flipbook>();
     let alpha = drawn_transforms.alpha();
     let origin = drawn_transforms.origin();
     for (table, rows) in world.tables().iter().enumerate() {
-        let (Some(juices), Some(motors), Some(sprites)) = (
+        let (Some(juices), Some(motors)) = (
             rows.column::<MotorJuice>(juice),
             rows.column::<PlatformerMotor>(motor),
-            rows.column::<Sprite>(sprite),
         ) else {
             continue;
         };
         if !rows.has(transform) {
             continue;
         }
-        let flipbooks = flipbook.and_then(|id| rows.column::<Flipbook>(id));
         for (row, &entity) in rows.entities().iter().enumerate() {
             let (juice, motor) = (&juices[row], &motors[row]);
             let fade = fade(juice, motor, alpha);
@@ -127,22 +153,25 @@ pub(super) fn draw_afterimages(drawn_transforms: &DrawnTransforms<'_>, draws: &m
             let now = matrix.w_axis.truncate();
             let from = (motor.dash_from - origin).as_vec3();
             let from = Vec3::new(from.x, from.y, now.z);
-            let mut shown = sprites[row];
-            if let Some(flipbooks) = flipbooks {
-                shown.rect = animation::shown(&flipbooks[row], shown.rect);
-            }
             let id = world.id(entity).map_or(0, |id| id.get());
-            let count = juice.afterimages;
-            let images = (0..count).map(|image| {
-                let along = (image + 1) as f32 / (count + 1) as f32;
-                let mut at = matrix;
-                at.w_axis = from.lerp(now, along).extend(1.0);
-                let mut sprite = shown;
-                sprite.color *= juice.afterimage_color;
-                sprite.color.w *= fade * along;
-                (at, sprite, id)
-            });
-            draws.extend_sprites(images);
+            let own = world.get::<Sprite>(entity);
+            let own = own.map(|sprite| (entity, Transform::IDENTITY, *sprite));
+            for (shown, place, mut sprite) in own.into_iter().chain(shown_by(world, entity)) {
+                if let Some(flipbook) = world.get::<Flipbook>(shown) {
+                    sprite.rect = animation::shown(flipbook, sprite.rect);
+                }
+                let count = juice.afterimages;
+                let images = (0..count).map(|image| {
+                    let along = (image + 1) as f32 / (count + 1) as f32;
+                    let mut at = matrix;
+                    at.w_axis = from.lerp(now, along).extend(1.0);
+                    let mut sprite = sprite;
+                    sprite.color *= juice.afterimage_color;
+                    sprite.color.w *= fade * along;
+                    (at * Mat4::from(place.matrix().as_affine3a()), sprite, id)
+                });
+                draws.extend_sprites(images);
+            }
         }
     }
 }
@@ -152,7 +181,6 @@ mod tests {
     use gg_core::math::{Vec4, Vec4Swizzles};
 
     use super::*;
-    use crate::World;
 
     /// A squashed entity's matrix scales about its pivot, which stays put; others' stay as they
     /// were, and dash afterimages fade over `afterimage_time`.
@@ -170,12 +198,7 @@ mod tests {
         let mut world = World::default();
         let [squashed, other] = [(), ()].map(|()| world.spawn(()));
         let mut squashes = Squashes::default();
-        let slot = squashed.slot();
-        squashes
-            .by_slot
-            .resize(slot + 1, (Entity::DEAD, Vec2::ONE, Vec2::ZERO));
-        squashes.by_slot[slot] = (squashed, Vec2::new(1.5, 0.5), Vec2::new(0.0, -0.5));
-        squashes.set.push(slot as u32);
+        squashes.squash(squashed, Vec2::new(1.5, 0.5), Vec2::new(0.0, -0.5));
         let placed = Mat4::from_translation(Vec3::new(3.0, 2.0, 0.0));
         let matrix = squashes.on(squashed, placed);
         let feet = matrix * Vec4::new(0.0, -0.5, 0.0, 1.0);
@@ -184,5 +207,29 @@ mod tests {
         assert_eq!(head.xyz(), Vec3::new(3.75, 2.0, 0.0));
         assert_eq!(squashes.on(other, placed), placed);
         assert!(squashes.any());
+    }
+
+    /// A motor without a sprite has its child's squashed about the same point, wherever the child
+    /// stands under it and however large it is.
+    #[test]
+    fn a_child_that_shows_a_motor_squashes_with_it() {
+        let mut world = World::default();
+        let motor = world.spawn(Transform::IDENTITY);
+        let at = Transform::from_xy(0.5, 1.0).with_scale(Vec3::new(2.0, 3.0, 1.0));
+        let child = world.spawn((at, Sprite::default()));
+        world.set_parent(child, Some(motor)).expect("alive");
+        let (scale, pivot) = (Vec2::new(1.5, 0.5), Vec2::new(0.0, -0.5));
+        let mut squashes = Squashes::default();
+        squashes.squash_shown(&world, motor, scale, pivot);
+        let placed = Mat4::from(at.matrix().as_affine3a());
+        let squashed = squashes.on(child, placed);
+        for corner in [Vec2::ZERO, Vec2::new(-0.5, 0.5)] {
+            let corner = corner.extend(0.0).extend(1.0);
+            let whole = (placed * corner).xy();
+            let wanted = pivot + (whole - pivot) * scale;
+            assert!((squashed * corner).xy().distance(wanted) < 1e-5);
+        }
+        world.insert(motor, Sprite::default()).expect("alive");
+        assert_eq!(shown_by(&world, motor).count(), 0, "it shows itself");
     }
 }

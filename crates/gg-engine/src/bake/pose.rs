@@ -18,36 +18,47 @@ pub(super) struct Motion {
     pub(super) frames: u32,
     /// Frames a second that play the clip at its speed.
     pub(super) rate: f32,
-    /// Whether its last pose is its first, so its frames leave the last out and play round.
+    /// Whether its last pose is its first, so its frames leave the last out and play round. A
+    /// `.model` file says so itself.
     pub(super) loops: bool,
+    /// Metres a second it goes forward at, in place, or 0.
+    pub(super) speed: f32,
 }
 
 /// How far a part's place, scale or turn may be from where it started for a clip to loop.
 const LOOPS_WITHIN: f32 = 1e-3;
 
-/// Poses `imported` at each frame of its clips, about `rate` frames a second, or once at rest
-/// without clips.
+/// Poses `imported` at each frame of its clips, about as many a second as `rate` says of each by
+/// name, or once at rest without clips. A `still` one stands once, as a model file's `idle` starts, or at rest.
 ///
 /// The poses are in the clips' order, each clip's frames together. Skinned primitives are added to
 /// `imported` once a pose, posed; its skins and clips are taken.
-pub(super) fn pose(imported: &mut Imported, rate: f32) -> (Vec<Placed>, Vec<Motion>) {
+pub(super) fn pose(
+    imported: &mut Imported,
+    rate: impl Fn(&str) -> f32,
+    still: bool,
+) -> (Vec<Placed>, Vec<Motion>) {
     let clips = std::mem::take(&mut imported.clips);
     let skins = std::mem::take(&mut imported.skins);
     let mut poses = Vec::new();
-    if clips.is_empty() {
-        poses.push(placed(imported, &skins, None));
+    if still || clips.is_empty() {
+        let idle = clips.iter().find(|clip| clip.name == "idle");
+        let idle = idle.filter(|_| !imported.said.is_empty());
+        poses.push(placed(imported, &skins, idle.map(|clip| (clip, 0.0))));
         let still = Motion {
             name: String::new(),
             frames: 1,
             rate: 0.0,
             loops: false,
+            speed: 0.0,
         };
         finish(imported);
         return (poses, vec![still]);
     }
     let mut motions = Vec::with_capacity(clips.len());
-    for clip in &clips {
-        let motion = motion(clip, rate);
+    let said = std::mem::take(&mut imported.said);
+    for (at, clip) in clips.iter().enumerate() {
+        let motion = motion(clip, rate(&clip.name), said.get(at).copied());
         for frame in 0..motion.frames {
             // A loop's frames divide its length; a clip played once ends on its last pose.
             let steps = motion.frames - u32::from(!motion.loops);
@@ -67,8 +78,8 @@ fn finish(imported: &mut Imported) {
     }
 }
 
-/// `clip`'s frames at about `rate` a second.
-fn motion(clip: &Clip, rate: f32) -> Motion {
+/// `clip`'s frames at about `rate` a second, `said` as [`Imported::said`] has it.
+fn motion(clip: &Clip, rate: f32, said: Option<(bool, f32)>) -> Motion {
     let whole = |value: f32| value.round().clamp(1.0, 4096.0) as u32;
     let long = clip.duration > 0.0 && clip.duration.is_finite();
     if !long || rate <= 0.0 {
@@ -77,20 +88,25 @@ fn motion(clip: &Clip, rate: f32) -> Motion {
             frames: 1,
             rate: 0.0,
             loops: false,
+            speed: 0.0,
         };
     }
-    let loops = clip.channels.iter().all(|channel| {
-        let (start, end) = (channel.sample(0.0), channel.sample(clip.duration));
-        let near = |end: Vec4| (end - start).abs().max_element() <= LOOPS_WITHIN;
-        // A rotation and its negative are one turn.
-        near(end) || (channel.path == Path::Rotation && near(-end))
-    });
+    let round = || {
+        clip.channels.iter().all(|channel| {
+            let (start, end) = (channel.sample(0.0), channel.sample(clip.duration));
+            let near = |end: Vec4| (end - start).abs().max_element() <= LOOPS_WITHIN;
+            // A rotation and its negative are one turn.
+            near(end) || (channel.path == Path::Rotation && near(-end))
+        })
+    };
+    let (loops, speed) = said.unwrap_or_else(|| (round(), 0.0));
     let steps = whole(clip.duration * rate);
     Motion {
         name: clip.name.clone(),
         frames: if loops { steps } else { steps + 1 },
         rate: steps as f32 / clip.duration,
         loops,
+        speed,
     }
 }
 
@@ -199,26 +215,35 @@ mod tests {
     fn a_clip_that_ends_where_it_starts_loops() {
         let round = clip(1.0, &[turned(0.0), turned(1.0), turned(0.0)]);
         assert_eq!(
-            motion(&round, 12.0),
+            motion(&round, 12.0, None),
             Motion {
                 name: "walk".into(),
                 frames: 12,
                 rate: 12.0,
-                loops: true
+                loops: true,
+                speed: 0.0,
             }
         );
         // A whole turn comes back as the negative quaternion.
         let whole = clip(1.0, &[turned(0.0), turned(3.0), -turned(0.0)]);
-        assert!(motion(&whole, 12.0).loops);
-        let once = motion(&clip(1.0, &[turned(0.0), turned(1.0)]), 8.0);
+        assert!(motion(&whole, 12.0, None).loops);
+        let once = motion(&clip(1.0, &[turned(0.0), turned(1.0)]), 8.0, None);
         assert_eq!((once.frames, once.loops), (9, false));
+    }
+
+    /// A model file says itself whether a clip plays round, such as a blow that ends as it started.
+    #[test]
+    fn a_files_word_on_a_clip_is_taken() {
+        let round = clip(1.0, &[turned(0.0), turned(1.0), turned(0.0)]);
+        let said = motion(&round, 12.0, Some((false, 2.0)));
+        assert_eq!((said.loops, said.frames, said.speed), (false, 13, 2.0));
     }
 
     /// A clip whose length isn't whole frames still plays at its speed.
     #[test]
     fn a_motions_rate_plays_its_clips_length() {
         let short = clip(0.7, &[turned(0.0), turned(1.0), turned(0.0)]);
-        let motion = motion(&short, 12.0);
+        let motion = motion(&short, 12.0, None);
         assert_eq!(motion.frames, 8);
         assert!((motion.frames as f32 / motion.rate - 0.7).abs() < 1e-5);
     }
