@@ -33,6 +33,10 @@ impl Points {
         self.x.len()
     }
 
+    pub(crate) fn get(&self, at: usize) -> Vec3 {
+        Vec3::new(self.x[at], self.y[at], self.z[at])
+    }
+
     /// `out[i] = f(point i)`.
     #[inline(always)]
     fn each(&self, out: &mut [f32], f: impl Fn(Vec3) -> f32) {
@@ -41,10 +45,20 @@ impl Points {
         }
     }
 
+    /// Makes room for `count` points, whose places are then to be set.
+    pub(crate) fn resize(&mut self, count: usize) {
+        for along in [&mut self.x, &mut self.y, &mut self.z] {
+            along.resize(count, 0.0);
+        }
+    }
+
+    #[inline(always)]
     fn moved(&self, into: &mut Self, f: impl Fn(Vec3) -> Vec3) {
-        into.clear();
-        for ((x, y), z) in self.x.iter().zip(&self.y).zip(&self.z) {
-            into.push(f(Vec3::new(*x, *y, *z)));
+        into.resize(self.len());
+        let to = into.x.iter_mut().zip(&mut into.y).zip(&mut into.z);
+        for (((x, y), z), ((to_x, to_y), to_z)) in self.x.iter().zip(&self.y).zip(&self.z).zip(to) {
+            let to = f(Vec3::new(*x, *y, *z));
+            (*to_x, *to_y, *to_z) = (to.x, to.y, to.z);
         }
     }
 }
@@ -54,9 +68,45 @@ impl Points {
 pub(crate) struct Spare {
     numbers: Vec<Vec<f32>>,
     points: Vec<Points>,
-    /// How far from a shape's surface its fine detail stops mattering: the mesh's step and a little,
-    /// and whatever the shapes made of it move its surface by.
-    pub(crate) band: f32,
+    /// The least and most of the distances asked for as they are. Those past an end may come without
+    /// a shape's fine detail, but past the same end.
+    ///
+    /// Each shape gives those under it the band in which theirs tell in its own.
+    pub(crate) band: Band,
+}
+
+/// The least and most of the distances that matter.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Band {
+    pub(crate) low: f32,
+    pub(crate) high: f32,
+}
+
+impl Band {
+    /// Within `by` metres of the surface.
+    pub(crate) fn round(by: f32) -> Self {
+        Self { low: -by, high: by }
+    }
+
+    /// That of the distances `under` below its own to `over` above them.
+    fn wider(self, under: f32, over: f32) -> Self {
+        Self {
+            low: self.low - under,
+            high: self.high + over,
+        }
+    }
+
+    /// That of the distances below 0 where its own are above.
+    fn turned(self) -> Self {
+        Self {
+            low: -self.high,
+            high: -self.low,
+        }
+    }
+
+    fn holds(self, d: f32) -> bool {
+        self.low <= d && d <= self.high
+    }
 }
 
 impl Spare {
@@ -73,12 +123,10 @@ impl Shape {
     pub(crate) fn asks(&self) -> f32 {
         match &self.0.kind {
             Kind::Solid(..) => 0.0,
-            Kind::Any(shapes) => shapes
+            Kind::Any(shapes) | Kind::Join(shapes, _) => shapes
                 .iter()
                 .fold(0.0, |most, shape| most.max(shape.asks())),
-            Kind::Join(a, b, _) | Kind::Cut(a, b, _) | Kind::Meet(a, b, _) => {
-                a.asks().max(b.asks())
-            }
+            Kind::Cut(a, b, _) | Kind::Meet(a, b, _) => a.asks().max(b.asks()),
             Kind::Place(a, place) => a.asks() * place.scale,
             Kind::Layer(a, layer) => match &**layer {
                 Layer::Settled { reach, .. } => a.asks() + reach.abs(),
@@ -112,30 +160,53 @@ impl Shape {
                 }
                 spare.numbers.push(other);
             }
-            Kind::Join(a, b, reach) => {
-                two(a, b, points, out, spare, *reach, |a, b| join(a, b, *reach))
+            Kind::Join(shapes, reach) => {
+                // Those that melt there are as far as the whole or up to a reach farther.
+                let band = spare.band.wider(0.0, *reach);
+                match &shapes[..] {
+                    [a, b] => two([(a, band), (b, band)], points, out, spare, |a, b| {
+                        join(a, b, *reach)
+                    }),
+                    _ => several(shapes, *reach, band, points, out, spare),
+                }
             }
-            Kind::Cut(a, b, reach) => two(a, b, points, out, spare, *reach, |a, b| {
-                -join(-a, b, *reach)
-            }),
-            Kind::Meet(a, b, reach) => two(a, b, points, out, spare, *reach, |a, b| {
-                -join(-a, -b, *reach)
-            }),
+            Kind::Cut(a, b, reach) => {
+                let band = spare.band.turned().wider(0.0, *reach);
+                two(
+                    [(a, band.turned()), (b, band)],
+                    points,
+                    out,
+                    spare,
+                    |a, b| -join(-a, b, *reach),
+                );
+            }
+            Kind::Meet(a, b, reach) => {
+                let band = spare.band.turned().wider(0.0, *reach).turned();
+                two([(a, band), (b, band)], points, out, spare, |a, b| {
+                    -join(-a, -b, *reach)
+                });
+            }
             Kind::Grow(a, by) => {
-                a.within(by.abs(), points, out, spare);
+                a.within(spare.band.wider(-by, *by), points, out, spare);
                 out.iter_mut().for_each(|d| *d -= by);
             }
             Kind::Shell(a, thick) => {
-                a.within(*thick, points, out, spare);
+                // Its two sides are as far from the middle of its skin.
+                let band = Band {
+                    low: -spare.band.high - thick,
+                    high: spare.band.high,
+                };
+                a.within(band, points, out, spare);
                 out.iter_mut().for_each(|d| *d = shell(*d, *thick));
             }
             Kind::Place(a, place) => {
                 let mut there = spare.points.pop().unwrap_or_default();
                 points.moved(&mut there, |p| place.back * (p - place.offset));
-                let band = spare.band;
-                spare.band = band / place.scale;
-                a.fill(&there, out, spare);
-                spare.band = band;
+                let band = Band {
+                    low: spare.band.low / place.scale,
+                    high: spare.band.high / place.scale,
+                };
+                a.within(band, &there, out, spare);
                 spare.points.push(there);
                 if place.scale != 1.0 {
                     out.iter_mut().for_each(|d| *d *= place.scale);
@@ -148,30 +219,30 @@ impl Shape {
                 spare.points.push(there);
             }
             Kind::Bumpy(a, noise, amount) => {
-                a.within(amount.abs(), points, out, spare);
-                let band = spare.band + amount.abs();
+                let band = spare.band.wider(amount.abs(), amount.abs());
+                a.within(band, points, out, spare);
                 detail(points, out, band, |p| amount * noise.at(p));
             }
             Kind::Warp(a, noise, amount) => {
                 let mut there = spare.points.pop().unwrap_or_default();
                 points.moved(&mut there, |p| noise.shift(p, *amount));
-                a.within(amount.abs(), &there, out, spare);
+                a.fill(&there, out, spare);
                 spare.points.push(there);
             }
             Kind::Carved(a, pattern, deep) => {
-                a.within(*deep, points, out, spare);
-                let band = spare.band + deep;
+                let band = spare.band.wider(*deep, 0.0);
+                a.within(band, points, out, spare);
                 detail(points, out, band, |p| deep * a.gap(pattern, p));
             }
             Kind::Layer(a, _) => a.fill(points, out, spare),
         }
     }
 
-    /// Like [`fill`](Self::fill), for a shape whose surface something moves by up to `by`.
-    fn within(&self, by: f32, points: &Points, out: &mut [f32], spare: &mut Spare) {
-        spare.band += by;
+    /// Like [`fill`](Self::fill), for a shape whose distances matter in `band`.
+    fn within(&self, band: Band, points: &Points, out: &mut [f32], spare: &mut Spare) {
+        let whole = std::mem::replace(&mut spare.band, band);
         self.fill(points, out, spare);
-        spare.band -= by;
+        spare.band = whole;
     }
 
     /// How deep in a gap of `pattern` over its surface `p` is, 0 to 1.
@@ -200,7 +271,13 @@ impl Shape {
         match &self.0.kind {
             Kind::Solid(solid, _) => solid.at(p),
             Kind::Any(shapes) => shapes.iter().fold(f32::INFINITY, |d, s| least(d, s.at(p))),
-            Kind::Join(a, b, reach) => join(a.at(p), b.at(p), *reach),
+            Kind::Join(shapes, reach) => match &shapes[..] {
+                [a, b] => join(a.at(p), b.at(p), *reach),
+                _ => {
+                    let mut away: Vec<f32> = shapes.iter().map(|s| s.at(p)).collect();
+                    melt(&mut away, *reach).0
+                }
+            },
             Kind::Cut(a, b, reach) => -join(-a.at(p), b.at(p), *reach),
             Kind::Meet(a, b, reach) => -join(-a.at(p), -b.at(p), *reach),
             Kind::Grow(a, by) => a.at(p) - by,
@@ -241,49 +318,37 @@ impl Shape {
                 (same(Kind::Solid(Solid::Tube(kept), *line)), low, high)
             }
             Kind::Any(shapes) => {
-                let mut found = Vec::with_capacity(shapes.len());
-                let (mut low, mut high) = (f32::INFINITY, f32::INFINITY);
-                for shape in shapes {
-                    // Its box is a quick bound for one far off.
-                    let (from, to) = shape.bounds();
-                    let away = shape::long((from - p).max(p - to).max(Vec3::ZERO)) - reach;
-                    if away > high {
-                        continue;
-                    }
-                    let near = shape.near_by(p, reach, paint);
-                    low = low.min(near.1);
-                    high = high.min(near.2);
-                    found.push(near);
-                }
-                found.retain(|near| near.1 <= high);
+                let (mut found, low, high) = nearest(shapes, p, reach, paint, 0.0);
                 if found.len() == 1 {
                     return (found.swap_remove(0).0, low, high);
                 }
                 let kept = found.into_iter().map(|near| near.0).collect();
                 (same(Kind::Any(kept)), low, high)
             }
-            Kind::Join(a, b, melt) => {
-                let (a, b) = (a.near_by(p, reach, paint), b.near_by(p, reach, paint));
-                let (low, high) = (a.1.min(b.1) - melt / 4.0, a.2.min(b.2));
-                if b.1 - a.2 > *melt {
-                    return (a.0, a.1, a.2);
+            Kind::Join(shapes, melts) => {
+                let (mut found, ..) = nearest(shapes, p, reach, paint, *melts);
+                if found.len() == 1 {
+                    return found.swap_remove(0);
                 }
-                if a.1 - b.2 > *melt {
-                    return (b.0, b.1, b.2);
-                }
-                (same(Kind::Join(a.0, b.0, *melt)), low, high)
+                // Melted distances grow with each of theirs.
+                let mut lows: Vec<f32> = found.iter().map(|near| near.1).collect();
+                let mut highs: Vec<f32> = found.iter().map(|near| near.2).collect();
+                let (low, _) = melt(&mut lows, *melts);
+                let (high, _) = melt(&mut highs, *melts);
+                let kept = found.into_iter().map(|near| near.0).collect();
+                (same(Kind::Join(kept, *melts)), low, high)
             }
             Kind::Cut(a, b, melt) => {
                 let (a, b) = (a.near_by(p, reach, paint), b.near_by(p, reach, paint));
                 if a.1 + b.1 > *melt {
                     return a;
                 }
-                let (low, high) = (a.1.max(-b.2), a.2.max(-b.1) + melt / 4.0);
+                let (low, high) = (-join(-a.1, b.2, *melt), -join(-a.2, b.1, *melt));
                 (same(Kind::Cut(a.0, b.0, *melt)), low, high)
             }
             Kind::Meet(a, b, melt) => {
                 let (a, b) = (a.near_by(p, reach, paint), b.near_by(p, reach, paint));
-                let (low, high) = (a.1.max(b.1), a.2.max(b.2) + melt / 4.0);
+                let (low, high) = (-join(-a.1, -b.1, *melt), -join(-a.2, -b.2, *melt));
                 // One that's never outermost still says how the other is painted, so both stay.
                 (same(Kind::Meet(a.0, b.0, *melt)), low, high)
             }
@@ -390,29 +455,114 @@ pub(crate) fn untwist(p: Vec3, about: Vec2, rate: f32) -> Vec3 {
     )
 }
 
+/// `shapes` as [`Shape::near_by`] gives each, less those too far to be nearest or, melted by `melt`, to
+/// change what's nearest, and the least and most of the nearest's distances.
+fn nearest(
+    shapes: &[Shape],
+    p: Vec3,
+    reach: f32,
+    paint: bool,
+    melt: f32,
+) -> (Vec<(Shape, f32, f32)>, f32, f32) {
+    let mut found = Vec::with_capacity(shapes.len().min(16));
+    let (mut low, mut high) = (f32::INFINITY, f32::INFINITY);
+    for shape in shapes {
+        // Its box is a quick bound for one far off.
+        let (from, to) = shape.bounds();
+        let away = shape::long((from - p).max(p - to).max(Vec3::ZERO)) - reach;
+        if away * shape.0.slope > high + melt {
+            continue;
+        }
+        let near = shape.near_by(p, reach, paint);
+        low = low.min(near.1);
+        high = high.min(near.2);
+        found.push(near);
+    }
+    found.retain(|near| near.1 <= high + melt);
+    (found, low, high)
+}
+
 fn two(
-    a: &Shape,
-    b: &Shape,
+    [(a, of_a), (b, of_b)]: [(&Shape, Band); 2],
     points: &Points,
     out: &mut [f32],
     spare: &mut Spare,
-    reach: f32,
     f: impl Fn(f32, f32) -> f32,
 ) {
-    // A blend moves a surface by up to a quarter of its reach.
-    a.within(reach / 4.0, points, out, spare);
+    a.within(of_a, points, out, spare);
     let mut other = spare.numbers(points.len());
-    b.within(reach / 4.0, points, &mut other, spare);
+    b.within(of_b, points, &mut other, spare);
     for (d, other) in out.iter_mut().zip(&other) {
         *d = f(*d, *other);
     }
     spare.numbers.push(other);
 }
 
-/// Adds `f` where a surface is within `band`, as nothing sees fine detail elsewhere.
-fn detail(points: &Points, out: &mut [f32], band: f32, f: impl Fn(Vec3) -> f32) {
+/// The distances of three `shapes` or more melted by `reach`, whose own matter in `band`.
+fn several(
+    shapes: &[Shape],
+    reach: f32,
+    band: Band,
+    points: &Points,
+    out: &mut [f32],
+    spare: &mut Spare,
+) {
+    let count = points.len();
+    let mut each = spare.numbers(count * shapes.len());
+    if count > 0 {
+        for (shape, out) in shapes.iter().zip(each.chunks_exact_mut(count)) {
+            shape.within(band, points, out, spare);
+        }
+    }
+    let mut near = spare.numbers(shapes.len());
+    for (at, out) in out.iter_mut().enumerate() {
+        for (near, away) in near.iter_mut().zip(each[at..].iter().step_by(count)) {
+            *near = *away;
+        }
+        *out = melt(&mut near, reach).0;
+    }
+    spare.numbers.push(near);
+    spare.numbers.push(each);
+}
+
+/// The least of the distances `away`, melted together where they're within `reach` of each other, and
+/// the distance that those which tell in it are under. It leaves `away` in another order.
+///
+/// It's the least that a mix of them comes to, where a mix by the shares `w` is let off
+/// `reach / 2 * (1 - sum(w * w))`. The share of each is how far under it is, over `reach`. So it's
+/// smooth, doesn't turn on their order, and is [`join`]'s for two.
+pub(crate) fn melt(away: &mut [f32], reach: f32) -> (f32, f32) {
+    let least = away.iter().copied().fold(f32::INFINITY, least);
+    // How far from the least those that tell are, and that goes down as those past it are left out.
+    let mut far = reach;
+    let mut kept = away.len();
+    loop {
+        let (mut sum, mut squares, mut count) = (0.0, 0.0, 0);
+        for at in 0..kept {
+            let past = away[at] - least;
+            if past < far {
+                away.swap(count, at);
+                sum += past;
+                squares += past * past;
+                count += 1;
+            }
+        }
+        if count < 2 {
+            return (least, least + reach);
+        }
+        let share = (reach + sum) / count as f32;
+        if count == kept && share >= far || share == far {
+            let off = (reach * reach - count as f32 * share * share + squares) / (2.0 * reach);
+            return (least - off, least + share);
+        }
+        (far, kept) = (share, count);
+    }
+}
+
+/// Adds `f` to the distances in `band`, as nothing sees fine detail elsewhere.
+fn detail(points: &Points, out: &mut [f32], band: Band, f: impl Fn(Vec3) -> f32) {
     for (((x, y), z), out) in points.x.iter().zip(&points.y).zip(&points.z).zip(out) {
-        if out.abs() <= band {
+        if band.holds(*out) {
             *out += f(Vec3::new(*x, *y, *z));
         }
     }

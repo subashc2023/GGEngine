@@ -18,6 +18,7 @@
 //! - `growth`: leaves and blades, which are thinner than a step.
 //! - `lot`: ground that goes on past a piece's sides, and sets of pieces that join: a tile map's
 //!   grounds, cliffs, ledges and walls.
+//! - `extent`: how far a shape reaches, which its box may pass.
 //! - `rig`: bones, poses, limbs that reach for a point, and clips.
 //! - `check`: what an artist who can't see the model should know: parts that hide, float or are too
 //!   thin to show.
@@ -30,6 +31,7 @@
 
 mod above;
 mod check;
+mod extent;
 mod facets;
 mod field;
 mod finish;
@@ -47,10 +49,11 @@ pub use facets::{MOST_FACETS, MOST_SIDES, Shading};
 pub use finish::{Coat, Surface};
 pub use growth::{Blades, Leaves};
 pub use lot::{BuiltSet, Joining, Lot, MOST_PIECES, On, Set, Strewn, toward};
+use mesh::Lost;
 pub use mesh::Mesh;
 pub use noise::{Grain, Noise, Pattern, Pieces};
 pub use rig::{Bone, Clip, Key, Named, Pose, RATE, Rig, Shows, Track};
-pub use shape::{Axis, Shape, curve, outline_curve};
+pub use shape::{Axis, MOST_NESTED, Shape, curve, outline_curve};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -62,7 +65,8 @@ pub struct Model {
     /// What it's called among a set's pieces, which its place there names otherwise.
     pub name: Option<String>,
     pub parts: Vec<Part>,
-    /// The mesh's spacing in metres where a part doesn't say. Detail finer than it is lost.
+    /// The mesh's spacing in metres where a part doesn't say. Detail finer than it is lost, but not walls,
+    /// and a part with something thin in it is meshed finer.
     pub step: Option<f32>,
     pub rig: Rig,
     pub clips: Vec<Clip>,
@@ -99,7 +103,7 @@ pub struct Built {
 /// How fine a mesh is where its model doesn't say.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Fineness {
-    /// A 110th of the model's longest side, for a game that draws it in 3D.
+    /// A 110th of the longest side of what shows of the model, for a game that draws it in 3D.
     #[default]
     Usual,
     /// Steps this many metres apart, such as a sprite's pixels.
@@ -172,9 +176,25 @@ impl Model {
             if !size.is_finite() || size.min_element() <= 0.0 {
                 return Err(format!("a part is empty: its box is {low} to {high}"));
             }
+            if part.over().deep() > MOST_NESTED {
+                return Err(format!(
+                    "a part has {} shapes one in another, over {MOST_NESTED}",
+                    part.over().deep()
+                ));
+            }
             (least, most) = (least.min(low), most.max(high));
         }
-        let longest = (most - least).max_element();
+        let mut longest = (most - least).max_element();
+        // How far it's seen to reach sets its step, not a box round more than shows.
+        let given = match fineness {
+            Fineness::Step(step) => longest / MOST_GIVEN > step,
+            Fineness::Usual | Fineness::Across(_) => true,
+        };
+        if given && !joins && self.step.is_none() {
+            let shapes: Vec<&Shape> = self.parts.iter().map(Part::over).collect();
+            let (least, most) = extent::measured(&shapes);
+            longest = (most - least).max_element();
+        }
         let given = match fineness {
             Fineness::Usual => longest / STEPS,
             Fineness::Step(step) => step.max(longest / MOST_GIVEN),
@@ -208,9 +228,22 @@ impl Model {
                 Part::Solid { step: own, .. } => {
                     let (low, high) = over.bounds();
                     let most = (high - low).max_element();
+                    // A bake keeps the grid where its file asks for no facets, and a set's pieces meet
+                    // on it.
+                    let each = over.pieces().into_iter().map(|piece| {
+                        let flat = !joins && (fineness == Fineness::Usual || piece.is_faceted());
+                        let flat = flat.then(|| flat::mesh(&piece, !bones.is_empty()));
+                        (piece, flat.flatten())
+                    });
+                    let each: Vec<_> = each.collect();
                     // No finer than a mesh goes, for a small thing on a large part.
-                    let fit = || over.fit_step(step).max(most / MOST_STEPS * 1.001);
-                    let step = own.unwrap_or_else(fit);
+                    let finest = most / MOST_STEPS * 1.001;
+                    let fit = over.fit_step(step, !joins).max(finest);
+                    let step = match own {
+                        Some(own) => *own,
+                        None if joins || each.iter().all(|(_, flat)| flat.is_some()) => fit,
+                        None => mesh::affordable(&over, step, fit),
+                    };
                     // Whole steps to a metre, so that pieces' vertices meet.
                     let step = match joins && step > 0.0 {
                         true => 1.0 / (1.0 / step).ceil(),
@@ -223,20 +256,27 @@ impl Model {
                             most / MOST_STEPS
                         ));
                     }
-                    let mut made = Vec::new();
-                    for piece in over.pieces() {
-                        // A bake keeps the grid where its file asks for no facets, and a set's pieces
-                        // meet on it.
-                        let flat = !joins && (fineness == Fineness::Usual || piece.is_faceted());
-                        let flat = flat
-                            .then(|| flat::mesh(&piece, !bones.is_empty()))
-                            .flatten();
+                    let (mut made, mut lost) = (Vec::new(), Lost::default());
+                    for (piece, flat) in each {
                         match flat {
                             Some(flat) => made.extend(flat),
-                            None => made.extend(mesh::mesh(&piece, step, &bones)?),
+                            None => {
+                                // Pieces that join keep one grid, and a part its own step.
+                                let (meshes, missing) = match joins || own.is_some() {
+                                    true => mesh::mesh(&piece, step, &bones)?,
+                                    false => mesh::whole_mesh(&piece, step, [fit, finest], &bones)?,
+                                };
+                                made.extend(meshes);
+                                lost.add(missing);
+                            }
                         }
                     }
-                    Some(Meshed { over, step, made })
+                    Some(Meshed {
+                        over,
+                        step,
+                        made,
+                        lost,
+                    })
                 }
                 Part::Leaves(_) | Part::Blades(_) => None,
             })
@@ -249,10 +289,11 @@ impl Model {
                         over,
                         step,
                         mut made,
+                        lost,
                     } = solid?.expect("a solid part's");
                     // One with no surface is told, as a model may do without it.
                     let stays = made.is_empty() || made.iter().any(|mesh| shows(mesh, 0));
-                    check.solid(&over, step, &made, stays);
+                    check.solid(&over, step, &made, &lost, stays, joins);
                     if joins {
                         // A piece is open at its sides, where what other parts cover would show. Where
                         // two lie on one plane, as grass and the ground it's cut from do, the later
@@ -279,10 +320,10 @@ impl Model {
                     worn.push((stays.then_some(over), meshes.len()));
                 }
                 Part::Leaves(leaves) => {
-                    grown.push(leaves.mesh(&part.over().rigged(&bones)?, &bones)?);
+                    grown.extend(leaves.mesh(&part.over().rigged(&bones)?, &bones)?);
                 }
                 Part::Blades(blades) => {
-                    grown.push(blades.mesh(&part.over().rigged(&bones)?, &bones)?);
+                    grown.extend(blades.mesh(&part.over().rigged(&bones)?, &bones)?);
                 }
             }
         }
@@ -374,6 +415,7 @@ struct Meshed {
     over: Shape,
     step: f32,
     made: Vec<Mesh>,
+    lost: Lost,
 }
 
 /// The most threads a model or a set is built on, so that other work keeps most of a machine.

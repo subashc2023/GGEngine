@@ -24,8 +24,10 @@ gg art build hero                          # a 2D game: the recipe bakes the gam
 4. Fix the proportions, then blend, detail and paint. Then add bones and clips of its own.
 5. Read the view after every change. Trust what you see over what you meant.
 6. Fix each finding, or know why it's right: `model.hidden` (inside another shape), `model.floats`,
-   `model.thin` (too thin to mesh), `model.below` (under the ground), `model.heavy` (over 50,000
-   triangles in a game, whose costliest lines `in_game` lists). Each names its line. A `view.jump` at a snap you meant, such as a bite, is right.
+   `model.thin` (too thin to mesh, whole or in part, perhaps only in a game's coarser mesh),
+   `model.below` (under the ground), `model.heavy` (over 50,000 triangles in a game, whose costliest
+   lines `in_game` lists). Each names its line. A `view.jump` at a snap you meant, such as a bite, is
+   right. A `model.open` is the modeler's fault, not the file's.
 
 A 3D game keeps the file under its asset root and uses it as any model. A 2D game keeps it in `art/`,
 beside its recipe, `art/hero.art`:
@@ -90,7 +92,7 @@ out. A mistake is an error with its line and what would do. What a file prints c
 |---|---|
 | `a + b`, `a - b`, `a:meet(b)` | Both, meeting in a crease; `a` without `b`; where both are |
 | `a:blend(b, reach?)`, `a:cut(b, reach?)` | Melted together within `reach` metres (0.05); a cut with a soft edge |
-| `gg.join({a, b, ...}, reach?)` | Many at once |
+| `gg.join({a, b, ...}, reach?)` | Up to 4,096 at once, in any order. Where a loop makes many, list them for it: shapes nest at most 400 deep |
 | `gg.apart({a, b, ...})` | Each a surface of its own, for what touches at rest and parts as it moves |
 | `:moved({x, y, z})`, `:turned(axis, degrees, about?)`, `:scaled(n or {x, y, z}, about?)` | `about` is a place, the origin unless given. `scaled` asks for it where the shape is elsewhere |
 | `:mirrored(axis?, about?)` | It and its image across x: make the left, `.l`, and its bones become `.r` on the right |
@@ -146,8 +148,9 @@ shape and show in its colors. They're parts of their own: list them beside a dar
 - `{start, end, "hand.r", only = "dig"}` and what it holds show in that clip alone, or in those of a list. With
   `without`, they show in all but those. What's `only` in clips doesn't show at rest.
 - `shape:bone("head")` has one bone move a shape whole. `:bone({"tail1", "tail2"}, softness?)` bends it:
-  each point follows the nearest, and others up to `softness` metres farther. Blended shapes with
-  different bones bend at the blend. A shape without one follows the nearest that always shows.
+  each point follows the nearest, and others up to `softness` metres farther, by default 3/8 of their
+  usual length. Blended shapes with different bones bend at the blend. A shape without one follows the
+  nearest that always shows.
 - A pose is `{time, bone = {...}}`, time from 0 to 1 through the clip, each bone with any of:
   - `turn = {x, y, z}` in degrees and `move = {x, y, z}` in metres, along the model's axes. A negative x
     turn swings a leg to the front. A positive y turn lowers a left wing. A positive z turn opens a left

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use gg_core::math::{Mat3, Quat, Vec2, Vec3, Vec4, Vec4Swizzles as _, to_radians};
 
 use crate::facets::{Faceted, Shading, Sided};
+use crate::field::melt;
 use crate::finish::{Coat, Layer, Surface};
 use crate::lot::{Lot, Share};
 use crate::noise::{Noise, Pattern};
@@ -44,6 +45,13 @@ pub(crate) struct Node {
     /// Corners of a box that holds it.
     pub(crate) low: Vec3,
     pub(crate) high: Vec3,
+    /// The least its distance grows by a metre away from its box: under 1 where a shape is
+    /// stretched one way, as its distances are the least stretched way's.
+    pub(crate) slope: f32,
+    /// Whether the box touches it on every side, and isn't only one that holds it.
+    pub(crate) snug: bool,
+    /// How many shapes lie one in another in it, at most.
+    pub(crate) deep: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -52,8 +60,9 @@ pub(crate) enum Kind {
     Solid(Solid, u32),
     /// All of them, meeting in creases.
     Any(Vec<Shape>),
-    /// Both, melted together within a reach.
-    Join(Shape, Shape, f32),
+    /// All of them, two or more, melted together within a reach. None of them is a join of the same
+    /// reach, so how they were gathered doesn't show.
+    Join(Vec<Shape>, f32),
     /// The first without the second.
     Cut(Shape, Shape, f32),
     /// Where both are.
@@ -138,9 +147,107 @@ pub(crate) enum Solid {
     Lot(Lot, Share),
 }
 
+impl Kind {
+    /// Calls `each` with the shapes right under it, those of a paint too.
+    pub(crate) fn under(&self, each: &mut impl FnMut(&Shape)) {
+        match self {
+            Self::Solid(..) => {}
+            Self::Any(shapes) | Self::Join(shapes, _) => shapes.iter().for_each(each),
+            Self::Cut(a, b, _) | Self::Meet(a, b, _) => {
+                each(a);
+                each(b);
+            }
+            Self::Layer(a, layer) => {
+                each(a);
+                if let Layer::Spot { shape, .. } = &**layer {
+                    each(shape);
+                }
+            }
+            Self::Grow(a, _)
+            | Self::Shell(a, _)
+            | Self::Place(a, _)
+            | Self::Twist(a, ..)
+            | Self::Bumpy(a, ..)
+            | Self::Warp(a, ..)
+            | Self::Carved(a, ..) => each(a),
+        }
+    }
+
+    /// The least a distance grows by a metre away from its box.
+    fn slope(&self) -> f32 {
+        let mut least = 1.0_f32;
+        self.under(&mut |shape| least = least.min(shape.0.slope));
+        match self {
+            Self::Place(_, place) => {
+                let there = place.back.inverse();
+                let sizes = [there.x_axis, there.y_axis, there.z_axis].map(Vec3::length);
+                least * place.scale / sizes[0].max(sizes[1]).max(sizes[2])
+            }
+            _ => least,
+        }
+    }
+
+    /// Whether a box made by its maker's rule touches it on every side.
+    fn is_snug(&self) -> bool {
+        match self {
+            Self::Solid(..) => true,
+            Self::Any(shapes) => shapes.iter().all(|shape| shape.0.snug),
+            // One moved, sized or mirrored, or turned by quarters.
+            Self::Place(a, place) => {
+                let whole = |axis: Vec3| {
+                    let axis = axis.abs();
+                    axis.max_element() > (axis.x + axis.y + axis.z) * 0.9999
+                };
+                let back = place.back;
+                a.0.snug
+                    && [back.x_axis, back.y_axis, back.z_axis]
+                        .into_iter()
+                        .all(whole)
+            }
+            Self::Shell(a, _) | Self::Carved(a, ..) | Self::Layer(a, _) => a.0.snug,
+            Self::Grow(a, by) => a.0.snug && *by >= 0.0,
+            Self::Join(..)
+            | Self::Cut(..)
+            | Self::Meet(..)
+            | Self::Twist(..)
+            | Self::Bumpy(..)
+            | Self::Warp(..) => false,
+        }
+    }
+}
+
+/// The most shapes one in another that a model takes. What walks a model goes as deep, at up to a
+/// kilobyte each, on threads whose stacks may hold as little as 1 MB.
+pub const MOST_NESTED: u32 = 400;
+
 impl Shape {
     fn new(kind: Kind, low: Vec3, high: Vec3) -> Self {
-        Self(Arc::new(Node { kind, low, high }))
+        let mut deep = 0;
+        kind.under(&mut |shape| deep = deep.max(shape.0.deep));
+        let (slope, snug) = (kind.slope(), kind.is_snug());
+        Self(Arc::new(Node {
+            kind,
+            low,
+            high,
+            slope,
+            snug,
+            deep: deep + 1,
+        }))
+    }
+
+    /// How many shapes lie one in another in it, at most, for [`MOST_NESTED`].
+    pub fn deep(&self) -> u32 {
+        self.0.deep
+    }
+
+    /// Whether its box touches it on every side.
+    pub(crate) fn is_snug(&self) -> bool {
+        self.0.snug
+    }
+
+    /// How far out of its box what adds `by` to its distances may move its surface.
+    fn out_by(&self, by: f32) -> f32 {
+        by / self.0.slope
     }
 
     /// `kind` within a box, past which a surface that goes on is left open.
@@ -153,8 +260,13 @@ impl Shape {
         matches!(&self.0.kind, Kind::Any(shapes) if shapes.is_empty())
     }
 
-    /// The same shape made of another tree, within the same box.
+    /// The same shape made of another tree, within the same box and no deeper.
     pub(crate) fn with(&self, kind: Kind) -> Self {
+        Self(Arc::new(Node { kind, ..*self.0 }))
+    }
+
+    /// `kind` over this, within the same box.
+    fn over(&self, kind: Kind) -> Self {
         Self::new(kind, self.0.low, self.0.high)
     }
 
@@ -343,7 +455,7 @@ impl Shape {
 
     /// Corners of the box round what's left of it where it's cut level, as an artist measures it.
     ///
-    /// [`bounds`](Self::bounds) keeps the box of the whole, which sets a model's step.
+    /// [`bounds`](Self::bounds) keeps the box of the whole.
     pub fn extent(&self) -> (Vec3, Vec3) {
         let bounds = self.bounds();
         match &self.0.kind {
@@ -391,8 +503,8 @@ impl Shape {
     /// Whether any of it is given in facets or sides, which are its faces at any step.
     pub(crate) fn is_faceted(&self) -> bool {
         let mut found = false;
-        self.solids(false, &mut |solid, _, _| {
-            found |= match solid {
+        self.solids(&mut |stood| {
+            found |= match stood.solid {
                 Solid::Faceted(_) | Solid::Sided(_) => true,
                 Solid::Slab { shading, .. } => *shading != Shading::Usual,
                 _ => false,
@@ -456,9 +568,8 @@ impl Shape {
             },
             Kind::Solid(..) => None,
             Kind::Any(shapes) => joined(&shapes.iter().collect::<Vec<_>>(), &Kind::Any),
-            Kind::Join(a, b, reach) => joined(&[a, b], &|mut two| {
-                let b = two.pop().expect("each has a first piece");
-                Kind::Join(two.pop().expect("each has a first piece"), b, *reach)
+            Kind::Join(shapes, reach) => joined(&shapes.iter().collect::<Vec<_>>(), &|firsts| {
+                Kind::Join(firsts, *reach)
             }),
             Kind::Cut(a, b, reach) => each(a, &|a| Kind::Cut(a, b.clone(), *reach)),
             Kind::Meet(a, b, reach) => each(a, &|a| Kind::Meet(a, b.clone(), *reach)),
@@ -476,12 +587,44 @@ impl Shape {
 
     /// Both, melted together where they're within `reach` metres.
     pub fn blend(&self, other: &Self, reach: f32) -> Self {
-        if reach <= 0.0 || self.is_nothing() || other.is_nothing() {
+        if reach <= 0.0 {
             return self.with_also(other);
         }
-        let low = self.0.low.min(other.0.low) - reach / 4.0;
-        let high = self.0.high.max(other.0.high) + reach / 4.0;
-        Self::new(Kind::Join(self.clone(), other.clone(), reach), low, high)
+        Self::melted(vec![self.clone(), other.clone()], reach)
+    }
+
+    /// All of `shapes`, melted together where they're within `reach` metres.
+    ///
+    /// Shapes melted by one `reach` are one join, however they're gathered: neither their order nor
+    /// which melt first changes it.
+    pub fn melted(shapes: Vec<Self>, reach: f32) -> Self {
+        if reach <= 0.0 {
+            return Self::any(shapes);
+        }
+        let mut all = Vec::with_capacity(shapes.len());
+        for shape in shapes {
+            match &shape.0.kind {
+                Kind::Join(under, own) if *own == reach => all.extend(under.iter().cloned()),
+                _ if shape.is_nothing() => {}
+                _ => all.push(shape),
+            }
+        }
+        if all.len() < 2 {
+            return all.pop().unwrap_or_else(|| Self::any(Vec::new()));
+        }
+        // Past a side of its box, each is at least as far as from that side, so the whole is as far as
+        // those distances melted. Only what ends about as far out as another bulges.
+        let slope = all.iter().fold(1.0_f32, |least, s| least.min(s.0.slope));
+        let mut away = vec![0.0; all.len()];
+        let mut side = |of: &dyn Fn(&Self) -> f32| {
+            for (away, shape) in away.iter_mut().zip(&all) {
+                *away = of(shape);
+            }
+            melt(&mut away, reach / slope).0
+        };
+        let low = [0, 1, 2].map(|axis| side(&|shape| shape.0.low[axis]));
+        let high = [0, 1, 2].map(|axis| -side(&|shape| -shape.0.high[axis]));
+        Self::new(Kind::Join(all, reach), low.into(), high.into())
     }
 
     /// This without `other`, the edge rounded over `reach` metres. A painted `other` colors what it
@@ -490,7 +633,7 @@ impl Shape {
         if self.is_nothing() || other.is_nothing() {
             return self.clone();
         }
-        self.with(Kind::Cut(self.clone(), other.clone(), reach.max(0.0)))
+        self.over(Kind::Cut(self.clone(), other.clone(), reach.max(0.0)))
     }
 
     /// Where both are.
@@ -507,13 +650,13 @@ impl Shape {
     /// This `by` metres larger all round; below 0, smaller.
     pub fn grown(&self, by: f32) -> Self {
         let kind = Kind::Grow(self.clone(), by);
-        let by = by.max(0.0);
+        let by = self.out_by(by.max(0.0));
         Self::new(kind, self.0.low - by, self.0.high + by)
     }
 
     /// Its skin alone, `thick` metres of it, inside its surface: a pot, a hood, a helmet.
     pub fn hollow(&self, thick: f32) -> Self {
-        self.with(Kind::Shell(self.clone(), thick))
+        self.over(Kind::Shell(self.clone(), thick))
     }
 
     fn placed(&self, there: Mat3, offset: Vec3) -> Self {
@@ -601,7 +744,7 @@ impl Shape {
     /// Its surface pushed in and out by up to `amount` metres of `noise`.
     pub fn bumpy(&self, noise: Noise, amount: f32) -> Self {
         let kind = Kind::Bumpy(self.clone(), noise, amount);
-        let amount = amount.abs();
+        let amount = self.out_by(amount.abs());
         Self::new(kind, self.0.low - amount, self.0.high + amount)
     }
 
@@ -617,11 +760,11 @@ impl Shape {
 
     /// The gaps of `pattern` cut `deep` metres into it.
     pub fn carved(&self, pattern: Pattern, deep: f32) -> Self {
-        self.with(Kind::Carved(self.clone(), pattern, deep.max(0.0)))
+        self.over(Kind::Carved(self.clone(), pattern, deep.max(0.0)))
     }
 
     pub(crate) fn layered(&self, layer: Layer) -> Self {
-        self.with(Kind::Layer(self.clone(), Arc::new(layer)))
+        self.over(Kind::Layer(self.clone(), Arc::new(layer)))
     }
 
     /// All of it `color`, linear RGB, over what it had.
@@ -746,8 +889,9 @@ impl Shape {
     }
 
     /// Has the bones named move it: one of them whole, or several, each vertex by those nearest.
-    /// `soft` is how far in metres past the nearest bone others still pull.
-    pub fn bone(&self, names: Vec<Arc<str>>, soft: f32) -> Self {
+    /// `soft` is how far in metres past the nearest bone others still pull, or `None` for a share of
+    /// the bones' length.
+    pub fn bone(&self, names: Vec<Arc<str>>, soft: Option<f32>) -> Self {
         self.layered(Layer::Bones { names, soft })
     }
 
@@ -760,7 +904,9 @@ impl Shape {
         let kind = match &self.0.kind {
             Kind::Solid(..) => return Ok(self.clone()),
             Kind::Any(shapes) => Kind::Any(shapes.iter().map(each).collect::<Result<_, E>>()?),
-            Kind::Join(a, b, reach) => Kind::Join(each(a)?, each(b)?, *reach),
+            Kind::Join(shapes, reach) => {
+                Kind::Join(shapes.iter().map(each).collect::<Result<_, E>>()?, *reach)
+            }
             Kind::Cut(a, b, reach) => Kind::Cut(each(a)?, each(b)?, *reach),
             Kind::Meet(a, b, reach) => Kind::Meet(each(a)?, each(b)?, *reach),
             Kind::Grow(a, by) => Kind::Grow(each(a)?, *by),
@@ -817,42 +963,78 @@ impl Shape {
 
     /// The spacing to mesh it at where a model's is `step`: finer, down to a quarter, for a part with
     /// something thinner than two and a half steps, such as a strap or a handle.
-    pub(crate) fn fit_step(&self, step: f32) -> f32 {
+    ///
+    /// Without `sized`, solids are as thick as they were made, however they're sized: what's strewn over
+    /// pieces that join is sized by chance, and their grids must be one.
+    pub(crate) fn fit_step(&self, step: f32, sized: bool) -> f32 {
         let mut thinnest = f32::INFINITY;
-        self.solids(false, &mut |solid, cuts, _| {
-            if !cuts {
-                thinnest = thinnest.min(solid.thinnest());
+        self.solids(&mut |stood| {
+            if !stood.cuts {
+                let there = if sized { stood.there } else { Mat3::IDENTITY };
+                thinnest = thinnest.min(stood.solid.sizes(there)[0]);
             }
         });
         step.min((thinnest / 2.5).max(step / 4.0))
     }
 
-    /// Calls `each` with every solid it's made of, whether it cuts, and its line.
-    pub(crate) fn solids(&self, cuts: bool, each: &mut impl FnMut(&Solid, bool, u32)) {
+    /// Calls `each` with every solid it's made of.
+    pub(crate) fn solids(&self, each: &mut impl FnMut(&Stood<'_>)) {
+        self.stood(false, Mat3::IDENTITY, each);
+    }
+
+    fn stood(&self, cuts: bool, there: Mat3, each: &mut impl FnMut(&Stood<'_>)) {
         match &self.0.kind {
-            Kind::Solid(solid, line) => each(solid, cuts, *line),
-            Kind::Any(shapes) => {
+            Kind::Solid(solid, line) => each(&Stood {
+                solid,
+                line: *line,
+                cuts,
+                there,
+            }),
+            Kind::Any(shapes) | Kind::Join(shapes, _) => {
                 for shape in shapes {
-                    shape.solids(cuts, each);
+                    shape.stood(cuts, there, each);
                 }
             }
             Kind::Cut(a, b, _) => {
-                a.solids(cuts, each);
-                b.solids(!cuts, each);
+                a.stood(cuts, there, each);
+                b.stood(!cuts, there, each);
             }
-            Kind::Join(a, b, _) | Kind::Meet(a, b, _) => {
-                a.solids(cuts, each);
-                b.solids(cuts, each);
+            Kind::Meet(a, b, _) => {
+                a.stood(cuts, there, each);
+                b.stood(cuts, there, each);
             }
+            Kind::Place(a, place) => a.stood(cuts, there * place.back.inverse(), each),
             Kind::Grow(a, _)
             | Kind::Shell(a, _)
-            | Kind::Place(a, _)
             | Kind::Twist(a, ..)
             | Kind::Bumpy(a, ..)
             | Kind::Warp(a, ..)
             | Kind::Carved(a, ..)
-            | Kind::Layer(a, _) => a.solids(cuts, each),
+            | Kind::Layer(a, _) => a.stood(cuts, there, each),
         }
+    }
+}
+
+/// A solid as a shape has it.
+pub(crate) struct Stood<'a> {
+    pub(crate) solid: &'a Solid,
+    /// The line that made it.
+    pub(crate) line: u32,
+    /// Whether it cuts.
+    pub(crate) cuts: bool,
+    /// How it's turned and sized.
+    there: Mat3,
+}
+
+impl Stood<'_> {
+    /// Its least thickness, for telling what a mesh loses.
+    pub(crate) fn thinnest(&self) -> f32 {
+        self.solid.sizes(self.there)[0]
+    }
+
+    /// How thick it is across its length, as a rope is all round and a sheet the wider way.
+    pub(crate) fn slender(&self) -> f32 {
+        self.solid.sizes(self.there)[1]
     }
 }
 
@@ -861,12 +1043,14 @@ impl Shape {
     pub(crate) fn masks(&self, each: &mut impl FnMut(u32)) {
         match &self.0.kind {
             Kind::Solid(..) => {}
-            Kind::Any(shapes) => shapes.iter().for_each(|shape| shape.masks(each)),
+            Kind::Any(shapes) | Kind::Join(shapes, _) => {
+                shapes.iter().for_each(|shape| shape.masks(each));
+            }
             Kind::Meet(a, b, _) => {
                 a.masks(each);
-                b.solids(false, &mut |_, _, line| each(line));
+                b.solids(&mut |stood| each(stood.line));
             }
-            Kind::Join(a, b, _) | Kind::Cut(a, b, _) => {
+            Kind::Cut(a, b, _) => {
                 a.masks(each);
                 b.masks(each);
             }
@@ -1050,34 +1234,62 @@ impl Solid {
         }
     }
 
-    /// Its least thickness, and whether it's round, for telling what a mesh loses.
-    pub(crate) fn thinnest(&self) -> f32 {
-        match self {
-            Self::Sphere { radius, .. } => radius * 2.0,
-            Self::Ellipsoid { radii, .. } => radii.min_element() * 2.0,
-            Self::Block { half, .. } => half.min_element() * 2.0,
+    /// How thick it is each way where it's turned and sized by `there`, the least first.
+    fn sizes(&self, there: Mat3) -> [f32; 3] {
+        // What a round thing is sized by where it's sized the least, and what's flat, along `out`.
+        let round = [there, there.transpose()].map(|sides| {
+            let [x, y, z] = [sides.x_axis, sides.y_axis, sides.z_axis].map(long);
+            x.min(y).min(z)
+        });
+        let round = round[0].min(round[1]);
+        let back = there.inverse().transpose();
+        let flat = |out: Vec3| 1.0 / long(back * out);
+        let sides = |size: Vec3| {
+            [Axis::X, Axis::Y, Axis::Z].map(|axis| axis.unit().dot(size) * flat(axis.unit()))
+        };
+        let turned = |outline: &[Vec2], along: Vec3| {
+            let (low, high) = around(outline);
+            let wide = high.x * 2.0 * round;
+            [wide, wide, (high.y - low.y) * flat(along)]
+        };
+        let mut sizes = match self {
+            Self::Sphere { radius, .. } => [radius * 2.0 * round; 3],
+            Self::Ellipsoid { radii, .. } => sides(*radii * 2.0),
+            Self::Block { half, .. } => sides(*half * 2.0),
             // Its thickest, as a limb may well end in a point.
-            Self::Tube(limbs) => limbs.iter().flatten().fold(0.0, |most, l| l.w.max(most)) * 2.0,
+            Self::Tube(limbs) => {
+                let most = limbs.iter().flatten().fold(0.0, |most, l| l.w.max(most));
+                [most * 2.0 * round; 3]
+            }
             Self::Cylinder { a, b, radii, .. } => {
-                (radii.max_element() * 2.0).min((*b - *a).length())
+                let along = *b - *a;
+                let tall = long(along);
+                let wide = radii.max_element() * 2.0 * round;
+                [wide, wide, tall * flat(along / tall.max(1e-6))]
             }
-            Self::Torus { thick, .. } => thick * 2.0,
-            Self::Lathe { outline, .. } => {
+            Self::Torus { thick, .. } => [thick * 2.0 * round; 3],
+            Self::Lathe { outline, .. } => turned(outline, Vec3::Z),
+            Self::Slab {
+                outline,
+                half,
+                axis,
+                ..
+            } => {
                 let (low, high) = around(outline);
-                (high.x * 2.0).min(high.y - low.y)
+                let [right, up] = axis.plane();
+                [
+                    half * 2.0 * flat(axis.unit()),
+                    (high.x - low.x) * flat(right),
+                    (high.y - low.y) * flat(up),
+                ]
             }
-            Self::Slab { outline, half, .. } => {
-                let (low, high) = around(outline);
-                (half * 2.0).min((high - low).min_element())
-            }
-            Self::Faceted(faceted) => faceted.half.min_element() * 2.0,
-            Self::Sided(sided) => {
-                let (low, high) = around(&sided.outline);
-                (high.x * 2.0).min(high.y - low.y)
-            }
+            Self::Faceted(faceted) => sides(faceted.half * 2.0),
+            Self::Sided(sided) => turned(&sided.outline, sided.turn.z_axis),
             // Its faces are flat, which a mesh keeps however near they are.
-            Self::Lot(..) => f32::INFINITY,
-        }
+            Self::Lot(..) => [f32::INFINITY; 3],
+        };
+        sizes.sort_by(f32::total_cmp);
+        sizes
     }
 
     /// What it's called in a file.

@@ -9,7 +9,7 @@
 
 use gg_core::math::{Vec2, Vec3};
 
-use crate::field::{Points, Spare, TAPS};
+use crate::field::{Band, Points, Spare, TAPS};
 use crate::finish::{Finish, Spot, Surface};
 use crate::growth::{Blades, Leaves, MOST};
 use crate::lot::{Dice, PAST};
@@ -101,7 +101,7 @@ fn fall(
         .collect();
     let asks = shape.asks() + fine;
     // Farther off, a step may pass a bump that isn't there yet, and then comes back.
-    room.spare.band = fine * 4.0;
+    room.spare.band = Band::round(fine * 4.0);
     while top > 0.0 && !falling.is_empty() {
         let low = (top - tall).max(-fine);
         let center = middle.extend((top + low) / 2.0);

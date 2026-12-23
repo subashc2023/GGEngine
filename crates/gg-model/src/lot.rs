@@ -515,14 +515,16 @@ impl Shape {
     fn strewn(&self, lines: &mut BTreeSet<u32>) {
         match &self.0.kind {
             Kind::Solid(..) => {}
-            Kind::Any(shapes) => shapes.iter().for_each(|shape| shape.strewn(lines)),
-            Kind::Join(a, b, _) | Kind::Cut(a, b, _) | Kind::Meet(a, b, _) => {
+            Kind::Any(shapes) | Kind::Join(shapes, _) => {
+                shapes.iter().for_each(|shape| shape.strewn(lines));
+            }
+            Kind::Cut(a, b, _) | Kind::Meet(a, b, _) => {
                 a.strewn(lines);
                 b.strewn(lines);
             }
             Kind::Layer(a, layer) if matches!(**layer, Layer::Strewn) => {
-                a.solids(false, &mut |_, _, line| {
-                    lines.insert(line);
+                a.solids(&mut |stood| {
+                    lines.insert(stood.line);
                 });
             }
             Kind::Grow(a, _)
@@ -548,7 +550,7 @@ impl Shape {
         let kind = match &self.0.kind {
             Kind::Solid(..) => return self.clone(),
             Kind::Any(shapes) => Kind::Any(shapes.iter().map(each).collect()),
-            Kind::Join(a, b, reach) => Kind::Join(each(a), each(b), *reach),
+            Kind::Join(shapes, reach) => Kind::Join(shapes.iter().map(each).collect(), *reach),
             Kind::Cut(a, b, reach) => Kind::Cut(each(a), each(b), *reach),
             Kind::Meet(a, b, reach) => Kind::Meet(each(a), each(b), *reach),
             Kind::Grow(a, by) => Kind::Grow(each(a), *by),
@@ -678,7 +680,7 @@ impl Set {
                 if joining == Joining::Sides && !over.is_nothing() {
                     // Closed where it ends, as what it joins may be another kind of tile.
                     let mut line = 0;
-                    over.solids(false, &mut |_, _, of| line = of);
+                    over.solids(&mut |stood| line = stood.line);
                     let tile = Vec3::new(8.0, 1.0, 64.0);
                     *over = over.meet(&Shape::block(Vec3::ZERO, tile, 0.0, line), 0.0);
                 }
@@ -721,8 +723,10 @@ impl Set {
         let mut findings: Vec<Finding> = Vec::new();
         for piece in built.iter_mut().flatten() {
             for finding in std::mem::take(&mut piece.findings) {
-                // What one piece hides another may show.
-                let lost = matches!(finding.kind, "hidden" | "thin");
+                // What one piece hides or loses whole, another may show.
+                let shows = |mesh: &Mesh| mesh.lines.contains(&finding.line);
+                let lost =
+                    matches!(finding.kind, "hidden" | "thin") && !piece.meshes.iter().any(shows);
                 let told = |held: &Finding| held.line == finding.line && held.kind == finding.kind;
                 if !(lost && shown.contains(&finding.line) || findings.iter().any(told)) {
                     findings.push(finding);
@@ -772,8 +776,9 @@ impl Set {
     fn trim(&self, pieces: &mut [Option<Built>]) {
         // That's its underside, what lies past its tile's back, and for what rises over a tile, past its
         // front. Flat ground goes on past its front, as its height moves that up the screen.
+        // What lies right on z = 0 is an underside, whichever way its places round.
         let (level, back, front) = (
-            (Vec3::Z, 0.0),
+            (Vec3::Z, -1e-5),
             (Vec3::NEG_Y, 0.5 + HAIR),
             (Vec3::Y, 0.5 + HAIR),
         );

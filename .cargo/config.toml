@@ -15,6 +15,9 @@ gg = "run --quiet --package gg --"
 # `LUAU_CXXFLAGS` set in the environment takes the place of this one.
 [env]
 LUAU_CXXFLAGS = "-ffp-contract=off -DNDEBUG"
+# The same for the other C++ that cc builds. meshoptimizer's is what it's for: it sheds the triangles of
+# a game's `.model` meshes, and they must be the same on every platform.
+CXXFLAGS = "-ffp-contract=off"
 # Luau stays at `/O1` on Windows ARM64, because MSVC's ARM64 build of it at `/O2` crashes at the
 # first script a test runs (`STATUS_ACCESS_VIOLATION`); `/O1` and `/Od` pass. cc puts a target's
 # `CXXFLAGS` after its own `/O2`, so the later flag wins, for every C++ crate cc builds for that

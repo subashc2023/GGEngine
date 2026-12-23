@@ -13,7 +13,7 @@ use std::time::Instant;
 use gg_core::math::{Mat4, Quat, Vec3};
 use gg_core::{Error, Result};
 pub(crate) use gg_model::Fineness;
-use gg_model::{Built, GIVEN, Joining};
+use gg_model::{Built, Finding, GIVEN, Joining};
 use gg_renderer::Workflow;
 
 use crate::Transform;
@@ -79,7 +79,7 @@ pub struct Modeled {
 /// made it, which is its own file's where a module's function did.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Noticed {
-    /// `thin`, `hidden`, `floats`, `below`, `seam` or `heavy`.
+    /// `thin`, `open`, `hidden`, `floats`, `below`, `seam` or `heavy`.
     pub kind: &'static str,
     pub file: PathBuf,
     pub line: u32,
@@ -250,8 +250,11 @@ fn mesh(
                     let game = scope.spawn(|| in_game(name, path, model));
                     (model.build(fineness), game.join())
                 });
-                let built = built.map_err(bad)?;
-                costs = counted.unwrap_or_else(|panicked| std::panic::resume_unwind(panicked))?;
+                let mut built = built.map_err(bad)?;
+                let (counted, told) =
+                    counted.unwrap_or_else(|panicked| std::panic::resume_unwind(panicked))?;
+                costs = counted;
+                in_games(&mut built.findings, told);
                 built
             };
             let findings = std::mem::take(&mut built.findings);
@@ -404,11 +407,40 @@ pub(crate) fn read_above(
 /// Triangles by the number of the line that made them, the most first.
 type Costs = Vec<(u32, usize)>;
 
-/// What `model`'s mesh in a game costs.
-fn in_game(name: &str, path: &Path, model: &gg_model::Model) -> Result<Costs> {
-    let built = (model.build(Fineness::Usual)).map_err(|why| bad(name, path, &why))?;
+/// What `model`'s mesh in a game costs, and what's to look at in it.
+fn in_game(name: &str, path: &Path, model: &gg_model::Model) -> Result<(Costs, Vec<Finding>)> {
+    let mut built = (model.build(Fineness::Usual)).map_err(|why| bad(name, path, &why))?;
+    let findings = std::mem::take(&mut built.findings);
+    let step = built.step;
     let mut counted = Modeled::default();
-    Ok(import(name, path, built, Fineness::Usual, false, &mut counted)?.1)
+    let costs = import(name, path, built, Fineness::Usual, false, &mut counted)?.1;
+    let findings = findings.into_iter().map(|finding| {
+        let why = match finding.kind {
+            // A finer mesh, which tells for itself, shows whether it's covered.
+            "hidden" => {
+                format!("what shows of this is less than a step of {step:.3} m, so it's lost")
+            }
+            _ => finding.message,
+        };
+        Finding {
+            message: format!(
+                "in the mesh a game draws, not the one shown here: {why}. It doesn't matter for a \
+                 sprite's sheet"
+            ),
+            ..finding
+        }
+    });
+    Ok((costs, findings.collect()))
+}
+
+/// Adds to `findings`, a fine mesh's, what only `told`, a game's, has: what its wider step loses.
+fn in_games(findings: &mut Vec<Finding>, told: Vec<Finding>) {
+    for finding in told {
+        let known = |held: &Finding| held.line == finding.line && held.kind == finding.kind;
+        if matches!(finding.kind, "thin" | "open" | "hidden") && !findings.iter().any(known) {
+            findings.push(finding);
+        }
+    }
 }
 
 /// What to say of a model that's heavy for a game to draw.
@@ -693,6 +725,77 @@ mod tests {
         assert_eq!(back.clips, imported.clips);
         assert_eq!(back.skins, imported.skins);
         std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    /// What `text`, a model file's, makes, by the name of its folder.
+    fn made(name: &str, text: &str, fineness: Fineness) -> (Imported, Modeled) {
+        let dir = std::env::temp_dir().join(format!("gg-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let path = dir.join("made.model");
+        std::fs::write(&path, text).expect("written");
+        let from = Files::default();
+        let read = read(name, &path, &from, Given::default(), fineness).expect("a model");
+        std::fs::remove_dir_all(&dir).expect("removed");
+        (read.0, read.2)
+    }
+
+    /// What a game's mesh loses and the finer one of a bake shows is told once, as the game's.
+    #[test]
+    fn what_only_a_games_mesh_loses_is_told() {
+        let text = "local wires = {}\n\
+                    for i = 1, 60 do\n\
+                    local x, z = math.sin(i * 7) * 2, 2 + math.cos(i * 5) * 2\n\
+                    wires[i] = gg.capsule({ x, -2, z }, { x + 0.3, 2, z + 0.2 }, 0.003)\n\
+                    end\n\
+                    return { gg.box({ 0, 0, 1 }, { 1, 1, 2 }, 0.1), gg.join(wires) }";
+        let told = |fineness: Fineness| -> Vec<(u32, String)> {
+            let made = made("wires", text, fineness).1;
+            let thin = made
+                .findings
+                .into_iter()
+                .filter(|found| found.kind == "thin");
+            thin.map(|found| (found.line, found.message)).collect()
+        };
+        let game = told(Fineness::Usual);
+        assert!(
+            matches!(&game[..], [(4, why)] if why.starts_with("this is thinner")),
+            "{game:?}"
+        );
+        let bake = told(Fineness::Across(400.0));
+        let own = "in the mesh a game draws, not the one shown here: this is thinner";
+        assert!(
+            matches!(&bake[..], [(4, why)] if why.starts_with(own)),
+            "{bake:?}"
+        );
+    }
+
+    /// A game's mesh of a model has the same bits on every platform, so that a model placed in one looks
+    /// and packs alike whoever builds it. A change to the modeler or to meshoptimizer changes the number.
+    #[test]
+    fn a_games_mesh_is_the_same_on_every_platform() {
+        let text = "local body = gg.join({ gg.sphere({ 0, 0, 0.5 }, 0.3), gg.ellipsoid({ 0.2, 0, 0.8 }, { 0.2, 0.15, 0.25 }),\n\
+                    gg.capsule({ -0.3, 0, 0.2 }, { -0.1, 0.1, 1 }, 0.1, 0.05) }, 0.12)\n\
+                    local pot = gg.lathe({ 0.7, 0, 0 }, { { 0, 0 }, { 0.2, 0 }, { 0.3, 0.3 }, { 0.15, 0.6 }, { 0, 0.6 } })\n\
+                    :hollow(0.004):below(0.5):twisted(40, { 0.7, 0, 0 })\n\
+                    return { body:bumpy(0.02, 7):paint('#a06040'):mottled(0.2, 5), pot:warped(0.01, 5):fade(0.4, 0, '#306090'),\n\
+                    gg.box({ 0, 0, 0 }, { 2, 1, 0.1 }, 0.02):carved(gg.cells(0.2, 0.02), 0.01) }";
+        let (made, _) = made("bits", text, Fineness::Usual);
+        // FNV-1a.
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut take = |bits: u32| {
+            hash = (hash ^ u64::from(bits)).wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        for primitive in &made.primitives {
+            let places = primitive
+                .positions
+                .iter()
+                .chain(&primitive.normals)
+                .flatten();
+            let colors = primitive.colors.iter().flatten();
+            places.chain(colors).for_each(|value| take(value.to_bits()));
+            primitive.indices.iter().for_each(|&index| take(index));
+        }
+        assert_eq!(format!("{hash:016x}"), "661c55c50a131ba3");
     }
 
     /// A model for a game sheds the triangles of its flat sides, not its edges, its curves or where

@@ -747,12 +747,16 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
 - **Shapes are distance functions, meshed by dual contouring.** They blend, cut and repeat, and carry
   their paint, surface and bones through every operation.
   - A vertex goes where the surface's planes in its cell meet, so edges stay sharp at any step.
+  - A wall thinner than a step has a vertex on each side of it in a cell, so it's whole at any step.
+  - Shapes that melt by one reach are one join, whatever their order. A shape nests at most 400 deep,
+    which is what a thread's stack holds.
   - Space is a tree of blocks. Each keeps only the shapes that its bounds say can matter there, so
     400 shingles cost little more than a few.
   - Where shapes melt together, so do their colors and their pull on bones. Where they meet in a
     crease, the colors meet in a line.
-  - The baker asks for a step a pixel, and a game for a 110th of the model's length. A part with
-    something thinner gets a finer step by itself.
+  - The baker asks for a step a pixel, and a game for a 110th of the model's length, as far as what
+    shows of it reaches. A part with something thinner gets a finer step by itself, as long as that
+    costs little. A mesh that still misses some of a shape says how much, by line.
   - A game's mesh then sheds the triangles its flat sides don't need, staying within 0.06 of a step
     of the shapes. A bake keeps them, because it draws each pose once.
   - A game's part whose faces are all flat takes no grid: it's meshed as those faces, split only where

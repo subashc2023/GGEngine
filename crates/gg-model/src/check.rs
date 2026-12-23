@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use gg_core::math::{IVec3, Vec3};
 
 use crate::Places;
-use crate::mesh::Mesh;
+use crate::mesh::{Broken, Lost, Mesh};
 use crate::shape::Shape;
 
 /// Something to look at in a model. It's advice, as only an eye can judge.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finding {
-    /// `thin`, `hidden`, `floats`, `below` or `seam`.
+    /// `thin`, `open`, `hidden`, `floats`, `below` or `seam`.
     pub kind: &'static str,
     /// The line of the file that made what it's about.
     pub line: u32,
@@ -37,8 +37,17 @@ pub(crate) struct Check {
 }
 
 impl Check {
-    /// Checks a part, `shape` meshed at `step` as `made`. It covers others if it `stays`.
-    pub(crate) fn solid(&mut self, shape: &Shape, step: f32, made: &[Mesh], stays: bool) {
+    /// Checks a part, `shape` meshed at `step` as `made`, which misses what's `lost`. It covers others if
+    /// it `stays`, and is open at its sides if it `joins` others.
+    pub(crate) fn solid(
+        &mut self,
+        shape: &Shape,
+        step: f32,
+        made: &[Mesh],
+        lost: &Lost,
+        stays: bool,
+        joins: bool,
+    ) {
         self.parts.extend(stays.then(|| shape.clone()));
         self.widest = self.widest.max(step);
         let shown: BTreeSet<u32> = made
@@ -50,33 +59,59 @@ impl Check {
         shape.masks(&mut |line| {
             told.insert(line);
         });
-        shape.solids(false, &mut |solid, cuts, line| {
-            if line & GIVEN != 0 || shown.contains(&line) || !told.insert(line) {
-                return;
-            }
-            let (called, thin) = (solid.called(), solid.thinnest());
-            let (kind, message) = if thin < step {
-                let message = format!(
-                    "this {called} is {thin:.3} m thin, under the mesh's step of {step:.3} m, so \
-                     it's lost: thicken it or lower the step"
-                );
-                ("thin", message)
-            } else if cuts {
-                (
-                    "hidden",
-                    format!("this {called} cuts nothing: it misses what it's cut from"),
-                )
-            } else {
-                let message =
-                    format!("this {called} doesn't show: other shapes cover it, or cuts remove it");
-                ("hidden", message)
-            };
+        let mut found = |kind, line, message| {
             self.findings.push(Finding {
                 kind,
                 line,
                 message,
             });
+        };
+        let mend = "thicken it or lower the step";
+        shape.solids(&mut |stood| {
+            let line = stood.line;
+            if line & GIVEN != 0 || shown.contains(&line) || !told.insert(line) {
+                return;
+            }
+            let (called, thin) = (stood.solid.called(), stood.thinnest());
+            if thin < step {
+                let message = format!(
+                    "this {called} is {thin:.3} m thin, under the mesh's step of {step:.3} m, so \
+                     it's lost: {mend}"
+                );
+                found("thin", line, message);
+            } else if lost.lines.contains_key(&line) {
+                let message = format!(
+                    "what's left of this {called} is thinner than the mesh's step of {step:.3} m, so \
+                     it's lost: {mend}"
+                );
+                found("thin", line, message);
+            } else if stood.cuts {
+                let message = format!("this {called} cuts nothing: it misses what it's cut from");
+                found("hidden", line, message);
+            } else {
+                let message =
+                    format!("this {called} doesn't show: other shapes cover it, or cuts remove it");
+                found("hidden", line, message);
+            }
         });
+        let step = lost.step;
+        for Broken { line, share, told } in lost.broken(shape, made) {
+            if told && shown.contains(&line) {
+                let message = format!(
+                    "this is thinner than the mesh's step of {step:.3} m, so about {:.0}% of it is \
+                     missing: {mend}",
+                    share * 100.0
+                );
+                found("thin", line, message);
+            }
+        }
+        for (&line, count) in lost.open.iter().filter(|_| !joins).take(MOST) {
+            let message = format!(
+                "its mesh is open in {count} places, where its box cuts it off: it's a fault of the \
+                 modeler's, not the file's"
+            );
+            found("open", line, message);
+        }
         self.findings.truncate(MOST * 3);
     }
 

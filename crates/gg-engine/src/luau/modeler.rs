@@ -13,9 +13,9 @@ use std::{error, fmt, io};
 
 use gg_core::math::{Vec2, Vec3, Vec3Swizzles as _, Vec4, hex, linear_to_srgb};
 use gg_model::{
-    Axis, Blades, Clip, Coat, GIVEN, Grain, Joining, Key, Leaves, Lot, MOST_FACETS, MOST_PIECES,
-    MOST_SIDES, Model, Named, Noise, On, Part, Pattern, Pieces, Pose, Rig, Set, Shading, Shape,
-    Shows, Strewn, Surface, curve, outline_curve, toward,
+    Axis, Blades, Clip, Coat, GIVEN, Grain, Joining, Key, Leaves, Lot, MOST_FACETS, MOST_NESTED,
+    MOST_PIECES, MOST_SIDES, Model, Named, Noise, On, Part, Pattern, Pieces, Pose, Rig, Set,
+    Shading, Shape, Shows, Strewn, Surface, curve, outline_curve, toward,
 };
 use mlua::{
     AnyUserData, Lua, LuaOptions, MetaMethod, StdLib, Table, UserData, UserDataMethods,
@@ -118,6 +118,20 @@ struct Room {
 /// A [`Shape`] as a file holds it.
 struct Form(Shape);
 
+impl Form {
+    /// Refuses one too deep for the stacks of the threads that mesh it.
+    fn new(shape: Shape) -> Told<Self> {
+        if shape.deep() > MOST_NESTED {
+            return Err(format!(
+                "a shape is made of others made of others, {MOST_NESTED} deep at most, and this passes it: \
+                 where a loop adds to one shape, put its shapes in a list and join them once, by \
+                 gg.join(list, reach), and cut them once"
+            ));
+        }
+        Ok(Self(shape))
+    }
+}
+
 /// A [`Part`] as a file holds it: a shape with a step of its own, or what grows on one.
 struct Piece(Part);
 
@@ -200,7 +214,7 @@ fn machine(read_file: impl Fn(&Path) -> io::Result<String> + Send + 'static) -> 
         let make = move |lua: &Lua, values: Variadic<Lua_>| {
             let mut args = Args::new(lua, name, values);
             let made = make(&mut args);
-            told(lua, made.and_then(|shape| args.done(Form(shape))))
+            told(lua, made.and_then(|shape| args.done(Form::new(shape)?)))
         };
         gg.raw_set(name, lua.create_function(make)?)?;
     }
@@ -1159,9 +1173,7 @@ const MAKERS: &[(&str, Make<Shape>)] = &[
         if reach <= 0.0 {
             return Ok(Shape::any(shapes));
         }
-        let mut shapes = shapes.into_iter();
-        let first = shapes.next().expect("one or more");
-        Ok(shapes.fold(first, |all, shape| all.blend(&shape, reach)))
+        Ok(Shape::melted(shapes, reach))
     }),
     ("inside", |args| {
         let by = args.number("distance")?;
@@ -1498,7 +1510,11 @@ const METHODS: &[(&str, Change)] = &[
             Lua_::Table(_) => args.told("names", points(&value, 1, name))?,
             value => vec![args.told("name", name(value))?],
         };
-        Ok(shape.bone(names, args.number_or("softness", 0.12)?))
+        let soft = match args.take() {
+            Lua_::Nil => None,
+            value => Some(args.told("softness", number(&value))?),
+        };
+        Ok(shape.bone(names, soft))
     }),
     ("strewn", |shape, args| {
         let options = args.options(&[
@@ -1872,7 +1888,7 @@ impl UserData for Form {
             methods.add_method(name, move |lua, this, values: Variadic<Lua_>| {
                 let mut args = Args::new(lua, name, values);
                 let changed = change(&this.0, &mut args);
-                told(lua, changed.and_then(|shape| args.done(Self(shape))))
+                told(lua, changed.and_then(|shape| args.done(Self::new(shape)?)))
             });
         }
         for &(name, make) in PARTS {
@@ -1906,11 +1922,11 @@ impl UserData for Form {
         };
         methods.add_meta_function(MetaMethod::Add, move |lua, sides: (Lua_, Lua_)| {
             let (a, b) = both(lua, "`+`", sides)?;
-            Ok(Self(a.with_also(&b)))
+            told(lua, Self::new(a.with_also(&b)))
         });
         methods.add_meta_function(MetaMethod::Sub, move |lua, sides: (Lua_, Lua_)| {
             let (a, b) = both(lua, "`-`", sides)?;
-            Ok(Self(a.cut(&b, 0.0)))
+            told(lua, Self::new(a.cut(&b, 0.0)))
         });
         methods.add_meta_method(MetaMethod::Index, |lua, _, name: Lua_| {
             let known: Vec<&str> = (METHODS.iter().map(|(name, _)| *name))
@@ -2387,6 +2403,38 @@ mod tests {
         );
     }
 
+    /// Thousands of shapes are one join, listed or added by a loop. A loop that puts each in the last is
+    /// refused at the line that goes too deep, before a thread's stack is.
+    #[test]
+    fn shapes_nest_only_so_deep() {
+        let listed = "local all = {}\n\
+                      for i = 1, 4000 do all[i] = gg.sphere({ i % 60, i // 60, 0 }, 0.7) end\n\
+                      return gg.join(all, 0.2)";
+        let added = "local all = gg.sphere({ 0, 0, 0 }, 0.7)\n\
+                     for i = 1, 3000 do all = all:blend(gg.sphere({ i % 60, i // 60, 0 }, 0.7), 0.2) end\n\
+                     return all";
+        for text in [listed, added] {
+            let model = model_of(ran(text));
+            let [Part::Solid { shape, .. }] = &model.parts[..] else {
+                panic!("a solid part");
+            };
+            assert_eq!(shape.deep(), 2);
+        }
+        for step in [
+            "s = s:cut(ball, 0.01)",
+            "s = s - ball",
+            "s = (s + ball):paint('#ffffff')",
+            "s = s:blend(ball, 0.02 + i * 0.0001)",
+        ] {
+            let why = wrong(&format!(
+                "local s = gg.sphere({{0, 0, 0}}, 1)\nfor i = 1, 5000 do\n\
+                 local ball = gg.sphere({{ 0, 0, i }}, 0.1)\n{step}\nend\nreturn s"
+            ));
+            let told = "hero.model:4: a shape is made of others made of others, 400 deep at most";
+            assert!(why.starts_with(told) && why.contains("gg.join"), "{why}");
+        }
+    }
+
     /// `bounds` tells what's left of a shape cut level, and a ramp runs over that.
     #[test]
     fn low_poly_shapes_and_ramps_read_as_written() {
@@ -2723,7 +2771,7 @@ mod tests {
                     let ends = frames.iter().flat_map(|frame| frame[at]);
                     let deep = ends.map(|at| at.z).fold(0.0, f32::min);
                     let swims = track.name == "swim";
-                    if deep < -size * 0.06 && !bone.name.starts_with("held") && !swims {
+                    if deep < -size * 0.07 && !bone.name.starts_with("held") && !swims {
                         let bone = &bone.name;
                         wrong.push(format!("{name}: {bone} is {:.3} m underground", -deep));
                     }

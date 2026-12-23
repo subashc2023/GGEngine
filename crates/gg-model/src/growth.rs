@@ -2,7 +2,7 @@
 
 use gg_core::math::Vec3;
 
-use crate::finish::{Finish, Spot};
+use crate::finish::{Finish, Spot, Surface};
 use crate::lot::{Dice, Lot};
 use crate::mesh::{Mesh, mesh};
 use crate::rig::Bone;
@@ -97,7 +97,7 @@ fn feet(
 fn places(shape: &Shape, count: u32, up: f32, dice: &mut Dice) -> Result<Vec<Foot>, String> {
     let (low, high) = shape.bounds();
     let step = (high - low).max_element() / 48.0;
-    let made = mesh(shape, step, &[])?;
+    let (made, _) = mesh(shape, step, &[])?;
     let mut whole = 0.0;
     let mut sides = Vec::new();
     for mesh in &made {
@@ -131,17 +131,30 @@ fn places(shape: &Shape, count: u32, up: f32, dice: &mut Dice) -> Result<Vec<Foo
     Ok(found.collect())
 }
 
+/// The one of `meshes` for `surface`, as each takes light one way.
+fn of_surface(meshes: &mut Vec<Mesh>, surface: Surface) -> &mut Mesh {
+    let known = meshes.iter().position(|mesh| mesh.surface == surface);
+    let at = known.unwrap_or_else(|| {
+        meshes.push(Mesh {
+            surface,
+            ..Mesh::default()
+        });
+        meshes.len() - 1
+    });
+    &mut meshes[at]
+}
+
 impl Leaves {
-    /// `over` is its shape, its bones found.
-    pub(crate) fn mesh(&self, over: &Shape, bones: &[Bone]) -> Result<Mesh, String> {
-        let mut mesh = Mesh::default();
+    /// `over` is its shape, its bones found. A mesh for each surface that they grow on.
+    pub(crate) fn mesh(&self, over: &Shape, bones: &[Bone]) -> Result<Vec<Mesh>, String> {
+        let mut meshes = Vec::new();
         let feet = feet(over, self.count, None, self.seed, self.lot.as_ref())?;
         for ((at, out), mut dice) in feet {
             let finish = over.finish(at, &Spot::new(at, out));
-            mesh.surface = finish.surface;
-            self.grow(&mut mesh, (at, out), finish, &mut dice, !bones.is_empty());
+            let mesh = of_surface(&mut meshes, finish.surface);
+            self.grow(mesh, (at, out), finish, &mut dice, !bones.is_empty());
         }
-        Ok(mesh)
+        Ok(meshes)
     }
 
     /// Adds the leaf at a foot, whose surface has `finish`, to `mesh`.
@@ -176,16 +189,16 @@ impl Leaves {
 }
 
 impl Blades {
-    /// `over` is its shape, its bones found.
-    pub(crate) fn mesh(&self, over: &Shape, bones: &[Bone]) -> Result<Mesh, String> {
-        let mut mesh = Mesh::default();
+    /// `over` is its shape, its bones found. A mesh for each surface that they grow on.
+    pub(crate) fn mesh(&self, over: &Shape, bones: &[Bone]) -> Result<Vec<Mesh>, String> {
+        let mut meshes = Vec::new();
         let feet = feet(over, self.count, Some(0.55), self.seed, self.lot.as_ref())?;
         for ((at, out), mut dice) in feet {
             let root = over.finish(at, &Spot::new(at, out));
-            mesh.surface = root.surface;
-            self.grow(&mut mesh, (at, out), &root, &mut dice, !bones.is_empty());
+            let mesh = of_surface(&mut meshes, root.surface);
+            self.grow(mesh, (at, out), &root, &mut dice, !bones.is_empty());
         }
-        Ok(mesh)
+        Ok(meshes)
     }
 
     /// Adds the blade at a foot, whose surface has `root`, to `mesh`.

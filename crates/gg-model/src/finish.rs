@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gg_core::math::Vec3;
 
-use crate::field::{join, untwist};
+use crate::field::{join, melt, untwist};
 use crate::noise::{Noise, Pattern};
 use crate::rig::{self, Bone};
 use crate::shape::{Axis, Kind, Shape};
@@ -116,13 +116,32 @@ pub(crate) enum Layer {
     Apart,
     Bones {
         names: Vec<Arc<str>>,
-        soft: f32,
+        /// Usual where it isn't given: [`usual_soft`].
+        soft: Option<f32>,
     },
     /// Bones found by name, each its number and its ends.
     Pull {
         bones: Vec<(u16, [Vec3; 2])>,
         soft: f32,
     },
+}
+
+/// How far past the nearest bone others pull, as a share of the bones' usual length: 0.12 m on the limbs
+/// of a grown person.
+const SOFT: f32 = 0.375;
+
+/// How far in metres past the nearest of `bones` the others pull where a file doesn't say: a share of the
+/// length that half of them pass.
+fn usual_soft(bones: &[(u16, [Vec3; 2])]) -> f32 {
+    let long = |(_, [a, b]): &(u16, [Vec3; 2])| (*b - *a).length();
+    let mut longs: Vec<f32> = bones.iter().map(long).collect();
+    longs.sort_by(f32::total_cmp);
+    let half = longs.len() / 2;
+    match longs.len() {
+        0 => 0.0,
+        count if count % 2 == 0 => (longs[half - 1] + longs[half]) / 2.0 * SOFT,
+        _ => longs[half] * SOFT,
+    }
 }
 
 /// What a point of a surface shows.
@@ -143,25 +162,21 @@ pub(crate) struct Finish {
 pub(crate) struct Pull(pub(crate) [(u16, f32); 4]);
 
 impl Pull {
-    /// Both, by `share` of `other`.
-    fn mix(self, other: Self, share: f32) -> Self {
-        let mut all = [(0_u16, 0.0_f32); 8];
-        let mut count = 0;
-        for (pull, by) in [(self, 1.0 - share), (other, share)] {
+    /// All of `pulls`, each by its share.
+    fn mixed(pulls: impl Iterator<Item = (Self, f32)>) -> Self {
+        let mut all: Vec<(u16, f32)> = Vec::with_capacity(8);
+        for (pull, by) in pulls {
             for (bone, weight) in pull.0 {
                 if weight <= 0.0 {
                     continue;
                 }
-                match all[..count].iter_mut().find(|(held, _)| *held == bone) {
+                match all.iter_mut().find(|(held, _)| *held == bone) {
                     Some((_, held)) => *held += weight * by,
-                    None => {
-                        all[count] = (bone, weight * by);
-                        count += 1;
-                    }
+                    None => all.push((bone, weight * by)),
                 }
             }
         }
-        Self::most(&mut all[..count])
+        Self::most(&mut all)
     }
 
     /// The strongest four of `all`.
@@ -276,16 +291,18 @@ impl Shape {
                     }
                 })
             });
+            let bones = found.collect::<Result<Vec<_>, _>>()?;
             Ok::<_, String>(Some(Layer::Pull {
-                bones: found.collect::<Result<_, _>>()?,
-                soft: *soft,
+                soft: soft.unwrap_or_else(|| usual_soft(&bones)),
+                bones,
             }))
         })?;
         if bones.iter().any(|bone| bone.shows == rig::Shows::Always) {
             // Below the others, so that a layer that names bones has its way.
+            let bones = all();
             shape = shape.with_base(&Layer::Pull {
-                bones: all(),
-                soft: 0.12,
+                soft: usual_soft(&bones),
+                bones,
             });
         }
         Ok(shape)
@@ -297,7 +314,7 @@ impl Shape {
         let kind = match self.0.kind.clone() {
             Kind::Solid(..) => return self.layered(layer.clone()),
             Kind::Any(shapes) => Kind::Any(shapes.iter().map(each).collect()),
-            Kind::Join(a, b, reach) => Kind::Join(each(&a), each(&b), reach),
+            Kind::Join(shapes, reach) => Kind::Join(shapes.iter().map(each).collect(), reach),
             Kind::Cut(a, b, reach) => Kind::Cut(each(&a), b, reach),
             // One without bones moves with the other, whose end it says.
             Kind::Meet(a, b, reach) => match (a.is_pulled(), b.is_pulled()) {
@@ -336,8 +353,10 @@ impl Shape {
     fn has(&self, asked: &impl Fn(&Layer) -> bool) -> bool {
         match &self.0.kind {
             Kind::Solid(..) => false,
-            Kind::Any(shapes) => shapes.iter().any(|shape| shape.has(asked)),
-            Kind::Join(a, b, _) | Kind::Meet(a, b, _) => a.has(asked) || b.has(asked),
+            Kind::Any(shapes) | Kind::Join(shapes, _) => {
+                shapes.iter().any(|shape| shape.has(asked))
+            }
+            Kind::Meet(a, b, _) => a.has(asked) || b.has(asked),
             Kind::Layer(a, layer) => asked(layer) || a.has(asked),
             Kind::Cut(a, ..)
             | Kind::Grow(a, _)
@@ -397,9 +416,17 @@ impl Shape {
                 }
                 near.1.shown(p, spot)
             }
-            Kind::Join(a, b, reach) => {
-                let share = share(a.at(p), b.at(p), *reach);
-                mixed(share, || a.shown(p, spot), || b.shown(p, spot))
+            Kind::Join(shapes, reach) => {
+                let away: Vec<f32> = shapes.iter().map(|shape| shape.at(p)).collect();
+                let (_, far) = melt(&mut away.clone(), *reach);
+                let mut all = Mixed::default();
+                for (shape, away) in shapes.iter().zip(away) {
+                    let share = smooth((far - away) / reach);
+                    if share > 0.0 {
+                        all.add(share, shape.shown(p, spot));
+                    }
+                }
+                all.whole().unwrap_or_else(|| shapes[0].shown(p, spot))
             }
             Kind::Meet(a, b, reach) => {
                 let share = share(-a.at(p), -b.at(p), *reach);
@@ -499,8 +526,53 @@ fn mixed(share: f32, a: impl FnOnce() -> Finish, b: impl FnOnce() -> Finish) -> 
     Finish {
         color: a.color + (b.color - a.color) * share,
         rough,
-        pull: a.pull.mix(b.pull, share),
+        pull: Pull::mixed([(a.pull, 1.0 - share), (b.pull, share)].into_iter()),
         ..most
+    }
+}
+
+/// What several shapes show where they melt together.
+#[derive(Default)]
+struct Mixed {
+    /// Each with its share, not yet of a whole of 1.
+    all: Vec<(f32, Finish)>,
+}
+
+impl Mixed {
+    fn add(&mut self, share: f32, finish: Finish) {
+        self.all.push((share, finish));
+    }
+
+    /// All of them by their shares, or `None` for none. Its surface and line are those of the most.
+    fn whole(self) -> Option<Finish> {
+        let whole: f32 = self.all.iter().map(|(share, _)| share).sum();
+        let mut most = *self.all.first()?;
+        let rough = self.all.iter().any(|(_, finish)| finish.rough >= 0.0);
+        let mut mixed = Finish {
+            color: Vec3::ZERO,
+            rough: if rough { 0.0 } else { -1.0 },
+            ..most.1
+        };
+        for (share, finish) in &self.all {
+            if *share > most.0 {
+                most = (*share, *finish);
+            }
+            mixed.color += finish.color * (share / whole);
+            // Said by paint on any side, or a mesh would be split where plain ones blend.
+            if rough {
+                mixed.rough += finish.roughness() * (share / whole);
+            }
+        }
+        let pulls = self
+            .all
+            .iter()
+            .map(|(share, finish)| (finish.pull, share / whole));
+        Some(Finish {
+            surface: most.1.surface,
+            line: most.1.line,
+            pull: Pull::mixed(pulls),
+            ..mixed
+        })
     }
 }
 

@@ -4,15 +4,22 @@
 //! the surface's planes there meet. So a box keeps its edges at any step, where marching cubes
 //! would cut them off.
 //!
+//! A wall thinner than a cell stands between two of the grid's points without either in it. It's looked
+//! for where a grid's edge runs through it, and each of its sides has vertices of its own, as Manifold
+//! Dual Contouring (Schaefer and others, 2007) gives them. So a wall is whole at any step. What's thin
+//! two ways, such as a rope, may still pass between all of the grid's edges: [`Lost`] counts it.
+//!
 //! What's flat all over, in a game or by its maker's word, takes no grid ([`flat`](crate::flat)).
 //!
 //! Space is a tree of blocks of 8 cells a side. A block that the shape's bounds say the surface
 //! misses is skipped whole, and each one left asks only the solids near it.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use gg_core::math::{IVec3, Mat3, Vec3};
 
 use crate::Places;
-use crate::field::{Points, Spare, TAPS};
+use crate::field::{Band, Points, Spare, TAPS};
 use crate::finish::{Finish, Spot, Surface};
 use crate::rig::Bone;
 use crate::shape::Shape;
@@ -196,6 +203,10 @@ const CREASE: f32 = 0.88;
 /// No vertex.
 const NONE: u16 = u16::MAX;
 
+/// The bit of a crossing's number for an edge that a wall's two sides cross, whose other side's is the
+/// next, and of a cell's vertex for the number of a [`Split`] cell.
+const TWICE: u16 = 1 << 15;
+
 /// Where the grid's corners lie, in steps from whole ones.
 ///
 /// Sides are mostly at round numbers, and so are steps. A side right on the grid leaves its corner's
@@ -214,11 +225,44 @@ struct Piece {
     shape: Shape,
     /// Each cell's vertex.
     cells: Vec<u16>,
+    /// The cells that a thin wall passes through.
+    split: Vec<Split>,
     vertices: Vec<Vertex>,
     /// The planes of each vertex on an edge, a run of them each.
     planes: Vec<Vec3>,
-    /// Each grid edge the surface crosses: its cell, its axis, and whether it goes from in to out.
-    faces: Vec<(u16, u8, bool)>,
+    /// Each place that the surface crosses a grid edge: its cell, its axis, whether it goes from in to
+    /// out, and whether it's a wall's other side.
+    faces: Vec<(u16, u8, bool, bool)>,
+}
+
+/// The vertex of a cell for each place that the surface crosses its edges, by the edge's number, and
+/// 12 more for a wall's other side.
+type Split = [u16; 24];
+
+impl Piece {
+    /// The vertex of cell `at` that the surface has at its `edge`.
+    fn vertex(&self, at: usize, edge: usize) -> Option<usize> {
+        let vertex = match self.cells[at] {
+            NONE => NONE,
+            split if split & TWICE != 0 => self.split[usize::from(split & !TWICE)][edge],
+            vertex => vertex,
+        };
+        (vertex != NONE).then_some(usize::from(vertex))
+    }
+}
+
+/// What a mesh doesn't show of its shape.
+#[derive(Debug, Default)]
+pub(crate) struct Lost {
+    /// By line, about how many squares of a step a side of it are missing.
+    pub(crate) lines: BTreeMap<u32, u32>,
+    /// By line, how many of its places hang by one of the grid's edges, which gives them no width. A
+    /// wall's end may, and a rope that does is in pieces.
+    pub(crate) hung: BTreeMap<u32, u32>,
+    /// By line, how many of its cells are open at a side, where its box cuts it off.
+    pub(crate) open: BTreeMap<u32, u32>,
+    /// The finest step it was meshed at, or 0 for none.
+    pub(crate) step: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -229,24 +273,196 @@ struct Vertex {
     edge: Option<(u32, u32)>,
 }
 
+/// The share that a mesh misses of a line's surface that's told, and of what misses few squares, as an
+/// edge may well end short.
+const SHARE: [f32; 2] = [0.08, 0.25];
+const FEW: u32 = 6;
+
+/// What a mesh misses of what a line made.
+pub(crate) struct Broken {
+    pub(crate) line: u32,
+    /// About what share of its surface.
+    pub(crate) share: f32,
+    /// Whether that's worth telling, and isn't only lumpy.
+    pub(crate) told: bool,
+}
+
+impl Lost {
+    /// What of `shape` its meshes, `made`, miss more of than a tip. What's slender for the step and lacks
+    /// any of it is lumpy at best.
+    pub(crate) fn broken(&self, shape: &Shape, made: &[Mesh]) -> Vec<Broken> {
+        const LUMPY: f32 = 0.002;
+        /// The least share told of what's slender.
+        const PIECES: f32 = 0.01;
+        /// How slender a thing is, in steps, that no point of the grid may be in.
+        const SLENDER: f32 = std::f32::consts::SQRT_2;
+        if self.lines.is_empty() && self.hung.is_empty() {
+            return Vec::new();
+        }
+        let mut slender = BTreeSet::new();
+        shape.solids(&mut |stood| {
+            if !stood.cuts && stood.slender() < self.step * SLENDER {
+                slender.insert(stood.line);
+            }
+        });
+        let lines: BTreeSet<u32> = self.lines.keys().chain(&slender).copied().collect();
+        let each = lines.into_iter().filter_map(|line| {
+            let slender = slender.contains(&line);
+            let count = |of: &BTreeMap<u32, u32>| of.get(&line).copied().unwrap_or(0);
+            let lost = count(&self.lines) + if slender { count(&self.hung) } else { 0 };
+            if lost < 2 {
+                return None;
+            }
+            let lines = made.iter().flat_map(|mesh| &mesh.lines);
+            let kept = lines.filter(|&&of| of == line).count();
+            // A square of a side has about a vertex.
+            let share = lost as f32 / (lost as usize + kept) as f32;
+            let torn = share >= SHARE[usize::from(lost < FEW)];
+            let found = Broken {
+                line,
+                share,
+                told: torn || slender && lost >= FEW && share >= PIECES,
+            };
+            (torn || slender && share >= LUMPY).then_some(found)
+        });
+        each.collect()
+    }
+
+    pub(crate) fn add(&mut self, other: Self) {
+        self.step = match self.step {
+            0.0 => other.step,
+            step => step.min(other.step),
+        };
+        let each = [
+            (&mut self.lines, other.lines),
+            (&mut self.hung, other.hung),
+            (&mut self.open, other.open),
+        ];
+        for (all, own) in each {
+            for (line, count) in own {
+                *all.entry(line).or_default() += count;
+            }
+        }
+    }
+}
+
+/// The step of `shape` where its model's is `step` and what's thin in it would have `fit`: as near that as
+/// a mesh costs little, as one small thing on a large part may ask for it.
+pub(crate) fn affordable(shape: &Shape, step: f32, fit: f32) -> f32 {
+    /// The most blocks taken for it, about as many as ten whole figures have in a game.
+    const MOST: usize = 4000;
+    let mut fit = fit;
+    while fit < step && !fits(shape, fit, MOST) {
+        fit = (fit * 1.15).min(step);
+    }
+    fit
+}
+
+/// `shape`'s surface as [`mesh`] makes it, at finer steps where one of `step` misses some of what's thin:
+/// down to `fit` at any cost, and to `finest` where that costs little.
+pub(crate) fn whole_mesh(
+    shape: &Shape,
+    step: f32,
+    [fit, finest]: [f32; 2],
+    bones: &[Bone],
+) -> Result<(Vec<Mesh>, Lost), String> {
+    /// The most blocks a mesh finer than `fit` takes, about as many as a whole figure has in a game.
+    const MOST: usize = 400;
+    let mut step = step;
+    let mut made = mesh(shape, step, bones)?;
+    while !made.1.broken(shape, &made.0).is_empty() {
+        let next = if step > fit * 1.01 {
+            (step / 2.0).max(fit)
+        } else {
+            step / 2.0
+        };
+        if next < fit && (next < finest || !fits(shape, next, MOST)) {
+            break;
+        }
+        // One too fine for its size leaves the last.
+        let Ok(finer) = mesh(shape, next, bones) else {
+            break;
+        };
+        (step, made) = (next, finer);
+    }
+    Ok(made)
+}
+
 /// `shape`'s surface at a spacing of `step`, a mesh for each of its surfaces, or none if it has no
-/// surface or is thinner than a step.
+/// surface or is thinner than a step, with what it doesn't show.
 ///
 /// Its cells lie the same way from the origin whatever the shape, so pieces made apart meet.
-pub(crate) fn mesh(shape: &Shape, step: f32, bones: &[Bone]) -> Result<Vec<Mesh>, String> {
+pub(crate) fn mesh(shape: &Shape, step: f32, bones: &[Bone]) -> Result<(Vec<Mesh>, Lost), String> {
     let mut blocks = Vec::new();
-    find(shape, step, &mut blocks)?;
+    if !find(shape, step, MOST_BLOCKS, &mut blocks) {
+        return Err(format!(
+            "its step of {step:.4} m is too fine for its size: the mesh would pass 3 million vertices"
+        ));
+    }
     let mut work = Work::default();
     // A crossed edge's ends are within a step of the surface.
-    work.spare.band = step * 1.8;
+    work.spare.band = Band::round(step * 1.8);
     let pieces: Vec<Piece> = (blocks.into_iter())
         .filter_map(|block| work.piece(block, step))
         .collect();
-    Ok(join(&pieces, step, !bones.is_empty()))
+    let mut lost = Lost {
+        step,
+        ..Lost::default()
+    };
+    let places: Places<IVec3, usize> = (pieces.iter().enumerate())
+        .map(|(index, piece)| (piece.at, index))
+        .collect();
+    for (at, shape) in &work.missed {
+        if !is_near(*at, &pieces, &places, step) {
+            let line = shape.shown(*at, &Spot::new(*at, Vec3::Z)).line;
+            *lost.lines.entry(line).or_default() += 1;
+        }
+    }
+    for (at, shape, goes_on) in &work.ends {
+        let line = shape.shown(*at, &Spot::new(*at, Vec3::Z)).line;
+        let of = match goes_on {
+            true => &mut lost.lines,
+            false => &mut lost.hung,
+        };
+        *of.entry(line).or_default() += 1;
+    }
+    let meshes = join(&pieces, &places, step, !bones.is_empty(), &mut lost);
+    Ok((meshes, lost))
 }
 
-/// Finds the blocks that `shape`'s surface may cross.
-fn find(shape: &Shape, step: f32, blocks: &mut Vec<Block>) -> Result<(), String> {
+/// Whether a mesh of `shape` at `step` takes no more than `most` blocks.
+pub(crate) fn fits(shape: &Shape, step: f32, most: usize) -> bool {
+    let (low, high) = shape.bounds();
+    let across = (high - low) / (step * SIDE as f32) + 2.0;
+    if across.x * across.y * across.z <= most as f32 {
+        return true;
+    }
+    find(shape, step, most, &mut Vec::new())
+}
+
+/// Whether `pieces` have a vertex as near `at`, a place in their shape, as a cell's own is.
+fn is_near(at: Vec3, pieces: &[Piece], places: &Places<IVec3, usize>, step: f32) -> bool {
+    /// In steps.
+    const NEAR: f32 = 0.85;
+    let side = SIDE as i32;
+    let own = (at / step - ASIDE).floor().as_ivec3();
+    (0..27).any(|to| {
+        let cell = own + IVec3::new(to % 3 - 1, to / 3 % 3 - 1, to / 9 - 1);
+        let Some(&index) = places.get(&cell.div_euclid(IVec3::splat(side))) else {
+            return false;
+        };
+        let piece = &pieces[index];
+        let cell = cell.rem_euclid(IVec3::splat(side));
+        let cell = self::cell(cell.x as usize, cell.y as usize, cell.z as usize);
+        (0..24).any(|edge| {
+            let vertex = piece.vertex(cell, edge);
+            vertex.is_some_and(|vertex| (piece.vertices[vertex].at - at).length() < step * NEAR)
+        })
+    })
+}
+
+/// Finds the blocks that `shape`'s surface may cross. False if they're over `most`.
+fn find(shape: &Shape, step: f32, most_blocks: usize, blocks: &mut Vec<Block>) -> bool {
     let (low, high) = shape.bounds();
     let long = step * SIDE as f32;
     let aside = ASIDE * step;
@@ -269,11 +485,8 @@ fn find(shape: &Shape, step: f32, blocks: &mut Vec<Block>) -> Result<(), String>
             continue;
         }
         if size == 1 {
-            if blocks.len() == MOST_BLOCKS {
-                return Err(format!(
-                    "its step of {step:.4} m is too fine for its size: the mesh would pass 3 \
-                     million vertices"
-                ));
+            if blocks.len() == most_blocks {
+                return false;
             }
             blocks.push(Block { at, shape: near });
             continue;
@@ -284,7 +497,7 @@ fn find(shape: &Shape, step: f32, blocks: &mut Vec<Block>) -> Result<(), String>
             stack.push((at + to * half, half, near.clone()));
         }
     }
-    Ok(())
+    true
 }
 
 fn sample(x: usize, y: usize, z: usize) -> usize {
@@ -294,6 +507,24 @@ fn sample(x: usize, y: usize, z: usize) -> usize {
 fn cell(x: usize, y: usize, z: usize) -> usize {
     x + SIDE * (y + SIDE * z)
 }
+
+/// The strides from a sample to the next along each axis.
+const STRIDES: [usize; 3] = [1, ENDS, ENDS * ENDS];
+
+/// From a cell's first corner to the sample that each of its edges starts at, by axis: four along each,
+/// at the corner, past it along the next axis, along the one after, and along both.
+const EDGES: [usize; 12] = {
+    let mut edges = [0; 12];
+    let mut edge = 0;
+    while edge < 12 {
+        let axis = edge / 4;
+        let next = STRIDES[(axis + 1) % 3] * (edge & 1);
+        let after = STRIDES[(axis + 2) % 3] * (edge >> 1 & 1);
+        edges[edge] = axis * SAMPLES + next + after;
+        edge += 1;
+    }
+    edges
+};
 
 /// The ends of a cell's edge from its corner: the two axes across it.
 fn across(axis: usize) -> [IVec3; 2] {
@@ -329,6 +560,98 @@ impl Crossing {
     }
 }
 
+/// An edge of the grid through a wall: its first sample and its axis, how far along it is in the wall, and
+/// the distance there.
+#[derive(Clone, Copy)]
+struct Wall {
+    sample: u16,
+    axis: u8,
+    at: f32,
+    deep: f32,
+}
+
+/// An edge where a wall may be, whose `at` is asked next.
+struct Seek {
+    wall: Wall,
+    /// Places along it and the distances there, between which a wall may be.
+    known: [(f32, f32); 2],
+}
+
+impl Seek {
+    /// Takes the distance `d` where it asked. Whether a wall may still be between two places it knows.
+    fn narrow(&mut self, d: f32, step: f32) -> bool {
+        let at = self.wall.at;
+        let [a, b] = self.known;
+        // How steeply it falls to there from each end.
+        let falls = [(a.1 - d) / (at - a.0), (b.1 - d) / (b.0 - at)];
+        let (from, to, steep) = if falls[0] >= falls[1] {
+            ((at, d), b, falls[0])
+        } else {
+            (a, (at, d), falls[1])
+        };
+        // Distances change by no more than a point moves, so far off none are below 0 between.
+        if steep <= 0.0 || from.1 + to.1 > (to.0 - from.0) * step {
+            return false;
+        }
+        self.known = [from, to];
+        // Where two such falls meet, as a flat wall's do.
+        let middle = (from.0 + to.0) / 2.0 + (from.1 - to.1) / steep / 2.0;
+        let edge = (to.0 - from.0) * 0.02;
+        self.wall.at = middle.clamp(from.0 + edge, to.0 - edge);
+        true
+    }
+}
+
+/// Whether a cell's `edge`, by its number, lies on its side across an axis, the `far` one or the near.
+fn lies(edge: u8, (axis, far): (usize, bool)) -> bool {
+    // The number says where it is across its own axis, the next axis's bit first.
+    let (own, side) = (usize::from(edge % 12 / 4), edge % 4);
+    match (axis + 3 - own) % 3 {
+        0 => false,
+        1 => (side & 1 != 0) == far,
+        _ => (side & 2 != 0) == far,
+    }
+}
+
+/// Which sheet of the surface each of `found`'s places on a cell's `edges` is on: the number of one of
+/// them that's on it too.
+///
+/// On each side of the cell, places are joined two by two where the surface goes on from one to the
+/// other, those that face alike first. The cell across that side joins them the same way.
+fn sheets(found: &[(Vec3, Vec3)], edges: &[u8]) -> [u8; 24] {
+    let mut sheets: [u8; 24] = std::array::from_fn(|at| at as u8);
+    let mut both = |a: usize, b: usize| {
+        let (of, to) = (sheets[a], sheets[b]);
+        for sheet in &mut sheets {
+            if *sheet == of.max(to) {
+                *sheet = of.min(to);
+            }
+        }
+    };
+    for axis in 0..3 {
+        for far in [false, true] {
+            let mut on: Vec<usize> = (0..edges.len())
+                .filter(|&at| lies(edges[at], (axis, far)))
+                .collect();
+            while on.len() > 1 {
+                let mut most = (f32::NEG_INFINITY, 0, 1);
+                for a in 0..on.len() {
+                    for b in a + 1..on.len() {
+                        let alike = found[on[a]].1.dot(found[on[b]].1);
+                        if alike > most.0 {
+                            most = (alike, a, b);
+                        }
+                    }
+                }
+                let b = on.remove(most.2);
+                let a = on.remove(most.1);
+                both(a, b);
+            }
+        }
+    }
+    sheets
+}
+
 /// Room for a block's numbers, kept from block to block.
 #[derive(Default)]
 struct Work {
@@ -340,27 +663,35 @@ struct Work {
     /// By axis and sample, the crossing on the grid's edge from there.
     on: Vec<u16>,
     taps: Vec<f32>,
+    /// Places in the shape by points of the grid that no edge crosses, which its mesh may miss.
+    missed: Vec<(Vec3, Shape)>,
+    /// Places in what's thin where its mesh ends, and whether it goes on there or its mesh has no width.
+    ends: Vec<(Vec3, Shape, bool)>,
 }
 
 impl Work {
     fn piece(&mut self, block: Block, step: f32) -> Option<Piece> {
         let Block { at, shape } = block;
-        let from = (at.as_vec3() * SIDE as f32 + ASIDE) * step;
-        let place =
-            |x: usize, y: usize, z: usize| from + Vec3::new(x as f32, y as f32, z as f32) * step;
-        self.points.clear();
-        for z in 0..ENDS {
-            for y in 0..ENDS {
-                for x in 0..ENDS {
-                    self.points.push(place(x, y, z));
-                }
-            }
+        // By its number from the origin, so that blocks that share a point have it at the same bits.
+        let first = at * SIDE as i32;
+        let place = |x: usize, y: usize, z: usize| {
+            let at = first + IVec3::new(x as i32, y as i32, z as i32);
+            (at.as_vec3() + ASIDE) * step
+        };
+        let along: [Vec3; ENDS] = std::array::from_fn(|at| place(at, at, at));
+        self.points.resize(SAMPLES);
+        for index in 0..SAMPLES {
+            self.points.x[index] = along[index % ENDS].x;
+            self.points.y[index] = along[index / ENDS % ENDS].y;
+            self.points.z[index] = along[index / (ENDS * ENDS)].z;
         }
         self.field.resize(SAMPLES, 0.0);
         shape.fill(&self.points, &mut self.field, &mut self.spare);
         let inside = |d: f32| d < 0.0;
+        let walls = self.walls(&shape, place, step);
+        self.miss(&shape, &walls, place, step);
         let first = inside(self.field[0]);
-        if self.field.iter().all(|&d| inside(d) == first) {
+        if walls.is_empty() && self.field.iter().all(|&d| inside(d) == first) {
             return None;
         }
 
@@ -369,7 +700,6 @@ impl Work {
         self.on.resize(SAMPLES * 3, NONE);
         let mut ends = Vec::new();
         let mut faces = Vec::new();
-        let strides = [1, ENDS, ENDS * ENDS];
         for z in 0..ENDS {
             for y in 0..ENDS {
                 for x in 0..ENDS {
@@ -379,7 +709,7 @@ impl Work {
                         if [x, y, z][axis] == SIDE {
                             continue;
                         }
-                        let there = self.field[index + strides[axis]];
+                        let there = self.field[index + STRIDES[axis]];
                         if inside(here) == inside(there) {
                             continue;
                         }
@@ -392,9 +722,32 @@ impl Work {
                             far: (1.0, there),
                         });
                         if x < SIDE && y < SIDE && z < SIDE {
-                            faces.push((cell(x, y, z) as u16, axis as u8, inside(here)));
+                            faces.push((cell(x, y, z) as u16, axis as u8, inside(here), false));
                         }
                     }
+                }
+            }
+        }
+        for wall in &walls {
+            let index = usize::from(wall.sample);
+            let axis = usize::from(wall.axis);
+            let [x, y, z] = [index % ENDS, index / ENDS % ENDS, index / (ENDS * ENDS)];
+            let along = [Vec3::X, Vec3::Y, Vec3::Z][axis] * step;
+            self.on[axis * SAMPLES + index] = ends.len() as u16 | TWICE;
+            let within = (wall.at, wall.deep);
+            let sides = [
+                ((0.0, self.field[index]), within),
+                (within, (1.0, self.field[index + STRIDES[axis]])),
+            ];
+            for (other, (near, far)) in sides.into_iter().enumerate() {
+                ends.push(Crossing {
+                    from: place(x, y, z),
+                    along,
+                    near,
+                    far,
+                });
+                if x < SIDE && y < SIDE && z < SIDE {
+                    faces.push((cell(x, y, z) as u16, axis as u8, other == 1, other == 1));
                 }
             }
         }
@@ -405,32 +758,72 @@ impl Work {
 
         // Each cell's vertex, where the planes on its edges meet.
         let mut cells = vec![NONE; SIDE * SIDE * SIDE];
+        let mut split: Vec<Split> = Vec::new();
         let mut vertices: Vec<Vertex> = Vec::new();
         let mut planes = Vec::new();
+        let mut found = [(Vec3::ZERO, Vec3::ZERO); 24];
+        let mut edges = [0_u8; 24];
         for z in 0..SIDE {
             for y in 0..SIDE {
                 for x in 0..SIDE {
-                    let corner = IVec3::new(x as i32, y as i32, z as i32);
-                    let mut found = [(Vec3::ZERO, Vec3::ZERO); 12];
+                    let corner = sample(x, y, z);
                     let mut count = 0;
-                    for axis in 0..3 {
-                        let [u, v] = across(axis);
-                        for to in [IVec3::ZERO, u, v, u + v] {
-                            let end = (corner + to).as_uvec3();
-                            let index = sample(end.x as usize, end.y as usize, end.z as usize);
-                            let on = self.on[axis * SAMPLES + index];
-                            if on != NONE {
-                                found[count] = self.crossings[usize::from(on)];
-                                count += 1;
-                            }
+                    let mut twice = false;
+                    for (edge, to) in EDGES.into_iter().enumerate() {
+                        let on = self.on[corner + to];
+                        if on == NONE {
+                            continue;
+                        }
+                        let first = usize::from(on & !TWICE);
+                        found[count] = self.crossings[first];
+                        edges[count] = edge as u8;
+                        count += 1;
+                        if on & TWICE != 0 {
+                            twice = true;
+                            found[count] = self.crossings[first + 1];
+                            edges[count] = edge as u8 + 12;
+                            count += 1;
                         }
                     }
                     if count == 0 {
                         continue;
                     }
-                    cells[cell(x, y, z)] = vertices.len() as u16;
                     let from = place(x, y, z);
-                    vertices.push(vertex(&found[..count], from, step, &mut planes));
+                    if !twice {
+                        cells[cell(x, y, z)] = vertices.len() as u16;
+                        vertices.push(vertex(&found[..count], from, step, &mut planes));
+                        continue;
+                    }
+                    // A wall's sides have a vertex each, but where it ends, which has one.
+                    let sheets = sheets(&found[..count], &edges[..count]);
+                    let mut of = [NONE; 24];
+                    for sheet in 0..count as u8 {
+                        let mut own = [(Vec3::ZERO, Vec3::ZERO); 24];
+                        let mut on = [0; 24];
+                        let mut held = 0;
+                        for at in (0..count).filter(|&at| sheets[at] == sheet) {
+                            own[held] = found[at];
+                            on[held] = edges[at];
+                            held += 1;
+                            of[usize::from(edges[at])] = vertices.len() as u16;
+                        }
+                        if held > 0 {
+                            let mut vertex = vertex(&own[..held], from, step, &mut planes);
+                            if let Some((end, side)) = self.follow(&shape, &own[..held], from, step)
+                            {
+                                vertex.at = end;
+                                let on = &on[..held];
+                                let crosses = |side| on.iter().any(|&edge| lies(edge, side));
+                                let goes_on = side.is_some_and(|side| !crosses(side));
+                                if goes_on || on.iter().all(|&edge| edge % 12 == on[0] % 12) {
+                                    self.ends.push((end, shape.clone(), goes_on));
+                                }
+                            }
+                            vertices.push(vertex);
+                        }
+                    }
+                    cells[cell(x, y, z)] = split.len() as u16 | TWICE;
+                    split.push(of);
                 }
             }
         }
@@ -444,8 +837,7 @@ impl Work {
         smooth
             .iter()
             .for_each(|&at| self.points.push(vertices[at].at));
-        self.taps.resize(smooth.len(), 0.0);
-        shape.fill(&self.points, &mut self.taps, &mut self.spare);
+        self.ask(&shape);
         for (&at, &d) in smooth.iter().zip(&self.taps) {
             let vertex = &mut vertices[at];
             vertex.at -= vertex.normal * d.clamp(-step * 0.5, step * 0.5);
@@ -454,10 +846,257 @@ impl Work {
             at,
             shape,
             cells,
+            split,
             vertices,
             planes,
             faces,
         })
+    }
+
+    /// The distances of `points` from `shape`, into `taps`.
+    fn ask(&mut self, shape: &Shape) {
+        self.taps.resize(self.points.len(), 0.0);
+        if !self.taps.is_empty() {
+            shape.fill(&self.points, &mut self.taps, &mut self.spare);
+        }
+    }
+
+    /// The grid's edges that run through a wall of `shape` from outside to outside.
+    ///
+    /// Distances fall toward a wall from both its sides. So an edge through one is where they rise
+    /// both ways from its ends, and its ends are together nearer than the edge is long.
+    fn walls(
+        &mut self,
+        shape: &Shape,
+        place: impl Fn(usize, usize, usize) -> Vec3,
+        step: f32,
+    ) -> Vec<Wall> {
+        /// How deep in a wall a point is that shows it's there, in steps.
+        const DEEP: f32 = 1e-3;
+        const ROUNDS: u32 = 4;
+        let rises = |past: f32, end: f32, both: f32| past - end > both * 0.5;
+        let mut left: Vec<Seek> = Vec::new();
+        // Those at the block's sides, whose next point is past them. It's asked for, as what's a wall
+        // mustn't turn on where blocks lie.
+        let mut beside: Vec<(Seek, f32)> = Vec::new();
+        self.points.clear();
+        for (index, &here) in self.field.iter().enumerate() {
+            if !(here > 0.0 && here < step) {
+                continue;
+            }
+            let at = [index % ENDS, index / ENDS % ENDS, index / (ENDS * ENDS)];
+            for axis in 0..3 {
+                if at[axis] == SIDE {
+                    continue;
+                }
+                let stride = STRIDES[axis];
+                let there = self.field[index + stride];
+                let both = here + there;
+                if there <= 0.0 || both >= step {
+                    continue;
+                }
+                let (first, last) = (at[axis] == 0, at[axis] + 1 == SIDE);
+                if !(first || rises(self.field[index - stride], here, both))
+                    || !(last || rises(self.field[index + stride * 2], there, both))
+                {
+                    continue;
+                }
+                let seek = Seek {
+                    wall: Wall {
+                        sample: index as u16,
+                        axis: axis as u8,
+                        at: 0.5,
+                        deep: 0.0,
+                    },
+                    known: [(0.0, here), (1.0, there)],
+                };
+                if !(first || last) {
+                    left.push(seek);
+                    continue;
+                }
+                let along = [Vec3::X, Vec3::Y, Vec3::Z][axis] * step;
+                let past = if first { -along } else { along * 2.0 };
+                self.points.push(place(at[0], at[1], at[2]) + past);
+                beside.push((seek, if first { here } else { there }));
+            }
+        }
+        self.ask(shape);
+        for ((seek, end), &past) in beside.into_iter().zip(&self.taps) {
+            if rises(past, end, seek.known[0].1 + seek.known[1].1) {
+                left.push(seek);
+            }
+        }
+        let mut walls = Vec::new();
+        for _ in 0..ROUNDS {
+            if left.is_empty() {
+                break;
+            }
+            self.points.clear();
+            for Seek { wall, .. } in &left {
+                let index = usize::from(wall.sample);
+                let from = place(index % ENDS, index / ENDS % ENDS, index / (ENDS * ENDS));
+                let along = [Vec3::X, Vec3::Y, Vec3::Z][usize::from(wall.axis)];
+                self.points.push(from + along * (wall.at * step));
+            }
+            self.ask(shape);
+            let mut taps = self.taps.iter();
+            left.retain_mut(|seek| {
+                let d = *taps.next().expect("one each");
+                if d < -step * DEEP {
+                    seek.wall.deep = d;
+                    walls.push(seek.wall);
+                    return false;
+                }
+                seek.narrow(d, step)
+            });
+        }
+        // In the grid's order, whatever round found each.
+        walls.sort_unstable_by_key(|wall| (wall.sample, wall.axis));
+        walls
+    }
+
+    /// Keeps the places in `shape` that are near a point of the grid none of whose edges is crossed.
+    fn miss(
+        &mut self,
+        shape: &Shape,
+        walls: &[Wall],
+        place: impl Fn(usize, usize, usize) -> Vec3,
+        step: f32,
+    ) {
+        /// How far under the surface it's looked for, in steps.
+        const UNDER: [f32; 3] = [0.01, 0.05, 0.15];
+        let crossed = |index: usize, axis: usize| {
+            let key = (index as u16, axis as u8);
+            let found = walls.binary_search_by_key(&key, |wall| (wall.sample, wall.axis));
+            found.is_ok()
+        };
+        self.points.clear();
+        for z in 0..SIDE {
+            for y in 0..SIDE {
+                for x in 0..SIDE {
+                    let index = sample(x, y, z);
+                    let here = self.field[index];
+                    // An edge from a point nearer than this to a flat surface crosses it.
+                    if !(here > 0.0 && here < step * 0.57) {
+                        continue;
+                    }
+                    // The way out, by the farther of the two points each way, as what's thin has its
+                    // other side past it.
+                    let mut out = Vec3::ZERO;
+                    let mut near = false;
+                    for axis in 0..3 {
+                        let next = self.field[index + STRIDES[axis]];
+                        let before = match [x, y, z][axis] {
+                            0 => next,
+                            _ => self.field[index - STRIDES[axis]],
+                        };
+                        near |= next < 0.0 || before < 0.0 || crossed(index, axis);
+                        near |= [x, y, z][axis] > 0 && crossed(index - STRIDES[axis], axis);
+                        out[axis] = if next > before {
+                            next - here
+                        } else {
+                            here - before
+                        };
+                    }
+                    let steep = out.length();
+                    if near || steep <= 0.0 {
+                        continue;
+                    }
+                    let away = (here / steep).min(1.0);
+                    for under in UNDER {
+                        let to = out / steep * ((away + under) * step);
+                        self.points.push(place(x, y, z) - to);
+                    }
+                }
+            }
+        }
+        self.ask(shape);
+        for (at, under) in self.taps.as_chunks::<3>().0.iter().enumerate() {
+            if let Some(within) = under.iter().position(|&d| d < 0.0) {
+                self.missed
+                    .push((self.points.get(at * 3 + within), shape.clone()));
+            }
+        }
+    }
+
+    /// Where what's thin ends in the cell at `from`, or the side of the cell it goes on through, its axis
+    /// and whether it's the farther. The places where it crosses the cell's edges, `found`, say where
+    /// it is and not how far it goes. `None` for what isn't thin there.
+    ///
+    /// It's followed from their middle, a short way at a time, each time where the shape is deepest.
+    fn follow(
+        &mut self,
+        shape: &Shape,
+        found: &[(Vec3, Vec3)],
+        from: Vec3,
+        step: f32,
+    ) -> Option<(Vec3, Option<(usize, bool)>)> {
+        /// How far it's followed at a time, in steps, and how often at most.
+        const FAR: f32 = 0.3;
+        const TIMES: u32 = 8;
+        // Its two sides face apart.
+        let thin = (found.iter()).any(|(_, a)| (found.iter()).any(|(_, b)| a.dot(*b) < -0.5));
+        if !thin {
+            return None;
+        }
+        let share = 1.0 / found.len() as f32;
+        let mut at = found.iter().fold(Vec3::ZERO, |sum, (at, _)| sum + *at) * share;
+        let mut way = (from + step * 0.5 - at).normalize_or_zero();
+        let mut wide = 0.0;
+        for _ in 0..TIMES {
+            self.points.clear();
+            self.points.push(at);
+            let ways = (0..27).filter(|&to| to != 13).map(|to| {
+                let to = IVec3::new(to % 3 - 1, to / 3 % 3 - 1, to / 9 - 1);
+                to.as_vec3().normalize_or_zero()
+            });
+            let ways = ways.filter(|to| to.dot(way) > wide);
+            let ways: Vec<Vec3> = ways.collect();
+            for to in &ways {
+                self.points.push(at + *to * (FAR * step));
+            }
+            self.ask(shape);
+            if self.taps[0] >= 0.0 {
+                return None;
+            }
+            // The deepest, and of those as deep, the most straight on.
+            let best = (ways.iter().zip(&self.taps[1..]))
+                .filter(|(_, d)| **d < 0.0)
+                .map(|(to, d)| (d / step - to.dot(way) * 0.3, *to))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let Some((_, to)) = best else {
+                break;
+            };
+            let next = at + to * (FAR * step);
+            // A side it goes toward, as it may start on another.
+            let past = (next - from) / step;
+            let out = |&axis: &usize| {
+                to[axis] > 0.0 && past[axis] > 1.0 || to[axis] < 0.0 && past[axis] < 0.0
+            };
+            if let Some(axis) = (0..3).find(out) {
+                let far = to[axis] > 0.0;
+                let side = from[axis] + if far { step } else { 0.0 };
+                let share = ((side - at[axis]) / (next[axis] - at[axis])).clamp(0.0, 1.0);
+                return Some((at + (next - at) * share, Some((axis, far))));
+            }
+            (at, way, wide) = (next, to, 0.6);
+        }
+        // The last of it, straight on.
+        const PLACES: usize = 6;
+        self.points.clear();
+        for place in 0..=PLACES {
+            self.points
+                .push(at + way * (FAR * step * place as f32 / PLACES as f32));
+        }
+        self.ask(shape);
+        let within = self.taps.iter().take_while(|&&d| d < 0.0).count();
+        let mut end = within.saturating_sub(1) as f32;
+        if (1..=PLACES).contains(&within) {
+            let (a, b) = (self.taps[within - 1], self.taps[within]);
+            end += a / (a - b);
+        }
+        let end = at + way * (FAR * step * end / PLACES as f32);
+        Some((end.clamp(from, from + step), None))
     }
 
     /// Where `shape`'s surface crosses each of `ends`, to a thousandth of a `step`.
@@ -476,8 +1115,7 @@ impl Work {
         for _ in 0..ROUNDS {
             self.points.clear();
             left.iter().for_each(|&at| self.points.push(crossed[at]));
-            self.taps.resize(left.len(), 0.0);
-            shape.fill(&self.points, &mut self.taps, &mut self.spare);
+            self.ask(shape);
             let mut taps = self.taps.iter();
             left.retain(|&at| {
                 let d = *taps.next().expect("one each");
@@ -552,10 +1190,13 @@ fn vertex(found: &[(Vec3, Vec3)], from: Vec3, step: f32, planes: &mut Vec<Vec3>)
 }
 
 /// The meshes of `pieces`, a mesh for each surface in the order they're met.
-fn join(pieces: &[Piece], step: f32, rigged: bool) -> Vec<Mesh> {
-    let places: Places<IVec3, usize> = (pieces.iter().enumerate())
-        .map(|(index, piece)| (piece.at, index))
-        .collect();
+fn join(
+    pieces: &[Piece],
+    places: &Places<IVec3, usize>,
+    step: f32,
+    rigged: bool,
+    lost: &mut Lost,
+) -> Vec<Mesh> {
     let mut made = Made {
         meshes: Vec::new(),
         smooth: pieces
@@ -568,21 +1209,27 @@ fn join(pieces: &[Piece], step: f32, rigged: bool) -> Vec<Mesh> {
     };
     let side = SIDE as i32;
     for piece in pieces {
-        for &(cell, axis, leaves) in &piece.faces {
+        for &(cell, axis, leaves, other) in &piece.faces {
             let cell = i32::from(cell);
             let corner = IVec3::new(cell % side, cell / side % side, cell / (side * side));
             let [u, v] = across(usize::from(axis));
-            // The four cells round the edge, counterclockwise seen from its far end.
-            let around = [-u - v, -v, IVec3::ZERO, -u].map(|to| {
+            // The four cells round the edge, counterclockwise seen from its far end, and which of each
+            // one's edges it is.
+            let around = [(-u - v, 3), (-v, 2), (IVec3::ZERO, 0), (-u, 1)].map(|(to, beside)| {
+                let edge = usize::from(axis) * 4 + beside + if other { 12 } else { 0 };
                 let at = corner + to;
                 let block = piece.at + at.div_euclid(IVec3::splat(side));
                 let at = at.rem_euclid(IVec3::splat(side));
                 let &index = places.get(&block)?;
                 let at = self::cell(at.x as usize, at.y as usize, at.z as usize);
-                let vertex = pieces[index].cells[at];
-                (vertex != NONE).then_some((index, usize::from(vertex)))
+                Some((index, pieces[index].vertex(at, edge)?))
             });
             let [Some(a), Some(b), Some(c), Some(d)] = around else {
+                if let Some(&(of, vertex)) = around.iter().flatten().next() {
+                    let at = pieces[of].vertices[vertex].at;
+                    let line = piece.shape.shown(at, &Spot::new(at, Vec3::Z)).line;
+                    *lost.open.entry(line).or_default() += 1;
+                }
                 continue;
             };
             let corners = if leaves { [a, b, c, d] } else { [d, c, b, a] };

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gg_core::math::{Quat, Vec2, Vec3, Vec4};
+use gg_core::math::{Quat, Vec2, Vec3, Vec4, libm};
 
 use super::*;
 
@@ -165,6 +165,168 @@ fn a_block_asks_for_all_that_matters() {
     assert_eq!(checked, 24_000);
 }
 
+/// A share from 0 to 1 by chance, the same each time.
+fn roll(at: u32) -> f32 {
+    gg_core::math::lowbias32(at) as f32 / u32::MAX as f32
+}
+
+/// Many distances at once are what each point's own is, wherever a mesh may look: in the band asked for.
+/// Past it they're past the same end. What's melted, cut or moved asks its shapes farther out.
+#[test]
+fn many_distances_are_each_points_own() {
+    use field::{Band, Points, Spare};
+    use shape::Kind;
+
+    let noise = Noise {
+        scale: 9.0,
+        ..Noise::default()
+    };
+    let rock = Shape::sphere(Vec3::new(0.1, 0.0, 0.2), 0.3, 1).bumpy(noise, 0.08);
+    let ground = Shape::block(Vec3::Z * -0.2, Vec3::new(1.6, 1.6, 0.4), 0.0, 2);
+    let pole = Shape::tube(
+        &[
+            Vec4::new(-0.4, 0.1, 0.0, 0.1),
+            Vec4::new(-0.3, 0.0, 0.7, 0.05),
+        ],
+        3,
+    );
+    let blocks = Pieces::Blocks {
+        size: Vec3::splat(0.17),
+        up: None,
+    };
+    let pattern = Pattern::new(blocks, 0.03, 1);
+    let shapes = [
+        ground.blend(&rock, 0.6),
+        ground
+            .blend(&rock, 0.5)
+            .blend(&pole.bumpy(noise, 0.05), 0.5),
+        ground.cut(&rock, 0.4),
+        rock.cut(&pole.carved(pattern, 0.05), 0.3),
+        rock.meet(&ground.moved(Vec3::Z * 0.3).bumpy(noise, 0.04), 0.4),
+        rock.grown(0.1).with_also(&rock.grown(-0.12)),
+        rock.hollow(0.06).carved(pattern, 0.03),
+        rock.scaled(Vec3::new(0.5, 1.0, 1.5), Vec3::ZERO)
+            .blend(&ground.twisted(60.0, Vec2::ZERO), 0.4),
+        rock.warped(noise, 0.1).paint(Vec3::X).blend(&ground, 0.5),
+    ];
+    let mut kinds = [false; 13];
+    fn see(shape: &Shape, kinds: &mut [bool; 13]) {
+        // A new kind takes a place here, and so a shape above.
+        let kind = match &shape.0.kind {
+            Kind::Solid(..) => 0,
+            Kind::Any(_) => 1,
+            Kind::Join(..) => 2,
+            Kind::Cut(..) => 3,
+            Kind::Meet(..) => 4,
+            Kind::Grow(..) => 5,
+            Kind::Shell(..) => 6,
+            Kind::Place(..) => 7,
+            Kind::Twist(..) => 8,
+            Kind::Bumpy(..) => 9,
+            Kind::Warp(..) => 10,
+            Kind::Carved(..) => 11,
+            Kind::Layer(..) => 12,
+        };
+        kinds[kind] = true;
+        shape.0.kind.under(&mut |shape| see(shape, kinds));
+    }
+    let mut points = Points::default();
+    for i in 0..6000 {
+        let at = Vec3::new(roll(i * 3), roll(i * 3 + 1), roll(i * 3 + 2));
+        points.push(at * 2.4 - Vec3::new(1.2, 1.2, 1.0));
+    }
+    let band = 0.03;
+    let mut near = 0;
+    for (at, shape) in shapes.iter().enumerate() {
+        see(shape, &mut kinds);
+        let mut spare = Spare::default();
+        spare.band = Band::round(band);
+        let mut found = vec![0.0; points.len()];
+        shape.fill(&points, &mut found, &mut spare);
+        for (index, found) in found.into_iter().enumerate() {
+            let own = shape.at(points.get(index));
+            if own.abs() <= band {
+                near += 1;
+                assert!((own - found).abs() < 1e-5, "shape {at}: {found}, not {own}");
+            } else {
+                assert!(
+                    found.abs() > band && found * own > 0.0,
+                    "shape {at}: {found}, not {own}"
+                );
+            }
+        }
+    }
+    assert_eq!(kinds, [true; 13], "each kind is asked");
+    assert!(near > 1000, "{near} points are near a surface");
+}
+
+/// What melts by one reach is the same shape in any order and however it's gathered, its color too.
+#[test]
+fn shapes_melt_alike_in_any_order() {
+    let ball =
+        |x: f32, y: f32, color: Vec3| Shape::sphere(Vec3::new(x, y, 0.0), 0.2, 1).paint(color);
+    let [a, b, c, d] = [
+        ball(0.0, 0.0, Vec3::X),
+        ball(0.22, 0.0, Vec3::Y),
+        ball(0.1, 0.2, Vec3::Z),
+        ball(0.15, 0.1, Vec3::ONE),
+    ];
+    let reach = 0.15;
+    let one = a.blend(&b, reach).blend(&c, reach).blend(&d, reach);
+    let others = [
+        d.blend(&c, reach).blend(&b, reach).blend(&a, reach),
+        a.blend(&c, reach).blend(&d.blend(&b, reach), reach),
+        Shape::melted(vec![b, d, a, c], reach),
+    ];
+    for i in 0..500 {
+        let at =
+            Vec3::new(roll(i * 3), roll(i * 3 + 1), roll(i * 3 + 2)) - Vec3::new(0.4, 0.4, 0.5);
+        let shown = |shape: &Shape| shape.finish(at, &finish::Spot::new(at, Vec3::Z)).color;
+        for other in &others {
+            assert!((one.at(at) - other.at(at)).abs() < 1e-5);
+            assert!((shown(&one) - shown(other)).length() < 1e-4);
+        }
+    }
+    for other in &others {
+        assert_eq!(one.deep(), other.deep());
+        assert!((one.bounds().1 - other.bounds().1).length() < 1e-5);
+    }
+}
+
+/// Thousands of shapes join at once, on the smallest stack a thread has, and so does what's as deep as a
+/// model goes. One deeper is refused.
+#[test]
+fn many_shapes_and_deep_ones_mesh_on_a_small_stack() {
+    let work = || {
+        let ball = |i: u32| {
+            let turn = i as f32 * 2.4;
+            let (sin, cos) = libm::sincosf(turn);
+            let (x, y) = (sin * 0.4, cos * 0.4);
+            Shape::sphere(Vec3::new(x, y, 0.1 + i as f32 * 5e-4), 0.04, 1)
+        };
+        let many = Shape::melted((0..4000).map(ball).collect(), 0.02);
+        assert_eq!(open_sides(&built(&many, 0.02)), 0);
+        // Reaches that differ can't be one join.
+        let mut deep = ball(0);
+        while deep.deep() < MOST_NESTED {
+            let next = deep.deep();
+            deep = deep.blend(&ball(next), 0.02 + next as f32 * 1e-6);
+        }
+        assert_eq!(open_sides(&built(&deep, 0.02)), 0);
+        let model = Model {
+            parts: vec![solid(deep.grown(0.01))],
+            ..Model::default()
+        };
+        assert!(model.build(Fineness::Usual).is_err());
+    };
+    let thread = std::thread::Builder::new().stack_size(1 << 20);
+    thread
+        .spawn(work)
+        .expect("a thread")
+        .join()
+        .expect("it fits");
+}
+
 /// Colors meet in a line where shapes meet in a crease, and by degrees where they melt together.
 #[test]
 fn shapes_keep_their_paint() {
@@ -184,6 +346,18 @@ fn shapes_keep_their_paint() {
 #[test]
 fn what_hides_floats_sinks_or_is_too_thin_is_told() {
     let head = Shape::sphere(Vec3::ZERO, 0.3, 1);
+    // A part keeps the step its file gives it.
+    let told = |shape: Shape| {
+        let part = Part::Solid {
+            shape,
+            step: Some(0.02),
+        };
+        let model = Model {
+            parts: vec![part],
+            ..Model::default()
+        };
+        model.build(Fineness::Usual).expect("a model").findings
+    };
     let shape = head
         .with_also(&Shape::sphere(Vec3::Y * -0.1, 0.05, 2))
         .with_also(&Shape::sphere(Vec3::Z * 0.6, 0.1, 3))
@@ -194,7 +368,7 @@ fn what_hides_floats_sinks_or_is_too_thin_is_told() {
             ],
             4,
         ));
-    let found: Vec<(&str, u32)> = (built(&shape, 0.02).findings.iter())
+    let found: Vec<(&str, u32)> = (told(shape).iter())
         .map(|finding| (finding.kind, finding.line))
         .collect();
     assert_eq!(
@@ -226,7 +400,7 @@ fn leaves_and_blades_face_out() {
         seed: 1,
         lot: None,
     };
-    let leaves = leaves.mesh(&over, &[]).expect("leaves");
+    let leaves = leaves.mesh(&over, &[]).expect("leaves").remove(0);
     for corners in leaves.indices.as_chunks::<3>().0 {
         let [a, b, c] = [0, 1, 2].map(|i| leaves.positions[corners[i] as usize]);
         let out = leaves.normals[corners[0] as usize];
@@ -235,14 +409,74 @@ fn leaves_and_blades_face_out() {
     // A blade is a closed cone but for its foot, so it holds a volume that is over 0.
     let blades = blades.mesh(&over, &[]).expect("blades");
     let held = Built {
-        meshes: vec![blades],
+        meshes: blades,
         ..Built::default()
     };
     assert!(volume(&held) > 0.0);
 }
 
-/// A thin part gets a finer mesh than its model's, and one that's still lost is told, not an error,
-/// unless nothing is left.
+/// The largest distance from places over `shape` to the nearest vertex of `built`, by lines toward its
+/// middle from all round and back out of it.
+fn farthest_bare(shape: &Shape, built: &Built, middle: Vec3) -> f32 {
+    let mut most = 0.0_f32;
+    for i in 0..600 {
+        let way = Vec3::new(roll(i * 3), roll(i * 3 + 1), roll(i * 3 + 2)) * 2.0 - 1.0;
+        let way = way.normalize_or(Vec3::X);
+        for (from, way) in [(middle + way * 3.0, -way), (middle, way)] {
+            let Some(at) = shape.touched(from, way) else {
+                continue;
+            };
+            let places = built.meshes.iter().flat_map(|mesh| &mesh.positions);
+            let near = places.fold(f32::INFINITY, |near, place| {
+                near.min((*place - at).length())
+            });
+            most = most.max(near);
+        }
+    }
+    most
+}
+
+/// A wall thinner than a step has no hole at any step, whether it's hollowed or what a cut leaves, and
+/// ends where it's cut.
+#[test]
+fn thin_walls_are_whole_at_a_wide_step() {
+    let step = 0.0164;
+    let middle = Vec3::Z * 0.35;
+    let level = |from: f32, to: f32| {
+        let middle = Vec3::Z * (from + to) / 2.0;
+        Shape::block(middle, Vec3::new(2.0, 2.0, to - from), 0.0, 2)
+    };
+    let pot = Shape::sphere(middle, 0.3, 1)
+        .hollow(0.004)
+        .cut(&level(-1.0, 0.1), 0.0)
+        .cut(&level(0.507, 2.0), 0.0);
+    let crate_ = Shape::block(middle, Vec3::splat(0.5), 0.02, 1).turned(Axis::Z, 20.0, Vec3::ZERO);
+    let shell = crate_.cut(
+        &Shape::block(
+            middle + Vec3::Z * 0.1,
+            Vec3::new(0.496, 0.497, 0.69),
+            0.0,
+            2,
+        )
+        .turned(Axis::Z, 20.0, Vec3::ZERO),
+        0.0,
+    );
+    for (name, shape) in [("pot", pot), ("crate", shell)] {
+        let built = built(&shape, step);
+        assert_eq!(open_sides(&built), 0, "{name}");
+        assert_eq!(built.findings, [], "{name}");
+        let bare = farthest_bare(&shape, &built, middle);
+        assert!(bare < step, "{name} is bare {bare} m round a place");
+        if name == "pot" {
+            let tops = built.meshes[0].positions.iter().map(|at| at.z);
+            let top = tops.fold(f32::NEG_INFINITY, f32::max);
+            assert!((top - 0.507).abs() < 0.002, "its rim is at {top}");
+        }
+    }
+}
+
+/// A thin part gets a finer mesh than its model's, by how thin it is once sized, and one as thin as a
+/// wire gets as fine a mesh as shows it whole.
 #[test]
 fn thin_parts_mesh_finer() {
     let strap = Shape::block(
@@ -253,8 +487,8 @@ fn thin_parts_mesh_finer() {
     );
     let wire = Shape::tube(
         &[
-            Vec4::new(0.0, 0.003, 0.6, 1e-3),
-            Vec4::new(0.0, 0.003, 0.7, 1e-3),
+            Vec4::new(0.0, 0.003, 0.49, 1e-3),
+            Vec4::new(0.12, 0.053, 0.62, 1e-3),
         ],
         3,
     );
@@ -264,18 +498,168 @@ fn thin_parts_mesh_finer() {
         step: Some(0.03),
         ..Model::default()
     };
-    let built = model(vec![ball, strap, wire.clone()])
+    let built = model(vec![ball.clone(), strap.clone(), wire.clone()])
         .build(Fineness::Usual)
         .expect("a model");
     let shown = |line: u32| built.meshes.iter().any(|mesh| mesh.lines.contains(&line));
-    assert!(shown(1) && shown(2) && !shown(3));
-    let found: Vec<_> = built
-        .findings
-        .iter()
-        .map(|found| (found.kind, found.line))
-        .collect();
-    assert_eq!(found, [("thin", 3)]);
-    assert!(model(vec![wire]).build(Fineness::Usual).is_err());
+    assert!(shown(1) && shown(2) && shown(3));
+    assert_eq!(built.findings, []);
+    let bare = farthest_bare(&wire, &built, Vec3::new(0.06, 0.028, 0.555));
+    assert!(bare < 0.008, "the wire is bare {bare} m round a place");
+    // One made ten times as large and then sized down is as thin.
+    let large = strap.scaled(Vec3::splat(10.0), Vec3::ZERO);
+    let small = large.scaled(Vec3::splat(0.1), Vec3::ZERO);
+    assert_eq!(small.fit_step(0.03, true), strap.fit_step(0.03, true));
+    assert!(strap.fit_step(0.03, true) < 0.01 && large.fit_step(0.03, true) == 0.03);
+    // So is one squeezed flat.
+    let flat = ball.scaled(Vec3::new(1.0, 1.0, 0.04), Vec3::ZERO);
+    assert_eq!(flat.fit_step(0.03, true), 0.02 / 2.5);
+}
+
+/// What's too thin for its mesh, and too much of it for a finer one, is told by its line with how much is
+/// missing, not an error.
+#[test]
+fn what_comes_out_broken_is_told() {
+    let ball = Shape::sphere(Vec3::Z * 0.25, 0.25, 1);
+    let wires = (0..400).map(|i| {
+        let (x, z) = (roll(i * 2) * 4.0 - 2.0, roll(i * 2 + 1) * 4.0);
+        let ends = [-2.0, 2.0].map(|y| Vec4::new(x, y, z + y * 0.1, 0.0015));
+        Shape::tube(&ends, 2)
+    });
+    let model = Model {
+        parts: vec![solid(ball), solid(Shape::any(wires.collect()))],
+        step: Some(0.04),
+        ..Model::default()
+    };
+    let alone = model.build(Fineness::Usual).expect("a model").findings;
+    // In a set too, though its line shows there.
+    let set = Set::new(Joining::Apart, None, vec![Some(model.clone()), Some(model)]);
+    let set = set.build(Fineness::Usual).expect("a set").findings;
+    for findings in [alone, set] {
+        let thin = findings.iter().filter(|found| found.kind == "thin");
+        let thin: Vec<&Finding> = thin.collect();
+        assert!(findings.iter().all(|found| found.kind != "open"));
+        assert_eq!(thin.len(), 1, "{findings:?}");
+        assert_eq!(thin[0].line, 2);
+        let told = &thin[0].message;
+        assert!(told.contains("% of it is missing"), "{told}");
+    }
+}
+
+/// The usual step is a share of how far a model is seen to reach, not of the box of what it was cut from
+/// or turned in.
+#[test]
+fn the_step_comes_from_what_shows() {
+    let step = |shape: Shape| {
+        let model = Model {
+            parts: vec![solid(shape)],
+            ..Model::default()
+        };
+        model.build(Fineness::Usual).expect("a model").step * 110.0
+    };
+    let whole = Shape::sphere(Vec3::Z * -9.0, 10.0, 1);
+    let under = Shape::block(Vec3::Z * -10.0, Vec3::new(30.0, 30.0, 20.0), 0.0, 2);
+    let mut turned = Shape::block(Vec3::ZERO, Vec3::new(1.0, 0.3, 1.0), 0.0, 1);
+    for _ in 0..8 {
+        turned = turned.turned(Axis::Y, 45.0, Vec3::ZERO);
+    }
+    let balls = (0..24).map(|i| {
+        let turn = i as f32 * 2.4;
+        let (sin, cos) = libm::sincosf(turn);
+        let at = Vec3::new(sin * 0.3, cos * 0.3, 0.3);
+        Shape::sphere(at, 0.18, 1)
+    });
+    // One reach after another, which one join doesn't gather.
+    let bush = balls
+        .enumerate()
+        .reduce(|(i, all), (_, ball)| (i + 1, all.blend(&ball, 0.1 + i as f32 * 1e-4)));
+    let bush = bush.expect("a ball").1;
+    let cases = [
+        ("dome", whole.cut(&under, 0.0), 8.718),
+        ("turned", turned, 1.0),
+        ("bush", bush, 0.97),
+    ];
+    for (name, shape, long) in cases {
+        let found = step(shape);
+        assert!(
+            (found / long - 1.0).abs() < 0.07,
+            "{name}: {found}, not {long}"
+        );
+    }
+}
+
+/// Leaves over two surfaces take each's own light: those by a lamp glow, and no others.
+#[test]
+fn leaves_take_the_surface_under_each() {
+    let glow = Surface {
+        glow: Vec3::ONE,
+        ..Surface::default()
+    };
+    let crown = Shape::sphere(Vec3::Z, 0.5, 1);
+    let over = crown.with_also(&Shape::sphere(Vec3::Z * 3.0, 0.3, 2).surface(glow));
+    let leaves = Leaves {
+        over: over.clone(),
+        count: 300,
+        size: 0.05,
+        droop: 0.3,
+        vary: 0.1,
+        seed: 1,
+        lot: None,
+    };
+    let blades = Blades {
+        over: over.clone(),
+        count: 200,
+        height: 0.1,
+        width: 0.02,
+        lean: 0.3,
+        tip: None,
+        seed: 1,
+        lot: None,
+    };
+    for meshes in [leaves.mesh(&over, &[]), blades.mesh(&over, &[])] {
+        let meshes = meshes.expect("leaves");
+        assert_eq!(meshes.len(), 2);
+        for mesh in &meshes {
+            let lit = mesh.surface.glow != Vec3::ZERO;
+            assert!(mesh.positions.iter().all(|at| (at.z > 2.0) == lit));
+        }
+    }
+}
+
+/// A limb bends alike at any size where its file doesn't say how softly, and a grown person's does over
+/// 0.12 m.
+#[test]
+fn a_small_limb_bends_as_a_large_one() {
+    let pulled = |size: f32| {
+        let rig = Rig {
+            bones: vec![
+                bone("upper", [Vec3::ZERO, Vec3::Z * 0.32 * size], None),
+                bone(
+                    "lower",
+                    [Vec3::Z * 0.32 * size, Vec3::Z * 0.64 * size],
+                    Some("upper"),
+                ),
+            ],
+        };
+        let bones = rig.bones().expect("bones");
+        let arm = Shape::sphere(Vec3::Z * 0.3 * size, 0.5 * size, 1);
+        let named = arm.bone(vec!["upper".into(), "lower".into()], None);
+        [arm, named].map(|arm| {
+            let arm = arm.rigged(&bones).expect("its bones");
+            let at = Vec3::Z * 0.28 * size;
+            arm.finish(at, &finish::Spot::new(at, Vec3::X)).pull.0[1].1
+        })
+    };
+    let share = 1.0 - 0.04_f32 / 0.12;
+    let share = share * share / (1.0 + share * share);
+    for size in [0.1, 1.0, 4.0] {
+        for pull in pulled(size) {
+            assert!(
+                (pull - share).abs() < 1e-3,
+                "at {size}, {pull}, not {share}"
+            );
+        }
+    }
 }
 
 fn bone(name: &str, ends: [Vec3; 2], parent: Option<&str>) -> Named {
@@ -866,7 +1250,7 @@ fn a_mirrored_part_follows_the_bone_across() {
     let model = Model {
         parts: vec![solid(
             Shape::sphere(Vec3::X * 0.5, 0.1, 1)
-                .bone(vec!["arm.l".into()], 0.1)
+                .bone(vec!["arm.l".into()], Some(0.1))
                 .mirrored(Axis::X),
         )],
         rig: Rig {
@@ -930,7 +1314,7 @@ fn what_clothes_cover_is_left_out() {
         bone("blade", [Vec3::ZERO, Vec3::X], Some("arm")),
     ];
     let within = |inner: &str| {
-        let part = |shape: Shape, bone: &str| solid(shape.bone(vec![bone.into()], 0.1));
+        let part = |shape: Shape, bone: &str| solid(shape.bone(vec![bone.into()], Some(0.1)));
         let model = Model {
             parts: vec![part(arm(0.08, 0.0), inner), part(arm(0.14, 0.4), "arm")],
             rig: Rig {
@@ -965,7 +1349,9 @@ fn a_trimmed_shape_keeps_its_bones() {
         1,
     );
     let slice = Shape::block(Vec3::Z * 0.5, Vec3::new(2.0, 2.0, 0.1), 0.0, 2);
-    let belt = trunk.bone(vec!["trunk".into()], 0.1).meet(&slice, 0.01);
+    let belt = trunk
+        .bone(vec!["trunk".into()], Some(0.1))
+        .meet(&slice, 0.01);
     let model = Model {
         parts: vec![solid(belt.paint(Vec3::X))],
         rig: Rig { bones },
