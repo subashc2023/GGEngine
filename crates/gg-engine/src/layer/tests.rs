@@ -11,7 +11,6 @@ use gg_core::math::{Mat4, Vec2, Vec3};
 use gg_renderer::ColorGrading;
 use gg_renderer::{Blend, Mipmaps, Sprite, Texture};
 
-use super::adds::add_sheet;
 use super::frame::followed;
 #[cfg(feature = "dev")]
 use super::stack::Hot;
@@ -33,8 +32,8 @@ use crate::font::{self, TextStyle};
 #[cfg(feature = "dev")]
 use crate::grid::Plane;
 #[cfg(feature = "dev")]
-use crate::hot_reload::Reloaded;
-use crate::image::{self, Image};
+use crate::hot_reload::{ReadTexture, Reloaded};
+use crate::image;
 use crate::model::Nodes;
 #[cfg(feature = "dev")]
 use crate::package;
@@ -2339,32 +2338,28 @@ fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
 
 #[test]
 fn a_sprite_sheet_loads_only_if_its_cells_fit_its_image() {
-    let (mut loader, mut textures) = (Loader::inline(), Textures::default());
-    let path = Path::new("assets/tiles.png");
-    let image = || Image {
-        size: [64, 32],
-        pixels: vec![0; 64 * 32 * 4],
-        format: image::Format::Rgba8,
-    };
-    for cell in [[0, 16], [16, 0], [65, 16], [16, 33]] {
-        let error = add_sheet(&mut loader, &mut textures, "tiles", path, image(), cell)
-            .expect_err("cells that don't fit");
+    let scratch = crate::dirs::tests::Scratch::new("sheet-cells");
+    std::fs::create_dir_all(&scratch.0).expect("a directory");
+    let path = scratch.0.join("tiles.png");
+    let (rgba, eight) = (png::ColorType::Rgba, png::BitDepth::Eight);
+    std::fs::write(&path, image::tests::png(rgba, eight, 64, &[0; 256], None)).expect("a PNG");
+    let mut cx = Context::seeded(0);
+    let count = cx.gpu.textures.count();
+    for cell in [[0, 1], [16, 0], [65, 1], [16, 2]] {
+        let error = (cx.add_sprite_sheet("tiles", &path, cell)).expect_err("cells that don't fit");
         assert_eq!(error.code(), "asset.bad_sheet_cells", "{cell:?}");
         let message = error.to_string();
         assert!(
             message.contains("\"tiles\"")
                 && message.contains(&path.display().to_string())
-                && message.contains("64x32"),
+                && message.contains("64x1"),
             "{message}"
         );
     }
-    let sheet = add_sheet(&mut loader, &mut textures, "tiles", path, image(), [64, 32]);
+    assert_eq!(cx.gpu.textures.count(), count, "they took no texture");
+    let sheet = cx.add_sprite_sheet("tiles", &path, [64, 1]);
     let sheet = sheet.expect("a sheet");
-    assert_eq!((sheet.size, sheet.cell), ([64, 32], [64, 32]));
-    // The sheets that didn't load took no texture, so this one's comes first after the engine's
-    // white one.
-    let first = Textures::default().add("first", [1, 1], &[0; 4], Mipmaps::None);
-    assert_eq!(sheet.texture, first.expect("a texture"));
+    assert_eq!((sheet.size, sheet.cell), ([64, 1], [64, 1]));
 }
 
 #[test]
@@ -3420,7 +3415,8 @@ fn a_ui_lays_out_again_as_its_font_or_texture_reloads() {
     let files = package::Files::default();
     let image = crate::image::load_image("logo", &logo, &files).expect("an image");
     let image = crate::image::decode_texture("logo", &logo, image).expect("decoded");
-    cx.reload_texture(texture, &logo, image, None);
+    let read = ReadTexture::of("logo", &logo, image, None).expect("read");
+    cx.reload_texture(texture, &logo, read);
     assert_eq!(size(&mut cx, "logo"), [4.0, 1.0], "fit to its new size");
 
     let font = cx.project.assets.font("ui/a.ttf").expect("loaded");
@@ -5066,6 +5062,15 @@ fn baked_sheets_and_sprite_maps_load_as_unorm_maps_and_reload_cleanly() {
     );
 
     let tile = cx.add_texture("tile", "tile.png").expect("loads");
+    // Cut into cells first, it's the same texture, described the same.
+    let mut cut = Context::seeded(1).root(dir.0.clone());
+    let sheet = cut.add_sprite_sheet("tile", "tile.png", [2, 1]);
+    let sheet = sheet.expect("a sprite sheet").texture;
+    assert_eq!(
+        cut.project.assets.sheet(sheet),
+        cx.project.assets.sheet(tile)
+    );
+    assert_eq!(cut.add_texture("tile", "tile.png").expect("loads"), sheet);
     let described = cx.project.assets.sheet(tile).expect("described");
     let normal = described.normal.expect("normal map");
     let surface = described.surface.expect("surface map");
@@ -5081,13 +5086,19 @@ fn baked_sheets_and_sprite_maps_load_as_unorm_maps_and_reload_cleanly() {
         pixels: [255, 51, 0, 255].repeat(4),
         format: crate::image::Format::Rgba8,
     };
-    cx.reload_texture(normal, &dir.0.join("tile.normal.png"), decoded_normal, None);
-    cx.reload_texture(
-        surface,
-        &dir.0.join("tile.surface.png"),
-        decoded_surface,
-        None,
-    );
+    for (map, file, image) in [
+        (normal, "tile.normal.png", decoded_normal),
+        (surface, "tile.surface.png", decoded_surface),
+    ] {
+        let path = dir.0.join(file);
+        let read = ReadTexture::of(file, &path, image, None).expect("read");
+        let holds = gg_renderer::Texels::MapLevels(crate::sheet::map_kind(&path).expect("a map"));
+        assert_eq!(
+            read.texels, holds,
+            "its levels are made before the main thread takes it"
+        );
+        cx.reload_texture(map, &path, read);
+    }
 }
 
 /// Baked sheets in a cooked `.ggpk` load mipmapped BC7 sRGB colors, BC5 normal maps, BC7 UNORM

@@ -31,6 +31,16 @@ pub struct Cook {
     /// The images it left out because only models name them, by their paths from the asset root,
     /// in path order. Each model holds its images cooked.
     pub left_out: Vec<String>,
+    /// What scenes and prefabs name that the fetch list gives and nobody fetched, by path, in path
+    /// order. A run can't load it from the package.
+    pub unfetched: Vec<String>,
+    /// The assets without an ID file whose path nothing names, in path order. No scene, prefab, UI
+    /// or script of the package reaches them.
+    pub unnamed: Vec<String>,
+    /// What may name an asset the package doesn't hold, after the file that writes it, where the
+    /// cook can't tell: a path that a script may build from more, or an ID in a component of the
+    /// game's own that may be an entity's in a prefab's instance.
+    pub unsure: Vec<(String, String)>,
 }
 
 /// A file a package holds, as [`cook()`] cooked it.
@@ -122,7 +132,9 @@ impl Take {
 /// Each texture, model, font, prefab and UI keeps the ID its ID file holds.
 ///
 /// Each UI is checked with the files it uses and the theme that the manifest names, as a run starts
-/// with it, and each theme by itself.
+/// with it, and each theme by itself. Each scene, cell and prefab is read as a run reads it, and
+/// what it names is looked for in the package. In a component of the game's own, any string may be a
+/// name: one that has an asset's extension or an ID's form counts as one.
 ///
 /// Fails, writing nothing, when reading the manifest fails or adding a texture, model, font, UI,
 /// theme or shader fails. Also fails with:
@@ -131,9 +143,11 @@ impl Take {
 /// - `asset.bad_meta` or `asset.meta_case` for an ID file that doesn't read, as gg-api's scan finds
 ///   it, `asset.meta_unknown` for one holding settings this cooker doesn't know, and
 ///   `asset.duplicate_id` for an ID two assets' ID files hold;
-/// - `asset.no_font`, `asset.no_texture` or `asset.no_sound` for a font, texture or sound that a UI
-///   or a theme names and a run from the package wouldn't find there, and `asset.no_font` for a
-///   fallback font the manifest names that the package doesn't hold;
+/// - `asset.no_texture`, `asset.no_model`, `asset.no_font`, `asset.no_prefab` or `asset.no_sound`
+///   for what a scene, prefab, UI, theme or the manifest names and a run from the package wouldn't
+///   find there, and `cook.missing` for several, all in its message. What the fetch list gives is
+///   told in [`Cook::unfetched`] instead;
+/// - the run's own error for a scene or prefab that a run would refuse to read;
 /// - `cook.uncompressed` for a texture that doesn't compress;
 /// - `asset.bad_sheet` for a sheet's description that doesn't read;
 /// - `cook.no_start` if the start scene isn't among what it holds, as in a folder the scan skips,
@@ -189,7 +203,11 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
         model_images: BTreeMap::new(),
     };
     // An image only models name is left out before anything is made, so it's never compressed.
-    let named = Named::new(&root, &ids, &taken);
+    let code: Vec<&Found> = (found.iter().filter(|found| found.path.ends_with(".rs"))).collect();
+    let named = Named::new(&root, &ids, &taken, &code);
+    let checked: Vec<(&Found, Take)> = (taken.iter().copied())
+        .filter(|(found, _)| names_assets(&found.path))
+        .collect();
     let (left_out, taken): (Vec<_>, Vec<_>) = (taken.into_iter()).partition(|(found, take)| {
         *take == Take::Texture
             && named.model_only(&found.path)
@@ -246,10 +264,57 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
     ) {
         return Err(error);
     }
+    let fetch = if dir.join(Fetch::FILE).exists() {
+        Fetch::read(dir).map_err(|failure| Error::new(gg_api::codes::FETCH_BAD, failure.message))?
+    } else {
+        Fetch(Vec::new())
+    };
+    let mut finder = Finder {
+        root: &root,
+        paths: ids.iter().map(|(path, &id)| (id, &**path)).collect(),
+        package: &package,
+        fetch: &fetch,
+        without_id: (found.iter())
+            .filter(|found| !in_mod(&found.path) && !ids.contains_key(&found.path))
+            .filter_map(|found| Some((AssetKind::of(Path::new(&found.path))?, &*found.path)))
+            .collect(),
+        unfetched: BTreeSet::new(),
+    };
+    let mut missing = Vec::new();
     for (ui, named) in uis {
         for (kind, name) in &named {
-            find(ui, *kind, name, &root, &ids, &package)?;
+            missing.extend(finder.find((*kind).into(), name, &format!("UI {ui}")));
         }
+    }
+    for texture in &project.textures {
+        // A folder names every image in it.
+        let folder = format!("{texture}/");
+        if !package.cooked.keys().any(|path| path.starts_with(&folder)) {
+            missing.extend(finder.find(Wanted::Texture, texture, Project::FILE));
+        }
+    }
+    let scenes = cook::Scenes::default();
+    let mut unsure = Vec::new();
+    for (Found { path, file }, _) in &checked {
+        missing.extend(finder.check_scene(&scenes, path, file, &mut unsure)?);
+        finder.check_script(path, file, &mut unsure)?;
+    }
+    let unfetched = finder.unfetched.into_iter().collect();
+    let unnamed = (finder.without_id.iter())
+        .filter(|(_, path)| package.cooked.contains_key(*path) && !named.named.contains(*path))
+        .map(|&(_, path)| path.to_owned())
+        .collect();
+    if missing.len() > 1 {
+        let each: Vec<_> = missing.iter().map(|error| format!("- {error:#}")).collect();
+        let message = format!(
+            "{} names lead to nothing that a run finds in the package:\n{}",
+            missing.len(),
+            each.join("\n")
+        );
+        return Err(Error::new(codes::COOK_MISSING, message));
+    }
+    if let Some(error) = missing.pop() {
+        return Err(error);
     }
     // The start scene is what every run loads first. The cook can't know other files, which code
     // names.
@@ -280,14 +345,20 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
     }
     package.writer.write(out)?;
     let cooked = package.cooked.into_values().collect();
-    Ok(Cook { cooked, left_out })
+    Ok(Cook {
+        cooked,
+        left_out,
+        unfetched,
+        unnamed,
+        unsure,
+    })
 }
 
 /// What models and text name, which tells the images only models name.
 struct Named {
     /// The image files that models read, by their paths from the asset root.
     modeled: BTreeSet<String>,
-    /// The images that text names, by their paths from the asset root.
+    /// The assets that text names, by their paths from the asset root.
     named: BTreeSet<String>,
 }
 
@@ -296,17 +367,23 @@ impl Named {
     /// IDs by their paths.
     ///
     /// - A model names the image files it reads. Its images aren't decoded here.
-    /// - Text is a scene, prefab, UI, script or other `.ron` file. It names an image by a word that
-    ///   is the image's ID or its path from the root, as scenes, prefabs and UIs name textures. A
-    ///   word lies between quotes, whitespace and RON's or Luau's punctuation.
+    /// - Text is a scene, prefab, UI, script or other `.ron` file, or `code`. It names an asset by
+    ///   a word that is the asset's ID or its path from the root, as scenes, prefabs and UIs name
+    ///   textures. A word lies between quotes, whitespace and RON's or Luau's punctuation.
     /// - A model's image named by the model and its index, `<model>#<index>`, names the model,
     ///   which holds the image.
     ///
     /// A model or text that can't be read names nothing here. Making it fails later, in the
     /// scan's order.
-    fn new(root: &Path, ids: &HashMap<String, u64>, taken: &[(&Found, Take)]) -> Self {
+    fn new(
+        root: &Path,
+        ids: &HashMap<String, u64>,
+        taken: &[(&Found, Take)],
+        code: &[&Found],
+    ) -> Self {
         let read: Vec<(&Found, Take)> = (taken.iter().copied())
             .filter(|&(found, take)| take == Take::Model || names_assets(&found.path))
+            .chain(code.iter().map(|&found| (found, Take::File)))
             .collect();
         let read = cook::in_order(read, &|(Found { path, file }, take)| match take {
             Take::Model => cook::model_files(path, file).ok().map(Read::Model),
@@ -329,7 +406,7 @@ impl Named {
                             let id = u64::from_str_radix(word, 16).ok();
                             id.and_then(|id| paths.get(&id))
                                 .map(|&path| path.to_owned())
-                        } else if Take::of(word) == Some(Take::Texture) {
+                        } else if AssetKind::of(Path::new(word)).is_some() {
                             cook::within(root, word)
                         } else {
                             None
@@ -541,67 +618,301 @@ fn sheet(path: &str, file: &Path) -> Result<Vec<u8>> {
     Ok(cells.with_crisp(sheet.crisp).cooked())
 }
 
-/// Finds the font, texture or sound, as `kind` says, that UI or theme `ui` names `name`.
-///
-/// It looks in `package` as a run from the package would. A name is an ID, which `ids` maps paths
-/// to, or a path from `root`. A model's image is named by its model and index.
-///
-/// Fails with `asset.no_font`, `asset.no_texture` or `asset.no_sound`, as the run's add of the UI
-/// would warn, for:
-///
-/// - an ID no asset has;
-/// - an absolute path or one outside the root;
-/// - a file the package doesn't hold, or holds as another kind;
-/// - an image the model doesn't have.
-fn find(
-    ui: &str,
-    kind: UiAsset,
-    name: &str,
-    root: &Path,
-    ids: &HashMap<String, u64>,
-    package: &Package,
-) -> Result<()> {
-    let (code, what, held) = match kind {
-        UiAsset::Font => (gg_engine::world_codes::ASSET_NO_FONT, "font", Kind::Font),
-        UiAsset::Texture => (
-            gg_engine::world_codes::ASSET_NO_TEXTURE,
-            "texture",
-            Kind::Texture,
-        ),
-        UiAsset::Sound => (gg_engine::codes::ASSET_NO_SOUND, "sound", Kind::File),
-    };
-    let refused = |why: String| {
-        let message = format!("UI {ui} names the {what} `{name}`, which a run can't load: {why}");
-        Error::new(code, message)
-    };
-    let image = name.rsplit_once('#').filter(|&(_, image)| {
-        kind == UiAsset::Texture && !image.is_empty() && image.bytes().all(|b| b.is_ascii_digit())
-    });
-    let (asset, held) = match image {
-        Some((model, _)) => (model, Kind::Model),
-        None => (name, held),
-    };
-    let path = if cook::is_id(asset) {
-        let id = u64::from_str_radix(asset, 16).ok();
-        let found = ids.iter().find(|&(_, &has)| Some(has) == id);
-        let found = found.ok_or_else(|| refused(format!("no asset has the ID {asset}")))?;
-        found.0.clone()
-    } else {
-        let why = "a path names a file under the asset root, from it";
-        cook::within(root, asset).ok_or_else(|| refused(why.to_owned()))?
-    };
-    match package.cooked.get(&path) {
-        Some(cooked) if cooked.kind == held => {}
-        Some(_) => return Err(refused(format!("{path} isn't a {what} the package holds"))),
-        None => return Err(refused(format!("the package holds no {path}"))),
-    }
-    if let Some((_, image)) = image {
-        let images = package.model_images.get(&path).copied().unwrap_or(0);
-        if !image.parse::<usize>().is_ok_and(|image| image < images) {
-            return Err(refused(format!("model {path} has {images} images")));
+/// What a name is to lead to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wanted {
+    Texture,
+    Model,
+    Font,
+    Prefab,
+    Sound,
+    /// An asset of a kind the cook can't tell, by an ID that no asset has.
+    Any,
+}
+
+impl From<UiAsset> for Wanted {
+    fn from(kind: UiAsset) -> Self {
+        match kind {
+            UiAsset::Font => Self::Font,
+            UiAsset::Texture => Self::Texture,
+            UiAsset::Sound => Self::Sound,
         }
     }
-    Ok(())
+}
+
+impl Wanted {
+    /// The code of its refusal, its word, the kind a package holds it as and its kind of asset.
+    fn told(self) -> (gg_diag::Code, &'static str, Kind, Option<AssetKind>) {
+        use gg_engine::world_codes as codes;
+        match self {
+            Self::Texture => (
+                codes::ASSET_NO_TEXTURE,
+                "texture",
+                Kind::Texture,
+                Some(AssetKind::Texture),
+            ),
+            Self::Model => (
+                codes::ASSET_NO_MODEL,
+                "model",
+                Kind::Model,
+                Some(AssetKind::Model),
+            ),
+            Self::Font => (
+                codes::ASSET_NO_FONT,
+                "font",
+                Kind::Font,
+                Some(AssetKind::Font),
+            ),
+            Self::Prefab => (
+                codes::ASSET_NO_PREFAB,
+                "prefab",
+                Kind::File,
+                Some(AssetKind::Prefab),
+            ),
+            Self::Sound => (gg_engine::codes::ASSET_NO_SOUND, "sound", Kind::File, None),
+            Self::Any => (
+                gg_engine::codes::ASSET_UNKNOWN_ID,
+                "asset",
+                Kind::File,
+                None,
+            ),
+        }
+    }
+}
+
+/// Finds in a package what its files name, as a run from it would.
+struct Finder<'a> {
+    root: &'a Path,
+    /// Each asset's path by its ID.
+    paths: HashMap<u64, &'a str>,
+    package: &'a Package,
+    fetch: &'a Fetch,
+    /// The assets without an ID file, by path.
+    without_id: Vec<(AssetKind, &'a str)>,
+    /// See [`Cook::unfetched`].
+    unfetched: BTreeSet<String>,
+}
+
+impl Finder<'_> {
+    /// Why a run from the package wouldn't find the asset that `by` names `name`, or `None` if it
+    /// would. What the fetch list gives is noted in `unfetched` and isn't refused.
+    ///
+    /// The refusal is `asset.no_texture`, `asset.no_model`, `asset.no_font`, `asset.no_prefab` or
+    /// `asset.no_sound`, for:
+    ///
+    /// - an ID no asset has;
+    /// - an absolute path or one outside the root;
+    /// - a file the package doesn't hold, or holds as another kind;
+    /// - an image the model doesn't have.
+    fn find(&mut self, wanted: Wanted, name: &str, by: &str) -> Option<Error> {
+        let (code, what, ..) = wanted.told();
+        let why = self.lost(wanted, name)?;
+        let message = format!("{by} names the {what} `{name}`, which a run can't load: {why}");
+        Some(Error::new(code, message))
+    }
+
+    /// Why a run wouldn't find `name`, for [`find`](Self::find).
+    fn lost(&mut self, wanted: Wanted, name: &str) -> Option<String> {
+        let (_, what, held, kind) = wanted.told();
+        if wanted == Wanted::Model
+            && let Some(shape) = cook::shape(name)
+        {
+            return shape.err().map(|error| format!("{error:#}"));
+        }
+        let image = name.rsplit_once('#').filter(|&(_, image)| {
+            wanted == Wanted::Texture
+                && !image.is_empty()
+                && image.bytes().all(|b| b.is_ascii_digit())
+        });
+        let (asset, held, kind) = match image {
+            Some((model, _)) => (model, Kind::Model, Some(AssetKind::Model)),
+            None => (name, held, kind),
+        };
+        let fetched = |file: &gg_api::fetch::File<'_>| match file.id {
+            Some(id) if cook::is_id(asset) => id.to_string() == asset,
+            _ => file.path == asset,
+        };
+        let path = if cook::is_id(asset) {
+            let id = u64::from_str_radix(asset, 16).ok();
+            id.and_then(|id| self.paths.get(&id))
+                .map(|&path| path.to_owned())
+        } else {
+            match cook::within(self.root, asset) {
+                Some(path) => Some(path),
+                None => return Some("a path names a file under the asset root, from it".into()),
+            }
+        };
+        let holds = (path.as_ref()).and_then(|path| self.package.cooked.get(path));
+        let Some(holds) = holds else {
+            if let Some(file) = self.fetch.files().find(fetched) {
+                self.unfetched.insert(file.path);
+                return None;
+            }
+            return Some(match path {
+                Some(path) => format!("the package holds no {path}"),
+                None => self.no_id(what, kind),
+            });
+        };
+        let path = &holds.path;
+        let another = held == Kind::File && AssetKind::of(Path::new(path)) != kind;
+        if holds.kind != held || another {
+            return Some(format!("{path} isn't a {what} the package holds"));
+        }
+        if let Some((_, image)) = image {
+            let images = self.package.model_images.get(path).copied().unwrap_or(0);
+            if !image.parse::<usize>().is_ok_and(|image| image < images) {
+                return Some(format!("model {path} has {images} images"));
+            }
+        }
+        None
+    }
+
+    /// Why an ID that no asset has leads nowhere, naming the assets of `kind` that may be meant.
+    fn no_id(&self, what: &str, kind: Option<AssetKind>) -> String {
+        let mut without = (self.without_id.iter())
+            .filter(|&&(of, _)| kind.is_none_or(|kind| of == kind))
+            .map(|&(_, path)| path);
+        let mut why = "no asset's ID file holds that ID".to_owned();
+        if let Some(first) = without.next() {
+            let count = 1 + without.count();
+            let s = if count == 1 { " has" } else { "s have" };
+            why += &format!(
+                ". {count} {what}{s} no ID file, {first} the first: if it's one of them, bring \
+                 back the ID file it was named by, as a commit may have left it out, or `gg run` \
+                 the game to write it a new one and name it by that"
+            );
+        }
+        why
+    }
+
+    /// The refusals of what the scene or prefab at `path`, in `file`, names and a run wouldn't
+    /// find, each name's first. Other files hold none.
+    ///
+    /// Fails like a run's load for one that doesn't read, with its path beginning the message, and
+    /// with `cook.unread` for one that can't be read.
+    fn check_scene(
+        &mut self,
+        scenes: &cook::Scenes,
+        path: &str,
+        file: &Path,
+        unsure: &mut Vec<(String, String)>,
+    ) -> Result<Vec<Error>> {
+        let prefab = AssetKind::of(Path::new(path)) == Some(AssetKind::Prefab);
+        if !prefab && !has_extension(Path::new(path), &["ron"]) {
+            return Ok(Vec::new());
+        }
+        let text = String::from_utf8_lossy(&read(file)?).into_owned();
+        if !prefab && !is_scene(&text) {
+            return Ok(Vec::new());
+        }
+        let mut told = BTreeSet::new();
+        let mut refuses = |name: cook::SceneName<'_>| {
+            let (wanted, name) = match name {
+                cook::SceneName::Asset(cook::Asset::Texture(name)) => (Wanted::Texture, name),
+                cook::SceneName::Asset(cook::Asset::Model(name)) => (Wanted::Model, name),
+                cook::SceneName::Asset(cook::Asset::Font(name)) => (Wanted::Font, name),
+                cook::SceneName::Asset(cook::Asset::Prefab(name)) => (Wanted::Prefab, name),
+                cook::SceneName::Text(name) => match self.meant(name)? {
+                    Some(wanted) => (wanted, name),
+                    None => (Wanted::Any, name),
+                },
+            };
+            let (code, what, ..) = wanted.told();
+            let why = self.lost(wanted, name)?;
+            let new = told.insert((what, name.to_owned()));
+            let message = format!("a run can't load the {what} `{name}`: {why}");
+            new.then(|| Error::new(code, message))
+        };
+        let at = |error: Error| {
+            let message = format!("{path}:{error}");
+            error.with_message(message)
+        };
+        let refused = scenes.refused(&text, prefab, &mut refuses).map_err(at)?;
+        // An ID may be that of an entity in a prefab's instance, which only a run makes.
+        let instances = text.contains("PrefabRoot");
+        let (may_be, refused): (Vec<_>, Vec<_>) = (refused.into_iter())
+            .partition(|error| instances && error.code() == gg_engine::codes::ASSET_UNKNOWN_ID);
+        unsure.extend((may_be.iter()).map(|error| (path.to_owned(), error.to_string())));
+        Ok(refused.into_iter().map(at).collect())
+    }
+
+    /// The kind of asset that `text`, in a component of the game's own, names by its form, or
+    /// `Some(None)` for an ID that no asset has. `None` for what doesn't look like a name, or names
+    /// an asset of a kind that scenes don't name.
+    fn meant(&self, text: &str) -> Option<Option<Wanted>> {
+        let kind = if cook::is_id(text) {
+            let id = u64::from_str_radix(text, 16).ok()?;
+            let Some(path) = self.paths.get(&id) else {
+                return Some(None);
+            };
+            AssetKind::of(Path::new(path))?
+        } else {
+            AssetKind::of(Path::new(text)).filter(|_| !text.contains(char::is_whitespace))?
+        };
+        Some(Some(match kind {
+            AssetKind::Texture => Wanted::Texture,
+            AssetKind::Model => Wanted::Model,
+            AssetKind::Font => Wanted::Font,
+            AssetKind::Prefab => Wanted::Prefab,
+            AssetKind::Ui => return None,
+        }))
+    }
+
+    /// Adds to `unsure` each path of a file that runs load which the script at `path` writes and
+    /// the package holds nothing at ([`Cook::unsure`]). A path starts at a folder of the root.
+    fn check_script(
+        &self,
+        path: &str,
+        file: &Path,
+        unsure: &mut Vec<(String, String)>,
+    ) -> Result<()> {
+        if !has_extension(Path::new(path), &["luau"]) {
+            return Ok(());
+        }
+        let text = String::from_utf8_lossy(&read(file)?).into_owned();
+        let code = text
+            .lines()
+            .map(|line| line.split("--").next().unwrap_or(""));
+        scan_words(&code.collect::<Vec<_>>().join("\n"), |word| {
+            let at_folder = (word.split_once('/'))
+                .is_some_and(|(folder, _)| !folder.is_empty() && self.root.join(folder).is_dir());
+            let whole = !word.contains(|c: char| c.is_whitespace() || "%*{}<>\\".contains(c));
+            if at_folder
+                && whole
+                && Take::of(word).is_some()
+                && let Some(named) = cook::within(self.root, word)
+                && !self.package.cooked.contains_key(&named)
+            {
+                let lost = (path.to_owned(), named);
+                if !unsure.contains(&lost) {
+                    unsure.push(lost);
+                }
+            }
+        });
+        Ok(())
+    }
+}
+
+/// Whether `.ron` text is a scene's: `(entities: ...` after its comments.
+fn is_scene(text: &str) -> bool {
+    let mut rest = text.trim_start_matches('\u{feff}');
+    let mut next = |wanted: &str| {
+        loop {
+            rest = rest.trim_start();
+            let past = if rest.starts_with("//") {
+                rest.find('\n')
+            } else if rest.starts_with("/*") {
+                rest.find("*/").map(|at| at + 2)
+            } else {
+                break;
+            };
+            rest = past.map_or("", |past| &rest[past..]);
+        }
+        let after = rest.strip_prefix(wanted);
+        rest = after.unwrap_or(rest);
+        after.is_some()
+    };
+    next("(") && next("entities") && next(":")
 }
 
 /// Model `path`'s file at `file`, cooked as a run from the package reads it, and its image count.
@@ -1734,7 +2045,12 @@ Targets fragment_main(Varyings input) {
         let script_found = found("scripts/fox.luau");
 
         // Model alone marks the spaced texture as model-only.
-        let alone = Named::new(&fixture.0, &HashMap::new(), &[(&model_found, Take::Model)]);
+        let alone = Named::new(
+            &fixture.0,
+            &HashMap::new(),
+            &[(&model_found, Take::Model)],
+            &[],
+        );
         assert!(alone.model_only(image));
 
         // Double-quoted path with spaces in UI keeps it.
@@ -1742,6 +2058,7 @@ Targets fragment_main(Varyings input) {
             &fixture.0,
             &HashMap::new(),
             &[(&model_found, Take::Model), (&ui_found, Take::Ui)],
+            &[],
         );
         assert!(!from_ui.model_only(image));
 
@@ -1750,6 +2067,7 @@ Targets fragment_main(Varyings input) {
             &fixture.0,
             &HashMap::new(),
             &[(&model_found, Take::Model), (&script_found, Take::File)],
+            &[],
         );
         assert!(!from_script.model_only(image));
     }
@@ -1810,7 +2128,7 @@ Targets fragment_main(Varyings input) {
         assert_eq!(surfaced.code(), codes::COOK_UNREAD);
     }
 
-    /// `find()` validates `<model>#<index>` references using cached model image counts without
+    /// [`Finder::find`] validates `<model>#<index>` references using cached model image counts without
     /// re-reading the model file from disk.
     #[test]
     fn ui_model_image_lookup_uses_cached_count_without_reading_disk() {
@@ -1831,27 +2149,102 @@ Targets fragment_main(Varyings input) {
         package
             .model_images
             .insert("models/fox/Fox.gltf".to_owned(), 2);
-        let nonexistent_root = Path::new("/nonexistent/gg-cook-cache-test");
-        find(
-            "ui/hud.ui",
-            UiAsset::Texture,
-            "models/fox/Fox.gltf#1",
-            nonexistent_root,
-            &HashMap::new(),
-            &package,
-        )
-        .expect("cached index 1 fits");
-        let error = find(
-            "ui/hud.ui",
-            UiAsset::Texture,
-            "models/fox/Fox.gltf#2",
-            nonexistent_root,
-            &HashMap::new(),
-            &package,
-        )
-        .expect_err("cached index 2 is out of range");
+        let mut finder = Finder {
+            root: Path::new("/nonexistent/gg-cook-cache-test"),
+            paths: HashMap::new(),
+            package: &package,
+            fetch: &Fetch(Vec::new()),
+            without_id: Vec::new(),
+            unfetched: BTreeSet::new(),
+        };
+        let mut find = |image| finder.find(Wanted::Texture, image, "UI ui/hud.ui");
+        assert!(find("models/fox/Fox.gltf#1").is_none(), "index 1 fits");
+        let error = find("models/fox/Fox.gltf#2").expect("index 2 is out of range");
         assert_eq!(error.code(), gg_engine::world_codes::ASSET_NO_TEXTURE);
         assert!(error.to_string().contains("has 2 images"), "{error}");
+    }
+
+    /// What scenes, cells, prefabs and the manifest name and a run wouldn't find fails the cook,
+    /// all at once, each with its file, line, entity, component and field.
+    ///
+    /// - A component of the game's own names by any string with an asset's extension or an ID's
+    ///   form, except for an entity's ID.
+    /// - What the fetch list gives is told, not refused. So are an asset nothing reaches, and a path
+    ///   a script writes that leads nowhere.
+    #[test]
+    fn names_that_lead_nowhere_fail_the_cook_together() {
+        let entity = |components: &str| {
+            format!(
+                "(\n    entities: {{\n        \"00000000000000a1\": ({components}),\n    }},\n)\n"
+            )
+        };
+        let sprite = |texture: &str| format!("Sprite: (texture: Some(\"{texture}\"))");
+        let stone = id_file("5f3c9a1e07b2d846");
+        let named = entity(&format!(
+            "{}, Hero: (art: \"5f3c9a1e07b2d846\", at: \"00000000000000a1\", note: \"no.png here\")",
+            sprite("5f3c9a1e07b2d846")
+        ));
+        let fetch = format!(
+            "[(from: \"https://example.com\", into: \"models\", files: {{\"far.glb\": \"{}\"}}, \
+             ids: {{\"far.glb\": \"6a4d0b2f18c9e357\"}})]\n",
+            "0".repeat(64)
+        );
+        let fixture = Fixture::new(
+            "missing",
+            &[
+                ("project.ron", PROJECT),
+                ("fetch.ron", &fetch),
+                ("scenes/main.ron", &named),
+                (
+                    "scenes/far.ron",
+                    &entity("ModelRoot: (\"6a4d0b2f18c9e357\")"),
+                ),
+                (
+                    "scripts/lost.luau",
+                    "spawn(\"textures/gone.png\", \"textures/\" .. name)\n",
+                ),
+                ("textures/stone.png.meta", &stone),
+            ],
+        );
+        for name in ["stone", "loose"] {
+            let png = png([1, 1], [90, 80, 70, 255]);
+            fixture.write(&format!("textures/{name}.png"), &png);
+        }
+        let out = fixture.0.join("target/game.ggpk");
+        let held = cook(&fixture.0, &out).unwrap_or_else(|error| panic!("{error:#}"));
+        assert_eq!(held.unfetched, ["models/far.glb"]);
+        assert_eq!(held.unnamed, ["textures/loose.png"]);
+        let script = |path: &str| ("scripts/lost.luau".to_owned(), path.to_owned());
+        assert_eq!(held.unsure, [script("textures/gone.png")]);
+
+        fs::remove_file(&out).expect("the package");
+        fixture.write(
+            "scenes/cell/0_0.ron",
+            entity(&sprite("7b5e1c3a29d0f468")).as_bytes(),
+        );
+        let hero = "Hero: (packs: [Some((\"models/hero.glb\", 3))], by: {1: \"00000000000000a2\"})";
+        fixture.write("prefabs/hero.prefab", entity(hero).as_bytes());
+        let missing = cook(&fixture.0, &out).expect_err("names that lead nowhere");
+        assert_eq!(missing.code(), codes::COOK_MISSING);
+        let message = missing.to_string();
+        for part in [
+            "3 names",
+            "scenes/cell/0_0.ron:3:",
+            "can't load `Sprite.texture` of entity 00000000000000a1",
+            "`7b5e1c3a29d0f468`",
+            "1 texture has no ID file, textures/loose.png the first",
+            "prefabs/hero.prefab:3:",
+            "can't load `Hero.packs[0][0]` of",
+            "the package holds no models/hero.glb",
+            "`00000000000000a2`",
+        ] {
+            assert!(message.contains(part), "{part}: {message}");
+        }
+        assert!(!out.exists(), "nothing is written");
+
+        fs::remove_file(fixture.0.join("prefabs/hero.prefab")).expect("the prefab");
+        let missing = cook(&fixture.0, &out).expect_err("a name that leads nowhere");
+        assert_eq!(missing.code(), gg_engine::world_codes::ASSET_NO_TEXTURE);
     }
 
     /// `scan_words` extracts quoted paths around contractions, delimiter-separated paths inside

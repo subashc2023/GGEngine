@@ -24,6 +24,8 @@ mod uis;
 mod window;
 mod world;
 
+#[cfg(feature = "dev")]
+pub(crate) use adds::cells_beside;
 #[cfg(all(test, feature = "dev"))]
 pub(crate) use adds::model_types;
 pub use folders::UiFolder;

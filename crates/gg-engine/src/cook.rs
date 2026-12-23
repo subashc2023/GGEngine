@@ -5,14 +5,18 @@
 //! - the package's [`Writer`];
 //! - fonts read, and shaders, textures, models and mip levels made, and cooked models read, as a
 //!   run does;
+//! - [`Scenes`], to find what scenes name as a run does;
 //! - [`in_order`], to make them on the job system's threads.
 
 use std::path::{Path, PathBuf};
 
-use gg_core::Result;
+use gg_core::{Error, Result};
 pub use gg_renderer::{
     Map, Mipmaps, ModelMesh, Texels, add_levels, add_map_mipmaps, mip_sizes, widen_by_normals,
 };
+
+pub use crate::ecs::SceneName;
+pub use gg_world::registry::Asset;
 
 pub use crate::bake::{Bake, Baked, Frame, Ink, Motion, Palette, Studio, bake, bake_with, png};
 use crate::game_ui;
@@ -101,6 +105,41 @@ impl From<game_ui::Checked> for ReadUi {
             named: named.collect(),
         }
     }
+}
+
+/// Reads scenes and prefabs as a run does, with the engine's own types, to check what they name.
+pub struct Scenes(crate::Context);
+
+impl Default for Scenes {
+    fn default() -> Self {
+        Self(crate::Context::seeded(0))
+    }
+}
+
+impl Scenes {
+    /// The refusals of the names in scene `text`, or in a `prefab`'s, that `refuses` refuses, each
+    /// saying its line, entity, component and field as a run's load does.
+    ///
+    /// A cook has none of the game's own types. Each string in a component of one comes as a
+    /// [`SceneName::Text`], which may name anything.
+    ///
+    /// Fails like a load for text that doesn't read, except for the game's own components.
+    pub fn refused(
+        &self,
+        text: &str,
+        prefab: bool,
+        refuses: &mut dyn FnMut(SceneName<'_>) -> Option<Error>,
+    ) -> Result<Vec<Error>> {
+        self.0.world().refused_names(text, prefab, refuses)
+    }
+}
+
+/// Whether model name `name` is a built-in shape's, such as `gg:cube`, which needs no file.
+///
+/// `None` for a name that isn't `gg:`'s. Fails with `asset.unknown_shape` for one that no shape
+/// has.
+pub fn shape(name: &str) -> Option<Result<()>> {
+    crate::Shape::named(name).map(|shape| shape.map(drop))
 }
 
 /// Whether `name` is an asset's ID, 16 lowercase hex digits. It tells an ID from a path like a run.

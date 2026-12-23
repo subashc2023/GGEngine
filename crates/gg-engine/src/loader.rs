@@ -137,6 +137,19 @@ impl Loader {
         }
     }
 
+    /// Like [`load_paired`](Self::load_paired), without a normal map.
+    #[cfg(test)]
+    pub(crate) fn load(
+        &mut self,
+        textures: &mut Textures,
+        name: &str,
+        path: &Path,
+        image: Image,
+        texels: impl Into<Texels>,
+    ) -> Result<Texture> {
+        self.load_paired(textures, name, path, image, texels.into(), None)
+    }
+
     /// Hands out a texture of `textures` for `image` and decodes its pixels.
     ///
     /// `image` is `name`'s from `path`, read as far as its header by [`image::load_image`]. Its
@@ -150,23 +163,11 @@ impl Loader {
     /// Pixels that don't decode warn `asset.bad_texture`, when taken or at once. The texture
     /// keeps its stand-in and the handle stays its own.
     ///
-    /// Fails like [`Textures::reserve`] does.
-    pub(crate) fn load(
-        &mut self,
-        textures: &mut Textures,
-        name: &str,
-        path: &Path,
-        image: Image,
-        texels: impl Into<Texels>,
-    ) -> Result<Texture> {
-        self.load_paired(textures, name, path, image, texels.into(), None)
-    }
-
-    /// Like [`load`](Self::load), with `normals` for a metallic-roughness map.
-    ///
     /// `normals` is the material's normal map, read as far as its header, and its normal scale.
     /// On a thread, the levels' roughness widens by the normals' spread ([`widen_by_normals`]).
     /// Inline, frames make the levels plainly.
+    ///
+    /// Fails like [`Textures::reserve`] does.
     pub(crate) fn load_paired(
         &mut self,
         textures: &mut Textures,
@@ -373,21 +374,7 @@ fn decode(job: Job) -> Done {
             && image.format == Format::Rgba8
         {
             let leveling = Instant::now();
-            add_levels(&mut pixels, image.size, texels);
-            // A normal map that doesn't decode warns from its own texture's job. Where the sizes
-            // don't pair, the levels stay plain.
-            if let Some((normals, scale)) = normals
-                && let Ok(normals) = normals.decoded()
-                && normals.format == Format::Rgba8
-            {
-                widen_by_normals(
-                    &mut pixels,
-                    image.size,
-                    &normals.pixels,
-                    normals.size,
-                    scale,
-                );
-            }
+            add_paired_levels(&mut pixels, image.size, texels, normals);
             leveled = Some(leveling.elapsed());
         }
         let sun_texels = match image.format {
@@ -422,6 +409,26 @@ fn decode(job: Job) -> Done {
         sun,
         #[cfg(feature = "dev")]
         sha256,
+    }
+}
+
+/// Adds the mip levels `texels` say to RGBA8 `pixels` of `size`, for a load and a reload alike.
+///
+/// A metallic-roughness map's levels widen by the spread of its material's `normals`, read as far
+/// as their header, at their scale. A normal map that doesn't decode warns from its own texture's
+/// load. Where the sizes don't pair, the levels stay plain.
+pub(crate) fn add_paired_levels(
+    pixels: &mut Vec<u8>,
+    size: [u32; 2],
+    texels: Texels,
+    normals: Option<(Image, f32)>,
+) {
+    add_levels(pixels, size, texels);
+    if let Some((normals, scale)) = normals
+        && let Ok(normals) = normals.decoded()
+        && normals.format == Format::Rgba8
+    {
+        widen_by_normals(pixels, size, &normals.pixels, normals.size, scale);
     }
 }
 

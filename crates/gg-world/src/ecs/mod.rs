@@ -106,7 +106,9 @@ pub use resources::{Measure, Resource, Saved};
 pub use scene::cells_folders;
 #[cfg(feature = "dev")]
 pub(crate) use scene::save_cell_roots;
-pub use scene::{MAX_DEPTH, MOST_SCENE, Parsed, float, quote, read_scene, scene_text, write_scene};
+pub use scene::{
+    MAX_DEPTH, MOST_SCENE, Parsed, SceneName, float, quote, read_scene, scene_text, write_scene,
+};
 use table::{AnyColumn, Components, Row};
 pub use table::{ComponentId, RUN, Table, marked_since};
 

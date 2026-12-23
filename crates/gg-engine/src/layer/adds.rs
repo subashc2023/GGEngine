@@ -13,7 +13,6 @@ use gg_core::{Error, Result};
 use gg_renderer::Meshes;
 use gg_renderer::{
     Blend, Map, Mesh, Mipmaps, ModelParams, ModelVertex, Shader, SpriteSheet, Texels, Texture,
-    Textures,
 };
 use gg_world::WorldInternal;
 use tracing::{debug, info, warn};
@@ -28,7 +27,6 @@ use crate::hot_reload::Asset as HotAsset;
 use crate::image::{self, Image};
 #[cfg(doc)]
 use crate::light::Light;
-use crate::loader::Loader;
 use crate::model;
 use crate::package;
 use crate::perf;
@@ -225,17 +223,32 @@ impl Context {
     /// - `renderer.too_many_textures` past the 61,440 textures a renderer holds, the engine's white
     ///   one among them.
     pub fn add_texture(&mut self, name: &str, path: impl AsRef<Path>) -> Result<Texture> {
+        let (texture, _) = self.add_image(name, path.as_ref(), |_, _| Ok(()))?;
+        Ok(texture)
+    }
+
+    /// Adds the texture in the file at `path` for [`add_texture`](Self::add_texture) and
+    /// [`add_sprite_sheet`](Self::add_sprite_sheet), and returns it with its size in pixels.
+    ///
+    /// `takes` checks the file's path and size before anything is added, and fails the add.
+    fn add_image(
+        &mut self,
+        name: &str,
+        path: &Path,
+        takes: impl FnOnce(&Path, [u32; 2]) -> Result<()>,
+    ) -> Result<(Texture, [u32; 2])> {
         // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
-        let path = self.resolve_path(path.as_ref());
+        let path = self.resolve_path(path);
         let path = path.as_path();
         let named = assets::name_of(self.project.root.as_deref(), path);
         let file = self.project.files.file_of(path);
-        let texture = match self.loaded_texture(&named, path, file.as_deref()) {
-            Some((texture, _)) => {
+        let added = match self.loaded_texture(&named, path, file.as_deref()) {
+            Some((texture, size)) => {
+                takes(path, size)?;
                 self.alias(texture, &named);
-                texture
+                (texture, size)
             }
             None => {
                 let started = Instant::now();
@@ -243,6 +256,7 @@ impl Context {
                 let read_at = SystemTime::now();
                 let image = image::load_image(name, path, &self.project.files)?;
                 let size = image.size;
+                takes(path, size)?;
                 let texels = self.texture_texels(path);
                 let normals = self.paired_normals(path, &image);
                 let (loader, textures) = (&mut self.gpu.loader, &mut self.gpu.textures);
@@ -258,12 +272,12 @@ impl Context {
                 self.added("texture", &named);
                 self.describe_sheet(texture, path);
                 self.pin_texture_if_not_cell(texture);
-                return Ok(texture);
+                return Ok((texture, size));
             }
         };
         self.added("texture", &named);
-        self.pin_texture_if_not_cell(texture);
-        Ok(texture)
+        self.pin_texture_if_not_cell(added.0);
+        Ok(added)
     }
 
     /// What texels a texture loaded from `path` holds.
@@ -325,14 +339,20 @@ impl Context {
     /// `asset.bad_sheet`.
     pub(super) fn describe_sheet(&mut self, texture: Texture, path: &Path) {
         let named = assets::name_of(self.project.root.as_deref(), &sheet::beside(path));
-        let cells = match self.sheet_cells(&named, path) {
-            Ok(Some(cells)) => cells,
-            Ok(None) => return self.add_assets(|assets| assets.set_sheet(texture, None)),
-            Err(error) => {
-                let consequence = "its colors draw as a plain texture";
-                gg_core::log_warn!(error, sheet = &*named, "{error:#}; {consequence}");
-                return self.add_assets(|assets| assets.set_sheet(texture, None));
-            }
+        let cells = self.sheet_cells(&named, path).unwrap_or_else(|error| {
+            let consequence = "its colors draw as a plain texture";
+            gg_core::log_warn!(error, sheet = &*named, "{error:#}; {consequence}");
+            None
+        });
+        self.set_cells(texture, path, cells);
+    }
+
+    /// Has `texture`, loaded from `path`, draw as the baked sheet of `cells`, with the maps they
+    /// name, for [`describe_sheet`](Self::describe_sheet) and a reload.
+    pub(super) fn set_cells(&mut self, texture: Texture, path: &Path, cells: Option<SheetCells>) {
+        let named = assets::name_of(self.project.root.as_deref(), &sheet::beside(path));
+        let Some(cells) = cells else {
+            return self.add_assets(|assets| assets.set_sheet(texture, None));
         };
         let mut map = |wanted: bool, map: &str| {
             if !wanted {
@@ -380,24 +400,7 @@ impl Context {
             };
         }
         #[cfg(feature = "dev")]
-        {
-            if !file.is_file() {
-                return Ok(None);
-            }
-            let read = gg_api::Sheet::read(&file);
-            let sheet = read
-                .map_err(|failure| Error::new(gg_world::codes::ASSET_BAD_SHEET, failure.message))?;
-            let cells = SheetCells::from_checked_parts(
-                named,
-                [sheet.size, sheet.cell],
-                (sheet.gutter, sheet.columns),
-                (sheet.tile, sheet.span),
-                sheet.pivot,
-                &sheet.maps,
-            )?;
-            let cells = cells.with_names((sheet.directions, sheet.front), sheet.cells());
-            Ok(Some(cells.with_crisp(sheet.crisp)))
-        }
+        return cells_beside(named, path);
         #[cfg(not(feature = "dev"))]
         Ok(None)
     }
@@ -405,9 +408,8 @@ impl Context {
     /// Loads the PNG or JPEG file at `path` as a sprite sheet, for [`SpriteSheet::sprite`] to draw.
     ///
     /// A sheet is a texture, loaded like [`add_texture`](Self::add_texture)'s, cut into cells
-    /// `cell` pixels across and down, packed edge to edge from its top left. A file added before,
-    /// as a texture or sheet, isn't loaded again: its texture is cut into these cells. The
-    /// texture reloads like `add_texture`'s, but only at its size, because its sprites have its
+    /// `cell` pixels across and down, packed edge to edge from its top left. It's the same texture
+    /// whichever adds the file first, with the same levels and description. The texture reloads like `add_texture`'s, but only at its size, because its sprites have its
     /// cells. [`remove_texture`](Self::remove_texture) removes `sheet.texture`.
     ///
     /// Fails like `add_texture`, and with `asset.bad_sheet_cells` if a side of `cell` is 0
@@ -418,46 +420,17 @@ impl Context {
         path: impl AsRef<Path>,
         cell: [u32; 2],
     ) -> Result<SpriteSheet> {
-        let path = self.resolve_path(path.as_ref());
-        let path = path.as_path();
-        let named = assets::name_of(self.project.root.as_deref(), path);
-        let file = self.project.files.file_of(path);
-        let sheet = match self.loaded_texture(&named, path, file.as_deref()) {
-            Some((texture, size)) => {
-                fits(name, path, size, cell)?;
-                self.alias(texture, &named);
-                SpriteSheet {
-                    texture,
-                    size,
-                    cell,
-                }
-            }
-            None => {
-                let started = Instant::now();
-                #[cfg(feature = "dev")]
-                let read_at = SystemTime::now();
-                let image = image::load_image(name, path, &self.project.files)?;
-                let (loader, textures) = (&mut self.gpu.loader, &mut self.gpu.textures);
-                let sheet = add_sheet(loader, textures, name, path, image, cell)?;
-                let (texture, size) = (sheet.texture, sheet.size);
-                let id = self.texture_name(&named, path, file.as_deref(), None);
-                #[cfg(feature = "dev")]
-                self.watch_texture(texture, name, path, read_at, &id);
-                self.add_assets(|assets| assets.add_texture(texture, named.clone(), id));
-                if let Some(file) = file {
-                    self.project.loaded.textures.insert(file, (texture, size));
-                }
-                texture_loaded(&named, size, started);
-                sheet
-            }
-        };
+        let fits = |path: &Path, size| fits(name, path, size, cell);
+        let (texture, size) = self.add_image(name, path.as_ref(), fits)?;
         #[cfg(feature = "dev")]
-        if !self.project.loaded.sheets.contains(&sheet.texture) {
-            self.project.loaded.sheets.push(sheet.texture);
+        if !self.project.loaded.sheets.contains(&texture) {
+            self.project.loaded.sheets.push(texture);
         }
-        self.added("texture", &named);
-        self.pin_texture_if_not_cell(sheet.texture);
-        Ok(sheet)
+        Ok(SpriteSheet {
+            texture,
+            size,
+            cell,
+        })
     }
 
     /// What's still on its way to the GPU (see [`Loading`]).
@@ -1198,7 +1171,7 @@ impl Context {
 /// time since `started`.
 ///
 /// It logs at the debug level, because a game may add many textures. The pixels decode on the
-/// loader's threads from then on, and [`Loader`] logs the decode. Where the loader decodes inline,
+/// loader's threads from then on, and the loader logs the decode. Where the loader decodes inline,
 /// like a test's or replay's context's loader, the pixels decoded within that time.
 fn texture_loaded(named: &str, size: [u32; 2], started: Instant) {
     debug!(
@@ -1210,26 +1183,28 @@ fn texture_loaded(named: &str, size: [u32; 2], started: Instant) {
     );
 }
 
-/// Adds `image` to `textures` through `loader`, as a sheet of cells `cell` pixels across and down.
+/// The cells that the `.sheet` beside the colors at `path` describes, named `named` in errors:
+/// `None` without a description.
 ///
-/// `image` is sprite sheet `name`'s, from `path`, read as far as its header. It's added only if
-/// the cells fit, as [`fits`] checks. A sheet whose cells don't fit takes no texture.
-pub(super) fn add_sheet(
-    loader: &mut Loader,
-    textures: &mut Textures,
-    name: &str,
-    path: &Path,
-    image: Image,
-    cell: [u32; 2],
-) -> Result<SpriteSheet> {
-    let size = image.size;
-    fits(name, path, size, cell)?;
-    let texture = loader.load(textures, name, path, image, Mipmaps::None)?;
-    Ok(SpriteSheet {
-        texture,
-        size,
-        cell,
-    })
+/// Fails with `asset.bad_sheet` for a description that doesn't read.
+#[cfg(feature = "dev")]
+pub(crate) fn cells_beside(named: &str, path: &Path) -> Result<Option<SheetCells>> {
+    let file = sheet::beside(path);
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let sheet = gg_api::Sheet::read(&file)
+        .map_err(|failure| Error::new(gg_world::codes::ASSET_BAD_SHEET, failure.message))?;
+    let cells = SheetCells::from_checked_parts(
+        named,
+        [sheet.size, sheet.cell],
+        (sheet.gutter, sheet.columns),
+        (sheet.tile, sheet.span),
+        sheet.pivot,
+        &sheet.maps,
+    )?;
+    let cells = cells.with_names((sheet.directions, sheet.front), sheet.cells());
+    Ok(Some(cells.with_crisp(sheet.crisp)))
 }
 
 /// Checks that cells `cell` pixels across and down fit sprite sheet `name`'s image, from `path`, of

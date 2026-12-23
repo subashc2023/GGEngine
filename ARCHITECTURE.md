@@ -1021,6 +1021,13 @@ lines.
       Mods are the player's, so the package holds none of their text.
     - A shipped run that loads a left-out image fails as for any missing file. The cooker lists
       what it left out (`cook.model_images`).
+  - The cooker reads each scene, cell and prefab as a run does, and refuses a package that lacks an
+    asset they name, listing every one.
+    - The cooker has none of a game's own types. So in their components, any string with an asset's
+      extension or an ID's form counts as a name.
+    - What it can't refuse, it warns of: files of the fetch list not fetched (`cook.unfetched`),
+      assets that nothing reaches (`cook.unnamed`), and paths in scripts that lead nowhere
+      (`cook.unsure`).
   - A run finds its files by exact path, so a package runs the same wherever it's copied.
   - A package, a texture or a model can be a stranger's. The readers of packages, KTX2 and Radiance
     HDR are the engine's own, and check every length and place a file gives before they use it.
@@ -3798,6 +3805,8 @@ a mode games ship with.
   handle.
   - The asset draws as it was until the new bytes stream.
   - A change that fails warns.
+  - A baked sheet's description reloads with its colors or alone. One that disagrees with the colors
+    waits for them, so no frame cuts one bake's cells out of another's pixels.
 - A rendering error ends the renderer, because a failed frame can leave copies half done.
   - A reloaded shader whose pipeline can't be made only warns.
   - A frame skipped for want of GPU memory began nothing, so it's no error until [the limit on

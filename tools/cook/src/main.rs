@@ -84,7 +84,13 @@ fn main() -> ExitCode {
     // Files cook on the job system's threads.
     let threads = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
     let cooked = gg_engine::jobs::start(threads).and_then(|()| cook::cook(&project, &package));
-    let cook::Cook { cooked, left_out } = match cooked {
+    let cook::Cook {
+        cooked,
+        left_out,
+        unfetched,
+        unnamed,
+        unsure,
+    } = match cooked {
         Ok(cook) => cook,
         Err(error) => {
             let error =
@@ -122,6 +128,25 @@ fn main() -> ExitCode {
         let info = json!({"info": {"code": cook::codes::COOK_MODEL_IMAGES.as_str(), "message": message, "paths": left_out}});
         print(&info.to_string());
     }
+    let warn = |code: gg_diag::Code, paths: &[String], message: &str| {
+        if !paths.is_empty() {
+            let (count, first) = (paths.len(), &paths[..paths.len().min(5)]);
+            print(&json!({"warning": {"code": code.as_str(), "message": message, "count": count, "paths": first}}).to_string());
+        }
+    };
+    let message = "scenes name files of the fetch list that nobody fetched, so a run from this \
+                   package can't load them: `gg fetch` fetches them for the next cook";
+    warn(cook::codes::COOK_UNFETCHED, &unfetched, message);
+    let message = "these assets have no ID file, and no scene, script or code names their paths, \
+                   so nothing seems to reach them: `gg run` writes the ID files, to commit beside \
+                   the assets";
+    warn(cook::codes::COOK_UNNAMED, &unnamed, message);
+    let unsure: Vec<_> = (unsure.iter())
+        .map(|(file, name)| format!("{name}, in {file}"))
+        .collect();
+    let message = "scripts or scenes write these, which name nothing in the package if they name \
+                   assets: a run that asks for one fails to find it";
+    warn(cook::codes::COOK_UNSURE, &unsure, message);
     let bytes = std::fs::metadata(&package).map_or(0, |file| file.len());
     let ms = start.elapsed().as_millis() as u64;
     let line = json!({"package": package, "files": cooked.len(), "bytes": bytes, "ms": ms});

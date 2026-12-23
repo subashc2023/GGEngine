@@ -16,6 +16,10 @@
 //! lists no files it read, so an include it couldn't find would otherwise be missed. So does a
 //! change to a file slangc's errors name, such as a broken include in a subfolder.
 //!
+//! A texture rereads with what goes with it: a baked sheet's description, or the normal map that a
+//! surface map's levels widen by. A change to any of them rereads the texture. A description and
+//! colors that don't agree yet, as while a bake replaces its files, wait for each other.
+//!
 //! The thread follows a texture, model, font, prefab or UI whose file is renamed or moved,
 //! according to the asset database. The main thread tells the thread. A sound or music has no
 //! asset ID, so it's watched where it was loaded from. A removed texture or model is watched no
@@ -34,7 +38,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gg_api::asset::AssetId;
 use gg_core::{Error, Result};
-use gg_renderer::{Compiled, ShaderSource, Shaders, Texture, files_slangc_named};
+use gg_renderer::{
+    Compiled, Map, Mipmaps, ShaderSource, Shaders, Texels, Texture, files_slangc_named,
+};
 
 use crate::assets::Catalog;
 use crate::audio::{self, Encoded};
@@ -42,9 +48,11 @@ use crate::codes;
 use crate::font::{self, Face};
 use crate::game_ui;
 use crate::gltf::{self, Imported};
-use crate::image::{self, Image};
+use crate::image::{self, Format, Image};
+use crate::loader;
 use crate::package;
 use crate::prefab;
+use crate::sheet::{self, SheetCells};
 use crate::{Font, Music, Prefab, Sound};
 
 /// How long the thread waits between looks. A change reads on the look after the one that sees it.
@@ -192,6 +200,20 @@ impl Source {
         }
     }
 
+    /// The file that its read also reads if it's there, whose change or coming rereads it.
+    ///
+    /// A baked sheet's colors read the sheet's description. A surface map reads its normal map.
+    fn beside(&self) -> Option<PathBuf> {
+        let Self::Texture { path, .. } = self else {
+            return None;
+        };
+        match sheet::map_kind(path) {
+            None => Some(sheet::beside(path)),
+            Some(Map::MetallicRoughness) => sheet::normal_beside(path),
+            Some(_) => None,
+        }
+    }
+
     /// `None` for a shader, sound or music, which have no asset ID.
     fn asset(&self) -> Option<Asset> {
         match self {
@@ -224,16 +246,14 @@ impl Source {
                 path,
                 ..
             } => {
-                let image = image::load_image(name, path, &package::Files::default())?;
-                let sha256 = crate::loader::source_sha256(path, &image);
-                let image = image::decode_texture(name, path, image)?;
                 let reloaded = Reloaded::Texture {
                     texture: *texture,
                     path: path.clone(),
-                    image,
-                    sha256,
+                    read: ReadTexture::read(name, path)?,
                 };
-                Ok((reloaded, vec![path.clone()]))
+                let mut files = vec![path.clone()];
+                files.extend(self.beside());
+                Ok((reloaded, files))
             }
             Self::Model {
                 file, name, path, ..
@@ -342,8 +362,7 @@ pub(crate) enum Reloaded {
     Texture {
         texture: Texture,
         path: PathBuf,
-        image: Image,
-        sha256: Option<String>,
+        read: ReadTexture,
     },
     Model {
         file: PathBuf,
@@ -387,6 +406,94 @@ pub(crate) enum Reloaded {
 }
 
 /// What the main thread sends the thread.
+/// A texture's file read again and decoded, with what goes with it, off the main thread.
+pub(crate) struct ReadTexture {
+    /// Its pixels, with the levels that `texels` say.
+    pub(crate) image: Image,
+    pub(crate) texels: Texels,
+    /// What the description beside a baked sheet's colors says, which agrees with `image`.
+    pub(crate) cells: Option<SheetCells>,
+    pub(crate) sha256: Option<String>,
+}
+
+impl ReadTexture {
+    /// Reads texture `name`'s file at `path` like a first load does.
+    ///
+    /// Fails like a load does, and with `asset.bad_sheet` for a description that doesn't read or
+    /// doesn't agree with the files beside it.
+    fn read(name: &str, path: &Path) -> Result<Self> {
+        let image = image::load_image(name, path, &package::Files::default())?;
+        let sha256 = loader::source_sha256(path, &image);
+        Self::of(
+            name,
+            path,
+            image::decode_texture(name, path, image)?,
+            sha256,
+        )
+    }
+
+    /// Reads what goes with `image`, texture `name`'s, decoded from `path`, and makes its levels.
+    ///
+    /// Fails with `asset.bad_sheet` for a description that doesn't read, and for one that says
+    /// another size than `image`'s or names a map that isn't there, as while a bake replaces its
+    /// files. The texture then draws as it did until the files agree.
+    pub(crate) fn of(
+        name: &str,
+        path: &Path,
+        mut image: Image,
+        sha256: Option<String>,
+    ) -> Result<Self> {
+        let files = package::Files::default();
+        let map = sheet::map_kind(path);
+        let cells = match map {
+            None => crate::layer::cells_beside(name, path)?,
+            Some(_) => None,
+        };
+        if let Some(cells) = &cells {
+            let disagrees = |problem: String| {
+                let sheet = sheet::beside(path);
+                let message = format!("the sheet {} {problem}", sheet.display());
+                Error::new(gg_world::codes::ASSET_BAD_SHEET, message)
+            };
+            if cells.size != image.size {
+                let ([wide, tall], [width, height]) = (cells.size, image.size);
+                return Err(disagrees(format!(
+                    "describes colors {wide}x{tall} pixels, but {} is {width}x{height}",
+                    path.display()
+                )));
+            }
+            for (named, map) in [(cells.normal, "normal"), (cells.surface, "surface")] {
+                let file = sheet::map_of(path, map);
+                if named && !file.is_file() {
+                    let missing = file.display();
+                    return Err(disagrees(format!("names {missing}, which isn't there")));
+                }
+            }
+        }
+        let texels = image.texels(match map {
+            Some(map) => Texels::Map(map),
+            None if cells.is_some() => Texels::Color(Mipmaps::AlphaWeighted),
+            None => Texels::Color(Mipmaps::None),
+        });
+        let mut leveled = texels;
+        if image.format == Format::Rgba8 {
+            let normals = (map == Some(Map::MetallicRoughness))
+                .then(|| sheet::normal_beside(path))
+                .flatten()
+                .and_then(|file| image::load_image("normal map", &file, &files).ok())
+                .map(|normals| (normals, 1.0));
+            loader::add_paired_levels(&mut image.pixels, image.size, texels, normals);
+            leveled = texels.with_levels();
+        }
+        Ok(Self {
+            image,
+            texels: leveled,
+            cells,
+            sha256,
+        })
+    }
+}
+
 enum Message {
     Watch(Source),
     /// `asset`'s file is at a new path (renamed or moved) and holds what it did.
@@ -749,7 +856,10 @@ fn take(
     match message {
         Message::Watch(source) => {
             let _zone = gg_core::zone!("watch an asset");
-            let files = Files::new(source.files(), source.read_at(), stamp);
+            let mut files = Files::new(source.files(), source.read_at(), stamp);
+            if let Some(beside) = source.beside() {
+                files.also(beside, source.read_at(), stamp);
+            }
             watched.push(Some((source, files)));
             // A newly watched file needs two full looks before pre-watch edits are guaranteed
             // read and sent back.
@@ -1014,6 +1124,19 @@ impl Files {
             changing: None,
             unsettled: 0,
         }
+    }
+
+    /// Also watches `path`, which the read at `read_at` read if it was there.
+    ///
+    /// The asset rereads as the file comes, changes or goes. A file changed since the read, or
+    /// about then, rereads it like [`new`](Self::new)'s.
+    fn also(&mut self, path: PathBuf, read_at: SystemTime, stamp: impl Fn(&Path) -> Stamp) {
+        let stamped = stamp(&path);
+        let as_read = stamped.is_none_or(|(modified, _)| {
+            (read_at.duration_since(modified)).is_ok_and(|age| age > MARGIN)
+        });
+        self.files
+            .push((path, if as_read { stamped } else { None }));
     }
 
     /// Looks at the files, and at the directories while its last read failed, through `stamp`.
@@ -1557,12 +1680,12 @@ mod tests {
         let Reloaded::Texture {
             texture,
             path,
-            image: read,
-            ..
+            read,
         } = came_back("the image")
         else {
             panic!("the texture comes back");
         };
+        let read = read.image;
         assert_eq!(
             (texture, &path, read.size),
             (Texture::WHITE, &image, [2, 1])
@@ -1572,10 +1695,10 @@ mod tests {
         let warning = warned.recv_timeout(a_while);
         assert_eq!(warning.as_deref(), Ok("asset.bad_texture"));
         fs::write(&image, png(3, 5)).expect("the fix");
-        let Reloaded::Texture { image: read, .. } = came_back("the image fixed") else {
+        let Reloaded::Texture { read, .. } = came_back("the image fixed") else {
             panic!("the texture comes back");
         };
-        assert_eq!(read.size, [3, 1]);
+        assert_eq!(read.image.size, [3, 1]);
 
         // Renamed and followed: it holds what was read until edited in place.
         let renamed = dir.join("b.png");
@@ -1587,13 +1710,10 @@ mod tests {
         let more = reloaded.recv_timeout(LOOK * 5);
         assert!(more.is_err(), "nothing comes back as it was");
         fs::write(&renamed, png(4, 3)).expect("an edit");
-        let Reloaded::Texture {
-            path, image: read, ..
-        } = came_back("the image renamed")
-        else {
+        let Reloaded::Texture { path, read, .. } = came_back("the image renamed") else {
             panic!("the texture comes back");
         };
-        assert_eq!((path, read.size), (renamed, [4, 1]));
+        assert_eq!((path, read.image.size), (renamed, [4, 1]));
 
         // The model written again: read whole.
         let model = dir.join("m.glb");
@@ -1607,6 +1727,89 @@ mod tests {
             panic!("the model comes back");
         };
         assert_eq!((file, read), (model, imported));
+        drop(messages);
+        thread.join().expect("the thread ends as its side drops");
+    }
+
+    /// A sheet's description changed alone comes back with its colors. One that disagrees with them
+    /// waits, whichever changed first, and so does one naming a map that isn't there.
+    #[test]
+    fn a_sheets_description_comes_back_once_it_agrees_with_its_colors() {
+        let scratch = Scratch::new("watch-sheet");
+        let dir = &scratch.0;
+        fs::create_dir_all(dir).expect("a directory");
+        let (colors, described) = (dir.join("a.png"), dir.join("a.sheet"));
+        let sheet = |width: u32, rate: f32, maps: &[&str]| {
+            let clip = gg_api::SheetClip {
+                model: "a".to_owned(),
+                name: "walk".to_owned(),
+                first: 0,
+                frames: 1,
+                rate,
+                loops: true,
+                speed: 0.0,
+            };
+            let sheet = gg_api::Sheet {
+                look: None,
+                models: vec!["a".to_owned()],
+                maps: maps.iter().map(|&map| map.to_owned()).collect(),
+                size: [width, 1],
+                cell: [1, 1],
+                gutter: 0,
+                columns: width,
+                directions: 1,
+                front: gg_api::Sheet::AS_MADE,
+                tile: Some(1.0),
+                pixels_per_metre: 1.0,
+                y_scale: 1.0,
+                span: 1.0,
+                pivot: [0.0, 0.0],
+                camera: [0.0, 0.0, 0.0, 1.0],
+                glow: 0.0,
+                relief: None,
+                repeats: None,
+                crisp: false,
+                clips: vec![clip],
+            };
+            sheet.text()
+        };
+        written_long_ago(&colors, png(1, 9));
+        written_long_ago(&described, sheet(1, 8.0, &["color"]));
+        let texture = Source::Texture {
+            texture: Texture::WHITE,
+            name: "a".to_owned(),
+            path: colors.clone(),
+            read_at: SystemTime::now(),
+        };
+        let (messages, reloaded, warned, thread) = started([texture]);
+        let a_while = Duration::from_secs(30);
+        let more = reloaded.recv_timeout(LOOK * 5);
+        assert!(more.is_err(), "nothing comes back as it was loaded");
+        let came_back = |what: &str| {
+            let Reloaded::Texture { read, .. } = reloaded.recv_timeout(a_while).expect(what) else {
+                panic!("{what}: the texture comes back");
+            };
+            let cells = read.cells.expect("described");
+            (read.image.size[0], cells.names[0].rate)
+        };
+        let waits = |what: &str| {
+            let warning = warned.recv_timeout(a_while);
+            assert_eq!(warning.as_deref(), Ok("asset.bad_sheet"), "{what}");
+            assert!(reloaded.try_recv().is_err(), "{what}");
+        };
+
+        fs::write(&described, sheet(1, 12.0, &["color"])).expect("an edit");
+        assert_eq!(came_back("the rate"), (1, 12.0));
+        fs::write(&described, sheet(2, 12.0, &["color"])).expect("an edit");
+        waits("a description of other colors");
+        fs::write(&colors, png(2, 9)).expect("an edit");
+        assert_eq!(came_back("the colors it describes"), (2, 12.0));
+        fs::write(&colors, png(3, 9)).expect("an edit");
+        waits("colors of another description");
+        fs::write(&described, sheet(3, 4.0, &["color", "normal"])).expect("an edit");
+        waits("a map not there yet");
+        fs::write(dir.join("a.normal.png"), png(3, 9)).expect("its map");
+        assert_eq!(came_back("the sheet whole"), (3, 4.0));
         drop(messages);
         thread.join().expect("the thread ends as its side drops");
     }
@@ -1653,10 +1856,10 @@ mod tests {
             look(&to_watch, &mut watched, &back, &mut before),
             "the look goes on"
         );
-        let Ok(Reloaded::Texture { texture, image, .. }) = reloaded.try_recv() else {
+        let Ok(Reloaded::Texture { texture, read, .. }) = reloaded.try_recv() else {
             panic!("the changed texture read again");
         };
-        assert_eq!((texture, image.size), (handles[1], [2, 1]));
+        assert_eq!((texture, read.image.size), (handles[1], [2, 1]));
         assert!(reloaded.try_recv().is_err(), "nothing else read");
         let still: Vec<Texture> = (watched.iter().flatten())
             .filter_map(|(source, _)| match source.asset() {

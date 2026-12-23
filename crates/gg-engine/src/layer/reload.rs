@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use gg_api::asset::AssetId;
 use gg_core::math::Vec2;
-use gg_renderer::{Texels, Texture, add_levels, widen_by_normals};
+use gg_renderer::{Texels, Texture};
 use tracing::{info, warn};
 
 use super::Context;
@@ -16,8 +16,8 @@ use crate::assets;
 use crate::audio::{Music, Sound};
 use crate::codes;
 use crate::font::{self, Font};
-use crate::hot_reload::{Asset as HotAsset, HotReload, Reloaded, Source};
-use crate::image::{Format, Image};
+use crate::hot_reload::{Asset as HotAsset, HotReload, ReadTexture, Reloaded, Source};
+use crate::image::Image;
 use crate::model;
 use crate::{Prefab, gltf};
 
@@ -70,9 +70,8 @@ impl Context {
                 Reloaded::Texture {
                     texture,
                     path,
-                    image,
-                    sha256,
-                } => self.reload_texture(texture, &path, image, sha256),
+                    read,
+                } => self.reload_texture(texture, &path, read),
                 Reloaded::Model {
                     file,
                     path,
@@ -150,12 +149,12 @@ impl Context {
         );
     }
 
-    /// Puts `image`, read again from `path`, in place of `texture`'s pixels, at any size.
+    /// Puts `read`, read again from `path`, in place of `texture`'s pixels, at any size, and of its
+    /// baked sheet's description.
     ///
     /// It logs `Texture reloaded` (`texture.reloaded`). A later add of its file, by any path, gives
-    /// the texture, as for a stand-in whose file came. A baked sheet's description beside it is
-    /// read again too, which a bake writes with it; a description changed alone waits for its
-    /// colors.
+    /// the texture, as for a stand-in whose file came. A description changed alone, as when a
+    /// clip's rate changes, keeps the pixels that are drawn.
     ///
     /// - A sprite sheet's texture keeps drawing as it did rather than take another size, because
     ///   another size would move its sprites' cells: `asset.sheet_resized`.
@@ -165,25 +164,17 @@ impl Context {
     ///
     /// The image replaces any its loader was still decoding.
     #[cfg(feature = "dev")]
-    pub(super) fn reload_texture(
-        &mut self,
-        texture: Texture,
-        path: &Path,
-        image: Image,
-        sha256: Option<String>,
-    ) {
+    pub(super) fn reload_texture(&mut self, texture: Texture, path: &Path, read: ReadTexture) {
         if self.project.assets.removed(texture) {
             return;
         }
         let named = assets::name_of(self.project.root.as_deref(), path);
-        let base_texels = self.texture_texels(path);
-        let normals = self.paired_normals(path, &image);
-        let mut texels = image.texels(base_texels);
-        let Image {
-            size,
-            mut pixels,
-            format,
-        } = image;
+        let ReadTexture {
+            image: Image { size, pixels, .. },
+            mut texels,
+            cells,
+            sha256,
+        } = read;
         let loaded = self.project.loaded.textures.values();
         let was = loaded.copied().find(|&(loaded, _)| loaded == texture);
         // Only a stand-in was loaded from no file.
@@ -198,20 +189,8 @@ impl Context {
         // If its file turns out to be a sprite map, keep the replacement's kind matching.
         let pathless_stand_in =
             was.is_none() && self.project.assets.path(texture).is_some_and(assets::is_id);
-        if pathless_stand_in && matches!(texels, Texels::Map(_) | Texels::MapLevels(_)) {
-            texels = Texels::Color(gg_renderer::Mipmaps::None);
-        }
-        if format == Format::Rgba8
-            && let Some((normals, scale)) = normals
-            && matches!(texels, Texels::Map(_))
-        {
-            add_levels(&mut pixels, size, texels);
-            if let Ok(normals) = normals.decoded()
-                && normals.format == Format::Rgba8
-            {
-                widen_by_normals(&mut pixels, size, &normals.pixels, normals.size, scale);
-            }
-            texels = texels.with_levels();
+        if pathless_stand_in && matches!(texels, Texels::MapLevels(_)) {
+            texels = Texels::ColorLevels;
         }
         if let Some((_, was)) = was
             && was != size
@@ -226,13 +205,18 @@ impl Context {
             );
             return;
         }
-        if let Err(error) = (self.gpu.textures).replace(&named, texture, size, pixels, texels) {
-            let consequence = "the texture keeps drawing as it did";
-            gg_core::log_warn!(error, texture = &*named, "{error:#}; {consequence}");
-            return;
+        // The same colors, drawn as a sheet's already: only the description changed.
+        let drawn = self.gpu.loader.loaded_sha256(texture);
+        let described = cells.is_some() && self.project.assets.sheet(texture).is_some();
+        if !(described && drawn.is_some() && drawn == sha256.as_deref()) {
+            if let Err(error) = (self.gpu.textures).replace(&named, texture, size, pixels, texels) {
+                let consequence = "the texture keeps drawing as it did";
+                gg_core::log_warn!(error, texture = &*named, "{error:#}; {consequence}");
+                return;
+            }
+            // The replacement fills the texture, so drop its pixels if they're still decoding.
+            self.gpu.loader.replaced(texture, sha256);
         }
-        // The replacement fills the texture, so drop its pixels if they're still decoding.
-        self.gpu.loader.replaced(texture, sha256);
         #[expect(
             clippy::iter_over_hash_type,
             reason = "each entry is set apart from the others"
@@ -248,8 +232,7 @@ impl Context {
                 .entry(file)
                 .or_insert((texture, size));
         }
-        // A bake writes a sheet's colors and its description together.
-        self.describe_sheet(texture, path);
+        self.set_cells(texture, path, cells);
         info!(
             code = gg_api::events::TEXTURE_RELOADED,
             texture = &*named,

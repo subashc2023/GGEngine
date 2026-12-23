@@ -9,6 +9,14 @@ gg_diag::codes! {
     COOK_NO_START = "cook.no_start";
     /// The UIs' theme that the manifest names isn't among what the package holds.
     COOK_NO_THEME = "cook.no_theme";
+    /// Several names in scenes, prefabs, UIs, themes or the manifest lead to nothing in the package.
+    COOK_MISSING = "cook.missing";
+    /// Scenes name files that the fetch list gives and nobody fetched.
+    COOK_UNFETCHED = "cook.unfetched";
+    /// Assets have no ID file, and nothing names their paths.
+    COOK_UNNAMED = "cook.unnamed";
+    /// Scripts or scenes write what may name assets that the package doesn't hold.
+    COOK_UNSURE = "cook.unsure";
     /// The package left out images that only models name.
     COOK_MODEL_IMAGES = "cook.model_images";
     /// A bake's sheets or their description can't be written.

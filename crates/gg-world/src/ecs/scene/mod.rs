@@ -124,6 +124,16 @@ pub fn scene_text(path: &Path, read: io::Result<Vec<u8>>) -> Result<String> {
     String::from_utf8(bytes).map_err(|e| error().with_source(e))
 }
 
+/// A name in a scene's text, for [`World::refused_names`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum SceneName<'a> {
+    /// What a field of an asset's type names.
+    Asset(Asset<&'a str>),
+    /// A string in a component of a type the world doesn't know, which may name anything.
+    Text(&'a str),
+}
+
 impl World {
     /// `roots` and their descendants as canonical scene text; one root makes a prefab.
     ///
@@ -402,6 +412,25 @@ impl World {
     pub fn scene_assets(&self, text: &str) -> Result<Vec<Asset<String>>> {
         let _zone = gg_core::zone!();
         read::assets(&self.emptied(), text)
+    }
+
+    /// The refusals of the names in scene `text`, or in a `prefab`'s, that `refuses` refuses, each
+    /// saying where the text gives it, as a load's refusal does.
+    ///
+    /// A cook checks a package's scenes by it. The cook has none of a game's own types, so a
+    /// component the world doesn't know is read past, and each string it holds is a
+    /// [`SceneName::Text`]. One that reads as the ID of an entity in the text isn't refused.
+    ///
+    /// Fails like `load_scene` for text that doesn't read, except for unknown components and what
+    /// only an instance's prefab tells.
+    #[doc(hidden)]
+    pub fn refused_names(
+        &self,
+        text: &str,
+        prefab: bool,
+        refuses: &mut dyn FnMut(SceneName<'_>) -> Option<Error>,
+    ) -> Result<Vec<Error>> {
+        read::refused_names(self, text, prefab, refuses)
     }
 
     /// Appends every [`Texture`](gg_renderer::Texture), [`Model`](crate::Model) and nested

@@ -21,7 +21,7 @@ use serde::de::{
 };
 
 use super::template::Expanding;
-use super::{MAX_DEPTH, NO_HINTS};
+use super::{MAX_DEPTH, NO_HINTS, SceneName};
 use crate::codes;
 use crate::ecs::by_name::about;
 use crate::ecs::hasher::Keyed;
@@ -443,7 +443,7 @@ pub(super) fn parse(
     let mut deserializer = deserializer(text)?;
     if let Err(error) = run(&mut load, &mut staging, &mut deserializer) {
         return Err(match load.refused.take() {
-            Some((item, refusal)) => locate(world, text, prefab, false, item, refusal),
+            Some((item, refusal)) => locate(world, text, prefab, None, item, refusal),
             None => syntax(&error),
         });
     }
@@ -464,7 +464,9 @@ pub(super) fn assets(world: &World, text: &str) -> Result<Vec<Asset<String>>> {
     let mut reading = deserializer(text)?;
     if let Err(error) = run(&mut load, &mut staging, &mut reading) {
         return Err(match load.refused.take() {
-            Some((item, refusal)) => locate(world, text, false, true, item, refusal),
+            Some((item, refusal)) => {
+                locate(world, text, false, Some(Unknown::Refuse), item, refusal)
+            }
             None => syntax(&error),
         });
     }
@@ -498,6 +500,36 @@ pub(super) fn assets(world: &World, text: &str) -> Result<Vec<Asset<String>>> {
         }
     }
     Ok(missing)
+}
+
+/// Each name in scene `text` that `refuses` refuses, located like a load's refusal
+/// ([`World::refused_names`]).
+pub(super) fn refused_names(
+    world: &World,
+    text: &str,
+    prefab: bool,
+    refuses: &mut dyn FnMut(SceneName<'_>) -> Option<Error>,
+) -> Result<Vec<Error>> {
+    let mut load = Load::new(world, prefab, None, false);
+    load.unknown = Unknown::PassOver;
+    load.collect = Collect::Refused(refuses, Vec::new());
+    let mut reading = deserializer(text)?;
+    let read = run(&mut load, &mut Staging::default(), &mut reading);
+    let over = Some(Unknown::PassOver);
+    if let Err(error) = read {
+        return Err(match load.refused.take() {
+            Some((item, refusal)) => locate(world, text, prefab, over, item, refusal),
+            None => syntax(&error),
+        });
+    }
+    let Collect::Refused(_, refused) = std::mem::replace(&mut load.collect, Collect::None) else {
+        unreachable!("nothing takes it before");
+    };
+    // An unknown component's ID may be an entity's, wherever the text gives that entity.
+    let refused = (refused.into_iter())
+        .filter(|(_, id, _)| id.is_none_or(|id| !load.by_id.contains_key(&id)));
+    let located = refused.map(|(item, _, error)| locate(world, text, prefab, over, item, error));
+    Ok(located.collect())
 }
 
 /// Resolves existing [`Texture`], [`Model`] and nested [`Prefab`] handles referenced transitively
@@ -557,7 +589,7 @@ fn resolve<'w>(
         ..
     } = load;
     let mut spawned: HashMap<u32, (usize, EntityId)> = HashMap::new();
-    let refuse = |item, error| Err(locate(world, text, prefab, false, item, error));
+    let refuse = |item, error| Err(locate(world, text, prefab, None, item, error));
     let linked = world.component::<PrefabRoot>();
     // Each instance's root, by its index, its prefab, and the item its `PrefabRoot` is.
     let mut roots = Vec::new();
@@ -1188,17 +1220,18 @@ fn placed(at: &ron::error::Position) -> About {
 
 /// `refusal` at item `item`, with its location.
 ///
-/// It parses again (past missing assets if `collect`) to the item. It carries the refusal out from
-/// there, gathering entity, component and path.
+/// It parses again to the item, and past missing assets if `past` says what to do with unknown
+/// components. It carries the refusal out from there, gathering entity, component and path.
 fn locate(
     world: &World,
     text: &str,
     prefab: bool,
-    collect: bool,
+    past: Option<Unknown>,
     item: u32,
     refusal: Error,
 ) -> Error {
-    let mut load = Load::new(world, prefab, Some((item, refusal)), collect);
+    let mut load = Load::new(world, prefab, Some((item, refusal)), past.is_some());
+    load.unknown = past.unwrap_or(Unknown::Refuse);
     let mut staging = Staging::default();
     let mut deserializer = deserializer(text).expect("the text parsed this far before");
     let stopped =
@@ -1212,14 +1245,28 @@ fn locate(
     crate::about_too(refusal.with_message(message), placed(&at))
 }
 
+/// What a scene parse does with a component whose type the world doesn't know.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unknown {
+    Refuse,
+    /// Reads past it, taking each string it holds as a name ([`SceneName::Text`]).
+    PassOver,
+}
+
 /// What a scene parse collects in place of building staged component columns.
-enum Collect {
+enum Collect<'w> {
     /// Normal parse into component columns.
     None,
     /// Collects asset names that no loaded asset has ([`assets`]).
     Missing(Vec<Asset<String>>),
     /// Collects handles of already-loaded assets referenced by a prefab's text ([`prefab_assets`]).
     Refs(AssetRefs),
+    /// Asks of each name whether to refuse it, and collects the refusals with their items and the
+    /// ID that an unknown component's string reads as ([`refused_names`]).
+    Refused(
+        &'w mut dyn FnMut(SceneName<'_>) -> Option<Error>,
+        Vec<(u32, Option<EntityId>, Error)>,
+    ),
 }
 
 /// Cached per-component reflection metadata for one scene parse, indexed by `ComponentId.0`.
@@ -1314,7 +1361,8 @@ struct Load<'w> {
     stop: Option<(u32, Error)>,
     carried: Option<Error>,
     /// Asset-collection mode, if not parsing into staged columns.
-    collect: Collect,
+    collect: Collect<'w>,
+    unknown: Unknown,
     /// The loaded prefabs named, each once. [`assets`] gathers their names too.
     prefabs: Vec<Prefab>,
 }
@@ -1347,6 +1395,7 @@ impl<'w> Load<'w> {
             } else {
                 Collect::None
             },
+            unknown: Unknown::Refuse,
             prefabs: Vec::new(),
         }
     }
@@ -1374,6 +1423,7 @@ impl<'w> Load<'w> {
             stop: None,
             carried: None,
             collect: Collect::Refs(AssetRefs::default()),
+            unknown: Unknown::Refuse,
             prefabs: Vec::new(),
         }
     }
@@ -1682,8 +1732,15 @@ impl<'de> Visitor<'de> for Components<'_, '_> {
                 load: &mut *self.load,
                 id,
             };
-            let Some((component, name, item)) = map.next_key_seed(key)? else {
-                break;
+            let (component, name, item) = match map.next_key_seed(key)? {
+                Some(ComponentNamed::Known(component, name, item)) => (component, name, item),
+                Some(ComponentNamed::Unknown(name)) => {
+                    let about = |error| about(error, "load", Named::Id(id), &name, "");
+                    map.next_value_seed(AnyValue(&mut *self.load))
+                        .inspect_err(|_| self.load.wrap(about))?;
+                    continue;
+                }
+                None => break,
             };
             let about = |error| about(error, "load", Named::Id(id), name, "");
             let duplicate = self.staging.entity_entries[start as usize..]
@@ -1719,14 +1776,134 @@ impl<'de> Visitor<'de> for Components<'_, '_> {
     }
 }
 
-/// A component type's name in entity `id`; returns its type id, name and item.
+/// A component as its name is read.
+enum ComponentNamed<'w> {
+    /// Its type id, name and item.
+    Known(ComponentId, &'w str, u32),
+    /// Its name, whose type the world doesn't know ([`Unknown::PassOver`]).
+    Unknown(String),
+}
+
+/// The value of a component of a type the world doesn't know, whose strings are names.
+struct AnyValue<'a, 'w>(&'a mut Load<'w>);
+
+impl<'de> DeserializeSeed<'de> for AnyValue<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+/// Defines [`AnyValue`]'s visits of values that hold no string.
+macro_rules! passed_over {
+    ($($visit:ident: $ty:ty),*) => {
+        $(fn $visit<E: de::Error>(self, _: $ty) -> Result<(), E> {
+            Ok(())
+        })*
+    };
+}
+
+impl<'de> Visitor<'de> for AnyValue<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a component's value")
+    }
+
+    passed_over! {
+        visit_bool: bool, visit_i64: i64, visit_i128: i128, visit_u64: u64, visit_u128: u128,
+        visit_f64: f64, visit_char: char, visit_bytes: &[u8]
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        self.deserialize(deserializer)
+    }
+
+    fn visit_newtype_struct<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        self.deserialize(deserializer)
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<(), E> {
+        let item = self.0.enter()?;
+        if let Collect::Refused(refuses, refused) = &mut self.0.collect
+            && let Some(error) = refuses(SceneName::Text(text))
+        {
+            refused.push((item, text.parse().ok(), error));
+        }
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        for i in 0.. {
+            let read = seq.next_element_seed(AnyValue(&mut *self.0));
+            let step = format!("[{i}]");
+            if read.inspect_err(within!(self.0, &step))?.is_none() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        // A field's name reads as an identifier, and a map's key as any value.
+        while let Some(key) = map.next_key_seed(AnyKey)? {
+            let read = map.next_value_seed(AnyValue(&mut *self.0));
+            read.inspect_err(within!(self.0, &key))?;
+        }
+        Ok(())
+    }
+}
+
+/// A field's name or a map's key inside an [`AnyValue`], as text.
+struct AnyKey;
+
+impl<'de> DeserializeSeed<'de> for AnyKey {
+    type Value = String;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<String, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+/// Defines [`AnyKey`]'s visits of keys as they're written.
+macro_rules! keys {
+    ($($visit:ident: $ty:ty),*) => {
+        $(fn $visit<E: de::Error>(self, key: $ty) -> Result<String, E> {
+            Ok(key.to_string())
+        })*
+    };
+}
+
+impl Visitor<'_> for AnyKey {
+    type Value = String;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a name, a string, a number or a character")
+    }
+
+    keys! {
+        visit_str: &str, visit_bool: bool, visit_i64: i64, visit_i128: i128, visit_u64: u64,
+        visit_u128: u128, visit_f64: f64, visit_char: char
+    }
+}
+
+/// A component type's name in entity `id`; returns what it names.
 struct ComponentKey<'a, 'w> {
     load: &'a mut Load<'w>,
     id: EntityId,
 }
 
 impl<'de, 'w> DeserializeSeed<'de> for ComponentKey<'_, 'w> {
-    type Value = (ComponentId, &'w str, u32);
+    type Value = ComponentNamed<'w>;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         let item = self.load.enter()?;
@@ -1736,11 +1913,14 @@ impl<'de, 'w> DeserializeSeed<'de> for ComponentKey<'_, 'w> {
             if let Some(&(cached_name, component)) =
                 load.name_cache.iter().find(|&&(n, _)| n == name)
             {
-                return Ok((component, cached_name));
+                return Ok(ComponentNamed::Known(component, cached_name, item));
             }
             let world = load.world;
             let types = load.types;
             let about = |error| about(error, "load", Named::Id(id), name, "");
+            if load.unknown == Unknown::PassOver && world.named(name).is_err() {
+                return Ok(ComponentNamed::Unknown(name.to_owned()));
+            }
             let component = world.named(name).map_err(|error| {
                 let message = format!(
                     "{error}; a game registers its types with `World::register` before it loads \
@@ -1779,10 +1959,9 @@ impl<'de, 'w> DeserializeSeed<'de> for ComponentKey<'_, 'w> {
                     load.name_cache.push((canonical, component));
                 }
             }
-            Ok((component, canonical))
+            Ok(ComponentNamed::Known(component, canonical, item))
         }))?;
-        let (component, canonical) = found.map_err(|error| load.refuse(item, error))?;
-        Ok((component, canonical, item))
+        found.map_err(|error| load.refuse(item, error))
     }
 }
 
@@ -2193,6 +2372,16 @@ impl Visitor<'_> for Leaf<'_, '_, '_, '_> {
                     }
                     return Ok(());
                 }
+                if let Collect::Refused(refuses, refused) = &mut self.load.collect {
+                    let named = SceneName::Asset(match self.ty {
+                        Type::Texture => Asset::Texture(text),
+                        Type::Model => Asset::Model(text),
+                        Type::Prefab => Asset::Prefab(text),
+                        _ => Asset::Font(text),
+                    });
+                    refused.extend(refuses(named).map(|error| (self.item, None, error)));
+                    return Ok(());
+                }
                 let collecting = matches!(self.load.collect, Collect::Missing(_));
                 let (found, asset, code) = match self.ty {
                     Type::Texture => {
@@ -2243,7 +2432,7 @@ impl Visitor<'_> for Leaf<'_, '_, '_, '_> {
                             Asset::Prefab(_) => Value::Prefab(Prefab::new(0)),
                         }
                     }
-                    (None, Collect::None | Collect::Refs(_)) => {
+                    (None, Collect::None | Collect::Refs(_) | Collect::Refused(..)) => {
                         let kind = asset.kind();
                         let mut message = assets.not_found(kind, text);
                         if !assets.has_failed(text) {
