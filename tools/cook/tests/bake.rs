@@ -5,7 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
-use gg_engine::cook::{Bake, Baked, Frame, Ink, Palette, Studio, bake, bake_with, png};
+use gg_engine::cook::{
+    Bake, Baked, Frame, Ink, Palette, Studio, bake, bake_keeping, bake_with, png,
+};
 use gg_engine::math::Vec3;
 
 mod support;
@@ -869,4 +871,173 @@ fn bakes_match_their_reference() {
         "{differ:?} pixels differ from the reference, more than 1 in 100: {}",
         out.display()
     );
+}
+
+/// Every map of `baked` round model `model`'s origin, `reach` pixels each way, `None` past its cell.
+fn round_origin(baked: &Baked, model: usize, reach: i32) -> Vec<Option<[u8; 4]>> {
+    let [left, top] = baked.at(model, 0).map(|at| at as i32);
+    let [wide, tall] = baked.cell.map(|side| side as i32);
+    let across = ((baked.pivot.x + 0.5) * wide as f32).round() as i32;
+    let down = ((0.5 - baked.pivot.y) * tall as f32).round() as i32;
+    let [normals, surfaces] = maps(baked);
+    let extra = [&baked.shadows, &baked.glows].map(|map| map.as_ref().expect("lit and glowing"));
+    let mut round = Vec::new();
+    for map in [&baked.colors, normals, surfaces].into_iter().chain(extra) {
+        for y in down - reach..down + reach {
+            for x in across - reach..across + reach {
+                let inside = (0..wide).contains(&x) && (0..tall).contains(&y);
+                let at = [left + x, top + y].map(|at| at as u32);
+                round.push(inside.then(|| pixel(baked, map, at[0], at[1])));
+            }
+        }
+    }
+    round
+}
+
+/// A model's cell holds the same bytes alone and beside larger models, its light, ink, shadow and glow
+/// among them.
+#[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
+fn a_models_cells_are_its_own_beside_others() {
+    let lamp = Part {
+        min: [-0.2, 0.4, -0.3],
+        max: [0.1, 0.7, 0.1],
+        emissive: [2.0, 1.0, 0.0],
+        ..block(1.0)
+    };
+    let small = model("own_small", &[block(0.4), lamp]);
+    // Wider, taller, tinted, and glowing less.
+    let far = Part {
+        min: [-1.6, 0.0, -0.3],
+        max: [0.7, 1.9, 0.9],
+        name: "far_tint",
+        emissive: [0.5, 0.0, 0.0],
+        ..block(1.0)
+    };
+    let large = model("own_large", &[far]);
+    let pivot = Bake {
+        pixels_per_metre: Some(13.0),
+        studio: Some(Studio {
+            amount: 1.0,
+            toward: Vec3::new(0.3, 1.0, 0.2).normalize(),
+            key: Vec3::splat(0.8),
+            above: Vec3::splat(0.2),
+            below: Vec3::splat(0.2),
+            rim: Vec3::ZERO,
+        }),
+        ink: Some(Ink {
+            color: [40, 20, 60],
+            width: 1.0,
+            creases: 0.5,
+        }),
+        ..oblique()
+    };
+    let tile = Bake {
+        frame: Frame::Tile(1.0),
+        studio: None,
+        ..pivot.clone()
+    };
+    for options in [pivot, tile] {
+        let alone = bake(&[&small], &options).expect("bakes alone");
+        let beside = bake(&[&large, &small], &options).expect("bakes beside");
+        assert!(beside.cell[1] > alone.cell[1], "a larger cell");
+        assert_eq!(beside.glow, alone.glow);
+        let (alone, beside) = (round_origin(&alone, 0, 40), round_origin(&beside, 1, 40));
+        assert!(alone.iter().flatten().any(|pixel| pixel[3] > 0));
+        let differ = |(alone, beside): (&Option<_>, _)| alone.is_some() && alone != beside;
+        let differ = alone.iter().zip(&beside).position(differ);
+        assert_eq!(differ, None, "{:?}", options.frame);
+    }
+}
+
+/// A bake that keeps its files' cells draws only the files that changed, gives the same sheets, and tells
+/// again what's to look at in the others.
+#[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
+fn a_bake_draws_only_the_files_that_changed() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("kept");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).expect("written");
+        path
+    };
+    write("size.luau", "return 0.6");
+    let post = write(
+        "post.model",
+        "local size = require('./size')
+        local post = gg.box({0, 0, size / 2}, {0.2, 0.2, size}, 0):paint('leaf')
+        return { parts = { post, gg.sphere({0, 0, 0.2}, 0.05) } }",
+    );
+    let ball = write(
+        "ball.model",
+        "return gg.sphere({0, 0, 0.3}, 0.3):paint('#c02020')",
+    );
+    let palette = Palette::from([("leaf".to_owned(), Vec3::new(0.0, 1.0, 0.0))]);
+    let options = Bake {
+        pixels_per_metre: Some(24.0),
+        ..oblique()
+    };
+    let cache = dir.join("cache");
+    // The sheets and what's told of them, but for the time each took.
+    let told = |mut baked: Baked| {
+        baked.modeled.iter_mut().for_each(|(_, made)| made.ms = 0.0);
+        (std::mem::take(&mut baked.drawn), baked)
+    };
+    let bake = |options: &Bake, palette: &Palette| {
+        let kept = bake_keeping(&[&post, &ball], options, palette, Some(&cache));
+        let (drawn, kept) = told(kept.expect("bakes"));
+        let anew = bake_with(&[&post, &ball], options, palette).expect("bakes anew");
+        assert!(kept == told(anew).1, "as without a cache");
+        (drawn, kept)
+    };
+    let (drawn, first) = bake(&options, &palette);
+    assert_eq!(drawn, 2);
+    assert_eq!(first.modeled[0].1.findings[0].kind, "hidden");
+    let (drawn, again) = bake(&options, &palette);
+    assert_eq!(drawn, 0);
+    assert!(again == first);
+
+    write("size.luau", "return 0.8");
+    let (drawn, taller) = bake(&options, &palette);
+    assert_eq!(drawn, 1, "the module's reader alone");
+    assert_ne!(taller.cell, first.cell);
+    write("size.luau", "return 0.6");
+    // Where cells go in the sheets is nothing to them.
+    let apart = Bake {
+        gutter: 2,
+        columns: 1,
+        ..options.clone()
+    };
+    assert_eq!(bake(&apart, &palette).0, 0);
+    let turned = Bake {
+        front: 1.0,
+        ..options.clone()
+    };
+    assert_eq!(bake(&turned, &palette).0, 2);
+    let blue = Palette::from([("leaf".to_owned(), Vec3::new(0.0, 0.0, 1.0))]);
+    assert_eq!(bake(&options, &blue).0, 2);
+
+    for entry in std::fs::read_dir(&cache).expect("lists") {
+        let path = entry.expect("an entry").path();
+        let mut bytes = std::fs::read(&path).expect("reads");
+        bytes.truncate(bytes.len() - 1);
+        std::fs::write(&path, bytes).expect("written");
+    }
+    let (drawn, again) = bake(&options, &palette);
+    assert_eq!(drawn, 2, "damaged entries");
+    assert!(again == first);
+
+    // Fit into a cell, a taller post makes the ball smaller, so its cells aren't what they were.
+    let fit = Bake {
+        pixels_per_metre: None,
+        cell: 40,
+        ..options
+    };
+    assert_eq!(bake(&fit, &palette).0, 2);
+    write("size.luau", "return 0.9");
+    assert_eq!(bake(&fit, &palette).0, 2);
 }

@@ -20,6 +20,7 @@ gg-model.workspace = true
 gg-msdf.workspace = true
 gg-relay.workspace = true
 gg-renderer.workspace = true
+gg-sha256.workspace = true
 gg-sim.workspace = true
 gg-type.workspace = true
 gg-ui.workspace = true

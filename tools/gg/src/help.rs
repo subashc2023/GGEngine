@@ -1455,6 +1455,7 @@ ignores keys.
               --front turns models: 0 faces right, -90 the viewer. --gutter repeats each cell's edge PX pixels round it;
               --columns wraps models into rows. --fine N draws N times the look's pixels a metre,
               without ink, and PATH.flat.png of unlit colors, for pixel art to take its poses from
+              Files that didn't change since a bake alike aren't drawn again: `drawn` counts the others
   lint        What in each glTF model the engine or the baker would read wrongly: errors and
               warnings, with the triangles it draws and its bounds
   status      Each recipe, `art/NAME.art` beside the project's manifest, and its state: fresh,

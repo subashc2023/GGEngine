@@ -1201,11 +1201,12 @@ fn own_checkout() -> PathBuf {
     engine.canonicalize().unwrap_or(engine)
 }
 
-/// How to run the cooker: cargo's arguments up to the cooker's own, and the folder to run cargo
-/// in.
+/// How to run the cooker: cargo's arguments up to the cooker's own, the folder to run cargo in, and
+/// where bakes keep each model's cells for the next.
 struct Cooker {
     args: Vec<OsString>,
     dir: PathBuf,
+    cache: PathBuf,
 }
 
 impl Cooker {
@@ -1224,6 +1225,7 @@ impl Cooker {
                 return Ok(Self {
                     args: ship::cooker(engine, &package.root, &package.target, true),
                     dir: dir.to_path_buf(),
+                    cache: Self::cache(&package.target),
                 });
             }
         }
@@ -1236,10 +1238,17 @@ impl Cooker {
             );
             return Err(Failure::new(codes::ART_NO_COOKER, message));
         }
+        let target = engine.join("target");
         Ok(Self {
-            args: ship::cooker(&engine, &engine, &engine.join("target"), true),
+            args: ship::cooker(&engine, &engine, &target, true),
             dir: engine,
+            cache: Self::cache(&target),
         })
+    }
+
+    /// The bakes' folder in target directory `target`.
+    fn cache(target: &Path) -> PathBuf {
+        target.join("gg").join("bakes")
     }
 }
 
@@ -1506,7 +1515,9 @@ fn baked(
         .arg("--look")
         .arg(&baking.look)
         .arg("--assets")
-        .arg(absolute(assets)?);
+        .arg(absolute(assets)?)
+        .arg("--cache")
+        .arg(&cooker.cache);
     let numbers = [
         ("--tile", baking.tile.map(|side| side.to_string())),
         ("--strip", baking.strip.map(|width| width.to_string())),

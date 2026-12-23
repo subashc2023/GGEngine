@@ -985,10 +985,24 @@ impl Renderer {
     /// Waits for the GPU to finish that frame, holding back the next. `None` if that call read no
     /// view back: the view had no area or showed pixels, or there was nothing to render into.
     pub fn view_read(&self) -> Result<Option<ImageRead<'_>>> {
-        if self.view_read.frame == 0 {
+        self.view_read_in(self.view_read.frame)
+    }
+
+    /// The frame that the last [`Renderer::render`] read the view back in, for
+    /// [`view_read_in`](Self::view_read_in), or 0 if it read none.
+    pub fn view_frame(&self) -> u64 {
+        self.view_read.frame
+    }
+
+    /// [`view_read`](Self::view_read) of `frame`, as [`view_frame`](Self::view_frame) gave it: the last,
+    /// or the one before, so that a caller drawing many views reads each as the GPU draws the next.
+    ///
+    /// `None` once a frame after those has read its view.
+    pub fn view_read_in(&self, frame: u64) -> Result<Option<ImageRead<'_>>> {
+        if frame == 0 {
             return Ok(None);
         }
-        self.frames.image_read(self.view_read.frame)
+        self.frames.image_read(frame)
     }
 
     /// Has later frames read the view's light back, as [`Renderer::light_read`] gives it: the

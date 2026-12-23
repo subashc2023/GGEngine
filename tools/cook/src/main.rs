@@ -62,6 +62,8 @@ clip, which SHEETS.sheet names. It prints a line of JSON of the files and the de
                             none
   --gutter PIXELS           Pixels round each cell repeating its edge, 0 by default
   --columns N               Models across the sheets before the next row, all by default
+  --cache DIR               Keeps each file's cells in DIR, and draws only files that changed
+                            since; the line printed says how many were `drawn`
 
 Exits 0 once the package or sheets are written, 1 on an error, and 2 on bad arguments.";
 
@@ -205,6 +207,8 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
     // A look first, so the other options change what it sets.
     let assets = (flags.iter().find(|(flag, _)| *flag == "--assets"))
         .map_or_else(|| PathBuf::from("."), |(_, dir)| PathBuf::from(dir));
+    let cache = flags.iter().find(|(flag, _)| *flag == "--cache");
+    let cache = cache.map(|(_, dir)| PathBuf::from(dir));
     let mut options = Bake::default();
     let mut palette = Palette::new();
     let look = flags
@@ -233,7 +237,7 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
         };
         let degrees = || number().map(gg_engine::math::to_radians);
         let parsed = match flag {
-            "--look" | "--assets" => Some(()),
+            "--look" | "--assets" | "--cache" => Some(()),
             "--directions" => value.parse().ok().map(|n| options.directions = n),
             "--cell" => value.parse().ok().map(|n| options.cell = n),
             "--pitch" => degrees().map(|angle| options.pitch = angle),
@@ -313,7 +317,8 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
             };
         }
     }
-    let baked = match gg_engine::cook::bake_with(&models, &options, &palette) {
+    let baked = gg_engine::cook::bake_keeping(&models, &options, &palette, cache.as_deref());
+    let baked = match baked {
         Ok(baked) => baked,
         Err(error) => return failed(error.code().as_str(), format!("{error:#}")),
     };
@@ -332,12 +337,25 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
     ]);
     let mut written = Vec::new();
     let mut drawn = Vec::new();
-    for (map, pixels) in maps {
-        let Some(pixels) = pixels else {
-            continue;
-        };
+    // Each compresses on a thread, as a large sheet's take a second each.
+    let size = baked.size;
+    let encoded = std::thread::scope(|scope| {
+        let encoding = maps.map(|(map, pixels)| {
+            let pixels = pixels?;
+            Some((map, scope.spawn(move || gg_engine::cook::png(pixels, size))))
+        });
+        let encoded = encoding.into_iter().flatten().map(|(map, encoding)| {
+            let encoded = encoding.join();
+            (
+                map,
+                encoded.unwrap_or_else(|panicked| std::panic::resume_unwind(panicked)),
+            )
+        });
+        encoded.collect::<Vec<_>>()
+    });
+    for (map, encoded) in encoded {
         let path = gg_api::Sheet::picture(&sheets, map);
-        if let Err(error) = std::fs::write(&path, gg_engine::cook::png(pixels, baked.size)) {
+        if let Err(error) = std::fs::write(&path, encoded) {
             return failed(
                 cook::codes::COOK_WRITE.as_str(),
                 format!("can't write {}: {error}", path.display()),
@@ -405,6 +423,7 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
         "baked": paths,
         "sheets": written,
         "sheet": sheet,
+        "drawn": baked.drawn,
     });
     if !modeled.is_empty() {
         line["modeled"] = json!(modeled);

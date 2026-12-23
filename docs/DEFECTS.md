@@ -31,6 +31,7 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | A frame drawing glass splits the view's pass that draws glass and copies the view's colors and depth (glass reflection and refraction rays march outside the glass mesh's own bounds; the 6 mip levels build only when any glass draw is rough). With glass that bends light, it draws the solids' back faces first. On a tile GPU, the split stores and loads the view's images once more (not measured) | Keep the split only where glass is visible on screen | A profile shows it |
 | Where what blends splits at glass, the nearest glass's depth draws in a pass of its own, what blends after the scene's place draws twice, and each fragment loads that depth. Without fog or soft particles, what blends draws in a pass apart, which on a tile GPU stores and loads the view's images once more. Not measured | Draw twice only the runs whose bounds reach behind glass | A profile shows them |
 | A frame where glass casts draws each cascade's map of what glass lets through afresh: four passes, each clearing its map and drawing the glass that one culling view of all four cascades keeps. The maps aren't kept as the shadow maps are. They take 32 MiB at the default quality and 128 MiB at the highest, and each point the sun lights gathers four more texels of its cascade's map (not measured) | Keep them by tiles with the shadow maps; gather only where a map holds glass | A profile shows them |
+| A scene change keeps the assets that only the old scene named. Eight scenes with a 2,048² texture each took 276 MB, against 142 MB for two visited in turn | Unload them under the same handle, and load them again when something draws them. Until then, `remove_texture` and `remove_model` | A game's scenes together outgrow memory |
 
 ## Rendering
 
@@ -267,6 +268,7 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | The watchdog ends a game's own tick past 15 s, such as one that generates a world in Rust, once an installed mod, another run's world or a client is in play | Let a game mark long work of its own | A game does such work in a tick |
 | The watchdog doesn't watch the layers' `update` and `dev_ui`, the main thread's waits for the render thread, or the threads that read states. Nor can it end a run whose main thread hangs while it holds the log's, the allocator's or the environment's lock | Mark the engine calls there that a stranger can make costly; end the process after a while without logging | A run hangs there |
 | The box that asks about mods (`mods_in_play.rs`) can name ones that weren't at fault: those refused before they ran, those uninstalled since, and any in play as the player killed the game, or on Windows logged off with it open (untried). It asks again at each start until the player once starts with them and that run ends well | Record mods after the load's checks, drop those not installed, and end cleanly as the session ends (`WM_ENDSESSION`) | Players are asked about mods that did nothing |
+| A cook makes every file again and holds the whole package in memory. The showcase's 823 files make 109 MB, and took 36 s and 3.5 GB at the peak on a busy M5 Max | Write each entry as it's made, and keep made files by the hashes of what they came from | A game's cook takes minutes, or runs out of memory in CI |
 
 ## Animation
 
@@ -329,6 +331,7 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | Long red cloth in HD-2D can show a brown stripe, because each pixel takes the nearest single shade, whichever ramp holds it | Match whole ramps first. It changes about 23,000 pixels of the diorama's people | HD-2D characters wear capes |
 | `gg art draw` reports about 170 findings for the diorama's six people, most of them flicker in clips of 2 and 4 frames | Judge flicker by the clip's length | An artist stops reading the findings |
 | A slope's tile has no slope for its collider, so a game adds one | A collider by a tile's shape | Levels have many slopes |
+| What a bake keeps of each model (`target/gg/bakes`) doesn't say which GPU and driver drew it. A driver's fix reaches an unchanged model only once the folder is deleted | Put the device and the driver in the key, which starts Vulkan on every hit | A driver's update changes baked art |
 
 ## Edits
 
@@ -353,4 +356,8 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | A full, truncated or missing log can leave edits out of `gg wait`'s `edits_at_risk` after a crash | Keep edit numbers and the snapshot's last number apart from the game log | An editing session fills the log |
 | A process killed during publication of a recipe can leave mixed outputs and a hidden `.gg-art-*` folder with backups. Each file changes in one rename | Keep a journal of the renames and recover it on the next build | A machine or a supervisor stops during publication |
 | Cold builds compile duplicate dependency stacks: winit 0.30's objc2 0.5 families beside 0.6 on macOS; syn 2 beside syn 3. Each agent worktree pays them | Wait for winit 0.31 and upstream crates | Cold builds in agent worktrees cost too much |
-| A recipe stays fresh after a change to the engine's Rust that bakes it: the modeler, the mesher and the baker. So does one whose model finds a body of the engine's by a name it makes as it runs. Stamps hold files' hashes, and find the engine's modules by their names in the text | Stamp a version that baking changes raise, and have the cooker say which modules it ran | A change to the baker leaves old sheets in a game unnoticed |
+| A change to the baker that its reference picture (`tools/cook/tests/references/baker.png`) doesn't show leaves recipes fresh | Add the shape or the map to the picture | Such a change goes unnoticed |
+| A change to `gg`'s Rust that draws `.px` files or runs pixel passes leaves their recipes fresh | A reference picture for drawings, as the baker has | Drawings change without their text |
+| A built-in look that a drawing takes is stamped from the engine's checkout, though `gg` draws with its own copy | Stamp `gg`'s copy for drawings | An installed `gg` is older than the engine |
+| A failed cargo's message says "as cargo said above", which an MCP client never sees, because cargo's text goes to stderr | Put cargo's text in the message, as the cooker's failure does | An agent hits it over MCP |
+| `gg wait` can answer before the watcher sees a save, for about half a second. `gg wait --recipe NAME` waits for the recipe | Have the watcher tell when it last looked | Agents miss a build |

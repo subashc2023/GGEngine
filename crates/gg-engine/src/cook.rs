@@ -18,7 +18,9 @@ pub use gg_renderer::{
 pub use crate::ecs::SceneName;
 pub use gg_world::registry::Asset;
 
-pub use crate::bake::{Bake, Baked, Frame, Ink, Motion, Palette, Studio, bake, bake_with, png};
+pub use crate::bake::{
+    Bake, Baked, Frame, Ink, Motion, Palette, Studio, bake, bake_keeping, bake_with, png,
+};
 use crate::game_ui;
 pub use crate::gltf::{Imported, Primitive};
 pub use crate::image::{Compressed, Format, Image, decode_ktx2};

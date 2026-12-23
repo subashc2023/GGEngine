@@ -539,7 +539,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Bodies: marks in clips for a blow landing or a footfall, a walk's upper body posed for what's held, faces that blink and speak, a clip's `speed` read by a 3D game | A game times hits or steps by them, or its characters talk close up |
 | Sets of pieces as 3D tiles: `add_model` takes one, its pieces placed by a tile map | A 3D game's ground is built of tiles |
 | Several pieces for the same place in a set, chosen by chance, so that a large ground doesn't show its repeat every metre | A game's plains look tiled |
-| The modeler: textures and UV maps, a glTF model as a shape's base, Luau definitions for editors | A close-up needs detail finer than its vertices, or an artist brings a scan |
+| The modeler: a glTF model as a shape's base, Luau definitions for editors | An artist brings a scan, or writes models in an editor |
 | Pixel art: normal maps for `.px` art, so a scene's lights shade it; Aseprite files read and written; a PNG turned to text; a finding for a clip whose silhouettes hardly change | A game lights its pixel art, an artist works in Aseprite, or clips stay stiff |
 | Removing shaders and fonts, and any asset through the tool API | A game swaps them as it plays, or an agent frees one |
 | Model and prefab edits taken live in recorded and lockstep runs and across restarts; nodes matched by name; retargeted images | Such edits are made |
@@ -557,7 +557,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Deferred | Add when |
 |---|---|
 | Kinds past the styles': levels, cleaned scans, LODs and impostors, vertex animation, realistic people and foliage | A game needs one |
-| Textures on `.model` meshes, whose colors lie on vertices, so rock seen from up close is soft | A realistic game walks past rocks |
+| Textures baked from a `.model`'s shapes, with UV maps to lay them by. Its colors lie on vertices, so rock seen from up close is soft | A realistic game walks past rocks |
 | Hurt and attack boxes taken from a body's bones as its clips bake. The fighters' were measured from their pixels, so a new bake needs new ones | A second game fights by boxes |
 | A recipe's directions by clip: a sleeper faces one way and is baked in four | A sheet's size is felt |
 | Sprites sorted by where they stand. Scenes lean the camera a tenth of a degree, or set z by a script | A game seen from above has more than a few movers |

@@ -802,6 +802,14 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
     scale. Without pixels per metre, a pivot frame fits the cell. In a level view, a tile's square is a
     wall's and stands on the origin. A strip frame is a backdrop's layer: a cell as wide as it
     repeats, where what crosses one side comes in at the other.
+  - **A model's cells are its own.** Each is drawn in a window that holds that model's motion facing one
+    way, on the pixels it covers in the sheet's shared cell, then laid there. So its cells depend on
+    its files and the bake's settings, and not on the models beside it, except for the brightest
+    emission, and the scale where none is given.
+  - **An edit draws one file again.** A bake keeps each file's cells and findings in `target/gg/bakes`, by
+    the SHA-256 of all they're made from: every file it reads, the palette, the settings and the
+    cooker's executable ([kept.rs](crates/gg-engine/src/bake/kept.rs)). A set's pieces are one file's.
+    A bake then runs each file's Luau, to learn what it reads, and meshes and draws only what changed.
   - **A bake packs each pose whole**, with no levels of detail or meshlets, since it draws each once.
     `gg art` runs the cooker optimized.
   - **Clips.** A model with clips is a cell a frame, clip by clip, edge to edge for a `Flipbook`. Skins

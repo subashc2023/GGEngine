@@ -189,11 +189,49 @@ pub(crate) fn read_set(
     given: Given,
     fineness: Fineness,
 ) -> Result<Read> {
+    let start = Instant::now();
+    mesh(name, path, run(name, path, from, given)?, start, fineness)
+}
+
+/// A model file run, and not meshed yet.
+pub(crate) struct Opened {
+    ran: modeler::Ran,
+    start: Instant,
+}
+
+/// Runs the model file of model `name` at `path`, for [`Opened::mesh`] to mesh.
+///
+/// Fails as [`read_set`] does.
+pub(crate) fn open(name: &str, path: &Path, given: Given) -> Result<Opened> {
+    let start = Instant::now();
+    let ran = run(name, path, &Files::default(), given)?;
+    Ok(Opened { ran, start })
+}
+
+impl Opened {
+    /// The text of each file it ran, as [`Modeled::read`]: with the palette and the engine, all that
+    /// says what the file makes.
+    pub(crate) fn texts(&self) -> &[(PathBuf, String)] {
+        &self.ran.read
+    }
+
+    /// Meshes the model as [`read_set`] does.
+    pub(crate) fn mesh(self, name: &str, path: &Path, fineness: Fineness) -> Result<Read> {
+        mesh(name, path, self.ran, self.start, fineness)
+    }
+}
+
+/// Meshes what `ran` made, begun at `start`, for [`read_set`].
+fn mesh(
+    name: &str,
+    path: &Path,
+    ran: modeler::Ran,
+    start: Instant,
+    fineness: Fineness,
+) -> Result<Read> {
     let zone = gg_core::zone!();
     zone.text(path.display());
-    let start = Instant::now();
     let bad = |why: String| bad(name, path, &why);
-    let ran = run(name, path, from, given)?;
     let mut modeled = Modeled {
         low: Vec3::INFINITY,
         high: Vec3::NEG_INFINITY,

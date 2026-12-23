@@ -1264,6 +1264,7 @@ dependencies = [
  "gg-msdf",
  "gg-relay",
  "gg-renderer",
+ "gg-sha256",
  "gg-sim",
  "gg-type",
  "gg-ui",

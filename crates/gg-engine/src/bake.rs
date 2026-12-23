@@ -8,12 +8,17 @@
 //! lit sprite's maps must ([`Sprite::normal_map`]).
 
 mod ink;
+mod kept;
 mod pose;
+mod source;
 mod studio;
+mod window;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::thread::ScopedJoinHandle;
 
 use gg_core::math::libm;
 use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4, linear_to_srgb, srgb_to_linear};
@@ -25,20 +30,25 @@ use gg_renderer::{
     Projection, RenderData, Renderer, Sampled, Scene, Settings, Shaders, SkyImage, Texels, Texture,
     Textures, Tonemapper, Tracing, Uploads, ViewMode, Viewpoint, Viewport, Vulkan,
 };
+use serde::{Deserialize, Serialize};
 
 pub use ink::Ink;
 use ink::Lines;
+use kept::Kept;
+use source::{Meshed, Source};
 pub use studio::Studio;
+use window::{Framed, Grid, Window};
 
 #[cfg(feature = "dev")]
 use crate::Transform;
 use crate::codes;
 use crate::gltf;
+#[cfg(feature = "dev")]
 use crate::gltf::Imported;
+use crate::jobs;
 use crate::loader::Loader;
 use crate::model::{self, Stores};
-use crate::modeler::{self, Fineness, Modeled};
-use crate::package::Files;
+use crate::modeler::{self, Modeled};
 
 /// How [`bake`] draws models.
 #[derive(Clone, Debug, PartialEq)]
@@ -227,6 +237,9 @@ pub struct Baked {
     pub names: Vec<String>,
     /// What each `.model` file among them made.
     pub modeled: Vec<(PathBuf, Modeled)>,
+    /// How many of the files were drawn, the others' cells being kept from an earlier bake
+    /// ([`bake_keeping`]).
+    pub drawn: usize,
 }
 
 impl Baked {
@@ -272,8 +285,8 @@ fn is_level(bake: &Bake) -> bool {
     libm::sinf(bake.pitch) < LEVEL
 }
 
-/// Paths traced a rendered pixel for a studio's light, 16 times as many a sheet's pixel, and the
-/// most each bounces.
+/// Paths traced a rendered pixel for a studio's light at no stretch, 16 times as many a sheet's pixel,
+/// and the most each bounces. A stretched pixel is more rendered ones, which take fewer each.
 const PATHS: u32 = 48;
 const BOUNCES: u32 = 4;
 
@@ -316,7 +329,8 @@ const CHANNELS: [Channel; 5] = [
 ///   ground. Row `k` turns its front (+Z, as glTF faces) to `k` of `directions` turns
 ///   counterclockwise from the ground's +X, or from -Y for a tile's pieces ([`Bake::directions`]).
 /// - **Framed.** Every cell of every model is framed alike, as [`Bake::frame`] says, so the
-///   origin is at the same pixel of each.
+///   origin is at the same pixel of each. A model is drawn in windows no larger than it needs, so its
+///   cells are the same whatever's baked beside it.
 /// - **Drawn.** Each pixel averages 4 samples down and 4 × `y_scale` across, of the channels'
 ///   views, by what the models cover of it. Pixels they don't cover take their covered
 ///   neighbors' colors at no alpha, so a filtered edge doesn't darken.
@@ -351,71 +365,62 @@ pub fn bake(models: &[&Path], bake: &Bake) -> Result<Baked> {
 
 /// Like [`bake`], its `.model` files' colors named by `palette`.
 pub fn bake_with(models: &[&Path], bake: &Bake, palette: &Palette) -> Result<Baked> {
+    bake_keeping(models, bake, palette, None)
+}
+
+/// Like [`bake_with`], keeping each file's cells in folder `kept` to draw only files that changed since.
+///
+/// A file's cells are taken from there if it, every file it reads, the palette, the settings and the
+/// running executable are what they were, and if the models beside it leave the scale they're fit at and
+/// the brightest emission the same. The sheets come out the same either way, and what was found in each
+/// model is told again. Many bakes may share the folder, which is dropped to half a GiB, the longest
+/// unused first.
+pub fn bake_keeping(
+    models: &[&Path],
+    bake: &Bake,
+    palette: &Palette,
+    kept: Option<&Path>,
+) -> Result<Baked> {
     let _zone = gg_core::zone!();
     check(models.len(), bake)?;
     if let Some(baked) = from_above(models, bake, palette)? {
         return Ok(baked);
     }
-    let mut read = Vec::with_capacity(models.len());
-    let mut modeled = Vec::new();
-    let mut names = Vec::new();
-    for path in models {
-        let name = path.display().to_string();
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        if modeler::is_model(path) {
-            let given = modeler::Given {
-                palette: palette.clone(),
-            };
-            let fine = match bake.pixels_per_metre {
-                Some(scale) => Fineness::Step(1.0 / (scale * STEPS)),
-                None => Fineness::Across(bake.cell as f32 * STEPS),
-            };
-            let made = modeler::read_set(&name, path, &Files::default(), given, fine)?;
-            if let Some((kind, _)) = made.modeled.set.filter(|_| made.joins) {
-                fits(kind, &name, bake)?;
-            }
-            for (index, piece) in made.pieces.into_iter().enumerate() {
-                let set = made.modeled.set.is_some();
-                let own = piece.name.unwrap_or_else(|| format!("{index:02}"));
-                let named = |of: &str, between: char| match set {
-                    true => format!("{of}{between}{own}"),
-                    false => of.to_owned(),
-                };
-                names.push(named(&stem, '_'));
-                read.push(Read {
-                    name: named(&name, '/'),
-                    path: path.to_path_buf(),
-                    imported: piece.imported,
-                    joins: made.joins,
-                    clear: piece.clear,
-                });
-            }
-            modeled.push((path.to_path_buf(), made.modeled));
-            continue;
+    let kept = kept.and_then(Kept::open);
+    // Each file meshes on a few threads of its own.
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let read = |path: &Path| Source::read(path, bake, palette, kept.as_ref());
+    let sources = jobs::on_threads((cores / 4).clamp(1, models.len()), || {
+        jobs::in_order(models.to_vec(), &read)
+    });
+    let sources = sources.into_iter().collect::<Result<Vec<_>>>()?;
+
+    let mut started = None;
+    let mut drawn = 0;
+    let mut cells = |source: &mut Source, sheet: &Sheet| {
+        let kept = kept.as_ref().zip(source.key.as_ref());
+        let kept = kept.map(|(kept, key)| (kept, kept.key(&sheet.key(key, source))));
+        let known = kept.as_ref().and_then(|(kept, key)| kept.get(key));
+        if let Some(cells) = known.and_then(|data| kept::unpack(&data)) {
+            return Ok(cells);
         }
-        names.push(stem.into_owned());
-        let imported = gltf::read_listing(&name, path, &Files::default())?.0;
-        read.push(Read {
-            name,
-            path: path.to_path_buf(),
-            imported,
-            joins: false,
-            clear: false,
-        });
+        drawn += 1;
+        let meshed = source.take_meshed(bake)?;
+        let (baker, paint) = match &mut started {
+            Some(started) => started,
+            None => started.insert(Baker::painting(bake)?),
+        };
+        let cells = baker.cells_of(source, meshed, sheet, *paint)?;
+        if let Some((kept, key)) = kept {
+            kept.put(&key, &kept::pack(&cells));
+        }
+        Ok(cells)
+    };
+    let mut baked = lay(sources, bake, Framing::of(bake), &mut cells)?;
+    baked.drawn = drawn;
+    if let Some(kept) = kept.filter(|_| drawn > 0) {
+        kept.tidy();
     }
-    let framing = match bake.frame {
-        Frame::Pivot => Framing::Pivot,
-        Frame::Tile(side) => Framing::Tile(side),
-        Frame::Strip(width) => Framing::Strip(width),
-    };
-    let tracing = match bake.studio {
-        Some(_) => Tracing::Best,
-        None => Tracing::Off,
-    };
-    let mut baker = Baker::new("gg-cook bake", bake.cell.min(MOST_CELL), tracing)?;
-    let mut baked = baker.draw_all(read, bake, framing)?;
-    baked.modeled = modeled;
-    baked.names = names;
     Ok(baked)
 }
 
@@ -490,7 +495,12 @@ fn from_above(models: &[&Path], bake: &Bake, palette: &Palette) -> Result<Option
         let mut cell = Cell::new([side; 2]);
         cell.see(&piece.pixels, peak, &extras);
         cell.bleed();
-        sheets.place(&cell, layout.at(index, 0));
+        let whole = Window {
+            left: 0,
+            low: 0,
+            size: [side; 2],
+        };
+        sheets.place(&cell, whole, layout.at(index, 0));
     }
     sheets.gutters(&layout);
     Ok(Some(Baked {
@@ -514,6 +524,7 @@ fn from_above(models: &[&Path], bake: &Bake, palette: &Palette) -> Result<Option
         clips: Vec::new(),
         names,
         modeled,
+        drawn: models.len(),
     }))
 }
 
@@ -596,18 +607,7 @@ fn check(models: usize, bake: &Bake) -> Result<()> {
     }
 }
 
-/// A model read for a bake.
-pub(crate) struct Read {
-    pub(crate) name: String,
-    pub(crate) path: PathBuf,
-    pub(crate) imported: Imported,
-    /// Whether it goes on past the metre of ground it's for, as a set's piece that joins does.
-    pub(crate) joins: bool,
-    /// Whether its cells are clear.
-    pub(crate) clear: bool,
-}
-
-/// How [`Baker::draw_all`] frames models in a cell.
+/// How [`lay`] frames models in a cell.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Framing {
     /// As [`Frame::Pivot`].
@@ -620,6 +620,16 @@ pub(crate) enum Framing {
     /// its node's place ignored, as glTF ignores a skinned mesh's node.
     #[cfg(feature = "dev")]
     Centered,
+}
+
+impl Framing {
+    fn of(bake: &Bake) -> Self {
+        match bake.frame {
+            Frame::Pivot => Self::Pivot,
+            Frame::Tile(side) => Self::Tile(side),
+            Frame::Strip(width) => Self::Strip(width),
+        }
+    }
 }
 
 /// A headless renderer and the stores it draws from, kept for many bakes.
@@ -668,7 +678,7 @@ impl Placed {
 }
 
 /// Where views reach: across and up, unstretched, and from the view's origin.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Extent {
     left: f32,
     right: f32,
@@ -714,9 +724,45 @@ struct Shape {
     /// The box's height, in the view's unstretched units. Its width is the cell's across.
     height: f32,
     pivot: Vec2,
+    /// Pixels from the cell's left and low sides to the models' origin.
+    origin: [f64; 2],
 }
 
 impl Shape {
+    /// The pixels that models' windows share with `framing`'s cell, screen y stretched by `stretch`,
+    /// and the cell's among them.
+    fn grid(&self, framing: Framing, stretch: f32) -> (Grid, Window) {
+        // An origin on a pixel's corner, but for what rounding makes, is on it.
+        let whole = self.origin.map(|at| (at + 1e-3).floor());
+        let phase = |at: usize| Some(self.origin[at] - whole[at]).filter(|&past| past > 1e-3);
+        let phase = [0, 1].map(|at| phase(at).unwrap_or(0.0));
+        let cell = Window {
+            left: -whole[0] as i32,
+            low: -whole[1] as i32,
+            size: self.cell,
+        };
+        // A tile's or a strip's rendering is centered on its cell, so both sides are sampled alike. Another
+        // cell's width depends on every model, so its columns start at the origin.
+        let edge = match framing {
+            Framing::Tile(_) | Framing::Strip(_) => {
+                let across = f64::from(self.cell[0]) * f64::from(SAMPLES) * f64::from(stretch);
+                let left =
+                    (f64::from(cell.left) - phase[0]) * f64::from(SAMPLES) * f64::from(stretch);
+                (left - ((across - 1e-3).ceil() - across) / 2.0).rem_euclid(1.0)
+            }
+            Framing::Pivot => 0.0,
+            #[cfg(feature = "dev")]
+            Framing::Centered => 0.0,
+        };
+        let grid = Grid {
+            pixels_per_metre: self.pixels_per_metre,
+            stretch,
+            phase,
+            edge,
+        };
+        (grid, cell)
+    }
+
     /// The framing `framing` gives cells of models reaching `extent` (`ground`, with the
     /// models' own reach only, for a tile's), seen through `view` as `bake` says.
     fn of(bake: &Bake, framing: Framing, extent: Extent, ground: Extent, view: Mat4) -> Self {
@@ -748,6 +794,7 @@ impl Shape {
                 middle: Vec2::new(across as f32, up as f32),
                 height: height as f32,
                 pivot: Vec2::new((-across / span) as f32, (-up / height) as f32),
+                origin: [across / span, up / height].map(|off| (0.5 - off) * f64::from(bake.cell)),
             };
         };
         let pixels_f64 = f64::from(pixels);
@@ -803,6 +850,11 @@ impl Shape {
                         true => Vec2::ZERO,
                         false => Vec2::new(-middle.x * pixels / width as f32, -middle.y / height),
                     },
+                    // From the square alone, however tall the models are.
+                    origin: [
+                        f64::from(width) / 2.0 - f64::from(middle.x) * pixels_f64,
+                        -f64::from(square.low) * down,
+                    ],
                 }
             }
             Framing::Strip(wide) => {
@@ -820,6 +872,10 @@ impl Shape {
                     middle,
                     height,
                     pivot: Vec2::new(0.0, -middle.y / height),
+                    origin: [
+                        f64::from(width) / 2.0,
+                        f64::from(cell[1]) / 2.0 - f64::from(middle.y) * down,
+                    ],
                 }
             }
             Framing::Pivot => {
@@ -844,6 +900,7 @@ impl Shape {
                         0.0,
                         ((f64::from(under) - f64::from(cell[1]) / 2.0) / f64::from(cell[1])) as f32,
                     ),
+                    origin: [half, under].map(f64::from),
                 }
             }
             #[cfg(feature = "dev")]
@@ -908,240 +965,100 @@ impl Baker {
         bake: &Bake,
         framing: Framing,
     ) -> Result<Baked> {
-        let read = Read {
-            name: name.to_owned(),
-            path: path.to_path_buf(),
-            imported,
-            joins: false,
-            clear: false,
-        };
-        self.draw_all(vec![read], bake, framing)
+        let source = Source::of(name, path, imported, bake, framing)?;
+        lay(vec![source], bake, framing, &mut |source, sheet| {
+            let meshed = source.take_meshed(bake)?;
+            self.cells_of(source, meshed, sheet, None)
+        })
     }
 
-    /// Draws `models` as `bake` says, framed alike as `framing` says, into one set of sheets, then
-    /// removes each from the stores.
-    pub(crate) fn draw_all(
+    /// A baker for `bake`'s sheets, and its studio's sky with how much of its light colors take.
+    fn painting(bake: &Bake) -> Result<(Self, Option<(Texture, f32)>)> {
+        let tracing = match bake.studio {
+            Some(_) => Tracing::Best,
+            None => Tracing::Off,
+        };
+        let mut baker = Self::new("gg-cook bake", bake.cell.min(MOST_CELL), tracing)?;
+        let Some(studio) = bake.studio else {
+            return Ok((baker, None));
+        };
+        let texels = studio.sky(Seeing::of(bake).view.transform_vector3(Vec3::Z));
+        let textures = &mut baker.drawing.textures;
+        let sky = textures.add("studio", studio::SKY, texels, Texels::Hdr)?;
+        Ok((baker, Some((sky, studio.amount))))
+    }
+
+    /// The cells of `source`'s models, in the order they lie in `sheet`, `meshed` to draw. A clear model
+    /// has none.
+    fn cells_of(
         &mut self,
-        models: Vec<Read>,
-        bake: &Bake,
-        framing: Framing,
-    ) -> Result<Baked> {
-        if bake.directions > MOST_SHEET {
-            let message = format!(
-                "{} directions cannot fit in an 8,192-pixel sheet",
-                bake.directions
-            );
-            return Err(Error::new(codes::BAKE_TOO_BIG, message));
-        }
-        let camera = bake.camera();
-        let view = Mat4::from_quat(camera.inverse());
-        let faces: Vec<Mat4> = (0..bake.directions).map(|k| face(bake, k)).collect();
-        let reads = |read: &Read| {
-            (read.imported.primitives.iter())
-                .map(|primitive| primitive.material)
-                .collect::<Vec<gltf::Material>>()
-        };
-        let peak = (models.iter().flat_map(&reads))
-            .flat_map(|material| material.emissive)
-            .fold(0.0_f32, f32::max);
-        let extras = Extras {
-            squash: (bake.light)
-                .filter(|_| !is_level(bake))
-                .map(|light| camera * light.normalize_or_zero())
-                .filter(|light| light.z > 0.1)
-                .map(squash),
-            glow: (peak > 0.0).then_some(peak),
-            tint: models.iter().flat_map(&reads).any(|material| material.tint),
-            relief: None,
-        };
-        // Every pose of every model: its clips', or one at rest.
-        let mut models = models;
-        let named = named(&bake.clips)?;
-        if !bake.still {
-            chosen(&mut models, &named)?;
-        }
-        let drawn = |clip: &str| {
-            let given = named.iter().find(|(name, _)| *name == clip);
-            (given.and_then(|&(_, drawn)| drawn)).unwrap_or(pose::Drawn::Rate(bake.rate))
-        };
-        let mut motions = Vec::new();
-        let mut poses: Vec<Vec<Placed>> = Vec::with_capacity(models.len());
-        for (model, read) in models.iter_mut().enumerate() {
-            read.imported.primitives.iter_mut().for_each(model::trim);
-            let (posed, played) = match framing {
-                #[cfg(feature = "dev")]
-                Framing::Centered => (vec![Placed::of(&read.imported)], Vec::new()),
-                _ => pose::pose(&mut read.imported, drawn, bake.still),
-            };
-            poses.push(posed);
-            motions.push((model, played));
-        }
-        let clips = clips(motions, bake.directions)?;
-        if !clips.is_empty() {
-            let problem = if bake.gutter > 0 {
-                Some(
-                    "a clip's cells play edge to edge, so they take no gutter: bake without one, or `still`",
-                )
-            } else if !matches!(framing, Framing::Pivot) {
-                Some("a tile or strip doesn't play, and a model of it has clips: bake it `still`")
-            } else {
-                None
-            };
-            if let Some(problem) = problem {
-                return Err(Error::new(codes::BAKE_OPTIONS, problem));
-            }
-        }
-        // The models' reach over every direction, with their shadows' and without.
-        let (mut extent, mut own) = (Extent::default(), Extent::default());
-        for (read, poses) in models.iter().zip(&poses) {
-            let mut model = Extent::default();
-            let drawn = (poses.iter())
-                .flat_map(|placed| placed.drawn.iter().map(move |&drawn| (placed, drawn)));
-            for (placed, (part, primitive)) in drawn {
-                for &position in &read.imported.primitives[primitive].positions {
-                    let at = placed.places[part].transform_point3(Vec3::from(position));
-                    // What a piece shows past its own metre is its neighbors' to frame.
-                    let past = read.joins && at.x.abs().max(at.z.abs()) > PIECE;
-                    for face in &faces {
-                        let seen = (view * *face).transform_point3(at);
-                        if past {
-                            model.reach = model.reach.max(seen.length());
-                        } else {
-                            model.add(seen);
-                        }
-                        if let Some(squash) = extras.squash {
-                            extent.add((view * squash * *face).transform_point3(at));
-                        }
-                    }
-                }
-            }
-            let empty = poses.iter().all(|placed| placed.drawn.is_empty());
-            if !read.clear && (empty || model.reach.is_nan() || model.reach <= 0.0) {
-                return Err(Error::new(
-                    codes::BAKE_EMPTY,
-                    format!("{} draws nothing", read.name),
-                ));
-            }
-            own.merge(model);
-        }
-        extent.merge(own);
-        if ![
-            extent.left,
-            extent.right,
-            extent.low,
-            extent.high,
-            extent.reach,
-        ]
-        .into_iter()
-        .all(f32::is_finite)
-        {
-            return Err(Error::new(
-                codes::BAKE_TOO_BIG,
-                "a model's bounds overflowed",
-            ));
-        }
-        let shape = Shape::of(bake, framing, extent, own, view);
-        let cells = (clips.last()).map(|last| last.first + last.frames * bake.directions);
-        let layout = Layout::of(bake, models.len(), cells, shape.cell)?;
+        source: &Source,
+        meshed: Vec<Option<Meshed>>,
+        sheet: &Sheet<'_>,
+        paint: Option<(Texture, f32)>,
+    ) -> Result<Vec<Cell>> {
+        let Sheet {
+            bake,
+            framing,
+            grid,
+            cell,
+            peak,
+        } = *sheet;
+        let seeing = Seeing::of(bake);
+        let models = &source.facts.models;
+        let margin = MARGIN + bake.ink.map_or(0, |ink| ink.width.ceil() as u32);
         let repeats = match framing {
             Framing::Strip(width) => Some(width),
             _ => None,
         };
-        let reach = extent.reach + repeats.unwrap_or(0.0);
-        let (viewpoint, span) = frame_viewpoint(shape, layout.rendered, reach)?;
-
-        let stretch = bake.y_scale;
-        let rendered = layout.rendered;
-        self.renderer.resize(rendered[0], rendered[1]);
-        let sampler = Sampler::new(shape.cell, rendered[0], stretch);
-        let mut sheets = Sheets::new(&layout, extras);
-        let paint = match bake.studio {
-            Some(studio) => {
-                let texels = studio.sky(view.transform_vector3(Vec3::Z));
-                let textures = &mut self.drawing.textures;
-                let sky = textures.add("studio", studio::SKY, texels, Texels::Hdr)?;
-                Some((sky, studio.amount))
-            }
-            None => None,
-        };
-        for (index, (read, poses)) in models.into_iter().zip(&poses).enumerate() {
+        let mut cells = Vec::new();
+        for (model, meshed) in models.iter().zip(meshed) {
+            let Some(meshed) = meshed else {
+                continue;
+            };
+            let framed = model.reaches.iter().map(|&seen| {
+                let window = grid.window(seen, margin);
+                let window = match framing {
+                    Framing::Tile(_) => window.over(cell),
+                    // Its sides meet, so it's drawn whole across.
+                    Framing::Strip(_) => window.across(cell),
+                    Framing::Pivot => window,
+                    #[cfg(feature = "dev")]
+                    Framing::Centered => window,
+                };
+                let reach = model.whole.reach + repeats.unwrap_or(0.0);
+                Ok((window, grid.framed(window, reach)?))
+            });
             let target = Target {
-                viewpoint,
-                size: rendered,
-                sampler: &sampler,
-                view,
-                faces: &faces,
-                extras,
+                framed: &framed.collect::<Result<Vec<_>>>()?,
+                motions: &model.motions,
+                view: seeing.view,
+                faces: &seeing.faces,
+                extras: Extras {
+                    squash: seeing.squash,
+                    glow: (model.glow > 0.0).then_some(peak),
+                    tint: model.tint,
+                    relief: None,
+                },
                 paint,
                 ink: bake.ink,
                 lit: bake.lit,
                 repeats,
             };
-            if read.clear {
-                for direction in 0..bake.directions {
-                    sheets.place(&Cell::new(shape.cell), layout.at(index, direction));
-                }
-                continue;
-            }
-            let drawn = self.cells(read, poses, &target)?;
-            // The cells are by pose, then direction.
-            let mut cells = drawn.iter().enumerate();
-            let motions: Vec<&Motion> = clips.iter().filter(|clip| clip.model == index).collect();
-            if motions.is_empty() {
-                for (direction, cell) in cells {
-                    sheets.place(cell, layout.at(index, direction as u32));
-                }
-                continue;
-            }
-            for motion in motions {
-                for frame in 0..motion.frames {
-                    for direction in 0..bake.directions {
-                        let (_, cell) = cells.next().expect("a cell a pose and direction");
-                        let at = motion.first + direction * motion.frames + frame;
-                        sheets.place(cell, layout.cell_at(at));
-                    }
-                }
-            }
+            cells.extend(self.cells(meshed, &target)?);
         }
-        if let Some((sky, _)) = paint {
-            self.drawing.textures.remove(sky);
-        }
-        sheets.gutters(&layout);
-        Ok(Baked {
-            colors: sheets.colors,
-            normals: bake.lit.then_some(sheets.normals),
-            surfaces: bake.lit.then_some(sheets.surfaces),
-            shadows: sheets.shadows,
-            glows: sheets.glows,
-            tints: sheets.tints,
-            heights: None,
-            relief: None,
-            size: layout.size,
-            cell: shape.cell,
-            gutter: layout.gutter,
-            columns: layout.columns,
-            directions: bake.directions,
-            pixels_per_metre: shape.pixels_per_metre,
-            span,
-            pivot: shape.pivot,
-            glow: peak,
-            clips,
-            names: Vec::new(),
-            modeled: Vec::new(),
-        })
+        Ok(cells)
     }
 
-    /// Adds model `read`, draws a cell per pose and direction of it as `target` says, then removes
-    /// its meshes and textures.
-    fn cells(&mut self, read: Read, poses: &[Placed], target: &Target<'_>) -> Result<Vec<Cell>> {
-        let Read {
+    /// Adds `meshed`, draws a cell per pose and direction of it as `target` says, a motion's directions
+    /// one after another, then removes its meshes and textures.
+    fn cells(&mut self, meshed: Meshed, target: &Target<'_>) -> Result<Vec<Cell>> {
+        let Meshed {
             name,
             path,
-            mut imported,
-            ..
-        } = read;
-        // Each pose is drawn once, so levels of detail would take most of a bake to no end.
-        model::pack_whole(&name, &mut imported)?;
+            imported,
+            poses,
+        } = meshed;
         let materials: Vec<gltf::Material> = (imported.primitives.iter())
             .map(|primitive| primitive.material)
             .collect();
@@ -1171,27 +1088,19 @@ impl Baker {
             }
             draws
         };
-        let count = poses.len();
-        let drawn = self.draw_cells(
-            &name,
-            &mut loader,
-            target,
-            count,
-            &draws_of,
-            |replaced, pass| {
-                for (i, read) in materials.iter().enumerate() {
-                    let mut material = model::material(read, &made.images);
-                    match pass {
-                        Pass::Glow(peak) => material.emissive /= peak,
-                        Pass::Tint => {
-                            material.emissive = if read.tint { Vec3::ONE } else { Vec3::ZERO };
-                            material.emissive_texture = Sampled::WHITE;
-                        }
+        let drawn = self.draw_cells(&name, &mut loader, target, &draws_of, |replaced, pass| {
+            for (i, read) in materials.iter().enumerate() {
+                let mut material = model::material(read, &made.images);
+                match pass {
+                    Pass::Glow(peak) => material.emissive /= peak,
+                    Pass::Tint => {
+                        material.emissive = if read.tint { Vec3::ONE } else { Vec3::ZERO };
+                        material.emissive_texture = Sampled::WHITE;
                     }
-                    replaced.replace(made.materials[i], &material);
                 }
-            },
-        );
+                replaced.replace(made.materials[i], &material);
+            }
+        });
         for &mesh in &made.meshes {
             self.drawing.meshes.remove(mesh);
         }
@@ -1201,44 +1110,39 @@ impl Baker {
         drawn
     }
 
-    /// Streams what `loader` loads, then draws a cell per direction of each of `poses` poses as
-    /// `target` says, each of `draws_of`'s draws through a matrix from the model's space to the
-    /// view's. `replace` sets the model's materials for a pass of glow or tint.
+    /// Streams what `loader` loads, then draws a cell per pose and direction as `target` says, each of
+    /// `draws_of`'s draws through a matrix from the model's space to the view's. `replace` sets the
+    /// model's materials for a pass of glow or tint.
     fn draw_cells(
         &mut self,
         name: &str,
         loader: &mut Loader,
         target: &Target<'_>,
-        poses: usize,
         draws_of: &dyn Fn(usize, Mat4) -> Draws,
         replace: impl Fn(&mut Materials, Pass),
     ) -> Result<Vec<Cell>> {
-        let Self {
-            renderer, drawing, ..
-        } = self;
         let Target {
-            viewpoint,
-            size,
-            sampler,
             view,
-            faces,
             extras,
             paint,
             ink,
             lit,
             repeats,
+            ..
         } = *target;
-        let channels = if lit { &CHANNELS[..] } else { &CHANNELS[..2] };
-        loader.take(&mut drawing.textures);
+        let shots = target.shots();
+        let framed = shots[0].framed;
+        let seen = |shot: &Shot<'_>, onto: Mat4| draws_of(shot.pose, view * onto * shot.face);
+        loader.take(&mut self.drawing.textures);
         // Everything streamed before the first frame read.
-        let still = draws_of(0, view * faces[0]);
+        let still = seen(&shots[0], Mat4::IDENTITY);
         for frame in 0.. {
             let shown = Shown::Channel(Channel::BaseColor);
-            drawing.render(renderer, size, viewpoint, &still, shown)?;
-            if renderer.streaming().is_empty() && loader.pending() == 0 {
+            (self.drawing).render(&mut self.renderer, framed, &still, shown)?;
+            if self.renderer.streaming().is_empty() && loader.pending() == 0 {
                 break;
             }
-            loader.take(&mut drawing.textures);
+            loader.take(&mut self.drawing.textures);
             if frame == 1000 {
                 return Err(Error::new(
                     codes::BAKE_STREAMING,
@@ -1246,85 +1150,305 @@ impl Baker {
                 ));
             }
         }
-        let mut view_of = |drawing: &mut Drawing, draws: &Draws, shown| {
-            drawing.view(renderer, size, viewpoint, draws, shown)
-        };
-        // Every pose facing every way, a pose's directions together.
-        let facing: Vec<(usize, Mat4)> = (0..poses)
-            .flat_map(|pose| faces.iter().map(move |&face| (pose, face)))
-            .collect();
-        let mut cells = Vec::with_capacity(facing.len());
-        for &(pose, face) in &facing {
-            let draws = draws_of(pose, view * face);
-            let mut views = Vec::with_capacity(channels.len());
-            for &channel in channels {
-                views.push(view_of(drawing, &draws, Shown::Channel(channel))?);
+        let channels = if lit { &CHANNELS[..] } else { &CHANNELS[..2] };
+        let mut shown: Vec<Shown> = channels.iter().copied().map(Shown::Channel).collect();
+        if let Some((sky, _)) = paint {
+            // Every pose at once first, so that their hierarchies are built side by side.
+            let mut all = Draws::default();
+            for shot in &shots {
+                all.append(&mut seen(shot, Mat4::IDENTITY));
             }
-            let covered = covered(&views);
-            let lit = match paint {
-                Some((sky, amount)) => {
-                    let lit = view_of(drawing, &draws, Shown::Lit(sky))?;
-                    Some((inset(lit, &covered, size[0] as usize), amount))
-                }
-                None => None,
-            };
-            let lines = ink.map(|ink| {
-                let normal = |at: usize| unit(&views[0][at * 4..at * 4 + 3]).to_array();
-                let per = [size[0] as f32 / sampler.cell[0] as f32, SAMPLES as f32];
-                let wraps = repeats.is_some();
-                (
-                    ink,
-                    ink.lines(&covered, normal, size[0] as usize, per, wraps),
-                )
-            });
-            let mut cell = Cell::new(sampler.cell);
-            cell.average(&views, lit.as_ref(), lines.as_ref(), sampler);
-            if let Some(squash) = extras.squash {
-                let flat = draws_of(pose, view * squash * face);
-                let colors = view_of(drawing, &flat, Shown::Channel(Channel::BaseColor))?;
-                let rough = view_of(drawing, &flat, Shown::Channel(Channel::Roughness))?;
-                let alpha = sampler.share(&[&colors, &rough]);
-                cell.shadows = Some(alpha.iter().flat_map(|&a| [0, 0, 0, a]).collect());
-            }
-            cells.push(cell);
+            let once = Shown::Lit { sky, paths: 1 };
+            (self.drawing).render_paths(&mut self.renderer, framed, &all, once)?;
+            let paths = (PATHS * SAMPLES) as f32 / framed.sampler.per;
+            let paths = paths.ceil() as u32;
+            shown.push(Shown::Lit { sky, paths });
         }
+        let mut cells = Vec::with_capacity(shots.len());
+        // The CPU averages a few cells as the GPU draws the next.
+        std::thread::scope(|scope| {
+            let mut working = VecDeque::new();
+            let drawn = |shot: &Shot<'_>| seen(shot, Mat4::IDENTITY);
+            self.each_shot(&shots, &shown, &drawn, |at, mut views| {
+                let shot = &shots[at];
+                if working.len() >= shot.framed.ahead() {
+                    cells.extend(working.pop_front().map(joined));
+                }
+                working.push_back(scope.spawn(move || {
+                    let lit = paint.and_then(|(_, amount)| Some((views.pop()?, amount)));
+                    let mut cell = Cell::new(shot.window.size);
+                    cell.at = [shot.window.left, shot.window.low];
+                    cell.shade(&views, lit, ink, repeats.is_some(), shot.framed);
+                    cell
+                }));
+            })?;
+            cells.extend(working.into_iter().map(joined));
+            Ok::<_, Error>(())
+        })?;
+        let sampler = |at: usize| &shots[at].framed.sampler;
+        if let Some(squash) = extras.squash {
+            let shown = [Channel::BaseColor, Channel::Roughness].map(Shown::Channel);
+            let flat = |shot: &Shot<'_>| seen(shot, squash);
+            self.each_shot(&shots, &shown, &flat, |at, views| {
+                let alpha = sampler(at).share(&[&views[0], &views[1]]);
+                cells[at].shadows = Some(alpha.iter().flat_map(|&a| [0, 0, 0, a]).collect());
+            })?;
+        }
+        let emitted = [Shown::Channel(Channel::Emissive)];
+        let drawn = |shot: &Shot<'_>| seen(shot, Mat4::IDENTITY);
         if let Some(peak) = extras.glow {
-            replace(&mut drawing.materials, Pass::Glow(peak));
-            for (cell, &(pose, face)) in cells.iter_mut().zip(&facing) {
-                let emitted = view_of(
-                    drawing,
-                    &draws_of(pose, view * face),
-                    Shown::Channel(Channel::Emissive),
-                )?;
-                cell.glows = Some(sampler.glow(&emitted));
-            }
+            replace(&mut self.drawing.materials, Pass::Glow(peak));
+            self.each_shot(&shots, &emitted, &drawn, |at, views| {
+                cells[at].glows = Some(sampler(at).glow(&views[0]));
+            })?;
         }
         if extras.tint {
-            replace(&mut drawing.materials, Pass::Tint);
-            for (cell, &(pose, face)) in cells.iter_mut().zip(&facing) {
-                let tinted = view_of(
-                    drawing,
-                    &draws_of(pose, view * face),
-                    Shown::Channel(Channel::Emissive),
-                )?;
-                let alpha = sampler.share(&[&tinted]);
-                cell.tints = Some(alpha.iter().flat_map(|&a| [255, 255, 255, a]).collect());
-            }
-        }
-        for cell in &mut cells {
-            cell.bleed();
+            replace(&mut self.drawing.materials, Pass::Tint);
+            self.each_shot(&shots, &emitted, &drawn, |at, views| {
+                let alpha = sampler(at).share(&[&views[0]]);
+                cells[at].tints = Some(alpha.iter().flat_map(|&a| [255, 255, 255, a]).collect());
+            })?;
         }
         Ok(cells)
     }
+
+    /// Draws each view of `shown` of each of `shots`, whose draws `draws_of` gives, and gives `take` a
+    /// shot's pixels together, by its place among them.
+    ///
+    /// Each view is read once the next is on its way, so that the GPU doesn't wait for the CPU.
+    fn each_shot(
+        &mut self,
+        shots: &[Shot<'_>],
+        shown: &[Shown],
+        draws_of: &dyn Fn(&Shot<'_>) -> Draws,
+        mut take: impl FnMut(usize, Vec<Vec<u8>>),
+    ) -> Result<()> {
+        let Self {
+            renderer, drawing, ..
+        } = self;
+        let mut last = None;
+        let (mut at, mut views) = (0, Vec::with_capacity(shown.len()));
+        let mut read = |renderer: &Renderer, frame: u64| -> Result<()> {
+            views.push(read_view(renderer, frame)?);
+            if views.len() == shown.len() {
+                take(
+                    at,
+                    std::mem::replace(&mut views, Vec::with_capacity(shown.len())),
+                );
+                at += 1;
+            }
+            Ok(())
+        };
+        for shot in shots {
+            let draws = draws_of(shot);
+            for &shown in shown {
+                drawing.render(renderer, shot.framed, &draws, shown)?;
+                // Before any frame after this one, as the second after a frame reads over it.
+                if let Some(frame) = last.take() {
+                    read(renderer, frame)?;
+                }
+                drawing.render_paths(renderer, shot.framed, &draws, shown)?;
+                last = Some(renderer.view_frame());
+            }
+        }
+        match last {
+            Some(frame) => read(renderer, frame),
+            None => Ok(()),
+        }
+    }
 }
 
-/// What a model's cells are drawn into and how.
+/// The view that `renderer`'s frame `frame` read back, as RGBA8 rows.
+fn read_view(renderer: &Renderer, frame: u64) -> Result<Vec<u8>> {
+    let read = renderer.view_read_in(frame)?;
+    let read = read.expect("a view read a frame ago");
+    let mut pixels = vec![0; read.bytes() as usize];
+    read.read_into(&mut pixels)?;
+    Ok(pixels)
+}
+
+/// What `thread` made, or its panic.
+fn joined<T>(thread: ScopedJoinHandle<'_, T>) -> T {
+    thread
+        .join()
+        .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked))
+}
+
+/// The own reach of `models` together, and with their shadows and what goes past a piece's metre.
+fn reach_of<'a>(models: impl IntoIterator<Item = &'a source::Model>) -> (Extent, Extent) {
+    let (mut own, mut whole) = (Extent::default(), Extent::default());
+    for model in models {
+        own.merge(model.own);
+        whole.merge(model.whole);
+    }
+    (own, whole)
+}
+
+/// How a bake sees models.
+struct Seeing {
+    view: Mat4,
+    /// From a model's space to the world's, a direction each.
+    faces: Vec<Mat4>,
+    /// Flattens the world onto the ground along the light, if a shadow shows there.
+    squash: Option<Mat4>,
+}
+
+impl Seeing {
+    fn of(bake: &Bake) -> Self {
+        let camera = bake.camera();
+        Self {
+            view: Mat4::from_quat(camera.inverse()),
+            faces: (0..bake.directions).map(|k| face(bake, k)).collect(),
+            squash: (bake.light)
+                .filter(|_| !is_level(bake))
+                .map(|light| camera * light.normalize_or_zero())
+                .filter(|light| light.z > 0.1)
+                .map(squash),
+        }
+    }
+}
+
+/// What the models of a sheet make it to each file that's drawn for it.
+#[derive(Clone, Copy)]
+struct Sheet<'a> {
+    bake: &'a Bake,
+    framing: Framing,
+    grid: Grid,
+    cell: Window,
+    /// The brightest emission.
+    peak: f32,
+}
+
+impl Sheet<'_> {
+    /// What the cells of `source`, whose facts are kept by `key`, are made from: `key`, where the pixels
+    /// lie, which the models decide together where no scale is given, and for one that glows, the
+    /// brightest emission.
+    fn key(&self, key: &str, source: &Source) -> String {
+        let glows = source.facts.models.iter().any(|model| model.glow > 0.0);
+        format!("{key} {:?} {:?}", self.grid, glows.then_some(self.peak))
+    }
+}
+
+/// Lays the cells of `sources`' models into one set of sheets, all framed alike as `framing` says.
+/// `cells_of` gives a file's cells, those of each model that isn't clear in turn.
+fn lay(
+    mut sources: Vec<Source>,
+    bake: &Bake,
+    framing: Framing,
+    cells_of: &mut dyn FnMut(&mut Source, &Sheet<'_>) -> Result<Vec<Cell>>,
+) -> Result<Baked> {
+    if !bake.still {
+        all_known(&sources, &named(&bake.clips)?)?;
+    }
+    let models: Vec<source::Model> = (sources.iter())
+        .flat_map(|source| source.facts.models.iter().cloned())
+        .collect();
+    let motions = (models.iter()).map(|model| model.motions.clone());
+    let clips = clips(motions.enumerate().collect(), bake.directions)?;
+    if !clips.is_empty() {
+        let problem = if bake.gutter > 0 {
+            Some(
+                "a clip's cells play edge to edge, so they take no gutter: bake without one, or `still`",
+            )
+        } else if !matches!(framing, Framing::Pivot) {
+            Some("a tile or strip doesn't play, and a model of it has clips: bake it `still`")
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            return Err(Error::new(codes::BAKE_OPTIONS, problem));
+        }
+    }
+    let (own, whole) = reach_of(&models);
+    if ![whole.left, whole.right, whole.low, whole.high, whole.reach]
+        .into_iter()
+        .all(f32::is_finite)
+    {
+        return Err(Error::new(
+            codes::BAKE_TOO_BIG,
+            "a model's bounds overflowed",
+        ));
+    }
+    let seeing = Seeing::of(bake);
+    let shape = Shape::of(bake, framing, whole, own, seeing.view);
+    let cells = (clips.last()).map(|last| last.first + last.frames * bake.directions);
+    let layout = Layout::of(bake, models.len(), cells, shape.cell)?;
+    let (_, span) = frame_viewpoint(shape, layout.rendered, whole.reach)?;
+    let peak = (models.iter()).fold(0.0_f32, |most, model| most.max(model.glow));
+    let mut sheets = Sheets::new(
+        &layout,
+        Extras {
+            squash: seeing.squash,
+            glow: (peak > 0.0).then_some(peak),
+            tint: models.iter().any(|model| model.tint),
+            relief: None,
+        },
+    );
+    let (grid, cell) = shape.grid(framing, bake.y_scale);
+    let sheet = Sheet {
+        bake,
+        framing,
+        grid,
+        cell,
+        peak,
+    };
+    let mut index = 0;
+    for source in &mut sources {
+        let mut cells = cells_of(source, &sheet)?.into_iter();
+        for model in &source.facts.models {
+            let first = clips.iter().find(|clip| clip.model == index);
+            let frames: u32 = model.motions.iter().map(|motion| motion.frames).sum();
+            let count = if model.clear {
+                0
+            } else {
+                frames * bake.directions
+            };
+            for (at, drawn) in (0..count).zip(&mut cells) {
+                let at = match first {
+                    Some(clip) => layout.cell_at(clip.first + at),
+                    None => layout.at(index, at),
+                };
+                sheets.place(&drawn, cell, at);
+            }
+            index += 1;
+        }
+    }
+    sheets.gutters(&layout);
+    let modeled = sources.into_iter().filter_map(|source| {
+        let told = source.facts.told?;
+        Some((source.path, told.modeled()))
+    });
+    Ok(Baked {
+        colors: sheets.colors,
+        normals: bake.lit.then_some(sheets.normals),
+        surfaces: bake.lit.then_some(sheets.surfaces),
+        shadows: sheets.shadows,
+        glows: sheets.glows,
+        tints: sheets.tints,
+        heights: None,
+        relief: None,
+        size: layout.size,
+        cell: shape.cell,
+        gutter: layout.gutter,
+        columns: layout.columns,
+        directions: bake.directions,
+        pixels_per_metre: shape.pixels_per_metre,
+        span,
+        pivot: shape.pivot,
+        glow: peak,
+        clips,
+        drawn: 1,
+        modeled: modeled.collect(),
+        names: models.into_iter().map(|model| model.name).collect(),
+    })
+}
+
+/// How a model's cells are drawn.
 #[derive(Clone, Copy)]
 struct Target<'a> {
-    viewpoint: Viewpoint,
-    /// The renderer's size in pixels.
-    size: [u32; 2],
-    sampler: &'a Sampler,
+    /// The window of each motion facing each way, a motion's directions together.
+    framed: &'a [(Window, Framed)],
+    motions: &'a [pose::Motion],
     view: Mat4,
     faces: &'a [Mat4],
     extras: Extras,
@@ -1336,13 +1460,42 @@ struct Target<'a> {
     repeats: Option<f32>,
 }
 
+/// A pose drawn facing one way.
+struct Shot<'a> {
+    pose: usize,
+    face: Mat4,
+    window: Window,
+    framed: &'a Framed,
+}
+
+impl<'a> Target<'a> {
+    /// Its cells' shots, in the order they lie in the sheet.
+    fn shots(&self) -> Vec<Shot<'a>> {
+        let mut shots = Vec::new();
+        let mut first = 0;
+        for (motion, framed) in (self.motions.iter()).zip(self.framed.chunks(self.faces.len())) {
+            let frames = motion.frames as usize;
+            for (&face, (window, framed)) in self.faces.iter().zip(framed) {
+                shots.extend((first..first + frames).map(|pose| Shot {
+                    pose,
+                    face,
+                    window: *window,
+                    framed,
+                }));
+            }
+            first += frames;
+        }
+        shots
+    }
+}
+
 /// What a rendering shows of the models.
 #[derive(Clone, Copy, Debug)]
 enum Shown {
     /// A part of their shading, unlit.
     Channel(Channel),
-    /// Them as this sky lights them, by paths traced.
-    Lit(Texture),
+    /// Them as `sky` lights them, by so many paths traced.
+    Lit { sky: Texture, paths: u32 },
 }
 
 /// The clips `clips` names, each with how much of it is drawn if it says so: `idle@6` at 6 frames
@@ -1377,37 +1530,23 @@ fn named(clips: &[String]) -> Result<Vec<(&str, Option<pose::Drawn>)>> {
     named.collect()
 }
 
-/// Keeps the clips `named` of each of `models`, in that order, or all if none is named.
-///
-/// Fails with `bake.options` for one that no model has.
-fn chosen(models: &mut [Read], named: &[(&str, Option<pose::Drawn>)]) -> Result<()> {
-    if named.is_empty() {
+/// Fails with `bake.options` for a clip of `named` that no model of `sources` has.
+fn all_known(sources: &[Source], named: &[(&str, Option<pose::Drawn>)]) -> Result<()> {
+    let known = || {
+        (sources.iter().flat_map(|source| &source.facts.models))
+            .flat_map(|model| model.known.iter().map(String::as_str))
+    };
+    let lacks = |name: &&str| !known().any(|clip| clip == *name);
+    let Some(name) = named.iter().map(|&(name, _)| name).find(lacks) else {
         return Ok(());
-    }
-    let has = |read: &Read, name: &str| read.imported.clips.iter().any(|clip| clip.name == name);
-    let lacks = |name: &&str| !models.iter().any(|read| has(read, name));
-    if let Some(name) = named.iter().map(|&(name, _)| name).find(lacks) {
-        let known: BTreeSet<&str> = (models.iter())
-            .flat_map(|read| read.imported.clips.iter().map(|clip| clip.name.as_str()))
-            .collect();
-        let known: Vec<&str> = known.into_iter().collect();
-        let known = match known.is_empty() {
-            true => "none".to_owned(),
-            false => known.join(", "),
-        };
-        let message = format!("no model baked has a clip {name:?}: they have {known}");
-        return Err(Error::new(codes::BAKE_OPTIONS, message));
-    }
-    for read in models {
-        let imported = &mut read.imported;
-        let at = |&(name, _): &(&str, _)| imported.clips.iter().position(|clip| clip.name == name);
-        let kept: Vec<usize> = named.iter().filter_map(at).collect();
-        imported.said = (kept.iter())
-            .filter_map(|&at| imported.said.get(at).copied())
-            .collect();
-        imported.clips = kept.iter().map(|&at| imported.clips[at].clone()).collect();
-    }
-    Ok(())
+    };
+    let known: Vec<&str> = known().collect::<BTreeSet<_>>().into_iter().collect();
+    let known = match known.is_empty() {
+        true => "none".to_owned(),
+        false => known.join(", "),
+    };
+    let message = format!("no model baked has a clip {name:?}: they have {known}");
+    Err(Error::new(codes::BAKE_OPTIONS, message))
 }
 
 /// `motions`, each model's clips in turn, as cells one after another, each clip's frames for each
@@ -1468,11 +1607,15 @@ fn unit(bytes: &[u8]) -> Vec3 {
     (stored * 2.0 - Vec3::ONE).normalize_or(Vec3::Z)
 }
 
-/// Works out `out`, rows of `width`, on every core: `each` fills a row, given which it is.
+/// Works out `out`, rows of `width`, on as many cores as it's worth: `each` fills a row, given which it is.
 fn in_rows<T: Send>(out: &mut [T], width: usize, each: impl Fn(usize, &mut [T]) + Sync) {
     let height = out.len() / width.max(1);
+    // Threads cost more than they save on fewer items each.
+    const LEAST: usize = 1 << 16;
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    let share = height.div_ceil(cores).max(1);
+    let share = height
+        .div_ceil(cores.min(out.len().div_ceil(LEAST)).max(1))
+        .max(1);
     std::thread::scope(|scope| {
         for (part, rows) in out.chunks_mut(share * width.max(1)).enumerate() {
             let each = &each;
@@ -1733,19 +1876,21 @@ struct Sampler {
     cell: [u32; 2],
     /// The rendered image's width.
     width: usize,
+    /// How many rendered columns a pixel is across.
+    per: f32,
     columns: Vec<Vec<(usize, f32)>>,
 }
 
 impl Sampler {
     /// Rendered columns for a cell `cell` pixels, the image `width` wide, with screen y stretched
     /// by `stretch`: the image is drawn at one scale both ways, so a pixel's samples are
-    /// 4 × `stretch` across, centered.
-    fn new(cell: [u32; 2], width: u32, stretch: f32) -> Self {
-        let per = SAMPLES as f32 * stretch;
-        let offset = (width as f32 - cell[0] as f32 * per) / 2.0;
+    /// 4 × `stretch` across. The cell's first pixel starts `offset` columns into the image.
+    fn new(cell: [u32; 2], width: u32, stretch: f32, offset: f64) -> Self {
+        let per = f64::from(SAMPLES) * f64::from(stretch);
         let columns = (0..cell[0])
             .map(|x| {
-                let (from, to) = (offset + x as f32 * per, offset + (x + 1) as f32 * per);
+                let at = |x: u32| (offset + f64::from(x) * per) as f32;
+                let (from, to) = (at(x), at(x + 1));
                 let first = from.floor().max(0.0) as usize;
                 let last = (to.ceil() as usize).min(width as usize);
                 (first..last)
@@ -1760,6 +1905,7 @@ impl Sampler {
         Self {
             cell,
             width: width as usize,
+            per: per as f32,
             columns,
         }
     }
@@ -1824,11 +1970,14 @@ impl Sampler {
 
 /// An sRGB-encoded color's bytes, decoded to linear.
 fn decoded(bytes: &[u8]) -> Vec3 {
-    let srgb = Vec3::new(bytes[0].into(), bytes[1].into(), bytes[2].into()) / 255.0;
+    // Each byte's once, as a cell decodes a color or two a sample.
+    static LINEAR: LazyLock<[f32; 256]> =
+        LazyLock::new(|| std::array::from_fn(|byte| srgb_to_linear(byte as f32 / 255.0)));
+    let linear = &*LINEAR;
     Vec3::new(
-        srgb_to_linear(srgb.x),
-        srgb_to_linear(srgb.y),
-        srgb_to_linear(srgb.z),
+        linear[usize::from(bytes[0])],
+        linear[usize::from(bytes[1])],
+        linear[usize::from(bytes[2])],
     )
 }
 
@@ -1849,16 +1998,19 @@ struct Drawing {
 }
 
 impl Drawing {
-    /// Renders `draws` seen from `viewpoint` into the renderer's image of `size` pixels, as `shown`
-    /// says: a channel of shading on black, or a few paths more toward [`PATHS`].
+    /// Renders `draws` as `framed` says, as `shown` says: a channel of shading on black, or a few of the
+    /// paths it asks for, after those of the frames before.
     fn render(
         &mut self,
         renderer: &mut Renderer,
-        size: [u32; 2],
-        viewpoint: Viewpoint,
+        framed: &Framed,
         draws: &Draws,
         shown: Shown,
     ) -> Result<()> {
+        let &Framed {
+            viewpoint, size, ..
+        } = framed;
+        renderer.resize(size[0], size[1]);
         let Self {
             meshes,
             shaders,
@@ -1872,13 +2024,13 @@ impl Drawing {
         let none = Draws::default();
         let (view_mode, sky, tonemapper) = match shown {
             Shown::Channel(channel) => (ViewMode::Shading(channel), None, Tonemapper::None),
-            Shown::Lit(texture) => {
+            Shown::Lit { sky, paths } => {
                 let traced = ViewMode::PathTraced {
-                    samples: Some(PATHS),
+                    samples: Some(paths),
                     bounces: BOUNCES,
                 };
                 let sky = SkyImage {
-                    texture,
+                    texture: sky,
                     luminance: 1.0,
                     rotation: 0.0,
                 };
@@ -1923,7 +2075,7 @@ impl Drawing {
             picks: &[],
             read_picks: false,
             outline: None,
-            read_view: false,
+            read_view: true,
             list_images: false,
             pixels: None,
             view_mode: Some(view_mode),
@@ -1940,38 +2092,37 @@ impl Drawing {
         Ok(())
     }
 
-    /// [`render`](Self::render)'s image, read back.
-    fn view(
+    /// Renders on after [`render`](Self::render) until each pixel took its paths, if `shown` traces them.
+    fn render_paths(
         &mut self,
         renderer: &mut Renderer,
-        size: [u32; 2],
-        viewpoint: Viewpoint,
+        framed: &Framed,
         draws: &Draws,
         shown: Shown,
-    ) -> Result<Vec<u8>> {
-        self.render(renderer, size, viewpoint, draws, shown)?;
-        if let Shown::Lit(_) = shown {
-            // Paths wait for the meshes' hierarchies, then come a few a frame.
-            let (mut taken, mut still) = (renderer.path_traced(), 0);
-            while taken.is_none_or(|paths| paths < PATHS) {
-                self.render(renderer, size, viewpoint, draws, shown)?;
-                let now = renderer.path_traced();
-                still = if now == taken { still + 1 } else { 0 };
-                taken = now;
-                if still == STUCK {
-                    let message = "the studio's light wasn't traced: the GPU traces no paths";
-                    return Err(Error::new(codes::BAKE_STREAMING, message));
-                }
+    ) -> Result<()> {
+        let Shown::Lit { paths, .. } = shown else {
+            return Ok(());
+        };
+        // Paths wait for the meshes' hierarchies, then come a few a frame.
+        let (mut taken, mut still) = (renderer.path_traced(), 0);
+        while taken.is_none_or(|taken| taken < paths) {
+            self.render(renderer, framed, draws, shown)?;
+            let now = renderer.path_traced();
+            still = if now == taken { still + 1 } else { 0 };
+            taken = now;
+            if still == STUCK {
+                let message = "the studio's light wasn't traced: the GPU traces no paths";
+                return Err(Error::new(codes::BAKE_STREAMING, message));
             }
         }
-        Ok(renderer
-            .read_back()?
-            .expect("a headless renderer reads back"))
+        Ok(())
     }
 }
 
 /// A cell's maps as they're averaged, RGBA8 rows.
 struct Cell {
+    /// The [`Window`]'s left and low sides it shows.
+    at: [i32; 2],
     width: usize,
     colors: Vec<u8>,
     normals: Vec<u8>,
@@ -1989,6 +2140,7 @@ impl Cell {
         let [width, height] = size.map(|side| side as usize);
         let pixels = width * height;
         Self {
+            at: [0; 2],
             width,
             colors: vec![0; pixels * 4],
             normals: [128, 128, 255, 255].repeat(pixels),
@@ -2040,6 +2192,29 @@ impl Cell {
             self.covered[index] = true;
         }
         (self.glows, self.tints, self.heights) = (glows, tints, heights);
+    }
+
+    /// Takes a shot's `views`, one per [`CHANNELS`] entry, and `lit`, the models as a studio lights them
+    /// with how much of that colors take, drawn as `framed` says. `ink` draws its lines, round the
+    /// sides too if the cell `wraps`.
+    fn shade(
+        &mut self,
+        views: &[Vec<u8>],
+        lit: Option<(Vec<u8>, f32)>,
+        ink: Option<Ink>,
+        wraps: bool,
+        framed: &Framed,
+    ) {
+        let covered = covered(views);
+        let width = framed.size[0] as usize;
+        let lit = lit.map(|(lit, amount)| (inset(lit, &covered, width), amount));
+        let lines = ink.map(|ink| {
+            let normal = |at: usize| unit(&views[0][at * 4..at * 4 + 3]).to_array();
+            let per = [framed.sampler.per, SAMPLES as f32];
+            (ink, ink.lines(&covered, normal, width, per, wraps))
+        });
+        self.average(views, lit.as_ref(), lines.as_ref(), &framed.sampler);
+        self.bleed();
     }
 
     /// Averages a direction's `views`, one per [`CHANNELS`] entry, as `sampler` says. Without those of the
@@ -2211,8 +2386,8 @@ struct Sheets {
 }
 
 impl Sheets {
-    /// Empty sheets: clear colors, flat normals and the default surface, as a sprite's missing
-    /// maps have.
+    /// Empty sheets: clear colors, a clear white tint, flat normals and the default surface, as a
+    /// sprite's missing maps have.
     fn new(layout: &Layout, extras: Extras) -> Self {
         let pixels = layout.size[0] as usize * layout.size[1] as usize;
         let clear = || vec![0; pixels * 4];
@@ -2223,7 +2398,7 @@ impl Sheets {
             surfaces: [255, 255, 0, 255].repeat(pixels),
             shadows: extras.squash.map(|_| clear()),
             glows: extras.glow.map(|_| clear()),
-            tints: extras.tint.then(clear),
+            tints: (extras.tint).then(|| [255, 255, 255, 0].repeat(pixels)),
             heights: extras.relief.map(|_| clear()),
         }
     }
@@ -2239,11 +2414,22 @@ impl Sheets {
             )
     }
 
-    /// Copies `cell` to the pixels from `at`, its top left.
-    fn place(&mut self, cell: &Cell, at: [u32; 2]) {
+    /// Copies what `cell` shows of `shown`, a sheet's cell, to the pixels from `at`, that cell's top
+    /// left.
+    fn place(&mut self, cell: &Cell, shown: Window, at: [u32; 2]) {
         let [left, top] = at.map(|at| at as usize);
         let row = cell.width * 4;
         let width = self.width;
+        let size = [cell.width, cell.colors.len() / 4 / cell.width.max(1)].map(|side| side as i32);
+        // How far right of and below the sheet's cell's top left the window's is.
+        let across = cell.at[0] - shown.left;
+        let down = shown.end()[1] - (cell.at[1] + size[1]);
+        let [wide, tall] = shown.size.map(|side| side as i32);
+        let columns = (-across).max(0)..(wide - across).min(size[0]);
+        let rows = (-down).max(0)..(tall - down).min(size[1]);
+        if columns.is_empty() || rows.is_empty() {
+            return;
+        }
         let maps = [
             Some(&cell.colors),
             Some(&cell.normals),
@@ -2266,9 +2452,12 @@ impl Sheets {
             let (Some(sheet), Some(map)) = (sheet, map) else {
                 continue;
             };
-            for (y, line) in map.chunks_exact(row).enumerate() {
-                let at = ((top + y) * width + left) * 4;
-                sheet[at..at + row].copy_from_slice(line);
+            for y in rows.clone() {
+                let line = y as usize * row;
+                let line = &map[line + columns.start as usize * 4..line + columns.end as usize * 4];
+                let from = left + (across + columns.start) as usize;
+                let at = ((top + (down + y) as usize) * width + from) * 4;
+                sheet[at..at + line.len()].copy_from_slice(line);
             }
         }
     }
@@ -2536,6 +2725,7 @@ mod tests {
             middle: Vec2::ZERO,
             height: 1.0,
             pivot: Vec2::ZERO,
+            origin: [32.0; 2],
         };
         let rendered = [256, 256];
         let (viewpoint, span) = frame_viewpoint(base, rendered, 2.0).expect("valid viewpoint");
@@ -2573,7 +2763,7 @@ mod tests {
     /// pixels while keeping flat tilted faces at their exact roughness.
     #[test]
     fn average_widens_roughness_by_supersampled_normal_spread() {
-        let sampler = Sampler::new([2, 1], 8, 1.0);
+        let sampler = Sampler::new([2, 1], 8, 1.0, 0.0);
         let mut normals = vec![0u8; 8 * 4 * 4];
         let colors = [200, 200, 200, 255].repeat(8 * 4);
         let occlusion = [255, 255, 255, 255].repeat(8 * 4);

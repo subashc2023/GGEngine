@@ -4,6 +4,7 @@
 //! every pose reaches before it draws any.
 
 use gg_core::math::{Mat4, Vec3, Vec4};
+use serde::{Deserialize, Serialize};
 
 use super::Placed;
 use crate::Transform;
@@ -11,7 +12,7 @@ use crate::gltf::{Imported, Primitive};
 use crate::skeleton::{self, Clip, Path, Skin};
 
 /// A clip as cells play it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Motion {
     /// The clip's name, or empty for a model without clips, drawn at rest.
     pub(super) name: String,
@@ -23,6 +24,19 @@ pub(super) struct Motion {
     pub(super) loops: bool,
     /// Metres a second it goes forward at, in place, or 0.
     pub(super) speed: f32,
+}
+
+impl Motion {
+    /// A model without clips, or `still`.
+    pub(super) fn still() -> Self {
+        Self {
+            name: String::new(),
+            frames: 1,
+            rate: 0.0,
+            loops: false,
+            speed: 0.0,
+        }
+    }
 }
 
 /// How much of a clip is drawn.
@@ -53,15 +67,8 @@ pub(super) fn pose(
     if still || clips.is_empty() {
         let stands = idle(&clips).map(|clip| (clip, 0.0));
         poses.push(placed(imported, &skins, stands));
-        let still = Motion {
-            name: String::new(),
-            frames: 1,
-            rate: 0.0,
-            loops: false,
-            speed: 0.0,
-        };
         finish(imported);
-        return (poses, vec![still]);
+        return (poses, vec![Motion::still()]);
     }
     let mut motions = Vec::with_capacity(clips.len());
     let said = std::mem::take(&mut imported.said);
