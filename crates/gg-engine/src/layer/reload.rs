@@ -192,14 +192,19 @@ impl Context {
         if pathless_stand_in && matches!(texels, Texels::MapLevels(_)) {
             texels = Texels::ColorLevels;
         }
+        // A trimmed sheet's colors change size with its pixels, and its cells stay where they were.
+        let even = match &cells {
+            Some(cells) => cells.size,
+            None => (self.packed_at(path, size)).map_or(size, |(_, even)| even),
+        };
         if let Some((_, was)) = was
-            && was != size
+            && was != even
             && self.project.loaded.sheets.contains(&texture)
         {
             warn!(
                 code = codes::ASSET_SHEET_RESIZED.as_str(),
                 texture = &*named,
-                "Texture `{named}` is {size:?} pixels across and down now, where it was {was:?}, \
+                "Texture `{named}` is {even:?} pixels across and down now, where it was {was:?}, \
                  but it's cut into a sprite sheet's cells, which a layer finds by its size as it \
                  adds it: it keeps drawing as it did until the run starts again"
             );
@@ -223,16 +228,16 @@ impl Context {
         )]
         for (loaded, was) in self.project.loaded.textures.values_mut() {
             if *loaded == texture {
-                *was = size;
+                *was = even;
             }
         }
-        (self.ui.uis).texture_resized(texture, Vec2::new(size[0] as f32, size[1] as f32));
+        (self.ui.uis).texture_resized(texture, Vec2::new(even[0] as f32, even[1] as f32));
         if let Some(file) = assets::file_of(path) {
             (self.project.loaded.textures)
                 .entry(file)
-                .or_insert((texture, size));
+                .or_insert((texture, even));
         }
-        self.set_cells(texture, path, cells);
+        self.set_cells(texture, path, size, cells);
         info!(
             code = gg_api::events::TEXTURE_RELOADED,
             texture = &*named,

@@ -323,6 +323,8 @@ impl Context {
     /// It's layered like a non-opaque [`draw`](Self::draw), and is of no entity. Unscaled, it's a
     /// unit square around the translation ([`Sprite`]).
     pub fn draw_sprite(&mut self, transform: Mat4, sprite: Sprite) {
+        // A sheet may have loaded since the world last drew.
+        (self.frame.draws).set_packed_sheets(self.project.assets.packed().0);
         (self.frame.draws).push_sprite(relative(transform, self.view.origin), sprite);
     }
 
@@ -415,6 +417,7 @@ impl Context {
         let (view, cursor) = (self.view.area, self.player.input.cursor());
         let shaders = &mut self.gpu.shaders;
         Canvas::new(drawn, &mut self.gpu.fonts, shaders, anchor, view, cursor)
+            .of(&self.project.assets)
     }
 
     /// Whether the cursor is over something a pointer works on in any input-taking UI drawn last
@@ -955,7 +958,8 @@ impl Context {
             &mut self.ui.uis.extra_canvas[part - 1]
         };
         let shaders = &mut self.gpu.shaders;
-        let mut canvas = Canvas::new(drawn, &mut self.gpu.fonts, shaders, middle, None, None);
+        let mut canvas = Canvas::new(drawn, &mut self.gpu.fonts, shaders, middle, None, None)
+            .of(&self.project.assets);
         crate::minimap::draw(&seen, &mut canvas);
     }
 
@@ -1237,8 +1241,7 @@ impl Context {
             frame.pixels_new = true;
         }
         self.frame.draws.append(&mut self.frame.over);
-        mem::swap(&mut frame.draws, &mut self.frame.draws);
-        self.frame.draws.clear();
+        self.frame.draws.hand_off(&mut frame.draws);
         if self.view.area.is_some()
             && game_ui::units(prev_area) != game_ui::units(self.view.area)
             && !self.ui.uis.drawn_uis.is_empty()

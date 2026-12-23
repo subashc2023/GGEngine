@@ -484,7 +484,8 @@ impl Uis {
             &mut extra_canvas[part - 1]
         };
         let (view, cursor) = (lent.view, lent.input.cursor());
-        let mut canvas = Canvas::new(target, lent.fonts, shaders, draw::ANCHOR, view, cursor);
+        let mut canvas =
+            Canvas::new(target, lent.fonts, shaders, draw::ANCHOR, view, cursor).of(lent.assets);
         let (runs, room) = draw::draw(paint, &mut canvas, lent.assets, names, text_scratch);
         state.runs = runs;
         canvas_room.glyphs += room.glyphs;

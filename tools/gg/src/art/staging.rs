@@ -9,7 +9,9 @@ use std::{
 
 use gg_api::asset::{AssetId, AssetKind, Meta, reached};
 use gg_api::{Failure, Sheet};
+use gg_art::pixel::Picture;
 use gg_art::recipe::{self, Place, Recipe, Stamp};
+use gg_art::trim;
 
 use crate::codes;
 
@@ -122,7 +124,11 @@ impl<'a> Draft<'a> {
             {
                 let copy = draft.assets.join(path);
                 prepare(&copy)?;
-                fs::copy(&source, &copy).map_err(|error| failed(&copy, error))?;
+                // A step knows no sheets, so it reads a trimmed one's picture whole.
+                match trim::trimmed(&source)?.is_some() {
+                    true => Picture::read(&source)?.write(&copy)?,
+                    false => _ = fs::copy(&source, &copy).map_err(|error| failed(&copy, error))?,
+                }
             }
         }
         Ok(draft)
@@ -272,12 +278,10 @@ impl<'a> Draft<'a> {
             stamp.outputs.insert(shown.clone(), after);
             done.outputs.push(shown);
         }
-        // An asset watcher must see a picture's ID as soon as it sees the picture.
+        // An asset watcher must see a picture's ID and description as soon as it sees the picture.
         changes.sort_by_key(|change| {
-            !change
-                .live
-                .extension()
-                .is_some_and(|ext| ext == Meta::EXTENSION)
+            let is = |extension| change.live.extension().is_some_and(|ext| ext == extension);
+            !(is(Meta::EXTENSION) || is(gg_api::Sheet::EXTENSION))
         });
         // And never one ID on two files.
         changes.splice(

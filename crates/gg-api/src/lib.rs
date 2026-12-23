@@ -588,7 +588,7 @@ pub use input::*;
 pub use look::{Hex, Ink, Lamp, Look, Studio};
 pub use project::{Project, UNBUILT, is_folder_name, is_windows_device};
 pub use run::*;
-pub use sheet::{ClipCells, Sheet, SheetClip};
+pub use sheet::{ClipCells, Packed, Sheet, SheetClip};
 pub use sound::*;
 pub use viewport::*;
 pub use wire::*;

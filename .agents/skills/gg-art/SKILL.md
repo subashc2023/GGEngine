@@ -77,6 +77,9 @@ gg art view textures/hero --over capture.png --scale 0.5   # as a player sees it
 gg art status --check                              # fails if a recipe isn't fresh, or has a broken outline
 ```
 
+A finished sheet's own PNGs may be trimmed to what shows, its poses packed side by side. Look at it
+through `view`, and change it by its source or `gg art pixel`, which unpack it.
+
 Read the PNG `view` names, every time. `bands` says what each part of it shows, and which way a clip
 faces there. Its findings catch what's cut off, flat, jumpy, seamed, or lost against the capture.
 `gg art status` tells a recipe's standing findings again, in `found`. Renaming a recipe's sheet keeps its

@@ -93,7 +93,8 @@ a second its feet go at, as `"walk": (rate: 10, speed: 1.5, frames: [...])`, or 
 - The sprite stands on its bottom middle. `pivot: (X, Y)` moves that point.
 - The sheet has a gutter of 1 pixel round each frame. In a scene, a still's `rect` leaves it out, from
   `(left + 1) / sheet` to `(left + 1 + frame) / sheet`, and its `scale` is the frame's pixels over
-  `pixels_per_metre`. A `SheetClip` does both by itself. A `Flipbook` alone shows the gutter, so its
+  `pixels_per_metre`. `sheet` is the `size` its `.sheet` says: a built sheet's PNG may be trimmed to
+  less. A `SheetClip` does both by itself. A `Flipbook` alone shows the gutter, so its
   scale takes in 2 pixels more. The gutter is clear round what has an `outline`, and repeats the edge
   of what hasn't.
 

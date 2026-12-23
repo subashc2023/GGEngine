@@ -440,6 +440,7 @@ fn an_emitters_bullets_show_its_cell() {
         cells,
         normal: None,
         surface: None,
+        packed: None,
     };
     let inside = [
         Vec2::new(21.0 / 40.0, 1.0 / 14.0),

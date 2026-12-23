@@ -17,7 +17,7 @@ use std::sync::Arc;
 use gg_api::asset::{AssetId, AssetKind};
 use gg_core::Result;
 use gg_diag::Code;
-use gg_renderer::Texture;
+use gg_renderer::{PackedSheet, PackedSheets, Texture};
 
 use crate::models::{Model, Nodes};
 use crate::sheet::Described;
@@ -191,6 +191,10 @@ pub struct Assets {
     /// A serial bumped whenever an asset is added, removed, aliased, renamed or given new prefab
     /// text or model nodes.
     revision: u64,
+    /// How the textures of trimmed sheets hold them, for draws, and a serial taken anew as it
+    /// changes.
+    packed: Arc<PackedSheets>,
+    packed_serial: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -321,6 +325,8 @@ impl Default for Assets {
             catalog: Catalog::default(),
             names: crate::ecs::next_serial(),
             revision: crate::ecs::next_serial(),
+            packed: Arc::default(),
+            packed_serial: 0,
         }
     }
 }
@@ -638,12 +644,33 @@ impl Assets {
         named.sheet.as_deref()
     }
 
-    /// Sets the description of the baked sheet `texture` holds the colors of, `None` for none.
+    /// Sets the description of the baked sheet `texture` holds the colors of, `None` for none. Its
+    /// colors, normals and surfaces draw as it says their textures hold them.
     pub fn set_sheet(&mut self, texture: Texture, sheet: Option<Described>) {
+        let packed = sheet.as_ref().and_then(|sheet| sheet.packed.clone());
+        let maps = sheet.iter().flat_map(|sheet| [sheet.normal, sheet.surface]);
+        for texture in maps.flatten().chain([texture]) {
+            self.set_packed(texture, packed.clone());
+        }
         let named = self.textures.get_mut(texture.index() as usize);
         if let Some(named) = named.and_then(Option::as_mut) {
             named.sheet = sheet.map(Arc::new);
         }
+    }
+
+    /// Has `texture`, a map of a trimmed sheet, draw as `packed` says it holds the cells, or whole for
+    /// `None`.
+    pub fn set_packed(&mut self, texture: Texture, packed: Option<Arc<PackedSheet>>) {
+        if self.packed.get(texture) != packed.as_ref() {
+            Arc::make_mut(&mut self.packed).set(texture, packed);
+            self.packed_serial = crate::ecs::next_serial();
+        }
+    }
+
+    /// How the textures of trimmed sheets hold them, for draws to take, and a serial that changes
+    /// whenever it does.
+    pub fn packed(&self) -> (&Arc<PackedSheets>, u64) {
+        (&self.packed, self.packed_serial)
     }
 
     /// Adds `texture`, the next added, which no text names, such as a page of glyphs.

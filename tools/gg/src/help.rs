@@ -1445,7 +1445,9 @@ ignores keys.
               minute or two. Each picture gets an ID file, unless it has one: PATH.png of colors, PATH.normal.png, PATH.surface.png, and
               PATH.shadow.png, PATH.glow.png (emissive materials), PATH.tint.png (materials
               named `..._tint`) and PATH.height.png (ground that's `per_pixel`, in a look with
-              `height: true`) where they apply. PATH.sheet describes them. A model is a column
+              `height: true`) where they apply. PATH.sheet describes them. Mostly empty PNGs are then
+              trimmed to what shows (`trimmed`), which games and these tools read as the whole
+              sheet; a recipe's and a drawing's too. A model is a column
               of a cell per direction, every cell framed alike: round the models' origin, or
               --tile M, a square of ground M metres a side that tiles (a wall's, seen level), or
               --strip M, a backdrop's layer that repeats every M metres. A model with clips is a

@@ -5,11 +5,12 @@
 //! builds read the description through gg-api; a package holds it cooked, as [`SheetCells`].
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::codes;
 use gg_core::math::{Mat4, Vec2, Vec3};
 use gg_core::{Error, Result};
-use gg_renderer::{Map, Texture};
+use gg_renderer::{Map, PackedSheet, Texture};
 use serde::{Deserialize, Serialize};
 
 /// The extension of a sheet's description.
@@ -20,6 +21,9 @@ const MOST_SHEET: u32 = 8192;
 
 /// How a baked sheet's cells lie in it and stand where they're drawn: what the engine needs of a
 /// `.sheet`.
+///
+/// Its fields lay out the even grid, which a trimmed sheet's texture holds only the boxes of
+/// ([`packed`](Self::packed)).
 ///
 /// Cells count row by row across the sheet's grid, `columns` across, from its top left. A sheet
 /// of one direction a model has model `n` as its cell `n`; a model of several has a cell per
@@ -53,6 +57,18 @@ pub struct SheetCells {
     pub front: f32,
     /// Its models and their clips, in their cells' order.
     pub names: Vec<NamedCells>,
+    /// Where its maps' textures hold each cell, if they're trimmed.
+    pub packed: Option<PackedCells>,
+}
+
+/// Where a trimmed sheet's textures hold its cells, as gg-api's `Packed` has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackedCells {
+    /// The textures' size in pixels, across then down.
+    pub size: [u32; 2],
+    /// Each cell's box: its left, top, width and height in the cell, then the left and top of where
+    /// the textures hold it. All 0 for a cell that shows nothing.
+    pub cells: Vec<[u32; 6]>,
 }
 
 /// The cells of a sheet that show a model, or play one of its clips.
@@ -105,7 +121,37 @@ impl SheetCells {
             directions: 1,
             front: -90.0,
             names: Vec::new(),
+            packed: None,
         }
+    }
+
+    /// The same cells, whose textures hold them as `packed` says: their size, and each cell's box, as
+    /// gg-api's `Packed` has them.
+    ///
+    /// Fails with `asset.bad_sheet` for boxes that aren't one a cell, inside it and the textures.
+    pub fn with_packed(
+        self,
+        name: &str,
+        packed: Option<([u32; 2], Vec<[u32; 6]>)>,
+    ) -> Result<Self> {
+        let packed = packed.map(|(size, cells)| PackedCells { size, cells });
+        let cells = Self { packed, ..self };
+        cells.validate(name)?;
+        Ok(cells)
+    }
+
+    /// The size of its maps' files in pixels: the even grid's, unless they're trimmed.
+    pub fn texture_size(&self) -> [u32; 2] {
+        self.packed.as_ref().map_or(self.size, |packed| packed.size)
+    }
+
+    /// Its trimmed textures' layout as drawing takes it. `None` for even ones, or for boxes
+    /// [`validate`](Self::validate) refuses.
+    #[doc(hidden)]
+    pub fn layout(&self) -> Option<PackedSheet> {
+        let packed = self.packed.as_ref()?;
+        let sizes = [self.size, self.cell, packed.size];
+        PackedSheet::new(sizes, (self.gutter, self.columns), &packed.cells)
     }
 
     /// The same cells, of pixel art if `crisp`.
@@ -364,6 +410,11 @@ impl SheetCells {
                  front finite",
             ));
         }
+        if self.packed.is_some() && self.layout().is_none() {
+            return Err(bad(
+                "packed boxes must be one a cell, inside it and the textures",
+            ));
+        }
         Ok(())
     }
 }
@@ -374,6 +425,21 @@ pub struct Described {
     pub cells: SheetCells,
     pub normal: Option<Texture>,
     pub surface: Option<Texture>,
+    /// How each of the textures holds the cells, if they're trimmed ([`SheetCells::layout`]).
+    pub packed: Option<Arc<PackedSheet>>,
+}
+
+impl Described {
+    /// `cells` drawn by the maps of `normal` and `surface`.
+    pub fn new(cells: SheetCells, normal: Option<Texture>, surface: Option<Texture>) -> Self {
+        let packed = cells.layout().map(Arc::new);
+        Self {
+            cells,
+            normal,
+            surface,
+            packed,
+        }
+    }
 }
 
 /// The description beside the colors at `path`, `<name>.sheet` beside `<name>.png`.
@@ -385,6 +451,15 @@ pub fn beside(path: &Path) -> PathBuf {
 pub fn map_of(path: &Path, map: &str) -> PathBuf {
     let extension = path.extension().and_then(|it| it.to_str()).unwrap_or("png");
     path.with_extension(format!("{map}.{extension}"))
+}
+
+/// The colors of the sheet whose map `path` would be, `<name>.png` for `<name>.<map>.png`, and the
+/// map's name. `None` for a file named without one.
+pub fn colors_of(path: &Path) -> Option<(PathBuf, &str)> {
+    let extension = path.extension()?.to_str()?;
+    let (name, map) = path.file_stem()?.to_str()?.rsplit_once('.')?;
+    let colors = path.with_file_name(format!("{name}.{extension}"));
+    (!name.is_empty()).then_some((colors, map))
 }
 
 /// The map kind a sprite map file holds from its name: `<name>.normal.<ext>` or

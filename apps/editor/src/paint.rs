@@ -530,7 +530,8 @@ impl Sheets {
             let modified = modified();
             let decoded = fs::read(&path)
                 .map_err(|error| error.to_string())
-                .and_then(gg_engine::decode_rgba8);
+                .and_then(gg_engine::decode_rgba8)
+                .map(|colors| gg_api::Sheet::even_colors(&path, colors));
             let texture = match decoded {
                 Ok(([width, height], pixels)) => {
                     let size = [width as usize, height as usize];

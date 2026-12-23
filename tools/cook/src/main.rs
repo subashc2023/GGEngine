@@ -405,6 +405,7 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
                 speed: clip.speed,
             })
             .collect(),
+        packed: None,
     };
     let path = sheets.with_file_name(format!("{name}.{}", gg_api::Sheet::EXTENSION));
     if let Err(error) = std::fs::write(&path, sheet.text()) {

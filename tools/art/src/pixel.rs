@@ -35,11 +35,13 @@ pub struct Picture {
 }
 
 impl Picture {
-    /// Reads the PNG at `path` as RGBA8.
+    /// Reads the PNG at `path` as RGBA8: a [trimmed](crate::trim) sheet's map as its even grid.
     ///
     /// # Errors
     ///
     /// - `pixel.read`: it can't be read, or isn't a PNG of 8 bits a channel or fewer.
+    /// - `pixel.size`: it's a trimmed sheet's map, and not of the size its description says.
+    /// - As the description of its sheet reads.
     pub fn read(path: &Path) -> Result<Self, Failure> {
         let failed = |problem: String| {
             Failure::new(codes::PIXEL_READ, format!("{}: {problem}", path.display()))
@@ -82,7 +84,7 @@ impl Picture {
                 return Err(failed("has a palette left after expanding".to_owned()));
             }
         };
-        Ok(Self { size, pixels })
+        crate::trim::evened(path, Self { size, pixels })
     }
 
     /// Writes it as a PNG at `path`.
@@ -894,6 +896,7 @@ mod tests {
             repeats: None,
             crisp: false,
             clips: Vec::new(),
+            packed: None,
         };
         fs::write(sheet.with_added_extension("sheet"), description.text()).expect("written");
         let alphas = [0, 100, 200, 255, 255, 255, 30, 0];

@@ -32,6 +32,7 @@ fn walker(clips: &[&str], directions: (u32, f32)) -> (World, Entity, Entity) {
         cells: cells.with_names(directions, named),
         normal: None,
         surface: None,
+        packed: None,
     };
     world.assets_mut().set_sheet(texture, Some(described));
     let entity = world.spawn((Transform::IDENTITY, Gait::default()));

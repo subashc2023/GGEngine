@@ -276,6 +276,7 @@ mod tests {
             cells: cells.with_names((2, 0.0), names),
             normal: None,
             surface: None,
+            packed: None,
         };
         world.assets_mut().set_sheet(texture, Some(described));
     }
@@ -360,6 +361,7 @@ mod tests {
             cells: cells.with_names((1, 0.0), names),
             normal: None,
             surface: None,
+            packed: None,
         };
         world.assets_mut().set_sheet(sheet, Some(described));
         let fly = world.baked(sheet, "fly").expect("a clip");

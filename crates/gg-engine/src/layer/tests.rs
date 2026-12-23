@@ -4922,6 +4922,7 @@ fn a_baked_sheets_description_loads_with_its_colors() {
         repeats: None,
         crisp: false,
         clips: Vec::new(),
+        packed: None,
     };
     for file in ["cliff.png", "cliff.normal.png", "bad.png", "plain.png"] {
         std::fs::write(dir.0.join(file), &pixel).unwrap();
@@ -4986,6 +4987,96 @@ fn a_baked_sheets_description_loads_with_its_colors() {
     }
 }
 
+/// A trimmed sheet's textures draw by its layout, a shadow map's too, and count as the even sheet's
+/// size, which they keep as the sheet is baked again and trimmed otherwise. One whose colors aren't the
+/// size its description says is a plain texture.
+#[cfg(feature = "dev")]
+#[test]
+fn a_trimmed_sheet_counts_as_the_even_one() {
+    let dir = crate::dirs::tests::Scratch::new("sheet-trimmed");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let write = |file: &str, size: [u32; 2]| {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, size[0], size[1]);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().unwrap();
+        let pixels = vec![200; (size[0] * size[1] * 4) as usize];
+        writer.write_image_data(&pixels).unwrap();
+        writer.finish().unwrap();
+        std::fs::write(dir.0.join(file), bytes).unwrap();
+    };
+    let sheet = |size, cells| gg_api::Sheet {
+        look: None,
+        models: vec!["hop".into(), "fall".into()],
+        maps: ["color", "shadow"].map(String::from).to_vec(),
+        size: [72, 36],
+        cell: [32, 32],
+        gutter: 2,
+        columns: 2,
+        directions: 1,
+        front: gg_api::Sheet::AS_MADE,
+        tile: None,
+        pixels_per_metre: 16.0,
+        y_scale: 1.0,
+        span: 2.0,
+        pivot: [0.0; 2],
+        camera: [0.0, 0.0, 0.0, 1.0],
+        glow: 0.0,
+        relief: None,
+        repeats: None,
+        crisp: false,
+        clips: Vec::new(),
+        packed: Some(gg_api::Packed { size, cells }),
+    };
+    let first = sheet([16, 12], vec![[8, 9, 10, 8, 1, 1], [0; 6]]);
+    write("hero.png", [16, 12]);
+    write("hero.shadow.png", [16, 12]);
+    write("torn.png", [20, 12]);
+    for name in ["hero", "torn"] {
+        std::fs::write(dir.0.join(name).with_extension("sheet"), first.text()).unwrap();
+    }
+    let mut cx = Context::seeded(1);
+    cx.project.root = Some(dir.0.clone());
+    let layout = |cx: &Context, texture| cx.project.assets.packed().0.get(texture).cloned();
+
+    let shadow = cx.add_texture("shadow", "hero.shadow.png").expect("loads");
+    let hero = cx.add_texture("hero", "hero.png").expect("loads");
+    let was = layout(&cx, hero).expect("it's trimmed");
+    assert_eq!(layout(&cx, shadow).as_ref(), Some(&was));
+    let described = cx.project.assets.sheet(hero).expect("described");
+    assert_eq!(described.cells.size, [72, 36]);
+    for file in ["hero.png", "hero.shadow.png"] {
+        let cut = cx.add_sprite_sheet("hero", file, [36, 36]).expect("fits");
+        assert_eq!(cut.size, [72, 36], "{file}");
+    }
+
+    let again = sheet([24, 20], vec![[8, 9, 10, 8, 1, 1], [4, 4, 20, 6, 1, 12]]);
+    let mut reload = |texture, file: &str| {
+        let path = dir.0.join(file);
+        let image = crate::image::load_image(file, &path, &package::Files::default()).unwrap();
+        let image = crate::image::decode_texture(file, &path, image).unwrap();
+        let read = ReadTexture::of(file, &path, image, None);
+        read.map(|read| cx.reload_texture(texture, &path, read))
+    };
+    std::fs::write(dir.0.join("hero.sheet"), again.text()).unwrap();
+    reload(hero, "hero.png").expect_err("colors that the description doesn't pack yet");
+    for (texture, file) in [(hero, "hero.png"), (shadow, "hero.shadow.png")] {
+        write(file, [24, 20]);
+        reload(texture, file).expect("they agree");
+    }
+    let now = layout(&cx, hero).expect("it's trimmed");
+    assert_eq!(layout(&cx, shadow).as_ref(), Some(&now));
+    assert_ne!(now, was, "a sheet cut into cells takes its new layout");
+    let cut = cx
+        .add_sprite_sheet("hero", "hero.png", [36, 36])
+        .expect("fits");
+    assert_eq!((cut.texture, cut.size), (hero, [72, 36]));
+
+    let torn = cx.add_texture("torn", "torn.png").expect("loads");
+    assert_eq!(cx.project.assets.sheet(torn), None);
+    assert_eq!(layout(&cx, torn), None);
+}
+
 /// Baked sheets load with alpha-weighted mipmaps, `.normal.png` and `.surface.png` load as UNORM
 /// maps (with the surface map paired to its sibling normal map), and hot-reloading either keeps its
 /// map kind without panicking.
@@ -5026,6 +5117,7 @@ fn baked_sheets_and_sprite_maps_load_as_unorm_maps_and_reload_cleanly() {
         repeats: None,
         crisp: false,
         clips: Vec::new(),
+        packed: None,
     };
     std::fs::write(dir.0.join("tile.sheet"), sheet.text()).unwrap();
 

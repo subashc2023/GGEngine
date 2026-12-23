@@ -646,7 +646,9 @@ fn sheet(path: &str, file: &Path) -> Result<Vec<u8>> {
         &sheet.maps,
     )?;
     let cells = cells.with_names((sheet.directions, sheet.front), sheet.cells());
-    Ok(cells.with_crisp(sheet.crisp).cooked())
+    let packed = sheet.packed.map(|packed| (packed.size, packed.cells));
+    let cells = cells.with_crisp(sheet.crisp).with_packed(path, packed)?;
+    Ok(cells.cooked())
 }
 
 /// What a name is to lead to.
@@ -1366,6 +1368,7 @@ Targets fragment_main(Varyings input) {
             repeats: None,
             crisp: false,
             clips: Vec::new(),
+            packed: None,
         };
         let files = [
             ("project.ron", PROJECT),
@@ -1403,6 +1406,19 @@ Targets fragment_main(Varyings input) {
         let expected =
             expected.with_names((1, -90.0), [still("cliff_00", 0), still("cliff_01", 1)]);
         assert_eq!(cooked, expected.cooked());
+        // A trimmed one's boxes go with it.
+        let boxes = vec![[0, 60, 40, 30, 2, 1], [0; 6]];
+        let trimmed = gg_api::Sheet {
+            packed: Some(gg_api::Packed {
+                size: [44, 32],
+                cells: boxes.clone(),
+            }),
+            ..sheet
+        };
+        std::fs::write(fixture.0.join("art/trimmed.sheet"), trimmed.text()).expect("written");
+        let cooked = super::sheet("art/trimmed.sheet", &fixture.0.join("art/trimmed.sheet"));
+        let expected = expected.with_packed("trimmed", Some(([44, 32], boxes)));
+        assert_eq!(cooked.expect("cooks"), expected.expect("good").cooked());
         let Made::Entry(Kind::Sheet, Err(error)) = make(
             &found("art/bad.sheet"),
             Take::Sheet,
@@ -1440,6 +1456,7 @@ Targets fragment_main(Varyings input) {
             repeats: None,
             crisp: false,
             clips: Vec::new(),
+            packed: None,
         };
         let files = [
             ("project.ron", PROJECT),

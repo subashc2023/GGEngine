@@ -33,6 +33,7 @@ use gg_art::lint;
 use gg_art::pixel::{self, Passes};
 use gg_art::recipe::{self, Found, Frame, Place, Recipe, Stamp};
 use gg_art::style;
+use gg_art::trim;
 use gg_art::view::{self, Joins, Viewing};
 use serde_json::{Map, Value, json};
 
@@ -891,6 +892,7 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
                 None => PathBuf::from("."),
             };
             let mut line = bake(baking, &Cooker::of(dir)?, &assets)?;
+            line["trimmed"] = json!(trim::trim(&baking.sheet)?);
             line["ids"] = json!(identified(&line, &assets)?);
             Ok(line)
         }
@@ -1003,11 +1005,13 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
             images,
             timeout,
         } => {
-            let (roots, places) = craft_roots(manifest.as_deref())?;
+            let (mut roots, places) = craft_roots(manifest.as_deref())?;
             let images = match images {
                 Some(images) => images.clone(),
                 None => gg_art::state_dir()?.join("craft"),
             };
+            let evened = images.join("even");
+            roots.read.push(evened.clone());
             let mut session = Session::start(*app, &roots, &images, *timeout)?;
             match crafting {
                 Crafting::Tools => {
@@ -1024,8 +1028,9 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
                         .iter()
                         .map(|(name, path)| (*name, path.as_path()))
                         .collect();
-                    let steps =
+                    let mut steps =
                         craft::steps(&serde_json::to_string(steps).expect("JSON"), &places)?;
+                    craft::even(&mut steps, &evened)?;
                     craft::run(&mut session, &steps).map(Value::Array)
                 }
             }
@@ -1035,7 +1040,16 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
             sheet,
             pictures,
         } => {
+            // The passes take a finished sheet's pictures as its even grid.
+            let colors = sheet.iter().map(|sheet| sheet.with_added_extension("png"));
+            let mut spread = Vec::new();
+            for picture in colors.chain(pictures.iter().cloned()) {
+                spread.extend(trim::spread(&picture)?);
+            }
             let applied = pixel::apply(passes, sheet.as_deref(), pictures)?;
+            for sheet in &spread {
+                trim::trim(sheet)?;
+            }
             Ok(serde_json::to_value(applied).expect("serializes"))
         }
     }
@@ -1276,14 +1290,19 @@ fn draw(
         }
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let made = Drawing::read(path)?.draw(&name, &assets, &|file| assets.join(file))?;
+        let kept = sheet.is_some();
         let sheet = match sheet {
             Some(sheet) => sheet.to_path_buf(),
             None => previews("drawn", Some(path))?.join(&*name),
         };
         let clips = made.sheet.clips.iter();
+        let wrote = made.write(&sheet)?;
+        if kept {
+            trim::trim(&sheet)?;
+        }
         drawn.push(json!({
             "drawing": path,
-            "wrote": made.write(&sheet)?,
+            "wrote": wrote,
             "cell": made.sheet.cell,
             "frames": made.frames.iter().map(|(frame, _)| frame).collect::<Vec<_>>(),
             "clips": clips.map(|clip| &clip.name).collect::<Vec<_>>(),
@@ -1800,8 +1819,10 @@ fn build_one(
     if let Some(stage) = &recipe.craft {
         let app = App::named(&stage.app)?;
         let art = place.folder();
+        let images = previews("craft", Some(&place.recipe(name)?))?.join(name);
+        let evened = images.join("even");
         let roots = Roots {
-            read: vec![art.clone(), place.assets.clone()],
+            read: vec![art.clone(), place.assets.clone(), evened.clone()],
             write: draft.assets.clone(),
         };
         let places = [
@@ -1814,10 +1835,10 @@ fn build_one(
             let message = format!("can't read {}: {error}", file.display());
             Failure::new(gg_art::codes::RECIPE_READ, message)
         })?;
-        let steps = craft::steps(&text, &places).map_err(|failure| {
+        let mut steps = craft::steps(&text, &places).map_err(|failure| {
             Failure::new(failure.code, format!("{name}'s steps: {}", failure.message))
         })?;
-        let images = previews("craft", Some(&place.recipe(name)?))?.join(name);
+        craft::even(&mut steps, &evened)?;
         let mut session =
             Session::start(app, &roots, &images, Duration::from_secs(CRAFT_TIMEOUT_S))?;
         // Craft refuses to replace a file. Only a previous stage's private copy can be here.
@@ -1854,6 +1875,11 @@ fn build_one(
             draft.record(path, "pixel passes")?;
         }
         palette = Some(applied.palette);
+    }
+    // Last, because the other stages work on even sheets.
+    let baked = recipe.bake.iter().map(|stage| &stage.sheet);
+    for sheet in baked.chain(recipe.draw.iter().map(|stage| &stage.sheet)) {
+        trim::trim(&draft.assets.join(sheet))?;
     }
     let _publishing =
         shutdown.map(|watch| watch.done.lock().unwrap_or_else(PoisonError::into_inner));
@@ -2688,6 +2714,45 @@ mod tests {
         r#"(craft: Some((app: "anicraft", steps: "rock.json", writes: ["models/rock.glb"])))"#;
     const SHEET: &str =
         r#"(bake: Some((models: ["models/rock.glb"], sheet: "rock", look: "iso")))"#;
+
+    /// A recipe's sparse sheet is trimmed once its other stages are done, reads as its even grid, and
+    /// is trimmed again after `gg art pixel` changes it in place.
+    #[test]
+    fn a_sparse_sheet_is_trimmed_last() {
+        let place = project("trimmed");
+        std::fs::create_dir_all(place.folder()).unwrap();
+        let frames = (0..8).map(|at| format!(r#""f{at}": [(part: "dot", at: ({at}, 90))]"#));
+        let frames = frames.collect::<Vec<_>>().join(", ");
+        let dots = format!(
+            r##"(size: (100, 100), pixels_per_metre: 16.0, palette: {{'l': "#4c9a6a"}}, parts: {{"dot": "l l"}},
+                frames: {{{frames}}})"##
+        );
+        std::fs::write(place.folder().join("dots.px"), dots).unwrap();
+        let recipe = r#"(draw: [(file: "dots.px", sheet: "dots")])"#;
+        std::fs::write(place.recipe("dots").unwrap(), recipe).unwrap();
+        build_one(&place, "dots", false, &mut None, None).expect("built");
+        assert_eq!(
+            recipe::status(&place, "dots").unwrap(),
+            recipe::State::Fresh
+        );
+        let sheet = || gg_api::Sheet::read(&place.asset("dots.sheet")).expect("a sheet");
+        let picture = || pixel::Picture::read(&place.asset("dots.png")).expect("reads");
+        let was = (sheet(), picture());
+        assert!(was.0.packed.is_some(), "{:?}", was.0.size);
+        assert_eq!(was.1.size, was.0.size);
+        let passes = Passes {
+            colors: Some(2),
+            ..Passes::default()
+        };
+        let pixel = Art::Pixel {
+            passes,
+            sheet: None,
+            pictures: vec![place.asset("dots.png")],
+        };
+        art(&pixel).expect("passes");
+        assert_eq!((sheet(), picture()), was);
+        std::fs::remove_dir_all(&place.project).unwrap();
+    }
 
     /// A drawing builds into its sheet. Its look is an input, and a rebuild keeps the
     /// picture's ID.

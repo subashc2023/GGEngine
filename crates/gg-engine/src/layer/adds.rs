@@ -12,7 +12,8 @@ use gg_core::{Error, Result};
 #[cfg(feature = "dev")]
 use gg_renderer::Meshes;
 use gg_renderer::{
-    Blend, Map, Mesh, Mipmaps, ModelParams, ModelVertex, Shader, SpriteSheet, Texels, Texture,
+    Blend, Map, Mesh, Mipmaps, ModelParams, ModelVertex, PackedSheet, Shader, SpriteSheet, Texels,
+    Texture,
 };
 use gg_world::WorldInternal;
 use tracing::{debug, info, warn};
@@ -228,7 +229,8 @@ impl Context {
     }
 
     /// Adds the texture in the file at `path` for [`add_texture`](Self::add_texture) and
-    /// [`add_sprite_sheet`](Self::add_sprite_sheet), and returns it with its size in pixels.
+    /// [`add_sprite_sheet`](Self::add_sprite_sheet), and returns it with its size in pixels: the even
+    /// sheet's, of a trimmed one.
     ///
     /// `takes` checks the file's path and size before anything is added, and fails the add.
     fn add_image(
@@ -255,7 +257,8 @@ impl Context {
                 #[cfg(feature = "dev")]
                 let read_at = SystemTime::now();
                 let image = image::load_image(name, path, &self.project.files)?;
-                let size = image.size;
+                let held = image.size;
+                let size = self.packed_at(path, held).map_or(held, |(_, even)| even);
                 takes(path, size)?;
                 let texels = self.texture_texels(path);
                 let normals = self.paired_normals(path, &image);
@@ -268,9 +271,9 @@ impl Context {
                 if let Some(file) = file {
                     self.project.loaded.textures.insert(file, (texture, size));
                 }
-                texture_loaded(&named, size, started);
+                texture_loaded(&named, held, started);
                 self.added("texture", &named);
-                self.describe_sheet(texture, path);
+                self.describe_sheet(texture, path, held);
                 self.pin_texture_if_not_cell(texture);
                 return Ok((texture, size));
             }
@@ -333,26 +336,54 @@ impl Context {
     /// `.sheet` is beside them, and loads the normal and surface maps it names, which draw its
     /// cells lit.
     ///
+    /// `held` is the texture's size in pixels. From a trimmed sheet, or from another map of one, the
+    /// texture draws and reports its size as the even sheet it holds.
+    ///
     /// A run from a package reads the description the cooker cooked; a development build reads
-    /// the file, and a build of neither reads none. A description that doesn't read leaves the
-    /// texture a plain one, and a map that doesn't load leaves the sheet without it, each warning
-    /// `asset.bad_sheet`.
-    pub(super) fn describe_sheet(&mut self, texture: Texture, path: &Path) {
+    /// the file, and a build of neither reads none. A description that doesn't read, or says the
+    /// texture holds a trimmed sheet of another size, leaves the texture a plain one, and a map that
+    /// doesn't load leaves the sheet without it, each warning `asset.bad_sheet`.
+    pub(super) fn describe_sheet(&mut self, texture: Texture, path: &Path, held: [u32; 2]) {
         let named = assets::name_of(self.project.root.as_deref(), &sheet::beside(path));
-        let cells = self.sheet_cells(&named, path).unwrap_or_else(|error| {
+        let cells = self.sheet_cells(&named, path).and_then(|cells| {
+            let trimmed = cells.as_ref().filter(|cells| cells.packed.is_some());
+            match trimmed.map(SheetCells::texture_size) {
+                Some([wide, tall]) if [wide, tall] != held => Err(Error::new(
+                    gg_world::codes::ASSET_BAD_SHEET,
+                    format!(
+                        "sheet {named} says its colors are {wide}x{tall} pixels, not {}x{}: bake it \
+                         again",
+                        held[0], held[1]
+                    ),
+                )),
+                _ => Ok(cells),
+            }
+        });
+        let cells = cells.unwrap_or_else(|error| {
             let consequence = "its colors draw as a plain texture";
             gg_core::log_warn!(error, sheet = &*named, "{error:#}; {consequence}");
             None
         });
-        self.set_cells(texture, path, cells);
+        self.set_cells(texture, path, held, cells);
     }
 
-    /// Has `texture`, loaded from `path`, draw as the baked sheet of `cells`, with the maps they
-    /// name, for [`describe_sheet`](Self::describe_sheet) and a reload.
-    pub(super) fn set_cells(&mut self, texture: Texture, path: &Path, cells: Option<SheetCells>) {
+    /// Has `texture`, `held` pixels loaded from `path`, draw as the baked sheet of `cells`, with the
+    /// maps they name, for [`describe_sheet`](Self::describe_sheet) and a reload. Without cells, it may
+    /// still be another map of a trimmed sheet.
+    pub(super) fn set_cells(
+        &mut self,
+        texture: Texture,
+        path: &Path,
+        held: [u32; 2],
+        cells: Option<SheetCells>,
+    ) {
         let named = assets::name_of(self.project.root.as_deref(), &sheet::beside(path));
         let Some(cells) = cells else {
-            return self.add_assets(|assets| assets.set_sheet(texture, None));
+            let packed = self.packed_at(path, held).map(|(packed, _)| packed);
+            return self.add_assets(|assets| {
+                assets.set_sheet(texture, None);
+                assets.set_packed(texture, packed);
+            });
         };
         let mut map = |wanted: bool, map: &str| {
             if !wanted {
@@ -374,12 +405,25 @@ impl Context {
         };
         let normal = map(cells.normal, "normal");
         let surface = map(cells.surface, "surface");
-        let described = Described {
-            cells,
-            normal,
-            surface,
-        };
+        let described = Described::new(cells, normal, surface);
         self.add_assets(|assets| assets.set_sheet(texture, Some(described)));
+    }
+
+    /// How the texture at `path`, of `held` pixels, holds the trimmed sheet whose colors or another map,
+    /// such as its shadows, it is, and the even sheet's size. `None` for any other texture.
+    pub(super) fn packed_at(
+        &self,
+        path: &Path,
+        held: [u32; 2],
+    ) -> Option<(Arc<PackedSheet>, [u32; 2])> {
+        let cells = |colors: &Path| {
+            let named = assets::name_of(self.project.root.as_deref(), &sheet::beside(colors));
+            // Its colors warn of a description that doesn't read.
+            self.sheet_cells(&named, colors).ok().flatten()
+        };
+        let cells = cells(path).or_else(|| cells(&sheet::colors_of(path)?.0))?;
+        let own = cells.packed.as_ref()?.size == held;
+        own.then(|| Some((Arc::new(cells.layout()?), cells.size)))?
     }
 
     /// The cells of the sheet described as `named`, beside the colors at `path`: `None` without a
@@ -409,8 +453,10 @@ impl Context {
     ///
     /// A sheet is a texture, loaded like [`add_texture`](Self::add_texture)'s, cut into cells
     /// `cell` pixels across and down, packed edge to edge from its top left. It's the same texture
-    /// whichever adds the file first, with the same levels and description. The texture reloads like `add_texture`'s, but only at its size, because its sprites have its
-    /// cells. [`remove_texture`](Self::remove_texture) removes `sheet.texture`.
+    /// whichever adds the file first, with the same levels and description. The texture reloads like
+    /// `add_texture`'s, but only at its size, because its sprites have its cells. A trimmed sheet's
+    /// (`gg_api::Packed`) counts as the even sheet it holds.
+    /// [`remove_texture`](Self::remove_texture) removes `sheet.texture`.
     ///
     /// Fails like `add_texture`, and with `asset.bad_sheet_cells` if a side of `cell` is 0
     /// or more than the image's.
@@ -1204,7 +1250,9 @@ pub(crate) fn cells_beside(named: &str, path: &Path) -> Result<Option<SheetCells
         &sheet.maps,
     )?;
     let cells = cells.with_names((sheet.directions, sheet.front), sheet.cells());
-    Ok(Some(cells.with_crisp(sheet.crisp)))
+    let packed = sheet.packed.map(|packed| (packed.size, packed.cells));
+    let cells = cells.with_crisp(sheet.crisp).with_packed(named, packed)?;
+    Ok(Some(cells))
 }
 
 /// Checks that cells `cell` pixels across and down fit sprite sheet `name`'s image, from `path`, of

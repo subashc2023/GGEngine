@@ -170,6 +170,7 @@ impl Thumbnails {
                     );
                     Error::new(codes::ASSET_BAD_TEXTURE, message)
                 })?;
+                let (size, pixels) = gg_api::Sheet::even_colors(path, (size, pixels));
                 shrunk(&pixels, size, side)
             }
             Drawn::Model => {

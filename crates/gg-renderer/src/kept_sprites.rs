@@ -14,6 +14,7 @@ use gg_core::Result;
 use gg_core::math::{Mat4, Quat, Vec3, Vec4};
 use gg_gpu::{Device, Frame};
 
+use crate::PackedSheets;
 use crate::mesh::StagedTable;
 use crate::sprite::{self, Sprite};
 #[cfg(doc)]
@@ -93,6 +94,27 @@ impl KeptSprite {
             words: [
                 words[8], words[9], words[10], words[11], words[12], low, high, 0,
             ],
+        }
+    }
+
+    /// Like [`new`](Self::new), of what `sheets` say the sprite's texture holds of it.
+    ///
+    /// Returns `None` for a trimmed sheet's sprite that a record can't hold: one that shows several
+    /// cells, that snaps, or that turns on its way, round what its texture holds instead of its own
+    /// middle.
+    #[inline]
+    pub fn of_packed(
+        [from, to]: [Pose; 2],
+        sprite: &Sprite,
+        id: u64,
+        sheets: &PackedSheets,
+    ) -> Option<Self> {
+        match sprite.texture.and_then(|texture| sheets.get(texture)) {
+            None => Some(Self::new(from, to, sprite, id)),
+            Some(sheet) => {
+                let ([from, to], sprite) = sheet.kept([from, to], sprite)?;
+                Some(Self::new(from, to, &sprite, id))
+            }
         }
     }
 

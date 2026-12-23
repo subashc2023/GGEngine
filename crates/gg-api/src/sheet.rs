@@ -2,7 +2,8 @@
 //! (ARCHITECTURE.md's Art).
 //!
 //! A bake writing `rocks.png` writes `rocks.sheet` beside it: this, as RON. The sheets' maps are
-//! `rocks.png` for colors and `rocks.<map>.png` for the rest, each [`Sheet::size`].
+//! `rocks.png` for colors and `rocks.<map>.png` for the rest, each [`Sheet::size`], or trimmed
+//! alike to the pixels that show ([`Packed`]).
 
 use std::io::Read;
 #[cfg(unix)]
@@ -60,6 +61,42 @@ fn is_as_made(front: &f32) -> bool {
     *front == Sheet::AS_MADE
 }
 
+/// Where a trimmed sheet's PNGs hold what its cells show.
+///
+/// [`Sheet::size`], `cell`, `gutter` and `columns` lay out the even grid all the same, which games
+/// place sprites by. Every map is trimmed alike. The pixels of the even grid outside a cell's box
+/// show nothing in any map. Nothing draws past the grid's edges, so no sampler repeats a trimmed
+/// sheet, and no model's texture may be one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Packed {
+    /// The PNGs' size in pixels, across then down.
+    pub size: [u32; 2],
+    /// Each cell of the even grid's box, row by row: its left, top, width and height in the cell,
+    /// then the left and top of where the PNGs hold it. All 0 for a cell that shows nothing.
+    ///
+    /// The PNGs hold a pixel more round a box, clear but for its color, which a filter blends in. Where
+    /// a box ends at its cell's edge, they go on with [`GUTTER`](Self::GUTTER) pixels of the even
+    /// grid's gutter instead.
+    pub cells: Vec<[u32; 6]>,
+}
+
+impl Packed {
+    /// The pixels past its box, at its start and its end along an axis, that the PNGs hold of a cell
+    /// `within` pixels long.
+    fn past([start, side]: [u32; 2], within: u32) -> [u32; 2] {
+        let past = |touches: bool| if touches { Self::GUTTER } else { 1 };
+        [
+            past(start == 0),
+            past(start.checked_add(side) == Some(within)),
+        ]
+    }
+
+    /// The pixels past a cell's edge that the PNGs hold: a linear sampler reaches as far at a sheet's
+    /// first two mips, all that drawing takes.
+    pub const GUTTER: u32 = 2;
+}
+
 /// A set of sprite sheets' description, as its `.sheet` file holds it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,7 +109,8 @@ pub struct Sheet {
     /// [`lit`](crate::Look::lit), then those of `shadow`, `glow`, `tint` and
     /// `height` that apply. `color` is `<name>.png`; the rest are `<name>.<map>.png`.
     pub maps: Vec<String>,
-    /// The sheets' size in pixels, across then down.
+    /// The sheets' size in pixels, across then down. The PNGs' own is less if they're
+    /// [`packed`](Self::packed).
     pub size: [u32; 2],
     /// A cell's size in pixels, across then down, without its gutters.
     pub cell: [u32; 2],
@@ -119,6 +157,9 @@ pub struct Sheet {
     /// of a column a model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clips: Vec<SheetClip>,
+    /// Where the PNGs hold each cell, if they're trimmed; `None` if they're the even grid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packed: Option<Packed>,
 }
 
 impl Sheet {
@@ -193,6 +234,79 @@ impl Sheet {
         [self.gutter + column * width, self.gutter + row * height]
     }
 
+    /// Cells across and down the even grid that [`size`](Self::size) holds.
+    pub fn grid(&self) -> [u32; 2] {
+        let [width, height] =
+            (self.cell).map(|side| (u64::from(side) + 2 * u64::from(self.gutter)).max(1));
+        let across = (u64::from(self.size[0]) / width).min(u64::from(self.columns));
+        [across as u32, (u64::from(self.size[1]) / height) as u32]
+    }
+
+    /// The PNGs' size in pixels: [`size`](Self::size), or less if they're trimmed.
+    pub fn held(&self) -> [u32; 2] {
+        self.packed.as_ref().map_or(self.size, |packed| packed.size)
+    }
+
+    /// What map `map` holds where nothing shows, as a bake leaves it: RGBA8.
+    pub fn clear(map: &str) -> [u8; 4] {
+        match map {
+            "normal" => [128, 128, 255, 255],
+            "surface" => [255, 255, 0, 255],
+            _ => [0; 4],
+        }
+    }
+
+    /// Map `map`'s even grid, [`size`](Self::size) RGBA8 pixels, from the pixels `held` of its PNG:
+    /// clear past what the PNGs hold round each box. `None` if the sheet isn't trimmed, or
+    /// `held` aren't as many pixels as its PNG's.
+    pub fn evened(&self, map: &str, held: &[u8]) -> Option<Vec<u8>> {
+        let packed = self.packed.as_ref()?;
+        let pixels = |[across, down]: [u32; 2]| across as usize * down as usize;
+        if held.len() != pixels(packed.size) * 4 {
+            return None;
+        }
+        let (held, _) = held.as_chunks::<4>();
+        let mut even = vec![Self::clear(map); pixels(self.size)];
+        for (cell, &[left, top, wide, tall, x, y]) in (0u32..).zip(&packed.cells) {
+            if wide == 0 {
+                continue;
+            }
+            // Along an axis, each pixel of the cell and its gutters that the PNG holds: how far it is
+            // past the first gutter pixel, and past the box's start.
+            let along = |axis: usize, start: u32, side: u32| {
+                let [before, after] = Packed::past([start, side], self.cell[axis]).map(i64::from);
+                let within = i64::from(self.cell[axis]);
+                let gutter = i64::from(self.gutter);
+                let past = i64::from(Packed::GUTTER);
+                let (start, end) = (i64::from(start), i64::from(start + side));
+                (-gutter..within + gutter).filter_map(move |at| {
+                    let from = at.clamp(-past, within + past - 1);
+                    (start - before..end + after)
+                        .contains(&from)
+                        .then_some(((at + gutter) as usize, from - start))
+                })
+            };
+            let [column, row] = self.cell_at(cell).map(|at| (at - self.gutter) as usize);
+            for (down, from) in along(1, top, tall) {
+                let from = (i64::from(y) + from) as usize * packed.size[0] as usize;
+                let to = (row + down) * self.size[0] as usize + column;
+                for (across, at) in along(0, left, wide) {
+                    even[to + across] = held[from + (i64::from(x) + at) as usize];
+                }
+            }
+        }
+        Some(even.into_flattened())
+    }
+
+    /// The colors at `path`, `size` RGBA8 `pixels` as they decode, as their sheet's even grid if the
+    /// `.sheet` beside them says they're trimmed.
+    pub fn even_colors(path: &Path, (size, pixels): ([u32; 2], Vec<u8>)) -> ([u32; 2], Vec<u8>) {
+        let sheet = Self::read(&path.with_extension(Self::EXTENSION)).ok();
+        let sheet = sheet.filter(|sheet| sheet.held() == size);
+        let even = sheet.and_then(|sheet| Some((sheet.size, sheet.evened("color", &pixels)?)));
+        even.unwrap_or((size, pixels))
+    }
+
     /// The description as its file's text.
     pub fn text(&self) -> String {
         let config = ron::ser::PrettyConfig::new().struct_names(false);
@@ -222,8 +336,9 @@ impl Sheet {
     /// # Errors
     ///
     /// - `sheet.bad`: zero `size`, `cell`, `columns` or `directions`; gutter or grid arithmetic
-    ///   overflow; `size` too small to hold the grid; non-finite or out-of-range float fields; or
-    ///   empty, duplicate or unsafe `maps` entries.
+    ///   overflow; `size` too small to hold the grid; non-finite or out-of-range float fields;
+    ///   empty, duplicate or unsafe `maps` entries; or `packed` boxes that aren't one a cell,
+    ///   inside it and inside the PNGs.
     pub fn check(&self) -> Result<(), Failure> {
         let bad = |message: String| Err(Failure::new(codes::SHEET_BAD, message));
         if self.size[0] == 0 || self.size[1] == 0 {
@@ -359,6 +474,46 @@ impl Sheet {
                 return bad(format!("`maps` holds `{map}` twice"));
             }
         }
+        self.packed
+            .as_ref()
+            .map_or(Ok(()), |packed| self.check_packed(packed))
+    }
+
+    /// Checks that `packed` has a box a cell, each inside its cell and, with what's round it, inside the
+    /// PNGs.
+    fn check_packed(&self, packed: &Packed) -> Result<(), Failure> {
+        let bad = |message: String| Err(Failure::new(codes::SHEET_BAD, message));
+        let [columns, rows] = self.grid().map(u64::from);
+        if packed.cells.len() as u64 != columns * rows {
+            return bad(format!(
+                "`packed` holds {} cells, not the {} of {columns} columns and {rows} rows",
+                packed.cells.len(),
+                columns * rows
+            ));
+        }
+        if packed.size.contains(&0) {
+            return bad("`packed` must have non-zero width and height".to_owned());
+        }
+        for (cell, &boxed) in packed.cells.iter().enumerate() {
+            if boxed == [0; 6] {
+                continue;
+            }
+            for axis in 0..2 {
+                let [start, side, at] =
+                    [boxed[axis], boxed[axis + 2], boxed[axis + 4]].map(u64::from);
+                let [within, held] = [self.cell[axis], packed.size[axis]].map(u64::from);
+                if side == 0 || start + side > within {
+                    return bad(format!("`packed` cell {cell}'s box isn't inside the cell"));
+                }
+                let sides = [boxed[axis], boxed[axis + 2]];
+                let [before, after] = Packed::past(sides, self.cell[axis]).map(u64::from);
+                if at < before || at + side + after > held {
+                    return bad(format!(
+                        "`packed` cell {cell}'s box, and what's round it, isn't inside the PNGs"
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -428,14 +583,69 @@ mod tests {
             repeats: None,
             crisp: false,
             clips: Vec::new(),
+            packed: None,
+        }
+    }
+
+    /// The sheet trimmed: its first cell to a box, its second to nothing, its third whole.
+    fn packed() -> Sheet {
+        Sheet {
+            packed: Some(Packed {
+                size: [102, 132],
+                cells: vec![
+                    [8, 60, 32, 40, 69, 1],
+                    [0; 6],
+                    [0, 0, 64, 128, 2, 2],
+                    [0; 6],
+                ],
+            }),
+            ..sheet()
         }
     }
 
     #[test]
     fn a_sheets_text_reads_back() {
-        let sheet = sheet();
-        let read = Sheet::parse(&sheet.text()).expect("reads");
-        assert_eq!(read, sheet);
+        for sheet in [sheet(), packed()] {
+            let read = Sheet::parse(&sheet.text()).expect("reads");
+            assert_eq!(read, sheet);
+        }
+        let text = packed().text();
+        assert!(
+            text.contains("            (8, 60, 32, 40, 69, 1),\n"),
+            "a line a cell: {text}"
+        );
+    }
+
+    /// A trimmed sheet's boxes are one a cell, inside it, and inside the PNGs with their gutters.
+    #[test]
+    fn boxes_out_of_place_are_refused() {
+        type Change = fn(&mut Packed);
+        let cases: [Change; 13] = [
+            |p| _ = p.cells.pop(),
+            |p| p.cells.push([0; 6]),
+            |p| p.size = [0, 132],
+            |p| p.size = [101, 132],
+            |p| p.size = [102, 131],
+            |p| p.cells[0][0] = 33,
+            |p| p.cells[0][1] = u32::MAX,
+            |p| p.cells[0][2] = 0,
+            |p| p.cells[0][3] = u32::MAX,
+            |p| p.cells[2][4] = 1,
+            |p| p.cells[0][5] = 0,
+            |p| p.cells[0][4] = u32::MAX,
+            |p| p.cells[1][5] = 7,
+        ];
+        packed().check().expect("a good one");
+        for (index, change) in cases.into_iter().enumerate() {
+            let mut bad = packed();
+            change(bad.packed.as_mut().expect("it's packed"));
+            let refused = bad.check().expect_err("a bad box");
+            assert_eq!(refused.code, codes::SHEET_BAD, "case {index}");
+            assert!(
+                refused.message.contains("packed"),
+                "case {index}: {refused:?}"
+            );
+        }
     }
 
     #[test]

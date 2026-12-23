@@ -5,6 +5,7 @@
 //! - [`draw`] draws pixel art from text, `art/<name>.px`, into sprite sheets.
 //! - [`pixel`] makes pictures pixel art: hard alpha, one palette, outlines, normals cut to a few.
 //! - [`view`] shows art as a player sees it, and measures how it reads and moves.
+//! - [`trim`] cuts a finished sheet's PNGs down to what shows, and gives them back as they were.
 //! - [`font`] shows the letters that `.font` files draw, at the sizes games use.
 //! - [`pieces`] finds pieces of art in files and folders, and pairs two sets of them by name.
 //! - [`compare`] measures how far each piece is from its partner, and shows where.
@@ -36,6 +37,7 @@ pub mod recipe;
 mod rules;
 mod shape;
 pub mod style;
+pub mod trim;
 pub mod view;
 
 use std::{ffi::OsString, io::Write as _, path::PathBuf};

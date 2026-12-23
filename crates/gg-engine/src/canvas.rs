@@ -3,12 +3,12 @@
 //! Layers lay it out each frame as text and sprites in the view's space, anchored to the view's
 //! edges and scaled with the view. The engine draws it over the world.
 
-use std::mem;
 use std::ops::Range;
 
 use gg_core::math::{Mat4, Vec2, Vec3};
 use gg_renderer::{Draws, Panel, Room, Shaders, Sprite, Viewport};
 
+use crate::assets::Assets;
 use crate::font::Fonts;
 use crate::{Align, TextEffects, TextStyle};
 
@@ -83,8 +83,7 @@ impl Drawn {
         self.anchors.clear();
         self.clip = None;
         self.promised = [0; 2];
-        mem::swap(into, &mut self.draws);
-        self.draws.clear();
+        self.draws.hand_off(into);
     }
 }
 
@@ -151,6 +150,12 @@ impl<'a> Canvas<'a> {
             view,
             cursor,
         }
+    }
+
+    /// The same canvas, drawing the trimmed sheets among `assets` as their textures hold them.
+    pub(crate) fn of(self, assets: &Assets) -> Self {
+        self.drawn.draws.set_packed_sheets(assets.packed().0);
+        self
     }
 
     /// Shows later draws only within `clip`.

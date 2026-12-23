@@ -332,6 +332,7 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | `gg art draw` reports about 170 findings for the diorama's six people, most of them flicker in clips of 2 and 4 frames | Judge flicker by the clip's length | An artist stops reading the findings |
 | A slope's tile has no slope for its collider, so a game adds one | A collider by a tile's shape | Levels have many slopes |
 | What a bake keeps of each model (`target/gg/bakes`) doesn't say which GPU and driver drew it. A driver's fix reaches an unchanged model only once the folder is deleted | Put the device and the driver in the key, which starts Vulkan on every hit | A driver's update changes baked art |
+| A model whose image is a trimmed sheet shows the sheet's packed boxes, and nothing warns | Refuse it in the glTF reader and the cooker | A sheet of several cells is a model's texture |
 
 ## Edits
 

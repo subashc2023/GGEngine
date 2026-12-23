@@ -567,7 +567,6 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | A light map baked beside the others, for light a sprite gives the ground | A lit sprite should light its tile |
 | Palettes fitted per material or per model, or picked by hand, beside one fitted to a whole sheet | A sheet's small model loses its colors to a large one's, as a rock's greys did to a tree's greens |
 | Dithered palettes, and pixel art's clean-up of stray pixels, jaggies and banding | A game's pixel art needs them |
-| A tile map's or world's cells from several baked sheets, so flat ground needn't take the tallest piece's cell | A sheet's empty cells cost memory a game feels |
 | A baked sheet's glow map drawn over its sprites | Baked art has emissive materials |
 
 ### ECS, scenes and simulation

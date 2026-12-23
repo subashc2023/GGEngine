@@ -43,6 +43,9 @@ mod settings;
 #[path = "runs/text.rs"]
 mod text;
 #[cfg(feature = "dev")]
+#[path = "runs/trimmed.rs"]
+mod trimmed;
+#[cfg(feature = "dev")]
 #[path = "runs/ui.rs"]
 mod ui;
 
@@ -111,6 +114,13 @@ const CASES: &[Case] = &[
         name: "text::text_in_latin_arabic_and_hebrew_draws_as_its_reference",
         gpu: true,
         run: text::run,
+    },
+    #[cfg(feature = "dev")]
+    Case {
+        key: "trimmed",
+        name: "trimmed::trimmed_sheets_draw_as_the_even_ones_they_hold",
+        gpu: true,
+        run: trimmed::run,
     },
     #[cfg(feature = "dev")]
     Case {

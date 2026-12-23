@@ -23,6 +23,14 @@ struct Particle {
     float angle;
 };
 
+// What a cell of a trimmed sheet's texture shows, where (src/packed_sheets.rs): the middle and size of
+// its part of the particle's square, from its middle, and that part's texture coordinates, the top
+// left then the bottom right. Of no size for a cell that shows nothing.
+struct Boxed {
+    float4 part;
+    float4 rect;
+};
+
 // What drawing an emitter's particles reads: their look by age, the ring's place in the pool, and
 // the world's time as the frame draws it.
 struct Look {
@@ -61,7 +69,10 @@ struct Look {
     // World units over which each particle fades out in front of what's opaque behind it, along the
     // view: more than 0, or 0 for none.
     float softness;
-    uint unused[3];
+    // 1 for the texture of a trimmed sheet, whose cells are `boxes`, `cells` of them. Testing the
+    // pointer would take 64-bit integers, which not every device has.
+    uint boxed;
+    Boxed* boxes;
 };
 
 // What emitting an emitter's particles for a frame reads besides its look: where and how they're

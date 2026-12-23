@@ -74,6 +74,7 @@ mod mesh;
 mod model;
 mod motion_blur;
 mod packed;
+mod packed_sheets;
 mod panel;
 mod parallel;
 mod particles;
@@ -152,6 +153,7 @@ pub use packed::{
     MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Meshlet, Meshlets, ModelMesh, PackedVertex,
     Packing, SkinVertex,
 };
+pub use packed_sheets::{PackedSheet, PackedSheets};
 pub use panel::Panel;
 pub use particles::{Births, Bursts, Emission, EmitterShape, MAX_PARTICLES, Particles};
 pub use pick::{MAX_PICKS, PixelPick};

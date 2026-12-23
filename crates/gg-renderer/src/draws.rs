@@ -1,6 +1,7 @@
 //! What a frame draws besides UI, in runs that each render as one instanced draw.
 
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytemuck::NoUninit;
@@ -8,9 +9,10 @@ use gg_core::math::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use gg_gpu::Faces;
 use tracing::warn;
 
+use crate::packed_sheets::{Part, Pieces};
 use crate::{
-    Circle, CutBefore, Glyph, Grid, Line, Mesh, MeshDraw, Meshes, Panel, Particles, Shader,
-    Shaders, Sprite, codes, halves, panel, sprite, text,
+    Circle, CutBefore, Glyph, Grid, Line, Mesh, MeshDraw, Meshes, PackedSheets, Panel, Particles,
+    Shader, Shaders, Sprite, codes, halves, panel, sprite, text,
 };
 
 /// The most draws a [`Draws`] keeps. Draws past it are dropped, and counted
@@ -118,6 +120,9 @@ fn warn_draws(drawn: &Draws, [draws, params]: [&AtomicBool; 2], [what, what_para
 ///   ([`dropped`](Self::dropped)). A skin that doesn't fit is dropped whole. The renderer warns
 ///   `renderer.too_many_draws` once a run for each cap.
 ///
+/// Its sprites and emitters name parts of trimmed sheets as of the whole ones, and it draws what
+/// their textures hold ([`set_packed_sheets`](Self::set_packed_sheets)).
+///
 /// Clearing keeps its memory, so a frame that draws no more than the last allocates nothing.
 #[derive(Debug, Default, PartialEq)]
 pub struct Draws {
@@ -152,6 +157,9 @@ pub struct Draws {
     dropped_joints: usize,
     /// Where [`reserve`](Self::reserve)'s callers since the last clear may have ended.
     promised: Promised,
+    /// The textures that are trimmed sheets, if any is
+    /// ([`set_packed_sheets`](Self::set_packed_sheets)).
+    pub(crate) packed: Option<Arc<PackedSheets>>,
 }
 
 /// Ends of a [`Draws`]' runs, draws and parameters' bytes.
@@ -219,6 +227,7 @@ pub struct SpriteSlots<'a> {
     ids: &'a mut [[u32; 2]],
     /// Each slot's [`sprite::Params`], as bytes.
     params: &'a mut [u8],
+    packed: Option<&'a PackedSheets>,
 }
 
 impl<'a> SpriteSlots<'a> {
@@ -241,16 +250,19 @@ impl<'a> SpriteSlots<'a> {
         let (transforms, more_transforms) = self.transforms.split_at_mut(mid);
         let (ids, more_ids) = self.ids.split_at_mut(mid);
         let (params, more_params) = self.params.split_at_mut(mid * size_of::<sprite::Params>());
+        let packed = self.packed;
         (
             SpriteSlots {
                 transforms,
                 ids,
                 params,
+                packed,
             },
             SpriteSlots {
                 transforms: more_transforms,
                 ids: more_ids,
                 params: more_params,
+                packed,
             },
         )
     }
@@ -258,11 +270,23 @@ impl<'a> SpriteSlots<'a> {
     /// Fills slot `slot` with `sprite`, placed by `transform`, with the ID `id`, as
     /// [`Draws::extend_sprites`] would draw it.
     ///
+    /// Returns whether the slot holds all of it. One that shows several cells of a trimmed sheet
+    /// takes a draw for each, so its slot holds the first.
+    ///
     /// # Panics
     ///
     /// - If `slot` is past the slots.
-    pub fn set(&mut self, slot: usize, transform: Mat4, sprite: &Sprite, id: u64) {
-        self.put(slot, transform, &sprite.params(), id);
+    #[inline]
+    pub fn set(&mut self, slot: usize, transform: Mat4, sprite: &Sprite, id: u64) -> bool {
+        match self.packed {
+            None => {
+                self.put(slot, transform, &sprite.params(), id);
+                true
+            }
+            Some(packed) => self.put_pieces(slot, packed.pieces(transform, sprite), id, |it, _| {
+                it.params()
+            }),
+        }
     }
 
     /// Fills slot `slot` like [`set`](Self::set), the sprite's colors times its `corners`' light,
@@ -279,7 +303,32 @@ impl<'a> SpriteSlots<'a> {
         corners: [Vec3; 4],
         id: u64,
     ) {
-        self.put(slot, transform, &sprite.params_in(corners), id);
+        match self.packed {
+            None => self.put(slot, transform, &sprite.params_in(corners), id),
+            Some(packed) => {
+                let pieces = packed.pieces(transform, sprite);
+                self.put_pieces(slot, pieces, id, |it, part| it.params_in(part.lit(corners)));
+            }
+        }
+    }
+
+    /// Fills slot `slot` with the first of `pieces`, or nothing if it has none. Returns whether that
+    /// was all.
+    fn put_pieces(
+        &mut self,
+        slot: usize,
+        mut pieces: Pieces<'_>,
+        id: u64,
+        params: impl FnOnce(&Sprite, &Part) -> sprite::Params,
+    ) -> bool {
+        match pieces.next() {
+            Some((at, piece, part)) => self.put(slot, at, &params(&piece, &part), id),
+            None => {
+                self.transforms[slot] = Mat4::ZERO;
+                self.ids[slot] = halves(id);
+            }
+        }
+        pieces.next().is_none()
     }
 
     fn put(&mut self, slot: usize, transform: Mat4, params: &sprite::Params, id: u64) {
@@ -353,15 +402,53 @@ impl Draws {
     /// A sprite with a [cutoff](Sprite::cutoff) is cut out here, but blends.
     /// [`extend_cut_sprites`](Self::extend_cut_sprites) draws it opaque.
     pub fn push_sprite(&mut self, transform: Mat4, sprite: Sprite) {
-        self.push(sprite::QUAD, sprite::SHADER, transform, sprite.params());
+        match self.packed.is_some() {
+            false => self.push(sprite::QUAD, sprite::SHADER, transform, sprite.params()),
+            true => self.extend_sprites(std::iter::once((transform, sprite, 0))),
+        }
+    }
+
+    /// Hands every draw to `into` in place of its own, and starts over in the memory `into` had, its
+    /// trimmed sheets as before ([`set_packed_sheets`](Self::set_packed_sheets)).
+    pub fn hand_off(&mut self, into: &mut Self) {
+        std::mem::swap(into, self);
+        self.clear();
+        self.packed.clone_from(&into.packed);
+    }
+
+    /// Whether `sprite` shows several cells of a trimmed sheet, and so takes several draws.
+    pub fn spreads(&self, sprite: &Sprite) -> bool {
+        let sheet = self.packed.as_deref().zip(sprite.texture);
+        let sheet = sheet.and_then(|(sheets, texture)| sheets.get(texture));
+        sheet.is_some_and(|sheet| sheet.parts(sprite.rect).nth(1).is_some())
+    }
+
+    /// Has the sprites and emitters drawn from here on draw trimmed sheets' textures as `sheets` say
+    /// they hold them, until the next call. [`clear`](Self::clear) keeps it.
+    ///
+    /// A sprite of a trimmed sheet draws as smaller squares in the same place, one for each cell its
+    /// rectangle reaches into that shows something. So it may take several draws, or none.
+    pub fn set_packed_sheets(&mut self, sheets: &Arc<PackedSheets>) {
+        let same = (self.packed.as_ref()).map_or(sheets.is_empty(), |own| Arc::ptr_eq(own, sheets));
+        if !same {
+            self.packed = (!sheets.is_empty()).then(|| Arc::clone(sheets));
+        }
     }
 
     /// Draws each of `sprites`, a transform, a sprite and an ID, like
     /// [`push_sprite`](Self::push_sprite). It makes room for as many as `sprites` says it holds at
     /// least, and joins a run once for all.
     pub fn extend_sprites(&mut self, sprites: impl Iterator<Item = (Mat4, Sprite, u64)>) {
-        let sprites = sprites.map(|(transform, sprite, id)| (transform, sprite.params(), id));
-        self.extend_quads(sprite::SHADER, sprites);
+        let Some(packed) = self.packed.take() else {
+            let sprites = sprites.map(|(transform, sprite, id)| (transform, sprite.params(), id));
+            return self.extend_quads(sprite::SHADER, sprites);
+        };
+        let pieces = sprites.flat_map(|(transform, sprite, id)| {
+            let pieces = packed.pieces(transform, &sprite);
+            pieces.map(move |(at, piece, _)| (at, piece.params(), id))
+        });
+        self.extend_quads(sprite::SHADER, pieces);
+        self.packed = Some(packed);
     }
 
     /// Makes room for `count` sprites after the draws so far, drawn like
@@ -390,6 +477,7 @@ impl Draws {
             transforms: &mut self.transforms[instance..],
             ids: &mut self.ids[instance..],
             params: &mut self.params[start..],
+            packed: self.packed.as_deref(),
         }
     }
 
@@ -407,6 +495,7 @@ impl Draws {
             transforms: slots.transforms,
             ids: slots.ids,
             params: slots.params,
+            packed: slots.packed,
         });
         sprite::link_tiles(slots.transforms, slots.params);
     }
@@ -473,10 +562,23 @@ impl Draws {
         if sprites.len() == 0 {
             return;
         }
-        let sprites = sprites.map(|(transform, sprite, id, before)| {
-            (transform, sprite.cut_params(transform, before), id)
+        let shader = shaders.sprite_cut();
+        let Some(packed) = self.packed.take() else {
+            let sprites = sprites.map(|(transform, sprite, id, before)| {
+                (transform, sprite.cut_params(transform, before), id)
+            });
+            return self.extend_quads(shader, sprites);
+        };
+        let pieces = sprites.flat_map(|(transform, sprite, id, before)| {
+            let packed = &packed;
+            let pieces = packed.pieces(transform, &sprite);
+            pieces.map(move |(at, piece, part)| {
+                let before = packed.before(&sprite, &part, before);
+                (at, piece.cut_params(at, before), id)
+            })
         });
-        self.extend_quads(shaders.sprite_cut(), sprites);
+        self.extend_quads(shader, pieces);
+        self.packed = Some(packed);
     }
 
     /// Draws each of `sprites` like [`extend_sprites`](Self::extend_sprites), each sprite's
@@ -490,8 +592,17 @@ impl Draws {
         &mut self,
         sprites: impl Iterator<Item = (Mat4, Sprite, [Vec3; 4], u64)>,
     ) {
-        let sprites = sprites.map(|(at, sprite, corners, id)| (at, sprite.params_in(corners), id));
-        self.extend_quads(sprite::SHADER, sprites);
+        let Some(packed) = self.packed.take() else {
+            let sprites =
+                sprites.map(|(at, sprite, corners, id)| (at, sprite.params_in(corners), id));
+            return self.extend_quads(sprite::SHADER, sprites);
+        };
+        let pieces = sprites.flat_map(|(at, sprite, corners, id)| {
+            let pieces = packed.pieces(at, &sprite);
+            pieces.map(move |(at, piece, part)| (at, piece.params_in(part.lit(corners)), id))
+        });
+        self.extend_quads(sprite::SHADER, pieces);
+        self.packed = Some(packed);
     }
 
     /// Draws `circle` among those that blend ([`Circle`]), with the engine's circle shader.

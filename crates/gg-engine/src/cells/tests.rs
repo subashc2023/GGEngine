@@ -1518,6 +1518,7 @@ fn shared_cell_assets_refcount_unload_and_reload_cleanly() {
             repeats: None,
             crisp: false,
             clips: Vec::new(),
+            packed: None,
         };
         for file in [
             "art/sheet.png",

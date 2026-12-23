@@ -1236,6 +1236,7 @@ mod tests {
             repeats: None,
             crisp: false,
             clips: Vec::new(),
+            packed: None,
         }
     }
 

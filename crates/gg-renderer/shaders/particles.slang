@@ -55,6 +55,8 @@ struct Varyings {
     nointerpolation uint texture;
     nointerpolation uint sampler;
     nointerpolation uint additive;
+    // 1 for a trimmed sheet's texture, whose deeper mips blend its cells.
+    nointerpolation uint boxed;
     // How far ahead of the viewpoint along the view, alike over its quad, which faces the view.
     nointerpolation float ahead;
     // Over how far it fades in front of what's opaque: 0 for not at all, as without distances.
@@ -89,6 +91,7 @@ Varyings vertex_main(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanIns
     out.texture = look.texture;
     out.sampler = look.sampler;
     out.additive = look.additive;
+    out.boxed = look.boxed;
     out.ahead = 0.0;
     out.softness = 0.0;
     // Not born yet, or dead: every corner at one point past the far plane, drawing nothing.
@@ -103,6 +106,18 @@ Varyings vertex_main(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanIns
     float3 position = particle.position + moved(velocity, look.acceleration, look.drag, age);
     float size = lerp(look.size.x, look.size.y, share);
     float2 corner = CORNERS[vertex];
+    // The cell for its share of its life, row by row from the top left.
+    uint cells = look.cells.x * look.cells.y;
+    uint cell = min(uint(share * float(cells)), cells - 1);
+    float2 across = 1.0 / float2(look.cells);
+    float2 first = float2(cell % look.cells.x, cell / look.cells.x) * across;
+    float2 on_cell = float2(corner.x + 0.5, 0.5 - corner.y);
+    if (look.boxed != 0) {
+        Boxed boxed = look.boxes[cell];
+        corner = boxed.part.xy + corner * boxed.part.zw;
+        first = boxed.rect.xy;
+        across = boxed.rect.zw - boxed.rect.xy;
+    }
     // Its velocity now as seen, along the view's right and up.
     float3 now = moving(velocity, look.acceleration, look.drag, age);
     float2 seen = float2(dot(now, push.right), dot(now, push.up));
@@ -127,18 +142,15 @@ Varyings vertex_main(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanIns
     out.softness = push.distances != 0 ? look.softness : 0.0;
     out.disc = corner * 2.0;
     out.color = lerp(look.color_birth, look.color_death, share);
-    // The cell for its share of its life, row by row from the top left.
-    uint cells = look.cells.x * look.cells.y;
-    uint cell = min(uint(share * float(cells)), cells - 1);
-    float2 across = 1.0 / float2(look.cells);
-    float2 first = float2(cell % look.cells.x, cell / look.cells.x) * across;
-    out.uv = first + float2(corner.x + 0.5, 0.5 - corner.y) * across;
+    out.uv = first + on_cell * across;
     if (look.texture != DISC) {
         // Half a texel inside the cell's edges: a linear sampler reads the 2 by 2 texels round a
         // point.
         uint width, height;
         textures[NonUniformResourceIndex(texture_slot(look.texture))].GetDimensions(width, height);
         float2 texel = 0.5 / float2(width, height);
+        // A box ends in clear pixels, which its filter's fade reaches past.
+        texel = look.boxed != 0 ? -texel : texel;
         float2 least = min(first + texel, first + across * 0.5);
         float2 most = max(first + across - texel, first + across * 0.5);
         out.inside = float4(least, most);
@@ -167,7 +179,12 @@ Drawn fragment_main(Varyings input) {
         Texture2D texture = textures[NonUniformResourceIndex(texture_slot(input.texture))];
         SamplerState sampler = samplers[NonUniformResourceIndex(input.sampler)];
         float2 uv = clamp(input.uv, input.inside.xy, input.inside.zw);
-        color *= texture.SampleBias(sampler, uv, push.frame.mip_bias);
+        if (input.boxed != 0) {
+            float lod = texture.CalculateLevelOfDetailUnclamped(sampler, input.uv);
+            color *= texture.SampleLevel(sampler, uv, clamp(lod + push.frame.mip_bias, 0.0, 1.0));
+        } else {
+            color *= texture.SampleBias(sampler, uv, push.frame.mip_bias);
+        }
     }
     float alpha = saturate(color.a);
     // Read only where it shows. Where nothing opaque is, the distance is the largest float.

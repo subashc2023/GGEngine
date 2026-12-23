@@ -719,6 +719,7 @@ mod tests {
             ),
             normal: None,
             surface: None,
+            packed: None,
         };
         let looks = (Vec4::ONE, Some(&described));
         let all = |window| sprites(&map, Mat4::IDENTITY, looks, 0.0, window);

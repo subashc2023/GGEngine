@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use gg_api::Failure;
 use serde_json::{Map, Value, json};
 
-use crate::codes;
+use crate::{codes, trim};
 
 /// The MCP version sessions speak.
 const PROTOCOL: &str = "2025-06-18";
@@ -498,6 +498,34 @@ fn placed(value: &mut Value, places: &[(&str, &Path)]) {
         Value::Object(fields) => fields.values_mut().for_each(|item| placed(item, places)),
         _ => {}
     }
+}
+
+/// Has `steps` that name a trimmed sheet's picture read a copy of its even grid instead, which it
+/// writes in `folder`.
+///
+/// # Errors
+///
+/// - As [`trim::even_copy`] fails.
+pub fn even(steps: &mut [Step], folder: &Path) -> Result<(), Failure> {
+    steps
+        .iter_mut()
+        .try_for_each(|step| evened(&mut step.args, folder))
+}
+
+fn evened(value: &mut Value, folder: &Path) -> Result<(), Failure> {
+    match value {
+        Value::String(text) if text.ends_with(".png") => {
+            if let Some(copy) = trim::even_copy(Path::new(text), folder)? {
+                *text = copy.to_string_lossy().into_owned();
+            }
+        }
+        Value::Array(items) => items.iter_mut().try_for_each(|item| evened(item, folder))?,
+        Value::Object(fields) => fields
+            .values_mut()
+            .try_for_each(|item| evened(item, folder))?,
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Runs `steps` in one session, stopping at the first that fails. Returns each step's result.

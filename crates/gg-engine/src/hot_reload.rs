@@ -455,8 +455,8 @@ impl ReadTexture {
                 let message = format!("the sheet {} {problem}", sheet.display());
                 Error::new(gg_world::codes::ASSET_BAD_SHEET, message)
             };
-            if cells.size != image.size {
-                let ([wide, tall], [width, height]) = (cells.size, image.size);
+            if cells.texture_size() != image.size {
+                let ([wide, tall], [width, height]) = (cells.texture_size(), image.size);
                 return Err(disagrees(format!(
                     "describes colors {wide}x{tall} pixels, but {} is {width}x{height}",
                     path.display()
@@ -1770,6 +1770,7 @@ mod tests {
                 repeats: None,
                 crisp: false,
                 clips: vec![clip],
+                packed: None,
             };
             sheet.text()
         };

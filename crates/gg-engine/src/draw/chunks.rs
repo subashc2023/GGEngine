@@ -78,8 +78,8 @@ pub(crate) struct Chunks {
     /// tile light and fog. A quad of another count is stale. 0 is no count's.
     pub(super) kept_epoch: u64,
     /// The origin and view's rotation kept quads were drawn from, as bits, then whether tile light
-    /// or fog showed.
-    pub(super) kept_from: Option<[u64; 6]>,
+    /// or fog showed, and the serial of the trimmed sheets' layouts.
+    pub(super) kept_from: Option<[u64; 7]>,
 }
 
 /// A table's place in the index.

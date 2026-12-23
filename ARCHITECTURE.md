@@ -831,6 +831,23 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
     each cell repeat its edge pixels in every map, so mipmaps and a linear sampler don't bleed.
     `<name>.sheet` (RON) beside the PNGs describes the sheet ([`Sheet`](crates/gg-api/src/sheet.rs)).
     The size limits are on [`bake`](crates/gg-engine/src/bake.rs).
+- **Finished sheets are trimmed.** A cell is as large as the largest pose in its sheet, so most of an
+  even sheet is empty. The last step of a recipe, a plain `gg art bake` and a plain `gg art draw` cuts
+  the PNGs down to the boxes of the cells where something shows
+  ([`trim.rs`](tools/art/src/trim.rs)). It halves the showcase's sheets.
+  - **The even grid stays the sheet's layout.** Its size, cells, clips and pivots, a sprite's `rect`, a
+    texture's size and hitboxes all mean the even sheet, so no scene, script or hash knows.
+  - The description's `packed` says where the PNGs hold each cell. Every map is trimmed alike.
+  - `Draws` turns each sprite and emitter's cell into the box its texture holds, a smaller square in
+    the same place ([`packed_sheets.rs`](crates/gg-renderer/src/packed_sheets.rs)). So everything that
+    draws a sprite gets it, and none can miss it. A texture that isn't trimmed costs a branch.
+  - The view shows the same to within rounding, at the even sheet's own mips. An even sheet of an odd
+    size has slightly uneven mips, which trimming mends.
+  - Tiles keep their whole ground square, by which they join. Small sheets, single cells, strips and
+    full tiles stay even, so what shows a texture whole, as a model or a UI's mask does, never meets a
+    trimmed one.
+  - Every tool that reads a sheet's PNG gets its even grid back, so passes, views and comparisons know
+    nothing of it.
 - **The engine draws a baked sheet by its description.** A texture loaded with a `.sheet` beside
   it loads the normal and surface maps it names. A tile map's or tile world's sheet then needs no
   `columns` or `rows`.
@@ -924,7 +941,8 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
 - **Recipes are source; their outputs are committed.** A recipe (`art/<name>.art`, RON, beside
   `project.ron`) names its stages and the files it writes under the asset root. Its stages run in
   this order, each optional: a bake in the look, drawings, Craft steps, then
-  pixel-art passes. A bake takes `.model` files from beside the recipes. Craft steps come after the bake, so they can paint over its sheets.
+  pixel-art passes. Its sheets are trimmed last. A bake takes `.model` files from beside the recipes.
+  Craft steps come after the bake, so they can paint over its sheets.
   - A stamp beside each recipe (`art/<name>.stamp`) holds the SHA-256 of every file it read and
     wrote. So `gg art status` tells fresh, unbuilt, stale, missing and edited recipes apart
     without building. CI runs `gg art status --check` on the showcase to catch any recipe that

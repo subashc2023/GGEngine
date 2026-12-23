@@ -2026,6 +2026,7 @@ impl Drawing {
             repeats: None,
             crisp: true,
             clips,
+            packed: None,
         };
         sheet.check()?;
         Ok(sheet)
@@ -3642,6 +3643,7 @@ mod tests {
             repeats: None,
             crisp: false,
             clips: Vec::new(),
+            packed: None,
         };
         std::fs::write(dir.join("pose.sheet"), sheet.text()).expect("written");
         let text_of = |posing: &str, scale: &str| {
@@ -3722,6 +3724,7 @@ mod tests {
             repeats: None,
             crisp: false,
             clips: vec![clip("ada", 0), clip("bo", 4)],
+            packed: None,
         };
         std::fs::write(dir.join("cast.sheet"), sheet.text()).expect("written");
         let drawn = |more: &str| {

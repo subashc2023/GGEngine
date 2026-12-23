@@ -582,7 +582,7 @@ impl WorldsDrawn {
                 },
             ),
             (None, false) => fill_all(sprites, slots, &|slots, slot, &(at, sprite, id, ..)| {
-                slots.set(slot, at, &sprite, id)
+                slots.set(slot, at, &sprite, id);
             }),
         };
         if super::tile_map::filter_tiles(described, tiles.sampler)
@@ -1688,6 +1688,7 @@ mod tests {
             ),
             normal: Some(textures()[1]),
             surface: None,
+            packed: None,
         }
     }
 

@@ -13,8 +13,8 @@
 use std::mem::offset_of;
 use std::sync::Arc;
 
-use bytemuck::NoUninit;
-use gg_core::math::{Mat4, Vec3, Vec4};
+use bytemuck::{NoUninit, Zeroable};
+use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 use gg_core::{Result, label};
 use gg_gpu::{
     Blend, BufferId, ComputePipeline, Device, Faces, Format, Frame, GpuBuffer, Graph, GraphicsDesc,
@@ -939,7 +939,9 @@ struct GpuLook {
     tick_seconds: f32,
     stretch: f32,
     softness: f32,
-    unused: [u32; 3],
+    /// Whether it plays a trimmed sheet's cells, and where its [`Boxed`] are.
+    boxed: u32,
+    boxes: u64,
 }
 
 const _: () = {
@@ -951,8 +953,45 @@ const _: () = {
     assert!(offset_of!(GpuLook, id) == 56);
     assert!(offset_of!(GpuLook, cells) == 64);
     assert!(offset_of!(GpuLook, texture) == 72);
-    assert!(offset_of!(GpuLook, unused) == 116);
+    assert!(offset_of!(GpuLook, boxed) == 116);
+    assert!(offset_of!(GpuLook, boxes) == 120);
 };
+
+/// `Boxed` in `shaders/particle.slang`, field for field.
+#[repr(C)]
+#[derive(Clone, Copy, NoUninit, Zeroable)]
+struct Boxed {
+    part: Vec4,
+    rect: Vec4,
+}
+
+/// The most cells an emitter plays of a trimmed sheet. One of more draws as though its texture held
+/// them evenly.
+const MOST_BOXES: u64 = 1 << 12;
+
+/// Each cell's box of the trimmed sheet that `drawn` plays the cells of, if `draws` say its texture is
+/// one, for `boxes` to take. A cell shows one box, so its even cells must be the sheet's.
+fn boxed(boxes: &mut Vec<Boxed>, drawn: &Particles, draws: &Draws) -> bool {
+    let emission = &drawn.emission;
+    let sheet = (draws.packed.as_deref()).zip(emission.texture);
+    let Some(sheet) = sheet.and_then(|(sheets, texture)| sheets.get(texture)) else {
+        return false;
+    };
+    let [columns, rows] = emission.cells.map(|cells| cells.max(1));
+    if u64::from(columns) * u64::from(rows) > MOST_BOXES {
+        return false;
+    }
+    let across = Vec2::ONE / Vec2::new(columns as f32, rows as f32);
+    boxes.extend((0..columns * rows).map(|cell| {
+        let least = Vec2::new((cell % columns) as f32, (cell / columns) as f32) * across;
+        let part = sheet.parts([least, least + across]).next();
+        part.map_or(Boxed::zeroed(), |part| Boxed {
+            part: part.middle.extend(part.size.x).extend(part.size.y),
+            rect: part.rect[0].extend(part.rect[1].x).extend(part.rect[1].y),
+        })
+    }));
+    true
+}
 
 /// `Emission` in `shaders/particle.slang`, field for field.
 #[repr(C)]
@@ -1038,7 +1077,7 @@ fn split(ticks: f64) -> (u32, f32) {
     ((whole as u64) as u32, (ticks - whole) as f32)
 }
 
-fn gpu_emitter(drawn: &Particles, planned: &Planned) -> GpuEmitter {
+fn gpu_emitter(drawn: &Particles, planned: &Planned, boxes: u64) -> GpuEmitter {
     let Particles {
         id,
         now,
@@ -1086,7 +1125,8 @@ fn gpu_emitter(drawn: &Particles, planned: &Planned) -> GpuEmitter {
             tick_seconds: *tick,
             stretch: emission.stretch,
             softness: softness(emission),
-            unused: [0; 3],
+            boxed: u32::from(boxes != 0),
+            boxes,
         },
         emission: GpuEmission {
             from: births.from,
@@ -1163,6 +1203,10 @@ pub(crate) struct ParticlePass {
     distances: Option<ComputePipeline>,
     rings: Rings,
     emitters: Vec<GpuEmitter>,
+    /// The cells of the trimmed sheets that the emitters planned play, and where each emitter's start,
+    /// if it plays one's.
+    boxes: Vec<Boxed>,
+    boxes_at: Vec<Option<usize>>,
     /// How far the origin moved since particles were last drawn. The next frame drawing them moves
     /// them by it.
     shift: Vec3,
@@ -1175,6 +1219,8 @@ impl ParticlePass {
             distances: None,
             rings: Rings::default(),
             emitters: Vec::new(),
+            boxes: Vec::new(),
+            boxes_at: Vec::new(),
             shift: Vec3::ZERO,
         }
     }
@@ -1232,8 +1278,9 @@ impl ParticlePass {
 
     /// The bytes the emitters planned last take of the frame's arena.
     pub(crate) fn upload_bytes(&self) -> u64 {
-        let bytes = self.rings.planned.len() * size_of::<GpuEmitter>();
-        (bytes as u64).next_multiple_of(16)
+        let emitters = self.rings.planned.len() * size_of::<GpuEmitter>();
+        let boxes = self.boxes.len() * size_of::<Boxed>();
+        (emitters as u64).next_multiple_of(16) + boxes as u64
     }
 
     /// Declares in `graph` what `draws`' particles take, if any.
@@ -1243,7 +1290,14 @@ impl ParticlePass {
     pub(crate) fn plan(&mut self, graph: &mut Graph, draws: &Draws) -> Option<ParticlePlan> {
         // A frame without particles lets them go, and forgets the shift.
         let shift = std::mem::replace(&mut self.shift, Vec3::ZERO);
+        self.boxes.clear();
+        self.boxes_at.clear();
         let pool = self.rings.plan(&draws.particles)?;
+        for planned in &self.rings.planned {
+            let at = self.boxes.len();
+            let boxed = boxed(&mut self.boxes, &draws.particles[planned.index], draws);
+            self.boxes_at.push(boxed.then_some(at));
+        }
         let bytes = |slots: u32| u64::from(slots) * RECORD;
         let from = (pool.grown_from.filter(|&slots| slots > 0))
             .map(|slots| (graph.buffer(POOLS[pool.name ^ 1], bytes(slots)), slots));
@@ -1290,11 +1344,6 @@ impl ParticlePass {
         draws: &Draws,
     ) -> Result<Emitted> {
         let _zone = gg_core::zone!("emit particles");
-        self.emitters.clear();
-        let planned = &self.rings.planned;
-        (self.emitters).extend(
-            (planned.iter()).map(|planned| gpu_emitter(&draws.particles[planned.index], planned)),
-        );
         let core = self
             .core
             .as_ref()
@@ -1344,6 +1393,16 @@ impl ParticlePass {
         }
         let mut pass = frame.compute(plan.emit);
         let pool = pass.address(plan.pool);
+        let boxes = match self.boxes.as_slice() {
+            [] => 0,
+            boxes => pass.upload(bytemuck::cast_slice(boxes))?.address(),
+        };
+        self.emitters.clear();
+        let planned = self.rings.planned.iter().zip(&self.boxes_at);
+        self.emitters.extend(planned.map(|(planned, at)| {
+            let boxes = at.map_or(0, |at| boxes + (at * size_of::<Boxed>()) as u64);
+            gpu_emitter(&draws.particles[planned.index], planned, boxes)
+        }));
         let emitters = match self.emitters.as_slice() {
             [] => 0,
             emitters => pass.upload(bytemuck::cast_slice(emitters))?.address(),

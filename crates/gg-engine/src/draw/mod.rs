@@ -327,6 +327,7 @@ pub(crate) fn draw_world(
     scratch: &mut Scratch,
 ) {
     let _zone = gg_core::zone!();
+    draws.set_packed_sheets(world.assets().packed().0);
     draws.draw_scene();
     scratch.facing = facing;
     scratch.emitters.begin(origin, world.scene_changes());
@@ -679,6 +680,7 @@ impl Scratch {
         let _zone = gg_core::zone!("keep quads");
         let (world, origin) = (drawn_transforms.world, drawn_transforms.origin);
         let transform = drawn_transforms.transform;
+        let (packed, packed_serial) = world.assets().packed();
         let Columns {
             flipbook,
             tint,
@@ -708,6 +710,7 @@ impl Scratch {
             u64::from(quat[0].to_bits()) << 32 | u64::from(quat[1].to_bits()),
             u64::from(quat[2].to_bits()) << 32 | u64::from(quat[3].to_bits()),
             u64::from(lights.any()) | u64::from(fogs.any_hidden()) << 1,
+            packed_serial,
         ];
         // What changes a quad without changing its row. Two views of one change tick, from two
         // origins, keep no quads for each other.
@@ -786,16 +789,19 @@ impl Scratch {
                         scale: at.scale,
                     };
                     let id = world.id(entities[row]).expect("alive").get();
-                    let record = KeptSprite::new(pose(&from), pose(local), &shown(row), id);
-                    *kept = Kept {
-                        quad: Quad::Placed(record, slot as u32),
-                        stamp: now,
-                        epoch,
-                        still,
-                        copied,
-                        sent: false,
-                    };
-                    return;
+                    let poses = [pose(&from), pose(local)];
+                    // Some of a trimmed sheet's draw here, as the GPU's kept sprites can't.
+                    if let Some(record) = KeptSprite::of_packed(poses, &shown(row), id, packed) {
+                        *kept = Kept {
+                            quad: Quad::Placed(record, slot as u32),
+                            stamp: now,
+                            epoch,
+                            still,
+                            copied,
+                            sent: false,
+                        };
+                        return;
+                    }
                 }
                 let still = match from {
                     Some(from) => match from[row] == *local {
@@ -1706,7 +1712,8 @@ impl<'a> DrawCtx<'a> {
             let belts = table.column::<Belt>(belt).expect("it has lines");
             (transforms, belts, drawn, tints)
         };
-        let any_cut = looks.sprites.iter().any(|sprite| sprite.cutoff.is_some());
+        let any_cut =
+            (looks.sprites.iter()).any(|sprite| sprite.cutoff.is_some() || draws.spreads(sprite));
         #[cfg(test)]
         let sequential = self.lines_sequential;
         #[cfg(not(test))]
@@ -2290,8 +2297,8 @@ fn fill_items_par<T: Copy>(
     }
 }
 
-/// Fills `slots` with `items`' quads as `quad` gives them, and returns how many are cut, which it
-/// leaves unfilled.
+/// Fills `slots` with `items`' quads as `quad` gives them, and returns how many don't draw so: the
+/// cut, and those that show several cells of a trimmed sheet, whose slots don't hold them.
 ///
 /// Splits items in two at a multiple of [`ROWS`], for two jobs, until runs are that many or fewer.
 /// Each job keeps its own columns at hand.
@@ -2307,10 +2314,8 @@ fn fill_sprites<T: Copy>(
         let mut cut = 0;
         for (slot, item) in items.iter().enumerate() {
             let (at, sprite) = quad(&mut at_hand, item);
-            match sprite.cutoff {
-                Some(_) => cut += 1,
-                None => slots.set(slot, at, &sprite, item.id.get()),
-            }
+            let set = sprite.cutoff.is_none() && slots.set(slot, at, &sprite, item.id.get());
+            cut += usize::from(!set);
         }
         return cut;
     }
@@ -2325,7 +2330,7 @@ fn fill_sprites<T: Copy>(
 }
 
 /// Fills `slots` with consecutive rows `start..start + slots.len()` of one table, returning how
-/// many are cut.
+/// many don't draw so, as [`fill_sprites`] does.
 fn fill_sprites_direct_range(
     start: usize,
     entities: &[Entity],
@@ -2340,13 +2345,9 @@ fn fill_sprites_direct_range(
         for offset in 0..len {
             let row = start + offset;
             let (at, sprite) = quad(row);
-            match sprite.cutoff {
-                Some(_) => cut += 1,
-                None => {
-                    let id = world.id(entities[row]).expect("alive").get();
-                    slots.set(offset, at, &sprite, id);
-                }
-            }
+            let id = world.id(entities[row]).expect("alive").get();
+            let set = sprite.cutoff.is_none() && slots.set(offset, at, &sprite, id);
+            cut += usize::from(!set);
         }
         return cut;
     }
@@ -2359,7 +2360,8 @@ fn fill_sprites_direct_range(
     a + b
 }
 
-/// Fills `slots` with `rows` of one table, returning how many are cut.
+/// Fills `slots` with `rows` of one table, returning how many don't draw so, as [`fill_sprites`]
+/// does.
 fn fill_sprites_direct_listed(
     rows: &[u32],
     entities: &[Entity],
@@ -2375,13 +2377,9 @@ fn fill_sprites_direct_listed(
         for (slot, &row) in rows.iter().enumerate() {
             let row = row as usize;
             let (at, sprite) = quad(row);
-            match sprite.cutoff {
-                Some(_) => cut += 1,
-                None => {
-                    let id = world.id(entities[row]).expect("alive").get();
-                    slots.set(slot, at, &sprite, id);
-                }
-            }
+            let id = world.id(entities[row]).expect("alive").get();
+            let set = sprite.cutoff.is_none() && slots.set(slot, at, &sprite, id);
+            cut += usize::from(!set);
         }
         return cut;
     }
@@ -3609,6 +3607,7 @@ mod tests {
             cells,
             normal: None,
             surface: None,
+            packed: None,
         };
         (world.assets_mut()).add_texture(sheet, "sheet.png".into(), "sheet".into());
         world.assets_mut().set_sheet(sheet, Some(described));
@@ -4891,6 +4890,114 @@ mod tests {
             radix_sort_items(&mut items, &mut item_buf);
         });
         assert_eq!(allocated, 0, "radix sorts allocate nothing once warm");
+    }
+
+    /// Sprites of a trimmed sheet draw their boxes alike placed by the GPU, drawn here where the view
+    /// sees them, and drawn without a view, on threads and one by one. Frames after the first
+    /// allocate nothing.
+    #[test]
+    fn a_trimmed_sheets_sprites_draw_alike_by_every_path() {
+        let mut textures = Textures::default();
+        let sheet = textures.add("sheet", [32, 24], &[0; 32 * 24 * 4], Mipmaps::None);
+        let sheet = sheet.expect("a texture");
+        // Two cells of 16 pixels, 2 round each: a box in the first, and the second whole.
+        let cells =
+            SheetCells::from_parts([[40, 20], [16, 16]], (2, 2), (None, 1.0), [0.0; 2], &[]);
+        let boxes = vec![[4, 6, 6, 4, 1, 1], [0, 0, 16, 16, 10, 4]];
+        let cells = cells.with_packed("sheet", Some(([32, 24], boxes)));
+        let described = Described::new(cells.expect("good boxes"), None, None);
+        // The sprites that take a path of their own: one that snaps, and one of both cells.
+        let make = |odd: bool| {
+            let mut world = World::seeded(31);
+            (world.assets_mut()).add_texture(sheet, "sheet.png".into(), "sheet".into());
+            world.assets_mut().set_sheet(sheet, Some(described.clone()));
+            for i in 0..2 * ROWS + 17 {
+                let at = Transform {
+                    scale: Vec3::new(1.5, 2.0, 1.0),
+                    rotation: Quat::from_rotation_z(i as f32 * 0.1),
+                    ..at_x((i % 40) as f32 * 0.5, (i / 40) as f32)
+                };
+                let [first, second] = [0, 1].map(|cell| described.cells.rect(cell));
+                let flipped = [
+                    Vec2::new(first[1].x, first[0].y),
+                    Vec2::new(first[0].x, first[1].y),
+                ];
+                let inside = [first[0].lerp(first[1], 0.4), first[0].lerp(first[1], 0.6)];
+                let rect = match i % 5 {
+                    _ if odd && i == 300 => [Vec2::ZERO, Vec2::ONE],
+                    0 | 1 => first,
+                    2 => flipped,
+                    3 => second,
+                    _ => inside,
+                };
+                world.spawn((
+                    at,
+                    Sprite {
+                        texture: Some(sheet),
+                        rect,
+                        snap: odd && i == 200,
+                        ..Sprite::default()
+                    },
+                ));
+            }
+            world
+        };
+        let view = Some([Vec2::splat(-500.0), Vec2::splat(500.0)]);
+        for odd in [false, true] {
+            let world = make(odd);
+            let past = Past::default();
+            let placed = Placements::of(&world, &past, 1.0);
+            let mut fonts = Fonts::new(&mut textures);
+            let mut shaders = Shaders::default();
+            shaders.add_engine("sprite kept").expect("an engine shader");
+            let mut frame = |draws: &mut Draws, scratch: &mut Scratch| {
+                draws.clear();
+                let seen = (1.0, DVec3::ZERO);
+                draw_world(
+                    &world,
+                    &past,
+                    &placed,
+                    seen,
+                    None,
+                    Quat::IDENTITY,
+                    0,
+                    draws,
+                    &mut shaders,
+                    &mut fonts,
+                    scratch,
+                );
+            };
+            let [on_gpu, here, unculled] =
+                [(view, false), (view, true), (None, true)].map(|(view, quads_drawn)| {
+                    let mut scratch = Scratch {
+                        view,
+                        quads_drawn,
+                        ..Scratch::default()
+                    };
+                    let mut draws = Draws::default();
+                    for _ in 0..3 {
+                        frame(&mut draws, &mut scratch);
+                    }
+                    let (allocated, ()) = crate::allocations::counted(|| {
+                        frame(&mut draws, &mut scratch);
+                    });
+                    assert_eq!(allocated, 0, "culled {view:?}, drawn here {quads_drawn}");
+                    draws.with_kept_drawn(&scratch.kept_sprites)
+                });
+            assert_eq!(here.len(), 2 * ROWS + 17 + usize::from(odd));
+            for (drawn, name) in [(on_gpu, "on the GPU"), (unculled, "without a view")] {
+                assert_eq!(drawn.len(), here.len(), "{name}");
+                for (a, b) in drawn.transforms().iter().zip(here.transforms()) {
+                    assert!(a.abs_diff_eq(*b, 1e-5), "{name}: {a} {b}");
+                }
+                let again = here.with_kept_drawn(&KeptSprites::default());
+                assert!(drawn.same_except_transforms(again), "{name}");
+            }
+            // 6 by 4 pixels of 16.
+            let boxed = |at: &Mat4| (at.x_axis.length() - 1.5 * 6.0 / 16.0).abs() < 0.01;
+            let boxed = here.transforms().iter().filter(|at| boxed(at)).count();
+            assert!(boxed > ROWS, "{boxed} draw their box");
+        }
     }
 
     #[test]
