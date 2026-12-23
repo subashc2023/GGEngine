@@ -43,7 +43,7 @@
 //! | `frames` | Each frame's layers, the farthest back first | None |
 //! | `grounds` | Ground by name, as below: 16 joining tiles each, before the frames | None |
 //! | `walls` | Walls by name, as below: 16 joining pieces each, after the grounds | None |
-//! | `parts` | Pictures by name | None |
+//! | `parts` | Pictures by name: rows of characters, or a list of layers | None |
 //! | `clips` | Animations by name. A frame that none plays and no frame lays is a still, shown by its own name | None |
 //! | `look` | The game's look, for its scale, light and named colors | None |
 //! | `pixels_per_metre` | The scale, if not the look's | The look's |
@@ -57,6 +57,9 @@
 //!
 //! - **Rows** read from the top. `.` is clear, and spaces between pixels don't count, so columns can
 //!   be spaced to line up. A part's rows are all as long as its first.
+//! - **A part of layers** is laid whole, such as a shelf with its brackets. It reaches from its top
+//!   left as far right and down as its layers do. They're parts and fills, of any order in the file,
+//!   and `pair` mirrors them across its middle.
 //! - **A clip** has `frames`, a `rate` a second (8), and `loops` (true). A frame named twice in a row
 //!   is held twice as long. One named `fox/run` is the clip `run` of the sheet's model `fox`.
 //! - **Counting** starts at 0, for rows, columns and places.
@@ -79,9 +82,9 @@
 //!
 //! | Field | What it is |
 //! |---|---|
-//! | `part` | A part |
+//! | `part` | A part, or a list such as `["brick", "brick", "chipped"]`, one of which is chosen |
 //! | `frame` | A frame above it in the file, without its outline, to lay parts over or `swap` colors of |
-//! | `fill` | One color, over `size` pixels: by default the rest of the frame, down and right of `at` |
+//! | `fill` | One color over an area, by default the rest of the frame, down and right of `at`. `'.'` cuts the area out of what's below |
 //! | `base` | A frame of the base, as `"run/3"`: a clip or model, and its frame. `"fox/run/3@1"` says which model's, and which row of the bake's directions, 0 by default |
 //! | `clear` | A part whose pixels, of any color, are cut out of what's below. An outline lines the hole |
 //! | `at` | Where its top left is in the frame. A base's origin is on the pivot, moved by `at` |
@@ -94,6 +97,48 @@
 //!
 //! In a file with a `tile`, what reaches past one side of the frame comes in at the other: left and
 //! right, and up and down too where frames are square.
+//!
+//! # Areas and copies
+//!
+//! A `fill` colors an area. A `part`, `frame` or `clear` with an area repeats to cover it, cut at its
+//! edge, as bricks do a wall. The area is one of these:
+//!
+//! | Field | What it is |
+//! |---|---|
+//! | `size` | A box, across then down |
+//! | `size` and `round: true` | The ellipse that box holds |
+//! | `points` | The shape with its corners at these pixels, counted from `at`. Its sides hold them |
+//! | `points` and `wide` | A line through them, so many pixels wide. It grows right where it's steep and down where it's flat |
+//!
+//! These say where copies go, and which of a list each is:
+//!
+//! | Field | What it is | Default |
+//! |---|---|---|
+//! | `times` | How many copies, across then down. One that covers an area has as many as it takes | 1 |
+//! | `step` | From one copy to the next, across and down | Each starts where the last ends, and rows are as high as the tallest |
+//! | `shift` | How far across every other row starts, as bricks do | 0 |
+//! | `jitter` | The most each copy strays either way, across and down, by chance | None |
+//! | `seed` | Another number makes other choices, the same on every platform | 0 |
+//!
+//! ```ron
+//! // A wall of bricks and its round window.
+//! (
+//!     pixels_per_metre: 16, size: (48, 30),
+//!     palette: {'0': "#191829", '2': "#34344f", '3': "#45466a", 'n': "#0099db"},
+//!     parts: {
+//!         "brick": [(fill: '0', size: (12, 6)), (fill: '2', size: (11, 5)), (fill: '3', size: (11, 1))],
+//!         "short": [(fill: '0', size: (9, 6)), (fill: '2', size: (8, 5)), (fill: '3', size: (8, 1))],
+//!     },
+//!     frames: {"wall": [
+//!         (part: ["brick", "brick", "short"], size: (48, 30), shift: 5, seed: 1),
+//!         (fill: 'n', at: (18, 9), size: (12, 12), round: true, edge: '0'),
+//!     ]},
+//! )
+//! ```
+//!
+//! - Copies are one layer, laid row by row, a later one over an earlier. `flip`, `pair`, `swap`, `edge`
+//!   and `lined` are the whole's.
+//! - They draw at most 16 of the largest frames' pixels, and reach over 512 a side at most.
 //!
 //! # Ground
 //!
@@ -178,7 +223,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use serde::de::{MapAccess, Visitor};
+use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use gg_api::asset::Meta;
@@ -189,13 +234,17 @@ use crate::codes;
 use crate::pixel::{Picture, oklab};
 use crate::recipe::OWN;
 use crate::rules::{self, Cell, Set};
+use crate::shape::{Area, Copied, Spread};
 use crate::view::{Finding, found};
 
 /// A drawing's extension.
 pub const EXTENSION: &str = "px";
 
 /// The most pixels a frame has a side.
-const MOST_SIDE: u32 = 512;
+pub(crate) const MOST_SIDE: u32 = 512;
+
+/// The most parts that lie in each other.
+const MOST_DEEP: usize = 32;
 
 /// The most frames a drawing's sheet holds, those a clip holds longer counted again.
 const MOST_CELLS: usize = 4096;
@@ -284,7 +333,7 @@ pub struct Drawing {
     #[serde(default)]
     pub outline: Option<Outline>,
     #[serde(default)]
-    pub parts: Entries<String, String>,
+    pub parts: Entries<String, Part>,
     #[serde(default)]
     pub grounds: Entries<String, Ground>,
     #[serde(default)]
@@ -325,14 +374,14 @@ pub struct Outline {
     pub own: Entries<String, char>,
 }
 
-/// The key in `own` of what has no line.
-const NO_LINE: char = '.';
+/// The key of nothing: a clear pixel, a fill that cuts, or in `own`, no line.
+const CLEAR: char = '.';
 
 impl Outline {
     /// The key of the line of the frame, ground or wall `name`, if it has one.
     fn of(&self, name: &str) -> Option<char> {
         let own = self.own.0.iter().find(|(own, _)| own == name);
-        Some(own.map_or(self.key, |&(_, key)| key)).filter(|&key| key != NO_LINE)
+        Some(own.map_or(self.key, |&(_, key)| key)).filter(|&key| key != CLEAR)
     }
 }
 
@@ -345,12 +394,82 @@ pub enum Side {
     Left,
 }
 
-/// A part, another frame, a color or a base's frame, laid in a frame.
+/// A part's picture.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    /// Its rows of characters.
+    Rows(String),
+    /// Layers over each other, as a frame's. It reaches from its top left as far as they do.
+    Layers(Vec<Layer>),
+}
+
+impl<'de> Deserialize<'de> for Part {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Reads;
+        impl<'de> Visitor<'de> for Reads {
+            type Value = Part;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a part's rows, in quotes, or a list of layers")
+            }
+
+            fn visit_str<E>(self, rows: &str) -> Result<Part, E> {
+                Ok(Part::Rows(rows.to_owned()))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Part, A::Error> {
+                let mut layers = Vec::new();
+                while let Some(layer) = seq.next_element()? {
+                    layers.push(layer);
+                }
+                Ok(Part::Layers(layers))
+            }
+        }
+        deserializer.deserialize_any(Reads)
+    }
+}
+
+/// The part a layer lays, or those each of its copies is one of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OneOf(pub Vec<String>);
+
+impl<'de> Deserialize<'de> for OneOf {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Reads;
+        impl<'de> Visitor<'de> for Reads {
+            type Value = OneOf;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a part's name, or a list of them")
+            }
+
+            fn visit_str<E>(self, name: &str) -> Result<OneOf, E> {
+                Ok(OneOf(vec![name.to_owned()]))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<OneOf, A::Error> {
+                let mut names = Vec::new();
+                while let Some(name) = seq.next_element()? {
+                    names.push(name);
+                }
+                match names.is_empty() {
+                    true => Err(serde::de::Error::custom(
+                        "a list of no parts to choose from",
+                    )),
+                    false => Ok(OneOf(names)),
+                }
+            }
+        }
+        deserializer.deserialize_any(Reads)
+    }
+}
+
+/// A part, another frame, a color or a base's frame, laid in a frame or a part.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Layer {
     #[serde(default)]
-    pub part: Option<String>,
+    pub part: Option<OneOf>,
     #[serde(default)]
     pub frame: Option<String>,
     #[serde(default)]
@@ -358,9 +477,26 @@ pub struct Layer {
     #[serde(default)]
     pub size: Option<[u32; 2]>,
     #[serde(default)]
+    pub round: bool,
+    #[serde(default)]
+    pub points: Vec<[i32; 2]>,
+    /// How wide a line through its points is, if it's one.
+    #[serde(default)]
+    pub wide: Option<u32>,
+    #[serde(default)]
+    pub times: Option<[u32; 2]>,
+    #[serde(default)]
+    pub step: Option<[u32; 2]>,
+    #[serde(default)]
+    pub shift: i32,
+    #[serde(default)]
+    pub jitter: [u32; 2],
+    #[serde(default)]
+    pub seed: u64,
+    #[serde(default)]
     pub base: Option<String>,
     #[serde(default)]
-    pub clear: Option<String>,
+    pub clear: Option<OneOf>,
     #[serde(default)]
     pub at: [i32; 2],
     /// The color of the mark on the base's model that its middle goes on.
@@ -376,6 +512,19 @@ pub struct Layer {
     pub edge: Option<char>,
     #[serde(default)]
     pub lined: bool,
+}
+
+impl Layer {
+    /// Whether it shows nothing but a base's frame, whole and once.
+    fn is_plain(&self) -> bool {
+        let shows = self.part.is_none() && self.clear.is_none() && self.frame.is_none();
+        let area = self.size.is_some() || !self.points.is_empty() || self.wide.is_some();
+        let copies = self.times.is_some() || self.step.is_some();
+        shows
+            && self.fill.is_none()
+            && !(area || self.round || copies)
+            && (self.shift, self.jitter) == (0, [0, 0])
+    }
 }
 
 /// The parts of a tile set that joins, by name, as the module's docs say.
@@ -502,6 +651,12 @@ impl Pixels {
         self.at(x, y).map_or(0, |at| self.keys[at])
     }
 
+    /// Its columns and rows, in the order of its `keys`.
+    fn places(&self) -> impl Iterator<Item = [i64; 2]> + use<> {
+        let [wide, tall] = self.size.map(i64::from);
+        (0..tall).flat_map(move |y| (0..wide).map(move |x| [x, y]))
+    }
+
     /// As `at`, or for one that `wraps`, a place past a side is as far in from the other. A tile
     /// taller than wide stands, so its top meets nothing.
     fn over(&self, [x, y]: [i64; 2], wraps: bool) -> Option<usize> {
@@ -517,7 +672,144 @@ impl Pixels {
 /// The part a frame's pixel came from: its place among the drawing's, and its column and row.
 type Source = Option<(usize, [u32; 2])>;
 
+/// Pixels, and where each came from.
+type Traced = (Pixels, Vec<Source>);
+
+/// A layer's picture: pixels, and where each came from, or nothing for what has no source.
+type Shape<'a> = (Cow<'a, Pixels>, Cow<'a, [Source]>);
+
+/// What a layer shows, before it's mirrored and laid.
+struct Shown<'a> {
+    shape: Shape<'a>,
+    /// Its top left where it's laid.
+    at: [i64; 2],
+    /// It as a message names it.
+    what: String,
+    /// Whether it's cut out of what's below.
+    cuts: bool,
+}
+
+/// What layers are laid in, a frame or a part.
+struct Under {
+    pixels: Pixels,
+    from: Vec<Source>,
+    wraps: bool,
+    /// The columns of a pixel and its mirror image, added up.
+    mirror: i64,
+    /// The key of a `lined` layer's line, and how wide it is.
+    line: Option<(char, u32)>,
+    /// Where what it can't hold is, as a finding says.
+    past: &'static str,
+}
+
+/// A drawing's parts, being drawn.
+struct Parts {
+    /// Each in its drawing's order, empty until it's `ready`.
+    drawn: Vec<Traced>,
+    ready: Vec<bool>,
+    /// Those that the one being drawn lies in, the outermost first.
+    within: Vec<usize>,
+    /// What's wrong in those made of layers, and which it's about.
+    wrong: Vec<(String, Told)>,
+}
+
 const BESIDE: [[i64; 2]; 4] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+
+impl Under {
+    /// Lays what `layer` shows over it, and tells what's cut off or swaps nothing.
+    fn lay(
+        &mut self,
+        layer: &Layer,
+        shown: &Shown,
+        inks: &Inks,
+        told: &mut Told,
+    ) -> Result<(), String> {
+        let ink = |key: char| inks.key(key).map_err(|failure| failure.message);
+        let mut swaps: [u8; 256] = std::array::from_fn(|key| key as u8);
+        for &(key, to) in &layer.swap.0 {
+            swaps[usize::from(ink(key)?)] = ink(to)?;
+        }
+        let Shown {
+            shape: (pixels, from),
+            at,
+            what,
+            cuts,
+        } = shown;
+        let [wide, tall] = pixels.size.map(i64::from);
+        let (mut lost, mut covers) = (0, Vec::new());
+        for ((&key, [x, y]), place) in pixels.keys.iter().zip(pixels.places()).zip(0usize..) {
+            if key == 0 {
+                continue;
+            }
+            let to_x = match layer.flip {
+                Flip::Across | Flip::Both => at[0] + wide - 1 - x,
+                Flip::None | Flip::Down => at[0] + x,
+            };
+            let to_y = match layer.flip {
+                Flip::Down | Flip::Both => at[1] + tall - 1 - y,
+                Flip::None | Flip::Across => at[1] + y,
+            };
+            let mirrored = layer.pair.then_some([self.mirror - to_x, to_y]);
+            for to in [Some([to_x, to_y]), mirrored].into_iter().flatten() {
+                match self.pixels.over(to, self.wraps) {
+                    Some(on) => {
+                        (self.pixels.keys[on], self.from[on]) = match cuts {
+                            true => (0, None),
+                            false => {
+                                let source = from.get(place).copied().flatten();
+                                (swaps[usize::from(key)], source)
+                            }
+                        };
+                        covers.push(to);
+                    }
+                    None => lost += u32::from(!cuts),
+                }
+            }
+        }
+        if lost > 0 {
+            let message = format!("{what} has {lost} pixels {}", self.past);
+            told.push((codes::PX_CUT, message));
+        }
+        // A pose of the base needn't show every material.
+        let idle: Vec<char> = (layer.swap.0.iter().map(|&(key, _)| key))
+            .filter(|&key| layer.base.is_none() && !inks.held(pixels).contains(&key))
+            .collect();
+        if !idle.is_empty() {
+            let message = format!(
+                "{what} has no {} to `swap`: it holds {}",
+                listed_keys(&idle),
+                listed_keys(&inks.held(pixels))
+            );
+            told.push((codes::PX_UNUSED, message));
+        }
+        let line = match (self.line, layer.lined) {
+            (_, false) => None,
+            (Some((key, wide)), true) => Some((key, lined(i64::from(wide)).collect())),
+            (None, true) => {
+                return Err("is `lined`, and the drawing has no `outline`".to_owned());
+            }
+        };
+        let edge = layer.edge.map(|edge| (edge, BESIDE.to_vec()));
+        for (edge, near) in line.into_iter().chain(edge) {
+            let edge = ink(edge)?;
+            let mut own = vec![false; self.pixels.keys.len()];
+            for &at in &covers {
+                own[(self.pixels.over(at, self.wraps)).expect("placed inside")] = true;
+            }
+            for &[x, y] in &covers {
+                for [across, down] in &near {
+                    if let Some(to) = self.pixels.over([x + across, y + down], self.wraps)
+                        && !own[to]
+                        && self.pixels.keys[to] != 0
+                    {
+                        (self.pixels.keys[to], self.from[to]) = (edge, None);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 /// The kits that every drawing can use, by name after [`OWN`].
 const KITS: [(&str, &str); 3] = [
@@ -653,7 +945,8 @@ impl Drawing {
     /// # Errors
     ///
     /// - `px.bad`: a size, scale, rate or tile out of range; a color that isn't one; a character,
-    ///   part, frame, clip or base it names but doesn't have; a part whose rows differ in length;
+    ///   part, frame, clip or base it names but doesn't have; a part whose rows differ in length, or
+    ///   made of itself; an area or copies that aren't one, or are past what a layer may draw;
     ///   a ground or wall without a tile, or whose parts don't fit one; more than 4,096 frames, or a
     ///   sheet past 8,192 pixels a side.
     /// - `look.*`: its look doesn't read.
@@ -761,7 +1054,11 @@ impl Drawing {
             }
         }
         let inks = Inks::of(self, look.as_ref())?;
-        let parts = self.parts_drawn(&inks)?;
+        let Parts {
+            drawn: parts,
+            wrong,
+            ..
+        } = self.parts_drawn(&inks)?;
         let base = (self.base.as_deref())
             .map(|base| Base::read(base, scale, &inks, find))
             .transpose()?;
@@ -792,10 +1089,15 @@ impl Drawing {
         {
             return Err(bad(format!("{both:?} is both a ground and a wall")));
         }
-        let mut findings = Vec::new();
+        let mut findings: Vec<Finding> = (wrong.into_iter())
+            .flat_map(|(part, told)| {
+                let about = format!("{name}: {part}");
+                (told.into_iter()).map(move |(code, message)| found(code, about.clone(), message))
+            })
+            .collect();
         let mut frames = Vec::new();
         // Each frame before its outline, for those below it to lay.
-        let mut shapes: Vec<(Pixels, Vec<Source>)> = Vec::new();
+        let mut shapes: Vec<Traced> = Vec::new();
         for (ground, of) in &self.grounds.0 {
             for piece in 0..16 {
                 let (mut pixels, from) = self.piece(ground, of, piece, &parts)?;
@@ -857,46 +1159,283 @@ impl Drawing {
         })
     }
 
-    /// Its parts' pixels.
-    fn parts_drawn(&self, inks: &Inks) -> Result<Vec<Pixels>, Failure> {
-        let drawn = self.parts.0.iter().map(|(part, rows)| {
-            let rows: Vec<Vec<char>> = (rows.lines())
-                .map(|row| row.chars().filter(|key| !key.is_whitespace()).collect())
-                .filter(|row: &Vec<char>| !row.is_empty())
-                .collect();
-            let wide = rows.first().map_or(0, Vec::len);
-            if wide == 0 {
-                return Err(bad(format!("part {part:?} has no rows")));
+    /// Its parts, and what's cut off of each made of layers.
+    fn parts_drawn(&self, inks: &Inks) -> Result<Parts, Failure> {
+        let mut parts = Parts {
+            drawn: vec![(Pixels::new([0, 0]), Vec::new()); self.parts.0.len()],
+            ready: vec![false; self.parts.0.len()],
+            within: Vec::new(),
+            wrong: Vec::new(),
+        };
+        for at in 0..self.parts.0.len() {
+            self.part(at, inks, &mut parts)?;
+        }
+        Ok(parts)
+    }
+
+    /// Draws part `at`, after those it's made of.
+    fn part(&self, at: usize, inks: &Inks, parts: &mut Parts) -> Result<(), Failure> {
+        if parts.ready[at] {
+            return Ok(());
+        }
+        let (name, part) = &self.parts.0[at];
+        let layers = match part {
+            Part::Rows(rows) => {
+                let pixels = Self::rows_drawn(name, rows, inks)?;
+                let [wide, tall] = pixels.size;
+                let from = (0..tall).flat_map(|y| (0..wide).map(move |x| Some((at, [x, y]))));
+                parts.drawn[at] = (pixels, from.collect());
+                parts.ready[at] = true;
+                return Ok(());
             }
-            let size = [wide as u32, rows.len() as u32];
-            if size.iter().any(|&side| side > MOST_SIDE) {
+            Part::Layers(layers) => layers,
+        };
+        let within = |message: String| bad(format!("part {name:?}: {message}"));
+        if let Some(first) = parts.within.iter().position(|&held| held == at) {
+            let round = parts.within[first..].iter().chain([&at]);
+            let names: Vec<&str> = round.map(|&at| self.parts.0[at].0.as_str()).collect();
+            return Err(within(format!(
+                "it's made of itself: {}",
+                names.join(" > ")
+            )));
+        }
+        if parts.within.len() == MOST_DEEP {
+            return Err(within(format!(
+                "it lies in {MOST_DEEP} parts, each in the next"
+            )));
+        }
+        parts.within.push(at);
+        for OneOf(names) in (layers.iter()).flat_map(|layer| layer.part.iter().chain(&layer.clear))
+        {
+            // One it doesn't have is told by the layer.
+            for place in names.iter().filter_map(|name| self.parts.find(name)) {
+                self.part(place, inks, parts)?;
+            }
+        }
+        parts.within.pop();
+        // All of them first, since how far they reach is its size.
+        let shown = (layers.iter()).map(|layer| self.shown(layer, inks, &parts.drawn, None));
+        let shown = shown.collect::<Result<Vec<_>, _>>().map_err(within)?;
+        let reach = [0, 1].map(|axis| {
+            let ends = shown
+                .iter()
+                .map(|it| it.at[axis] + i64::from(it.shape.0.size[axis]));
+            ends.max().unwrap_or(0)
+        });
+        if !(reach.iter()).all(|side| (1..=i64::from(MOST_SIDE)).contains(side)) {
+            let [wide, tall] = reach;
+            return Err(within(format!(
+                "its layers reach {wide}×{tall} pixels from its top left, not 1 to {MOST_SIDE} a side"
+            )));
+        }
+        let size = reach.map(|side| side as u32);
+        let mut under = Under {
+            pixels: Pixels::new(size),
+            from: vec![None; (size[0] * size[1]) as usize],
+            wraps: false,
+            mirror: reach[0] - 1,
+            line: self
+                .outline
+                .as_ref()
+                .map(|outline| (outline.key, outline.wide)),
+            past: "left of its top left corner, or above it",
+        };
+        let mut told = Told::new();
+        for (layer, shown) in layers.iter().zip(&shown) {
+            under.lay(layer, shown, inks, &mut told).map_err(within)?;
+        }
+        let places = (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| [x, y]));
+        for ((from, key), place) in under.from.iter_mut().zip(&under.pixels.keys).zip(places) {
+            if *key != 0 && from.is_none() {
+                *from = Some((at, place));
+            }
+        }
+        parts.drawn[at] = (under.pixels, under.from);
+        parts.ready[at] = true;
+        parts.wrong.push((format!("part {name:?}"), told));
+        Ok(())
+    }
+
+    /// The pixels of part `part`, from its rows.
+    fn rows_drawn(part: &str, rows: &str, inks: &Inks) -> Result<Pixels, Failure> {
+        let rows: Vec<Vec<char>> = (rows.lines())
+            .map(|row| row.chars().filter(|key| !key.is_whitespace()).collect())
+            .filter(|row: &Vec<char>| !row.is_empty())
+            .collect();
+        let wide = rows.first().map_or(0, Vec::len);
+        if wide == 0 {
+            return Err(bad(format!("part {part:?} has no rows")));
+        }
+        let size = [wide as u32, rows.len() as u32];
+        if size.iter().any(|&side| side > MOST_SIDE) {
+            return Err(bad(format!(
+                "part {part:?} is {}×{}, past {MOST_SIDE} a side",
+                size[0], size[1]
+            )));
+        }
+        let mut pixels = Pixels::new(size);
+        for (y, row) in rows.iter().enumerate() {
+            if row.len() != wide {
                 return Err(bad(format!(
-                    "part {part:?} is {}×{}, past {MOST_SIDE} a side",
-                    size[0], size[1]
+                    "part {part:?}, row {y}: {} pixels, not {wide} as in row 0: {}",
+                    row.len(),
+                    row.iter().collect::<String>()
                 )));
             }
-            let mut pixels = Pixels::new(size);
-            for (y, row) in rows.iter().enumerate() {
-                if row.len() != wide {
-                    return Err(bad(format!(
-                        "part {part:?}, row {y}: {} pixels, not {wide} as in row 0: {}",
-                        row.len(),
-                        row.iter().collect::<String>()
-                    )));
-                }
-                for (x, &key) in row.iter().enumerate() {
-                    pixels.keys[y * wide + x] = match key {
-                        '.' => 0,
-                        _ => inks.key(key).map_err(|failure| {
-                            let place = format!("part {part:?}, row {y}, column {x}");
-                            bad(format!("{place}: {}", failure.message))
-                        })?,
-                    };
-                }
+            for (x, &key) in row.iter().enumerate() {
+                pixels.keys[y * wide + x] = match key {
+                    CLEAR => 0,
+                    _ => inks.key(key).map_err(|failure| {
+                        let place = format!("part {part:?}, row {y}, column {x}");
+                        bad(format!("{place}: {}", failure.message))
+                    })?,
+                };
             }
-            Ok(pixels)
-        });
-        drawn.collect()
+        }
+        Ok(pixels)
+    }
+
+    /// What `layer` shows of `parts`, of the frames above it, or in one color. In a part there are no
+    /// `frames`.
+    fn shown<'a>(
+        &self,
+        layer: &Layer,
+        inks: &Inks,
+        parts: &'a [Traced],
+        frames: Option<&'a [Traced]>,
+    ) -> Result<Shown<'a>, String> {
+        let names = match (&layer.part, &layer.clear) {
+            (Some(_), Some(_)) => {
+                return Err("a layer is a `part` or a `clear`, not both".to_owned());
+            }
+            (part, clear) => part.as_ref().or(clear.as_ref()),
+        };
+        let cuts = layer.clear.is_some() || layer.fill == Some(CLEAR);
+        if cuts && !layer.swap.0.is_empty() {
+            return Err("a `clear` has no colors to `swap`".to_owned());
+        }
+        let mut at = layer.at.map(i64::from);
+        let mut over = None;
+        // The pictures that each copy is one of.
+        let (mut of, what): (Vec<Shape<'a>>, _) = match (names, &layer.frame, layer.fill) {
+            (Some(OneOf(names)), None, None) => {
+                let found = names.iter().map(|part| {
+                    let place = self.parts.find(part).ok_or_else(|| {
+                        let parts = self.parts.0.iter().map(|(part, _)| part.as_str());
+                        format!("no part {part:?}; it has {}", listed(parts))
+                    })?;
+                    let (pixels, from) = &parts[place];
+                    Ok((Cow::Borrowed(pixels), Cow::Borrowed(&**from)))
+                });
+                let what = match &names[..] {
+                    [name] => format!("part {name:?}"),
+                    _ => format!("one of {names:?}"),
+                };
+                over = Self::area(layer, None)?;
+                (found.collect::<Result<_, String>>()?, what)
+            }
+            (None, Some(frame), None) => {
+                let shapes = frames.ok_or("a part is made of parts and fills, not frames")?;
+                let above = &self.frames.0[..shapes.len()];
+                let place = above.iter().position(|(above, _)| above == frame);
+                let place = place.ok_or_else(|| {
+                    let above = above.iter().map(|(frame, _)| frame.as_str());
+                    format!("no frame {frame:?} above it; there's {}", listed(above))
+                })?;
+                over = Self::area(layer, None)?;
+                let (pixels, from) = &shapes[place];
+                let of = (Cow::Borrowed(pixels), Cow::Borrowed(&**from));
+                (vec![of], format!("frame {frame:?}"))
+            }
+            (None, None, Some(key)) => {
+                let rest = [0, 1].map(|axis| {
+                    let rest = i64::from(self.size[axis]) - at[axis];
+                    rest.clamp(1, i64::from(MOST_SIDE)) as u32
+                });
+                let area = Self::area(layer, frames.map(|_| rest))?.ok_or(
+                    "a part is as large as its layers, so a `fill` in it has a `size` or `points`",
+                )?;
+                let color = match cuts {
+                    // Any, since it's cut out.
+                    true => 1,
+                    false => inks.key(key).map_err(|failure| failure.message)?,
+                };
+                let filled = Pixels {
+                    size: area.size,
+                    keys: (area.holds.iter())
+                        .map(|&held| color * u8::from(held))
+                        .collect(),
+                };
+                at = [at[0] + area.from[0], at[1] + area.from[1]];
+                let of = (Cow::Owned(filled), Cow::Borrowed(&[][..]));
+                (vec![of], format!("fill {key:?}"))
+            }
+            _ => {
+                return Err(
+                    "a layer has one of `part`, `frame`, `fill`, `base` and `clear`".to_owned(),
+                );
+            }
+        };
+        let spread = Spread {
+            step: layer.step,
+            shift: layer.shift,
+            jitter: layer.jitter,
+            seed: layer.seed,
+        };
+        let sizes: Vec<[u32; 2]> = of.iter().map(|(pixels, _)| pixels.size).collect();
+        let (copies, from, size, holds) = match (over, layer.times) {
+            (Some(_), Some(_)) => {
+                return Err(format!(
+                    "{what} is laid as often as covers its area: leave out `times`"
+                ));
+            }
+            (Some(area), None) => {
+                let copies = spread.over(&sizes, area.size)?;
+                (copies, area.from, area.size, Some(area.holds))
+            }
+            (None, Some(times)) => {
+                let copies = spread.times(&sizes, times)?;
+                let from = [0, 1].map(|axis| {
+                    let starts = copies.iter().map(|copy| copy.at[axis]);
+                    starts.min().unwrap_or(0)
+                });
+                let reach = [0, 1].map(|axis| {
+                    let ends =
+                        (copies.iter()).map(|copy| copy.at[axis] + i64::from(sizes[copy.of][axis]));
+                    ends.max().unwrap_or(0) - from[axis]
+                });
+                if reach.iter().any(|&side| side > i64::from(MOST_SIDE)) {
+                    let [wide, tall] = reach;
+                    return Err(format!(
+                        "{what}'s copies reach over {wide}×{tall} pixels, past {MOST_SIDE} a side"
+                    ));
+                }
+                (copies, from, reach.map(|side| side as u32), None)
+            }
+            (None, None) => {
+                if layer.step.is_some() || layer.shift != 0 || layer.jitter != [0, 0] {
+                    return Err(format!(
+                        "`step`, `shift` and `jitter` place copies: say how many {what} has by \
+                         `times`, or give a part a `size` to cover"
+                    ));
+                }
+                let shape = of.swap_remove(spread.one(of.len()));
+                return Ok(Shown {
+                    shape,
+                    at,
+                    what,
+                    cuts,
+                });
+            }
+        };
+        // A copy's place is from the first's, and so is `from`, unless they cover an area.
+        let first = holds.as_ref().map_or(from, |_| [0, 0]);
+        Ok(Shown {
+            shape: copied(&of, &copies, first, size, holds.as_deref()),
+            at: [at[0] + from[0], at[1] + from[1]],
+            what,
+            cuts,
+        })
     }
 
     /// Whether a frame lays frame `name` in it.
@@ -935,6 +1474,31 @@ impl Drawing {
             .collect()
     }
 
+    /// Pixels that `layer` covers, if it has a `size` or `points`, or `rest` if it needs neither.
+    fn area(layer: &Layer, rest: Option<[u32; 2]>) -> Result<Option<Area>, String> {
+        if !layer.points.is_empty() {
+            return match layer.size.is_some() || layer.round {
+                true => {
+                    Err("`points` are its area, so it has no `size` and isn't `round`".to_owned())
+                }
+                false => Area::through(&layer.points, layer.wide).map(Some),
+            };
+        }
+        if layer.wide.is_some() {
+            return Err("`wide` is a line's, through `points`".to_owned());
+        }
+        match layer.size.or(rest) {
+            None if layer.round => Err("it's `round` in a `size`, and has none".to_owned()),
+            None => Ok(None),
+            Some(size) if size.iter().all(|side| (1..=MOST_SIDE).contains(side)) => {
+                Ok(Some(Area::sized(size, layer.round)))
+            }
+            Some([wide, tall]) => Err(format!(
+                "a `size` is 1 to {MOST_SIDE} a side, not {wide}×{tall}"
+            )),
+        }
+    }
+
     /// Lays `layers` over each other, `shapes` being the frames before this one: their pixels, where
     /// each came from, and what's cut off or swaps nothing.
     fn frame(
@@ -942,108 +1506,55 @@ impl Drawing {
         name: &str,
         layers: &[Layer],
         inks: &Inks,
-        parts: &[Pixels],
+        parts: &[Traced],
         base: Option<&Base>,
-        shapes: &[(Pixels, Vec<Source>)],
+        shapes: &[Traced],
     ) -> Result<(Pixels, Vec<Source>, Told), Failure> {
         let within = |message: String| bad(format!("frame {name:?}: {message}"));
-        let mut frame = Pixels::new(self.size);
-        let mut from: Vec<Source> = vec![None; frame.keys.len()];
-        let mut wrong = Told::new();
         let pivot = self.origin();
-        let wraps = self.tile.is_some();
+        let pixels = Pixels::new(self.size);
+        let mut under = Under {
+            from: vec![None; pixels.keys.len()],
+            pixels,
+            wraps: self.tile.is_some(),
+            mirror: 2 * i64::from(pivot[0]) - 1,
+            line: (self.outline.as_ref())
+                .map(|outline| (outline.of(name).unwrap_or(outline.key), outline.wide)),
+            past: "outside the frame",
+        };
+        let mut wrong = Told::new();
         // The base's frame laid last, and where its origin is.
         let mut posed: Option<(&str, [i64; 2])> = None;
         for layer in layers {
-            let mut swaps: [u8; 256] = std::array::from_fn(|key| key as u8);
-            for (key, to) in &layer.swap.0 {
-                let (key, to) = (inks.key(*key), inks.key(*to));
-                let (key, to) = (key.map_err(|it| within(it.message))?, to);
-                swaps[usize::from(key)] = to.map_err(|it| within(it.message))?;
-            }
-            if layer.size.is_some() && layer.fill.is_none() {
-                return Err(within("only a `fill` has a `size`".to_owned()));
-            }
-            let made;
-            let mut of: &[Source] = &[];
-            if layer.clear.is_some() && !layer.swap.0.is_empty() {
-                return Err(within("a `clear` has no colors to `swap`".to_owned()));
-            }
-            let part = match (&layer.part, &layer.clear) {
-                (Some(_), Some(_)) => {
-                    return Err(within(
-                        "a layer is a `part` or a `clear`, not both".to_owned(),
-                    ));
-                }
-                (part, clear) => part.as_ref().or(clear.as_ref()),
-            };
-            let shows = (part, &layer.frame, layer.fill, &layer.base);
-            let (pixels, at, part, shown) = match shows {
-                (Some(part), None, None, None) => {
-                    let place = self.parts.find(part).ok_or_else(|| {
-                        let parts = self.parts.0.iter().map(|(part, _)| part.as_str());
-                        within(format!("no part {part:?}; it has {}", listed(parts)))
-                    })?;
-                    let shown = format!("part {part:?}");
-                    (&parts[place], layer.at.map(i64::from), Some(place), shown)
-                }
-                (None, Some(frame), None, None) => {
-                    let above = &self.frames.0[..shapes.len()];
-                    let place = above.iter().position(|(above, _)| above == frame);
-                    let place = place.ok_or_else(|| {
-                        let above = above.iter().map(|(frame, _)| frame.as_str());
-                        within(format!(
-                            "no frame {frame:?} above it; there's {}",
-                            listed(above)
-                        ))
-                    })?;
-                    of = &shapes[place].1;
-                    let shown = format!("frame {frame:?}");
-                    (&shapes[place].0, layer.at.map(i64::from), None, shown)
-                }
-                (None, None, Some(key), None) => {
-                    let rest = [0, 1].map(|axis| {
-                        let rest = i64::from(self.size[axis]) - i64::from(layer.at[axis]);
-                        rest.clamp(1, i64::from(MOST_SIDE)) as u32
-                    });
-                    let size = layer.size.unwrap_or(rest);
-                    if !size.iter().all(|side| (1..=MOST_SIDE).contains(side)) {
-                        let [wide, tall] = size;
-                        return Err(within(format!(
-                            "a fill's `size` is 1 to {MOST_SIDE} a side, not {wide}×{tall}"
-                        )));
+            let mut shown = match &layer.base {
+                None => self
+                    .shown(layer, inks, parts, Some(shapes))
+                    .map_err(within)?,
+                Some(posing) => {
+                    if !layer.is_plain() {
+                        return Err(within(
+                            "a `base` layer is a frame of the base, without a `part`, `frame`, \
+                             `fill`, area or copies"
+                                .to_owned(),
+                        ));
                     }
-                    let mut filled = Pixels::new(size);
-                    filled
-                        .keys
-                        .fill(inks.key(key).map_err(|it| within(it.message))?);
-                    made = filled;
-                    (
-                        &made,
-                        layer.at.map(i64::from),
-                        None,
-                        format!("fill {key:?}"),
-                    )
-                }
-                (None, None, None, Some(posing)) => {
                     let base =
                         base.ok_or_else(|| within("a `base` layer, but no `base`".to_owned()))?;
                     let at = [0, 1].map(|axis| i64::from(pivot[axis] + layer.at[axis]));
-                    made = base
+                    let made = base
                         .posed(posing, inks, self.size, at)
                         .map_err(|failure| within(failure.message))?;
                     posed = Some((posing, at));
-                    (&made, [0, 0], None, format!("base {posing:?}"))
-                }
-                _ => {
-                    return Err(within(
-                        "a layer has one of `part`, `frame`, `fill`, `base` and `clear`".to_owned(),
-                    ));
+                    Shown {
+                        shape: (Cow::Owned(made), Cow::Borrowed(&[])),
+                        at: [0, 0],
+                        what: format!("base {posing:?}"),
+                        cuts: false,
+                    }
                 }
             };
-            let [wide, tall] = pixels.size.map(i64::from);
-            let at = match (layer.on, base.zip(posed)) {
-                (None, _) => at,
+            match (layer.on, base.zip(posed)) {
+                (None, _) => {}
                 (Some(_), None) => {
                     return Err(within(
                         "`on` is a mark of a `base` layer's, which comes before it".to_owned(),
@@ -1055,98 +1566,15 @@ impl Drawing {
                     let Some(middle) = base.mark(posing, mark, origin)? else {
                         continue;
                     };
-                    let from = |axis: usize, side: i64| {
-                        at[axis] + (middle[axis] - side as f32 / 2.0).round() as i64
-                    };
-                    [from(0, wide), from(1, tall)]
-                }
-            };
-            let place = |x: i64, y: i64| {
-                let x = match layer.flip {
-                    Flip::Across | Flip::Both => wide - 1 - x,
-                    Flip::None | Flip::Down => x,
-                };
-                let y = match layer.flip {
-                    Flip::Down | Flip::Both => tall - 1 - y,
-                    Flip::None | Flip::Across => y,
-                };
-                [at[0] + x, at[1] + y]
-            };
-            let (mut lost, mut covers) = (0, Vec::new());
-            for y in 0..tall {
-                for x in 0..wide {
-                    let key = pixels.get(x, y);
-                    if key == 0 {
-                        continue;
-                    }
-                    let source = match part {
-                        Some(part) => Some((part, [x as u32, y as u32])),
-                        None => of.get((y * wide + x) as usize).copied().flatten(),
-                    };
-                    let [to_x, to_y] = place(x, y);
-                    let mirrored = [2 * i64::from(pivot[0]) - 1 - to_x, to_y];
-                    let places = [Some([to_x, to_y]), layer.pair.then_some(mirrored)];
-                    for [to_x, to_y] in places.into_iter().flatten() {
-                        match frame.over([to_x, to_y], wraps) {
-                            Some(to) => {
-                                (frame.keys[to], from[to]) = match &layer.clear {
-                                    Some(_) => (0, None),
-                                    None => (swaps[usize::from(key)], source),
-                                };
-                                covers.push([to_x, to_y]);
-                            }
-                            None => lost += u32::from(layer.clear.is_none()),
-                        }
+                    let sides = shown.shape.0.size.map(|side| side as f32);
+                    for ((at, middle), side) in shown.at.iter_mut().zip(middle).zip(sides) {
+                        *at += (middle - side / 2.0).round() as i64;
                     }
                 }
             }
-            if lost > 0 {
-                let message = format!("{shown} has {lost} pixels outside the frame");
-                wrong.push((codes::PX_CUT, message));
-            }
-            // A pose of the base needn't show every material.
-            let idle: Vec<char> = (layer.swap.0.iter().map(|&(key, _)| key))
-                .filter(|&key| layer.base.is_none() && !inks.held(pixels).contains(&key))
-                .collect();
-            if !idle.is_empty() {
-                let message = format!(
-                    "{shown} has no {} to `swap`: it holds {}",
-                    listed_keys(&idle),
-                    listed_keys(&inks.held(pixels))
-                );
-                wrong.push((codes::PX_UNUSED, message));
-            }
-            let line = match (&self.outline, layer.lined) {
-                (_, false) => None,
-                (Some(outline), true) => Some((
-                    outline.of(name).unwrap_or(outline.key),
-                    lined(i64::from(outline.wide)).collect(),
-                )),
-                (None, true) => {
-                    let message = "is `lined`, and the drawing has no `outline`".to_owned();
-                    return Err(within(message));
-                }
-            };
-            let edge = layer.edge.map(|edge| (edge, BESIDE.to_vec()));
-            for (edge, near) in line.into_iter().chain(edge) {
-                let edge = inks.key(edge).map_err(|it| within(it.message))?;
-                let mut own = vec![false; frame.keys.len()];
-                for &at in &covers {
-                    own[frame.over(at, wraps).expect("placed inside")] = true;
-                }
-                for &[x, y] in &covers {
-                    for [across, down] in &near {
-                        if let Some(to) = frame.over([x + across, y + down], wraps)
-                            && !own[to]
-                            && frame.keys[to] != 0
-                        {
-                            (frame.keys[to], from[to]) = (edge, None);
-                        }
-                    }
-                }
-            }
+            (under.lay(layer, &shown, inks, &mut wrong)).map_err(within)?;
         }
-        Ok((frame, from, wrong))
+        Ok((under.pixels, under.from, wrong))
     }
 
     /// Draws its outline round the shape of `frame`, the frame or ground `name`. Returns how many of
@@ -1225,7 +1653,7 @@ impl Drawing {
         name: &str,
         ground: &Ground,
         piece: u32,
-        parts: &[Pixels],
+        parts: &[Traced],
     ) -> Result<(Pixels, Vec<Source>), Failure> {
         let within = |message: String| bad(format!("ground {name:?}: {message}"));
         let [tile, tall] = self.size;
@@ -1268,7 +1696,7 @@ impl Drawing {
                 let parts = self.parts.0.iter().map(|(part, _)| part.as_str());
                 within(format!("no part {part:?}; it has {}", listed(parts)))
             })?;
-            let shown = &parts[place];
+            let shown = &parts[place].0;
             let [wide, high] = shown.size;
             // What stands above the ground, of a part under an open side.
             let above = match !over && down {
@@ -1319,7 +1747,7 @@ impl Drawing {
         wall: &Wall,
         piece: u32,
         inks: &Inks,
-        parts: &[Pixels],
+        parts: &[Traced],
     ) -> Result<(Pixels, Vec<Source>), Failure> {
         let within = |message: String| bad(format!("wall {name:?}: {message}"));
         let [tile, tall] = self.size;
@@ -1336,7 +1764,7 @@ impl Drawing {
                 let parts = self.parts.0.iter().map(|(part, _)| part.as_str());
                 within(format!("no part {part:?}; it has {}", listed(parts)))
             })?;
-            let [wide, tall] = parts[place].size;
+            let [wide, tall] = parts[place].0.size;
             if !across.is_multiple_of(wide) || !down.is_multiple_of(tall) {
                 return Err(within(format!(
                     "part {part:?} is {wide}×{tall}, which doesn't repeat into {fits}, \
@@ -1377,7 +1805,10 @@ impl Drawing {
         // A pattern lines up with the map's tiles, whose corner is the piece's middle.
         let patterned = |(place, [wide, tall]): (usize, [i64; 2]), x: i64, y: i64| {
             let [x, y] = [(x + half).rem_euclid(wide), y.rem_euclid(tall)];
-            (parts[place].get(x, y), Some((place, [x as u32, y as u32])))
+            (
+                parts[place].0.get(x, y),
+                Some((place, [x as u32, y as u32])),
+            )
         };
         let mut pixels = Pixels::new(self.size);
         let mut from: Vec<Source> = vec![None; pixels.keys.len()];
@@ -1644,6 +2075,33 @@ pub(crate) fn lined(reach: i64) -> impl Iterator<Item = [i64; 2]> {
         .filter(move |step| !step.iter().all(|along| along.abs() == reach))
 }
 
+/// The `copies` of pictures `of` over each other, on a canvas of `size` whose top left is `from`, and
+/// only where it `holds` them.
+fn copied(
+    of: &[Shape],
+    copies: &[Copied],
+    from: [i64; 2],
+    size: [u32; 2],
+    holds: Option<&[bool]>,
+) -> Shape<'static> {
+    let mut pixels = Pixels::new(size);
+    let mut traced = vec![None; pixels.keys.len()];
+    for copy in copies {
+        let (shape, sources) = &of[copy.of];
+        let at = [copy.at[0] - from[0], copy.at[1] - from[1]];
+        for ((&key, [x, y]), place) in shape.keys.iter().zip(shape.places()).zip(0usize..) {
+            if key != 0
+                && let Some(to) = pixels.at(at[0] + x, at[1] + y)
+                && holds.is_none_or(|holds| holds[to])
+            {
+                pixels.keys[to] = key;
+                traced[to] = sources.get(place).copied().flatten();
+            }
+        }
+    }
+    (Cow::Owned(pixels), Cow::Owned(traced))
+}
+
 /// What's wrong in a frame, before it's known whose it is.
 type Told = Vec<(Code, String)>;
 
@@ -1676,7 +2134,7 @@ impl Inks {
     fn of(drawing: &Drawing, look: Option<&Look>) -> Result<Self, Failure> {
         let mut colors = Vec::new();
         for (key, color) in &drawing.palette.0 {
-            if *key == '.' || key.is_whitespace() {
+            if *key == CLEAR || key.is_whitespace() {
                 return Err(bad(format!("{key:?} is clear, so it can't be a color")));
             }
             let named = || look.and_then(|look| look.palette.get(color).copied());
@@ -2477,6 +2935,244 @@ mod tests {
         );
         assert!(of("(fill: 'l', size: (0, 1))").is_err());
         assert!(of("(fill: 'l', part: \"it\")").is_err());
+    }
+
+    /// A frame of 8 by 4 with `layers` over the color `d`, and `parts` beside a leaf and a stem.
+    fn field(parts: &str, layers: &str) -> Result<Drawn, Failure> {
+        draw(&format!(
+            r##"(pixels_per_metre: 8, size: (8, 4),
+                palette: {{'k': "#201020", 'd': "#2f6f5e", 'l': "#a8e07a", 'w': "#ffffff"}},
+                parts: {{"leaf": "lw", "stem": "l", {parts}}},
+                frames: {{"it": [(fill: 'd'), {layers}]}})"##
+        ))
+    }
+
+    /// What `field` shows.
+    fn shown(parts: &str, layers: &str) -> Vec<String> {
+        text(&field(parts, layers).expect("draws").frames[0].1)
+    }
+
+    /// A fill's area is a box, an ellipse, a shape or a line, and one of `.` is cut out.
+    #[test]
+    fn a_fill_has_the_shape_of_its_area() {
+        assert_eq!(
+            shown("", "(fill: 'l', at: (1, 0), size: (6, 4), round: true)"),
+            ["ddlllldd", "dlllllld", "dlllllld", "ddlllldd"]
+        );
+        assert_eq!(
+            shown(
+                "",
+                "(fill: 'l', at: (1, 1), points: [(0, 0), (4, 0), (2, 2)])"
+            ),
+            ["dddddddd", "dllllldd", "ddlllddd", "dddldddd"]
+        );
+        assert_eq!(
+            shown("", "(fill: 'l', points: [(0, 3), (3, 0), (7, 0)], wide: 1)"),
+            ["dddlllll", "ddlddddd", "dldddddd", "lddddddd"]
+        );
+        assert_eq!(
+            shown("", "(fill: '.', at: (2, 1), size: (4, 2))"),
+            ["dddddddd", "dd....dd", "dd....dd", "dddddddd"]
+        );
+    }
+
+    /// A part covers an area again and again, cut at its edge, every other row shifted.
+    #[test]
+    fn a_part_repeats_over_an_area() {
+        assert_eq!(
+            shown("", r#"(part: "leaf", at: (1, 0), size: (5, 3), shift: 1)"#),
+            ["dlwlwldd", "dwlwlwdd", "dlwlwldd", "dddddddd"]
+        );
+        assert_eq!(
+            shown(
+                "",
+                r#"(part: "leaf", size: (8, 4), step: (3, 2), round: true)"#
+            ),
+            ["dwdlwdld", "dddddddd", "lwdlwdlw", "dddddddd"]
+        );
+        // What it covers is one thing to a line round it.
+        assert_eq!(
+            shown("", r#"(part: "leaf", at: (2, 1), size: (4, 1), edge: 'k')"#),
+            ["dd####dd", "d#lwlw#d", "dd####dd", "dddddddd"]
+        );
+        let cut = shown("", r#"(clear: "leaf", size: (4, 2), step: (4, 2))"#);
+        assert_eq!(cut, ["..dddddd", "dddddddd", "dddddddd", "dddddddd"]);
+    }
+
+    /// Copies go across and down, and are mirrored together.
+    #[test]
+    fn a_layer_is_copied_across_and_down() {
+        assert_eq!(
+            shown(
+                "",
+                r#"(part: "leaf", times: (2, 2), step: (4, 2), shift: 2)"#
+            ),
+            ["lwddlwdd", "dddddddd", "ddlwddlw", "dddddddd"]
+        );
+        let across = r#"(part: "leaf", times: (3, 1), flip: Across)"#;
+        assert_eq!(shown("", across)[0], "wlwlwldd");
+        assert_eq!(
+            shown(
+                "",
+                "(fill: 'l', at: (1, 1), size: (1, 2), times: (3, 1), step: (2, 0))"
+            ),
+            ["dddddddd", "dldldldd", "dldldldd", "dddddddd"]
+        );
+        let cut = field("", r#"(part: "leaf", times: (5, 1))"#).expect("draws");
+        let told = (cut.findings.iter()).find(|it| it.code == "px.cut");
+        let message = &told.expect("found").message;
+        assert!(
+            message.contains("\"leaf\" has 2 pixels outside"),
+            "{message}"
+        );
+    }
+
+    /// Each copy of a list is one of it, by the seed, laid end to end.
+    #[test]
+    fn a_copy_is_one_of_a_list() {
+        let row = |seed: u32| {
+            let layer = format!(r#"(part: ["leaf", "stem"], size: (8, 1), seed: {seed})"#);
+            shown("", &layer)[0].clone()
+        };
+        // On every platform, so a new row here is another picture everywhere.
+        assert_eq!(
+            [row(0), row(1), row(2)],
+            ["lllwlwll", "llwlwlll", "llwlwlwl"]
+        );
+        let one = shown("", r#"(part: ["leaf", "leaf"], at: (3, 0))"#);
+        assert_eq!(one[0], "dddlwddd");
+    }
+
+    /// A part is made of others, wherever they are in the file, and is laid whole: its pair is across
+    /// its own middle, and a finding names the part a pixel is in.
+    #[test]
+    fn a_part_is_made_of_layers() {
+        let plank = r#""plank": [
+            (fill: 'l', size: (6, 2)), (part: "nail", at: (1, 0), pair: true),
+            (fill: '.', at: (2, 1), size: (2, 1)),
+        ], "nail": [(fill: 'w', size: (1, 1))],"#;
+        assert_eq!(
+            shown(plank, r#"(part: "plank", at: (1, 1), swap: {'w': 'k'})"#),
+            ["dddddddd", "dl#ll#ld", "dllddlld", "dddddddd"]
+        );
+        let drawn = field(plank, r#"(part: "plank", at: (1, 1))"#).expect("draws");
+        let strays = (drawn.findings.iter()).find(|it| it.code == "px.stray");
+        let message = &strays.expect("found").message;
+        assert!(message.contains("\"nail\" row 0, column 0"), "{message}");
+        let cut = field(r#""cut": [(fill: 'l', at: (-1, 0), size: (3, 1))],"#, "").expect("draws");
+        let told = (cut.findings.iter())
+            .find(|it| it.code == "px.cut")
+            .expect("found");
+        assert_eq!(told.about, "blob: part \"cut\"");
+        assert!(
+            told.message.contains("1 pixels left of its top left"),
+            "{}",
+            told.message
+        );
+        // A ground and a wall take one too.
+        let ground = draw(
+            r##"(pixels_per_metre: 4, size: (4, 4), tile: 1.0,
+                palette: {'d': "#2f6f5e", 'l': "#a8e07a"},
+                parts: {"dirt": [(fill: 'd', size: (2, 2))], "grass": [
+                    (part: "dirt"), (fill: 'l', size: (2, 1))]},
+                grounds: {"hill": (fill: "dirt", top: "grass")})"##,
+        );
+        let ground = ground.expect("draws");
+        assert_eq!(text(&ground.frames[12].1), ["....", "....", "llll", "dddd"]);
+    }
+
+    /// An area, copies or a part that can't be drawn is told where it is, with what would do.
+    #[test]
+    fn an_area_or_copies_that_cannot_be_drawn_say_why() {
+        for (parts, layer, message) in [
+            ("", r#"(part: "leaf", round: true)"#, "`round` in a `size`"),
+            (
+                "",
+                "(fill: 'l', points: [(0, 0)])",
+                "`points` are 2 or more",
+            ),
+            (
+                "",
+                "(fill: 'l', points: [(0, 0), (1, 1)], size: (2, 2))",
+                "no `size`",
+            ),
+            ("", "(fill: 'l', wide: 2)", "`wide` is a line's"),
+            (
+                "",
+                r#"(part: "leaf", step: (3, 0))"#,
+                "say how many part \"leaf\" has by `times`",
+            ),
+            (
+                "",
+                r#"(part: "leaf", times: (2, 1), size: (8, 1))"#,
+                "leave out `times`",
+            ),
+            (
+                "",
+                r#"(part: "leaf", times: (1000000, 1))"#,
+                "`times` is 1 to 512 each way",
+            ),
+            (
+                "",
+                r#"(part: "leaf", times: (300, 1))"#,
+                "over 600×1 pixels, past 512",
+            ),
+            (
+                "",
+                r#"(part: "leaf", times: (2, 1), step: (0, 0))"#,
+                "`step` is 1 to 512",
+            ),
+            (
+                "",
+                "(fill: 'l', size: (256, 256), times: (200, 200), step: (1, 1))",
+                "more than 4194304 pixels",
+            ),
+            ("", r#"(part: [], at: (1, 1))"#, "no parts to choose from"),
+            (
+                "",
+                r#"(part: ["leaf", "thorn"])"#,
+                "no part \"thorn\"; it has leaf, stem",
+            ),
+            ("", "(fill: '.', swap: {'l': 'd'})", "no colors to `swap`"),
+            (
+                r#""a": [(part: "b")], "b": [(part: "a")],"#,
+                "",
+                "part \"a\": it's made of itself: a > b > a",
+            ),
+            (
+                r#""a": [(fill: 'l')],"#,
+                "",
+                "part \"a\": a part is as large as its layers",
+            ),
+            (
+                r#""a": [(frame: "it")],"#,
+                "",
+                "part \"a\": a part is made of parts and fills",
+            ),
+            (r#""a": [],"#, "", "part \"a\": its layers reach 0×0"),
+            (
+                r#""a": 3,"#,
+                "",
+                "a part's rows, in quotes, or a list of layers",
+            ),
+        ] {
+            let failure = field(parts, layer).expect_err(message);
+            assert_eq!(failure.code, codes::PX_BAD.as_str());
+            assert!(failure.message.contains(message), "{}", failure.message);
+        }
+    }
+
+    /// The guide's picture of patterns draws, with nothing to mend.
+    #[test]
+    fn the_guides_pattern_draws() {
+        let guide = include_str!("../../../.agents/skills/gg-pixel/SKILL.md");
+        let examples = guide.split("```ron\n").skip(1);
+        let mut examples = examples.map(|rest| rest.split("```").next().expect("a block"));
+        let example = examples
+            .find(|text| text.contains("times:"))
+            .expect("the example");
+        let drawn = draw(example).expect("draws");
+        assert!(drawn.findings.is_empty(), "{:?}", drawn.findings);
     }
 
     /// What a tile's layer has past a side comes in at the other. A sprite's is cut.

@@ -955,6 +955,9 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
     part, row and column, and a change is a line of a diff.
   - Parts make animation cheap: a frame moves them by a pixel. The outline is drawn round the whole
     frame, so limbs join.
+  - A part can be layers of others, and a layer can repeat over an area or be copied by a step, each
+    copy one of several parts by a seed. So a whole backdrop is source that a person can edit,
+    without a scripting language in the format.
   - `lined` draws the same line round a door or a window inside a shape, so its corners match.
   - `walls` makes `Joins::Walls`' 16 pieces from a top and a face, lined by the drawing's outline. So
     every edge of a top has its line, the front one too, and no join is left to draw.

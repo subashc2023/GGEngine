@@ -1,14 +1,14 @@
 {
   "inputs": {
     "art/sand.art": "2b53f17c30e963e5b9449aab723e02534f4bd3b9d653d6994188537ea20387f8",
-    "art/sand/cave.px": "689679570324f8bed01e2ab309ba5ed84f40128bd3cc2071b1fef6380e85a71b",
+    "art/sand/cave.px": "66dcfff788be9afbd55c74df6c46067e796fbab9ac3e797e07056ad3e0621967",
     "art/sand/crate.px": "8d5dd022ea860ae02b5d7172c90cdd95130336a5278e24bee4bfe8f151b84145",
     "art/sand/lantern.px": "338755c66287d48f4d967192fc6af7fc92448a46bc11942ca0e0de62fbbf8d24",
     "art/sand/sign.px": "3a15a3b810b398d9ca8c828f73632dd46ef5448177195e7ac8116cf645bca255",
     "art/sand/still.px": "ed42e8f6b04ee565bcc0a213e60c45081f66a6f474ababa00b3ecb466c842380"
   },
   "outputs": {
-    "textures/sand_cave.png": "d9630827e805b82bec99a78aebac7018e29f5bfe7ee210488e8922867ad6937b",
+    "textures/sand_cave.png": "ba35cd9f777cae66bdb677a190645df30f169447176d2b1616c158ca020c41f0",
     "textures/sand_cave.png.meta": "a506dfb72c03a8b8aa739f34e6cdaef45641975796402672b56a6e448dcfe993",
     "textures/sand_cave.sheet": "8aa0461919117ef3375984693c3e75f83559e298194f52344c772fd8731c6fb6",
     "textures/sand_crate.png": "86be2f4eadddeb557366a5a5714ffb6680e9ef3bb4a520c1051974bd2458302f",

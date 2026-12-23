@@ -74,7 +74,8 @@ a second its feet go at, as `"walk": (rate: 10, speed: 1.5, frames: [...])`, or 
 
 - `.` is clear. Spaces don't count, so put one between pixels: rows line up and are easy to count.
 - Counting starts at 0, from the top left.
-- `(fill: 't')` is a layer that covers the frame. With `at` and `size` it's a box.
+- `(fill: 't')` is a layer that covers the frame. With `at` and `size` it's a box, and it takes the
+  [areas and copies](#patterns-and-large-pictures) below.
 - `(frame: "villager")` lays a frame from above it in the file, without its outline. Lay a new hat and
   chest over it for the next villager.
 - A layer also takes `swap: {'l': 'm'}` to recolor it, `flip: Across`, and `pair: true` to draw it again
@@ -95,6 +96,49 @@ a second its feet go at, as `"walk": (rate: 10, speed: 1.5, frames: [...])`, or 
   `pixels_per_metre`. A `SheetClip` does both by itself. A `Flipbook` alone shows the gutter, so its
   scale takes in 2 pixels more. The gutter is clear round what has an `outline`, and repeats the edge
   of what hasn't.
+
+## Patterns and large pictures
+
+A wall, a roof or a whole backdrop is a few parts repeated, never a list of hundreds of fills. A part
+can be a list of layers, and one `size` covers an area with copies of it:
+
+```ron
+(
+    pixels_per_metre: 16, size: (64, 40),
+    palette: {
+        '0': "#191829", '2': "#34344f", '3': "#4b4a78", 'n': "#262b44", 'i': "#5f8fb0",
+        'k': "#3f2631", 'b': "#763b36", 'w': "#bd6c4a",
+    },
+    parts: {
+        "brick": [(fill: '0', size: (12, 6)), (fill: '2', size: (11, 5)), (fill: '3', size: (11, 1))],
+        "long": [(fill: '0', size: (16, 6)), (fill: '2', size: (15, 5)), (fill: '3', size: (15, 1))],
+        "window": [
+            (fill: 'n', size: (18, 18), round: true),
+            (fill: 'i', at: (2, 2), size: (14, 14), round: true),
+            (fill: 'n', points: [(8, 0), (8, 17)], wide: 2), (fill: 'n', points: [(0, 8), (17, 8)], wide: 2),
+        ],
+        "plank": "w\nb\nb",                                      // a slice of it, to repeat
+    },
+    frames: {
+        "wall": [
+            (part: ["brick", "brick", "long"], size: (64, 40), shift: 5, seed: 1),
+            (part: "window", at: (7, 9), times: (2, 1), step: (32, 0), edge: '0'),
+            (part: "plank", at: (4, 32), size: (56, 3), edge: 'k'),
+        ],
+    },
+)
+```
+
+- **An area** is a `size`, a `size` with `round: true` for its ellipse, or `points`: a shape's corners,
+  or with `wide` a line through them. A `fill` colors it, and `(fill: '.')` cuts it out. A part
+  repeats over it, cut at its edge.
+- **Copies** are `times: (ACROSS, DOWN)`, a `step` apart. `shift` moves every other row, as bricks lie.
+- **A list of parts** gives each copy one of them by chance. Name one twice to see it twice as often.
+  `jitter: (3, 2)` strays each by up to 3 across and 2 down. Try a few `seed`s and keep the best.
+- **Lay a big picture** the farthest thing first, under a comment for each group. Cut a wall's
+  openings out with `'.'`, over what's seen through them.
+
+`games/showcase/art/sand/cave.px` in the engine is a cave of 512×256 made so.
 
 ## Drawing well
 

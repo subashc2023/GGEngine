@@ -33,6 +33,7 @@ pub mod pieces;
 pub mod pixel;
 pub mod recipe;
 mod rules;
+mod shape;
 pub mod style;
 pub mod view;
 

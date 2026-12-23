@@ -162,11 +162,11 @@ fn by_chance(found: usize, of: usize) -> f32 {
 }
 
 /// Numbers from a seed, by SplitMix64 (Steele, Lea and Flood, 2014).
-struct Chance(u64);
+pub(crate) struct Chance(pub u64);
 
 impl Chance {
     /// One from 0 up to `most`, `most` left out.
-    fn below(&mut self, most: u64) -> u64 {
+    pub(crate) fn below(&mut self, most: u64) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut mixed = self.0;
         mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);

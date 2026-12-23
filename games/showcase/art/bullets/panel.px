@@ -7,36 +7,9 @@
     uses: ["shot.px", "ship.px"],
     palette: {
         '9': "#211b45", 'h': "#55245f", 'm': "#3a2a6e", 'T': "#24457c", // the paint
-        'z': "#ff00ff",                                                // a stripe's, always swapped
     },
     accents: "WOPSFHBCAslVK",
     parts: {
-        "stripe": "
-            . . . . . . . . . . . . . . . . . . . . . . . z z z z z z z z z z z z
-            . . . . . . . . . . . . . . . . . . . . . . z z z z z z z z z z z z .
-            . . . . . . . . . . . . . . . . . . . . . z z z z z z z z z z z z . .
-            . . . . . . . . . . . . . . . . . . . . z z z z z z z z z z z z . . .
-            . . . . . . . . . . . . . . . . . . . z z z z z z z z z z z z . . . .
-            . . . . . . . . . . . . . . . . . . z z z z z z z z z z z z . . . . .
-            . . . . . . . . . . . . . . . . . z z z z z z z z z z z z . . . . . .
-            . . . . . . . . . . . . . . . . z z z z z z z z z z z z . . . . . . .
-            . . . . . . . . . . . . . . . z z z z z z z z z z z z . . . . . . . .
-            . . . . . . . . . . . . . . z z z z z z z z z z z z . . . . . . . . .
-            . . . . . . . . . . . . . z z z z z z z z z z z z . . . . . . . . . .
-            . . . . . . . . . . . . z z z z z z z z z z z z . . . . . . . . . . .
-            . . . . . . . . . . . z z z z z z z z z z z z . . . . . . . . . . . .
-            . . . . . . . . . . z z z z z z z z z z z z . . . . . . . . . . . . .
-            . . . . . . . . . z z z z z z z z z z z z . . . . . . . . . . . . . .
-            . . . . . . . . z z z z z z z z z z z z . . . . . . . . . . . . . . .
-            . . . . . . . z z z z z z z z z z z z . . . . . . . . . . . . . . . .
-            . . . . . . z z z z z z z z z z z z . . . . . . . . . . . . . . . . .
-            . . . . . z z z z z z z z z z z z . . . . . . . . . . . . . . . . . .
-            . . . . z z z z z z z z z z z z . . . . . . . . . . . . . . . . . . .
-            . . . z z z z z z z z z z z z . . . . . . . . . . . . . . . . . . . .
-            . . z z z z z z z z z z z z . . . . . . . . . . . . . . . . . . . . .
-            . z z z z z z z z z z z z . . . . . . . . . . . . . . . . . . . . . .
-            z z z z z z z z z z z z . . . . . . . . . . . . . . . . . . . . . . .
-        ",
         "ball": "
             . . . . . . . . . p p p p p p . . . . . . . . .
             . . . . . . p p p p p p p p p p p p . . . . . .
@@ -88,38 +61,6 @@
             . . . . . . q q q q q q q q q q q q q q q q . . . . . .
             . . . . . . . . . q q q q q q q q q q . . . . . . . . .
             . . . . . . . . . . . . . . . . . . . . . . . . . . . .
-        ",
-        "well": "
-            . . . . . . . . . . . . . . . K K K K K K K K K K . . . . . . . . . . . . . . .
-            . . . . . . . . . . . K K K K K K K K K K K K K K K K K K . . . . . . . . . . .
-            . . . . . . . . . K K K K K K K K K K K K K K K K K K K K K K . . . . . . . . .
-            . . . . . . . K K K K K K K K K K K K K K K K K K K K K K K K K K . . . . . . .
-            . . . . . . K K K K K K K K K K K K K K K K K K K K K K K K K K K K . . . . . .
-            . . . . . K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K . . . . .
-            . . . . K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K . . . .
-            . . . K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K . . .
-            . . K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K . .
-            . K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K .
-            . K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K .
-            . K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K .
-            K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K
-            K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K
-            K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K
-            K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K
-            K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K
-            K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K
-            . K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K .
-            . K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K .
-            . K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K .
-            . . K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K . .
-            . . . K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K . . .
-            . . . . K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K . . . .
-            . . . . . K K K K K K K K K K K K K K K K K K K K K K K K K K K K K K . . . . .
-            . . . . . . K K K K K K K K K K K K K K K K K K K K K K K K K K K K . . . . . .
-            . . . . . . . K K K K K K K K K K K K K K K K K K K K K K K K K K . . . . . . .
-            . . . . . . . . . K K K K K K K K K K K K K K K K K K K K K K . . . . . . . . .
-            . . . . . . . . . . . K K K K K K K K K K K K K K K K K K . . . . . . . . . . .
-            . . . . . . . . . . . . . . . K K K K K K K K K K . . . . . . . . . . . . . . .
         ",
         "dish": "
             . . . . . . . . . . . . . . . K K K K K K K K K K K K K K . . . . . . . . . . . . . . .
@@ -196,122 +137,54 @@
             . R O O O O R .
             . . R R R R . .
         ",
+        "counter": [
+            (fill: 'K', at: (0, 1), size: (152, 28)), (fill: 'K', at: (1, 0), size: (150, 30)),
+            (fill: 'i', at: (2, 2), size: (148, 26)), (fill: 's', at: (3, 2), size: (146, 1)),
+            (fill: 'K', at: (4, 4), size: (144, 22)), (fill: '9', at: (5, 24), size: (142, 1)),
+        ],
+        "card": [
+            (fill: 'K', at: (0, 1), size: (152, 48)), (fill: 'K', at: (1, 0), size: (150, 50)),
+            (fill: 'i', at: (2, 2), size: (148, 46)), (fill: 's', at: (3, 2), size: (146, 1)),
+            (fill: 'K', at: (4, 4), size: (144, 42)), (fill: '9', at: (5, 44), size: (142, 1)),
+        ],
+        "vent": [
+            (fill: 'K', size: (8, 28)), (fill: '9', size: (8, 26)), (fill: 'i', at: (0, 28), size: (8, 1)),
+        ],
+        "deck": [
+            (fill: 'K', size: (176, 2)), (fill: 'l', at: (0, 2), size: (176, 2)),
+            (fill: 'i', at: (0, 4), size: (176, 60)), (fill: 'o', at: (0, 4), size: (176, 4)),
+            (fill: 'n', at: (0, 64), size: (176, 40)), (fill: 'K', at: (0, 62), size: (176, 2)),
+            (part: "vent", at: (16, 72), times: (9, 1), step: (17, 0)),
+        ],
     },
     frames: {
         "left": [
             // The side of the cabinet, three bands of paint across it.
-            (fill: '9'), (part: "stripe", at: (-22, 252), swap: {'z': 'h'}),
-            (part: "stripe", at: (2, 228), swap: {'z': 'h'}),
-            (part: "stripe", at: (26, 204), swap: {'z': 'h'}),
-            (part: "stripe", at: (50, 180), swap: {'z': 'h'}),
-            (part: "stripe", at: (74, 156), swap: {'z': 'h'}),
-            (part: "stripe", at: (98, 132), swap: {'z': 'h'}),
-            (part: "stripe", at: (122, 108), swap: {'z': 'h'}),
-            (part: "stripe", at: (146, 84), swap: {'z': 'h'}),
-            (part: "stripe", at: (170, 60), swap: {'z': 'h'}),
-            (part: "stripe", at: (-4, 252), swap: {'z': 'm'}),
-            (part: "stripe", at: (20, 228), swap: {'z': 'm'}),
-            (part: "stripe", at: (44, 204), swap: {'z': 'm'}),
-            (part: "stripe", at: (68, 180), swap: {'z': 'm'}),
-            (part: "stripe", at: (92, 156), swap: {'z': 'm'}),
-            (part: "stripe", at: (116, 132), swap: {'z': 'm'}),
-            (part: "stripe", at: (140, 108), swap: {'z': 'm'}),
-            (part: "stripe", at: (164, 84), swap: {'z': 'm'}),
-            (part: "stripe", at: (14, 252), swap: {'z': 'T'}),
-            (part: "stripe", at: (38, 228), swap: {'z': 'T'}),
-            (part: "stripe", at: (62, 204), swap: {'z': 'T'}),
-            (part: "stripe", at: (86, 180), swap: {'z': 'T'}),
-            (part: "stripe", at: (110, 156), swap: {'z': 'T'}),
-            (part: "stripe", at: (134, 132), swap: {'z': 'T'}),
-            (part: "stripe", at: (158, 108), swap: {'z': 'T'}),
+            (fill: '9'),
+            (fill: 'h', points: [(193, 60), (204, 60), (-11, 275), (-22, 275)]),
+            (fill: 'm', points: [(187, 84), (198, 84), (7, 275), (-4, 275)]),
+            (fill: 'T', points: [(181, 108), (192, 108), (25, 275), (14, 275)]),
             // Three counters, each with what it counts.
-            (fill: 'K', at: (12, 133), size: (152, 28)),
-            (fill: 'K', at: (13, 132), size: (150, 30)),
-            (fill: 'i', at: (14, 134), size: (148, 26)),
-            (fill: 's', at: (15, 134), size: (146, 1)),
-            (fill: 'K', at: (16, 136), size: (144, 22)),
-            (fill: '9', at: (17, 156), size: (142, 1)),
-            (fill: 'K', at: (12, 173), size: (152, 28)),
-            (fill: 'K', at: (13, 172), size: (150, 30)),
-            (fill: 'i', at: (14, 174), size: (148, 26)),
-            (fill: 's', at: (15, 174), size: (146, 1)),
-            (fill: 'K', at: (16, 176), size: (144, 22)),
-            (fill: '9', at: (17, 196), size: (142, 1)),
-            (fill: 'K', at: (12, 213), size: (152, 28)),
-            (fill: 'K', at: (13, 212), size: (150, 30)),
-            (fill: 'i', at: (14, 214), size: (148, 26)),
-            (fill: 's', at: (15, 214), size: (146, 1)),
-            (fill: 'K', at: (16, 216), size: (144, 22)),
-            (fill: '9', at: (17, 236), size: (142, 1)), (part: "half", at: (19, 138)),
+            (part: "counter", at: (12, 132), times: (1, 3), step: (0, 40)),
+            (part: "half", at: (19, 138)),
             (part: "half", at: (29, 138), flip: Across), (part: "boss_icon", at: (20, 182)),
             (part: "boss_icon", at: (28, 182), flip: Across), (part: "orb", at: (20, 218)),
             (part: "orb", at: (30, 218)), (part: "orb", at: (25, 226)),
             // The control deck.
-            (fill: 'K', at: (0, 264), size: (176, 2)), (fill: 'l', at: (0, 266), size: (176, 2)),
-            (fill: 'i', at: (0, 268), size: (176, 60)), (fill: 'o', at: (0, 268), size: (176, 4)),
-            (fill: 'n', at: (0, 328), size: (176, 40)), (fill: 'K', at: (0, 326), size: (176, 2)),
-            (fill: 'K', at: (16, 336), size: (8, 28)), (fill: '9', at: (16, 336), size: (8, 26)),
-            (fill: 'K', at: (33, 336), size: (8, 28)), (fill: '9', at: (33, 336), size: (8, 26)),
-            (fill: 'K', at: (50, 336), size: (8, 28)), (fill: '9', at: (50, 336), size: (8, 26)),
-            (fill: 'K', at: (67, 336), size: (8, 28)), (fill: '9', at: (67, 336), size: (8, 26)),
-            (fill: 'K', at: (84, 336), size: (8, 28)), (fill: '9', at: (84, 336), size: (8, 26)),
-            (fill: 'K', at: (101, 336), size: (8, 28)), (fill: '9', at: (101, 336), size: (8, 26)),
-            (fill: 'K', at: (118, 336), size: (8, 28)), (fill: '9', at: (118, 336), size: (8, 26)),
-            (fill: 'K', at: (135, 336), size: (8, 28)), (fill: '9', at: (135, 336), size: (8, 26)),
-            (fill: 'K', at: (152, 336), size: (8, 28)), (fill: '9', at: (152, 336), size: (8, 26)),
-            (fill: 'i', at: (16, 364), size: (8, 1)), (fill: 'i', at: (33, 364), size: (8, 1)),
-            (fill: 'i', at: (50, 364), size: (8, 1)), (fill: 'i', at: (67, 364), size: (8, 1)),
-            (fill: 'i', at: (84, 364), size: (8, 1)), (fill: 'i', at: (101, 364), size: (8, 1)),
-            (fill: 'i', at: (118, 364), size: (8, 1)), (fill: 'i', at: (135, 364), size: (8, 1)),
-            (fill: 'i', at: (152, 364), size: (8, 1)), (part: "dish", at: (66, 300)),
+            (part: "deck", at: (0, 264)),
+            (part: "dish", at: (66, 300)),
             (fill: 'K', at: (82, 284), size: (12, 30)), (fill: 's', at: (84, 284), size: (8, 28)),
             (fill: 'l', at: (86, 284), size: (4, 28)), (part: "ball", at: (76, 272), edge: 'K'),
         ],
         "right": [
             // The side of the cabinet, three bands of paint across it.
-            (fill: '9'), (part: "stripe", at: (163, 252), flip: Across, swap: {'z': 'h'}),
-            (part: "stripe", at: (139, 228), flip: Across, swap: {'z': 'h'}),
-            (part: "stripe", at: (115, 204), flip: Across, swap: {'z': 'h'}),
-            (part: "stripe", at: (91, 180), flip: Across, swap: {'z': 'h'}),
-            (part: "stripe", at: (67, 156), flip: Across, swap: {'z': 'h'}),
-            (part: "stripe", at: (43, 132), flip: Across, swap: {'z': 'h'}),
-            (part: "stripe", at: (19, 108), flip: Across, swap: {'z': 'h'}),
-            (part: "stripe", at: (-5, 84), flip: Across, swap: {'z': 'h'}),
-            (part: "stripe", at: (-29, 60), flip: Across, swap: {'z': 'h'}),
-            (part: "stripe", at: (145, 252), flip: Across, swap: {'z': 'm'}),
-            (part: "stripe", at: (121, 228), flip: Across, swap: {'z': 'm'}),
-            (part: "stripe", at: (97, 204), flip: Across, swap: {'z': 'm'}),
-            (part: "stripe", at: (73, 180), flip: Across, swap: {'z': 'm'}),
-            (part: "stripe", at: (49, 156), flip: Across, swap: {'z': 'm'}),
-            (part: "stripe", at: (25, 132), flip: Across, swap: {'z': 'm'}),
-            (part: "stripe", at: (1, 108), flip: Across, swap: {'z': 'm'}),
-            (part: "stripe", at: (-23, 84), flip: Across, swap: {'z': 'm'}),
-            (part: "stripe", at: (127, 252), flip: Across, swap: {'z': 'T'}),
-            (part: "stripe", at: (103, 228), flip: Across, swap: {'z': 'T'}),
-            (part: "stripe", at: (79, 204), flip: Across, swap: {'z': 'T'}),
-            (part: "stripe", at: (55, 180), flip: Across, swap: {'z': 'T'}),
-            (part: "stripe", at: (31, 156), flip: Across, swap: {'z': 'T'}),
-            (part: "stripe", at: (7, 132), flip: Across, swap: {'z': 'T'}),
-            (part: "stripe", at: (-17, 108), flip: Across, swap: {'z': 'T'}),
+            (fill: '9'),
+            (fill: 'h', points: [(-29, 60), (-18, 60), (197, 275), (186, 275)]),
+            (fill: 'm', points: [(-23, 84), (-12, 84), (179, 275), (168, 275)]),
+            (fill: 'T', points: [(-17, 108), (-6, 108), (161, 275), (150, 275)]),
             // A card a pattern: how its bullets fly from the boss.
-            (fill: 'K', at: (12, 21), size: (152, 48)), (fill: 'K', at: (13, 20), size: (150, 50)),
-            (fill: 'i', at: (14, 22), size: (148, 46)), (fill: 's', at: (15, 22), size: (146, 1)),
-            (fill: 'K', at: (16, 24), size: (144, 42)), (fill: '9', at: (17, 64), size: (142, 1)),
-            (fill: 'K', at: (12, 77), size: (152, 48)), (fill: 'K', at: (13, 76), size: (150, 50)),
-            (fill: 'i', at: (14, 78), size: (148, 46)), (fill: 's', at: (15, 78), size: (146, 1)),
-            (fill: 'K', at: (16, 80), size: (144, 42)), (fill: '9', at: (17, 120), size: (142, 1)),
-            (fill: 'K', at: (12, 133), size: (152, 48)),
-            (fill: 'K', at: (13, 132), size: (150, 50)),
-            (fill: 'i', at: (14, 134), size: (148, 46)),
-            (fill: 's', at: (15, 134), size: (146, 1)),
-            (fill: 'K', at: (16, 136), size: (144, 42)),
-            (fill: '9', at: (17, 176), size: (142, 1)),
-            (fill: 'K', at: (12, 189), size: (152, 48)),
-            (fill: 'K', at: (13, 188), size: (150, 50)),
-            (fill: 'i', at: (14, 190), size: (148, 46)),
-            (fill: 's', at: (15, 190), size: (146, 1)),
-            (fill: 'K', at: (16, 192), size: (144, 42)),
-            (fill: '9', at: (17, 232), size: (142, 1)), (part: "dot", at: (53, 48)),
+            (part: "card", at: (12, 20), times: (1, 4), step: (0, 56)),
+            (part: "dot", at: (53, 48)),
             (part: "dot", at: (47, 56)), (part: "dot", at: (37, 59)), (part: "dot", at: (27, 56)),
             (part: "dot", at: (21, 48)), (part: "dot", at: (21, 38)), (part: "dot", at: (27, 30)),
             (part: "dot", at: (37, 27)), (part: "dot", at: (47, 30)), (part: "dot", at: (53, 38)),
@@ -337,26 +210,10 @@
             (part: "dart", at: (29, 226)), (part: "dart", at: (22, 223)),
             (part: "eye", at: (36, 195)),
             // The control deck.
-            (fill: 'K', at: (0, 264), size: (176, 2)), (fill: 'l', at: (0, 266), size: (176, 2)),
-            (fill: 'i', at: (0, 268), size: (176, 60)), (fill: 'o', at: (0, 268), size: (176, 4)),
-            (fill: 'n', at: (0, 328), size: (176, 40)), (fill: 'K', at: (0, 326), size: (176, 2)),
-            (fill: 'K', at: (16, 336), size: (8, 28)), (fill: '9', at: (16, 336), size: (8, 26)),
-            (fill: 'K', at: (33, 336), size: (8, 28)), (fill: '9', at: (33, 336), size: (8, 26)),
-            (fill: 'K', at: (50, 336), size: (8, 28)), (fill: '9', at: (50, 336), size: (8, 26)),
-            (fill: 'K', at: (67, 336), size: (8, 28)), (fill: '9', at: (67, 336), size: (8, 26)),
-            (fill: 'K', at: (84, 336), size: (8, 28)), (fill: '9', at: (84, 336), size: (8, 26)),
-            (fill: 'K', at: (101, 336), size: (8, 28)), (fill: '9', at: (101, 336), size: (8, 26)),
-            (fill: 'K', at: (118, 336), size: (8, 28)), (fill: '9', at: (118, 336), size: (8, 26)),
-            (fill: 'K', at: (135, 336), size: (8, 28)), (fill: '9', at: (135, 336), size: (8, 26)),
-            (fill: 'K', at: (152, 336), size: (8, 28)), (fill: '9', at: (152, 336), size: (8, 26)),
-            (fill: 'i', at: (16, 364), size: (8, 1)), (fill: 'i', at: (33, 364), size: (8, 1)),
-            (fill: 'i', at: (50, 364), size: (8, 1)), (fill: 'i', at: (67, 364), size: (8, 1)),
-            (fill: 'i', at: (84, 364), size: (8, 1)), (fill: 'i', at: (101, 364), size: (8, 1)),
-            (fill: 'i', at: (118, 364), size: (8, 1)), (fill: 'i', at: (135, 364), size: (8, 1)),
-            (fill: 'i', at: (152, 364), size: (8, 1)), (part: "well", at: (24, 286)),
-            (part: "button", at: (30, 284)), (part: "well", at: (68, 286)),
+            (part: "deck", at: (0, 264)),
+            (fill: 'K', at: (24, 286), size: (40, 30), round: true, times: (3, 1), step: (44, 0)),
+            (part: "button", at: (30, 284)),
             (part: "button", at: (74, 284), swap: {'A': 'p', 'a': 'r', 'q': 'd'}),
-            (part: "well", at: (112, 286)),
             (part: "button", at: (118, 284), swap: {'A': 'U', 'a': 'u', 'q': '3'}),
         ],
     },
