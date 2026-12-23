@@ -12,7 +12,7 @@ use super::chunks::ROWS;
 use super::tile_light::TileLights;
 use super::tile_map::{
     Cells, CornerPieces, Spot, cell_in, cell_of, glowing, is_ground, join_piece, look_under,
-    quarter_turns, tile_look,
+    quarter_turns, rises, stands, tile_look,
 };
 use crate::jobs;
 use crate::sheet::Described;
@@ -1500,36 +1500,40 @@ impl<'w> Looks<'w> {
                 // Whether a piece of the tiles that reach `surface` rises in front over what's
                 // behind, so it hides the feet of what stands on row `y`. Once one does, the
                 // pieces above it draw after the row too, so each stands on the last.
-                let rises = |surface: u8| {
+                let climbs = |surface: u8| {
                     (0..2).any(|side| levels[2 + side] >= surface && levels[side] < surface)
                 };
                 let mut after = false;
                 for surface in low..=high {
-                    after |= rises(surface);
+                    after |= climbs(surface);
                     let raised = Vec3::new(x as f32, -(y as f32) - 1.0 + f32::from(surface), 0.0);
-                    // A cliff's piece rises a level from the one below; a ground's is its
+                    // A cliff's piece rises a level from the one below. A wall's stands on its own
+                    // ground, ordered among what stands there, and any other ground's is its
                     // square alone.
-                    let mut push = |tile: &Tile, cell: u32, quarters: u8, cliff: bool| {
-                        has_animated |= is_animated(tile);
-                        let (rise, (square, sprite)) = match cliff {
-                            true => (1.0, (standing, sprite(cell))),
-                            false => (0.0, floor(cell)),
+                    let mut push =
+                        |tile: &Tile, cell: u32, quarters: u8, [cliff, after]: [bool; 2]| {
+                            has_animated |= is_animated(tile);
+                            let (color, sampler) = (self.color, tiles.sampler);
+                            let (rise, (square, sprite)) = match cliff {
+                                true => (1.0, (standing, sprite(cell))),
+                                false => (0.0, self.cells.piece(tile.joins, cell, color, sampler)),
+                            };
+                            let between = raised - Vec3::new(0.0, rise, 0.0);
+                            let turned = Mat4::from_translation(between) * quarter_turns(quarters);
+                            let (sprite, spot) =
+                                glowing(tile, sprite, Spot::Corner([column, row], quarters));
+                            let shade = match spot {
+                                Spot::Glows => [1.0; 4],
+                                _ => corner_shade(x, y + 1, quarters),
+                            };
+                            let drawn = (turned * square, sprite, id.get(), spot, shade);
+                            let flat = cliff || !stands(tile.joins);
+                            match (surface, after) {
+                                (0, _) if flat => under.push(drawn),
+                                (_, false) => out.push(drawn),
+                                (_, true) => late.push(drawn),
+                            }
                         };
-                        let between = raised - Vec3::new(0.0, rise, 0.0);
-                        let turned = Mat4::from_translation(between) * quarter_turns(quarters);
-                        let (sprite, spot) =
-                            glowing(tile, sprite, Spot::Corner([column, row], quarters));
-                        let shade = match spot {
-                            Spot::Glows => [1.0; 4],
-                            _ => corner_shade(x, y + 1, quarters),
-                        };
-                        let drawn = (turned * square, sprite, id.get(), spot, shade);
-                        match (surface, after) {
-                            (0, _) => under.push(drawn),
-                            (_, false) => out.push(drawn),
-                            (_, true) => late.push(drawn),
-                        }
-                    };
                     // A cliff's piece for the step up to `surface`, standing on the level below.
                     if let (Some(cliffs), true) = (&tiles.cliffs, surface > low) {
                         let covered = (0..4).fold(0, |covered, bit| {
@@ -1537,7 +1541,7 @@ impl<'w> Looks<'w> {
                         });
                         if let Some((piece, quarters)) = join_piece(cliffs.joins, covered) {
                             let cell = cell_of(cliffs, place[0], place[1], self.seconds, piece);
-                            push(cliffs, cell, quarters, true);
+                            push(cliffs, cell, quarters, [true, after]);
                         }
                     }
                     if self.ground {
@@ -1552,7 +1556,8 @@ impl<'w> Looks<'w> {
                                 continue;
                             };
                             let cell = cell_of(tile, place[0], place[1], self.seconds, piece);
-                            push(tile, cell, quarters, false);
+                            after |= stands(tile.joins) && rises(covered);
+                            push(tile, cell, quarters, [false, after]);
                         }
                     }
                 }
@@ -1743,6 +1748,37 @@ mod tests {
         assert!(sprite.lit);
         assert_eq!(sprite.normal_map, described.normal);
         assert_eq!(sprite.surface_map, None);
+    }
+
+    /// A wall's pieces stand whole on their corners, among the objects: its face before what's on it
+    /// and its top after what it hides. Flat ground stays under all.
+    #[test]
+    fn walls_stand_among_what_stands() {
+        let mut tiles = trees();
+        let tree =
+            |symbol: char, under: &str| Tile::new(symbol, 48).joined(Joins::Alone, "", under);
+        tiles.legend = vec![
+            Tile::new('g', 0).joined(Joins::Dual, "", ""),
+            Tile::new('T', 16).joined(Joins::Walls, "", ""),
+            tree('b', "T"),
+        ]
+        .into();
+        let described = described();
+        let wall = 5 * SIDE as u16 + 3;
+        let (under, over, rows) = chunk(&tiles, &described, [0, 0], &[wall]);
+        assert_eq!(under.len(), AREA, "a ground piece a corner");
+        assert_eq!(over.len(), 4, "a piece a corner of the wall");
+        let slot = |slot: usize| over[rows[slot] as usize..rows[slot + 1] as usize].len();
+        assert_eq!(
+            [slot(3 * 4 + 2), slot(3 * 5)],
+            [2, 2],
+            "its top, then its face"
+        );
+        let (at, sprite, ..) = over[0];
+        let bottom = at.transform_point3(Vec3::new(0.0, -0.5, 0.0));
+        let top = at.transform_point3(Vec3::new(0.0, 0.5, 0.0));
+        assert_eq!([bottom.x, bottom.y, top.y], [3.0, -5.5, -3.5]);
+        assert_eq!(sprite.rect, described.cells.rect(16 + 8));
     }
 
     /// What stands draws row by row across a row of chunks, nearest last: a tree on row 2 of the

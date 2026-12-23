@@ -17,8 +17,11 @@ use crate::Reflect;
 /// - **Stacking.** Grounds stack in legend order: a later ground draws over an earlier one, and
 ///   its pieces cover the tiles of every later ground too, so each ground's edges show the one
 ///   below it. `joins_with` doesn't apply to ground.
+/// - **Walls.** [`Walls`](Self::Walls) are ground that stands. Their pieces rise over the row
+///   behind, so they hide what stands there, and an object on a wall's own tile, `under` it, draws
+///   over its face. The map says where a wall stands, not where its top shows.
 /// - **Sets.** Each variant and frame of a joined tile is a set of cells, one after another: 1
-///   for `Alone`, 16 for `Sides` and `Dual`, and 5 for `Turned`.
+///   for `Alone`, 16 for `Sides`, `Dual` and `Walls`, and 5 for `Turned`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
 pub enum Joins {
     /// It draws its cell, whatever its neighbors.
@@ -35,11 +38,15 @@ pub enum Joins {
     /// left), two beside (both up), two across (up and left, down and right), three (all but down
     /// and right), and all four. For ground alike every way round, as coasts and grass.
     Turned,
+    /// Dual's 16 pieces, each drawn whole, standing on its corner: for walls seen from above and in
+    /// front, which show their top and their face. `gg art draw` makes them from a drawing's
+    /// `walls`. The sheet needs a description, whose cells are taller than their tile.
+    Walls,
 }
 
 impl Joins {
     /// Whether it's ground, drawn on the dual grid.
     pub(crate) fn ground(self) -> bool {
-        matches!(self, Self::Dual | Self::Turned)
+        matches!(self, Self::Dual | Self::Turned | Self::Walls)
     }
 }

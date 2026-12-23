@@ -205,7 +205,8 @@ impl SheetCells {
         let [across, down] = self.tiles.map(|tiles| tiles.max(f32::EPSILON));
         let [width, height] = self.cell.map(|side| side.max(1) as f32);
         // The square's middle and half its side, as shares of the cell from its top left.
-        let middle = Vec2::new(0.5 + self.pivot[0], 0.5 - self.pivot[1]);
+        let pivot = self.tile_pivot();
+        let middle = Vec2::new(0.5 + pivot[0], 0.5 - pivot[1]);
         let half = Vec2::new(0.5 / across, 0.5 / down);
         let [low, high] = [middle - half, middle + half].map(|at| at.clamp(Vec2::ZERO, Vec2::ONE));
         // Whole texels, as the square is: a cell's pivot puts it on a texel's edge.
@@ -214,12 +215,22 @@ impl SheetCells {
         [least + (most - least) * low, least + (most - least) * high]
     }
 
+    /// The pivot its cells stand on their tiles by. A cell as large as its tile fills it, wherever
+    /// its sprites' feet are: standing on the tile's middle, it would hang half off.
+    fn tile_pivot(&self) -> [f32; 2] {
+        match self.tiles {
+            [1.0, 1.0] => [0.0; 2],
+            _ => self.pivot,
+        }
+    }
+
     /// The matrix that takes a sprite's unit square to its cell's place round its origin, in
-    /// tiles: so the models' origin lands on the origin.
+    /// tiles: so the models' origin lands on the origin, and a cell of a tile's size on its tile.
     #[doc(hidden)]
     pub fn standing(&self) -> Mat4 {
         let [across, down] = self.tiles;
-        let middle = Vec3::new(-self.pivot[0] * across, -self.pivot[1] * down, 0.0);
+        let pivot = self.tile_pivot();
+        let middle = Vec3::new(-pivot[0] * across, -pivot[1] * down, 0.0);
         Mat4::from_translation(middle) * Mat4::from_scale(Vec3::new(across, down, 1.0))
     }
 
@@ -441,6 +452,16 @@ mod tests {
         let bottom = standing.transform_point3(Vec3::new(0.0, -0.5, 0.0));
         let top = standing.transform_point3(Vec3::new(0.0, 0.5, 0.0));
         assert_eq!([bottom.y, top.y], [-0.5, 1.5]);
+    }
+
+    /// Pixel art 16 by 16 at 16 pixels a metre, its feet at the bottom as a sprite's are, fills a
+    /// tile instead of standing half a tile up.
+    #[test]
+    fn a_cell_of_a_tiles_size_fills_it() {
+        let cells =
+            SheetCells::from_parts([[18, 18], [16, 16]], (1, 1), (None, 1.0), [0.0, -0.5], &[]);
+        assert_eq!(cells.standing(), Mat4::IDENTITY);
+        assert_eq!(cells.floor(0), cells.rect(0));
     }
 
     /// A cliff cell's floor is its bottom 64 rows: its ground square.

@@ -35,6 +35,8 @@ use crate::{Component, Entity, EntityId, Joins, Reflect, World};
 /// - **Joins.** A [`Tile`] that [`Joins`] its neighbors by their sides picks its cell by which
 ///   are alike, so walls connect. Ground tiles draw on the dual grid, between tiles, so coasts
 ///   round, and draw before every object. An object's `under` tile draws beneath it.
+/// - **Walls.** For walls seen from above and in front, give one character [`Joins::Walls`] and type
+///   it where the wall stands. Its top, its face and every join draw themselves.
 #[derive(Clone, Debug, PartialEq, Component)]
 pub struct TileMap {
     /// The sheet the tiles are cells of. `None` is the engine's white texture, so each tile is a

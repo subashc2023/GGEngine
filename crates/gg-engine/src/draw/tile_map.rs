@@ -41,14 +41,26 @@ const fn turns() -> [(u8, u8); 16] {
 
 /// Whether `joins` is ground, drawn on the dual grid.
 pub(super) fn is_ground(joins: Joins) -> bool {
-    matches!(joins, Joins::Dual | Joins::Turned)
+    matches!(joins, Joins::Dual | Joins::Turned | Joins::Walls)
+}
+
+/// Whether `joins`' pieces stand, rising over the row behind, where other ground is flat.
+pub(super) fn stands(joins: Joins) -> bool {
+    joins == Joins::Walls
+}
+
+/// Whether a standing piece that covers `corners` rises in front of a tile it leaves open, so it
+/// hides the feet of what stands there. Such a piece draws after the row behind it, and any other
+/// before, for what stands on the wall itself to draw over its face.
+pub(super) fn rises(corners: u8) -> bool {
+    corners >> 2 & !corners & 3 != 0
 }
 
 /// The cells of each variant and frame of `joins`: 1, 16, or 5.
 fn join_looks(joins: Joins) -> u32 {
     match joins {
         Joins::Alone => 1,
-        Joins::Sides | Joins::Dual => 16,
+        Joins::Sides | Joins::Dual | Joins::Walls => 16,
         Joins::Turned => 5,
     }
 }
@@ -57,7 +69,7 @@ fn join_looks(joins: Joins) -> u32 {
 fn join_whole(joins: Joins) -> u32 {
     match joins {
         Joins::Alone => 0,
-        Joins::Sides | Joins::Dual => 15,
+        Joins::Sides | Joins::Dual | Joins::Walls => 15,
         Joins::Turned => 4,
     }
 }
@@ -73,7 +85,7 @@ fn join_cell(joins: Joins, joined: impl Fn(i32, i32) -> bool) -> u32 {
                 cell | u32::from(joined(dx, dy)) << bit
             })
         }
-        Joins::Dual | Joins::Turned => join_whole(joins),
+        Joins::Dual | Joins::Turned | Joins::Walls => join_whole(joins),
     }
 }
 
@@ -83,7 +95,7 @@ pub(super) fn join_piece(joins: Joins, corners: u8) -> Option<(u32, u8)> {
     let corners = corners & 15;
     match joins {
         _ if corners == 0 => None,
-        Joins::Dual => Some((u32::from(corners), 0)),
+        Joins::Dual | Joins::Walls => Some((u32::from(corners), 0)),
         Joins::Turned => {
             let (piece, quarters) = TURNS[usize::from(corners)];
             Some((u32::from(piece), quarters))
@@ -211,6 +223,27 @@ impl<'s> Cells<'s> {
             }
             None => (self.standing, sprite),
         }
+    }
+
+    /// The sprite of cell `cell` of ground `joins`, and what takes a unit square to its place round
+    /// its corner: a piece that [`stands`] whole, any other its [`floor`](Self::floor).
+    pub(super) fn piece(
+        &self,
+        joins: Joins,
+        cell: u32,
+        color: Vec4,
+        sampler: Sampler,
+    ) -> (Mat4, Sprite) {
+        match stands(joins) {
+            true => (self.standing, self.sprite(cell, color, sampler)),
+            false => self.floor(cell, color, sampler),
+        }
+    }
+
+    /// How many rows below a view its cells may rise into it from, past the one below.
+    fn below(&self) -> u32 {
+        let top = self.standing.w_axis.y + self.standing.y_axis.y.abs() / 2.0;
+        (top.ceil() - 1.0).max(0.0) as u32
     }
 
     /// The sprite of cell `cell`, of `color`, sampled by `sampler`. Past the last cell, the last.
@@ -396,6 +429,9 @@ fn map_near(
 /// so its edges are straight. Objects draw after, row by row from the top, each row left to right,
 /// an object's `under` object before it.
 ///
+/// Walls draw among the objects. A row's own walls come before its objects, and those in front that
+/// rise over it after, as [`rises`] says.
+///
 /// A `described` sheet's cells stand on their tiles, lit, as [`Cells`] says.
 ///
 /// It allocates nothing once the map's legend lookup is cached. It looks each tile up twice: once
@@ -409,6 +445,11 @@ pub(crate) fn sprites<'m>(
 ) -> impl ExactSizeIterator<Item = (Mat4, Sprite, Spot)> + 'm {
     let cells = Cells::new(map.sheet, [map.columns, map.rows], described);
     let standing = cells.standing;
+    let [first, last] = window.rows;
+    let window = Window {
+        rows: [first, last.saturating_add(cells.below())],
+        ..window
+    };
     let color = map.color * tint;
     let lookup = map.legend.lookup();
     let ground = lookup.has_ground();
@@ -422,6 +463,11 @@ pub(crate) fn sprites<'m>(
         false => 0..0,
     };
     let ground_columns = from..to.min(width.saturating_add(1));
+    let walls = ground && map.legend.iter().any(|tile| stands(tile.joins));
+    let [wall_rows, wall_columns] = match walls {
+        true => [ground_rows.clone(), ground_columns.clone()],
+        false => [0..0, 0..0],
+    };
     let corners = move || {
         let columns = ground_columns.clone();
         (ground_rows.clone()).flat_map(move |row| columns.clone().map(move |column| [column, row]))
@@ -445,23 +491,44 @@ pub(crate) fn sprites<'m>(
     let sampler = map.sampler;
     let sprite = move |cell: u32| cells.sprite(cell, color, sampler);
     let floor = move |cell: u32| cells.floor(cell, color, sampler);
-    let grounds = corners().flat_map(move |[column, row]| {
-        pieces([column, row]).filter_map(move |(ground, covered)| {
-            let tile = &map.legend[usize::from(ground)];
-            let (piece, quarters) = join_piece(tile.joins, covered)?;
-            let cell = cell_of(tile, column, row, seconds, piece);
-            let corner = Vec3::new(column as f32, -(row as f32), 0.0);
-            let turned = Mat4::from_translation(corner) * quarter_turns(quarters);
-            let (square, sprite) = floor(cell);
-            let spot = Spot::Corner([column, row].map(i64::from), quarters);
-            let (sprite, spot) = glowing(tile, sprite, spot);
-            Some((matrix * turned * square, sprite, spot))
+    let placed = move |[column, row]: [u32; 2], (ground, covered): (u16, u8)| {
+        let tile = &map.legend[usize::from(ground)];
+        let (piece, quarters) = join_piece(tile.joins, covered)?;
+        let cell = cell_of(tile, column, row, seconds, piece);
+        let corner = Vec3::new(column as f32, -(row as f32), 0.0);
+        let turned = Mat4::from_translation(corner) * quarter_turns(quarters);
+        let (square, sprite) = cells.piece(tile.joins, cell, color, sampler);
+        let spot = Spot::Corner([column, row].map(i64::from), quarters);
+        let (sprite, spot) = glowing(tile, sprite, spot);
+        Some((matrix * turned * square, sprite, spot))
+    };
+    let standing_piece = move |ground: u16| stands(map.legend[usize::from(ground)].joins);
+    // A clone copies the lookup's table in place and shares a spilled one: no allocation.
+    let wall_pieces = pieces.clone();
+    // The walls of the corners up and left of row `row`: those that rise over the row behind, or
+    // the rest.
+    let walls_at = move |row: u32, over: bool| {
+        let pieces = wall_pieces.clone();
+        let columns = match wall_rows.contains(&row) {
+            true => wall_columns.clone(),
+            false => 0..0,
+        };
+        columns.flat_map(move |column| {
+            pieces([column, row])
+                .filter(move |&(ground, covered)| standing_piece(ground) && rises(covered) == over)
+                .filter_map(move |piece| placed([column, row], piece))
         })
+    };
+    let grounds = corners().flat_map(move |at| {
+        pieces(at)
+            .filter(move |&(ground, _)| !standing_piece(ground))
+            .filter_map(move |piece| placed(at, piece))
     });
+    let behind = walls_at(first, false);
     let objects = rows_of(map, window).flat_map(move |(row, text)| {
-        // A clone copies the lookup's table in place and shares a spilled one: no allocation.
+        let walls = walls_at(row, true).chain(walls_at(row + 1, false));
         let lookup = lookup.clone();
-        (from..)
+        let objects = (from..)
             .zip(row_chars(text, from, to))
             .flat_map(move |(column, symbol)| {
                 let middle = TileMap::middle(column, row).extend(0.0);
@@ -481,10 +548,11 @@ pub(crate) fn sprites<'m>(
                     (at, sprite, spot)
                 });
                 below.into_iter().chain(shown)
-            })
+            });
+        walls.chain(objects)
     });
     Counted {
-        tiles: grounds.chain(objects),
+        tiles: grounds.chain(behind).chain(objects),
         left,
     }
 }
@@ -514,6 +582,7 @@ impl<I: Iterator> ExactSizeIterator for Counted<I> {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sheet::SheetCells;
 
     fn walled() -> TileMap {
         TileMap {
@@ -622,6 +691,63 @@ mod tests {
             2,
             "the corner up and left of 1, 0 alone, and no object"
         );
+    }
+
+    /// Walls draw row by row among the objects, whole and standing on their corners: over what they
+    /// hide, and under what hangs on their own face. A view's rows below it reach as far as they
+    /// rise.
+    #[test]
+    fn walls_hide_what_is_behind_them_and_not_what_is_on_them() {
+        let map = TileMap {
+            tiles: vec!["o".into(), "b".into(), " ".into()],
+            legend: vec![
+                Tile::new('#', 0).joined(Joins::Walls, "", ""),
+                Tile::new('o', 16),
+                Tile::new('b', 17).joined(Joins::Alone, "", "#"),
+            ]
+            .into(),
+            ..TileMap::default()
+        };
+        // A tile across and two down.
+        let described = Described {
+            cells: SheetCells::from_parts(
+                [[18 * 8, 3 * 16], [16, 32]].map(|[x, y]| [x, y]),
+                (0, 9),
+                (Some(1.0), 1.0),
+                [0.0, -0.25],
+                &["color".into()],
+            ),
+            normal: None,
+            surface: None,
+        };
+        let looks = (Vec4::ONE, Some(&described));
+        let all = |window| sprites(&map, Mat4::IDENTITY, looks, 0.0, window);
+        let drawn: Vec<_> = all(Window::ALL).collect();
+        assert_eq!(all(Window::ALL).len(), drawn.len());
+        let shown: Vec<Spot> = drawn.iter().map(|(_, _, spot)| *spot).collect();
+        let (top, face) = ([0, 1], [0, 2]);
+        let beside = |[column, row]: [i64; 2]| Spot::Corner([column + 1, row], 0);
+        let expected = [
+            Spot::Tile([0, 0]),
+            Spot::Corner(top, 0),
+            beside(top),
+            Spot::Corner(face, 0),
+            beside(face),
+            Spot::Tile([0, 1]),
+        ];
+        assert_eq!(shown, expected);
+        // The piece stands on the bottom of the wall's row, two tiles tall.
+        let [low, high] =
+            [-0.5, 0.5].map(|y| drawn[3].0.transform_point3(Vec3::new(0.0, y, 0.0)).y);
+        assert_eq!([low, high], [-2.5, -0.5]);
+        assert_eq!(drawn[3].1.rect, described.cells.rect(2));
+        let first = Window {
+            columns: [0, 2],
+            rows: [0, 1],
+        };
+        let shown: Vec<Spot> = all(first).map(|(_, _, spot)| spot).collect();
+        let below = [Spot::Corner(top, 0), beside(top), Spot::Tile([0, 1])];
+        assert_eq!(shown[1..], below, "what stands a row below the view");
     }
 
     /// Variants stay put across frames, and frames step at the rate.
