@@ -133,6 +133,17 @@ pub(crate) struct Canvas {
     pub bands: Vec<(u32, String)>,
 }
 
+/// The color at `x`, `y` of a rectangle of `size` that [`Canvas::behind`] fills with `picture`, or
+/// `None` past the picture.
+pub(crate) fn backdrop(picture: &Picture, size: [u32; 2], [x, y]: [u32; 2]) -> Option<[u8; 3]> {
+    let ([wide, tall], [across, down]) = (size, picture.size);
+    let x = (x < wide.min(across)).then(|| (across - wide.min(across)) / 2 + x)?;
+    let y = down.checked_sub(tall.checked_sub(y)?)?;
+    let at = ((y * across + x) * 4) as usize;
+    let pixel = picture.pixels.get(at..at + 4)?;
+    Some(shown([pixel[0], pixel[1], pixel[2], pixel[3]], GREY))
+}
+
 impl Canvas {
     /// Adds a band `tall` pixels high of `color`, showing `words`, and returns its top.
     pub(crate) fn band(&mut self, words: String, tall: u32, color: [u8; 3]) -> u32 {
@@ -241,15 +252,9 @@ impl Canvas {
 
     /// Fills `rect` with the middle of `picture`, from its bottom up.
     pub(crate) fn behind(&mut self, picture: &Picture, [left, top, wide, tall]: Rect) {
-        let [across, down] = picture.size;
-        for y in 0..tall.min(down) {
-            for x in 0..wide.min(across) {
-                let from_x = (across - wide.min(across)) / 2 + x;
-                let from_y = down - 1 - y;
-                let at = ((from_y * across + from_x) * 4) as usize;
-                let pixel = &picture.pixels[at..at + 4];
-                let pixel = [pixel[0], pixel[1], pixel[2], pixel[3]];
-                self.put(left + x, top + tall - 1 - y, shown(pixel, GREY));
+        for (x, y) in (0..tall).flat_map(|y| (0..wide).map(move |x| (x, y))) {
+            if let Some(color) = backdrop(picture, [wide, tall], [x, y]) {
+                self.put(left + x, top + y, color);
             }
         }
     }

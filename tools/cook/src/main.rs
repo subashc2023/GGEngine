@@ -1,6 +1,7 @@
 //! `gg-cook`: writes a game's package from its project, as the `cook` library says.
 //! It prints what the package holds as lines of JSON, like `gg` prints.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -306,26 +307,22 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned());
     let name = name.unwrap_or_default();
-    let maps = [
-        ("color", Some(&baked.colors)),
-        ("normal", baked.normals.as_ref()),
-        ("surface", baked.surfaces.as_ref()),
-        ("shadow", baked.shadows.as_ref()),
-        ("glow", baked.glows.as_ref()),
-        ("tint", baked.tints.as_ref()),
-        ("height", baked.heights.as_ref()),
-    ];
+    let maps = gg_api::Sheet::MAPS.into_iter().zip([
+        Some(&baked.colors),
+        baked.normals.as_ref(),
+        baked.surfaces.as_ref(),
+        baked.shadows.as_ref(),
+        baked.glows.as_ref(),
+        baked.tints.as_ref(),
+        baked.heights.as_ref(),
+    ]);
     let mut written = Vec::new();
     let mut drawn = Vec::new();
     for (map, pixels) in maps {
         let Some(pixels) = pixels else {
             continue;
         };
-        let file = match map {
-            "color" => format!("{name}.png"),
-            map => format!("{name}.{map}.png"),
-        };
-        let path = sheets.with_file_name(file);
+        let path = gg_api::Sheet::picture(&sheets, map);
         if let Err(error) = std::fs::write(&path, gg_engine::cook::png(pixels, baked.size)) {
             return failed(
                 cook::codes::COOK_WRITE.as_str(),
@@ -397,9 +394,21 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
     });
     if !modeled.is_empty() {
         line["modeled"] = json!(modeled);
+        line["read"] = json!(read(&baked.modeled));
     }
     print(&line.to_string());
     ExitCode::SUCCESS
+}
+
+/// The SHA-256 of each file that `made`'s models ran and of the engine's own Luau they used, by path
+/// or as `gg:biped`: what a recipe's stamp holds of them.
+fn read(made: &[(PathBuf, gg_engine::cook::Modeled)]) -> BTreeMap<String, String> {
+    let read = made.iter().flat_map(|(_, made)| &made.read);
+    read.map(|(path, text)| {
+        let hash = gg_sha256::sha256(text.as_bytes());
+        (path.to_string_lossy().into_owned(), hash)
+    })
+    .collect()
 }
 
 /// How `look` has models baked.

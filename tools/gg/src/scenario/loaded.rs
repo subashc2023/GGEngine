@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use gg_api::{AssetList, Failure};
-use gg_art::recipe::{Place, Stamp, hash_if_present};
+use gg_art::recipe::{Place, Recipe, Stamp, hash_if_present};
 use serde_json::{Value, json};
 
 use super::{Live, Verdict, recipe};
@@ -78,10 +78,9 @@ fn same(stamp: &Stamp, evidence: &Value) -> bool {
 }
 
 fn current(place: &Place, name: &str, evidence: &Value) -> Result<bool, Failure> {
-    Ok(
-        Stamp::read(place, name)?.is_some_and(|s| same(&s, evidence))
-            && recipe::digest(&place.build_inputs(name)?.1) == evidence["digest"],
-    )
+    let recipe = Recipe::read(&place.recipe(name)?)?;
+    Ok(Stamp::read(place, name)?
+        .is_some_and(|s| same(&s, evidence) && s.changed(place, name, &recipe).is_empty()))
 }
 
 /// Assets arrive in path order. A name on another page must never stand in for this one.

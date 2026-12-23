@@ -1,6 +1,6 @@
 //! `gg art view`: art as a player sees it, in one picture, with what's measurably wrong in it.
 //!
-//! A sheet's clips lie a row each. Below, its cells stand at the game's size on a dark, a light and
+//! A sheet's clips lie a row each, in every direction they're drawn in. Below, its cells stand at the game's size on a dark, a light and
 //! the game's own background, then enlarged. A tile set is laid out as a level, and a backdrop's
 //! layer twice side by side, where seams show. Ground baked straight down is repeated 3 × 3 and lit
 //! from a low sun, by `ground.rs`. What's found is about how art reads and moves, which a sheet's
@@ -17,7 +17,7 @@ use gg_api::asset::Meta;
 use gg_api::{Failure, Sheet, SheetClip};
 use gg_diag::Code;
 
-use crate::canvas::{Canvas, DARK, GREY, LIGHT, Rect, WIDTH, shown};
+use crate::canvas::{Canvas, DARK, GREY, LIGHT, Rect, WIDTH, backdrop, shown};
 use crate::codes;
 use crate::ground::{self, Ground, Maps};
 use crate::pixel::{Picture, oklab};
@@ -86,21 +86,32 @@ pub struct Viewed {
 const PAD: u32 = 12;
 /// The most rows of clips a sheet shows.
 const MOST_ROWS: usize = 24;
+/// The most pixels that every direction of a sheet's clips takes, down the view. With more, each clip
+/// shows its frames toward the viewer, then one of them each way.
+const MOST_TALL: u32 = 2400;
 /// The most frames a clip shows, but for pixel art's, which are each drawn by hand.
 const MOST_FRAMES: usize = 8;
 
-/// How far a shape's color must stand from what's behind it, in OKLab, to be seen at a glance.
+/// How far a shape's edge must stand from what's behind it, in OKLab, to be seen at a glance.
 const SEEN: f32 = 0.13;
+/// The least share of its edge that must, for its shape to be read.
+const READS: f32 = 0.55;
+/// How many pixels in from its edge a shape is still its edge, as an outline and the color it holds are.
+const RIM: u32 = 2;
 /// The least its lightness must vary, as a standard deviation, not to look like a flat cutout.
 const SHADED: f32 = 0.03;
 /// A step between frames this many times the clip's usual one is a jump.
 const JUMP: f32 = 2.6;
 /// The mean difference from a clip's first frame, in OKLab, under which nothing moved.
 const STILL: f32 = 0.0004;
-/// An edge that differs from its neighbor's this many times as much as neighboring columns do is a
-/// seam, past a difference too small to see.
-const SEAM: f32 = 4.0;
+/// Two edges that meet show a seam where their pixels differ so many times as much as across the
+/// strongest line inside their pieces, past a difference too small to see.
+const SEAM: f32 = 1.5;
 const SEEN_SEAM: f32 = 0.035;
+/// Or where one side is lighter or of another color all along, by so many times as much as across any
+/// line inside, as a step that noise doesn't hide.
+const STEP: f32 = 2.0;
+const SEEN_STEP: f32 = 0.02;
 
 /// Art as it's viewed: a picture's pixels, its cells and what they are.
 pub(crate) struct Art {
@@ -113,8 +124,12 @@ pub(crate) struct Art {
     crisp: bool,
     /// Its first model's cell facing each way, if it has no clips.
     pub sides: Vec<Rect>,
-    /// Pixel art's clips by name, in every direction it's drawn in, if that's several.
-    turned: Vec<(String, Vec<Rect>)>,
+    /// Which way each row of the sheet faces, if there are several, and which of them is nearest the
+    /// viewer.
+    ways: Vec<String>,
+    front: usize,
+    /// Each of `rows`' cells in every direction, one after another, if there are several.
+    turned: Vec<Vec<Rect>>,
     /// The pixels a metre of ground baked straight down is drawn at.
     ground: Option<f32>,
 }
@@ -177,11 +192,11 @@ pub fn view(viewing: &Viewing) -> Result<Viewed, Failure> {
                     art.enlarged(&mut canvas);
                 }
                 art.moves(&mut findings);
-                art.reads(over.as_ref(), &mut findings);
+                art.reads(over.as_ref(), scale, &mut findings);
             }
             Kind::Tiles => {
-                // A set that joins has 16 pieces first; other tiles stand alone.
-                if art.rows.len() >= 16 {
+                // Other tiles stand alone, unless the view is told how they join.
+                if art.is_set() || viewing.joins != Joins::Dual && art.rows.len() >= 16 {
                     art.level(&mut canvas, viewing.joins, scale, None);
                     art.meets(viewing.joins, &mut findings);
                 }
@@ -242,6 +257,8 @@ impl Art {
                 kind,
                 crisp: meta.is_some_and(|meta| meta.exact),
                 sides: vec![whole],
+                ways: Vec::new(),
+                front: 0,
                 turned: Vec::new(),
                 ground: None,
             });
@@ -279,12 +296,22 @@ impl Art {
                 .map(|clip| (named(clip), frames(clip, clip.frames), clip.loops))
                 .collect()
         };
-        let turns = sheet
-            .clips
-            .iter()
-            .filter(|_| sheet.crisp && sheet.directions > 1);
-        let turned = turns.map(|clip| (named(clip), frames(clip, clip.frames * sheet.directions)));
-        let turned = turned.collect();
+        let several = sheet.directions > 1;
+        let around = |model: usize| {
+            let cells = (0..sheet.directions).map(|k| cell(sheet.at(model, k)));
+            cells.collect::<Vec<Rect>>()
+        };
+        let turned = match (several, sheet.clips.is_empty()) {
+            (false, _) => Vec::new(),
+            (true, true) => (0..sheet.models.len()).map(around).collect(),
+            (true, false) => (sheet.clips.iter())
+                .map(|clip| frames(clip, clip.frames * sheet.directions))
+                .collect(),
+        };
+        let angle = |k: u32| sheet.front + k as f32 * 360.0 / sheet.directions as f32;
+        let ways = (0..sheet.directions).filter(|_| several);
+        let off = |k: u32| (angle(k) + 90.0 + 180.0).rem_euclid(360.0) - 180.0;
+        let front = (0..sheet.directions).min_by(|&a, &b| off(a).abs().total_cmp(&off(b).abs()));
         let kind = match (sheet.repeats, sheet.tile) {
             (Some(_), _) => Kind::Backdrop,
             (None, Some(_)) => Kind::Tiles,
@@ -298,21 +325,45 @@ impl Art {
             crisp: sheet.crisp,
             ground: ground::is_ground(&sheet).then_some(sheet.pixels_per_metre),
             sides: match sheet.clips.is_empty() {
-                true => (0..sheet.directions)
-                    .map(|k| cell(sheet.at(0, k)))
-                    .collect(),
+                true => around(0),
                 false => Vec::new(),
             },
+            ways: ways.map(|k| way(angle(k), sheet.directions)).collect(),
+            front: front.unwrap_or(0) as usize,
             turned,
         })
+    }
+
+    /// Row `row`'s cells facing way `way`, or its only ones.
+    fn facing(&self, row: usize, way: usize) -> &[Rect] {
+        let cells = &self.rows[row].1;
+        let from = way * cells.len();
+        let turned = self.turned.get(row);
+        turned.map_or(cells, |all| &all[from..from + cells.len()])
+    }
+
+    /// Row `row`'s first cell, as near to facing the viewer as it's drawn.
+    fn face(&self, row: usize) -> Rect {
+        self.facing(row, self.front)[0]
     }
 
     /// Whether it's ground to look at piece by piece: one that repeats alone, a joining set, or a
     /// scene's textures. Small floors lie side by side in any order instead.
     fn is_ground(&self) -> bool {
-        let alone = self.rows.len() == 1 || self.rows.len() >= 16;
+        let alone = self.rows.len() == 1 || self.is_set();
         self.ground
             .is_some_and(|fine| alone || fine >= ground::CLOSE)
+    }
+
+    /// Whether its first pieces are a set that joins: 16 of one name, numbered.
+    fn is_set(&self) -> bool {
+        let named = |row: &(String, Vec<Rect>, bool)| {
+            let name = row.0.trim_end_matches(|c: char| c.is_ascii_digit());
+            (name.len() < row.0.len()).then(|| name.to_owned())
+        };
+        let first = self.rows.first().and_then(named);
+        let alike = self.rows.iter().take_while(|row| named(row) == first);
+        first.is_some() && alike.count() == 16
     }
 
     fn about(&self, row: &str) -> String {
@@ -329,51 +380,106 @@ impl Art {
         [pixel[0], pixel[1], pixel[2], pixel[3]]
     }
 
-    /// Each clip's frames in a row, or several models' cells together, at the art's own size, or
-    /// pixel art's 3 times that.
+    /// Each clip's frames in a row for each way it faces, or several models' cells together, at the
+    /// art's own size, or pixel art's 3 times that.
     fn clips(&self, canvas: &mut Canvas) {
         let (scale, size) = match self.crisp {
             true => (3.0, "3×"),
             false => (1.0, "its own size"),
         };
-        let still = self.rows.iter().all(|(_, cells, _)| cells.len() == 1);
-        if still {
-            let cells: Vec<Rect> = self.rows.iter().map(|(_, cells, _)| cells[0]).collect();
-            let names: Vec<&str> = self.rows.iter().map(|(name, ..)| name.as_str()).collect();
-            let words = format!("{}, {size}: {}", self.name, names.join(", "));
-            self.cells(canvas, words, &cells, scale);
-            return;
-        }
-        let (stills, moving): (Vec<_>, Vec<_>) =
-            self.rows.iter().partition(|(_, cells, _)| cells.len() == 1);
-        for (name, cells, loops) in moving.into_iter().take(MOST_ROWS) {
-            let plays = if *loops { "loops" } else { "plays once" };
-            let count = cells.len();
+        let (stills, moving): (Vec<usize>, Vec<usize>) =
+            (0..self.rows.len()).partition(|&row| self.rows[row].1.len() == 1);
+        // How many ways a clip faces beside each other, and what all of them take down the view.
+        let sized = |side: u32| (side as f32 * scale).ceil() as u32 + PAD;
+        let shown = |row: usize| match self.crisp {
+            true => self.rows[row].1.len(),
+            false => self.rows[row].1.len().min(MOST_FRAMES),
+        };
+        let beside = |row: usize| {
+            let wide = shown(row) as u32 * sized(self.rows[row].1[0][2]);
+            ((WIDTH - PAD) / wide).max(1) as usize
+        };
+        let moving = &moving[..moving.len().min(MOST_ROWS)];
+        let tall = |row: &usize| {
+            let bands = self.ways.len().div_ceil(beside(*row)) as u32;
+            bands * (sized(self.rows[*row].1[0][3]) + 2 * PAD)
+        };
+        let every = self.crisp || moving.iter().map(tall).sum::<u32>() <= MOST_TALL;
+        for &row in moving {
+            let (name, cells, loops) = &self.rows[row];
+            let (count, plays) = (cells.len(), if *loops { "loops" } else { "plays once" });
+            // A sheet too tall for all of them keeps to a row a clip, its frames toward the viewer first.
+            let others = self.ways.len().saturating_sub(1);
+            let across = ((WIDTH - PAD) / sized(cells[0][2])) as usize;
+            let most = match every {
+                true => MOST_FRAMES,
+                false => MOST_FRAMES.min(across.saturating_sub(others)).max(3),
+            };
             let mut words = format!("{}, {count} frames, {plays}", self.about(name));
-            if let Some((_, turned)) = self.turned.iter().find(|(turned, _)| turned == name) {
-                let words = format!("{words}, in {} directions", turned.len() / count);
-                self.cells(canvas, words, turned, scale);
-                continue;
+            if !self.crisp && most < count {
+                words = format!("{words}, {most} of them shown");
             }
-            if self.crisp || count <= MOST_FRAMES {
-                self.cells(canvas, words, cells, scale);
-                continue;
+            if self.ways.is_empty() {
+                self.cells(canvas, words, &self.sampled(cells, *loops, most), scale);
+            } else if every {
+                let ways: Vec<usize> = (0..self.ways.len()).collect();
+                for ways in ways.chunks(beside(row)) {
+                    let facing: Vec<&str> = ways.iter().map(|&at| self.ways[at].as_str()).collect();
+                    let words = format!("{words}, facing {}", facing.join(", then "));
+                    let turned = ways.iter().map(|&at| self.facing(row, at));
+                    let turned = turned.flat_map(|cells| self.sampled(cells, *loops, most));
+                    self.cells(canvas, words, &turned.collect::<Vec<_>>(), scale);
+                }
+            } else {
+                // A quarter in, where a walk's legs are apart.
+                let frame = count / 4;
+                let others: Vec<usize> = (0..self.ways.len())
+                    .filter(|&at| at != self.front)
+                    .collect();
+                let facing: Vec<&str> = others.iter().map(|&at| self.ways[at].as_str()).collect();
+                let words = format!(
+                    "{words}, facing {}; then its frame {frame} facing {}",
+                    self.ways[self.front],
+                    facing.join(", ")
+                );
+                let mut turned = self.sampled(self.facing(row, self.front), *loops, most);
+                turned.extend(others.iter().map(|&at| self.facing(row, at)[frame]));
+                self.cells(canvas, words, &turned, scale);
             }
-            // Evenly through it, the last too if it's held.
-            let steps = MOST_FRAMES - usize::from(!*loops);
-            let span = count - usize::from(!*loops);
-            let shown: Vec<Rect> = (0..MOST_FRAMES)
-                .map(|at| cells[at * span / steps])
-                .collect();
-            words = format!("{words}, {MOST_FRAMES} of them shown");
-            self.cells(canvas, words, &shown, scale);
         }
-        if !stills.is_empty() {
-            let cells: Vec<Rect> = stills.iter().map(|(_, cells, _)| cells[0]).collect();
-            let names: Vec<&str> = stills.iter().map(|(name, ..)| name.as_str()).collect();
-            let words = format!("{}, stills, {size}: {}", self.name, names.join(", "));
+        // Each model's sides beside each other, and those past the most from the front alone.
+        let sided = match self.ways.is_empty() {
+            true => 0,
+            false => stills.len().min(MOST_ROWS),
+        };
+        for &row in &stills[..sided] {
+            let words = format!(
+                "{}, {size}: facing {}",
+                self.about(&self.rows[row].0),
+                self.ways.join(", ")
+            );
+            self.cells(canvas, words, &self.turned[row], scale);
+        }
+        let left = &stills[sided..];
+        if !left.is_empty() {
+            let cells: Vec<Rect> = left.iter().map(|&row| self.face(row)).collect();
+            let names: Vec<&str> = left.iter().map(|&row| self.rows[row].0.as_str()).collect();
+            let stills = if moving.is_empty() { "" } else { "stills, " };
+            let words = format!("{}, {stills}{size}: {}", self.name, names.join(", "));
             self.cells(canvas, words, &cells, scale);
         }
+    }
+
+    /// The frames of a clip that are shown of its `cells`: up to `most`, evenly through it, unless it's
+    /// pixel art.
+    fn sampled(&self, cells: &[Rect], loops: bool, most: usize) -> Vec<Rect> {
+        let count = cells.len();
+        if self.crisp || count <= most {
+            return cells.to_vec();
+        }
+        // The last too if it's held.
+        let (steps, span) = (most - usize::from(!loops), count - usize::from(!loops));
+        (0..most).map(|at| cells[at * span / steps]).collect()
     }
 
     /// `cells` side by side on grey, wrapped, each `scale` times its size.
@@ -394,10 +500,7 @@ impl Art {
 
     /// Its first cells at the game's size on dark, light and the game's own picture.
     fn stands(&self, canvas: &mut Canvas, over: Option<&Picture>, scale: f32) {
-        let firsts: Vec<Rect> = self.rows.iter().map(|(_, cells, _)| cells[0]).collect();
-        let sized = |side: u32| (side as f32 * scale).ceil() as u32;
-        let tallest = firsts.iter().map(|cell| sized(cell[3])).max().unwrap_or(1);
-        let tall = (tallest + 2 * PAD).max(160);
+        let (places, [wide, tall]) = self.places(scale);
         let words = format!(
             "{} at the game's size, {scale}×, on dark, light and grey",
             self.name
@@ -407,7 +510,6 @@ impl Art {
             None => words,
         };
         let top = canvas.band(words, tall, GREY);
-        let wide = WIDTH / 3;
         for (at, ground) in [Some(DARK), Some(LIGHT), None].into_iter().enumerate() {
             let left = at as u32 * wide;
             match (ground, over) {
@@ -415,16 +517,27 @@ impl Art {
                 (None, Some(over)) => canvas.behind(over, [left, top, wide, tall]),
                 (None, None) => {}
             }
-            let mut x = left + PAD;
-            for &cell in &firsts {
-                if x + sized(cell[2]) > left + wide {
-                    break;
-                }
-                let y = top + tall - PAD - sized(cell[3]);
-                canvas.draw(&self.picture, cell, [x, y], scale);
-                x += sized(cell[2]) + PAD;
+            for (cell, [x, y]) in &places {
+                canvas.draw(&self.picture, *cell, [left + x, top + y], scale);
             }
         }
+    }
+
+    /// Where its first cells stand in a band's third at `scale`, side by side as far as they fit, and the
+    /// third's size.
+    fn places(&self, scale: f32) -> (Vec<(Rect, [u32; 2])>, [u32; 2]) {
+        let firsts: Vec<Rect> = (0..self.rows.len()).map(|row| self.face(row)).collect();
+        let sized = |side: u32| (side as f32 * scale).ceil() as u32;
+        let tallest = firsts.iter().map(|cell| sized(cell[3])).max().unwrap_or(1);
+        let [wide, tall] = [WIDTH / 3, (tallest + 2 * PAD).max(160)];
+        let mut x = PAD;
+        let places = firsts.into_iter().map_while(|cell| {
+            let left = x;
+            x += sized(cell[2]) + PAD;
+            let y = tall - PAD - sized(cell[3]);
+            (left + sized(cell[2]) <= wide).then_some((cell, [left, y]))
+        });
+        (places.collect(), [wide, tall])
     }
 
     /// Its first cells, enlarged to see how they're drawn.
@@ -435,7 +548,7 @@ impl Art {
             return;
         }
         let across = ((WIDTH - PAD) / (widest.unwrap_or(1) * zoom + PAD)).max(1) as usize;
-        let cells: Vec<Rect> = (self.rows.iter()).map(|(_, cells, _)| cells[0]).collect();
+        let cells: Vec<Rect> = (0..self.rows.len()).map(|row| self.face(row)).collect();
         let shown = &cells[..cells.len().min(across * 2)];
         let words = format!("{}, enlarged {zoom}×", self.name);
         self.cells(canvas, words, shown, zoom as f32);
@@ -633,9 +746,9 @@ impl Art {
     ) -> Result<Vec<Ground>, Failure> {
         const MOST: usize = 4;
         let maps = Maps::beside(&stem(path), self.picture.size)?;
-        let rows = match self.rows.len() {
-            16.. => &self.rows[15..16],
-            count => &self.rows[..count.min(MOST)],
+        let rows = match self.is_set() {
+            true => &self.rows[15..16],
+            false => &self.rows[..self.rows.len().min(MOST)],
         };
         let mut grounds = Vec::new();
         for (name, cells, _) in rows {
@@ -652,12 +765,8 @@ impl Art {
                 (false, "right side doesn't meet its left"),
                 (true, "bottom doesn't meet its top"),
             ] {
-                let (gap, usual) = (self.edge(cell, cell, down), self.within(cell, down));
-                if gap > SEEN_SEAM / 2.0 && gap > usual * SEAM {
-                    let message = format!(
-                        "its {way}, {gap:.2} apart in OKLab where its neighbors are {usual:.3}: it \
-                         shows a seam as it repeats"
-                    );
+                if let Some(gap) = self.seam(cell, cell, down) {
+                    let message = format!("its {way}, {gap}: it shows a seam as it repeats");
                     findings.push(found(codes::VIEW_SEAM, about.clone(), message));
                 }
             }
@@ -737,39 +846,77 @@ impl Art {
         sum / (a[2] * a[3]).max(1) as f32
     }
 
-    /// Finds cells cut off, flat, or lost against what's behind them.
-    fn reads(&self, over: Option<&Picture>, findings: &mut Vec<Finding>) {
-        let behind = over.map(mean);
-        for (name, cells, _) in &self.rows {
-            let cell = cells[0];
-            let mut opaque = Vec::new();
-            let mut sides = [0u32; 4];
-            for y in 0..cell[3] {
-                for x in 0..cell[2] {
-                    let [r, g, b, a] = self.pixel(cell, x, y);
-                    if a < 128 {
-                        continue;
-                    }
-                    opaque.push(oklab([r, g, b]));
-                    sides[0] += u32::from(y == 0);
-                    sides[1] += u32::from(x + 1 == cell[2]);
-                    sides[2] += u32::from(y + 1 == cell[3]);
-                    sides[3] += u32::from(x == 0);
+    /// How many of `cell`'s pixels lie along its top, right, bottom and left, and the colors of all in
+    /// it.
+    fn solid(&self, cell: Rect) -> ([u32; 4], Vec<[f32; 3]>) {
+        let (mut sides, mut opaque) = ([0u32; 4], Vec::new());
+        for (x, y) in (0..cell[3]).flat_map(|y| (0..cell[2]).map(move |x| (x, y))) {
+            let [r, g, b, a] = self.pixel(cell, x, y);
+            if a < 128 {
+                continue;
+            }
+            opaque.push(oklab([r, g, b]));
+            sides[0] += u32::from(y == 0);
+            sides[1] += u32::from(x + 1 == cell[2]);
+            sides[2] += u32::from(y + 1 == cell[3]);
+            sides[3] += u32::from(x == 0);
+        }
+        (sides, opaque)
+    }
+
+    /// The share of the edge of `cell`'s shape that stands out from what `behind` says is at a pixel
+    /// beside it.
+    fn stands_out(&self, cell: Rect, behind: impl Fn(i64, i64) -> [u8; 3]) -> f32 {
+        let [wide, tall] = [cell[2], cell[3]].map(i64::from);
+        let inside = |x: i64, y: i64| (0..wide).contains(&x) && (0..tall).contains(&y);
+        let solid = |x: i64, y: i64| {
+            let pixel = inside(x, y).then(|| self.pixel(cell, x as u32, y as u32));
+            pixel.filter(|pixel| pixel[3] >= 128)
+        };
+        let near = -i64::from(RIM)..=i64::from(RIM);
+        let (mut edge, mut seen) = (0u32, 0u32);
+        for (x, y) in (0..tall).flat_map(|y| (0..wide).map(move |x| (x, y))) {
+            if solid(x, y).is_none() {
+                continue;
+            }
+            for (beside_x, beside_y) in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
+                if solid(beside_x, beside_y).is_some() {
+                    continue;
+                }
+                let back = oklab(behind(beside_x, beside_y));
+                let around = near.clone().flat_map(|y| near.clone().map(move |x| (x, y)));
+                let mut rim = around.filter_map(|(dx, dy)| solid(x + dx, y + dy));
+                edge += 1;
+                seen += u32::from(rim.any(|[r, g, b, _]| distance(oklab([r, g, b]), back) >= SEEN));
+            }
+        }
+        seen as f32 / edge.max(1) as f32
+    }
+
+    /// Finds cells cut off, flat, or lost against what's behind them where [`stands`](Self::stands) draws
+    /// them, `scale` times their size.
+    fn reads(&self, over: Option<&Picture>, scale: f32, findings: &mut Vec<Finding>) {
+        let (places, size) = self.places(scale);
+        for (row, (name, cells, _)) in self.rows.iter().enumerate() {
+            for (at, way) in self.ways.iter().enumerate().filter(|_| !self.crisp) {
+                let cell = self.facing(row, at)[0];
+                // The first way's are told with the rest below.
+                if at > 0 {
+                    self.cut(
+                        cell,
+                        &format!("{}, facing {way}", self.about(name)),
+                        findings,
+                    );
                 }
             }
+            let cell = cells[0];
+            let (_, opaque) = self.solid(cell);
             if opaque.is_empty() {
                 let message = "nothing in it is opaque".to_owned();
                 findings.push(found(codes::VIEW_EMPTY, self.about(name), message));
                 continue;
             }
-            let whole = opaque.len() as u32 == cell[2] * cell[3];
-            for (side, count) in ["top", "right", "bottom", "left"].iter().zip(sides) {
-                // Pixel art's cells fit it to the pixel.
-                if count > 2 && !whole && !self.crisp {
-                    let message = format!("{count} pixels are cut off at its cell's {side}");
-                    findings.push(found(codes::VIEW_CUT, self.about(name), message));
-                }
-            }
+            self.cut(cell, &self.about(name), findings);
             let count = opaque.len() as f32;
             let middle =
                 [0, 1, 2].map(|axis| opaque.iter().map(|lab| lab[axis]).sum::<f32>() / count);
@@ -787,15 +934,36 @@ impl Art {
                         .to_owned();
                 findings.push(found(codes::VIEW_FLAT, self.about(name), message));
             }
-            if let Some(behind) = behind {
-                let near = distance(middle, behind);
-                if near < SEEN {
+            if let Some(over) = over {
+                // One past those that fit stands where the first does.
+                let place = places.get(row).or(places.first());
+                let [left, top] = place.map_or([0, 0], |(_, at)| *at).map(i64::from);
+                let reads = self.stands_out(self.face(row), |x, y| {
+                    let at = |at: i64, from| from + ((at as f32 + 0.5) * scale) as i64;
+                    let at = [at(x, left), at(y, top)].map(|at| at.max(0) as u32);
+                    backdrop(over, size, at).unwrap_or(GREY)
+                });
+                if reads < READS {
                     let message = format!(
-                        "it's close in color to the picture behind it ({near:.2} apart in OKLab, \
-                         where {SEEN} reads at a glance): shift its lightness, or the backdrop's"
+                        "{:.0}% of its edge is lost against the picture behind it, under {SEEN} apart \
+                         in OKLab: shift its lightness or the backdrop's, or give it an outline",
+                        100.0 * (1.0 - reads)
                     );
                     findings.push(found(codes::VIEW_FAINT, self.about(name), message));
                 }
+            }
+        }
+    }
+
+    /// Finds the sides of its cell that cut off the shape in `cell`, called `about`.
+    fn cut(&self, cell: Rect, about: &str, findings: &mut Vec<Finding>) {
+        let (sides, opaque) = self.solid(cell);
+        let whole = opaque.len() as u32 == cell[2] * cell[3];
+        for (side, count) in ["top", "right", "bottom", "left"].iter().zip(sides) {
+            // Pixel art's cells fit it to the pixel.
+            if count > 2 && !whole && !self.crisp {
+                let message = format!("{count} pixels are cut off at its cell's {side}");
+                findings.push(found(codes::VIEW_CUT, about.to_owned(), message));
             }
         }
     }
@@ -810,7 +978,7 @@ impl Art {
             (Joins::Sides, true) => a & 4 != 0 && b & 1 != 0,
             (Joins::Whole, _) => true,
         };
-        let mut worst: Option<(f32, usize, usize, bool)> = None;
+        let mut worst: Option<(Seam, usize, usize, bool)> = None;
         let mut broken = 0;
         let pieces = match joins {
             Joins::Whole => self.rows.len(),
@@ -828,11 +996,9 @@ impl Art {
                     if down && two[3] > two[2] {
                         continue;
                     }
-                    let gap = self.edge(one, two, down);
-                    let usual = self.within(one, down).max(self.within(two, down));
-                    if gap > SEEN_SEAM && gap > usual * SEAM {
+                    if let Some(gap) = self.seam(one, two, down) {
                         broken += 1;
-                        if worst.is_none_or(|(most, ..)| gap > most) {
+                        if worst.is_none_or(|(most, ..)| gap.of() > most.of()) {
                             worst = Some((gap, a, b, down));
                         }
                     }
@@ -842,8 +1008,7 @@ impl Art {
         if let Some((gap, a, b, down)) = worst {
             let way = if down { "above" } else { "left of" };
             let message = format!(
-                "{broken} pairs of pieces show a seam; the worst is piece {a} {way} piece {b}, \
-                 {gap:.2} apart in OKLab along their edge"
+                "{broken} pairs of pieces show a seam; the worst is piece {a} {way} piece {b}, {gap}"
             );
             findings.push(found(codes::VIEW_SEAM, self.name.clone(), message));
         }
@@ -852,45 +1017,108 @@ impl Art {
     /// Finds a backdrop whose sides don't meet.
     fn closes(&self, findings: &mut Vec<Finding>) {
         let cell = self.rows[0].1[0];
-        let (gap, usual) = (self.edge(cell, cell, false), self.within(cell, false));
-        if gap > SEEN_SEAM / 2.0 && gap > usual * SEAM {
+        if let Some(gap) = self.seam(cell, cell, false) {
             let message = format!(
-                "its right side doesn't meet its left, {gap:.2} apart in OKLab where its columns \
-                 are {usual:.3}: it shows a seam as it repeats"
+                "its right side doesn't meet its left, {gap}: it shows a seam as it repeats"
             );
             findings.push(found(codes::VIEW_SEAM, self.name.clone(), message));
         }
     }
 
-    /// The mean difference between `one`'s last column and `two`'s first, or its last row and the
-    /// other's first with `down`.
-    fn edge(&self, one: Rect, two: Rect, down: bool) -> f32 {
+    /// The seam that shows between `one`'s right side and `two`'s left, or its bottom and the other's top
+    /// with `down`, if one does.
+    fn seam(&self, one: Rect, two: Rect, down: bool) -> Option<Seam> {
         let along = if down { one[2] } else { one[3].min(two[3]) };
-        let mut sum = 0.0;
-        for at in 0..along {
-            let (a, b) = match down {
-                false => (self.pixel(one, one[2] - 1, at), self.pixel(two, 0, at)),
-                true => (self.pixel(one, at, one[3] - 1), self.pixel(two, at, 0)),
-            };
-            sum += apart(shown(a, GREY), shown(b, GREY));
-        }
-        sum / along.max(1) as f32
-    }
-
-    /// The mean difference between `cell`'s neighboring columns, or rows with `down`.
-    fn within(&self, cell: Rect, down: bool) -> f32 {
-        let (mut sum, mut count) = (0.0, 0u32);
-        for y in 0..cell[3] - u32::from(down) {
-            for x in 0..cell[2] - u32::from(!down) {
-                let here = self.pixel(cell, x, y);
-                let next = self.pixel(cell, x + u32::from(!down), y + u32::from(down));
-                if here[3] > 0 || next[3] > 0 {
-                    sum += apart(shown(here, GREY), shown(next, GREY));
-                    count += 1;
+        let at = |cell: Rect, line: u32, along: u32| match down {
+            false => self.pixel(cell, line, along),
+            true => self.pixel(cell, along, line),
+        };
+        // Between two neighboring lines: how far apart their pixels are, and their middles.
+        let between = |one: Rect, last: u32, two: Rect, first: u32, along: u32| {
+            let (mut far, mut step) = (0.0, [0.0; 3]);
+            for along in 0..along {
+                let (a, b) = (at(one, last, along), at(two, first, along));
+                if a[3] == 0 && b[3] == 0 {
+                    continue;
                 }
+                let [a, b] = [a, b].map(|pixel| oklab(shown(pixel, GREY)));
+                far += distance(a, b);
+                (0..3).for_each(|axis| step[axis] += b[axis] - a[axis]);
+            }
+            let count = along.max(1) as f32;
+            [far / count, distance(step.map(|sum| sum / count), [0.0; 3])]
+        };
+        let last = if down { one[3] } else { one[2] } - 1;
+        let [gap, step] = between(one, last, two, 0, along);
+        if gap <= SEEN_SEAM && step <= SEEN_STEP {
+            return None;
+        }
+        let mut inside = [0.0_f32; 2];
+        for cell in [one, two] {
+            let (lines, along) = match down {
+                true => (cell[3], cell[2]),
+                false => (cell[2], cell[3]),
+            };
+            for line in 1..lines {
+                let here = between(cell, line - 1, cell, line, along);
+                inside = [0, 1].map(|at| inside[at].max(here[at]));
             }
         }
-        sum / count.max(1) as f32
+        let shows = gap > SEEN_SEAM && gap > inside[0] * SEAM;
+        let steps = step > SEEN_STEP && step > inside[1] * STEP;
+        match (shows, steps) {
+            (_, true) => Some(Seam::Step(step, inside[1])),
+            (true, false) => Some(Seam::Gap(gap, inside[0])),
+            (false, false) => None,
+        }
+    }
+}
+
+/// A seam between two edges, in OKLab, and the most there is of the same across a line inside them.
+#[derive(Clone, Copy, Debug)]
+enum Seam {
+    /// How far apart their pixels are.
+    Gap(f32, f32),
+    /// How far apart their colors are all along.
+    Step(f32, f32),
+}
+
+impl Seam {
+    fn of(self) -> f32 {
+        let (Self::Gap(far, _) | Self::Step(far, _)) = self;
+        far
+    }
+}
+
+impl std::fmt::Display for Seam {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (far, inside, how) = match self {
+            Self::Gap(far, inside) => (far, inside, "apart"),
+            Self::Step(far, inside) => (far, inside, "a step"),
+        };
+        write!(
+            f,
+            "{far:.3} {how} in OKLab where no line inside is over {inside:.3}"
+        )
+    }
+}
+
+/// Which way `degrees` counterclockwise from the right is, as a player sees it on the ground, for one of
+/// so many `directions`.
+fn way(degrees: f32, directions: u32) -> String {
+    const WAYS: [&str; 8] = [
+        "right",
+        "right and away",
+        "away",
+        "left and away",
+        "left",
+        "left and toward the viewer",
+        "toward the viewer",
+        "right and toward the viewer",
+    ];
+    match directions {
+        ..=8 => WAYS[(degrees / 45.0).round().rem_euclid(8.0) as usize].to_owned(),
+        _ => format!("{:.0}° left of the right", degrees.rem_euclid(360.0)),
     }
 }
 
@@ -957,20 +1185,6 @@ pub(crate) fn apart(a: [u8; 3], b: [u8; 3]) -> f32 {
 pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let square: f32 = a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum();
     square.sqrt()
-}
-
-/// `picture`'s mean color, in OKLab.
-fn mean(picture: &Picture) -> [f32; 3] {
-    let (mut sum, mut count) = ([0.0; 3], 0.0);
-    // Every seventh pixel is as good as all.
-    for pixel in picture.pixels.as_chunks::<4>().0.iter().step_by(7) {
-        let lab = oklab(shown(*pixel, GREY));
-        for (sum, lab) in sum.iter_mut().zip(lab) {
-            *sum += lab;
-        }
-        count += 1.0;
-    }
-    sum.map(|sum| sum / f32::max(count, 1.0))
 }
 
 #[cfg(test)]
@@ -1059,7 +1273,24 @@ mod tests {
         assert_eq!(codes_of(flat, None), expected);
         let grey = write("ground", [64, 64], |_, _| [150, 150, 150, 255], None);
         let over = Some(grey.with_extension("png"));
-        assert_eq!(codes_of(good, over), ["view.faint"]);
+        // Lit from a side, it stands out there. One that hardly is, is lost all round, unless a dark
+        // line rings it.
+        assert_eq!(codes_of(good, over.clone()), [""; 0]);
+        let dim = |lined: bool| {
+            move |x: u32, y: u32| {
+                let (dx, dy) = (x as f32 - 16.0, y as f32 - 16.0);
+                let far = dx * dx + dy * dy;
+                let lit = (150.0 - 1.6 * dy).clamp(0.0, 255.0) as u8;
+                let ring = if lined && far > 110.0 { 20 } else { lit };
+                [ring, ring, ring, if far < 144.0 { 255 } else { 0 }]
+            }
+        };
+        let codes = |codes: Vec<&'static str>| codes.contains(&"view.faint");
+        let lost = write("dim", [32, 32], dim(false), None);
+        assert!(codes(codes_of(lost, over.clone())));
+        // Its middle color is the backdrop's all the same.
+        let lined = write("lined", [32, 32], dim(true), None);
+        assert!(!codes(codes_of(lined, over)));
     }
 
     /// Pixel art in one color is read by its shape, and stills beside a clip share a band.
@@ -1141,6 +1372,64 @@ mod tests {
         assert_eq!(codes_of(still, None), ["view.still"]);
     }
 
+    /// A sheet's clips are shown each way they face, baked or drawn, and what's cut off in one of them
+    /// is told.
+    #[test]
+    fn every_direction_is_shown_and_named() {
+        // Rows of 4 cells of 16 pixels, a shade a direction. The last is cut off at its left.
+        let pixel = |x: u32, y: u32| {
+            let (row, column) = (y / 16, x % 16);
+            let inside = (4..12).contains(&(y % 16)) && ((4..12).contains(&column) || row == 3);
+            let shade = (60 + row * 40 + y % 16 * 4) as u8;
+            [shade, shade, shade, if inside { 255 } else { 0 }]
+        };
+        let clip = SheetClip {
+            model: "m0".into(),
+            name: "walk".into(),
+            first: 0,
+            frames: 4,
+            rate: 8.0,
+            loops: true,
+            speed: 0.0,
+        };
+        for crisp in [false, true] {
+            let described = Sheet {
+                directions: 4,
+                front: 0.0,
+                columns: 4,
+                clips: vec![clip.clone()],
+                crisp,
+                ..sheet([64, 64], [16, 16], 1)
+            };
+            let path = write(&format!("turns{crisp}"), [64, 64], pixel, Some(described));
+            let viewed = view(&Viewing {
+                out: path.with_extension("view.png"),
+                pictures: vec![path],
+                ..Viewing::default()
+            });
+            let viewed = viewed.expect("viewed");
+            let facing = "facing right, then away, then left, then toward the viewer";
+            let band = viewed
+                .bands
+                .iter()
+                .find(|(_, words)| words.ends_with(facing));
+            let (top, _) = band.expect("each way").clone();
+            let picture = Picture::read(&viewed.view).expect("read");
+            let scale = if crisp { 3 } else { 1 };
+            // The middle of each way's first frame.
+            for way in 0..4 {
+                let x = PAD + way * 4 * (16 * scale + PAD) + 8 * scale;
+                let band_y = (top..top + 200).map(|y| ((y * WIDTH + x) * 4) as usize);
+                let shade = (60 + way * 40 + 8 * 4) as u8;
+                let shown = band_y.into_iter().any(|at| picture.pixels[at] == shade);
+                assert!(shown, "way {way}, crisp {crisp}");
+            }
+            let cut = viewed.findings.iter().find(|it| it.code == "view.cut");
+            let about = cut.map(|it| it.about.ends_with(": walk, facing toward the viewer"));
+            assert_eq!(about, (!crisp).then_some(true), "{:?}", viewed.findings);
+        }
+    }
+
     /// A backdrop that ends as it starts repeats clean; a ramp across shows its seam.
     #[test]
     fn a_backdrop_is_told_its_seam() {
@@ -1155,6 +1444,26 @@ mod tests {
         let ramp = |x: u32, _| [64 + x as u8, 80, 90, 255];
         let seam = write("ramp", [128, 16], ramp, Some(described()));
         assert_eq!(codes_of(seam, None), ["view.seam"]);
+        // Noise isn't a seam, nor does it hide one: a ground that's lighter to its left.
+        let told = |lift: u32| {
+            let size = [128, 64];
+            let described = Sheet {
+                repeats: Some(4.0),
+                ..sheet(size, size, 1)
+            };
+            let noisy = move |x: u32, y: u32| {
+                let hash = gg_sha256::sha256(&[x as u8, y as u8]);
+                let noise = u8::from_str_radix(&hash[..2], 16).expect("hex") / 5;
+                let shade = 90 + noise + ((128 - x) * lift / 128) as u8;
+                [shade, shade, shade, 255]
+            };
+            codes_of(
+                write(&format!("noise{lift}"), size, noisy, Some(described)),
+                None,
+            )
+        };
+        assert_eq!(told(0), [""; 0]);
+        assert_eq!(told(40), ["view.seam"]);
     }
 
     /// Ground baked straight down shows once, 3 × 3, measured, and is told its seam. One as fine as a
@@ -1208,6 +1517,11 @@ mod tests {
         assert_eq!(codes_of(clean, None), [""; 0]);
         let odd = write("odd16", [128, 128], ground(200), Some(described()));
         assert_eq!(codes_of(odd, None), ["view.seam"]);
+        // As many tiles with names of their own don't join.
+        let mut loose = described();
+        loose.models[2] = "well".to_owned();
+        let loose = write("loose16", [128, 128], ground(200), Some(loose));
+        assert_eq!(codes_of(loose, None), [""; 0]);
     }
 
     /// A second set is laid out over the first one's ground, and one that rises has room above.

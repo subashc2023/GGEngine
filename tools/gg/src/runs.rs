@@ -358,19 +358,36 @@ impl Told {
         }
     }
 
+    /// Tells how each recipe's build goes in the run's `art`, for [`wait`]: its state, and once it ends
+    /// what it did, with what's wrong in the art, or why it failed.
+    ///
     /// A new attempt clears the last failure of that recipe. The stamp proves a success.
-    pub(crate) fn recipe_reports(
-        &self,
-    ) -> impl Fn(&str, Option<(&str, &Failure)>) + Send + 'static {
+    pub(crate) fn recipe_reports(&self) -> impl Fn(&str, crate::art::Report<'_>) + Send + 'static {
+        use crate::art::Report;
         let shared = self.shared.clone();
-        move |name, failed| {
+        move |name, report| {
             let Ok(mut told) = shared.lock() else { return };
+            let mut art = match told["art"].take() {
+                Value::Array(art) => art,
+                _ => Vec::new(),
+            };
+            art.retain(|item| item["recipe"] != name);
+            let mut went = match report {
+                Report::Building => json!({"state": "building"}),
+                Report::Built(built) => built.clone(),
+                Report::Failed(_, failure) => json!({"state": "failed", "error": failure}),
+            };
+            went["recipe"] = json!(name);
+            went["at"] = json!(now_ms());
+            art.push(went);
+            art.drain(..art.len().saturating_sub(MOST_KEPT));
+            told["art"] = Value::Array(art);
             let mut failures = match told["art_failures"].take() {
                 Value::Array(failures) => failures,
                 _ => Vec::new(),
             };
             failures.retain(|item| item["recipe"] != name);
-            if let Some((digest, failure)) = failed {
+            if let Report::Failed(Some(digest), failure) = report {
                 let message = &failure.message[..failure.message.floor_char_boundary(512)];
                 failures.push(json!({
                     "recipe":name, "digest":digest,
@@ -1026,6 +1043,8 @@ fn asking() -> u64 {
 /// By then, each file saved before `asked` has been applied or refused. Returns `told` with:
 ///
 /// - `files_looked`: when the game last looked.
+/// - `art`: the recipes building now, and those whose builds ended since the last `wait` answered, with
+///   what's wrong in the art.
 /// - `reloads`: every outcome the run had since the last `wait` answered, oldest first
 ///   ([`listed`]). It holds at most [`MOST_RELOADS`], with `reloads_more` for those before them.
 ///   `reload` stays the latest.
@@ -1052,6 +1071,7 @@ fn looked(pick: &Pick, at: &Path, told: &Value, asked: u64) -> Option<Value> {
     told["files_looked"] = json!(status.files_looked);
     let gg = told["gg"].as_u64().unwrap_or(0);
     let (until, logs) = answered(at, gg, &pick.client);
+    recipes_since(&mut told, at, gg, &pick.client);
     let params = match &logs {
         Some(logs) => json!({"level": "info", "from": logs["from"], "run": logs["run"]}),
         None => json!({"level": "info", "last": FILE_EVENTS_READ}),
@@ -1089,6 +1109,27 @@ fn looked(pick: &Pick, at: &Path, told: &Value, asked: u64) -> Option<Value> {
         told["warnings_more"] = json!(more);
     }
     Some(told)
+}
+
+/// Keeps of `told["art"]` the recipes building now and those whose builds ended since the last `wait` of
+/// `client` answered.
+///
+/// It has a place of its own among the answers, because the run tells a build when it ends, which can be
+/// between an outcome's `at` and its telling.
+fn recipes_since(told: &mut Value, at: &Path, gg: u64, client: &str) {
+    let place = format!("{client}\nart");
+    let (until, _) = answered(at, gg, &place);
+    let ended = |its: &Value| its["at"].as_u64().filter(|_| its["state"] != "building");
+    let went = told["art"].as_array().into_iter().flatten();
+    let went = went.filter(|its| ended(its).is_none_or(|at| at > until));
+    let went: Vec<Value> = went.cloned().collect();
+    if let Some(latest) = went.iter().filter_map(ended).max() {
+        answer(at, gg, &place, latest, None);
+    }
+    match (went.is_empty(), told.as_object_mut()) {
+        (true, Some(told)) => _ = told.remove("art"),
+        _ => told["art"] = json!(went),
+    }
 }
 
 /// What [`listed`] found in the outcomes it listed.
@@ -1660,11 +1701,14 @@ mod tests {
         state.current = Some(true);
         let patched = json!({"event": "patched", "files": ["src/main.rs"], "at": 1200});
         state.reload = Some(patched.clone());
+        use crate::art::Report;
         let error = Failure::new(codes::ART_LINT, "a missing image");
         let report = told.recipe_reports();
-        report("building", Some(("v1", &error)));
-        report("figure", Some(("v1", &error)));
-        report("figure", None);
+        report("building", Report::Failed(Some("v1"), &error));
+        report("figure", Report::Failed(Some("v1"), &error));
+        report("figure", Report::Building);
+        let built = json!({"state": "built", "found": {"px.unlined": 2}});
+        report("hero", Report::Built(&built));
         told.tell(&state, 1234);
         until_told(&dir, &manifest, "running");
         let selected = pick(Some(manifest.clone()));
@@ -1677,6 +1721,12 @@ mod tests {
         let other = runs_in(&dir, Some(&dir.join("other.ron")));
         answer(&at, 7, "art", 1200, None);
         assert_eq!(answered(&at, 7, "art"), (1200, None));
+        let since = || {
+            let mut told = read[0].clone();
+            recipes_since(&mut told, &at, 7, "art");
+            told
+        };
+        let (first, second) = (since(), since());
         drop(told);
         assert!(!at.with_extension("answered").exists());
         assert!(!at.with_extension("answered.lock").exists());
@@ -1692,6 +1742,18 @@ mod tests {
             (&json!(7), &json!("running"), &json!([42]), &json!(1234))
         );
         assert_eq!(read["reload"], patched);
+        let art = |at: usize| (&read["art"][at]["recipe"], &read["art"][at]["state"]);
+        assert_eq!(art(0), (&json!("building"), &json!("failed")));
+        assert_eq!(art(1), (&json!("figure"), &json!("building")));
+        assert_eq!(art(2), (&json!("hero"), &json!("built")));
+        assert_eq!(read["art"][2]["found"], built["found"]);
+        assert_eq!(first["art"].as_array().map(Vec::len), Some(3));
+        let building = second["art"].as_array().map(|art| art[0]["recipe"].clone());
+        assert_eq!(
+            building,
+            Some(json!("figure")),
+            "the one still building: {second}"
+        );
         assert!(other.is_empty() && !gone && left.is_empty());
     }
 

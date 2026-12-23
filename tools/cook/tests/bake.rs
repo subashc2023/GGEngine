@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gg_engine::cook::{Bake, Baked, Frame, Ink, Palette, Studio, bake, bake_with};
+use gg_engine::cook::{Bake, Baked, Frame, Ink, Palette, Studio, bake, bake_with, png};
 use gg_engine::math::Vec3;
 
 mod support;
@@ -795,4 +795,78 @@ fn flat_ground_bakes_into_pieces_that_meet() {
     assert!(clear("thin_left", 0, 0) && clear("thin_right", 31, 0) && !clear("thin_right", 0, 0));
     // 4/7 of a tile, to the pixel.
     assert!(!clear("thin_middle", 0, 17) && clear("thin_middle", 0, 18));
+}
+
+/// Shapes that blend and cut, facets, patterns and paint, in a studio's light and in ink, bake as the
+/// reference shows, `tests/references/baker.png`.
+///
+/// Its hash is in the stamp of every recipe that bakes (`gg:baker`), so a change to the modeler, the mesher
+/// or the baker that changes what they draw makes those recipes stale. `GG_UPDATE_REFERENCES=1` writes it
+/// again only if it no longer matches, because each write does that.
+#[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
+fn bakes_match_their_reference() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("reference");
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let path = dir.join("baker.model");
+    let text = r##"
+        local body = gg.sphere({0, 0, 0.45}, 0.42):blend(gg.capsule({0, 0, 0.6}, {0.1, 0, 1.0}, 0.2, 0.12), 0.12)
+        local crate = gg.box({0.75, 0, 0.3}, {0.55, 0.55, 0.6}, 0.06, { facets = 2 })
+        return {
+            body:cut(gg.sphere({0, -0.45, 0.5}, 0.16), 0.03):paint("#3f8f6b"):surface{ rough = 0.4 },
+            crate:paint("#a4683a"),
+            gg.box({0.35, 0, -0.03}, {1.9, 1.2, 0.06}, 0):paint("#c9b58a"),
+        }"##;
+    std::fs::write(&path, text).expect("written");
+    let options = Bake {
+        directions: 2,
+        light: None,
+        pixels_per_metre: Some(48.0),
+        studio: Some(Studio {
+            amount: 1.0,
+            toward: Vec3::new(-0.5, 0.7, 0.5).normalize(),
+            key: Vec3::splat(0.8),
+            above: Vec3::splat(0.35),
+            below: Vec3::splat(0.15),
+            rim: Vec3::splat(0.1),
+        }),
+        ink: Some(Ink {
+            color: [30, 20, 40],
+            width: 1.5,
+            creases: 0.5,
+        }),
+        ..oblique()
+    };
+    let baked = bake(&[&path], &options).expect("bakes");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/references/baker.png");
+    let differ = std::fs::read(&file).ok().map(|bytes| {
+        let mut reader = ::png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .expect("a PNG");
+        let mut pixels = vec![0; reader.output_buffer_size().expect("a size")];
+        reader.next_frame(&mut pixels).expect("its pixels");
+        let texels = |pixels: &[u8]| pixels.as_chunks::<4>().0.to_vec();
+        let pairs = texels(&pixels).into_iter().zip(texels(&baked.colors));
+        let off = |a: [u8; 4], b: [u8; 4]| a.into_iter().zip(b).any(|(a, b)| a.abs_diff(b) > 16);
+        match pixels.len() == baked.colors.len() {
+            true => pairs.filter(|&(a, b)| off(a, b)).count(),
+            false => usize::MAX,
+        }
+    });
+    // GPUs trace and rasterize a little apart.
+    if differ.is_some_and(|differ| differ <= baked.colors.len() / 4 / 100) {
+        return;
+    }
+    let updates = std::env::var_os("GG_UPDATE_REFERENCES").is_some_and(|value| value == "1");
+    let out = match updates {
+        true => file,
+        false => dir.join("baker.png"),
+    };
+    std::fs::create_dir_all(out.parent().expect("a folder")).expect("made");
+    std::fs::write(&out, png(&baked.colors, baked.size)).expect("written");
+    assert!(
+        updates,
+        "{differ:?} pixels differ from the reference, more than 1 in 100: {}",
+        out.display()
+    );
 }

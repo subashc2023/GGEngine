@@ -20,6 +20,7 @@
 )]
 
 mod canvas;
+mod chance;
 /// The codes of gg-art's failures and lints.
 pub mod codes;
 pub mod compare;

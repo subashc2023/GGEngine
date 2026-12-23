@@ -473,7 +473,8 @@ The run remembers plain `gg` and the last 256 named agents. An older one sees re
 A wait with `--pid` follows that peer across a restart under the same `gg run`.
 Waits at most `--timeout` (300 s) for code edits to be patched in or rebuilt, and for the game to
 look at its scene, script, UI, prefab and other asset files since, then prints what `run` is
-doing. `reloads` lists every outcome the run had since the last `wait` or `rebuild` answered,
+doing. `art` lists the recipes building now, and those built or failed since the last answer, with
+what's wrong in the art they made. `reloads` lists every outcome the run had since the last `wait` or `rebuild` answered,
 oldest first, at most 10 and `reloads_more` before them: save twice, wait once, and it shows both;
 save, wait, save, wait, and the second shows the second. `reload` is the latest patch or rebuild.
 Each has `at` (ms since the epoch, as `updated`):
@@ -1441,7 +1442,7 @@ ignores keys.
               `studio` light painted into sprites, the `ink` round them and its `palette`
   bake        Draw models, glTF's or `.model` files, into sprite sheets in look NAME, with the
               cooker of the engine the project builds with, optimized, whose first build takes a
-              minute or two: PATH.png of colors, PATH.normal.png, PATH.surface.png, and
+              minute or two. Each picture gets an ID file, unless it has one: PATH.png of colors, PATH.normal.png, PATH.surface.png, and
               PATH.shadow.png, PATH.glow.png (emissive materials), PATH.tint.png (materials
               named `..._tint`) and PATH.height.png (ground that's `per_pixel`, in a look with
               `height: true`) where they apply. PATH.sheet describes them. A model is a column
@@ -1458,15 +1459,23 @@ ignores keys.
               warnings, with the triangles it draws and its bounds
   status      Each recipe, `art/NAME.art` beside the project's manifest, and its state: fresh,
               unbuilt, stale (the files that changed), missing or edited (outputs changed since
-              it built them). Reads only the files and their stamps, `art/NAME.stamp`.
-              `gg:biped` among the files that changed is the engine's own, which a model uses
-              --check fails with `art.stale` if any selected recipe isn't fresh
-  build       Build those recipes, or every one that isn't fresh: lint the glTF models it bakes,
+              it built them), failed (it doesn't read, and why), or orphaned (it was deleted, and
+              what it left). A fresh one's `found` counts what its build found wrong, by code, with
+              the first few whole in `findings`: `draw`, `model` and `build --force` tell all.
+              Reads only the files and their stamps, `art/NAME.stamp`. `gg:biped` among the files
+              that changed is the engine's own, which a model ran, and `gg:side.ron` a built-in look
+              --check fails with `art.stale` if any selected recipe isn't fresh, or was left with
+              `px.unlined` or `px.corners`. Without it, a failed recipe makes the exit code 1
+  build       Build those recipes, or every one that isn't fresh, whatever others fail: lint the glTF models it bakes,
               bake its sheets, draw its `.px` files, run its Craft steps and passes, all in a private
               folder. Only then replace its outputs and write its stamp. --force rebuilds fresh
               recipes and replaces edited or unstamped outputs. A change during the build still stops publication.
               Restore a damaged stamp or check the outputs before moving it aside.
-              Under `gg run`, saving a recipe or an input builds it
+              It removes what the last build wrote and this one doesn't (`removed`), except what
+              was edited (`kept`). A renamed sheet keeps its asset IDs (`renamed`). Naming a
+              deleted recipe removes what it left.
+              Under `gg run`, saving a recipe or an input builds it. `gg wait` tells how it went in
+              `art`, and `gg wait --recipe NAME` waits for it, both with what's `found` wrong
   craft       Work in a headless session of Craft APP: photocraft, vectorcraft or anicraft. It
               reads the project's art/ and asset root and writes only under the asset root;
               outside a project, the current folder. `tools` lists its tools; `commands` its
@@ -1493,10 +1502,12 @@ ignores keys.
               five sizes, outlined --over a capture and plain. `fonts` says each one's weight,
               letters, kerned pairs and what it `lacks` of ASCII, which draws in Inter
   view        Draw sheets and PNGs as a player sees them into one PNG (--out, else the state
-              folder's `views`): each clip's frames, at the game's size (--scale screen pixels an
-              art pixel) on dark, on light and --over a capture, and enlarged; a tile set as a
-              level, whose pieces join by --joins; a backdrop twice, side by side. Its `findings`
-              say what's cut off, flat, faint against the capture, jumpy, still or seamed. Pixel
+              folder's `views`): each clip's frames in every direction it's drawn in, which `bands`
+              names, at the game's size (--scale screen pixels an
+              art pixel) on dark, on light and --over a capture, and enlarged; a tile set, 16
+              pieces of one name numbered, as a level, whose pieces join by --joins; a backdrop twice, side by side. Its `findings`
+              say what's cut off, flat, jumpy, still or seamed, and whose edge is lost against the
+              capture where it stands. Pixel
               art, a sheet drawn or passed or a PNG marked `exact`, shows between rulers and is
               held to `draw`'s rules. Ground baked straight down, or PNGs said to be with --repeats,
               shows 3×3 in its own colors and under a low sun, and `grounds` measures it: contrast
@@ -1515,8 +1526,10 @@ ignores keys.
               pieces without a partner
   style       How a set looks, in numbers: colors, shades, outline, contrast, light, saturation,
               softness, busyness, finest features, fill and symmetry, each as its middle and the
-              range most pieces are in, with the set's palette, and `each` piece's own of 48 or
-              fewer. With --like, `apart` says where PICTUREs fall outside that set, and what to do.
+              range nine in ten pieces are in, with the set's palette, and `each` piece's own of 48
+              or fewer. With --like, `against` gives both sets' middles, and `apart` says where they
+              differ by more than chance, and what to do. Random halves of one set are told apart in
+              1 of 20 comparisons at most. Fewer than 4 pieces to 4, or one to 19, are `too_few`
               It takes what `compare` takes; a model is seen from its front's right
   lineup      Lay each of OURS beside its like in THEIRS as A and B, in a chance order (--seed N
               sets it), for a judge who isn't told whose is which. PNG.key says it: keep it from the

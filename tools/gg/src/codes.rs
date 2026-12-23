@@ -121,7 +121,7 @@ gg_diag::codes! {
     ART_COOK = "art.cook";
     /// A recipe's outputs changed since it built them, so it won't overwrite them.
     ART_EDITED = "art.edited";
-    /// At least one recipe checked by `gg art status --check` isn't fresh.
+    /// At least one recipe checked by `gg art status --check` isn't fresh, or left an outline broken.
     ART_STALE = "art.stale";
     /// A recipe's script didn't write a file it lists.
     ART_UNWRITTEN = "art.unwritten";

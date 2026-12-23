@@ -906,20 +906,28 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
   the game's size on a capture, lays tile sets out as a level, and measures those faults in OKLab.
   What it can't judge, such as appeal, is for whoever looks at it.
 - **Art is held to other art by number and by eye.** `gg art compare` measures how far a piece is from
-  the one it's made after, and where. `gg art style` says where a set falls outside another's range, and
-  what to do about it. `gg art lineup` hides ours among theirs for a judge and marks the answers, because
+  the one it's made after, and where. `gg art style` says where two sets differ by more than chance, by
+  splitting their pieces again and again, and what to do about it. `gg art lineup` hides ours among theirs for a judge and marks the answers, because
   only an eye that doesn't know whose is which can say that a set belongs.
 - **Recipes are source; their outputs are committed.** A recipe (`art/<name>.art`, RON, beside
   `project.ron`) names its stages and the files it writes under the asset root. Its stages run in
   this order, each optional: a bake in the look, drawings, Craft steps, then
-  pixel-art passes. A bake takes `.model` files from beside the recipes, and each module they require
-  is an input too. Craft steps come after the bake, so they can paint over its sheets.
+  pixel-art passes. A bake takes `.model` files from beside the recipes. Craft steps come after the bake, so they can paint over its sheets.
   - A stamp beside each recipe (`art/<name>.stamp`) holds the SHA-256 of every file it read and
     wrote. So `gg art status` tells fresh, unbuilt, stale, missing and edited recipes apart
     without building. CI runs `gg art status --check` on the showcase to catch any recipe that
     isn't fresh.
-  - The engine's own Luau that a model names, such as `gg.biped`'s, is an input too, stamped by name
-    (`gg:biped`). So a change to a body makes stale only the recipes whose models use it.
+  - The stamp also holds what the build found wrong in the art, in short. So a fresh recipe's faults
+    are told again, and an outline that's cut off fails the check.
+  - The cooker says which modules each model ran, and of the engine's own Luau what it used, with
+    their hashes as they ran. The stamp holds those, the engine's own by name (`gg:biped`), as it does
+    a built-in look (`gg:side.ron`) and a drawing's kit (`gg:tiny.px`). So a change to a body makes stale
+    only the recipes whose models ran it.
+  - `gg:baker` stands for the Rust that bakes, by the hash of a picture that a test of the cooker's
+    holds it to. A change to what it draws rewrites the picture, and so makes every bake stale. Other edits of the
+    engine make none so.
+  - The stamp names what a build no longer writes: the build removes it unless it was edited. A renamed
+    sheet's IDs go with it, so scenes still find it. Each picture's ID file is an output too.
   - `gg art build` lints the glTF models a recipe bakes, which someone else made. A lint error stops
     the build.
   - A recipe builds in a private folder under the asset root, hidden from asset scans. Craft sees
@@ -927,7 +935,8 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
     keep existing asset IDs.
   - A build checks the inputs, outputs and stamp again before publishing. A damaged stamp stops
     the build. Replacing edited or unstamped art requires `--force`, even for a new recipe.
-    A concurrent edit stops publication even with `--force`.
+    A concurrent edit stops publication even with `--force`. A build of the same inputs that published
+    first is no edit: the second is done.
   - Publishers take turns. Each backs up changed files, replaces them by rename and writes the
     stamp last. A failure rolls back the replacements. A later edit wins over rollback, with the
     backup folder named in the error.

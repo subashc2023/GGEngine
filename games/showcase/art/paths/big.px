@@ -4,7 +4,7 @@
     size: (96, 96),
     uses: ["gg:tiny"],
     accents: "knbwtyecfislorpqxXGgMLaAWvVuUjJ",
-    outline: (key: 'k', wide: 2, open: Down),
+    outline: (key: 'k', wide: 2, open: Down, hangs: ["stairs", "rubble", "roots"]),
     parts: {
         "fountain_0": "
             . . . . . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . . . . . .

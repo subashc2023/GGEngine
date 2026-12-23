@@ -449,6 +449,7 @@ dependencies = [
  "gg-core",
  "gg-diag",
  "gg-engine",
+ "gg-sha256",
  "png",
  "serde_json",
 ]

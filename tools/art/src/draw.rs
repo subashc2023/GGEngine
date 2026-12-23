@@ -75,6 +75,7 @@
 //! | `lit` | The key it takes on the side the look's light falls on |
 //! | `open` | `Down`, `Up`, `Left` or `Right`: the side without a line past the shape's last pixel, as under feet |
 //! | `own` | Frames, grounds and walls with a key of their own, such as `{"boulder": 's'}` among wooden things, or `'.'` for no line. `lit` leaves them out |
+//! | `hangs` | Frames whose top is another's foot, as stairs up a wall's are: no line goes above their shape either |
 //!
 //! # Layers
 //!
@@ -372,6 +373,9 @@ pub struct Outline {
     /// The key of each frame, ground or wall that has its own, `.` for one without a line.
     #[serde(default)]
     pub own: Entries<String, char>,
+    /// The frames whose top is another's foot, so that no line goes above their shape either.
+    #[serde(default)]
+    pub hangs: Vec<String>,
 }
 
 /// The key of nothing: a clear pixel, a fill that cuts, or in `own`, no line.
@@ -818,6 +822,13 @@ const KITS: [(&str, &str); 3] = [
     ("onebit", include_str!("kits/onebit.px")),
 ];
 
+/// The text of the kit that a file's [`uses`](Drawing::uses) names, after [`OWN`], as `tiny.px`.
+pub(crate) fn kit(file: &str) -> Option<&'static str> {
+    let name = file.strip_suffix(EXTENSION)?.strip_suffix('.')?;
+    let kit = KITS.iter().find(|(known, _)| *known == name);
+    kit.map(|(_, text)| *text)
+}
+
 fn bad(message: String) -> Failure {
     Failure::new(codes::PX_BAD, message)
 }
@@ -922,15 +933,12 @@ impl Drawing {
         })
     }
 
-    /// The files it takes: its look's and its base's sheets by their paths from the asset root, and
+    /// The files it takes besides its look: its base's sheets by their paths from the asset root, and
     /// its kits by whole paths, which stay themselves when joined to the root. The engine's own kits
     /// are by name, as `gg:tiny.px`.
     pub fn uses(&self) -> Vec<String> {
         let kits = self.kits.iter();
         let mut uses: Vec<String> = kits.map(|kit| kit.to_string_lossy().into_owned()).collect();
-        if let Some(look) = &self.look {
-            uses.push(format!("{}/{look}.ron", Look::FOLDER));
-        }
         if let Some(base) = &self.base {
             uses.push(format!("{base}.{}", Sheet::EXTENSION));
             uses.push(format!("{base}.png"));
@@ -1072,6 +1080,15 @@ impl Drawing {
         {
             return Err(bad(format!(
                 "`outline` is 1 or 2 pixels `wide`, not {wide}"
+            )));
+        }
+        let hangs = self.outline.iter().flat_map(|outline| &outline.hangs);
+        if let Some(gone) = hangs
+            .into_iter()
+            .find(|name| self.frames.find(name).is_none())
+        {
+            return Err(bad(format!(
+                "`outline`'s `hangs` has {gone:?}, which isn't a frame"
             )));
         }
         for (own, _) in self.outline.iter().flat_map(|outline| &outline.own.0) {
@@ -1606,7 +1623,9 @@ impl Drawing {
                 ];
             }
         }
+        let hangs = outline.hangs.iter().any(|hangs| hangs == name);
         let open = |x: i64, y: i64| match outline.open {
+            _ if hangs && y < ends[0][1] => true,
             None => false,
             Some(Side::Up) => y < ends[0][1],
             Some(Side::Right) => x > ends[1][0],
@@ -2829,6 +2848,17 @@ mod tests {
         assert_eq!(
             codes(&open.replace("open: Down", "open: Up")),
             ["px.unlined"]
+        );
+        // One that hangs from what's above it, in a sheet of things that stand.
+        let high = BLOB.replace("at: (1, 3)", "at: (1, 0)");
+        assert_eq!(codes(&high), ["px.unlined"]);
+        let hangs = high.replace("key: 'k'", "key: 'k', open: Down, hangs: [\"low\"]");
+        assert_eq!(codes(&hangs), Vec::<&str>::new());
+        let gone = draw(&hangs.replace("[\"low\"]", "[\"lower\"]"));
+        assert!(
+            gone.expect_err("no such frame")
+                .message
+                .contains("\"lower\"")
         );
     }
 

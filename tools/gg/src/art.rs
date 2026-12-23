@@ -22,7 +22,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gg_api::{Failure, Look, Project};
+use gg_api::asset::{AssetId, AssetKind, Meta, reached};
+use gg_api::{Failure, Look, Project, Sheet};
 use gg_art::compare;
 use gg_art::craft::{self, App, Roots, Session, Step};
 use gg_art::draw::Drawing;
@@ -30,7 +31,7 @@ use gg_art::font;
 use gg_art::lineup;
 use gg_art::lint;
 use gg_art::pixel::{self, Passes};
-use gg_art::recipe::{self, Frame, Place, Recipe};
+use gg_art::recipe::{self, Found, Frame, Place, Recipe, Stamp};
 use gg_art::style;
 use gg_art::view::{self, Joins, Viewing};
 use serde_json::{Map, Value, json};
@@ -597,11 +598,9 @@ pub fn from_arguments(
                 Some(out) => PathBuf::from(out),
                 None => {
                     // By the first picture's name, so views of one sheet replace each other.
-                    let first = pictures.first().and_then(|path| path.file_stem());
-                    let name = first.unwrap_or_default().to_string_lossy();
-                    gg_art::state_dir()?
-                        .join("views")
-                        .join(format!("{name}.png"))
+                    let first = pictures.first().map(PathBuf::as_path);
+                    let name = first.and_then(Path::file_stem).unwrap_or_default();
+                    previews("views", first)?.join(format!("{}.png", name.to_string_lossy()))
                 }
             };
             let over = optional_string(take(&mut arguments, "over"), "over")?.map(PathBuf::from);
@@ -648,7 +647,7 @@ pub fn from_arguments(
                     let first = fonts.first().and_then(|path| path.file_stem());
                     let name = first.unwrap_or_default().to_string_lossy();
                     let file = format!("{}.font.png", name.replace(':', "_"));
-                    gg_art::state_dir()?.join("views").join(file)
+                    previews("views", fonts.first().map(PathBuf::as_path))?.join(file)
                 }
             };
             Art::Font(font::Showing {
@@ -687,10 +686,10 @@ pub fn from_arguments(
                     out: match out {
                         Some(out) => out,
                         None => {
-                            let first = pictures.first().and_then(|path| path.file_stem());
-                            let name = first.unwrap_or_default().to_string_lossy();
-                            (gg_art::state_dir()?.join("views"))
-                                .join(format!("{name}.compared.png"))
+                            let first = pictures.first().map(PathBuf::as_path);
+                            let name = first.and_then(Path::file_stem).unwrap_or_default();
+                            let file = format!("{}.compared.png", name.to_string_lossy());
+                            previews("views", first)?.join(file)
                         }
                     },
                     ours: pictures,
@@ -891,7 +890,9 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
                 Some(dir) => Project::read(dir)?.assets_dir(dir),
                 None => PathBuf::from("."),
             };
-            bake(baking, &Cooker::of(dir)?, &assets)
+            let mut line = bake(baking, &Cooker::of(dir)?, &assets)?;
+            line["ids"] = json!(identified(&line, &assets)?);
+            Ok(line)
         }
         Art::Draw {
             drawings,
@@ -968,32 +969,22 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
             manifest,
         } => {
             let place = place_of(manifest.as_deref())?;
-            let names = if names.is_empty() {
-                place.names()?
-            } else {
-                for name in names {
-                    recipe::check_name(name)?;
+            let states: Vec<Value> = match names.is_empty() {
+                true => {
+                    let states = place.names()?.into_iter().map(|name| state(&place, &name));
+                    states.chain(orphans(&place)?).collect()
                 }
-                names.clone()
+                false => {
+                    for name in names {
+                        recipe::check_name(name)?;
+                    }
+                    names.iter().map(|name| state(&place, name)).collect()
+                }
             };
-            let mut states = Vec::with_capacity(names.len());
-            let mut issues = Vec::new();
-            for name in &names {
-                let state = recipe::status(&place, name)?;
-                let mut shown = serde_json::to_value(&state).expect("a state serializes");
-                if let Some(why) = engine_changed(&state) {
-                    shown["why"] = json!(why);
-                }
-                if *check && state != recipe::State::Fresh {
-                    let label = shown["state"].as_str().expect("a state's tag");
-                    issues.push(format!("{name} ({label})"));
-                }
-                shown["recipe"] = json!(name);
-                states.push(shown);
-            }
-            if !issues.is_empty() {
+            let issues: Vec<String> = states.iter().filter_map(issue).collect();
+            if *check && !issues.is_empty() {
                 let message = format!(
-                    "Run `gg art status` to see which files need attention for {}.",
+                    "Run `gg art status` to see what needs attention for {}.",
                     issues.join(", ")
                 );
                 return Err(Failure::new(codes::ART_STALE, message));
@@ -1050,17 +1041,88 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
     }
 }
 
-/// That the engine's own Luau changed since a recipe's build, if any that its models use did.
-fn engine_changed(state: &recipe::State) -> Option<String> {
-    let recipe::State::Stale { changed } = state else {
-        return None;
+/// Whether what [`art`] returned, `done`, has nothing that failed: a recipe among others doesn't stop
+/// them.
+pub fn passed(done: &Value) -> bool {
+    let states = done.as_array().into_iter().flatten();
+    let mut states = states.filter_map(|told| told["state"].as_str());
+    !states.any(|state| matches!(state, "failed" | "skipped"))
+}
+
+/// Recipe `name`'s state in `place`, as `gg art status` tells it: with what its build found wrong while
+/// it's fresh, or why it doesn't read.
+fn state(place: &Place, name: &str) -> Value {
+    let state = recipe::status(place, name);
+    let found = match &state {
+        Ok(recipe::State::Fresh) => Stamp::read(place, name).ok().flatten(),
+        _ => None,
+    };
+    let mut told = match &state {
+        Ok(state) => serde_json::to_value(state).expect("a state serializes"),
+        Err(failure) => json!({"state": "failed", "error": failure}),
+    };
+    if let Some(why) = state.as_ref().ok().and_then(|state| why(name, state)) {
+        told["why"] = json!(why);
+    }
+    if let Some(stamp) = found {
+        tell(&mut told, &stamp.found);
+    }
+    told["recipe"] = json!(name);
+    told
+}
+
+/// The states of the recipes that are gone and left files.
+fn orphans(place: &Place) -> Result<Vec<Value>, Failure> {
+    let states = place.orphans()?.into_iter().map(|name| state(place, &name));
+    let empty = |told: &Value| told["outputs"].as_array().is_some_and(Vec::is_empty);
+    Ok(states.filter(|told| !empty(told)).collect())
+}
+
+/// Adds what a build found wrong to what's `told` of its recipe: how many of each code, and the first of
+/// them whole.
+fn tell(told: &mut Value, found: &Found) {
+    if !found.is_empty() {
+        told["found"] = json!(found.counts);
+        told["findings"] = json!(found.findings);
+    }
+}
+
+/// Why a recipe of this `state` fails a check, if it does: it isn't fresh, or has an outline that's
+/// broken.
+fn issue(told: &Value) -> Option<String> {
+    let name = told["recipe"].as_str().unwrap_or_default();
+    let state = told["state"].as_str().unwrap_or_default();
+    if state != "fresh" {
+        return Some(match told["error"]["message"].as_str() {
+            Some(why) => format!("{name} ({state}: {why})"),
+            None => format!("{name} ({state})"),
+        });
+    }
+    let faults = recipe::FAULTS.iter().filter_map(|&code| {
+        let count = told["found"][code].as_u64()?;
+        Some(format!("{count} {code}"))
+    });
+    let faults: Vec<String> = faults.collect();
+    (!faults.is_empty()).then(|| format!("{name} ({})", faults.join(", ")))
+}
+
+/// What to do about recipe `name`'s `state` where its files don't say it.
+fn why(name: &str, state: &recipe::State) -> Option<String> {
+    let changed = match state {
+        recipe::State::Stale { changed } => changed,
+        recipe::State::Orphaned { .. } => {
+            return Some(format!(
+                "its recipe is gone: `gg art build {name}` removes what it left"
+            ));
+        }
+        _ => return None,
     };
     let modules: Vec<_> = (changed.iter())
         .filter_map(|input| input.strip_prefix(recipe::OWN))
         .collect();
     (!modules.is_empty()).then(|| {
         let modules = modules.join(" and ");
-        format!("the engine's {modules} changed: build it for its new shapes and clips")
+        format!("the engine's {modules} changed: build it for what they make now")
     })
 }
 
@@ -1099,6 +1161,38 @@ fn craft_roots(manifest: Option<&Path>) -> Result<(Roots, Places), Failure> {
             Ok((roots, vec![("assets", here.clone()), ("art", here)]))
         }
     }
+}
+
+/// The folder that `gg art` keeps previews in, of `kind` and of the file `of`: one a source folder, so
+/// that two projects' files of one name don't replace each other's.
+fn previews(kind: &str, of: Option<&Path>) -> Result<PathBuf, Failure> {
+    let of = std::path::absolute(of.unwrap_or(Path::new("."))).unwrap_or_default();
+    let folder = of.parent().unwrap_or(&of).to_string_lossy();
+    let key = gg_sha256::sha256(folder.as_bytes());
+    Ok(gg_art::state_dir()?.join(kind).join(&key[..12]))
+}
+
+/// Writes an ID file with a fresh ID for each asset of a bake's `line` that has none, under the asset root
+/// `assets` where a scan finds it. Returns those it wrote.
+fn identified(line: &Value, assets: &Path) -> Result<Vec<PathBuf>, Failure> {
+    let root = std::path::absolute(assets).unwrap_or_else(|_| assets.to_path_buf());
+    let mut wrote = Vec::new();
+    for sheet in line["sheets"].as_array().into_iter().flatten() {
+        let path = Path::new(sheet.as_str().unwrap_or_default());
+        let id = Meta::path(path);
+        let inside = path.strip_prefix(&root).ok();
+        let named = inside.map(|path| path.to_string_lossy().replace('\\', "/"));
+        let found = named.is_some_and(|path| reached(assets, &path));
+        if AssetKind::of(path).is_none() || !found || id.exists() {
+            continue;
+        }
+        std::fs::write(&id, Meta::new(AssetId::draw()).text()).map_err(|error| {
+            let message = format!("can't write {}: {error}", id.display());
+            Failure::new(codes::ART_COOK, message)
+        })?;
+        wrote.push(id);
+    }
+    Ok(wrote)
 }
 
 /// The engine checkout gg was built from.
@@ -1175,7 +1269,7 @@ fn draw(
         let made = Drawing::read(path)?.draw(&name, &assets, &|file| assets.join(file))?;
         let sheet = match sheet {
             Some(sheet) => sheet.to_path_buf(),
-            None => gg_art::state_dir()?.join("drawn").join(&*name),
+            None => previews("drawn", Some(path))?.join(&*name),
         };
         let clips = made.sheet.clips.iter();
         drawn.push(json!({
@@ -1233,7 +1327,6 @@ fn model(
     let facing = (seen.front == 0.0).then_some(-90.0);
     let flat = seen.pitch == 0.0 && seen.studio.is_none() && seen.ink.is_none();
     let cooker = Cooker::of(dir)?;
-    let folder = gg_art::state_dir()?.join("modeled");
     let (mut pictures, mut rounds, mut sets) = (Vec::new(), Vec::new(), Vec::new());
     let (mut made, mut findings) = (Vec::new(), Vec::new());
     for path in models {
@@ -1242,6 +1335,7 @@ fn model(
             return Err(bad(format!("{} isn't a .model file", path.display())));
         }
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let folder = previews("modeled", Some(path))?;
         let round = Baking {
             models: vec![path.clone()],
             sheet: match flat {
@@ -1364,16 +1458,9 @@ fn bake(baking: &Baking, cooker: &Cooker, assets: &Path) -> Result<Value, Failur
         let own = sheet.with_added_extension("flat");
         extra.extend(["--studio".to_owned(), "none".to_owned()]);
         baked(baking, cooker, assets, &own, &extra)?;
-        for extension in [
-            "sheet",
-            "normal.png",
-            "surface.png",
-            "shadow.png",
-            "glow.png",
-            "tint.png",
-            "height.png",
-        ] {
-            let extra = own.with_added_extension(extension);
+        let maps = Sheet::MAPS.iter().filter(|map| **map != "color");
+        let maps = maps.map(|map| Sheet::picture(&own, map));
+        for extra in maps.chain([own.with_added_extension(Sheet::EXTENSION)]) {
             match std::fs::remove_file(&extra) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                     let message = format!("can't remove {}: {error}", extra.display());
@@ -1452,7 +1539,7 @@ fn cooked(command: &mut std::process::Command) -> Result<Value, Failure> {
     let stderr = child.stderr.take().expect("piped");
     // Cargo's lines go on to gg's stderr as they come; the cooker's error is kept.
     let echo = thread::spawn(move || {
-        let mut error = None;
+        let (mut error, mut said) = (None, Vec::new());
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             match serde_json::from_str::<Value>(&line) {
                 Ok(value) if value.get("error").is_some() => error = Some(value["error"].clone()),
@@ -1462,24 +1549,26 @@ fn cooked(command: &mut std::process::Command) -> Result<Value, Failure> {
                         reason = "a closed stderr leaves nowhere to report to"
                     )]
                     let _ = writeln!(std::io::stderr().lock(), "{line}");
+                    said.push(line);
                 }
             }
         }
-        error
+        (error, said)
     });
     let mut out = String::new();
     let read = child.stdout.take().expect("piped").read_to_string(&mut out);
     let status = child
         .wait()
         .map_err(|error| failed(format!("can't wait for cargo: {error}")))?;
-    let error = echo.join().ok().flatten();
+    let (error, said) = echo.join().unwrap_or_default();
     if !status.success() {
         return Err(match error {
             Some(error) => Failure::new(
                 error["code"].as_str().unwrap_or(codes::ART_COOK.as_str()),
                 error["message"].as_str().unwrap_or("the cooker failed"),
             ),
-            None => failed("the cooker failed, as cargo said above".to_owned()),
+            // Cargo's words too, because an MCP client never sees gg's stderr.
+            None => failed(format!("the cooker failed: {}", complaint(&said))),
         });
     }
     read.map_err(|error| failed(format!("can't read the cooker's output: {error}")))?;
@@ -1488,14 +1577,57 @@ fn cooked(command: &mut std::process::Command) -> Result<Value, Failure> {
         .ok_or_else(|| failed(format!("the cooker printed no line of JSON: {out:?}")))
 }
 
-/// Builds recipes `names` of `place`, or every one that isn't fresh, stopping at the first that
-/// fails. Returns what each did.
+/// What went wrong in the lines cargo and the cooker `said` on stderr: from the first error on, or the
+/// last of them.
+fn complaint(said: &[String]) -> String {
+    /// The most lines and bytes of it.
+    const LINES: usize = 40;
+    const BYTES: usize = 4000;
+    let from = (said.iter())
+        .position(|line| line.starts_with("error") || line.contains("panicked at"))
+        .unwrap_or(said.len().saturating_sub(LINES));
+    let mut told = said[from..(from + LINES).min(said.len())].join("\n");
+    told.truncate(told.floor_char_boundary(BYTES));
+    match told.is_empty() {
+        true => "it said nothing".to_owned(),
+        false => told,
+    }
+}
+
+/// Builds recipes `names` of `place`, or every one that isn't fresh. Returns what each did, among
+/// them why one failed, which stops none of the others unless the cooker itself doesn't run.
 ///
 /// # Errors
 ///
-/// - As [`build_one`] fails.
+/// - As [`build_one`] fails, for one recipe asked for by name.
 fn build_all(place: &Place, names: &[String], force: bool) -> Result<Value, Failure> {
-    build_all_until(place, names, force, None)
+    let mut cooker = None;
+    if let [name] = names {
+        let built = build_one(place, name, force, &mut cooker, None)?;
+        return Ok(Value::Array(vec![built]));
+    }
+    let (names, left) = match names.is_empty() {
+        true => (place.names()?, orphans(place)?),
+        false => (names.to_vec(), Vec::new()),
+    };
+    let mut broken = false;
+    let mut built = Vec::with_capacity(names.len());
+    for name in &names {
+        if broken {
+            built.push(json!({"recipe": name, "state": "skipped"}));
+            continue;
+        }
+        built.push(match build_one(place, name, force, &mut cooker, None) {
+            Ok(built) => built,
+            Err(failure) => {
+                let every = [codes::ART_COOK, codes::ART_NO_COOKER].map(|code| code.as_str());
+                broken = every.contains(&failure.code.as_str());
+                json!({"recipe": name, "state": "failed", "error": failure})
+            }
+        });
+    }
+    built.extend(left);
+    Ok(Value::Array(built))
 }
 
 /// A watcher can detach from a long bake. Hold its completion lock during publication so a
@@ -1519,34 +1651,9 @@ impl Shutdown<'_> {
     }
 }
 
-/// Like [`build_all`], stopping between recipes or before publishing on shutdown.
-fn build_all_until(
-    place: &Place,
-    names: &[String],
-    force: bool,
-    shutdown: Option<Shutdown<'_>>,
-) -> Result<Value, Failure> {
-    let names = if names.is_empty() {
-        place.names()?
-    } else {
-        for name in names {
-            recipe::check_name(name)?;
-        }
-        names.to_vec()
-    };
-    let mut cooker = None;
-    let mut built = Vec::new();
-    for name in &names {
-        if shutdown.is_some_and(Shutdown::requested) {
-            break;
-        }
-        built.push(build_one(place, name, force, &mut cooker, shutdown)?);
-    }
-    Ok(Value::Array(built))
-}
-
 /// Builds recipe `name` of `place`, unless it's fresh, or its outputs were edited, and not
-/// `force`d. Bakes with `cooker`, found as first needed.
+/// `force`d. One whose recipe is gone has what it left removed. Bakes with `cooker`, found as first
+/// needed.
 ///
 /// # Errors
 ///
@@ -1566,7 +1673,12 @@ fn build_one(
     let start = Instant::now();
     recipe::check_name(name)?;
     match recipe::status(place, name)? {
-        recipe::State::Fresh if !force => return Ok(json!({"recipe": name, "state": "fresh"})),
+        recipe::State::Fresh if !force => return Ok(state(place, name)),
+        recipe::State::Orphaned { .. } => {
+            let mut told = json!({"recipe": name, "state": "removed"});
+            tell_files(&mut told, &staging::clear(place, name)?);
+            return Ok(told);
+        }
         recipe::State::Edited { outputs } if !force => {
             if let Some(watch) = shutdown
                 && let Ok((_, inputs)) = place.build_inputs(name)
@@ -1591,6 +1703,7 @@ fn build_one(
         None => Vec::new(),
     };
     let mut findings: Vec<Value> = Vec::new();
+    let mut read = BTreeMap::new();
     if let Some(stage) = &recipe.bake {
         let baking = Baking {
             models: stage
@@ -1624,6 +1737,8 @@ fn build_one(
             None => cooker.insert(Cooker::of(Some(&place.project))?),
         };
         let line = bake(&baking, cooker, &place.assets)?;
+        let ran = line["read"].as_object().into_iter().flatten();
+        read.extend(ran.filter_map(|(file, hash)| Some((file.clone(), hash.as_str()?.to_owned()))));
         let sheets = line["sheets"]
             .as_array()
             .filter(|list| !list.is_empty())
@@ -1644,12 +1759,16 @@ fn build_one(
                 // A sheet costs the same however many triangles its bake drew.
                 told.filter(|told| told["code"] != "model.heavy")
                     .filter(|told| !(cut && told["code"] == "model.below"))
-                    .cloned(),
+                    .map(|told| {
+                        let mut told = told.clone();
+                        // The stamp holds it, which is committed.
+                        if let Some(file) = told["file"].as_str() {
+                            told["file"] = json!(place.shown(Path::new(file)));
+                        }
+                        told
+                    }),
             );
         }
-    }
-    if !recipe.draw.is_empty() {
-        draft.seed_ids()?;
     }
     for stage in &recipe.draw {
         let file = place.folder().join(&stage.file);
@@ -1687,7 +1806,7 @@ fn build_one(
         let steps = craft::steps(&text, &places).map_err(|failure| {
             Failure::new(failure.code, format!("{name}'s steps: {}", failure.message))
         })?;
-        let images = gg_art::state_dir()?.join("craft").join(name);
+        let images = previews("craft", Some(&place.recipe(name)?))?.join(name);
         let mut session =
             Session::start(app, &roots, &images, Duration::from_secs(CRAFT_TIMEOUT_S))?;
         // Craft refuses to replace a file. Only a previous stage's private copy can be here.
@@ -1719,9 +1838,6 @@ fn build_one(
             .iter()
             .map(|path| draft.assets.join(path))
             .collect();
-        if stage.exact && recipe.draw.is_empty() {
-            draft.seed_ids()?;
-        }
         let applied = pixel::apply(&stage.passes(), sheet.as_deref(), &pictures)?;
         for path in &applied.written {
             draft.record(path, "pixel passes")?;
@@ -1733,14 +1849,26 @@ fn build_one(
     if shutdown.is_some_and(Shutdown::requested) {
         return Ok(json!({"recipe": name, "state": "cancelled"}));
     }
-    let outputs = draft.publish(inputs, force)?;
+    let all: Vec<Value> = findings.iter().chain(&warnings).cloned().collect();
+    let found = Found::of(&all);
+    let stamp = Stamp {
+        inputs: place.stamped(name, &recipe, inputs, read),
+        outputs: BTreeMap::new(),
+        found: found.clone(),
+    };
+    let done = draft.publish(stamp, force)?;
+    if done.already {
+        return Ok(state(place, name));
+    }
     let mut built = json!({
         "recipe": name,
         "state": "built",
-        "outputs": outputs,
+        "outputs": done.outputs,
         "lint": warnings,
         "ms": crate::run::millis(start.elapsed()),
     });
+    tell_files(&mut built, &done);
+    tell(&mut built, &found);
     if !findings.is_empty() {
         built["findings"] = json!(findings);
     }
@@ -1748,6 +1876,20 @@ fn build_one(
         built["palette"] = json!(palette);
     }
     Ok(built)
+}
+
+/// Adds to what's `told` of a recipe the files of its last build that `done` removed, left as they were
+/// edited, or renamed.
+fn tell_files(told: &mut Value, done: &staging::Published) {
+    if !done.removed.is_empty() {
+        told["removed"] = json!(done.removed);
+    }
+    if !done.kept.is_empty() {
+        told["kept"] = json!(done.kept);
+    }
+    if !done.renamed.is_empty() {
+        told["renamed"] = json!(done.renamed);
+    }
 }
 
 /// What the lint warns of in the glTF models that `stage` bakes, made by someone else.
@@ -1829,15 +1971,36 @@ impl Drop for WatcherDone {
     }
 }
 
+/// How a watched recipe's build goes.
+#[derive(Clone, Copy, Debug)]
+pub enum Report<'a> {
+    Building,
+    /// What it did, in short, or its state if nothing was to do.
+    Built(&'a Value),
+    /// Why it failed, with the digest of the inputs it read, if it did.
+    Failed(Option<&'a str>, &'a Failure),
+}
+
+/// What recipe `name`'s build did, `built`, without its state's tag's repeats and with its findings as
+/// its stamp holds them.
+fn in_short(place: &Place, name: &str, mut built: Value) -> Value {
+    if built["state"] == "built" {
+        let stamp = Stamp::read(place, name).ok().flatten().unwrap_or_default();
+        if let Some(built) = built.as_object_mut() {
+            built.remove("lint");
+            built.remove("findings");
+        }
+        tell(&mut built, &stamp.found);
+    }
+    built
+}
+
 /// Watches the recipes of the project in `dir` on a thread of its own, for `gg run`: when a
 /// recipe or a file it reads changes and has been quiet for 300 ms, it builds that recipe,
-/// printing `art_built` or `art_failed`.
+/// printing `art_built`, with what's wrong in the art, or `art_failed`.
 ///
 /// Dropping the returned [`ArtWatch`] ends the watch.
-pub fn watch(
-    dir: PathBuf,
-    report: impl Fn(&str, Option<(&str, &Failure)>) + Send + 'static,
-) -> ArtWatch {
+pub fn watch(dir: PathBuf, report: impl Fn(&str, Report<'_>) + Send + 'static) -> ArtWatch {
     // Take the first scan before returning, so a save as the thread starts is seen.
     let recipes = placed(&dir).map(RecipeWatch::new);
     let stop = Arc::new(AtomicBool::new(false));
@@ -1861,30 +2024,25 @@ pub fn watch(
             while !stopping.load(Ordering::Acquire)
                 && let Some(name) = recipes.ready(Instant::now())
             {
-                report(&name, None);
+                report(&name, Report::Building);
                 let digest = Cell::new(None);
-                match build_all_until(
-                    &recipes.place,
-                    std::slice::from_ref(&name),
-                    false,
-                    Some(Shutdown {
-                        stop: &stopping,
-                        done: lock,
-                        digest: &digest,
-                    }),
-                ) {
+                let shutdown = Shutdown {
+                    stop: &stopping,
+                    done: lock,
+                    digest: &digest,
+                };
+                match build_one(&recipes.place, &name, false, &mut None, Some(shutdown)) {
                     Ok(built) => {
-                        if let Some(built) = built.as_array().and_then(|built| built.first())
-                            && built["state"] == "built"
-                        {
-                            crate::run::event(&json!({"event": "art_built", "recipe": name,
-                                "outputs": built["outputs"], "ms": built["ms"]}));
+                        let built = in_short(&recipes.place, &name, built);
+                        report(&name, Report::Built(&built));
+                        if built["state"] == "built" {
+                            let mut event = built;
+                            event["event"] = json!("art_built");
+                            crate::run::event(&event);
                         }
                     }
                     Err(failure) => {
-                        if let Some(digest) = digest.take() {
-                            report(&name, Some((&digest, &failure)));
-                        }
+                        report(&name, Report::Failed(digest.take().as_deref(), &failure));
                         let error = json!({"code": failure.code, "message": failure.message});
                         crate::run::event(
                             &json!({"event": "art_failed", "recipe": name, "error": error}),
@@ -1946,7 +2104,7 @@ fn watched(place: &Place) -> Option<Watched> {
         .into_iter()
         .map(|name| {
             let files = match place.recipe(&name).and_then(|path| Recipe::read(&path)) {
-                Ok(recipe) => place.inputs(&name, &recipe),
+                Ok(recipe) => place.known(&name, &recipe),
                 Err(_) => vec![format!("{}/{name}.{}", recipe::FOLDER, recipe::EXTENSION)],
             };
             let stamps = files.into_iter().map(|file| {
@@ -2401,7 +2559,7 @@ mod tests {
         let kept = contents();
         let broken = json!([steps[0], {"tool": "missing_tool", "args": {}}]);
         std::fs::write(dir.join("art/disc.json"), broken.to_string()).expect("break after startup");
-        let failure = build_all(&place, &[], false).expect_err("steps failed");
+        let failure = build_all(&place, &["disc".to_owned()], false).expect_err("steps failed");
         assert_eq!(failure.code, gg_art::codes::CRAFT_ERROR.as_str());
         assert_eq!(contents(), kept, "no earlier output or stamp was touched");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2446,7 +2604,8 @@ mod tests {
         )"#;
         std::fs::write(dir.join("art/disc.art"), recipe).expect("a recipe");
         let place = Place::of(&dir).expect("a place");
-        let failure = build_all(&place, &[], true).expect_err("the steps file is missing");
+        let failure = build_all(&place, &["disc".to_owned()], true);
+        let failure = failure.expect_err("the steps file is missing");
         assert_eq!(failure.code, gg_art::codes::RECIPE_MISSING.as_str());
         assert!(failure.message.contains("missing.json"), "{failure:?}");
         assert_eq!(std::fs::read(&out).ok().as_deref(), Some(&b"kept-art"[..]));
@@ -2457,14 +2616,13 @@ mod tests {
     #[test]
     fn a_change_to_the_engines_bodies_is_told() {
         let stale = |changed: &[&str]| {
-            engine_changed(&recipe::State::Stale {
-                changed: changed.iter().map(ToString::to_string).collect(),
-            })
+            let changed = changed.iter().map(ToString::to_string).collect();
+            why("hero", &recipe::State::Stale { changed })
         };
         assert_eq!(stale(&["art/hero.model"]), None);
         assert_eq!(
             stale(&["art/hero.model", "gg:biped", "gg:kit"]).as_deref(),
-            Some("the engine's biped and kit changed: build it for its new shapes and clips")
+            Some("the engine's biped and kit changed: build it for what they make now")
         );
     }
 
@@ -2586,6 +2744,7 @@ mod tests {
             inputs: Stamp::hashes(&place, &["art/model.art".into(), "art/rock.json".into()])
                 .expect("inputs"),
             outputs: Stamp::hashes(&place, &["assets/models/rock.glb".into()]).expect("output"),
+            found: Found::default(),
         };
         stamp.write(&place, "model").expect("stamp");
         assert_eq!(
@@ -2616,10 +2775,216 @@ mod tests {
         let failure = art(&tool).expect_err("edited output");
         assert_eq!(failure.code, codes::ART_STALE.as_str());
         assert!(failure.message.contains("model (edited)"));
-        let failure = build_all(&place, &[], false).expect_err("refused");
-        assert_eq!(failure.code, codes::ART_EDITED.as_str());
+        // No cooker runs, as neither builds: the model isn't glTF.
+        let built = build_all(&place, &[], false).expect("what each did");
+        assert!(!passed(&built));
+        assert_eq!(built[0]["error"]["code"], codes::ART_EDITED.as_str());
         assert_eq!(std::fs::read_to_string(&model).expect("kept"), "painted");
         let _ = std::fs::remove_dir_all(&place.project);
+    }
+
+    /// A drawing of a square of `rows`, a pixel in from each side of its frame.
+    fn drawn(place: &Place, file: &str, outline: &str, rows: &str) {
+        let tall = rows.split(' ').count();
+        let size = tall + 2;
+        let rows = rows.replace(' ', "\\n");
+        let text = format!(
+            r##"(look: "side", size: ({size}, {size}), {outline} palette: {{'l': "#4c9a6a", 'k': "#2a1636"}},
+                parts: {{"dot": "{rows}"}}, frames: {{"dot": [(part: "dot", at: (1, 1))]}})"##
+        );
+        std::fs::create_dir_all(place.folder()).unwrap();
+        std::fs::write(place.folder().join(file), text).unwrap();
+    }
+
+    const LINE: &str = "outline: (key: 'k'),";
+
+    /// What's wrong in a recipe's art stays told while it's fresh, and an outline that's cut off fails
+    /// the check.
+    #[test]
+    fn a_fresh_recipe_tells_its_standing_findings() {
+        let place = project("standing");
+        // Its shape reaches the frame's side, so the line is cut.
+        drawn(
+            &place,
+            "dot.px",
+            "outline: (key: 'k', wide: 2),",
+            "llll llll llll llll",
+        );
+        let recipe = r#"(draw: [(file: "dot.px", sheet: "dot")])"#;
+        std::fs::write(place.recipe("dot").unwrap(), recipe).unwrap();
+        let names = ["dot".to_owned()];
+        let build = || build_all(&place, &names, false).expect("built")[0].clone();
+        let built = build();
+        assert_eq!(built["state"], "built");
+        let count = built["found"]["px.unlined"].as_u64().expect("a cut line");
+        for told in [build(), state(&place, "dot")] {
+            assert_eq!(told["state"], "fresh");
+            assert_eq!(told["found"], built["found"]);
+            assert_eq!(told["findings"][0]["code"], "px.unlined", "{told}");
+        }
+        let short = in_short(&place, "dot", built.clone());
+        assert_eq!(
+            (&short["found"], &short["lint"]),
+            (&built["found"], &Value::Null)
+        );
+        let check = parsed(&[
+            "status",
+            "--check",
+            "--project",
+            place.project.to_str().unwrap(),
+        ]);
+        let check = check.expect("a check");
+        let failure = art(&check).expect_err("never left");
+        assert!(
+            failure
+                .message
+                .contains(&format!("dot ({count} px.unlined)")),
+            "{failure:?}"
+        );
+        drawn(
+            &place,
+            "dot.px",
+            "outline: (key: 'k', wide: 1),",
+            "llll llll llll llll",
+        );
+        assert_eq!(build().get("found"), None);
+        assert_eq!(
+            art(&check),
+            Ok(json!([{"recipe": "dot", "state": "fresh"}]))
+        );
+        std::fs::remove_dir_all(&place.project).unwrap();
+    }
+
+    /// A sheet renamed in its recipe takes its ID along and leaves nothing behind, except what was
+    /// edited. A deleted recipe's files are told, and removed when asked.
+    #[test]
+    fn what_a_recipe_no_longer_writes_goes() {
+        use std::fs;
+        let place = project("gone");
+        drawn(&place, "dot.px", LINE, "ll ll");
+        drawn(&place, "bar.px", LINE, "l l");
+        let recipe = |dot: &str, bar: &str| {
+            let text = format!(
+                r#"(draw: [(file: "dot.px", sheet: "{dot}"), (file: "bar.px", sheet: "{bar}")])"#
+            );
+            fs::write(place.recipe("two").unwrap(), text).unwrap();
+        };
+        let build = || build_one(&place, "two", false, &mut None, None).expect("built");
+        let id = |name: &str| {
+            Meta::read(&place.asset(&format!("{name}.png.meta")))
+                .unwrap()
+                .id
+        };
+        recipe("dot", "bar");
+        build();
+        let (dot, bar) = (id("dot"), id("bar"));
+        recipe("round", "long");
+        let built = build();
+        assert_eq!((id("round"), id("long")), (dot, bar));
+        let renamed =
+            json!({"assets/dot.png": "assets/round.png", "assets/bar.png": "assets/long.png"});
+        assert_eq!(built["renamed"], renamed);
+        assert_eq!(built["removed"].as_array().unwrap().len(), 6, "{built}");
+        assert!(!place.asset("dot.png").exists() && !place.asset("dot.png.meta").exists());
+
+        // Another drawing in the only new sheet is still that sheet. The edited one stays.
+        fs::write(place.asset("long.png"), "painted").unwrap();
+        drawn(&place, "dot.px", LINE, "lll lll lll");
+        recipe("ball", "long");
+        let failure = build_one(&place, "two", false, &mut None, None).unwrap_err();
+        assert_eq!(failure.code, codes::ART_EDITED.as_str());
+        fs::copy(place.asset("round.png"), place.asset("long.png")).unwrap();
+        let built = build_one(&place, "two", true, &mut None, None).expect("forced");
+        assert_eq!((id("ball"), id("long")), (dot, bar));
+        assert_eq!(
+            built["renamed"],
+            json!({"assets/round.png": "assets/ball.png"})
+        );
+        fs::write(place.asset("ball.sheet"), "painted").unwrap();
+        recipe("disc", "long");
+        let built = build_one(&place, "two", true, &mut None, None).expect("forced");
+        assert_eq!(built["kept"], json!(["assets/ball.sheet"]));
+
+        // A renamed recipe takes its files over.
+        fs::rename(place.recipe("two").unwrap(), place.recipe("pair").unwrap()).unwrap();
+        assert_eq!(
+            build_one(&place, "pair", false, &mut None, None).unwrap()["state"],
+            "built"
+        );
+        assert_eq!(id("disc"), dot);
+        assert_eq!(orphans(&place), Ok(Vec::new()));
+        fs::remove_file(place.recipe("pair").unwrap()).unwrap();
+        fs::remove_file(place.stamp("two").unwrap()).unwrap();
+        let left = orphans(&place).expect("states");
+        assert_eq!(
+            (&left[0]["recipe"], &left[0]["state"]),
+            (&json!("pair"), &json!("orphaned"))
+        );
+        assert_eq!(left[0]["outputs"].as_array().unwrap().len(), 6);
+        let cleared = build_one(&place, "pair", false, &mut None, None).unwrap();
+        assert_eq!(cleared["state"], "removed");
+        assert!(!place.asset("disc.png").exists() && !place.stamp("pair").unwrap().exists());
+        fs::remove_dir_all(&place.project).unwrap();
+    }
+
+    /// A recipe that doesn't read is told among the others, which are still built.
+    #[test]
+    fn a_broken_recipe_stops_no_other() {
+        let place = project("broken");
+        drawn(&place, "dot.px", LINE, "ll ll");
+        std::fs::write(place.recipe("a").unwrap(), "(draw: [").unwrap();
+        let recipe = r#"(draw: [(file: "dot.px", sheet: "dot")])"#;
+        std::fs::write(place.recipe("b").unwrap(), recipe).unwrap();
+        let built = build_all(&place, &[], false).expect("what each did");
+        assert_eq!(
+            (&built[0]["state"], &built[1]["state"]),
+            (&json!("failed"), &json!("built"))
+        );
+        assert_eq!(
+            built[0]["error"]["code"],
+            gg_art::codes::RECIPE_BAD.as_str()
+        );
+        assert!(!passed(&built));
+        let dir = place.project.to_str().unwrap();
+        let states = art(&parsed(&["status", "--project", dir]).unwrap()).expect("states");
+        assert_eq!(
+            (&states[0]["state"], &states[1]["state"]),
+            (&json!("failed"), &json!("fresh"))
+        );
+        assert!(!passed(&states));
+        std::fs::remove_dir_all(&place.project).unwrap();
+    }
+
+    /// What stops cargo is in the answer, where an MCP client reads it.
+    #[test]
+    fn a_cooker_that_fails_says_what_cargo_said() {
+        let mut cargo = build::cargo(None);
+        let failure = cooked(cargo.arg("--no-such-flag")).expect_err("cargo refuses");
+        assert_eq!(failure.code, codes::ART_COOK.as_str());
+        assert!(failure.message.contains("--no-such-flag"), "{failure:?}");
+    }
+
+    /// Two folders' files of one name have previews of their own.
+    #[test]
+    fn previews_are_kept_by_their_files_folder() {
+        let of = |path: &str| previews("drawn", Some(Path::new(path))).expect("a folder");
+        assert_ne!(of("one/hero.px"), of("two/hero.px"));
+        assert_eq!(of("one/hero.px"), of("one/./hero.px"));
+    }
+
+    /// A bake outside a recipe gives its pictures ID files, and keeps those there are.
+    #[test]
+    fn a_bakes_pictures_have_ids() {
+        let place = project("ids");
+        let line = json!({"sheets": [place.asset("rock.png"), place.asset("rock.sheet")]});
+        let id = place.asset("rock.png.meta");
+        assert_eq!(identified(&line, &place.assets), Ok(vec![id.clone()]));
+        assert!(Meta::read(&id).is_ok());
+        assert_eq!(identified(&line, &place.assets), Ok(Vec::new()));
+        // Not where no scan looks.
+        let hidden = json!({"sheets": [place.asset(".poses/rock.png")]});
+        assert_eq!(identified(&hidden, &place.assets), Ok(Vec::new()));
+        std::fs::remove_dir_all(&place.project).unwrap();
     }
 
     /// A watcher detached during a long build leaves the last one's outputs and stamp in place.
@@ -2691,17 +3056,27 @@ mod tests {
         );
         let first = make("first");
         let slower = make("second");
-        first.publish(inputs.clone(), false).unwrap();
-        let code = |result: Result<Vec<String>, Failure>| result.unwrap_err().code;
+        let stamped = |inputs: &BTreeMap<String, String>| Stamp {
+            inputs: inputs.clone(),
+            ..Stamp::default()
+        };
+        let published = first.publish(stamped(&inputs), false).unwrap();
+        // With an ID file, to commit beside it.
+        let outputs = ["assets/models/rock.glb", "assets/models/rock.glb.meta"];
+        assert_eq!(published.outputs, outputs);
+        assert!(Meta::read(&Meta::path(&model)).is_ok());
+        let code = |result: Result<staging::Published, Failure>| result.unwrap_err().code;
         let edited = codes::ART_EDITED.as_str();
-        assert_eq!(code(slower.publish(inputs.clone(), true)), edited);
+        // The slower of two builds of the same inputs has nothing left to do.
+        assert!(slower.publish(stamped(&inputs), false).unwrap().already);
+        assert_eq!(fs::read_to_string(&model).unwrap(), "first");
         let stamp = place.stamp("model").unwrap();
         let previous = fs::read(&stamp).unwrap();
 
         let obsolete = make("obsolete");
         fs::write(&script, "second").unwrap();
         assert_eq!(
-            code(obsolete.publish(inputs, false)),
+            code(obsolete.publish(stamped(&inputs), false)),
             codes::ART_STALE.as_str()
         );
         assert_eq!(fs::read_to_string(&model).unwrap(), "first");
@@ -2710,18 +3085,18 @@ mod tests {
             fs::write(&model, "first").unwrap();
             let pending = make("second");
             fs::write(&model, "painted").unwrap();
-            assert_eq!(code(pending.publish(inputs.clone(), force)), edited);
+            assert_eq!(code(pending.publish(stamped(&inputs), force)), edited);
             assert_eq!(fs::read_to_string(&model).unwrap(), "painted");
             assert_eq!(fs::read(&stamp).unwrap(), previous);
         }
         fs::write(&stamp, "{").unwrap();
         for force in [false, true] {
-            let err = build_all(&place, &[], force).unwrap_err();
+            let err = build_all(&place, &["model".to_owned()], force).unwrap_err();
             assert_eq!(err.code, gg_art::codes::RECIPE_READ.as_str());
         }
         fs::remove_file(&stamp).unwrap();
         assert_eq!(
-            code(make("new").publish(inputs, false)),
+            code(make("new").publish(stamped(&inputs), false)),
             edited,
             "unstamped art"
         );
@@ -2819,32 +3194,6 @@ mod tests {
         let (lock, cvar) = &*release;
         *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
         cvar.notify_all();
-    }
-
-    /// `build_all_until` stops before building recipes once `stop` is set.
-    #[test]
-    fn build_all_stops_when_flag_is_set() {
-        let dir = std::env::temp_dir().join(format!("gg-art-build-stop-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("art")).expect("a project");
-        let project = "(\n    game: \"fixture\",\n    assets: \".\",\n    scenes: [\n        \
-                       \"scenes\",\n    ],\n    start: \"scenes/main.ron\",\n)\n";
-        std::fs::write(dir.join("project.ron"), project).expect("a manifest");
-        let place = Place::of(&dir).expect("a place");
-        let stop = AtomicBool::new(true);
-        let built = build_all_until(
-            &place,
-            &["missing".to_owned()],
-            false,
-            Some(Shutdown {
-                stop: &stop,
-                done: &Mutex::new(false),
-                digest: &Cell::new(None),
-            }),
-        )
-        .expect("stopped before reading missing recipe");
-        assert_eq!(built, json!([]));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `from_arguments` rejects wrong-typed fields, unknown keys, and values outside the schema's

@@ -7,7 +7,10 @@
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -121,6 +124,20 @@ pub struct Sheet {
 impl Sheet {
     /// The extension of a sheet's description.
     pub const EXTENSION: &str = "sheet";
+
+    /// Every map a sheet can have, as [`maps`](Self::maps) names them.
+    pub const MAPS: [&str; 7] = [
+        "color", "normal", "surface", "shadow", "glow", "tint", "height",
+    ];
+
+    /// The picture of `map`, one of [`MAPS`](Self::MAPS), of the sheet at `base`, a path without an
+    /// extension.
+    pub fn picture(base: &Path, map: &str) -> PathBuf {
+        match map {
+            "color" => base.with_added_extension("png"),
+            map => base.with_added_extension(format!("{map}.png")),
+        }
+    }
 
     /// The [`front`](Self::front) of a model as made, which faces the ground's -Y.
     pub const AS_MADE: f32 = -90.0;

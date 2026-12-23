@@ -5,7 +5,8 @@
 //! any model. The engine's own read, gg-engine's `gltf` module, is the final word: the lint finds
 //! what that read accepts but draws otherwise than meant.
 
-use std::{fs, path::Path};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -72,6 +73,40 @@ pub fn lint(path: &Path) -> Result<Lint, Failure> {
     let gltf: Value =
         serde_json::from_slice(json).map_err(|error| unread(format!("isn't JSON: {error}")))?;
     Ok(Linter::new(&gltf, bin).lint())
+}
+
+/// The files that the glTF model at `path` names, its buffers and its images. None of one that
+/// doesn't read, whose bake says why.
+pub(crate) fn files(path: &Path) -> Vec<PathBuf> {
+    let bytes = fs::read(path).unwrap_or_default();
+    let json = split(&bytes).map(|(json, _)| json).unwrap_or_default();
+    let gltf: Value = serde_json::from_slice(json).unwrap_or_default();
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let named = Linter::new(&gltf, &[]).outside();
+    named.map(|uri| folder.join(unescaped(uri))).collect()
+}
+
+/// `uri` with its percent escapes read.
+fn unescaped(uri: &str) -> String {
+    let (mut bytes, mut rest) = (Vec::new(), uri.as_bytes());
+    while let Some((&first, after)) = rest.split_first() {
+        let digits = after
+            .get(..2)
+            .and_then(|digits| str::from_utf8(digits).ok());
+        let escaped = digits.and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        let byte = match escaped.filter(|_| first == b'%') {
+            Some(byte) => {
+                rest = &after[2..];
+                byte
+            }
+            None => {
+                rest = after;
+                first
+            }
+        };
+        bytes.push(byte);
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// A file's JSON, and a GLB's binary chunk.
@@ -182,19 +217,20 @@ impl<'a> Linter<'a> {
         }
     }
 
+    /// The buffers and images outside the file, as it names them.
+    fn outside(&self) -> impl Iterator<Item = &'a str> + use<'a> {
+        let data = |uri: &&str| {
+            uri.get(..5)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+        };
+        (self.list("buffers").iter().chain(self.list("images")))
+            .filter_map(|item| item["uri"].as_str())
+            .filter(move |uri| !data(uri))
+    }
+
     /// Buffers and images outside the file, and images' sizes.
     fn files(&mut self) {
-        fn outside(item: &Value) -> Option<&str> {
-            let data = |uri: &&str| {
-                uri.get(..5)
-                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
-            };
-            item["uri"].as_str().filter(|uri| !data(uri))
-        }
-        let external: Vec<String> = (self.list("buffers").iter().chain(self.list("images")))
-            .filter_map(outside)
-            .map(str::to_owned)
-            .collect();
+        let external: Vec<String> = self.outside().map(str::to_owned).collect();
         if !external.is_empty() {
             let message = format!(
                 "it names files beside it ({}): a GLB holds them, so none is left behind",

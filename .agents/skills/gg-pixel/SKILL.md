@@ -22,7 +22,7 @@ gg art build hero                             # once it's good: the recipe write
 3. Fix the silhouette first, then the shading, then the face. Then animate.
 4. Read the view after every change. Trust what you see over what you meant.
 5. Fix each finding, or know why it's right to leave it. `px.unlined`, an outline cut off at the
-   frame's edge, and `px.corners` are never right to leave: `gg art build` tells of them too.
+   frame's edge, and `px.corners` are never right to leave: `gg art status --check` fails for them.
 
 `art/hero.art` is `(draw: [(file: "hero.px", sheet: "textures/hero")])`. Under `gg run`, saving the
 `.px` redraws it in the running game. The game shows a clip or frame by name:
@@ -85,7 +85,7 @@ a second its feet go at, as `"walk": (rate: 10, speed: 1.5, frames: [...])`, or 
 - `(clear: "eyes", at: (5, 4))` cuts a part's shape out of what's below, so one body takes many faces.
 - `outline: (key: 'k', wide: 2, open: Down)` is 2 wide, with none under what stands on the frame's
   bottom. Leave the line's width clear at the other sides. `own: {"boulder": 's'}` in it gives a frame
-  a line of its own color.
+  a line of its own color, and `hangs: ["stairs"]` one with none above it, under a wall's foot.
 - `uses: ["kit.px"]` takes the palette, ramps, accents and parts of a file beside this one, under its
   own. Keep a game's few colors and shared ramps in one.
 - A frame that no clip plays is a still of the sheet, by its name. A sheet of items has a frame each and

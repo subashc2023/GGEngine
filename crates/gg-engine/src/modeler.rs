@@ -68,6 +68,9 @@ pub struct Modeled {
     pub set: Option<(&'static str, u32)>,
     /// What it printed, a line each.
     pub printed: Vec<String>,
+    /// The text of each file it ran, its own first, and of the engine's own Luau it used, by name,
+    /// as `gg:biped`.
+    pub read: Vec<(PathBuf, String)>,
     /// What to look at, as advice.
     pub findings: Vec<Noticed>,
 }
@@ -279,6 +282,7 @@ pub(crate) fn read_set(
         modeled.findings.extend(heavy(&modeled));
     }
     modeled.printed.clone_from(&ran.printed);
+    modeled.read = ran.read;
     modeled.ms = start.elapsed().as_secs_f32() * 1000.0;
     Ok(Read {
         pieces,
@@ -347,6 +351,7 @@ pub(crate) fn read_above(
         high: Vec3::new(0.5, 0.5, high),
         set: Some((called(set.joining), above.len() as u32)),
         printed: ran.printed.clone(),
+        read: ran.read.clone(),
         findings,
         ms: start.elapsed().as_secs_f32() * 1000.0,
         ..Modeled::default()

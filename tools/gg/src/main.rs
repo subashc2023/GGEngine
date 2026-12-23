@@ -107,7 +107,7 @@ fn main() -> ExitCode {
         Command::Gates(asked) => gates::gates(asked),
         Command::Art(asked) => art::art(&asked).map(|done| {
             print(&done.to_string());
-            true
+            art::passed(&done)
         }),
         Command::UiCheck(asked) => ui::check(&asked).map(|checked| {
             checked.lines().for_each(|line| print(&line));

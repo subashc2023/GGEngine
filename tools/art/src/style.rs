@@ -1,8 +1,8 @@
 //! `gg art style`: how a set of pieces looks, in numbers an artist can act on.
 //!
-//! Each measure tells good sets from weak ones, or one style from another. A set's range
-//! leaves out its odd tenth at either end. Held to another set, a measure is told only where ours is
-//! outside theirs' range, with what to do about it.
+//! Each measure tells good sets from weak ones, or one style from another. A set's range holds nine in
+//! ten of its pieces. Held to another set, a measure is told only where the two differ by more than
+//! random halves of one set do in 19 of 20 comparisons (`chance.rs`), with what to do about it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 
 use gg_api::Failure;
 
+use crate::chance::{Numbers, WRONG, odds};
 use crate::codes;
 use crate::compare::{bounds, covers, middle, texel};
 use crate::pieces::Piece;
@@ -292,7 +293,7 @@ struct Measure {
     whole: bool,
     /// Whether it depends on how many pixels a piece has, so that sets of unlike sizes don't compare.
     by_pixel: bool,
-    /// How far past the other set's range is worth telling.
+    /// The least two sets' middles are apart that's worth telling.
     slack: f32,
     more: [&'static str; 2],
     less: [&'static str; 2],
@@ -562,7 +563,7 @@ pub struct Looks {
     /// The colors of all its pieces together, and those used most with the share each covers.
     pub colors_in_all: usize,
     pub palette: Vec<(String, Value)>,
-    /// Each measure's middle and the range nine in ten of the pieces are in.
+    /// Each measure's middle, and the range that nine in ten of the pieces are in, or all of under 20.
     pub set: Map<String, Value>,
 }
 
@@ -577,16 +578,26 @@ pub struct Styled {
     /// The set ours is held to, if there's one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub like: Option<Looks>,
-    /// Where ours falls outside theirs, and what to do about it.
+    /// Each measure's middle in ours and in theirs. Those that go by the pixel are left out where the
+    /// cells' sizes differ.
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub against: Map<String, Value>,
+    /// Where ours differs from theirs by more than chance, and what to do about it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub apart: Option<Vec<Apart>>,
+    /// Why nothing is told apart, where the sets are too small to tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub too_few: Option<String>,
 }
 
 /// A measure ours has more or less of than theirs.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Apart {
     pub measure: &'static str,
+    /// Its middle in both sets, the range of theirs, and what to do.
     pub says: String,
+    /// How often two sets of these sizes, drawn from one, differ as much in any measure.
+    pub by_chance: f64,
     /// The pieces outside theirs' range, the farthest first, unless all are.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pieces: Vec<String>,
@@ -599,6 +610,8 @@ struct Set {
     /// Every color of the set, the most used first, with the share of the set it covers.
     palette: Vec<([u8; 3], f32)>,
     size: [u32; 2],
+    /// Each piece's side in pixels, were it square.
+    sides: Vec<f32>,
 }
 
 /// How many colors of a set, and of a piece, are listed.
@@ -617,6 +630,7 @@ impl Set {
             palettes: Vec::new(),
             palette: Vec::new(),
             size: [0, 0],
+            sides: Vec::new(),
         };
         let mut sizes: BTreeMap<[u32; 2], u32> = BTreeMap::new();
         // A color's share of the set, in millionths, each piece counted alike.
@@ -629,6 +643,8 @@ impl Set {
                 continue;
             };
             *sizes.entry(picture.size).or_insert(0) += 1;
+            let [wide, tall] = picture.size.map(|side| side as f32);
+            set.sides.push(libm::sqrtf(wide * tall));
             let palette = palette(picture);
             let total = palette.iter().map(|(_, count)| count).sum::<u32>().max(1) as f32;
             let shares = palette
@@ -658,8 +674,8 @@ impl Set {
         let mut values: Vec<f32> = self.pieces.iter().filter_map(|(_, all)| all[at]).collect();
         values.sort_by(f32::total_cmp);
         let last = values.len().checked_sub(1)?;
-        // The odd one at either end of ten or more is left out.
-        let odd = values.len().div_ceil(2) / 5;
+        // One in twenty is left out at either end.
+        let odd = values.len() / 20;
         let middle = middle(values.iter().copied());
         Some([middle, values[odd], values[last - odd]])
     }
@@ -695,44 +711,68 @@ impl Set {
         told.collect()
     }
 
-    /// Where this set falls outside `theirs`, the farthest first.
-    fn apart(&self, theirs: &Self) -> Vec<Apart> {
-        let larger = self.larger(theirs);
-        let mut found: Vec<(f32, Apart)> = (0..COUNT)
-            .filter(|&at| larger.is_none() || !MEASURES[at].by_pixel)
-            .filter_map(|at| self.past(at, theirs))
-            .collect();
-        found.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let measures = found.into_iter().map(|(_, apart)| apart);
-        (larger.into_iter())
-            .chain(self.strange(theirs))
-            .chain(measures)
-            .collect()
+    /// Every measure's middle in this set and in `theirs`, but those by the pixel if they don't compare.
+    fn against(&self, theirs: &Self) -> Map<String, Value> {
+        let alike = self.larger(theirs).is_none();
+        let told = MEASURES.iter().enumerate().filter_map(|(at, measure)| {
+            let ([ours, ..], [middle, ..]) = (self.range(at)?, theirs.range(at)?);
+            let middles = json!({"ours": measure.number(ours), "theirs": measure.number(middle)});
+            (alike || !measure.by_pixel).then(|| (measure.name.to_owned(), middles))
+        });
+        told.collect()
     }
 
-    /// How measure `at` falls outside `theirs`, and by how many of their ranges.
-    fn past(&self, at: usize, theirs: &Self) -> Option<(f32, Apart)> {
-        let measure = &MEASURES[at];
-        let ([ours, ..], [_, from, to]) = (self.range(at)?, theirs.range(at)?);
-        let past = |value: f32| match value {
-            value if value > to + measure.slack => value - to,
-            value if value < from - measure.slack => value - from,
-            _ => 0.0,
-        };
-        let mut outside: Vec<(f32, f32, &str)> = (self.pieces.iter())
-            .filter_map(|(name, values)| Some((past(values[at]?), values[at]?, name.as_str())))
-            .filter(|(far, ..)| *far != 0.0)
+    /// Where this set differs from `theirs` by more than chance, the least likely first, or `None` if
+    /// they're too few to tell.
+    fn apart(&self, theirs: &Self) -> Option<Vec<Apart>> {
+        let ours = self.pieces.len();
+        let both = || self.pieces.iter().chain(&theirs.pieces);
+        let numbers = MEASURES.iter().enumerate().map(|(at, measure)| {
+            Numbers::new(both().map(|(_, all)| all[at]).collect(), measure.slack)
+        });
+        let sides = self.sides.iter().chain(&theirs.sides);
+        let sides = sides.map(|side| Some(libm::log2f(*side))).collect();
+        // A quarter of a doubling is little, as `larger` has it.
+        let numbers: Vec<Numbers> = numbers.chain([Numbers::new(sides, 0.25)]).collect();
+        let palettes: Vec<_> = self.palettes.iter().chain(&theirs.palettes).collect();
+        let strange = Strange::of(&palettes);
+        let odds = odds(both().count(), ours, |ours| {
+            let mut far: Vec<f32> = numbers.iter().map(|its| its.apart(ours)).collect();
+            far.push(strange.apart(ours));
+            far
+        })?;
+        let (size, palette) = (odds[COUNT], odds[COUNT + 1]);
+        let mut found: Vec<Apart> = Vec::new();
+        found.extend(
+            self.larger(theirs)
+                .filter(|_| size <= WRONG)
+                .map(|says| Apart {
+                    measure: "size",
+                    says,
+                    by_chance: rounded(size),
+                    pieces: Vec::new(),
+                }),
+        );
+        let larger = !found.is_empty();
+        if palette <= WRONG {
+            found.extend(self.strange(theirs, palette));
+        }
+        let measures = (0..COUNT).filter(|&at| odds[at] <= WRONG);
+        let measures = measures.filter(|&at| !(larger && MEASURES[at].by_pixel));
+        let mut measures: Vec<Apart> = measures
+            .filter_map(|at| self.past(at, theirs, odds[at]))
             .collect();
-        outside.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
-        let middle = past(ours);
-        // The middle, or the farthest piece where the middle is within theirs.
-        let (far, shown) = match middle {
-            0.0 => outside.first().map(|&(far, shown, _)| (far, shown))?,
-            far => (far, ours),
-        };
-        outside.retain(|(its, ..)| its.signum() == far.signum());
-        // One piece in ten may be odd, as theirs may.
-        if middle == 0.0 && outside.len() * 10 <= self.pieces.len() {
+        measures.sort_by(|a, b| a.by_chance.total_cmp(&b.by_chance));
+        found.extend(measures);
+        Some(found)
+    }
+
+    /// How measure `at`'s middle is apart from that of `theirs`, which is so likely `by_chance`.
+    fn past(&self, at: usize, theirs: &Self, by_chance: f32) -> Option<Apart> {
+        let measure = &MEASURES[at];
+        let ([ours, ..], [middle, from, to]) = (self.range(at)?, theirs.range(at)?);
+        let far = ours - middle;
+        if far.abs() <= measure.slack {
             return None;
         }
         let [label, advice] = if far > 0.0 {
@@ -740,31 +780,32 @@ impl Set {
         } else {
             measure.less
         };
-        let label = match (middle, outside.len(), self.pieces.len()) {
-            (0.0, some, all) => format!("{label} in {some} of {all}, the farthest"),
-            _ => label.to_owned(),
-        };
-        let ranges = far.abs() / (to - from).max(2.0 * measure.slack);
-        let [shown, from, to] = [shown, from, to].map(|value| match measure.whole {
+        let past = |value: f32| if far > 0.0 { value - to } else { from - value };
+        let mut outside: Vec<(f32, &str)> = (self.pieces.iter())
+            .filter_map(|(name, values)| Some((past(values[at]?), name.as_str())))
+            .filter(|(past, _)| *past > 0.0)
+            .collect();
+        outside.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let [shown, middle, from, to] = [ours, middle, from, to].map(|value| match measure.whole {
             true => format!("{value:.0}"),
             false => format!("{value:.2}"),
         });
         let says = measure.counts.replace("{}", &shown);
-        let apart = Apart {
+        Some(Apart {
             measure: measure.name,
-            says: format!("{label}: {says}, theirs {from} to {to}; {advice}"),
+            says: format!("{label}: {says}, theirs {middle} ({from} to {to}); {advice}"),
+            by_chance: rounded(by_chance),
             pieces: match outside.len() == self.pieces.len() {
                 true => Vec::new(),
                 false => (outside.iter().take(NAMED))
-                    .map(|(.., name)| (*name).to_owned())
+                    .map(|(_, name)| (*name).to_owned())
                     .collect(),
             },
-        };
-        Some((ranges, apart))
+        })
     }
 
-    /// Cells of another size than `theirs`, at which some measures don't compare.
-    fn larger(&self, theirs: &Self) -> Option<Apart> {
+    /// Cells of another size than `theirs`, at which some measures don't compare, in words.
+    fn larger(&self, theirs: &Self) -> Option<String> {
         let side = |size: [u32; 2]| f64::from(size[0] * size[1]).sqrt();
         let times = side(self.size) / side(theirs.size);
         if (0.75..=1.34).contains(&times) {
@@ -772,22 +813,15 @@ impl Set {
         }
         let [[wide, tall], [across, down]] = [self.size, theirs.size];
         let label = if times > 1.0 { "larger" } else { "smaller" };
-        Some(Apart {
-            measure: "size",
-            says: format!(
-                "{label} cells: {wide}×{tall} pixels, theirs {across}×{down}; busy, specks and \
-                 fine go by the pixel, so they aren't held to theirs"
-            ),
-            pieces: Vec::new(),
-        })
+        Some(format!(
+            "{label} cells: {wide}×{tall} pixels, theirs {across}×{down}; busy, specks and fine go by \
+             the pixel, so they aren't held to theirs"
+        ))
     }
 
-    /// The colors of this set far from every one of `theirs`, if they cover much of it.
-    fn strange(&self, theirs: &Self) -> Option<Apart> {
-        /// How far a color is from theirs before it's one they lack, in OKLab.
-        const FAR: f32 = 0.06;
-        /// The share of a set in such colors worth telling.
-        const MUCH: f32 = 0.05;
+    /// The colors of this set far from every one of `theirs`, if they cover much of it, which is so
+    /// likely `by_chance`.
+    fn strange(&self, theirs: &Self, by_chance: f32) -> Option<Apart> {
         let nearest = |color: [u8; 3]| {
             let far = |other: &[u8; 3]| apart(*other, color);
             let others = theirs.palette.iter().map(|(other, _)| (far(other), *other));
@@ -819,11 +853,84 @@ impl Set {
                 "strange colors: {share:.2} of it is in colors theirs lack; the nearest theirs have: {}",
                 named.collect::<Vec<_>>().join(", ")
             ),
+            by_chance: rounded(by_chance),
             pieces: (pieces.take(NAMED))
                 .map(|((name, _), _)| name.clone())
                 .collect(),
         })
     }
+}
+
+/// How far a color is from another set's before it's one they lack, in OKLab.
+const FAR: f32 = 0.06;
+/// The share of a set in such colors worth telling.
+const MUCH: f32 = 0.05;
+
+/// Which pieces' palettes have a color near each color of each piece's.
+struct Strange {
+    /// By piece, each color's share of it and a bit for each piece that has it, its own left out.
+    colors: Vec<Vec<(f32, Vec<u64>)>>,
+}
+
+impl Strange {
+    fn of(palettes: &[&Vec<([u8; 3], f32)>]) -> Self {
+        let labs = palettes.iter().map(|palette| {
+            let labs = palette.iter().map(|&(color, share)| (oklab(color), share));
+            labs.collect::<Vec<_>>()
+        });
+        let labs: Vec<Vec<([f32; 3], f32)>> = labs.collect();
+        let known = |own: usize, lab: [f32; 3]| {
+            let mut bits = vec![0u64; labs.len().div_ceil(64)];
+            for (at, others) in labs.iter().enumerate().filter(|(at, _)| *at != own) {
+                if others.iter().any(|(other, _)| distance(*other, lab) <= FAR) {
+                    bits[at / 64] |= 1 << (at % 64);
+                }
+            }
+            bits
+        };
+        let colors = labs.iter().enumerate().map(|(own, palette)| {
+            let colors = palette.iter().map(|&(lab, share)| (share, known(own, lab)));
+            colors.collect()
+        });
+        Self {
+            colors: colors.collect(),
+        }
+    }
+
+    /// How much more of the pieces at `ours` is in colors that the others lack than of those others in
+    /// colors that the rest of them lack, over what the spread inside the two makes of it.
+    fn apart(&self, ours: &[usize]) -> f32 {
+        let mut theirs = vec![u64::MAX; self.colors.len().div_ceil(64)];
+        ours.iter()
+            .for_each(|at| theirs[at / 64] &= !(1 << (at % 64)));
+        let strange = |colors: &Vec<(f32, Vec<u64>)>| {
+            let lacks = |bits: &[u64]| {
+                bits.iter()
+                    .zip(&theirs)
+                    .all(|(has, theirs)| has & theirs == 0)
+            };
+            let lacking = colors.iter().filter(|(_, bits)| lacks(bits));
+            Some(lacking.map(|(share, _)| share).sum::<f32>())
+        };
+        let shares: Vec<Option<f32>> = self.colors.iter().map(strange).collect();
+        let is_ours = |at: usize| theirs[at / 64] >> (at % 64) & 1 == 0;
+        let mean = |ours: bool| {
+            let held = shares
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| is_ours(*at) == ours);
+            let held: Vec<f32> = held.filter_map(|(_, share)| *share).collect();
+            held.iter().sum::<f32>() / held.len().max(1) as f32
+        };
+        match mean(true) > mean(false) {
+            true => Numbers::new(shares, MUCH).apart(ours),
+            false => 0.0,
+        }
+    }
+}
+
+fn rounded(odds: f32) -> f64 {
+    (f64::from(odds) * 1000.0).round() / 1000.0
 }
 
 impl Measure {
@@ -847,8 +954,8 @@ fn listed(palette: &[([u8; 3], f32)], most: usize) -> Vec<(String, Value)> {
     shown.collect()
 }
 
-/// Measures how `ours` look, and where they fall outside `theirs`, if there are any. A model is
-/// measured from its front's right.
+/// Measures how `ours` look, and where they differ from `theirs`, if there are any. A model is measured
+/// from its front's right.
 ///
 /// # Errors
 ///
@@ -869,13 +976,20 @@ pub fn style(ours: &[Piece], theirs: &[Piece]) -> Result<Styled, Failure> {
         true => None,
         false => Some(measure(theirs)?),
     };
+    let apart = theirs.as_ref().map(|theirs| ours.apart(theirs));
+    let too_few = matches!(apart, Some(None)).then(|| {
+        "so few pieces differ as much by chance: hold 4 or more to 4 or more, or one to 19"
+            .to_owned()
+    });
     Ok(Styled {
+        against: (theirs.as_ref()).map_or_else(Map::new, |theirs| ours.against(theirs)),
+        too_few,
         looks: ours.looks(),
         each: match ours.pieces.len() <= EACH {
             true => ours.each(),
             false => Vec::new(),
         },
-        apart: theirs.as_ref().map(|theirs| ours.apart(theirs)),
+        apart: apart.map(Option::unwrap_or_default),
         like: theirs.map(|theirs| theirs.looks()),
     })
 }
@@ -921,24 +1035,67 @@ mod tests {
         assert_eq!((of("fine"), of("soft")), (1.0, 0.0));
     }
 
-    /// A set is held to its like: nothing is said of the same set, and noise is told to be merged.
+    /// A set is held to its like: nothing is told of the same set, noise is told to be merged with both
+    /// middles, and too few to tell say so.
     #[test]
     fn noise_is_told_apart_from_squares() {
-        let squares = [square("a"), square("b")];
+        let names = ["a", "b", "c", "d"];
+        let squares = names.map(square);
         let same = style(&squares, &squares).expect("a style");
-        assert_eq!(same.apart, Some(Vec::new()));
-        let noise = piece("noise", [8, 8], |x, y| match (x * 7 + y * 5) % 3 {
-            0 => [0, 0, 0, 255],
-            1 => [200, 40, 40, 255],
-            _ => [240, 120, 90, 255],
+        assert_eq!((same.apart, same.too_few), (Some(Vec::new()), None));
+        let noise = names.map(|name| {
+            piece(name, [8, 8], |x, y| match (x * 7 + y * 5) % 3 {
+                0 => [0, 0, 0, 255],
+                1 => [200, 40, 40, 255],
+                _ => [240, 120, 90, 255],
+            })
         });
-        let told = style(&[noise], &squares).expect("a style").apart;
-        let told = told.expect("held to squares");
-        let busy = told.iter().find(|apart| apart.measure == "busy");
-        let want = "busier: 1.00 of neighbors differ, theirs 0.33 to 0.33; merge small clusters into \
-                    larger areas";
-        assert_eq!(busy.expect("busier").says, want);
+        let styled = style(&noise, &squares).expect("a style");
+        assert_eq!(styled.against["busy"], json!({"ours": 1.0, "theirs": 0.33}));
+        let told = styled.apart.expect("held to squares");
+        let busy = told
+            .iter()
+            .find(|apart| apart.measure == "busy")
+            .expect("busier");
+        let want = "busier: 1.00 of neighbors differ, theirs 0.33 (0.33 to 0.33); merge small \
+                    clusters into larger areas";
+        assert_eq!(busy.says, want);
+        // 2 of the 70 ways to split 8 into halves are as far apart.
+        assert_eq!(busy.by_chance, 0.029);
         assert!(told.iter().all(|apart| apart.measure != "palette"));
+        let few = style(&noise[..1], &squares).expect("a style");
+        assert!(few.apart == Some(Vec::new()) && few.too_few.is_some());
+    }
+
+    /// Colors another set lacks are told, and those of its odd piece aren't.
+    #[test]
+    fn strange_colors_are_told() {
+        let blot = |name: usize, color: [u8; 3]| {
+            piece(&name.to_string(), [8, 8], move |x, _| match x {
+                0..4 => [30, 30, 30, 255],
+                _ => [color[0], color[1], color[2], 255],
+            })
+        };
+        let reds: Vec<Piece> = (0..12)
+            .map(|at| blot(at, [200, 40, 40 + at as u8]))
+            .collect();
+        let mut greens: Vec<Piece> = (0..12).map(|at| blot(at, [40, 200, 60])).collect();
+        let told = |ours: &[Piece]| {
+            let told = style(ours, &reds)
+                .expect("a style")
+                .apart
+                .expect("held to reds");
+            told.into_iter().find(|apart| apart.measure == "palette")
+        };
+        let strange = told(&greens).expect("no green in them");
+        assert!(
+            strange.says.starts_with("strange colors: 0.50"),
+            "{}",
+            strange.says
+        );
+        greens.truncate(1);
+        greens.extend((1..12).map(|at| blot(at, [200, 40, 50])));
+        assert_eq!(told(&greens), None);
     }
 
     /// Edges' in-between colors aren't counted, and a smooth ramp's count as few.

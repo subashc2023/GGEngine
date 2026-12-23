@@ -5,10 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gg_art::draw::Drawing;
-use gg_art::recipe::{Place, Recipe};
-
-/// Frames whose top is a wall's foot, so no line goes there.
-const HANGING: [&str; 3] = ["big: stairs", "big: rubble", "big: roots"];
+use gg_art::recipe::{FAULTS, Place, Recipe};
 
 /// Every outlined drawing a recipe makes has room for its line, and lines inside it cut their
 /// corners alike.
@@ -38,8 +35,7 @@ fn outlines_are_whole() {
         });
         let findings = drawn.unwrap_or_else(|failure| panic!("{}", failure.message));
         (findings.findings.into_iter())
-            .filter(|it| ["px.unlined", "px.corners"].contains(&it.code))
-            .filter(|it| !HANGING.contains(&it.about.as_str()))
+            .filter(|it| FAULTS.contains(&it.code))
             .map(|it| format!("{file}, {}: {}", it.about, it.message))
             .collect()
     };

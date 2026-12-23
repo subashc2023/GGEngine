@@ -43,6 +43,8 @@ pub(crate) struct Ran {
     pub(crate) made: Made,
     /// The files it took, its own first.
     pub(crate) files: Vec<PathBuf>,
+    /// The text of each of those as it ran, and of the engine's own Luau it used, as `gg:biped`.
+    pub(crate) read: Vec<(PathBuf, String)>,
     /// What each shape's line stands for.
     places: Vec<Place>,
     /// What it printed, a line each.
@@ -100,6 +102,8 @@ struct Room {
     palette: BTreeMap<String, Vec3>,
     /// The files run, by the number a line carries, and those running, innermost last.
     files: Vec<PathBuf>,
+    /// As [`Ran::read`].
+    read: Vec<(PathBuf, String)>,
     running: Vec<usize>,
     /// What each module gave.
     modules: BTreeMap<PathBuf, Lua_>,
@@ -137,6 +141,7 @@ pub(crate) fn run(
     lua.set_app_data(Room {
         palette: given.palette,
         files: Vec::new(),
+        read: Vec::new(),
         running: Vec::new(),
         modules: BTreeMap::new(),
         lot: None,
@@ -164,6 +169,7 @@ pub(crate) fn run(
     Ok(Ran {
         made,
         files: room.files,
+        read: room.read,
         places: room.places,
         printed: room.printed,
     })
@@ -221,15 +227,12 @@ fn machine(read_file: impl Fn(&Path) -> io::Result<String> + Send + 'static) -> 
             lua.create_function(move |lua, given: Lua_| body(lua, name, given))?,
         )?;
     }
-    let known = lua.create_function(|lua, name: String| {
-        let room = lua.app_data_ref::<Room>().expect("set by `run`");
-        Ok(room.palette.contains_key(&name))
-    })?;
-    let art: Lua_ = own(&lua, FLAT, include_str!("flat.luau"))?.call((failing(&lua)?, known))?;
-    gg.raw_set(FLAT, art)?;
     let names = lua.create_table()?;
     let missing = |lua: &Lua, (_, name): (Table, Lua_)| {
         let asked = name.to_string()?;
+        if asked == FLAT {
+            return flat_art(lua);
+        }
         if let Some(&(name, text)) = STYLES.iter().find(|(name, _)| *name == asked) {
             return style(lua, name, text);
         }
@@ -323,8 +326,11 @@ const TOYS: &str = "toys";
 /// What the sources of the engine's own Luau are called, before their names.
 const OWN: &str = "gg:";
 
-/// The engine's own Luau `text`, called `name`, as a function that runs it.
+/// The engine's own Luau `text`, called `name`, as a function that runs it. Its file reads it.
 fn own(lua: &Lua, name: &str, text: &'static str) -> mlua::Result<mlua::Function> {
+    if let Some(mut room) = lua.app_data_mut::<Room>() {
+        (room.read).push((format!("{OWN}{name}").into(), text.to_owned()));
+    }
     lua.load(text)
         .set_name(format!("={OWN}{name}"))
         .into_function()
@@ -338,6 +344,21 @@ fn style(lua: &Lua, name: &str, text: &'static str) -> mlua::Result<Lua_> {
     }
     let made: Lua_ = own(lua, name, text)?.call(())?;
     lua.set_named_registry_value(name, &made)?;
+    Ok(made)
+}
+
+/// The module [`FLAT`], run when a file first names it, as [`STYLES`] are.
+fn flat_art(lua: &Lua) -> mlua::Result<Lua_> {
+    let held = lua.named_registry_value::<Lua_>(FLAT)?;
+    if !held.is_nil() {
+        return Ok(held);
+    }
+    let known = lua.create_function(|lua, name: String| {
+        let room = lua.app_data_ref::<Room>().expect("set by `run`");
+        Ok(room.palette.contains_key(&name))
+    })?;
+    let made: Lua_ = own(lua, FLAT, include_str!("flat.luau"))?.call((failing(lua)?, known))?;
+    lua.set_named_registry_value(FLAT, &made)?;
     Ok(made)
 }
 
@@ -377,6 +398,7 @@ fn chunk(lua: &Lua, path: &Path, text: &str) -> mlua::Result<Lua_> {
         let known = room.files.iter().position(|file| file == path);
         let index = known.unwrap_or_else(|| {
             room.files.push(path.to_path_buf());
+            room.read.push((path.to_path_buf(), text.to_owned()));
             room.files.len() - 1
         });
         room.running.push(index);
@@ -2967,6 +2989,30 @@ mod tests {
         let model = model_of(ran(text));
         let built = model.build(Fineness::Across(40.0)).expect("a model");
         assert_eq!(built.findings, []);
+    }
+
+    /// A file says what it ran of the engine's own Luau, however it names it, and nothing else.
+    #[test]
+    fn a_file_says_what_it_ran() {
+        let read = |text: &str| -> Vec<String> {
+            let ran = ran(text).unwrap_or_else(|why| panic!("{why}"));
+            let names = ran.read.into_iter();
+            names
+                .map(|(path, _)| path.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(
+            read("return gg.toys.flat(gg.box({0, 0, 0}, {1, 1, 1}), 'green')")[1..],
+            ["gg:toys"]
+        );
+        assert_eq!(
+            read("local kit = require('./kit')\nreturn gg['bi' .. 'ped']{ height = 1 }.skin")[1..],
+            ["art/kit.luau", "gg:kit", "gg:biped"]
+        );
+        assert_eq!(
+            read("local F = gg.flat\nreturn gg.box({0, 0, 0}, {1, 1, 1})")[1..],
+            ["gg:flat"]
+        );
     }
 
     /// The styles' modules dress a person and build a beast and a prop, whose colors have names, and

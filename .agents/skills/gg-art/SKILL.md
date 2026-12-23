@@ -28,7 +28,7 @@ Choose one before drawing anything, and keep to it. Each has a look, a kit in th
 Hold each new piece to the style, by measure and beside pieces that are right:
 
 ```sh
-gg art style NEW.png --like DIR            # its size, line, colors and contrast against theirs
+gg art style NEW... --like DIR             # 4 or more: where they differ from theirs by more than chance
 gg art compare NEW.png --to DIR            # beside the piece of its name: outline, color, what differs
 gg art lineup NEW... --among DIR --out L.png   # unnamed pairs: ask a fresh agent which are new
 ```
@@ -63,11 +63,13 @@ every fix the modeler and the baker already have must be found again.
 gg art model art/hero.model --look dusk             # the model from all round, its clips, its faults
 gg art build hero                                  # the recipe: bake it into the game's sheet, stamp
 gg art view textures/hero --over capture.png --scale 0.5   # as a player sees it, and what's wrong
-gg art status --check                              # fails if any recipe isn't fresh
+gg art status --check                              # fails if a recipe isn't fresh, or has a broken outline
 ```
 
-Read the PNG `view` names, every time. Its findings catch what's cut off, flat, faint, jumpy or
-seamed. Ground baked straight down, or a PNG with `--repeats`, shows 3×3 and under a low sun, and its
+Read the PNG `view` names, every time. `bands` says what each part of it shows, and which way a clip
+faces there. Its findings catch what's cut off, flat, jumpy, seamed, or lost against the capture.
+`gg art status` tells a recipe's standing findings again, in `found`. Renaming a recipe's sheet keeps its
+asset IDs and removes the old files. Ground baked straight down, or a PNG with `--repeats`, shows 3×3 and under a low sun, and its
 findings say if it lacks fine contrast or relief, or if its repeat shows. These are yours to judge:
 
 - Is the silhouette clear at the game's size, filled in black?

@@ -43,9 +43,10 @@ fn wait(
     loop {
         let stamp = Stamp::read(place, name)?;
         let result = if let Some(stamp) = &stamp
-            && stamp.inputs == inputs
+            && stamp.is_of(&inputs)
+            && stamp.changed(place, name, &recipe).is_empty()
         {
-            Some(outputs(place, name, &recipe, stamp, &key)?)
+            Some(outputs(place, name, &recipe, stamp)?)
         } else {
             failed(&key).map(|error| {
                 Verdict::Failed(json!({"stage":"build","recipe":name,
@@ -54,7 +55,10 @@ fn wait(
         };
         // Rehash large inputs only occasionally while waiting, and before accepting an outcome.
         if result.is_some() || Instant::now() >= recheck.min(deadline) {
-            let (_, current) = place.build_inputs(name)?;
+            let mut current = Files::new();
+            for input in inputs.keys() {
+                current.extend(place.now(input)?.map(|hash| (input.clone(), hash)));
+            }
             if current != inputs {
                 return Ok(Verdict::Superseded(
                     json!({"stage":"published","recipe":name,
@@ -87,14 +91,12 @@ fn difference<'a>(a: &'a Files, b: &'a Files) -> Option<&'a String> {
         .min()
 }
 
-fn outputs(
-    place: &Place,
-    name: &str,
-    recipe: &Recipe,
-    stamp: &Stamp,
-    key: &str,
-) -> Result<Verdict, Failure> {
-    let mut result = json!({"recipe":name, "stage":"published","digest":key});
+fn outputs(place: &Place, name: &str, recipe: &Recipe, stamp: &Stamp) -> Result<Verdict, Failure> {
+    let mut result = json!({"recipe":name, "stage":"published","digest":digest(&stamp.inputs)});
+    if !stamp.found.is_empty() {
+        result["found"] = json!(stamp.found.counts);
+        result["findings"] = json!(stamp.found.findings);
+    }
     let sheet = recipe.bake.iter().flat_map(|bake| {
         let base = place.asset(&bake.sheet);
         [gg_api::Sheet::EXTENSION, "png", "normal.png", "surface.png"]
@@ -178,6 +180,7 @@ mod tests {
         let stamp = Stamp {
             inputs: place.build_inputs("disc").unwrap().1,
             outputs: Stamp::hashes(&place, &["icons/a.png".into(), "icons/b.png".into()]).unwrap(),
+            found: recipe::Found::of(&[json!({"code":"px.unlined"})]),
         };
         let later = Instant::now() + Duration::from_secs(30);
         assert!(matches!(
@@ -192,7 +195,7 @@ mod tests {
         })
         .unwrap();
         assert!(matches!(result, Verdict::Ready(value)
-            if value["outputs_digest"] == digest(&stamp.outputs)));
+            if value["outputs_digest"] == digest(&stamp.outputs) && value["found"]["px.unlined"] == 1));
         fs::write(&b, "repainted").unwrap();
         let result = wait(&place, "disc", later, |_| None).unwrap();
         assert!(matches!(result, Verdict::Failed(value)
