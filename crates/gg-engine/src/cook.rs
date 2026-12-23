@@ -198,11 +198,19 @@ pub fn read_model(name: &str, path: &Path) -> Result<Imported> {
 /// its images.
 ///
 /// The files are `path` first, then each buffer and image file once, as `path`'s folder joined to
-/// its URI. A path may hold `..`. A data URI or a GLB's own chunk names no file.
+/// its URI. A path may hold `..`. A data URI or a GLB's own chunk names no file. A `.model` file's
+/// are the modules it requires, directly or not.
 ///
 /// Fails as `read_model` does for an unreadable model.
 pub fn model_files(name: &str, path: &Path) -> Result<Vec<PathBuf>> {
     Ok(crate::gltf::read_listing(name, path, &Files::default())?.1)
+}
+
+/// The modules that the script or module `text`, at `path` from the asset root, requires by a
+/// string literal, by their paths from the root.
+pub fn required_modules(path: &str, text: &str) -> Vec<String> {
+    let required = crate::luau::required(path, text).into_iter();
+    required.map(|(_, module)| module).collect()
 }
 
 /// What image `image` of `model` holds. That decides its mips and compression, as in a run.

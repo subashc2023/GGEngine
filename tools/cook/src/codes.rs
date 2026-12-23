@@ -19,6 +19,8 @@ gg_diag::codes! {
     COOK_UNSURE = "cook.unsure";
     /// The package left out images that only models name.
     COOK_MODEL_IMAGES = "cook.model_images";
+    /// The package left out Luau modules that only `.model` files require.
+    COOK_MODEL_MODULES = "cook.model_modules";
     /// A bake's sheets or their description can't be written.
     COOK_WRITE = "cook.write";
 }

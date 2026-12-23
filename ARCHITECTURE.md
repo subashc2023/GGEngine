@@ -1037,6 +1037,9 @@ lines.
       Mods are the player's, so the package holds none of their text.
     - A shipped run that loads a left-out image fails as for any missing file. The cooker lists
       what it left out (`cook.model_images`).
+  - It leaves out a Luau module that only `.model` files require too (`cook.model_modules`). The
+    player runs every `.luau` file its package holds, and such a module may use what only a model's
+    Luau has. A script that requires the module keeps it.
   - The cooker reads each scene, cell and prefab as a run does, and refuses a package that lacks an
     asset they name, listing every one.
     - The cooker has none of a game's own types. So in their components, any string with an asset's

@@ -94,7 +94,7 @@ pub(super) fn resolve(from: &str, spec: &str) -> Result<String, String> {
 /// The modules the text `text`, of the file at `from`, requires by a string literal: each one's
 /// path as `require` takes it and as it [`resolve`]s. A path that doesn't resolve is left out, for
 /// `require` to refuse.
-pub(super) fn required(from: &str, text: &str) -> Vec<(String, String)> {
+pub(crate) fn required(from: &str, text: &str) -> Vec<(String, String)> {
     let specs = super::compile::check(text).unwrap_or_default().into_iter();
     let resolved = specs.map(|spec| resolve(from, &spec).map(|module| (spec, module)));
     resolved.filter_map(Result::ok).collect()

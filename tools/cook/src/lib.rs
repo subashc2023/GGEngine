@@ -41,6 +41,9 @@ pub struct Cook {
     /// cook can't tell: a path that a script may build from more, or an ID in a component of the
     /// game's own that may be an entity's in a prefab's instance.
     pub unsure: Vec<(String, String)>,
+    /// The Luau modules it left out because only `.model` files require them, by their paths from
+    /// the asset root, in path order. Each model holds the meshes they helped make.
+    pub left_out_modules: Vec<String>,
 }
 
 /// A file a package holds, as [`cook()`] cooked it.
@@ -123,7 +126,10 @@ impl Take {
 /// - an image that only models name, because each model holds its images cooked. A scene, prefab,
 ///   UI, script or other `.ron` file that names the image keeps it, by its ID or its path from the
 ///   asset root. So does the manifest's `textures`, for code or mods that load the image. No
-///   mod's text keeps it, because mods aren't the package's.
+///   mod's text keeps it, because mods aren't the package's;
+/// - a Luau module that only `.model` files require, because each model holds its meshes cooked,
+///   and a run would take the module for a script. It may use what only a model's Luau has, such
+///   as `gg.toys`.
 ///
 /// Textures go to one level of BC7, or of BC6H for a Radiance HDR, like a layer's texture. Models
 /// are optimized and their images compressed, as `model` says. Fonts go as their files, checked as
@@ -205,16 +211,16 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
     // An image only models name is left out before anything is made, so it's never compressed.
     let code: Vec<&Found> = (found.iter().filter(|found| found.path.ends_with(".rs"))).collect();
     let named = Named::new(&root, &ids, &taken, &code);
+    let (left_out, taken): (Vec<_>, Vec<_>) = (taken.into_iter()).partition(|(found, take)| {
+        let path = &found.path;
+        let leaves = is_luau(path) || (*take == Take::Texture && !project.loads_texture(path));
+        leaves && named.model_only(path)
+    });
+    let left_out = (left_out.into_iter()).map(|(found, _)| found.path.clone());
+    let (left_out_modules, left_out) = left_out.partition(|path| is_luau(path));
     let checked: Vec<(&Found, Take)> = (taken.iter().copied())
         .filter(|(found, _)| names_assets(&found.path))
         .collect();
-    let (left_out, taken): (Vec<_>, Vec<_>) = (taken.into_iter()).partition(|(found, take)| {
-        *take == Take::Texture
-            && named.model_only(&found.path)
-            && !project.loads_texture(&found.path)
-    });
-    let left_out = (left_out.into_iter()).map(|(found, _)| found.path.clone());
-    let left_out = left_out.collect();
     // Files are made on the job system's threads, then added as a cook of one file at a time would
     // add them. Shaders go last, and each kind goes in the scan's order, so the cook fails where
     // that cook would fail first.
@@ -351,14 +357,16 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
         unfetched,
         unnamed,
         unsure,
+        left_out_modules,
     })
 }
 
-/// What models and text name, which tells the images only models name.
+/// What models and text name, which tells the images and Luau modules only models name.
 struct Named {
-    /// The image files that models read, by their paths from the asset root.
+    /// The files that models read besides their own, by their paths from the asset root.
     modeled: BTreeSet<String>,
-    /// The assets that text names, by their paths from the asset root.
+    /// The assets that text names and the modules that scripts require, directly or not, by their
+    /// paths from the asset root.
     named: BTreeSet<String>,
 }
 
@@ -366,12 +374,15 @@ impl Named {
     /// What `taken`'s models and text name, under asset root `root`, where `ids` holds the assets'
     /// IDs by their paths.
     ///
-    /// - A model names the image files it reads. Its images aren't decoded here.
+    /// - A model names the image files it reads. Its images aren't decoded here. A `.model` file
+    ///   names the modules it requires.
     /// - Text is a scene, prefab, UI, script or other `.ron` file, or `code`. It names an asset by
     ///   a word that is the asset's ID or its path from the root, as scenes, prefabs and UIs name
     ///   textures. A word lies between quotes, whitespace and RON's or Luau's punctuation.
     /// - A model's image named by the model and its index, `<model>#<index>`, names the model,
     ///   which holds the image.
+    /// - A script names the modules it requires, and those they require. A `.luau` file is a script
+    ///   here unless a model requires it.
     ///
     /// A model or text that can't be read names nothing here. Making it fails later, in the
     /// scan's order.
@@ -387,20 +398,24 @@ impl Named {
             .collect();
         let read = cook::in_order(read, &|(Found { path, file }, take)| match take {
             Take::Model => cook::model_files(path, file).ok().map(Read::Model),
-            _ => fs::read(file).ok().map(Read::Text),
+            _ => fs::read(file).ok().map(|text| Read::Text(path, text)),
         });
         let paths: HashMap<u64, &str> = ids.iter().map(|(path, &id)| (id, &**path)).collect();
         let mut named = BTreeSet::new();
         let mut modeled = BTreeSet::new();
+        let mut requires = BTreeMap::new();
         for read in read.into_iter().flatten() {
             match read {
                 // The model's own file comes first.
                 Read::Model(files) => {
-                    let images = (files.iter().skip(1)).filter_map(|file| from_root(root, file));
-                    modeled.extend(images);
+                    let others = (files.iter().skip(1)).filter_map(|file| from_root(root, file));
+                    modeled.extend(others);
                 }
-                Read::Text(text) => {
+                Read::Text(path, text) => {
                     let text = String::from_utf8_lossy(&text);
+                    if is_luau(path) {
+                        requires.insert(path, cook::required_modules(path, &text));
+                    }
                     scan_words(&text, |word| {
                         let path = if cook::is_id(word) {
                             let id = u64::from_str_radix(word, 16).ok();
@@ -416,10 +431,20 @@ impl Named {
                 }
             }
         }
+        let mut reached: Vec<&str> = (requires.keys().copied())
+            .filter(|&path| !modeled.contains(path))
+            .collect();
+        while let Some(path) = reached.pop() {
+            for module in requires.get(path).into_iter().flatten() {
+                if named.insert(module.clone()) {
+                    reached.push(module);
+                }
+            }
+        }
         Self { modeled, named }
     }
 
-    /// Whether models name the image at `path` from the asset root, and no text does.
+    /// Whether models name the image or module at `path` from the asset root, and no text does.
     fn model_only(&self, path: &str) -> bool {
         self.modeled.contains(path) && !self.named.contains(path)
     }
@@ -503,6 +528,11 @@ fn names_assets(path: &str) -> bool {
     )
 }
 
+/// Whether the file at `path` is Luau: a script, or a module that scripts or models require.
+fn is_luau(path: &str) -> bool {
+    has_extension(Path::new(path), &["luau"])
+}
+
 /// `file`'s path from `root`, with `/` between its parts, and `.` and `..` resolved as written.
 /// `None` outside the root.
 fn from_root(root: &Path, file: &Path) -> Option<String> {
@@ -512,10 +542,11 @@ fn from_root(root: &Path, file: &Path) -> Option<String> {
 }
 
 /// What [`Named::new`] reads of a model or text.
-enum Read {
+enum Read<'a> {
     /// The files the model reads, its own first.
     Model(Vec<PathBuf>),
-    Text(Vec<u8>),
+    /// The text's path from the asset root, and what it holds.
+    Text(&'a str, Vec<u8>),
 }
 
 /// What [`cook()`] makes of a file, or why it can't, to add to the package.
@@ -1607,6 +1638,53 @@ Targets fragment_main(Varyings input) {
             let left_out: &[&str] = if kept { &[] } else { &[image] };
             assert_eq!(cook.left_out, left_out, "{name}");
         }
+    }
+
+    /// A Luau module that only `.model` files require is left out, directly required or not. One a
+    /// script requires is kept, with what it requires.
+    ///
+    /// The player runs each `.luau` file its package holds, and `gg.toys` is nil outside a model.
+    #[test]
+    fn a_module_only_models_require_is_left_out() {
+        let model = "local land = require(\"./land\")\n\
+                     local sizes = require(\"../scripts/sizes\")\n\
+                     return land.ball(sizes.radius)\n";
+        let land = "local color = require(\"./colors\").grass\n\
+                    local ramp = gg.toys.ramp\n\
+                    return { ball = function(r) return gg.sphere({ 0, 0, r }, r):paint(color) end }\n";
+        let fixture = Fixture::new(
+            "model_modules",
+            &[
+                ("project.ron", PROJECT),
+                ("scenes/main.ron", SCENE),
+                ("models/ball.model", model),
+                ("models/land.luau", land),
+                ("models/colors.luau", "return { grass = \"#7dbb58\" }\n"),
+                (
+                    "scripts/spin.luau",
+                    "local sizes = require(\"./sizes\")\nreturn sizes\n",
+                ),
+                (
+                    "scripts/sizes.luau",
+                    "return { radius = require(\"./units\").metre }\n",
+                ),
+                ("scripts/units.luau", "return { metre = 1 }\n"),
+            ],
+        );
+        let out = fixture.0.join("target/game.ggpk");
+        let cook = cook(&fixture.0, &out).unwrap_or_else(|error| panic!("{error:#}"));
+        let held: Vec<&str> = cook.cooked.iter().map(|cooked| &*cooked.path).collect();
+        let kept = [
+            "models/ball.model",
+            "scenes/main.ron",
+            "scripts/sizes.luau",
+            "scripts/spin.luau",
+            "scripts/units.luau",
+        ];
+        assert_eq!(held, kept);
+        let left_out = ["models/colors.luau", "models/land.luau"];
+        assert_eq!(cook.left_out_modules, left_out);
+        assert!(cook.left_out.is_empty());
     }
 
     /// A model cooks to what a run reads.

@@ -74,6 +74,7 @@ pub(crate) use compile::compiles;
 pub(crate) use debugger::Debugger;
 pub(crate) use mods::{Deadlines, ModText, RunMods};
 pub use mods::{GameMod, Mods};
+pub(crate) use modules::required;
 pub(crate) use random::Random;
 pub(crate) use room::beside;
 

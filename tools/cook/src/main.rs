@@ -22,8 +22,9 @@ executable, or as `--package <PATH>` names it: the files under its asset root th
 textures compressed to BC7, models' meshes optimized with levels of detail and their images
 compressed, fonts checked, shaders compiled to SPIR-V, the rest as they are, and
 each asset's ID. It leaves out an image that only models name, unless the manifest's `textures`
-names it for code or mods that load it. Prints a line of JSON for each file the package holds,
-its path, kind, ID and size once read; one, `cook.model_images`, for the images it left out; then
+names it for code or mods that load it, and a Luau module that only `.model` files require. Prints
+a line of JSON for each file the package holds, its path, kind, ID and size once read; one,
+`cook.model_images`, for the images it left out; one, `cook.model_modules`, for the modules; then
 one for the package, whose own size is smaller, as it compresses what it can; and an error as a line
 of JSON on stderr.
 
@@ -91,6 +92,7 @@ fn main() -> ExitCode {
         unfetched,
         unnamed,
         unsure,
+        left_out_modules,
     } = match cooked {
         Ok(cook) => cook,
         Err(error) => {
@@ -148,6 +150,18 @@ fn main() -> ExitCode {
     let message = "scripts or scenes write these, which name nothing in the package if they name \
                    assets: a run that asks for one fails to find it";
     warn(cook::codes::COOK_UNSURE, &unsure, message);
+    if !left_out_modules.is_empty() {
+        let modules = match left_out_modules.len() {
+            1 => "1 Luau module".to_owned(),
+            n => format!("{n} Luau modules"),
+        };
+        let message = format!(
+            "left out {modules} that only `.model` files require, because each model holds its \
+             meshes. A script that requires one keeps it"
+        );
+        let info = json!({"info": {"code": cook::codes::COOK_MODEL_MODULES.as_str(), "message": message, "paths": left_out_modules}});
+        print(&info.to_string());
+    }
     let bytes = std::fs::metadata(&package).map_or(0, |file| file.len());
     let ms = start.elapsed().as_millis() as u64;
     let line = json!({"package": package, "files": cooked.len(), "bytes": bytes, "ms": ms});
