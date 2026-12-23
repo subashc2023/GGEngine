@@ -1,0 +1,2 @@
+-- Lava, its second frame.
+return require("./lava")(2)

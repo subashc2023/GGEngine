@@ -1665,7 +1665,9 @@ fn the_factory_scenes_items_ride_the_lines_to_the_sink() {
 /// index afresh, goes on alike.
 #[test]
 fn the_colony_scenes_colonists_mine_eat_and_sleep() {
-    use gg_engine::{Job, Name, RoomAt, TileMap, Worker};
+    use std::collections::BTreeSet;
+
+    use gg_engine::{Entity, Gait, Job, JobClip, Name, RoomAt, SheetClip, TileMap, Worker};
 
     use crate::components::Quarry;
 
@@ -1698,7 +1700,8 @@ fn the_colony_scenes_colonists_mine_eat_and_sleep() {
     let whole = ore(world);
     let mut ticks = (0..).map(|number| Tick { number });
     let mut fewest = whole;
-    for tick in ticks.by_ref().take(2400) {
+    let mut shown = BTreeSet::new();
+    for tick in ticks.by_ref().take(4800) {
         showcase.tick(world, tick);
         fewest = fewest.min(ore(world));
         let mut held: Vec<_> = (world.query::<&Worker>())
@@ -1708,6 +1711,18 @@ fn the_colony_scenes_colonists_mine_eat_and_sleep() {
         held.sort_unstable();
         held.dedup();
         assert_eq!(held.len(), count, "two colonists hold a job at {tick:?}");
+        // What each works at, their characters show.
+        for (entity, worker, _) in world.query::<(Entity, &Worker, &Gait)>() {
+            let mut children = world.children(entity).expect("alive");
+            let clip = children.find_map(|child| world.get::<SheetClip>(child));
+            let clip = clip.expect("a character").name.clone();
+            let job = worker.job.and_then(|job| world.get::<JobClip>(job));
+            let works = job.is_some_and(|job| clip == format!("colonist/{}", job.name));
+            shown.extend((works || worker.job.is_none()).then_some(clip));
+        }
+    }
+    for clip in ["dig", "eat", "sleep"] {
+        assert!(shown.contains(&format!("colonist/{clip}")), "{shown:?}");
     }
     assert!(
         fewest + 5 < whole,
@@ -3598,7 +3613,26 @@ fn the_village_scenes_villagers_keep_their_schedules() {
         |world: &World, name: &str| world.get_field(named(world, name), "Villager", "place");
     let shop = Value::String("Shop Counter".to_owned());
 
+    // Their pictures walk as they do: whoever's on the way plays its walk.
+    let walking = |world: &World| {
+        let agents = world.query::<(gg_engine::Entity, &gg_engine::NavAgent)>();
+        let goes = agents.filter(|(_, agent)| agent.velocity.length() > 0.5);
+        let shown = goes.map(|(entity, _)| {
+            let mut children = world.children(entity).expect("alive");
+            children.find_map(|child| world.get::<gg_engine::SheetClip>(child))
+        });
+        let names = shown.map(|clip| clip.expect("a picture").name.clone());
+        names.collect::<Vec<_>>()
+    };
+
     let mut run = open();
+    until(&mut run, 1, 7.4);
+    let names = walking(run.0.world());
+    assert!(names.len() >= 2, "on the way to work: {names:?}");
+    assert!(
+        names.iter().all(|name| name.ends_with("/walk")),
+        "{names:?}"
+    );
     until(&mut run, 1, 11.5);
     assert!(kept(run.0.world()) >= 3);
     assert_eq!(heard(run.0.world(), "Ada").ok(), Some(shop.clone()));

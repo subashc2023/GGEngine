@@ -1,0 +1,33 @@
+-- The tower's inner wall, in the dark: plain, with a window onto the night, under a floor's beams, and
+-- with a torch.
+local tower = require("./kit")
+local kit = require("../kit")
+local function wall(ground) return tower.ashlar(ground, "#4b5164", "#3d4456", "#1d2029", 0.25, 0.012) end
+
+local function window(ground)
+    local hole = gg.box({0, -0.3, 0.52}, {0.32, 0.6, 0.56}, 0.02) + gg.cylinder({0, -0.6, 0.78}, {0, 0, 0.78}, 0.16)
+    local trim = (gg.box({0, -0.25, 0.52}, {0.46, 0.1, 0.62}, 0.02) + gg.cylinder({0, -0.3, 0.78}, {0, -0.2, 0.78}, 0.23) + gg.box({0, -0.27, 0.2}, {0.56, 0.14, 0.09}, 0.015)) - hole
+    local night = gg.box({0, -0.06, 0.55}, {0.5, 0.06, 0.9}):paint("#2c4f94"):fade(0.35, 0.85, "#5f8fd8")
+    local bars = gg.box({0, -0.12, 0.55}, {0.028, 0.03, 0.9}) + gg.box({0, -0.12, 0.42}, {0.4, 0.03, 0.026}) + gg.box({0, -0.12, 0.68}, {0.4, 0.03, 0.026})
+    return { wall(ground) - hole, trim:paint("#6a7186"):mottled(0.16, 9):lined(gg.blocks({0.2, 1, 0.16}, 0.02, 2), "#2a2e3a"), night, kit.iron(bars, "#23262e") }
+end
+
+local function beams(ground)
+    local plank = kit.wood(gg.box({0, -0.36, 0.9}, {1.6, 0.24, 0.2}), "#80522c", "x", "z", 0.1)
+    local joist = gg.box({0.25, -0.44, 0.72}, {0.13, 0.36, 0.2}, 0.015):mirrored()
+    local brace = gg.capsule({0.25, -0.3, 0.42}, {0.25, -0.5, 0.64}, 0.04):mirrored()
+    return { wall(ground), plank, kit.beam(joist, "#6a4224"), kit.beam(brace, "#573619"), kit.iron(gg.sphere({0.25, -0.625, 0.72}, 0.028):mirrored()) }
+end
+
+local function torch(ground)
+    local iron = kit.iron(gg.tube{{0, -0.24, 0.3, 0.03}, {0, -0.36, 0.34, 0.026}, {0, -0.4, 0.46, 0.03}} + gg.torus({0, -0.4, 0.5}, 0.07, 0.018) + gg.box({0, -0.25, 0.32}, {0.14, 0.04, 0.2}, 0.015), "#34363e")
+    local flame = gg.tube{{0, -0.4, 0.52, 0.055}, {0, -0.4, 0.62, 0.085}, {0.015, -0.4, 0.76, 0.045}, {0, -0.4, 0.88, 0.008}}:paint("#ff9a2a"):fade(0.7, 0.5, "#ffe08a")
+    return { wall(ground), iron, flame }
+end
+
+return gg.wall({ count = 4 }, function(ground, which)
+    if which == 2 then return window(ground) end
+    if which == 3 then return beams(ground) end
+    if which == 4 then return torch(ground) end
+    return { wall(ground) }
+end)

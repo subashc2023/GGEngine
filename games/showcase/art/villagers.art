@@ -1,0 +1,17 @@
+// The village scene's five villagers, standing and walking, seen from four sides.
+(
+    bake: Some((
+        models: [
+            "village/ada.model",
+            "village/bram.model",
+            "village/cleo.model",
+            "village/dov.model",
+            "village/eli.model",
+        ],
+        clips: ["idle@6", "walk"],
+        sheet: "textures/villagers_baked",
+        look: "oblique",
+        rate: Some(20.0),
+        shadow: false,
+    )),
+)

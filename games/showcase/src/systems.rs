@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use gg_engine::prelude::*;
 use gg_engine::reflect::Value;
 use gg_engine::{
-    AnimationStates, Curve, Data, Ease, EntityId, Job, Joint3D, MeshDraw, ParamValue,
+    AnimationStates, Curve, Data, Ease, EntityId, Job, JobClip, Joint3D, MeshDraw, ParamValue,
     ParticleEmitter, Pipe, PipeNetwork, Prefab, PrefabRoot, SoundOptions, Text, TileMap, Tween,
     Walker, Worker, step_belts, step_colony, step_fields, step_machines, step_networks, turn_looks,
 };
@@ -250,11 +250,11 @@ pub(crate) fn craft(world: &mut World, tick: Tick, data: &Data) {
 
 /// Colors of colonists by what they do: nothing, then each kind of job.
 const DOING: [Vec4; 5] = [
-    Vec4::new(0.6, 0.6, 0.65, 1.0),
-    Vec4::new(0.9, 0.85, 0.5, 1.0),
-    Vec4::new(1.0, 0.55, 0.15, 1.0),
-    Vec4::new(0.35, 0.85, 0.35, 1.0),
-    Vec4::new(0.4, 0.6, 1.0, 1.0),
+    Vec4::new(0.82, 0.82, 0.86, 1.0),
+    Vec4::new(1.0, 0.95, 0.7, 1.0),
+    Vec4::new(1.0, 0.78, 0.5, 1.0),
+    Vec4::new(0.68, 1.0, 0.66, 1.0),
+    Vec4::new(0.7, 0.84, 1.0, 1.0),
 ];
 
 /// Runs `world`'s colonies: steps them and the fields on their tiles, machines trading with the
@@ -276,18 +276,18 @@ pub(crate) fn colony(world: &mut World, tick: Tick, data: &Data, tiles: &mut Vec
     for grid in quarries {
         quarry(world, grid, tick.number, tiles);
     }
-    let workers = world.query::<(Entity, &Worker, &Sprite)>();
+    let workers = world.query::<(Entity, &Worker, &Tint)>();
     let tints: Vec<(Entity, Vec4)> = workers
-        .map(|(entity, worker, sprite)| {
+        .map(|(entity, worker, tint)| {
             let job = worker.job.and_then(|job| world.get::<Job>(job));
             let doing = job.map_or(0, |job| (job.kind as usize + 1).min(DOING.len() - 1));
-            (entity, DOING[doing], sprite.color)
+            (entity, DOING[doing], tint.0)
         })
         .filter(|&(_, tint, color)| tint != color)
         .map(|(entity, tint, _)| (entity, tint))
         .collect();
     for (entity, tint) in tints {
-        world.get_mut::<Sprite>(entity).expect("a worker").color = tint;
+        world.get_mut::<Tint>(entity).expect("a worker").0 = tint;
     }
 }
 
@@ -342,14 +342,19 @@ fn quarry(world: &mut World, grid: Entity, now: u64, tiles: &mut Vec<[i64; 2]>) 
         .filter(|tile| tiles.binary_search(tile).is_err())
         .collect();
     for at in ores {
-        world.spawn(Job {
+        let job = Job {
             grid: Some(grid),
             kind: quarry.kind,
             at,
             touch: true,
             work: quarry.work,
             ..Job::default()
-        });
+        };
+        let digs = JobClip {
+            name: "dig".to_owned(),
+            ..JobClip::default()
+        };
+        world.spawn((job, digs));
     }
     if world.get::<Quarry>(grid) != Some(&quarry) {
         *world.get_mut::<Quarry>(grid).expect("a quarry") = quarry;

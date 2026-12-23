@@ -1,0 +1,16 @@
+-- Eli, the village's shopkeeper: silver-white hair, a long plum coat to the shins, an ivory collar, a gold sash and a ledger. 0.95 m tall.
+local kit = require("../kit")
+local b = gg.biped{ like = "chibi", height = 0.95, build = 1.1, walk = 1.1 }
+local coat = kit.cloth(b:cover({"trunk", "upper", "fore"}, 0.035) + b:skirt(0.14, 1.15), "#8a3f9a"):fade(0.3, 0.14, "#6e2e7c")
+local trousers = kit.cloth(b:cover({"hips", "thigh", "shin"}, 0.014), "#2e2a33")
+local shoes = kit.leather(b:cover({"foot"}, 0.024):below(0.07), "#2a1d16")
+local collar = kit.cloth(b:band("neck", 0.03, 0.04), "#f4efe0")
+local sash = kit.brass(b:band("belt", 0.05, 0.05))
+local ledger = kit.leather(gg.box({0.145, -0.01, 0.2}, {0.04, 0.13, 0.17}, 0.008), "#6b4226"):bone("hips")
+return {
+    body = b,
+    parts = {
+        b.skin:paint("#f0c39c"):spot(b.mouth, "#a3523f", 0.004), b.eyes:paint("#ffffff"), b.pupils:paint("#3a2417"),
+        (b.brows + b.hair):paint("#e6e4ec"):mottled(0.08, 12), coat, trousers, shoes, collar, sash, ledger,
+    },
+}

@@ -1,0 +1,7 @@
+-- The deck's rails in front of its middle, which draw over who crosses it.
+local deck = require("./deck")
+
+return gg.sides(function(joins)
+    local _, rails = deck(joins)
+    return rails and rails:meet(gg.box({0, -1, 0.5}, {3, 2, 3}, 0))
+end)

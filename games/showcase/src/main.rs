@@ -79,6 +79,14 @@
 //!   README.
 //!   - Clips: Survey, Walk and Run each on its own, blended and cross-faded.
 //!   - State machine: blending by speed round a circle, with a trigger once a round.
+//! - `models.ron`: models that files of Luau make from shapes, with no other tool. An edit to one
+//!   shows in the running game.
+//!   - `models/made/knight.model`: a ready body, `gg.biped`, in armor grown from its own parts. His
+//!     cape and plume swing by themselves.
+//!   - `models/made/cottage.model`: bricks, planks and shingles by patterns and repeats.
+//!   - `models/made/oak.model`: bark, moss and leaves.
+//! - `bodies.ron`: ten characters on the modeler's ready bodies. The five on two legs share one state
+//!   machine, word for word, because their bodies have the same clips at any proportions.
 //! - `prefabs.ron`, two views:
 //!   - Prefabs: `prefabs/lantern.prefab` placed four times, three overriding a field, and
 //!     `prefabs/lamppost.prefab` linking two. All follow their files as they're saved.
@@ -178,15 +186,16 @@
 //!   through a shelf of rock. Solid cells collide with the crates. `Dig` paints a brush where the
 //!   pointer is (`Point`) and `Place` takes the next (`scripts/painter.luau`).
 //! - `village.ron`: a village of houses, a shop, a square and a field under a `Clock` whose day
-//!   lasts three minutes. Five villagers keep `Schedule`s, walking round walls to work, meals and
-//!   bed, some otherwise on weekends or in winter (`scripts/villager.luau`). The daylight tints the
-//!   village from dawn to night (`scripts/daylit.luau`), and the HUD shows the day and time. `Time`
-//!   halves and doubles the time scale (`scripts/timekeeper.luau`).
+//!   lasts four and a half minutes. Five villagers keep `Schedule`s, walking round walls to work,
+//!   meals and bed, some otherwise on weekends or in winter (`scripts/villager.luau`). Each has a
+//!   `Gait`, which plays its walk the way it goes. The daylight tints the village from dawn to
+//!   night (`scripts/daylit.luau`), and the HUD shows the day and time. `Time` halves and doubles
+//!   the time scale (`scripts/timekeeper.luau`).
 //! - `climb.ron`: a climb of tiles against the clock, moved by a `PlatformerMotor`: a step, one-way
 //!   ledges, a gap to jump and dash over, a shaft to wall-jump up, and a hole in a ceiling that
 //!   corner correction gets a dash up through. The goal at the top starts the run again, and a
 //!   HUD shows its time (`scripts/climber.luau`). `MotorJuice` squashes and stretches the climber
-//!   and trails its dashes; landings raise dust, and hard ones shake the camera. `Walk` runs,
+//!   and trails its dashes, and its `Gait` runs, jumps, falls and lands it; landings raise dust, and hard ones shake the camera. `Walk` runs,
 //!   `Jump` jumps, `Dash` dashes and `Roll` rolls.
 //! - `horde.ron`: a hero beset by a horde that grows to 30,000 foes over two minutes
 //!   (`scripts/waves.luau`), spawning past the view's edge (`prefabs/foe.prefab`). Its aura and
@@ -252,8 +261,8 @@
 //! - `colony.ron`: five colonists in a bedroom, a dining hall and a quarry, parted by doors
 //!   (`PathGrid`). They mine the quarry's ore from beside it (`Quarry`, `Job`), and it grows back.
 //!   Hunger and rest fall (`Needs`), and send them to the table's seats and the beds. Each walks
-//!   paths round the walls (`Walker`), tinted by what it does: orange mines, green eats, blue
-//!   sleeps and grey waits.
+//!   paths round the walls (`Walker`) and plays its job's clip there (`JobClip`), such as a pick's
+//!   swings. Its tint says it from afar: orange mines, green eats, blue sleeps and grey waits.
 //!
 //! # Paths traced
 //!

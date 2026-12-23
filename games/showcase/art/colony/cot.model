@@ -1,0 +1,5 @@
+-- A colonist's cot under a navy blanket.
+local kit = require("../kit")
+return kit.bed(0.78, 0.98, 0.22, function(over)
+    return kit.cloth(over, "#3a5f96"):spot(gg.box({0, 0.16, 0.2}, {2, 0.06, 1}), "#dfe6ee", 0.008)
+end)

@@ -1,13 +1,14 @@
 {
   "inputs": {
-    "art/colony_table.art": "dd199310a9d888591898b2abae61e375ee899cb454133ad8d1bb986baddf9473",
-    "art/colony_table.py": "352b08553ea9911c13fd596ab32256e6b8348d00fe60961954f32ceb247f241c"
+    "art/colony/table.model": "253303f186607948613445ae7a65864ac000dddd3b04a9314bbe95c0b49d47b7",
+    "art/colony_table.art": "21d7b85ae724aabe44c3ee50b6aeda30bb00538cd93c7e5e97ce8fe935a0f372",
+    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
+    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98"
   },
   "outputs": {
-    "art/.colony_table/table.glb": "9f4205ee4f7a6de63b0b962e79b6f4ed0980798d07125a99689f20fa93d9ee67",
-    "textures/colony_table_baked.normal.png": "7d42db786fee59258eef1adb7614feec3af504850cb4f25141eb5f348a548c7b",
-    "textures/colony_table_baked.png": "c8fac3ad18484147afa4a88ad54a747b3ef98d34fbb27b2b327d5dd5dfa025db",
-    "textures/colony_table_baked.sheet": "7a4c8d1b18b55bf74079bf03b795388d8459b7535f04e68cb221e04f7bfb67d4",
-    "textures/colony_table_baked.surface.png": "bd2cad4c8c84b36a0aea9d4bdaa0374b3a2eb38e849f6cc971f0cbb4902035d1"
+    "textures/colony_table_baked.normal.png": "bc4170d1622672988e6d8c26bb8d1cad8f29009bf951cd2acd35366ac9aecd68",
+    "textures/colony_table_baked.png": "a5aebac2f8c470bc1b1be3cf032e2ce107ae03dac99e3c08c8afa2ebdef6af23",
+    "textures/colony_table_baked.sheet": "b1f8ddb5aefb9d40c524e7529e496567d906db65eb5400e7870c358267dec152",
+    "textures/colony_table_baked.surface.png": "13c1580cf56f358ee75f97550b0f6ceb3c75bbf8bdc1527c7bb6d859a252804f"
   }
 }

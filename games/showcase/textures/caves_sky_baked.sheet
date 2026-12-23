@@ -1,0 +1,24 @@
+(
+    look: Some("level"),
+    models: [
+        "sky",
+    ],
+    maps: [
+        "color",
+        "normal",
+        "surface",
+    ],
+    size: (1024, 391),
+    cell: (1024, 391),
+    gutter: 0,
+    columns: 1,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 64.0,
+    y_scale: 1.0,
+    span: 16.0,
+    pivot: (0.0, -0.49100316),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
+    glow: 0.0,
+    repeats: Some(16.0),
+)

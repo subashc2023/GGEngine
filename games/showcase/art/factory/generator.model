@@ -1,0 +1,34 @@
+-- An electric generator from above: a dark base with yellow corner blocks, copper windings on each side,
+-- a glowing core with a steel shaft across it, and two flywheels at the top.
+local kit = require("../kit")
+
+local COPPER = "#d8813f"
+
+-- The base, with a yellow block at each corner.
+local base = kit.iron(gg.box({0, 0, 0.03}, {1.6, 1.1, 0.06}, 0.03), "#2a2d33")
+local block = gg.box({0.7, 0.5, 0.1}, {0.2, 0.2, 0.1}, 0.02):mirrored():mirrored("y")
+local corners = block:paint("#e8b81f"):mottled(0.05, 8):surface{ rough = 0.5 }
+
+-- Copper windings, coils lying along x, five on each side, stacked in y.
+local coils = {}
+for _, y in ipairs({ -0.32, -0.16, 0, 0.16, 0.32 }) do
+    table.insert(coils, gg.capsule({-0.78, y, 0.12}, {-0.34, y, 0.12}, 0.065))
+    table.insert(coils, gg.capsule({0.34, y, 0.12}, {0.78, y, 0.12}, 0.065))
+end
+local windings = gg.join(coils):paint(COPPER):mottled(0.08, 10):surface{ rough = 0.4, metal = 0.5 }
+
+-- The core, glowing cyan, with the shaft across it from its top edge to its bottom edge.
+local core = gg.box({0, 0, 0.09}, {0.56, 0.8, 0.12}, 0.03):paint("#aef4ff")
+local shaft = kit.iron(gg.cylinder({0, -0.55, 0.19}, {0, 0.55, 0.19}, 0.04), "#c9d0da")
+local bearings = kit.iron(gg.box({0, 0.5, 0.1}, {0.2, 0.12, 0.12}, 0.02) + gg.box({0, -0.5, 0.1}, {0.2, 0.12, 0.12}, 0.02), "#4a4f58")
+
+-- Two steel flywheels at the top, each on a pillar.
+local wheels = {}
+for _, x in ipairs({ -0.45, 0.45 }) do
+    table.insert(wheels, gg.cylinder({x, 0.42, 0.06}, {x, 0.42, 0.22}, 0.05))
+    table.insert(wheels, gg.cylinder({x, 0.42, 0.22}, {x, 0.42, 0.3}, 0.17, 0.17, 0.02))
+end
+local flywheels = kit.iron(gg.join(wheels), "#9aa3af")
+local caps = gg.cylinder({-0.45, 0.42, 0.3}, {-0.45, 0.42, 0.31}, 0.06):paint("#2a2d33") + gg.cylinder({0.45, 0.42, 0.3}, {0.45, 0.42, 0.31}, 0.06):paint("#2a2d33")
+
+return { base, corners, windings, core, shaft, bearings, flywheels, caps }

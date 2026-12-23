@@ -1,0 +1,9 @@
+// Ground seen straight down, for a 3D scene's textures: a metre is 1,024 pixels.
+(
+    pitch: 90.0,
+    yaw: 0.0,
+    square: false,
+    pixels_per_metre: 1024.0,
+    directions: 1,
+    light: (-0.481919, 0.700973, 0.52573),
+)

@@ -1,0 +1,30 @@
+-- A jolly mountain climber, seen from the side: a thick red parka with its hood up and a cream fur rim,
+-- a tan rope coil across the chest, and cream mittens. 1 m tall.
+local kit = require("../kit")
+local b = gg.biped{ like = "chibi", height = 0.93, build = 1.2, run = 3.4 }
+
+local parka = kit.cloth(b:cover({"neck", "trunk", "upper", "fore", "hips"}, 0.05) + b:skirt(0.22, 1.1), "#d1402c")
+local trousers = kit.cloth(b:cover({"thigh", "shin"}, 0.016), "#2e3a5c")
+local boots = kit.leather(b:cover({"foot", "shin"}, 0.026):below(b.at["knee.l"][3] - 0.02), "#5a3a22")
+local mittens = kit.cloth(b:cover({"hand"}, 0.035), "#efe2c4")
+
+-- The hood: over the head and neck, open at the face, with a fur rim round the opening.
+local fx, fy, fz = b.at.face[1], b.at.face[2], b.at.face[3]
+local wide = b.radius.head * 0.76
+local opening = gg.cylinder({fx, fy - 0.3, fz + 0.01}, {fx, fy + 0.06, fz + 0.01}, wide)
+local hood = kit.cloth(b:cover({"head", "neck"}, 0.07) - opening, "#d1402c")
+local fur = kit.cloth(gg.torus({fx, fy + 0.005, fz + 0.01}, wide + 0.01, 0.036, "y"):bumpy(0.014, 24), "#f3e6c8"):bone("head")
+
+-- The rope: a coil from the left shoulder across the chest to the right hip, tilted.
+local coil = gg.torus(b.at.belt, b.radius.belt + 0.075, 0.03):turned("y", -42, b.at.belt):moved{0, 0, 0.05}
+local rope = kit.cloth(coil + coil:moved{0.02, 0, 0.05}, "#d8b078"):carved(gg.bands(0.045, 0.012, "x"), 0.005):bone("chest")
+
+return {
+    body = b,
+    parts = {
+        b.skin:paint("#f0c39c"):spot(b.mouth, "#a3523f", 0.004),
+        b.eyes:paint("#ffffff"),
+        b.pupils:paint("#2a1f17"),
+        parka, trousers, boots, mittens, hood, fur, rope,
+    },
+}

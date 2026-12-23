@@ -1,0 +1,14 @@
+{
+  "inputs": {
+    "art/climb/sky.model": "289cc93781d06d73c3d26c29210d062f8a626eb355312c367a0f1f49421766ba",
+    "art/climb_sky.art": "c99268cf576ff25cfe57e1bee517bc9285b3ee7397a696f0a30945c401241af5",
+    "art/sky.luau": "5206e884b8b7e5139dcac94f47e1b4d45a5d0e57ea57e037efee17a66758fcce",
+    "looks/level.ron": "7c2422ae75ffd5997fd463ac661c0d63f3912c6596c76902a6281c72ead263d2"
+  },
+  "outputs": {
+    "textures/climb_sky_baked.normal.png": "700cdec347885188ffa6c574aa36de568ef9c1437decf1e1c89ca3e81d902bf3",
+    "textures/climb_sky_baked.png": "04b65d038515204ce0d44b244797f73fa5724edcaa4c19cfca19b7f0d9139e13",
+    "textures/climb_sky_baked.sheet": "88618cd06fac1eb9914fab818c22d270741f915c3341ecc196edf0b661a52aa8",
+    "textures/climb_sky_baked.surface.png": "853db712d9de0d8517d10b1c1cff0f672eedf550366b48418292a4b8f317e0f7"
+  }
+}

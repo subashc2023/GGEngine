@@ -1,26 +1,17 @@
-// The factory scene's multi-metre industrial machines and collector hopper, framed round their
-// pivots in the ortho look (each exported turned a quarter clockwise for Frame::Pivot).
+// The factory scene's machines, seen straight down.
 (
-    blender: Some((
-        script: "factory_machines.py",
-        writes: [
-            "art/.factory_machines/miner.glb",
-            "art/.factory_machines/smelter.glb",
-            "art/.factory_machines/generator.glb",
-            "art/.factory_machines/sink_hopper.glb",
-        ],
-    )),
     bake: Some((
         models: [
-            "art/.factory_machines/miner.glb",
-            "art/.factory_machines/smelter.glb",
-            "art/.factory_machines/generator.glb",
-            "art/.factory_machines/sink_hopper.glb",
+            "factory/miner.model",
+            "factory/smelter.model",
+            "factory/generator.model",
+            "factory/hopper.model",
         ],
         sheet: "textures/factory_machines_baked",
         look: "ortho",
         frame: Pivot,
         directions: Some(1),
+        front: Some(-90.0),
         gutter: 2,
         columns: 4,
         shadow: false,

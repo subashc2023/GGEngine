@@ -1,46 +1,20 @@
-// The building scene's sheet: furniture and buildings that stand over several tiles, each drawn
-// in the oblique look round its origin, the middle of its front-left tile, as made and turned a
-// quarter, a half and three quarters clockwise. A row of cells a turn, a column a building
-// (building.py says which is where).
+// The building scene's furniture and buildings that stand over several tiles, each drawn round its
+// origin, the middle of its front-left tile. A row a building, a column a turn: as made, then a
+// quarter, a half and three quarters clockwise.
 (
-    blender: Some((
-        script: "building.py",
-        writes: [
-            "art/.building/bed.glb",
-            "art/.building/furnace.glb",
-            "art/.building/storehouse.glb",
-            "art/.building/bed_1.glb",
-            "art/.building/furnace_1.glb",
-            "art/.building/storehouse_1.glb",
-            "art/.building/bed_2.glb",
-            "art/.building/furnace_2.glb",
-            "art/.building/storehouse_2.glb",
-            "art/.building/bed_3.glb",
-            "art/.building/furnace_3.glb",
-            "art/.building/storehouse_3.glb",
-        ],
-    )),
     bake: Some((
         models: [
-            "art/.building/bed.glb",
-            "art/.building/furnace.glb",
-            "art/.building/storehouse.glb",
-            "art/.building/bed_1.glb",
-            "art/.building/furnace_1.glb",
-            "art/.building/storehouse_1.glb",
-            "art/.building/bed_2.glb",
-            "art/.building/furnace_2.glb",
-            "art/.building/storehouse_2.glb",
-            "art/.building/bed_3.glb",
-            "art/.building/furnace_3.glb",
-            "art/.building/storehouse_3.glb",
+            "building/bed.model",
+            "building/furnace.model",
+            "building/storehouse.model",
         ],
         sheet: "textures/building_baked",
         look: "oblique",
         frame: Pivot,
         directions: Some(1),
+        front: Some(-90.0),
         gutter: 2,
-        columns: 3,
+        columns: 4,
         shadow: true,
     )),
 )

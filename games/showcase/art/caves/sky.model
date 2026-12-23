@@ -1,0 +1,13 @@
+-- The dusk over the caves' hills: stars, a last glow, and two ridges. 16 m wide, 6 m tall, and it goes
+-- round.
+local sky = require("../sky")
+local WIDE, TALL = 16, 6
+math.randomseed(9)
+local air = gg.box({0, 3, TALL / 2}, {WIDE + 0.2, 0.2, TALL}):paint("#0d1540"):fade(TALL, 2.9, "#3a6aa8"):fade(3.1, 2.2, "#e0a070"):mottled(0.03, 60, { period = WIDE })
+local far = sky.ridge(WIDE, 0.6, 2.0, {{0.7, 2, 0.35}, {0.45, 5, 0.2}, {0.2, 11, 0.7}, {0.07, 27, 0.1}})
+local crest = sky.ridge(WIDE, 0.6, 1.96, {{0.7, 2, 0.35}, {0.45, 5, 0.2}, {0.2, 11, 0.7}, {0.07, 27, 0.1}}, 2)
+local near = sky.ridge(WIDE, 0.2, 1.4, {{0.6, 3, 0.8}, {0.35, 7, 0.3}, {0.14, 19, 0.5}, {0.06, 41, 0.6}})
+return {
+    air, sky.stars(WIDE, 2.8, 60, 3.4, 5.8):step(0.016),
+    far:paint("#5a6a9c"):spot(crest, "#3f4d80", 0.1):fade(2.6, 1.4, "#26325c"):step(0.018), near:paint("#1c2748"):fade(1.9, 0.5, "#0b1026"):step(0.018),
+}

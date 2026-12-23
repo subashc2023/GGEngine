@@ -1,0 +1,22 @@
+-- Basalt columns, broken off at different heights. 1.2 m tall.
+local function column(x: number, y: number, tall: number, wide: number, turn: number)
+    local outline = {}
+    for at = 0, 5 do
+        local way = math.rad(at * 60 + turn)
+        table.insert(outline, {math.cos(way) * wide, math.sin(way) * wide})
+    end
+    return gg.slab({0, 0, tall / 2 - 0.03}, outline, tall + 0.06, { axis = "z", bevel = 0.01 }):turned("y", x * 14):turned("x", -y * 14):moved{x, y, 0}
+end
+math.randomseed(12)
+local columns = {}
+for ring, many in { 1, 6, 12 } do
+    for at = 1, many do
+        local out, turn = (ring - 1) * 0.165, at / many * math.pi * 2 + ring * 0.5
+        local tall = ({ 1.14, 0.86, 0.42 })[ring] * (0.72 + math.random() * 0.32)
+        table.insert(columns, column(math.cos(turn) * out, math.sin(turn) * out, tall, 0.1, ring * 8 + math.random() * 10))
+    end
+end
+local joints, veins = gg.bands(0.11, 0.008, "z", 4), gg.cells(0.24, 0.004, 9)
+local rock = gg.join(columns):bumpy(0.008, 14):carved(joints, 0.006):paint("#3f4048"):mottled(0.24, 8):varied(gg.cells(0.17, 0.001, 2), 0.3):lined(joints, "#23242a"):lined(veins, "#7d7a78")
+    :fade(0.22, 0, "#a37a48"):facing({0, 0, 1}, "#8d7f6c", 0.6, 1):surface{ rough = 0.6 }:cut(gg.box({0, 0, -1}, {4, 4, 2}))
+return { parts = { rock }, step = 0.009 }

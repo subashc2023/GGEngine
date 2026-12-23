@@ -1,0 +1,11 @@
+-- A clipped round shrub in flower.
+local bush = gg.ellipsoid({0, 0, 0.2}, {0.24, 0.2, 0.2}):blend(gg.sphere({0.13, 0.03, 0.29}, 0.14), 0.06):blend(gg.sphere({-0.13, -0.02, 0.27}, 0.15), 0.06):blend(gg.sphere({0, 0.02, 0.38}, 0.13), 0.06)
+    :bumpy(0.03, 11):cut(gg.box({0, 0, -0.5}, {2, 2, 1})):paint("#28703a"):mottled(0.22, 12):facing({0, 0, 1}, "#4f9f4c", 0.1, 0.8)
+local flowers = {}
+for at = 1, 13 do
+    local turn, up = at * 2.4, 0.1 + (at * 0.618 % 1) * 0.34
+    local way = {-math.cos(turn), -math.sin(turn), -0.35}
+    local on = bush:touch({math.cos(turn) * 0.6, math.sin(turn) * 0.6, up + 0.21}, way)
+    if on then table.insert(flowers, gg.sphere(on, 0.03):paint(at % 3 == 0 and "#fff0f4" or "#f08ab0")) end
+end
+return { bush, bush:leaves{ count = 900, size = 0.06, droop = 0.2, vary = 0.2 }, gg.join(flowers) }

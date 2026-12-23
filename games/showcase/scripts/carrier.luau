@@ -1,5 +1,5 @@
--- What a colonist carries (`Worker.load`), drawn small over its head as its kind's pile while it
--- carries, from a haul's pick-up to its drop.
+-- What a colonist carries (`Worker.load`), drawn on its head as its kind's pile while it carries, from
+-- a haul's pick-up to its drop. Its `carry` and `hold` clips have both hands up to it.
 local Construction = require("./construction")
 
 local Transform = gg.component("Transform")
@@ -11,9 +11,9 @@ local Carrier = gg.declare("Carrier", {
     kind = 0,
 }, { on = "Worker" })
 
--- Where the look stands over the colonist, and its size.
-local OVER = vector.create(0, 0.45, 0.2)
-local SMALL = vector.create(0.55, 0.55, 1)
+-- Where the look stands on the colonist's hat, and its size.
+local OVER = vector.create(0, 1.32, 0.2)
+local SMALL = vector.create(0.75, 0.75, 1)
 
 function Carrier.tick(entity)
     local kind = entity[Worker.load_kind]

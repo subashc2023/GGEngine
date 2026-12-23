@@ -1,0 +1,22 @@
+-- The dining hall's table, 2.6 m long, laid for four.
+local kit = require("../kit")
+local top = kit.wood(gg.box({0, 0, 0.5}, {2.64, 0.86, 0.075}, 0.015), "#7a5634", "x", "y", 0.145)
+local trestle = gg.box({1.0, 0, 0.42}, {0.12, 0.7, 0.08}, 0.012) + gg.box({1.0, -0.22, 0.22}, {0.11, 0.1, 0.4}, 0.012):mirrored("y") + gg.box({1.0, 0, 0.035}, {0.15, 0.66, 0.07}, 0.012)
+local rail = gg.box({0, 0, 0.2}, {2.0, 0.07, 0.09}, 0.012)
+local runner = kit.cloth(gg.box({0, 0, 0.543}, {2.0, 0.34, 0.014}, 0.004), "#efe6d2"):spot(gg.box({0, 0.135, 0.5}, {4, 0.026, 1}) + gg.box({0, -0.135, 0.5}, {4, 0.026, 1}), "#c0392f", 0.003)
+local function plate(x, y)
+    return gg.lathe({x, y, 0.54}, {{0, 0}, {0.1, 0}, {0.15, 0.03}, {0.135, 0.032}, {0.095, 0.014}, {0, 0.014}}):paint("#f4f1ea") + gg.torus({x, y, 0.572}, 0.142, 0.007):paint("#8fb0c8")
+end
+local function mug(x, y)
+    return kit.wood(gg.cylinder({x, y, 0.54}, {x, y, 0.64}, 0.045, 0.05, 0.006), "#a0723f", "z", "x", 0.028) + kit.brass(gg.torus({x, y, 0.62}, 0.05, 0.008)) + gg.cylinder({x, y, 0.62}, {x, y, 0.65}, 0.04, 0.042, 0.01):paint("#f7ecd0")
+end
+local pot = kit.iron(gg.lathe({0.36, 0.04, 0.55}, {{0, 0}, {0.1, 0}, {0.17, 0.08}, {0.155, 0.17}, {0.17, 0.18}, {0.14, 0.18}, {0.13, 0.15}, {0, 0.15}}, { smooth = true }), "#4e4a4a")
+    + gg.cylinder({0.36, 0.04, 0.6}, {0.36, 0.04, 0.72}, 0.128, 0.128):paint("#d8792c"):patched("#f2b04c", 0.35, 18, 0.2) + kit.beam(gg.capsule({0.4, 0.05, 0.68}, {0.56, 0.16, 0.86}, 0.016), "#9a6c3e")
+local loaf = gg.ellipsoid({-0.4, 0.02, 0.6}, {0.16, 0.09, 0.075}):paint("#cf8c40"):facing({0, 0, 1}, "#ebb468"):carved(gg.bands(0.07, 0.014, "x"), 0.012)
+local board = kit.beam(gg.box({-0.38, 0.01, 0.558}, {0.46, 0.26, 0.02}, 0.006), "#a57845", "x")
+local cheese = (gg.cylinder({0, 0, 0.55}, {0, 0, 0.63}, 0.1, 0.1, 0.008) - gg.box({0.08, -0.08, 0.6}, {0.16, 0.16, 0.3})):turned("z", -30):moved{-0.02, 0.02, 0}:paint("#f2c44c")
+local apples = gg.sphere({0.76, 0.03, 0.6}, 0.055) + gg.sphere({0.86, 0.0, 0.6}, 0.055) + gg.sphere({0.82, 0.1, 0.6}, 0.055) + gg.sphere({0.81, 0.04, 0.68}, 0.05)
+return {
+    top, kit.beam(trestle:mirrored() + rail, "#4f3520", "x"), runner, plate(-1.0, 0), plate(1.08, 0), plate(-0.02, 0.27), plate(0.04, -0.27),
+    mug(-1.04, 0.27), mug(-0.76, -0.24), mug(0.36, -0.28), mug(1.04, -0.27), pot, board, loaf, cheese, apples:paint("#cf2f2c"):facing({0, 0, 1}, "#f0705a"),
+}

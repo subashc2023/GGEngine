@@ -1,0 +1,14 @@
+-- Cleo, the village's baker: a long coral dress to the ankles, a cream apron, and auburn hair in a bun. 0.95 m tall.
+local kit = require("../kit")
+local b = gg.biped{ like = "chibi", height = 0.95, build = 1.1, walk = 1.1 }
+local dress = kit.cloth(b:cover({"trunk", "upper", "fore"}, 0.03) + b:skirt(0.1, 1.25), "#d9594f")
+local apron = kit.cloth(b:cover({"trunk", "hips", "thigh"}, 0.05):meet(gg.box({0, -0.3, 0.3}, {0.2, 0.5, 0.45}, 0.02)), "#f3e7cc")
+local shoes = kit.leather(b:cover({"foot"}, 0.02):below(0.06), "#4a2e22")
+local bun = kit.cloth(b:on("crown", gg.sphere({0, 0, 0.06}, 0.075)), "#a04e2a")
+return {
+    body = b,
+    parts = {
+        b.skin:paint("#f0c39c"):spot(b.mouth, "#a3523f", 0.004), b.eyes:paint("#ffffff"), b.pupils:paint("#3a2417"),
+        (b.brows + b.hair):paint("#8a3e22"):mottled(0.12, 12), dress, apron, shoes, bun,
+    },
+}

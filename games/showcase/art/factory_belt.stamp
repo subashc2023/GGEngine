@@ -1,14 +1,16 @@
 {
   "inputs": {
-    "art/factory_belt.art": "51b1265207e98d297ccb2ccaa80c4a3afe00c369af46a76026fb7f05afe6fd89",
-    "art/factory_belt.py": "dafba0b21fda409869942b26ed1b88b1b4eed43805bee6213397d40c8437e89a",
+    "art/factory/belt.model": "3f849807b8cd9892d28402144c69d2375f7415a361db5945f02e8140527a85ae",
+    "art/factory/track.luau": "f1330f2c07180559692c1bbc3f9b558ea288039e8a90b4b6d7d87889616bf08d",
+    "art/factory_belt.art": "43696e8932ac13502cae8f4050613834953dcecc7581cf25f5d9b39c17bda55a",
+    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
+    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98",
     "looks/ortho.ron": "77d6301556059fe5c1bf004f8a5d3ecc7714085406778d79686703d8c35aaff3"
   },
   "outputs": {
-    "art/.factory_belt/belt.glb": "aeea3b5a589520faae59d1f789fc8c14ebcd475c101f4f48a861374b9b5618e9",
-    "textures/factory_belt_baked.normal.png": "91d33ca81443e256c16360c1b2c3b71344e4934ce802afacfd3ba076938f0ff0",
-    "textures/factory_belt_baked.png": "b6818dabe2cae37801d60c7a9beefc66a17760bce30da9359d22b4d62bc15d4a",
+    "textures/factory_belt_baked.normal.png": "285c5c5df6fa65920dbd44041c06cd666d09198e1429f8e4c24d18fa626e6156",
+    "textures/factory_belt_baked.png": "e9ec91d7669da377a4ea17a0c53d95dc7b22e058d4e85e2b9b8cbe49a3ea0a46",
     "textures/factory_belt_baked.sheet": "49bd4286ee6261068f3005d542ce520736b742fc3e996adf701b9789de7e2a32",
-    "textures/factory_belt_baked.surface.png": "7177fe198f732a38f2885c29b60a558c6795519d8c77af7b01a21dc72a29be4c"
+    "textures/factory_belt_baked.surface.png": "7f9b248b4bc8f06c176239153d0e3df8085c27c474d6345441b9c6d89ccbe194"
   }
 }

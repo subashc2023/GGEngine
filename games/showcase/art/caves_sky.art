@@ -1,0 +1,14 @@
+// The dusk over the caves, which goes round.
+(
+    bake: Some((
+        models: [
+            "caves/sky.model",
+        ],
+        sheet: "textures/caves_sky_baked",
+        look: "level",
+        frame: Strip(16.0),
+        gutter: 0,
+        columns: 1,
+        shadow: false,
+    )),
+)

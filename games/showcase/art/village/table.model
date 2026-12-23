@@ -1,0 +1,13 @@
+-- A cottage table laid for a meal, and two stools before it.
+local kit = require("../kit")
+local top = kit.wood(gg.box({0, 0.12, 0.4}, {0.84, 0.44, 0.05}, 0.012), "#7d5a38", "x", "y", 0.11)
+local legs = gg.box({0.36, 0.17, 0.2}, {0.06, 0.06, 0.4}, 0.01):mirrored():mirrored("y"):moved{0, 0.12, 0}
+local rail = gg.box({0, -0.05, 0.33}, {0.72, 0.03, 0.07}, 0.006)
+local runner = kit.cloth(gg.box({0, 0.12, 0.43}, {0.26, 0.46, 0.014}, 0.004) + gg.box({0, -0.108, 0.37}, {0.26, 0.014, 0.13}, 0.004), "#f1e8d4")
+local jug = gg.lathe({-0.25, 0.16, 0.425}, {{0, 0}, {0.05, 0}, {0.068, 0.07}, {0.04, 0.14}, {0.048, 0.18}, {0, 0.18}}, { smooth = true }):paint("#4a8fc8"):mottled(0.1, 12)
+    + gg.torus({-0.315, 0.16, 0.52}, 0.034, 0.011, "y"):paint("#3a78ae")
+local loaf = gg.ellipsoid({0.05, 0.14, 0.47}, {0.1, 0.07, 0.055}):paint("#d99a4a"):facing({0, 0, 1}, "#eeba6c"):carved(gg.bands(0.05, 0.012, "x"), 0.01)
+local cheese = gg.cylinder({0.28, 0.12, 0.425}, {0.28, 0.12, 0.48}, 0.075, 0.075, 0.01):paint("#f0c24a"):mottled(0.08, 12)
+local seat = kit.wood(gg.cylinder({0.17, -0.3, 0.2}, {0.17, -0.3, 0.245}, 0.1, 0.1, 0.012), "#8a6440", "x", "y", 0.07):mirrored()
+local feet = gg.capsule({0.17, -0.3, 0.21}, {0.24, -0.3, 0.02}, 0.017):around(3, "z", {0.17, -0.3, 0}):mirrored()
+return { top, kit.beam(legs + rail), runner, jug, loaf, cheese, seat, kit.beam(feet) }

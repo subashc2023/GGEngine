@@ -1,0 +1,8 @@
+-- A bridge a climber lands on from above: oak boards 4 m long, bound in iron. Its middle is the origin.
+local kit = require("../kit")
+local boards = kit.wood(gg.box({0, 0, 0}, {3.92, 0.4, 0.2}, 0.02), "#96683a", "x", "x", 0.49)
+local under = kit.beam(gg.box({0, 0, -0.115}, {3.8, 0.3, 0.07}, 0.012), "#5a3a20", "x")
+local band = gg.box({0, -0.2, 0}, {0.09, 0.05, 0.25}, 0.012)
+local bolt = gg.sphere({0, -0.23, 0.06}, 0.022) + gg.sphere({0, -0.23, -0.06}, 0.022)
+local ends = gg.box({1.93, 0, 0}, {0.13, 0.44, 0.27}, 0.02):mirrored()
+return { boards, under, kit.iron(band:repeated({0.98, 0, 0}, 3):moved{-0.98, 0, 0} + ends, "#33363e"), kit.iron(bolt:repeated({0.98, 0, 0}, 5):moved{-1.96, 0, 0}, "#7d838f") }

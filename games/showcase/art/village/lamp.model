@@ -1,0 +1,2 @@
+-- A street lamp, its lantern on an arm.
+return require("../kit").lamp(0.95, true)

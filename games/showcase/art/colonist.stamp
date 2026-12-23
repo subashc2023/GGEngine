@@ -1,0 +1,14 @@
+{
+  "inputs": {
+    "art/colonist.art": "dc8403745f377d804b9cbf5f1bd807183771f95a990ba488596cd4d5845f47f9",
+    "art/colony/colonist.model": "350e655070bbfe0e68b6af249b8c575c2a7a811a49aebeb5660989caf9032a8a",
+    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
+    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98"
+  },
+  "outputs": {
+    "textures/colonist_baked.normal.png": "161412d9b8878cf1dab4d32dfb793e82b276f7b224848476f5976e8229371094",
+    "textures/colonist_baked.png": "b8488f9b63193ee29ac8014f9c70672653e5e2c146a4acae67f4806ce47d3d2e",
+    "textures/colonist_baked.sheet": "5bb65c4c7cc4a0cda92497de258bea7c6b9e7448a60ca6a66fc6ba42bdb640f9",
+    "textures/colonist_baked.surface.png": "871ae392759d2909454a4197e5bdde7448196e53fc7a531848917ae1ad6f9bf9"
+  }
+}

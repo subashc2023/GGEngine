@@ -1,0 +1,27 @@
+-- A skeleton archer, 1.6 m tall: a hood, a torn cape, a quiver on the back and a bow in the left hand.
+local b = gg.biped{ like = "skeleton", height = 1.6, eyes = 1.25 }
+local cloth = function(s, color) return s:paint(color):mottled(0.14, 6):surface{ rough = 0.95 } end
+local bone = b.skin:paint("#e6dcc2"):mottled(0.08, 12):facing({0, 0, -1}, "#b5a586", 0.2, 0.9):spot(b.mouth, "#17131d", 0.003)
+local eye, brow = b.at.face[3], b.at.brow
+local hood = b:cover({"head", "neck"}, 0.045):blend(gg.capsule({0, 0.16, brow[3] + 0.04}, {0, 0.3, brow[3] - 0.04}, 0.09, 0.02):bone("head"), 0.1)
+    - gg.box({0, brow[2] - 0.06, eye - 0.07}, {0.27, 0.36, 0.34}, 0.1):paint("#2a1c38")
+local cape = b:cape(0.22, 1.4)
+for i, x in { -0.21, -0.08, 0.07, 0.2 } do
+    cape = cape:cut(gg.slab({x, b.at.back[2] + 0.15, 0.1}, {{-0.07, 0}, {0.06, 0}, {0.012, 0.22 + 0.07 * (i % 3)}}, 0.3))
+end
+local quiver = gg.cylinder({0, 0.05, -0.24}, {0, 0.05, 0.16}, 0.055, 0.07):paint("#6e4e36"):mottled(0.1, 8)
+    + gg.torus({0, 0.05, 0.13}, 0.07, 0.014):paint("#a8762e")
+for i, x in { -0.03, 0.005, 0.035 } do
+    quiver += gg.capsule({x, 0.05, 0.1}, {x, 0.05 + i * 0.006, 0.32}, 0.008):paint("#c9b48c")
+        + gg.slab({x, 0.05 + i * 0.006, 0.31}, {{-0.022, -0.04}, {0.022, -0.02}, {0.022, 0.05}, {-0.022, 0.03}}, 0.008, { axis = "y" }):paint("#b23a3a")
+end
+local bow = gg.tube({{0, 0.06, -0.52, 0.01}, {0, -0.02, -0.34, 0.016}, {0, 0, 0, 0.02}, {0, -0.02, 0.34, 0.016}, {0, 0.06, 0.52, 0.01}}):paint("#6e4e36")
+    + gg.capsule({0, 0.06, -0.52}, {0, 0.06, 0.52}, 0.004):paint("#e6dcc2")
+return {
+    body = b,
+    parts = {
+        bone, b.eyes:paint("#ffb04a"):surface{ glow = 4, glow_color = "#ff8a2a" }, cloth(hood, "#4b2f5e"), cloth(cape, "#4b2f5e"),
+        cloth(b:cover({"chest", "belly"}, 0.012):below(b.at.chest[3] - 0.02):above(b.at.belt[3] - 0.02):bumpy(0.006, 14), "#3a2f38"),
+        b:band("belt", 0.05, 0.025):paint("#6e4e36"), b:on("back", quiver:turned("y", 18)), b:on("held.l", bow),
+    },
+}

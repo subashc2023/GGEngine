@@ -1,0 +1,11 @@
+-- A cave spider, knee high.
+local b = gg.crawler{ like = "spider", height = 0.42 }
+local back = b.at.abdomen
+return {
+    body = b,
+    parts = {
+        b.skin:paint("#3d3148"):mottled(0.14, 14):spot(gg.sphere({0, back[2], back[3] + b.radius.abdomen}, 0.055) + gg.sphere({0, back[2] + 0.1, back[3] + b.radius.abdomen * 0.75}, 0.035), "#d8453a", 0.008)
+            :bumpy(0.003, 40),
+        b.fangs:paint("#d8c8a0"), b.eyes:paint("#fdf6ee"), b.pupils:paint("#1b1218"), b.small_eyes:paint("#e04a3a"):surface{ glow = 1.5, glow_color = "#ff5a3a" },
+    },
+}

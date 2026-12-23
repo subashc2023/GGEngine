@@ -1,17 +1,18 @@
 {
   "inputs": {
-    "art/factory_machines.art": "e258847c4be17f89eef927a42d469bf9defdb2290d7f741e8603e5d13b84f834",
-    "art/factory_machines.py": "64012bd03819c8e4b1fed4b2526e681eb19894f85247e98652daaf31ca69476a",
+    "art/factory/generator.model": "862c3e4a97a89923df2b83bb04332527562c65b70db5a0951dbc65c4094d42c2",
+    "art/factory/hopper.model": "5ef0e2abb5ec82cae47548fd397019f271a704cc7481ec7d0051ade4054764ab",
+    "art/factory/miner.model": "92ff4d8e127808a593836793855a8611daafde3a87b537909b4bd228b213f9d6",
+    "art/factory/smelter.model": "bc74e1c8a21ee5416ae09ff874f44fb24e694b4208100e648502902f2c948891",
+    "art/factory_machines.art": "833391e0e7ca575563b830d51600be3dc43fe202438b9977e13f07d7248c5b8a",
+    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
+    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98",
     "looks/ortho.ron": "77d6301556059fe5c1bf004f8a5d3ecc7714085406778d79686703d8c35aaff3"
   },
   "outputs": {
-    "art/.factory_machines/generator.glb": "cbf66f773e7348c29b0dfeeb8217ecf07e5fe9aa0a60a084d176418eb1034aea",
-    "art/.factory_machines/miner.glb": "1bcd2d42bb461cc4efe69fdb8b434dcbb499f2cf9497cf50cc2fe8083cec88e4",
-    "art/.factory_machines/sink_hopper.glb": "adb5017e656363b6e4351baa68148200914717aadd3b66f1b75293b0a0353a8b",
-    "art/.factory_machines/smelter.glb": "16d241029f17669d41af4c365c70cd6431897dc92acd68d4e06cf164f8fb69f2",
-    "textures/factory_machines_baked.normal.png": "16267860b1265209d663d620bea727bc8ff381041a0c25775f9c86338442f477",
-    "textures/factory_machines_baked.png": "10852d5e697385bbcdfbe0cbc7f2d08377cfae4d5af5b02a5ce94a3998eb235d",
-    "textures/factory_machines_baked.sheet": "6d1a6c39d0b16f81627ce2357a7da86e1495110da7d66df45ca72cf03689c1c5",
-    "textures/factory_machines_baked.surface.png": "3ec3fa688494f1c00014eeeaeee2619419284797ce98fb6ba1ca415e78e71721"
+    "textures/factory_machines_baked.normal.png": "fbecbb33a5d243e571ebb088d2c7932f3a4f4e53ba50d67716ad2958eb502174",
+    "textures/factory_machines_baked.png": "fbe63d1cce48f48316cacba42c682e80e4043c3efab6ae5d031d9a5a10e3f25f",
+    "textures/factory_machines_baked.sheet": "138353fc721eaab7bd2f59b8590a09a582c38996359057a4f3c3878992f602ef",
+    "textures/factory_machines_baked.surface.png": "b0ab1f38b7f7ad1d0d00e322daae78d943b815525a0fe69d5f3943c61e678fa7"
   }
 }

@@ -1,0 +1,37 @@
+-- A cave miner, seen from the side: an orange work jacket with a reflective stripe, a yellow hard hat
+-- with a headlamp, and a pickaxe on the back. 1.6 m tall.
+local kit = require("../kit")
+local b = gg.biped{ like = "hero", height = 1.42, heads = 3.6, build = 1.2, run = 4 }
+
+local jacket = kit.cloth(b:cover({"neck", "trunk", "upper", "fore"}, 0.03), "#e0762a")
+local stripe = b:band("chest", 0.07, 0.05):paint("#f4f1c8"):surface{ rough = 0.3, metal = 0.2 }
+local trousers = kit.cloth(b:cover({"hips", "thigh", "shin"}, 0.016), "#3b4656")
+local boots = kit.leather(b:cover({"foot", "shin"}, 0.026):below(b.at["knee.l"][3] - 0.03), "#5a3a22")
+local belt = kit.leather(b:band("belt", 0.07, 0.05), "#4a3222")
+local gloves = kit.leather(b:cover({"hand"}, 0.022), "#7a4e2c")
+
+-- The hard hat: a yellow dome over the crown and a brim all round, with a headlamp on its front.
+local cx, cy, cz = b.at.crown[1], b.at.crown[2], b.at.crown[3]
+local R = b.radius.head + 0.03
+local dome = kit.cloth(gg.sphere({cx, cy, cz - 0.01}, R):above(b.at.brow[3] - 0.02), "#f5c518")
+local brim = kit.cloth(kit.ring({cx, cy, b.at.brow[3] + 0.005}, R + 0.03, 0.02, 0.025), "#f5c518")
+local lamp = gg.sphere({cx, cy - R - 0.005, cz + 0.02}, 0.04):paint("#ffe9a8")
+local hat = dome + brim + lamp
+
+-- The pickaxe: a grip up z, with a curved iron head across it.
+local handle = kit.beam(gg.capsule({0, 0, -0.06}, {0, 0, 0.62}, 0.026, 0.022), "#6b4a2c", "z")
+local head = kit.iron(gg.tube{
+    {0, -0.24, 0.6, 0.03}, {0, -0.12, 0.67, 0.036}, {0, 0, 0.7, 0.04}, {0, 0.12, 0.67, 0.036}, {0, 0.24, 0.6, 0.03},
+})
+local pick = handle + head
+
+return {
+    body = b,
+    parts = {
+        b.skin:paint("#e8b48c"):spot(b.mouth, "#a3523f", 0.004),
+        b.eyes:paint("#ffffff"),
+        b.pupils:paint("#2a1f17"),
+        jacket, stripe, belt, trousers, boots, gloves, hat,
+        b:on("back", pick:turned("z", 90):moved{0, 0.07, -0.3}:turned("y", -32):moved{0.06, 0, 0.06}),
+    },
+}

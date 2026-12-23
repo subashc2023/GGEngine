@@ -1,54 +1,22 @@
-// The talk scene's characters, market stall variants and courtyard props, baked in the oblique
-// look at 64 px a metre, 4 across:
-// row 0: Hero (0), Mira (1), Elder Oak (2), Pip (3)
-// row 1: Market stall variants 0-3 (4-7)
-// row 2: Bench south (8), Potted cypress (9), Barrel & crate cluster (10), Lantern post (11)
-// row 3: Bench east (12), Bench west (13), Flowering courtyard shrub (14), Clear (15)
+// The talk scene's cat, Pip, its market of four stalls, and what stands round its square.
 (
-    blender: Some((
-        script: "talk.py",
-        writes: [
-            "art/.talk/hero.glb",
-            "art/.talk/mira.glb",
-            "art/.talk/oak.glb",
-            "art/.talk/pip.glb",
-            "art/.talk/stall_0.glb",
-            "art/.talk/stall_1.glb",
-            "art/.talk/stall_2.glb",
-            "art/.talk/stall_3.glb",
-            "art/.talk/bench.glb",
-            "art/.talk/cypress.glb",
-            "art/.talk/goods.glb",
-            "art/.talk/lantern.glb",
-            "art/.talk/bench_east.glb",
-            "art/.talk/bench_west.glb",
-            "art/.talk/shrub.glb",
-            "art/.talk/clear.glb",
-        ],
-    )),
     bake: Some((
         models: [
-            "art/.talk/hero.glb",
-            "art/.talk/mira.glb",
-            "art/.talk/oak.glb",
-            "art/.talk/pip.glb",
-            "art/.talk/stall_0.glb",
-            "art/.talk/stall_1.glb",
-            "art/.talk/stall_2.glb",
-            "art/.talk/stall_3.glb",
-            "art/.talk/bench.glb",
-            "art/.talk/cypress.glb",
-            "art/.talk/goods.glb",
-            "art/.talk/lantern.glb",
-            "art/.talk/bench_east.glb",
-            "art/.talk/bench_west.glb",
-            "art/.talk/shrub.glb",
-            "art/.talk/clear.glb",
+            "talk/pip.model",
+            "talk/stalls.model",
+            "talk/bench_front.model",
+            "talk/cypress.model",
+            "talk/goods.model",
+            "talk/lamp.model",
+            "talk/bench_right.model",
+            "talk/bench_left.model",
+            "talk/shrub.model",
         ],
         sheet: "textures/talk_baked",
         look: "oblique",
         frame: Tile(1.0),
         directions: Some(1),
+        still: true,
         gutter: 2,
         columns: 4,
         shadow: false,

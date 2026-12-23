@@ -1,0 +1,10 @@
+-- A ginger cat, 0.3 m at the shoulder.
+local b = gg.quadruped{ like = "cat", height = 0.32 }
+local stripes = gg.bands(0.045, 0.014, "y", 3)
+return {
+    body = b,
+    parts = {
+        b.skin:paint("#d98a45"):lined(stripes, "#a85a26"):mottled(0.08, 24):facing({0, 0, -1}, "#f4e2c8", 0.1, 0.8), b.nose:paint("#b0564e"),
+        b.eyes:paint("#cfe08a"), b.pupils:paint("#1c1a20"),
+    },
+}

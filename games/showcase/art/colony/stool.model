@@ -1,0 +1,6 @@
+-- A round oak stool.
+local kit = require("../kit")
+local seat = kit.wood(gg.cylinder({0, 0, 0.33}, {0, 0, 0.385}, 0.2, 0.2, 0.016), "#94683e", "x", "y", 0.1)
+local legs = gg.capsule({0.1, 0.1, 0.34}, {0.16, 0.16, 0.018}, 0.026, 0.02):around(4, "z")
+local rungs = gg.capsule({0.13, -0.13, 0.15}, {0.13, 0.13, 0.15}, 0.014):around(4, "z")
+return { seat, kit.iron(gg.torus({0, 0, 0.357}, 0.2, 0.012)), kit.beam(legs + rungs, "#6a4526") }

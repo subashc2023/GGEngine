@@ -1,0 +1,15 @@
+-- The square's well: a stone ring, its water, and a shingled roof over the windlass. 1 m tall.
+local kit = require("../kit")
+local wall = kit.stones(gg.cylinder({0, 0, 0}, {0, 0, 0.3}, 0.36, 0.35, 0.02) - gg.cylinder({0, 0, -0.1}, {0, 0, 0.5}, 0.26, 0.26), 0.15, "#8f8c86", "#4d4a46")
+local rim = kit.stones(gg.cylinder({0, 0, 0.28}, {0, 0, 0.36}, 0.39, 0.39, 0.02) - gg.cylinder({0, 0, 0}, {0, 0, 0.5}, 0.26, 0.26), 0.17, "#a7a39b", "#5b5751")
+local water = gg.cylinder({0, 0, 0.1}, {0, 0, 0.22}, 0.3, 0.3):paint("#2f8fa8"):patched("#6cc4cf", 0.3, 9, 0.2):surface{ rough = 0.15 }
+local posts = gg.box({0.33, 0.02, 0.45}, {0.07, 0.07, 0.72}, 0.01):mirrored()
+local drum = gg.cylinder({-0.32, 0.02, 0.62}, {0.32, 0.02, 0.62}, 0.045, 0.045, 0.01)
+local crank = gg.tube{{0.36, 0.02, 0.62, 0.014}, {0.43, 0.02, 0.62, 0.014}, {0.43, -0.04, 0.52, 0.014}}
+local rope = gg.torus({0, 0.02, 0.62}, 0.045, 0.014, "x"):repeated({0.03, 0, 0}, 5):moved{-0.06, 0, 0} + gg.capsule({0, -0.03, 0.6}, {0, -0.03, 0.42}, 0.011)
+local bucket = kit.wood(gg.cylinder({0, -0.03, 0.3}, {0, -0.03, 0.42}, 0.055, 0.07, 0.008), "#8a6238", "z", "x", 0.035)
+    + kit.iron(gg.torus({0, -0.03, 0.4}, 0.068, 0.009))
+local slope = kit.shingles(0.96, 0.38, 0.135):turned("x", 38):moved{0, -0.27, 0.76}
+local under = gg.slab({0, 0.02, 0.8}, {{-0.27, -0.04}, {0, 0.18}, {0.27, -0.04}}, 0.86, { axis = "x" }):paint("#5a3524")
+local ridge = kit.beam(gg.box({0, 0.03, 1.02}, {0.98, 0.06, 0.05}, 0.015), "#5a3a24", "x")
+return { wall, rim, water, kit.beam(posts), kit.beam(drum, "#6e4a2c", "x"), kit.iron(crank), rope:paint("#cbb283"), bucket, slope, slope:mirrored("y"):moved{0, 0.04, 0}, under, ridge }

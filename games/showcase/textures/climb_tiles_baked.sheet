@@ -1,5 +1,5 @@
 (
-    look: Some("ortho"),
+    look: Some("level"),
     models: [
         "stone_00",
         "stone_01",
@@ -17,10 +17,10 @@
         "stone_13",
         "stone_14",
         "stone_15",
-        "back_ashlar",
-        "back_window",
-        "back_timber",
-        "back_sconce",
+        "back_00",
+        "back_01",
+        "back_02",
+        "back_03",
     ],
     maps: [
         "color",
@@ -36,7 +36,7 @@
     pixels_per_metre: 64.0,
     y_scale: 1.0,
     span: 1.0,
-    pivot: (-0.0, -0.0),
-    camera: (0.0, 0.0, 0.0, 1.0),
+    pivot: (0.0, 0.0),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
     glow: 0.0,
 )

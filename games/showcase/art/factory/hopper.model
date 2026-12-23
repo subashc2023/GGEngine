@@ -1,0 +1,25 @@
+-- A sink that swallows items, from above: a dark rim in yellow hazard stripes round a black opening, five steel
+-- bars across the opening, a steel intake port on the right and a green lamp at the top left corner.
+local kit = require("../kit")
+
+local YELLOW = "#e8b81f"
+
+-- The rim: a dark square ring, its diagonal stripes of yellow spotted over the dark.
+local rim = (gg.box({0, 0, 0.06}, {1.0, 1.0, 0.12}, 0.03) - gg.box({0, 0, 0.06}, {0.8, 0.8, 0.2}))
+local stripes = gg.box({-1.1, 0, 0.06}, {0.1, 2.4, 0.12}):repeated({0.2, 0, 0}, 12):turned("z", 45)
+local hazard = rim:paint("#2a2d33"):spot(stripes, YELLOW, 0.002):mottled(0.04, 10):surface{ rough = 0.6 }
+
+-- The opening: a black floor deep under the bars.
+local opening = gg.box({0, 0, 0.01}, {0.8, 0.8, 0.02}):paint("#050506"):surface{ rough = 0.9 }
+
+-- Five light steel bars across the opening, resting on the rim.
+local bars = kit.iron(gg.box({0, -0.3, 0.1}, {0.9, 0.04, 0.04}, 0.01):repeated({0, 0.15, 0}, 5), "#c9d0da")
+
+-- The intake port, on the rim at the right: a steel box with a dark slot on top.
+local port = kit.iron(gg.box({0.44, 0, 0.16}, {0.12, 0.32, 0.08}, 0.02), "#c9d0da")
+local slot = gg.box({0.45, 0, 0.205}, {0.06, 0.2, 0.01}):paint("#1a1c20")
+
+-- The lamp, a green bulb on the rim's top left corner.
+local lamp = gg.sphere({-0.43, 0.43, 0.16}, 0.065):paint("#3ddc5a")
+
+return { hazard, opening, bars, port, slot, lamp }

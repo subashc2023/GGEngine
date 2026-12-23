@@ -1,0 +1,24 @@
+-- The hero: a young adventurer in a cobalt travel coat, a tan scarf, a cape and a leather pack. 1.0 m tall.
+local kit = require("../kit")
+local b = gg.biped{ like = "chibi", height = 1.0, build = 1.1, run = 3 }
+local coat = kit.cloth(b:cover({"trunk", "upper", "fore"}, 0.03) + b:skirt(0.16, 1.0), "#2f62b8"):fade(0.3, 0.16, "#244f9a")
+local cape = kit.cloth(b:cape(0.3, 1.0), "#2a58a8")
+local trousers = kit.cloth(b:cover({"hips", "thigh", "shin"}, 0.014), "#3a3f4e")
+local boots = kit.leather(b:cover({"foot", "shin"}, 0.024):below(b.at["knee.l"][3] - 0.02), "#4a3022")
+local belt = kit.leather(b:band("belt", 0.035, 0.05), "#4a2e1a")
+local scarf = kit.cloth(b:band("neck", 0.05, 0.05), "#c9a46a")
+    + kit.cloth(b:strand("chest", "scarf", {{0, -0.03, 0, 0.045}, {0.03, -0.07, -0.07, 0.04}, {0.05, -0.08, -0.15, 0.03}}, 0.5), "#c9a46a")
+local pack = b:on("back", kit.leather(gg.box({0, 0, 0}, {0.24, 0.1, 0.3}, 0.03), "#7a4a26")
+    + kit.leather(gg.box({0, 0.01, 0.12}, {0.26, 0.12, 0.08}, 0.02), "#5e3a1e")
+    + kit.iron(gg.sphere({0, 0.07, 0.1}, 0.014), "#8a8f98"))
+return {
+    body = b,
+    parts = {
+        b.skin:paint("#f0c39c"):spot(b.mouth, "#a3523f", 0.004), b.eyes:paint("#ffffff"), b.pupils:paint("#3a2417"),
+        (b.brows + b.hair):paint("#6b4226"):mottled(0.14, 14),
+        (b:strand("crown", "tuft", {{0, 0, 0, 0.035}, {0.03, 0.0, 0.05, 0.026}, {0.07, 0.0, 0.07, 0.014}}, 0.5)
+            + b:strand("crown", "tuft2", {{0, 0, 0, 0.035}, {-0.03, 0.02, 0.04, 0.026}, {-0.06, 0.03, 0.06, 0.014}}, 0.5)):paint("#6b4226"):mottled(0.14, 14),
+        coat, cape, trousers, boots, belt, scarf,
+        pack,
+    },
+}

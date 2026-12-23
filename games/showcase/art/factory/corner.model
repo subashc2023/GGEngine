@@ -1,0 +1,13 @@
+-- A conveyor's corner: in from the left, out at the bottom.
+local track = require("./track")
+local bed = gg.cylinder({-0.5, -0.5, 0.01}, {-0.5, -0.5, 0.09}, 0.94) - gg.cylinder({-0.5, -0.5, 0}, {-0.5, -0.5, 0.2}, 0.06)
+local spoke = gg.box({0, 0.5, 0.09}, {0.02, 1, 0.03}):moved{-0.5, -0.5, 0}
+local grooves = {}
+for at = 0, 7 do table.insert(grooves, spoke:turned("z", -at * 12.86, {-0.5, -0.5, 0})) end
+local outer = gg.cylinder({-0.5, -0.5, 0.01}, {-0.5, -0.5, 0.17}, 0.99, 0.99, 0.02) - gg.cylinder({-0.5, -0.5, 0}, {-0.5, -0.5, 0.3}, 0.89)
+local inner = gg.cylinder({-0.5, -0.5, 0.01}, {-0.5, -0.5, 0.17}, 0.11, 0.11, 0.02)
+-- The rails' and the belt's ends go on past the tile, into the next one's.
+local tile = gg.box({0, 0, 0.1}, {1, 1, 1})
+local corner = track.rubber(bed:cut(gg.join(grooves), 0.008)) + track.rail(outer + inner)
+local bend = gg.torus({-0.5, -0.5, 0.1}, 0.5, 0.045):scaled({1, 1, 0.35}, {0, 0, 0.1}):meet(gg.box({-0.1, -0.02, 0.1}, {0.5, 0.42, 1})):paint("#e8b81f"):mottled(0.06, 14)
+return { corner:meet(tile), bend, track.arrow(0.3):turned("z", -90):moved{-0.01, -0.4, 0.1} }

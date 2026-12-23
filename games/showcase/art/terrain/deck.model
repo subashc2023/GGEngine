@@ -1,0 +1,10 @@
+-- The bridge's deck, without the rails that stand in front of who crosses it.
+local deck = require("./deck")
+
+return gg.sides(function(joins)
+    local planks, rails = deck(joins)
+    if rails then
+        planks = planks + rails:cut(gg.box({0, -1, 0.5}, {3, 2, 3}, 0))
+    end
+    return planks
+end)

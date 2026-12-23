@@ -1,0 +1,18 @@
+{
+  "inputs": {
+    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
+    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98",
+    "art/village/ada.model": "fb7b8efda3746b69c6f20daa57928d19e5432c1741ddf7eddb34addce2cd90f0",
+    "art/village/bram.model": "231cddf2df8f51f01777f06c9d6b255fd0e5534a3ec01226a0d0647912558cbf",
+    "art/village/cleo.model": "bf98a355ec5031a08ac4fc60c7e46b153e997218c91507f7630ec09f3e0ad759",
+    "art/village/dov.model": "23d0a02f5ae70304d172cb633884613d33ad168bae69affdf2e9f9b29d3b4c72",
+    "art/village/eli.model": "7bc55bc3df0ae3ff1bef195dab544acb60fcd8ffa7ae5592816abe13f97ba546",
+    "art/villagers.art": "b48708dac1f42e79a0bcac4c76b67fbce68436be58fd6a0ada34c75dfc42794a"
+  },
+  "outputs": {
+    "textures/villagers_baked.normal.png": "f3ad969f888406215a52f7dccf42c8d1e6f86e9df60a618b838e7882a7b20fbe",
+    "textures/villagers_baked.png": "c584978eeae773f1de4f1845142693f196ac6774599bf1d029b4ebb186cecfac",
+    "textures/villagers_baked.sheet": "7960da17ab53b82e0075726f4877de2bdc0906ce2037a82107d7a7d8f9fbdf47",
+    "textures/villagers_baked.surface.png": "d7b46d9bea01d598378a43bccb859e1bf1e177033208106ff52f14e244a5c553"
+  }
+}

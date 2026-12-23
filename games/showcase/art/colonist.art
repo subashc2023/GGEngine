@@ -1,0 +1,12 @@
+// The colonist of the colony, building and fields scenes, seen from four sides. It's near white, for a
+// scene to tint by what it does.
+(
+    bake: Some((
+        models: ["colony/colonist.model"],
+        clips: ["idle@6", "walk", "run", "dig@14", "build@14", "tend@12", "carry", "hold@6", "eat@10", "sleep@4"],
+        sheet: "textures/colonist_baked",
+        look: "oblique",
+        rate: Some(20.0),
+        shadow: false,
+    )),
+)

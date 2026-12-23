@@ -1,0 +1,2 @@
+-- A supply crate.
+return require("../kit").crate(0.7, 0.56, 0.62)

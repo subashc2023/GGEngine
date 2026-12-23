@@ -1,0 +1,10 @@
+-- A cave's floor: dark earth, rubble.
+local kit = require("./kit")
+
+return gg.ground(kit.edge(0.02), function(ground)
+    local floor = ground:paint("#2f2a25"):patched("#38312b", 0.4, 3, 0.9):patched("#27221d", 0.3, 6, 0.8, { seed = 2 })
+        :mottled(0.12, 18):surface{ rough = 1 }
+    local rubble = gg.ellipsoid({0, 0, 0.006}, {0.045, 0.035, 0.03}):paint("#4f4a44"):mottled(0.2, 16)
+        :strewn{ count = 6, vary = 0.5, seed = 4 }
+    return floor + rubble
+end)

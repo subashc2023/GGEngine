@@ -1,0 +1,19 @@
+-- The night behind the tower: a crescent moon over snowy peaks. 16 m wide, 9 m tall, and it goes round.
+local sky = require("../sky")
+local WIDE, TALL = 16, 9
+math.randomseed(4)
+local moon = gg.cylinder({-2.8, 1, 6}, {-2.8, 1.2, 6}, 0.46) - gg.cylinder({-2.6, 0, 6.1}, {-2.6, 2, 6.1}, 0.4)
+-- The air is lighter low down, and round the moon.
+local air = gg.box({0, 3, TALL / 2}, {WIDE + 0.2, 0.2, TALL}):paint("#0c1236"):fade(TALL, 3.6, "#2f4f96"):spot(gg.sphere({-2.8, 3, 6}, 0.4), "#7f9ce6", 2.6):mottled(0.03, 60, { period = WIDE })
+local FAR, MID = {{1.5, 2, 0.2}, {0.7, 5, 0.5}, {0.25, 11, 0.1}, {0.08, 29, 0.3}}, {{1.1, 3, 0.62}, {0.5, 7, 0.1}, {0.16, 16, 0.4}, {0.05, 37, 0.2}}
+local near = sky.ridge(WIDE, -0.2, 0.7, {{0.8, 3, 0.1}, {0.4, 8, 0.7}, {0.2, 23, 0.4}, {0.1, 47, 0.1}})
+-- A ridge whose snow lies down it from its crest, `deep` of it.
+local function snowy(at: number, base: number, waves, snow: string, rock: string, deep: number)
+    local under = sky.ridge(WIDE, at, base, waves, 2):moved{0.05, 0, -deep}
+    return sky.ridge(WIDE, at, base, waves):paint(snow):spot(under, rock, deep * 1.4)
+end
+return {
+    air, sky.stars(WIDE, 2.8, 90, 4.6, 8.8):step(0.016), moon:paint("#fff4d2"):mottled(0.05, 4):step(0.012),
+    snowy(0.6, 3.3, FAR, "#a9bfe6", "#3a5494", 0.12):fade(4.6, 2.4, "#26386e"):step(0.018), snowy(0.2, 1.9, MID, "#4f68a4", "#1f2f62", 0.07):fade(2.9, 1.2, "#141f48"):step(0.018),
+    near:paint("#101a3c"):fade(1.6, 0.2, "#080d24"):step(0.018),
+}

@@ -1,7 +1,6 @@
 (
-    look: Some("ortho"),
+    look: Some("level"),
     models: [
-        "climber",
         "goal",
     ],
     maps: [
@@ -9,16 +8,16 @@
         "normal",
         "surface",
     ],
-    size: (140, 88),
-    cell: (66, 84),
+    size: (70, 100),
+    cell: (66, 96),
     gutter: 2,
-    columns: 2,
+    columns: 1,
     directions: 1,
     tile: None,
     pixels_per_metre: 64.0,
     y_scale: 1.0,
     span: 1.03125,
-    pivot: (0.0, 0.0),
-    camera: (0.0, 0.0, 0.0, 1.0),
+    pivot: (0.0, -0.46875),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
     glow: 0.0,
 )

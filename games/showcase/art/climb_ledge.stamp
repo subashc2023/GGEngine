@@ -1,14 +1,15 @@
 {
   "inputs": {
-    "art/climb_ledge.art": "1cd2a8e74bbaa49a1ddca56e7b46a3a25af84c49b7ca584f8087f6c569096245",
-    "art/climb_ledge.py": "400b5d251a20174bc9f8b8c3d9d77a4568f9ac43e41e1a60a9cda64c2254e9b2",
-    "looks/ortho.ron": "77d6301556059fe5c1bf004f8a5d3ecc7714085406778d79686703d8c35aaff3"
+    "art/climb/ledge.model": "1efd440b20e235cb86028f1a634069a30c9129067064fe125ac5efbd313b6bfe",
+    "art/climb_ledge.art": "627503b84cedc4d74e4a99b22271eb7f63ddb0902d6c5b031389f17aa7bce6bb",
+    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
+    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98",
+    "looks/level.ron": "7c2422ae75ffd5997fd463ac661c0d63f3912c6596c76902a6281c72ead263d2"
   },
   "outputs": {
-    "art/.climb_ledge/ledge.glb": "fb935d85192a30fbf4a9cfdafb9138e0447abd91b9a92d85d5d5e7d5151058ee",
-    "textures/climb_ledge_baked.normal.png": "ffa05583f3ef44cb5bc424800254267d6b8cad58015258b5706a8394d069ffe6",
-    "textures/climb_ledge_baked.png": "2e5f752a354ce04f13270e8050323e47a4664d7912db8a2729432f296c4cf4eb",
-    "textures/climb_ledge_baked.sheet": "025e7b68abeeebd923ef7b4144cbe19ffee8ced45926bc1fddf7dccaaea1cea3",
-    "textures/climb_ledge_baked.surface.png": "077a8c0e9a3e8d4a97b7aef18b5decb2da2bd0583670881318fd809bb3cec970"
+    "textures/climb_ledge_baked.normal.png": "a4a5dadf024f57d77b665dfb88992cea28b8841583f7b4311258f4043c0378ea",
+    "textures/climb_ledge_baked.png": "00428ef651efb510f915f275bdc9f8393c97d43755ce7043ef5d5faf7b5e85de",
+    "textures/climb_ledge_baked.sheet": "e819e4d9163fc604ed7d4a4eebdf01bb9e4059aa5e382899727f3e2db37b6b4f",
+    "textures/climb_ledge_baked.surface.png": "0291bb4c4021580e28cffc81e5186ddd4299c3f6897a6a0654fe01ddee17429e"
   }
 }

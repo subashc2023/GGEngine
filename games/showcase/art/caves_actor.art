@@ -1,22 +1,12 @@
-// The caves scene's Miner sprite (0.8 x 1.6 m) and atmospheric twilight sky backdrop.
+// The caves scene's miner, facing right with its face to the player.
 (
-    blender: Some((
-        script: "caves_actor.py",
-        writes: [
-            "art/.caves_actor/miner.glb",
-            "textures/caves_sky.png",
-        ],
-    )),
     bake: Some((
-        models: [
-            "art/.caves_actor/miner.glb",
-        ],
+        models: ["caves/miner.model"],
+        clips: ["idle@6", "walk", "run", "jump", "fall@10", "land"],
         sheet: "textures/caves_actor_baked",
-        look: "ortho",
-        frame: Pivot,
-        directions: Some(1),
-        gutter: 2,
-        columns: 1,
+        look: "caves",
+        front: Some(-50.0),
+        rate: Some(20.0),
         shadow: false,
     )),
 )

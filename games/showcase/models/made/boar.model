@@ -1,0 +1,14 @@
+-- A war boar, 0.9 m at the shoulder, in a harness and a face plate.
+local b = gg.quadruped{ like = "pig", height = 0.9, front = 1.35, build = 1.2, head = 1.15, muzzle = 1.2, ears = "pointed", neck = 0.7, tail = 0.5 }
+local mane = b:spines(13, gg.cylinder({0, 0, -0.03}, {0, 0.05, 0.19}, 0.045, 0.004), { from = 0.05, to = 0.85 })
+local tusk = b:on("tusk.l", gg.tube({{0, 0, -0.02, 0.03}, {0.05, -0.06, 0.05, 0.024}, {0.05, -0.08, 0.16, 0.003}})):paint("#efe3c8"):mirrored()
+local plate = b:cover("head", 0.022):meet(gg.box({0, b.at.brow[2], b.at.brow[3] + 0.06}, {0.4, 0.42, 0.26}, 0.03), 0.01)
+local leather = function(s) return s:paint("#7a4a2a"):mottled(0.12, 10):surface{ rough = 0.7 } end
+return {
+    body = b,
+    parts = {
+        b.skin:paint("#5f4636"):mottled(0.14, 9):facing({0, 0, -1}, "#3f2d26", 0.1, 0.9), mane:paint("#2a1e1e"), tusk, b.hooves:paint("#241a18"),
+        b.nose:paint("#2b1d22"), b.eyes:paint("#ffcf5a"), b.pupils:paint("#1b1218"), plate:paint("#a9b8c9"):surface{ metal = 1, rough = 0.35 },
+        leather(b:band("girth", 0.09, 0.02)), leather(b:band("neck", 0.07, 0.025)),
+    },
+}

@@ -1,13 +1,14 @@
 {
   "inputs": {
-    "art/talk_fountain.art": "e84752d6bb1e40a9240f0223e909b1d5027b09c2a209fd99ee086a957db33940",
-    "art/talk_fountain.py": "9e8ac24de9410a23fc026e7f07e36dcfb6977f611f3b1b0aaa0ab175f702bbed"
+    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
+    "art/talk/fountain.model": "e65d57fccfc0b1a3fb011eddace13d1a90e1653641f87a467d8ae7af43b79df3",
+    "art/talk_fountain.art": "f78357d23f054b08b0f227123c26d289010c100aabcf004e1608476e7d13ae92",
+    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98"
   },
   "outputs": {
-    "art/.talk_fountain/fountain.glb": "22c6dbcefe644f979dae12ace8b2a7b7228cb34c0d4dd4c067edf533dab7cba4",
-    "textures/talk_fountain_baked.normal.png": "cfc5570498bacca5b0c66d53d43dc5d6cac3707aa6ec7c87883515431a62c4a7",
-    "textures/talk_fountain_baked.png": "0be0784e54a9e24a99e0a7c71ed2ed69baae98984c767f046051b4ab8e9e788e",
-    "textures/talk_fountain_baked.sheet": "5f5e293c8c4a3e0b4778cf8d3ffe0ad24e39269d9d977b61f5194d32034c9732",
-    "textures/talk_fountain_baked.surface.png": "5427422f178be62aec21c519a25b7fee8ae1a70befade9be04f4988851f92b0b"
+    "textures/talk_fountain_baked.normal.png": "f66e972295a0d3c43362097b6bfd908504d90a6c430cc5919db925e61d145ea5",
+    "textures/talk_fountain_baked.png": "d167f702dad6acf619c3b3f1ba465a9fb358232c1f2f9f883e63d6810f91730a",
+    "textures/talk_fountain_baked.sheet": "481c234b74a6498e738fc72e8ea11ea540c20656b803a9ebc912f6acdd603230",
+    "textures/talk_fountain_baked.surface.png": "18b5b9cf03b66362459ba8bc732d444891453bacfa26581ff6193d87f17dcf10"
   }
 }

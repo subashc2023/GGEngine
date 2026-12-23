@@ -1,0 +1,14 @@
+{
+  "inputs": {
+    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
+    "art/talk/hero.model": "caad3a1d626a6fe30eb1c4c4b45199c6e6386a67444b1d684981ae25329b7afb",
+    "art/talk_hero.art": "368a1bde8619cb26291ccaceca3c690296065832c641a5e92c9317c49922d378",
+    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98"
+  },
+  "outputs": {
+    "textures/talk_hero_baked.normal.png": "1e7f4b97d20dae789c7c73495dc5aebe83427a5a716f0d2eec61f8d0b964a82f",
+    "textures/talk_hero_baked.png": "fb501488b99e72f4027a86be19beddd76b359fbe9fc260797dc4358674be72ab",
+    "textures/talk_hero_baked.sheet": "1cd7d816fc64a91e3cef72d03571a0ebc19b061f150ca9a6bdee3afa6706d83a",
+    "textures/talk_hero_baked.surface.png": "6b995a2f0cdb8935f99045a9fae2641d1706732620f00f85c38b4e918f9d0160"
+  }
+}

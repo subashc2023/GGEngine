@@ -1,0 +1,1 @@
+return require("./water")("#112e53", "#17406a", "#2a5a86", 2)

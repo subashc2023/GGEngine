@@ -1,33 +1,17 @@
 {
   "inputs": {
-    "art/climb_tiles.art": "80c91c6cc0b90e70d75f3d0567a53c2b7a1dfbf599153b1cac23a59f5d7acbee",
-    "art/climb_tiles.py": "7e379afd2617a45093e7828cf68e7a94d1d1d90e2c684672c00f4b078efe60b7",
-    "looks/ortho.ron": "77d6301556059fe5c1bf004f8a5d3ecc7714085406778d79686703d8c35aaff3"
+    "art/climb/back.model": "29118bac0bfd00165e17c66d017b52187c4c1795e260b54a6659fb0d7a65a1a8",
+    "art/climb/kit.luau": "3b48bfe863ed7afaff167d755830684159cc6f0786759243719a198e905568a8",
+    "art/climb/stone.model": "c25c54f8f0a03eb399cd4a55415fe42f3d37dca818fd3f0a9a298cd4079decf0",
+    "art/climb_tiles.art": "4a242f91f819d35e0dbf15fba25809b04cd248ab4c575c05f1c9d5a90541d782",
+    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
+    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98",
+    "looks/level.ron": "7c2422ae75ffd5997fd463ac661c0d63f3912c6596c76902a6281c72ead263d2"
   },
   "outputs": {
-    "art/.climb_tiles/back_ashlar.glb": "3c841a95da61d05815523ae363a89bf20967de4ab94b554656727fb18a2f36d8",
-    "art/.climb_tiles/back_sconce.glb": "d7d399aa62371676623f8e0533b4b4f2ba063707ce85b2be669a6a7fc87409a6",
-    "art/.climb_tiles/back_timber.glb": "9ac21d29162480f865c787ffa2e4d1153a333dc16b9563687624dbad60148bfa",
-    "art/.climb_tiles/back_window.glb": "cc15e3003fb02817ca4a6d861e3e14210b37504856126b21f2a28f3e7305ecef",
-    "art/.climb_tiles/stone_00.glb": "6380d835b637b31ae8289f8e0d98fc906a1af57ae4144831ec7e3730fafdb406",
-    "art/.climb_tiles/stone_01.glb": "05f06f586c0a5fbae188a1a41f5739178a03066743649fe834240221737dd4e1",
-    "art/.climb_tiles/stone_02.glb": "12fbdb40dec245ba2879c39e179101f55c157866caeb931d25308e5425047796",
-    "art/.climb_tiles/stone_03.glb": "70119af9e5874a2052611534f254fdf7b57c9088462ad017f6b4b51e94221347",
-    "art/.climb_tiles/stone_04.glb": "aec1425f10c8c817feda379b220e8cacb405bf74020dacb039b0e5a0c310cc5b",
-    "art/.climb_tiles/stone_05.glb": "fab0b36d3c4a5db61ba6acb27436ffc66170a36814a1fb7bac3bb872233787f1",
-    "art/.climb_tiles/stone_06.glb": "15e77bf0c4166b631de4dc5180313e60d64af977e9d4ffe72b04fa28382b4886",
-    "art/.climb_tiles/stone_07.glb": "679bf3a1c7e16a578dc5918f492617cf4075c16dd20143c7e31d59a557a12d88",
-    "art/.climb_tiles/stone_08.glb": "0fd92554e3604a8417ab8566c83ee3224f06522e350fa4fbead6fd9bc16754fd",
-    "art/.climb_tiles/stone_09.glb": "4198895e5bb54fed94ae56405d85674fdd81af1053bf458a7b6784332cef8c03",
-    "art/.climb_tiles/stone_10.glb": "24cb75b0533926682d497edb8ca8ff1d206b085620e0f08bd889ef6fda5c44dc",
-    "art/.climb_tiles/stone_11.glb": "398b717fe79762d534235b46dea15f88d3440260efe98522ccef0ce391a9fefb",
-    "art/.climb_tiles/stone_12.glb": "3303a880ac7947d1958ecf9bada607e91af598bf9e0d0eebfa44af7e5b9ca485",
-    "art/.climb_tiles/stone_13.glb": "ede07540d991ec48c45febc2db88ff58ebe4c08f0a57ded79f65dac8531e27f1",
-    "art/.climb_tiles/stone_14.glb": "3f050b55ac2d7142c2256fb04ee0872685425f6315c66f63f6b42923a1dcfaf5",
-    "art/.climb_tiles/stone_15.glb": "26a15b29a2d761d790147c30ab0ec0ec4fca3e8b2961dccf28f69fbe639d5e32",
-    "textures/climb_tiles_baked.normal.png": "7aa6fee561dac4e921bdfca7cd1989a9104a8f0f0b0fc2334210f384a0319ed5",
-    "textures/climb_tiles_baked.png": "08b414660e30cd67d535cc781406f43cd9df54f32fd77a95a28a7aa2efe09609",
-    "textures/climb_tiles_baked.sheet": "3f9496bdfd5412d5a9feedd675d8381cd387456edbdc9cc10beb117890f124bd",
-    "textures/climb_tiles_baked.surface.png": "9cc11fb1640b38858c9561662a25209d7c4a4ad94cbb5257dd3b57b05d99d2a2"
+    "textures/climb_tiles_baked.normal.png": "537d6b4d684a44c32d363e453abf54b5586b294628e1c6144ff26c814dc4dae4",
+    "textures/climb_tiles_baked.png": "f2b93142c3e4c5e0201a921ee14dd39011d5c588c82bf7a4732a88ce046706bd",
+    "textures/climb_tiles_baked.sheet": "573ad816c49593c065f2c7f793a11332e9b08c8a22ca03ab7db0b78509423fff",
+    "textures/climb_tiles_baked.surface.png": "839445dfb8b822d96b6840f04743cf754affc29311ed1ef7d9fd9443b7d97096"
   }
 }

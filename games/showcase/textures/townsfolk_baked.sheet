@@ -1,0 +1,42 @@
+(
+    look: Some("oblique"),
+    models: [
+        "mira",
+        "oak",
+    ],
+    maps: [
+        "color",
+        "normal",
+        "surface",
+    ],
+    size: (266, 255),
+    cell: (38, 85),
+    gutter: 0,
+    columns: 7,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 64.0,
+    y_scale: 1.4142135,
+    span: 0.59375,
+    pivot: (0.0, -0.37058824),
+    camera: (0.38268346, 0.0, 0.0, 0.9238795),
+    glow: 0.0,
+    clips: [
+        (
+            model: "mira",
+            name: "idle",
+            first: 0,
+            frames: 9,
+            rate: 6.27907,
+            loops: true,
+        ),
+        (
+            model: "oak",
+            name: "idle",
+            first: 9,
+            frames: 9,
+            rate: 6.27907,
+            loops: true,
+        ),
+    ],
+)

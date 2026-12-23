@@ -1,20 +1,20 @@
 {
   "inputs": {
-    "art/colony.art": "cdf2d42149e0b4e168f06eccb5462fd630c75c84f9de4ff3295c000465367668",
-    "art/colony.py": "f612a59d603b4b76a37e3bcaf6c60906966dacde3547bc24ce3957e4a04441d7"
+    "art/colony.art": "447153bc08a81ee69bcbb81b594ee7cbfd935db0082652f4b6452b1994fd573f",
+    "art/colony/barrel.model": "7edf7e17e75d2b005d1e024728ab7f89086a985794e351c656274e01ba8b5a6d",
+    "art/colony/cart.model": "64b549b7aeebe0841aeee0a42f80e8465dbcaed33ed34239b0e22dd60f61776c",
+    "art/colony/cot.model": "07e5eb1bddabce6d9c1cccdb3e18579978c9801801ebc852548e923ff16b1cf6",
+    "art/colony/crate.model": "8898f4a9da4eee517e620d0d21c8f9f7580f50582c2ffb633119a2383d6e339a",
+    "art/colony/door.model": "6b332ad030a758f3ad351247bdb16fcc51c52b0b94ec03191b8f9989648c314e",
+    "art/colony/hearth.model": "9513c6b2cf4d36bbcd39c3ec6efed5fb76d2b2ac97e853916798a9029d8edef3",
+    "art/colony/stool.model": "e4e52955d13e8fa89ee7bac5a6ff66f7686219ebc467157c0b9d2c876410e972",
+    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
+    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98"
   },
   "outputs": {
-    "art/.colony/barrel.glb": "e80874a18c506bffe861829337b74004f887c5f2e853747cb6765b61abf47fe6",
-    "art/.colony/colonist.glb": "419c4f26f69ab6f1996d645428b8ea29cc2fa93a6635f043280226cc1a76c4b8",
-    "art/.colony/cot.glb": "b412e4ef35e888a4d187602846a10c553e5b9f9d7148153bd81d1b3440051c29",
-    "art/.colony/crate.glb": "3c97a33fc42a55d64b2802c6e8581c101be6e94fb8c033139d4470ce21053b49",
-    "art/.colony/hearth.glb": "be2333dfc5b01bf50f4d719c262b1e9a045c6b32f994c3d5cfc192e722828927",
-    "art/.colony/ore_cart.glb": "6ea9d88b9b57b0e3d3fea96b3c78f3af00556a9ef8b6e92d407d7ea7b7fba400",
-    "art/.colony/side_door.glb": "a3f492bb0cd9355e764f6440bd85d9890c54635c7e3f7f31ad6166988b5474e3",
-    "art/.colony/stool.glb": "9210a8ba4c4721a938870b1e6c72da4e85a8ba0f2e238a35ce2d9b5f070971ad",
-    "textures/colony_baked.normal.png": "97a73ddd5ee974ce40c239f2fd4eb25d33372c7a4e17d06b6a4e14dfd604278b",
-    "textures/colony_baked.png": "6fa3729f07ad2e2a8d4b2baab5f75b671da04baf248548403f86716e28d2bdd4",
-    "textures/colony_baked.sheet": "c83477d9240f89a33a4e713c8f7033d6d667baa814ebeda5cf8b0697c5e23223",
-    "textures/colony_baked.surface.png": "245fc957bf3470a2e0b7393b60005fc6a172e570cbe1f11b8c062ce798f0a235"
+    "textures/colony_baked.normal.png": "9ae9aa80fe15970f45af1ecce38d6ef2e2bb902e69370b0292cfc08ae1207744",
+    "textures/colony_baked.png": "c66586a12963ab8e9eed3b06d75d2bc0569d7f530263a16725bdfde05ed5b9c7",
+    "textures/colony_baked.sheet": "3d6c853f69bd4f60fa5966097befba212e8b190323341faf45ec20425233600b",
+    "textures/colony_baked.surface.png": "2f623e2e7bbc22467e0d31e1d783bbb5c46f7d014826d3f558fe59c3a7d80457"
   }
 }

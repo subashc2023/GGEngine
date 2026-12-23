@@ -1,0 +1,12 @@
+-- A metre of pipe that runs left and right, flanged at both ends, with a window that shows what flows.
+local kit = require("../kit")
+local STEEL = "#7f8794"
+local pipe = gg.cylinder({-0.5, 0, 0.2}, {0.5, 0, 0.2}, 0.2)
+local window = gg.box({0, 0, 0.4}, {0.66, 0.17, 0.2}, 0.03)
+local flange = gg.cylinder({0.43, 0, 0.2}, {0.5, 0, 0.2}, 0.29, 0.29, 0.015):mirrored()
+local bolts = gg.cylinder({0.41, 0.22, 0.36}, {0.44, 0.22, 0.36}, 0.03, 0.03, 0.005):mirrored():mirrored("y")
+local straps = gg.torus({0.15, 0, 0.2}, 0.2, 0.018, "x"):mirrored()
+return gg.join{
+    kit.iron(pipe - window, STEEL), gg.cylinder({-0.4, 0, 0.2}, {0.4, 0, 0.2}, 0.17):paint("#f4f8fb"):surface{ rough = 0.2 },
+    kit.iron(flange, "#a4abb8"), kit.iron(bolts, "#4d525c"), kit.iron(straps, "#5f6672"),
+}:moved{0, 0, 0.1}

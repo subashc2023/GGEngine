@@ -1,0 +1,8 @@
+-- The desert's floor, one square of it that repeats: wind-blown sand over gravel. A metre here is 128 m
+-- there.
+return gg.floor({ height = 0.06 }, function(ground)
+    local dunes = { drawn = 1.5, axis = "y", seed = 3, octaves = 4 }
+    local stones = gg.ellipsoid({0, 0, 0.001}, {0.006, 0.005, 0.004}):paint("#8a6038"):mottled(0.2, 90):strewn{ count = 26, vary = 0.7, seed = 6 }
+    return ground:bumpy(0.004, 9, dunes):bumpy(0.0024, 24, dunes):bumpy(0.0009, 70, { seed = 4 }):paint("#b9905f"):mottled(0.1, 7, { seed = 5 }):patched("#ae8355", 0.35, 7, 1, { seed = 8 })
+        :patched("#c49d6c", 0.35, 15, 1, dunes):mottled(0.1, 60, { seed = 2 }):surface{ rough = 0.95 } + stones
+end)

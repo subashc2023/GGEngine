@@ -1,35 +1,20 @@
-// The colony scene's props and colonists, baked in the oblique look at 64 px a metre, 4 across:
-// cell 0 colonist (neutral white albedo for DOING tints), 1 cot, 2 stool, 3 crate, 4 barrel,
-// 5 hearth brazier, 6 chunky oblique side door, 7 ore minecart.
+// What the colony scene's rooms hold.
 (
-    blender: Some((
-        script: "colony.py",
-        writes: [
-            "art/.colony/colonist.glb",
-            "art/.colony/cot.glb",
-            "art/.colony/stool.glb",
-            "art/.colony/crate.glb",
-            "art/.colony/barrel.glb",
-            "art/.colony/hearth.glb",
-            "art/.colony/side_door.glb",
-            "art/.colony/ore_cart.glb",
-        ],
-    )),
     bake: Some((
         models: [
-            "art/.colony/colonist.glb",
-            "art/.colony/cot.glb",
-            "art/.colony/stool.glb",
-            "art/.colony/crate.glb",
-            "art/.colony/barrel.glb",
-            "art/.colony/hearth.glb",
-            "art/.colony/side_door.glb",
-            "art/.colony/ore_cart.glb",
+            "colony/cot.model",
+            "colony/stool.model",
+            "colony/crate.model",
+            "colony/barrel.model",
+            "colony/hearth.model",
+            "colony/door.model",
+            "colony/cart.model",
         ],
         sheet: "textures/colony_baked",
         look: "oblique",
         frame: Tile(1.0),
         directions: Some(1),
+        still: true,
         gutter: 2,
         columns: 4,
         shadow: false,

@@ -1,0 +1,10 @@
+-- A ruin's walls: masonry 0.35 m thick and 0.8 m tall, with a coping.
+local kit = require("./kit")
+
+return gg.sides(function(joins)
+    local wall = gg.box({0, 0, 0.36}, {0.33, 0.33, 0.72}, 0.01)
+        + gg.box({0, 0.45, 0.36}, {0.33, 0.9, 0.72}, 0.01):toward(joins)
+    local coping = gg.box({0, 0, 0.75}, {0.37, 0.37, 0.1}, 0.02)
+        + gg.box({0, 0.45, 0.75}, {0.37, 0.9, 0.1}, 0.02):toward(joins)
+    return kit.masonry(wall) + coping:paint("#98958c"):mottled(0.14, 8):surface{ rough = 0.85 }
+end)

@@ -1,0 +1,18 @@
+-- Dov, the village's gardener: an emerald tunic, brown trousers and a wide straw sunhat with a wide brim. 0.95 m tall.
+local kit = require("../kit")
+local b = gg.biped{ like = "chibi", height = 0.95, build = 1.1, walk = 1.1 }
+local tunic = kit.cloth(b:cover({"trunk", "upper", "fore"}, 0.03), "#3f9a5a")
+local trousers = kit.cloth(b:cover({"hips", "thigh", "shin"}, 0.014), "#6b4a2e")
+local boots = kit.leather(b:cover({"foot", "shin"}, 0.024):below(b.at["knee.l"][3] - 0.02), "#3a2719")
+local belt = kit.leather(b:band("belt", 0.04, 0.05), "#5a3820")
+local brim = kit.cloth(gg.ellipsoid({0, 0, -0.02}, {0.33, 0.31, 0.02}), "#e2c46b"):fade(-0.03, -0.01, "#c39a45"):mottled(0.1, 14)
+local crown = kit.cloth(gg.lathe({0, 0, -0.03}, {{0, 0}, {0.17, 0}, {0.165, 0.07}, {0.13, 0.115}, {0, 0.125}}, { smooth = true }), "#e6cc7c"):mottled(0.1, 14)
+local band = kit.cloth(gg.torus({0, 0, 0.0}, 0.17, 0.018), "#8a2f2a")
+local hat = b:on("crown", brim + crown + band)
+return {
+    body = b,
+    parts = {
+        b.skin:paint("#f0c39c"):spot(b.mouth, "#a3523f", 0.004), b.eyes:paint("#ffffff"), b.pupils:paint("#3a2417"),
+        (b.brows + b.hair):paint("#5a3a22"):mottled(0.12, 12), tunic, trousers, boots, belt, hat,
+    },
+}

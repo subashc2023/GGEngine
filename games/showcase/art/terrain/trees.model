@@ -1,0 +1,23 @@
+-- Three broad trees.
+local function tree(seed: number, tall: number, lean: number)
+    math.randomseed(seed)
+    local trunk = gg.tube{{0, 0, -0.02, 0.075}, {lean * 0.3, 0, 0.2, 0.05}, {lean, 0, tall * 0.6, 0.035}}
+    for turn = 0, 4 do
+        local angle = turn * math.pi * 0.4 + seed
+        trunk = trunk:blend(gg.capsule({0, 0, 0.05}, {0.13 * math.cos(angle), 0.13 * math.sin(angle), -0.02}, 0.035, 0.015), 0.05)
+    end
+    trunk = trunk:paint("#5a4632"):mottled(0.3, 12, { drawn = 4 }):surface{ rough = 0.9 }:cut(gg.box({0, 0, -0.5}, {2, 2, 1}, 0))
+    local crown = gg.sphere({lean, 0, tall - 0.3}, 0.27)
+    for turn = 0, 4 do
+        local angle = turn * math.pi * 0.4 + math.random()
+        local out = 0.17 + math.random() * 0.06
+        crown = crown:blend(gg.sphere({lean + out * math.cos(angle), out * math.sin(angle), tall - 0.42 + math.random() * 0.14},
+            0.18 + math.random() * 0.04), 0.06)
+    end
+    local dark = crown:paint("#173a2c"):surface{ rough = 0.95 }
+    local leaves = crown:paint("#2f6a44"):fade(tall - 0.55, tall - 0.05, "#4a8a50"):patched("#24563c", 0.35, 6, 0.6, { seed = seed })
+        :leaves{ count = 420, size = 0.085, droop = 0.3, vary = 0.16, seed = seed }
+    return { trunk, dark, leaves }
+end
+
+return gg.several{ tree(1, 1.1, 0.03), tree(2, 1.2, -0.04), tree(3, 1.3, 0.02) }

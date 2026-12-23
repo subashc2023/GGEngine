@@ -1,0 +1,14 @@
+{
+  "inputs": {
+    "art/caves/sky.model": "affbe8619a5e77ada80aa216637afc8ee9dcf52feed3a5d9dca3c69a18f20214",
+    "art/caves_sky.art": "80d91b35eac01b53abcf9c209b3da2f2dc981cde06ce4dd641380fd942a47f28",
+    "art/sky.luau": "5206e884b8b7e5139dcac94f47e1b4d45a5d0e57ea57e037efee17a66758fcce",
+    "looks/level.ron": "7c2422ae75ffd5997fd463ac661c0d63f3912c6596c76902a6281c72ead263d2"
+  },
+  "outputs": {
+    "textures/caves_sky_baked.normal.png": "46484d95d35088204dabd9379cd6d67b375a93dac7bc16ff4ea3da47d2b18f4c",
+    "textures/caves_sky_baked.png": "00dde2d8d8bd38ac4d9c1d27cf417e4049758b8a998ddb9649170fab9d44d076",
+    "textures/caves_sky_baked.sheet": "821538923a6bc4fcf1234556bebe44fe4d8574ed735903ed11b3536af9d59a3a",
+    "textures/caves_sky_baked.surface.png": "02700b2737596da0e7d7a9a8db532cbe82d431f5c1b236eaf8de57d3360f8afc"
+  }
+}

@@ -1,0 +1,12 @@
+// The climb scene's climber, facing right with its face to the player.
+(
+    bake: Some((
+        models: ["climb/climber.model"],
+        clips: ["idle@6", "walk", "run", "jump", "fall@10", "land"],
+        sheet: "textures/climb_actor_baked",
+        look: "level",
+        front: Some(-50.0),
+        rate: Some(20.0),
+        shadow: false,
+    )),
+)

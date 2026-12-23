@@ -1,0 +1,14 @@
+// The night behind the climb scene's tower, which goes round.
+(
+    bake: Some((
+        models: [
+            "climb/sky.model",
+        ],
+        sheet: "textures/climb_sky_baked",
+        look: "level",
+        frame: Strip(16.0),
+        gutter: 0,
+        columns: 1,
+        shadow: false,
+    )),
+)

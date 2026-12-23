@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "art/climb/climber.model": "e8ba4b15bfeae84b07ed0fefe8489951dce16393c439762c99382826391134ca",
+    "art/climb_actor.art": "2f4ebca47c7e6df93a2a61091502b02c6d19992111184ae5ea5522256e553093",
+    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
+    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98",
+    "looks/level.ron": "7c2422ae75ffd5997fd463ac661c0d63f3912c6596c76902a6281c72ead263d2"
+  },
+  "outputs": {
+    "textures/climb_actor_baked.normal.png": "3c98bc9b10a339f12f642f6acd8437409735f11a49dc1bac0bf9d56b39ef3462",
+    "textures/climb_actor_baked.png": "75cb4599c9b05110b57c27800f546fd7a7523bc43be446789c010473f94dcf1f",
+    "textures/climb_actor_baked.sheet": "0c1cff94ee8feeb39cfa554e4d64cd99ee1ceb51080c70e20b9fefecaf717895",
+    "textures/climb_actor_baked.surface.png": "5ab982c6a35334485a7b9859689e1ede7930edfe86c4550b02244e6d2f93e795"
+  }
+}

@@ -1,0 +1,17 @@
+-- Ada, the village's courier: an amber hooded cloak over a cream shirt, and a satchel. 0.95 m tall.
+local kit = require("../kit")
+local b = gg.biped{ like = "chibi", height = 0.95, build = 1.1, walk = 1.1 }
+local cloak = kit.cloth(b:cover({"trunk", "upper", "fore"}, 0.03) + b:skirt(0.2, 1.2), "#e2a02c"):fade(0.34, 0.16, "#b9741d")
+local hood = kit.cloth(b:cover({"neck"}, 0.07), "#c9851f")
+local shirt = kit.cloth(b:cover({"trunk"}, 0.036):meet(gg.box({0, -0.3, 0.42}, {0.1, 0.5, 0.26}, 0.02)), "#f3e7cc")
+local trousers = kit.cloth(b:cover({"hips", "thigh", "shin"}, 0.014), "#6a5340")
+local boots = kit.leather(b:cover({"foot", "shin"}, 0.024):below(b.at["knee.l"][3] - 0.02), "#4a3022")
+local satchel = kit.leather(gg.box({0, 0, 0}, {0.17, 0.09, 0.14}, 0.03), "#8a5226") + kit.brass(gg.sphere({0, -0.05, -0.01}, 0.018))
+local belt = kit.leather(b:band("belt", 0.035, 0.05), "#6b3f1e")
+return {
+    body = b,
+    parts = {
+        b.skin:paint("#f0c39c"):spot(b.mouth, "#a3523f", 0.004), b.eyes:paint("#ffffff"), b.pupils:paint("#3a2417"),
+        (b.brows + b.hair):paint("#6d3f22"):mottled(0.14, 14), cloak, hood, shirt, trousers, boots, belt, satchel:moved({0.2, -0.05, 0.3}):bone("hips"),
+    },
+}

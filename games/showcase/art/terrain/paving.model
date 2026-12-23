@@ -1,0 +1,6 @@
+-- Flagstones of worn sandstone.
+local kit = require("./kit")
+
+return gg.ground(kit.edge(0.05), function(ground)
+    return kit.stones(ground, 0.34, "#aa9a82", "#6a5d4d")
+end)

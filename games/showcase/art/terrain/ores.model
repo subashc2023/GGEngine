@@ -1,0 +1,27 @@
+-- Boulders to mine: iron, copper, coal and stone, two of each. Clear cells fill their row.
+local function boulder(seed: number, size: number, color: string, streak: string, dark: string)
+    math.randomseed(seed)
+    local rock = gg.ellipsoid({0, 0, size * 0.36}, {size * 0.46, size * 0.42, size * 0.42})
+    for turn = 0, 3 do
+        local angle = turn * math.pi / 2 + math.random()
+        local out, small = size * 0.34, size * (0.17 + math.random() * 0.08)
+        rock = rock:blend(gg.ellipsoid({out * math.cos(angle), out * math.sin(angle), small * 0.7}, {small, small, small * 0.9}), 0.03)
+    end
+    local cracks = gg.cells(size * 0.34, 0.03, seed)
+    return rock:paint(color):varied(cracks, 0.25):patched(streak, 0.35, 9, 0.25, { seed = seed })
+        :lined(cracks, dark):facing({0, 0, 1}, dark, 0.1, -0.5):surface{ rough = 0.75 }
+        :carved(cracks, 0.02):bumpy(0.012, 9, { seed = seed }):cut(gg.box({0, 0, -0.5}, {2, 2, 1}, 0))
+end
+
+local rocks = {}
+for at, ore in {
+    { "#9a5f43", "#b9764f", "#5e3525" },
+    { "#a97b48", "#43a083", "#5f4326" },
+    { "#2c2c30", "#46464c", "#17171a" },
+    { "#8b8984", "#58703c", "#55534e" },
+} do
+    for more = 0, 1 do
+        table.insert(rocks, boulder(at * 7 + more, 0.56 + 0.08 * more, ore[1], ore[2], ore[3]))
+    end
+end
+return gg.several(rocks, 13)

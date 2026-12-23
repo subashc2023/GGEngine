@@ -1,0 +1,21 @@
+-- A village blacksmith, 1.7 m tall, broad and warm.
+local b = gg.biped{ height = 1.7, heads = 4.8, build = 1.35, shoulders = 1.12, belly = 0.25, hands = 1.15 }
+local red = function(s) return s:paint("#9c4a26"):mottled(0.12, 14):surface{ rough = 0.9 } end
+local hide = function(s, color) return s:paint(color):mottled(0.12, 8):surface{ rough = 0.75 } end
+local knee, elbow = b.at["knee.l"][3], b.at["elbow.l"][3]
+local shirt = b:cover({"trunk", "upper"}, 0.018):paint("#e6dcc4"):mottled(0.05, 8)
+local cuff = b:cover("upper", 0.034):below(elbow + 0.07, 0.01):paint("#d2c6aa")
+local trousers = b:cover({"hips", "thigh", "shin"}, 0.014):paint("#59606e"):mottled(0.08, 7)
+local boots = hide(b:cover({"foot", "shin"}, 0.03):below(knee - 0.08), "#4a3022")
+-- The apron is the front of a cover, from the chest to the knees.
+local apron = hide(b:cover({"trunk", "thigh"}, 0.04):meet(gg.box({0, -0.3, 0.76}, {0.4, 0.62, 0.86}, 0.04), 0.01), "#7a4a2c")
+local tail = b:strand("head", "tail", {{0, 0.12, 0.06, 0.05}, {0, 0.24, 0.02, 0.05}, {0, 0.28, -0.14, 0.04}, {0, 0.26, -0.28, 0.012}}, 0.5)
+local hammer = gg.capsule({0, 0, -0.1}, {0, 0, 0.4}, 0.02):paint("#6b4a30")
+    + gg.box({0, 0, 0.4}, {0.1, 0.24, 0.11}, 0.015):paint("#8f9bab"):surface{ metal = 1, rough = 0.4 }
+return {
+    body = b,
+    parts = {
+        b.skin:paint("#d99a76"):spot(b.mouth, "#7a3b34", 0.004), b.eyes:paint("#fdf6ee"), b.pupils:paint("#3a2a20"), red(b.brows), red(b.hair:blend(tail, 0.04)), red(b.beard),
+        shirt, cuff, trousers, boots, apron, b:band("belt", 0.06, 0.05):paint("#3a261a"), b:on("held.r", hammer),
+    },
+}

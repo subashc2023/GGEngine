@@ -1,0 +1,17 @@
+-- A wizard, 1.6 m tall, with a staff he carries upright.
+local b = gg.biped{ height = 1.6, heads = 3.8, build = 0.8, carry = "up", hunch = 8 }
+local cloth = function(s, color) return s:paint(color):mottled(0.08, 6):surface{ rough = 0.9 } end
+local robe = cloth(b:cover({"trunk", "upper", "fore"}, 0.035):blend(b:skirt(0.06, 1.35), 0.05), "#4a4f9a"):fade(0.5, 0.05, "#2f2a5a")
+local beard = b.beard:blend(b:strand("chin", "beard", {{0, 0.03, 0, 0.075}, {0, 0, -0.14, 0.06}, {0, 0, -0.32, 0.01}}, 0.3), 0.06)
+    :paint("#e8e4dc"):bumpy(0.008, 12)
+local hat = b:fit("crown", gg.lathe({0, 0, -0.35}, {{0, 0.1}, {1.7, 0}, {1.65, 0.12}, {0.98, 0.2}, {0.55, 1.2}, {0, 1.9}}, { rounded = 0.03 }))
+hat = cloth(hat, "#4a4f9a"):spot(b:fit("crown", gg.torus({0, 0, -0.1}, 0.95, 0.11)), "#e5b84b", 0.004)
+local staff = gg.capsule({0, 0, -0.68}, {0, 0, 0.6}, 0.022):paint("#6b4329"):mottled(0.12, 10)
+    + gg.sphere({0, 0, 0.68}, 0.07):paint("#7ae0ff"):surface{ glow = 3, glow_color = "#5ad0ff" }
+return {
+    body = b,
+    parts = {
+        b.skin:paint("#e0b090"), b.eyes:paint("#ffffff"), b.pupils:paint("#26304a"), b.brows:paint("#e8e4dc"), robe, beard, hat,
+        b:on("held.r", staff), cloth(b:cape(0.12, 1.5), "#7a2d4a"),
+    },
+}

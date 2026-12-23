@@ -1,0 +1,5 @@
+-- The caves' stone.
+local rock = require("./rock")
+return gg.ledge(rock.edge, function(ground)
+    return rock.of(ground, "#8390ae", "#3a4159"):spot(gg.inside(0.3), "#5c6785", 0.4)
+end)

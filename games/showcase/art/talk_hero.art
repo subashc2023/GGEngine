@@ -1,0 +1,11 @@
+// The talk scene's hero, seen from four sides.
+(
+    bake: Some((
+        models: ["talk/hero.model"],
+        clips: ["idle@6", "walk", "run"],
+        sheet: "textures/talk_hero_baked",
+        look: "oblique",
+        rate: Some(20.0),
+        shadow: false,
+    )),
+)

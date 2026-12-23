@@ -1,0 +1,30 @@
+-- A blast furnace from above: a dark iron body with a crucible of molten metal under three bars, two copper
+-- chimneys at the back corners, a steel port on each side and a row of glowing vents along the front edge.
+local kit = require("../kit")
+
+local IRON = "#3a3d45"
+local MOLTEN = "#ffb04a"
+
+-- The body: a square of iron, its corners bevelled.
+local body = kit.iron(gg.box({0, 0, 0.2}, {1.2, 1.2, 0.4}, 0.08), IRON)
+
+-- The crucible: a rim of dark iron round a pool of molten metal that glows.
+local rim = kit.iron(gg.cylinder({0, 0, 0.4}, {0, 0, 0.45}, 0.325, 0.325, 0.02) - gg.cylinder({0, 0, 0.42}, {0, 0, 0.6}, 0.28), "#2a2d33")
+local molten = gg.cylinder({0, 0, 0.38}, {0, 0, 0.44}, 0.28):paint(MOLTEN)
+
+-- Three bars across the crucible, resting on its rim.
+local bars = kit.iron(gg.box({0, -0.2, 0.47}, {0.66, 0.045, 0.04}, 0.012):repeated({0, 0.2, 0}, 3), "#2a2d33")
+
+-- Two chimneys at the back corners, copper, each with a dark hole.
+local stack = gg.cylinder({-0.38, 0.38, 0.4}, {-0.38, 0.38, 0.56}, 0.14) - gg.cylinder({-0.38, 0.38, 0.5}, {-0.38, 0.38, 0.6}, 0.08)
+local copper = stack:mirrored():paint("#b87333"):mottled(0.08, 10):surface{ rough = 0.4, metal = 0.6 }
+local holes = gg.cylinder({-0.38, 0.38, 0.5}, {-0.38, 0.38, 0.51}, 0.08, 0.08, 0.004):paint("#0b0c0e"):mirrored()
+
+-- A steel port in the middle of each side.
+local port = kit.iron(gg.box({0.62, 0, 0.2}, {0.12, 0.36, 0.24}, 0.03), "#c9d0da"):mirrored()
+
+-- A row of glowing vents across the front edge, on top of the body.
+local vents = gg.box({-0.45, -0.5, 0.41}, {0.1, 0.08, 0.02}, 0.005):repeated({0.15, 0, 0}, 7)
+    :paint(MOLTEN)
+
+return { body, rim, molten, bars, copper, holes, port, vents }

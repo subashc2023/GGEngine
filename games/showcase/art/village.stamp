@@ -1,28 +1,20 @@
 {
   "inputs": {
-    "art/village.art": "f46dfd961860cfe384ba646939291faa6a63d81618d1296c5c8ce73e317b00b4",
-    "art/village.py": "cddbe1ea2da1e9b7445d0430c558a7c26b3ab94be7858fb5f94af4c7b520e11d"
+    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
+    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98",
+    "art/village.art": "198617e177de113a9c44edae6165579cdf34092d66496604ef144876cd16a19c",
+    "art/village/bed.model": "0305fbb8fcabb6d2afd846fe9189797d9e561ec2ea4f6ba77422e7a634004a0c",
+    "art/village/counter.model": "d78f625bb19c80142b8d71cbe11e33f4edffd17befaac521a6e716ddf2de65e2",
+    "art/village/crops.model": "8287103d6924887de6cf99301305ebe5b52d66f1a3e1a1814c9277afe127ef75",
+    "art/village/lamp.model": "90a22a00dad802a3d7b3e3072348fd38a68f37084a2de80c4645233d16b987b5",
+    "art/village/stall.model": "792ebc297669a4899c931162de380f186f6934166a0d615f0c0b03ba1f1661ec",
+    "art/village/table.model": "71a098a944e61e3d8942eb37ca01cb890a8454785e66271b974de1de1bf1287e",
+    "art/village/well.model": "f029a250ce1a3c676a6107ab108d8be9490dfda74d54c41ea3a671f37cc1ede1"
   },
   "outputs": {
-    "art/.village/ada.glb": "b08205182d4bbc0acaec0783fcc5e6ccf6898ddcbf2adeed5a23f01ed8757160",
-    "art/.village/bram.glb": "f2cae00f25c4f540bb8654a3e9c05941fe22c1ba053ab483e7dbd3aef8b65898",
-    "art/.village/clear.glb": "e108894c8afd0329536b772e5f8e2d4051f5192cdbbce21fb13adae8003201c7",
-    "art/.village/cleo.glb": "18bd34eff88bc6abdf50e407171f4c0b4c5ff0acab27be90d9251fcf32bc093c",
-    "art/.village/crop_cabbage.glb": "4bf551046cd74ed042816b536bb80c19af034de8973713f1896edc3ab829672f",
-    "art/.village/crop_lavender.glb": "5ba3ec7a51046b6cf9607d08261a203449298bdf0c6f8baf1a475b459d938ead",
-    "art/.village/crop_tomato.glb": "8c0e4c883f61b2ade444811cdd42e974f9505755e81621dd16c60c2f3db3b207",
-    "art/.village/crop_wheat.glb": "42b53ce87025a92684b796750ad139a6a79dba27ffca3b56369a1fab95fbe066",
-    "art/.village/dov.glb": "1935539c6b15ded175f48b4a8f37936ca24e9cdf8b3fc91c6a8c37314f94ae0e",
-    "art/.village/eli.glb": "8a303312e93b2b5b9cdb6a9032951e0d929ed47ad4498f54b560966c1d78884e",
-    "art/.village/house_bed.glb": "8ae8885b8759ac23ebb279da64dd3b233eb336f942f530cf2400148c738a1cbf",
-    "art/.village/house_table.glb": "6aff8068deb5381be120fb4a964c734c041800dfccf18117e5eb7548fe998f52",
-    "art/.village/lantern_post.glb": "712729852facc2b6f1758aa4aa7c11d1231e05ee629b5f45e18d54a489e7ca49",
-    "art/.village/market_stall.glb": "2c45655fe373db588c6a102bd051210d9721ef49164e3bfc38339eee2116f23f",
-    "art/.village/shop_counter.glb": "c081b2d89ea764a75af69cad8ba4a21ab9dbd7a0fa9cb144e46165af347f18e6",
-    "art/.village/well.glb": "ae1b1cedcf3f57f547f3c9142c758949528f92b5eedb94d96bfde1988a96341a",
-    "textures/village_baked.normal.png": "f803792cce1249f359c8e9d952956879447fdb60acd7b38cb926101a13d6d5c6",
-    "textures/village_baked.png": "8be58c7998ab775caf3d426c77b6c6ab8e202193eabcb7952620f913ed8eaf0f",
-    "textures/village_baked.sheet": "f5e7caf1e8b0eaf7d94f0e49db9aa75feb3e0c727260004447ecc01d340ccd89",
-    "textures/village_baked.surface.png": "ca663fe11451b2268e4953aaa82aecf214aa4e367a64d2394a4c5c77687cf735"
+    "textures/village_baked.normal.png": "d1eadb8f915a0954d0715e7caf70a2b407b5f7e0c7e2e8dd25b6e6baa22bc7e7",
+    "textures/village_baked.png": "966014816b3503d20cab103b66d637397044abbd625203e12c86c644fc96f100",
+    "textures/village_baked.sheet": "9ed8ea47c1e27967dad449dc279250eb6e426e71aa535f7ebbcbe955c08a5c9f",
+    "textures/village_baked.surface.png": "b0d793adad45c4a3620b8a97bad2deddbbe7c51cd5910ba3d0aad4fc8af064d6"
   }
 }

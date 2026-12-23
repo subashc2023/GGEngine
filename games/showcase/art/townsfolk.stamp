@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
+    "art/talk/mira.model": "795ad388e3ed242b912b2f4371bf1ac90794cf464a073d9b5bc710b9ddc88de1",
+    "art/talk/oak.model": "77d85ec57d4924229bdbb4224ed2ab1468d43e92df9001eb3527a697e13c2c24",
+    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98",
+    "art/townsfolk.art": "620bc7e64a6a748fe8d136484dda724c592871ff055e94b5567ac939eff304ea"
+  },
+  "outputs": {
+    "textures/townsfolk_baked.normal.png": "c2050072ac14a8eefc6578c1e3a2f8b1a3435c6c371f520da446c17a6e59dcdf",
+    "textures/townsfolk_baked.png": "09f55a406ce19033bc2e49a9f1f56fd7974c88eec3fbddf3145f497ab7dcee7d",
+    "textures/townsfolk_baked.sheet": "a9695649e097c16b84e89c2e944c68003f472c4605b441bda4134208a6bdc5a8",
+    "textures/townsfolk_baked.surface.png": "d4f21027b8e598335d4ff4b8fa099cdb099caadc588c3392b1bb4782c5e41654"
+  }
+}

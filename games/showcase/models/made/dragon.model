@@ -1,0 +1,11 @@
+-- A young frost dragon, 2 m tall, with ice down its back and tail.
+local b = gg.flyer{ like = "dragon", height = 2, eyes = 1.4 }
+local ice = b:spines(13, gg.cylinder({0, 0, -0.03}, {0, 0, 0.26}, 0.06, 0.002), { from = 0.02, to = 0.96, small = 0.35 })
+return {
+    body = b,
+    parts = {
+        b.skin:paint("#a6d6f0"):mottled(0.08, 5):facing({0, 0, -1}, "#eef9ff", 0, 0.7), b.wing:paint("#4b2f5e"):mottled(0.1, 4), b.fingers:paint("#7fb6e0"),
+        b.ears:paint("#eef9ff"), b.nose:paint("#3a5a7a"), b.eyes:paint("#fff0a0"):surface{ glow = 3, glow_color = "#ffd25a" }, b.pupils:paint("#241830"),
+        ice:paint("#d8f4ff"):surface{ rough = 0.15, glow = 0.3, glow_color = "#9fe0ff" },
+    },
+}

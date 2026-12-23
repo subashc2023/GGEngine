@@ -1,0 +1,9 @@
+-- A slime that hops.
+local b = gg.blob{ like = "slime", height = 0.55 }
+return {
+    body = b,
+    parts = {
+        b.skin:paint("#5fc06a"):fade(0.35, 0.02, "#2f8a56"):surface{ rough = 0.15 }, b.eyes:paint("#fdf6ee"), b.pupils:paint("#1b2a22"), b.mouth:paint("#1f5a34"),
+        gg.capsule({-0.12, -0.14, 0.44}, {-0.05, -0.2, 0.47}, 0.018):paint("#d8ffdc"):surface{ rough = 0.1 }:bone("top"),
+    },
+}

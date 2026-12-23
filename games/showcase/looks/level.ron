@@ -1,0 +1,10 @@
+// The oblique look's scale seen from the side, for tiles and sprites the scene's lights shade.
+(
+    pitch: 0.0,
+    yaw: 0.0,
+    square: false,
+    pixels_per_metre: 64.0,
+    directions: 1,
+    front: -90.0,
+    light: (-0.481919, 0.700973, 0.52573),
+)

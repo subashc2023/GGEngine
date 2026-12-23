@@ -1,0 +1,15 @@
+// The talk scene's townsfolk, who stand where they are.
+(
+    bake: Some((
+        models: [
+            "talk/mira.model",
+            "talk/oak.model",
+        ],
+        clips: ["idle@6"],
+        sheet: "textures/townsfolk_baked",
+        look: "oblique",
+        directions: Some(1),
+        front: Some(-90.0),
+        shadow: false,
+    )),
+)

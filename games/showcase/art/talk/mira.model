@@ -1,0 +1,18 @@
+-- Mira, the market merchant: a plum dress with a gold hem and belt, a cream apron, auburn braids and a coin pouch. 1.0 m tall.
+local kit = require("../kit")
+local b = gg.biped{ like = "chibi", height = 1.0, build = 1.1 }
+local skirt = b:skirt(0.04, 1.35)
+local dress = kit.cloth(b:cover({"trunk", "upper", "fore"}, 0.03) + skirt, "#9a3f7a"):fade(0.125, 0.115, "#dba840")
+local belt = kit.brass(b:band("belt", 0.045, 0.05))
+local apron = kit.cloth(b:cover({"trunk"}, 0.045):meet(gg.box({0, -0.3, 0.4}, {0.2, 0.5, 0.22}, 0.02)), "#f1e6cc")
+local pouch = kit.leather(b:on("belt", gg.ellipsoid({0, 0, 0}, {0.05, 0.04, 0.055}):moved({0.12, -0.1, -0.06})), "#6b4226")
+local braid_l = kit.cloth(b:strand("crown", "braid.l", {{0.09, -0.04, -0.12, 0.05}, {0.11, -0.12, -0.3, 0.048}, {0.11, -0.15, -0.45, 0.044}, {0.1, -0.16, -0.56, 0.04}}, 0.4), "#8a3b22")
+local braid_r = kit.cloth(b:strand("crown", "braid.r", {{-0.09, -0.04, -0.12, 0.05}, {-0.11, -0.12, -0.3, 0.048}, {-0.11, -0.15, -0.45, 0.044}, {-0.1, -0.16, -0.56, 0.04}}, 0.4), "#8a3b22")
+return {
+    body = b,
+    parts = {
+        b.skin:paint("#f0c39c"):spot(b.mouth, "#a3523f", 0.004), b.eyes:paint("#ffffff"), b.pupils:paint("#3a2417"),
+        (b.brows + b.hair):paint("#8a3b22"):mottled(0.14, 14),
+        dress, belt, apron, pouch, braid_l, braid_r,
+    },
+}

@@ -1,15 +1,8 @@
-// The factory scene's seamless repeating conveyor track tile, drawn straight down in the ortho
-// look with no gutter so LinearRepeat tiles cleanly along any belt length.
+// A metre of the factory scene's conveyor, seen straight down. It has no gutter, as a belt repeats it.
 (
-    blender: Some((
-        script: "factory_belt.py",
-        writes: [
-            "art/.factory_belt/belt.glb",
-        ],
-    )),
     bake: Some((
         models: [
-            "art/.factory_belt/belt.glb",
+            "factory/belt.model",
         ],
         sheet: "textures/factory_belt_baked",
         look: "ortho",

@@ -1,0 +1,2 @@
+-- Lava, its first frame.
+return require("./lava")(1)

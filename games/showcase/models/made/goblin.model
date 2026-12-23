@@ -1,0 +1,12 @@
+-- A goblin raider, 1.1 m tall.
+local b = gg.biped{ like = "goblin", height = 1.1, build = 1.1 }
+local skin = b.skin:paint("#7fae4d"):mottled(0.08, 9):spot(b.mouth, "#33401f", 0.004)
+local vest = b:cover({"trunk"}, 0.02):paint("#7a4a2c"):mottled(0.12, 12)
+local kilt = b:skirt(0.24, 1.25):paint("#5a3a4a")
+local cap = b:cover("head", 0.025):above(b.at.brow[3]):paint("#8a3a2a")
+local tuft = b:strand("crown", "tuft", {{0, 0, 0, 0.04}, {0, 0.1, 0.1, 0.05}, {0, 0.26, 0.02, 0.01}}, 0.5):paint("#d8a03a")
+local club = gg.capsule({0, 0, -0.08}, {0, 0, 0.4}, 0.025, 0.06):paint("#6b4a30")
+return {
+    body = b,
+    parts = { skin, b.eyes:paint("#fff3a8"), b.pupils:paint("#241a2e"), vest, kilt, cap, tuft, b:on("held.r", club) },
+}

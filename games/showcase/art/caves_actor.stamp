@@ -1,15 +1,15 @@
 {
   "inputs": {
-    "art/caves_actor.art": "0a12abd6810ae7275a55e0a75aed8c101aaf5c88f604904b2338d0b62c3a87d5",
-    "art/caves_actor.py": "cf2375d3023202131bceb420696e36974a1223c53669afe4d2f8b38b1a470dd0",
-    "looks/ortho.ron": "77d6301556059fe5c1bf004f8a5d3ecc7714085406778d79686703d8c35aaff3"
+    "art/caves/miner.model": "fec1ba67daea0392ca2fb7bfc086a1c7ddd1935a45825e5efc2b2c0baf644ca3",
+    "art/caves_actor.art": "1fb162a9b43aa1707c4e5dbc021eb3575e544079af073bcbcf507dc06aed903a",
+    "art/kit.luau": "f633cccab3e9f13b99edd223286aa9156ee07f6372b538ca20a23727fa167b1e",
+    "art/terrain/kit.luau": "5eabc9b02dc6cdb330abf52ab9c552e992972c5a04c0b647db23c1e4b27c1b98",
+    "looks/caves.ron": "9bdc90ea5a43114a6b99a9fe574067f68187282243d34e7d0e8cf021b5322ca5"
   },
   "outputs": {
-    "art/.caves_actor/miner.glb": "3bd0e5db44fad5338edcf4252d595f81a0a9dc8d5be997dfdb359d2a6c5719a8",
-    "textures/caves_actor_baked.normal.png": "d7f1c32b37e97357530fbe7b3af231ffc5a6adb62f7059684a1dc61e9cbe6004",
-    "textures/caves_actor_baked.png": "d9d0083bd5379e71cb35a24e4b34004a7b0668650a93e1ba6fefb63d544a8200",
-    "textures/caves_actor_baked.sheet": "b7c0058567d2d91f244a51be8a565883ed2623c79760bb2ee76fb498821592fd",
-    "textures/caves_actor_baked.surface.png": "3fde5b7a88f6f34ec28c829da8d5a6db5f976c6875837d378d1e9b708d9924e5",
-    "textures/caves_sky.png": "73ddc08fa5cbb6ea09807d7df6091cbc7085357c71ec80184c8122d57e1f281d"
+    "textures/caves_actor_baked.normal.png": "869447ee85c857ad61dbea9378ffd6e4c738e6e49ffd73dd848a1b5e9e9e3a7e",
+    "textures/caves_actor_baked.png": "8ef9903d1b8a0371cc3882801163a15ab968b2a9e2ed106cca1a13801da734e5",
+    "textures/caves_actor_baked.sheet": "0d452f1990412cf5bb78500fa474cb86370fbfe2a4d0d9d6c276b2949eb2a678",
+    "textures/caves_actor_baked.surface.png": "f8af77283d9e138f4e939fd1ebc1e925c8b36d7655749dcc4fc842301eed58eb"
   }
 }

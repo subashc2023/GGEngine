@@ -1,0 +1,2 @@
+-- A lamp post, its lantern on top.
+return require("../kit").lamp(0.86)

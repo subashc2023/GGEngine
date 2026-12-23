@@ -1,0 +1,13 @@
+-- An oak: a flared trunk, limbs, and leaves over a dark crown. 2.7 m tall.
+local bark = function(s) return s:bumpy(0.018, 7, { drawn = 5 }):paint("#6e4e36"):mottled(0.25, 8, { drawn = 5 }):facing({0, 0, 1}, "#6f8f4a", 0.5, 0.9) end
+local trunk = gg.tube({{0, 0, 0, 0.22}, {0.02, 0, 0.25, 0.17}, {-0.03, 0, 0.7, 0.14}, {0.04, 0, 1.2, 0.12}, {0.1, 0.02, 1.7, 0.07}})
+local roots = gg.capsule({0.1, 0, 0.12}, {0.42, 0, -0.02}, 0.09, 0.03):around(5)
+local limbs = gg.tube({{0.02, 0, 0.95, 0.08}, {-0.3, -0.05, 1.3, 0.05}, {-0.55, -0.08, 1.6, 0.03}})
+    + gg.tube({{0.03, 0, 1.1, 0.07}, {0.35, 0.1, 1.4, 0.05}, {0.6, 0.12, 1.7, 0.03}})
+local wood = bark(trunk:blend(roots, 0.12):blend(limbs, 0.08)):cut(gg.box({0, 0, -0.5}, {3, 3, 1}, 0))
+local crown = gg.join({
+    gg.sphere({0, 0, 2.0}, 0.55), gg.sphere({-0.55, -0.08, 1.75}, 0.4), gg.sphere({0.6, 0.1, 1.8}, 0.42),
+    gg.sphere({0.15, -0.3, 1.7}, 0.38), gg.sphere({-0.2, 0.3, 1.9}, 0.42), gg.sphere({0.25, 0.1, 2.35}, 0.34) }, 0.15)
+local shade = crown:grown(-0.04):paint("#2f5a2c")
+local leaves = crown:paint("#4f8f3a"):fade(1.8, 2.5, "#9cc24b"):fade(1.7, 1.3, "#2f6b3a"):leaves{ count = 1500, size = 0.13, droop = 0.4, vary = 0.18 }
+return { wood, shade, leaves }

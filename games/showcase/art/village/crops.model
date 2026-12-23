@@ -1,0 +1,70 @@
+-- The field's crops, a tile each on furrowed soil: wheat, cabbages, tomatoes and lavender.
+local kit = require("../kit")
+
+local ROWS = { -0.33, 0, 0.33 }
+
+-- `plant(x, y)` at `across` places along the rows, a little out of line.
+local function rows(across: number, plant)
+    local plants = {}
+    for _, y in ROWS do
+        for at = 1, across do
+            table.insert(plants, plant((at - 0.5) / across - 0.5 + (math.random() - 0.5) * 0.05, y + (math.random() - 0.5) * 0.04))
+        end
+    end
+    return gg.join(plants)
+end
+
+-- Three straws and their ears, leaning out from their root.
+local function wheat(x, y)
+    local straws = {}
+    for at = 1, 3 do
+        local turn = at * 2.1 + math.random()
+        local out, tall = 0.05 + math.random() * 0.03, 0.36 + math.random() * 0.1
+        local tip = {x + math.cos(turn) * out, y + math.sin(turn) * out, tall}
+        table.insert(straws, gg.tube{{x, y, 0, 0.013}, {(x + tip[1]) / 2, (y + tip[2]) / 2, tall * 0.55, 0.011}, {tip[1], tip[2], tall, 0.009}}:paint("#c79a35"))
+        table.insert(straws, gg.ellipsoid({tip[1], tip[2], tall + 0.04}, {0.026, 0.026, 0.07}):paint(gg.mix("#e8bd4a", "#f5d877", math.random())))
+    end
+    return gg.join(straws)
+end
+
+local function cabbage(x, y)
+    local leaves = gg.ellipsoid({0.07, 0, 0.06}, {0.055, 0.062, 0.03}):turned("y", -38, {0.05, 0, 0.05}):around(6):paint("#3f8a3a"):mottled(0.14, 14)
+    local heart = gg.sphere({0, 0, 0.09}, 0.072):paint("#a5d36a"):mottled(0.14, 20):fade(0.09, 0.03, "#6db04c")
+    return (leaves + heart):turned("z", math.random() * 60):moved{x, y, 0}
+end
+
+-- A bush on a stake, hung with fruit.
+local function tomato(x, y)
+    local bush = gg.ellipsoid({0, 0, 0.2}, {0.115, 0.1, 0.17}):bumpy(0.03, 14):paint("#2f7a35"):mottled(0.2, 16):facing({0, 0, 1}, "#4f9f42")
+    local stake = kit.beam(gg.capsule({0, 0.03, 0}, {0, 0.03, 0.44}, 0.014), "#8a6238")
+    local fruit = {}
+    for at = 1, 5 do
+        local turn = -1.57 + (at - 3) * 0.75
+        table.insert(fruit, gg.sphere({math.cos(turn) * 0.1, math.sin(turn) * 0.095, 0.1 + (at * 2 % 5) * 0.045}, 0.034))
+    end
+    return (bush + stake + gg.join(fruit):paint("#e2402c"):facing({0, 0, 1}, "#f56a48")):moved{x, y, 0}
+end
+
+local function lavender(x, y)
+    local bush = gg.ellipsoid({x, y, 0.07}, {0.09, 0.075, 0.075}):bumpy(0.015, 16):paint("#5f8a68"):mottled(0.16, 16)
+    local spikes = {}
+    for at = 1, 5 do
+        local turn = at * 1.26 + math.random() * 0.5
+        local top = {x + math.cos(turn) * 0.075, y + math.sin(turn) * 0.05, 0.27 + math.random() * 0.07}
+        table.insert(spikes, gg.capsule({x + math.cos(turn) * 0.03, y + math.sin(turn) * 0.03, 0.08}, top, 0.009):paint("#5f8a68"))
+        table.insert(spikes, gg.ellipsoid(top, {0.022, 0.022, 0.06}):paint(gg.mix("#8a5fd0", "#b88af0", math.random())))
+    end
+    return bush + gg.join(spikes)
+end
+
+return gg.floor({ count = 4, height = 0.03 }, function(ground, crop)
+    math.randomseed(crop * 11)
+    local mounds = {}
+    for _, y in ROWS do
+        table.insert(mounds, gg.ellipsoid({0, y, 0.005}, {4, 0.12, 0.05}))
+    end
+    local soil = ground:blend(gg.join(mounds), 0.04):paint("#5b3d27"):mottled(0.2, 9):patched("#40291a", 0.35, 12, 0.3):bumpy(0.012, 22)
+        :surface{ rough = 0.95 }
+    local plants = ({ function() return rows(4, wheat) end, function() return rows(4, cabbage) end, function() return rows(3, tomato) end, function() return rows(4, lavender) end })[crop]()
+    return { soil, plants:moved{0, 0, 0.03} }
+end)

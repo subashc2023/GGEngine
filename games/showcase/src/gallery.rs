@@ -258,6 +258,18 @@ const GROUPS: [Group; 7] = [
                 &[],
             ),
             (
+                "models",
+                "Models from code",
+                "A knight, a cottage and an oak, each a page of Luau.",
+                &[],
+            ),
+            (
+                "bodies",
+                "The cast",
+                "Ten characters on ready bodies that share their animations.",
+                &[],
+            ),
+            (
                 "talk",
                 "Conversation",
                 "Dialogue and shops in a town square.",

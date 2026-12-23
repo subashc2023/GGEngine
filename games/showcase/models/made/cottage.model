@@ -1,0 +1,39 @@
+-- A stone cottage: bricks with their mortar cut in, planks, shingles, a lit window. 2.5 m tall.
+local bricks = gg.blocks({0.34, 0.2, 0.15}, 0.022, 3)
+local walls = gg.box({0, 0, 0.75}, {1.7, 1.3, 1.5}, 0.03):carved(bricks, 0.022)
+    :paint("#b7a48c"):varied(bricks, 0.22):mottled(0.1, 9):lined(bricks, "#6d6156")
+local footing = gg.box({0, 0, 0.12}, {1.86, 1.46, 0.24}, 0.05):bumpy(0.015, 7):paint("#7b7d84"):mottled(0.18, 6)
+local gable = gg.slab({0, 0, 1.5}, {{-0.85, -0.02}, {0.85, -0.02}, {0, 0.72}}, 1.28):carved(bricks, 0.022)
+    :paint("#b7a48c"):varied(bricks, 0.22):lined(bricks, "#6d6156")
+
+-- The roof: overlapping rows of shingles on two slopes.
+local shingle = gg.box({0, 0, 0}, {0.17, 0.05, 0.27}, 0.015)
+local rows = {}
+for row = 0, 5 do
+    local x = 1.02 - row * 0.185
+    local z = 1.36 + row * 0.158
+    local offset = (row % 2) * 0.09
+    for at = -4, 4 do
+        local shade = gg.mix("#9c4a35", "#c06a48", math.random())
+        rows[#rows + 1] = shingle:turned("z", 90):turned("y", -50 + math.random() * 5):moved({x, at * 0.18 + offset - 0.045, z}):paint(shade)
+    end
+end
+local slope = gg.join(rows)
+local roof = slope:mirrored():surface{ rough = 0.85 }
+local under = gg.slab({0, 0, 1.44}, {{-1.0, -0.12}, {0, 0.78}, {1.0, -0.12}, {0.9, -0.16}, {0, 0.62}, {-0.9, -0.16}}, 1.56):paint("#5a3323")
+local ridge = gg.capsule({0, -0.82, 2.27}, {0, 0.82, 2.27}, 0.065):paint("#7d3a2a"):carved(gg.bands(0.2, 0.03, "y"), 0.02)
+
+-- A plank door with iron straps, and a lit window.
+local planks = gg.bands(0.11, 0.014, "x")
+local door = gg.box({-0.3, -0.66, 0.56}, {0.5, 0.08, 0.88}, 0.015):carved(planks, 0.012):paint("#7a4f2c"):varied(planks, 0.2)
+    :mottled(0.18, 4, { drawn = 6, axis = "z" }):lined(planks, "#3c2413")
+local arch = gg.torus({-0.3, -0.66, 0.98}, 0.27, 0.05, "y"):meet(gg.box({-0.3, -0.66, 1.2}, {1, 0.4, 0.45}, 0)):paint("#8d9098"):bumpy(0.006, 20)
+local straps = gg.box({-0.3, -0.71, 0.36}, {0.46, 0.02, 0.05}, 0.008):repeated({0, 0, 0.42}, 2):paint("#33353c"):surface{ metal = 1, rough = 0.5 }
+local knob = gg.sphere({-0.12, -0.725, 0.58}, 0.028):paint("#d9a441"):surface{ metal = 1, rough = 0.3 }
+local pane = gg.box({0.42, -0.645, 0.86}, {0.4, 0.05, 0.42}, 0.01):paint("#ffcf70"):surface{ glow = 1.6, glow_color = "#ffb648" }
+local frame = (gg.box({0.42, -0.67, 0.86}, {0.5, 0.09, 0.52}, 0.012) - gg.box({0.42, -0.67, 0.86}, {0.38, 0.3, 0.4}, 0.01)
+    + gg.box({0.42, -0.67, 0.86}, {0.035, 0.06, 0.44}, 0.005) + gg.box({0.42, -0.67, 0.86}, {0.44, 0.06, 0.035}, 0.005)):paint("#5d3b20")
+local chimney = gg.box({0.5, 0.25, 2.1}, {0.32, 0.32, 0.8}, 0.02):carved(bricks, 0.02):paint("#8c7f78"):varied(bricks, 0.25):lined(bricks, "#55504e")
+    + gg.box({0.5, 0.25, 2.5}, {0.4, 0.4, 0.09}, 0.02):paint("#6d6a70")
+-- The bricks' gaps are 2 cm, so these are meshed finer than a game's usual.
+return { walls:step(0.012), footing, gable:step(0.012), under, roof, ridge, door, arch, straps, knob, pane, frame, chimney }

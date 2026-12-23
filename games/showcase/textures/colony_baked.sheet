@@ -1,14 +1,13 @@
 (
     look: Some("oblique"),
     models: [
-        "colonist",
         "cot",
         "stool",
         "crate",
         "barrel",
         "hearth",
-        "side_door",
-        "ore_cart",
+        "door",
+        "cart",
     ],
     maps: [
         "color",

@@ -1,0 +1,77 @@
+-- The market stand's four stalls, which lie side by side in any order under one awning: potions,
+-- arms, fruit, then cloth and coin.
+local kit = require("../kit")
+
+-- The counter and awning, whose boards and stripes go on into the next stall's.
+local function stand()
+    local front = kit.wood(gg.box({0, -0.18, 0.2}, {1.4, 0.4, 0.4}), "#6b4a2c", "x", "z", 0.2)
+    local frame = gg.box({0, -0.39, 0.38}, {1.4, 0.05, 0.05}, 0.008) + gg.box({0, -0.39, 0.03}, {1.4, 0.05, 0.06}, 0.008)
+        + gg.box({0.5, -0.39, 0.2}, {0.06, 0.05, 0.4}, 0.008):mirrored() + gg.box({0, -0.39, 0.2}, {0.05, 0.04, 0.4}, 0.008)
+    local top = kit.wood(gg.box({0, -0.12, 0.42}, {1.4, 0.6, 0.05}, 0.008), "#94704a", "x", "y", 0.15)
+    local stripes = {}
+    for at = -5, 4 do
+        local x = (at + 0.5) * 0.125
+        local cloth = gg.box({x, 0.24, 0.94}, {0.126, 0.36, 0.028}, 0.002):turned("x", 22, {0, 0.4, 1})
+        local flap = gg.cylinder({x, 0.055, 0.83}, {x, 0.085, 0.83}, 0.0626, 0.0626) + gg.box({x, 0.07, 0.86}, {0.126, 0.03, 0.06})
+        table.insert(stripes, kit.cloth(cloth + flap, at % 2 == 0 and "#c8303a" or "#f4ead6"))
+    end
+    local posts = gg.box({0.5, 0.2, 0.62}, {0.06, 0.05, 0.46}, 0.008):mirrored()
+    return { front, kit.beam(frame, "#4a3020", "x"), kit.beam(posts, "#4a3020"), top, gg.join(stripes) }
+end
+
+local function potion(x, y, color)
+    return gg.lathe({x, y, 0.445}, {{0, 0}, {0.045, 0}, {0.052, 0.04}, {0.02, 0.09}, {0.02, 0.13}, {0, 0.13}}, { smooth = true }):paint(color):surface{ rough = 0.15 }
+        + gg.cylinder({x, y, 0.565}, {x, y, 0.595}, 0.018, 0.018, 0.004):paint("#b98d5a")
+end
+
+local function potions()
+    local all = { kit.beam(gg.box({-0.02, 0.05, 0.5}, {0.86, 0.12, 0.09}, 0.01), "#7a5634", "x") }
+    for at, color in { "#e0364a", "#f2a62c", "#38b86a", "#3f8fe0", "#a050d8", "#f0d23c" } do
+        table.insert(all, potion(-0.42 + at * 0.115, at % 2 == 0 and -0.2 or -0.28, color))
+        table.insert(all, potion(-0.42 + at * 0.115, 0.05, color):moved{0, 0, 0.09})
+    end
+    local scale = gg.capsule({0.4, -0.2, 0.45}, {0.4, -0.2, 0.62}, 0.014) + gg.cylinder({0.4, -0.2, 0.445}, {0.4, -0.2, 0.465}, 0.05, 0.04, 0.005)
+    return gg.join(all) + kit.brass(scale + gg.sphere({0.4, -0.2, 0.63}, 0.02))
+end
+
+local function arms()
+    local blade = gg.slab({0, 0, 0}, {{-0.03, 0}, {0.03, 0}, {0.026, 0.42}, {0, 0.5}, {-0.026, 0.42}}, 0.024, { bevel = 0.012 }):paint("#c8d2dc"):surface{ metal = 0.4, rough = 0.3 }
+    local hilt = kit.brass(gg.capsule({-0.08, 0, 0}, {0.08, 0, 0}, 0.017) + gg.sphere({0, 0, -0.13}, 0.022)) + kit.leather(gg.capsule({0, 0, -0.02}, {0, 0, -0.11}, 0.016))
+    local sword = (blade + hilt):turned("x", 90):turned("z", -83):moved{-0.3, -0.25, 0.465}
+    local shield = gg.lathe({0, 0, 0}, {{0, 0.05}, {0.1, 0.035}, {0.145, 0}, {0.15, 0.01}, {0.1, 0.06}, {0, 0.075}}, { smooth = true }):paint("#b8323a"):spot(gg.box({0, 0, 0}, {0.05, 1, 1}), "#f0e2c0", 0.004)
+        + kit.iron(gg.torus({0, 0, 0.01}, 0.147, 0.013), "#8a929e") + kit.brass(gg.sphere({0, 0, 0.06}, 0.032))
+    local helm = kit.iron(gg.ellipsoid({0.33, -0.05, 0.52}, {0.085, 0.095, 0.1}):above(0.45), "#9aa4b0") + kit.iron(gg.box({0.33, -0.14, 0.51}, {0.13, 0.05, 0.02}, 0.005), "#2a2c32")
+    return sword + shield:turned("x", 40):moved{-0.12, 0.0, 0.52} + helm
+end
+
+local function fruit()
+    local all = {}
+    for at, color in { "#d8323a", "#8cc63c", "#f5922c" } do
+        local x = (at - 2) * 0.3
+        local basket = gg.lathe({x, -0.16, 0.445}, {{0, 0}, {0.1, 0}, {0.135, 0.08}, {0.115, 0.08}, {0, 0.05}}):paint("#b98a4c"):carved(gg.bands(0.028, 0.01, "z"), 0.006):mottled(0.16, 20)
+        table.insert(all, basket + gg.torus({x, -0.16, 0.525}, 0.126, 0.013):paint("#9c7038"))
+        for n = 0, 6 do
+            local turn, out = n * 1.05, n == 6 and 0 or 0.07
+            table.insert(all, gg.sphere({x + math.cos(turn) * out, -0.16 + math.sin(turn) * out, 0.53 + (n == 6 and 0.035 or 0)}, 0.045):paint(gg.mix(color, "#ffe9a0", math.random() * 0.2)))
+        end
+    end
+    return gg.join(all)
+end
+
+local function cloth()
+    local all = {}
+    for at, color in { "#2a9d9a", "#e8547a", "#f2c23c" } do
+        table.insert(all, kit.cloth(gg.capsule({-0.38, -0.24 + at * 0.02, 0.4 + at * 0.085}, {-0.1, -0.24 + at * 0.02, 0.4 + at * 0.085}, 0.045), color):fade(-0.1, -0.05, gg.mix(color, "#ffffff", 0.4), "x"))
+    end
+    local chest = kit.wood(gg.box({0.24, -0.1, 0.52}, {0.26, 0.17, 0.15}, 0.01), "#6b4526", "x", "z", 0.05)
+    local lid = kit.wood(gg.box({0.24, 0.0, 0.66}, {0.26, 0.04, 0.17}, 0.012), "#7a5230", "x", "z", 0.05)
+    local straps = kit.brass(gg.box({0.33, -0.1, 0.52}, {0.025, 0.185, 0.16}, 0.004) + gg.box({0.15, -0.1, 0.52}, {0.025, 0.185, 0.16}, 0.004) + gg.box({0.24, -0.19, 0.55}, {0.04, 0.02, 0.05}, 0.004))
+    local coins = gg.ellipsoid({0.24, -0.1, 0.59}, {0.105, 0.065, 0.045}):bumpy(0.02, 34):paint("#f5c838"):mottled(0.2, 34):surface{ rough = 0.3, metal = 0.3 }
+    return gg.join(all) + chest + lid + straps + coins
+end
+
+return gg.floor({ count = 4 }, function(_, which)
+    local parts = stand()
+    table.insert(parts, ({ potions, arms, fruit, cloth })[which]())
+    return parts
+end)

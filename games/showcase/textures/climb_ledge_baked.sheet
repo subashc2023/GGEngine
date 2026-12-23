@@ -1,5 +1,5 @@
 (
-    look: Some("ortho"),
+    look: Some("level"),
     models: [
         "ledge",
     ],
@@ -8,8 +8,8 @@
         "normal",
         "surface",
     ],
-    size: (266, 30),
-    cell: (262, 26),
+    size: (266, 29),
+    cell: (262, 25),
     gutter: 2,
     columns: 1,
     directions: 1,
@@ -17,7 +17,7 @@
     pixels_per_metre: 64.0,
     y_scale: 1.0,
     span: 4.09375,
-    pivot: (0.0, 0.0),
-    camera: (0.0, 0.0, 0.0, 1.0),
+    pivot: (0.0, 0.02),
+    camera: (0.70710677, 0.0, 0.0, 0.70710677),
     glow: 0.0,
 )

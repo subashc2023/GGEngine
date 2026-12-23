@@ -184,6 +184,7 @@ function Blueprint.tick(entity)
     end
     local options = { touch = true, work = entity[Blueprint.work], priority = 1 }
     entity[Blueprint.job] = gg.post_job(column, row, Construction.BUILD, options)
+    gg.add(entity[Blueprint.job], "JobClip", { name = "build" })
     show(entity, 0)
 end
 
