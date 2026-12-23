@@ -309,7 +309,10 @@ impl Sheet {
 
     /// The description as its file's text.
     pub fn text(&self) -> String {
-        let config = ron::ser::PrettyConfig::new().struct_names(false);
+        // The same bytes on every OS, which stamps hash: on Windows, ron ends lines with `\r\n`.
+        let config = ron::ser::PrettyConfig::new()
+            .struct_names(false)
+            .new_line("\n");
         let mut text = ron::ser::to_string_pretty(self, config).expect("a sheet serializes");
         text.push('\n');
         text

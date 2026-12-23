@@ -3061,24 +3061,21 @@ mod tests {
     /// A file says what it ran of the engine's own Luau, however it names it, and nothing else.
     #[test]
     fn a_file_says_what_it_ran() {
-        let read = |text: &str| -> Vec<String> {
+        let read = |text: &str| -> Vec<PathBuf> {
             let ran = ran(text).unwrap_or_else(|why| panic!("{why}"));
-            let names = ran.read.into_iter();
-            names
-                .map(|(path, _)| path.to_string_lossy().into_owned())
-                .collect()
+            ran.read.into_iter().map(|(path, _)| path).collect()
         };
         assert_eq!(
             read("return gg.toys.flat(gg.box({0, 0, 0}, {1, 1, 1}), 'green')")[1..],
-            ["gg:toys"]
+            ["gg:toys"].map(Path::new)
         );
         assert_eq!(
             read("local kit = require('./kit')\nreturn gg['bi' .. 'ped']{ height = 1 }.skin")[1..],
-            ["art/kit.luau", "gg:kit", "gg:biped"]
+            ["art/kit.luau", "gg:kit", "gg:biped"].map(Path::new)
         );
         assert_eq!(
             read("local F = gg.flat\nreturn gg.box({0, 0, 0}, {1, 1, 1})")[1..],
-            ["gg:flat"]
+            ["gg:flat"].map(Path::new)
         );
     }
 
