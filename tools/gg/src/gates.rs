@@ -663,19 +663,26 @@ fn binaries(
     )]
 }
 
-/// The library path cargo gives what it runs: the target's `deps` and the toolchain's libraries,
-/// which a proc macro's test binary links to.
+/// The library path cargo gives what it runs: the target's `deps`, and the toolchain's libraries and
+/// its standard library's, which a proc macro's test binary links to.
 ///
 /// # Errors
 ///
-/// - `gg.gates`: rustc can't say its sysroot.
+/// - `gg.gates`: rustc can't say where they are.
 fn library_path(root: &Path, target: &Path) -> Result<(&'static str, OsString), Failure> {
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let output = (Command::new(rustc).args(["--print", "sysroot"]))
+    let asked = ["--print", "sysroot", "--print", "target-libdir"];
+    let output = (Command::new(rustc).args(asked))
         .current_dir(root)
         .output()
         .map_err(|error| failed(format!("can't run rustc: {error}")))?;
-    let sysroot = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let said = String::from_utf8_lossy(&output.stdout);
+    let mut said = said.lines().map(|line| PathBuf::from(line.trim()));
+    let (Some(sysroot), Some(std)) = (said.next(), said.next()) else {
+        return Err(failed(
+            "rustc doesn't say where its libraries are".to_owned(),
+        ));
+    };
     let (name, toolchain) = if cfg!(windows) {
         ("PATH", sysroot.join("bin"))
     } else if cfg!(target_os = "macos") {
@@ -683,7 +690,7 @@ fn library_path(root: &Path, target: &Path) -> Result<(&'static str, OsString), 
     } else {
         ("LD_LIBRARY_PATH", sysroot.join("lib"))
     };
-    let mut paths = vec![target.join("debug").join("deps"), toolchain];
+    let mut paths = vec![target.join("debug").join("deps"), toolchain, std];
     paths.extend(
         std::env::var_os(name)
             .iter()
