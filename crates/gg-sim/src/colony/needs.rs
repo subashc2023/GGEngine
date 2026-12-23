@@ -14,8 +14,10 @@ pub struct Need {
     pub name: String,
     /// The level at tick `since`.
     pub level: u32,
-    /// The tick `level` was set at, as a [`Tick::number`](crate::Tick::number).
-    pub since: u64,
+    /// The tick `level` was set at, as a [`Tick::number`](crate::Tick::number). `None` as a scene or
+    /// a prefab places it: the tick its worker first looks for a job, so that one spawned late in a
+    /// game isn't starved.
+    pub since: Option<u64>,
     /// The highest level.
     #[reflect(default = 1000)]
     pub full: u32,
@@ -68,7 +70,7 @@ impl Default for Need {
         Self {
             name: String::new(),
             level: 1000,
-            since: 0,
+            since: None,
             full: 1000,
             decay: 1,
             low: 0,
@@ -81,7 +83,7 @@ impl Default for Need {
 impl Need {
     /// Its level at tick `now`: `level`, less `decay` for each tick since `since`, at least 0.
     pub fn level_at(&self, now: u64) -> u32 {
-        let ticks = now.saturating_sub(self.since);
+        let ticks = now.saturating_sub(self.since.unwrap_or(now));
         let fallen = ticks.saturating_mul(u64::from(self.decay));
         u64::from(self.level).saturating_sub(fallen) as u32
     }
@@ -103,6 +105,7 @@ impl Need {
         let over = u64::from(self.level) + 1 - u64::from(self.low);
         Some(
             self.since
+                .unwrap_or(now)
                 .saturating_add(over.div_ceil(u64::from(self.decay))),
         )
     }
@@ -111,7 +114,7 @@ impl Need {
     pub fn fill_at(&mut self, now: u64) {
         let level = u64::from(self.level_at(now)) + u64::from(self.fill);
         self.level = level.min(u64::from(self.full)) as u32;
-        self.since = now;
+        self.since = Some(now);
     }
 }
 
@@ -152,6 +155,18 @@ impl Needs {
             .iter()
             .filter_map(|need| need.low_from(now))
             .min()
+    }
+
+    /// Whether a need's level hasn't begun to fall.
+    pub(crate) fn unbegun(&self) -> bool {
+        self.needs.iter().any(|need| need.since.is_none())
+    }
+
+    /// Has the levels that haven't begun to fall do so from tick `now`.
+    pub(crate) fn begin(&mut self, now: u64) {
+        for need in &mut self.needs {
+            need.since.get_or_insert(now);
+        }
     }
 
     /// Fills each need that a job of kind `kind` fills, at tick `now`.

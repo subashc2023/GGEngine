@@ -970,6 +970,9 @@ impl Colony {
                     .expect("a worker found this tick");
                 let skip = (now < worker.skip_until).then_some(worker.skip).flatten();
                 let kinds = worker.kinds;
+                if world.get::<Needs>(entity).is_some_and(Needs::unbegun) {
+                    world.get_mut::<Needs>(entity).expect("needs").begin(now);
+                }
                 let needs = world.get::<Needs>(entity);
                 let is_open = |job: Entity| open(world, job);
                 let low = needs.into_iter().flat_map(|needs| &needs.needs);

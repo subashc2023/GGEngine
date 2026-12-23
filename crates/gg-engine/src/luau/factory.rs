@@ -426,7 +426,7 @@ fn set_need(lua: &Lua, (entity, name, level): (Lua_, LuaString, Lua_)) -> mlua::
         let Some(need) = need else {
             return Ok(false);
         };
-        (need.level, need.since) = (level.min(need.full), now);
+        (need.level, need.since) = (level.min(need.full), Some(now));
         Ok(true)
     })
 }
@@ -664,7 +664,7 @@ mod tests {
         assert_eq!(field("refused"), Value::Bool(true));
         assert_eq!(world.query::<&Job>().count(), 0, "the job was cancelled");
         let need = &world.get::<Needs>(hungry).expect("needs").needs[0];
-        assert_eq!((need.level, need.since), (900, 11));
+        assert_eq!((need.level, need.since), (900, Some(11)));
         let peeked = world.get_field(line, "Peek", "refused").expect("a field");
         assert_eq!(peeked, Value::F64(6.0), "each call refused, both ticks");
     }

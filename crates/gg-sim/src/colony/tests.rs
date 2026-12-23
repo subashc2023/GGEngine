@@ -700,13 +700,14 @@ fn low_needs_pick_their_jobs_first_and_are_filled() {
         repeat: true,
         ..Job::default()
     });
-    let mut number = 0;
+    // Placed late in a game, it's as hungry as it says, not starved.
+    let mut number = 5000;
     tick(&mut world, &mut number, 3);
     assert_eq!(
         world.get::<Worker>(worker).expect("a worker").job,
         Some(work)
     );
-    // Hunger falls low at tick 21, while it works: once done, it goes to the table, not idle.
+    // Hunger falls low 21 ticks on, while it works: once done, it goes to the table, not idle.
     tick(&mut world, &mut number, 60);
     assert!(world.get::<Job>(work).expect("a job").done);
     let eaten = world.get::<Job>(table).expect("a table");
@@ -1495,7 +1496,7 @@ fn untrusted_writable_colony_and_footprint_fields_stay_bounded() {
 
     let need = Need {
         level: 500,
-        since: u64::MAX - 2,
+        since: Some(u64::MAX - 2),
         low: 100,
         decay: 1,
         ..Need::default()
