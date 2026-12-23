@@ -867,8 +867,9 @@ impl Renderer {
 
     /// Whether the last [`Renderer::render`] took bounce light whose probes settle still.
     ///
-    /// True while the traced scene is still building hierarchies, entering probes remain
-    /// unsettled, or a post-cut or octave-step burst is active. Decoupled from asset streaming.
+    /// True while the traced scene is still building hierarchies, until the reset that follows has
+    /// run, while entering probes remain unsettled, or while a post-cut or octave-step burst is
+    /// active. Decoupled from asset streaming.
     pub fn bounce_light_settling(&self) -> bool {
         self.bounce_settling
     }

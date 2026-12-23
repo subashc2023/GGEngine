@@ -717,6 +717,9 @@ struct SchedulerState {
     control_since: u64,
     active: bool,
     partial: bool,
+    /// Whether the load has finished since the frame was prepared, so the next frame resets every
+    /// probe.
+    reset_due: bool,
 }
 
 impl SchedulerState {
@@ -734,6 +737,7 @@ impl SchedulerState {
             control_since: 0,
             active: false,
             partial: false,
+            reset_due: false,
         }
     }
 
@@ -923,6 +927,7 @@ impl SchedulerState {
         let load_completed =
             after_is_ready && (state.needs_clear || state.next_initial_load_complete);
         images.initial_load_complete = images.initial_load_complete || load_completed;
+        self.reset_due = after_is_ready && !images.initial_load_complete;
         images.focus.saw(state.seen, state.resets_all);
         if let Some((frame, words)) = readbacks.focus {
             images.focus.apply(frame, words);
@@ -946,7 +951,11 @@ impl SchedulerState {
     }
 
     fn settling(&self) -> bool {
-        self.active && (self.partial || self.unsettled_entering > 0 || self.burst_frames > 0)
+        self.active
+            && (self.partial
+                || self.reset_due
+                || self.unsettled_entering > 0
+                || self.burst_frames > 0)
     }
 }
 
@@ -2087,6 +2096,50 @@ mod tests {
         sched.updated(&mut images, &after_skip, false, true, Readbacks::default());
         assert!(!images.cut_pending);
         assert!(sched.settling());
+    }
+
+    /// Probes that settled round a scene still loading settle again once it has loaded.
+    ///
+    /// The frame that gathers the last mesh leaves them settled, and the next one resets them.
+    #[test]
+    fn probes_stay_settling_until_the_loads_reset() {
+        let mut sched = SchedulerState::new(WALKED_PAIRS);
+        let mut images = Images {
+            needs_clear: true,
+            ..Images::default()
+        };
+        let light = BounceLight { spacing: 1.0 };
+        let seen = |number| Seen {
+            number,
+            origin: DVec3::ZERO,
+            eye: DVec3::ZERO,
+            width: 1.0,
+            cut: false,
+            has_sky: false,
+        };
+        let settled = |number| Readbacks {
+            focus: None,
+            control: Some((number, [0, 0, 100, 0])),
+        };
+        // A mesh's hierarchy is still building when the probes round the others settle.
+        let last = u64::from(BURST_FRAMES) + 3;
+        for number in 1..=last {
+            let state = sched.prepare_frame(&images, light, seen(number), 1, number > 1, true);
+            sched.updated(&mut images, &state, true, true, settled(number));
+            assert!(sched.settling());
+        }
+        assert_eq!((sched.unsettled_entering, sched.burst_frames), (0, 0));
+
+        let gathers = sched.prepare_frame(&images, light, seen(last + 1), 1, true, true);
+        assert!(!gathers.resets_all);
+        sched.updated(&mut images, &gathers, false, true, settled(last + 1));
+        assert!(sched.settling(), "settled a frame before the load's reset");
+
+        let resets = sched.prepare_frame(&images, light, seen(last + 2), 1, false, true);
+        assert!(resets.resets_all);
+        sched.updated(&mut images, &resets, false, true, settled(last));
+        assert!(sched.settling());
+        assert!(images.initial_load_complete && !sched.reset_due);
     }
 
     /// Each update's ray rotation is a deterministic proper orthogonal matrix.

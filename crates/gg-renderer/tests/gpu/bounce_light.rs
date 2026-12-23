@@ -983,9 +983,10 @@ pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
         settle(&mut renderer, &mut stores, viewport, viewpoint, &parts);
 
         let view = (viewport, viewpoint, &draws);
-        // Both runs settle via `settle_bounce`: under `Tracing::Walked`, async BVH build frames
-        // before `initial_load_complete` can vary under CPU load, after which `resets_all` resets
-        // probe state and the post-load settle sequence is deterministic.
+        // Both runs settle via `settle_bounce`. Under `Tracing::Walked`, a busy CPU can spread the
+        // meshes' hierarchies over more frames (`BUILD_TIME`), so the runs may settle in different
+        // counts. Once they're built, `resets_all` resets the probes, and each frame from there on
+        // is the same in both.
         let (settle_frames, _) = settle_bounce(
             &mut renderer,
             &mut stores,
@@ -1121,13 +1122,15 @@ pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
 
     // Determinism: a fresh second renderer executing identical frames must produce byte-identical pixels.
     let StabilityRun {
+        settle_frames: settle_frames_b,
         sequence: seq_b,
         final_pixels: pixels_b,
         ..
     } = run_once().expect("second renderer matches first");
     assert_eq!(
         pixels_a, pixels_b,
-        "two fresh renderers running identical bounce-light frames diverged in sRGB pixels"
+        "two fresh renderers running identical bounce-light frames diverged in sRGB pixels, \
+         settled in {settle_frames} and {settle_frames_b} frames"
     );
     assert_eq!(
         seq_a[15], seq_b[15],

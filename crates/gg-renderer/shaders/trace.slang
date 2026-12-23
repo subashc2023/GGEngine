@@ -612,6 +612,10 @@ struct Walked : IScene {
     //
     // A walk descends both 4-wide hierarchies in one loop, nearer children first, pushing farther
     // hits onto the stack. Boxes have an inner loop of their own, and then comes a leaf.
+    //
+    // The last pop ends the walk before it turns the ray back to the scene's counts, so it sets no
+    // variable on the way out. Set there, `inv.y` was read now and then in place of a value the
+    // shader computed after the walk, on an M5 Max under KosmicKrisp (docs/DEFECTS.md).
     Hit walk<let MODE : uint>(Material* materials, float3 origin, float3 direction, float reach,
                               inout float3 through) {
         Hit hit = {};
@@ -681,16 +685,16 @@ struct Walked : IScene {
                 uint mask = (h0 ? 1u : 0u) | (h1 ? 2u : 0u) | (h2 ? 4u : 0u) | (h3 ? 8u : 0u);
                 if (mask == 0u) {
                     for (;;) {
+                        if (kept == 0u) {
+                            left = true;
+                            break;
+                        }
                         if (in_mesh && kept == floor_kept) {
                             in_mesh = false;
                             at = nodes;
                             o = scene_from;
                             inv = scene_inverse;
                             start = scene_start;
-                        }
-                        if (kept == 0u) {
-                            left = true;
-                            break;
                         }
                         kept--;
                         if ((MODE == NEAREST || MODE == FACES) && enters[kept] > reach) {
@@ -862,16 +866,16 @@ struct Walked : IScene {
                 hit.weights = weights;
             }
             for (;;) {
+                if (kept == 0u) {
+                    left = true;
+                    break;
+                }
                 if (in_mesh && kept == floor_kept) {
                     in_mesh = false;
                     at = nodes;
                     o = scene_from;
                     inv = scene_inverse;
                     start = scene_start;
-                }
-                if (kept == 0u) {
-                    left = true;
-                    break;
                 }
                 kept--;
                 if ((MODE == NEAREST || MODE == FACES) && enters[kept] > reach) {
@@ -915,6 +919,38 @@ struct Walked : IScene {
         float3 through = float3(1.0);
         walk<PROBE_THROUGH>(materials, origin, direction, reach, through);
         return through;
+    }
+};
+
+// The scene `trace` has a walk find.
+Walked walked_scene(Trace trace) {
+    Walked scene;
+    scene.nodes = bit_cast<Node4*>(trace.scene);
+    scene.parts = bit_cast<uint2*>(trace.parts);
+    scene.instances = bit_cast<Instance*>(trace.instances);
+    scene.count = trace.instance_count;
+    scene.center = trace.center;
+    scene.rows = trace.rows;
+    return scene;
+}
+
+// The scene as `probes_main` walks it: read anew by each walk, so that nothing of it is held from
+// one to the next (`probe_light`).
+struct Rewalked : IScene {
+    Hit nearest(Material* materials, float3 origin, float3 direction) {
+        return walked_scene(*push.trace).nearest(materials, origin, direction);
+    }
+
+    Hit nearest_face(Material* materials, float3 origin, float3 direction) {
+        return walked_scene(*push.trace).nearest_face(materials, origin, direction);
+    }
+
+    float3 visibility(Material* materials, float3 origin, float3 direction, float reach) {
+        return walked_scene(*push.trace).visibility(materials, origin, direction, reach);
+    }
+
+    float3 probe_visibility(Material* materials, float3 origin, float3 direction, float reach) {
+        return walked_scene(*push.trace).probe_visibility(materials, origin, direction, reach);
     }
 };
 
@@ -2464,16 +2500,22 @@ float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, Origin 
 //   pass through. Opaque single-sided backfaces return `(0, 0, 0, -total_dist)`.
 // - Opaque hits evaluate diffuse-only direct light, physical emission (divided by `base_exposure`)
 //   with balance-heuristic MIS against probe emitter NEE, and multi-bounce probe lookup.
-float4 probe_light<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
+//
+// It holds little across a walk: it reads the frame after the hit, and the probes round the hit
+// before the shadow ray. With more held, a value still read wrong after a walk in 1 frame of
+// 329,000 on an M5 Max under KosmicKrisp (`Walked::walk`, docs/DEFECTS.md).
+float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
                                bool bouncing, float base_exposure, inout Random random) {
     float3 throughput = float3(1.0);
     float3 light = float3(0.0);
     float3 start = origin;
     float first_dist = 0.0;
     bool hit_any = false;
+    // Read from the frame whole, as model.slang's `shadow_main` says why.
+    Material* materials = loadAligned<8>(push.frame).materials;
     float inv_base_exposure = 1.0 / max(base_exposure, 1e-6);
     for (uint passes = 0; passes <= PROBE_PASSES; passes++) {
-        Hit hit = scene.nearest_face(frame.materials, origin, direction);
+        Hit hit = scene.nearest_face(materials, origin, direction);
         if (!hit.found) {
             if (!hit_any) {
                 return float4(0.0, 0.0, 0.0, SKY_MISS);
@@ -2487,7 +2529,7 @@ float4 probe_light<S : IScene>(Frame frame, S scene, float3 origin, float3 direc
                 : float3(0.0);
             return float4(min(finite(max(out_light, 0.0)), BRIGHTEST), first_dist);
         }
-        Found at = found(frame.materials, hit, direction);
+        Found at = found(materials, hit, direction);
         Material material = at.material;
         float3 geometric = at.front ? at.geometric : -at.geometric;
         bool is_glass = material.transmission > 0.0;
@@ -2584,8 +2626,8 @@ float4 probe_light<S : IScene>(Frame frame, S scene, float3 origin, float3 direc
                 from.normal = lit.vertex_normal;
                 from.lifted = at.lifted;
                 from.lifted_far = at.lifted_far;
-                own += probe_direct_light(frame, scene, lit, from, random);
-
+                Frame frame = loadAligned<8>(push.frame);
+                float3 bounced = float3(0.0);
                 if (bouncing) {
                     Ways ways;
                     ways.world = at.world;
@@ -2603,8 +2645,10 @@ float4 probe_light<S : IScene>(Frame frame, S scene, float3 origin, float3 direc
                             .rgb;
                         sky_diff = cube_irr * sky_vis * frame.sky_luminance;
                     }
-                    own += (geom_diff + sky_diff) * lit.diffuse_color * diffuse_kept(lit);
+                    bounced = (geom_diff + sky_diff) * lit.diffuse_color * diffuse_kept(lit);
                 }
+                own += probe_direct_light(frame, scene, lit, from, random);
+                own += bounced;
             }
         }
         light += throughput * own;
@@ -2698,8 +2742,6 @@ void probe_rays<S : IScene>(S scene, uint group_x, uint ray_idx) {
         return;
     }
     ProbeUpdate update = *probes.update;
-    // Loaded whole, as model.slang's `shadow_main` says why.
-    Frame frame = loadAligned<8>(push.frame);
     uint packed = probes.selected[pair_idx].x;
     uint cascade = packed >> 16u;
     uint pair_in_c = packed & 0xFFFFu;
@@ -2716,14 +2758,15 @@ void probe_rays<S : IScene>(S scene, uint group_x, uint ray_idx) {
     uint probe_global = cascade * (PROBE_PAIRS * 2u) + probe_idx;
     Random random = seeded(uint2(probe_global, ray_idx), update.seed);
     float3 dir = ray_way(update, ray_idx);
-    float4 found = probe_light(frame, scene, origin, dir, update.bouncing != 0u,
-                               update.spacings.w, random);
+    float4 found = probe_light(scene, origin, dir, update.bouncing != 0u, update.spacings.w,
+                               random);
     probes.rays[group_x * RAYS + ray_idx] = found;
 
     if (push.emitter_count > 0u && ray_idx < NEE_RAYS) {
         float3 nee_dir;
         float3 nee_flux;
-        probe_nee(frame, scene, origin, update.spacings.w, random, nee_dir, nee_flux);
+        probe_nee(loadAligned<8>(push.frame), scene, origin, update.spacings.w, random, nee_dir,
+                  nee_flux);
         uint nee_base = group_x * NEE_RAYS * 2u + ray_idx * 2u;
         probes.nee[nee_base] = float4(nee_dir, 0.0);
         probes.nee[nee_base + 1u] = float4(nee_flux, 0.0);
@@ -2796,6 +2839,8 @@ void trace_main(uint3 pixel: SV_DispatchThreadID) {
 [numthreads(GROUP, GROUP, 1)]
 void walk_main(uint3 pixel: SV_DispatchThreadID) {
     Trace trace = *push.trace;
+    // Written out: through `walked_scene`, 1 frame in 10 took a wrong value on an M5 Max under
+    // KosmicKrisp (docs/DEFECTS.md).
     Walked scene;
     scene.nodes = bit_cast<Node4*>(trace.scene);
     scene.parts = bit_cast<uint2*>(trace.parts);
@@ -2807,14 +2852,7 @@ void walk_main(uint3 pixel: SV_DispatchThreadID) {
 }
 
 void probes_walk(uint3 group, uint3 local) {
-    Trace trace = *push.trace;
-    Walked scene;
-    scene.nodes = bit_cast<Node4*>(trace.scene);
-    scene.parts = bit_cast<uint2*>(trace.parts);
-    scene.instances = bit_cast<Instance*>(trace.instances);
-    scene.count = trace.instance_count;
-    scene.center = trace.center;
-    scene.rows = trace.rows;
+    Rewalked scene;
     probe_rays(scene, group.x, local.x);
 }
 
@@ -3281,14 +3319,7 @@ void rt_reflections(uint3 group, uint3 local, bool generate) {
         return;
     }
 #if defined(PROBES_USE_WALKED)
-    Trace trace = *push.trace;
-    Walked scene;
-    scene.nodes = bit_cast<Node4*>(trace.scene);
-    scene.parts = bit_cast<uint2*>(trace.parts);
-    scene.instances = bit_cast<Instance*>(trace.instances);
-    scene.count = trace.instance_count;
-    scene.center = trace.center;
-    scene.rows = trace.rows;
+    Walked scene = walked_scene(*push.trace);
 #else
     Queried scene;
     scene.address = push.trace->scene;
