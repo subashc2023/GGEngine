@@ -132,7 +132,8 @@ fn text(tree: &Tree, at: usize) -> Option<&str> {
     };
     let says = [Part::Label, Part::Value, Part::Cap, Part::Icon].into_iter();
     let says = says.filter_map(part).map(|at| said(tree, at));
-    // A prompt writes on one of the last two.
+    // A prompt writes on one of the last two, or on its keys.
+    let says = says.chain(part(Part::Keys).map(|at| tree.binds.legend(at as u32)));
     says.reduce(|said, next| if said.is_empty() { next } else { said })
 }
 

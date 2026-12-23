@@ -241,10 +241,10 @@ impl<'a> Editor<'a> {
         for (node, said) in &mut binds.prompts {
             let start = binds.prompted.len() as u32;
             let node = &nodes[*node as usize];
-            let Role::Part(part, _) = node.role else {
+            let Role::Part(part, nth) = node.role else {
                 continue;
             };
-            let of = (part, self.reader.template.node(node.from));
+            let of = (part, nth, self.reader.template.node(node.from));
             let (name, into) = (&mut binds.raw, &mut binds.prompted);
             (self.reader).prompt(of, node.item, device, assets, name, into);
             *said = start..binds.prompted.len() as u32;

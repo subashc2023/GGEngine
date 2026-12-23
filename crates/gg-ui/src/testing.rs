@@ -9,7 +9,8 @@ use std::ops::Range;
 use gg_core::math::Vec2;
 
 use crate::host::{
-    Ambient, Assets, Data, Device, FontId, Frame, ImageId, Key, Measure, Prompt, SoundId, Source,
+    Ambient, Assets, Data, Device, FontId, Frame, ImageId, Key, Legend, Measure, Prompt, SoundId,
+    Source,
 };
 use crate::library::Library;
 use crate::node::{
@@ -61,7 +62,7 @@ impl Assets for Host {
     }
 
     /// It has pictures of the actions whose names start with `drawn`.
-    fn prompt(&mut self, prompt: Prompt<'_>, device: Device, into: &mut String) -> bool {
+    fn prompt(&mut self, prompt: Prompt<'_>, device: Device, into: &mut String) -> Legend {
         into.push_str(match device {
             Device::Keys => "key ",
             Device::Pad(_) => "pad ",
@@ -72,7 +73,10 @@ impl Assets for Host {
             Prompt::Move { wasd: false } => into.push_str("Move"),
             Prompt::Action(action) => into.push_str(action),
         }
-        matches!(prompt, Prompt::Action(action) if action.starts_with("drawn"))
+        match prompt {
+            Prompt::Action(action) if action.starts_with("drawn") => Legend::Pictures,
+            _ => Legend::Words,
+        }
     }
 }
 

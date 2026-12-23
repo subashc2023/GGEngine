@@ -15,7 +15,7 @@
 //! - N stands the targets up for a new round.
 //!
 //! A round's clock runs from its first shot until the last target is down. `Player.best` keeps the
-//! fastest.
+//! fastest. The HUD (`ui/hud.ui`) shows the controls.
 
 // A build without `dev`, as it ships, opens no console window on Windows. Its JSON log still
 // records the run. What it prints still reaches a process it's piped to, such as a tool or CI.
@@ -145,8 +145,8 @@ struct Slide {
 }
 
 /// What the mouse does while the cursor is grabbed, applied at the next tick. Recordings keep it.
-/// The keys and pads are actions, which ticks read as the input left them
-/// (`World::action_state`).
+/// The keys, buttons and pads are actions, which ticks read as the input left them
+/// (`World::action_state`), except a shot.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 enum Command {
     /// Turns the player's [`Look`] by the mouse's motion, right and down.
@@ -155,7 +155,7 @@ enum Command {
     Fire,
 }
 
-/// What the keys and pads are bound to.
+/// What the keys, buttons and pads are bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Move,
@@ -163,6 +163,7 @@ enum Act {
     Sprint,
     Reload,
     NewRound,
+    Fire,
 }
 
 /// The game's layer.
@@ -174,6 +175,8 @@ struct Game {
     /// The HUD's texts, written in place each frame. Once the string has grown, frames allocate
     /// nothing.
     line: String,
+    /// The HUD's words, from `ui/hud.ui`.
+    hud: Option<GameUi>,
 }
 
 impl Game {
@@ -204,6 +207,14 @@ impl Game {
                 Act::Reload,
                 Binding::Button(Source::PadButton(PadButton::West)),
             ),
+            (
+                Act::Fire,
+                Binding::Button(Source::Button(MouseButton::Left)),
+            ),
+            (
+                Act::Fire,
+                Binding::Button(Source::PadButton(PadButton::RightTrigger)),
+            ),
         ]);
         bound.expect("the bindings are each of one kind, of other sources");
         // What `gg actions` says each control does.
@@ -227,19 +238,15 @@ impl Game {
         let look = "Turns the view while the cursor is grabbed, `Look.sensitivity` radians a \
                     unit: right turns right, lowering `Look.yaw`, and down looks down, lowering \
                     `Look.pitch`. The pitch stops at `Look.min_pitch` and `Look.max_pitch`, 89° \
-                    either way";
+                    either way. The right stick looks too";
         actions.describe_control(Control::Motion, look);
         let fire = format!(
-            "A press off the UI grabs the cursor; once it's grabbed, each fires along the view \
-             from the eye, \
-             hitting the `Target` it meets first, up to {RANGE} units: sparks fly where it lands \
+            "A click off the UI grabs the cursor and fires nothing. Once it's grabbed, each fires \
+             along the view from the eye, as a pad's trigger does at any time, hitting the `Target` it meets first, up to {RANGE} units: sparks fly where it lands \
              and the target flashes, and the hit that takes its last `Target.health` sinks it. \
              Each shot counts in `Player.shots`, and each hit in `Player.hits`"
         );
-        let click = Control::Source(Source::Button(MouseButton::Left));
-        actions.describe_control(click, fire);
-        let trigger = Control::Source(Source::PadButton(PadButton::RightTrigger));
-        actions.describe_control(trigger, "Fires, as a click does. The right stick looks");
+        actions.describe(Act::Fire, fire);
         let escape = Control::Source(Source::Key(Key::Escape));
         actions.describe_control(escape, "Lets go of the cursor, so the mouse stops looking");
         Self {
@@ -247,6 +254,7 @@ impl Game {
             commands: Queue::new(),
             grab: CursorGrab::default(),
             line: String::new(),
+            hud: None,
         }
     }
 }
@@ -505,7 +513,9 @@ impl Layer for Game {
     /// Registers the components the start scene names.
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         cx.world_mut()
-            .register_all::<(Player, Target, Slide, Look)>()
+            .register_all::<(Player, Target, Slide, Look)>()?;
+        self.hud = Some(cx.add_ui("hud", "ui/hud.ui")?);
+        Ok(())
     }
 
     /// Loads the start scene. Development builds watch it as the game runs and apply its saves. A
@@ -530,6 +540,10 @@ impl Layer for Game {
         cx.set_stick_as_mouse(Some(Stick::Right));
         self.grab.update(cx);
         let player = cx.world().query::<&Player>().next().copied();
+        if let Some(hud) = self.hud {
+            hud.set(cx, "finished", player.is_some_and(|player| player.finished));
+            hud.draw(cx);
+        }
         let mut canvas = cx.canvas([Align::Center; 2]);
         let sprite = Sprite {
             color: Vec4::new(1.0, 1.0, 1.0, 0.85),
@@ -582,11 +596,6 @@ impl Layer for Game {
         let style = text(30.0, Vec4::new(1.0, 0.85, 0.5, 1.0), [Align::Center; 2]);
         let at = Mat4::from_translation(Vec3::new(0.0, -128.0, 0.0));
         top.draw_text(at, line, &style);
-        if player.finished {
-            let style = text(26.0, Vec4::new(1.0, 1.0, 1.0, 0.8), [Align::Center; 2]);
-            let at = Mat4::from_translation(Vec3::new(0.0, -170.0, 0.0));
-            top.draw_text(at, "All down: N for a new round", &style);
-        }
         let mut corner = cx.canvas([Align::End, Align::End]);
         let low = player.ammo == 0 || player.reload > 0.0;
         let color = match low {
@@ -601,29 +610,25 @@ impl Layer for Game {
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-        // Queued as input for the next tick, which reads it.
-        self.actions.event_shared(cx, event, |_| {});
-        // The click that grabs the cursor doesn't fire. Each tick turns the view once, by the
-        // motion since the tick before.
         let commands = &self.commands;
-        match self.grab.event(cx, event) {
-            Grab::Button {
-                button: MouseButton::Left,
-                pressed: true,
-            } => commands.push(Command::Fire),
-            Grab::Motion(by) => commands.with_pending(|pending| match pending.last_mut() {
+        let meant = self.grab.event(cx, event);
+        // A click while the cursor is free grabs it, and does nothing else.
+        let grabs = matches!(event, Event::MouseButton { pressed: true, .. })
+            && !matches!(meant, Grab::Button { .. });
+        if !grabs {
+            // Queued as input for the next tick, which reads it.
+            self.actions.event_shared(cx, event, |change| {
+                if let Change::Pressed(Act::Fire) = change {
+                    commands.push(Command::Fire);
+                }
+            });
+        }
+        // Each tick turns the view once, by the motion since the tick before.
+        if let Grab::Motion(by) = meant {
+            commands.with_pending(|pending| match pending.last_mut() {
                 Some(Command::Look { by: queued }) => *queued += by,
                 _ => pending.push(Command::Look { by }),
-            }),
-            _ => {}
-        }
-        if let Event::PadButton {
-            button: PadButton::RightTrigger,
-            pressed: true,
-            ..
-        } = event
-        {
-            commands.push(Command::Fire);
+            });
         }
         ControlFlow::Continue(())
     }

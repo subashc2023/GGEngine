@@ -505,7 +505,7 @@
 //! | `field` | `caret`, `selection`, `hint` |
 //! | `bar` | `track`, `fill`, `trail`, which follows the fill |
 //! | `scroll` | `bar` |
-//! | `prompt` | `cap`, or `icon` where the engine has a picture: a pad's buttons, and the mouse's |
+//! | `prompt` | `cap`; `icon`, for a button's picture; or `keys`, which hold a `key` for each of W, A, S, D |
 //!
 //! # Motion and sounds
 //!
@@ -842,7 +842,7 @@ pub use data::{ItemWriter, ListWriter};
 pub use diag::{Checked, Diagnostic};
 pub use host::{
     Align, Ambient, AssetKind, Assets, By, Control, Data, Device, Edit, FontId, Frame, ImageId,
-    Input, Key, Measure, Mods, Most, PadLook, Paint, Piece, Prompt, Rect, SoundId, Source,
+    Input, Key, Legend, Measure, Mods, Most, PadLook, Paint, Piece, Prompt, Rect, SoundId, Source,
     TextLook, UiEvent, UiValue, Way, key_of, number_of,
 };
 pub use inspect::{Inspected, InspectedData, InspectedNode};

@@ -507,15 +507,19 @@ fn a_color_that_moves_marks_the_text_written_in_it() {
     let marked = |node: &&Node| node.dirty.has(Dirty::STYLE);
     let nodes = bench.ui.0.tree.nodes.iter().filter(marked);
     let nodes: Vec<_> = nodes.map(|node| (node.kind, node.role)).collect();
-    let label = (Kind::Text, Role::Part(Part::Label, 0));
+    let part = |part, nth| (Kind::Text, Role::Part(part, nth));
     let expected = [
         (Kind::Button, Role::Written),
-        label,
+        part(Part::Label, 0),
         (Kind::Field, Role::Written),
-        label,
+        part(Part::Label, 0),
         (Kind::Prompt, Role::Written),
-        (Kind::Text, Role::Part(Part::Cap, 0)),
-        (Kind::Text, Role::Part(Part::Icon, 0)),
+        part(Part::Cap, 0),
+        part(Part::Icon, 0),
+        part(Part::Key, 1),
+        part(Part::Key, 0),
+        part(Part::Key, 2),
+        part(Part::Key, 3),
     ];
     assert_eq!(nodes, expected);
 }

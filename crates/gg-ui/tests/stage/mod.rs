@@ -5,8 +5,8 @@ use std::path::Path;
 
 use gg_core::math::Vec2;
 use gg_ui::{
-    Ambient, Assets, Device, Diagnostic, FontId, Frame, ImageId, Input, Library, Measure, Paint,
-    Prompt, Rect, SoundId, Source, UiEvent, UiInstance,
+    Ambient, Assets, Device, Diagnostic, FontId, Frame, ImageId, Input, Legend, Library, Measure,
+    Paint, Prompt, Rect, SoundId, Source, UiEvent, UiInstance,
 };
 
 /// Seconds between frames.
@@ -92,16 +92,24 @@ impl Assets for Names {
         Some(SoundId(place(&mut self.sounds, name)))
     }
 
-    fn prompt(&mut self, prompt: Prompt<'_>, device: Device, into: &mut String) -> bool {
+    fn prompt(&mut self, prompt: Prompt<'_>, device: Device, into: &mut String) -> Legend {
+        let keys = match (prompt, device) {
+            (Prompt::Move { wasd: true }, Device::Keys) => "W\n↑\tA\n←\tS\n↓\tD\n→",
+            (Prompt::Move { wasd: false }, Device::Keys) => "↑\t←\t↓\t→",
+            (Prompt::Action("Turn"), Device::Keys) => "\tQ\t\tE",
+            _ => "",
+        };
+        if !keys.is_empty() {
+            into.push_str(keys);
+            return Legend::Keys;
+        }
         into.push_str(match (prompt, device) {
             (Prompt::Action(action), _) => action,
-            (Prompt::Move { wasd: true }, Device::Keys) => "WASD / Arrows",
-            (Prompt::Move { wasd: false }, Device::Keys) => "Arrows",
-            (Prompt::Move { .. }, Device::Pad(_)) => "D-Pad",
+            (Prompt::Move { .. }, _) => "D-Pad",
             (_, Device::Keys) => "Enter",
             (_, Device::Pad(_)) => "A",
         });
-        false
+        Legend::Words
     }
 }
 

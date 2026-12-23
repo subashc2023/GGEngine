@@ -117,10 +117,29 @@ pub trait Assets {
 
     /// Appends what's on the key or pad button for `prompt` on `device`: `Space`, `A`, `Cross`.
     ///
-    /// Returns whether that's pictures: characters that a font of the host's draws as buttons. They
-    /// go on the prompt's `icon`, and words on its `cap`. It appends nothing for an action that has
-    /// no binding there.
-    fn prompt(&mut self, prompt: Prompt<'_>, device: Device, into: &mut String) -> bool;
+    /// Returns how it's written, which says what part of the prompt shows it. It appends nothing for
+    /// an action that has no binding there.
+    fn prompt(&mut self, prompt: Prompt<'_>, device: Device, into: &mut String) -> Legend;
+}
+
+/// How [`Assets::prompt`] writes what's on a prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Legend {
+    /// In words, on the prompt's one `cap`: `Space`.
+    Words,
+    /// In pictures, on its `icon`: characters that a font of the host's draws as buttons.
+    Pictures,
+    /// On a `key` each, for keys that go together as W, A, S and D do.
+    ///
+    /// They're the up, left, down and right ones, with [`NEXT`](Self::NEXT) between them, and lie as
+    /// on a keyboard. One that isn't there is empty, so two keys that go left and right are side by
+    /// side. A key's second line is under its first, such as an arrow under a letter.
+    Keys,
+}
+
+impl Legend {
+    /// What's between two keys of [`Keys`](Self::Keys).
+    pub const NEXT: char = '\t';
 }
 
 /// What a `prompt` node is for.

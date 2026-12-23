@@ -12,7 +12,7 @@
 //! one of the player's three lives, and a pickup gives one back. At zero lives the run starts over
 //! from wave 1.
 //!
-//! The HUD shows the wave, the score and the lives (`ui/hud.ui`). The room, the player and the
+//! The HUD shows the wave, the score, the lives and the controls (`ui/hud.ui`). The room, the player and the
 //! camera that follows it (`CameraFollow`) are in `scenes/main.ron`, which a development build
 //! applies as it's saved.
 

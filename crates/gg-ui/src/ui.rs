@@ -571,7 +571,7 @@ impl UiState {
                 Role::Written | Role::Highlight(_) => {
                     compiled.template.own(from, false, values, node.item, own);
                 }
-                Role::Part(Part::Label | Part::Cap | Part::Icon, _) => {
+                Role::Part(Part::Label | Part::Cap | Part::Icon | Part::Key, _) => {
                     compiled.template.own(from, true, values, node.item, own);
                 }
                 Role::Part(..) => {}

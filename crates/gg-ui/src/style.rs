@@ -950,7 +950,7 @@ impl<'a> Builder<'a> {
         label
     }
 
-    /// Has `part` of `style`'s prompts, their cap or their icon, be written as `style`'s text is,
+    /// Has `part` of `style`'s prompts, their cap, icon or keys, be written as `style`'s text is,
     /// where its block says nothing else. What a prompt writes itself is over both.
     pub(crate) fn cap(&mut self, style: StyleId, part: Part) -> StyleId {
         if let Some(&cap) = self.caps.get(&(style, part as usize)) {

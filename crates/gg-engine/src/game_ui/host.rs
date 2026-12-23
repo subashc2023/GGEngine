@@ -1,12 +1,14 @@
 //! What the engine lends gg-ui: texts' sizes from its fonts, assets by name, and what's on the
 //! player's keys and buttons.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use gg_core::math::{Vec2, Vec4};
 use gg_renderer::{Texture, Viewport};
 use gg_ui::{
-    Ambient, AssetKind, Control, Device, FileId, FontId, ImageId, Measure, PadLook, Prompt, SoundId,
+    Ambient, AssetKind, Control, Device, FileId, FontId, ImageId, Legend, Measure, PadLook, Prompt,
+    SoundId,
 };
 
 use super::GameUi;
@@ -406,7 +408,7 @@ impl gg_ui::Assets for Found<'_> {
         Some(id)
     }
 
-    fn prompt(&mut self, prompt: Prompt<'_>, device: Device, into: &mut String) -> bool {
+    fn prompt(&mut self, prompt: Prompt<'_>, device: Device, into: &mut String) -> Legend {
         let pads = match device {
             Device::Keys => None,
             Device::Pad(PadLook::Xbox) => Some(PadKind::Xbox),
@@ -419,18 +421,19 @@ impl gg_ui::Assets for Found<'_> {
             Prompt::Move { wasd } => write_move(wasd, pads, into),
             Prompt::Action(name) => {
                 let mut bound = self.bindings.bound().iter();
-                let action = bound.find(|bound| bound.name == name);
-                action.is_some_and(|action| write_action(&action.slots, pads, into))
+                match bound.find(|bound| bound.name == name) {
+                    Some(action) => write_action(&action.slots, pads, into),
+                    None => Legend::Words,
+                }
             }
         }
     }
 }
 
-/// Writes what's on the key for `control`, or on the button of a pad of kind `pads`. Returns
-/// whether it wrote a picture ([`Source::icon`]).
+/// Writes what's on the key for `control`, or on the button of a pad of kind `pads`.
 ///
 /// [`events`](super::events) reads the same ones.
-fn write_control(control: Control, pads: Option<PadKind>, into: &mut String) -> bool {
+fn write_control(control: Control, pads: Option<PadKind>, into: &mut String) -> Legend {
     let [key, button] = match control {
         Control::Confirm => [Source::Key(Key::Enter), Source::PadButton(PadButton::South)],
         Control::Back => [Source::Key(Key::Escape), Source::PadButton(PadButton::East)],
@@ -448,57 +451,104 @@ fn write_control(control: Control, pads: Option<PadKind>, into: &mut String) -> 
     write_sources(std::iter::once(source), pads, into)
 }
 
-/// Writes what's on the keys or D-pad for focus navigation. Returns whether it wrote a picture.
-fn write_move(wasd: bool, pads: Option<PadKind>, into: &mut String) -> bool {
+/// Writes what's on the keys or D-pad for focus navigation.
+fn write_move(wasd: bool, pads: Option<PadKind>, into: &mut String) -> Legend {
     match pads {
         None => {
-            into.push_str(if wasd { WASD_OR_ARROWS } else { ARROWS });
-            false
+            let letters = if wasd { WASD } else { [None; 4] };
+            write_keys([letters, ARROWS], into);
+            Legend::Keys
         }
         Some(_) => draw(Icon::DPad([true; 4]), into),
     }
 }
 
-/// Draws `icon`, one of the engine's. Returns that it did.
-fn draw(icon: Icon, into: &mut String) -> bool {
-    into.extend(icon.character());
-    true
+/// The sources of an axis's ways: up, left, down and right.
+type Ways = [Option<Source>; 4];
+
+const WASD: Ways = [
+    Some(Source::Key(Key::KeyW)),
+    Some(Source::Key(Key::KeyA)),
+    Some(Source::Key(Key::KeyS)),
+    Some(Source::Key(Key::KeyD)),
+];
+const ARROWS: Ways = [
+    Some(Source::Key(Key::ArrowUp)),
+    Some(Source::Key(Key::ArrowLeft)),
+    Some(Source::Key(Key::ArrowDown)),
+    Some(Source::Key(Key::ArrowRight)),
+];
+
+/// Writes the keys of two bindings as [`Legend::Keys`], the second's under the first's.
+fn write_keys(bindings: [Ways; 2], into: &mut String) {
+    let [first, second] = bindings;
+    for (way, both) in first.into_iter().zip(second).enumerate() {
+        if way > 0 {
+            into.push(Legend::NEXT);
+        }
+        let mut keys = [both.0, both.1].into_iter().flatten();
+        if let Some(key) = keys.next() {
+            into.push_str(&cap(key, PadKind::default()));
+        }
+        if let Some(key) = keys.next() {
+            into.push('\n');
+            into.push_str(&cap(key, PadKind::default()));
+        }
+    }
 }
 
-/// Writes `sources` after each other: as pictures if each has one, and else by their labels.
-/// Returns whether it wrote pictures.
+/// What's printed on `source`: an arrow key's arrow, or else its label.
+fn cap(source: Source, pads: PadKind) -> Cow<'static, str> {
+    match source {
+        Source::Key(Key::ArrowUp) => "↑".into(),
+        Source::Key(Key::ArrowLeft) => "←".into(),
+        Source::Key(Key::ArrowDown) => "↓".into(),
+        Source::Key(Key::ArrowRight) => "→".into(),
+        _ => source.label(pads),
+    }
+}
+
+/// Draws `icon`, one of the engine's.
+fn draw(icon: Icon, into: &mut String) -> Legend {
+    into.extend(icon.character());
+    Legend::Pictures
+}
+
+/// Writes `sources` after each other: as pictures if each has one, and else in words.
 fn write_sources(
     sources: impl Iterator<Item = Source> + Clone,
     pads: Option<PadKind>,
     into: &mut String,
-) -> bool {
+) -> Legend {
     let pads = pads.unwrap_or_default();
     let icons = sources.clone().map(|source| source.icon(pads));
     if icons.clone().all(|icon| icon.is_some()) {
         into.extend(icons.flatten());
-        return true;
+        return Legend::Pictures;
     }
     for (nth, source) in sources.enumerate() {
         if nth > 0 {
             into.push(' ');
         }
-        into.push_str(&source.label(pads));
+        into.push_str(&cap(source, pads));
     }
-    false
+    Legend::Words
 }
 
-const ARROWS: &str = "Arrows";
-const WASD_OR_ARROWS: &str = "WASD / Arrows";
-
 /// Writes the first of `slots`' bindings that's on a pad of kind `pads`, or on the keyboard and
-/// mouse. Returns whether it wrote pictures.
+/// mouse.
 ///
-/// A button's is its one source. An axis's is each of its ways, `W A S D`, or what they are
-/// together: the arrows, a D-pad or a stick.
-fn write_action(slots: &[BoundSlot], pads: Option<PadKind>, into: &mut String) -> bool {
+/// A button's is its one source. An axis's is each of its ways, or what they are together, a D-pad
+/// or a stick. On keys that each have one character, it's those keys as they lie on a keyboard,
+/// with the arrows under the letters where another binding has them.
+pub(super) fn write_action(
+    slots: &[BoundSlot],
+    pads: Option<PadKind>,
+    into: &mut String,
+) -> Legend {
     let here = |slot: &BoundSlot| slot.pad == pads.is_some() && slot.source.is_some();
     let Some(first) = slots.iter().position(here) else {
-        return false;
+        return Legend::Words;
     };
     // As they're written: up, left, down and right, like the keys are on a keyboard.
     const ORDER: [SlotWay; 7] = [
@@ -510,16 +560,23 @@ fn write_action(slots: &[BoundSlot], pads: Option<PadKind>, into: &mut String) -
         SlotWay::Negative,
         SlotWay::Positive,
     ];
-    let mut ways = [None; ORDER.len()];
-    for slot in slots[first..].iter().take_while(|slot| here(slot)) {
-        let place = ORDER.iter().position(|&way| way == slot.way);
-        let way = &mut ways[place.expect("every way is in the order")];
-        // The same way again is the next binding's.
-        if way.is_some() {
-            break;
+    // The binding that starts `slots`, and how many of them are its.
+    let binding = |slots: &[BoundSlot]| {
+        let mut ways = [None; ORDER.len()];
+        let mut long = 0;
+        for slot in slots.iter().take_while(|slot| here(slot)) {
+            let place = ORDER.iter().position(|&way| way == slot.way);
+            let way = &mut ways[place.expect("every way is in the order")];
+            // The same way again is the next binding's.
+            if way.is_some() {
+                break;
+            }
+            *way = slot.source;
+            long += 1;
         }
-        *way = slot.source;
-    }
+        (ways, long)
+    };
+    let (ways, long) = binding(&slots[first..]);
     let sources = || ways.iter().copied().flatten();
     let all = |is: fn(Source) -> bool| sources().count() > 1 && sources().all(is);
     if all(|source| matches!(source, Source::PadStick(Stick::Left, _))) {
@@ -537,11 +594,49 @@ fn write_action(slots: &[BoundSlot], pads: Option<PadKind>, into: &mut String) -
             return draw(icon, into);
         }
     }
-    if sources().count() == 4 && all(is_arrow) {
-        into.push_str(ARROWS);
-        return false;
+    if all(on_small_key) {
+        let ways = across(ways);
+        let mut rest = &slots[first + long..];
+        while let Some(start) = rest.iter().position(here) {
+            let (other, long) = binding(&rest[start..]);
+            let other = across(other);
+            let arrows = |ways: &Ways| ways.iter().flatten().all(|&source| is_arrow(source));
+            let alike = (ways.iter().zip(&other)).all(|(a, b)| a.is_some() == b.is_some());
+            if alike && arrows(&ways) != arrows(&other) {
+                let both = if arrows(&other) {
+                    [ways, other]
+                } else {
+                    [other, ways]
+                };
+                write_keys(both, into);
+                return Legend::Keys;
+            }
+            rest = &rest[start + long..];
+        }
+        write_keys([ways, [None; 4]], into);
+        return Legend::Keys;
     }
     write_sources(sources(), pads, into)
+}
+
+/// An action's ways, as `write_action` has them in order, up, left, down and right. A single axis's
+/// two go left and right, or down and up if that's what its keys say.
+fn across([_, up, left, down, right, less, more]: [Option<Source>; 7]) -> Ways {
+    let upright = matches!(
+        (less, more),
+        (Some(Source::Key(Key::ArrowDown | Key::KeyS)), _)
+            | (_, Some(Source::Key(Key::ArrowUp | Key::KeyW)))
+    );
+    match upright {
+        true => [more.or(up), left, less.or(down), right],
+        false => [up, less.or(left), down, more.or(right)],
+    }
+}
+
+/// Whether `source` is a key with an arrow or one character on it, small enough to lie with others.
+fn on_small_key(source: Source) -> bool {
+    let small = |label: &str| label.chars().count() == 1;
+    matches!(source, Source::Key(_)) && small(&cap(source, PadKind::default()))
 }
 
 fn on_d_pad(source: Source) -> bool {
@@ -553,9 +648,5 @@ fn on_d_pad(source: Source) -> bool {
 }
 
 fn is_arrow(source: Source) -> bool {
-    use Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
-    matches!(
-        source,
-        Source::Key(ArrowLeft | ArrowRight | ArrowUp | ArrowDown)
-    )
+    ARROWS.contains(&Some(source))
 }

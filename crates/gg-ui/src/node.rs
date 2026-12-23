@@ -323,11 +323,14 @@ pub(crate) enum Part {
     Bar,
     Cap,
     Icon,
+    /// What a prompt's keys lie in: a row, and in its middle a column of the upper and the lower.
+    Keys,
+    Key,
 }
 
 impl Part {
     /// Every part, in the order of their discriminants.
-    pub(crate) const ALL: [Self; 18] = [
+    pub(crate) const ALL: [Self; 20] = [
         Self::Own,
         Self::Label,
         Self::Track,
@@ -346,6 +349,8 @@ impl Part {
         Self::Bar,
         Self::Cap,
         Self::Icon,
+        Self::Keys,
+        Self::Key,
     ];
 
     /// The name a `part` block gives it. Empty for the two no block names.
@@ -368,6 +373,8 @@ impl Part {
             Self::Bar => "bar",
             Self::Cap => "cap",
             Self::Icon => "icon",
+            Self::Keys => "keys",
+            Self::Key => "key",
         }
     }
 

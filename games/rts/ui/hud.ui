@@ -1,0 +1,10 @@
+// The HUD: the controls.
+row {
+    anchor: start end
+    margin: $space.xl
+    gap: $space.xl
+    align: start center
+    Prompt { action: "Pan"; label: "Move camera" }
+    Prompt { action: "Select"; label: "Select" }
+    Prompt { action: "Order"; label: "Send units" }
+}

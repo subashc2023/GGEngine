@@ -509,6 +509,22 @@ style prompt {
         hover { border: $line.w $color.text }
         pulse press { fill: $color.flash; motion: $motion.flash }
     }
+    // Keys that go together, as they lie on a keyboard: the up one over the down one.
+    part keys { gap: 4; align: center end }
+    // One of them. Its letter may have an arrow under it.
+    part key {
+        width: 2.2em; height: 2.2em; align: center center
+        radius: $radius.m
+        fill: $color.surface
+        border: $line.w $color.line
+        text.font: $font.strong
+        text.size: 20
+        text.line: 0.9
+        text.align: center
+        transition: $motion.quick
+        hover { border: $line.w $color.text }
+        pulse press { fill: $color.flash; motion: $motion.flash }
+    }
     // A picture of a pad's button, or of the mouse. The engine's own fonts draw it, in any theme.
     part icon {
         text.font: inter-bold
@@ -660,7 +676,7 @@ component Toast(title, group = "") {
     column { style: toast
         if group != "" { text "{group}" { style: hud.label } }
         text "{title}" { style: hud.value }
-        row { gap: $space.l
+        row { margin: 0 $space.s 0 0; gap: $space.l; align: start center
             slot
         }
     }

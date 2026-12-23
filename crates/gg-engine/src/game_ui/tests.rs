@@ -11,10 +11,11 @@ use std::time::Duration;
 
 use gg_core::math::{Vec2, Vec3};
 use gg_renderer::Viewport;
-use gg_ui::{Diagnostic, Piece};
+use gg_ui::{Diagnostic, Legend, Piece};
 
 use super::files::{Disk, Part, Reads, Saved};
-use super::{GameUi, UiEvent, UiValue, key_of};
+use super::{GameUi, UiEvent, UiValue, host, key_of};
+use crate::actions::PlayerBindings;
 use crate::allocations::counted;
 use crate::dirs::tests::Scratch;
 use crate::font::icons;
@@ -850,7 +851,12 @@ fn prompts_follow_the_device_and_the_player_s_bindings() {
     } else {
         "Enter"
     };
-    let keys = |jump| vec![enter, "Q", "Arrows", jump, "W A S D"];
+    // As the keys are drawn: the left one, those in the middle, then the right one.
+    let keys = |jump| {
+        let mut keys = vec![enter, "Q", "←", "↑", "↓", "→", jump];
+        keys.extend(["A", "W", "S", "D"]);
+        keys
+    };
     assert_eq!(painted(&game.cx), keys("J"));
 
     game.cx.player.devices.know(&[crate::PadKind::PlayStation]);
@@ -867,20 +873,61 @@ fn prompts_follow_the_device_and_the_player_s_bindings() {
     assert_eq!(painted(&game.cx), keys("K"));
 }
 
-/// A `move` prompt names WASD beside the arrows when its file takes them, and stays the D-pad on a
-/// pad.
+/// A `move` prompt has the arrows under W, A, S and D when its file takes them, and stays the D-pad
+/// on a pad.
 #[test]
-fn move_prompt_names_wasd_when_the_file_takes_it() {
+fn move_prompt_has_wasd_when_the_file_takes_it() {
     let text = "wasd: true\nprompt { control: move }";
     let (mut game, _) = Game::new("ui-prompts-wasd", text);
     game.frames(1);
-    assert_eq!(painted(&game.cx), vec!["WASD / Arrows"]);
+    assert_eq!(painted(&game.cx), vec!["A\n←", "W\n↑", "S\n↓", "D\n→"]);
 
     game.cx.player.devices.know(&[crate::PadKind::Xbox]);
     game.send(&[pad(PadButton::Select, true)]);
     game.frames(1);
     let drawn: Vec<String> = painted(&game.cx).into_iter().map(icons::spelled).collect();
     assert_eq!(drawn, vec!["[D-Pad]"]);
+}
+
+/// What an action's keys look like: each on its own cap where it lies on a keyboard, up, left, down
+/// and right, its arrow under its letter if both play it. Keys with words on them are written out.
+#[test]
+fn an_action_s_keys_lie_as_on_a_keyboard() {
+    use crate::{Binding, BoundSlot, Source};
+    use Key::{
+        ArrowDown, ArrowLeft, ArrowRight, ArrowUp, KeyA, KeyD, KeyS, KeyW, Numpad4, Numpad6,
+    };
+    let axis = |less, more| Binding::Axis {
+        negative: Source::Key(less),
+        positive: Source::Key(more),
+    };
+    let both = "W\n↑\tA\n←\tS\n↓\tD\n→";
+    let cases = [
+        (vec![Binding::WASD], "W\tA\tS\tD", Legend::Keys),
+        (vec![Binding::ARROWS], "↑\t←\t↓\t→", Legend::Keys),
+        (vec![Binding::WASD, Binding::ARROWS], both, Legend::Keys),
+        (vec![Binding::ARROWS, Binding::WASD], both, Legend::Keys),
+        (
+            vec![axis(KeyA, KeyD), axis(ArrowLeft, ArrowRight)],
+            "\tA\n←\t\tD\n→",
+            Legend::Keys,
+        ),
+        (vec![axis(KeyS, KeyW)], "W\t\tS\t", Legend::Keys),
+        (vec![axis(ArrowDown, ArrowUp)], "↑\t\t↓\t", Legend::Keys),
+        (vec![axis(Numpad4, Numpad6)], "Num 4 Num 6", Legend::Words),
+        (
+            vec![Binding::Button(Source::Key(ArrowUp))],
+            "↑",
+            Legend::Words,
+        ),
+    ];
+    for (bindings, said, how) in cases {
+        let slots = |&binding: &Binding| PlayerBindings::default().slots_of("Walk", binding);
+        let slots: Vec<BoundSlot> = bindings.iter().flat_map(slots).collect();
+        let mut written = String::new();
+        let legend = host::write_action(&slots, None, &mut written);
+        assert_eq!((written.as_str(), legend), (said, how), "{bindings:?}");
+    }
 }
 
 /// The player's text size and reduced motion reach every UI.

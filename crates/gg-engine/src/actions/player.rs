@@ -243,7 +243,7 @@ impl PlayerBindings {
         self.bound = bound;
     }
 
-    fn slots_of(&self, action: &str, binding: Binding) -> Vec<BoundSlot> {
+    pub(crate) fn slots_of(&self, action: &str, binding: Binding) -> Vec<BoundSlot> {
         let button = matches!(binding, Binding::Button(_));
         (binding.sources().zip(ways(binding)))
             .map(|(made, way)| BoundSlot {

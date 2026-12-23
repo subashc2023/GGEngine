@@ -1441,7 +1441,7 @@ fn a_footer_shows_its_move_prompt_when_given() {
     );
     without.run(10);
     assert!(without.text("Navigate").is_none());
-    assert!(without.text("Arrows").is_none());
+    assert!(without.text("←").is_none());
 
     let mut with = Stage::new(
         None,
@@ -1452,9 +1452,50 @@ fn a_footer_shows_its_move_prompt_when_given() {
     );
     with.run(10);
     assert!(with.text("Navigate").is_some(), "move label shows");
-    assert!(with.text("WASD / Arrows").is_some(), "wasd move cap shows");
+    assert!(with.text("A\n←").is_some(), "wasd's keys show");
     assert!(with.text("Select").is_some(), "confirm label shows");
     with.assert_no_warnings();
+}
+
+/// Keys that go together lie as on a keyboard, each on a cap of its own, and two of them side by side.
+/// Who inspects the prompt reads them all.
+#[test]
+fn a_prompt_s_keys_lie_as_on_a_keyboard() {
+    let mut stage = Stage::new(
+        None,
+        r#"wasd: true
+        row { anchor: start start
+            prompt walk { control: move }
+            prompt turn { action: "Turn" }
+            prompt jump { action: "Jump" }
+        }"#,
+    );
+    stage.run(2);
+    let at = |says: &str| stage.text(says).expect("a key").at;
+    let [up, left, down, right] = ["W\n↑", "A\n←", "S\n↓", "D\n→"].map(at);
+    assert_eq!((up.x, left.y, right.y), (down.x, down.y, down.y));
+    let apart = down.x - left.x;
+    assert!(apart > 0.0 && (right.x - down.x - apart).abs() < 0.01);
+    assert!((down.y - up.y - apart).abs() < 0.01, "square: {up} {down}");
+    assert_eq!(at("Q").y, at("E").y);
+    assert!((at("E").x - at("Q").x - apart).abs() < 0.01, "side by side");
+
+    // As large as their keys, and one on one key as large as its cap.
+    let [walk, turn, jump] = ["walk", "turn", "jump"].map(|name| stage.rect(name).size);
+    assert!(
+        walk.y > 1.9 * turn.y && walk.x > 1.4 * turn.x,
+        "{walk} {turn}"
+    );
+    assert!(jump.y < turn.y, "{jump} {turn}");
+    let inspected = stage.ui.inspect();
+    let says = |name: &str| {
+        let mut nodes = inspected.nodes.iter();
+        nodes
+            .find(|node| node.name == Some(name))
+            .and_then(|node| node.text)
+    };
+    let said = ["walk", "turn", "jump"].map(says);
+    assert_eq!(said, [Some("W/↑ A/← S/↓ D/→"), Some("Q E"), Some("Jump")]);
 }
 
 /// Next and Previous press the buttons that have them, and a row of tabs that scrolls keeps the

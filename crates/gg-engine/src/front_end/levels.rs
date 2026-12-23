@@ -349,10 +349,7 @@ mod tests {
     fn a_levels_controls_are_the_players_own() {
         let mut bench = listed("levels-controls", with_levels());
         assert!(bench.says("Dig") && bench.says("F"));
-        assert!(
-            bench.says("Wander") && bench.says("W A S D"),
-            "what it does here"
-        );
+        assert!(bench.says("Wander") && bench.says("W"), "what it does here");
         bench
             .cx
             .rebind("Dig", 0, Source::Key(Key::KeyG))

@@ -7,8 +7,8 @@
 //! - Holding the right button aims. Aiming zooms in over the shoulder and slows the walk.
 //! - The left button fires a ray from the view's center at the targets, which tumble over and go.
 //!
-//! Pickups spin and bob until the player walks into one, and the HUD (`ui/hud.ui`) counts them. A
-//! click in the view grabs the cursor, and Escape lets it go.
+//! Pickups spin and bob until the player walks into one. The HUD (`ui/hud.ui`) counts them and shows
+//! the controls. A click in the view grabs the cursor, and Escape lets it go.
 
 // A build without `dev`, as it ships, opens no console window on Windows. Its JSON log still
 // records the run. What it prints still reaches a process it's piped to, such as a tool or CI.
@@ -169,8 +169,9 @@ struct Score {
     last: Vec3,
 }
 
-/// What the mouse does, applied at the next tick. Recordings keep it. The keys and pads are
-/// actions, which ticks read as the input left them (`World::action_state`).
+/// What the mouse does, applied at the next tick. Recordings keep it. The keys, buttons and pads are
+/// actions, which ticks read as the input left them (`World::action_state`), except the aim and a
+/// shot.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 enum Command {
     /// Turns every rig's [`Look`] by the mouse's raw motion, right and down.
@@ -181,12 +182,14 @@ enum Command {
     Fire,
 }
 
-/// What the keys are bound to.
+/// What the keys, buttons and pads are bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Steer,
     Jump,
     Dodge,
+    Aim,
+    Fire,
 }
 
 /// The game's layer.
@@ -220,8 +223,24 @@ impl Game {
                 Act::Dodge,
                 Binding::Button(Source::PadButton(PadButton::East)),
             ),
+            (
+                Act::Aim,
+                Binding::Button(Source::Button(MouseButton::Right)),
+            ),
+            (
+                Act::Aim,
+                Binding::Button(Source::PadButton(PadButton::LeftTrigger)),
+            ),
+            (
+                Act::Fire,
+                Binding::Button(Source::Button(MouseButton::Left)),
+            ),
+            (
+                Act::Fire,
+                Binding::Button(Source::PadButton(PadButton::RightTrigger)),
+            ),
         ]);
-        bound.expect("the bindings are pairs of axes, of other sources");
+        bound.expect("the bindings are each of one kind, of other sources");
         Self {
             actions,
             commands: Queue::new(),
@@ -298,46 +317,36 @@ impl Layer for Game {
                      `Player.roll_speed` units a second for `Player.roll_time` seconds, steering \
                      nothing meanwhile. It needs the ground, and `Player.roll_cooldown` seconds \
                      since the last roll began";
-        controls.described = [("Steer", walk), ("Jump", jump), ("Dodge", dodge)]
-            .into_iter()
-            .map(|(name, does)| (name.to_owned(), does.to_owned()))
-            .collect();
+        let aim = "While held, the camera eases in over the shoulder, the player faces where the \
+                   camera looks and walks at `Player.aim_speed`. Letting go stops it. The mouse's \
+                   button aims only while the cursor is grabbed";
+        let fire = format!(
+            "A click in the view grabs the cursor, unless it is over the UI, and fires nothing. \
+             Once it's grabbed, each click fires a ray from the camera's center, as a pad's \
+             trigger does at any time, knocking over the `Target` it hits first, up to {RANGE} \
+             units: it tumbles {TOPPLE} seconds, then goes. A hit adds to `Score.hits` and \
+             `Score.points`, once for each target"
+        );
+        controls.described = [
+            ("Steer", walk),
+            ("Jump", jump),
+            ("Dodge", dodge),
+            ("Aim", aim),
+            ("Fire", &fire),
+        ]
+        .into_iter()
+        .map(|(name, does)| (name.to_owned(), does.to_owned()))
+        .collect();
         let look = format!(
             "Turns the camera around the player while the cursor is grabbed, `Look.sensitivity` \
              radians a unit. Right turns right, lowering `Look.yaw`, kept within 0 to 2π; down \
              looks down, lowering `Look.pitch`, kept within `Look.min_pitch` and \
-             `Look.max_pitch`, {} to {}",
+             `Look.max_pitch`, {} to {}. The right stick looks too",
             PITCH[0], PITCH[1]
         );
-        let click = Control::Source(Source::Button(MouseButton::Left));
-        let fire = format!(
-            "A click in the view grabs the cursor, unless it is over the UI, and fires nothing. \
-             Once it's grabbed, each click fires a ray from the camera's center, knocking \
-             over the `Target` it hits first, up to {RANGE} units: it tumbles {TOPPLE} seconds, \
-             then goes. A hit adds to `Score.hits` and `Score.points`, once for each target"
-        );
-        let aim = Control::Source(Source::Button(MouseButton::Right));
-        let zoom = "While the cursor is grabbed, holding it aims: the camera eases in over the \
-                    shoulder, the player faces where the camera looks and walks at \
-                    `Player.aim_speed`. Letting go stops it";
-        let right_trigger = Control::Source(Source::PadButton(PadButton::RightTrigger));
-        let left_trigger = Control::Source(Source::PadButton(PadButton::LeftTrigger));
         let escape = Control::Source(Source::Key(Key::Escape));
         let release = "Lets go of the cursor, so the mouse stops looking, and stops aiming";
-        controls.others = vec![
-            (Control::Motion, look),
-            (click, fire),
-            (aim, zoom.to_owned()),
-            (
-                right_trigger,
-                "Fires, as a click does. The right stick looks".to_owned(),
-            ),
-            (
-                left_trigger,
-                "Aims while held, as the right button does".to_owned(),
-            ),
-            (escape, release.to_owned()),
-        ];
+        controls.others = vec![(Control::Motion, look), (escape, release.to_owned())];
         controls
     }
 
@@ -356,49 +365,27 @@ impl Layer for Game {
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-        // Queued as input for the next tick, which reads it.
-        self.actions.event_shared(cx, event, |_| {});
-        // The click that grabs the cursor fires nothing. Each tick turns the rigs once, by the
-        // motion since the tick before.
         let commands = &self.commands;
-        match self.grab.event(cx, event) {
-            Grab::Button {
-                button: MouseButton::Left,
-                pressed: true,
-            } => commands.push(Command::Fire),
-            Grab::Button {
-                button: MouseButton::Right,
-                pressed,
-            } => commands.push(Command::Aim { on: pressed }),
-            // Letting go of the aim counts even while the cursor is free.
-            Grab::Ignored
-                if *event
-                    == (Event::MouseButton {
-                        button: MouseButton::Right,
-                        pressed: false,
-                    }) =>
-            {
-                commands.push(Command::Aim { on: false });
-            }
+        let meant = self.grab.event(cx, event);
+        // A press while the cursor is free does nothing, or grabs it. Letting go still counts.
+        let free = matches!(event, Event::MouseButton { pressed: true, .. })
+            && !matches!(meant, Grab::Button { .. });
+        if !free {
+            // Queued as input for the next tick, which reads it.
+            self.actions.event_shared(cx, event, |change| match change {
+                Change::Pressed(Act::Fire) => commands.push(Command::Fire),
+                Change::Pressed(Act::Aim) => commands.push(Command::Aim { on: true }),
+                Change::Released(Act::Aim) => commands.push(Command::Aim { on: false }),
+                _ => {}
+            });
+        }
+        // Each tick turns the rigs once, by the motion since the tick before.
+        match meant {
             Grab::Released => commands.push(Command::Aim { on: false }),
             Grab::Motion(by) => commands.with_pending(|pending| match pending.last_mut() {
                 Some(Command::Look { by: queued }) => *queued += by,
                 _ => pending.push(Command::Look { by }),
             }),
-            _ => {}
-        }
-        // A pad's triggers are the mouse's buttons.
-        match *event {
-            Event::PadButton {
-                button: PadButton::RightTrigger,
-                pressed: true,
-                ..
-            } => commands.push(Command::Fire),
-            Event::PadButton {
-                button: PadButton::LeftTrigger,
-                pressed,
-                ..
-            } => commands.push(Command::Aim { on: pressed }),
             _ => {}
         }
         ControlFlow::Continue(())

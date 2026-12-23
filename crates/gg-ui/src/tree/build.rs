@@ -628,11 +628,15 @@ impl Builder<'_> {
     /// Gives part `at` its text, and notes what that reads.
     fn part_text(&mut self, part: &PartNode, from: &TemplateNode, item: Option<u32>, at: u32) {
         // They're written as their control's, or their prompt's, own `text` properties say.
-        if let Part::Label | Part::Cap | Part::Icon = part.part {
+        if let Part::Label | Part::Cap | Part::Icon | Part::Key = part.part {
             self.reads_style(from, item, at);
         }
+        // The row that a prompt's keys are in has what's on all of them.
+        let row = (part.part, part.kind) == (Part::Keys, Kind::Row);
+        if part.kind != Kind::Text && !row {
+            return;
+        }
         match (part.part, &from.does) {
-            _ if part.kind != Kind::Text => return,
             (Part::Label, Does::Field { .. })
                 if self.reader.template.bound_value(from).is_none() =>
             {
@@ -645,12 +649,15 @@ impl Builder<'_> {
             (Part::Value, Does::Choice { text, .. }) => {
                 self.reads_some(*text, item, What::Text, at);
             }
-            (Part::Cap | Part::Icon, Does::Control(expr) | Does::Action(expr)) => {
+            (
+                Part::Cap | Part::Icon | Part::Keys | Part::Key,
+                Does::Control(expr) | Does::Action(expr),
+            ) => {
                 self.reads(*expr, item, What::Prompt, at);
                 let binds = &mut self.tree.binds;
                 let start = binds.prompted.len() as u32;
                 let (name, into) = (&mut self.raw, &mut binds.prompted);
-                let of = (part.part, from);
+                let of = (part.part, part.nth, from);
                 (self.reader).prompt(of, item, self.device, self.assets, name, into);
                 binds.prompts.push((at, start..binds.prompted.len() as u32));
             }

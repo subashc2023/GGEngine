@@ -93,7 +93,16 @@ pub(crate) fn parts(kind: Kind) -> &'static [PartNode] {
         )],
         Kind::Bar => &[part!(Track Stack), part!(Trail Stack), part!(Fill Stack)],
         Kind::Scroll => &[part!(Bar Stack)],
-        Kind::Prompt => &[part!(Cap Text), part!(Icon Text)],
+        // Its keys as on a keyboard, by their places in a `Legend::Keys`.
+        Kind::Prompt => &[
+            part!(Cap Text),
+            part!(Icon Text),
+            part!(Keys Row
+                part!(Key(1) ""),
+                part!(Keys Column part!(Key(0) ""), part!(Key(2) "")),
+                part!(Key(3) "")
+            ),
+        ],
         Kind::Row
         | Kind::Column
         | Kind::Stack
@@ -169,12 +178,19 @@ pub(crate) fn lies_over(part: Part) -> bool {
     )
 }
 
-/// Whether `node` is a prompt's cap or icon with nothing on it. It takes no room and draws nothing.
+/// Whether node `i` is a prompt's cap, icon or key with nothing on it, or holds only such keys. It
+/// takes no room and draws nothing.
 ///
-/// A prompt has only one of them, the icon if the host has a picture for it, and neither for an
-/// action bound to nothing.
-pub(crate) fn says_nothing(node: &Node) -> bool {
-    matches!(node.role, Role::Part(Part::Cap | Part::Icon, _)) && node.text.is_empty()
+/// A prompt shows only one of the three, by how the host writes it, and none for an action bound to
+/// nothing.
+pub(crate) fn says_nothing(nodes: &[Node], i: usize) -> bool {
+    let node = &nodes[i];
+    match node.role {
+        Role::Part(Part::Cap | Part::Icon | Part::Key, _) => node.text.is_empty(),
+        Role::Part(Part::Keys, _) => (nodes[i + 1..node.end as usize].iter())
+            .all(|inside| inside.kind != Kind::Text || inside.text.is_empty()),
+        _ => false,
+    }
 }
 
 /// The widget that node `i` is a part of.
@@ -610,7 +626,7 @@ pub(crate) fn hides(tree: &Tree, i: usize) -> bool {
             let typed = child(tree, parent, Part::Label);
             typed.is_some_and(|typed| !tree.nodes[typed].text.is_empty())
         }
-        Part::Cap | Part::Icon => says_nothing(node),
+        Part::Cap | Part::Icon | Part::Keys | Part::Key => says_nothing(&tree.nodes, i),
         _ => false,
     }
 }

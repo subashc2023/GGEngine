@@ -463,7 +463,9 @@ fn begin(tree: &mut Tree, view: Vec2) {
         };
         laid.stands[i] = match above {
             Stands::Out => Stands::Out,
-            _ if !(shows || node.keeps_room) || widgets::says_nothing(node) => Stands::Out,
+            _ if !(shows || node.keeps_room) || widgets::says_nothing(&tree.nodes, i) => {
+                Stands::Out
+            }
             Stands::Shown if shows => Stands::Shown,
             _ => Stands::Kept,
         };

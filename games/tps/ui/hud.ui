@@ -1,6 +1,19 @@
-// The HUD: how many pickups the player has found.
+// The HUD: how many pickups the player has found, and the controls.
 data { pickups: 0 }
 
 stack { anchor: start start; margin: $space.xl
     Stat { label: "Pickups"; value: {pickups} }
+}
+
+// What the player's controls do, by the keys or the pad, as last used.
+row {
+    anchor: start end
+    margin: $space.xl
+    gap: $space.xl
+    align: start center
+    Prompt { action: "Steer"; label: "Move" }
+    Prompt { action: "Jump"; label: "Jump" }
+    Prompt { action: "Dodge"; label: "Roll" }
+    Prompt { action: "Aim"; label: "Aim" }
+    Prompt { action: "Fire"; label: "Shoot" }
 }

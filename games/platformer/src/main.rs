@@ -8,7 +8,8 @@
 //!
 //! The level is in `scenes/main.ron`:
 //!
-//! - Coins (`Coin`) count on the HUD (`ui/hud.ui`) and go as the player touches them.
+//! - Coins (`Coin`) count on the HUD (`ui/hud.ui`) and go as the player touches them. The HUD shows
+//!   the controls too.
 //! - A platform with a `Mover` goes back and forth between two points and carries the player.
 //! - Spikes (`Spikes`) and falls send the player back to the last checkpoint (`Checkpoint`) it
 //!   touched, or to the start.

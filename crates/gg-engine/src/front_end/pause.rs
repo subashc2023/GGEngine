@@ -207,7 +207,7 @@ mod tests {
         ];
         let texts = bench.texts();
         assert!(texts.starts_with(&offers.map(str::to_owned)), "{texts:?}");
-        assert!(bench.says("Wander") && bench.says("W A S D"), "{texts:?}");
+        assert!(bench.says("Wander") && bench.says("W"), "{texts:?}");
         bench.press(Key::ArrowDown);
         bench.press(Key::Escape);
         bench.press(Key::Escape);

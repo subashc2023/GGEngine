@@ -35,7 +35,7 @@ use std::sync::Arc;
 use gg_core::math::Vec2;
 
 use crate::data::{Model, crowded, reserve};
-use crate::host::{Assets, Data, Device, Frame, Prompt};
+use crate::host::{Assets, Data, Device, Frame, Legend, Prompt};
 use crate::layout::said;
 use crate::node::{Dirty, IdentMap, Kind, Node, Part, Role, States, Tree, Widget, hash, mix};
 use crate::template::{Does, Expr, ExprId, Template, TemplateNode};
@@ -65,8 +65,8 @@ pub(crate) struct Binds {
     options: Vec<OptionFrom>,
     /// Where the options are that several widgets have in common, by what they say.
     shared: IdentMap,
-    /// The `cap`s and `icon`s of prompts, by node, each with its range of `prompted`: what the host
-    /// says, for the one of a prompt's two that it's for.
+    /// The parts of prompts, by node, each with its range of `prompted`: what the host says, for
+    /// those that it's for.
     prompts: Vec<(u32, Range<u32>)>,
     prompted: String,
     /// The bound widgets that show the player's value, by node.
@@ -160,6 +160,17 @@ impl Binds {
         self.dead = 0;
         self.drawn = false;
         self.homes.clear();
+    }
+
+    /// What the host says for `node`, a part of a prompt.
+    pub(crate) fn legend(&self, node: u32) -> &str {
+        match self.prompts.binary_search_by_key(&node, |(at, _)| *at) {
+            Ok(found) => {
+                let said = &self.prompts[found].1;
+                &self.prompted[said.start as usize..said.end as usize]
+            }
+            Err(_) => "",
+        }
     }
 
     fn touched(&self, node: u32) -> Option<Touched> {
@@ -821,12 +832,8 @@ impl Reader<'_> {
                 into.push_str(option(tree, node.control, Some(nth)));
                 None
             }
-            (Role::Part(Part::Cap | Part::Icon, _), _) => {
-                let prompts = &tree.binds.prompts;
-                if let Ok(found) = prompts.binary_search_by_key(&at, |(node, _)| *node) {
-                    let said = &prompts[found].1;
-                    into.push_str(&tree.binds.prompted[said.start as usize..said.end as usize]);
-                }
+            (Role::Part(Part::Cap | Part::Icon | Part::Key, _), _) => {
+                into.push_str(tree.binds.legend(at));
                 None
             }
             (Role::Part(part, nth), _) => {
@@ -841,12 +848,13 @@ impl Reader<'_> {
     }
 
     /// Appends what the host says is on the key or button of the prompt `from` to `into`, if it's
-    /// for `part`: pictures for its icon, and words for its cap.
+    /// for `part`, the `nth` of its name: see [`Legend`]. The box of a prompt's keys has what's on
+    /// all of them, on one line, for who inspects it: `W/↑ A/← S/↓ D/→`.
     ///
     /// `name` is written over.
     fn prompt(
         &self,
-        (part, from): (Part, &TemplateNode),
+        (part, nth, from): (Part, u16, &TemplateNode),
         item: Option<u32>,
         device: Device,
         assets: &mut dyn Assets,
@@ -864,8 +872,28 @@ impl Reader<'_> {
         };
         if let Some(prompt) = prompt {
             let start = into.len();
-            if assets.prompt(prompt, device, into) != (part == Part::Icon) {
-                into.truncate(start);
+            match (assets.prompt(prompt, device, into), part) {
+                (Legend::Words, Part::Cap) | (Legend::Pictures, Part::Icon) => {}
+                (Legend::Keys, Part::Key) => {
+                    let mut keys = into[start..].split(Legend::NEXT);
+                    let before: usize = (keys.by_ref().take(nth.into()))
+                        .map(|key| key.len() + Legend::NEXT.len_utf8())
+                        .sum();
+                    let long = keys.next().unwrap_or_default().len();
+                    into.truncate(start + before + long);
+                    into.drain(start..start + before);
+                }
+                (Legend::Keys, Part::Keys) => {
+                    name.clear();
+                    let keys = into[start..].split(Legend::NEXT);
+                    for key in keys.filter(|key| !key.is_empty()) {
+                        name.push_str(if name.is_empty() { "" } else { " " });
+                        name.extend(key.chars().map(|c| if c == '\n' { '/' } else { c }));
+                    }
+                    into.truncate(start);
+                    into.push_str(name);
+                }
+                _ => into.truncate(start),
             }
         }
     }

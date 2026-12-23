@@ -1,0 +1,23 @@
+// The HUD's words: how to start again once the targets are down, and the controls. The crosshair, the
+// clock and the rounds left are drawn in `src/main.rs`.
+data { finished: false }
+
+if finished {
+    // Under the clock and the best time.
+    row { style: fade; anchor: center start; margin: 0 160 0 0
+        Prompt { action: "NewRound"; label: "New round" }
+    }
+}
+
+// What the player's controls do, by the keys or the pad, as last used.
+row {
+    anchor: start end
+    margin: $space.xl
+    gap: $space.xl
+    align: start center
+    Prompt { action: "Move"; label: "Move" }
+    Prompt { action: "Sprint"; label: "Sprint" }
+    Prompt { action: "Jump"; label: "Jump" }
+    Prompt { action: "Reload"; label: "Reload" }
+    Prompt { action: "Fire"; label: "Shoot" }
+}

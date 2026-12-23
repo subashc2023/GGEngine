@@ -1,6 +1,17 @@
-// The HUD: how many coins the player has.
+// The HUD: how many coins the player has, and the controls.
 data { coins: 0 }
 
 stack { anchor: start start; margin: $space.xl
     Stat { label: "Coins"; value: {coins} }
+}
+
+// What the player's controls do, by the keys or the pad, as last used. They're on the sky, because
+// white text is hard to read on the pale ground.
+row {
+    anchor: end start
+    margin: $space.xl
+    gap: $space.xl
+    align: start center
+    Prompt { action: "Run"; label: "Move" }
+    Prompt { action: "Jump"; label: "Jump" }
 }

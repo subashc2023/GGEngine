@@ -13,7 +13,7 @@
 //! runs low. Red [`Enemy`] units stand at the far side. A selected unit with an [`Attack`] hits the
 //! nearest enemy in its range each time its cooldown ends. Whatever has no health left is removed.
 //!
-//! The mouse becomes [`Command`]s that name units by entity. Recordings keep those entities by ID.
+//! The HUD (`ui/hud.ui`) shows the controls. The mouse becomes [`Command`]s that name units by entity. Recordings keep those entities by ID.
 //! Ticks apply the commands, so a run replays and a restart from a snapshot loses nothing.
 
 // A build without `dev`, as it ships, opens no console window on Windows. Its JSON log still
@@ -157,10 +157,12 @@ enum Command {
     Order { to: Vec2, queue: bool },
 }
 
-/// What the keys are bound to.
+/// What the keys and the mouse's buttons are bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Pan,
+    Select,
+    Order,
 }
 
 /// The game's layer.
@@ -175,6 +177,8 @@ struct Game {
     /// where each health bar floats with how full it is, from 0 to 1.
     rings: Vec<Vec3>,
     bars: Vec<(Vec3, f32)>,
+    /// The HUD, from `ui/hud.ui`.
+    hud: Option<GameUi>,
 }
 
 /// The game's ticks: the commands, then the camera, the units' walks and routes, and the fights.
@@ -213,9 +217,14 @@ struct Scratch {
 impl Game {
     fn new() -> Self {
         let mut actions = Actions::default();
-        let pan = [Binding::WASD, Binding::ARROWS];
-        let bound = actions.bind_all(pan.map(|binding| (Act::Pan, binding)));
-        bound.expect("the bindings are pairs of axes");
+        let button = |button| Binding::Button(Source::Button(button));
+        let bound = actions.bind_all([
+            (Act::Pan, Binding::WASD),
+            (Act::Pan, Binding::ARROWS),
+            (Act::Select, button(MouseButton::Left)),
+            (Act::Order, button(MouseButton::Right)),
+        ]);
+        bound.expect("each action's bindings are of one kind");
         // What `gg actions` says each control does.
         let pan = format!(
             "Pans `RtsCamera.focus`, the point of the ground (y = 0) the camera looks at: [x, y], \
@@ -237,8 +246,7 @@ impl Game {
              on the ground inside its box. `Unit.selected` says which are",
             DOUBLE_CLICK.as_millis()
         );
-        let left = Control::Source(Source::Button(MouseButton::Left));
-        actions.describe_control(left, select);
+        actions.describe(Act::Select, select);
         let order = format!(
             "Pressed off the UI, it orders the selected units to the ground point under the \
              cursor, in a grid {FORMATION} units apart around it and within {BOUND} units of \
@@ -248,8 +256,7 @@ impl Game {
              gains little for {STALL} ticks in a row, or {NEAR_STALL} within its radius of its \
              target, stops short"
         );
-        let right = Control::Source(Source::Button(MouseButton::Right));
-        actions.describe_control(right, order);
+        actions.describe(Act::Order, order);
         let cursor = "Where the cursor is picks what a click selects or the ground an order goes \
                       to, and a drag's box follows it";
         actions.describe_control(Control::Cursor, cursor);
@@ -260,6 +267,7 @@ impl Game {
             last_click: None,
             rings: Vec::new(),
             bars: Vec::new(),
+            hud: None,
         }
     }
 
@@ -324,7 +332,9 @@ impl Layer for Game {
         world.register::<Attack>()?;
         world.register::<Route>()?;
         world.register::<Enemy>()?;
-        world.register::<Obstacle>()
+        world.register::<Obstacle>()?;
+        self.hud = Some(cx.add_ui("hud", "ui/hud.ui")?);
+        Ok(())
     }
 
     /// Loads the start scene. Development builds watch it as the game runs and apply its saves. A
@@ -371,39 +381,34 @@ impl Layer for Game {
         }
         self.draw_bars(cx);
         self.draw_drag(cx);
+        if let Some(hud) = self.hud {
+            hud.draw(cx);
+        }
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-        // Queued now, so the next tick applies them.
+        if let Event::Scroll(scroll) = event {
+            let scale = cx.window().map_or(1.0, |window| window.scale());
+            let lines = scroll.lines(scale);
+            self.commands.push(Command::Zoom { lines });
+        }
+        // Queued now, so the next tick applies them. An event presses or lets go of one button.
         let commands = &self.commands;
-        self.actions.event_shared(cx, event, |change| {
-            if let Change::Axis2(Act::Pan, dir) = change {
-                commands.push(Command::Pan { dir });
-            }
+        let mut button = None;
+        self.actions.event_shared(cx, event, |change| match change {
+            Change::Axis2(_, dir) => commands.push(Command::Pan { dir }),
+            change => button = Some(change),
         });
-        match *event {
-            Event::Scroll(scroll) => {
-                let scale = cx.window().map_or(1.0, |window| window.scale());
-                self.commands.push(Command::Zoom {
-                    lines: scroll.lines(scale),
-                });
+        match button {
+            Some(Change::Pressed(Act::Select)) if !cx.pointer_over_ui() => {
+                self.drag = cx.input().cursor();
             }
-            Event::MouseButton {
-                button: MouseButton::Left,
-                pressed: true,
-            } if !cx.pointer_over_ui() => self.drag = cx.input().cursor(),
-            Event::MouseButton {
-                button: MouseButton::Left,
-                pressed: false,
-            } => {
+            Some(Change::Released(Act::Select)) => {
                 if let (Some(start), Some(end)) = (self.drag.take(), cx.input().cursor()) {
                     self.select(cx, start, end);
                 }
             }
-            Event::MouseButton {
-                button: MouseButton::Right,
-                pressed: true,
-            } if !cx.pointer_over_ui() => {
+            Some(Change::Pressed(Act::Order)) if !cx.pointer_over_ui() => {
                 let hit = cx.input().cursor().and_then(|at| cx.ray(at));
                 if let Some(to) = hit.and_then(|ray| ground(&ray)) {
                     let input = cx.input();

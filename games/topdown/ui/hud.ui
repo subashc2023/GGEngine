@@ -1,4 +1,5 @@
-// The HUD: the wave and the score at the left, the player's lives at the right.
+// The HUD: the wave and the score at the left, the player's lives at the right, and the controls
+// at the bottom.
 data {
     wave: 1
     score: 0
@@ -17,4 +18,15 @@ row {
 style lives: gauge { width: 280 }
 stack { anchor: end start; margin: $space.xl
     Gauge { label: "Lives"; value: {lives}; max: {most}; low: {lives <= 1}; style: lives }
+}
+
+// What the player's controls do, by the keys or the pad, as last used.
+row {
+    anchor: start end
+    margin: $space.xl
+    gap: $space.xl
+    align: start center
+    Prompt { action: "Steer"; label: "Move" }
+    Prompt { action: "Fire"; label: "Shoot" }
+    Prompt { action: "Dash"; label: "Dash" }
 }

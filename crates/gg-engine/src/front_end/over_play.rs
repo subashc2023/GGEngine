@@ -157,7 +157,7 @@ mod tests {
         bench.seconds(0.3);
         assert!(toast(&mut bench).is_empty(), "not in the dark before");
         bench.seconds(1.2);
-        let said = ["BELOW", "Caves", "F", "Dig", "W A S D", "Wander"];
+        let said = ["BELOW", "Caves", "F", "Dig", "A", "W", "S", "D", "Wander"];
         assert_eq!(toast(&mut bench), said);
         bench.press(Key::Escape);
         bench.seconds(6.0);

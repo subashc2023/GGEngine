@@ -1262,7 +1262,7 @@ impl<'a> Weaver<'a> {
             self.styles.label(style);
         }
         if kind == Kind::Prompt {
-            for part in [node::Part::Cap, node::Part::Icon] {
+            for part in [node::Part::Cap, node::Part::Icon, node::Part::Key] {
                 self.styles.cap(style, part);
             }
         }
