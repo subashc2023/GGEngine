@@ -1,0 +1,443 @@
+// The paths scene's fountain, one clip: water wells up in its upper basin, falls from the lip at each
+// side and spreads in rings below. The sides are a mirrored pair, half a beat apart.
+(
+    pixels_per_metre: 16,
+    size: (66, 79),
+    uses: ["gg:tiny"],
+    accents: "WUu",
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        // Its stone, and its water at rest.
+        "fountain": "
+            . . . . . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . l l l l l l l l l l l l l l l l l l l l . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s l l l l l l l l l l l l l l l l l l s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s l l l l l l l l l l l l l l l l l l s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s l l n n n l l l l l n n n l s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s n n n l l l l l n n n s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s n n n s s s s s n n n s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s n n n s s s s s n n n s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s n n n s s s s s n n n s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . i i i i i i i i i i i i i i i i i i i i . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . l l l l l i i i i i i i i i i i i i i i i i i i i l l l l l . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . l l l l l l l i i i i i i i i i i i i i i i i i i i i l l l l l l l . . . . . . . . . . . . . .
+            . . . . . . . . . . . . l l l l l U U U U U U U U U U s s s s s s s s U U U U U U U U U U l l l l l . . . . . . . . . . . .
+            . . . . . . . . . . . l l l l U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U l l l l . . . . . . . . . . .
+            . . . . . . . . . . . l l U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U l l . . . . . . . . . . .
+            . . . . . . . . . . . l l U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U l l . . . . . . . . . . .
+            . . . . . . . . . . . l l U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U U l l . . . . . . . . . . .
+            . . . . . . . . . . . s s U U U U U l l l U U U U U U U U U U U U U U U U U U U U l l l U U U U U s s . . . . . . . . . . .
+            . . . . . . . . . . . s s s s s l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l s s s s s . . . . . . . . . . .
+            . . . . . . . . . . . s s s s s l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l s s s s s . . . . . . . . . . .
+            . . . . . . . . l l l s s s s s s s s s s l l l l l l l l l l l l l l l l l l l l s s s s s s s s s s l l l . . . . . . . .
+            . . . . . . . l l l l l s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s l l l l l . . . . . . .
+            . . . . . l l l l l l l s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s l l l l l l l . . . . .
+            . . . . l l l l l l l U s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s U l l l l l l l . . . .
+            . . . l l l l l l U U U s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s U U U l l l l l l . . .
+            . . . l l l l l U U U U U U u u u s s s s s s s s s s s s s s s s s s s s s s s s s s s s u u u U U U U U U l l l l l . . .
+            . . l l l l l U U U U U u u u u u u u u u u s s s s s s s s s s s s s s s s s s u u u u u u u u u u U U U U U l l l l l . .
+            . l l l l l U U U U u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u u u u u u U U U U l l l l l .
+            . l l l l l U U U U u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u u u u u u U U U U l l l l l .
+            . l l l l U U U u u u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u u u u u u u u U U U l l l l .
+            l l l l l U U U u u u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u u u u u u u u U U U l l l l l
+            l l l l l U U U u u u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u u u u u u u u U U U l l l l l
+            l l l l l U U U u u u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u u u u u u u u U U U l l l l l
+            l l l l l U U U u u u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u u u u u u u u U U U l l l l l
+            l l l l l U U U u u u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u u u u u u u u U U U l l l l l
+            l l l l l U U U u u u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u u u u u u u u U U U l l l l l
+            l l l l l U U U u u u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u u u u u u u u U U U l l l l l
+            l l l l l U U U u u u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u u u u u u u u U U U l l l l l
+            l l l l l U U u u u u u u u u u u u u u u u u l l l l s s s s s s s s s s i i u u u u u u u u u u u u u u u u U U l l l l l
+            l l l l l U U u u u u u u u u u u u u u u l l l l l l l l l l l l l l l l l l l l u u u u u u u u u u u u u u U U l l l l l
+            l l l l l U U u u u u u u u u u u u u u u s s s s s s s s s s s s s s s s s s s s u u u u u u u u u u u u u u U U l l l l l
+            l l l l l U U u u u u u u u u u u u u u u s s s s s s s s s s s s s s s s s s s s u u u u u u u u u u u u u u U U l l l l l
+            l l l l l l u u u u u u u u u u u u u u u s s s s s s s s s s s s s s s s s s s s u u u u u u u u u u u u u u u l l l l l l
+            l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l
+            s l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l s
+            s l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l s
+            s l l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l l s
+            s s l l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l l s s
+            s s s l l l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l l l s s s
+            s s s l l l l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l l l l s s s
+            s s s s l l l l l l l l l l l u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u u l l l l l l l l l l l s s s s
+            . s s s s l l i l l l l l l l l l l l l u u u u u u u u u u u u u u u u u u u u u u l l l l l l l l l l l l i l l s s s s .
+            . s s s s s s i l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l i s s s s s s .
+            . s s s s s s i l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l i s s s s s s .
+            . . s s s s s i s s s l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l s s s i s s s s s . .
+            . . s s s s s i s s s s s s l l l l l i l l l l l l l l l l l i l l l l l l l l l l l i l l l l s s s s s s i s s s s s . .
+            . . . s s s s i s s s s s s s s s s s i l l l l l l l l l l l i l l l l l l l l l l l i s s s s s s s s s s i s s s s . . .
+            . . . s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s i s s s s . . .
+            . . . . s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s i s s s . . . .
+            . . . . . s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s i s s . . . . .
+            . . . . . . s s s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s s . . . . . .
+            . . . . . . . s s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s . . . . . . .
+            . . . . . . . . . s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s . . . . . . . . .
+            . . . . . . . . . . . s s s s s s s s i s s s s s s s s s s s i s s s s s s s s s s s i s s s s s s s . . . . . . . . . . .
+            . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . s s s s s s s s s s s s s s s s s s s s s s . . . . . . . . . . . . . . . . . . . .
+        ",
+        // Water falling from the upper basin's lip, whose white goes 3 down a frame, and where it lands.
+        "fall_0": "
+            U W U u
+            U W U u
+            U W U U
+            U W U U
+            U W U U
+            U U U U
+            U U W U
+            U U W U
+            U U W U
+            U U W U
+            U U U u
+            U U U u
+            U W U u
+            U W U u
+            U W U U
+            U W U U
+            U W U U
+            U U U U
+            U U W U
+            U U W U
+        ",
+        "fall_1": "
+            U U W U
+            U U U u
+            U U U u
+            U W U u
+            U W U u
+            U W U U
+            U W U U
+            U W U U
+            U U U U
+            U U W U
+            U U W U
+            U U W U
+            U U W U
+            U U U u
+            U U U u
+            U W U u
+            U W U u
+            U W U U
+            U W U U
+            U W U U
+        ",
+        "fall_2": "
+            U U W U
+            U U W U
+            U U W U
+            U U W U
+            U U U u
+            U U U u
+            U W U u
+            U W U u
+            U W U U
+            U W U U
+            U W U U
+            U U U U
+            U U W U
+            U U W U
+            U U W U
+            U U W U
+            U U U u
+            U U U u
+            U W U u
+            U W U u
+        ",
+        "fall_3": "
+            U W U U
+            U W U U
+            U U U U
+            U U W U
+            U U W U
+            U U W U
+            U U W U
+            U U U u
+            U U U u
+            U W U u
+            U W U u
+            U W U U
+            U W U U
+            U W U U
+            U U U U
+            U U W U
+            U U W U
+            U U W U
+            U U W U
+            U U U u
+        ",
+        "splash_0": "
+            . . W W . . . . . . . .
+            . . . . . . . . W W . .
+            . . . . W W W W . . . .
+            . . W W W W W W W W . .
+            W W W U U W W U U W W W
+            . . W W W W W W W W . .
+        ",
+        "splash_1": "
+            . . . . . . . . W W . .
+            . W W . . . . . . . . .
+            . . . . W W W W . W W .
+            . W W W W W W W W . . .
+            W W U U W W W W W U W W
+            . . W W W W W W W W . .
+        ",
+        "splash_2": "
+            . . . . . . . . . . . .
+            . . . W W . . . . W W .
+            W W . . W W W W . . . .
+            . . W W W W W W W W . .
+            W W W W U U W W U U W W
+            . . W W W W W W W W . .
+        ",
+        "splash_3": "
+            . . . W W . . . . . . .
+            . . . . . . . W W . . .
+            . . . . W W W W . . W W
+            . . . W W W W W W W W .
+            W W U W W W W U U W W W
+            . . W W W W W W W W . .
+        ",
+        // The rings that spread from a splash, as far as the middle. Each breaks up as it widens.
+        "ripple_0": "
+            . . . . . U U U U U U U U . . . .
+            . . U U U U U . . . . U U U U U U
+            . . . . . . . . . . . . . . . . U
+            . . . . . . . . . . . . . . . . .
+            . . . . . U U U U U U U U . . . .
+            . . . U U U U U . . U U U U U . .
+            . . U U U . . . . . . . . U U U .
+            . . U U . . . . . . . . . . U U .
+            . . U U . . . . . . . . . . U U .
+            . . U U U . . . . . . . . U U U .
+            . . . U U U U U . . U U U U U . .
+            . . . . . U U U U U U U U . . . .
+            . . . . . . . . . . . . . . . . .
+            . U . . . . . . . . . . . . . . .
+            U U U U U U U . . . . U U U U . .
+            . . . . . U U U U U U U U . . . .
+        ",
+        "ripple_1": "
+            . . . . U U U U U U U U U . . U U
+            . . U . . . . . . . . . . . . U U
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . U U U U U U U U U U U U . .
+            . . U U U . . . . . . . . U U U U
+            . . U . . . . . . . . . . . . U U
+            . . . . . . . . . . . . . . . . U
+            . . . . . . . . . . . . . . . . U
+            . . U . . . . . . . . . . . . U U
+            . U U U U . . . . . . . . U U U U
+            . . . U U U U U U U U U U U U . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            U U U . . . . . . . . . . . . . .
+            . U U U U U U U U U . . U U U U U
+        ",
+        "ripple_2": "
+            . . . . U U U U U U U U . . . . . . .
+            . . . . U . . . . . . . . . . . U . .
+            . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . .
+            . . . . U U U U U U U U U U . . . . .
+            . . U U U U . . . . . . U U U U U . .
+            . . U . . . . . . . . . . . . U U . .
+            . . . . . . . . . . . . . . . . U . .
+            . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . U . .
+            . U U . . . . . . . . . . . . U U . .
+            . U U U U U . . . . . . U U U . . . .
+            . . . . U U U U U U U U U U . . . . .
+            . . . . . . . . . . . . . . . . . . .
+            U . . . . . . . . . . . . . . . . . .
+            U U U U U . . . . . . . . U U U U U U
+            . . U U U U U U U . . . . . U U . . .
+        ",
+        "ripple_3": "
+            . . . . . . U U U U U . . . . . . . . . . .
+            . . . . U U U U . . U . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . U U U U U U U U . . . . . . . . .
+            . . U U U U U . . . . U U U U U U . . . . .
+            . . U . . . . . . . . . . . . U U . . . . .
+            . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . .
+            . U U . . . . . . . . . . . . . . . . . . .
+            . U U U U U U . . . . U U U U . . . . . . .
+            . . . . . U U U U U U U U . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . .
+            U . . . . . . . . . . . . . . . . U U U U U
+            . U U U U U U U . . . . . . . U U U U . . .
+            . . . . . U U U . . . . . . . . . . . . . .
+        ",
+        "ripple_4": "
+            . . . . . U U U U U . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . U U U U U U U U U U U U U U . . . . . . . .
+            . U U . . . . . . . . . . U U U . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            U U U . . . . . . . . . . U . . . . . . . . .
+            . U U U U U U U U U U U U U . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . U U U U U
+            U U . . . . . . . . . . . . . U U U U U . . .
+            U U U U U U . . . . . . . . . U U . . . . . .
+        ",
+        "ripple_5": "
+            . . . . . . . U U . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . U U U U U U U U U U U U . . . . . . . . .
+            . U U U . . . . . . . . U U U U . . . . . . .
+            . . . . . . . . . . . . . . . U . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . . . .
+            U . . . . . . . . . . . . . . . . . . . . . .
+            U U U U . . . . . . . . U U . . . . . . . . .
+            . . U U U U U U U U U U U U . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . . . U U U
+            . . . . . . . . . . . . . . . . . U U U U U .
+            U U U U . . . . . . . . . . . . U U U . . . .
+            . U U U U . . . . . . . . . . . . . . . . . .
+        ",
+    },
+    frames: {
+        "fountain_0": [
+            (part: "fountain", at: (2, 2)), (fill: 'U', at: (28, 59), size: (2, 1)),
+            (fill: 'U', at: (21, 62), size: (5, 1)), (fill: 'W', at: (28, 28), size: (6, 1)),
+            (fill: 'W', at: (30, 26), size: (4, 1)), (part: "ripple_0", at: (8, 41)),
+            (part: "ripple_3", at: (36, 39), flip: Across), (part: "fall_0", at: (15, 28)),
+            (part: "fall_2", at: (47, 28), flip: Across), (part: "splash_0", at: (11, 45)),
+            (part: "splash_2", at: (43, 45), flip: Across),
+        ],
+        "fountain_1": [
+            (part: "fountain", at: (2, 2)), (fill: 'U', at: (27, 59), size: (4, 1)),
+            (fill: 'U', at: (21, 62), size: (4, 1)), (fill: 'W', at: (21, 27), size: (2, 1)),
+            (fill: 'W', at: (29, 28), size: (4, 1)), (fill: 'W', at: (30, 26), size: (4, 1)),
+            (part: "ripple_1", at: (8, 41)), (part: "ripple_4", at: (34, 39), flip: Across),
+            (part: "fall_1", at: (15, 28)), (part: "fall_3", at: (47, 28), flip: Across),
+            (part: "splash_1", at: (11, 45)), (part: "splash_3", at: (43, 45), flip: Across),
+        ],
+        "fountain_2": [
+            (part: "fountain", at: (2, 2)), (fill: 'U', at: (25, 59), size: (8, 1)),
+            (fill: 'U', at: (22, 62), size: (2, 1)), (fill: 'U', at: (44, 58), size: (2, 1)),
+            (fill: 'W', at: (20, 27), size: (4, 1)), (fill: 'W', at: (30, 28), size: (2, 1)),
+            (fill: 'W', at: (30, 26), size: (4, 1)), (part: "ripple_2", at: (8, 40)),
+            (part: "ripple_5", at: (34, 38), flip: Across), (part: "fall_2", at: (15, 28)),
+            (part: "fall_0", at: (47, 28), flip: Across), (part: "splash_2", at: (11, 45)),
+            (part: "splash_0", at: (43, 45), flip: Across),
+        ],
+        "fountain_3": [
+            (part: "fountain", at: (2, 2)), (fill: 'U', at: (25, 59), size: (8, 1)),
+            (fill: 'U', at: (43, 58), size: (4, 1)), (fill: 'W', at: (20, 27), size: (5, 1)),
+            (fill: 'W', at: (31, 26), size: (4, 1)), (part: "ripple_3", at: (8, 39)),
+            (part: "ripple_0", at: (41, 41), flip: Across), (part: "fall_3", at: (15, 28)),
+            (part: "fall_1", at: (47, 28), flip: Across), (part: "splash_3", at: (11, 45)),
+            (part: "splash_1", at: (43, 45), flip: Across),
+        ],
+        "fountain_4": [
+            (part: "fountain", at: (2, 2)), (fill: 'U', at: (26, 59), size: (8, 1)),
+            (fill: 'U', at: (43, 58), size: (5, 1)), (fill: 'W', at: (20, 27), size: (5, 1)),
+            (fill: 'W', at: (38, 26), size: (2, 1)), (fill: 'W', at: (31, 26), size: (4, 1)),
+            (part: "ripple_4", at: (9, 39)), (part: "ripple_1", at: (41, 41), flip: Across),
+            (part: "fall_0", at: (15, 28)), (part: "fall_2", at: (47, 28), flip: Across),
+            (part: "splash_0", at: (11, 45)), (part: "splash_2", at: (43, 45), flip: Across),
+        ],
+        "fountain_5": [
+            (part: "fountain", at: (2, 2)), (fill: 'U', at: (28, 59), size: (4, 1)),
+            (fill: 'U', at: (37, 61), size: (2, 1)), (fill: 'U', at: (43, 58), size: (5, 1)),
+            (fill: 'W', at: (21, 27), size: (5, 1)), (fill: 'W', at: (37, 26), size: (4, 1)),
+            (fill: 'W', at: (32, 26), size: (2, 1)), (part: "ripple_5", at: (9, 38)),
+            (part: "ripple_2", at: (39, 40), flip: Across), (part: "fall_1", at: (15, 28)),
+            (part: "fall_3", at: (47, 28), flip: Across), (part: "splash_1", at: (11, 45)),
+            (part: "splash_3", at: (43, 45), flip: Across),
+        ],
+        "fountain_6": [
+            (part: "fountain", at: (2, 2)), (fill: 'U', at: (29, 59), size: (2, 1)),
+            (fill: 'U', at: (36, 61), size: (4, 1)), (fill: 'U', at: (44, 58), size: (5, 1)),
+            (fill: 'W', at: (21, 27), size: (4, 1)), (fill: 'W', at: (36, 26), size: (6, 1)),
+            (part: "ripple_0", at: (8, 41)), (part: "ripple_3", at: (36, 39), flip: Across),
+            (part: "fall_2", at: (15, 28)), (part: "fall_0", at: (47, 28), flip: Across),
+            (part: "splash_2", at: (11, 45)), (part: "splash_0", at: (43, 45), flip: Across),
+        ],
+        "fountain_7": [
+            (part: "fountain", at: (2, 2)), (fill: 'U', at: (35, 61), size: (6, 1)),
+            (fill: 'U', at: (44, 58), size: (4, 1)), (fill: 'W', at: (22, 27), size: (2, 1)),
+            (fill: 'W', at: (36, 26), size: (6, 1)), (part: "ripple_1", at: (8, 41)),
+            (part: "ripple_4", at: (34, 39), flip: Across), (part: "fall_3", at: (15, 28)),
+            (part: "fall_1", at: (47, 28), flip: Across), (part: "splash_3", at: (11, 45)),
+            (part: "splash_1", at: (43, 45), flip: Across),
+        ],
+        "fountain_8": [
+            (part: "fountain", at: (2, 2)), (fill: 'U', at: (35, 61), size: (6, 1)),
+            (fill: 'U', at: (21, 62), size: (2, 1)), (fill: 'U', at: (45, 58), size: (2, 1)),
+            (fill: 'W', at: (37, 26), size: (6, 1)), (fill: 'W', at: (29, 28), size: (2, 1)),
+            (part: "ripple_2", at: (8, 40)), (part: "ripple_5", at: (34, 38), flip: Across),
+            (part: "fall_0", at: (15, 28)), (part: "fall_2", at: (47, 28), flip: Across),
+            (part: "splash_0", at: (11, 45)), (part: "splash_2", at: (43, 45), flip: Across),
+        ],
+        "fountain_9": [
+            (part: "fountain", at: (2, 2)), (fill: 'U', at: (36, 61), size: (6, 1)),
+            (fill: 'U', at: (20, 62), size: (4, 1)), (fill: 'W', at: (38, 26), size: (4, 1)),
+            (fill: 'W', at: (28, 28), size: (4, 1)), (part: "ripple_3", at: (8, 39)),
+            (part: "ripple_0", at: (41, 41), flip: Across), (part: "fall_1", at: (15, 28)),
+            (part: "fall_3", at: (47, 28), flip: Across), (part: "splash_1", at: (11, 45)),
+            (part: "splash_3", at: (43, 45), flip: Across),
+        ],
+        "fountain_10": [
+            (part: "fountain", at: (2, 2)), (fill: 'U', at: (37, 61), size: (4, 1)),
+            (fill: 'U', at: (20, 62), size: (5, 1)), (fill: 'W', at: (39, 26), size: (2, 1)),
+            (fill: 'W', at: (27, 28), size: (6, 1)), (part: "ripple_4", at: (9, 39)),
+            (part: "ripple_1", at: (41, 41), flip: Across), (part: "fall_2", at: (15, 28)),
+            (part: "fall_0", at: (47, 28), flip: Across), (part: "splash_2", at: (11, 45)),
+            (part: "splash_0", at: (43, 45), flip: Across),
+        ],
+        "fountain_11": [
+            (part: "fountain", at: (2, 2)), (fill: 'U', at: (38, 61), size: (2, 1)),
+            (fill: 'U', at: (20, 62), size: (5, 1)), (fill: 'W', at: (27, 28), size: (6, 1)),
+            (fill: 'W', at: (31, 26), size: (2, 1)), (part: "ripple_5", at: (9, 38)),
+            (part: "ripple_2", at: (39, 40), flip: Across), (part: "fall_3", at: (15, 28)),
+            (part: "fall_1", at: (47, 28), flip: Across), (part: "splash_3", at: (11, 45)),
+            (part: "splash_1", at: (43, 45), flip: Across),
+        ],
+    },
+    clips: {
+        "fountain": (rate: 10, frames: [
+            "fountain_0", "fountain_1", "fountain_2", "fountain_3", "fountain_4", "fountain_5",
+            "fountain_6", "fountain_7", "fountain_8", "fountain_9", "fountain_10", "fountain_11",
+        ]),
+    },
+)

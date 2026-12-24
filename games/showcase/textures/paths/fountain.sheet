@@ -1,0 +1,32 @@
+(
+    look: None,
+    models: [
+        "fountain",
+    ],
+    maps: [
+        "color",
+    ],
+    size: (272, 243),
+    cell: (66, 79),
+    gutter: 1,
+    columns: 4,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 16.0,
+    y_scale: 1.0,
+    span: 4.125,
+    pivot: (0.0, -0.5),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+    crisp: true,
+    clips: [
+        (
+            model: "fountain",
+            name: "fountain",
+            first: 0,
+            frames: 12,
+            rate: 10.0,
+            loops: true,
+        ),
+    ],
+)

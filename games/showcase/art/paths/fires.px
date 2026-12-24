@@ -1,0 +1,948 @@
+// What burns and boils in the paths scene, one clip each: a torch, a brazier and a cauldron. A frame
+// lays its fire or its bubbles over a holder that stands still.
+(
+    pixels_per_metre: 16,
+    size: (48, 48),
+    uses: ["gg:tiny"],
+    accents: "aAWqJj",
+    outline: (key: 'k', wide: 2, open: Down),
+    parts: {
+        // The torch's holder, whose cup is its first two rows. Its fire: tongues that rise, lean and pinch off
+        // into sparks.
+        "torch": "
+            . w w w w w w .
+            . w w w w w w .
+            . . w w w w . .
+            . . w w w w . .
+            . . w w w w . .
+            . . b b b b . .
+            . . b b b b . .
+            . . b b b b . .
+            i i i i i i i i
+            i i i i i i i i
+        ",
+        "torch_fire_0": "
+            . . . . . . a a .
+            . . . . . . a a a
+            . . . . . . a a a
+            . . . a a . . . .
+            . . . a a a . . .
+            . . a a a a . . .
+            . . a A A A a . .
+            . a A A A A a a .
+            . a A A A A a a a
+            a A A W W W W a a
+            a A A W W W W a a
+            a A A W W W W a a
+            a A A W W W W a a
+        ",
+        "torch_fire_1": "
+            . . . . . . . a a .
+            . . . . . . . a a .
+            . . . . . . . . . .
+            . . . a a . . . . .
+            . . . a a a . . . .
+            . . a a a a . . . .
+            . . a A A a . . . .
+            . . a A A A a . . .
+            . a A A A A a a . .
+            . a A A A a a a a .
+            a A A A W W a a a a
+            a A A W W W W a a a
+            a A A W W W W a a a
+            a A A A W W W a a .
+        ",
+        "torch_fire_2": "
+            . . . . a a . . . .
+            . . . a a a . . . .
+            . . . a a a . . . .
+            . . . a a a . . . .
+            . . . a a a . . . .
+            . . a a a a . . . .
+            . a a A A a a a . .
+            . a A A A A a a a .
+            a A A A W W W a a a
+            a A A A W W W a a a
+            a A A A W W W a a a
+            . A A A W W W a a a
+        ",
+        "torch_fire_3": "
+            . . . a a . . . .
+            . . . a a a . . .
+            . . . a a a . . .
+            . . . a a a . . .
+            . . a a a . . . .
+            . a a a . . . . .
+            . a a a a . . . .
+            a A A A A a a . .
+            a A A A A a a a .
+            a A A A W W a a a
+            a A A W W W a a a
+            a A A W W W a a a
+            a a A W W W a a a
+        ",
+        "torch_fire_4": "
+            . . . . a a . .
+            . . . . a a . .
+            . . . . a a . .
+            . . . . a a . .
+            . . . . . . . .
+            . . a a . . . .
+            . . a a . . . .
+            . a a a a . . .
+            . a A A a a a .
+            a A A A A a a .
+            a A A A A A a .
+            a A A A A A A a
+            a a A W W W A a
+            a a A W W W A a
+            a a a W W W A a
+        ",
+        "torch_fire_5": "
+            . . . . . a a . .
+            . . . . . a a . .
+            . . . . . a a . .
+            . . . . . . . . .
+            . . . . . . . . .
+            . . a a . . . . .
+            . . a a . . . . .
+            . a a a a . . . .
+            . a A A a . . . .
+            . a A A A a a . .
+            . a A A A A a a .
+            a a A A A A A a .
+            a a a A A A A A a
+            a a A W W W A A a
+            a a A W W W A A a
+            a a a W W W A A a
+        ",
+        "torch_fire_6": "
+            . . . . . a a . .
+            . . . . . a a . .
+            . . . . . . . . .
+            . . . . . . . . .
+            . . . . . . . . .
+            . . a a . . . . .
+            . . a a . . . . .
+            . a a a a . . . .
+            . a A A a . . . .
+            . a A A a a . . .
+            . a a a a a a . .
+            . a a a a A A a .
+            a a a a A A A a .
+            a a a W W W A A a
+            a a W W W W A A a
+            a a W W W W A A a
+            a a W W W W A A a
+        ",
+        "torch_fire_7": "
+            . . . . . . a a .
+            . . . . . . a a .
+            . . . . . . . . .
+            . . . . . . . . .
+            . . . . . . . . .
+            . . . . . . . . .
+            . . . a a . . . .
+            . . a a a . . . .
+            . . a a a . . . .
+            . . a a a . . . .
+            . . a a a . . . .
+            . . . . . a a . .
+            . . . . a a a a .
+            . . a a a A A A a
+            . a a a W W A A a
+            a a a W W W A A a
+            a a a W W W W A a
+            a a a W W W W A a
+            . a a W W W A A a
+        ",
+        "torch_fire_8": "
+            . . a a . . . . .
+            . . a a a . . . .
+            . . a a a . . . .
+            . . a a . . . . .
+            . . . . . . . . .
+            . . . . . a a . .
+            . . . . . a a a .
+            . . . . a A A a .
+            . . a a A A A A a
+            . a a A A A A A a
+            a a a W W W A A a
+            a a W W W W A A a
+            a a W W W W A A a
+            a a W W W W A A a
+        ",
+        "torch_fire_9": "
+            . . a a . . . . .
+            . . a a . . . . .
+            . . a a . . . . .
+            . . . . . . . . .
+            . . . . . . . . .
+            . . . . . a a . .
+            . . . . . a a a .
+            . . . . a A A a .
+            . . . a A A A a .
+            . . a a A A A a .
+            . a a A A A A a .
+            a a A W W A A a a
+            a a W W W W A A a
+            a a W W W W A A a
+            a a W W W W A A a
+        ",
+        "torch_fire_10": "
+            . . . . . a a a .
+            . . . . . a a a .
+            . . . . a a a a .
+            . . . . a A A a .
+            . . . a a A A a .
+            . . a A A A a a .
+            . a a A A A A a .
+            a a A A A A A a a
+            a a A W W W A A a
+            a a W W W W A A a
+            a a W W W W A a a
+        ",
+        "torch_fire_11": "
+            . . . . . . a a .
+            . . . . . a a a .
+            . . . . . a a a .
+            . . . . a a a a .
+            . . . a a a a a .
+            . . a A A a a . .
+            . . a A A A a a .
+            . a A A A A A a a
+            a a A A A A A a a
+            a a A W W W A a a
+            a a A W W W A a a
+            . a a W W W a a a
+        ",
+        // The brazier's bowl on its foot, and the coals in it, whose tops glow in turn.
+        "brazier": "
+            s s s s s s s s s s s s s s s s s s s s s s
+            s s s s s s s s s s s s s s s s s s s s s s
+            . i i i i i i i i i i i i i i i i i i i i .
+            . i i i i i i i i i i i i i i i i i i i i .
+            . i i i i i i i i i i i i i i i i i i i i .
+            . i i i n n n n n n n n n n n n n n i i i .
+            . . . . . . . . . i i i i . . . . . . . . .
+            . . . . . . . . . i i i i . . . . . . . . .
+            . . . . . . . . . i i i i . . . . . . . . .
+            . . . . . . . . . i i i i . . . . . . . . .
+            . . . . . . . . . i i i i . . . . . . . . .
+            . . . . . . . . . i i i i . . . . . . . . .
+            . . . . . . . . . i i i i . . . . . . . . .
+            . . . . i i i i i i i i i i i i i i . . . .
+            . . . . i i i i i i i i i i i i i i . . . .
+            . . . . i i i i i i i i i i i i i i . . . .
+        ",
+        "coals": "
+            . . q q . . q q q . . q q . . q q q . .
+            . q q q b q q q q b q q q b q q q q b .
+            b q q q b q q q q b q q q b q q q q b b
+        ",
+        "glow": "
+            . a a
+            a a a
+        ",
+        "glow_wide": "
+            . a a a
+            a a a a
+        ",
+        // Its fire: two tall tongues, and lower ones at each side that rise at their own times.
+        "brazier_fire_0": "
+            . . . . . . . . . a a a . . . . . . .
+            . . . . . . . . . a a a . . . . . . .
+            . . . . . . . . a a a a a . . . . . .
+            . . . . . . . . a a a a a . . . . . .
+            . . . . . . . a a a a a a . . . . . .
+            . . . . . . . a a a a a a . . . . . .
+            . . . . . . . a a a a a a . . . . . .
+            . . . . . . a a a a a a a . . . . . .
+            . . . . . a a a a a a a a . . . . . .
+            . . . . a a a a a a a a a a a a . . .
+            . . a a a a a a a a a a a a a a . . .
+            . . a a a a A A W W a a a A A A a . .
+            . a a A A A A W W W W a A A A A a a .
+            . a A A A A W W W W W W A A A A A a .
+            a a A A A A W W W W W W A A A A A a .
+            a A A A A W W W W W W W W A A A A a a
+            a A A A A W W W W W W W W A A A A a a
+            a A A A A W W W W W W W W A A A A a a
+        ",
+        "brazier_fire_1": "
+            . . . . . . . . . a a . . . . . . .
+            . . . . . . . . a a a a . . . . . .
+            . . . . . . . . a a a a . . . . . .
+            . . . . . . . . a a a a . . . . . .
+            . . . . . . . a a a a a . . . . . .
+            . . . . . . . a a a a a . . . . . .
+            . . . . . . . . a a a a . . . . . .
+            . . . . . . . . a a a . . . . . . .
+            . . . . . . . . . . . . . . . . . .
+            . . . . . a a a a . . . . . . . . .
+            . . . . a a a a a a a . . . . . . .
+            . . a a a a a a a a a a a a a . . .
+            . . a a a A A A a a a a A A A a . .
+            . a a A A A W W W a a a A A A a . .
+            a a A A A A W W W W a A A A A a a .
+            a A A A A W W W W W W W A A A a a .
+            a A A A A W W W W W W W A A A A a .
+            a A A A A W W W W W W W A A A A a a
+            a A A A A W W W W W W W A A A A a a
+            a A A A A W W W W W W W A A A A a a
+        ",
+        "brazier_fire_2": "
+            . . . . . . . . . . a a . . . . .
+            . . . . . . . . . a a a . . . . .
+            . . . . . . . . . a a a a . . . .
+            . . . . . . . . . a a a a . . . .
+            . . . . . . . . . a a a a . . . .
+            . . . . . . . . . a a a a . . . .
+            . . . . . . . . . . a a . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . a a a . . . . . . . . .
+            . . . . . a a a a . . . . . . . .
+            . . . . a a a a a a a . a a a . .
+            . . a a a a a a a a a a A A a . .
+            . . a a a A A A A a a a A A A a .
+            . a A A A A A W W W a a A A A a .
+            . a A A A A W W W W W W A A A a a
+            a a A A A A W W W W W W A A A a a
+            a a A A A W W W W W W W A A A A a
+            a a A A A W W W W W W W A A A A a
+            . a A A A W W W W W W W A A A A a
+            . a a A A W W W W W W W A A A a a
+        ",
+        "brazier_fire_3": "
+            . . . . . . . . . . . . a a . . . . .
+            . . . . . . . . . . . . a a a . . . .
+            . . . . . . . . . . . . a a a . . . .
+            . . . . . . . . . . . . a a a . . . .
+            . . . . . . . . . . . . a a a . . . .
+            . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . . .
+            . . . . . . . . a a . . . . . . . . .
+            . . . . . . . a a a a . . . . . . . .
+            . . . . . . a a a a a a . . a a . . .
+            . . . . . a a a a a a a a a A A a . .
+            . . . . a a a a A A A a a a A A a . .
+            . . . a A A A A A A A A a a A A a a .
+            . . . a A A A A A A W W A A A A A a .
+            . . a A A A A A W W W W W A A A A a a
+            . . a A A A A A W W W W W W A A A a a
+            . a a A A A A W W W W W W W A A A a a
+            . a a A A A A W W W W W W W W A a a .
+            a a A A A A A W W W W W W W W a a a .
+            a a A A A A A W W W W W a a a a a a .
+        ",
+        "brazier_fire_4": "
+            . . . . . . . . . . . . a a . . .
+            . . . . . . . . . . . a a a . . .
+            . . . . . . . . . . . a a a . . .
+            . . . . . . . . . . . a a a . . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . a a . . . . . . . .
+            . . . . . . a a a a . . . . . . .
+            . . . . . . a a a a a . . a a . .
+            . . . . a a a a a a a . a a a a .
+            . . . a a a a A A a a a a a a a .
+            . . a a a a A A A A a a a a a a a
+            . . a A A A A A A A A A A A A a a
+            . . a A A A A A A A A A A A A a a
+            . a A A A A A A W W W W A A A a a
+            . a A A A A A W W W W W A A a a a
+            a a A A A A W W W W W W a a a a a
+            a a A A A A W W W W W W a a a a a
+            a a A A A A W W W W W W a a a a a
+            a a A A A A W W W W W a a a a a .
+        ",
+        "brazier_fire_5": "
+            . . . . . . . . . . . . a a . .
+            . . . . . . . . . . . . a a . .
+            . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . .
+            . . . . . . . a a . . . . . . .
+            . . . . . . . a a . . . . . . .
+            . . . . . . a a a a . . . a a .
+            . . . . . a a a a a a . . a a .
+            . . . . . a a a a a a . a a a a
+            . . . a a a a A A a a a a a a a
+            . . . a a a a A A A a a a a a a
+            . . a A A A A A A A a a a a a a
+            . . a A A A A A A A a a a a a a
+            . a a A A A A A A A A a a a a a
+            . a a A A A A A W W W a a a a a
+            . a A A A A A W W W W a a a a a
+            a a A A A A W W W W W a a a a a
+            a a A A A A W W W W W a a a a a
+            . a A A A A W W W W W a a a a a
+            . a a A A A A a W W a a a a a a
+        ",
+        "brazier_fire_6": "
+            . . . . . . a a . . . . . . . .
+            . . . . . a a a . . . . . . . .
+            . . . . . a a a a . . . a a . .
+            . . . . a a a a a . . . a a a .
+            . . . . a a a a a a . a a a a .
+            . . a a a a a a a a . a a a a .
+            . . a a a a a a a a a a a a a .
+            . a A A a a a a a a a a a a a .
+            . a A A a a a a a a a a a . . .
+            . a A A a a a a a a a a a . . .
+            a a A A A a a W W A A a a a . .
+            a A A A A A W W W W A A a a a .
+            a A A A A W W W W W W A A a a .
+            a a A A A W W W W W W A A a a .
+            a a A A W W W W W W W W A A a a
+            . a a a W W W W W W W W A A a a
+            . a a a a W W W W W W W A A a a
+        ",
+        "brazier_fire_7": "
+            . . . . . a a . . . . . . . . . . .
+            . . . . . a a a . . . . . . . . . .
+            . . . . a a a a . . . . . . . . . .
+            . . . . a a a a . . . . a a a . . .
+            . . . . a a a a a . . . a a a . . .
+            . . . . a a a a a . . . a a a . . .
+            . . . a a a a a a . . . a a a . . .
+            . . a a a a a a a . . . . . . . . .
+            . . a a a a a a a a a . . . . . . .
+            . a a a a a a a a a a a . . . . . .
+            . a A A a a a a a a a a a . . . . .
+            a a A A A a a a A A A a a a . . . .
+            a a A A A a a W W W A A a a a . . .
+            a a A A A a W W W W A A A a a a . .
+            . a a a a W W W W W W A A A a a . .
+            . a a a a W W W W W W A A A A a a .
+            . a a a a W W W W W W A A A A A a .
+            . a a a a W W W W W W A A A A A a a
+            . a a a a W W W W W W A A A A A a a
+        ",
+        "brazier_fire_8": "
+            . . . . a a a . . . . . . . . . .
+            . . . . a a a . . . . . . . . . .
+            . . . . a a a . . . . . . . . . .
+            . . . a a a a a . . . . a a a . .
+            . . . a a a a a . . . . a a a . .
+            . . . . a a a . . . . . . . . . .
+            . . . . a a a . . . . . . . . . .
+            . . a a . . . . . . . . . . . . .
+            . a a a . . . . a a a . . . . . .
+            . a a a a . . a a a a a . . . . .
+            . a a a a a a a a a a a . . . . .
+            . a a a a a a a a a a a a . . . .
+            . a a a a a a A A A A a a a . . .
+            . a a a a a W W W A A A a a a . .
+            . a a a a W W W W W A A A a a a .
+            . a a a a W W W W W A A A A a a .
+            a a a a a W W W W W W A A A A a a
+            a a a a a W W W W W W A A A A a a
+            a a a a a W W W W W W A A A A A a
+            . a a a a W W W W W W A A A A A a
+        ",
+        "brazier_fire_9": "
+            . . . . a a . . . . . . . . . . .
+            . . . . a a . . . . . . . . . . .
+            . . . a a a a . . . . . . . . . .
+            . . . a a a a . . . . . . . . . .
+            . . . a a a a . . . . . . . . . .
+            . . . . a a . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . a a a . . . . . . . . . . . . .
+            . a a a . . . . a a a . . . . . .
+            . a a a . . . a a a a . . . . . .
+            . a a a . . a a a a a a . . . . .
+            . . . . . a a a a a a a . . . . .
+            . . . a a a a A A A A a a . . . .
+            . . a a a a A A A A A a a a . . .
+            . . a a a a W W A A A A a a a . .
+            . a a a a W W W W W A A A A a a .
+            a a a a a W W W W W A A A A a a .
+            a a a a a W W W W W W A A A A a a
+            a a a a a W W W W W W A A A A a a
+            a a a a a W W W W W W A A A A a a
+            a a a a a a W W W W W A A A A a a
+        ",
+        "brazier_fire_10": "
+            . . . . . a a a . . . . . . . . . .
+            . . . . . a a a . . . . . . . . . .
+            . . . . . a a a . . . . . . . . . .
+            . . . . . . a a . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . . .
+            . . . . a a . . . . . . . . . . . .
+            . . . a a a . . . . a a . . . . . .
+            . . . a a a . . . a a a a . . . . .
+            . . . . . . . . . a a a a . . . . .
+            . . . . . . . . a a a a a a . . . .
+            . . . . . . . . a a a a a a . . . .
+            . . . . . . . a a A A A a a a . . .
+            . . . . . . a a a A A A A a a a . .
+            . . . . a a a a A A A A A a a a . .
+            . . . a a a a a A A A A A A a a a .
+            . . a a a a a a W W W A A A A A a .
+            . a a a a a a a W W W W A A A A a a
+            . a a A A A a W W W W W W A A A A a
+            . a A A A A W W W W W W W A A A A a
+            a a A A A A W W W W W W W A A A A a
+            a a A A A A W W W W W a a A A A a a
+        ",
+        "brazier_fire_11": "
+            . . . . . a a . . . . . . . . . .
+            . . . . . a a . . . . . . . . . .
+            . . . . . a a . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . . . . . . . . . . . . . . .
+            . . . a a . . . . . . . . . . . .
+            . . . a a . . . . a a . . . . . .
+            . . . a a . . . . a a a . . . . .
+            . . . . . . . . a a a a . . . . .
+            . . . . . . . . a a a a a . . . .
+            . . . . . . . a a a a a a . . . .
+            . . . . . . . a a a a a a . . . .
+            . . . . . . a a a A A a a a . . .
+            . . . . . . a a a A A a a a . . .
+            . . . . . a a a A A A a a a a . .
+            . . a a a a a a A A A a a a a a .
+            . . a a a a a a A A A a a a a a .
+            . a a a a a a a W W A a a A A a a
+            . a A A a a a W W W W a A A A A a
+            a a A A A a a W W W W W A A A A a
+            a A A A A W W W W W W W A A A A a
+            a A A A A W W W W W W a a A A a a
+            a A A A A W W a W W a a a a a a .
+        ",
+        // The cauldron and its still brew. The fire under it.
+        "cauldron": "
+            . . . . . . . o o o o o o o o o o o o o o o o o o . . . . . . .
+            . . . o o o o o o j j j j j j j j j j j j j j o o o o o o . . .
+            . o o o o j j j j j j j j j j j j j j j j j j j j j j o o o o .
+            o o o o j j j j j j j j j j j j j j j j j j j j j j j j o o o o
+            o o o j j j j j j j j j j j j j j j j j j j j j j j j j j o o o
+            o o o j j j j j j j j j j j j j j j j j j j j j j j j j j o o o
+            o o o j j j j j j j j j j j j j j j j j j j j j j j j j j o o o
+            o o o o j j j j j j j j j j j j j j j j j j j j j j j j o o o o
+            . o o o o o j j j j j j j j j j j j j j j j j j j j o o o o o .
+            . . o o o o o o o o o o o o o o o o o o o o o o o o o o o o . .
+            . . . o o o o o o o o o o o o o o o o o o o o o o o o o o . . .
+            . . . i i i i i i i i i i i i i i i i i i i i i i i i i i . . .
+            . . i i i i i s s s i i i i i i i i i i i i i i i i i i i i . .
+            . . i i i i i s s s i i i i i i i i i i i i i i i i i i i i . .
+            . . i i i i i s s s i i i i i i i i i i i i i i i i i i i i . .
+            . . i i i i s s s i i i i i i i i i i i i i i i i i i i i i . .
+            . . i i i i s s s i i i i i i i i i i i i i i i i i i i i i . .
+            . . i i i i s s s i i i i i i i i i i i i i i i i i i i i i . .
+            . . i i i i s s s i i i i i i i i i i i i i i i i i i i i i . .
+            . . . i i i i i i i i i i i i i i i i i i i i i i i i i i . . .
+            . . . i i i i i i i i i i i i i i i i i i i i i i i i i i . . .
+            . . . i i i i i i i i i i i i i i i i i i i i i i i i i i . . .
+            . . . i i i i i i i i i i i i i i i i i i i i i i i i i i . . .
+            . . . i i i i i i i i i i i i i i i i i i i i i i i i i i . . .
+            . . . . i i i i i i i i i i i i i i i i i i i i i i i i . . . .
+            . . . . . i i i i i i i i i i i i i i i i i i i i i i . . . . .
+            . . . . . . i i i i i i i i i i i i i i i i i i i i . . . . . .
+            . . . . n n n n n i i i i i i i i i i i i i i n n n n n . . . .
+            . . . . n n n n n . i i . . . . . . . . i i . n n n n n . . . .
+            . . . . n n n n n . . . . . . . . . . . . . . n n n n n . . . .
+        ",
+        "under_0": "
+            . . a a a . . .
+            . . A A A . . .
+            . a A A A a a .
+            a A A A A a a a
+            a A A A A a a a
+            a A A A A a a a
+        ",
+        "under_1": "
+            . . . a a . . .
+            . . a a a . . .
+            . . a a a . . .
+            . a A A a a a .
+            . A A A A a a a
+            a A A A A a a a
+            a A A A A a a a
+        ",
+        "under_2": "
+            . a a a . . .
+            a A A a a a .
+            A A A A a a a
+            A A A A a a a
+            A A A A a a a
+        ",
+        "under_3": "
+            . a a . . . .
+            . a a a . . .
+            a A A a a a .
+            a A A A a a a
+            a A A A a a a
+            a a A A a a a
+        ",
+        "under_4": "
+            . a a . . . .
+            a A A a a . .
+            a A A A A a .
+            a A A A A A a
+            a a A A A A a
+            a a A A A A a
+        ",
+        "under_5": "
+            a a a . . . .
+            a a a a a . .
+            a a a A A a .
+            a a A A A A a
+            a a A A A A a
+            a a A A A A a
+        ",
+        "under_6": "
+            . . . a a a . .
+            . a a a A A a .
+            a a a A A A A a
+            a a a A A A A a
+            a a a A A A A a
+        ",
+        "under_7": "
+            . . . a a a .
+            . a a a A A a
+            a a a A A A A
+            a a a A A A A
+            a a a A A A a
+        ",
+        "under_8": "
+            . . . a A A a
+            . a a A A A a
+            a a A A A A a
+            a a A A A A a
+            a a A A A A a
+        ",
+        "under_9": "
+            . . . . . a a
+            . . . a a a a
+            . a a A A A a
+            a a A A A A a
+            a a A A A A a
+            a a A A A A a
+        ",
+        "under_10": "
+            . . . . . a a
+            . . . . . a a
+            . . a a a a .
+            . a A A A a .
+            a a A A A A a
+            a a A A A A a
+            a a A A A A a
+        ",
+        "under_11": "
+            . . . a a . .
+            . . a a a . .
+            . a A A A a a
+            a a A A A a a
+            a a A A A a a
+            a a a A A a a
+        ",
+        // A bubble: it swells, domes, thins, bursts into drops, and leaves a ring that settles. A smaller one goes
+        // the same way by its `_m` parts, and the smallest spits. One floats up over the pot and pops.
+        "swell": "
+            . J J .
+            J J J J
+        ",
+        "dome_s": "
+            . . J J . .
+            . J W J J .
+            J W J J J J
+            J J J J J J
+            . J J J J .
+        ",
+        "dome_m": "
+            . . J J J J . .
+            . J W W J J J .
+            J W W J J J J J
+            J W J J J J J J
+            J J J J J J J J
+            J J J J J J J J
+            . J J J J J J .
+        ",
+        "dome_l": "
+            . . . J J J J . . .
+            . . J J J J J J . .
+            . J W W J J J J J .
+            J W W W J J J J J J
+            J W W J J J J J J J
+            J J J J J J J J J J
+            J J J J J J J J J J
+            . J J J J J J J J .
+            . . J J J J J J . .
+        ",
+        "thin": "
+            . . . J J J J . . .
+            . . J j j j j J . .
+            . J W W j j j j J .
+            J W W j j j j j j J
+            J W j j j j j j j J
+            J j j j j j j j j J
+            J j j j j j j j j J
+            . J j j j j j j J .
+            . . J J J J J J . .
+        ",
+        "thin_m": "
+            . . J J J J . .
+            . J W W j j J .
+            J W W j j j j J
+            J W j j j j j J
+            J j j j j j j J
+            J J j j j j J J
+            . J J J J J J .
+        ",
+        "burst": "
+            . . J J . . . . J J . .
+            . . J J . . . . J J . .
+            . . . . . . . . . . . .
+            J J . . . . . . . . J J
+            J J . . J J J J . . J J
+            . . J J . . . . J J . .
+            . . J J . . . . J J . .
+            . . . . J J J J . . . .
+        ",
+        "burst_m": "
+            . J J . . . J J .
+            . . . . . . . . .
+            . . . . . . . . .
+            J J . J J J . J J
+            . . J . . . J . .
+            . . . J J J . . .
+        ",
+        "ring": "
+            . . . J J J J J J . . .
+            . J J . . . . . . J J .
+            J J . . . . . . . . J J
+            . J J . . . . . . J J .
+            . . . J J J J J J . . .
+        ",
+        "ring_m": "
+            . . J J J J . .
+            J J . . . . J J
+            . . J J J J . .
+        ",
+        "calm": "
+            J J J . . . . J J J
+        ",
+        "spit": "
+            . . J J . .
+            . . . . . .
+            J J . . J J
+        ",
+        "bubble": "
+            . J J J .
+            J W W J J
+            J W J J J
+            J J J J J
+            . J J J .
+        ",
+        "bubble_pop": "
+            J J . . J J
+            J . . . . J
+            . . . . . .
+            J . . . . J
+            J J . . J J
+        ",
+    },
+    frames: {
+        "torch_0": [
+            (part: "torch", at: (20, 26)), (part: "torch_fire_0", at: (19, 13)),
+        ],
+        "torch_1": [
+            (part: "torch", at: (20, 26)), (part: "torch_fire_1", at: (19, 12)),
+        ],
+        "torch_2": [
+            (part: "torch", at: (20, 26)), (part: "torch_fire_2", at: (19, 14)),
+        ],
+        "torch_3": [
+            (part: "torch", at: (20, 26)), (part: "torch_fire_3", at: (20, 13)),
+        ],
+        "torch_4": [
+            (part: "torch", at: (20, 26)), (part: "torch_fire_4", at: (20, 11)),
+        ],
+        "torch_5": [
+            (part: "torch", at: (20, 26)), (part: "torch_fire_5", at: (20, 10)),
+        ],
+        "torch_6": [
+            (part: "torch", at: (20, 26)), (part: "torch_fire_6", at: (20, 9)),
+        ],
+        "torch_7": [
+            (part: "torch", at: (20, 26)), (part: "torch_fire_7", at: (19, 7)),
+        ],
+        "torch_8": [
+            (part: "torch", at: (20, 26)), (part: "torch_fire_8", at: (19, 12)),
+        ],
+        "torch_9": [
+            (part: "torch", at: (20, 26)), (part: "torch_fire_9", at: (19, 11)),
+        ],
+        "torch_10": [
+            (part: "torch", at: (20, 26)), (part: "torch_fire_10", at: (19, 15)),
+        ],
+        "torch_11": [
+            (part: "torch", at: (20, 26)), (part: "torch_fire_11", at: (19, 14)),
+        ],
+        "brazier_0": [
+            (part: "brazier_fire_0", at: (15, 12)), (fill: 'a', at: (33, 11), size: (2, 2)),
+            (part: "coals", at: (14, 28)), (part: "glow", at: (15, 28)), (part: "glow_wide", at: (19, 28)),
+            (part: "glow_wide", at: (28, 28), swap: {'a': 'A'}), (part: "brazier", at: (13, 31)),
+        ],
+        "brazier_1": [
+            (part: "brazier_fire_1", at: (16, 10)), (fill: 'a', at: (35, 9), size: (2, 2)),
+            (part: "coals", at: (14, 28)), (part: "glow", at: (15, 28)), (part: "glow_wide", at: (19, 28)),
+            (part: "glow_wide", at: (28, 28), swap: {'a': 'A'}), (part: "brazier", at: (13, 31)),
+        ],
+        "brazier_2": [
+            (part: "brazier_fire_2", at: (16, 8)), (fill: 'q', at: (35, 7), size: (2, 2)),
+            (fill: 'A', at: (12, 18), size: (2, 2)), (part: "coals", at: (14, 28)),
+            (part: "glow", at: (15, 28), swap: {'a': 'A'}), (part: "glow", at: (24, 28)),
+            (part: "glow_wide", at: (28, 28)), (part: "brazier", at: (13, 31)),
+        ],
+        "brazier_3": [
+            (part: "brazier_fire_3", at: (14, 6)), (fill: 'q', at: (35, 5), size: (2, 1)),
+            (fill: 'A', at: (13, 16), size: (2, 2)), (part: "coals", at: (14, 28)),
+            (part: "glow", at: (15, 28), swap: {'a': 'A'}), (part: "glow", at: (24, 28)),
+            (part: "glow_wide", at: (28, 28)), (part: "brazier", at: (13, 31)),
+        ],
+        "brazier_4": [
+            (part: "brazier_fire_4", at: (15, 4)), (fill: 'A', at: (13, 14), size: (2, 2)),
+            (part: "coals", at: (14, 28)), (part: "glow", at: (15, 28), swap: {'a': 'A'}),
+            (part: "glow", at: (24, 28), swap: {'a': 'A'}), (part: "brazier", at: (13, 31)),
+        ],
+        "brazier_5": [
+            (part: "brazier_fire_5", at: (15, 3)), (fill: 'a', at: (13, 12), size: (2, 2)),
+            (part: "coals", at: (14, 28)), (part: "glow", at: (15, 28)),
+            (part: "glow", at: (24, 28), swap: {'a': 'A'}), (part: "brazier", at: (13, 31)),
+        ],
+        "brazier_6": [
+            (part: "brazier_fire_6", at: (16, 13)), (fill: 'a', at: (11, 10), size: (2, 2)),
+            (part: "coals", at: (14, 28)), (part: "glow", at: (15, 28)), (part: "glow_wide", at: (19, 28)),
+            (part: "glow", at: (24, 28), swap: {'a': 'A'}), (part: "brazier", at: (13, 31)),
+        ],
+        "brazier_7": [
+            (part: "brazier_fire_7", at: (16, 11)), (fill: 'q', at: (11, 8), size: (2, 2)),
+            (part: "coals", at: (14, 28)), (part: "glow_wide", at: (19, 28)),
+            (part: "glow", at: (24, 28), swap: {'a': 'A'}), (part: "brazier", at: (13, 31)),
+        ],
+        "brazier_8": [
+            (part: "brazier_fire_8", at: (16, 10)), (fill: 'q', at: (11, 6), size: (2, 1)),
+            (part: "coals", at: (14, 28)), (part: "glow_wide", at: (19, 28), swap: {'a': 'A'}),
+            (part: "glow", at: (24, 28)), (part: "brazier", at: (13, 31)),
+        ],
+        "brazier_9": [
+            (part: "brazier_fire_9", at: (16, 8)), (fill: 'A', at: (34, 17), size: (2, 2)),
+            (part: "coals", at: (14, 28)), (part: "glow_wide", at: (19, 28), swap: {'a': 'A'}),
+            (part: "glow", at: (24, 28)), (part: "glow_wide", at: (28, 28)), (part: "brazier", at: (13, 31)),
+        ],
+        "brazier_10": [
+            (part: "brazier_fire_10", at: (14, 7)), (fill: 'A', at: (33, 15), size: (2, 2)),
+            (part: "coals", at: (14, 28)), (part: "glow_wide", at: (19, 28), swap: {'a': 'A'}),
+            (part: "glow_wide", at: (28, 28)), (part: "brazier", at: (13, 31)),
+        ],
+        "brazier_11": [
+            (part: "brazier_fire_11", at: (15, 5)), (fill: 'A', at: (33, 13), size: (2, 2)),
+            (part: "coals", at: (14, 28)), (part: "glow_wide", at: (19, 28), swap: {'a': 'A'}),
+            (part: "glow_wide", at: (28, 28), swap: {'a': 'A'}), (part: "brazier", at: (13, 31)),
+        ],
+        "cauldron_0": [
+            (part: "cauldron", at: (8, 18)), (part: "under_0", at: (20, 42)),
+            (part: "dome_m", at: (18, 15), edge: 'j'), (part: "burst", at: (23, 16)),
+            (part: "swell", at: (15, 22), edge: 'j'), (part: "dome_s", at: (25, 22), edge: 'j'),
+        ],
+        "cauldron_1": [
+            (part: "cauldron", at: (8, 18)), (part: "under_1", at: (20, 41)),
+            (part: "thin_m", at: (18, 15), edge: 'j'), (part: "ring", at: (23, 19)),
+            (part: "dome_s", at: (14, 19), edge: 'j'), (part: "swell", at: (30, 24), edge: 'j'),
+            (part: "dome_s", at: (25, 22), edge: 'j'),
+        ],
+        "cauldron_2": [
+            (part: "cauldron", at: (8, 18)), (part: "under_2", at: (21, 43)), (part: "burst_m", at: (18, 17)),
+            (part: "calm", at: (24, 21)), (part: "dome_m", at: (13, 17), edge: 'j'),
+            (part: "dome_s", at: (29, 21), edge: 'j'), (part: "spit", at: (25, 24)), (part: "bubble", at: (20, 13)),
+        ],
+        "cauldron_3": [
+            (part: "cauldron", at: (8, 18)), (part: "under_3", at: (21, 42)), (part: "ring_m", at: (18, 21)),
+            (part: "dome_l", at: (12, 15), edge: 'j'), (part: "swell", at: (23, 24), edge: 'j'),
+            (part: "dome_s", at: (29, 21), edge: 'j'), (part: "bubble", at: (21, 12)),
+        ],
+        "cauldron_4": [
+            (part: "cauldron", at: (8, 18)), (part: "under_4", at: (21, 42)),
+            (part: "dome_l", at: (12, 15), edge: 'j'), (part: "dome_s", at: (22, 21), edge: 'j'),
+            (part: "spit", at: (29, 23)), (part: "bubble", at: (22, 10)),
+        ],
+        "cauldron_5": [
+            (part: "cauldron", at: (8, 18)), (part: "under_5", at: (21, 42)),
+            (part: "thin", at: (12, 15), edge: 'j'), (part: "dome_m", at: (21, 19), edge: 'j'),
+            (part: "bubble", at: (21, 9)),
+        ],
+        "cauldron_6": [
+            (part: "cauldron", at: (8, 18)), (part: "under_6", at: (20, 43)),
+            (part: "swell", at: (27, 21), edge: 'j'), (part: "burst", at: (11, 17)),
+            (part: "dome_m", at: (21, 19), edge: 'j'), (part: "bubble", at: (20, 8)),
+        ],
+        "cauldron_7": [
+            (part: "cauldron", at: (8, 18)), (part: "under_7", at: (20, 43)),
+            (part: "dome_s", at: (26, 18), edge: 'j'), (part: "ring", at: (11, 20)),
+            (part: "thin_m", at: (21, 19), edge: 'j'), (part: "bubble", at: (19, 7)),
+        ],
+        "cauldron_8": [
+            (part: "cauldron", at: (8, 18)), (part: "under_8", at: (20, 43)),
+            (part: "dome_m", at: (25, 16), edge: 'j'), (part: "calm", at: (12, 22)), (part: "burst_m", at: (21, 21)),
+            (part: "swell", at: (13, 24), edge: 'j'), (part: "bubble", at: (18, 5)),
+        ],
+        "cauldron_9": [
+            (part: "cauldron", at: (8, 18)), (part: "under_9", at: (20, 42)),
+            (part: "swell", at: (20, 20), edge: 'j'), (part: "dome_l", at: (24, 14), edge: 'j'),
+            (part: "ring_m", at: (21, 25)), (part: "dome_s", at: (12, 21), edge: 'j'), (part: "bubble", at: (19, 4)),
+        ],
+        "cauldron_10": [
+            (part: "cauldron", at: (8, 18)), (part: "under_10", at: (20, 41)),
+            (part: "dome_s", at: (19, 17), edge: 'j'), (part: "dome_l", at: (24, 14), edge: 'j'),
+            (part: "dome_s", at: (12, 21), edge: 'j'), (part: "bubble", at: (20, 3)),
+        ],
+        "cauldron_11": [
+            (part: "cauldron", at: (8, 18)), (part: "under_11", at: (20, 42)),
+            (part: "dome_m", at: (18, 15), edge: 'j'), (part: "thin", at: (24, 14), edge: 'j'),
+            (part: "spit", at: (12, 23)), (part: "swell", at: (26, 25), edge: 'j'),
+            (part: "bubble_pop", at: (20, 2)),
+        ],
+    },
+    clips: {
+        "torch": (rate: 12, frames: [
+            "torch_0", "torch_1", "torch_2", "torch_3", "torch_4", "torch_5",
+            "torch_6", "torch_7", "torch_8", "torch_9", "torch_10", "torch_11",
+        ]),
+        "brazier": (rate: 10, frames: [
+            "brazier_0", "brazier_1", "brazier_2", "brazier_3", "brazier_4", "brazier_5",
+            "brazier_6", "brazier_7", "brazier_8", "brazier_9", "brazier_10", "brazier_11",
+        ]),
+        "cauldron": (rate: 9, frames: [
+            "cauldron_0", "cauldron_1", "cauldron_2", "cauldron_3", "cauldron_4", "cauldron_5",
+            "cauldron_6", "cauldron_7", "cauldron_8", "cauldron_9", "cauldron_10", "cauldron_11",
+        ]),
+    },
+)

@@ -146,8 +146,9 @@
 //!   maze's pieces are `models/navigation/`'s, a child of each collider's entity.
 //! - `paths.ron`: a 2D navmesh baked from a dungeon's tile map. Slimes find their way round its
 //!   walls to the hero, whom the `Walk` keys move (`scripts/roam.luau`, `scripts/chase.luau`).
-//!   Each room has its own floor, furniture and `Light`. The camera leans a tenth of a degree, so
-//!   that what stands lower in the view draws in front.
+//!   Each room has its own floor, furniture and `Light`. Its torches, brazier, cauldron and fountain
+//!   play clips of their sheets by name, and the fires' lights waver (`scripts/flicker.luau`). The
+//!   camera leans a tenth of a degree, so that what stands lower in the view draws in front.
 //! - `talk.ron`: a town square whose folk talk in `ui/dialogue.ui`: wrapped lines typed out,
 //!   choices, and Mira's shop spending the hero's gold (`scripts/talker.luau`,
 //!   `scripts/conversations.luau`). `Walk` walks, and `Talk` or `Jump` talks and goes on.
