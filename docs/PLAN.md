@@ -155,6 +155,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **The Cornell boxes in the showcase**: one scene with a view of each box the paths are held to,
   for the editor's Render; a view swaps its box in as a prefab, its model written from the test's
   file (2026-12-15)
+- **The render lab**: `render_lab.ron`, 12 views of hard cases of photoreal rendering, from a
+  courtyard to skin and glass, their models made in code by the showcase's tests (2026-12-23)
 - **Dielectrics as a coat over their base**: the Principled BSDF's specular, held to Cycles in a box
   of black plastic, over a Lambertian base, the light between them summed in closed form and held
   to Heitz et al.'s walk on the coat's microsurface, simulated in f64 (2026-12-15)
@@ -324,6 +326,8 @@ Each phase's milestones, and what each deferred, are in git history.
   for one rendered revision, recipe publication, texture load or range of settled ticks.
 - **Faster drawing and checks** (2026-12-21). Frames reuse unchanged world data and track image
   lifetimes. Pixel probes read one texel, native builds refresh one binary and gates keep separate logs.
+- **The render lab** (2026-12-23). `gg render-lab` scores the raster's light against the path
+  tracer's in the views of real scenes, shows where it's off, and holds a change to a baseline.
 
 ## Open
 

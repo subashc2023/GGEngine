@@ -1,0 +1,44 @@
+(
+    entities: {
+        "071e5be851c0c0d7": (
+            ModelRoot: ("1cf1adb55336ea5f"),
+            Name: ("Stand and room"),
+            Parent: ("d3988ad4e19fce6c"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "a59463a29ff293ff": (
+            Light: (
+                kind: Directional,
+                color: (1.0, 0.95, 0.88),
+                intensity: 88000.0,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: true,
+                shadow_distance: 12.0,
+                radius: 0.0,
+                angle: 0.009250245,
+            ),
+            Name: ("Sun"),
+            Parent: ("d3988ad4e19fce6c"),
+            Transform: (
+                translation: (0.0, 3.0, 0.0),
+                rotation: (-0.21853943, 0.7704764, 0.3430382, 0.49084762),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "d3988ad4e19fce6c": (
+            ModelRoot: ("5d033e65b135bc37"),
+            Name: ("Head"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

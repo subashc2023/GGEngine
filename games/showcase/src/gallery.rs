@@ -72,6 +72,12 @@ const GROUPS: [Group; 7] = [
                 "Four Cornell boxes, as Blender's Cycles renders them.",
                 &[],
             ),
+            (
+                "render_lab",
+                "Render lab",
+                "Twelve hard cases of lifelike light, from a courtyard to skin.",
+                &[],
+            ),
         ],
     ),
     (

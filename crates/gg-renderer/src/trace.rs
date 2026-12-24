@@ -34,6 +34,13 @@ use crate::traced::{Gathered, SceneData, TracedPlan, TracedScene, plan_traced};
 pub(crate) static QUERIED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace.spv"));
 pub(crate) static WALKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace_walked.spv"));
 
+/// The bounces a view of [`ViewMode::PathTraced`](crate::ViewMode::PathTraced) takes unless told
+/// otherwise: what's left past them is the light of 17 bounces and more.
+///
+/// It's in this file because [`TRACER`](crate::TRACER) digests it, so that light kept by the digest
+/// goes with another count.
+pub const TRACED_BOUNCES: u32 = 16;
+
 /// A workgroup's side, in pixels: `GROUP` in `shaders/trace.slang`.
 const GROUP: u32 = 8;
 

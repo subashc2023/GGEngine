@@ -328,6 +328,7 @@ pub(crate) fn lit_sprites_shade_by_their_normals_and_surfaces() {
         color: Vec3::splat(PI),
         range: None,
         shadow_distance: None,
+        size: 0.0,
     }];
     let viewport = filling([WIDTH, HEIGHT]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
@@ -441,6 +442,7 @@ pub(crate) fn lit_sprite_bevels_stay_steady_and_subrects_do_not_bleed() {
         color: Vec3::new(1.0, 0.56, 0.16) * 2.4,
         range: None,
         shadow_distance: None,
+        size: 0.0,
     }];
     let viewport = filling([SIZE, SIZE]);
     let mut min_peak = u8::MAX;

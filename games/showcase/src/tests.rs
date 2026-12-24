@@ -15,6 +15,7 @@ use crate::components::{Burster, Chime, Plasma, StateLabel, Themes};
 use crate::systems::RING;
 
 mod cornell;
+mod render_lab;
 
 /// The game's project's directory.
 fn dir() -> &'static Path {
@@ -1108,6 +1109,39 @@ fn q_e_and_the_shoulders_step_through_the_views() {
     assert_eq!(send(&mut cx, pad(PadButton::LeftShoulder)), Some(1));
     assert_eq!(send(&mut cx, pad(PadButton::LeftShoulder)), Some(9));
     assert_eq!(send(&mut cx, pad(PadButton::RightShoulder)), Some(1));
+}
+
+/// A tab of the views' bar shows a digit only if that key picks its view. The render lab has 12
+/// views, so its last two tabs show their names. Its bar fits a 4:3 view with each of them seen.
+#[test]
+fn a_views_tab_shows_a_key_only_if_it_picks_the_view() {
+    use crate::components::View;
+    use crate::ui::ViewTab;
+
+    let says = |order, named| {
+        let name = "Glass";
+        ViewTab { order, name, named }.to_string()
+    };
+    assert_eq!(says(1, true), "1  Glass");
+    assert_eq!(says(9, false), "9");
+    assert_eq!(says(10, true), "0  Glass");
+    assert_eq!(says(10, false), "0");
+    for order in [11, 12] {
+        assert_eq!(says(order, true), "Glass");
+        assert_eq!(says(order, false), "Glass", "no key picks view {order}");
+    }
+
+    let (mut cx, mut showcase) = loaded();
+    let views = showcase.assets.as_ref().expect("loaded").views;
+    cx.load_scene_file(dir().join("scenes/render_lab.ron"))
+        .expect("the scene loads");
+    let count = cx.world().query::<&View>().count();
+    for order in (1..).take(count) {
+        apply(cx.world_mut(), &Command::View { order });
+        showcase.update(&mut cx, Duration::from_millis(16));
+        let bar = views.rect(&mut cx, "views").expect("the bar shows");
+        assert!(bar.size.x < 1440.0, "view {order}: {bar:?}");
+    }
 }
 
 /// The HUD's caption card says the scene's name and what the view sees: each view's own caption as

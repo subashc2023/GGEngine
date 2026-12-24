@@ -811,6 +811,7 @@ mod tests {
             color: Vec3::ONE,
             range,
             shadow_distance: None,
+            size: 0.0,
         }
     }
 
@@ -819,6 +820,7 @@ mod tests {
         RenderLight {
             kind: RenderLightKind::Directional,
             shadow_distance: distance,
+            size: 0.0,
             ..point(Vec3::ZERO, None)
         }
     }
@@ -1016,6 +1018,7 @@ mod tests {
             color: Vec3::new(10.0, 8.0, 6.0),
             range: None,
             shadow_distance: Some(75.0),
+            size: 0.0,
         };
         let mixed = [
             point(Vec3::new(0.0, 0.0, -2.0), Some(4.0)),

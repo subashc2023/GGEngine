@@ -495,6 +495,7 @@ impl Found {
             color: self.color * luminance,
             range: None,
             shadow_distance,
+            size: 0.0,
         }
     }
 }
@@ -1558,6 +1559,7 @@ mod tests {
             color,
             range: None,
             shadow_distance,
+            size: 0.0,
         };
 
         // 1. 0 directional lights -> agrees.
@@ -1568,6 +1570,7 @@ mod tests {
             color: Vec3::splat(50.0),
             range: Some(10.0),
             shadow_distance: None,
+            size: 0.0,
         };
         let zero = LightSummary::scan(&[point]);
         assert!(light_agrees_with_sun(&zero, sun, luminance));

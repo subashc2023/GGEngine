@@ -11,9 +11,10 @@
 //! with a [`View`] and the Environment it shows with. A bar along the bottom picks among them
 //! (`ui/views.ui`), as do keys 1 to 9 and 0, Q and E, V, and a pad's shoulders and Select
 //! ([`Command::View`]). The arrows at its ends show the keys or buttons that step. A scene of more
-//! than six views names only the one seen, and its other tabs show their keys. Each part a
-//! view looks at stands far from the others, out of its frame. Parts that would light each other
-//! wherever they stood share one place instead, each its view's [`Scenery`].
+//! than six views names only the one seen, and its other tabs show their keys. Views past the tenth
+//! have no key, so their tabs show their names. Each part a view looks at stands far from the
+//! others, out of its frame. Parts that would light each other wherever they stood share one place
+//! instead, each its view's [`Scenery`].
 //!
 //! Play starts in `welcome.ron`, the backdrop behind the title and menus, so it holds no text. The
 //! engine's mark, `models/mark.gltf`, stands at night on a wet floor, `models/wet_floor.glb`. The
@@ -328,6 +329,43 @@
 //! - Thin glass (`prefabs/cornell_box_thin_glass.prefab`): thin walls of glass where the short
 //!   block stood: a smooth green pane, a frosted pane before the tall block, and a floating
 //!   bubble.
+//!
+//! # Render lab
+//!
+//! `render_lab.ron` has a view for each of 12 hard cases of photoreal rendering, for the realtime
+//! raster to be compared with paths traced (`gg capture --view-mode path_traced`).
+//!
+//! - Each view's place is a prefab, its [`Scenery`], `scenery/render_lab_*.prefab`, in meters,
+//!   candela and lux. Its exposure is fixed, and it has bounce light, ambient occlusion and
+//!   ray-traced reflections.
+//! - A test makes the models and textures in code, `models/render_lab/`, so each material's numbers
+//!   are in `src/tests/render_lab/`. `GG_UPDATE_REFERENCES=1 cargo test -p showcase render_lab`
+//!   writes them. The potted shrub, chair, table, houses and street lamp stand in several places.
+//! - Lights have real sizes: a bulb's radius of 2.1 cm, a street lamp's of 5 cm, the sun's 0.53
+//!   degrees. A closed bulb would shut in a light traced as a point, so the lamps' shades hide that
+//!   they hold none, and a street lamp's light is under its lens, whose own glow is dim beside it.
+//! - No view is graded, blurred or fogged, because paths traced show none of that.
+//!
+//! Its views:
+//!
+//! - Courtyard: sun on colored plaster, whose light bounces into an arcade's deep shade.
+//! - Window room: a room lit by the sky and the sun through its one window.
+//! - Lamp room: three shaded lamps and a spot at night. A wall 9 cm thick parts it from a dark room
+//!   past a doorway, which the lamps must not leak into.
+//! - Night street: street lamps and a lit shop window on asphalt after rain, whose roughness goes
+//!   from 0.05 in puddles to 0.55. The sky is an atmosphere's, its sun below the horizon.
+//! - Glossy hall: a stone floor in strips of roughness 0.05 to 0.6, before tall windows and bright
+//!   and dark plinths.
+//! - Metals: gold, copper, steel and aluminum, balls of roughness 0.05 to 0.6 and turned pieces.
+//! - Car paint: a metallic base under KHR_materials_clearcoat, which the engine doesn't read yet.
+//! - Cloth: velvet over a ball and cotton over a chair, with KHR_materials_sheen, not read yet
+//!   either. The test lets both fall by position-based dynamics.
+//! - Skin: a sculpted head by a tall window, the sun on it from behind. Its subsurface scattering's
+//!   numbers have a place in `bust.rs`'s `skin`, for when the engine has any.
+//! - Foliage: potted plants, vines and a hedge of masked cards, the sun behind them.
+//! - Glass: bottles, a carafe, a tumbler and a leaning pane, solids that absorb, in a window.
+//! - Emitters: a room lit by a panel, a strip and a globe that glow, and no light. The raster lights
+//!   nothing by emission directly, so only bounce light shows any of it there.
 //!
 //! # Sponza and Bistro
 //!

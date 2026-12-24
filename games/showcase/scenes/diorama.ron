@@ -110,6 +110,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Torch light 3"),
             Transform: (
@@ -195,6 +197,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Torch light 5"),
             Transform: (
@@ -213,6 +217,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Torch light 4"),
             Transform: (
@@ -485,6 +491,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Torch light 1"),
             Transform: (
@@ -690,6 +698,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Stall light"),
             Transform: (
@@ -990,6 +1000,8 @@
                 outer_cone: 0.7853982,
                 shadows: true,
                 shadow_distance: 40.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Sun"),
             Transform: (
@@ -1162,6 +1174,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Inn door light"),
             Transform: (
@@ -1180,6 +1194,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Inn window light"),
             Transform: (
@@ -1245,6 +1261,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Torch light 2"),
             Transform: (

@@ -329,7 +329,7 @@ struct Shared {
 /// What a connection's thread sends the main loop.
 enum Message {
     Request(Box<Incoming>),
-    /// Connection `u64`, which asked to publish the view, closed.
+    /// Connection `u64`, which asked to publish the view or for a `capture`'s `paths`, closed.
     Closed(u64),
 }
 
@@ -761,6 +761,7 @@ impl Api {
                 Message::Request(incoming) => *incoming,
                 Message::Closed(closed) => {
                     self.viewer_closed(closed);
+                    self.capturer_closed(closed);
                     continue;
                 }
             };
@@ -1096,6 +1097,26 @@ impl Api {
         }
     }
 
+    /// Fails the captures that the connection `closed` waited for with `paths`, because they could
+    /// go on for minutes, holding up every capture of another kind for nobody.
+    ///
+    /// Whoever asks again with such a capture's key gets that failure. The other captures end soon
+    /// by themselves, and their answers are kept by their keys.
+    fn capturer_closed(&mut self, closed: u64) {
+        let left = |of: &mut Capturing| of.connection == closed && of.paths.is_some();
+        let asked = self.asked.extract_if(.., left);
+        for capturing in asked.chain(self.riding.extract_if(.., left)) {
+            let paths = capturing.paths.expect("only those given `paths` are left");
+            let message = format!(
+                "the connection that asked for {paths} paths a pixel closed after {} of them, which \
+                 ended the capture: capture again, waiting longer (`gg`'s `--timeout`)",
+                capturing.most_taken
+            );
+            let failure = Failure::new(codes::API_PATH_TRACED, message);
+            capturing.reply.send(Err(failure));
+        }
+    }
+
     /// A pick answers names if `names`.
     fn answer_view(
         &mut self,
@@ -1118,6 +1139,7 @@ impl Api {
                 paths,
                 bounces,
             } => self.asked.push(Capturing {
+                connection,
                 reply,
                 probe: probe.map(|probe| (probe, names)),
                 light: path.as_deref().is_some_and(is_light),

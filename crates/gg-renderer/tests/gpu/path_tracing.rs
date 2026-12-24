@@ -2920,6 +2920,7 @@ pub(crate) fn coincident_light_and_emitter_produce_no_nan() {
         color: Vec3::splat(10.0),
         range: Some(5.0),
         shadow_distance: None,
+        size: 0.0,
     }];
     let viewpoint = looking_down(Vec3::new(0.0, 3.0, 0.0), 2.0, 10.0);
     let viewport = filling([SIZE, SIZE]);

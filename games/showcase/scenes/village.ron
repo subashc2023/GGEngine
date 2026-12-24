@@ -1433,6 +1433,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Key Light"),
             Transform: (
@@ -1457,6 +1459,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Fill Light"),
             Transform: (
@@ -1481,6 +1485,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Lantern Light NW"),
             Transform: (
@@ -1505,6 +1511,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Lantern Light NE"),
             Transform: (
@@ -1529,6 +1537,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Lantern Light SW"),
             Transform: (
@@ -1553,6 +1563,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Lantern Light SE"),
             Transform: (
@@ -1577,6 +1589,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Lantern Light Shop"),
             Transform: (
@@ -1943,6 +1957,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Willow House Fire"),
             Transform: (
@@ -2149,6 +2165,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Oak House Fire"),
             Transform: (
@@ -2355,6 +2373,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Birch House Fire"),
             Transform: (
@@ -2561,6 +2581,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Pine House Fire"),
             Transform: (
@@ -2807,6 +2829,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Shop Lights W"),
             Transform: (
@@ -2831,6 +2855,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Shop Lights E"),
             Transform: (
@@ -3572,6 +3598,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Eli Lantern"),
             Parent: ("181606d9917a5fcd"),
@@ -4447,6 +4475,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Lantern Light West"),
             Transform: (
@@ -4609,6 +4639,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Lantern Light South"),
             Transform: (

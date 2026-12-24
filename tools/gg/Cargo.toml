@@ -13,6 +13,8 @@ gg-art.workspace = true
 gg-core.workspace = true
 # Its codes (src/codes.rs).
 gg-diag.workspace = true
+# `gg render-lab`'s scores, pictures and page.
+gg-lab.workspace = true
 # Its SHA-256, a crate of its own so that development builds optimize it.
 gg-sha256.workspace = true
 # `gg ui check`'s language: it checks UI files and themes as a game reads them.

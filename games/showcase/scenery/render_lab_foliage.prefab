@@ -1,0 +1,44 @@
+(
+    entities: {
+        "39da7b74ec5fad10": (
+            Light: (
+                kind: Directional,
+                color: (1.0, 0.95, 0.88),
+                intensity: 88000.0,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: true,
+                shadow_distance: 12.0,
+                radius: 0.0,
+                angle: 0.009250245,
+            ),
+            Name: ("Sun"),
+            Parent: ("e41afa1faf57a422"),
+            Transform: (
+                translation: (0.0, 3.0, 0.0),
+                rotation: (-0.070629075, 0.89966667, 0.4005574, 0.1586355),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "e41afa1faf57a422": (
+            ModelRoot: ("3759e633e19bb7df"),
+            Name: ("Terrace"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "fb57ef2da98ce355": (
+            ModelRoot: ("ac04ee1a0cb66666"),
+            Name: ("Plants"),
+            Parent: ("e41afa1faf57a422"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

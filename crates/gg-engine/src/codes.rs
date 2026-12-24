@@ -46,7 +46,7 @@ gg_diag::codes! {
     API_OBSERVATION_CHANGED = "api.observation_changed";
     /// A patch of the game's code can't be loaded or applied.
     API_PATCH = "api.patch";
-    /// A capture of paths traced fails, as its view took too long to trace them all.
+    /// A capture of paths traced fails, as they took too long or its client left.
     API_PATH_TRACED = "api.path_traced";
     /// A call that needs the game to run comes while its window holds it paused.
     API_PAUSED = "api.paused";

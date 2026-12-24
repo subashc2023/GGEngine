@@ -10,6 +10,8 @@
                 outer_cone: 0.7853982,
                 shadows: true,
                 shadow_distance: 3.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Sun"),
             Parent: ("c846592d0d42d232"),

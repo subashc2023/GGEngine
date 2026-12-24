@@ -25,6 +25,7 @@ mod game;
 mod gates;
 mod help;
 mod hotpatch;
+mod lab;
 mod luau;
 mod mcp;
 mod new;
@@ -105,6 +106,7 @@ fn main() -> ExitCode {
         Command::Fetch(scope) => fetch::fetch(&scope).map(|()| true),
         Command::Setup => setup::setup().map(|()| true),
         Command::Gates(asked) => gates::gates(asked),
+        Command::RenderLab(asked) => lab::lab(&asked).map(|()| true),
         Command::Art(asked) => art::art(&asked).map(|done| {
             print(&done.to_string());
             art::passed(&done)

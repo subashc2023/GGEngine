@@ -62,8 +62,8 @@ engine better, as long as its tests, showcase scene and gates pass.
 ## Crates
 
 ```text
-sandbox  editor  player  cook   apps/: executables; cook, gg, art in tools/
-      \     \     /     /  |                            gg - art
+sandbox  editor  player  cook   apps/: executables; cook, gg, art, lab in tools/
+      \     \     /     /  |                            gg - art, lab
        \     \   /     /   |    crates/: libraries     / |    |
         gg-engine <---+    |                          /  |    |
             |  \  \        +-------------------------|---+----+-> gg-api - gg-sha256
@@ -176,6 +176,9 @@ how crates depend on each other, and why each is a crate of its own.
 - **`tools/cook`:** `gg-cook`, the offline cooker of a game's [package](#project-state). It reuses
   `gg-engine`'s code to make each asset, so a package holds what a run would make.
 - **`tools/art`:** `gg-art`, `gg art`'s work ([Art](#art)): recipes, pixel art and views. It needs `gg-api` and `gg-core`, not `gg-engine`, so `gg` builds without the engine.
+- **`tools/lab`:** `gg-lab`, the arithmetic and the page of `gg render-lab`
+  ([Reference path tracer](#reference-path-tracer)). It's a crate of its own so that development
+  builds, as `cargo gg`'s, can optimize it. It needs `gg-api` and `gg-core`.
 - **`tools/blender`:** the script that renders the [tracer's references](#reference-path-tracer) in
   Blender's Cycles, GPL-3.0-or-later. It's no crate: the workspace excludes it.
 
@@ -3779,6 +3782,18 @@ a mode games ship with.
   - The image is the same however frames share the paths.
 - It sees models (including skinned meshes under ray queries), without fog, haze or games' own
   shaders. Walked hierarchies trace unskinned models only.
+- The render lab, `gg render-lab`, scores the raster against it in views of real scenes
+  ([`lab.rs`](tools/gg/src/lab.rs)), which the GPU tests' small scenes don't stand for.
+  - A game keeps a lab by a `render_lab.scores` beside its manifest: the lab's scenes, and each
+    view's scores, which `--check` holds a change to. The showcase keeps the engine's.
+  - Captures to a `.pfm` give it both renderers' light unrounded, in the same units, before what
+    a camera adds. Scores are of linear light in blocks of 8 by 8 pixels, so a pixel's noise and
+    edges don't count as light. FLIP scores the two as a person sees them.
+  - Traced light is kept by a digest of what it depends on. The tracer's part is
+    `gg_renderer::TRACER`, a digest of its shaders as compiled apart from the raster's rays, and
+    of the code that feeds them. So a change to the raster alone keeps the references.
+  - Each view is drawn in a run of its own, at the same tick, so runs of one build agree. In one
+    run, a view's bounce light settles by what was drawn before.
 
 ### Antialiasing and post-processing
 

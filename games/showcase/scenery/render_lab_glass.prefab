@@ -1,0 +1,44 @@
+(
+    entities: {
+        "10e03a8e79f805c3": (
+            Light: (
+                kind: Directional,
+                color: (1.0, 0.95, 0.88),
+                intensity: 88000.0,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: true,
+                shadow_distance: 15.0,
+                radius: 0.0,
+                angle: 0.009250245,
+            ),
+            Name: ("Sun"),
+            Parent: ("60abb01b75dcf313"),
+            Transform: (
+                translation: (0.0, 3.0, 0.0),
+                rotation: (-0.39287743, 0.23644297, 0.10527119, 0.88241714),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "60abb01b75dcf313": (
+            ModelRoot: ("c7768a2af42e6172"),
+            Name: ("Window"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "c9df48632946c96b": (
+            ModelRoot: ("9da73ae6bd851a6a"),
+            Name: ("Glass"),
+            Parent: ("60abb01b75dcf313"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

@@ -1568,6 +1568,7 @@ pub(crate) fn fog_dims_and_lights_as_its_integral_says() {
         color: Vec3::splat(0.8),
         range: None,
         shadow_distance: None,
+        size: 0.0,
     };
     let sunlight = Some((sun_light.color, to_sun));
     let (unaliased, taa) = (Antialiasing::None, Antialiasing::Taa);
@@ -1749,6 +1750,7 @@ impl FoggedScene {
             color: Vec3::new(3.0, 2.8, 2.4),
             range: None,
             shadow_distance: Some(60.0),
+            size: 0.0,
         }];
         let viewpoint = Viewpoint {
             position: DVec3::new(0.0, 1.2, 5.0),
@@ -2500,6 +2502,7 @@ pub(crate) fn lamps_light_the_fog_round_them() {
         color: Vec3::splat(40.0),
         range: Some(8.0),
         shadow_distance: None,
+        size: 0.0,
     }];
     let looking = Viewpoint {
         position: DVec3::new(0.0, 2.0, 0.0),

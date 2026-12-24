@@ -183,6 +183,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Fountain light"),
             Transform: (
@@ -205,6 +207,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Cellar light"),
             Transform: (
@@ -439,6 +443,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Crystal light 2"),
             Transform: (
@@ -523,6 +529,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Gate light"),
             Transform: (
@@ -673,6 +681,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Vault light"),
             Transform: (
@@ -829,6 +839,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Spore light"),
             Transform: (
@@ -1431,6 +1443,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Fire"),
             Transform: (
@@ -1684,6 +1698,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Crystal light"),
             Transform: (
@@ -1702,6 +1718,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Daylight"),
             Transform: (
@@ -2041,6 +2059,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Dim light"),
             Transform: (
@@ -2156,6 +2176,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Nest light"),
             Transform: (
@@ -2196,6 +2218,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Broken roof"),
             Transform: (
@@ -2431,6 +2455,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Hero light"),
             Parent: ("263951ecff583d9e"),
@@ -2490,6 +2516,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Gold light"),
             Transform: (
@@ -2592,6 +2620,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Stair light"),
             Transform: (
@@ -2610,6 +2640,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Brew light"),
             Transform: (
@@ -2754,6 +2786,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Candle"),
             Transform: (

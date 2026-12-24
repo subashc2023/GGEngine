@@ -1684,6 +1684,7 @@ impl CornellBox {
                         color,
                         range: None,
                         shadow_distance: None,
+                        size: 0.0,
                     });
                 }
                 "sky" => {

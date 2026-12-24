@@ -113,6 +113,10 @@ gg_diag::codes! {
     GG_LOGS_MISSED = "gg.logs_missed";
     /// `gg gates` can't run a gate.
     GG_GATES = "gg.gates";
+    /// `gg render-lab` can't draw, trace or score a view.
+    GG_RENDER_LAB = "gg.render_lab";
+    /// `gg render-lab --check` finds a view worse than the baseline, or a scene or view of its gone.
+    GG_RENDER_LAB_WORSE = "gg.render_lab_worse";
     /// gg can't move its executable aside for cargo, or `gg gates` can't move it back: a warning.
     GG_ASIDE = "gg.aside";
     /// `gg art bake` finds no cooker to bake with.

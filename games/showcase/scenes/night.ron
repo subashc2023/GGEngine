@@ -193,6 +193,8 @@
                 outer_cone: 0.7853982,
                 shadows: true,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Magenta lamp"),
             Transform: (
@@ -292,6 +294,8 @@
                 outer_cone: 0.7853982,
                 shadows: true,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Cyan lamp"),
             Transform: (
@@ -332,6 +336,8 @@
                 outer_cone: 0.7853982,
                 shadows: true,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Lamp"),
             Transform: (
@@ -350,6 +356,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Moon"),
             Transform: (
@@ -655,6 +663,8 @@
                 outer_cone: 0.7853982,
                 shadows: false,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Firelight"),
             Transform: (
@@ -889,6 +899,8 @@
                 outer_cone: 0.42,
                 shadows: true,
                 shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
             ),
             Name: ("Spot"),
             Transform: (

@@ -57,6 +57,9 @@ struct Light {
     // and squared; 0 and 1 for the rest.
     float angle_scale;
     float angle_offset;
+    // The radius of the sphere a point or spot shines from, or half the angle a directional light's
+    // disk spans, in radians. 0 for a light of no size.
+    float size;
 };
 
 // A model's material, as glTF's metallic-roughness materials describe them, or

@@ -1,0 +1,43 @@
+(
+    entities: {
+        "0a9f12ce8bdc6ad2": (
+            ModelRoot: ("acdd1d6784eb772f"),
+            Name: ("Chair"),
+            Parent: ("f5f6ea52ffb7dd1b"),
+            Transform: (
+                translation: (0.05, 0.0, -0.35),
+                rotation: (0.0, -0.9396926, 0.0, 0.34202015),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "3255a7db7f43b3cc": (
+            ModelRoot: ("387c3579f1a646ed"),
+            Name: ("Shrub"),
+            Parent: ("f5f6ea52ffb7dd1b"),
+            Transform: (
+                translation: (-1.75, 0.0, -0.75),
+                rotation: (0.0, 0.17364818, 0.0, 0.9848077),
+                scale: (0.9, 0.9, 0.9),
+            ),
+        ),
+        "d35c245914263be8": (
+            ModelRoot: ("b5de54e2f99c015f"),
+            Name: ("Cabinet and boxes"),
+            Parent: ("f5f6ea52ffb7dd1b"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "f5f6ea52ffb7dd1b": (
+            ModelRoot: ("21c2d6511a1c87c4"),
+            Name: ("Room"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

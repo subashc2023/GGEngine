@@ -112,6 +112,20 @@ pub struct Light {
     /// farther reach is less sharp, because the shadow maps spread wider.
     #[reflect(min = 0.0, default = 100.0)]
     pub shadow_distance: f32,
+    /// Radius of the sphere a point or spot light shines from, in world units, like a lamp's bulb.
+    /// 0 shines from a point.
+    ///
+    /// A larger one softens its shadows and widens its highlights, and its intensity stays the
+    /// same. Nothing inside the sphere shades its light, so a bulb's own mesh doesn't shut it in.
+    #[reflect(min = 0.0, default = 0.0)]
+    pub radius: f32,
+    /// How wide a directional light looks from the world: the angle its disk spans. The sun spans
+    /// 0.53 degrees. 0 shines all one way.
+    ///
+    /// A larger one softens its shadows with distance and widens its highlights. Its intensity
+    /// stays the same.
+    #[reflect(degrees, min = 0.0, default = 0.0)]
+    pub angle: f32,
 }
 
 impl Default for Light {
@@ -127,16 +141,29 @@ impl Default for Light {
             outer_cone: FRAC_PI_4,
             shadows: true,
             shadow_distance: 100.0,
+            radius: 0.0,
+            angle: 0.0,
         }
     }
 }
 
 impl Light {
-    /// Resolves kind, scaled linear color, range and shadow distance as the renderer takes them.
-    fn resolved(&self) -> (RenderLightKind, Vec3, Option<f32>, Option<f32>) {
+    /// Resolves kind, scaled linear color, range, shadow distance and size as the renderer takes
+    /// them.
+    fn resolved(&self) -> (RenderLightKind, Vec3, Option<f32>, Option<f32>, f32) {
         // KHR_lights_punctual keeps a spot's angles to 0 <= inner < outer <= a quarter turn. The
         // renderer also keeps them apart once inner reaches outer.
         let outer = self.outer_cone.clamp(0.0, FRAC_PI_2);
+        let size = match self.kind {
+            LightKind::Directional => (self.angle * 0.5).min(FRAC_PI_2),
+            LightKind::Point | LightKind::Spot => self.radius,
+        };
+        // A NaN, too, is no size.
+        let size = if size > 0.0 && size.is_finite() {
+            size
+        } else {
+            0.0
+        };
         let kind = match self.kind {
             LightKind::Directional => RenderLightKind::Directional,
             LightKind::Point => RenderLightKind::Point,
@@ -150,6 +177,7 @@ impl Light {
             self.color.max(Vec3::ZERO) * self.intensity.max(0.0),
             self.range,
             self.shadows.then_some(self.shadow_distance),
+            size,
         )
     }
 
@@ -157,7 +185,7 @@ impl Light {
     /// `direction`.
     #[cfg(test)]
     fn lit(&self, position: Vec3, direction: Vec3) -> RenderLight {
-        let (kind, color, range, shadow_distance) = self.resolved();
+        let (kind, color, range, shadow_distance, size) = self.resolved();
         RenderLight {
             kind,
             position,
@@ -165,6 +193,7 @@ impl Light {
             color,
             range,
             shadow_distance,
+            size,
         }
     }
 }
@@ -351,6 +380,7 @@ struct LightEntry {
     kind: RenderLightKind,
     range: Option<f32>,
     shadow_distance: Option<f32>,
+    size: f32,
     bucket: Bucket,
     stamp: u32,
 }
@@ -1163,6 +1193,7 @@ impl Lit {
                 color: e.color,
                 range: e.range,
                 shadow_distance: e.shadow_distance,
+                size: e.size,
             });
         }
     }
@@ -1217,7 +1248,7 @@ impl Lit {
         let (world_pos, rotation) =
             drawn_transforms.position_rotation(table as usize, row as usize);
         let direction = rotation * Vec3::NEG_Z;
-        let (kind, color, range, shadow_distance) = light.resolved();
+        let (kind, color, range, shadow_distance, size) = light.resolved();
         let target = classify_bucket(kind, range, world_pos);
         let entry_idx = u32::try_from(self.entries.len()).expect("fewer than 2^32 lights");
         self.entries.push(LightEntry {
@@ -1230,6 +1261,7 @@ impl Lit {
             kind,
             range,
             shadow_distance,
+            size,
             bucket: Bucket::Directional { pos: NONE },
             stamp,
         });
@@ -1248,7 +1280,7 @@ impl Lit {
         let (world_pos, rotation) =
             drawn_transforms.position_rotation(table as usize, row as usize);
         let direction = rotation * Vec3::NEG_Z;
-        let (kind, color, range, shadow_distance) = light.resolved();
+        let (kind, color, range, shadow_distance, size) = light.resolved();
         let target = classify_bucket(kind, range, world_pos);
 
         let same_bucket = {
@@ -1261,6 +1293,7 @@ impl Lit {
             entry.kind = kind;
             entry.range = range;
             entry.shadow_distance = shadow_distance;
+            entry.size = size;
             entry.stamp = stamp;
 
             matches!(
@@ -2054,6 +2087,7 @@ mod tests {
                         b.shadow_distance.map(f32::to_bits),
                         "{label}[{i}] shadow"
                     );
+                    assert_eq!(a.size.to_bits(), b.size.to_bits(), "{label}[{i}] size");
                 }
             }
         };

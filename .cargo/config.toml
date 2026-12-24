@@ -162,6 +162,11 @@ opt-level = 3
 [profile.dev.package.gg-sha256]
 opt-level = 3
 
+# `cargo gg render-lab` scores each view's two images with gg-lab, 921,600 pixels each. Unoptimized,
+# FLIP blurs a view's in several seconds.
+[profile.dev.package.gg-lab]
+opt-level = 3
+
 # Line tables keep panics' backtraces at their lines while shrinking debug builds and links.
 [profile.dev]
 debug = "line-tables-only"

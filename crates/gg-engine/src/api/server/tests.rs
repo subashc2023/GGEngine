@@ -5691,6 +5691,7 @@ fn captures_ride_with_frames_of_their_kind_and_bare_ones_go_unpublished() {
     let rough = ViewMode::Shading(gg_renderer::Channel::Roughness);
     for (id, own, view_mode) in [(1, true, None), (2, false, None), (3, false, Some(rough))] {
         api.asked.push(Capturing {
+            connection: 1,
             probe: None,
             reply: reply(id, &to),
             path: Some(dir.0.join(format!("{id}.png"))),
@@ -5789,6 +5790,7 @@ fn a_capture_waits_within_its_bound_for_assets_to_stream() {
         .expect("a time that long ago");
     for (id, since) in [(1, long_ago), (2, Instant::now())] {
         api.asked.push(Capturing {
+            connection: 1,
             probe: None,
             reply: reply(id, &to),
             path: Some(dir.0.join(format!("{id}.png"))),
@@ -5855,6 +5857,7 @@ fn bounce_light_settling_holds_regular_captures_but_not_loading_or_path_traced()
         .expect("a time that long ago");
     for (id, since) in [(1, long_ago), (2, Instant::now())] {
         api.asked.push(Capturing {
+            connection: 1,
             probe: None,
             reply: reply(id, &to),
             path: Some(dir.0.join(format!("{id}.png"))),
@@ -5903,6 +5906,7 @@ fn bounce_light_settling_holds_regular_captures_but_not_loading_or_path_traced()
 
     // Path-traced captures ignore bounce_light_settling completely once all path samples arrive.
     api.asked.push(Capturing {
+        connection: 1,
         probe: None,
         reply: reply(3, &to),
         path: Some(dir.0.join("3.png")),
@@ -5960,6 +5964,7 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
         .expect("a time that long ago");
     for (id, since) in [(1, long_ago), (2, Instant::now())] {
         api.asked.push(Capturing {
+            connection: 1,
             probe: None,
             reply: reply(id, &to),
             path: Some(dir.0.join(format!("{id}.png"))),
@@ -6018,6 +6023,7 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
         }
     );
     api.asked.push(Capturing {
+        connection: 1,
         probe: None,
         reply: reply(3, &to),
         path: Some(dir.0.join("3.png")),
@@ -6062,6 +6068,7 @@ fn a_capture_waits_for_the_paths_it_asks_while_they_come() {
         .expect("a time that long ago");
     let path = dir.0.join("light.pfm");
     let asked = |id, path: &Path| Capturing {
+        connection: 1,
         probe: None,
         reply: reply(id, &to),
         path: Some(path.to_owned()),
@@ -6113,6 +6120,65 @@ fn a_capture_waits_for_the_paths_it_asks_while_they_come() {
     assert_eq!(answer["error"]["code"], "api.path_traced", "{line}");
     let message = answer["error"]["message"].as_str().expect("a message");
     assert!(message.contains("took 4 of 4096"), "{message}");
+}
+
+/// A capture that says how many paths to wait for fails as the connection that asked closes, so
+/// paths nobody waits for hold up no capture of another kind.
+///
+/// `gg` asks with a key, and whoever asks with that key again learns so.
+#[test]
+fn a_capture_of_the_paths_it_asks_ends_with_its_connection() {
+    let (mut api, session) = started("Api Left Captures");
+    let mut cx = Context::seeded(16);
+    let mut stepper = Stepper::default();
+    let mut frame = Extracted::default();
+    let dir = Scratch::new("api-left-capture");
+    fs::create_dir_all(&dir.0).expect("a directory");
+    let [left, next] = ["left.png", "next.png"].map(|name| dir.0.join(name));
+    let connecting = session.clone();
+    let wanted = [left.clone(), next.clone()];
+    let client = move |mut client: Client| {
+        let [left, next] = wanted;
+        let paths = json!({"view_mode": "path_traced", "paths": 1_000_000, "path": left});
+        let soon = Some(Duration::from_millis(100));
+        client.set_timeout(soon).expect("a timeout");
+        let given_up = client.call_keyed("capture", paths.clone(), Some("left"));
+        let given_up = given_up.expect_err("too many paths to wait for");
+        assert_eq!(given_up.code, gg_api::codes::API_TIMEOUT.as_str());
+        drop(client);
+        let mut client = Client::connect(&connecting, "test", DEADLINE).expect("it connects");
+        let next = client.call("capture", json!({ "path": next }));
+        next.expect("a capture past the one left");
+        client.call_again("capture", paths, "left").map(drop)
+    };
+    // Pixels take a path a frame, far from those asked for.
+    let mut taken = 0;
+    let back = |api: &mut Api, cx: &mut Context, stepper: &Stepper| {
+        api.frame_back(&mut frame, cx, stepper);
+        let traces = ViewMode::traces(api.view_mode.as_ref());
+        taken += 1;
+        frame.dev.path_traced = traces.then_some(taken);
+        frame.dev.captured = frame.dev.capture.then(|| {
+            Ok(Shot {
+                size: [1, 1],
+                pixels: vec![0; 4],
+            })
+        });
+    };
+    let again = serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut stepper,
+        session,
+        client,
+        back,
+    );
+    let failure = again.expect_err("the capture ended with its connection");
+    assert_eq!(failure.code, "api.path_traced", "{failure:?}");
+    assert!(next.is_file());
+    assert!(!left.exists(), "nothing is written for a client gone");
+    assert!(api.asked.is_empty() && api.riding.is_empty());
 }
 
 /// An `images` has frames list their images until one frame brings its images back.
@@ -6184,6 +6250,7 @@ fn a_capture_with_a_pixel_answers_its_bytes_and_writes_nothing() {
     ];
     for (id, (path, at, rect, most_side)) in asks.into_iter().enumerate() {
         api.asked.push(Capturing {
+            connection: 1,
             probe: None,
             reply: reply(id as u64, &to),
             path,

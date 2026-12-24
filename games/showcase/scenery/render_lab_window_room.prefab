@@ -1,0 +1,74 @@
+(
+    entities: {
+        "054209aa3a7d3280": (
+            ModelRoot: ("d939ddf84c2f76c4"),
+            Name: ("Table"),
+            Parent: ("fa08340322e40c13"),
+            Transform: (
+                translation: (-0.55, 0.0, -1.3),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "157234c34179beae": (
+            ModelRoot: ("acdd1d6784eb772f"),
+            Name: ("Chair"),
+            Parent: ("fa08340322e40c13"),
+            Transform: (
+                translation: (-1.42, 0.0, -1.05),
+                rotation: (0.0, 0.8571673, 0.0, 0.5150381),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "3b810513c8da7022": (
+            ModelRoot: ("acdd1d6784eb772f"),
+            Name: ("Chair 2"),
+            Parent: ("fa08340322e40c13"),
+            Transform: (
+                translation: (0.35, 0.0, -1.25),
+                rotation: (0.0, -0.43837115, 0.0, 0.89879405),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "3ffdbac0b471f901": (
+            Light: (
+                kind: Directional,
+                color: (1.0, 0.95, 0.88),
+                intensity: 88000.0,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: true,
+                shadow_distance: 20.0,
+                radius: 0.0,
+                angle: 0.009250245,
+            ),
+            Name: ("Sun"),
+            Parent: ("fa08340322e40c13"),
+            Transform: (
+                translation: (0.0, 3.0, 0.0),
+                rotation: (-0.33317915, -0.5239881, -0.23329456, 0.7483326),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "75393cee714a22ab": (
+            ModelRoot: ("43245d98c1765bf9"),
+            Name: ("Furniture"),
+            Parent: ("fa08340322e40c13"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "fa08340322e40c13": (
+            ModelRoot: ("0bdd2af17b6fbf99"),
+            Name: ("Room"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

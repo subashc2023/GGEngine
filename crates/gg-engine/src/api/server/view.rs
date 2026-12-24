@@ -103,8 +103,10 @@ pub(super) struct Picking {
 /// `own` is the game's own view, which a bare frame shows. `view_mode` replaces the view's light.
 /// `rect` is the part kept (nonzero area), and `most_side` the most pixels of its longer side.
 /// [`CAPTURE_WAIT`] counts from `since`. With `at` and no path, the capture answers the pixel and
-/// writes no PNG. With `light`, it writes the view's light as a PFM.
+/// writes no PNG. With `light`, it writes the view's light as a PFM. With `paths`, it waits only
+/// while `connection`, which asked for it, is open.
 pub(super) struct Capturing {
+    pub(super) connection: u64,
     /// The sample requested, and whether its pick may name the entity.
     pub(super) probe: Option<(Probe, bool)>,
     pub(super) reply: Reply,

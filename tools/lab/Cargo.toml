@@ -1,0 +1,19 @@
+[package]
+name = "gg-lab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+# The images the tool API captures light in.
+gg-api.workspace = true
+gg-core.workspace = true
+# The page's pictures.
+png.workspace = true
+
+[lints]
+workspace = true

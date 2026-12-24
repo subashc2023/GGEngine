@@ -1,13 +1,13 @@
 //! The showcase's UI: the HUDs it draws by code, and what its UI files show.
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use gg_engine::prelude::*;
 use gg_engine::reflect::Value;
 use gg_engine::{Collector2D, GameUi, Horde2D, Name, Rewind, SwarmSpawner2D, UiValue};
 
 use crate::components::{Dialogue, Hud, Themes, View, shown};
-use crate::gallery;
+use crate::{VIEW_KEYS, gallery};
 
 /// How far the HUD's labels are from the canvas's sides, then its top and bottom, in its units: the
 /// default theme's `margin.x` and `margin.y`, which keep inside the view's title-safe area.
@@ -143,9 +143,30 @@ pub(crate) fn drive_hud(cx: &mut Context, ui: GameUi) {
 /// fits a 4:3 view with its arrows.
 const NAMED_VIEWS: usize = 6;
 
+/// What the tab of the view of `order` says: the key that picks it, and its name if it's `named`. A
+/// view past the tenth has no key ([`VIEW_KEYS`]), so its name is all its tab can say.
+pub(crate) struct ViewTab<'a> {
+    pub(crate) order: u32,
+    pub(crate) name: &'a str,
+    pub(crate) named: bool,
+}
+
+impl fmt::Display for ViewTab<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let key = self.order % 10;
+        if self.order as usize > VIEW_KEYS.len() {
+            f.write_str(self.name)
+        } else if self.named {
+            write!(f, "{key}  {}", self.name)
+        } else {
+            write!(f, "{key}")
+        }
+    }
+}
+
 /// Shows the views' bar while the world has a [`View`]: a tab for each, in order, labeled by its
-/// key and its camera's name, the primary camera's lit. Past [`NAMED_VIEWS`], the other tabs show
-/// only their keys.
+/// key and its camera's name ([`ViewTab`]), the primary camera's lit. Past [`NAMED_VIEWS`], only the
+/// one lit is named.
 pub(crate) fn drive_views(cx: &mut Context, ui: GameUi) {
     let (mut uis, world) = cx.uis_and_world();
     let count = world.query::<&View>().count();
@@ -164,14 +185,12 @@ pub(crate) fn drive_views(cx: &mut Context, ui: GameUi) {
             .min_by_key(|&(_, order)| order)
         {
             past = order;
-            let key = order % 10;
-            if named || order == seen {
-                let name = world.get::<Name>(entity).map_or("", |name| name.0.as_str());
-                list.item(order)
-                    .set_fmt("label", format_args!("{key}  {name}"));
-            } else {
-                list.item(order).set_fmt("label", key);
-            }
+            let tab = ViewTab {
+                order,
+                name: world.get::<Name>(entity).map_or("", |name| name.0.as_str()),
+                named: named || order == seen,
+            };
+            list.item(order).set_fmt("label", tab);
         }
     }
     ui.draw(cx);

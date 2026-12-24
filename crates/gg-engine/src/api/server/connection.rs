@@ -390,17 +390,18 @@ impl Drop for Flight {
     }
 }
 
-/// Tells the main loop when a connection that asked to publish the view ends.
-struct Viewed<'a> {
+/// Tells the main loop when a connection ends, if it asked for what ends with it: the view
+/// published, or a `capture` that waits for its `paths`.
+struct Leaving<'a> {
     connection: u64,
-    viewed: bool,
+    tells: bool,
     to_main: &'a Sender<Message>,
     shared: &'a Shared,
 }
 
-impl Drop for Viewed<'_> {
+impl Drop for Leaving<'_> {
     fn drop(&mut self) {
-        if !self.viewed {
+        if !self.tells {
             return;
         }
         if self.to_main.send(Message::Closed(self.connection)).is_ok() {
@@ -481,9 +482,9 @@ fn connection(
         client,
         grant: Arc::new(grant),
         names,
-        viewed: Viewed {
+        leaving: Leaving {
             connection: connection_id,
-            viewed: false,
+            tells: false,
             to_main,
             shared,
         },
@@ -515,7 +516,7 @@ struct Peer<'a> {
     client: Arc<str>,
     grant: Arc<Grant>,
     names: bool,
-    viewed: Viewed<'a>,
+    leaving: Leaving<'a>,
     to_main: &'a Sender<Message>,
     shared: &'a Shared,
 }
@@ -581,8 +582,11 @@ impl Peer<'_> {
             }
             Checked::Main(call) => call,
         };
-        if matches!(call, Call::View(Some(_))) {
-            self.viewed.viewed = true;
+        if matches!(
+            call,
+            Call::View(Some(_)) | Call::Capture { paths: Some(_), .. }
+        ) {
+            self.leaving.tells = true;
         }
         let decision = matches!(call, Call::Snapshot { prepare: true, .. }).then(|| {
             // A pipelined quit must learn if writing failed before the main thread took it.
@@ -602,7 +606,7 @@ impl Peer<'_> {
         if let Err(mpsc::SendError(Message::Request(incoming))) =
             self.to_main.send(Message::Request(Box::new(incoming)))
         {
-            self.viewed.viewed = false;
+            self.leaving.tells = false;
             let message = "the game is ending, and took nothing of the request";
             incoming
                 .reply
@@ -1663,9 +1667,9 @@ mod tests {
             client: "test".into(),
             grant: Arc::clone(&grant),
             names: true,
-            viewed: Viewed {
+            leaving: Leaving {
                 connection: 1,
-                viewed: false,
+                tells: false,
                 to_main: &to_main,
                 shared: &shared,
             },

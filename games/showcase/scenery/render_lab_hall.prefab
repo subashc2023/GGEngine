@@ -1,0 +1,44 @@
+(
+    entities: {
+        "2543e3d61bcc6be2": (
+            Light: (
+                kind: Directional,
+                color: (1.0, 0.95, 0.88),
+                intensity: 88000.0,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: true,
+                shadow_distance: 30.0,
+                radius: 0.0,
+                angle: 0.009250245,
+            ),
+            Name: ("Sun"),
+            Parent: ("acef58baed35e4bf"),
+            Transform: (
+                translation: (0.0, 3.0, 0.0),
+                rotation: (0.07760901, 0.89676106, 0.39926374, -0.1743127),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "acef58baed35e4bf": (
+            ModelRoot: ("2f5f8f9954e6ed3b"),
+            Name: ("Hall"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "e265e5becacba5c3": (
+            ModelRoot: ("e64e4526cce1d1f5"),
+            Name: ("Plinths"),
+            Parent: ("acef58baed35e4bf"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

@@ -40,8 +40,8 @@ games/            the engine's demos: shards (2D, networked), showcase (each fea
                   six one-file genre demos: cards, fps, platformer, rts, topdown, tps. Games for
                   players are repositories of their own (ARCHITECTURE.md's Game code)
 tools/            gg/ (`cargo gg`), cook/ (the cooker of games' packages), art/ (`gg art`: recipes,
-                  views, pixel art), blender/ (the script that renders the tracer's references
-                  in Blender, GPL-3.0-or-later; no crate)
+                  views, pixel art), lab/ (`gg render-lab`: scores, FLIP, its page), blender/ (the
+                  script that renders the tracer's references in Blender, GPL-3.0-or-later; no crate)
 docs/             PLAN.md (roadmap), DEFECTS.md (known defects), LUAU.md (the Luau API)
 ```
 
@@ -132,6 +132,7 @@ cargo install --locked --path tools/gg           # `gg`, for games of their own
 gg new <NAME> --engine <ENGINE>                  # outside: ./NAME; ENGINE a checkout or URL#REV
 cargo run -p cook -- games/shards target/debug/gg-shards.ggpk   # for a build --no-default-features
 cargo run -p cook -- bake MODEL.glb target/prop  # a sprite's sheets: colors, normals, surface
+cargo gg render-lab --check                      # is the raster as near the path tracer as it was?
 cargo gg art view SHEET --over CAPTURE.png       # art as a player sees it, and what's wrong
 cargo gg art draw art/hero.px                    # pixel art from text, and the rules it breaks
 cargo gg art font fonts/names.font               # a font's letters, at the sizes games use

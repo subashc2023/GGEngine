@@ -65,6 +65,43 @@ blender --background --factory-startup --python-exit-code 1 --python tools/blend
 - Only flat faces are glossy. The raster widens GGX's roughness where the interpolated normal turns
   across a pixel, against flicker, so its highlights on curved meshes aren't Cycles'.
 
+## Judging a change by the render lab
+
+`cargo gg render-lab` says how far the raster's light is from the path tracer's in each view of the
+showcase's lab scenes, in numbers and pictures. Run it before and after a change to the raster.
+
+```sh
+cargo gg render-lab --check                     # every view, held to the baseline
+cargo gg render-lab --scene sponza --view Walk  # one view, while working on it
+cargo gg render-lab --view Walk --parts         # which part of its light is off
+cargo gg render-lab --update                    # the change is kept: its scores are the baseline
+```
+
+- `typical` is the number to lower: the median block's error. The lab's number is its mean over the
+  views. `cargo gg help render-lab` says what each score and part is.
+- Open the page it writes, `target/render-lab/index.html`. The map shows where the raster is too
+  bright, in red, and too dark, in blue. A score can improve as a part gets worse.
+- Don't chase a difference below `noise`, which is the reference's own.
+- Two runs of one build differ by at most 0.0002 in `typical`, 0.0004 in `p90` and 0.0007 in
+  `light`, on one machine. `--check` allows 0.003, 0.01 and 0.005, and what noise may add.
+- Each view has a run of its own, because a view's bounce light settles by what its run drew
+  before. So a view scores the same alone as with the rest.
+- Commit the showcase's `render_lab.scores` with the change that moves it. `--scene` and `--view`
+  with `--update` rewrite only their own lines.
+- With its references kept, the lab takes under a minute for Sponza's three views and Bistro's on
+  an M5 Max. A view's reference takes 3 to 10 minutes to trace there, once. It's traced again after a
+  change to the tracer, the scene or its files, not after one to the raster. `--references DIR`
+  shares another checkout's.
+- A digest can't see every cause. After changing how the engine reads models or images, or skies
+  before the tracer samples them, pass `--fresh`.
+- `sponza` and `bistro` need `cargo gg --project games/showcase fetch`. Without their models, the
+  lab skips them and says so. `--check` fails for any other scene or view of the baseline's that's
+  gone. After renaming or removing a view, `--update` drops its old scores.
+
+To compare light by other means, `gg capture light.pfm` writes the view's as 32-bit floats, times the
+exposure. `--view-mode path_traced --paths 4096 --timeout 600` writes the tracer's in the same
+units.
+
 ## Profiling with Tracy
 
 The `tracy` feature sends the engine's zones to Tracy (`cargo run -p sandbox --release --features

@@ -1164,6 +1164,7 @@ dependencies = [
  "gg-art",
  "gg-core",
  "gg-diag",
+ "gg-lab",
  "gg-sha256",
  "gg-ui",
  "object",
@@ -1319,6 +1320,15 @@ dependencies = [
  "serde_json",
  "tracing",
  "windows",
+]
+
+[[package]]
+name = "gg-lab"
+version = "0.1.0"
+dependencies = [
+ "gg-api",
+ "gg-core",
+ "png",
 ]
 
 [[package]]

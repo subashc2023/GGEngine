@@ -68,7 +68,8 @@ pub struct Capture {
     /// [`PATH_SAMPLES`].
     ///
     /// The capture then waits as long as pixels keep taking paths, and fails with
-    /// `api.path_traced` once they took none for 25 s.
+    /// `api.path_traced` once they took none for 25 s, or once the connection that asked closes.
+    /// Captures that show otherwise wait behind it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paths: Option<NonZeroU32>,
     /// The most times a path bounces, from 0 to 64, in place of 16, for a `view_mode` of

@@ -4673,6 +4673,7 @@ pub(crate) fn rt_reflections_shade_more_than_256_off_frustum_point_lights() {
             color: Vec3::splat(0.0001),
             range: Some(2.0),
             shadow_distance: None,
+            size: 0.0,
         });
     }
     for i in 0..150u32 {
@@ -4688,6 +4689,7 @@ pub(crate) fn rt_reflections_shade_more_than_256_off_frustum_point_lights() {
             color: Vec3::splat(0.0001),
             range: Some(2.0),
             shadow_distance: None,
+            size: 0.0,
         });
     }
     lights.push(RenderLight {
@@ -4697,6 +4699,7 @@ pub(crate) fn rt_reflections_shade_more_than_256_off_frustum_point_lights() {
         color: Vec3::new(0.0, 12.0, 0.0),
         range: Some(2.0),
         shadow_distance: None,
+        size: 0.0,
     });
 
     let mut stores = Stores {

@@ -34,6 +34,7 @@ fn front_light() -> RenderLight {
         color: Vec3::splat(4.0),
         range: None,
         shadow_distance: None,
+        size: 0.0,
     }
 }
 
@@ -2537,6 +2538,7 @@ pub(crate) fn antialiasing_keeps_hdr_blue_and_thin_bars_steady_under_exposure_ra
             color: Vec3::new(0.0, 0.0, 35.0),
             range: None,
             shadow_distance: None,
+            size: 0.0,
         }];
         let (viewport, viewpoint) = (filling([SIZE, SIZE]), seeing_from(Vec3::ZERO));
         settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
@@ -2628,6 +2630,7 @@ pub(crate) fn antialiasing_keeps_hdr_blue_and_thin_bars_steady_under_exposure_ra
             color: Vec3::splat(PI),
             range: None,
             shadow_distance: None,
+            size: 0.0,
         }];
         let (viewport, viewpoint) = (filling([SIZE, SIZE]), seeing_from(Vec3::ZERO));
         settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
@@ -2717,6 +2720,7 @@ pub(crate) fn antialiasing_keeps_hdr_blue_and_thin_bars_steady_under_exposure_ra
             color: Vec3::splat(PI),
             range: None,
             shadow_distance: None,
+            size: 0.0,
         }];
         let unit = pixels_a_unit(SIZE);
         let apart = SLATS_APART / unit;
@@ -2973,6 +2977,7 @@ pub(crate) fn antialiasing_steadies_bounce_lit_thin_bars() {
         color: Vec3::splat(16.0),
         range: None,
         shadow_distance: None,
+        size: 0.0,
     }];
     let (viewport, viewpoint) = (filling([SIZE, SIZE]), seeing_from(Vec3::ZERO));
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
@@ -3583,6 +3588,7 @@ pub(crate) fn antialiasing_steadies_still_glass_and_blended_detail() {
                 color: Vec3::splat(1.0),
                 range: None,
                 shadow_distance: None,
+                size: 0.0,
             }],
             ..Stores::default()
         };
@@ -3642,6 +3648,7 @@ pub(crate) fn antialiasing_steadies_still_glass_and_blended_detail() {
                 color: Vec3::splat(1.0),
                 range: None,
                 shadow_distance: None,
+                size: 0.0,
             }],
             ..Stores::default()
         };
@@ -3720,6 +3727,7 @@ pub(crate) fn antialiasing_steadies_still_glass_and_blended_detail() {
                 color: Vec3::splat(2.0),
                 range: None,
                 shadow_distance: None,
+                size: 0.0,
             }],
             ..Stores::default()
         };
@@ -3874,6 +3882,7 @@ pub(crate) fn antialiasing_settles_smoothly_after_camera_stops_on_scene_glass_an
                 color: Vec3::splat(1.0),
                 range: None,
                 shadow_distance: None,
+                size: 0.0,
             }],
             ..Stores::default()
         };
@@ -3959,6 +3968,7 @@ pub(crate) fn antialiasing_settles_smoothly_after_camera_stops_on_scene_glass_an
                 color: Vec3::splat(1.0),
                 range: None,
                 shadow_distance: None,
+                size: 0.0,
             }],
             ..Stores::default()
         };

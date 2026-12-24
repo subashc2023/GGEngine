@@ -1,0 +1,9 @@
+# The render lab's scenes, and how far the realtime raster is from the path tracer in each view.
+# `cargo gg render-lab --check` holds a change to it, and `--update` writes it. `cargo gg help
+# render-lab` says what each number is.
+scenes render_lab sponza bistro
+  light typical     p75     p90    dark  bright   color    flip   noise  view
+ 0.9952  0.1397  0.3107  0.6143  1.8858  0.9884  0.0074  0.0359  0.0061  sponza/Atrium
+ 0.9702  0.2985  0.5498  1.2965  1.7613  0.8960  0.0085  0.0899  0.0133  sponza/Height fog
+ 0.8870  0.2917  0.4445  0.6598  1.5427  0.8591  0.0081  0.1255  0.0119  sponza/Walk
+ 1.5700  0.6573  1.2602  2.5519  4.0438  1.4491  0.0062  0.1590  0.0058  bistro

@@ -1,0 +1,74 @@
+(
+    entities: {
+        "2c0aeab67ff618d5": (
+            ModelRoot: ("510b5f45bab8722f"),
+            Name: ("Courtyard"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "6273e99e77a55aa3": (
+            ModelRoot: ("387c3579f1a646ed"),
+            Name: ("Shrub 2"),
+            Parent: ("2c0aeab67ff618d5"),
+            Transform: (
+                translation: (1.12, 0.0, -3.45),
+                rotation: (0.0, 0.9063078, 0.0, 0.42261827),
+                scale: (0.9, 0.9, 0.9),
+            ),
+        ),
+        "8d492f3ba0caae80": (
+            Light: (
+                kind: Directional,
+                color: (1.0, 0.95, 0.88),
+                intensity: 88000.0,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: true,
+                shadow_distance: 30.0,
+                radius: 0.0,
+                angle: 0.009250245,
+            ),
+            Name: ("Sun"),
+            Parent: ("2c0aeab67ff618d5"),
+            Transform: (
+                translation: (0.0, 3.0, 0.0),
+                rotation: (-0.34864134, 0.4705107, 0.20948486, 0.78306127),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "b46b03e723681004": (
+            ModelRoot: ("4edaa7afebdac9b9"),
+            Name: ("Basin and bench"),
+            Parent: ("2c0aeab67ff618d5"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "bd55e539ff14bd26": (
+            ModelRoot: ("387c3579f1a646ed"),
+            Name: ("Shrub"),
+            Parent: ("2c0aeab67ff618d5"),
+            Transform: (
+                translation: (2.75, 0.0, -0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.1, 1.1, 1.1),
+            ),
+        ),
+        "d0b90a6435af1513": (
+            ModelRoot: ("387c3579f1a646ed"),
+            Name: ("Shrub 3"),
+            Parent: ("2c0aeab67ff618d5"),
+            Transform: (
+                translation: (-3.0, 0.0, -2.9),
+                rotation: (0.0, 0.81915206, 0.0, -0.57357645),
+                scale: (0.8, 0.8, 0.8),
+            ),
+        ),
+    },
+)

@@ -34,7 +34,7 @@ Options for talking to a game:
 Option for every command but `new`:
   --project <PATH>     Work in this project, by its directory or its `project.ron`
 
-Each result is a line of JSON on stdout, but `api`'s and `help`'s, which are text; an error, {\"error\":{\"code\":...,\"message\":...}} on stderr,
+Each result is a line of JSON on stdout, but `api`'s, `render-lab`'s and `help`'s, which are text; an error, {\"error\":{\"code\":...,\"message\":...}} on stderr,
 with \"about\":{...} where what it's about is known: its `entity`, `asset`, `path`, `line`,
 `column`, `component` and `field`. A warning, {\"warning\":{\"code\":...,\"message\":...,\"path\":...}},
 goes to stderr too, as `gg.protocol` where a game speaks another revision of the tool API than gg,
@@ -334,6 +334,65 @@ the tests' counts. With --hardware each line names its log in `gg/hardware` and 
 paths. Each GPU check must pass on at least one path.
 Each run names its own logs in the verdict. Each folder keeps four completed runs and the last
 verdict in latest.json. All gates ignore GG_UPDATE_REFERENCES. Use cargo test to update references.
+",
+            },
+            Help {
+                name: "render-lab",
+                usage: "render-lab [--scene <NAME>]... [--view <NAME>] [--parts] [--check | --update]
+                [--paths <N>] [--size <W>x<H>] [--references <DIR>] [--fresh] [--game <EXE>]",
+                summary: "Score how far the realtime raster is from the path tracer, view by view",
+                details: "\
+Runs the game that keeps a `render_lab.scores` beside its manifest, the showcase in the engine's
+workspace, which names the lab's scenes and holds their baseline. Builds its release build, runs it
+headless and paused, and captures each view's light twice, unrounded and before anything a camera
+adds: as the raster draws it, once settled, and as paths traced find it. Prints a table and writes a
+page of the pictures, index.html in the target directory's `render-lab` (`gg.render_lab` if it
+can't; the game's output is in game.log there).
+
+A scene's views are its entities with a `View`, whose `order` keys 1 to 9, 0 and then V pick, as in
+the showcase. A scene without any is one view.
+
+Traced light is kept, and traced again only once what it depends on changes: the tracer, the scene
+and the files it leads to, the viewpoint, the size or the paths. Settings of a scene's `Environment`
+that only the raster reads change none.
+
+  --scene NAME      Score this scene of the game's, not the lab's own. Repeat it, or separate names
+                    with commas. The lab's scenes whose fetched models aren't here are skipped
+  --view NAME       Score only the views of this name
+  --paths N         Trace N paths a pixel (4096)
+  --size WxH        Draw at this size (1280x720), which the baseline's scores are of
+  --references DIR  Keep traced light in DIR, such as another checkout's, not `render-lab/references`
+  --fresh           Trace again what's kept, as after a change the digest of the tracer can't see: to
+                    how the engine reads models or images
+  --game EXE        Run this executable of the game rather than build it
+  --check           Fail if a view's `light`, `typical` or `p90` is worse than the baseline by more
+                    than a margin and the noise, or if a scene or view of the baseline's is gone
+                    (`gg.render_lab_worse`, naming them). --view looks for no other views
+  --update          Write these views' scores into the baseline, and drop those of views gone
+  --parts           Score parts of the light too, below
+
+The scores are of linear light, in blocks of 8 by 8 pixels. A block's error is
+|realtime - traced| / (traced + 1% of the view's mean traced), by luminance.
+  light    Realtime's total over the traced total: 1 is right, as for `dark` and `bright`
+  typical  The median block's error. The lab's number is its mean over the views
+  p75 p90  The error that 75% and 90% of the blocks are within
+  dark     The total ratio over the quarter of the blocks with the least traced light
+  bright   The same over the quarter with the most
+  color    The median distance between blocks' chromaticities, in CIE u'v': 0.004 is just seen
+  flip     The two as shown, by the scene's tonemapper: NVIDIA's LDR FLIP, the mean over pixels
+  noise    What the traced light's own noise adds to `typical`: a difference below it says nothing
+
+The tracer leaves out fog, so the raster's is off. It leaves out an atmosphere's haze over distance
+too, which the raster can't: under `Atmosphere`, far things are off by it.
+
+`--parts` compares the same light in both, without the raster's reflections, whose light its bounce
+light's probes then give. Light that doesn't bounce is traced by a quarter of the paths:
+  straight  Light straight from the lights and the sky, and what things give off
+  bounced   Light that came by way of other surfaces, or straight from ones that give off light: the
+            raster's `bounce_light`
+  lights    Light straight from the scene's lights alone, its sky taken away. Left out under an image
+            sky, whose sun stands in for the scene's
+Reflections aren't a part: paths don't tell the light a surface reflects from what it diffuses.
 ",
             },
         ],
@@ -681,7 +740,7 @@ the light, and without the UI. It takes any view mode but an image, and no recta
                      from one world, pausing the game for them if it plays, and print an array of
                      the answers; PATH refuses them
   --paths N          Where the view shows `path_traced`, wait for N paths a pixel, as long as pixels
-                     keep taking them; past 30 s, give `--timeout` too
+                     keep taking them. Give `--timeout` too: past it, or 30 s, the game ends it
   --bounces N        With `--view-mode path_traced`, let paths bounce at most N times, 0 to 64 (16):
                      at 0, only light straight from lights, emitters and the sky shows
 Parts of shading: `base_color`, `normal`, `vertex_normal`, `metallic`, `roughness`, `occlusion`,
@@ -1664,6 +1723,7 @@ mod tests {
             "env.sh",
             "fetch.ron",
             "project.ron",
+            "render_lab.scores",
             "translation.x",
         ];
         let mut help = overview();

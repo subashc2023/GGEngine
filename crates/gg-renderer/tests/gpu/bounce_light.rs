@@ -407,6 +407,7 @@ impl SimpleBox {
                         color,
                         range: None,
                         shadow_distance: None,
+                        size: 0.0,
                     });
                 }
                 other => panic!("unexpected Cornell box directive: {other}"),
@@ -1240,6 +1241,7 @@ pub(crate) fn bounce_light_extreme_spacing_fp16_no_nan_or_inf() {
                 color: Vec3::splat(0.08),
                 range: None,
                 shadow_distance: None,
+                size: 0.0,
             }],
             ..Stores::default()
         };
@@ -1464,6 +1466,7 @@ pub(crate) fn bounce_light_solid_glass_transmits_without_blackout() {
                 color: Vec3::splat(16.0),
                 range: None,
                 shadow_distance: None,
+                size: 0.0,
             }],
             ..Stores::default()
         };
@@ -2109,6 +2112,7 @@ pub(crate) fn bounce_light_normal_mapped_wall_no_dark_bias_artifacts() {
                 color: Vec3::splat(6.0),
                 range: None,
                 shadow_distance: None,
+                size: 0.0,
             },
             RenderLight {
                 kind: RenderLightKind::Point,
@@ -2117,6 +2121,7 @@ pub(crate) fn bounce_light_normal_mapped_wall_no_dark_bias_artifacts() {
                 color: Vec3::splat(6.0),
                 range: None,
                 shadow_distance: None,
+                size: 0.0,
             },
         ],
         ..Stores::default()
@@ -2508,6 +2513,7 @@ pub(crate) fn bounce_light_skyless_rough_metal_receives_specular_bounce() {
             color: Vec3::splat(14.0),
             range: None,
             shadow_distance: None,
+            size: 0.0,
         }],
         ..Stores::default()
     };

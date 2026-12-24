@@ -1,0 +1,266 @@
+//! Light as a person sees it: tonemapped as the engine shows it, or as a map of where realtime is
+//! too bright and too dark, and both as PNGs.
+
+use gg_core::math::{Mat3, Vec3, libm, linear_to_srgb};
+
+use crate::Image;
+use crate::each_row;
+use crate::score::finite;
+
+/// How light past what a display gives shows, as the engine's `Tonemapper` names them.
+///
+/// The formulas are `shaders/tonemap.slang`'s for an SDR display, before its dither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tonemapper {
+    PbrNeutral,
+    Aces,
+    Agx,
+    #[default]
+    None,
+}
+
+impl Tonemapper {
+    /// By its name in a scene file.
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "PbrNeutral" => Self::PbrNeutral,
+            "Aces" => Self::Aces,
+            "Agx" => Self::Agx,
+            "None" => Self::None,
+            _ => return None,
+        })
+    }
+
+    /// Exposed light as a display's, from 0 to 1.
+    pub fn shown(self, light: [f32; 3]) -> Vec3 {
+        let light = finite(light);
+        let shown = match self {
+            Self::PbrNeutral => pbr_neutral(light),
+            Self::Aces => aces(light),
+            Self::Agx => agx(light),
+            Self::None => light,
+        };
+        shown.clamp(Vec3::ZERO, Vec3::ONE)
+    }
+}
+
+fn pbr_neutral(mut color: Vec3) -> Vec3 {
+    const START: f32 = 0.8 - 0.04;
+    let least = color.min_element();
+    let offset = if least < 0.08 {
+        least - 6.25 * least * least
+    } else {
+        0.04
+    };
+    color -= offset;
+    let peak = color.max_element();
+    if peak < START {
+        return color;
+    }
+    let room = 1.0 - START;
+    let rolled = 1.0 - room * room / (peak + room - START);
+    color *= rolled / peak;
+    let white = 1.0 - 1.0 / (0.15 * (peak - rolled) + 1.0);
+    color.lerp(Vec3::splat(rolled), white)
+}
+
+/// A matrix by its rows, as the shader writes it.
+const fn rows([a, b, c]: [[f32; 3]; 3]) -> Mat3 {
+    Mat3::from_cols_array_2d(&[[a[0], b[0], c[0]], [a[1], b[1], c[1]], [a[2], b[2], c[2]]])
+}
+
+fn aces(color: Vec3) -> Vec3 {
+    const INPUT: Mat3 = rows([
+        [0.59719, 0.35458, 0.04823],
+        [0.07600, 0.90834, 0.01566],
+        [0.02840, 0.13383, 0.83777],
+    ]);
+    const OUTPUT: Mat3 = rows([
+        [1.60475, -0.53108, -0.07367],
+        [-0.10208, 1.10813, -0.00605],
+        [-0.00327, -0.07276, 1.07602],
+    ]);
+    let color = INPUT * color;
+    let over = color * (color + 0.024_578_6) - 0.000_090_537;
+    let under = color * (0.983_729 * color + 0.432_951) + 0.238_081;
+    OUTPUT * (over / under)
+}
+
+fn agx(color: Vec3) -> Vec3 {
+    // The shader multiplies rows by these, so its rows are the columns here.
+    const TO_REC2020: Mat3 = Mat3::from_cols_array_2d(&[
+        [0.6274, 0.0691, 0.0164],
+        [0.3293, 0.9195, 0.0880],
+        [0.0433, 0.0113, 0.8956],
+    ]);
+    const FROM_REC2020: Mat3 = Mat3::from_cols_array_2d(&[
+        [1.6605, -0.1246, -0.0182],
+        [-0.5876, 1.1329, -0.1006],
+        [-0.0728, -0.0083, 1.1187],
+    ]);
+    const INSET: Mat3 = Mat3::from_cols_array_2d(&[
+        [0.856_627_15, 0.137_318_97, 0.111_898_21],
+        [0.095_121_24, 0.761_242, 0.076_799_42],
+        [0.048_251_606, 0.101_439_04, 0.811_302_37],
+    ]);
+    const OUTSET: Mat3 = Mat3::from_cols_array_2d(&[
+        [1.127_100_6, -0.141_329_76, -0.141_329_76],
+        [-0.110_606_64, 1.157_823_7, -0.110_606_64],
+        [-0.016_493_939, -0.016_493_939, 1.251_936_4],
+    ]);
+    const DARKEST: f32 = -12.47393;
+    const BRIGHTEST: f32 = 4.026069;
+    let color = INSET * (TO_REC2020 * color);
+    let x = color.to_array().map(|of| {
+        let stops = libm::log2f(of.max(1e-10));
+        ((stops - DARKEST) / (BRIGHTEST - DARKEST)).clamp(0.0, 1.0)
+    });
+    let x = Vec3::from_array(x);
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    let color =
+        15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x
+            - 0.00232;
+    let color = (OUTSET * color).to_array();
+    let color = color.map(|of| libm::powf(of.max(0.0), 2.2));
+    FROM_REC2020 * Vec3::from_array(color)
+}
+
+/// `light` as `tonemapper` shows it: a display's light, from 0 to 1.
+pub fn shown(light: &Image, tonemapper: Tonemapper) -> Image {
+    painted(light, |at| tonemapper.shown(light.pixels[at]).to_array())
+}
+
+/// The most the [`map`] tells apart: realtime this many times the traced light, or its inverse, in
+/// powers of 2.
+pub const STOPS: f32 = 2.0;
+
+/// Where `realtime` is too bright, in red, and too dark, in blue, against `traced`: the brighter,
+/// the farther off, by the log of their ratio, up to [`STOPS`]. Black where they agree.
+///
+/// Each has 1% of the view's mean traced light added, as [`score`](crate::score()) counts errors.
+/// The images are of one size.
+pub fn map(realtime: &Image, traced: &Image) -> Image {
+    let luma = |light: [f32; 3]| finite(light).dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    let sum: f64 = (traced.pixels.iter()).map(|&of| f64::from(luma(of))).sum();
+    let floor = (sum / traced.pixels.len().max(1) as f64) as f32 * 0.01;
+    let floor = floor.max(f32::MIN_POSITIVE);
+    painted(realtime, |at| {
+        let ratio = (luma(realtime.pixels[at]) + floor) / (luma(traced.pixels[at]) + floor);
+        map_color(libm::log2f(ratio)).to_array()
+    })
+}
+
+/// What the [`map`] shows for realtime `stops` powers of 2 brighter than the traced light, as a
+/// display's light.
+pub fn map_color(stops: f32) -> Vec3 {
+    let off = (stops / STOPS).clamp(-1.0, 1.0);
+    let (color, off) = if off >= 0.0 {
+        (Vec3::new(1.0, 0.12, 0.05), off)
+    } else {
+        (Vec3::new(0.05, 0.25, 1.0), -off)
+    };
+    // The square is about a display's own curve, so equal steps in stops look equal.
+    color * off * off
+}
+
+/// An image of `like`'s size whose pixel at each place `paint` gives.
+fn painted(like: &Image, paint: impl Fn(usize) -> [f32; 3] + Sync) -> Image {
+    let width = like.size[0] as usize;
+    let mut pixels = vec![[0.0; 3]; like.pixels.len()];
+    each_row(&mut pixels, width, |y, row| {
+        for (x, pixel) in row.iter_mut().enumerate() {
+            *pixel = paint(y * width + x);
+        }
+    });
+    Image {
+        size: like.size,
+        pixels,
+    }
+}
+
+/// `shown`, a display's light from 0 to 1, as an 8-bit sRGB PNG file.
+pub fn png(shown: &Image) -> Result<Vec<u8>, String> {
+    let bytes: Vec<u8> = (shown.pixels.as_flattened().iter())
+        .map(|&of| byte(of))
+        .collect();
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, shown.size[0], shown.size[1]);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    let encoded = encoder.write_header().and_then(|mut writer| {
+        writer.write_image_data(&bytes)?;
+        writer.finish()
+    });
+    encoded.map_err(|error| error.to_string())?;
+    Ok(file)
+}
+
+/// A display's `light` as its sRGB byte.
+fn byte(light: f32) -> u8 {
+    (linear_to_srgb(light.clamp(0.0, 1.0)) * 255.0).round() as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(a: Vec3, b: Vec3) {
+        assert!(a.distance(b) < 2e-3, "{a} isn't {b}");
+    }
+
+    /// Each tonemapper at places its curve is known: PBR Neutral keeps colors below its knee less
+    /// 0.04, ACES maps 1 to 0.6191 before its output's matrix, which keeps gray, and AgX maps
+    /// middle gray to about 0.18.
+    #[test]
+    fn tonemappers_show_what_the_engine_does() {
+        let gray = |tonemapper: Tonemapper, of: f32| tonemapper.shown([of; 3]);
+        near(gray(Tonemapper::PbrNeutral, 0.5), Vec3::splat(0.46));
+        near(gray(Tonemapper::PbrNeutral, 0.0), Vec3::ZERO);
+        near(
+            Tonemapper::PbrNeutral.shown([0.5, 0.2, 0.0]),
+            Vec3::new(0.5, 0.2, 0.0),
+        );
+        near(gray(Tonemapper::Aces, 1.0), Vec3::splat(0.6191));
+        near(gray(Tonemapper::Agx, 1.0), Vec3::splat(0.590));
+        near(gray(Tonemapper::None, 7.0), Vec3::ONE);
+        for tonemapper in [Tonemapper::PbrNeutral, Tonemapper::Aces, Tonemapper::Agx] {
+            assert!(gray(tonemapper, 1e6).min_element() > 0.95, "{tonemapper:?}");
+        }
+        near(Tonemapper::Agx.shown([f32::NAN; 3]), Vec3::ZERO);
+        assert_eq!(Tonemapper::named("Aces"), Some(Tonemapper::Aces));
+        assert_eq!(Tonemapper::named("Filmic"), None);
+    }
+
+    #[test]
+    fn the_map_is_red_where_realtime_is_brighter() {
+        let light = |of: [f32; 4]| Image {
+            size: [4, 1],
+            pixels: of.map(|of| [of; 3]).to_vec(),
+        };
+        let map = map(&light([2.0, 1.0, 0.5, 100.0]), &light([1.0; 4]));
+        let [bright, same, dark, brightest] = map.pixels[..].try_into().expect("four pixels");
+        assert!(
+            bright[0] > bright[2] && dark[2] > dark[0],
+            "{bright:?} {dark:?}"
+        );
+        assert_eq!(same, [0.0; 3]);
+        assert_eq!(Vec3::from_array(brightest), map_color(STOPS));
+    }
+
+    #[test]
+    fn pngs_hold_srgb_bytes() {
+        let shown = Image {
+            size: [1, 2],
+            pixels: vec![[0.0, 0.214, 1.0], [0.5, 2.0, -1.0]],
+        };
+        let file = png(&shown).expect("a PNG");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(file))
+            .read_info()
+            .expect("a PNG's header");
+        let mut bytes = vec![0; reader.output_buffer_size().expect("a small picture")];
+        reader.next_frame(&mut bytes).expect("its pixels");
+        assert_eq!(bytes, [0, 127, 255, 188, 255, 0]);
+    }
+}

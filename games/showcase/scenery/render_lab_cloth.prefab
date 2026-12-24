@@ -1,0 +1,64 @@
+(
+    entities: {
+        "59d7fc2020756955": (
+            Light: (
+                kind: Directional,
+                color: (1.0, 0.95, 0.88),
+                intensity: 88000.0,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: true,
+                shadow_distance: 15.0,
+                radius: 0.0,
+                angle: 0.009250245,
+            ),
+            Name: ("Sun"),
+            Parent: ("66fab2c7d387e404"),
+            Transform: (
+                translation: (0.0, 3.0, 0.0),
+                rotation: (-0.33317915, 0.5239881, 0.23329456, 0.7483326),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "66fab2c7d387e404": (
+            ModelRoot: ("741ebb44b6fdf691"),
+            Name: ("Room"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "9d3c4e1cbd1a95ca": (
+            ModelRoot: ("dc5d896b9678cc5d"),
+            Name: ("Velvet"),
+            Parent: ("66fab2c7d387e404"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "b1d9c6eb00abcbd0": (
+            ModelRoot: ("acdd1d6784eb772f"),
+            Name: ("Chair"),
+            Parent: ("66fab2c7d387e404"),
+            Transform: (
+                translation: (0.55, 0.0, -0.2),
+                rotation: (0.0, -0.2419219, 0.0, 0.9702957),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "cb035819a1d958e3": (
+            ModelRoot: ("e1703c8c9c0f976c"),
+            Name: ("Cotton"),
+            Parent: ("66fab2c7d387e404"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

@@ -766,6 +766,7 @@ pub(crate) fn sun(direction: Vec3, shadow_distance: Option<f32>) -> RenderLight 
         color: Vec3::ONE,
         range: None,
         shadow_distance,
+        size: 0.0,
     }
 }
 

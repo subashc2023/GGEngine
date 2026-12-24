@@ -506,7 +506,9 @@ const TOOLS: &[Tool] = &[
                     "type": "integer",
                     "minimum": 1,
                     "description": "With `path_traced`, the paths a pixel to wait for (1024), as \
-                                    long as pixels keep taking them",
+                                    long as pixels keep taking them. For many, give `timeout_s`; \
+                                    or have `viewport` show `path_traced`, which adds paths up \
+                                    between calls, and capture without `view_mode` later",
                 },
                 "bounces": {
                     "type": "integer",
@@ -516,6 +518,10 @@ const TOOLS: &[Tool] = &[
                                     bounces (16): at 0, only light straight from lights, emitters \
                                     and the sky shows",
                 },
+                "timeout_s": {"type": "integer", "minimum": 1,
+                              "description": "How long to wait for each capture, in seconds, else \
+                                              as `gg mcp` does (30); the game then ends one given \
+                                              `paths`"},
             })
         },
         required: &[],
@@ -1948,6 +1954,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             captured_as(&[taken], false, inline)
         }
         "capture" => {
+            let timeout = timeout_of(&mut arguments, pick.timeout)?;
             let inline = inline_of(&mut arguments, false)?;
             let params = capture_params(&mut arguments, inline)?;
             // An array of view modes answers an array, even of one.
@@ -1960,7 +1967,11 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                 Some(Value::Array(given)) => (view_modes_of(&given)?, true),
                 Some(given) => (view_modes_of(&[given])?, false),
             };
-            let taken = game::captures(pick, params, &view_modes)?;
+            let pick = Pick {
+                timeout,
+                ..pick.clone()
+            };
+            let taken = game::captures(&pick, params, &view_modes)?;
             captured_as(&taken, listed, inline)
         }
         "pixel" => {
@@ -1981,19 +1992,12 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             pixel::run(pick, at, own).map(|read| Ran::Json(read.to_string()))
         }
         "scenario" | "wait" | "rebuild" | "hold" | "release" => {
-            let timeout = match arguments.get("timeout_s") {
-                None | Some(Value::Null) if name == "hold" => HOLD_TIMEOUT_S,
-                None | Some(Value::Null) => TIMEOUT_S,
-                Some(given) => given
-                    .as_u64()
-                    .filter(|&seconds| seconds > 0)
-                    .ok_or_else(|| {
-                        let message =
-                            format!("`timeout_s` is a whole number of seconds, not {given}");
-                        Failure::new(codes::GG_ARGS, message)
-                    })?,
+            let default = if name == "hold" {
+                HOLD_TIMEOUT_S
+            } else {
+                TIMEOUT_S
             };
-            let timeout = Duration::from_secs(timeout);
+            let timeout = timeout_of(&mut arguments, Duration::from_secs(default))?;
             let check = |request| {
                 crate::scenario::run(
                     &Pick {
@@ -2014,7 +2018,6 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                     return check(crate::scenario::Request::Named(named));
                 }
                 "wait" => {
-                    arguments.remove("timeout_s");
                     if arguments.values().any(Value::is_null) {
                         return Err(crate::bad(
                             "Omit unused wait conditions instead of passing null.".into(),
@@ -2171,6 +2174,22 @@ fn capture_params(arguments: &mut Map<String, Value>, inline: bool) -> Result<Va
         params.insert("most_side".to_owned(), json!(INLINED_SIDE));
     }
     Ok(Value::Object(params))
+}
+
+/// Takes `timeout_s` from `arguments`: `default` if not given.
+///
+/// Fails with `gg.args` for one that isn't a whole number of seconds above 0.
+fn timeout_of(arguments: &mut Map<String, Value>, default: Duration) -> Result<Duration, Failure> {
+    match arguments.remove("timeout_s") {
+        None | Some(Value::Null) => Ok(default),
+        Some(given) => match given.as_u64() {
+            Some(seconds) if seconds > 0 => Ok(Duration::from_secs(seconds)),
+            _ => {
+                let message = format!("`timeout_s` is a whole number of seconds, not {given}");
+                Err(Failure::new(codes::GG_ARGS, message))
+            }
+        },
+    }
 }
 
 /// Takes `inline` from `arguments`: `default` if not given.
@@ -2511,13 +2530,13 @@ mod tests {
             ("step", "step", fields!(gg_api::Step), &[], &[]),
             ("scene", "scene", fields!(gg_api::Scene), &[], &[]),
             // The game names the PNG's path. Only `pixel` supplies `at` and `probe`.
-            // gg reads the PNG to inline it.
+            // gg reads the PNG to inline it, and gives up on one that takes too long.
             (
                 "capture",
                 "capture",
                 fields!(gg_api::Capture),
                 &["path", "at", "probe"],
-                &["inline"],
+                &["inline", "timeout_s"],
             ),
             ("frames", "frames", fields!(gg_api::Frames), &[], &[]),
             // The game names the PNG's path. gg reads the PNG to inline it.
@@ -3151,6 +3170,7 @@ mod tests {
             ("capture", json!({"own": "yes"})),
             ("capture", json!({"rect": [1, 2]})),
             ("capture", json!({"most_side": 0})),
+            ("capture", json!({"timeout_s": 0})),
             // `spectrogram` & `apply`: reject schema-omitted fields (`path`, `gesture`) and bad types.
             (
                 "spectrogram",

@@ -1004,6 +1004,7 @@ mod tests {
             color: Vec3::splat(brightness),
             range: None,
             shadow_distance: distance,
+            size: 0.0,
         }
     }
 

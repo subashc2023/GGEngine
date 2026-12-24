@@ -1,0 +1,44 @@
+(
+    entities: {
+        "1a223aca58f45049": (
+            ModelRoot: ("44e3bf9c36c761af"),
+            Name: ("Steps"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "4f0bd8acb10cbf98": (
+            Light: (
+                kind: Directional,
+                color: (1.0, 0.95, 0.88),
+                intensity: 88000.0,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: true,
+                shadow_distance: 15.0,
+                radius: 0.0,
+                angle: 0.009250245,
+            ),
+            Name: ("Sun"),
+            Parent: ("1a223aca58f45049"),
+            Transform: (
+                translation: (0.0, 3.0, 0.0),
+                rotation: (-0.3686286, -0.38608098, -0.17189433, 0.82795334),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "6c8338c552f9fd5f": (
+            ModelRoot: ("a67823609bd6f05e"),
+            Name: ("Metals"),
+            Parent: ("1a223aca58f45049"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

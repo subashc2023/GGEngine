@@ -12,7 +12,7 @@ use crate::game::{self, Pick};
 use crate::help::{overview, section};
 use crate::run::{Check, Run};
 use crate::ship::Ship;
-use crate::{Scope, api, art, codes, gates, new, pixel, ui};
+use crate::{Scope, api, art, codes, gates, lab, new, pixel, ui};
 
 pub(crate) enum Command {
     Help(String),
@@ -22,6 +22,7 @@ pub(crate) enum Command {
     Fetch(Scope),
     Setup,
     Gates(gates::Gates),
+    RenderLab(lab::Asked),
     Art(art::Art),
     UiCheck(ui::Check),
     Api(api::Asked),
@@ -106,7 +107,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-pub(crate) const VALUED: [&str; 83] = [
+pub(crate) const VALUED: [&str; 88] = [
     "--words",
     "--revision",
     "--recipe",
@@ -189,7 +190,12 @@ pub(crate) const VALUED: [&str; 83] = [
     "--key",
     "--answers",
     "--bounces",
+    "--game",
     "--paths",
+    "--references",
+    "--scene",
+    "--size",
+    "--view",
 ];
 
 /// The flags of [`VALUED`] that take every argument up to the next flag, one at least.
@@ -493,6 +499,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, Failure> {
                 locked: parsed.switch("--locked"),
             })
         }
+        "render-lab" => Command::RenderLab(lab::parse(&mut parsed)?),
         "art" => Command::Art(art::parse(&mut parsed)?),
         "ui" => ui_args(&mut parsed)?,
         "api" => Command::Api(api::Asked {

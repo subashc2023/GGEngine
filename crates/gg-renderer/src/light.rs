@@ -250,6 +250,9 @@ pub struct RenderLight {
     /// in cascades fitted to the view, fading out over the last tenth. Ignored for point and spot
     /// lights.
     pub shadow_distance: Option<f32>,
+    /// Radius of the sphere a point or spot light shines from, in world units, or half the angle a
+    /// directional light's disk spans, in radians. 0 or more, and 0 for a light of no size.
+    pub size: f32,
 }
 
 impl RenderLight {
@@ -299,6 +302,8 @@ pub(crate) struct GpuLight {
     /// like KHR_lights_punctual's reference. 0 and 1 for other kinds.
     angle_scale: f32,
     angle_offset: f32,
+    /// [`RenderLight::size`].
+    size: f32,
 }
 
 const _: () = {
@@ -309,7 +314,8 @@ const _: () = {
     assert!(offset_of!(GpuLight, color) == 32);
     assert!(offset_of!(GpuLight, angle_scale) == 44);
     assert!(offset_of!(GpuLight, angle_offset) == 48);
-    assert!(size_of::<GpuLight>() == 52);
+    assert!(offset_of!(GpuLight, size) == 52);
+    assert!(size_of::<GpuLight>() == 56);
 };
 
 impl GpuLight {
@@ -337,6 +343,7 @@ impl GpuLight {
             color: light.color,
             angle_scale,
             angle_offset,
+            size: light.size,
         }
     }
 }
@@ -358,6 +365,7 @@ mod tests {
             color: Vec3::ONE,
             range: Some(4.0),
             shadow_distance: None,
+            size: 0.0,
         };
         let gpu = GpuLight::new(&spot);
         let fade =
@@ -393,6 +401,7 @@ mod tests {
             color: Vec3::ONE,
             range,
             shadow_distance: None,
+            size: 0.0,
         };
         let lights = [
             point(Some(2.0)),
@@ -434,6 +443,7 @@ mod tests {
             color,
             range: None,
             shadow_distance,
+            size: 0.0,
         };
         let point = RenderLight {
             kind: RenderLightKind::Point,
@@ -442,6 +452,7 @@ mod tests {
             color: Vec3::splat(999.0),
             range: Some(5.0),
             shadow_distance: Some(100.0),
+            size: 0.0,
         };
         let viewpoint = Viewpoint {
             position: DVec3::new(0.0, 2.0, 0.0),

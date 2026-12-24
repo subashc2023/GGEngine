@@ -166,6 +166,7 @@ pub(crate) fn lights_shade_as_the_brdf_defines() {
         color: pi,
         range: None,
         shadow_distance: None,
+        size: 0.0,
     };
     stores.lights = vec![sun];
     let viewport = filling([WIDTH, SIDE]);
@@ -337,6 +338,7 @@ pub(crate) fn back_faces_flip_their_normal_maps() {
         color: Vec3::splat(PI),
         range: None,
         shadow_distance: None,
+        size: 0.0,
     }];
     let viewport = filling([WIDTH, SIDE]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
@@ -405,6 +407,7 @@ pub(crate) fn lit_spheres_match_their_reference() {
         color: Vec3::splat(4.0),
         range: None,
         shadow_distance: None,
+        size: 0.0,
     }];
     let viewport = filling([SIZE, SIZE]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
@@ -472,6 +475,7 @@ pub(crate) fn many_lights_match_their_reference() {
                 color: colors[(row * 9 + column) % colors.len()],
                 range: Some(2.2),
                 shadow_distance: None,
+                size: 0.0,
             });
         }
         // The sun goes among them, not first, because a world's lights come in any order.
@@ -490,6 +494,7 @@ pub(crate) fn many_lights_match_their_reference() {
             color: Vec3::splat(3.0),
             range: Some(7.0),
             shadow_distance: None,
+            size: 0.0,
         });
     }
     lights.push(RenderLight {
@@ -499,6 +504,7 @@ pub(crate) fn many_lights_match_their_reference() {
         color: Vec3::new(2.0, 1.4, 0.8),
         range: None,
         shadow_distance: None,
+        size: 0.0,
     });
     stores.lights = lights;
     let viewport = filling([WIDTH, HEIGHT]);
@@ -858,6 +864,7 @@ pub(crate) fn views_show_parts_of_shading_and_images_in_place_of_light() {
         color: Vec3::splat(1.0),
         range: None,
         shadow_distance: None,
+        size: 0.0,
     }];
     let color = Vec4::new(0.5, 0.25, 1.0, 1.0);
     let squares = [
@@ -1099,6 +1106,7 @@ pub(crate) fn a_part_of_shading_shows_no_particles_and_unlit_draws_as_unlit_mate
         color: Vec3::splat(1.0),
         range: None,
         shadow_distance: None,
+        size: 0.0,
     }];
     let square = model_square(&mut stores.meshes);
     let lit = Material {
@@ -1272,6 +1280,7 @@ pub(crate) fn the_light_shows_as_what_surfaces_diffuse_and_what_they_reflect() {
         color: Vec3::splat(1.0),
         range: None,
         shadow_distance: None,
+        size: 0.0,
     }];
     // A dielectric, a metal and an unlit square.
     let squares = [
@@ -1394,6 +1403,7 @@ pub(crate) fn a_small_smooth_balls_highlight_holds_as_it_moves_within_a_pixel() 
         color: Vec3::splat(0.05),
         range: None,
         shadow_distance: None,
+        size: 0.0,
     }];
     let viewport = filling([SIZE, SIZE]);
     // The red light the ball reflects, summed over the view, with its center `offset` pixels right
@@ -1543,6 +1553,7 @@ pub(crate) fn a_bumpy_planes_highlight_holds_as_it_shrinks() {
         color: Vec3::ONE,
         range: None,
         shadow_distance: None,
+        size: 0.0,
     }];
     let viewport = filling([SIZE, SIZE]);
     // The mean red light the plane reflects, `across` pixels a side, on pixels' edges.
@@ -1615,6 +1626,7 @@ pub(crate) fn specular_glossiness_shades_as_its_metallic_roughness_equal() {
         color: Vec3::splat(2.0),
         range: None,
         shadow_distance: None,
+        size: 0.0,
     };
     let point = RenderLight {
         kind: RenderLightKind::Point,
@@ -3179,6 +3191,7 @@ pub(crate) fn cluster_cap_keeps_brightest_lights_deterministically() {
             color: Vec3::new(0.0, 0.0, 0.01),
             range: Some(8.0),
             shadow_distance: None,
+            size: 0.0,
         });
     }
     for _ in 0..10 {
@@ -3189,6 +3202,7 @@ pub(crate) fn cluster_cap_keeps_brightest_lights_deterministically() {
             color: Vec3::new(2.0, 0.0, 0.0),
             range: Some(8.0),
             shadow_distance: None,
+            size: 0.0,
         });
     }
     stores.lights = lights;

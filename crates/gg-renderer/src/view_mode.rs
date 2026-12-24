@@ -50,7 +50,8 @@ pub enum ViewMode<'a> {
     ///   what it computes and leaves out.
     /// - `bounces` counts as Cycles' Max Bounces does: at 0, points are lit only straight from
     ///   emitters, lights and the sky. Each more adds the light that bounced once more.
-    ///   [`TRACED_BOUNCES`] loses a closed room of albedo 0.8 under 3% of its light.
+    ///   [`TRACED_BOUNCES`](crate::TRACED_BOUNCES) loses a closed room of albedo 0.8 under 3% of its
+    ///   light.
     /// - Changing `bounces` starts tracing over; changing `samples` does not.
     /// - [`Renderer::path_traced`](crate::Renderer::path_traced) says how far it's got. Black,
     ///   warning `renderer.no_tracing` once, if the renderer traces nothing
@@ -58,12 +59,9 @@ pub enum ViewMode<'a> {
     PathTraced { samples: Option<u32>, bounces: u32 },
 }
 
-/// The bounces a view of [`ViewMode::PathTraced`] takes unless told otherwise: what's left past
-/// them is the light of 17 bounces and more.
-pub const TRACED_BOUNCES: u32 = 16;
-
 /// A digest of what decides the light [`ViewMode::PathTraced`] finds: the tracer's compiled
-/// shaders, those that make the skies and masks it reads, and the code that feeds them.
+/// shaders, those that make the skies and masks it reads, and the code that feeds them, with
+/// [`TRACED_BOUNCES`](crate::TRACED_BOUNCES).
 ///
 /// Light traced and kept with it stays good while it does, for the same scene.
 pub const TRACER: &str = env!("GG_TRACER");

@@ -1782,6 +1782,7 @@ pub(crate) fn lights_past_the_cap_keep_the_sun_and_the_nearest(log: &Path) {
         color,
         range: Some(0.5),
         shadow_distance: None,
+        size: 0.0,
     };
     let far = (0..40_000).map(|i| point(Vec3::new(1000.0 + i as f32, 0.0, 0.0), Vec3::Z));
     let red = RenderLight {
@@ -1963,6 +1964,7 @@ pub(crate) fn a_world_that_fit_draws_again_after_two_different_spikes() {
         color: Vec3::ONE,
         range: Some(0.5),
         shadow_distance: None,
+        size: 0.0,
     };
     stores.lights = (0..4096).map(point).collect();
     let (viewport, viewpoint) = (filling([MISFIT_SIDE; 2]), Viewpoint::default());

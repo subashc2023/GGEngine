@@ -2,9 +2,9 @@
 // underlined, between arrows that step to the view before and after. Each arrow shows what steps
 // its way on the player's device: Q and E, or a pad's shoulders. The layer writes `views` in order,
 // each labeled by its key and its camera's name, and `seen`. Past six views, only the seen one is
-// named, so the bar fits a 4:3 view. It gives the bar only the pointer, so keys and a pad keep
-// playing the scene: keys 1 to 9 and 0, Q, E and V, and a pad's shoulders and Select pick views
-// instead.
+// named, and those past the tenth, which have no key, so the bar fits a 4:3 view. It gives the bar
+// only the pointer, so keys and a pad keep playing the scene: keys 1 to 9 and 0, Q, E and V, and a
+// pad's shoulders and Select pick views instead.
 data {
     seen: 1
     views: [

@@ -49,6 +49,7 @@ gg-type = { path = "crates/gg-type" }
 gg-ui = { path = "crates/gg-ui" }
 gg-world = { path = "crates/gg-world" }
 gg-art = { path = "tools/art" }
+gg-lab = { path = "tools/lab" }
 cook = { path = "tools/cook" }
 
 ahash = "0.8.12"

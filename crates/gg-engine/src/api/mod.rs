@@ -134,6 +134,7 @@ pub(crate) const BLACK_LIGHT: gg_renderer::RenderLight = gg_renderer::RenderLigh
     color: gg_core::math::Vec3::ZERO,
     range: None,
     shadow_distance: None,
+    size: 0.0,
 };
 
 /// Like [`gg_renderer::ViewMode`], with an owned image name so frames take it without allocating.

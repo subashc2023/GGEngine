@@ -1811,6 +1811,7 @@ impl Held {
             color: Vec3::splat(PI),
             range: None,
             shadow_distance: Some(20.0),
+            size: 0.0,
         }];
         let square = model_square(&mut stores.meshes);
         let sphere = sphere(&mut stores.meshes, 0.5, 24, 48);
