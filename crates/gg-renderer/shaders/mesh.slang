@@ -144,7 +144,7 @@ struct Material {
     uint clearcoat_textures[3];
     // Its sheen's color, KHR_materials_sheen's, linear RGB, 0 for none, as an unlit material's is,
     // and roughness. Then its color's texture and its roughness's, in alpha, each as the
-    // clearcoat's are. Only paths traced read it (cloth.slang).
+    // clearcoat's are (cloth.slang).
     float3 sheen;
     float sheen_roughness;
     uint sheen_textures[2];

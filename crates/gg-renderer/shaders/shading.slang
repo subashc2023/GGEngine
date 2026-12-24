@@ -34,8 +34,8 @@
 // - The shadow-casting light lights only what its shadow maps see, and through glass only what the
 //   glass lets through (`passed_through`).
 // - Light times exposure, plus emission, then an atmosphere's haze (aerial.slang).
-// - Where `LAYERED` is defined, for the materials that have them, a clearcoat over all of it and a
-//   dielectric's specular color (layers.slang).
+// - Where `LAYERED` is defined, for the materials that have them, a clearcoat over all of it, a
+//   cloth's sheen over that, and a dielectric's specular color (layers.slang).
 //
 // A point shades by the lights that light everywhere, then its cluster's (clusters.slang), in the
 // frame's order; in no cluster, or without clusters, by every light.
@@ -53,6 +53,7 @@
 #include "lobe.slang"
 #include "clearcoat.slang"
 #if defined(LAYERED)
+#include "cloth.slang"
 #include "layers.slang"
 #endif
 
@@ -1074,6 +1075,7 @@ float3 reflected<let READS : uint>(Light* lights, float* coat, LampMaps lamps, S
         }
     }
 #if defined(LAYERED)
+    // Off a sheen, whose normal is between these, only where they'd reflect.
     if (surface.layers.coat.weight > 0.0) {
         n_dot_l = max(n_dot_l, dot(surface.layers.coat.normal, to_light));
     }
@@ -1162,7 +1164,7 @@ struct SkyLobe {
 // and its weight to `weights`; nothing where it reflects below the horizon. Below the interpolated
 // normal's horizon it adds its weight alone: paths traced take no light from there, as Cycles'
 // samples don't (trace.slang's header).
-void sky_tap(Frame* frame, Surface surface, SkyLobe lobe, uint i, float2 turned,
+void sky_tap(Frame* frame, float* tables, Surface surface, SkyLobe lobe, uint i, float2 turned,
              inout float3 sum, inout float3 weights) {
     float2 u = frac(float2(float(i), float(i * SKY_LATTICE)) / float(SKY_TAPS) + turned);
     float phi = 2.0 * PI * u.x;
@@ -1198,7 +1200,12 @@ void sky_tap(Frame* frame, Surface surface, SkyLobe lobe, uint i, float2 turned,
     // radians, is about the tap's height above the horizons, and the next level's texel spans
     // 2^(level + 1) of the first's across.
     float level = min(0.5 * log2(solid / lobe.texel), log2(min(l.z, above) / lobe.width) - 1.0);
-    sum += weight * cubes[frame.radiance]
+    float3 shown = weight;
+#if defined(LAYERED)
+    // Not in `weights`: what a sheen holds back of a way is lost, not made up by the others.
+    shown *= way_under_sheen(surface.layers, way, tables);
+#endif
+    sum += shown * cubes[frame.radiance]
         .SampleLevel(samplers[LINEAR_CLAMP], sky_way(frame.sky_turn, way),
                      clamp(level, 0.0, lobe.most))
         .rgb;
@@ -1227,7 +1234,7 @@ void sky_tap(Frame* frame, Surface surface, SkyLobe lobe, uint i, float2 turned,
 // - The taps lie on a lattice of the cap's two numbers (`SKY_LATTICE`), turned by the pixel's
 //   noise for the frame (`noise_at`, `Frame::sky_noise`). Half the taps are the lattice's even
 //   ones.
-bool sky_lobe(Frame* frame, Surface surface, uint2 pixel, bool strong, bool solid,
+bool sky_lobe(Frame* frame, float* tables, Surface surface, uint2 pixel, bool strong, bool solid,
               out float3 radiance) {
     radiance = float3(0.0);
     if (frame.radiance == 0) {
@@ -1274,12 +1281,12 @@ bool sky_lobe(Frame* frame, Surface surface, uint2 pixel, bool strong, bool soli
     float3 weights = float3(0.0);
     [ForceUnroll]
     for (uint i = 0; i < SKY_TAPS; i += 2) {
-        sky_tap(frame, surface, lobe, i, turned, sum, weights);
+        sky_tap(frame, tables, surface, lobe, i, turned, sum, weights);
     }
     if (strong) {
         [ForceUnroll]
         for (uint i = 1; i < SKY_TAPS; i += 2) {
-            sky_tap(frame, surface, lobe, i, turned, sum, weights);
+            sky_tap(frame, tables, surface, lobe, i, turned, sum, weights);
         }
     }
     if (all(weights <= 0.0)) {
@@ -1357,6 +1364,15 @@ float3 hidden_sky(Frame* frame, float3 n, float3 v) {
 // Where GGX's lobes as cosines start in the buffer of GGX's tables, after the coat's: `GGX_LTC` in
 // src/ggx_ltc.rs, four tables of 32 rows of 32 entries.
 static const uint LTC_FIRST = LAYER_TABLES_END;
+
+// Where Cycles' tables of GGX glass's albedo, which trace.slang reads, start in the buffer of GGX's
+// tables, after the lobes as cosines: src/ggx_glass.rs's `GGX_GLASS_E`, `GGX_GLASS_E_AVG`,
+// `GGX_GLASS_INV_E` then `GGX_GLASS_INV_E_AVG`, as `CoatTables` writes them.
+static const uint GLASS_E_FIRST = LTC_FIRST + 4 * 1024;
+static const uint GLASS_E_AVG_FIRST = GLASS_E_FIRST + 32 * 1024;
+static const uint GLASS_INV_E_FIRST = GLASS_E_AVG_FIRST + 32 * 32;
+static const uint GLASS_INV_E_AVG_FIRST = GLASS_INV_E_FIRST + 32 * 1024;
+static const uint GLASS_TABLES_END = GLASS_INV_E_AVG_FIRST + 32 * 32;
 
 // GGX's lobe toward a view at a cosine of `n_dot_v` to the normal, of `roughness`, as a linearly
 // transformed cosine, from GGX's tables `tables` (src/ggx_ltc.rs): p, q, r and s of M's inverse,
@@ -1574,7 +1590,8 @@ static const float GATHERED_WHOLE = 0.6;
 // `Surface::specular_weight`. Under TAA, with `taps`, the specular's light is `sky_lobe`'s, turned
 // by `pixel`, in place of the split sum's (`split_sum_light`, from GGX's tables `tables`). Where
 // `solid`, as `lit` says, neither takes light from below the interpolated normal's horizon: the
-// diffuse by `hidden_sky`, the specular by `sky_tap` and `split_sum_light`.
+// diffuse by `hidden_sky`, the specular by `sky_tap` and `split_sum_light`. `all_round`: the bounce
+// light the diffuse takes from round the normal, and in alpha its share of the sky.
 // - A metallic-roughness material's dielectric reflects its coat's albedo toward the view, A(v),
 //   which Multiscatter GGX's scattering more than once already scales. Its base takes the sky's
 //   irradiance times 1 less A(v), as the coat's base takes a uniform sky. Under any other sky it
@@ -1594,7 +1611,8 @@ static const float GATHERED_WHOLE = 0.6;
 float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric, float occlusion,
                  float mat_occlusion, float taken, float verified_sky, uint2 pixel, bool taps,
                  bool solid, out float3 reflectance, out float3 specular_light,
-                 out float3 bounce_only) {
+                 out float3 bounce_only, out float4 all_round) {
+    all_round = float4(0.0, 0.0, 0.0, 1.0);
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
     float3 normal = surface.normal;
     float n_dot_v = surface.n_dot_v;
@@ -1618,8 +1636,8 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
         float3 prefiltered = float3(0.0);
         if (shown > 0.0) {
             if (!taps || frame.sky_noise == 0 || luminance(reflectance) * shown <= 0.0
-                || !sky_lobe(frame, surface, pixel, luminance(reflectance) * shown >= SKY_TAPS_ALL,
-                             solid, prefiltered)) {
+                || !sky_lobe(frame, tables, surface, pixel,
+                             luminance(reflectance) * shown >= SKY_TAPS_ALL, solid, prefiltered)) {
                 float level = roughness * float(frame.specular_levels - 1);
                 prefiltered = split_sum_light(frame, tables, surface, solid, level);
             }
@@ -1643,6 +1661,12 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
     float3 gathered_specular = float3(0.0);
     float wide = smoothstep(GATHERED_FROM, GATHERED_WHOLE, roughness);
     if (gathered) {
+#if defined(LAYERED)
+        // A sheen's lobe takes the probes' light, not the gather's.
+        if (surface.layers.sheen.strongest > 0.0) {
+            all_round = bounce_at(frame, ways);
+        }
+#endif
         float4 found = textures[frame.ambient_occlusion].Load(int3(int2(pixel), 0));
         float3 light = found.rgb / max(frame.exposure, 1.0e-30);
         gathered_diffuse = light * surface.diffuse_color * kept;
@@ -1660,6 +1684,7 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
         spec_probe = bounce_at(frame, ways);
     } else {
         bounce_diffuse_specular(frame, ways, R, diff_probe, spec_probe);
+        all_round = diff_probe;
     }
     float3 geom_diff = diff_probe.rgb;
     float sky_vis_N = diff_probe.a;
@@ -1689,7 +1714,7 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
             float3 prefiltered;
             float sky_weight = luminance(reflectance) * sky_shown;
             if (!taps || frame.sky_noise == 0 || sky_weight <= 0.0
-                || !sky_lobe(frame, surface, pixel, sky_weight >= SKY_TAPS_ALL, solid,
+                || !sky_lobe(frame, tables, surface, pixel, sky_weight >= SKY_TAPS_ALL, solid,
                              prefiltered)) {
                 float level = roughness * float(frame.specular_levels - 1);
                 prefiltered = split_sum_light(frame, tables, surface, solid, level);
@@ -2504,51 +2529,58 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
     float3 sky_diffused = float3(0.0);
     float3 sky_reflected = float3(0.0);
     float3 bounce_indirect = float3(0.0);
+    float4 all_round = float4(0.0, 0.0, 0.0, 1.0);
     float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
 #if defined(LAYERED)
     float3 over = clearcoat_normal(material, maps, geometric, view, interpolated, tangent, front,
                                    solid);
     lit.layers = layers_of(maps, lit, over, coat);
-    // The clearcoat dims light given off below it by what it passes at the interpolated normal, as in
-    // paths traced.
-    if (lit.layers.coat.weight > 0.0) {
-        emission *= lerp(1.0, clearcoat_passed(dot(lit.vertex_normal, view), maps.clearcoat_filtered,
-                                               coat),
-                         maps.clearcoat);
-    }
+    emission *= layers_pass(maps, dot(lit.vertex_normal, view), coat);
 #endif
     if (frame.specular_levels > 0 || frame.probes.irradiance != 0) {
         float3 reflectance;
         sky_diffused = sky_light(frame, coat, lit, dielectric, occlusion, mat_occlusion,
                                  reflection.a, verified_sky, pixel, taps, solid, reflectance,
-                                 sky_reflected, bounce_indirect);
+                                 sky_reflected, bounce_indirect, all_round);
         mirrored = reflection.rgb * reflection.a * reflectance;
     } else if (reflection.a > 0.0) {
         float3 reflectance = specular_reflectance(frame, coat, lit, dielectric);
         mirrored = reflection.rgb * reflection.a * reflectance;
     }
 #if defined(LAYERED)
+    float passed = lit.layers.passed;
+    sky_diffused *= passed;
+    sky_reflected *= passed;
+    bounce_indirect *= passed;
+    mirrored *= passed;
     if (lit.layers.coat.weight > 0.0) {
-        float passed = lit.layers.passed;
-        sky_diffused *= passed;
-        sky_reflected *= passed;
-        bounce_indirect *= passed;
-        mirrored *= passed;
         Surface over_lit = clearcoat_surface(lit);
         float4 over_reflection = maps.clearcoat_reflection;
         float3 reflectance = float3(0.0);
         if (frame.specular_levels > 0 || frame.probes.irradiance != 0) {
             float3 over_reflected;
             float3 over_bounced;
+            float4 unused;
             sky_light(frame, coat, over_lit, 1.0, occlusion, mat_occlusion, over_reflection.a,
                       maps.clearcoat_verified, pixel, taps, solid, reflectance, over_reflected,
-                      over_bounced);
-            sky_reflected += over_reflected;
-            bounce_indirect += over_bounced;
+                      over_bounced, unused);
+            sky_reflected += over_reflected * lit.layers.sheen.passed;
+            bounce_indirect += over_bounced * lit.layers.sheen.passed;
         } else if (over_reflection.a > 0.0) {
             reflectance = specular_reflectance(frame, coat, over_lit, 1.0);
         }
-        mirrored += over_reflection.rgb * over_reflection.a * reflectance;
+        mirrored += over_reflection.rgb * over_reflection.a * reflectance * lit.layers.sheen.passed;
+    }
+    if (lit.layers.sheen.strongest > 0.0) {
+        float3 sheen = lit.layers.sheen.color;
+        float3 near = near_light(occlusion, sheen);
+        float3 bounced = all_round.rgb * sheen * near;
+        sky_diffused += bounced;
+        bounce_indirect += bounced;
+        if (frame.specular_levels > 0) {
+            sky_diffused += sheen_sky(frame, lit, pixel, taps, solid)
+                * (sheen * near * (all_round.a * frame.sky_luminance));
+        }
     }
 #endif
     float exposure = frame.exposure;
@@ -2582,6 +2614,9 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
     // Showing diffuse or specular light alone, the lights shade without the other.
     if (frame.view_mode == VIEW_MODE_SPECULAR_LIGHT) {
         lit.diffuse_color = float3(0.0);
+#if defined(LAYERED)
+        lit.layers.sheen.color = float3(0.0);
+#endif
     }
     if (frame.view_mode == VIEW_MODE_DIFFUSE_LIGHT) {
         lit.specular_weight = float3(0.0);

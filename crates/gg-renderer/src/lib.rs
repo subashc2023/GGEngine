@@ -21,8 +21,7 @@
 //!   light lights shade from all around in place of the sky's.
 //! - Opaque and masked meshes by their meshlets, shaded from a visibility buffer.
 //! - Paths traced through the view's models in place of the view's light, as Cycles renders it:
-//!   through ray queries, or the renderer's own hierarchies on a GPU without them. They show
-//!   KHR_materials_sheen too, which the raster doesn't.
+//!   through ray queries, or the renderer's own hierarchies on a GPU without them.
 //! - Height fog, and a game's UI in the view's space.
 //! - With the `egui` feature, egui's UI over the view and in windows of its own.
 //!

@@ -1,5 +1,5 @@
-//! What lies over a material in the raster, held to paths traced: clearcoats, and a dielectric's
-//! specular color.
+//! What lies over a material in the raster, held to paths traced: clearcoats, cloth's sheen, and a
+//! dielectric's specular color.
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use gg_core::math::{self, DVec3, Mat4, Quat, Vec3, Vec4};
 use gg_renderer::{
     AlphaMode, Antialiasing, Clearcoat, Draws, Map, Material, MeshDraw, Projection, Reflections,
-    RenderData, RenderLight, RenderLightKind, Sampled, Texels, Viewpoint,
+    RenderData, RenderLight, RenderLightKind, Sampled, Sheen, Texels, Viewpoint,
 };
 
 use crate::occlusion_reflections::{Strays, on_lavapipe};
@@ -39,6 +39,8 @@ struct Ball {
     roughness: f32,
     /// Its clearcoat's roughness, or 0 for none.
     coat: f32,
+    /// Its sheen's color and roughness, black for none.
+    sheen: (Vec3, f32),
     /// Its dielectric's specular color.
     specular: Vec3,
     lit: Lit,
@@ -59,6 +61,7 @@ impl Default for Ball {
             metal: false,
             roughness: 0.5,
             coat: 0.0,
+            sheen: (Vec3::ZERO, 0.0),
             specular: Vec3::ONE,
             lit: Lit::Lamp(0.0),
             taa: true,
@@ -103,6 +106,11 @@ impl Ball {
                 factor: 1.0,
                 roughness: self.coat,
                 ..Clearcoat::default()
+            }),
+            sheen: (self.sheen.0 != Vec3::ZERO).then(|| Sheen {
+                color: self.sheen.0,
+                roughness: self.sheen.1,
+                ..Sheen::default()
             }),
             ..Material::default()
         }
@@ -317,5 +325,51 @@ pub(crate) fn a_dielectrics_specular_color_matches_paths_traced() {
         (ball(0.2, 0.0, Lit::Sky), [0.014, 0.028]),
         (ball(0.3, 0.0, Lit::Lamp(0.0)), [0.005, 0.006]),
         (ball(0.3, 0.03, Lit::Block), [0.023, 0.044]),
+    ]);
+}
+
+/// Cloth's sheen matches paths traced: velvet's and a smoother, stronger one's over rough cloth, and
+/// dust's over a clearcoat and over metal, whose light it lets the lesser of two shares through.
+///
+/// Each under a lamp, under a sky, and beside a bright block, or without TAA.
+pub(crate) fn sheens_match_paths_traced() {
+    let velvet = |lit| Ball {
+        roughness: 0.85,
+        sheen: (Vec3::new(0.9, 0.4, 0.5), 0.3),
+        lit,
+        ..Ball::default()
+    };
+    let cotton = |lit| Ball {
+        roughness: 0.9,
+        sheen: (Vec3::new(0.5, 0.5, 0.55), 0.65),
+        lit,
+        ..Ball::default()
+    };
+    let dusty = |metal, coat, lit| Ball {
+        metal,
+        roughness: 0.4,
+        coat,
+        sheen: (Vec3::new(0.5, 0.42, 0.3), 0.45),
+        lit,
+        ..Ball::default()
+    };
+    hold(&[
+        (velvet(Lit::Sky), [0.013, 0.025]),
+        (cotton(Lit::Sky), [0.015, 0.028]),
+        (velvet(Lit::Lamp(0.0)), [0.004, 0.005]),
+        (cotton(Lit::Lamp(0.4)), [0.005, 0.007]),
+        (cotton(Lit::Block), [0.026, 0.046]),
+        (
+            Ball {
+                taa: false,
+                meshlets: true,
+                ..velvet(Lit::Sky)
+            },
+            [0.014, 0.029],
+        ),
+        (dusty(true, 0.0, Lit::Sky), [0.015, 0.031]),
+        (dusty(true, 0.0, Lit::Lamp(0.0)), [0.005, 0.006]),
+        (dusty(false, 0.12, Lit::Sky), [0.021, 0.064]),
+        (dusty(true, 0.12, Lit::Lamp(0.4)), [0.008, 0.01]),
     ]);
 }

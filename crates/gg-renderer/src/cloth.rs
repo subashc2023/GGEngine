@@ -1,4 +1,4 @@
-//! Cloth's sheen (KHR_materials_sheen), by which paths traced layer it over a material
+//! Cloth's sheen (KHR_materials_sheen), as the raster and paths traced layer it over a material
 //! (shaders/cloth.slang). Its tables follow src/ggx_glass.rs's in the buffer of GGX's tables,
 //! [`crate::ggx_coat::CoatTables`].
 

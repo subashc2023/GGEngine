@@ -1290,15 +1290,6 @@ float clearcoat_density(Clearcoat coat, float3 view, float3 way) {
     return clearcoat_alpha2(coat) / (PI * spread * spread * shadowed * 4.0 * coat.n_dot_v);
 }
 
-// Where Cycles' tables of GGX glass's albedo start in the buffer of GGX's tables, after
-// shading.slang's lobes as cosines: src/ggx_glass.rs's `GGX_GLASS_E`, `GGX_GLASS_E_AVG`,
-// `GGX_GLASS_INV_E` then `GGX_GLASS_INV_E_AVG`, as `CoatTables` writes them.
-static const uint GLASS_E_FIRST = LTC_FIRST + 4 * 1024;
-static const uint GLASS_E_AVG_FIRST = GLASS_E_FIRST + 32 * 1024;
-static const uint GLASS_INV_E_FIRST = GLASS_E_AVG_FIRST + 32 * 32;
-static const uint GLASS_INV_E_AVG_FIRST = GLASS_INV_E_FIRST + 32 * 1024;
-static const uint GLASS_TABLES_END = GLASS_INV_E_AVG_FIRST + 32 * 32;
-
 // What a solid's glass of relative IOR `eta` and `roughness`, tinted by `tint` each crossing,
 // scatters in all over what it scatters once, seen at a cosine of `mu`, from GGX's tables
 // `tables`: Cycles' Multiscatter GGX, as its `microfacet_ggx_preserve_energy` scales its glass.

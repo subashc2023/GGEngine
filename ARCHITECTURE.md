@@ -3414,9 +3414,9 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   (`the_rasters_sky_light_matches_paths_traced`) and under TAA
   (`the_rasters_sky_light_under_taa_matches_paths_traced`,
   `a_windows_reflection_under_taa_streaks_as_the_paths_do`).
-- A clearcoat lies over the rest as paths traced layer it
+- A clearcoat lies over the rest, and a cloth's sheen over both, as paths traced layer them
   ([layers.slang](crates/gg-renderer/shaders/layers.slang)).
-  - Materials with one, or with a dielectric's specular color, draw through shaders of their own:
+  - Materials with either, or with a dielectric's specular color, draw through shaders of their own:
     the model shaders again, compiled with `LAYERED`. RGB coats for every dielectric cost a view of
     them up to an eighth of its frame. In the visibility buffer, a second pass shades their pixels
     alone, which the first leaves.
@@ -3424,8 +3424,11 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - The sky's and bounce light reflect off each layer by its own lobe. What's below keeps what the
     clearcoat passes toward the view. The sky's taps on GGX below it weigh what it passes each way,
     or metal showed up to 18% too much ground near a ball's outline.
-  - `clearcoats_match_paths_traced` and `a_dielectrics_specular_color_matches_paths_traced` hold both
-    to the paths, on balls of paint and metal under a lamp, a sky and beside a bright block.
+  - A sheen's lobe is wide. So 8 taps of the sky by its cosine do, it takes bounce light as the
+    diffuse does, and a light of a size lights it from its middle.
+  - `clearcoats_match_paths_traced`, `sheens_match_paths_traced` and
+    `a_dielectrics_specular_color_matches_paths_traced` hold them to the paths, on balls under a
+    lamp, a sky and beside a bright block.
 - Glass takes its share as paths traced weigh it, (1 − metallic) times the transmission, and its
   coat and base the rest. It reflects by GGX of Fresnel 1.
   - A smooth thin wall passes and reflects what Cycles' thin wall does at the view's cosine, as
@@ -3916,8 +3919,8 @@ a mode games ship with.
     coated panel's light and a coated pane's hold both to their integrals.
 - A sheen (KHR_materials_sheen) is Cycles' Principled BSDF's Sheen over all of the material, its
   clearcoat too: cloth's, as Blender's glTF importer makes it
-  ([`cloth.slang`](crates/gg-renderer/shaders/cloth.slang)). Only paths trace it. The raster draws
-  the material bare.
+  ([`cloth.slang`](crates/gg-renderer/shaders/cloth.slang)). The raster layers it alike, except over
+  glass, which it draws bare.
   - It's the light that fibers standing off a surface scatter, fitted by linearly transformed cosines
     (Zeltner, Burley and Chiang, 2022), from Cycles' own table. Bounces draw ways by the same cosine.
   - The fit isn't quite reciprocal. Over every pair of ways, 4.5% of a white sheen's light differs from

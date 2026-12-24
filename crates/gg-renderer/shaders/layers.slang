@@ -1,16 +1,19 @@
-// What lies over a material as the raster shades it: a clearcoat (clearcoat.slang), layered as
-// paths traced layer it. Included by shading.slang where `LAYERED` is defined, never compiled
-// alone.
+// What lies over a material as the raster shades it: a clearcoat (clearcoat.slang) and a cloth's
+// sheen over all of it (cloth.slang), layered as paths traced layer them. Included by shading.slang
+// where `LAYERED` is defined, never compiled alone.
 //
-// - Materials with a clearcoat, or a dielectric's specular color that isn't white, draw through
-//   shaders of their own (`Entry::is_layered` in src/model.rs): model.slang's and visibility.slang's
+// - Materials with either, or a dielectric's specular color that isn't white, draw through shaders of
+//   their own (`Entry::is_layered` in src/model.rs): model.slang's and visibility.slang's
 //   again, with `LAYERED` defined. So every other material's shaders hold none of it.
 // - A light reflects off the clearcoat about its own normal, and off what's below by `T` of its way
-//   and the view's (`clearcoat_through`), as a point or by its size (`layered_light`).
+//   and the view's (`clearcoat_through`), as a point or by its size (`layered_light`). A sheen's
+//   lobe is wide, so it takes a light of a size from its middle.
 // - The sky's and bounce light reflect off each layer by its own lobe (`sky_light` twice). What's
 //   below keeps what the clearcoat passes toward the view, T's mean over a white lobe.
 // - The view's reflections hold one lobe a pixel. Where both layers' have rays, they share the
 //   pixels, and each reads its own from those nearest (`layered_reflection`).
+// - A sheen spreads the sky's light over the ways by its own cosine (`sheen_sky`), and takes bounce
+//   light as the diffuse does.
 
 #pragma once
 
@@ -27,6 +30,9 @@ struct LayerMaps {
     // them (`layered_reflection`).
     float4 clearcoat_reflection;
     float clearcoat_verified;
+    // Its sheen's color and roughness.
+    float3 sheen;
+    float sheen_roughness;
 };
 
 // `packed`, a texture's index in 28 bits and its sampler's in the top 4, at `uv`, its level biased
@@ -47,16 +53,19 @@ float4 layer_sampled_by(uint packed, float2 uv, float2 across, float2 down) {
     return texture.SampleGrad(samplers[NonUniformResourceIndex(packed >> 28)], uv, across, down);
 }
 
-// `material`'s maps' values of its clearcoat's factor, `covered`, and roughness, `rough`, and its
-// normal map's `mapped`, where the interpolated normal turns by `across` and `down` a pixel.
-LayerMaps layer_maps(Material material, float covered, float rough, float2 mapped, float3 across,
-                     float3 down) {
+// `material`'s maps' values of its clearcoat's factor, `covered`, and roughness, `rough`, its normal
+// map's `mapped`, and its sheen's color and roughness, `sheen`, where the interpolated normal turns by
+// `across` and `down` a pixel.
+LayerMaps layer_maps(Material material, float covered, float rough, float2 mapped, float4 sheen,
+                     float3 across, float3 down) {
     LayerMaps maps = {};
     maps.clearcoat = saturate(material.clearcoat * covered);
     maps.clearcoat_roughness =
         clamp(material.clearcoat_roughness * rough, LEAST_ROUGHNESS, 1.0);
     maps.clearcoat_filtered = filtered_roughness(maps.clearcoat_roughness, across, down);
     maps.clearcoat_mapped = mapped * 2.0 - 1.0;
+    maps.sheen = saturate(material.sheen * sheen.rgb);
+    maps.sheen_roughness = clamp(material.sheen_roughness * sheen.a, LEAST_SHEEN_ROUGHNESS, 1.0);
     return maps;
 }
 
@@ -65,6 +74,8 @@ LayerMaps layer_maps_at(Material material, float2 uv, float bias, float3 across,
     uint maps[3] = material.clearcoat_textures;
     return layer_maps(material, layer_sampled(maps[0], uv, bias).r,
                       layer_sampled(maps[1], uv, bias).g, layer_sampled(maps[2], uv, bias).xy,
+                      float4(layer_sampled(material.sheen_textures[0], uv, bias).rgb,
+                             layer_sampled(material.sheen_textures[1], uv, bias).a),
                       across, down);
 }
 
@@ -74,7 +85,10 @@ LayerMaps layer_maps_by(Material material, float2 uv, float2 uv_across, float2 u
     uint maps[3] = material.clearcoat_textures;
     return layer_maps(material, layer_sampled_by(maps[0], uv, uv_across, uv_down).r,
                       layer_sampled_by(maps[1], uv, uv_across, uv_down).g,
-                      layer_sampled_by(maps[2], uv, uv_across, uv_down).xy, across, down);
+                      layer_sampled_by(maps[2], uv, uv_across, uv_down).xy,
+                      float4(layer_sampled_by(material.sheen_textures[0], uv, uv_across, uv_down).rgb,
+                             layer_sampled_by(material.sheen_textures[1], uv, uv_across, uv_down).a),
+                      across, down);
 }
 
 // Which way the clearcoat of `material` faces: its interpolated normal, or that bent by its own
@@ -229,7 +243,9 @@ struct Layers {
     // What the clearcoat's GGX takes of its Fresnel: its weight, times 1 more than its
     // `dielectric_again`; 0 where the view shows diffuse light alone.
     float coat_scale;
-    // What it passes toward the view of what's below it, by its weight: 1 for none.
+    // A sheen over the clearcoat too, of `strongest` 0 for none.
+    Sheen sheen;
+    // What both pass toward the view of what's below them, the clearcoat by its weight: 1 for none.
     float passed;
     // The part of `clearcoat_through` that a way sets, of GGX below, p(l) / H(l), where the root of
     // its cosine is 0, a third, two thirds and 1: what `way_through` reads.
@@ -239,6 +255,7 @@ struct Layers {
 Layers no_layers() {
     Layers layers = {};
     layers.passed = 1.0;
+    layers.sheen = no_sheen();
     return layers;
 }
 
@@ -246,6 +263,16 @@ Layers no_layers() {
 // GGX's tables `tables`.
 Layers layers_of(LayerMaps maps, Surface below, float3 normal, float* tables) {
     Layers layers = no_layers();
+    if (any(maps.sheen > 0.0)) {
+        // About a normal between the two, as paths traced have it (trace.slang's `sheen_at`).
+        float3 between = below.normal;
+        if (maps.clearcoat > 0.0) {
+            between = normalize(lerp(between, normal, maps.clearcoat));
+        }
+        layers.sheen = sheen_of(maps.sheen, maps.sheen_roughness, between, below.view,
+                                below.dielectric.eta, below.roughness, tables);
+        layers.passed = layers.sheen.passed;
+    }
     if (!(maps.clearcoat > 0.0)) {
         return layers;
     }
@@ -258,7 +285,7 @@ Layers layers_of(LayerMaps maps, Surface below, float3 normal, float* tables) {
            + dielectric_again(clearcoat_dielectric(), n_dot_v, maps.clearcoat_filtered, tables,
                               unused)
                  .x);
-    layers.passed = lerp(1.0, layers.coat.passed, maps.clearcoat);
+    layers.passed *= lerp(1.0, layers.coat.passed, maps.clearcoat);
     layers.ways = float4(1.0);
     if (below.roughness > NARROW_BELOW) {
         [ForceUnroll]
@@ -288,6 +315,69 @@ float way_through(Layers layers, float mu) {
     return lerp(1.0, layers.coat.toward_view.x * kept, layers.coat.weight);
 }
 
+// What a sheen over GGX keeps of light on it from unit `way`, as a share of what it passes toward the
+// view: `sheen_through` over `Sheen::passed`.
+float way_under_sheen(Layers layers, float3 way, float* tables) {
+    Sheen sheen = layers.sheen;
+    if (!(sheen.strongest > 0.0)) {
+        return 1.0;
+    }
+    float passed =
+        1.0 - sheen.strongest * sheen_albedo(dot(sheen.normal, way), sheen.roughness, tables);
+    return min(passed / sheen.passed, 1.0);
+}
+
+// What the layers of `maps` pass of light given off below them toward a view at a cosine of `mu` to
+// the interpolated normal, as paths traced have it (trace.slang's `layers_pass`).
+float layers_pass(LayerMaps maps, float mu, float* tables) {
+    float passed = 1.0;
+    if (maps.clearcoat > 0.0) {
+        passed = lerp(1.0, clearcoat_passed(mu, maps.clearcoat_filtered, tables), maps.clearcoat);
+    }
+    float strongest = max(maps.sheen.r, max(maps.sheen.g, maps.sheen.b));
+    if (strongest > 0.0) {
+        passed *= 1.0 - strongest * sheen_albedo(mu, maps.sheen_roughness, tables);
+    }
+    return passed;
+}
+
+// How many taps of the sky a sheen takes: enough for a lobe that wide. Each stands for a share of
+// `SKY_TAPS_AVERAGED` where TAA's frames turn them, else for one of these, so that they don't show.
+static const uint SHEEN_TAPS = 8;
+
+// The mean of the sky's light over `surface`'s sheen's lobe, a white one's: by taps that `pixel`
+// turns each frame where `taps`, else the same each time and blurred wider. On a `solid`, none from
+// below the interpolated normal's horizon.
+float3 sheen_sky(Frame* frame, Surface surface, uint2 pixel, bool taps, bool solid) {
+    if (frame.radiance == 0) {
+        return float3(0.0);
+    }
+    Sheen sheen = surface.layers.sheen;
+    bool turns = taps && frame.sky_noise != 0;
+    float2 turned = turns ? noise_at(pixel + uint2(29, 11), frame.sky_noise - 1) : float2(0.5);
+    float averaged = turns ? SKY_TAPS_AVERAGED : float(SHEEN_TAPS);
+    float size = float(frame.radiance_size);
+    float texel = 4.0 * PI / (6.0 * size * size);
+    float width = sqrt(texel);
+    float3 sum = float3(0.0);
+    [ForceUnroll]
+    for (uint i = 0; i < SHEEN_TAPS; i++) {
+        float2 u = frac(float2(float(i), float(i * SKY_LATTICE)) / float(SHEEN_TAPS) + turned);
+        float3 way = sheen_way(sheen, u);
+        float above = dot(way, solid ? surface.vertex_normal : sheen.normal);
+        if (above <= 0.0) {
+            continue;
+        }
+        float span = 1.0 / (averaged * max(sheen_density(sheen, way), 1.0e-6));
+        float level = min(0.5 * log2(span / texel), log2(above / width) - 1.0);
+        sum += cubes[frame.radiance]
+            .SampleLevel(samplers[LINEAR_CLAMP], sky_way(frame.sky_turn, way),
+                         clamp(level, 0.0, log2(size)))
+            .rgb;
+    }
+    return sum / float(SHEEN_TAPS);
+}
+
 // The clearcoat over `below` as a surface of its own, for `sky_light` and `specular_reflectance`: its
 // dielectric's coat with no base.
 Surface clearcoat_surface(Surface below) {
@@ -308,6 +398,7 @@ Surface clearcoat_surface(Surface below) {
     out.glossy = false;
     out.glass = float3(0.0);
     out.layers = no_layers();
+    out.layers.sheen = below.layers.sheen;
     return out;
 }
 
@@ -319,6 +410,23 @@ float3 layered_light(Surface surface, float3 to_light, float sine, bool solid, f
     Layers layers = surface.layers;
     float3 light = float3(0.0);
     float up = dot(surface.vertex_normal, to_light);
+    // What a sheen keeps of what's below it, and what it reflects itself.
+    float2 kept = float2(1.0);
+    if (layers.sheen.strongest > 0.0) {
+        Sheen sheen = layers.sheen;
+        bool bare = !surface.glossy && !(layers.coat.weight > 0.0);
+        float over = dot(sheen.normal, to_light);
+        bool hidden = solid && up < over;
+        float3 way = to_light;
+        float above = 1.0;
+        if ((hidden ? up : over) < sine) {
+            Shining seen = shining(to_light, sine, hidden ? surface.vertex_normal : sheen.normal);
+            way = seen.to_light;
+            above = seen.above;
+        }
+        kept = sheen_through(sheen, dot(sheen.normal, way), bare, tables);
+        light = sheen.color * (sheen_density(sheen, way) * above);
+    }
     float n_dot_l = dot(surface.normal, to_light);
     if (n_dot_l > -sine) {
         float3 specular = float3(0.0);
@@ -345,7 +453,7 @@ float3 layered_light(Surface surface, float3 to_light, float sine, bool solid, f
                 specular *= through.x;
                 diffuse *= through.y;
             }
-            light = above * (diffuse + specular);
+            light += above * (diffuse * kept.y + specular * kept.x);
         }
     }
     if (!(layers.coat_scale > 0.0)) {
@@ -377,5 +485,5 @@ float3 layered_light(Surface surface, float3 to_light, float sine, bool solid, f
                             v_dot_h);
     }
     return light
-        + layers.coat_scale * own * dielectric_fresnel(clearcoat_dielectric(), v_dot_h);
+        + (kept.x * layers.coat_scale * own) * dielectric_fresnel(clearcoat_dielectric(), v_dot_h);
 }

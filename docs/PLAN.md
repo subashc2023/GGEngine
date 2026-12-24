@@ -335,10 +335,11 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Car paint in the paths** (2026-12-23). A dielectric's coat reflects by its own IOR and specular
   color, and paths trace a clearcoat over any material, losing none of a white sky; held pixel by
   pixel to Cycles in a coated box.
-- **Car paint in the raster** (2026-12-24). The realtime view draws clearcoats and specular colors as
-  paths trace them, by shaders that only such materials take, and each layer has traced reflections.
+- **Car paint and cloth in the raster** (2026-12-24). The realtime view draws clearcoats, sheens and
+  specular colors as paths trace them, by shaders that only such materials take. A clearcoat and what's
+  below it each have traced reflections.
 - **Cloth in the paths** (2026-12-24). Paths trace KHR_materials_sheen over any material, as Cycles'
-  sheen, held pixel by pixel to Cycles in a box of velvet and cotton. The raster draws no sheen yet.
+  sheen, held pixel by pixel to Cycles in a box of velvet and cotton.
 - **The render lab** (2026-12-23). `gg render-lab` scores the raster's light against the path
   tracer's in the views of real scenes, shows where it's off, and holds a change to a baseline.
 - **Lights with a size in the raster** (2026-12-24). Lamps' spheres and the sun's disk cast penumbrae
@@ -347,6 +348,21 @@ Each phase's milestones, and what each deferred, are in git history.
 
 ## Open
 
+- **Bistro back at 60 frames a second without reflections**: with them left out, a settled view at
+  3024×1890 on an M5 Max takes 26.1 ms, where it took 16.6 before lamps cast shadows, lights had
+  sizes and bounce light matched the paths. Sponza takes 14.2, where it took 12.5.
+  - Lamps' and the sun's shadows and highlights take about 6.6 ms of the 9.5
+    ([DEFECTS.md](DEFECTS.md) has the fix), and bounce light's probes the rest. For some seconds
+    after a scene opens, probes take about 6 ms more.
+  - With traced reflections, which take 55 ms there, it takes 81.2 ms, where it took 86.6.
+- **Probes that find what begins to glow**: probes don't warm anew when a material starts or stops
+  glowing or a shutter closes by its transform, so such light takes thousands of frames to come or
+  go. A half-made fix is the branch `night/bounce`'s last commit.
+- **Skin in the paths**: a random walk below the surface, held to Cycles in a box, is the branch
+  `night/tracer`'s last commit. On KosmicKrisp its kernel loses writes in 1 or 2 of 3,000 images, and
+  its docs and views are left. The raster's follows it.
+- **Reviews left**: lights of a size in the raster, clearcoats and sheens in the raster, and the light
+  gathered at close range had no second reader, or one that didn't finish.
 - **Light gathered at close range, on by default**: `Settings::gathers_light` holds the render lab's
   views to the paths, but takes Bistro's frames 1.4 to 1.5 times as long at 3024×1890 on an M5 Max,
   and its noise fails five tests of still and scrolling views without antialiasing.

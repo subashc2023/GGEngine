@@ -317,8 +317,7 @@ pub struct Material {
     /// `None` for none. The raster's glass doesn't show it.
     pub clearcoat: Option<Clearcoat>,
     /// The sheen of fibers standing off it, over all the rest, as KHR_materials_sheen has it:
-    /// velvet's or cotton's. `None` for none. Only paths traced show it: the raster draws the
-    /// material bare.
+    /// velvet's or cotton's. `None` for none. The raster's glass doesn't show it.
     pub sheen: Option<Sheen>,
 }
 
@@ -563,8 +562,8 @@ impl Materials {
     /// Puts `material` in place of `id`'s, replacing any writes still waiting.
     ///
     /// Draws take it from the frame that writes it. Existing draws keep their shader and faces, so
-    /// a change of alpha mode or sidedness, into or out of glass, or to a first clearcoat or specular
-    /// color or from the last, needs them made again. Does nothing if `id` was removed.
+    /// a change of alpha mode or sidedness, into or out of glass, or to a first clearcoat, sheen or
+    /// specular color or from the last, needs them made again. Does nothing if `id` was removed.
     ///
     /// # Panics
     ///
@@ -729,10 +728,11 @@ impl Entry {
     }
 
     /// Whether the raster draws it by a shader for layers over a material (shaders/layers.slang):
-    /// it has a clearcoat, or its dielectric reflects a color.
+    /// it has a clearcoat or a sheen, or its dielectric reflects a color.
     pub(crate) fn is_layered(&self) -> bool {
         let dielectric = self.flags & (SPECULAR_GLOSSINESS | UNLIT) == 0;
-        self.is_coated() || (dielectric && self.specular_factor > 0.0 && self.specular != Vec3::ONE)
+        let colored = dielectric && self.specular_factor > 0.0 && self.specular != Vec3::ONE;
+        self.is_coated() || self.is_cloth() || colored
     }
 
     /// Whether it has a sheen.
@@ -870,7 +870,8 @@ impl MeshDraw {
     ///
     /// It draws through the engine's model shader for the material's alpha mode, or for glass, or
     /// for glass that bends light or blurs it: a solid's or a rough wall's. A material with a
-    /// clearcoat or a dielectric's specular color takes its alpha mode's shader that draws them.
+    /// clearcoat, a sheen or a dielectric's specular color takes its alpha mode's shader that draws
+    /// them.
     /// `shaders` adds that shader when first asked.
     ///
     /// # Panics

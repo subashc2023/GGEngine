@@ -338,8 +338,7 @@
 //! - Coats under sized lights (`prefabs/cornell_box_coat_lights.prefab`): the clearcoat view's two
 //!   blocks under three lamps with radii and a sun with an angle.
 //! - Cloth (`prefabs/cornell_box_cloth.prefab`): the tall block dark red velvet, the short one light
-//!   cotton, and a sphere of blue car paint under dust, lit by its ceiling's light and the sun. The
-//!   raster shows no sheen.
+//!   cotton, and a sphere of blue car paint under dust, lit by its ceiling's light and the sun.
 //!
 //! # Render lab
 //!
@@ -369,8 +368,8 @@
 //!   and dark plinths.
 //! - Metals: gold, copper, steel and aluminum, balls of roughness 0.05 to 0.6 and turned pieces.
 //! - Car paint: a metallic base under KHR_materials_clearcoat.
-//! - Cloth: velvet over a ball and cotton over a chair, with KHR_materials_sheen, which the engine
-//!   doesn't read yet. The test lets both fall by position-based dynamics.
+//! - Cloth: velvet over a ball and cotton over a chair, with KHR_materials_sheen. The test lets both
+//!   fall by position-based dynamics.
 //! - Skin: a sculpted head by a tall window, the sun on it from behind. Its subsurface scattering's
 //!   numbers have a place in `bust.rs`'s `skin`, for when the engine has any.
 //! - Foliage: potted plants, vines and a hedge of masked cards, the sun behind them.

@@ -569,8 +569,8 @@ impl Context {
     /// - What each material's dielectric reflects: KHR_materials_ior's index and
     ///   KHR_materials_specular's factor and color. KHR_materials_clearcoat's factor, roughness,
     ///   normal map and their textures. KHR_materials_sheen's color and roughness, and their
-    ///   textures. Paths traced show all of it, and the raster no sheen, nor a clearcoat or a
-    ///   specular color on glass.
+    ///   textures. Paths traced show all of it, and the raster no clearcoat, sheen or specular
+    ///   color on glass.
     /// - Buffers in files in the model's folder, named by URIs relative to the model's and read no
     ///   further than their byteLength, in base64 data URIs, or in a GLB's BIN chunk. Images there
     ///   or in buffer views: PNGs or JPEGs like `add_texture`'s, or BC7 DDS files with one level
