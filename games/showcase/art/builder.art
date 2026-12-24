@@ -3,10 +3,10 @@
 (
     bake: Some((
         models: ["colony/colonist.model", "colony/ada.model", "colony/bram.model"],
-        clips: ["idle@4", "walk", "build@9", "carry", "hold@4"],
+        clips: ["idle@4", "walk", "build", "carry", "hold@4"],
         sheet: "textures/builder_baked",
         look: "toy_plain",
-        rate: Some(12.0),
+        rate: Some(24.0),
         shadow: false,
     )),
 )

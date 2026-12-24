@@ -1,21 +1,21 @@
 {
   "inputs": {
-    "art/fields_cook.art": "53e9398822c496945b526ce50a134f6ed812a65f74ca008617192dbd73794bf1",
+    "art/fields_cook.art": "aaaaba0cc3e0595be39e4a9a5e0464a2b8270aa5a2b2eedd50fb5d1ab19e6263",
     "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
     "gg:biped": "e2c4004821e9332af7bba19a05cc212e4025278a5aa260cab8da7f36e9cf395d",
     "gg:kit": "9e16796685ae1d7b062698185a3a20ae4aebb3c3cbabf704b20ad8fe86216076",
     "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
-    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toy.ron": "176a33ff2cc27b8ab56ccc009e3fe807fcdac6341fb59418b6fed24b1f6b9c07",
     "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a",
     "models/styles/people/cook.model": "67bb324e1dd17d7250ea0f7ed8df9e828afdef55b8244f615c3c74ad0d49a1f7"
   },
   "outputs": {
-    "textures/fields_cook.normal.png": "696d028cc645f1d95d1d818f6eda87a091ea1e262b2e322b051889976306dbfc",
+    "textures/fields_cook.normal.png": "81238c7d24ce5c6e85a769022c9114f1b39c708b53984deb89451bf2315a5834",
     "textures/fields_cook.normal.png.meta": "fc1602a396ae89fee45264d5a2bc51922d0fd22664c3ba8a24f7d8646dc7e0a0",
-    "textures/fields_cook.png": "4350eb6ff95528ad6933f2d266a00005cb698098bb44dc9f59933e20939ae336",
+    "textures/fields_cook.png": "8c450e81bf58b0a40c46df9e7263b7fdb7641eec988ebe3e93034d2e77093b7f",
     "textures/fields_cook.png.meta": "d3e3d68160855f9ae40becd0e64619fc492edeafeb9f1142d0ef09ce36d79879",
-    "textures/fields_cook.sheet": "9dff679749e15410deb0942e6372e8f5150f2d986dd9a0a366ed2783d6536cf1",
-    "textures/fields_cook.surface.png": "7b459f00b3d6afb0b44a40790525af9cf030b3df54708abc2cde667ed928a4a0",
+    "textures/fields_cook.sheet": "64853334ce790266320316aeb6b4598c909f096d50f88b7713b1c3284c635f6d",
+    "textures/fields_cook.surface.png": "c930a780432ff35f9f8f4dc3d76f0414781c28b2f4be4fe179bf69c3987550bd",
     "textures/fields_cook.surface.png.meta": "c6bd15445fe46b1b0486488c1edf7a3db7dd7424f8f1cd21fbf09b8bd9822f36"
   }
 }

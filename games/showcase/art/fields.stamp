@@ -5,7 +5,7 @@
     "art/fields/room.model": "fe7072b5ef740fa8f746404387da8a2b7e858a6b0a98ff82bb4f17fcaa49dfdf",
     "art/fields/stove.model": "b02b0dfe789df5252d8371e635d65d1db89de07ccf541a2b879a4187c5d488b5",
     "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
-    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toy.ron": "176a33ff2cc27b8ab56ccc009e3fe807fcdac6341fb59418b6fed24b1f6b9c07",
     "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
@@ -13,7 +13,7 @@
     "textures/fields_baked.glow.png.meta": "fa213f649e12cbe1a6bc57aece26edfc0284169acaae73843e44f110a7da3ad5",
     "textures/fields_baked.normal.png": "430c72ceae26bb0e4d8c81683409d28568d65b37914dfbaa3235c4374b2b9056",
     "textures/fields_baked.normal.png.meta": "102eca5af5120de96175cf387d395557ca948d44b257e83a2be145508ccbd22b",
-    "textures/fields_baked.png": "34cd253b402479427e15b2bfa4000aa0510093e5220546ff79552dd4b1a5c7ff",
+    "textures/fields_baked.png": "9386c97474957d9b94c8751425c48783e41cf918cecad01907f4a51d284c9b6c",
     "textures/fields_baked.png.meta": "7020f2c9f840e9095c4f7d291a5f19193a202651a2fed04c7eb607d6dfb32239",
     "textures/fields_baked.sheet": "6b6eb7ffd9a5c62542a665990e315eafa3c879f4c8f17b781c028e2fecac95c0",
     "textures/fields_baked.surface.png": "5d586206cf22eb829c2235a40422b18c87872332eb2d2d0077ba0a27ff052f0b",

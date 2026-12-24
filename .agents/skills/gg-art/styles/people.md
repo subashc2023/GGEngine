@@ -11,7 +11,7 @@ a piece in the game's own look, then from the side:
 gg art model FILE.model --look toy --clips idle,walk --out x.png
 ```
 
-A recipe needs `clips`, and no `directions`: the look turns it to four sides.
+A recipe needs `clips`, and no `directions`: the look turns it to eight sides, so it walks diagonally too.
 
 ## The six that matter most
 

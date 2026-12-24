@@ -264,9 +264,9 @@
         ),
         "a2c2000000000101": (
             Flipbook: (
-                columns: 18,
-                rows: 9,
-                first: 66,
+                columns: 25,
+                rows: 13,
+                first: 132,
                 frames: 22,
                 rate: 8.04878,
                 playback: Loop,
@@ -277,18 +277,18 @@
             Parent: ("3ff95ae7b40526da"),
             SheetClip: (
                 name: "hero/idle",
-                direction: 3,
+                direction: 6,
                 shown: "hero/idle",
                 rate: 8.04878,
-                span: (1.375, 2.5),
-                pivot: (0.0, -0.35),
+                span: (1.375, 2.515625),
+                pivot: (0.0, -0.34472048),
             ),
             Sprite: (
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("a2c2000000000011"),
                 rect: [
-                    (0.666667, 0.333333),
-                    (0.722222, 0.444444),
+                    (0.28, 0.3846154),
+                    (0.32, 0.46153846),
                 ],
                 sampler: LinearClamp,
                 lit: true,
@@ -298,9 +298,9 @@
                 snap: false,
             ),
             Transform: (
-                translation: (0.0, 1.25, 0.0),
+                translation: (0.0, 1.2388392, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.964286, 3.571429, 1.0),
+                scale: (1.964286, 3.5937505, 1.0),
             ),
         ),
         "a2c2000000000102": (

@@ -1,4 +1,4 @@
-// The cook who runs the errands of the fields scene, seen from four sides.
+// The cook who runs the errands of the fields scene, seen from eight sides.
 (
     bake: Some((
         models: ["models/styles/people/cook.model"],

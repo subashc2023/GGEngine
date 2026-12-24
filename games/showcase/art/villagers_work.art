@@ -1,5 +1,5 @@
 // The village scene's five villagers at what each does, from the front alone: Ada tends her shop, Bram hoes, Cleo
-// tends herbs and sits, Dov swings his sword, and all eat and sleep. In four directions these would take four times the memory.
+// tends herbs and sits, Dov swings his sword, and all eat and sleep. In eight directions these would take eight times the memory.
 (
     bake: Some((
         models: [

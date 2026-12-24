@@ -1,4 +1,4 @@
-// The village scene's five villagers, standing and walking, seen from four sides: Ada keeps the shop, Bram works the
+// The village scene's five villagers, standing and walking, seen from eight sides: Ada keeps the shop, Bram works the
 // field, Cleo gathers herbs, Dov is Bram's boy, and Eli keeps watch at night. What they do is in `villagers_work.art`.
 (
     bake: Some((

@@ -1,6 +1,6 @@
 {
   "inputs": {
-    "art/colonist.art": "5ba5b0c61027d9f9df72e054cbd9aed249e7e2d2c8f804cff9a18d25ee2d94c3",
+    "art/colonist.art": "d3dc1df2117a1daf45a6dd1575cfc2c58ea252c6eb724e3e128642991751517e",
     "art/colony/ada.model": "a7fcfc66bfac39977c9b0b5742ecdec30ccd08634fe36d9dfcd3a2ecb85bd1ae",
     "art/colony/bram.model": "6d741d95f25981a6203707586b8dc3ff54159d6c072f3c8d4a5ac2a46f504222",
     "art/colony/colonist.model": "6d2e454be2120065711302898f16f90804145d54c7dabde5fb34e5e455e65975",
@@ -10,11 +10,11 @@
     "gg:kit": "9e16796685ae1d7b062698185a3a20ae4aebb3c3cbabf704b20ad8fe86216076",
     "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
     "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a",
-    "looks/toy_plain.ron": "2ba06a22f53a34f8aa3fb2b2e9dee0a7135f072e22ca1513ba823c2e771fa83e"
+    "looks/toy_plain.ron": "5bee4f2fa8d8c1c23bd10e3ba2b55d53471a82a999e2ee1a15c62670a24b4c0c"
   },
   "outputs": {
-    "textures/colonist_baked.png": "cb1c63e72b9ae31d7e77cb2fa9365f726a9293e227e2d4540e877a950a7c11da",
+    "textures/colonist_baked.png": "933de78b8c8f16f212487605891c528b0b81778b3e3d3075a5665a2dffc67085",
     "textures/colonist_baked.png.meta": "c88c7b3d445158d1d52fea04654cc5d0a1f0ade5c047f9b0ed1d0c39973f7d03",
-    "textures/colonist_baked.sheet": "54cc562e671f44e9a29d5556bfa7d009db0b1eaf18596fd5b0b7ea659788d374"
+    "textures/colonist_baked.sheet": "c8dcdaba220dc7eddfb928ecbf83639e14a58fbfffb189f3270893f49262125e"
   }
 }

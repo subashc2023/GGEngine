@@ -8,7 +8,7 @@
     yaw: 0.0,
     square: true,
     pixels_per_metre: 64.0,
-    directions: 4,
+    directions: 8,
     front: 0.0,
     light: (-0.481919, 0.700973, 0.52573),
     studio: Some((

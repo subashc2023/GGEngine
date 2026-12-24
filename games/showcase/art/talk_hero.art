@@ -1,4 +1,4 @@
-// The talk scene's hero, seen from four sides. The terrain and building scenes walk him too.
+// The talk scene's hero, seen from eight sides. The terrain and building scenes walk him too.
 (
     bake: Some((
         models: ["talk/hero.model"],

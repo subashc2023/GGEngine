@@ -8,7 +8,7 @@ Build from `gg.toys` in a `.model` file: `local K = gg.toys`. Start from the [ma
 to copy and change. See it with `gg art model FILE.model --look toy --out x.png`.
 
 Bake it in the look `toy` from above, `toy_side` for a side view, and `toy_ground` for floors and what joins. **A prop is seen from
-its front alone**, so its recipe says so. Without `directions`, `toy` draws each piece from four sides:
+its front alone**, so its recipe says so. Without `directions`, `toy` draws each piece from eight sides:
 
 ```ron
 (bake: Some((models: ["mailbox.model"], sheet: "textures/mailbox", look: "toy", directions: Some(1), front: Some(-90.0))))

@@ -222,9 +222,9 @@
                 work: 360.0,
             ),
             Flipbook: (
-                columns: 13,
-                rows: 8,
-                first: 24,
+                columns: 18,
+                rows: 11,
+                first: 48,
                 frames: 8,
                 rate: 5.8536587,
                 playback: Loop,
@@ -245,7 +245,7 @@
             Parent: ("9e4b0d7a2c61f835"),
             SheetClip: (
                 name: "cook/idle",
-                direction: 3,
+                direction: 6,
                 shown: "cook/idle",
                 rate: 5.8536587,
                 span: (0.0, 0.0),
@@ -255,8 +255,8 @@
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("f1e1d50000000011"),
                 rect: [
-                    (0.8461538, 0.125),
-                    (0.9230769, 0.25),
+                    (0.6666667, 0.18181819),
+                    (0.7222222, 0.27272728),
                 ],
                 sampler: LinearClamp,
                 lit: true,

@@ -5,13 +5,13 @@
     "art/factory/wall.model": "5873728b24a6bb95aca9c2e96b7a7ffaf38eb705033eec9d2153fef0f7c6a2e6",
     "art/factory_tiles.art": "94bd67771aef87ddcd966101ce1cd18bead1bfb1d3e1fae7f3d6e15b7cdb09c7",
     "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
-    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toy.ron": "176a33ff2cc27b8ab56ccc009e3fe807fcdac6341fb59418b6fed24b1f6b9c07",
     "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
     "textures/factory_tiles_baked.normal.png": "97e0ff110c6c80a7bdacf4bcefc791f8f91c0d75034b273b91c3c3276d696cef",
     "textures/factory_tiles_baked.normal.png.meta": "9fea3bbcf90c3a7fb779c01afa596dc32cc2177a4b94a3f786c0c493fcbc7aec",
-    "textures/factory_tiles_baked.png": "60a5af9749705efe0c4fed7c9def22b778b539e67f175f61b72095f82b0f795c",
+    "textures/factory_tiles_baked.png": "1a6de8f0de8406619f5cd3bee8034201516c141acc1d33deec3fd0f143757961",
     "textures/factory_tiles_baked.png.meta": "6e605b99ed18782471d14917b76021e3277d5ee4a37d74f93f691189edfd7cb3",
     "textures/factory_tiles_baked.sheet": "4f1332bfb49c40bd4a2d011ece56b7411e112f59588dc902bcfd4815c75c5300",
     "textures/factory_tiles_baked.surface.png": "52a7d7f14f506d49690bf68f919b1c4d481f8b008b5f12a6c995c7a51280ea47",

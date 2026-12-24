@@ -2816,9 +2816,9 @@
         ),
         "c0105e000000010d": (
             Flipbook: (
-                columns: 25,
-                rows: 20,
-                first: 12,
+                columns: 46,
+                rows: 36,
+                first: 24,
                 frames: 4,
                 rate: 2.9268293,
                 playback: Loop,
@@ -2829,7 +2829,7 @@
             Parent: ("c0105e000000000d"),
             SheetClip: (
                 name: "colonist/idle",
-                direction: 3,
+                direction: 6,
                 shown: "colonist/idle",
                 rate: 2.9268293,
                 span: (2.4375, 3.109375),
@@ -2839,8 +2839,8 @@
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("a2c2000000000021"),
                 rect: [
-                    (0.48, 0.0),
-                    (0.52, 0.05),
+                    (0.5217391, 0.0),
+                    (0.54347825, 0.027777778),
                 ],
                 sampler: LinearClamp,
                 lit: true,
@@ -2857,9 +2857,9 @@
         ),
         "c0105e000000010e": (
             Flipbook: (
-                columns: 25,
-                rows: 20,
-                first: 172,
+                columns: 46,
+                rows: 36,
+                first: 568,
                 frames: 4,
                 rate: 2.9268293,
                 playback: Loop,
@@ -2870,7 +2870,7 @@
             Parent: ("c0105e000000000e"),
             SheetClip: (
                 name: "ada/idle",
-                direction: 3,
+                direction: 6,
                 shown: "ada/idle",
                 rate: 2.9268293,
                 span: (2.4375, 3.109375),
@@ -2880,8 +2880,8 @@
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("a2c2000000000021"),
                 rect: [
-                    (0.88, 0.3),
-                    (0.92, 0.35),
+                    (0.3478261, 0.33333334),
+                    (0.36956522, 0.3611111),
                 ],
                 sampler: LinearClamp,
                 lit: true,
@@ -2898,9 +2898,9 @@
         ),
         "c0105e000000010f": (
             Flipbook: (
-                columns: 25,
-                rows: 20,
-                first: 332,
+                columns: 46,
+                rows: 36,
+                first: 1112,
                 frames: 4,
                 rate: 2.9268293,
                 playback: Loop,
@@ -2911,7 +2911,7 @@
             Parent: ("c0105e000000000f"),
             SheetClip: (
                 name: "bram/idle",
-                direction: 3,
+                direction: 6,
                 shown: "bram/idle",
                 rate: 2.9268293,
                 span: (2.4375, 3.109375),
@@ -2921,8 +2921,8 @@
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("a2c2000000000021"),
                 rect: [
-                    (0.28, 0.65),
-                    (0.32, 0.7),
+                    (0.17391305, 0.6666667),
+                    (0.19565217, 0.6944444),
                 ],
                 sampler: LinearClamp,
                 lit: true,
@@ -2939,9 +2939,9 @@
         ),
         "c0105e0000000110": (
             Flipbook: (
-                columns: 25,
-                rows: 20,
-                first: 12,
+                columns: 46,
+                rows: 36,
+                first: 24,
                 frames: 4,
                 rate: 2.9268293,
                 playback: Loop,
@@ -2952,7 +2952,7 @@
             Parent: ("c0105e0000000010"),
             SheetClip: (
                 name: "colonist/idle",
-                direction: 3,
+                direction: 6,
                 shown: "colonist/idle",
                 rate: 2.9268293,
                 span: (2.4375, 3.109375),
@@ -2962,8 +2962,8 @@
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("a2c2000000000021"),
                 rect: [
-                    (0.48, 0.0),
-                    (0.52, 0.05),
+                    (0.5217391, 0.0),
+                    (0.54347825, 0.027777778),
                 ],
                 sampler: LinearClamp,
                 lit: true,
@@ -2980,9 +2980,9 @@
         ),
         "c0105e0000000111": (
             Flipbook: (
-                columns: 25,
-                rows: 20,
-                first: 172,
+                columns: 46,
+                rows: 36,
+                first: 568,
                 frames: 4,
                 rate: 2.9268293,
                 playback: Loop,
@@ -2993,7 +2993,7 @@
             Parent: ("c0105e0000000011"),
             SheetClip: (
                 name: "ada/idle",
-                direction: 3,
+                direction: 6,
                 shown: "ada/idle",
                 rate: 2.9268293,
                 span: (2.4375, 3.109375),
@@ -3003,8 +3003,8 @@
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("a2c2000000000021"),
                 rect: [
-                    (0.88, 0.3),
-                    (0.92, 0.35),
+                    (0.3478261, 0.33333334),
+                    (0.36956522, 0.3611111),
                 ],
                 sampler: LinearClamp,
                 lit: true,

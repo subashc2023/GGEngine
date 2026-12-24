@@ -2,12 +2,12 @@
   "inputs": {
     "art/factory/foreman.model": "b1e99ba5f4a6e6f08f4617cf0abff71ef5d1f45ae7accf856c53fbbe63192c8a",
     "art/factory/porter.model": "91f02318c53990b7c6dd444ed2779bf8b211b6142a3e0405ec5f01ffe2de2502",
-    "art/factory_crew.art": "d2bed07bc56f23d5a1049a4c25499dedda5694d885f5222e345c569dde8ea9e4",
+    "art/factory_crew.art": "59dfc394a28200d0c8926158fee3e5d54b2773e884e48eeb810db0cbe5e8a6b5",
     "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
     "gg:biped": "e2c4004821e9332af7bba19a05cc212e4025278a5aa260cab8da7f36e9cf395d",
     "gg:kit": "9e16796685ae1d7b062698185a3a20ae4aebb3c3cbabf704b20ad8fe86216076",
     "gg:people": "0fc0b225c5977c9d65f8f6ec4a93119ca31e232d2b45f70b5d5f9d9c47e500b0",
-    "gg:toy.ron": "8c4f3a26439b6363d33c8ba997844e1d9e907c9db11349c14c0c566318849243",
+    "gg:toy.ron": "176a33ff2cc27b8ab56ccc009e3fe807fcdac6341fb59418b6fed24b1f6b9c07",
     "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {

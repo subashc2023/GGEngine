@@ -1,4 +1,4 @@
-// The factory scene's two people, seen from four sides.
+// The factory scene's two people, seen from four sides: the porter goes left and right alone.
 (
     bake: Some((
         models: [
@@ -9,6 +9,7 @@
         rate: Some(20.0),
         sheet: "textures/factory_crew_baked",
         look: "toy",
+        directions: Some(4),
         shadow: false,
     )),
 )
