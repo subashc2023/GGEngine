@@ -21,6 +21,11 @@
 //   the 3 by 3 pixels, so a moving edge takes its own motion (Karis, "High Quality Temporal
 //   Supersampling", 2014); sampled by Catmull-Rom in five bilinear taps (Jimenez, "Filmic SMAA",
 //   2016).
+// - Rims: a rounded surface turns under its rim, as a character's does under a camera circling it.
+//   Its rim stays where it is on screen, and the surface just inside doesn't. Following that surface
+//   drags what's inside out over the edge, or what's outside in. That shows worse than no
+//   antialiasing. The motion runs in from the rim as depth does, so what two pixels of the surface
+//   say, carried on past the one nearer the rim, is about the rim's own.
 // - Clamped in YCoCg luminance and clipped in chroma toward the box's chroma middle of the 3 by 3
 //   pixels, their mean give or take their deviation (Salvi, "An Excursion in Temporal
 //   Supersampling", 2016), including this frame's sample within their least and most, and bounded
@@ -31,7 +36,8 @@
 // - This frame's color: the 3 by 3 pixels, weighed by distance from the pixel's center at this
 //   offset.
 // - A still pixel takes less of this frame (Karis), or it follows each offset and never settles.
-// - A short history gives each frame an equal share, so the first frames average fast.
+// - A short history gives each frame an equal share, so the first frames average fast. So does a
+//   pixel come to rest, beside what it kept as it moved: it settles in a cycle of the offsets.
 // - The history is scaled by the exposure's change.
 // - What blends marks the motion's W by how much it covers (mesh.slang's `MarkedTargets`). The
 //   history follows what's opaque behind it, which doesn't move with it. So a covered pixel takes
@@ -198,6 +204,28 @@ static const float MATURE_BY = 1.6;
 static const float NEIGHBOR_PRIME_CAP = FLICKERS_FROM; // 0.35: never activates flickers alone
 static const float NEIGHBOR_BOOST = 0.25;
 
+// How a pixel by a rounded surface's rim follows it:
+// - `RIM_REACH`: how far behind its nearest pixel a surface goes on, as a share of the depth.
+// - `RIM_DROP`: how much farther what's past the rim is than the rim, in what the surface's own pixels
+//   differ by. A plane's pixels are 1 apart, and a sphere's at most 1.5.
+// - `RIM_AHEAD`: how far past the pixel nearest the rim the motion is carried on, in steps from the
+//   nearest pixel's to that one's. A sphere's rim is 0.8 to 1.4 of them on.
+// - `BENT_SHARE`: this frame's share for each pixel that the two motions lie apart, because the
+//   rim's motion is off by some of that, up to `BENT_MOST`, about 5 frames.
+// - `BENT_LEAST`, `BENT_FARTHEST`: the least that bends a surface, and the most, in pixels. Motions
+//   farther apart are two things' that overlap, and the nearest's counts.
+static const float RIM_REACH = 0.05;
+static const float RIM_DROP = 2.0;
+static const float RIM_AHEAD = 1.0;
+static const float BENT_SHARE = 1.2;
+static const float BENT_MOST = 0.33;
+static const float BENT_LEAST = 0.002;
+static const float BENT_FARTHEST = 2.0;
+
+// The frames that the history of a pixel come to rest counts as: it was blurred and clipped as it
+// moved.
+static const float RESTED = 1.0;
+
 struct Resolve {
     // From this frame's clip space, offset, to the world, homogeneous.
     float4x4 world_from_clip;
@@ -243,7 +271,9 @@ struct Resolve {
     // - Alpha: the evidence.
     uint flicker;
     uint flickers;
-    uint _pad[2];
+    // Frames in a row the camera has stood still, this one included; 0 as it moves.
+    uint stopped;
+    uint _pad;
 };
 
 struct Push {
@@ -427,8 +457,34 @@ struct Neighborhood {
     float weights;
     float nearest;
     int2 near;
+    // The nearest surface's farthest pixel, the one nearest its rim, and its depth.
+    float rim;
+    int2 at_rim;
     float covered;
 };
+
+// Finds `n`'s rim among the 3 by 3 drawn pixels round `at`, tile pixel `t` of rows `side` long. The
+// nearest surface is what's within `RIM_REACH` of the nearest pixel, and nearer than halfway to the
+// `farthest`. Where it goes on through all of them, it has no rim there.
+void find_rim(inout Neighborhood n, uint t, uint side, int2 at, int2 last, float farthest) {
+    float behind = max(0.5 * (n.nearest + farthest), n.nearest * (1.0 - RIM_REACH));
+    n.rim = n.nearest;
+    n.at_rim = n.near;
+    [ForceUnroll]
+    for (int y = -1; y <= 1; y++) {
+        [ForceUnroll]
+        for (int x = -1; x <= 1; x++) {
+            float depth = tile_depths[uint(int(t) + y * int(side) + x)];
+            if (depth > behind && depth < n.rim) {
+                n.rim = depth;
+                n.at_rim = clamp(at + int2(x, y), int2(0, 0), last);
+            }
+        }
+    }
+    if (n.rim - farthest < RIM_DROP * (n.nearest - n.rim)) {
+        n.at_rim = n.near;
+    }
+}
 
 // The neighborhood of pixel `at`, the `local`th of its workgroup, drawn at its own size, each pixel
 // weighed by how far from `at`'s center the offset `drawn_off` drew it. `last` is the last pixel.
@@ -447,6 +503,7 @@ Neighborhood around(int2 at, uint3 local, int2 last, float2 drawn_off, float min
     n.nearest = -1.0;
     n.near = at;
     n.covered = 0.0;
+    float farthest = 1.0e9;
     [ForceUnroll]
     for (int y = -1; y <= 1; y++) {
         [ForceUnroll]
@@ -466,6 +523,7 @@ Neighborhood around(int2 at, uint3 local, int2 last, float2 drawn_off, float min
             n.current += c * weight;
             n.weights += weight;
             float depth = tile_depths[t];
+            farthest = min(farthest, depth);
             if (depth > n.nearest) {
                 n.nearest = depth;
                 n.near = p;
@@ -475,6 +533,7 @@ Neighborhood around(int2 at, uint3 local, int2 last, float2 drawn_off, float min
             }
         }
     }
+    find_rim(n, (local.y + 1) * TILE + local.x + 1, TILE, at, last, farthest);
     return n;
 }
 
@@ -497,6 +556,7 @@ Neighborhood around_scaled(int2 under, int2 corner, float2 q, float2 per_drawn, 
     n.nearest = -1.0;
     n.near = under;
     n.covered = 0.0;
+    float farthest = 1.0e9;
     [ForceUnroll]
     for (int y = -1; y <= 1; y++) {
         [ForceUnroll]
@@ -520,6 +580,7 @@ Neighborhood around_scaled(int2 under, int2 corner, float2 q, float2 per_drawn, 
             n.current += c * weight;
             n.weights += weight;
             float depth = tile_depths[t];
+            farthest = min(farthest, depth);
             if (depth > n.nearest) {
                 n.nearest = depth;
                 n.near = p;
@@ -529,6 +590,8 @@ Neighborhood around_scaled(int2 under, int2 corner, float2 q, float2 per_drawn, 
             }
         }
     }
+    int2 middle = clamp(under - corner, int2(1, 1), int2(TILE_SCALED - 2, TILE_SCALED - 2));
+    find_rim(n, uint(middle.y) * TILE_SCALED + uint(middle.x), TILE_SCALED, under, last, farthest);
     return n;
 }
 
@@ -545,6 +608,17 @@ float offset_confidence(float2 q, uint k, float2 per_drawn) {
 float confident(float share, float confidence) {
     float taken = share * confidence;
     return taken / max(taken + 1.0 - share, 1.0e-30);
+}
+
+// The motion on screen of drawn pixel `at`, whose depth is `depth`, from the frame before to this one
+// without its offset, in normalized coordinates, and where it was then in clip space.
+float2 moved_on_screen(Resolve* resolve, int2 at, float depth, out float4 before) {
+    // Homogeneous, at infinity for depth 0 under perspective.
+    float2 seen = (float2(at) + 0.5) / float2(resolve->drawn_size) * 2.0 - 1.0;
+    float4 world = mul(resolve->world_from_clip, float4(seen, depth, 1.0));
+    float3 moved = textures[resolve->motion].Load(int3(at, 0)).xyz;
+    before = mul(resolve->previous_clip_from_world, float4(world.xyz - moved * world.w, world.w));
+    return (seen - resolve->jitter) - before.xy / before.w;
 }
 
 [shader("compute")]
@@ -639,18 +713,24 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     float nb_swing = 0.0;
     float nb_tried = 0.0;
     if (resolve->held != 0) {
-        // The nearest pixel's point, homogeneous, at infinity for depth 0 under perspective, and
-        // where it was before it moved.
-        float2 seen = (float2(near) + 0.5) / float2(resolve->drawn_size) * 2.0 - 1.0;
-        float4 world = mul(resolve->world_from_clip, float4(seen, nearest, 1.0));
-        float3 moved = motions.Load(int3(near, 0)).xyz;
-        float4 before = mul(resolve->previous_clip_from_world,
-                            float4(world.xyz - moved * world.w, world.w));
-        // Its motion on screen, from the frame before to this one without its offset: back to
-        // where its history is, at the view's size.
+        // The nearest pixel's motion, back to where the history is, at the view's size.
+        float4 before;
+        float2 motion = moved_on_screen(resolve, near, nearest, before);
         float2 size = float2(resolve->size);
         float2 pixel_uv = (float2(at) + 0.5) / size;
-        float2 motion = (seen - resolve->jitter) - before.xy / before.w;
+        // How far apart in pixels the motions inside a rim are, and the rim's in place of them.
+        float bent = 0.0;
+        if (any(n.at_rim != near)) {
+            float4 before_rim;
+            float2 at_rim = moved_on_screen(resolve, n.at_rim, n.rim, before_rim);
+            float2 apart = at_rim - motion;
+            float pixels = length(apart * size * 0.5);
+            if (pixels > BENT_LEAST && pixels < BENT_FARTHEST) {
+                bent = pixels;
+                motion = at_rim + apart * RIM_AHEAD;
+                before = before_rim;
+            }
+        }
         float2 uv = pixel_uv - motion * 0.5;
         bool in_bounds = before.w > 0.0 && all(uv >= 0.0) && all(uv <= 1.0);
         if (in_bounds) {
@@ -675,9 +755,10 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                 if (!any(isnan(history))) {
                     float pixels = length(motion * size * 0.5);
                     taken = true;
-                    still = pixels <= STILL;
+                    still = max(pixels, bent) <= STILL;
                     share = max(lerp(CURRENT_STILL, CURRENT_MOVED, saturate(pixels)),
                                 1.0 / (float(resolve->held) + 1.0));
+                    share = max(share, min(bent * BENT_SHARE, BENT_MOST));
                     from = uv;
                     float4 left =
                         textures[resolve->flicker].SampleLevel(samplers[LINEAR_CLAMP], uv, 0.0);
@@ -789,9 +870,11 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     bool changed = false;
     float changed_delta = 0.0;
     float changed_tol = 0.0;
-    // Whether every offset drew it as a cycle before, how many matched, and their mean.
+    // Whether every offset drew it as a cycle before, how many matched, how many drew it since it
+    // came to rest, and their mean.
     bool repeats = false;
     uint matched = 0u;
+    uint known = 0u;
     float mean_drawn = 0.0;
     if (still) {
         bool rescaled = resolve->history_scale != 1.0;
@@ -815,7 +898,6 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
         // Allow `TOLD` (2%, floored at 0.01 weighed luma) between cycles so continuous exposure
         // ramps (fp16 rescaling + Jensen gap) and SSR reading converging history keep `repeats`
         // locked while real scene changes still break it immediately.
-        repeats = true;
         float weighted_sum = 0.0;
         float weight_total = 0.0;
         for (uint img = 0u; img < seen_images; img++) {
@@ -854,25 +936,35 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                     }
                 }
                 matched += uint(pair.x > 0.0) + uint(pair.y > 0.0);
-                repeats = repeats && pair.x > 0.0 && pair.y > 0.0;
+                known += uint(pair.x != 0.0) + uint(pair.y != 0.0);
                 if (scaled) {
-                    if (repeats) {
+                    // Only a pixel whose offsets are all known shows their mean.
+                    if (known == base + 2u * ch + 2u) {
                         // Each offset weighed by how near its samples land, or the mean blurs to
                         // the drawn pixels' sharpness.
                         uint k0 = base + (ch << 1u);
                         float c0 = offset_confidence(q, k0, per_drawn);
                         float c1 = offset_confidence(q, k0 + 1u, per_drawn);
-                        weighted_sum += pair.x * c0 + pair.y * c1;
+                        weighted_sum += abs(pair.x) * c0 + abs(pair.y) * c1;
                         weight_total += c0 + c1;
                     }
                 } else {
-                    weighted_sum += pair.x + pair.y;
+                    weighted_sum += abs(pair.x) + abs(pair.y);
                 }
             }
             if (rescaled || changed || img == phase_img) {
                 storage_u32[seen_slot][to] = packed_out;
             }
         }
+        // An offset matches a cycle after it first drew the pixel at rest. So once the camera has
+        // stood still for a cycle, a pixel that matched each time it could hasn't changed since, and
+        // counts as repeating already. Waiting for the last match, the clip would throw out what's
+        // thinner than a pixel for that cycle.
+        uint could_match = resolve->offsets;
+        if (resolve->stopped + 1u >= resolve->offsets) {
+            could_match = min(resolve->stopped + 1u - resolve->offsets, resolve->offsets);
+        }
+        repeats = !changed && known == resolve->offsets && matched >= could_match;
         if (scaled) {
             mean_drawn = weighted_sum / max(weight_total, 1.0e-30) - KEPT_BLACK;
         } else {
@@ -965,6 +1057,13 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     storage[resolve->flickers][to] = float4(tried + pull, unsettled, swing, evidence);
     // How far the pixel is taken to flicker, from 0 to 1.
     float flickers = saturate((evidence - FLICKERS_FROM) / (FLICKERS_BY - FLICKERS_FROM));
+    if (still && known < resolve->offsets) {
+        // A pixel come to rest takes an equal share of each frame of its first cycle since, which
+        // the offsets it knows count. One with evidence of flicker holds its mean already, and the
+        // clip would strobe what a large share put in.
+        float steady = 1.0 - saturate(evidence / FLICKERS_FROM);
+        share = max(share, steady / (float(known) + RESTED));
+    }
     if (taken) {
         if (repeats) {
             if (scaled) {

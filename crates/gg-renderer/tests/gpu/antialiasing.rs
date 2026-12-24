@@ -173,6 +173,110 @@ pub(crate) fn antialiasing_smooths_edges_frame_by_frame() {
     );
 }
 
+/// The side of [`ball_circled`]'s view.
+const CIRCLED_SIZE: u32 = 160;
+
+/// How far a view circling a flat ball at the origin lies from how much of each pixel the ball
+/// covers, at each of `circling` frames that turn it `turn` radians and `still` frames after.
+///
+/// The ball's edge stays where it is as the view circles, while its surface turns under it, as a
+/// character's does under a camera round it. Each distance is the root mean square over the pixels
+/// that the edge crosses, in shares of a pixel.
+fn ball_circled(
+    antialiasing: Antialiasing,
+    render_scale: f32,
+    turn: f32,
+    [circling, still]: [usize; 2],
+) -> Vec<f32> {
+    const LARGER: u32 = 8;
+    let seeing = |frame: usize| {
+        let yaw = Quat::from_rotation_y(turn * frame.min(circling) as f32);
+        Viewpoint {
+            position: (yaw * Vec3::new(0.0, 0.0, 4.0)).as_dvec3(),
+            rotation: yaw,
+            ..seeing_from(Vec3::ZERO)
+        }
+    };
+    let drawn = |scale: u32, antialiasing, render_scale, frames: usize| {
+        let size = CIRCLED_SIZE * scale;
+        let mut renderer = renderer(size, size);
+        let mut stores = Stores::default();
+        let mut draws = Draws::default();
+        let (ball, material) = (
+            sphere(&mut stores.meshes, 0.9, 96, 192),
+            stores.materials.add(&Material {
+                base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+                emissive: Vec3::splat(0.6),
+                ..Material::default()
+            }),
+        );
+        let ball = MeshDraw::with_material(ball, material, &stores.materials, &mut stores.shaders);
+        draws.push_draw(Mat4::IDENTITY, &ball, 0);
+        let viewport = filling([size, size]);
+        settle(&mut renderer, &mut stores, viewport, seeing(0), &draws);
+        let seen: Vec<_> = (0..frames)
+            .map(|frame| {
+                let data = RenderData {
+                    antialiasing,
+                    render_scale,
+                    ..stores.data(viewport, seeing(frame), &draws)
+                };
+                render_without_ui(&mut renderer, data);
+                frame_pixels(&mut renderer)
+            })
+            .collect();
+        shut_down(renderer);
+        seen
+    };
+    let larger = drawn(LARGER, Antialiasing::None, 1.0, 1).remove(0);
+    let truth = averaged_down(&larger, CIRCLED_SIZE * LARGER, LARGER);
+    let green = |frame: &[u8], at: usize| decoded(frame[at * 4 + 1]);
+    let middle = (CIRCLED_SIZE * CIRCLED_SIZE / 2 + CIRCLED_SIZE / 2) as usize;
+    let (outside, inside) = (green(&truth, 0), green(&truth, middle));
+    let covered = |frame: &[u8], at: usize| (green(frame, at) - outside) / (inside - outside);
+    let edge: Vec<usize> = (0..(CIRCLED_SIZE * CIRCLED_SIZE) as usize)
+        .filter(|&at| (0.02..0.98).contains(&covered(&truth, at)))
+        .collect();
+    assert!(edge.len() > 200, "{} pixels on the edge", edge.len());
+    drawn(1, antialiasing, render_scale, circling + still)
+        .iter()
+        .map(|frame| {
+            let off = edge
+                .iter()
+                .map(|&at| covered(frame, at) - covered(&truth, at));
+            (off.map(|off| off * off).sum::<f32>() / edge.len() as f32).sqrt()
+        })
+        .collect()
+}
+
+/// A ball's edge under a view circling it, at three speeds, comes out nearer how much of each pixel
+/// the ball covers than without antialiasing. Within a cycle of the offsets after the view stops,
+/// it's as near as it gets.
+pub(crate) fn antialiasing_keeps_a_rounded_edge_smooth_as_the_view_circles_it() {
+    const CIRCLING: usize = 32;
+    let aliased = ball_circled(Antialiasing::None, 1.0, 0.0, [0, 1])[0];
+    for (turn, render_scale, share) in [
+        (0.007, 1.0, 0.6),
+        (0.027, 1.0, 0.6),
+        (0.08, 1.0, 0.8),
+        (0.027, 0.75, 0.9),
+    ] {
+        let off = ball_circled(Antialiasing::Taa, render_scale, turn, [CIRCLING, 48]);
+        let circling = off[CIRCLING / 2..CIRCLING].iter().sum::<f32>() / (CIRCLING / 2) as f32;
+        let cycle = if render_scale < 1.0 { 16 } else { 8 };
+        let (soon, last) = (off[CIRCLING + cycle], off[CIRCLING + 47]);
+        let what = format!("turning {turn} a frame at a render scale of {render_scale}");
+        assert!(
+            circling < share * aliased,
+            "{what}, the edge is {circling} off, and {aliased} without antialiasing"
+        );
+        assert!(
+            soon < 1.2 * last && last < 0.4 * aliased,
+            "{what}, the edge is {soon} off {cycle} frames after the stop, and {last} at last"
+        );
+    }
+}
+
 /// What the antialiasing tests move.
 #[derive(Clone, Copy, Debug)]
 enum Moved {

@@ -256,6 +256,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Art that rebuilds in seconds and says what's wrong** (2026-12-23). Sheets are trimmed to their poses, half
   the showcase's pixels. A bake draws again only the models that changed. Kits take a game's own colors, heads
   and faces, and `.px` files repeat areas and patterns. Faults that passed unsaid are told, thin parts among them.
+- **Rounded edges that stay smooth as the view circles them** (2026-12-23). TAA follows a turning surface's rim
+  rather than the surface inside it, and a view that stops settles in one cycle of its offsets, not about five.
 - **GPU and CPU performance sweep**: indexed meshlet culling on non-mesh-shader GPUs via transient
   `BufferUse::Index` buffer and core `vkCmdDrawIndexedIndirect` with first-vertex provoking,
   parallel workgroup `offsets_main` and packed multi-instance `meshlets_main`; color grading

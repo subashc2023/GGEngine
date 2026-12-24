@@ -2836,6 +2836,8 @@ A render scale below 1 draws the view at that share of its pixels each way
 - Under TAA, the resolve upscales, like FSR 2: each shown pixel gathers the drawn samples that land
   near it over the offsets, and the history is the view's size. The passes after the resolve run at
   the view's size, reading depth and motion at the drawn size.
+- TAA's history follows an edge by the motion of the surface's rim, not of the surface inside it,
+  which turns under a view that circles it (`taa.slang`'s Rims).
 - Without TAA, the passes after the draws run at the drawn size. A pass then upscales the colors
   to the view's size, by a Catmull-Rom filter clamped to the nearest texels. The tonemapping
   sharpens them at half of RCAS's strength, within the range of the pixels beside each. Sharpening

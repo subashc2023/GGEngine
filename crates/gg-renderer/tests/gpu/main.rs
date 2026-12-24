@@ -332,6 +332,7 @@ fn main() -> ExitCode {
         streaming::indices_past_the_bindless_set_read_its_first_slot,
         antialiasing::antialiasing_smooths_edges_frame_by_frame,
         antialiasing::antialiasing_follows_what_moves,
+        antialiasing::antialiasing_keeps_a_rounded_edge_smooth_as_the_view_circles_it,
         antialiasing::a_far_scene_draws_as_at_the_origin_through_its_origins_move,
         antialiasing::antialiasing_leaves_no_trail,
         antialiasing::antialiasing_steadies_what_is_thinner_than_a_pixel,

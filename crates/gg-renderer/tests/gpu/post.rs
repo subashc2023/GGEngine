@@ -2808,8 +2808,8 @@ fn most_change(frames: usize, mut frame: impl FnMut() -> Vec<u8>) -> u8 {
 ///
 /// Its texels are 5.4 pixels across, so their edges fall within pixels and the view's offsets move
 /// them. Drawn with its frame before, TAA keeps it steady without taking half of each frame. Drawn
-/// without, its edges shimmer at the offsets before a still view locks two offset cycles, then
-/// settle too: the walking traveler's face in the showcase's diorama.
+/// without, its edges shimmer for the offsets' first cycle, then settle too: the walking traveler's
+/// face in the showcase's diorama.
 pub(crate) fn a_still_cut_sprite_settles_under_antialiasing() {
     const SIZE: u32 = 48;
     let mut renderer = renderer(SIZE, SIZE);
@@ -2848,28 +2848,26 @@ pub(crate) fn a_still_cut_sprite_settles_under_antialiasing() {
             render_without_ui(&mut renderer, data);
             frame_pixels(&mut renderer)
         };
-        // First Halton cycle builds history; the second measures shimmer before still pixels lock.
-        for _ in 0..8 {
+        // The first frames of the first cycle build a history, the rest of it measures shimmer, and
+        // a still pixel holds what the offsets drew from then on.
+        for _ in 0..3 {
             frame();
         }
-        early.push(most_change(8, &mut frame));
-        for _ in 0..24 {
-            frame();
-        }
-        settled.push(most_change(16, &mut frame));
+        early.push(most_change(5, &mut frame));
+        settled.push(most_change(40, &mut frame));
     }
     shut_down(renderer);
     let [early_tracked, early_untracked] = [early[0], early[1]];
     let [settled_tracked, settled_untracked] = [settled[0], settled[1]];
     assert!(
         early_untracked > 20,
-        "without its frame before, it changes by only {early_untracked} before locking: the test \
+        "without its frame before, it changes by only {early_untracked} in its first cycle: the test \
          can't see shimmer"
     );
     assert!(
         early_tracked < early_untracked,
-        "with its frame before, it changed by {early_tracked} before locking vs {early_untracked} \
-         without"
+        "with its frame before, it changed by {early_tracked} in its first cycle, and by \
+         {early_untracked} without"
     );
     assert!(
         settled_tracked <= 2,

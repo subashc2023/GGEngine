@@ -164,7 +164,8 @@ struct Resolve {
     offsets: u32,
     flicker: u32,
     flickers: u32,
-    _pad: [u32; 2],
+    stopped: u32,
+    _pad: u32,
 }
 
 const _: () = {
@@ -190,7 +191,8 @@ const _: () = {
     assert!(offset_of!(Resolve, offsets) == 220);
     assert!(offset_of!(Resolve, flicker) == 224);
     assert!(offset_of!(Resolve, flickers) == 228);
-    assert!(offset_of!(Resolve, _pad) == 232);
+    assert!(offset_of!(Resolve, stopped) == 232);
+    assert!(offset_of!(Resolve, _pad) == 236);
 };
 
 /// `Push` in `shaders/taa.slang`.
@@ -209,8 +211,8 @@ const _: () = {
 /// The last resolving frame.
 ///
 /// It holds the sizes it drew and resolved at, the frame's unjittered world-to-clip matrix, its
-/// jitter in normalized coordinates, its exposure, and how many frames in a row its resolve holds,
-/// its own included.
+/// jitter in normalized coordinates, its exposure, how many frames in a row its resolve holds, its
+/// own included, and how many of the last of those the camera stood still for.
 #[derive(Clone, Copy)]
 struct Resolved {
     frame: u64,
@@ -219,6 +221,7 @@ struct Resolved {
     jitter: [f32; 2],
     exposure: f32,
     held: u32,
+    stopped: u32,
 }
 
 /// The resolve, the count of resolving frames, and the last resolving frame.
@@ -649,6 +652,9 @@ impl TaaPass {
         // The history at this frame's exposure, because an adapting exposure changes it.
         let history_scale = last.map_or(1.0, |last| rescale(drawn.exposure, last.exposure));
         let held = last.map_or(0, |last| last.held);
+        let moved = self.camera_moved(drawn.unjittered);
+        let stopped = last.filter(|_| !moved);
+        let stopped = stopped.map_or(0, |last| last.stopped.saturating_add(1));
         let offsets = offsets_for(plan.drawn_size, plan.size);
         let [colors, depth, motion] = plan.drawn.map(|image| pass.sampled(image));
         let mut seen = [0u32; MAX_SEEN_IMAGES];
@@ -679,7 +685,8 @@ impl TaaPass {
             offsets: offsets as u32,
             flicker: plan.flicker.map_or(0, |flicker| pass.sampled(flicker)),
             flickers: pass.storage(plan.flickers, 0),
-            _pad: [0; 2],
+            stopped,
+            _pad: 0,
         };
         let push = ResolvePush {
             resolve: pass.upload(bytemuck::bytes_of(&resolve))?.address(),
@@ -693,12 +700,7 @@ impl TaaPass {
         let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));
         pass.dispatch([across, down, 1]);
         drop(pass);
-        if self
-            .last
-            .is_none_or(|last| last.clip_from_world != drawn.unjittered)
-        {
-            self.moving += 1;
-        }
+        self.moving += u64::from(moved);
         self.resolved += 1;
         self.last = Some(Resolved {
             frame: plan.frame,
@@ -707,6 +709,7 @@ impl TaaPass {
             jitter: drawn.jitter.to_array(),
             exposure: drawn.exposure,
             held: held.saturating_add(1),
+            stopped,
         });
         Ok(())
     }
