@@ -2762,17 +2762,17 @@ impl Renderer {
         // Ambient occlusion darkens only light from all around: a sky's, or bounce light's. It
         // needs a perspective, because it reads the perspective's depth.
         // Where bounce light's rays run, a ray a pixel gathers the light in the occlusion's place.
-        let near =
-            (self.gathers_light && bounced.is_some() && perspective).then(|| near::Gathers {
-                against: (self.carried.near.history).against_unjittered(
-                    number,
-                    rendered,
-                    data.forgets_history(),
-                ),
-                most: self.carried.near.most(),
-                gathered: self.carried.near.history.count(),
-                exposure: self.carried.near.exposure,
-            });
+        let near = (self.gathers_light && bounced.is_some() && perspective).then(|| {
+            let kept = &mut self.carried.near;
+            let against =
+                (kept.history).against_unjittered(number, rendered, data.forgets_history());
+            near::Gathers {
+                against,
+                most: kept.most(),
+                gathered: kept.gathered(against.is_none()),
+                exposure: kept.exposure,
+            }
+        });
         if near.is_some() {
             let size = near::gather_size(rendered);
             (self.carried.near.history).prepare(&self.device, size)?;

@@ -71,6 +71,10 @@ const FIRST: u32 = 4;
 /// paths a frame only spread the frame's other passes over more of them.
 const FRAME_TIME: Duration = Duration::from_millis(33);
 
+/// The most paths a pixel takes in a frame. A GPU's time that reads too short frame after frame would
+/// else ask for ever more, until a frame hangs the GPU.
+const MOST_PATHS: u32 = 4096;
+
 /// The most times the paths of the frame two before it that a frame takes.
 ///
 /// So a GPU time read too short costs one frame of about this many times [`FRAME_TIME`].
@@ -141,7 +145,7 @@ impl Pace {
             Some(fit) if self.since >= 2 => fit.min(took.saturating_mul(GROWTH)),
             _ => self.first,
         };
-        let paths = paths.min(left);
+        let paths = paths.min(left).min(MOST_PATHS);
         self.took = [self.took[1], paths];
         self.since = self.since.saturating_add(1);
         paths

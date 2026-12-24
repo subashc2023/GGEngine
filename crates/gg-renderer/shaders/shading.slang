@@ -2638,7 +2638,7 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
                                                solid, turn);
     }
     if (found == NO_CLUSTER) {
-        for (uint i = everywhere; i < frame.light_count; i++) {
+        for (uint i = everywhere; i < MOST_LIGHTS && i < frame.light_count; i++) {
             light_sum += reflected<PENUMBRA_READS>(lights, coat, lamps, lit, i, shadowing, shadow,
                                                    solid, turn);
         }
@@ -2648,7 +2648,7 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
         // A change here needs AMD's ISA checked again, under both slangc releases the build may
         // use.
         uint* at = (uint*)lights + frame.clusters.bits;
-        uint count = at[found];
+        uint count = min(at[found], MOST_IN_CLUSTER);
         uint base = frame.clusters.across * frame.clusters.down * frame.clusters.slices
             + found * frame.clusters.words;
         for (uint k = 0; k < count; k++) {

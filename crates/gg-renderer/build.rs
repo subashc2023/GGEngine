@@ -106,6 +106,7 @@ const COMPUTE: [(&str, &[&str]); 32] = [
             "clear_main",
             "entering_main",
             "schedule_main",
+            "ways_main",
             "states_main",
             "irradiance_main",
             "distances_main",

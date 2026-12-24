@@ -1459,6 +1459,7 @@ impl ReflectionPass {
                 let mut pass = frame.compute(rt_plan.prepare_dispatch);
                 let push = Push {
                     source: u32::from(rays != 0),
+                    size: plan.size,
                     missed_pixels: rays,
                     dispatch_args: pass.address(rt_plan.dispatch_args),
                     ..Push::default()

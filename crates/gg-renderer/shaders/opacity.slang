@@ -130,8 +130,8 @@ uint state_of(Triangle triangle, float2 p0, float2 p1, float2 p2) {
     // The texels a bilinear filter reads anywhere in the box: a nearest one reads among them.
     float2 first = floor(min(min(uv0, uv1), uv2) * size - 0.5 - 1.0 / 16.0);
     float2 last = floor(max(max(uv0, uv1), uv2) * size - 0.5 + 1.0 / 16.0) + 1.0;
-    // Not a number fails the test too.
-    if (!all(last - first < MOST_TEXELS)) {
+    // Not a number fails the test too. Past 2^24, texels are too far along to count by two.
+    if (!all(last - first < MOST_TEXELS) || any(abs(first) > 16777216.0)) {
         return 2;
     }
     float map_lo = 1.0;

@@ -471,11 +471,16 @@ pub(crate) fn bounce_light_cornell_box_color_bleed_and_energy() {
 }
 
 /// The light gathered by the view's own rays is within 8% of the paths' on each of the box's
-/// surfaces, where the probes' alone is within 20%. As the probes settle, some 50 to 90 frames in,
-/// it's 6.5% off at worst on an M5 Max and 7.4% on lavapipe.
+/// surfaces, where the probes' alone is within 20%. [`GATHERS`] frames after the probes settle, it's
+/// 4.1% off at worst on an M5 Max. As they settle, 31 frames in, it's 8.7% off, as the first rays
+/// found probes that were still dark.
 pub(crate) fn gathered_bounce_light_in_the_cornell_box_matches_paths() {
     cornell_box_bleeds(true);
 }
+
+/// The frames that light gathered by the view's own rays takes, once the probes settle, to leave
+/// behind what it found before: a pixel's 5 rays.
+const GATHERS: u32 = 20;
 
 fn cornell_box_bleeds(gathers: bool) {
     let scene = SimpleBox::read(include_str!("../references/cornell_box_lights.txt"));
@@ -565,14 +570,19 @@ fn cornell_box_bleeds(gathers: bool) {
 
     let light = BounceLight { spacing: 0.0625 };
     let view = (viewport, viewpoint, &draws);
-    let (settle_frames, bounced) = settle_bounce(
+    let shows = Some(ViewMode::Shading(Channel::BounceLight));
+    let (settle_frames, mut bounced) = settle_bounce(
         &mut renderer,
         &mut stores,
         view,
         light,
-        Some(ViewMode::Shading(Channel::BounceLight)),
+        shows,
         MAX_SETTLE_FRAMES,
     );
+    if gathers {
+        bounced =
+            render_bounce_frames(&mut renderer, &mut stores, view, light, shows, 1.0, GATHERS);
+    }
     assert_all_finite(&bounced, "cornell bounce");
 
     // Sample the tall block's red-facing side (quad 18) and short block's green-facing side

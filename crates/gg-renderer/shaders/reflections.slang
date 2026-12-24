@@ -812,7 +812,8 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void prepare_dispatch_main() {
-    uint count = push.dispatch_args[3];
+    // At most every pixel, whatever the word reads as: more groups than that would trace for minutes.
+    uint count = min(push.dispatch_args[3], push.size.x * push.size.y);
     uint groups = (count + RT_GROUP - 1u) / RT_GROUP;
     push.dispatch_args[0] = min(groups, RT_MAX_GROUPS_X);
     push.dispatch_args[1] = groups > 0u ? (groups + RT_MAX_GROUPS_X - 1u) / RT_MAX_GROUPS_X : 1u;

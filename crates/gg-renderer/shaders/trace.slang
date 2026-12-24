@@ -620,6 +620,19 @@ static const uint EMPTY = 0xFFFFFFFFu;
 // The links a walk keeps at most: up to 3 per 4-wide level across gg-bvh's `SCENE_DEPTH` (12)
 // and `MESH_DEPTH` (16).
 static const uint MOST_LINKS = 84;
+// The most steps a walk takes: boxes gone into and links popped. A ray in Bistro takes 640 at most.
+//
+// KosmicKrisp can lose a value a walk holds (docs/DEFECTS.md), and a link or a count lost can send
+// the walk round for good. The GPU then never finishes, and macOS, which draws its windows by it,
+// restarts. So a walk past this ends with what it found.
+//
+// Paths' and reflections' walks go without (`Walked`'s `LIMITED`): their kernels lose no value in
+// 10,000 frames or more, and with a limit, paths over coats lit by lights of a size lost one in 1 frame
+// of 11, and each kernel of reflections in 1 of 25.
+static const uint MOST_STEPS = 16384;
+// A step in the count of links a walk keeps, and that count's bits.
+static const uint STEP = 256;
+static const uint KEPT = STEP - 1;
 // A part's first word: its instance's index, and above it, that rays find the instance's back
 // faces too, and that they test what they find of it (`covers` and `passed`).
 static const uint INSTANCE = 0x3FFFFFFFu;
@@ -693,7 +706,7 @@ float started(float3 o, float3 d) {
 //
 // A part is a subtree of an instance's mesh's hierarchy: its two words are its instance's index
 // with `BOTH_FACES` and `TESTED`, and the subtree's root's link.
-struct Walked : IScene {
+struct Walked<let LIMITED : bool> : IScene {
     Node4* nodes;
     uint2* parts;
     Instance* instances;
@@ -731,7 +744,8 @@ struct Walked : IScene {
         float3 scene_inverse = inverse_of(scene_d);
         float scene_start = started(scene_o, scene_d);
         float3 scene_from = scene_o + scene_d * scene_start;
-        // Written before it's read: a link is kept before `kept` counts it. `enters` is guarded by
+        // Written before it's read: a link is kept before `kept` counts it. Where `LIMITED`, it counts
+        // the walk's steps too, above `KEPT`'s bits: a count of their own would be one more value held. `enters` is guarded by
         // `MODE == NEAREST || MODE == FACES` so NIR dead-eliminates it from `THROUGH` and
         // `PROBE_THROUGH`.
         uint links[MOST_LINKS];
@@ -759,6 +773,13 @@ struct Walked : IScene {
             // Down the 4-wide boxes to a leaf, or until no link is left.
             bool left = false;
             while ((link & LEAF) == 0u) {
+                if (LIMITED) {
+                    if (kept >= MOST_STEPS * STEP) {
+                        left = true;
+                        break;
+                    }
+                    kept += STEP;
+                }
                 Node4 n = at[link];
                 float tmin_ray = -start;
                 float tmax_ray = reach - start;
@@ -787,22 +808,22 @@ struct Walked : IScene {
                 uint mask = (h0 ? 1u : 0u) | (h1 ? 2u : 0u) | (h2 ? 4u : 0u) | (h3 ? 8u : 0u);
                 if (mask == 0u) {
                     for (;;) {
-                        if (kept == 0u) {
+                        if (LIMITED ? (kept & KEPT) == 0u || kept >= MOST_STEPS * STEP : kept == 0u) {
                             left = true;
                             break;
                         }
-                        if (in_mesh && kept == floor_kept) {
+                        if (in_mesh && (LIMITED ? kept & KEPT : kept) == floor_kept) {
                             in_mesh = false;
                             at = nodes;
                             o = scene_from;
                             inv = scene_inverse;
                             start = scene_start;
                         }
-                        kept--;
-                        if ((MODE == NEAREST || MODE == FACES) && enters[kept] > reach) {
+                        kept = LIMITED ? kept + STEP - 1u : kept - 1u;
+                        if ((MODE == NEAREST || MODE == FACES) && enters[LIMITED ? kept & KEPT : kept] > reach) {
                             continue;
                         }
-                        link = links[kept];
+                        link = links[LIMITED ? kept & KEPT : kept];
                         break;
                     }
                     if (left) {
@@ -829,24 +850,24 @@ struct Walked : IScene {
                     if (k0 > k2) { float tk = k0; k0 = k2; k2 = tk; uint tl = l0; l0 = l2; l2 = tl; }
                     if (k1 > k3) { float tk = k1; k1 = k3; k3 = tk; uint tl = l1; l1 = l3; l3 = tl; }
                     if (k1 > k2) { float tk = k1; k1 = k2; k2 = tk; uint tl = l1; l1 = l2; l2 = tl; }
-                    if (l3 != EMPTY && kept < MOST_LINKS) {
-                        links[kept] = l3;
+                    if (l3 != EMPTY && (LIMITED ? kept & KEPT : kept) < MOST_LINKS) {
+                        links[LIMITED ? kept & KEPT : kept] = l3;
                         if (MODE == NEAREST || MODE == FACES) {
-                            enters[kept] = k3;
+                            enters[LIMITED ? kept & KEPT : kept] = k3;
                         }
                         kept++;
                     }
-                    if (l2 != EMPTY && kept < MOST_LINKS) {
-                        links[kept] = l2;
+                    if (l2 != EMPTY && (LIMITED ? kept & KEPT : kept) < MOST_LINKS) {
+                        links[LIMITED ? kept & KEPT : kept] = l2;
                         if (MODE == NEAREST || MODE == FACES) {
-                            enters[kept] = k2;
+                            enters[LIMITED ? kept & KEPT : kept] = k2;
                         }
                         kept++;
                     }
-                    if (kept < MOST_LINKS) {
-                        links[kept] = l1;
+                    if ((LIMITED ? kept & KEPT : kept) < MOST_LINKS) {
+                        links[LIMITED ? kept & KEPT : kept] = l1;
                         if (MODE == NEAREST || MODE == FACES) {
-                            enters[kept] = k1;
+                            enters[LIMITED ? kept & KEPT : kept] = k1;
                         }
                         kept++;
                     }
@@ -911,7 +932,7 @@ struct Walked : IScene {
                     }
                 }
                 in_mesh = true;
-                floor_kept = kept;
+                floor_kept = LIMITED ? kept & KEPT : kept;
                 link = part.y;
                 continue;
             }
@@ -968,22 +989,22 @@ struct Walked : IScene {
                 hit.weights = weights;
             }
             for (;;) {
-                if (kept == 0u) {
+                if (LIMITED ? (kept & KEPT) == 0u || kept >= MOST_STEPS * STEP : kept == 0u) {
                     left = true;
                     break;
                 }
-                if (in_mesh && kept == floor_kept) {
+                if (in_mesh && (LIMITED ? kept & KEPT : kept) == floor_kept) {
                     in_mesh = false;
                     at = nodes;
                     o = scene_from;
                     inv = scene_inverse;
                     start = scene_start;
                 }
-                kept--;
-                if ((MODE == NEAREST || MODE == FACES) && enters[kept] > reach) {
+                kept = LIMITED ? kept + STEP - 1u : kept - 1u;
+                if ((MODE == NEAREST || MODE == FACES) && enters[LIMITED ? kept & KEPT : kept] > reach) {
                     continue;
                 }
-                link = links[kept];
+                link = links[LIMITED ? kept & KEPT : kept];
                 break;
             }
             if (left) {
@@ -1025,8 +1046,8 @@ struct Walked : IScene {
 };
 
 // The scene `trace` has a walk find.
-Walked walked_scene(Trace trace) {
-    Walked scene;
+Walked<LIMITED> walked_scene<let LIMITED : bool>(Trace trace) {
+    Walked<LIMITED> scene;
     scene.nodes = bit_cast<Node4*>(trace.scene);
     scene.parts = bit_cast<uint2*>(trace.parts);
     scene.instances = bit_cast<Instance*>(trace.instances);
@@ -1036,23 +1057,23 @@ Walked walked_scene(Trace trace) {
     return scene;
 }
 
-// The scene as `walk_main`, `probes_main` and `rt_reflections_main` walk it: read anew by each walk,
+// The scene as `walk_main`, `probes_main` and `rt_reflections_main` walk it, the probes' `LIMITED`: read anew by each walk,
 // so that nothing of it is held from one to the next (`PathState`, `probe_light`, `ReflectedRay`).
-struct Rewalked : IScene {
+struct Rewalked<let LIMITED : bool> : IScene {
     Hit nearest(Material* materials, float3 origin, float3 direction) {
-        return walked_scene(*push.trace).nearest(materials, origin, direction);
+        return walked_scene<LIMITED>(*push.trace).nearest(materials, origin, direction);
     }
 
     Hit nearest_face(Material* materials, float3 origin, float3 direction) {
-        return walked_scene(*push.trace).nearest_face(materials, origin, direction);
+        return walked_scene<LIMITED>(*push.trace).nearest_face(materials, origin, direction);
     }
 
     float3 visibility(Material* materials, float3 origin, float3 direction, float reach) {
-        return walked_scene(*push.trace).visibility(materials, origin, direction, reach);
+        return walked_scene<LIMITED>(*push.trace).visibility(materials, origin, direction, reach);
     }
 
     float3 probe_visibility(Material* materials, float3 origin, float3 direction, float reach) {
-        return walked_scene(*push.trace).probe_visibility(materials, origin, direction, reach);
+        return walked_scene<LIMITED>(*push.trace).probe_visibility(materials, origin, direction, reach);
     }
 };
 
@@ -3104,7 +3125,7 @@ float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, float3 
     float3 held_arrived = float3(0.0);
     float3 to_held = float3(0.0);
     uint held_light = 0;
-    for (uint i = 0; i < frame.light_count; i++) {
+    for (uint i = 0; i < MOST_LIGHTS && i < frame.light_count; i++) {
         if (i == apart) {
             continue;
         }
@@ -3473,7 +3494,23 @@ void probe_rays<S : IScene>(S scene, uint group_x, uint ray_idx) {
     float3 dir = ray_way(place, turn, ray_idx);
     float4 found = probe_light(scene, origin, dir, update.bouncing != 0u, update.base_exposure,
                                random);
-    probes.rays[group_x * RAYS + ray_idx] = found;
+    // Read anew after a walk, which may lose an address held: a write would then land anywhere.
+    float4* found_at = loadAligned<8>(push.probes).rays;
+    found_at[group_x * ALL_RAYS + ray_idx] = found;
+
+    // The rays aimed round lamps go to threads that trace no emitter's.
+    uint aimed = ray_idx - NEE_RAYS;
+    if (aimed < AIMED_RAYS) {
+        float4* ways = loadAligned<8>(push.probes).nee;
+        float4 way = ways[group_x * NEE_STRIDE + AIMED_WAYS + aimed];
+        float4 lit = float4(0.0);
+        if (way.w > 0.0) {
+            lit = probe_light(scene, origin, way.xyz, update.bouncing != 0u, update.base_exposure,
+                              random);
+        }
+        found_at = loadAligned<8>(push.probes).rays;
+        found_at[group_x * ALL_RAYS + RAYS + aimed] = lit;
+    }
 
     if (push.emitter_count > 0u && ray_idx < NEE_RAYS) {
         float3 nee_dir;
@@ -3481,9 +3518,10 @@ void probe_rays<S : IScene>(S scene, uint group_x, uint ray_idx) {
         float2 u = r2_point(~place, turn * NEE_RAYS + ray_idx);
         probe_nee(loadAligned<8>(push.frame), scene, origin, update.base_exposure, u, random,
                   nee_dir, nee_flux);
-        uint nee_base = group_x * NEE_RAYS * 2u + ray_idx * 2u;
-        probes.nee[nee_base] = float4(nee_dir, 0.0);
-        probes.nee[nee_base + 1u] = float4(nee_flux, 0.0);
+        uint nee_base = group_x * NEE_STRIDE + ray_idx * 2u;
+        float4* samples = loadAligned<8>(push.probes).nee;
+        samples[nee_base] = float4(nee_dir, 0.0);
+        samples[nee_base + 1u] = float4(nee_flux, 0.0);
     }
 }
 
@@ -3551,8 +3589,8 @@ void trace_main(uint3 pixel: SV_DispatchThreadID) {
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void walk_main(uint3 pixel: SV_DispatchThreadID) {
-    Rewalked scene;
-    traced<Rewalked, 0, false>(*push.trace, scene, pixel.xy);
+    Rewalked<false> scene;
+    traced<Rewalked<false>, 0, false>(*push.trace, scene, pixel.xy);
 }
 
 // `trace_main` and `walk_main` where a material has a clearcoat or coats are layered as Cycles does
@@ -3572,8 +3610,8 @@ void trace_coated_main(uint3 pixel: SV_DispatchThreadID) {
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void walk_coated_main(uint3 pixel: SV_DispatchThreadID) {
-    Rewalked scene;
-    traced<Rewalked, 1, false>(*push.trace, scene, pixel.xy);
+    Rewalked<false> scene;
+    traced<Rewalked<false>, 1, false>(*push.trace, scene, pixel.xy);
 }
 
 [shader("compute")]
@@ -3588,8 +3626,8 @@ void trace_sized_main(uint3 pixel: SV_DispatchThreadID) {
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void walk_sized_main(uint3 pixel: SV_DispatchThreadID) {
-    Rewalked scene;
-    traced<Rewalked, 0, true>(*push.trace, scene, pixel.xy);
+    Rewalked<false> scene;
+    traced<Rewalked<false>, 0, true>(*push.trace, scene, pixel.xy);
 }
 
 [shader("compute")]
@@ -3604,8 +3642,8 @@ void trace_coated_sized_main(uint3 pixel: SV_DispatchThreadID) {
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void walk_coated_sized_main(uint3 pixel: SV_DispatchThreadID) {
-    Rewalked scene;
-    traced<Rewalked, 1, true>(*push.trace, scene, pixel.xy);
+    Rewalked<false> scene;
+    traced<Rewalked<false>, 1, true>(*push.trace, scene, pixel.xy);
 }
 
 [shader("compute")]
@@ -3620,12 +3658,12 @@ void trace_cloth_main(uint3 pixel: SV_DispatchThreadID) {
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void walk_cloth_main(uint3 pixel: SV_DispatchThreadID) {
-    Rewalked scene;
-    traced<Rewalked, 2, true>(*push.trace, scene, pixel.xy);
+    Rewalked<false> scene;
+    traced<Rewalked<false>, 2, true>(*push.trace, scene, pixel.xy);
 }
 
 void probes_walk(uint3 group, uint3 local) {
-    Rewalked scene;
+    Rewalked<true> scene;
     probe_rays(scene, group.x, local.x);
 }
 
@@ -3986,7 +4024,7 @@ bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay r
                     uint cell =
                         (wcell.z * WORLD_GRID_Y + wcell.y) * WORLD_GRID_X + wcell.x;
                     uint wbase = woff + WORLD_GRID_HEADER;
-                    uint count = buf[wbase + cell];
+                    uint count = min(buf[wbase + cell], MOST_IN_CLUSTER);
                     uint list_base = wbase + WORLD_GRID_CELLS + cell * frame.clusters.words;
                     for (uint k = 0u; k < count; k++) {
                         direct += reflected<0>(frame.lights, push.coat, lamps, lit,
@@ -3994,7 +4032,7 @@ bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay r
                                                float3(0.0));
                     }
                 } else {
-                    for (uint i = everywhere; i < frame.light_count; i++) {
+                    for (uint i = everywhere; i < MOST_LIGHTS && i < frame.light_count; i++) {
                         Light shining = frame.lights[i];
                         float3 between = shining.position - at.world;
                         float reach2 = dot(between, between) * shining.inverse_range
@@ -4008,7 +4046,7 @@ bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay r
                 }
             } else {
                 uint* at_bits = (uint*)frame.lights + frame.clusters.bits;
-                uint count = at_bits[found_cluster];
+                uint count = min(at_bits[found_cluster], MOST_IN_CLUSTER);
                 uint base = frame.clusters.across * frame.clusters.down * frame.clusters.slices
                     + found_cluster * frame.clusters.words;
                 for (uint k = 0u; k < count; k++) {
@@ -4233,7 +4271,7 @@ void rt_reflections(uint3 group, uint3 local, bool generate) {
         return;
     }
 #if defined(PROBES_USE_WALKED)
-    Rewalked scene;
+    Rewalked<false> scene;
 #else
     Queried scene;
     scene.address = push.trace->scene;

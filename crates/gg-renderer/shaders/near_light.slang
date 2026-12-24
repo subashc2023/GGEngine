@@ -89,8 +89,8 @@ static const float DEPTH_SLACK = 0.02;
 static const float PRIOR = 4.0;
 // The frames past which a blur weighs neighbors less: where a pixel's rays all go past what's near,
 // so its light changes slowly over the surface, and where none does.
-static const float BLURRED_UNTIL = 64.0;
-static const float BLURRED_NEAR = 16.0;
+static const float BLURRED_UNTIL = 256.0;
+static const float BLURRED_NEAR = 64.0;
 
 // A pixel's mean: `light` over π, exposed; `way`; the share of its rays that went past what's near,
 // `open`; and the frames it holds.

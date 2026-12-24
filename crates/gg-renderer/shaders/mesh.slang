@@ -369,6 +369,11 @@ struct Split {
     uint side;
 };
 
+// The most lights a frame holds, `MAX_LIGHTS` in src/cluster.rs, and a cluster's list. Loops over
+// them end there, whatever a count reads as: one that doesn't end hangs the GPU, and macOS with it.
+static const uint MOST_LIGHTS = 4096;
+static const uint MOST_IN_CLUSTER = 128;
+
 // How many cascades of bounce light's probes there are, and the probes across, up and deep in
 // each: `CASCADES` and `PROBES` in src/bounce_light.rs.
 static const uint3 PROBES = uint3(24, 12, 24);

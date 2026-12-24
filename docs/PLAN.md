@@ -366,6 +366,10 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Light gathered at close range, on by default**: `Settings::gathers_light` holds the render lab's
   views to the paths, but takes Bistro's frames 1.4 to 1.5 times as long at 3024×1890 on an M5 Max,
   and its noise fails five tests of still and scrolling views without antialiasing.
+  - Its rays go by the light probes found, which clears its clouding. Sparks are left where a lamp's
+    fittings show from above, and dark dashes along the edges where walls meet.
+  - On an M5 Max its kernel loses a value in about 1 frame of 460, and it misjudges how open a glossy
+    surface near something is (both in [DEFECTS.md](DEFECTS.md)).
   - Trace a cell far only, and past it take the probes' light by direction: an octahedral image of
     each probe's radiance and share of sky, beside its irradiance. Most rays then light no hit.
   - Light near hits only, and draw only emitters within a cell.

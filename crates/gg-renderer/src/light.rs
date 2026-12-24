@@ -333,6 +333,11 @@ const _: () = {
 };
 
 impl GpuLight {
+    /// Its bytes before [`shadow`](Self::shadow): what it gives off.
+    pub(crate) fn unshadowed(&self) -> &[u8] {
+        &bytemuck::bytes_of(self)[..offset_of!(Self, shadow)]
+    }
+
     pub(crate) fn new(light: &RenderLight) -> Self {
         let (kind, angle_scale, angle_offset) = match light.kind {
             RenderLightKind::Directional => (0, 0.0, 1.0),

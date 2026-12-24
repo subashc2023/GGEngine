@@ -499,9 +499,21 @@ pub(crate) struct Kept {
     pub(crate) exposure: f32,
     /// Frames in a row in which bounce light's probes looked for no changed light.
     pub(crate) steady: u32,
+    /// The frames the history had counted as it last began anew.
+    began: u64,
 }
 
 impl Kept {
+    /// Frames gathered since the light held began `anew`, as after a cut. Rays' noise goes by them, so
+    /// a view cut to again looks as it did.
+    pub(crate) fn gathered(&mut self, anew: bool) -> u64 {
+        let count = self.history.count();
+        if anew {
+            self.began = count;
+        }
+        count - self.began
+    }
+
     /// The most rays a pixel's light is the mean of: those since the light last
     /// changed, and [`CHANGING_RAYS`] more. So its mean forgets what it held before, whose light would else go on bouncing
     /// between what the view shows.
@@ -516,6 +528,7 @@ impl Default for Kept {
             history: History::named(KEPT),
             exposure: 1.0,
             steady: 0,
+            began: 0,
         }
     }
 }
@@ -526,7 +539,7 @@ pub(crate) struct Gathers {
     /// The matrix the frame before was drawn by, without antialiasing's offset, if its light still
     /// counts.
     pub(crate) against: Option<Mat4>,
-    /// Frames gathered before this one.
+    /// [`Kept::gathered`].
     pub(crate) gathered: u64,
     /// The exposure of the light the frame before kept.
     pub(crate) exposure: f32,

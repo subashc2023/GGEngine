@@ -15,13 +15,14 @@ use gg_renderer::{
 use crate::support::*;
 
 /// What takes each kernel, or each way through it. The scene and its frames go by these words.
-const SHOWN: [&str; 10] = [
+const SHOWN: [&str; 11] = [
     "paths",
     "paths with coats",
     "paths with lights of a size",
     "paths with coats and lights of a size",
     "paths with sheens, coats and lights of a size",
     "probes",
+    "close-range light",
     "reflections",
     "reflections with lamps' shadows",
     "reflections over lobes",
@@ -70,6 +71,7 @@ fn stay_the_same(shown: &str, frames: usize) {
     let settings = Settings {
         tracing: Tracing::Walked,
         bounce_light: true,
+        gathers_light: shown == "close-range light",
         ..settings(None)
     };
     let mut renderer = Renderer::headless_on(&harness::instance(), &settings, SIZE, SIZE)
@@ -100,6 +102,9 @@ fn stay_the_same(shown: &str, frames: usize) {
     (0..PERIOD).for_each(|_| trace(&mut light, true));
     let shows = off(&light, &held[PERIOD - 1]);
     assert!(shows > 1000, "{shown}: it shows at only {shows} pixels");
+    // Frames without bounce light forget how far its cascades reach, which a cut goes on from. So a
+    // period with it comes before those that count.
+    (0..PERIOD).for_each(|_| trace(&mut light, false));
     // A frame after a wrong one may only hold what that one got wrong.
     let (mut wrong, mut was_wrong) = (0, false);
     for frame in 0..frames {
@@ -148,6 +153,8 @@ fn trace(
         } else if shown == "probes" {
             data.bounce_light = (!bare).then_some(BounceLight { spacing: 0.5 });
             data.view_mode = Some(ViewMode::Shading(Channel::BounceLight));
+        } else if shown == "close-range light" {
+            data.bounce_light = (!bare).then_some(BounceLight { spacing: 0.5 });
         } else if !paths {
             data.reflections = Some(Reflections {
                 ray_traced: !bare,

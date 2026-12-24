@@ -6,18 +6,24 @@
 // - Each cascade holds `PROBES` probes spaced by `Probes::corners[c].w`, with toroidal wrapping
 //   (`Probes::wraps[c].xyz`) and a stable image slot (`Probes::wraps[c].w` in 0..3).
 // - Irradiance tiles are `IRRADIANCE_SIDE` (6x6) inside a 1-texel octahedral border (`8x8` tile,
-//   `768 x 2304` atlas). RGB stores sqrt-encoded (`GAMMA = 2.0`) geometry-only irradiance over π;
+//   the upper half of a `768 x 4608` atlas). RGB stores sqrt-encoded (`GAMMA = 2.0`) geometry-only irradiance over π;
 //   A stores the share of the sky's cosine-weighted light that nothing hides, in [0, 1].
+// - Guides are that atlas's lower half, a tile a probe as above it: how much light comes to the probe
+//   by each of `GUIDE_SIDE` squared cells of the octahedron, 2 by 2 a texel. The gather's rays go more
+//   often where much light comes from (near_rays.slang's `guided_way`).
+//
+//   A probe's own rays don't: they'd go by what rays of the same even sequence found, and the two
+//   depend on each other enough to count light 2% too bright a bounce, 10% in a white room.
 // - Distance tiles are `DISTANCES_SIDE` (14x14) inside a 1-texel border (`16x16` tile,
 //   `768 x 4608` atlas), pair-packed with even probe moments in RG and odd probe moments in BA.
 //   Moments are cell-normalized (divided by cascade spacing) and clamped to `MOST_NORM`.
 // - States (`96 x 288` atlas) store cell-normalized probe offset in XYZ and state/age in W:
 //   `0` entering/uninitialized, `1..256` active age, `-1` inside geometry (OFF), `-2` open air
-//   (OFF).
+//   (OFF). Half more than an age is a probe that the coarsest cascade kept on until now.
 
 #pragma once
 
-// Irradiance tile and atlas dimensions (`768 x 2304`).
+// Irradiance tile and atlas dimensions (`768 x 4608`, guides below).
 static const uint IRRADIANCE_SIDE = 6;
 static const uint IRRADIANCE_TILE = IRRADIANCE_SIDE + 2;
 
@@ -30,13 +36,23 @@ static const uint PROBE_COLUMNS = 96;
 static const uint PAIR_COLUMNS = 48;
 static const uint PROBE_ROWS = 72;
 static const float2 IRRADIANCE_SIZE =
-    float2(PROBE_COLUMNS * IRRADIANCE_TILE, PROBE_ROWS * PROBE_CASCADES * IRRADIANCE_TILE);
+    float2(PROBE_COLUMNS * IRRADIANCE_TILE, 2u * PROBE_ROWS * PROBE_CASCADES * IRRADIANCE_TILE);
 static const float2 DISTANCES_SIZE =
     float2(PAIR_COLUMNS * DISTANCES_TILE, PROBE_ROWS * PROBE_CASCADES * DISTANCES_TILE);
 
 // Ray counts and pair counts per cascade and total.
 static const uint RAYS = 64;
 static const uint NEE_RAYS = 16;
+// Rays a probe aims round the lamps besides (`round_lamp`), all its rays, and a guide's cells across
+// and down.
+static const uint AIMED_RAYS = 16;
+static const uint ALL_RAYS = RAYS + AIMED_RAYS;
+static const uint GUIDE_SIDE = 16;
+// Where a probe's part of `ProbesPush::nee` holds its aimed rays' ways, after its emitter samples, and
+// then the lamps they go round; and how long the part is, in `float4`s.
+static const uint AIMED_WAYS = NEE_RAYS * 2u;
+static const uint AIMED_LAMPS = AIMED_WAYS + AIMED_RAYS;
+static const uint NEE_STRIDE = AIMED_LAMPS + 4u;
 static const uint PROBE_PAIRS = PROBES.x * PROBES.y * PROBES.z / 2;
 static const uint TOTAL_PROBE_PAIRS = PROBE_PAIRS * PROBE_CASCADES;
 
@@ -112,7 +128,7 @@ static const uint RELIT_REBUILT = 3u;
 
 // Per-frame probe update parameters: `ProbesUpdate` in src/bounce_light.rs (256 bytes).
 struct ProbeUpdate {
-    // 0..64: delta cells per cascade; w = 1 if full cascade reset.
+    // 0..64: delta cells per cascade; w = 1 if full cascade reset, 2 if it was the coarsest until now.
     int4 moved[PROBE_CASCADES];
     // 64..128: xyz = toroidal wrap origin, w = image cascade slot (0..3).
     uint4 wraps[PROBE_CASCADES];
@@ -153,9 +169,10 @@ struct ProbeUpdate {
 struct ProbesPush {
     // 0: per-frame update parameters.
     ProbeUpdate* update;
-    // 8: traced probe ray results (`max_pairs * 2 * RAYS`).
+    // 8: traced probe ray results (`max_pairs * 2 * ALL_RAYS`): those spread evenly, then the aimed.
     float4* rays;
-    // 16: emitter NEE samples (`max_pairs * 2 * NEE_RAYS * 2`: `[2*i]=dir`, `[2*i+1]=flux`).
+    // 16: each probe's `NEE_STRIDE`: emitter samples (`[2*i]=dir`, `[2*i+1]=flux`), then the ways of
+    // its aimed rays, which `ways_main` draws, W 0 for none, and the `Lamps` they go round.
     float4* nee;
     // 24: scheduled pairs (`x = (cascade << 16) | pair_in_cascade`, `y = packed half flags`,
     // `z` = each half's `turn_of`, 16 bits each).
@@ -193,6 +210,23 @@ float2 r2_point(uint seed, uint index) {
     // The plastic number's inverse and its square, of 2^32.
     at += index * uint2(3242174889u, 2447445414u);
     return float2(at >> 8u) / 16777216.0;
+}
+
+// Point `index` of the R3 sequence from a start of `seed`'s own, each part from 0 to below 1. Two
+// points of `r2_point`'s at one index would step alike, so a third number from it wouldn't be free of
+// the first two.
+float3 r3_point(uint seed, uint index) {
+    uint3 at = uint3(seed, seed ^ 0x9E3779B9u, seed ^ 0x7F4A7C15u) * 1664525u + 1013904223u;
+    at.x += at.y * at.z;
+    at.y += at.z * at.x;
+    at.z += at.x * at.y;
+    at ^= at >> 16u;
+    at.x += at.y * at.z;
+    at.y += at.z * at.x;
+    at.z += at.x * at.y;
+    // The inverse of x^4 = x + 1's root, its square and its cube, of 2^32.
+    at += index * uint3(3518319155u, 2882110345u, 2360945575u);
+    return float3(at >> 8u) / 16777216.0;
 }
 
 // Ray `ray` of turn `turn` of the probe in place `probe` of all cascades' images.
@@ -279,6 +313,24 @@ uint2 probe_texel(uint slot, uint index) {
     return uint2(index % PROBE_COLUMNS, index / PROBE_COLUMNS + slot * PROBE_ROWS);
 }
 
+// The first texel of probe `index`'s guide, in image `slot`.
+uint2 guide_origin(uint slot, uint index) {
+    return (probe_texel(slot, index) + uint2(0u, PROBE_ROWS * PROBE_CASCADES)) * IRRADIANCE_TILE;
+}
+
+// The guide's cell that unit way `way` is in.
+uint2 guide_cell(float3 way) {
+    return min(uint2((octahedral(way) * 0.5 + 0.5) * float(GUIDE_SIDE)), GUIDE_SIDE - 1u);
+}
+
+// The density by solid angle of unit way `way`, drawn evenly from its cell of the octahedron, which
+// was picked by chance `share`.
+float guide_density(float3 way, float share) {
+    // A cell's side is 2 / `GUIDE_SIDE`, and the octahedron's face there is `1 / l` away.
+    float l = abs(way.x) + abs(way.y) + abs(way.z);
+    return share * (float(GUIDE_SIDE * GUIDE_SIDE) * 0.25) / (l * l * l);
+}
+
 // Tile in the distances atlas for the pair containing probe `index` in image `slot`.
 uint2 pair_tile(uint slot, uint index) {
     uint pair = index / 2u;
@@ -289,6 +341,130 @@ uint2 pair_tile(uint slot, uint index) {
 float2 tile_uv(uint2 tile, uint side, float3 w, float2 size) {
     float2 inside = (octahedral(w) * 0.5 + 0.5) * float(side) + 1.0;
     return (float2(tile * (side + 2u)) + inside) / size;
+}
+
+// The way that leans off `normal` by an angle of sine `sine` and cosine `cosine`, turned by `phi`.
+float3 turned_from(float3 normal, float sine, float cosine, float phi) {
+    // A basis round the normal (Duff et al., "Building an Orthonormal Basis, Revisited", 2017).
+    float s = normal.z >= 0.0 ? 1.0 : -1.0;
+    float a = -1.0 / (s + normal.z);
+    float b = normal.x * normal.y * a;
+    float3 across = float3(1.0 + s * normal.x * normal.x * a, s * b, -s * normal.x);
+    float3 along = float3(b, s + normal.y * normal.y * a, -normal.y);
+    return normalize(sine * cos(phi) * across + sine * sin(phi) * along + cosine * normal);
+}
+
+// Lamps' surroundings, where rays are aimed: a shade's inside or the wall by a sconce is small and far
+// brighter than all else in a room, so rays spread evenly find it by luck, which shows as patches.
+
+// How far round a lamp what it lights is far brighter than all else, past the radius of a shade; and
+// how near it a way counts no more for being nearer.
+static const float LAMP_ROUND = 0.35;
+static const float LAMP_NEAREST = 0.02;
+// The lamps a point's or a probe's rays go round, of those it gets the most light from.
+static const uint LAMPS_ROUND = 4u;
+
+// Those lamps: where each is from the point, and how much light comes from it, of all theirs.
+struct Lamps {
+    float3 between[LAMPS_ROUND];
+    float share[LAMPS_ROUND];
+};
+
+Lamps lamps_round(Frame* frame, float3 world) {
+    Lamps lamps;
+    for (uint i = 0u; i < LAMPS_ROUND; i++) {
+        lamps.between[i] = float3(0.0);
+        lamps.share[i] = 0.0;
+    }
+    Light* lights = frame->lights;
+    uint count = min(frame->light_count, 256u);
+    for (uint i = 0u; i < count; i++) {
+        Light lamp = lights[i];
+        float3 between = lamp.position - world;
+        float far2 = dot(between, between);
+        if (lamp.kind == 0u || far2 <= LAMP_ROUND * LAMP_ROUND
+            || far2 * lamp.inverse_range * lamp.inverse_range >= 1.0) {
+            continue;
+        }
+        float light = luminance(lamp.color) / far2;
+        uint least = 0u;
+        for (uint k = 1u; k < LAMPS_ROUND; k++) {
+            least = lamps.share[k] < lamps.share[least] ? k : least;
+        }
+        if (light > lamps.share[least]) {
+            lamps.share[least] = light;
+            lamps.between[least] = between;
+        }
+    }
+    float total = 0.0;
+    for (uint k = 0u; k < LAMPS_ROUND; k++) {
+        total += lamps.share[k];
+    }
+    for (uint k = 0u; k < LAMPS_ROUND; k++) {
+        lamps.share[k] /= max(total, 1.0e-20);
+    }
+    return lamps;
+}
+
+// How far off the lamp at `between` a ray along `way` passes, squared, or past all where it goes the
+// other way.
+float passes2(float3 between, float3 way) {
+    float along = dot(between, way);
+    return along > 0.0 ? max(dot(between, between) - along * along, 0.0) : 1.0e9;
+}
+
+// How much brighter than its mean over the cone round a lamp `way` is likely to be, as what stands
+// `d` off a lamp takes light by 1 / d^2; and in `density`, the solid angle's by which `round_lamp`
+// draws it.
+//
+// Both go by `1 / (d^2 + LAMP_NEAREST^2)` over the disk of `LAMP_ROUND` across the way to the lamp.
+float lamp_peak(Lamps lamps, float3 way, out float density) {
+    const float nearest2 = LAMP_NEAREST * LAMP_NEAREST;
+    const float round2 = LAMP_ROUND * LAMP_ROUND;
+    const float whole = log(1.0 + round2 / nearest2);
+    float peak = 0.0;
+    density = 0.0;
+    for (uint k = 0u; k < LAMPS_ROUND; k++) {
+        if (!(lamps.share[k] > 0.0)) {
+            continue;
+        }
+        float3 between = lamps.between[k];
+        float off2 = passes2(between, way);
+        if (off2 < round2) {
+            float over = 1.0 / (off2 + nearest2);
+            peak = max(peak, round2 * over / whole);
+            // On the disk `off2` is at the way's nearest to the lamp, a sine of the angle off it.
+            float far2 = dot(between, between);
+            density += lamps.share[k] * over / (PI * whole) * far2 * sqrt(max(1.0 - off2 / far2, 0.0));
+        }
+    }
+    return peak;
+}
+
+// A way that passes a lamp within `LAMP_ROUND`, by `u`: false where there's no lamp.
+bool round_lamp(Lamps lamps, float3 u, out float3 way) {
+    way = float3(0.0, 1.0, 0.0);
+    float left = u.z;
+    uint picked = LAMPS_ROUND;
+    for (uint k = 0u; k < LAMPS_ROUND; k++) {
+        if (lamps.share[k] > 0.0) {
+            picked = k;
+            left -= lamps.share[k];
+            if (left < 0.0) {
+                break;
+            }
+        }
+    }
+    if (picked == LAMPS_ROUND) {
+        return false;
+    }
+    float3 between = lamps.between[picked];
+    const float nearest2 = LAMP_NEAREST * LAMP_NEAREST;
+    const float whole = log(1.0 + LAMP_ROUND * LAMP_ROUND / nearest2);
+    float off2 = nearest2 * (exp(u.x * whole) - 1.0);
+    float sine2 = min(off2 / dot(between, between), 1.0);
+    way = turned_from(normalize(between), sqrt(sine2), sqrt(1.0 - sine2), TAU * u.y);
+    return true;
 }
 
 // Geometric and shading inputs for sampling bounce light at a surface point.

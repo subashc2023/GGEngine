@@ -7,6 +7,8 @@
 //   Else it's the probes', where the ray went a cell of theirs or more. Nearer, as inside a shelf,
 //   probes see out over what hides the hit, so the ray goes on over it as a path does, up to
 //   `NEAR_BOUNCES` times.
+// - It goes more often where a probe near it has found much light (`guided_way`), as at a lampshade's
+//   inside or a sunlit sill. Drawn by the cosine alone, few rays of a pixel's find those.
 // - It starts over the depth's own plane, not the interpolated or bumped normal's, so a coarse
 //   mesh's facets don't darken themselves. near_light.slang tilts the light toward the shading's.
 //
@@ -80,16 +82,7 @@ float3 near_way(float3 normal, uint2 pixel, uint noise) {
 
 // The way over `normal` that `u`, in a unit square, draws by its cosine.
 float3 near_way_by(float3 normal, float2 u) {
-    float r = sqrt(u.x);
-    float phi = TAU * u.y;
-    // A basis round the normal (Duff et al., "Building an Orthonormal Basis, Revisited", 2017).
-    float s = normal.z >= 0.0 ? 1.0 : -1.0;
-    float a = -1.0 / (s + normal.z);
-    float b = normal.x * normal.y * a;
-    float3 across = float3(1.0 + s * normal.x * normal.x * a, s * b, -s * normal.x);
-    float3 along = float3(b, s + normal.y * normal.y * a, -normal.y);
-    return normalize(r * cos(phi) * across + r * sin(phi) * along
-                     + sqrt(max(1.0 - u.x, 1.0e-6)) * normal);
+    return turned_from(normal, sqrt(u.x), sqrt(max(1.0 - u.x, 1.0e-6)), TAU * u.y);
 }
 
 NearRay near_ray(uint* found, uint index) {
@@ -111,6 +104,10 @@ NearRay near_ray(uint* found, uint index) {
 // The most a ray goes on over surfaces it finds nearer than a probe sees, and the least share of the
 // way between probes that's far enough.
 static const uint NEAR_BOUNCES = 3u;
+// The least roughness of what a ray lights where it ends. A lamp's glare off its own brass comes to
+// few of a thousand rays, each far brighter than all others, so it shows as sparks. A wider lobe sends
+// as much light to more of them.
+static const float NEAR_LEAST_ROUGHNESS = 0.6;
 static const float FAR_ENOUGH = 1.0;
 // How far, relative, the depth the last frame kept may be from a hit's to be the hit's own, and the
 // frames its light is the mean of at least.
@@ -155,6 +152,99 @@ float probe_spacing(float3 world) {
         }
     }
     return 0.0;
+}
+
+// How many ways a ray is picked from, how many of those go round a lamp, and the least a way counts
+// there, of their mean: a probe stands off the point, so it can miss what the point sees.
+static const uint GUIDE_PICKS = 12u;
+static const uint LAMP_PICKS = 3u;
+static const float GUIDE_LEAST = 0.3;
+// The light that comes by `way` to the probe whose guide starts at `origin`, up to a scale.
+float guide_light(Texture2D guides, uint2 origin, float3 way) {
+    uint2 cell = guide_cell(way);
+    float4 cells = guides.Load(int3(int2(origin + cell / 2u), 0));
+    return guide_density(way, max(cells[(cell.y & 1u) * 2u + (cell.x & 1u)], 0.0));
+}
+
+// A way over `normal` at `world`, picked from `GUIDE_PICKS`, most drawn by the cosine and the rest
+// round the lamps, by how much light one of the probes round the point found that way; and in `over`,
+// what its light counts for, so that the mean is what the cosine's ways give (Talbot et al.,
+// "Importance Resampling for Global Illumination", 2005). `first` is the first of them.
+float3 guided_way(float3 world, float3 normal, float2 first, inout Random random, out float over) {
+    over = 1.0;
+    Probes probes = push.frame->probes;
+    float3 plain = near_way_by(normal, first);
+    uint c = 0u;
+    float3 local = float3(0.0);
+    for (; c < PROBE_CASCADES; c++) {
+        float4 corner = probes.corners[c];
+        local = (world + normal * (NORMAL_BIAS * corner.w) - corner.xyz) / max(corner.w, 1.0e-6);
+        if (corner.w > 0.0 && all(local >= 0.0) && all(local <= float3(PROBES) - 1.001)) {
+            break;
+        }
+    }
+    if (c == PROBE_CASCADES) {
+        return plain;
+    }
+    // One of the eight round the point, by how near it is.
+    float3 base = floor(local);
+    float3 u = float3(next(random), next(random), next(random));
+    uint3 at = uint3(base) + uint3(u < local - base);
+    uint index = probe_index((probes.wraps[c].xyz + at) % PROBES);
+    uint slot = probes.wraps[c].w;
+    if (!(textures[probes.states].Load(int3(int2(probe_texel(slot, index)), 0)).w >= 1.0)) {
+        return plain;
+    }
+    Texture2D guides = textures[probes.irradiance];
+    uint2 origin = guide_origin(slot, index);
+    Lamps lamps = lamps_round(push.frame, world);
+    float3 ways[GUIDE_PICKS];
+    float light[GUIDE_PICKS];
+    float drawn[GUIDE_PICKS];
+    float mean = 0.0;
+    uint round = 0u;
+    for (uint i = 0u; i < GUIDE_PICKS; i++) {
+        float2 v = frac(first + float(i) * float2(0.7548776662, 0.5698402910));
+        float3 way;
+        if (i < GUIDE_PICKS - LAMP_PICKS || !round_lamp(lamps, float3(v, next(random)), way)) {
+            way = near_way_by(normal, v);
+        } else {
+            round++;
+        }
+        ways[i] = way;
+    }
+    float of_cosine = float(GUIDE_PICKS - round) / float(GUIDE_PICKS);
+    for (uint i = 0u; i < GUIDE_PICKS; i++) {
+        float cosine = max(dot(ways[i], normal), 0.0) / PI;
+        float by_lamps;
+        float peak = lamp_peak(lamps, ways[i], by_lamps);
+        light[i] = cosine > 0.0 ? guide_light(guides, origin, ways[i]) * max(peak, 1.0) : 0.0;
+        // What a way drawn by the cosine alone would count for.
+        drawn[i] = cosine > 0.0
+            ? cosine / (of_cosine * cosine + (1.0 - of_cosine) * by_lamps) : 0.0;
+        mean += light[i] * drawn[i] / float(GUIDE_PICKS);
+    }
+    if (!(mean > 0.0)) {
+        return plain;
+    }
+    float least = GUIDE_LEAST * mean;
+    float total = 0.0;
+    for (uint i = 0u; i < GUIDE_PICKS; i++) {
+        total += (light[i] + least) * drawn[i];
+    }
+    float left = next(random) * total;
+    uint picked = 0u;
+    for (; picked < GUIDE_PICKS - 1u; picked++) {
+        left -= (light[picked] + least) * drawn[picked];
+        if (left < 0.0) {
+            break;
+        }
+    }
+    if (!(drawn[picked] > 0.0)) {
+        return plain;
+    }
+    over = total / float(GUIDE_PICKS) / (light[picked] + least);
+    return ways[picked];
 }
 
 // The sky's light along `way`, drawn at `density` by solid angle, exposed.
@@ -256,7 +346,7 @@ float3 near_light<S : IScene>(NearRays rays, S scene, float3 origin, float3 way,
         }
         float4 surface = sampled_at(material, 1, at.uv);
         float2 mapped = sampled_at(material, 2, at.uv).xy * 2.0 - 1.0;
-        float roughness = max(roughness_of(material, surface), PROBE_LEAST_ROUGHNESS);
+        float roughness = max(roughness_of(material, surface), NEAR_LEAST_ROUGHNESS);
         float metallic;
         Surface lit = surface_of(material, at.world, -way, geometric, at.normal, at.tangent,
                                  at.front, color.rgb, surface, roughness, mapped, push.coat, true,
@@ -322,15 +412,16 @@ float3 near_light<S : IScene>(NearRays rays, S scene, float3 origin, float3 way,
             light += throughput * exposure * bounced;
             break;
         }
-        // On over the surface, by the cosine, as if all it reflects were diffuse.
+        // On over the surface, as if all it reflects were diffuse.
         bounce++;
-        throughput *= diffuse + reflectance;
+        float over;
         float2 u = float2(next(random), next(random));
-        way = near_way_by(lit.vertex_normal, u);
+        way = guided_way(at.world, lit.vertex_normal, u, random, over);
+        throughput *= (diffuse + reflectance) * over;
         if (dot(way, geometric) <= 0.0) {
             break;
         }
-        density = max(dot(way, lit.vertex_normal), 1.0e-3) / PI;
+        density = max(dot(way, lit.vertex_normal), 1.0e-3) / (PI * over);
         origin = offset_ray(at.world + geometric * at.lifted, geometric);
         start = origin;
     }
@@ -360,16 +451,18 @@ void near_pixel<S : IScene>(S scene, uint2 thread) {
     float3 normal = near_normal(packed);
     float2 uv = (float2(pixel * rays.step) + 0.5) / float2(rays.view);
     float3 center = float3((rays.view_mul * uv + rays.view_add) * z, z);
-    float3 way = near_way(normal, pixel, rays.noise);
     float3 world = mul(rays.world_from_ahead, float4(center, 1.0)).xyz;
     // The view may draw a coarser level of the mesh than rays find.
     float lift = max(1.0e-3, 2.0e-3 * length(center));
     float3 origin = offset_ray(world + normal * lift, normal);
 
     Random random = seeded(pixel, rays.seed);
+    float over;
+    float3 way = guided_way(world, normal, noise_at(pixel, rays.noise), random, over);
     float went;
-    float3 light = near_light(rays, scene, origin, way, max(dot(way, normal), 1.0e-3) / PI, random,
-                              went);
+    float3 light = over
+        * near_light(rays, scene, origin, way, max(dot(way, normal), 1.0e-3) / (PI * over), random,
+                     went);
     light = min(finite(max(light, 0.0)), BRIGHTEST);
     float3 ways = way * luminance(light);
     if (push.emitter_count > 0u) {
@@ -383,6 +476,14 @@ void near_pixel<S : IScene>(S scene, uint2 thread) {
         ways += toward * luminance(lit);
     }
     ways /= max(luminance(light), 1.0e-20);
+    // Where it's written, worked out again now that no walk is left to hold it: a lost address would
+    // write anywhere.
+    NearRays again = loadAligned<16>((NearRays*)push.probes);
+    pixel = thread * again.every + near_turn(again.every, again.seed);
+    if (any(pixel >= again.size)) {
+        return;
+    }
+    out = again.found + (pixel.y * again.size.x + pixel.x) * NEAR_RAY;
     out[0] = halves(light.r, light.g);
     out[1] = halves(light.b, clamp(went, 1.0e-3, BRIGHTEST));
     uint3 steps = uint3(round(clamp(ways, -1.0, 1.0) * 511.0 + 511.0));
@@ -393,7 +494,7 @@ void near_pixel<S : IScene>(S scene, uint2 thread) {
 [numthreads(8, 8, 1)]
 void near_main(uint3 thread: SV_DispatchThreadID) {
 #if defined(PROBES_USE_WALKED)
-    Rewalked scene;
+    Rewalked<true> scene;
 #else
     Queried scene;
     scene.address = push.trace->scene;

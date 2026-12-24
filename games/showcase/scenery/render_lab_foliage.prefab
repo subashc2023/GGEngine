@@ -9,7 +9,7 @@
                 inner_cone: 0.0,
                 outer_cone: 0.7853982,
                 shadows: true,
-                shadow_distance: 12.0,
+                shadow_distance: 40.0,
                 radius: 0.0,
                 angle: 0.009250245,
             ),

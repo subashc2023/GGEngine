@@ -2961,7 +2961,7 @@ nothing.
 | Cull | Gathers opaque instances, culls them for the view, each cascade and the fog's cover, picks levels, culls meshlets; on the compute queue | `cull gather`, `cull choose`, `cull offsets`, `cull write`, `cull meshlets` | `mesh/cull.rs` |
 | Shadows | Where something opaque draws: the depth of what holds still, into four cascades' kept maps, only the tiles a map lacks, drawn into their bounds of a scratch map and copied. Then what moves, over a copy of the tiles under it in a second map a cascade. Then, where glass casts, what it lets through, into a map of its own a cascade | `shadow cascade 0`–`3`, `shadow cascade 0 tiles`–`3 tiles`, `shadow cascade 0 still`–`3 still`, `shadow cascade 0 moving`–`3 moving`, `shadow cascade 0 passing`–`3 passing` (`shadow scratch`, `shadow cascade 0 passing`–`3 passing`) | `shadow.rs`, `shadow/cache.rs` |
 | Light clusters | Bins lights into the view's 16×9×24 clusters; on the compute queue, beside the shadows | `light clusters` | `cluster.rs` |
-| Bounce light | Four toroidal cascades of 24×12×24 DDGI probes over the traced scene: clears or resets entering cells, schedules probes deterministically, traces 64 primary and 16 emitter-NEE rays, updates offsets and states, and integrates sqrt-encoded geometry irradiance, sky visibility and cell-normalized distance moments; reads opaque depth to track view focus | `bounce light clear`, `bounce light entering`, `bounce light schedule`, `bounce light trace`, `bounce light states`, `bounce light irradiance`, `bounce light distances`, `bounce light focus` (`bounce light irradiance`, `bounce light distances`, `bounce light states`) | `bounce_light.rs`, `traced.rs` |
+| Bounce light | Four toroidal cascades of 24×12×24 DDGI probes over the traced scene: clears or resets entering cells, schedules probes deterministically, picks ways round lamps, traces 64 primary, 16 aimed and 16 emitter-NEE rays, updates offsets and states, and integrates sqrt-encoded geometry irradiance, sky visibility and cell-normalized distance moments; reads opaque depth to track view focus | `bounce light clear`, `bounce light entering`, `bounce light schedule`, `bounce light ways`, `bounce light rays`, `bounce light states`, `bounce light irradiance`, `bounce light distances`, `bounce light focus` (`bounce light irradiance`, `bounce light distances`, `bounce light states`) | `bounce_light.rs`, `traced.rs` |
 | View, first pass | Draws what was unhidden last frame: into the visibility buffer, as depth only, or shaded | `view visibility`, `opaque depth` or `view` (`view visibility`, `view ids`, `view depth`, `view colors`, `view motion`) | `frame/plan.rs`, `frame/record.rs`, `mesh.rs` |
 | Occlusion cull | Builds the depth pyramid from the first pass, culls the rest against it | `depth pyramid`, `cull choose second` … `cull meshlets second` | `mesh/cull.rs` |
 | View, second pass | Draws what came into view | `view visibility second`, `opaque depth second` or `view second` | `frame/plan.rs`, `frame/record.rs` |
@@ -3625,6 +3625,13 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - A probe's light is the mean of its updates, each of 64 rays that go on through one
     low-discrepancy sequence. Updates in a still scene count up to 256, then stop, which takes
     thousands of frames. In one that changes, each new one weighs 2.5%.
+  - 16 more rays go round the four lamps that light the probe most, within 35 cm of each and more often
+    the nearer. A lampshade's inside is a few square centimeters far brighter than its room, and gives
+    the render lab's lamp room over half of its bounced light. Rays spread evenly find it by luck, and
+    probes that did showed on walls as round patches.
+  - Those rays go by the lamps' places alone, not by what a probe's rays found before. Both kinds of
+    ray would go on through sequences that depend on each other, which counted light 2% too bright a
+    bounce, and a white room 10%.
   - Light bounces on by the probes a ray's hit reads. Four updates step past what they find, as the
     Chebyshev iteration does. So a white room, whose light bounces ten times, is right to a tenth
     once 10 updates have warmed its probes. Replacing what's held would leave a third of it unfound.
@@ -3636,6 +3643,11 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     probes nothing interpolates. A probe half a cell off is nearer all that lights the wall, and
     found too much in every room.
   - The finest cascade's probes are half a `BounceLight::spacing` apart where the view looks near.
+  - A probe in open air turns on once a ray finds something near it, and then stays on. Few rays find a
+    lamp's cord, so one that turned off again would go on and off for good, and its light never settle.
+  - A cut starts every probe over, and until they have settled the view shows light that flashes and
+    mottles. So a frame updates up to a cascade's probes until then, seven to twelve times as many,
+    which takes about 30 frames.
   - When the lights change, each active probe looks once whether its light is what it held. Those a
     fifth off warm anew, in step, because a lamp's light has to bounce between all a room's probes.
     A room follows a lamp in about 30 frames.
@@ -3654,6 +3666,11 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - A ray that hits a cell of the probes or more away takes their light there. Nearer, as inside a
     shelf, probes see over what hides the hit. There it takes what the view gathered last frame, or
     goes on as a path does.
+  - A ray's way is one of twelve, picked by how much light a probe near the point found that way
+    ([bounce.slang](crates/gg-renderer/shaders/bounce.slang)'s guides), and nine of them are drawn by
+    the cosine, three round lamps. The ray counts by how likely it was picked, so the mean stays right.
+  - What a ray lights where it ends has a roughness of 0.6 at least. A lamp's glare off its own brass
+    is found by few of a thousand rays, and showed as sparks.
   - The lights at a hit are shadowed by rays. The shadow maps keep only the tiles the view reads, so
     a hit off the view reads lit.
   - Rays average over frames, then over neighbors on their plane, less where something is near. While
@@ -3784,7 +3801,7 @@ a mode games ship with.
   - A device with ray queries takes about 10 MiB more of the GPU's memory.
   - Without them, each unskinned model mesh keeps its positions and level 0's indices on the CPU
     until its hierarchy is built and uploaded.
-  - Probe atlases (~41 MiB) allocate lazily only when a frame renders with bounce light active.
+  - Probe atlases (~54 MiB) allocate lazily only when a frame renders with bounce light active.
 - Each model mesh's level 0 has a BLAS, which reads its packed vertices in place, as counts.
   Without ray queries, it has a 4-wide hierarchy over the same triangles in the same counts.
   - Each instance's transform unpacks them.

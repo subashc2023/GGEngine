@@ -9,7 +9,8 @@
 // 3. `schedule_main` (1 workgroup, deterministic, zero compaction atomics): fills `selected`
 //    (Tier 0 entering probes coarsest-first, then warming ones, then Tier 1 round-robin active +
 //    recheck) and `control[0]`.
-// 4. `probes_main` (in trace.slang): traces 64 primary rays + 16 NEE rays.
+//    Then `ways_main` draws the ways of each selected probe's rays aimed round the lamps.
+// 4. `probes_main` (in trace.slang): traces 64 rays spread evenly, 16 aimed ones and 16 NEE rays.
 // 5. `states_main` (runs BEFORE irradiance & distances): stabilizes probe offsets and open-air
 //    hysteresis, writes updated states, and packs `(active, reset_age, age)` into `selected.y`.
 // 6. `irradiance_main` & `distances_main`: skip OFF probes completely, integrate interior texels
@@ -131,7 +132,7 @@ void clear_main(uint3 id: SV_DispatchThreadID) {
         storage[update.distances_storage][uint3(p, 0u)] = float4(0.0);
     }
     if (p.x < PROBE_COLUMNS * IRRADIANCE_TILE
-        && p.y < PROBE_ROWS * PROBE_CASCADES * IRRADIANCE_TILE) {
+        && p.y < 2u * PROBE_ROWS * PROBE_CASCADES * IRRADIANCE_TILE) {
         storage[update.irradiance_storage][uint3(p, 0u)] = float4(0.0);
     }
     if (p.x < PROBE_COLUMNS && p.y < PROBE_ROWS * PROBE_CASCADES) {
@@ -139,7 +140,10 @@ void clear_main(uint3 id: SV_DispatchThreadID) {
     }
 }
 
-// Resets newly wrapped cells (or all cells when `moved[c].w != 0`) for cascades in `cascade_mask`.
+// Resets newly wrapped cells (or all cells when `moved[c].w == 1`) for cascades in `cascade_mask`, and
+// those turned off in open air of a cascade that has become the coarsest, which keeps them on. Where
+// one no longer is, settled probes get half a frame of age, by which their next update turns off
+// those in open air. Until then they light the view as they did.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void entering_main(uint3 id: SV_DispatchThreadID) {
@@ -157,9 +161,13 @@ void entering_main(uint3 id: SV_DispatchThreadID) {
     int3 now = int3((probe_slot(index) + PROBES - wraps % PROBES) % PROBES);
     int4 moved = update.moved[cascade];
     int3 before = now + moved.xyz;
-    if (moved.w != 0 || any(before < 0) || any(before >= int3(PROBES))) {
-        uint slot = update.wraps[cascade].w;
-        storage[update.states_storage][uint3(probe_texel(slot, index), 0u)] = float4(0.0);
+    uint3 at = uint3(probe_texel(update.wraps[cascade].w, index), 0u);
+    bool resets = moved.w == 1 || any(before < 0) || any(before >= int3(PROBES));
+    float4 state = storage[update.states_storage][at];
+    if (resets || (cascade == COARSEST && state.w <= -1.5)) {
+        storage[update.states_storage][at] = float4(0.0);
+    } else if (moved.w == 2 && state.w >= WARM_AGE) {
+        storage[update.states_storage][at] = float4(state.xyz, floor(state.w) + 0.5);
     }
 }
 
@@ -363,6 +371,43 @@ void schedule_main(uint3 local: SV_GroupThreadID) {
     InterlockedExchange(((uint*)push.control)[lane], word, old);
 }
 
+// The lamps a selected probe's rays are aimed round.
+groupshared Lamps ways_lamps;
+
+// Draws the ways of a selected probe's aimed rays, each past a lamp, where one is near enough.
+[shader("compute")]
+[numthreads(AIMED_RAYS, 1, 1)]
+void ways_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
+    uint pair_idx = group.x >> 1u;
+    uint half = group.x & 1u;
+    if (pair_idx >= push.control[0].x) {
+        return;
+    }
+    ProbeUpdate update = *push.update;
+    uint4 selected = push.selected[pair_idx];
+    uint cascade = selected.x >> 16u;
+    uint slot = update.wraps[cascade].w;
+    uint probe_idx = (selected.x & 0xFFFFu) * 2u + half;
+    float4* mine = push.nee + (pair_idx * 2u + half) * NEE_STRIDE;
+    if (local.x == 0u) {
+        float4 corner = update.corners[cascade];
+        uint3 at = (probe_slot(probe_idx) + PROBES - update.wraps[cascade].xyz % PROBES) % PROBES;
+        float4 state =
+            textures[update.states_sampled].Load(int3(int2(probe_texel(slot, probe_idx)), 0));
+        float3 offset = all_finite4(state) ? state.xyz : float3(0.0);
+        ways_lamps = lamps_round(push.frame, corner.xyz + (float3(at) + offset) * corner.w);
+        for (uint k = 0u; k < LAMPS_ROUND; k++) {
+            mine[AIMED_LAMPS + k] = float4(ways_lamps.between[k], ways_lamps.share[k]);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint place = probe_place(slot, probe_idx);
+    float3 u = r3_point(place ^ 0x5A5A5A5Au, half_turn(selected, half) * AIMED_RAYS + local.x);
+    float3 way;
+    bool aims = round_lamp(ways_lamps, u, way);
+    mine[AIMED_WAYS + local.x] = float4(way, aims ? 1.0 : 0.0);
+}
+
 // Reduction scratch for `states_main` (64 rays per probe).
 groupshared float4 st_prev;
 groupshared uint st_backs[RAYS];
@@ -418,7 +463,7 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
         float3 offset = st_prev.xyz;
         float off_len = length(offset);
 
-        float reach = push.rays[(pair_idx * 2u + half) * RAYS + r].w;
+        float reach = push.rays[(pair_idx * 2u + half) * ALL_RAYS + r].w;
         bool is_back = reach < 0.0;
         bool is_sky = reach >= SKY_MISS_THRESHOLD;
         bool is_front = reach >= 0.0 && !is_sky;
@@ -546,14 +591,13 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                     }
                 }
                 bool relocated = any(new_offset != offset);
-                // The age of a probe that turns on. Where nothing changed, it's one near the open air's
-                // bound, and a turn of its rays found something: warm at once, so it doesn't hold up
-                // settling. Where meshes came, it warms with its neighbors.
-                float woken = update.bouncing != 0u && update.relit == 0u ? WARM_AGE : 1.0;
-
                 // Past 1.8 to 3 cells from anything, a probe turns off: farther apart than an
-                // update's rays stand at that distance, so none flaps. The coarsest cascade's stay
-                // on everywhere outside walls.
+                // update's rays stand at that distance. The coarsest cascade's stay on everywhere
+                // outside walls.
+                //
+                // Only a warming one does, or one that the coarsest cascade kept on. Few of an update's
+                // rays find what's thin, such as a lamp's cord, so a probe near it would go on and off
+                // for good, and no view would settle.
                 if (prev_state <= -1.5) {
                     if (cascade < COARSEST && !(min_front < 1.8 * spacing)) {
                         active = false;
@@ -568,7 +612,7 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                     } else {
                         active = true;
                         reset_age = true;
-                        next_state = woken;
+                        next_state = 1.0;
                     }
                 } else if (prev_state < 0.0) {
                     if (cascade < COARSEST && min_front > 3.0 * spacing) {
@@ -582,10 +626,11 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                     } else {
                         active = true;
                         reset_age = true;
-                        next_state = woken;
+                        next_state = 1.0;
                     }
                 } else {
-                    if (cascade < COARSEST && min_front > 3.0 * spacing) {
+                    bool decides = prev_state < WARM_AGE || prev_state != floor(prev_state);
+                    if (cascade < COARSEST && decides && min_front > 3.0 * spacing) {
                         active = false;
                         reset_age = false;
                         next_state = -2.0;
@@ -612,7 +657,7 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                         // rays do not overwrite valid texels before next frame traces `new_offset`.
                         active = !relocated;
                         reset_age = false;
-                        next_state = min(prev_state + 1.0, float(update.history));
+                        next_state = min(floor(prev_state) + 1.0, float(update.history));
                     }
                 }
             }
@@ -645,10 +690,13 @@ float reach_cells(float reach, float inv_spacing) {
 }
 
 // Shared tile and preloaded rays for `irradiance_main`.
-groupshared float4 irr_rays[RAYS];
-groupshared float3 irr_dirs[RAYS];
+groupshared float4 irr_rays[ALL_RAYS];
+groupshared float3 irr_dirs[ALL_RAYS];
 // The sky's luminance along each ray, whether or not something hides it there.
-groupshared float irr_sky[RAYS];
+groupshared float irr_sky[ALL_RAYS];
+// The solid angle each ray stands for: 1 over how densely all the probe's rays together are drawn
+// there. So a way both kinds find counts once (Veach and Guibas's balance heuristic).
+groupshared float irr_over[ALL_RAYS];
 groupshared float3 irr_nee_dir[NEE_RAYS];
 groupshared float3 irr_nee_flux[NEE_RAYS];
 groupshared float4 irr_tile[IRRADIANCE_TILE][IRRADIANCE_TILE];
@@ -660,6 +708,8 @@ groupshared uint irr_moved[RAYS];
 // How rough the sky's cube is read along a ray, so that no small bright cloud is hit or missed by
 // chance: about as wide as the rays stand apart.
 static const float SKY_ROUGHNESS = 0.2;
+// The updates a guide remembers at most: what's small and bright, few updates find.
+static const float GUIDE_HISTORY = 64.0;
 
 // Integrates geometry-only irradiance (sqrt-encoded RGB) and sky visibility (A) for one selected
 // probe (`8x8` tile with 1-texel octahedral border), skipping OFF probes.
@@ -688,11 +738,18 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     uint slot = update.wraps[cascade].w;
 
     uint local_idx = thread.y * IRRADIANCE_TILE + thread.x;
-    uint ray_base = (pair_idx * 2u + half) * RAYS;
-    if (local_idx < RAYS) {
-        float3 way = ray_way(probe_place(slot, probe_idx), half_turn(sel, half), local_idx);
-        irr_rays[local_idx] = push.rays[ray_base + local_idx];
-        irr_dirs[local_idx] = way;
+    uint ray_base = (pair_idx * 2u + half) * ALL_RAYS;
+    uint3 guide_at = uint3(guide_origin(slot, probe_idx) + thread.xy, 0u);
+    float4 guided = storage[update.irradiance_storage][guide_at];
+    guided = all_finite4(guided) ? max(guided, 0.0) : float4(0.0);
+    uint nee_first = (pair_idx * 2u + half) * NEE_STRIDE;
+    // A thread's even ray, and its aimed one.
+    for (uint r = local_idx; r < ALL_RAYS; r += RAYS) {
+        float3 way = r < RAYS
+            ? ray_way(probe_place(slot, probe_idx), half_turn(sel, half), r)
+            : push.nee[nee_first + AIMED_WAYS + r - RAYS].xyz;
+        irr_rays[r] = push.rays[ray_base + r];
+        irr_dirs[r] = way;
         float sky = 1.0;
         uint levels = push.frame.specular_levels;
         if (levels > 0u) {
@@ -701,26 +758,57 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
             // A black sky's visibility is the share of its directions.
             sky = max(luminance(light), 1e-6);
         }
-        irr_sky[local_idx] = sky;
-        irr_moved[local_idx] = 0u;
-        if (update.relit == RELIT_REBUILT) {
-            float2 uv = tile_uv(pair_tile(slot, probe_idx), DISTANCES_SIDE, way, DISTANCES_SIZE);
-            float4 both =
-                textures[update.distances_sampled].SampleLevel(samplers[LINEAR_CLAMP], uv, 0.0);
-            float2 moments = half == 0u ? both.rg : both.ba;
-            float spread = sqrt(max(moments.y - moments.x * moments.x, 0.0));
-            float reach =
-                reach_cells(irr_rays[local_idx].w, 1.0 / max(update.corners[cascade].w, 1e-6));
-            irr_moved[local_idx] =
-                abs(reach - moments.x) > max(2.0 * spread, REBUILT_REACH) ? 1u : 0u;
-        }
+        irr_sky[r] = sky;
+    }
+    irr_moved[local_idx] = 0u;
+    if (update.relit == RELIT_REBUILT) {
+        float2 uv = tile_uv(pair_tile(slot, probe_idx), DISTANCES_SIDE, irr_dirs[local_idx],
+                            DISTANCES_SIZE);
+        float4 both =
+            textures[update.distances_sampled].SampleLevel(samplers[LINEAR_CLAMP], uv, 0.0);
+        float2 moments = half == 0u ? both.rg : both.ba;
+        float spread = sqrt(max(moments.y - moments.x * moments.x, 0.0));
+        float reach = reach_cells(irr_rays[local_idx].w, 1.0 / max(update.corners[cascade].w, 1e-6));
+        irr_moved[local_idx] =
+            abs(reach - moments.x) > max(2.0 * spread, REBUILT_REACH) ? 1u : 0u;
     }
     if (update.emitter_count > 0u && local_idx < NEE_RAYS) {
-        uint nee_base = (pair_idx * 2u + half) * NEE_RAYS * 2u + local_idx * 2u;
+        uint nee_base = nee_first + local_idx * 2u;
         irr_nee_dir[local_idx] = push.nee[nee_base].xyz;
         irr_nee_flux[local_idx] = finite(max(push.nee[nee_base + 1u].xyz, 0.0));
     }
     GroupMemoryBarrierWithGroupSync();
+
+    Lamps lamps;
+    for (uint k = 0u; k < LAMPS_ROUND; k++) {
+        float4 lamp = push.nee[nee_first + AIMED_LAMPS + k];
+        lamps.between[k] = lamp.xyz;
+        lamps.share[k] = lamp.w;
+    }
+    bool aims = push.nee[nee_first + AIMED_WAYS].w > 0.0;
+    for (uint r = local_idx; r < ALL_RAYS; r += RAYS) {
+        float by_lamps = 0.0;
+        if (aims) {
+            lamp_peak(lamps, irr_dirs[r], by_lamps);
+        }
+        irr_over[r] = r >= RAYS && !aims
+            ? 0.0 : 1.0 / (float(RAYS) / (4.0 * PI) + float(AIMED_RAYS) * by_lamps);
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // What this update's rays say comes by each cell of the texel, into the guide's mean.
+    float4 came = float4(0.0);
+    for (uint r = 0u; r < ALL_RAYS; r++) {
+        uint2 cell = guide_cell(irr_dirs[r]);
+        if (all(cell / 2u == thread.xy) && !(irr_rays[r].w < 0.0)) {
+            float light = irr_rays[r].w >= SKY_MISS_THRESHOLD
+                ? irr_sky[r] * push.frame.sky_luminance
+                : luminance(finite(max(irr_rays[r].rgb, 0.0)));
+            came[(cell.y & 1u) * 2u + (cell.x & 1u)] += light * irr_over[r];
+        }
+    }
+    float learns = reset_age ? 1.0 : max(1.0 / age, 1.0 / GUIDE_HISTORY);
+    storage[update.irradiance_storage][guide_at] = min(lerp(guided, came, learns), BRIGHTEST);
 
     uint2 tile_origin = probe_texel(slot, probe_idx) * IRRADIANCE_TILE;
     bool interior = thread.x >= 1u && thread.x <= IRRADIANCE_SIDE
@@ -733,26 +821,35 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     if (interior) {
         float3 dir = texel_way(thread.xy, IRRADIANCE_SIDE);
         float3 geom_sum = float3(0.0);
-        float w_sum = 0.0;
+        // What the ways round `dir` weigh, a cosine's over the hemisphere, less those that found a back
+        // face, so that trapped rays never darken valid probes. Not the rays' own sum: that varies
+        // with where the aimed ones went, as the light found does, and the mean of the ratio of two
+        // such sums isn't the light's.
+        float whole = PI;
         float sky_sum = 0.0;
         float sky_whole = 0.0;
-        for (uint r = 0u; r < RAYS; r++) {
+        for (uint r = 0u; r < ALL_RAYS; r++) {
             float4 found = irr_rays[r];
-            // Skip opaque backface hits so trapped rays never darken valid probes.
-            if (found.w < 0.0) {
+            float cosine = max(dot(dir, irr_dirs[r]), 0.0);
+            float w = cosine * irr_over[r];
+            if (!(w > 0.0)) {
                 continue;
             }
-            float w = max(dot(dir, irr_dirs[r]), 0.0);
-            float sky = w * irr_sky[r];
-            if (found.w >= SKY_MISS_THRESHOLD) {
-                sky_sum += sky;
-            } else {
+            bool sees_sky = found.w >= SKY_MISS_THRESHOLD;
+            if (found.w < 0.0) {
+                whole -= w;
+            } else if (!sees_sky) {
                 geom_sum += finite(max(found.rgb, 0.0)) * w;
             }
-            w_sum += w;
-            sky_whole += sky;
+            // The even rays alone say how much of the sky shows, both sums by the same ones. So an open
+            // sky shows whole in every update, and what a back face hides counts in neither.
+            if (r < RAYS && found.w >= 0.0) {
+                float sky = cosine * irr_sky[r];
+                sky_whole += sky;
+                sky_sum += sees_sky ? sky : 0.0;
+            }
         }
-        fresh = w_sum > 1e-5 ? geom_sum / w_sum : float3(0.0);
+        fresh = geom_sum / max(whole, 0.25 * PI);
         fresh_sky = sky_whole > 0.0 ? saturate(sky_sum / sky_whole) : 0.0;
         if (update.emitter_count > 0u) {
             float3 nee_sum = float3(0.0);
@@ -857,7 +954,7 @@ void distances_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
             dist_dirs[half][local_idx] =
                 ray_way(probe_place(slot, pair_in_c * 2u + half), half_turn(sel, half), local_idx);
             dist_reach[half][local_idx] =
-                reach_cells(push.rays[(pair_idx * 2u + half) * RAYS + local_idx].w, inv_spacing);
+                reach_cells(push.rays[(pair_idx * 2u + half) * ALL_RAYS + local_idx].w, inv_spacing);
         }
     }
     GroupMemoryBarrierWithGroupSync();

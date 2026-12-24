@@ -120,15 +120,17 @@ GG_RETRACE=3000 cargo test -p gg-renderer --test gpu -- frames_traced_again
 GG_RETRACE=30000 cargo test -p gg-renderer --test gpu -- "the_same: reflections"
 ```
 
-- It draws `GG_RETRACE` frames by each of the paths' four kernels, by bounce light's probes, and by
-  traced reflections with and without lobes and lamps' shadows.
+- It draws `GG_RETRACE` frames by each of the paths' kernels, by bounce light's probes, by the light
+  gathered at close range, and by traced reflections with and without lobes and lamps' shadows.
 - A frame that differs by a bit fails it, and it prints the kernel, the frame and how many pixels. A
   kernel that shows nothing fails it too.
-- 3,000 frames of all nine took 7.5 minutes on an M5 Max whose GPU other programs shared. Without
+- 3,000 frames take a kernel about 50 seconds on an M5 Max whose GPU other programs share. Without
   `GG_RETRACE`, the test is skipped.
 - 3,000 frames find a fault of 1 frame in 1,000 19 times in 20.
 - Reflections over lobes still fail in about 1 frame of 24,000. Where only they fail, and once, trace
   them again before blaming a change.
+- The light gathered at close range fails in about 1 frame of 460. Compare its rate with that of a
+  build from before the change.
 - Where a kernel fails, have its walks hold less, as [trace.slang](shaders/trace.slang)'s header says.
 
 ## Profiling with Tracy
