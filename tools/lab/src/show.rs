@@ -1,7 +1,7 @@
 //! Light as a person sees it: tonemapped as the engine shows it, or as a map of where realtime is
 //! too bright and too dark, and both as PNGs.
 
-use gg_core::math::{Mat3, Vec3, libm, linear_to_srgb};
+use gg_core::math::{Mat3, Vec3, libm, linear_to_srgb, srgb_to_linear};
 
 use crate::Image;
 use crate::each_row;
@@ -197,6 +197,32 @@ pub fn png(shown: &Image) -> Result<Vec<u8>, String> {
     Ok(file)
 }
 
+/// The display's light, from 0 to 1, that an 8-bit PNG file of RGB or RGBA shows, or why it doesn't
+/// read.
+pub fn read_png(file: &[u8]) -> Result<Image, String> {
+    let read = || {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(file)).read_info()?;
+        let mut bytes = vec![0; reader.output_buffer_size().unwrap_or_default()];
+        let info = reader.next_frame(&mut bytes)?;
+        bytes.truncate(info.buffer_size());
+        Ok::<_, png::DecodingError>((info, bytes))
+    };
+    let (info, bytes) = read().map_err(|error| error.to_string())?;
+    let channels = match (info.color_type, info.bit_depth) {
+        (png::ColorType::Rgb, png::BitDepth::Eight) => 3,
+        (png::ColorType::Rgba, png::BitDepth::Eight) => 4,
+        (color, depth) => return Err(format!("it holds {color:?} in {depth:?} bits")),
+    };
+    let light: [f32; 256] = std::array::from_fn(|byte| srgb_to_linear(byte as f32 / 255.0));
+    let pixels = bytes.chunks_exact(channels);
+    Ok(Image {
+        size: [info.width, info.height],
+        pixels: pixels
+            .map(|pixel| [0, 1, 2].map(|at| light[usize::from(pixel[at])]))
+            .collect(),
+    })
+}
+
 /// A display's `light` as its sRGB byte.
 fn byte(light: f32) -> u8 {
     (linear_to_srgb(light.clamp(0.0, 1.0)) * 255.0).round() as u8
@@ -255,12 +281,15 @@ mod tests {
             size: [1, 2],
             pixels: vec![[0.0, 0.214, 1.0], [0.5, 2.0, -1.0]],
         };
-        let file = png(&shown).expect("a PNG");
-        let mut reader = png::Decoder::new(std::io::Cursor::new(file))
-            .read_info()
-            .expect("a PNG's header");
-        let mut bytes = vec![0; reader.output_buffer_size().expect("a small picture")];
-        reader.next_frame(&mut bytes).expect("its pixels");
+        let read = read_png(&png(&shown).expect("a PNG")).expect("its pixels");
+        assert_eq!(read.size, shown.size);
+        let bytes: Vec<u8> = read
+            .pixels
+            .as_flattened()
+            .iter()
+            .map(|&of| byte(of))
+            .collect();
         assert_eq!(bytes, [0, 127, 255, 188, 255, 0]);
+        assert!(read_png(b"not a PNG").is_err());
     }
 }

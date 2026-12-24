@@ -4085,6 +4085,9 @@ a mode games ship with.
   - Captures to a `.pfm` give it both renderers' light unrounded, in the same units, before what
     a camera adds. Scores are of linear light in blocks of 8 by 8 pixels, so a pixel's noise and
     edges don't count as light. FLIP scores the two as a person sees them.
+  - Smooth surfaces, by the view's normals and base colors, have scores of their own: patches that
+    the traced light doesn't have, and what changes over the next frames as the view stands still.
+    Those frames come after the capture the other scores read.
   - Traced light is kept by a digest of what it depends on. The tracer's part is
     `gg_renderer::TRACER`, a digest of its shaders as compiled apart from the raster's rays, and
     of the code that feeds them. So a change to the raster alone keeps the references.

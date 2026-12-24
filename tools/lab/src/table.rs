@@ -4,8 +4,8 @@
 //! ```text
 //! # A comment, to the end of its line.
 //! scenes sponza bistro
-//! light typical   p75   p90  dark bright color  flip noise  view
-//! 0.950   0.120 0.210 0.440 0.800  0.990 0.004 0.061 0.003  sponza/Height fog
+//! light typical   p75   p90  dark bright color  flip noise patches flicker crawl  view
+//! 0.950   0.120 0.210 0.440 0.800  0.990 0.004 0.061 0.003   0.052   0.001 0.080  sponza/Height fog
 //! ```
 
 use std::fmt::Write as _;
@@ -22,6 +22,12 @@ pub struct Row {
     pub flip: f32,
     /// What [`noise`](crate::score::noise) the reference had.
     pub noise: f32,
+    /// How uneven its light is on [`Smooth`](crate::Smooth) surfaces.
+    pub patches: f32,
+    /// How much they [change](crate::Smooth::change) from one frame to the next, and over many, as
+    /// the view stands still.
+    pub flicker: f32,
+    pub crawl: f32,
 }
 
 /// The scores of a part of a view's light.
@@ -32,8 +38,9 @@ pub struct Part {
 }
 
 /// The numbers' names, in a line's order: a part has the first seven, its [`Scores`]'.
-pub const COLUMNS: [&str; 9] = [
-    "light", "typical", "p75", "p90", "dark", "bright", "color", "flip", "noise",
+pub const COLUMNS: [&str; 12] = [
+    "light", "typical", "p75", "p90", "dark", "bright", "color", "flip", "noise", "patches",
+    "flicker", "crawl",
 ];
 
 impl Part {
@@ -54,19 +61,43 @@ impl Part {
 
 impl Row {
     /// Its numbers, in [`COLUMNS`]' order.
-    pub fn numbers(&self) -> [f32; 9] {
+    pub fn numbers(&self) -> [f32; 12] {
         let part = Part {
             name: String::new(),
             scores: self.scores,
         };
         let [light, typical, p75, p90, dark, bright, color] = part.numbers();
         [
-            light, typical, p75, p90, dark, bright, color, self.flip, self.noise,
+            light,
+            typical,
+            p75,
+            p90,
+            dark,
+            bright,
+            color,
+            self.flip,
+            self.noise,
+            self.patches,
+            self.flicker,
+            self.crawl,
         ]
     }
 
-    fn of(numbers: [f32; 9], view: String) -> Self {
-        let [light, typical, p75, p90, dark, bright, color, flip, noise] = numbers;
+    fn of(numbers: [f32; 12], view: String) -> Self {
+        let [
+            light,
+            typical,
+            p75,
+            p90,
+            dark,
+            bright,
+            color,
+            flip,
+            noise,
+            patches,
+            flicker,
+            crawl,
+        ] = numbers;
         Self {
             view,
             scores: Scores {
@@ -80,6 +111,9 @@ impl Row {
             },
             flip,
             noise,
+            patches,
+            flicker,
+            crawl,
         }
     }
 }
@@ -151,7 +185,7 @@ pub fn read(text: &str) -> Result<Table, (usize, String)> {
             continue;
         }
         let mut rest = line;
-        let mut numbers = [0.0; 9];
+        let mut numbers = [0.0; COLUMNS.len()];
         for (number, name) in numbers.iter_mut().zip(COLUMNS) {
             let (word, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
             *number = (word.parse().ok())
@@ -188,9 +222,17 @@ pub fn merged(kept: Vec<Row>, new: &[Row]) -> Vec<Row> {
 const MARGIN_LIGHT: f32 = 0.005;
 const MARGIN_TYPICAL: f32 = 0.003;
 const MARGIN_P90: f32 = 0.01;
+/// About the least an eye finds, and a share of what there was. Which frames a run captures moves
+/// patches by up to a tenth, flicker that comes in bursts by half, and crawl by a fifth.
+const MARGIN_PATCHES: [f32; 2] = [0.005, 0.1];
+const MARGIN_FLICKER: [f32; 2] = [0.005, 0.5];
+const MARGIN_CRAWL: [f32; 2] = [0.01, 0.2];
 
-/// How `new` is worse than `kept`, a sentence a score, or none: `light` farther from 1, or a larger
-/// `typical` or `p90`, by more than their margins and what the references' noise may add.
+/// How `new` is worse than `kept`, a sentence a score, or none.
+///
+/// - `light` is farther from 1, or `typical` or `p90` larger, by more than their margins and what
+///   the references' noise may add.
+/// - `patches`, `flicker` or `crawl` is larger by more than its margin.
 pub fn worse(kept: &Row, new: &Row) -> Vec<String> {
     let off = |light: f32| (light - 1.0).abs();
     let noise = (kept.noise * kept.noise + new.noise * new.noise).sqrt();
@@ -204,17 +246,25 @@ pub fn worse(kept: &Row, new: &Row) -> Vec<String> {
             p90,
             ..
         } = row.scores;
-        [light, typical, p90]
+        [light, typical, p90, row.patches, row.flicker, row.crawl]
     };
     let [was, is] = [kept, new].map(scores);
-    let by = [off(is[0]) - off(was[0]), is[1] - was[1], is[2] - was[2]];
+    let by = |at: usize| match at {
+        0 => off(is[0]) - off(was[0]),
+        _ => is[at] - was[at],
+    };
+    let shared = |[least, share]: [f32; 2], was: f32| least + share * was;
     let margins = [
         MARGIN_LIGHT,
         MARGIN_TYPICAL + noisy(was[1]),
         MARGIN_P90 + noisy(was[2]),
+        shared(MARGIN_PATCHES, was[3]),
+        shared(MARGIN_FLICKER, was[4]),
+        shared(MARGIN_CRAWL, was[5]),
     ];
-    (["light", "typical", "p90"].into_iter().enumerate())
-        .filter(|&(at, _)| by[at] > margins[at])
+    let names = ["light", "typical", "p90", "patches", "flicker", "crawl"];
+    (names.into_iter().enumerate())
+        .filter(|&(at, _)| by(at) > margins[at])
         .map(|(at, name)| {
             let (was, is, margin) = (was[at], is[at], margins[at]);
             let view = &new.view;
@@ -241,6 +291,9 @@ mod tests {
             },
             flip: 0.125,
             noise: 0.002,
+            patches: 0.0625,
+            flicker: 0.0005,
+            crawl: 0.1,
         }
     }
 
@@ -263,9 +316,14 @@ mod tests {
     fn lines_that_do_not_read_are_named() {
         let good = lines(&[row("a/b", 1.0, 0.0, 0.0)]);
         for (text, line, says) in [
-            ("# Hi\n1 2 x 4 5 6 7 8 9 a/b", 2, "its `p75` reads `x`"),
+            (
+                "# Hi\n1 2 x 4 5 6 7 8 9 10 11 12 a/b",
+                2,
+                "its `p75` reads `x`",
+            ),
             ("1 2 3", 1, "its `p90` reads ``"),
-            ("1 2 3 4 5 6 7 8 9", 1, "names no view"),
+            ("1 2 3 4 5 6 7 8 9 a/b", 1, "its `patches` reads `a/b`"),
+            ("1 2 3 4 5 6 7 8 9 10 11 12", 1, "names no view"),
             ("1 2 3 4 5 6 7 8 inf a", 1, "its `noise`"),
             (&good.repeat(2), 4, "a/b's scores again"),
         ] {
@@ -305,5 +363,27 @@ mod tests {
         };
         assert_eq!(worse(&noisy(0.01), &noisy(0.03)), [""; 0]);
         assert_eq!(worse(&noisy(0.3), &noisy(0.32)).len(), 1);
+    }
+
+    /// Patches, flicker and crawl have margins that grow with what there was.
+    #[test]
+    fn smooth_surfaces_get_no_worse() {
+        let of = |patches, flicker, crawl| Row {
+            patches,
+            flicker,
+            crawl,
+            ..row("a", 1.0, 0.1, 0.3)
+        };
+        let kept = of(0.05, 0.001, 0.1);
+        assert_eq!(worse(&kept, &of(0.059, 0.006, 0.125)), [""; 0]);
+        assert_eq!(worse(&kept, &of(0.01, 0.0, 0.0)), [""; 0]);
+        let told = worse(&kept, &of(0.061, 0.007, 0.135));
+        assert_eq!(told.len(), 3, "{told:?}");
+        for (told, name) in told.iter().zip(["patches", "flicker", "crawl"]) {
+            assert!(told.starts_with(&format!("a: {name} went from")), "{told}");
+        }
+        let bursts = |flicker| of(0.05, flicker, 0.1);
+        assert_eq!(worse(&bursts(0.02), &bursts(0.034)), [""; 0]);
+        assert_eq!(worse(&bursts(0.02), &bursts(0.036)).len(), 1);
     }
 }

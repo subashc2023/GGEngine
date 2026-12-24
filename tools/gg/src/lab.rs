@@ -2,7 +2,7 @@
 //!
 //! - It runs the release build of the game that keeps a [`BASELINE`], headless and paused
 //!   ([`game`]), and captures each view's light twice: as the raster draws it once settled, and as
-//!   paths traced find it.
+//!   paths traced find it. Between the two it films the view standing still.
 //! - Traced light is slow and changes seldom, so it's kept by what it depends on ([`mod@key`]).
 //! - gg-lab scores the pairs, holds the scores to the file in the repository, and writes the page.
 
@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 use gg_api::Failure;
 use gg_api::fetch::Fetch;
 use gg_lab::show::{self, Tonemapper};
+use gg_lab::smooth::Blocks;
 use gg_lab::table::{self, Part, Row, Table};
-use gg_lab::{Image, flip, page, score};
+use gg_lab::{Image, Smooth, flip, page, score};
 use serde_json::{Value, json};
 
 use crate::cli::{Parsed, bad};
@@ -62,6 +63,13 @@ const SKIPPED: [&str; 7] = [
     "lens",
     "motion_blur",
 ];
+
+/// The frames in a row whose changes are a view's flicker, or as many as the game holds of a large
+/// view. Flicker comes in bursts, as probes wake, so a single change says little.
+const FILMED: u32 = 17;
+
+/// The frames a view stands still for its crawl: some 5 s of them, as long as an eye rests on it.
+const STILL: u64 = 300;
 
 /// How many views draw at once, each in a run of its own.
 const AT_ONCE: usize = 3;
@@ -367,6 +375,12 @@ fn lost<'a>(asked: &Asked, baseline: &'a [Row], rows: &[Row], undrawn: &[&str]) 
         .collect()
 }
 
+/// The frames of `size` to film: [`FILMED`], or as many as one call holds.
+fn filmed(size: [u32; 2]) -> u32 {
+    let bytes = 4 * size.map(u64::from).iter().product::<u64>();
+    FILMED.min((gg_api::MOST_FRAMES_BYTES / bytes.max(1)) as u32)
+}
+
 /// Prints `text` on stdout.
 fn print(text: &str) -> Result<(), Failure> {
     writeln!(std::io::stdout(), "{text}").map_err(|error| failed(format!("can't print: {error}")))
@@ -549,10 +563,16 @@ impl Lab<'_> {
         game.show(view)?;
         game.settle()?;
         let mut realtime = self.light(game, json!({}))?;
+        let drew = started.elapsed();
+        let tonemapper = Tonemapper::named(&view.tonemapper).ok_or_else(|| {
+            let named = &view.tonemapper;
+            failed(format!("{name}: the lab knows no tonemapper `{named}`"))
+        })?;
+        let still = self.still(game, &realtime, tonemapper)?;
         if view.sky == "ClearColor" {
             gg_lab::blackened(&mut realtime, &self.surfaces(game)?);
         }
-        let drew = started.elapsed();
+        let stood = started.elapsed() - drew;
         let seen = game.viewport(json!({}))?.seen;
         let seen = serde_json::to_string(&seen).unwrap_or_default();
         let subject = Subject {
@@ -567,13 +587,10 @@ impl Lab<'_> {
             false => Vec::new(),
         };
 
-        let tonemapper = Tonemapper::named(&view.tonemapper).ok_or_else(|| {
-            let named = &view.tonemapper;
-            failed(format!("{name}: the lab knows no tonemapper `{named}`"))
-        })?;
         told(&format!(
-            "{name}: drawn in {:.1} s of {:.1}",
+            "{name}: drawn in {:.1} s and stood still for {:.1}, of {:.1}",
             drew.as_secs_f32(),
+            stood.as_secs_f32(),
             started.elapsed().as_secs_f32()
         ));
         Ok(Pair {
@@ -581,8 +598,53 @@ impl Lab<'_> {
             realtime,
             traced,
             noise,
+            still,
             parts,
             tonemapper,
+        })
+    }
+
+    /// What the view's smooth surfaces do as it stands still, `realtime` being its light just
+    /// captured.
+    ///
+    /// The frames in a row come first, and the parts of the light last: a frame that shows a part
+    /// leaves out passes that average over frames, which then start over.
+    fn still(
+        &self,
+        game: &mut Game,
+        realtime: &Image,
+        tonemapper: Tonemapper,
+    ) -> Result<Still, Failure> {
+        let first = game.frames()?;
+        let folder = self.out.join(format!("frames-{}", game.pid()));
+        filed(fs::create_dir_all(&folder), "make", &folder)?;
+        let film = game
+            .film(&folder, filmed(realtime.size))
+            .and_then(|frames| {
+                let read = |path: PathBuf| {
+                    let file = filed(fs::read(&path), "read", &path)?;
+                    let shown = show::read_png(&file);
+                    let shown =
+                        shown.map_err(|why| failed(format!("{}: {why}", path.display())))?;
+                    Ok(Blocks::of(&shown))
+                };
+                frames.into_iter().map(read).collect::<Result<Vec<_>, _>>()
+            });
+        let removed = filed(fs::remove_dir_all(&folder), "remove", &folder);
+        let film = film?;
+        removed?;
+        game.reach(first + STILL)?;
+        let later = self.light(game, json!({}))?;
+        let [color, normal, direct] = ["base_color", "normal", "direct_light"]
+            .map(|mode| self.light(game, json!({ "view_mode": mode })));
+
+        let smooth = Smooth::of(&color?, &normal?).map_err(failed)?;
+        let far = [realtime, &later].map(|light| Blocks::of(&show::shown(light, tonemapper)));
+        Ok(Still {
+            flicker: smooth.change(&film).map_err(failed)?,
+            crawl: smooth.change(&far).map_err(failed)?,
+            smooth,
+            direct: direct?,
         })
     }
 
@@ -606,6 +668,15 @@ impl Lab<'_> {
     }
 }
 
+/// What a view's smooth surfaces do as it stands still.
+struct Still {
+    smooth: Smooth,
+    /// The part of its light straight from its lights.
+    direct: Image,
+    flicker: f32,
+    crawl: f32,
+}
+
 /// A view's light, realtime and traced.
 struct Pair {
     name: String,
@@ -613,6 +684,7 @@ struct Pair {
     traced: Image,
     /// The score of the traced light's noise.
     noise: f32,
+    still: Still,
     parts: Vec<Part>,
     tonemapper: Tonemapper,
 }
@@ -625,11 +697,14 @@ impl Pair {
             realtime,
             traced,
             noise,
+            still,
             parts,
             tonemapper,
         } = self;
         let compared = |why: String| failed(format!("{name}: {why}"));
         let scores = score(&realtime, &traced).map_err(compared)?;
+        let patches = still.smooth.patches(&realtime, &traced, &still.direct);
+        let patches = patches.map_err(compared)?;
         let shown = [&realtime, &traced].map(|light| show::shown(light, tonemapper));
         let flip = flip::mean(&shown[1], &shown[0]).map_err(compared)?;
         let map = show::map(&realtime, &traced);
@@ -654,6 +729,9 @@ impl Pair {
                 scores,
                 flip,
                 noise,
+                patches,
+                flicker: still.flicker,
+                crawl: still.crawl,
             },
             parts,
             pictures,
@@ -694,6 +772,16 @@ mod tests {
         let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
         let mut parsed = Parsed::new(&args).map_err(|failure| failure.message)?;
         parse(&mut parsed).map_err(|failure| failure.message)
+    }
+
+    /// The largest view asked for still has changes to score, in no more than a call holds.
+    #[test]
+    fn large_views_are_filmed_for_fewer_frames() {
+        assert_eq!(filmed(SIZE), FILMED);
+        let most = filmed([MOST_SIDE; 2]);
+        assert!((2..FILMED).contains(&most), "{most}");
+        let bytes = u64::from(most) * u64::from(MOST_SIDE).pow(2) * 4;
+        assert!(bytes <= gg_api::MOST_FRAMES_BYTES);
     }
 
     #[test]
@@ -783,6 +871,9 @@ mod tests {
             },
             flip: 0.0,
             noise: 0.0,
+            patches: 0.0,
+            flicker: 0.0,
+            crawl: 0.0,
         };
         let baseline = ["hall/Day", "hall/Night", "yard"].map(row);
         let drawn = ["hall/Day", "hall/Dusk"].map(row);

@@ -1,12 +1,12 @@
 //! The game as the lab runs it: a release build, headless and paused, stopped with the lab.
 
 use std::fs::OpenOptions;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gg_api::{Captured, Client, EntityList, Failure, Listed, Status, ViewportState};
+use gg_api::{Captured, Client, EntityList, Failure, Framed, Listed, Status, ViewportState};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -219,11 +219,29 @@ impl Game {
                 return Err(Failure::new(codes::GG_RENDER_LAB, message));
             }
         }
-        let first = self.call::<Status>("status", json!({}))?.frames;
-        while self.call::<Status>("status", json!({}))?.frames < first + SETTLE {
+        let first = self.frames()?;
+        self.reach(first + SETTLE)
+    }
+
+    /// The frames the run has drawn.
+    pub(super) fn frames(&mut self) -> Result<u64, Failure> {
+        Ok(self.call::<Status>("status", json!({}))?.frames)
+    }
+
+    /// Waits until the run has drawn `frames` frames.
+    pub(super) fn reach(&mut self, frames: u64) -> Result<(), Failure> {
+        while self.frames()? < frames {
             thread::sleep(Duration::from_millis(10));
         }
         Ok(())
+    }
+
+    /// Captures `count` frames in a row, none skipped, as the view shows them: PNGs in `folder`,
+    /// which is there, in their order.
+    pub(super) fn film(&mut self, folder: &Path, count: u32) -> Result<Vec<PathBuf>, Failure> {
+        let asked = json!({"dir": folder, "count": count});
+        let frames = self.call::<Framed>("frames", asked)?.frames;
+        Ok(frames.into_iter().map(|frame| frame.path).collect())
     }
 
     /// Captures the view's light at `path`, with `more` of the capture's parameters.

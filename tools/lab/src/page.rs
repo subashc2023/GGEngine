@@ -67,7 +67,10 @@ pub fn html(page: &Page) -> String {
     table(&mut out, "View", scored);
     out.push_str(
         "<p>Light, dark and bright are realtime's total over the traced one, of the whole view and \
-         of its darkest and brightest quarters: 1 is right. The rest are errors: 0 is right.",
+         of its darkest and brightest quarters: 1 is right. The rest are errors: 0 is right. \
+         Patches, flicker and crawl are of smooth surfaces alone, such as walls: how uneven \
+         realtime's light is where the traced light is even, and how much what's shown changes \
+         from one frame to the next and over many, as the view stands still.",
     );
     if !page.baseline.is_empty() {
         out.push_str(" Under each is its change from the baseline.");
@@ -187,6 +190,9 @@ mod tests {
             },
             flip: 0.0,
             noise: 0.0,
+            patches: 0.0625,
+            flicker: 0.0,
+            crawl: 0.0,
         };
         let page = html(&Page {
             notes: vec!["At 1280x720 & more.".to_owned()],
@@ -207,6 +213,8 @@ mod tests {
             "0.2500<small class=\"worse\">+0.1250</small>",
             "0.9000<small class=\"better\">+0.1000</small>",
             "src=\"m.png\"",
+            "<th>patches</th><th>flicker</th><th>crawl</th></tr>",
+            "<td>0.0625<small",
             "<td>bounced</td>",
         ] {
             assert!(page.contains(part), "no {part} in {page}");

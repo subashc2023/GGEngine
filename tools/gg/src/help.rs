@@ -345,9 +345,10 @@ verdict in latest.json. All gates ignore GG_UPDATE_REFERENCES. Use cargo test to
 Runs the game that keeps a `render_lab.scores` beside its manifest, the showcase in the engine's
 workspace, which names the lab's scenes and holds their baseline. Builds its release build, runs it
 headless and paused, and captures each view's light twice, unrounded and before anything a camera
-adds: as the raster draws it, once settled, and as paths traced find it. Prints a table and writes a
-page of the pictures, index.html in the target directory's `render-lab` (`gg.render_lab` if it
-can't; the game's output is in game.log there).
+adds: as the raster draws it, once settled, and as paths traced find it. Between the two, the view
+stands still for 300 frames, some 5 s, for `flicker` and `crawl`. Prints a table and writes a page
+of the pictures, index.html in the target directory's `render-lab` (`gg.render_lab` if it can't; the
+game's output is in game.log there).
 
 A scene's views are its entities with a `View`, whose `order` keys 1 to 9, 0 and then V pick, as in
 the showcase. A scene without any is one view.
@@ -365,9 +366,10 @@ that only the raster reads change none.
   --fresh           Trace again what's kept, as after a change the digest of the tracer can't see: to
                     how the engine reads models or images
   --game EXE        Run this executable of the game rather than build it
-  --check           Fail if a view's `light`, `typical` or `p90` is worse than the baseline by more
-                    than a margin and the noise, or if a scene or view of the baseline's is gone
-                    (`gg.render_lab_worse`, naming them). --view looks for no other views
+  --check           Fail if a view's `light`, `typical`, `p90`, `patches`, `flicker` or `crawl` is
+                    worse than the baseline by more than a margin and the noise, or if a scene or
+                    view of the baseline's is gone (`gg.render_lab_worse`, naming them). --view
+                    looks for no other views
   --update          Write these views' scores into the baseline, and drop those of views gone
   --parts           Score parts of the light too, below
 
@@ -381,6 +383,16 @@ The scores are of linear light, in blocks of 8 by 8 pixels. A block's error is
   color    The median distance between blocks' chromaticities, in CIE u'v': 0.004 is just seen
   flip     The two as shown, by the scene's tonemapper: NVIDIA's LDR FLIP, the mean over pixels
   noise    What the traced light's own noise adds to `typical`: a difference below it says nothing
+
+`typical` can't see patches on a wall, and one still picture can't show flicker. Three more scores
+are of smooth surfaces alone: blocks whose surroundings, 40 by 40 pixels, are one flat, evenly
+colored surface. Each is a share of the light there, and 0 in a view with next to no such surface.
+  patches  How uneven realtime's light is, in patches 30 to 150 pixels across, where the traced light
+           is even: 90% of the blocks are within it. Light straight from the lights is left out, so
+           a lamp's edge is no patch, and so is light that realtime lacks. An eye finds 0.01 to 0.02
+  flicker  How much what's shown changes from one frame to the next as the view stands still, over 16
+           frames: 95% of the blocks' changes are within it. An eye finds about 0.005
+  crawl    The same from the picture scored to the one 300 frames later
 
 The tracer leaves out fog, so the raster's is off. It leaves out an atmosphere's haze over distance
 too, which the raster can't: under `Atmosphere`, far things are off by it.

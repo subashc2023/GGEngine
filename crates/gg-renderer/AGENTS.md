@@ -86,11 +86,16 @@ cargo gg render-lab --update                    # the change is kept: its scores
 
 - `typical` is the number to lower: the median block's error. The lab's number is its mean over the
   views. `cargo gg help render-lab` says what each score and part is.
+- A median block can't see cloudy walls or flicker. Hold `patches`, `flicker` and `crawl` down too:
+  they're of smooth surfaces, where an eye finds a few percent of either.
 - Open the page it writes, `target/render-lab/index.html`. The map shows where the raster is too
   bright, in red, and too dark, in blue. A score can improve as a part gets worse.
 - Don't chase a difference below `noise`, which is the reference's own.
 - Two runs of one build differ by at most 0.0002 in `typical`, 0.0004 in `p90` and 0.0007 in
   `light`, on one machine. `--check` allows 0.003, 0.01 and 0.005, and what noise may add.
+- `patches`, `flicker` and `crawl` move with the frames a run happens to capture. So `--check`
+  allows more where there was more: 0.005 and a tenth of `patches`, 0.005 and half of `flicker`, and
+  0.01 and a fifth of `crawl`.
 - Each view has a run of its own, because a view's bounce light settles within a few percent by
   what its run drew before. So a view scores the same alone as with the rest.
 - Commit the showcase's `render_lab.scores` with the change that moves it. `--scene` and `--view`

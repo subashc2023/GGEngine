@@ -17,7 +17,7 @@ pub const BLOCK: usize = 8;
 const FLOOR: f32 = 0.01;
 
 /// Linear sRGB's luminance, as the shaders' `LUMA`.
-const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
+pub(crate) const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 
 /// How far a view's realtime light is from its traced light.
 ///
@@ -127,7 +127,7 @@ fn errors(ours: &[Vec3], theirs: &[Vec3], floor: f32) -> Vec<f32> {
 }
 
 /// [`FLOOR`] of the mean of `lit`, or why it's no measure: there's no light.
-fn floor(lit: &[f32]) -> Result<f32, String> {
+pub(crate) fn floor(lit: &[f32]) -> Result<f32, String> {
     let mean = lit.iter().map(|&of| f64::from(of)).sum::<f64>() / lit.len().max(1) as f64;
     if mean <= 0.0 {
         return Err("no light was traced".to_owned());
@@ -136,7 +136,7 @@ fn floor(lit: &[f32]) -> Result<f32, String> {
 }
 
 /// What gives the value a share of `values` is at or below, by the nearest rank; 0 for none.
-fn percentiles(mut values: Vec<f32>) -> impl Fn(f32) -> f32 {
+pub(crate) fn percentiles(mut values: Vec<f32>) -> impl Fn(f32) -> f32 {
     values.sort_by(f32::total_cmp);
     move |share| {
         let last = values.len().saturating_sub(1);
@@ -157,7 +157,13 @@ fn blocks_of(a: &Image, b: &Image) -> Result<(Vec<Vec3>, Vec<Vec3>), String> {
         .unzip())
 }
 
-fn blocks(image: &Image) -> Vec<Vec3> {
+/// The mean light of each of `image`'s blocks, row by row.
+pub(crate) fn blocks(image: &Image) -> Vec<Vec3> {
+    blocks_by(image, |light| light)
+}
+
+/// The mean over each of `image`'s blocks of what `of` makes of its pixels, row by row.
+pub(crate) fn blocks_by(image: &Image, of: impl Fn(Vec3) -> Vec3) -> Vec<Vec3> {
     let [width, height] = image.size.map(|side| side as usize);
     let across = width.div_ceil(BLOCK);
     let mut sums = vec![(Vec3::ZERO, 0.0_f32); across * height.div_ceil(BLOCK)];
@@ -166,7 +172,8 @@ fn blocks(image: &Image) -> Vec<Vec3> {
             let (sum, count) = &mut sums[y / BLOCK * across + x / BLOCK];
             // Light below 0 stays: a part of traced light that's a difference of two has noise on
             // both sides of 0, which a block averages out.
-            *sum += Vec3::from_array(pixel.map(|of| if of.is_finite() { of } else { 0.0 }));
+            let pixel = pixel.map(|of| if of.is_finite() { of } else { 0.0 });
+            *sum += of(Vec3::from_array(pixel));
             *count += 1.0;
         }
     }
