@@ -1887,8 +1887,8 @@ fn the_artillery_scenes_shells_carve_craters() {
     assert!(fell, "no crate fell by half a unit");
 }
 
-/// The fortress scene's tile rules burn the fort to ash, and the dam's water cools the lava to
-/// obsidian, the same way in every run.
+/// The fortress scene's tile rules burn the fort's wood to char and that to ash, and the dam's water
+/// cools the lava to obsidian, the same way in every run.
 #[test]
 fn the_fortress_scenes_rules_burn_and_cool() {
     use gg_engine::TileMap;
@@ -1907,13 +1907,18 @@ fn the_fortress_scenes_rules_burn_and_cool() {
         };
         let wood = count(&cx, 'w');
         let frame = Duration::from_millis(16);
-        let mut burning = 0;
+        let (mut burning, mut charred) = (0, 0);
         for number in 0..64 * 20 {
             cx.tick_with(&mut showcase.ticks, Tick { number });
             showcase.update(&mut cx, frame);
             burning = burning.max(count(&cx, '^'));
+            charred = charred.max(count(&cx, '&'));
         }
         assert!(burning > 50, "{burning} tiles burned at once at most");
+        assert!(
+            charred > 50,
+            "{charred} tiles stood charred at once at most"
+        );
         let left = count(&cx, 'w');
         assert!(left * 2 < wood, "{left} of {wood} wooden tiles left");
         assert!(count(&cx, 'o') > 5, "lava cooled to obsidian");

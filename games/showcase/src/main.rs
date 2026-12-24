@@ -184,9 +184,10 @@
 //!   shell carves a crater out of the tile maps where it lands (`scripts/shell.luau`,
 //!   `gg.carve`), and crates fall into the holes.
 //! - `fortress.ron`: a map of materials under dusk `TileLight` whose `TileRules` make a simulation
-//!   of them. Glowing lava lights grass, glowing fire takes wood and burns to ash that falls, and a
-//!   dam breaks at 6 s (`scripts/dam.luau`): water falls, boils on lava into rising steam and cools
-//!   it to obsidian.
+//!   of them. Glowing lava lights grass, and fire takes the trees and the fort: flames lick over
+//!   planks and leaves, wood chars and glows with embers, and it crumbles to ash that falls. A dam
+//!   breaks at 6 s (`scripts/dam.luau`): water falls, puts out the fire it reaches, boils on lava
+//!   into rising steam and cools it to obsidian.
 //! - `cells.ron`: an 8 by 8 grid of 64 m cells in `scenes/cells`, streaming in and out round a
 //!   walking character. The mouse or a pad's right stick turns the camera round it
 //!   (`scripts/orbit.luau`), and `Walk` walks it the way the camera looks (`scripts/walk.luau`).

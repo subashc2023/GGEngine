@@ -4,8 +4,11 @@ local Transform = gg.component("Transform")
 
 local Perched = gg.declare("Perched", { under = 0.2, speed = 0 })
 
--- What holds: stone, wood, leaves, earth and obsidian.
-local HOLDS = { ["#"] = true, w = true, [","] = true, ["%"] = true, o = true }
+-- What holds: stone, earth, obsidian, leaves, and wood until it's ash, burning, charred or put out.
+local HOLDS = {
+    ["#"] = true, ["%"] = true, o = true, [","] = true,
+    w = true, ["'"] = true, ["^"] = true, ["&"] = true, x = true,
+}
 
 function Perched.tick(entity, dt)
     local at = entity[Transform.translation]

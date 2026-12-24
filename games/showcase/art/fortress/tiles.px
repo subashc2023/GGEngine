@@ -1,12 +1,32 @@
 // The fortress scene's materials, a tile each, lit as the map is. Flat art: a light top, few
-// colors. Cells: stone, wood, leaves, earth, water, fire, ash, lava, steam, obsidian, two each.
+// colors. A tile is a frame's lowest 12 rows, and flames rise over the tiles above it.
+//
+// | Cells | What | Looks | Frames |
+// |---|---|---|---|
+// | 0 to 7 | Stone, wood, leaves, earth | 2 | 1 |
+// | 8, 9 | Water | 1 | 2 |
+// | 10, 11 | Scorched planks, for under a blaze | 2 | 1 |
+// | 12, 13 | Ash | 2 | 1 |
+// | 14, 15 | Lava | 1 | 2 |
+// | 16 to 19 | Steam, obsidian | 2 | 1 |
+// | 20 to 25 | Charred planks, browning leaves, burnt leaves, for under fire | 2 | 1 |
+// | 26 to 89 | A blaze | 8 | 8 |
+// | 90 to 121 | Small flames | 4 | 8 |
+// | 122 to 153 | Embers | 4 | 8 |
+// | 154 | Nothing | 1 | 1 |
+//
+// - Fire's cells are clear round their flames: the map draws what burns `under` them.
+// - Each look of fire is at another point of its loop, so neighbors don't flicker in step.
+// - A tile that fills its square is drawn `under` cell 154. The map draws an `under` tile by its
+//   square alone, so rows of planks or earth meet without a line between them.
 (
     pixels_per_metre: 30,
-    size: (12, 12), tile: 0.4,
+    size: (12, 34), tile: 0.4,
     palette: {
         's': "#8d8aa0", 'S': "#b9b5c8", 'm': "#6b6880", 'w': "#b0713c", 'W': "#cd8e50", 'n': "#7c4c2a", 'g': "#5da832", 'G': "#8ed13c", 'h': "#458526", 'e': "#7a5240", 'E': "#8d6048", 'a': "#2f8fd4", 'A': "#a5e4f4", 'b': "#46a6e0", 'f': "#ee5a1c", 'y': "#ffb51f", 'Y': "#ffe68a", 'z': "#7d7580", 'Z': "#a39ba4", 'x': "#605965", 'l': "#e8551a", 'p': "#c4ccdc", 'P': "#eef2fa", 'o': "#3e2f5c", 'O': "#8b72b8", 'q': "#2a2040",
+        'R': "#84502d", 'r': "#653b25", 'd': "#3f2628", 'c': "#30243a", 'C': "#4d3f55", 'u': "#8c7a2e", 'U': "#bd9d3c", 'v': "#5a4128", 't': "#8f2a22",
     },
-    accents: "sSmwWngGheEaAbfyYzZxlpPoOq",
+    accents: "sSmwWngGheEaAbfyYzZxlpPoOqRrdcCuUvt",
     parts: {
         "c00": "
 m s S S S S S S S S S S
@@ -148,34 +168,6 @@ a a a a b a a a a a b a
 b b b b a a a a a a a b
 a a a a a a a a a a a a
 ",
-        "c10": "
-. . . . . . . . . . . .
-. . . . . f . . . . . .
-. . . . . f . . . . . .
-. . . . f f f . . f . .
-. . . . f f f . f f f .
-. . . . f y f . f f f .
-. . f . f y f . f y f .
-. f f f y y y f f y f f
-f f y f y y y f y y f f
-f y y f y y y f y y f y
-Y Y Y Y Y Y Y Y Y Y Y Y
-Y Y Y Y Y Y Y Y Y Y Y Y
-",
-        "c11": "
-. . . . . . . . . . . .
-. . . . . . . f . . . .
-. . . . . . . f . . . .
-. . . . . . f f f . . f
-f f . . . . f f f . f f
-f f f . . . f y f . f f
-f f f . f . f y f . f y
-f y f f f f y y y f f y
-y f f f y f y y y f y y
-y f f y y f y y y f y y
-Y Y Y Y Y Y Y Y Y Y Y Y
-Y Y Y Y Y Y Y Y Y Y Y Y
-",
         "c12": "
 z z z z z z z z z z z z
 z z z z z z z Z Z z z z
@@ -288,27 +280,690 @@ o o o o o o o o o q o o
 o o o o o o o o o o o o
 q q q q q q q q q q q q
 ",
+        // Tongues of flame, large to small, each through a loop of 8: it rises, leans, pinches off
+        // its tip and settles as the tip goes out.
+        "L0": "
+. . . f . . . .
+. . . f f . . .
+. . f f f . . .
+. . f y f . . f
+. . f y f f . f
+f . f y y f f f
+f f y y y y f f
+f y y Y y y y f
+f y y Y Y y y f
+f y Y Y Y Y y f
+. f y y y y f .
+. . f f f f . .
+",
+        "L1": "
+. . f . . . . .
+. . f f . . . .
+. . f f . . . .
+. . . f f . . .
+f . . f f . . .
+f . f f f . . .
+. . f y f . . .
+. . f y f f . f
+. f f y y f . f
+. f y y y f f f
+f f y Y y y f .
+f y y Y Y y y f
+f y Y Y Y Y y f
+. f y y y y f .
+. . f f f f . .
+",
+        "L2": "
+. . . . . f . .
+. . . . f f . .
+. . . f f f . .
+. . . f f . . .
+. . f f f . . .
+. . f f . . . .
+. . f y f . . .
+. . f y f . . .
+. f f y f f . .
+. f y y y f . f
+. f y y y f f f
+. f y Y y y f .
+f f y Y Y y f .
+f y y Y Y y y f
+f y y Y Y y y f
+f y Y Y Y Y y f
+. f y y y y f .
+. . f f f f . .
+",
+        "L3": "
+. . . . f . . .
+. . . . f f . .
+. . . f f f . .
+. . . f y f . .
+. . . f y f . .
+. . . f f . . .
+. . . . f . . .
+. . . f . . . .
+. . f f . . . .
+. . f f . . f .
+. . f y f . f .
+. f f y f . f f
+. f y y f f f f
+. f y y y f y f
+f f y Y y y y f
+f y y Y Y y y f
+f y y Y Y Y y f
+f y Y Y Y Y y f
+. f y y y y f .
+. . f f f f . .
+",
+        "L4": "
+. . . . . f . .
+. . . . f f . .
+. . . . f f f .
+. . . . f y f .
+. . . . . f . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . f .
+. . . . . . f .
+. . . . . f f .
+. . f . . f f .
+. . f . . f f f
+. f f . f f y f
+. f f f f y y f
+. f y f y y y f
+f f y y y y y f
+f y y Y Y y y f
+f y y Y Y Y y f
+f y Y Y Y Y y f
+. f y y y y f .
+. . f f f f . .
+",
+        "L5": "
+. . . . . f . .
+. . . . f f . .
+. . . . f f . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . f . .
+. . . . . f . .
+. . . . f f f .
+. . . . f y f .
+. f . f f y f .
+. f . f y y f .
+. f f f y y f f
+f f y f y y y f
+f y y y y y y f
+f y y Y Y Y y f
+f y Y Y Y Y y f
+. f y y y y f .
+. . f f f f . .
+",
+        "L6": "
+. . . . f . . .
+. . . . f . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . f . . .
+. . . . f f . .
+. . . f f f . .
+. . . f y f . .
+. f . f y f f .
+. f f f y y f .
+f f y y y y f f
+f y y y Y y y f
+f y y Y Y y y f
+f y Y Y Y Y y f
+. f y y y y f .
+. . f f f f . .
+",
+        "L7": "
+. . . f . . . .
+. . f f . . . .
+. . f f f . . .
+. . f y f . . .
+. f f y f . f .
+. f y y f f f .
+f f y y y f f f
+f y y Y y y y f
+f y y Y Y y y f
+f y Y Y Y Y y f
+. f y y y y f .
+. . f f f f . .
+",
+        // What lies over planks and leaves in other colors: scorched spots, a char's cracks, and the
+        // green that's left.
+        "scorch0": "
+. . . . . . . . . . . .
+. . . . . . . . . . . .
+. . . . . . . . . . . .
+. . . . . . . d d . . .
+. . . . . . d d d d . .
+. . . . . . . . . . . .
+. . . . . . . . . . . .
+. . . . . . . . . . . .
+. d . . . . . . . . . .
+d d d . . . . . . . . .
+c d d d . . . . . . d d
+. . . . . . . . . . . .
+",
+        "scorch1": "
+. . . . . . . . . . . .
+. . . . . . . . . . . .
+. d d . . . . . . . . .
+d d d d . . . . . . . .
+d c d d . . . . . . . d
+. . . . . . . . . . . .
+. . . . . . . . . . . .
+. . . . . . . . . . . .
+. . . . . . . d . . . .
+. . . . . . d d d . . .
+. . . . . d d c d . . .
+. . . . . . . . . . . .
+",
+        "cracks0": "
+. . . . . . . . . . . .
+. . . q . . . . . . . .
+. . . q . . . q . . . .
+q q . . . . q q . . . .
+. . . . . . . . . . . q
+. . . . . . . . . . . .
+. . . . . . . . . . . .
+. . . . . . . . q . . .
+. . . . . q . . q q . .
+. . . . q q . . . . . .
+. q . . . . . . . . . .
+. . . . . . . . . . . .
+",
+        "cracks1": "
+. . . . . . . . . . . .
+. . . . . . . . q . . .
+. q . . . . . . q q . .
+. q q . . . . . . . . .
+. . . . . . . q . . . .
+. . . . . . . . . . . .
+. . . . . . . . . . . .
+. . . . q . . . . . . .
+. . . . q q . . . . . .
+. . . . . . . . q . . .
+. . q . . . . q q . . .
+. . . . . . . . . . . .
+",
+        "green0": "
+. . . . . . . . . . . .
+. . . . . . . g g . . .
+. . . . . . g g g g . .
+. . . . . . . . . . . .
+. . . . . . . . . . . .
+. . g g . . . . . . . .
+. g g g g . . . . . . .
+. g g g . . . . . . . .
+. . . . . . . . . . . .
+. . . . . . . . . . . .
+. . . . . . . . . . . .
+. . . . . . g g g . . .
+",
+        "green1": "
+. g g . . . . . . . . .
+. g g g . . . . . . . .
+. . . . . . . . . . . .
+. . . . . . . . g g . .
+. . . . . . g g g g . .
+. . . . . . . g g . . .
+. . . . . . . . . . . .
+. . . . . . . . . . . .
+. . . . . . . . . . . .
+. . g g g . . . . . . .
+. g g g . . . . . . . .
+. . . . . . . . . . . .
+",
+        "T0": "
+. . . f . . .
+. . . f f . .
+. . f f f . .
+. . f y f f .
+. f f y y f .
+. f y y y f .
+f f y Y y f f
+f y Y Y y y f
+. f y Y y f .
+. . f f f . .
+",
+        "T1": "
+. . f . . . .
+. . f . . . .
+. . f f . . .
+. . f f . . .
+. . f f f . .
+. . f y f . .
+. f f y f . .
+. f y y f f .
+. f y Y y f .
+f y Y Y y f f
+f y Y Y Y y f
+. f y Y y f .
+. . f f f . .
+",
+        "T2": "
+. . . . f . .
+. . . f f . .
+. . f f f . .
+. . f f . . .
+. . f f . . .
+. f f f . . .
+. f y f f . .
+. f y y f . .
+. f f y y f .
+. f y Y y f .
+f y y Y y f .
+f y Y Y y f .
+f y Y Y Y y f
+. f y Y y f .
+. . f f f . .
+",
+        "T3": "
+. . . f . . .
+. . . f f . .
+. . f f f . .
+. . f y f . .
+. . f f . . .
+. . . f . . .
+. . f . . . .
+. . f f . . f
+. f f y . . f
+. f y y f . f
+. f y Y f f f
+f y Y Y y f f
+f y Y Y y y f
+. f y Y y f .
+. . f f f . .
+",
+        "T4": "
+. . . . f . .
+. . . f f . .
+. . . f f f .
+. . . f y f .
+. . . . f . .
+. . . . . . .
+. . . . . . .
+. . . . . . .
+. . . . . f .
+. . f . . f .
+. . f . f f .
+. f f . f f f
+. f y f f y f
+f y y y y y f
+f y Y Y Y y f
+. f y Y y f .
+. . f f f . .
+",
+        "T5": "
+. . . . f . .
+. . . f f . .
+. . . f f . .
+. . . . . . .
+. . . . . . .
+. . . . . . .
+. . . . . . .
+. . . . . . .
+. . . . . . .
+. . . . f . .
+. . . . f . .
+. . . f f f .
+. f . f y f .
+. f f y y f .
+f f y y Y y f
+f y Y Y Y y f
+. f y Y y f .
+. . f f f . .
+",
+        "T6": "
+. . . f . . .
+. . . f . . .
+. . . . . . .
+. . . . . . .
+. . . . . . .
+. . . . . . .
+. . . . . . .
+. . . . . . .
+. . . . . . .
+. . . . f . .
+. . . f f . .
+. . . f f f .
+. . f f y f .
+. . f y y f .
+. f f y y f f
+f f y Y Y y f
+f y Y Y Y y f
+. f y Y y f .
+. . f f f . .
+",
+        "T7": "
+. . . . f . .
+. . . f f . .
+. . f f f . .
+. . f y f . .
+. f f y f f .
+. f y y y f .
+f f y Y y f f
+f y Y Y y y f
+. f y Y y f .
+. . f f f . .
+",
+        "M0": "
+. . f . .
+. f f . .
+. f y f .
+f y y f .
+f y Y y f
+. f f f .
+",
+        "M1": "
+. f . . .
+. f . . .
+. f f . .
+. f f f .
+f f y f .
+f y y y f
+f y Y y f
+. f f f .
+",
+        "M2": "
+. . f . .
+. . f . .
+. f f . .
+. f . . .
+. f f . .
+. f y f .
+f y y f .
+f y Y y f
+f y Y y f
+. f f f .
+",
+        "M3": "
+. . f . .
+. f f . .
+. f f . .
+. . . . .
+. . . . .
+. . . f .
+. f . f .
+. f f f .
+f y y f f
+f y Y y f
+. f f f .
+",
+        "M4": "
+. . f . .
+. . f . .
+. . . . .
+. . . . .
+. . . . .
+. . . . .
+. . . f .
+. . f f .
+. . f y f
+. f y y f
+f y Y y f
+. f f f .
+",
+        "M5": "
+. . . f .
+. . f f .
+. . f f .
+. f y f .
+. f y y f
+f y Y y f
+. f f f .
+",
+        "M6": "
+. . f . .
+. . f f .
+. . f f .
+. f f y f
+. f y y f
+f y Y y f
+. f f f .
+",
+        "M7": "
+. . f . .
+. f f . .
+. f y f .
+. f y f .
+f y Y y f
+f y Y y f
+. f f f .
+",
+        "S0": "
+. f .
+f y f
+f Y f
+. f .
+",
+        "S1": "
+f . .
+f f .
+f y f
+f y f
+. f .
+",
+        "S2": "
+. f .
+. f .
+f f .
+f y f
+f Y f
+. f .
+",
+        "S3": "
+. f .
+. . .
+. . f
+f . f
+f y f
+. f .
+",
+        "S4": "
+. . f
+. f f
+f y f
+. f .
+",
+        "S5": "
+. f .
+f f .
+f y f
+. f .
+",
+        "S6": "
+. . f
+. f f
+f y f
+f Y f
+. f .
+",
+        "S7": "
+. f .
+. f f
+f y f
+f y f
+. f .
+",
     },
     frames: {
-        "c00": [(part: "c00", at: (0, 0))],
-        "c01": [(part: "c01", at: (0, 0))],
-        "c02": [(part: "c02", at: (0, 0))],
-        "c03": [(part: "c03", at: (0, 0))],
-        "c04": [(part: "c04", at: (0, 0))],
-        "c05": [(part: "c05", at: (0, 0))],
-        "c06": [(part: "c06", at: (0, 0))],
-        "c07": [(part: "c07", at: (0, 0))],
-        "c08": [(part: "c08", at: (0, 0))],
-        "c09": [(part: "c09", at: (0, 0))],
-        "c10": [(part: "c10", at: (0, 0))],
-        "c11": [(part: "c11", at: (0, 0))],
-        "c12": [(part: "c12", at: (0, 0))],
-        "c13": [(part: "c13", at: (0, 0))],
-        "c14": [(part: "c14", at: (0, 0))],
-        "c15": [(part: "c15", at: (0, 0))],
-        "c16": [(part: "c16", at: (0, 0))],
-        "c17": [(part: "c17", at: (0, 0))],
-        "c18": [(part: "c18", at: (0, 0))],
-        "c19": [(part: "c19", at: (0, 0))],
+        "c00": [(part: "c00", at: (0, 22))],
+        "c01": [(part: "c01", at: (0, 22))],
+        "c02": [(part: "c02", at: (0, 22))],
+        "c03": [(part: "c03", at: (0, 22))],
+        "c04": [(part: "c04", at: (0, 22))],
+        "c05": [(part: "c05", at: (0, 22))],
+        "c06": [(part: "c06", at: (0, 22))],
+        "c07": [(part: "c07", at: (0, 22))],
+        "c08": [(part: "c08", at: (0, 22))],
+        "c09": [(part: "c09", at: (0, 22))],
+        "c10": [(part: "c02", at: (0, 22), swap: {'W': 'R', 'w': 'r', 'n': 'd'}), (part: "scorch0", at: (0, 22))],
+        "c11": [(part: "c03", at: (0, 22), swap: {'W': 'R', 'w': 'r', 'n': 'd'}), (part: "scorch1", at: (0, 22))],
+        "c12": [(part: "c12", at: (0, 22))],
+        "c13": [(part: "c13", at: (0, 22))],
+        "c14": [(part: "c14", at: (0, 22))],
+        "c15": [(part: "c15", at: (0, 22))],
+        "c16": [(part: "c16", at: (0, 22))],
+        "c17": [(part: "c17", at: (0, 22))],
+        "c18": [(part: "c18", at: (0, 22))],
+        "c19": [(part: "c19", at: (0, 22))],
+        "charred0": [(part: "c02", at: (0, 22), swap: {'W': 'C', 'w': 'c', 'n': 'q'}), (part: "cracks0", at: (0, 22))],
+        "charred1": [(part: "c03", at: (0, 22), swap: {'W': 'C', 'w': 'c', 'n': 'q'}), (part: "cracks1", at: (0, 22))],
+        "browning0": [(part: "c04", at: (0, 22), swap: {'g': 'u', 'G': 'U', 'h': 'v'}), (part: "green0", at: (0, 22))],
+        "browning1": [(part: "c05", at: (0, 22), swap: {'g': 'u', 'G': 'U', 'h': 'v'}), (part: "green1", at: (0, 22))],
+        "burnt0": [(part: "c04", at: (0, 22), swap: {'g': 'd', 'G': 'v', 'h': 'c'})],
+        "burnt1": [(part: "c05", at: (0, 22), swap: {'g': 'd', 'G': 'v', 'h': 'c'})],
+        "blaze0a": [(part: "S3", at: (9, 21)), (part: "L0", at: (1, 22))],
+        "blaze0b": [(part: "M3", at: (0, 18)), (part: "M7", at: (7, 26), flip: Across)],
+        "blaze0c": [(part: "S5", at: (0, 24)), (part: "T1", at: (5, 19))],
+        "blaze0d": [(part: "L3", at: (3, 11), flip: Across)],
+        "blaze0e": [(part: "M2", at: (7, 18)), (part: "T6", at: (0, 15), flip: Across)],
+        "blaze0f": [(part: "L6", at: (0, 1)), (part: "S1", at: (9, 28))],
+        "blaze0g": [(part: "S2", at: (0, 21)), (part: "T4", at: (4, 17))],
+        "blaze0h": [(part: "S0", at: (8, 25)), (part: "M5", at: (1, 27))],
+        "blaze1a": [(part: "S4", at: (9, 23)), (part: "L1", at: (1, 19))],
+        "blaze1b": [(part: "M4", at: (0, 17)), (part: "M0", at: (7, 27), flip: Across)],
+        "blaze1c": [(part: "S6", at: (0, 23)), (part: "T2", at: (5, 17))],
+        "blaze1d": [(part: "L4", at: (3, 9), flip: Across)],
+        "blaze1e": [(part: "M3", at: (7, 17)), (part: "T7", at: (0, 24), flip: Across)],
+        "blaze1f": [(part: "L7", at: (0, 17)), (part: "S2", at: (9, 27))],
+        "blaze1g": [(part: "S3", at: (0, 21)), (part: "T5", at: (4, 16))],
+        "blaze1h": [(part: "S1", at: (8, 24)), (part: "M6", at: (1, 27))],
+        "blaze2a": [(part: "S5", at: (9, 23)), (part: "L2", at: (1, 16))],
+        "blaze2b": [(part: "M5", at: (0, 22)), (part: "M1", at: (7, 25), flip: Across)],
+        "blaze2c": [(part: "S7", at: (0, 23)), (part: "T3", at: (5, 17))],
+        "blaze2d": [(part: "L5", at: (3, 6), flip: Across)],
+        "blaze2e": [(part: "M4", at: (7, 16)), (part: "T0", at: (0, 24), flip: Across)],
+        "blaze2f": [(part: "L0", at: (0, 17)), (part: "S3", at: (9, 27))],
+        "blaze2g": [(part: "S4", at: (0, 23)), (part: "T6", at: (4, 15))],
+        "blaze2h": [(part: "S2", at: (8, 23)), (part: "M7", at: (1, 27))],
+        "blaze3a": [(part: "S6", at: (9, 22)), (part: "L3", at: (1, 14))],
+        "blaze3b": [(part: "M6", at: (0, 22)), (part: "M2", at: (7, 23), flip: Across)],
+        "blaze3c": [(part: "S0", at: (0, 24)), (part: "T4", at: (5, 15))],
+        "blaze3d": [(part: "L6", at: (3, 3), flip: Across)],
+        "blaze3e": [(part: "M5", at: (7, 21)), (part: "T1", at: (0, 21), flip: Across)],
+        "blaze3f": [(part: "L1", at: (0, 14)), (part: "S4", at: (9, 29))],
+        "blaze3g": [(part: "S5", at: (0, 23)), (part: "T7", at: (4, 24))],
+        "blaze3h": [(part: "S3", at: (8, 23)), (part: "M0", at: (1, 28))],
+        "blaze4a": [(part: "S7", at: (9, 22)), (part: "L4", at: (1, 12))],
+        "blaze4b": [(part: "M7", at: (0, 22)), (part: "M3", at: (7, 22), flip: Across)],
+        "blaze4c": [(part: "S1", at: (0, 23)), (part: "T5", at: (5, 14))],
+        "blaze4d": [(part: "L7", at: (3, 19), flip: Across)],
+        "blaze4e": [(part: "M6", at: (7, 21)), (part: "T2", at: (0, 19), flip: Across)],
+        "blaze4f": [(part: "L2", at: (0, 11)), (part: "S5", at: (9, 29))],
+        "blaze4g": [(part: "S6", at: (0, 22)), (part: "T0", at: (4, 24))],
+        "blaze4h": [(part: "S4", at: (8, 25)), (part: "M1", at: (1, 26))],
+        "blaze5a": [(part: "S0", at: (9, 23)), (part: "L5", at: (1, 9))],
+        "blaze5b": [(part: "M0", at: (0, 23)), (part: "M4", at: (7, 21), flip: Across)],
+        "blaze5c": [(part: "S2", at: (0, 22)), (part: "T6", at: (5, 13))],
+        "blaze5d": [(part: "L0", at: (3, 19), flip: Across)],
+        "blaze5e": [(part: "M7", at: (7, 21)), (part: "T3", at: (0, 19), flip: Across)],
+        "blaze5f": [(part: "L3", at: (0, 9)), (part: "S6", at: (9, 28))],
+        "blaze5g": [(part: "S7", at: (0, 22)), (part: "T1", at: (4, 21))],
+        "blaze5h": [(part: "S5", at: (8, 25)), (part: "M2", at: (1, 24))],
+        "blaze6a": [(part: "S1", at: (9, 22)), (part: "L6", at: (1, 6))],
+        "blaze6b": [(part: "M1", at: (0, 21)), (part: "M5", at: (7, 26), flip: Across)],
+        "blaze6c": [(part: "S3", at: (0, 22)), (part: "T7", at: (5, 22))],
+        "blaze6d": [(part: "L1", at: (3, 16), flip: Across)],
+        "blaze6e": [(part: "M0", at: (7, 22)), (part: "T4", at: (0, 17), flip: Across)],
+        "blaze6f": [(part: "L4", at: (0, 7)), (part: "S7", at: (9, 28))],
+        "blaze6g": [(part: "S0", at: (0, 23)), (part: "T2", at: (4, 19))],
+        "blaze6h": [(part: "S6", at: (8, 24)), (part: "M3", at: (1, 23))],
+        "blaze7a": [(part: "S2", at: (9, 21)), (part: "L7", at: (1, 22))],
+        "blaze7b": [(part: "M2", at: (0, 19)), (part: "M6", at: (7, 26), flip: Across)],
+        "blaze7c": [(part: "S4", at: (0, 24)), (part: "T0", at: (5, 22))],
+        "blaze7d": [(part: "L2", at: (3, 13), flip: Across)],
+        "blaze7e": [(part: "M1", at: (7, 20)), (part: "T5", at: (0, 16), flip: Across)],
+        "blaze7f": [(part: "L5", at: (0, 4)), (part: "S0", at: (9, 29))],
+        "blaze7g": [(part: "S1", at: (0, 22)), (part: "T3", at: (4, 19))],
+        "blaze7h": [(part: "S7", at: (8, 24)), (part: "M4", at: (1, 22))],
+        "low0a": [(part: "M1", at: (1, 26)), (part: "S5", at: (8, 29))],
+        "low0b": [(part: "S3", at: (2, 27)), (part: "S7", at: (7, 24))],
+        "low0c": [(part: "S0", at: (1, 25)), (part: "M5", at: (6, 27), flip: Across)],
+        "low0d": [(part: "S2", at: (5, 28))],
+        "low1a": [(part: "M2", at: (1, 24)), (part: "S6", at: (8, 28))],
+        "low1b": [(part: "S4", at: (2, 29)), (part: "S0", at: (7, 25))],
+        "low1c": [(part: "S1", at: (1, 24)), (part: "M6", at: (6, 27), flip: Across)],
+        "low1d": [(part: "S3", at: (5, 28))],
+        "low2a": [(part: "M3", at: (1, 23)), (part: "S7", at: (8, 28))],
+        "low2b": [(part: "S5", at: (2, 29)), (part: "S1", at: (7, 24))],
+        "low2c": [(part: "S2", at: (1, 23)), (part: "M7", at: (6, 27), flip: Across)],
+        "low2d": [(part: "S4", at: (5, 30))],
+        "low3a": [(part: "M4", at: (1, 22)), (part: "S0", at: (8, 29))],
+        "low3b": [(part: "S6", at: (2, 28)), (part: "S2", at: (7, 23))],
+        "low3c": [(part: "S3", at: (1, 23)), (part: "M0", at: (6, 28), flip: Across)],
+        "low3d": [(part: "S5", at: (5, 30))],
+        "low4a": [(part: "M5", at: (1, 27)), (part: "S1", at: (8, 28))],
+        "low4b": [(part: "S7", at: (2, 28)), (part: "S3", at: (7, 23))],
+        "low4c": [(part: "S4", at: (1, 25)), (part: "M1", at: (6, 26), flip: Across)],
+        "low4d": [(part: "S6", at: (5, 29))],
+        "low5a": [(part: "M6", at: (1, 27)), (part: "S2", at: (8, 27))],
+        "low5b": [(part: "S0", at: (2, 29)), (part: "S4", at: (7, 25))],
+        "low5c": [(part: "S5", at: (1, 25)), (part: "M2", at: (6, 24), flip: Across)],
+        "low5d": [(part: "S7", at: (5, 29))],
+        "low6a": [(part: "M7", at: (1, 27)), (part: "S3", at: (8, 27))],
+        "low6b": [(part: "S1", at: (2, 28)), (part: "S5", at: (7, 25))],
+        "low6c": [(part: "S6", at: (1, 24)), (part: "M3", at: (6, 23), flip: Across)],
+        "low6d": [(part: "S0", at: (5, 30))],
+        "low7a": [(part: "M0", at: (1, 28)), (part: "S4", at: (8, 29))],
+        "low7b": [(part: "S2", at: (2, 27)), (part: "S6", at: (7, 24))],
+        "low7c": [(part: "S7", at: (1, 24)), (part: "M4", at: (6, 22), flip: Across)],
+        "low7d": [(part: "S1", at: (5, 29))],
+        "embers0a": [(fill: 't', at: (2, 27), size: (3, 1)), (fill: 'y', at: (8, 33), size: (2, 1)), (fill: 't', at: (9, 25), size: (1, 1))],
+        "embers0b": [(fill: 'y', at: (0, 33), size: (3, 1)), (fill: 'f', at: (3, 30), size: (1, 1))],
+        "embers0c": [(fill: 'f', at: (4, 33), size: (2, 1)), (part: "S0", at: (6, 29))],
+        "embers0d": [(fill: 'f', at: (9, 27), size: (2, 2)), (fill: 'y', at: (5, 31), size: (1, 1))],
+        "embers1a": [(fill: 'f', at: (2, 27), size: (3, 1)), (fill: 'f', at: (8, 33), size: (2, 1))],
+        "embers1b": [(fill: 'y', at: (0, 33), size: (3, 1)), (fill: 't', at: (3, 30), size: (1, 1))],
+        "embers1c": [(fill: 'y', at: (4, 33), size: (2, 1)), (fill: 't', at: (10, 30), size: (1, 1)), (part: "S1", at: (6, 28))],
+        "embers1d": [(fill: 't', at: (9, 27), size: (2, 2)), (fill: 't', at: (1, 27), size: (2, 1)), (fill: 'y', at: (5, 31), size: (1, 1))],
+        "embers2a": [(fill: 'y', at: (2, 27), size: (3, 1)), (fill: 't', at: (8, 33), size: (2, 1))],
+        "embers2b": [(fill: 't', at: (7, 27), size: (2, 1)), (fill: 'f', at: (0, 33), size: (3, 1))],
+        "embers2c": [(fill: 'y', at: (4, 33), size: (2, 1)), (fill: 'f', at: (10, 30), size: (1, 1)), (part: "S2", at: (6, 27))],
+        "embers2d": [(fill: 'f', at: (1, 27), size: (2, 1)), (fill: 'f', at: (5, 31), size: (1, 1))],
+        "embers3a": [(fill: 'y', at: (2, 27), size: (3, 1)), (fill: 't', at: (9, 25), size: (1, 1))],
+        "embers3b": [(fill: 'f', at: (7, 27), size: (2, 1)), (fill: 't', at: (0, 33), size: (3, 1))],
+        "embers3c": [(fill: 'f', at: (4, 33), size: (2, 1)), (fill: 'y', at: (10, 30), size: (1, 1)), (part: "S3", at: (6, 27))],
+        "embers3d": [(fill: 'y', at: (1, 27), size: (2, 1)), (fill: 't', at: (5, 31), size: (1, 1))],
+        "embers4a": [(fill: 'f', at: (2, 27), size: (3, 1)), (fill: 'f', at: (9, 25), size: (1, 1))],
+        "embers4b": [(fill: 'y', at: (7, 27), size: (2, 1)), (fill: 't', at: (3, 30), size: (1, 1))],
+        "embers4c": [(fill: 't', at: (4, 33), size: (2, 1)), (fill: 'y', at: (10, 30), size: (1, 1)), (part: "S4", at: (6, 29))],
+        "embers4d": [(fill: 't', at: (9, 27), size: (2, 2)), (fill: 'y', at: (1, 27), size: (2, 1))],
+        "embers5a": [(fill: 't', at: (2, 27), size: (3, 1)), (fill: 't', at: (8, 33), size: (2, 1)), (fill: 'y', at: (9, 25), size: (1, 1))],
+        "embers5b": [(fill: 'y', at: (7, 27), size: (2, 1)), (fill: 'f', at: (3, 30), size: (1, 1))],
+        "embers5c": [(fill: 'f', at: (10, 30), size: (1, 1)), (part: "S5", at: (6, 29))],
+        "embers5d": [(fill: 'f', at: (9, 27), size: (2, 2)), (fill: 'f', at: (1, 27), size: (2, 1))],
+        "embers6a": [(fill: 'f', at: (8, 33), size: (2, 1)), (fill: 'y', at: (9, 25), size: (1, 1))],
+        "embers6b": [(fill: 'f', at: (7, 27), size: (2, 1)), (fill: 't', at: (0, 33), size: (3, 1)), (fill: 'y', at: (3, 30), size: (1, 1))],
+        "embers6c": [(fill: 't', at: (10, 30), size: (1, 1)), (part: "S6", at: (6, 28))],
+        "embers6d": [(fill: 'y', at: (9, 27), size: (2, 2)), (fill: 't', at: (1, 27), size: (2, 1)), (fill: 't', at: (5, 31), size: (1, 1))],
+        "embers7a": [(fill: 'y', at: (8, 33), size: (2, 1)), (fill: 'f', at: (9, 25), size: (1, 1))],
+        "embers7b": [(fill: 't', at: (7, 27), size: (2, 1)), (fill: 'f', at: (0, 33), size: (3, 1)), (fill: 'y', at: (3, 30), size: (1, 1))],
+        "embers7c": [(fill: 't', at: (4, 33), size: (2, 1)), (part: "S7", at: (6, 28))],
+        "embers7d": [(fill: 'y', at: (9, 27), size: (2, 2)), (fill: 'f', at: (5, 31), size: (1, 1))],
+        "clear": [(fill: '.')],
     },
 )
