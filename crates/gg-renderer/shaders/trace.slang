@@ -1904,6 +1904,9 @@ float3 out_of_image(float3 way) {
     return float3(turn.x * way.x + turn.y * way.z, way.y, turn.x * way.z - turn.y * way.x);
 }
 
+// More than any sky's light, in cd/m²: what `sky_light` keeps an image's infinite texels to.
+static const float SKY_BRIGHTEST = 1e20;
+
 // The sky's light along unit way `way`, unexposed: an image sky's image, filtered as the view
 // draws it (sky.slang), else the atmosphere's cube, its specular light's level 0.
 float3 sky_light(Frame frame, float3 way) {
@@ -1913,8 +1916,13 @@ float3 sky_light(Frame frame, float3 way) {
         image.GetDimensions(width, height);
         SamplerState repeat = samplers[LINEAR_REPEAT];
         float3 light = equirect(image, repeat, float2(width, height), into_image(way));
-        // Kept finite, as the view's sky keeps it: a game's own texels may not be.
-        return finite(light * frame.sky_luminance);
+        // Kept finite, as a game's own texels may not be, but not to what the view's colors hold: a
+        // day's sun is 10^9 cd/m² and more. NaN is told as `finite` tells it. Bounded last: with
+        // the luminance multiplied in after, KosmicKrisp lost a write now and then, and a few
+        // paths brought 10^9 times their light.
+        light *= frame.sky_luminance;
+        bool3 nan = (asuint(light) & 0x7FFFFFFF) > 0x7F800000;
+        return clamp(select(nan, float3(0.0), light), 0.0, SKY_BRIGHTEST);
     }
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
     return cubes[frame.specular].SampleLevel(clamp_, way, 0.0).rgb * frame.sky_luminance;

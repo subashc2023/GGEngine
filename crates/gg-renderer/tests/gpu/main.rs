@@ -136,6 +136,7 @@ fn main() -> ExitCode {
     run!(
         tests,
         cycles::paths_traced_under_the_sky_match_cycles,
+        cycles::paths_traced_find_the_sun_of_a_bright_sky,
         cycles::the_rasters_lights_match_cycles_in_the_cornell_box,
         path_tracing::path_traced_ground_shades_as_its_brdf,
         path_tracing::path_traced_sky_light_is_drawn_toward_a_bright_patch,
@@ -379,6 +380,7 @@ fn main() -> ExitCode {
     run!(
         tests walking hierarchies,
         cycles::paths_traced_under_the_sky_match_cycles,
+        cycles::paths_traced_find_the_sun_of_a_bright_sky,
         path_tracing::path_traced_ground_shades_as_its_brdf,
         path_tracing::path_traced_sky_light_is_drawn_toward_a_bright_patch,
         path_tracing::path_traced_sunlight_matches_the_rasters,

@@ -16,8 +16,8 @@ use gg_gpu::harness;
 use gg_gpu::harness::Tests;
 use gg_renderer::{
     Draws, Map, Material, MeshDraw, Mipmaps, ModelVertex, Projection, RenderData, RenderLight,
-    RenderLightKind, Renderer, Sampled, SkyImage, Texels, Textures, Viewpoint, Viewport, Volume,
-    Wrap,
+    RenderLightKind, Renderer, Sampled, SkyImage, Texels, Textures, ViewMode, Viewpoint, Viewport,
+    Volume, Wrap,
 };
 
 use crate::support::*;
@@ -277,6 +277,60 @@ const OPEN_SKY: (&str, &str, [CyclesRender; 2]) = (
 /// It skips lavapipe, as the boxes do.
 pub(crate) fn paths_traced_under_the_sky_match_cycles() {
     traced_as_cycles(OPEN_SKY);
+}
+
+/// Paths find an image sky's sun however bright the sky: under a sky 32,768 times as bright, seen
+/// at that much less exposure, the view is the same.
+///
+/// The open sky's sun lights 82% of its ground. Held to what a half float holds before the
+/// exposure, a day's sky of 30,000 cd/m² kept none of its sun. Exact powers of two scale the light,
+/// and the paths draw the same ways, so the views differ by half floats' rounding alone.
+pub(crate) fn paths_traced_find_the_sun_of_a_bright_sky() {
+    const BRIGHTER: f32 = 32_768.0;
+    let (_, text, _) = OPEN_SKY;
+    let scene = CornellBox::read(text);
+    let size = [96, 64];
+    let Some(mut renderer) = tracing_renderer(size[0], size[1]) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = (scene.sky.as_ref()).map(|sky| sky.image(&mut stores.textures));
+    let draws = scene.draws(&mut stores, |_, finish| finish.material());
+    let viewpoint = scene.viewpoint();
+    let viewport = filling(size);
+    let mut seen = [1.0, BRIGHTER].map(|brighter| {
+        stores.sky = sky.map(|sky| SkyImage {
+            luminance: brighter,
+            ..sky
+        });
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        for _ in 0..200 {
+            let data = RenderData {
+                view_mode: Some(ViewMode::PathTraced {
+                    samples: Some(4),
+                    bounces: 1,
+                }),
+                exposure: 1.0 / brighter,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            if renderer.path_traced() == Some(4) {
+                return light_read(&renderer);
+            }
+        }
+        panic!("the paths weren't traced: {:?}", renderer.path_traced());
+    });
+    let [dim, bright] = &mut seen;
+    let lit: f32 = dim.iter().map(|light| light.x).sum::<f32>() / dim.len() as f32;
+    assert!(lit > 0.1, "the sky lights the view: {lit}");
+    for (at, (dim, bright)) in dim.iter().zip(bright).enumerate() {
+        let apart = (*dim - *bright).abs().max_element();
+        assert!(
+            apart <= dim.max_element() * 2e-3,
+            "pixel {at} is {bright} under a brighter sky, {dim} else"
+        );
+    }
 }
 
 /// Holds paths traced through scene `text`, named `name`, to Cycles' renders of it, `references`,
