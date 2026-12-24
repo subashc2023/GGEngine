@@ -1,6 +1,6 @@
 -- Keeps a character's picture on a slope. A character stands on a slope by its box's corner, so its feet
 -- hang in the air. This goes on the child that draws it, and lowers that until its middle meets the
--- `TileMap`'s ground.
+-- `TileMap`'s ground. What stands on something over the ground, such as a lift that came down, stays there.
 --
 -- - `feet` is where the character's box ends and `stands` where the child is on level ground, both in the
 --   character's space. `most` is how far the child goes down.
@@ -9,6 +9,7 @@
 --   rises whole and a `g` that falls by half.
 local Transform = gg.component("Transform")
 local Character = gg.component("CharacterController2D")
+local Box = gg.component("BoxCollider2D")
 
 local Planted = gg.declare("Planted", { stands = 0, feet = 0, slopes = "", most = 0.5, body = gg.entity })
 
@@ -17,6 +18,9 @@ local function height(slopes: string, at: number): number
     local tenths = string.byte(slopes, at)
     return if tenths == 120 then 1 else (tenths - 48) / 10
 end
+
+-- How far under its feet a character finds the ground it stands on.
+local REACH = 0.05
 
 -- How high the ground is under `x`, looking down from `y`, or nil where there's none within a tile.
 local function ground(slopes: string, x: number, y: number): number?
@@ -40,9 +44,15 @@ function Planted.tick(entity)
     local stands, most = entity[Planted.stands], entity[Planted.most]
     local drop = 0
     if body[Character.grounded] then
-        local feet = at.y + entity[Planted.feet]
-        local top = ground(entity[Planted.slopes], at.x, feet - 0.001)
-        if top ~= nil and feet - top < most then drop = math.max(feet - top, 0) end
+        local feet, slopes = at.y + entity[Planted.feet], entity[Planted.slopes]
+        local half = body[Box.size].x / 2
+        local function under(x: number): number
+            local top = ground(slopes, x, feet - 0.001)
+            return if top ~= nil then feet - top else math.huge
+        end
+        local middle = under(at.x)
+        local stands_on_it = math.min(middle, under(at.x - half), under(at.x + half)) < REACH
+        if stands_on_it and middle < most then drop = math.max(middle, 0) end
     end
     -- Eased, so that it doesn't jump at a slope's foot.
     local place = entity[Transform.translation]

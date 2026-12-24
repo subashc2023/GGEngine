@@ -2155,7 +2155,8 @@ fn the_navigation_scenes_agents_walk_their_tours() {
 
 /// The platforms scene's hero runs by keys up a slope, over the hilltop and down, and stops at a
 /// slope too steep to climb. It jumps up through a one-way ledge and lands on it, and drops back
-/// through it with down and jump. The crates rest on the ledges they fell onto.
+/// through it with down and jump. The crates rest on the ledges they fell onto. The hero rides the
+/// lift down to the ground and up again, its picture standing on the plate all the way.
 #[test]
 fn the_platforms_scenes_hero_climbs_slopes_and_jumps_through_ledges() {
     use gg_engine::{CharacterController2D, Name};
@@ -2268,6 +2269,34 @@ fn the_platforms_scenes_hero_climbs_slopes_and_jumps_through_ledges() {
             .y;
         assert!((y - (top + 0.5)).abs() < 0.05, "{name}: {y}");
     }
+
+    let [lift, art] = ["Lift", "Hero art"].map(|name| named(cx.world(), name));
+    let place = |cx: &Context, entity| {
+        let placed = cx.world().get::<Transform>(entity).expect("placed");
+        placed.translation
+    };
+    // Half the plate's height, then where the hero's middle stands over it.
+    let over = 0.15 + stands;
+    let on = place(&cx, lift) + DVec3::new(0.0, over, 0.15);
+    (cx.world_mut().get_mut::<Transform>(hero))
+        .expect("placed")
+        .translation = on;
+    run(&mut showcase, &mut cx, 16);
+    let pictured = place(&cx, art).y;
+    let mut lowest = f64::MAX;
+    for _ in 0..64 * 7 {
+        run(&mut showcase, &mut cx, 1);
+        let plate = place(&cx, lift).y;
+        lowest = lowest.min(plate);
+        let (stood, picture) = (at(&cx).y - plate, place(&cx, art).y);
+        assert!((stood - over).abs() < 0.05, "{stood} over the plate");
+        assert!(
+            (picture - pictured).abs() < 0.01,
+            "its picture sank by {} with the plate at {plate}",
+            pictured - picture
+        );
+    }
+    assert!(lowest < 0.31, "the lift went down to {lowest}");
 }
 
 /// The bullets scene's boss fills the arena with hundreds of bullets, and its aimed fans hit the
