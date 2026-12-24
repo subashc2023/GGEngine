@@ -19,6 +19,7 @@ mod lighting_sky;
 mod occlusion_reflections;
 mod path_tracing;
 mod post;
+mod retrace;
 mod shadows;
 mod streaming;
 mod support;
@@ -481,6 +482,7 @@ fn main() -> ExitCode {
         occlusion_reflections::rt_reflections_shade_more_than_256_off_frustum_point_lights,
     );
     support::WALKED.store(false, Ordering::Relaxed);
+    retrace::run(&mut tests);
     run!(
         tests,
         path_tracing::walked_paths_find_what_ray_queries_find,

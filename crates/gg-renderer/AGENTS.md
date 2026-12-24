@@ -108,6 +108,25 @@ To compare light by other means, `gg capture light.pfm` writes the view's as 32-
 exposure. `--view-mode path_traced --paths 4096 --timeout 600` writes the tracer's in the same
 units.
 
+## Tracing frames again
+
+After changing a shader that walks hierarchies (`trace.slang` and what it includes), or merging such
+changes, trace the same frames again on a Mac. KosmicKrisp can lose a value a kernel holds across a
+walk ([DEFECTS.md](../../docs/DEFECTS.md)), and each change moves how often.
+
+```sh
+GG_RETRACE=3000 cargo test -p gg-renderer --test gpu -- frames_traced_again
+GG_RETRACE=30000 cargo test -p gg-renderer --test gpu -- "the_same: reflections"
+```
+
+- It draws `GG_RETRACE` frames by each of the paths' four kernels, by bounce light's probes, and by
+  traced reflections with and without lobes and lamps' shadows. A frame that differs by a bit fails
+  it, and it prints the kernel, the frame and how many pixels.
+- 3,000 frames of all nine take about 4 minutes on an M5 Max, and over 10 while other programs use
+  its GPU. Without `GG_RETRACE`, the test is skipped.
+- 3,000 frames find a fault of 1 frame in 1,000 19 times in 20.
+- Where a kernel fails, have its walks hold less, as [trace.slang](shaders/trace.slang)'s header says.
+
 ## Profiling with Tracy
 
 The `tracy` feature sends the engine's zones to Tracy (`cargo run -p sandbox --release --features

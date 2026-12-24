@@ -75,6 +75,16 @@
 // masks, and shadow rays pass the same glass and blends. A frame with a clearcoat, with a light of
 // a size, or with both traces by an entry of its own (`trace_coated_main` and the rest).
 //
+// On an M5 Max under KosmicKrisp, a value held across a walk can read wrong after it, in a rare
+// frame (docs/DEFECTS.md). So a kernel that walks holds little there:
+// - One small struct holds all of its path or ray: `PathState`, `ReflectedRay`.
+// - The scene (`Rewalked`), the frame, the surface and the material are read after the walk that
+//   needs them, and read again after the next.
+// - A point's shadow ray goes last, once what shades the point is let go: its light waits in a
+//   `ShadowRay`, and is added by what the walk lets through.
+// Reading a kernel doesn't tell whether it fails: small changes moved the rate from no frame to 4 in
+// 5. After changing one, or what it includes, run tests/gpu/retrace.rs as AGENTS.md says.
+//
 // `Traced`, `Trace`, `TracePush` and `Instance` match `Traced`, `TraceData`, `TracePush` and
 // `Instance` in src/trace.rs field for field.
 
@@ -1000,8 +1010,8 @@ Walked walked_scene(Trace trace) {
     return scene;
 }
 
-// The scene as `walk_main` and `probes_main` walk it: read anew by each walk, so that nothing of it
-// is held from one to the next (`PathState`, `probe_light`).
+// The scene as `walk_main`, `probes_main` and `rt_reflections_main` walk it: read anew by each walk,
+// so that nothing of it is held from one to the next (`PathState`, `probe_light`, `ReflectedRay`).
 struct Rewalked : IScene {
     Hit nearest(Material* materials, float3 origin, float3 direction) {
         return walked_scene(*push.trace).nearest(materials, origin, direction);
@@ -3555,20 +3565,470 @@ struct RtReflectionData {
     uint2 _pad1;
 };
 
-// How much of the light casting the frame's shadows reaches `lit`, a point a reflected ray found;
-// `origin` is where its shadow rays start. The shadows' maps are placed for what the view shows, so
-// a point behind the camera can lie past them all, where `shadow_of` takes it as lit. There, a ray
-// through `scene` tells. It passes glass, as the maps do.
-float3 shadow_found<S : IScene>(Frame frame, S scene, Surface lit, Origin origin) {
-    float3 to_light;
-    float known;
-    float3 shadow = shadow_of(push.frame, frame.lights, lit, to_light, known);
-    if (known < 1.0) {
-        float3 from = shadow_start(origin, to_light, false);
-        float3 through = scene.probe_visibility(frame.materials, from, to_light, FARTHEST);
-        shadow -= (1.0 - known) * (1.0 - through);
+// What a pixel's reflected ray starts from, by the pixel's depth, surface and ray. It's read anew
+// wherever it's used (`reflected_from`), so no walk holds it.
+struct ReflectedFrom {
+    // The pixel's point in the world, how far that is from the eye, and the normal there, in the
+    // view's space too where rays don't spread over lobes.
+    float3 world;
+    float away;
+    float3 normal;
+    float3 view_normal;
+    // Its texel of the surfaces image.
+    float4 surface;
+    // Where the ray starts, off the surface, its way, and a lobe's ray's density.
+    float3 start;
+    float3 way;
+    float density;
+};
+
+// Reads `pixel`'s `from`: false where nothing reflects.
+bool reflected_from(RtReflectionData rt, uint2 pixel, out ReflectedFrom from) {
+    from = {};
+    if (any(pixel >= rt.size)) {
+        return false;
     }
-    return shadow;
+    float depth = max(textures[rt.depths.x].Load(int3(int2(pixel), 0)).r,
+                      textures[rt.depths.y].Load(int3(int2(pixel), 0)).r);
+    if (!(depth > 0.0)) {
+        return false;
+    }
+    float z = min(rt.depth_mul / (rt.depth_add + depth), FARTHEST);
+    float2 uv = (float2(pixel) + 0.5) / float2(rt.size);
+    float3 center = float3((rt.view_mul * uv + rt.view_add) * z, z);
+    from.world = mul(rt.world_from_ahead, float4(center, 1.0)).xyz;
+    from.away = length(center);
+    from.surface = storage[rt.surfaces][uint3(pixel, 0)];
+    if (rt.lobes != 0u) {
+        if (!(from.surface.z >= 1.0)) {
+            return false;
+        }
+        from.normal = lobe_from_octahedral(from.surface.xy);
+        float went;
+        from.way = ray_unpacked(((uint2*)push.tree)[pixel.y * rt.size.x + pixel.x], went,
+                                from.density);
+        if (!(from.density > 0.0)) {
+            return false;
+        }
+    } else {
+        float normal_len2 = dot(from.surface.xyz, from.surface.xyz);
+        if (!(normal_len2 > 1.0e-8 && normal_len2 < 1.0e8)) {
+            return false;
+        }
+        from.view_normal = from.surface.xyz * rsqrt(normal_len2);
+        from.normal = normalize(mul((float3x3)rt.world_from_ahead, from.view_normal));
+        float4 eye = push.frame.eye;
+        float3 to_eye = normalize(eye.xyz - from.world * eye.w);
+        if (!(dot(to_eye, from.normal) > 0.0)) {
+            return false;
+        }
+        from.way = reflect(-to_eye, from.normal);
+    }
+    float bias = max(1.0e-3, 2.0e-3 * from.away);
+    from.start = offset_ray(from.world + from.normal * bias, from.normal);
+    return true;
+}
+
+// All of a reflected ray that a walk holds, as `PathState` is of a path.
+struct ReflectedRay {
+    uint2 pixel;
+    float3 origin;
+    float3 direction;
+    // The light found so far, and the share of what's farther that reaches the pixel.
+    float3 light;
+    float3 throughput;
+    // How far its first hit is: below 0 before one.
+    float first;
+    // Whether it left the scene, or found nothing more within its reach.
+    bool escaped;
+    bool past_reach;
+};
+
+// Takes `ray`, pixel `idx`'s, to what it finds next, and adds the light there. False once the ray
+// ends. Where the shadows' maps don't reach, the light casting them is left in `shadow`, which the
+// caller traces once all that shades the point is let go.
+bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay ray,
+                              inout ShadowRay shadow) {
+    Hit hit = {};
+#if defined(METAL_INTERSECTIONS)
+    // Metal returns the nearest triangle on either side. Walk again only for a rejected
+    // candidate (including a hole in a mask) or a continuation through glass or a blend.
+    bool walk = true;
+    if (pass == 0u && push.pass_param != 0u) {
+        uint4 result = ((uint4*)push.emitters)[1u + 2u * idx];
+        if (result.x == 0xFFFFFFFFu) {
+            ray.escaped = true;
+            return false;
+        }
+        if (result.x < push.trace->instance_count) {
+            if (covers(loadAligned<8>(push.frame).materials, result.x, result.y,
+                       asfloat(result.zw))) {
+                hit.found = true;
+                hit.instance = result.x;
+                hit.primitive = result.y;
+                hit.weights = asfloat(result.zw);
+                hit.object_to_world = world_from_unorm_of(push.traced[result.x]);
+                walk = false;
+            }
+        }
+    }
+    if (walk)
+#endif
+    {
+        hit = scene.nearest_face(loadAligned<8>(push.frame).materials, ray.origin, ray.direction);
+    }
+    if (!hit.found) {
+        ray.escaped = true;
+        return false;
+    }
+    // Read once the walk is done, the frame whole, as `traced` says why.
+    Frame frame = loadAligned<8>(push.frame);
+    RtReflectionData rt = loadAligned<8>((RtReflectionData*)push.probes);
+    ReflectedFrom from;
+    reflected_from(rt, ray.pixel, from);
+    float spread_angle = abs(rt.view_mul.y) / float(max(rt.size.y, 1u));
+    HitDiffs diffs;
+    Found at = found_with_diffs(frame.materials, hit, ray.direction, from.start, from.away,
+                                spread_angle, diffs);
+    float hit_dist = distance(from.start, at.world);
+    if (hit_dist >= rt.distance) {
+        ray.past_reach = true;
+        return false;
+    }
+    Material material = at.material;
+    float3 geometric = at.front ? at.geometric : -at.geometric;
+    bool is_two_sided = (push.traced[hit.instance].flags & TRACED_BOTH_FACES) != 0u;
+    bool is_blended = (material.flags & BLENDED) != 0u;
+    bool is_glass = material.transmission > 0.0;
+
+    // Single-sided blended and thin-glass backfaces are culled in rasterization; solid-glass
+    // exit faces attenuate throughput by the exit face's transmission.
+    if (!at.front && !is_two_sided) {
+        if (is_blended) {
+            ray.origin = offset_ray(at.world, -geometric);
+            return true;
+        }
+        if (is_glass) {
+            if ((material.flags & SOLID) != 0u) {
+                float4 exit_color = sampled_by(material, 0, at.uv, diffs.duv_1, diffs.duv_2)
+                    * material.base_color * at.color;
+                float4 exit_surface = sampled_by(material, 1, at.uv, diffs.duv_1, diffs.duv_2);
+                bool exit_glossy = (material.flags & SPECULAR_GLOSSINESS) != 0u;
+                float exit_metallic =
+                    exit_glossy ? 0.0 : saturate(material.metallic * exit_surface.b);
+                float3 exit_reflected;
+                float3 exit_through;
+                float c = max(abs(dot(geometric, ray.direction)), 1.0e-4);
+                glass_faces(material, exit_color.rgb, c, exit_reflected, exit_through);
+                if (ray.first < 0.0) {
+                    ray.first = hit_dist;
+                }
+                ray.throughput *=
+                    saturate((1.0 - exit_metallic) * material.transmission * exit_through);
+                if (max(ray.throughput.r, max(ray.throughput.g, ray.throughput.b)) < 0.01) {
+                    return false;
+                }
+            }
+            ray.origin = offset_ray(at.world, -geometric);
+            return true;
+        }
+        // Opaque single-sided backface: treat as opaque black hit so interiors don't leak sky.
+        if (ray.first < 0.0) {
+            ray.first = hit_dist;
+        }
+        if (frame.fog.density > 0.0 || frame.aerial.luminance > 0.0) {
+            float4 back_haze = aerial_between(frame.aerial, frame.exposure, from.world, at.world);
+            Fog refl_fog_params = fog_from(frame.fog, frame.camera, from.world);
+            float4 back_fog = fog_along_analytic(refl_fog_params, frame.irradiance,
+                                                 frame.specular_levels, frame.sky_turn,
+                                                 from.world, ray.direction,
+                                                 length(at.world - from.world), false);
+            ray.light += ray.throughput * fogged(back_fog, float4(back_haze.rgb, 1.0)).rgb;
+        }
+        ray.throughput = float3(0.0);
+        return false;
+    }
+
+    float4 color = sampled_by(material, 0, at.uv, diffs.duv_1, diffs.duv_2)
+        * material.base_color * at.color;
+    float alpha = is_blended ? saturate(color.a) : 1.0;
+    if (is_blended && alpha <= 1.0e-4) {
+        ray.origin = offset_ray(at.world, -geometric);
+        return true;
+    }
+    if (ray.first < 0.0) {
+        ray.first = hit_dist;
+    }
+
+    float3 hit_radiance;
+    float3 glass_pass = float3(0.0);
+    bool unlit_scene = frame.light_count == 0u && frame.specular_levels == 0u
+        && frame.probes.irradiance == 0u;
+    if (unlit_scene || (material.flags & UNLIT) != 0u) {
+        hit_radiance = finite(color.rgb);
+    } else {
+        float4 surface_map = sampled_by(material, 1, at.uv, diffs.duv_1, diffs.duv_2);
+        float2 mapped = sampled_by(material, 2, at.uv, diffs.duv_1, diffs.duv_2).xy * 2.0 - 1.0;
+        // A light's highlight on what a rough lobe's ray hits is a speck its rays rarely meet, a
+        // hundred times what's round it. As wide as the lobe that blurs it, it holds the same
+        // light, and most rays near it find some.
+        float least_roughness = rt.lobes == 0u
+            ? RT_MIN_HIT_ROUGHNESS
+            : max(RT_MIN_HIT_ROUGHNESS, lobe_surface(from.surface.z).x);
+        float raw_roughness = roughness_of(material, surface_map);
+        float roughness = max(filtered_roughness(raw_roughness, diffs.dn_1, diffs.dn_2),
+                              least_roughness);
+        float metallic;
+        Surface lit = surface_of(material, at.world, -ray.direction, geometric, at.normal,
+                                 at.tangent, at.front, color.rgb, surface_map, roughness, mapped,
+                                 push.coat, true, metallic);
+        if (at.flat) {
+            lit.vertex_normal = geometric;
+        }
+        if (is_glass) {
+            float3 glass_reflected;
+            float3 glass_through;
+            glass_faces(material, color.rgb, lit.n_dot_v, glass_reflected, glass_through);
+            lit.glass = (1.0 - metallic) * material.transmission * glass_reflected
+                / ggx_albedo(lit.n_dot_v, roughness, push.coat);
+            glass_pass = saturate((1.0 - metallic) * material.transmission * glass_through);
+        }
+
+        // Direct light by clustered lights, and off the view by the world-space light grid. The
+        // shadow maps shadow the light that casts them, and where they don't reach, a ray does.
+        float3 direct = float3(0.0);
+        if (frame.light_count > 0u) {
+            uint found_cluster = cluster(push.frame, at.world);
+            uint shadowing = frame.shadows.light;
+            // The shadows' maps are placed for what the view shows, so a point behind the camera
+            // can lie past them all, where `shadow_of` takes it as lit. The share the maps don't
+            // know is left to a ray, which passes glass, as the maps do.
+            float3 to_light;
+            float known;
+            float3 sun_shadow = shadow_of(push.frame, frame.lights, lit, to_light, known);
+            float unknown = 1.0 - known;
+            sun_shadow -= unknown;
+            LampMaps lamps = lamp_maps(push.frame, frame.lamps);
+            if (unknown > 0.0) {
+                Origin start;
+                start.x = at.world;
+                start.geometric = geometric;
+                start.normal = lit.vertex_normal;
+                start.lifted = at.lifted;
+                start.lifted_far = at.lifted_far;
+                float3 light = reflected(frame.lights, push.coat, lamps, lit, shadowing, shadowing,
+                                         float3(unknown), true);
+                shadow.light = min(finite(max(light * frame.exposure, 0.0)), BRIGHTEST);
+                shadow.from = shadow_start(start, to_light, false);
+                shadow.way = to_light;
+                shadow.reach = FARTHEST;
+            }
+            uint everywhere = frame.clusters.everywhere;
+            for (uint i = 0u; i < everywhere; i++) {
+                direct += reflected(frame.lights, push.coat, lamps, lit, i, shadowing,
+                                    sun_shadow, true);
+            }
+            if (found_cluster == NO_CLUSTER) {
+                uint woff = frame.clusters.world_offset;
+                if (woff != 0u) {
+                    // Single base pointer from `frame.lights`, as `Clusters` in mesh.slang
+                    // says why (AMD driver).
+                    uint* buf = (uint*)frame.lights;
+                    float3 grid_origin = float3(asfloat(buf[woff]), asfloat(buf[woff + 1u]),
+                                                asfloat(buf[woff + 2u]));
+                    float inv_cell = asfloat(buf[woff + 3u]);
+                    float3 rel = floor((at.world - grid_origin) * inv_cell);
+                    bool rel_finite = is_finite_f32(rel.x) && is_finite_f32(rel.y)
+                        && is_finite_f32(rel.z);
+                    float3 clamped = clamp(rel_finite ? rel : float3(0.0), float3(0.0),
+                                           float3(float(WORLD_GRID_X - 1u),
+                                                  float(WORLD_GRID_Y - 1u),
+                                                  float(WORLD_GRID_Z - 1u)));
+                    uint3 wcell = uint3(clamped);
+                    uint cell =
+                        (wcell.z * WORLD_GRID_Y + wcell.y) * WORLD_GRID_X + wcell.x;
+                    uint wbase = woff + WORLD_GRID_HEADER;
+                    uint count = buf[wbase + cell];
+                    uint list_base = wbase + WORLD_GRID_CELLS + cell * frame.clusters.words;
+                    for (uint k = 0u; k < count; k++) {
+                        direct += reflected(frame.lights, push.coat, lamps, lit,
+                                            buf[list_base + k], shadowing, sun_shadow, true);
+                    }
+                } else {
+                    for (uint i = everywhere; i < frame.light_count; i++) {
+                        Light shining = frame.lights[i];
+                        float3 between = shining.position - at.world;
+                        float reach2 = dot(between, between) * shining.inverse_range
+                            * shining.inverse_range;
+                        if (shining.kind != 0u && reach2 >= 1.0) {
+                            continue;
+                        }
+                        direct += reflected(frame.lights, push.coat, lamps, lit, i, shadowing,
+                                            sun_shadow, true);
+                    }
+                }
+            } else {
+                uint* at_bits = (uint*)frame.lights + frame.clusters.bits;
+                uint count = at_bits[found_cluster];
+                uint base = frame.clusters.across * frame.clusters.down * frame.clusters.slices
+                    + found_cluster * frame.clusters.words;
+                for (uint k = 0u; k < count; k++) {
+                    direct += reflected(frame.lights, push.coat, lamps, lit, at_bits[base + k],
+                                        shadowing, sun_shadow, true);
+                }
+            }
+        }
+
+        // Indirect diffuse and specular at hit: bounce probes (if active) + sky irradiance and
+        // prefiltered specular cube so reflected metals stay lit.
+        float3 geom_diff = float3(0.0);
+        float sky_vis = 1.0;
+        if (frame.probes.irradiance != 0u) {
+            Ways ways;
+            ways.world = at.world;
+            ways.vertex_normal = lit.vertex_normal;
+            ways.normal = lit.normal;
+            ways.view = -ray.direction;
+            float4 probed = bounce_at(push.frame, ways);
+            geom_diff = probed.rgb;
+            sky_vis = probed.a;
+        }
+        SamplerState clamp_ = samplers[LINEAR_CLAMP];
+        float3 sky_diff = float3(0.0);
+        float3 sky_spec = float3(0.0);
+        if (frame.specular_levels > 0u) {
+            float3 sky_irr = cubes[frame.irradiance]
+                .SampleLevel(clamp_, sky_way(frame.sky_turn, lit.normal), 0.0)
+                .rgb;
+            sky_irr = max(sky_irr - hidden_sky(push.frame, lit.normal, lit.vertex_normal), 0.0);
+            sky_diff = sky_irr * sky_vis * frame.sky_luminance;
+
+            float3 hit_reflect = reflect(ray.direction, lit.normal);
+            float level = lit.roughness * float(frame.specular_levels - 1u);
+            float3 prefiltered = cubes[frame.specular]
+                .SampleLevel(clamp_, sky_way(frame.sky_turn, hit_reflect), level)
+                .rgb;
+            sky_spec = prefiltered * sky_vis * frame.sky_luminance;
+        }
+        float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
+        float3 hit_reflectance = specular_reflectance(push.frame, push.coat, lit, dielectric);
+        float3 indirect = (geom_diff + sky_diff) * lit.diffuse_color * diffuse_kept(lit)
+            + (sky_spec + geom_diff) * hit_reflectance;
+
+        float3 emission = emitted_by(material, color, at.uv, diffs.duv_1, diffs.duv_2,
+                                     at.emissive);
+        hit_radiance =
+            min(finite(max((direct + indirect) * frame.exposure + emission, 0.0)), BRIGHTEST);
+    }
+
+    if (frame.fog.density > 0.0 || frame.aerial.luminance > 0.0) {
+        float4 hit_haze = aerial_between(frame.aerial, frame.exposure, from.world, at.world);
+        hit_radiance = hit_radiance * hit_haze.a + hit_haze.rgb;
+        Fog refl_fog_params = fog_from(frame.fog, frame.camera, from.world);
+        float4 hit_fog = fog_along_analytic(refl_fog_params, frame.irradiance,
+                                            frame.specular_levels, frame.sky_turn, from.world,
+                                            ray.direction, length(at.world - from.world), false);
+        hit_radiance = fogged(hit_fog, float4(hit_radiance, 1.0)).rgb;
+        shadow.light *= hit_haze.a * hit_fog.a;
+    }
+    ray.light += ray.throughput * (alpha * hit_radiance);
+    shadow.light *= ray.throughput * alpha;
+    if (!is_blended && !is_glass) {
+        ray.throughput = float3(0.0);
+        return false;
+    }
+    ray.throughput *= float3(1.0 - alpha) + alpha * glass_pass;
+    if (max(ray.throughput.r, max(ray.throughput.g, ray.throughput.b)) < 0.01) {
+        return false;
+    }
+    ray.origin = offset_ray(at.world, -geometric);
+    return true;
+}
+
+// Fills `ray`'s pixel with what it found.
+void reflect_end(ReflectedRay ray) {
+    Frame frame = loadAligned<8>(push.frame);
+    RtReflectionData rt = loadAligned<8>((RtReflectionData*)push.probes);
+    ReflectedFrom from;
+    reflected_from(rt, ray.pixel, from);
+    uint3 to = uint3(ray.pixel, 0);
+    uint2* rays = (uint2*)push.tree;
+    uint at = ray.pixel.y * rt.size.x + ray.pixel.x;
+    bool hit_any = ray.first >= 0.0;
+    // What's left of the ray goes to the sky where it escaped, or past its reach. Where it ran out
+    // of passes, or was too dim to follow, nothing says it found the sky, so the light it found
+    // stands in for the rest.
+    float left = saturate(luminance(ray.throughput));
+    float covered = 1.0 - left;
+    float sky_escape = ray.escaped ? left : 0.0;
+    float filled = ray.escaped || ray.past_reach ? covered : 1.0;
+    if (rt.lobes != 0u) {
+        // A ray that escaped finds the sky, or nothing under none, so it's known whole. The sky's
+        // texels span the way's share of its lobe, as shading.slang's `sky_tap` reads them.
+        float known = filled;
+        if (ray.escaped && (frame.radiance != 0u || frame.specular_levels == 0u)) {
+            if (frame.radiance != 0u) {
+                float size = float(frame.radiance_size);
+                float texel = 4.0 * PI / (6.0 * size * size);
+                float solid = 1.0 / (LOBE_RAYS_AVERAGED * from.density);
+                float above = max(dot(ray.direction, from.normal), 1.0e-4);
+                float level = min(0.5 * log2(solid / texel), log2(above / sqrt(texel)) - 1.0);
+                ray.light += ray.throughput * frame.sky_luminance * frame.exposure
+                    * cubes[frame.radiance]
+                          .SampleLevel(samplers[LINEAR_CLAMP],
+                                       sky_way(frame.sky_turn, ray.direction),
+                                       clamp(level, 0.0, log2(size)))
+                          .rgb;
+            }
+            known = 1.0;
+        } else if (!ray.escaped && !ray.past_reach) {
+            ray.light /= max(covered, 1.0e-4);
+        }
+        float reached = hit_any
+            ? saturate((rt.distance - ray.first) / max(rt.distance * 0.25, 1.0e-4)) : 1.0;
+        // What fades toward the reach leaves the rest to the sky as shading takes it.
+        float trusted = known * (hit_any && !ray.escaped ? reached : 1.0);
+        float4 seen = storage[rt.reflected][to];
+        float rest = saturate(1.0 - seen.a);
+        if (trusted > 0.0) {
+            float3 light = min(finite(ray.light), BRIGHTEST) * (trusted / known);
+            storage[rt.reflected][to] = float4(min(seen.rgb + rest * light, BRIGHTEST),
+                                               saturate(seen.a + rest * trusted));
+        }
+        // Where it's mostly what this ray found, how far that was.
+        if (rest > 0.5) {
+            rays[at] = ray_packed(ray.direction, hit_any ? ray.first : RAY_ESCAPED, from.density,
+                                  ray_moves(rays[at]));
+        }
+        return;
+    }
+    if (!hit_any || !(covered > 1.0e-4)) {
+        if (sky_escape > 1.0e-4) {
+            storage[rt.surfaces][to] =
+                float4(from.view_normal * (1.0 + sky_escape), from.surface.w);
+        }
+        return;
+    }
+
+    float rt_trust =
+        saturate((rt.distance - ray.first) / max(rt.distance * 0.25, 1.0e-4)) * filled;
+    if (!(rt_trust > 0.0)) {
+        if (sky_escape > 1.0e-4) {
+            storage[rt.surfaces][to] =
+                float4(from.view_normal * (1.0 + sky_escape), from.surface.w);
+        }
+        return;
+    }
+    float per_unit = float(rt.size.y) / max(abs(rt.view_mul.y), 1.0e-4);
+    float rt_spread = min(ray.first / max(from.away + ray.first, 1.0e-4), 1.0) * per_unit;
+    float4 old_ref = storage[rt.reflected][to];
+    float fill = saturate(1.0 - old_ref.a) * rt_trust;
+    float3 rt_color = reflection_compressed(min(finite(ray.light / covered), BRIGHTEST));
+    storage[rt.reflected][to] =
+        float4(min(finite(old_ref.rgb + fill * rt_color), BRIGHTEST), saturate(old_ref.a + fill));
+    float spread_out = finite(float3(from.surface.w + fill * rt_spread, 0.0, 0.0)).x;
+    storage[rt.surfaces][to] =
+        float4(from.view_normal * (1.0 + sky_escape), min(spread_out, BRIGHTEST));
 }
 
 // Traces and shades one SSR-missed reflection pixel `idx` against `scene`, filling the remaining
@@ -3589,425 +4049,41 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
 #endif
     uint packed = ((uint*)push.sums)[idx];
     uint2 pixel = uint2(packed & 0xFFFFu, packed >> 16u);
-    RtReflectionData rt = loadAligned<8>((RtReflectionData*)push.probes);
-    if (any(pixel >= rt.size)) {
+    ReflectedFrom from;
+    if (!reflected_from(loadAligned<8>((RtReflectionData*)push.probes), pixel, from)) {
         return;
     }
-    float depth = max(textures[rt.depths.x].Load(int3(int2(pixel), 0)).r,
-                      textures[rt.depths.y].Load(int3(int2(pixel), 0)).r);
-    if (!(depth > 0.0)) {
-        return;
-    }
-    float z = min(rt.depth_mul / (rt.depth_add + depth), FARTHEST);
-    float2 uv = (float2(pixel) + 0.5) / float2(rt.size);
-    float3 center = float3((rt.view_mul * uv + rt.view_add) * z, z);
-
-    uint3 to = uint3(pixel, 0);
-    float4 old_surface = storage[rt.surfaces][to];
-    float3 world_pos = mul(rt.world_from_ahead, float4(center, 1.0)).xyz;
-    bool lobes = rt.lobes != 0u;
-    float3 view_normal = float3(0.0);
-    float3 normal_world;
-    float3 lobe_ray = float3(0.0);
-    float density = 0.0;
-    uint2* rays = (uint2*)push.tree;
-    uint ray_at = pixel.y * rt.size.x + pixel.x;
-    if (lobes) {
-        if (!(old_surface.z >= 1.0)) {
-            return;
-        }
-        normal_world = lobe_from_octahedral(old_surface.xy);
-        float went;
-        lobe_ray = ray_unpacked(rays[ray_at], went, density);
-        if (!(density > 0.0)) {
-            return;
-        }
-    } else {
-        float normal_len2 = dot(old_surface.xyz, old_surface.xyz);
-        if (!(normal_len2 > 1.0e-8 && normal_len2 < 1.0e8)) {
-            return;
-        }
-        view_normal = old_surface.xyz * rsqrt(normal_len2);
-        normal_world = normalize(mul((float3x3)rt.world_from_ahead, view_normal));
-    }
-
-    // Loaded whole, as `traced` and `probe_rays` say why.
-    Frame frame = loadAligned<8>(push.frame);
-    float3 to_eye = normalize(frame.eye.xyz - world_pos * frame.eye.w);
-    if (!lobes && !(dot(to_eye, normal_world) > 0.0)) {
-        return;
-    }
-    float3 R = lobes ? lobe_ray : reflect(-to_eye, normal_world);
-    float d_eye = length(center);
-    float spread_angle = abs(rt.view_mul.y) / float(max(rt.size.y, 1u));
-    float bias = max(1.0e-3, 2.0e-3 * d_eye);
-    float3 origin = offset_ray(world_pos + normal_world * bias, normal_world);
 #if defined(METAL_INTERSECTIONS)
     if (generate) {
         float4* batch = (float4*)push.emitters;
         // A hit beyond the reflection's reach still occludes the sky.
-        batch[1u + 2u * idx] = float4(origin, FARTHEST);
-        batch[2u + 2u * idx] = float4(R, 0.0);
+        batch[1u + 2u * idx] = float4(from.start, FARTHEST);
+        batch[2u + 2u * idx] = float4(from.way, 0.0);
         return;
     }
 #endif
-    float3 start = origin;
-
-    float3 accum = float3(0.0);
-    float3 throughput = float3(1.0);
-    float first_hit_dist = 0.0;
-    bool any_hit = false;
-    // Whether the ray left the scene, or found nothing more within its reach.
-    bool escaped = false;
-    bool past_reach = false;
-    // A light's highlight on what a rough lobe's ray hits is a speck its rays rarely meet, a hundred
-    // times what's round it. As wide as the lobe that blurs it, it holds the same light, and most
-    // rays near it find some.
-    float least_roughness = RT_MIN_HIT_ROUGHNESS;
-    if (lobes) {
-        least_roughness = max(least_roughness, lobe_surface(old_surface.z).x);
-    }
-    bool unlit_scene = frame.light_count == 0u && frame.specular_levels == 0u
-        && frame.probes.irradiance == 0u;
-
+    ReflectedRay ray;
+    ray.pixel = pixel;
+    ray.origin = from.start;
+    ray.direction = from.way;
+    ray.light = float3(0.0);
+    ray.throughput = float3(1.0);
+    ray.first = -1.0;
+    ray.escaped = false;
+    ray.past_reach = false;
     for (uint pass = 0u; pass <= RT_REFLECTION_PASSES; pass++) {
-        Hit hit = {};
-#if defined(METAL_INTERSECTIONS)
-        // Metal returns the nearest triangle on either side. Walk again only for a rejected
-        // candidate (including a hole in a mask) or a continuation through glass or a blend.
-        bool walk = true;
-        if (pass == 0u && push.pass_param != 0u) {
-            uint4 result = ((uint4*)push.emitters)[1u + 2u * idx];
-            if (result.x == 0xFFFFFFFFu) {
-                escaped = true;
-                break;
-            }
-            if (result.x < push.trace->instance_count) {
-                if (covers(frame.materials, result.x, result.y, asfloat(result.zw))) {
-                    hit.found = true;
-                    hit.instance = result.x;
-                    hit.primitive = result.y;
-                    hit.weights = asfloat(result.zw);
-                    hit.object_to_world = world_from_unorm_of(push.traced[result.x]);
-                    walk = false;
-                }
-            }
+        ShadowRay shadow = no_shadow_ray();
+        bool goes_on = reflect_step(scene, idx, pass, ray, shadow);
+        if (any(shadow.light > 0.0)) {
+            ray.light += shadow.light
+                * scene.probe_visibility(loadAligned<8>(push.frame).materials, shadow.from,
+                                         shadow.way, shadow.reach);
         }
-        if (walk)
-#endif
-        {
-            hit = scene.nearest_face(frame.materials, origin, R);
-        }
-        if (!hit.found) {
-            escaped = true;
+        if (!goes_on) {
             break;
         }
-        HitDiffs diffs;
-        Found at = found_with_diffs(frame.materials, hit, R, start, d_eye, spread_angle, diffs);
-        float hit_dist = distance(start, at.world);
-        if (hit_dist >= rt.distance) {
-            past_reach = true;
-            break;
-        }
-        Material material = at.material;
-        float3 geometric = at.front ? at.geometric : -at.geometric;
-        bool is_two_sided = (push.traced[hit.instance].flags & TRACED_BOTH_FACES) != 0u;
-        bool is_blended = (material.flags & BLENDED) != 0u;
-        bool is_glass = material.transmission > 0.0;
-
-        // Single-sided blended and thin-glass backfaces are culled in rasterization; solid-glass
-        // exit faces attenuate throughput by the exit face's transmission.
-        if (!at.front && !is_two_sided) {
-            if (is_blended) {
-                origin = offset_ray(at.world, -geometric);
-                continue;
-            }
-            if (is_glass) {
-                if ((material.flags & SOLID) != 0u) {
-                    float4 exit_color = sampled_by(material, 0, at.uv, diffs.duv_1, diffs.duv_2)
-                        * material.base_color * at.color;
-                    float4 exit_surface = sampled_by(material, 1, at.uv, diffs.duv_1, diffs.duv_2);
-                    bool exit_glossy = (material.flags & SPECULAR_GLOSSINESS) != 0u;
-                    float exit_metallic =
-                        exit_glossy ? 0.0 : saturate(material.metallic * exit_surface.b);
-                    float3 exit_reflected;
-                    float3 exit_through;
-                    float c = max(abs(dot(geometric, R)), 1.0e-4);
-                    glass_faces(material, exit_color.rgb, c, exit_reflected, exit_through);
-                    if (!any_hit) {
-                        first_hit_dist = hit_dist;
-                        any_hit = true;
-                    }
-                    throughput *=
-                        saturate((1.0 - exit_metallic) * material.transmission * exit_through);
-                    if (max(throughput.r, max(throughput.g, throughput.b)) < 0.01) {
-                        break;
-                    }
-                }
-                origin = offset_ray(at.world, -geometric);
-                continue;
-            }
-            // Opaque single-sided backface: treat as opaque black hit so interiors don't leak sky.
-            if (!any_hit) {
-                first_hit_dist = hit_dist;
-                any_hit = true;
-            }
-            if (frame.fog.density > 0.0 || frame.aerial.luminance > 0.0) {
-                float4 back_haze = aerial_between(frame.aerial, frame.exposure, world_pos, at.world);
-                Fog refl_fog_params = fog_from(frame.fog, frame.camera, world_pos);
-                float4 back_fog = fog_along_analytic(refl_fog_params, frame.irradiance,
-                                                     frame.specular_levels, frame.sky_turn,
-                                                     world_pos, R, length(at.world - world_pos),
-                                                     false);
-                accum += throughput * fogged(back_fog, float4(back_haze.rgb, 1.0)).rgb;
-            }
-            throughput = float3(0.0);
-            break;
-        }
-
-        float4 color = sampled_by(material, 0, at.uv, diffs.duv_1, diffs.duv_2)
-            * material.base_color * at.color;
-        float alpha = is_blended ? saturate(color.a) : 1.0;
-        if (is_blended && alpha <= 1.0e-4) {
-            origin = offset_ray(at.world, -geometric);
-            continue;
-        }
-        if (!any_hit) {
-            first_hit_dist = hit_dist;
-            any_hit = true;
-        }
-
-        float3 hit_radiance;
-        float3 glass_pass = float3(0.0);
-        if (unlit_scene || (material.flags & UNLIT) != 0u) {
-            hit_radiance = finite(color.rgb);
-        } else {
-            float4 surface_map = sampled_by(material, 1, at.uv, diffs.duv_1, diffs.duv_2);
-            float2 mapped = sampled_by(material, 2, at.uv, diffs.duv_1, diffs.duv_2).xy * 2.0 - 1.0;
-            float raw_roughness = roughness_of(material, surface_map);
-            float roughness = max(filtered_roughness(raw_roughness, diffs.dn_1, diffs.dn_2),
-                                  least_roughness);
-            float metallic;
-            Surface lit = surface_of(material, at.world, -R, geometric, at.normal, at.tangent,
-                                     at.front, color.rgb, surface_map, roughness, mapped, push.coat,
-                                     true, metallic);
-            if (at.flat) {
-                lit.vertex_normal = geometric;
-            }
-            if (is_glass) {
-                float3 glass_reflected;
-                float3 glass_through;
-                glass_faces(material, color.rgb, lit.n_dot_v, glass_reflected, glass_through);
-                lit.glass = (1.0 - metallic) * material.transmission * glass_reflected
-                    / ggx_albedo(lit.n_dot_v, roughness, push.coat);
-                glass_pass = saturate((1.0 - metallic) * material.transmission * glass_through);
-            }
-
-            // Direct light by clustered lights, and off the view by the world-space light grid. The
-            // shadow maps shadow the light that casts them, and where they don't reach, a ray does.
-            float3 direct = float3(0.0);
-            if (frame.light_count > 0u) {
-                uint found_cluster = cluster(push.frame, at.world);
-                uint shadowing = frame.shadows.light;
-                Origin from;
-                from.x = at.world;
-                from.geometric = geometric;
-                from.normal = lit.vertex_normal;
-                from.lifted = at.lifted;
-                from.lifted_far = at.lifted_far;
-                float3 sun_shadow = shadow_found(frame, scene, lit, from);
-                LampMaps lamps = lamp_maps(push.frame, frame.lamps);
-                uint everywhere = frame.clusters.everywhere;
-                for (uint i = 0u; i < everywhere; i++) {
-                    direct += reflected(frame.lights, push.coat, lamps, lit, i, shadowing,
-                                        sun_shadow, true);
-                }
-                if (found_cluster == NO_CLUSTER) {
-                    uint woff = frame.clusters.world_offset;
-                    if (woff != 0u) {
-                        // Single base pointer from `frame.lights`, as `Clusters` in mesh.slang
-                        // says why (AMD driver).
-                        uint* buf = (uint*)frame.lights;
-                        float3 grid_origin = float3(asfloat(buf[woff]), asfloat(buf[woff + 1u]),
-                                                    asfloat(buf[woff + 2u]));
-                        float inv_cell = asfloat(buf[woff + 3u]);
-                        float3 rel = floor((at.world - grid_origin) * inv_cell);
-                        bool rel_finite = is_finite_f32(rel.x) && is_finite_f32(rel.y)
-                            && is_finite_f32(rel.z);
-                        float3 clamped = clamp(rel_finite ? rel : float3(0.0), float3(0.0),
-                                               float3(float(WORLD_GRID_X - 1u),
-                                                      float(WORLD_GRID_Y - 1u),
-                                                      float(WORLD_GRID_Z - 1u)));
-                        uint3 wcell = uint3(clamped);
-                        uint cell =
-                            (wcell.z * WORLD_GRID_Y + wcell.y) * WORLD_GRID_X + wcell.x;
-                        uint wbase = woff + WORLD_GRID_HEADER;
-                        uint count = buf[wbase + cell];
-                        uint list_base = wbase + WORLD_GRID_CELLS + cell * frame.clusters.words;
-                        for (uint k = 0u; k < count; k++) {
-                            direct += reflected(frame.lights, push.coat, lamps, lit,
-                                                buf[list_base + k], shadowing, sun_shadow, true);
-                        }
-                    } else {
-                        for (uint i = everywhere; i < frame.light_count; i++) {
-                            Light shining = frame.lights[i];
-                            float3 between = shining.position - at.world;
-                            float reach2 = dot(between, between) * shining.inverse_range
-                                * shining.inverse_range;
-                            if (shining.kind != 0u && reach2 >= 1.0) {
-                                continue;
-                            }
-                            direct += reflected(frame.lights, push.coat, lamps, lit, i, shadowing,
-                                                sun_shadow, true);
-                        }
-                    }
-                } else {
-                    uint* at_bits = (uint*)frame.lights + frame.clusters.bits;
-                    uint count = at_bits[found_cluster];
-                    uint base = frame.clusters.across * frame.clusters.down * frame.clusters.slices
-                        + found_cluster * frame.clusters.words;
-                    for (uint k = 0u; k < count; k++) {
-                        direct += reflected(frame.lights, push.coat, lamps, lit, at_bits[base + k],
-                                            shadowing, sun_shadow, true);
-                    }
-                }
-            }
-
-            // Indirect diffuse and specular at hit: bounce probes (if active) + sky irradiance and
-            // prefiltered specular cube so reflected metals stay lit.
-            float3 geom_diff = float3(0.0);
-            float sky_vis = 1.0;
-            if (frame.probes.irradiance != 0u) {
-                Ways ways;
-                ways.world = at.world;
-                ways.vertex_normal = lit.vertex_normal;
-                ways.normal = lit.normal;
-                ways.view = -R;
-                float4 probed = bounce_at(push.frame, ways);
-                geom_diff = probed.rgb;
-                sky_vis = probed.a;
-            }
-            SamplerState clamp_ = samplers[LINEAR_CLAMP];
-            float3 sky_diff = float3(0.0);
-            float3 sky_spec = float3(0.0);
-            if (frame.specular_levels > 0u) {
-                float3 sky_irr = cubes[frame.irradiance]
-                    .SampleLevel(clamp_, sky_way(frame.sky_turn, lit.normal), 0.0)
-                    .rgb;
-                sky_irr = max(sky_irr - hidden_sky(push.frame, lit.normal, lit.vertex_normal), 0.0);
-                sky_diff = sky_irr * sky_vis * frame.sky_luminance;
-
-                float3 hit_reflect = reflect(R, lit.normal);
-                float level = lit.roughness * float(frame.specular_levels - 1u);
-                float3 prefiltered = cubes[frame.specular]
-                    .SampleLevel(clamp_, sky_way(frame.sky_turn, hit_reflect), level)
-                    .rgb;
-                sky_spec = prefiltered * sky_vis * frame.sky_luminance;
-            }
-            float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
-            float3 hit_reflectance = specular_reflectance(push.frame, push.coat, lit, dielectric);
-            float3 indirect = (geom_diff + sky_diff) * lit.diffuse_color * diffuse_kept(lit)
-                + (sky_spec + geom_diff) * hit_reflectance;
-
-            float3 emission = emitted_by(material, color, at.uv, diffs.duv_1, diffs.duv_2,
-                                         at.emissive);
-            hit_radiance =
-                min(finite(max((direct + indirect) * frame.exposure + emission, 0.0)), BRIGHTEST);
-        }
-
-        if (frame.fog.density > 0.0 || frame.aerial.luminance > 0.0) {
-            float4 hit_haze = aerial_between(frame.aerial, frame.exposure, world_pos, at.world);
-            hit_radiance = hit_radiance * hit_haze.a + hit_haze.rgb;
-            Fog refl_fog_params = fog_from(frame.fog, frame.camera, world_pos);
-            float4 hit_fog = fog_along_analytic(refl_fog_params, frame.irradiance,
-                                                frame.specular_levels, frame.sky_turn, world_pos, R,
-                                                length(at.world - world_pos), false);
-            hit_radiance = fogged(hit_fog, float4(hit_radiance, 1.0)).rgb;
-        }
-        accum += throughput * (alpha * hit_radiance);
-        if (!is_blended && !is_glass) {
-            throughput = float3(0.0);
-            break;
-        }
-        throughput *= float3(1.0 - alpha) + alpha * glass_pass;
-        if (max(throughput.r, max(throughput.g, throughput.b)) < 0.01) {
-            break;
-        }
-        origin = offset_ray(at.world, -geometric);
     }
-
-    // What's left of the ray goes to the sky where it escaped, or past its reach. Where it ran out
-    // of passes, or was too dim to follow, nothing says it found the sky, so the light it found
-    // stands in for the rest.
-    float left = saturate(luminance(throughput));
-    float covered = 1.0 - left;
-    float sky_escape = escaped ? left : 0.0;
-    float filled = escaped || past_reach ? covered : 1.0;
-    if (lobes) {
-        // A ray that escaped finds the sky, or nothing under none, so it's known whole. The sky's
-        // texels span the way's share of its lobe, as shading.slang's `sky_tap` reads them.
-        float known = filled;
-        if (escaped && (frame.radiance != 0u || frame.specular_levels == 0u)) {
-            if (frame.radiance != 0u) {
-                float size = float(frame.radiance_size);
-                float texel = 4.0 * PI / (6.0 * size * size);
-                float solid = 1.0 / (LOBE_RAYS_AVERAGED * density);
-                float above = max(dot(R, normal_world), 1.0e-4);
-                float level = min(0.5 * log2(solid / texel), log2(above / sqrt(texel)) - 1.0);
-                accum += throughput * frame.sky_luminance * frame.exposure
-                    * cubes[frame.radiance]
-                          .SampleLevel(samplers[LINEAR_CLAMP], sky_way(frame.sky_turn, R),
-                                       clamp(level, 0.0, log2(size)))
-                          .rgb;
-            }
-            known = 1.0;
-        } else if (!escaped && !past_reach) {
-            accum /= max(covered, 1.0e-4);
-        }
-        float reached = any_hit
-            ? saturate((rt.distance - first_hit_dist) / max(rt.distance * 0.25, 1.0e-4)) : 1.0;
-        // What fades toward the reach leaves the rest to the sky as shading takes it.
-        float trusted = known * (any_hit && !escaped ? reached : 1.0);
-        float4 seen = storage[rt.reflected][to];
-        float rest = saturate(1.0 - seen.a);
-        if (trusted > 0.0) {
-            float3 light = min(finite(accum), BRIGHTEST) * (trusted / known);
-            storage[rt.reflected][to] = float4(min(seen.rgb + rest * light, BRIGHTEST),
-                                               saturate(seen.a + rest * trusted));
-        }
-        // Where it's mostly what this ray found, how far that was.
-        if (rest > 0.5) {
-            rays[ray_at] = ray_packed(R, any_hit ? first_hit_dist : RAY_ESCAPED, density,
-                                      ray_moves(rays[ray_at]));
-        }
-        return;
-    }
-    if (!any_hit || !(covered > 1.0e-4)) {
-        if (sky_escape > 1.0e-4) {
-            storage[rt.surfaces][to] = float4(view_normal * (1.0 + sky_escape), old_surface.w);
-        }
-        return;
-    }
-
-    float rt_trust =
-        saturate((rt.distance - first_hit_dist) / max(rt.distance * 0.25, 1.0e-4)) * filled;
-    if (!(rt_trust > 0.0)) {
-        if (sky_escape > 1.0e-4) {
-            storage[rt.surfaces][to] = float4(view_normal * (1.0 + sky_escape), old_surface.w);
-        }
-        return;
-    }
-    float per_unit = float(rt.size.y) / max(abs(rt.view_mul.y), 1.0e-4);
-    float rt_spread =
-        min(first_hit_dist / max(length(center) + first_hit_dist, 1.0e-4), 1.0) * per_unit;
-    float4 old_ref = storage[rt.reflected][to];
-    float fill = saturate(1.0 - old_ref.a) * rt_trust;
-    float3 rt_color = reflection_compressed(min(finite(accum / covered), BRIGHTEST));
-    storage[rt.reflected][to] =
-        float4(min(finite(old_ref.rgb + fill * rt_color), BRIGHTEST), saturate(old_ref.a + fill));
-    float spread_out = finite(float3(old_surface.w + fill * rt_spread, 0.0, 0.0)).x;
-    storage[rt.surfaces][to] =
-        float4(view_normal * (1.0 + sky_escape), min(spread_out, BRIGHTEST));
+    reflect_end(ray);
 }
 
 [ForceInline]
@@ -4018,7 +4094,7 @@ void rt_reflections(uint3 group, uint3 local, bool generate) {
         return;
     }
 #if defined(PROBES_USE_WALKED)
-    Walked scene = walked_scene(*push.trace);
+    Rewalked scene;
 #else
     Queried scene;
     scene.address = push.trace->scene;

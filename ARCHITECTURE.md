@@ -3654,6 +3654,8 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   roughness. Nothing would average a lobe's noise away, as with the sky's light. So a rough floor
   shows a blurred mirror: evenly wide, at the contact and at a glance.
 - Ray-traced reflections send screen-space misses through the shared [traced scene](#reference-path-tracer).
+  - What a ray finds is shaded before a ray toward the sun leaves it, and the sun's light waits for
+    that ray. So a walk holds its ray and none of the point, as the paths' do.
   - On macOS, `GG_METAL_REFLECTIONS=1` opts into Metal intersections for the first ray on Apple
     GPU family 9 or newer when Vulkan lacks ray queries and can export a Metal heap.
   - Vulkan generates rays into the heap. Metal returns triangle IDs and barycentric weights in
