@@ -998,11 +998,11 @@ const _: () = {
     assert!(offset_of!(FrameData, behind) == 752);
     assert!(offset_of!(FrameData, split) == 864);
     assert!(offset_of!(FrameData, probes) == 872);
-    assert!(offset_of!(FrameData, reflection_planes) == 984);
-    assert!(offset_of!(FrameData, sky_turn) == 1008);
-    assert!(offset_of!(FrameData, camera_moved) == 1016);
-    assert!(offset_of!(FrameData, filter_tiles) == 1020);
-    assert!(size_of::<FrameData>() == 1024);
+    assert!(offset_of!(FrameData, reflection_planes) == 1016);
+    assert!(offset_of!(FrameData, sky_turn) == 1040);
+    assert!(offset_of!(FrameData, camera_moved) == 1048);
+    assert!(offset_of!(FrameData, filter_tiles) == 1052);
+    assert!(size_of::<FrameData>() == 1056);
 };
 
 #[cfg(test)]

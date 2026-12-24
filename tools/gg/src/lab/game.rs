@@ -29,8 +29,8 @@ const LOAD: Duration = Duration::from_secs(300);
 ///
 /// The engine says so once bounce light's probes have (`Captured::streaming` is false), but what
 /// averages over frames, such as antialiasing, ambient occlusion, reflections and the probes'
-/// own slow end, goes on. After 128 frames, the median block of Sponza's and Bistro's views was
-/// within 0.0003 of its light after 1,000, and nine tenths of the blocks within 0.002.
+/// own slow end, goes on. So the scores are of what a view shows a few seconds in: after 1,500
+/// frames, the median error of the lab's window room and room of emitters is 0.02 less.
 pub(super) const SETTLE: u64 = 128;
 
 /// The ticks a scene runs before its capture: a second, so what falls has landed.

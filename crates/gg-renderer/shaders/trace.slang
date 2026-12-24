@@ -2421,16 +2421,21 @@ bool step_path<S : IScene>(Frame frame, S scene, uint bounces, inout PathState p
     return true;
 }
 
+// How rough a surface a probe's ray finds is at least, so that no light in a mirror is found by one
+// ray in thousands: a probe spreads what it finds over a lobe about as wide.
+static const float PROBE_LEAST_ROUGHNESS = 0.25;
+
 // The most glass and blends a probe ray passes through before terminating.
 static const uint PROBE_PASSES = 8;
 
 // Diffuse-only direct light from `frame.lights` at a probe hit via one-pass luminance WRS,
 // eliminating smooth GGX specular fireflies in 64-ray probe integration.
-float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, Origin origin,
-                                      inout Random random) {
+float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, float3 reflectance,
+                                      Origin origin, inout Random random) {
     float total = 0.0;
     float held = 0.0;
     float3 unshadowed = float3(0.0);
+    float3 held_arrived = float3(0.0);
     float3 to_held = float3(0.0);
     uint held_light = 0;
     for (uint i = 0; i < frame.light_count; i++) {
@@ -2457,7 +2462,8 @@ float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, Origin 
             float albedo = coat_albedo_at(lit.dielectric, n_dot_l, lit.roughness, push.coat);
             kept_diff = float3(lit.through_coat * (1.0 - albedo));
         }
-        float3 reflected = kept_diff * (lit.diffuse_color / PI) * (arrived * n_dot_l);
+        float3 reflected =
+            (kept_diff * lit.diffuse_color + reflectance) * (arrived * n_dot_l / PI);
         float share = luminance(reflected);
         uint exp_bits = asuint(share) & 0x7F800000u;
         if (exp_bits == 0x7F800000u || exp_bits == 0u || !(share > 0.0)) {
@@ -2467,6 +2473,7 @@ float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, Origin 
         if (held == 0.0 || next(random) * total < share) {
             held = share;
             unshadowed = reflected;
+            held_arrived = arrived * n_dot_l;
             to_held = to_light;
             held_light = i;
         }
@@ -2474,6 +2481,8 @@ float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, Origin 
     if (!(held > 0.0)) {
         return float3(0.0);
     }
+    // It was picked by how much it lights, and lights by the surface's lobes.
+    unshadowed = brdf(lit, to_held, dot(lit.normal, to_held), push.coat) * held_arrived;
     float3 from = shadow_start(origin, to_held, false);
     float3 way = to_held;
     float reach = FARTHEST;
@@ -2612,7 +2621,7 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
         }
 
         if ((material.flags & UNLIT) == 0u) {
-            float roughness = roughness_of(material, surface);
+            float roughness = max(roughness_of(material, surface), PROBE_LEAST_ROUGHNESS);
             float metallic;
             Surface lit = surface_of(material, at.world, -direction, geometric, at.normal,
                                      at.tangent, at.front, color.rgb, surface, roughness, mapped,
@@ -2627,7 +2636,10 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
                 glass_faces(material, color.rgb, c, reflected, through);
                 passed += (1.0 - metallic) * material.transmission * through;
             }
-            if (any(lit.diffuse_color > 0.0)) {
+            float dielectric =
+                lit.glossy ? 0.0 : (1.0 - metallic) * (1.0 - material.transmission);
+            float3 reflectance = specular_reflectance(push.frame, push.coat, lit, dielectric);
+            if (any(lit.diffuse_color + reflectance > 0.0)) {
                 Origin from;
                 from.x = at.world;
                 from.geometric = geometric;
@@ -2642,20 +2654,31 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
                     ways.vertex_normal = lit.vertex_normal;
                     ways.normal = lit.normal;
                     ways.view = -direction;
-                    float4 probed = bounce_for_probe(push.frame, ways);
-                    float3 geom_diff = probed.rgb;
-                    float sky_vis = probed.a;
-                    float3 sky_diff = float3(0.0);
+                    // About where the specular lobe's middle is (Lagarde and de Rousiers, "Moving
+                    // Frostbite to Physically Based Rendering", 2014).
+                    float smooth = 1.0 - roughness;
+                    float3 mirror = reflect(direction, lit.normal);
+                    float3 toward = normalize(lerp(lit.normal, mirror,
+                                                   smooth * (sqrt(smooth) + roughness)));
+                    float4 diffuse_probed;
+                    float4 specular_probed;
+                    bounce_for_probe(push.frame, ways, toward, diffuse_probed, specular_probed);
+                    float3 diffused = diffuse_probed.rgb;
+                    float3 mirrored = specular_probed.rgb;
                     if (frame.specular_levels > 0u) {
                         SamplerState clamp_ = samplers[LINEAR_CLAMP];
-                        float3 cube_irr = cubes[frame.irradiance]
+                        diffused += cubes[frame.irradiance]
                             .SampleLevel(clamp_, sky_way(frame.sky_turn, lit.normal), 0.0)
-                            .rgb;
-                        sky_diff = cube_irr * sky_vis * frame.sky_luminance;
+                            .rgb * (diffuse_probed.a * frame.sky_luminance);
+                        mirrored += cubes[frame.specular]
+                            .SampleLevel(clamp_, sky_way(frame.sky_turn, toward),
+                                         roughness * float(frame.specular_levels - 1))
+                            .rgb * (specular_probed.a * frame.sky_luminance);
                     }
-                    bounced = (geom_diff + sky_diff) * lit.diffuse_color * diffuse_kept(lit);
+                    bounced = diffused * lit.diffuse_color * diffuse_kept(lit)
+                        + mirrored * reflectance;
                 }
-                own += probe_direct_light(frame, scene, lit, from, random);
+                own += probe_direct_light(frame, scene, lit, reflectance, from, random);
                 own += bounced;
             }
         }
@@ -2670,8 +2693,8 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
 }
 
 // Omnidirectional emitter NEE sample for a probe at `probe_pos`, balance-MIS weighted against the
-// `RAYS` primary rays.
-void probe_nee<S : IScene>(Frame frame, S scene, float3 probe_pos, float base_exposure,
+// `RAYS` primary rays. `u` places it on the emitter picked.
+void probe_nee<S : IScene>(Frame frame, S scene, float3 probe_pos, float base_exposure, float2 u,
                            inout Random random, out float3 out_dir, out float3 out_flux) {
     out_dir = float3(0.0);
     out_flux = float3(0.0);
@@ -2686,9 +2709,8 @@ void probe_nee<S : IScene>(Frame frame, S scene, float3 probe_pos, float base_ex
     float3 pa = mul(transform, float4(corners.a.position, 1.0)).xyz;
     float3 pb = mul(transform, float4(corners.b.position, 1.0)).xyz;
     float3 pc = mul(transform, float4(corners.c.position, 1.0)).xyz;
-    float root = sqrt(next(random));
-    float u = next(random);
-    float3 w = float3(1.0 - root, root * (1.0 - u), root * u);
+    float root = sqrt(u.x);
+    float3 w = float3(1.0 - root, root * (1.0 - u.y), root * u.y);
     float3 crossed = cross(pb - pa, pc - pa);
     float area = 0.5 * length(crossed);
     if (!(area > 0.0)) {
@@ -2765,16 +2787,19 @@ void probe_rays<S : IScene>(S scene, uint group_x, uint ray_idx) {
 
     uint probe_global = cascade * (PROBE_PAIRS * 2u) + probe_idx;
     Random random = seeded(uint2(probe_global, ray_idx), update.seed);
-    float3 dir = ray_way(update, ray_idx);
-    float4 found = probe_light(scene, origin, dir, update.bouncing != 0u, update.spacings.w,
+    uint place = probe_place(slot, probe_idx);
+    uint turn = half_turn(probes.selected[pair_idx], half);
+    float3 dir = ray_way(place, turn, ray_idx);
+    float4 found = probe_light(scene, origin, dir, update.bouncing != 0u, update.base_exposure,
                                random);
     probes.rays[group_x * RAYS + ray_idx] = found;
 
     if (push.emitter_count > 0u && ray_idx < NEE_RAYS) {
         float3 nee_dir;
         float3 nee_flux;
-        probe_nee(loadAligned<8>(push.frame), scene, origin, update.spacings.w, random, nee_dir,
-                  nee_flux);
+        float2 u = r2_point(~place, turn * NEE_RAYS + ray_idx);
+        probe_nee(loadAligned<8>(push.frame), scene, origin, update.base_exposure, u, random,
+                  nee_dir, nee_flux);
         uint nee_base = group_x * NEE_RAYS * 2u + ray_idx * 2u;
         probes.nee[nee_base] = float4(nee_dir, 0.0);
         probes.nee[nee_base + 1u] = float4(nee_flux, 0.0);

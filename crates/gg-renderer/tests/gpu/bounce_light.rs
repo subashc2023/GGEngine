@@ -898,11 +898,12 @@ pub(crate) fn bounce_light_emissive_only_cornell_box_lights_without_direct_light
 
     // Flat walls under DDGI bounce light must interpolate smoothly without probe-grid Mach bands.
     // Measure directional second-difference RMS at 2 px stride (~1/4 probe cell at 128x128), where
-    // smooth ceiling-light falloff curvature is tiny while probe-grid cliffs spike by ~2x.
+    // smooth ceiling-light falloff curvature is tiny while probe-grid cliffs spike by ~2x. 4,096
+    // paths a pixel measure 0.0136, 0.0153 and 0.0188 on these walls, so none is held under those.
     let mut banding_failures = Vec::new();
     for (name, quads, limit) in [
         ("back wall", &[9][..], 0.015f32),
-        ("green wall", &[10][..], 0.014f32),
+        ("green wall", &[10][..], 0.018f32),
         ("red wall", &[11][..], 0.020f32),
     ] {
         let (rms2, samples) = wall_banding_rms(&lit, &inside, scene.size, quads, 2);
@@ -1736,10 +1737,6 @@ pub(crate) fn bounce_light_follows_floating_origin_rebase() {
     );
     assert_all_finite(&before, "rebase before");
     let before_mean = before.iter().copied().sum::<Vec3>() / before.len() as f32;
-    assert!(
-        luminance(before_mean) > 0.08,
-        "pre-rebase room should have strong bounce light: {before_mean}"
-    );
 
     // Shift floating origin by (1024, 0, 0) without re-submitting retained Scene slots.
     let rebased_origin = DVec3::new(1024.0, 0.0, 0.0);
@@ -1786,6 +1783,266 @@ pub(crate) fn bounce_light_follows_floating_origin_rebase() {
         100.0 * energy_off
     );
 
+    // Tracing paths forgets the probes, so this comes last.
+    let bounced = traced_light(&mut renderer, &mut stores, view, 256, 32)
+        .into_iter()
+        .zip(traced_light(&mut renderer, &mut stores, view, 256, 0))
+        .map(|(all, straight)| all - straight)
+        .sum::<Vec3>()
+        / before.len() as f32;
+    let off = luminance(before_mean) / luminance(bounced) - 1.0;
+    assert!(
+        off.abs() < 0.1,
+        "the room's bounced light is {:.1}% off paths': {before_mean} against {bounced}",
+        100.0 * off
+    );
+
+    shut_down(renderer);
+}
+
+/// Walls 0.2 thick round a room of 5 by 2.6 by 4 units, with a window in the wall at -X, 1.4 wide and
+/// 1.2 high.
+const ROOM: [([f32; 3], [f32; 3]); 8] = [
+    ([-2.7, 2.6, -2.2], [2.7, 2.8, 2.2]),
+    ([-2.7, 0.0, -2.2], [2.7, 2.6, -2.0]),
+    ([-2.7, 0.0, 2.0], [2.7, 2.6, 2.2]),
+    ([2.5, 0.0, -2.0], [2.7, 2.6, 2.0]),
+    ([-2.7, 0.0, -2.0], [-2.5, 0.9, 2.0]),
+    ([-2.7, 2.1, -2.0], [-2.5, 2.6, 2.0]),
+    ([-2.7, 0.9, -2.0], [-2.5, 2.1, -0.7]),
+    ([-2.7, 0.9, 0.7], [-2.5, 2.1, 2.0]),
+];
+
+/// Draws the walls of [`ROOM`], or its floor.
+fn draw_room(stores: &mut Stores, draws: &mut Draws, name: &str, material: &Material) {
+    let floor = [([-2.7, -0.2, -2.2], [2.7, 0.0, 2.2])];
+    let boxes = if name == "floor" { &floor[..] } else { &ROOM };
+    for (place, &(min, max)) in boxes.iter().enumerate() {
+        let bounds = [Vec3::from_array(min), Vec3::from_array(max)];
+        let name = format!("{name} {place}");
+        push_box(stores, draws, None, &name, bounds, material);
+    }
+}
+
+/// The mean luminance of `light`.
+fn mean_luminance(light: &[Vec3]) -> f32 {
+    luminance(light.iter().copied().sum::<Vec3>() / light.len() as f32)
+}
+
+/// Verifies that a white room lit by the sun through its window holds the light paths find there as
+/// soon as it settles, and as much where its walls come after its probes have settled without them.
+///
+/// The room's walls send light on some ten times. Its light was 0.58 of the paths' in the render
+/// lab's room while each probe's updates only replaced what it held, and 1.4 of them after walls
+/// that had loaded late.
+pub(crate) fn bounce_light_fills_a_sunlit_room_as_paths_do() {
+    const SIZE: u32 = 96;
+    let paint = |color: f32, roughness: f32, specular: f32| Material {
+        base_color: Vec4::new(color, color, color, 1.0),
+        workflow: metallic(0.0, roughness),
+        specular,
+        ..Material::default()
+    };
+    let viewport = filling([SIZE, SIZE]);
+    let viewpoint = look_at(
+        Vec3::new(2.3, 1.5, 1.8),
+        Vec3::new(-1.0, 1.1, -1.0),
+        80.0,
+        0.05,
+    );
+    let light = BounceLight { spacing: 1.0 };
+    let channel = Some(ViewMode::Shading(Channel::BounceLight));
+    for (name, walls, floor) in [
+        ("matte", paint(0.8, 1.0, 0.0), paint(0.4, 1.0, 0.0)),
+        ("glossy", paint(0.8, 0.9, 1.0), paint(0.4, 0.4, 1.0)),
+    ] {
+        let Some(mut renderer) = bounce_renderer(SIZE, SIZE) else {
+            return;
+        };
+        let mut stores = Stores {
+            lights: vec![RenderLight {
+                color: Vec3::splat(20.0),
+                ..sun(Vec3::new(0.7, -0.6, -0.2), None)
+            }],
+            ..Stores::default()
+        };
+        // Under the open sky first: a floor in the sun, whose probes settle.
+        let mut draws = Draws::default();
+        draw_room(&mut stores, &mut draws, "floor", &floor);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let view = (viewport, viewpoint, &draws);
+        let most = MAX_SETTLE_FRAMES;
+        settle_bounce(&mut renderer, &mut stores, view, light, channel, most);
+        draw_room(&mut stores, &mut draws, "walls", &walls);
+        let view = (viewport, viewpoint, &draws);
+        let late = render_bounce_frames(
+            &mut renderer,
+            &mut stores,
+            view,
+            light,
+            channel,
+            1.0,
+            MAX_SETTLE_FRAMES,
+        );
+        // Then all at once, after a cut.
+        let data = RenderData {
+            bounce_light: Some(light),
+            view_mode: channel,
+            cut: true,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let (frames, first) = settle_bounce(&mut renderer, &mut stores, view, light, channel, most);
+        let traced = mean_luminance(&traced_light(&mut renderer, &mut stores, view, 256, 32))
+            - mean_luminance(&traced_light(&mut renderer, &mut stores, view, 256, 0));
+        let [first, late] = [&first, &late].map(|light| mean_luminance(light) / traced);
+        println!(
+            "sunlit_room {name}: settled in {frames} frames at {first:.3} of paths', {late:.3} late"
+        );
+        assert!(
+            (first - 1.0).abs() < 0.15 && (late - 1.0).abs() < 0.15,
+            "a {name} room holds {first:.3} of the paths' bounced light, and {late:.3} once its walls \
+             came late"
+        );
+        shut_down(renderer);
+    }
+}
+
+/// Verifies that a court open to the zenith takes the light of the sky it sees, not a share of the
+/// whole sky's: under a bright horizon that its walls hide, its floor and walls match paths.
+pub(crate) fn bounce_light_takes_the_sky_a_court_sees() {
+    const SIZE: u32 = 96;
+    let Some(mut renderer) = bounce_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    // Rows of 11.25 degrees, from the zenith down: 1 as far as the walls hide none, then 4.
+    let texture = sky_texture(&mut stores.textures, [32, 16], |_, y| match y {
+        0..=3 => [1.0; 3],
+        4..=7 => [4.0; 3],
+        _ => [0.0; 3],
+    });
+    stores.sky = Some(SkyImage {
+        texture,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    // Black, so nothing bounces.
+    let black = Material {
+        base_color: Vec4::new(0.02, 0.02, 0.02, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        ..Material::default()
+    };
+    let mut draws = Draws::default();
+    for (name, min, max) in [
+        ("floor", [-2.5, -0.5, -2.5], [2.5, 0.0, 2.5]),
+        ("back", [-2.5, 0.0, -2.5], [2.5, 6.0, -2.0]),
+        ("front", [-2.5, 0.0, 2.0], [2.5, 6.0, 2.5]),
+        ("left", [-2.5, 0.0, -2.0], [-2.0, 6.0, 2.0]),
+        ("right", [2.0, 0.0, -2.0], [2.5, 6.0, 2.0]),
+    ] {
+        let bounds = [Vec3::from_array(min), Vec3::from_array(max)];
+        push_box(&mut stores, &mut draws, None, name, bounds, &black);
+    }
+    let viewport = filling([SIZE, SIZE]);
+    let viewpoint = look_at(
+        Vec3::new(1.6, 2.2, 1.6),
+        Vec3::new(-0.8, 0.3, -1.2),
+        70.0,
+        0.05,
+    );
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let view = (viewport, viewpoint, &draws);
+    let light = BounceLight { spacing: 1.0 };
+    let most = MAX_SETTLE_FRAMES;
+    let (_, lit) = settle_bounce(&mut renderer, &mut stores, view, light, None, most);
+    let traced = traced_light(&mut renderer, &mut stores, view, 256, 8);
+    let share = mean_luminance(&lit) / mean_luminance(&traced);
+    println!("sky_of_a_court: {share:.3} of paths'");
+    assert!(
+        (share - 1.0).abs() < 0.12,
+        "a court takes {share:.3} of the light paths find in it"
+    );
+    shut_down(renderer);
+}
+
+/// Verifies that a room follows a lamp that turns on: within 5% of its settled light in `FRAMES`.
+pub(crate) fn bounce_light_follows_a_light_that_turns_on() {
+    const SIZE: u32 = 96;
+    const FRAMES: u32 = 60;
+    let Some(mut renderer) = bounce_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores {
+        lights: vec![RenderLight {
+            color: Vec3::splat(2.0),
+            ..sun(Vec3::new(0.7, -0.6, -0.2), None)
+        }],
+        ..Stores::default()
+    };
+    let paint = Material {
+        base_color: Vec4::new(0.7, 0.7, 0.7, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        ..Material::default()
+    };
+    let mut draws = Draws::default();
+    draw_room(&mut stores, &mut draws, "floor", &paint);
+    draw_room(&mut stores, &mut draws, "walls", &paint);
+    let viewport = filling([SIZE, SIZE]);
+    let viewpoint = look_at(
+        Vec3::new(2.3, 1.5, 1.8),
+        Vec3::new(-1.0, 1.1, -1.0),
+        80.0,
+        0.05,
+    );
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let view = (viewport, viewpoint, &draws);
+    let light = BounceLight { spacing: 1.0 };
+    let channel = Some(ViewMode::Shading(Channel::BounceLight));
+    let most = MAX_SETTLE_FRAMES;
+    let (_, dark) = settle_bounce(&mut renderer, &mut stores, view, light, channel, most);
+
+    stores.lights.push(RenderLight {
+        kind: RenderLightKind::Point,
+        position: Vec3::new(0.0, 1.8, 0.0),
+        direction: Vec3::NEG_Y,
+        color: Vec3::splat(12.0),
+        range: Some(12.0),
+        shadow_distance: None,
+        size: 0.0,
+    });
+    let mut lit = Vec::new();
+    let mut after = 0;
+    for frames in [FRAMES, 400] {
+        after += frames;
+        let on = render_bounce_frames(
+            &mut renderer,
+            &mut stores,
+            view,
+            light,
+            channel,
+            1.0,
+            frames,
+        );
+        lit.push(mean_luminance(&on));
+        println!(
+            "lamp_on: {} after {after} frames, from {}",
+            lit[lit.len() - 1],
+            mean_luminance(&dark)
+        );
+    }
+    assert!(
+        lit[1] > 2.0 * mean_luminance(&dark),
+        "the lamp hardly lights the room"
+    );
+    let off = lit[0] / lit[1] - 1.0;
+    assert!(
+        off.abs() < 0.05,
+        "{:.1}% off its light {FRAMES} frames after the lamp turned on",
+        100.0 * off
+    );
     shut_down(renderer);
 }
 

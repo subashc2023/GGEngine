@@ -4,28 +4,28 @@
 // passes; probes.slang and trace.slang's `probes_main` update them.
 //
 // - Each cascade holds `PROBES` probes spaced by `Probes::corners[c].w`, with toroidal wrapping
-//   (`Probes::wraps[c].xyz`) and a stable image slot (`Probes::wraps[c].w` in 0..2).
+//   (`Probes::wraps[c].xyz`) and a stable image slot (`Probes::wraps[c].w` in 0..3).
 // - Irradiance tiles are `IRRADIANCE_SIDE` (6x6) inside a 1-texel octahedral border (`8x8` tile,
-//   `768 x 1728` atlas). RGB stores sqrt-encoded (`GAMMA = 2.0`) geometry-only irradiance over π;
-//   A stores linear cosine-weighted sky visibility in [0, 1].
+//   `768 x 2304` atlas). RGB stores sqrt-encoded (`GAMMA = 2.0`) geometry-only irradiance over π;
+//   A stores the share of the sky's cosine-weighted light that nothing hides, in [0, 1].
 // - Distance tiles are `DISTANCES_SIDE` (14x14) inside a 1-texel border (`16x16` tile,
-//   `768 x 3456` atlas), pair-packed with even probe moments in RG and odd probe moments in BA.
+//   `768 x 4608` atlas), pair-packed with even probe moments in RG and odd probe moments in BA.
 //   Moments are cell-normalized (divided by cascade spacing) and clamped to `MOST_NORM`.
-// - States (`96 x 216` atlas) store cell-normalized probe offset in XYZ and state/age in W:
-//   `0` entering/uninitialized, `1..64` active age, `-1` inside geometry (OFF), `-2` open air
+// - States (`96 x 288` atlas) store cell-normalized probe offset in XYZ and state/age in W:
+//   `0` entering/uninitialized, `1..256` active age, `-1` inside geometry (OFF), `-2` open air
 //   (OFF).
 
 #pragma once
 
-// Irradiance tile and atlas dimensions (`768 x 1728`).
+// Irradiance tile and atlas dimensions (`768 x 2304`).
 static const uint IRRADIANCE_SIDE = 6;
 static const uint IRRADIANCE_TILE = IRRADIANCE_SIDE + 2;
 
-// Distance tile and atlas dimensions (`768 x 3456`, pair-packed: even rg, odd ba).
+// Distance tile and atlas dimensions (`768 x 4608`, pair-packed: even rg, odd ba).
 static const uint DISTANCES_SIDE = 14;
 static const uint DISTANCES_TILE = DISTANCES_SIDE + 2;
 
-// Probes per row/column in a cascade slice (`96 x 72 = 6912`; states atlas `96 x 216`).
+// Probes per row/column in a cascade slice (`96 x 72 = 6912`; states atlas `96 x 288`).
 static const uint PROBE_COLUMNS = 96;
 static const uint PAIR_COLUMNS = 48;
 static const uint PROBE_ROWS = 72;
@@ -63,19 +63,21 @@ float front_hemisphere_weight(float3 dir_world, float3 vertex_normal) {
     return smoothstep(0.0, WRAP_KNEE, dot(dir_world, vertex_normal)) + 0.0001;
 }
 
-// Settling age target: probes warm with priority until reaching `WARM_AGE` updates (`age = 1`
-// direct cold-start, `age = 2..=6` fast Jacobi multi-bounce propagation, `age = 7..=10` equal-weight
-// Monte Carlo averaging) so multi-bounce feedback converges in high-albedo interiors.
+// The updates a probe takes to warm, with priority: 1 finds the lights' own light, 2 to 5 the light
+// that bounces on (probes.slang's `BOUNCE_STEPS`), and the rest average.
 static const float WARM_AGE = 10.0;
-// Last age left out of view shading: through it, each update replaces 90% or more of what the probe
-// held (probes.slang's `irradiance_main`), so one noisy update would show as a splotch.
+// Last age left out of view shading: through it, one noisy update decides a probe's light and would
+// show as a splotch.
 static const float MATURE_FROM = 6.0;
 
-// Maturity weight for view shading of a probe at `age` (`States`' W): 0 through `MATURE_FROM`,
-// rising linearly to 1 at `WARM_AGE`. Warming cascades hand their share down to coarser settled
-// cascades (or the fallback past cascade 2); probe multi-bounce feedback reads all active probes.
+// How much a probe at `age` (`States`' W) counts in view shading while others are warm: next to
+// nothing through `MATURE_FROM`, rising linearly to 1 at `WARM_AGE`. A warming cascade hands its
+// share down to coarser settled ones. Probes' own rays read all active probes.
+//
+// It never falls to 0, so that where every probe warms, as once a room's walls have loaded, a point
+// takes their light and not a sky's.
 float probe_maturity(float age) {
-    return saturate((age - MATURE_FROM) / (WARM_AGE - MATURE_FROM));
+    return max(saturate((age - MATURE_FROM) / (WARM_AGE - MATURE_FROM)), 1e-3);
 }
 
 // Square-root storage encoding for irradiance atlas RGB (`sqrt` on store, `x * x` on sample);
@@ -99,40 +101,52 @@ static const uint HALF_FLAG_RESET_AGE = 2u;
 static const uint HALF_AGE_SHIFT = 2u;
 static const uint HALF_AGE_MASK = 0x3FFFu;
 
+// `ProbeUpdate::relit`: active probes look for light that isn't what they hold, those found warm, or
+// where meshes came or went, all probes look, those turned off too.
+static const uint RELIT_FIND = 1u;
+static const uint RELIT_WARM = 2u;
+static const uint RELIT_REBUILT = 3u;
+
 // Per-frame probe update parameters: `ProbesUpdate` in src/bounce_light.rs (256 bytes).
 struct ProbeUpdate {
-    // 0..48: 3x3 orthogonal ray rotation rows (w = 0).
-    float4 turn[3];
-    // 48..96: delta cells per cascade; w = 1 if full cascade reset.
+    // 0..64: delta cells per cascade; w = 1 if full cascade reset.
     int4 moved[PROBE_CASCADES];
-    // 96..144: xyz = toroidal wrap origin, w = image cascade slot (0..2).
+    // 64..128: xyz = toroidal wrap origin, w = image cascade slot (0..3).
     uint4 wraps[PROBE_CASCADES];
-    // 144..160: xyz = cascade spacings [0, 1, 2], w = base_exposure.
-    float4 spacings;
-    // 160: 1 if previous-frame probes hold valid light, else 0.
+    // 128..192: xyz = cascade corner in frame space, w = spacing (0 = inactive).
+    float4 corners[PROBE_CASCADES];
+    // 192: what light is divided by to go into the probes, the exposure before it adapts.
+    float base_exposure;
+    // 196: 1 if previous-frame probes hold valid light, else 0.
     uint bouncing;
-    // 164: deterministic RNG seed.
+    // 200: deterministic RNG seed.
     uint seed;
-    // 168: max pairs scheduled this frame.
+    // 204: max pairs scheduled this frame.
     uint pair_budget;
-    // 172: round-robin start pair index in 0..TOTAL_PROBE_PAIRS.
+    // 208: round-robin start pair index in 0..TOTAL_PROBE_PAIRS, or while probes look for new light,
+    // how many pairs did so.
     uint cursor;
-    // 176: periodic recheck phase in 0..8.
+    // 212: periodic recheck phase in 0..8.
     uint recheck_phase;
-    // 180..204: storage and sampled bindless texture slots.
+    // 216..240: storage and sampled bindless texture slots.
     uint irradiance_storage;
     uint distances_storage;
     uint states_storage;
     uint irradiance_sampled;
     uint distances_sampled;
     uint states_sampled;
-    // 204: emitter triangle count for probe NEE.
+    // 240: emitter triangle count for probe NEE.
     uint emitter_count;
-    // 208..256: xyz = cascade corner in frame space, w = spacing (0 = inactive).
-    float4 corners[PROBE_CASCADES];
+    // 244: the age updates count up to, at most `MOST_HISTORY`: how long a probe remembers.
+    uint history;
+    // 248: `RELIT_FIND` or `RELIT_REBUILT`, and `RELIT_WARM`, by turns after the lights or the meshes
+    // change, else 0.
+    uint relit;
+    // 252: of `pair_budget`, the pairs that settled probes may take.
+    uint steady_budget;
 };
 
-// Push constants for probes.slang passes and indirect target of `TracePush::probes` (48 bytes).
+// Push constants for probes.slang passes and indirect target of `TracePush::probes` (56 bytes).
 struct ProbesPush {
     // 0: per-frame update parameters.
     ProbeUpdate* update;
@@ -140,25 +154,65 @@ struct ProbesPush {
     float4* rays;
     // 16: emitter NEE samples (`max_pairs * 2 * NEE_RAYS * 2`: `[2*i]=dir`, `[2*i+1]=flux`).
     float4* nee;
-    // 24: scheduled pairs (`x = (cascade << 16) | pair_in_cascade`, `y = packed half flags`).
-    uint2* selected;
+    // 24: scheduled pairs (`x = (cascade << 16) | pair_in_cascade`, `y = packed half flags`,
+    // `z` = each half's `turn_of`, 16 bits each).
+    uint4* selected;
     // 32: `{ selected_pairs, unsettled_pairs, active_probes, entering_pairs }`.
     uint4* control;
     // 40: bitmask of cascades needing `entering_main`.
     uint cascade_mask;
     // 44: padding to 48 bytes.
     uint _pad;
+    // 48: the frame, for `irradiance_main`.
+    Frame* frame;
 };
 
-// Ray `ray` of a probe's update: spherical Fibonacci of `RAYS` directions rotated by `update.turn`.
-float3 ray_way(ProbeUpdate update, uint ray) {
-    float y = 1.0 - (2.0 * float(ray) + 1.0) / float(RAYS);
+// The updates a probe's running mean holds at most (`MOST_HISTORY` in src/bounce_light.rs).
+static const uint MOST_HISTORY = 256u;
+
+// Which turn of its rays a probe of state `state` takes next, the same in every pass of an update:
+// its age, or past `history` one the frame picks.
+uint turn_of(ProbeUpdate update, float state) {
+    uint age = uint(max(state, 0.0) + 0.5);
+    return state >= 0.0 && age < update.history ? age : MOST_HISTORY + update.seed % MOST_HISTORY;
+}
+
+// Point `index` of the R2 sequence (Roberts, 2018) from a start of `seed`'s own, by pcg2d (Jarzynski
+// and Olano, 2020), each part from 0 to below 1.
+float2 r2_point(uint seed, uint index) {
+    uint2 at = uint2(seed, seed ^ 0x9E3779B9u) * 1664525u + 1013904223u;
+    at.x += at.y * 1664525u;
+    at.y += at.x * 1664525u;
+    at ^= at >> 16u;
+    at.x += at.y * 1664525u;
+    at.y += at.x * 1664525u;
+    at ^= at >> 16u;
+    // The plastic number's inverse and its square, of 2^32.
+    at += index * uint2(3242174889u, 2447445414u);
+    return float2(at >> 8u) / 16777216.0;
+}
+
+// Ray `ray` of turn `turn` of the probe in place `probe` of all cascades' images.
+//
+// A probe's turns run on through one R2 sequence, whose every stretch covers the sphere evenly, and
+// so does all of it. So the mean of many updates nears the light faster than the mean of as many
+// random rotations. Neighbors' sequences start apart, so their errors differ and cancel.
+float3 ray_way(uint probe, uint turn, uint ray) {
+    float2 u = r2_point(probe, turn * RAYS + ray);
+    float y = 1.0 - 2.0 * u.x;
     float r = sqrt(saturate(1.0 - y * y));
-    // The golden angle's turns, 2 - φ.
-    float phi = 2.0 * PI * frac(float(ray) * 0.381966011250105);
-    float3 w = float3(r * cos(phi), y, r * sin(phi));
-    return float3(dot(update.turn[0].xyz, w), dot(update.turn[1].xyz, w),
-                  dot(update.turn[2].xyz, w));
+    float phi = 2.0 * PI * u.y;
+    return float3(r * cos(phi), y, r * sin(phi));
+}
+
+// The turn of half `half` of a pair, of its `selected` entry.
+uint half_turn(uint4 selected, uint half) {
+    return half == 0u ? (selected.z & 0xFFFFu) : (selected.z >> 16u);
+}
+
+// The place of probe `index` of image `slot` among all cascades' probes.
+uint probe_place(uint slot, uint index) {
+    return slot * (PROBE_PAIRS * 2u) + index;
 }
 
 // The octahedral coordinates of unit direction `w` in [-1, 1]^2 (Y-up octahedron).
@@ -245,6 +299,20 @@ struct Ways {
     float3 view;
 };
 
+// How much a probe that sees `moments`, of how far its rays reach and its square, toward a point
+// counts there, `dist` off: 1 where the point is no farther than they reach, and past it the cube of
+// Chebyshev's bound on the share that reach it. The floor keeps the order of probes that all are
+// hidden, as in a crevice.
+float seen_weight(float dist, float2 moments) {
+    if (dist <= moments.x) {
+        return 1.0;
+    }
+    float variance = max(moments.y - moments.x * moments.x, 0.0);
+    float past = dist - moments.x;
+    float seen = variance / max(variance + past * past, 1e-12);
+    return max(seen * seen * seen, 1e-6 * seen);
+}
+
 // Evaluates one cascade at `ways` for a single lookup direction (`ways.normal`), returning
 // `float4(geom_irradiance, sky_vis)` and smooth `blend`. When `mature_only` is true, warming probes
 // (`age <= MATURE_FROM`) hand their weight down to coarser cascades instead of showing 1-pass noise.
@@ -301,14 +369,7 @@ bool cascade_bounce_single(Frame* frame, uint cascade, Ways ways, bool mature_on
         float4 both = distances.SampleLevel(
             clamp_, tile_uv(pair_tile(slot, index), DISTANCES_SIDE, -toward, DISTANCES_SIZE), 0.0);
         float2 moments = (index & 1u) != 0u ? both.ba : both.rg;
-        float chebyshev = 1.0;
-        if (d_norm > moments.x) {
-            float variance = max(moments.y - moments.x * moments.x, 0.0);
-            float delta = d_norm - moments.x;
-            chebyshev = max(variance / max(variance + delta * delta, 1e-12), 0.0);
-            chebyshev = chebyshev * chebyshev * chebyshev;
-        }
-        weight *= chebyshev;
+        weight *= seen_weight(d_norm, moments);
         float3 trilinear = select(step != 0u, alpha, 1.0 - alpha);
         weight *= trilinear.x * trilinear.y * trilinear.z;
         if (!(weight > 0.0)) {
@@ -328,7 +389,7 @@ bool cascade_bounce_single(Frame* frame, uint cascade, Ways ways, bool mature_on
         sky_sum += mature * saturate(sample.a);
         mature_sum += mature;
     }
-    if (!(weight_sum > 1e-6) || !(mature_sum > 1e-12)) {
+    if (!(mature_sum > 0.0)) {
         return false;
     }
     // Only blend down to coarser cascades when almost all 8 probes are occluded/off; near walls or
@@ -346,7 +407,8 @@ bool cascade_bounce_single(Frame* frame, uint cascade, Ways ways, bool mature_on
 // Evaluates one cascade at `ways` for both diffuse (`ways.normal`) and specular (`reflect_dir`),
 // sharing the geometric Chebyshev and backface weights across both octahedral lookups.
 bool cascade_bounce_pair(Frame* frame, uint cascade, Ways ways, float3 reflect_dir,
-                         out float4 diff_value, out float4 spec_value, out float blend) {
+                         bool mature_only, out float4 diff_value, out float4 spec_value,
+                         out float blend) {
     diff_value = float4(0.0);
     spec_value = float4(0.0);
     blend = 0.0;
@@ -381,7 +443,6 @@ bool cascade_bounce_pair(Frame* frame, uint cascade, Ways ways, float3 reflect_d
     float spec_sky_sum = 0.0;
     float weight_sum = 0.0;
     float mature_sum = 0.0;
-    bool mature_only = (frame.probes.flags & PROBE_FLAG_MATURE_ONLY) != 0u;
     for (uint i = 0u; i < 8u; i++) {
         uint3 step = uint3(i & 1u, (i >> 1u) & 1u, i >> 2u);
         uint3 p = uint3(base) + step;
@@ -402,14 +463,7 @@ bool cascade_bounce_pair(Frame* frame, uint cascade, Ways ways, float3 reflect_d
         float4 both = distances.SampleLevel(
             clamp_, tile_uv(pair_tile(slot, index), DISTANCES_SIDE, -toward, DISTANCES_SIZE), 0.0);
         float2 moments = (index & 1u) != 0u ? both.ba : both.rg;
-        float chebyshev = 1.0;
-        if (d_norm > moments.x) {
-            float variance = max(moments.y - moments.x * moments.x, 0.0);
-            float delta = d_norm - moments.x;
-            chebyshev = max(variance / max(variance + delta * delta, 1e-12), 0.0);
-            chebyshev = chebyshev * chebyshev * chebyshev;
-        }
-        weight *= chebyshev;
+        weight *= seen_weight(d_norm, moments);
         float3 trilinear = select(step != 0u, alpha, 1.0 - alpha);
         weight *= trilinear.x * trilinear.y * trilinear.z;
         if (!(weight > 0.0)) {
@@ -423,18 +477,15 @@ bool cascade_bounce_pair(Frame* frame, uint cascade, Ways ways, float3 reflect_d
         uint2 tile = probe_texel(slot, index);
         float4 diff_sample = irradiance.SampleLevel(
             clamp_, tile_uv(tile, IRRADIANCE_SIDE, ways.normal, IRRADIANCE_SIZE), 0.0);
-        float3 diff_geom = decode_irradiance(diff_sample.rgb);
-        diff_geom_sum += mature * diff_geom;
-        diff_sky_sum += mature * saturate(diff_sample.a);
-
         float4 spec_sample = irradiance.SampleLevel(
             clamp_, tile_uv(tile, IRRADIANCE_SIDE, reflect_dir, IRRADIANCE_SIZE), 0.0);
-        float3 spec_geom = decode_irradiance(spec_sample.rgb);
-        spec_geom_sum += mature * spec_geom;
+        diff_geom_sum += mature * decode_irradiance(diff_sample.rgb);
+        diff_sky_sum += mature * saturate(diff_sample.a);
+        spec_geom_sum += mature * decode_irradiance(spec_sample.rgb);
         spec_sky_sum += mature * saturate(spec_sample.a);
         mature_sum += mature;
     }
-    if (!(weight_sum > 1e-6) || !(mature_sum > 1e-12)) {
+    if (!(mature_sum > 0.0)) {
         return false;
     }
     float coverage = saturate(weight_sum / 0.002);
@@ -446,6 +497,19 @@ bool cascade_bounce_pair(Frame* frame, uint cascade, Ways ways, float3 reflect_d
     diff_value = float4(diff_geom_sum, diff_sky_sum) * inv;
     spec_value = float4(spec_geom_sum, spec_sky_sum) * inv;
     return true;
+}
+
+// How far inside the coarsest cascade a point is, from 0 at its edge to 1 a cell in. Past it no
+// probe says what the point sees, and it takes the whole sky. Inside, a point that no probe sees
+// takes the light of those nearest to seeing it, not a sky that nothing there shows.
+float volume_share(Frame* frame, Ways ways) {
+    float4 corner = frame.probes.corners[PROBE_CASCADES - 1u];
+    if (!(corner.w > 0.0)) {
+        return 1.0;
+    }
+    float3 local = (ways.world - corner.xyz) / corner.w;
+    float3 from_edges = min(local, float3(PROBES) - 1.0 - local);
+    return smoothstep(0.0, EDGE_FADE_CELLS, min(min(from_edges.x, from_edges.y), from_edges.z));
 }
 
 // Samples bounce light across all active cascades for `ways`, returning
@@ -469,27 +533,22 @@ float4 bounce_at_with(Frame* frame, Ways ways, bool mature_only) {
             }
         }
     }
-    result += remaining * float4(0.0, 0.0, 0.0, 1.0);
-    return result;
+    float held = 1.0 - remaining;
+    float inside = held > 0.0 ? volume_share(frame, ways) : 0.0;
+    return result * (inside / max(held, 1e-6)) + float4(0.0, 0.0, 0.0, 1.0 - inside);
 }
 
 // Samples bounce light for view shading (glass and ray-traced reflections), fading newly scrolled
-// probes in only after their Jacobi sweeps finish (`probe_maturity`) once initial settle is done.
+// probes in only once they're warm (`probe_maturity`), after the first settling.
 float4 bounce_at(Frame* frame, Ways ways) {
     bool mature_only = (frame.probes.flags & PROBE_FLAG_MATURE_ONLY) != 0u;
     return bounce_at_with(frame, ways, mature_only);
 }
 
-// Samples bounce light for probe multi-bounce ray feedback, reading all active probes (`age >= 1`)
-// so cold-start Jacobi sweeps (`age = 2..=6`) propagate energy and sky visibility without delay.
-float4 bounce_for_probe(Frame* frame, Ways ways) {
-    return bounce_at_with(frame, ways, false);
-}
-
 // Samples bounce light across all active cascades for both diffuse (`ways.normal`) and specular
 // (`reflect_dir`), sharing geometric weights and smooth cascade blending.
-void bounce_diffuse_specular(Frame* frame, Ways ways, float3 reflect_dir,
-                             out float4 diffuse_bounce, out float4 specular_bounce) {
+void bounce_both_with(Frame* frame, Ways ways, float3 reflect_dir, bool mature_only,
+                      out float4 diffuse_bounce, out float4 specular_bounce) {
     if (frame.probes.irradiance == 0u) {
         diffuse_bounce = float4(0.0, 0.0, 0.0, 1.0);
         specular_bounce = float4(0.0, 0.0, 0.0, 1.0);
@@ -503,7 +562,8 @@ void bounce_diffuse_specular(Frame* frame, Ways ways, float3 reflect_dir,
         float4 diff_val;
         float4 spec_val;
         float blend;
-        if (cascade_bounce_pair(frame, c, ways, reflect_dir, diff_val, spec_val, blend)) {
+        if (cascade_bounce_pair(frame, c, ways, reflect_dir, mature_only, diff_val, spec_val,
+                                blend)) {
             float w = remaining * blend;
             diff_res += w * diff_val;
             spec_res += w * spec_val;
@@ -513,7 +573,24 @@ void bounce_diffuse_specular(Frame* frame, Ways ways, float3 reflect_dir,
             }
         }
     }
-    float4 fallback = float4(0.0, 0.0, 0.0, 1.0);
-    diffuse_bounce = diff_res + remaining * fallback;
-    specular_bounce = spec_res + remaining * fallback;
+    float held = 1.0 - remaining;
+    float inside = held > 0.0 ? volume_share(frame, ways) : 0.0;
+    float scale = inside / max(held, 1e-6);
+    float4 fallback = float4(0.0, 0.0, 0.0, 1.0 - inside);
+    diffuse_bounce = diff_res * scale + fallback;
+    specular_bounce = spec_res * scale + fallback;
+}
+
+// `bounce_both_with` for view shading, as `bounce_at`.
+void bounce_diffuse_specular(Frame* frame, Ways ways, float3 reflect_dir,
+                             out float4 diffuse_bounce, out float4 specular_bounce) {
+    bool mature_only = (frame.probes.flags & PROBE_FLAG_MATURE_ONLY) != 0u;
+    bounce_both_with(frame, ways, reflect_dir, mature_only, diffuse_bounce, specular_bounce);
+}
+
+// `bounce_both_with` for what a probe's ray finds. It reads all active probes (`age >= 1`), so that
+// light bounces on while they warm.
+void bounce_for_probe(Frame* frame, Ways ways, float3 toward, out float4 diffuse_bounce,
+                      out float4 specular_bounce) {
+    bounce_both_with(frame, ways, toward, false, diffuse_bounce, specular_bounce);
 }

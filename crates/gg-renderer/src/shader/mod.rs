@@ -363,7 +363,7 @@ impl Shaders {
     ///   Reflected reflections; float mip_bias; float alpha; uint sky_noise; float4
     ///   shadow_places[4]; float* coat; uint radiance; uint radiance_size; Behind behind; Split
     ///   split; Probes probes; ReflectionPlanes reflection_planes; float2 sky_turn; uint
-    ///   camera_moved; uint filter_tiles; }`, 1024
+    ///   camera_moved; uint filter_tiles; }`, 1056
     ///   bytes. A shader may instead declare a struct of only its first fields, because the engine
     ///   adds fields at its end. `shaders/mesh.slang` declares it and its structs, and says what
     ///   each field holds and when it's 0. Beyond that:
@@ -1610,7 +1610,7 @@ mod tests {
             refusal::<Vertex, Color>("push_extra.slang"),
             &[
                 "its push constants' view isn't a float2",
-                "its frame's data, Frame, take 1028 bytes, past the 1024 the engine's take",
+                "its frame's data, Frame, take 1060 bytes, past the 1056 the engine's take",
                 "it reads brightness from its push constants, past the 128 bytes",
             ],
         );

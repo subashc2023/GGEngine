@@ -940,6 +940,17 @@ float3 specular_reflectance(Frame* frame, float* tables, Surface surface, float 
         * surface.specular_weight;
 }
 
+// How much of the light round it reaches a surface of diffuse color `color` that ambient occlusion
+// lets `occlusion` of through, with what the surfaces that hide the rest give back: Jimenez et al.'s
+// fit ("Practical Real-Time Strategies for Accurate Indirect Occlusion", 2016), for neighbors of
+// its color. So a white room's corners stay bright.
+float3 near_light(float occlusion, float3 color) {
+    float3 a = 2.0404 * color - 0.3324;
+    float3 b = -4.7951 * color + 0.6417;
+    float3 c = 2.7552 * color + 0.6903;
+    return max(float3(occlusion), ((occlusion * a + b) * occlusion + c) * occlusion);
+}
+
 // The indirect light (sky and bounce probes) that `surface` diffuses, as luminance before the
 // exposure, and reflects, in `specular_light`, plus the geometry-only bounce component in
 // `bounce_only`: `dielectric` of it its dielectric's coat and base, 1 less how metallic it is,
@@ -1051,9 +1062,10 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
     // Local geometry bounce already reflects nearby occluders; floor its AO at diffuse `occlusion`
     // so grazing smooth surfaces do not develop a black mirror halo.
     float geom_spec_occ = max(occlusion, spec_occ);
-    float3 diffuse_indirect = (sky_diff + geom_diff) * surface.diffuse_color * occlusion * kept;
+    float3 near = near_light(occlusion, surface.diffuse_color);
+    float3 diffuse_indirect = (sky_diff + geom_diff) * surface.diffuse_color * near * kept;
     specular_light = (sky_spec + geom_spec * geom_spec_occ) * ssr_left * reflectance;
-    bounce_only = geom_diff * surface.diffuse_color * occlusion * kept
+    bounce_only = geom_diff * surface.diffuse_color * near * kept
         + geom_spec * (geom_spec_occ * ssr_left) * reflectance;
     return diffuse_indirect;
 }

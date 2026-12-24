@@ -7,14 +7,15 @@
 // 1. `clear_main` (first frame / full reset): zeroes irradiance, distances and states atlases.
 // 2. `entering_main` (when `cascade_mask != 0`): resets newly wrapped or reset cells in states.
 // 3. `schedule_main` (1 workgroup, deterministic, zero compaction atomics): fills `selected`
-//    (Tier 0 entering probes coarsest-first, then Tier 1 round-robin active + recheck) and
-//    `control[0]`.
+//    (Tier 0 entering probes coarsest-first, then warming ones, then Tier 1 round-robin active +
+//    recheck) and `control[0]`.
 // 4. `probes_main` (in trace.slang): traces 64 primary rays + 16 NEE rays.
 // 5. `states_main` (runs BEFORE irradiance & distances): stabilizes probe offsets and open-air
 //    hysteresis, writes updated states, and packs `(active, reset_age, age)` into `selected.y`.
 // 6. `irradiance_main` & `distances_main`: skip OFF probes completely, integrate interior texels
-//    with linear-space EMA + sqrt storage encoding / cell-normalized moments, and mirror 1-texel
-//    octahedral borders.
+//    into linear-space running means + sqrt storage encoding / cell-normalized moments, and mirror
+//    1-texel octahedral borders. While the lights or the meshes change, `irradiance_main` finds the
+//    probes that must warm anew.
 
 #include "shading.slang"
 
@@ -24,24 +25,91 @@
 
 // Maximum offset from cell center in cell units, distance cosine exponent, and relocation cutoff.
 static const float MAX_OFFSET = 0.45;
-static const float DISTANCE_POWER = 16.0;
-static const uint MAX_AGE = 64u;
-// Freeze near-wall push/pull nudging after initial placement so settled probes never jitter offsets
+static const float DISTANCE_POWER = 64.0;
+// Where a probe stands, in cells: `WALL_STAND` off a wall that's within `WALL_REACH`, which
+// `WALL_RAYS` of its rays hit, and at least `NEAREST_THING` off anything else.
+//
+// Shading reads light on surfaces only, and between a wall and the probes before it there's nothing
+// to interpolate. So the light on a wall is what its probes find where they stand. A probe half a
+// cell off is nearer all that lights the wall, and finds too much light in every room.
+static const float WALL_STAND = 0.2;
+static const float WALL_REACH = 1.1;
+static const float WALL_MOVE = 0.8;
+static const uint WALL_RAYS = 6;
+static const float NEAREST_THING = 0.15;
+// The least a probe moves for that.
+static const float LEAST_MOVE = 0.05;
+// The updates in which a probe takes its place, so that settled ones never jitter
 // on rotated rays (backface inside-geometry culling remains active at all ages).
 static const float RELOCATE_MAX_AGE = 4.0;
-// Maximum upward step per update in sqrt-encoded irradiance for settled probes, preventing
-// single-frame NEE/Monte Carlo fireflies from spiking probes while letting real lights fade in.
-static const float MAX_BRIGHTEN_STEP = 0.025;
+// How far updates 2 to 5 of a probe step from what it held toward the light they find: the Chebyshev
+// iteration's steps, the inverses of its polynomial's roots on [1 - 0.7, 1 + 0.35].
+//
+// - Light bounces on by a share from 0.7 of itself, where white surfaces surround it, to -0.35, where
+//   it goes back and forth between a floor and a ceiling. Whatever its share between, four steps
+//   leave 3% of it to find, and 10% at 0.75, where replacing what was held leaves 0.75^4, 32%.
+// - In this order the light hardly overshoots on its way, which would flash after a cut, and the
+//   longest step's noise is smoothed by the next, whose rays find the light of many probes.
+static const float4 BOUNCE_STEPS = float4(0.975, 1.603, 2.942, 0.763);
+// The last of them.
+static const float STEPPED = 5.0;
+// The updates that what a probe holds once warm counts for. Its light shows by then, so an update
+// moves it by a sixteenth at most.
+static const float WARM_COUNTS = 16.0;
+// How steeply an update then outweighs those before it: update `n` weighs as n^(NEWER - 1). So the
+// mean forgets what it held before its neighbors' light had all arrived, and still converges.
+static const float NEWER = 2.5;
+
+// What update `age` takes of a probe's running mean of bounced light.
+float bounced_share(float age) {
+    if (age <= STEPPED) {
+        return age < 2.0 ? 1.0 : BOUNCE_STEPS[uint(age + 0.5) - 2u];
+    }
+    // The rest of the warm ones weigh the same as the last step.
+    return age <= WARM_AGE ? 1.0 / (age - STEPPED + 1.0)
+                           : 1.0 / (WARM_COUNTS + (age - WARM_AGE) / NEWER);
+}
+
+// While the lights or the meshes change (`ProbeUpdate::relit`), the share a probe's light must be off by for
+// it to warm anew, from the light found.
+//
+// Those that do wait until every probe has been looked at (`RELIT_WARM`), and then warm in step, as
+// after a cut: a lamp's light has to bounce between all the probes of a room.
+static const float RELIT = 0.2;
+// Where meshes came or went, the rays that must reach elsewhere than a probe's distances say, by this
+// many cells and twice their spread, for it to start from nothing: it sees through what's new.
+static const uint REBUILT_RAYS = 6u;
+static const float REBUILT_REACH = 0.3;
+// The light, as the exposure shows it, below which a probe's is as good as dark, and mostly noise.
+static const float RELIT_DARK = 0.005;
+
+// The last cascade, whose probes are kept in open air too.
+static const uint COARSEST = PROBE_CASCADES - 1u;
 
 // Scheduler workgroup width and contiguous pairs scanned per thread.
 static const uint SCHED_THREADS = 256u;
 static const uint PAIRS_PER_THREAD = (TOTAL_PROBE_PAIRS + SCHED_THREADS - 1u) / SCHED_THREADS;
 
-// Half-float round-to-nearest for non-negative values in [0, BRIGHTEST].
-float4 nearest_half(float4 x) {
+// `x`, from 0 to `BRIGHTEST`, as one of the two halves round it, by chance `u`, from 0 to 1, so that
+// the mean is `x`. Rounded to the nearest, a small step toward new light would be lost.
+float4 dithered_half(float4 x, float4 u) {
     float4 c = clamp(x, 0.0, BRIGHTEST);
-    uint4 kept = (asuint(c) + 0x1000u) & ~0x1FFFu;
-    return select(c < 6.103515625e-5, round(c * 16777216.0) / 16777216.0, asfloat(kept));
+    uint4 kept = (asuint(c) + uint4(u * 8191.0)) & ~0x1FFFu;
+    return select(c < 6.103515625e-5, floor(c * 16777216.0 + u) / 16777216.0, asfloat(kept));
+}
+
+// Four chances for texel `texel` of an atlas at `seed`, from 0 to 1, by pcg3d (Jarzynski and Olano,
+// 2020).
+float4 chances(uint2 texel, uint seed) {
+    uint3 v = uint3(texel, seed) * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return float4(uint4(v, v.x ^ v.y) >> 8u) / 16777216.0;
 }
 
 // Bitwise finiteness checks immune to driver fast-math folding.
@@ -53,7 +121,7 @@ bool all_finite2(float2 v) {
     return all((asuint(v) & 0x7F800000u) != 0x7F800000u);
 }
 
-// Zeroes irradiance (`768x1728`), distances (`768x3456`) and states (`96x216`) in one dispatch.
+// Zeroes irradiance (`768x2304`), distances (`768x4608`) and states (`96x288`) in one dispatch.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void clear_main(uint3 id: SV_DispatchThreadID) {
@@ -96,14 +164,18 @@ void entering_main(uint3 id: SV_DispatchThreadID) {
 }
 
 // Prefix-sum scratch for `schedule_main`:
-// `scan_a`: (tier0_c2, tier0_c1, tier0_c0, warming_pairs)
-// `scan_b`: (tier1_after_cursor, tier1_before_cursor, active_probes, 0)
+// `scan_a`: each cascade's tier-0 pairs, the coarsest's first
+// `scan_b`: (tier1_after_cursor, tier1_before_cursor, warming_after_cursor, warming_before_cursor)
+// `scan_c`: active_probes
 groupshared uint4 scan_a[SCHED_THREADS];
 groupshared uint4 scan_b[SCHED_THREADS];
+groupshared uint scan_c[SCHED_THREADS];
 
 // Deterministically selects up to `pair_budget` pairs with zero compaction atomics.
-// Tier 0 (state.w == 0) is ordered coarsest cascade first (`c = 2 -> 1 -> 0`);
-// Tier 0.5 (0 < state.w < WARM_AGE) finishes initial warming before steady-state updates;
+// Tier 0 (state.w == 0) is ordered coarsest cascade first;
+// Tier 0.5 (0 < state.w < WARM_AGE) finishes initial warming before steady-state updates, from
+// `update.cursor` on too, so that probes warm in step: each takes its neighbors' light as it grows;
+// While probes look for new light, all that do are tier 1, and none warms;
 // Tier 1 resumes round-robin from `update.cursor` for settled active probes and periodic rechecks.
 [shader("compute")]
 [numthreads(SCHED_THREADS, 1, 1)]
@@ -112,7 +184,8 @@ void schedule_main(uint3 local: SV_GroupThreadID) {
     uint t = local.x;
     uint first = min(t * PAIRS_PER_THREAD, TOTAL_PROBE_PAIRS);
     uint last = min(first + PAIRS_PER_THREAD, TOTAL_PROBE_PAIRS);
-    uint cursor = update.cursor % TOTAL_PROBE_PAIRS;
+    bool finds = update.relit == RELIT_FIND || update.relit == RELIT_REBUILT;
+    uint cursor = finds ? 0u : update.cursor % TOTAL_PROBE_PAIRS;
     uint recheck_phase = update.recheck_phase & 7u;
     Texture2D states = textures[update.states_sampled];
 
@@ -122,10 +195,9 @@ void schedule_main(uint3 local: SV_GroupThreadID) {
     uint tw_hi = 0u;
     uint t1_lo = 0u;
     uint t1_hi = 0u;
-    uint cnt_t0_c2 = 0u;
-    uint cnt_t0_c1 = 0u;
-    uint cnt_t0_c0 = 0u;
-    uint cnt_warm = 0u;
+    uint4 cnt_t0 = uint4(0u);
+    uint cnt_warm_after = 0u;
+    uint cnt_warm_before = 0u;
     uint cnt_t1_after = 0u;
     uint cnt_t1_before = 0u;
     uint cnt_active = 0u;
@@ -149,8 +221,10 @@ void schedule_main(uint3 local: SV_GroupThreadID) {
             cnt_active++;
         }
 
-        bool is_t0 = (s0 == 0.0) || (s1 == 0.0);
-        bool needs_warm = !is_t0 && ((s0 > 0.0 && s0 < WARM_AGE) || (s1 > 0.0 && s1 < WARM_AGE));
+        // Those that start from nothing while others look for new light wait for them.
+        bool enters = (s0 == 0.0) || (s1 == 0.0);
+        bool is_t0 = enters && !finds;
+        bool needs_warm = !enters && ((s0 > 0.0 && s0 < WARM_AGE) || (s1 > 0.0 && s1 < WARM_AGE));
         // During the cold-start Tier-0 sweep (`bouncing == 0`), hold warming updates until
         // multi-bounce turns on so probes spend their 7 warming passes converging multi-bounce,
         // while still counting `needs_warm` in `unsettled_pairs` so settling never clears early.
@@ -158,7 +232,8 @@ void schedule_main(uint3 local: SV_GroupThreadID) {
         bool recheck = (g & 7u) == recheck_phase;
         bool p0_t1 = (update.bouncing != 0u) && ((s0 >= WARM_AGE) || (s0 < 0.0 && recheck));
         bool p1_t1 = (update.bouncing != 0u) && ((s1 >= WARM_AGE) || (s1 < 0.0 && recheck));
-        bool is_t1 = !is_t0 && !needs_warm && (p0_t1 || p1_t1);
+        bool is_t1 = !is_t0 && (finds ? update.relit == RELIT_REBUILT || s0 > 0.0 || s1 > 0.0
+                                      : !needs_warm && (p0_t1 || p1_t1));
 
         uint bit = g - first;
         if (is_t0) {
@@ -167,14 +242,8 @@ void schedule_main(uint3 local: SV_GroupThreadID) {
             } else {
                 t0_hi |= (1u << (bit - 32u));
             }
-            if (c == 2u) {
-                cnt_t0_c2++;
-            } else if (c == 1u) {
-                cnt_t0_c1++;
-            } else {
-                cnt_t0_c0++;
-            }
-        } else if (needs_warm) {
+            cnt_t0[PROBE_CASCADES - 1u - c]++;
+        } else if (needs_warm && !finds) {
             if (is_warm) {
                 if (bit < 32u) {
                     tw_lo |= (1u << bit);
@@ -182,8 +251,14 @@ void schedule_main(uint3 local: SV_GroupThreadID) {
                     tw_hi |= (1u << (bit - 32u));
                 }
             }
-            cnt_warm++;
+            if (g >= cursor) {
+                cnt_warm_after++;
+            } else {
+                cnt_warm_before++;
+            }
         } else if (is_t1) {
+            // Counted, to say how many are unsettled.
+            cnt_warm_before += needs_warm ? 1u : 0u;
             if (bit < 32u) {
                 t1_lo |= (1u << bit);
             } else {
@@ -197,15 +272,18 @@ void schedule_main(uint3 local: SV_GroupThreadID) {
         }
     }
 
-    scan_a[t] = uint4(cnt_t0_c2, cnt_t0_c1, cnt_t0_c0, cnt_warm);
-    scan_b[t] = uint4(cnt_t1_after, cnt_t1_before, cnt_active, 0u);
+    scan_a[t] = cnt_t0;
+    scan_b[t] = uint4(cnt_t1_after, cnt_t1_before, cnt_warm_after, cnt_warm_before);
+    scan_c[t] = cnt_active;
     for (uint apart = 1u; apart < SCHED_THREADS; apart <<= 1u) {
         GroupMemoryBarrierWithGroupSync();
         uint4 prev_a = t >= apart ? scan_a[t - apart] : uint4(0u);
         uint4 prev_b = t >= apart ? scan_b[t - apart] : uint4(0u);
+        uint prev_c = t >= apart ? scan_c[t - apart] : 0u;
         GroupMemoryBarrierWithGroupSync();
         scan_a[t] += prev_a;
         scan_b[t] += prev_b;
+        scan_c[t] += prev_c;
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -214,22 +292,28 @@ void schedule_main(uint3 local: SV_GroupThreadID) {
     uint4 excl_a = t > 0u ? scan_a[t - 1u] : uint4(0u);
     uint4 excl_b = t > 0u ? scan_b[t - 1u] : uint4(0u);
 
-    uint base_t0_c2 = 0u;
-    uint base_t0_c1 = tot_a.x;
-    uint base_t0_c0 = base_t0_c1 + tot_a.y;
-    uint base_warm = base_t0_c0 + tot_a.z;
-    uint scheduled_warm = (update.bouncing != 0u) ? tot_a.w : 0u;
+    uint4 off_t0 = uint4(0u, tot_a.x, tot_a.x + tot_a.y, tot_a.x + tot_a.y + tot_a.z) + excl_a;
+    uint base_warm = tot_a.x + tot_a.y + tot_a.z + tot_a.w;
+    // While the lights change, a third of the budget is the settled ones', as far as there are, or
+    // probes that keep warming anew, as round a lamp that flickers, would leave them none.
+    uint settled = tot_b.x + tot_b.y;
+    uint kept = update.relit != 0u ? min(settled, update.pair_budget / 3u) : 0u;
+    uint free = max(update.pair_budget - kept, base_warm) - base_warm;
+    uint scheduled_warm = update.bouncing != 0u && !finds ? min(tot_b.z + tot_b.w, free) : 0u;
     uint base_t1_after = base_warm + scheduled_warm;
     uint base_t1_before = base_t1_after + tot_b.x;
-    uint total_candidates = base_t1_before + tot_b.y;
-    uint selected_pairs = min(total_candidates, update.pair_budget);
-    uint entering_pairs = tot_a.x + tot_a.y + tot_a.z;
-    uint unsettled_pairs = entering_pairs + tot_a.w;
+    // Looking for new light, frames share the pairs out in order: `update.cursor` of them looked.
+    uint seen = finds ? min(update.cursor, settled) : 0u;
+    uint total_candidates = base_t1_before + tot_b.y - seen;
+    // Beside entering and warming probes, settled ones take what's kept for them, and else what's
+    // steady.
+    uint most = max(base_t1_after + kept, update.steady_budget);
+    uint selected_pairs = min(total_candidates, min(most, update.pair_budget));
+    uint entering_pairs = base_warm;
+    uint unsettled_pairs = entering_pairs + tot_b.z + tot_b.w;
 
-    uint off_t0_c2 = base_t0_c2 + excl_a.x;
-    uint off_t0_c1 = base_t0_c1 + excl_a.y;
-    uint off_t0_c0 = base_t0_c0 + excl_a.z;
-    uint off_warm = base_warm + excl_a.w;
+    uint off_warm_after = base_warm + excl_b.z;
+    uint off_warm_before = base_warm + tot_b.z + excl_b.w;
     uint off_t1_after = base_t1_after + excl_b.x;
     uint off_t1_before = base_t1_before + excl_b.y;
 
@@ -245,20 +329,26 @@ void schedule_main(uint3 local: SV_GroupThreadID) {
         uint pair_in_c = g - c * PROBE_PAIRS;
         uint dst;
         if (is_t0) {
-            if (c == 2u) {
-                dst = off_t0_c2++;
-            } else if (c == 1u) {
-                dst = off_t0_c1++;
-            } else {
-                dst = off_t0_c0++;
-            }
+            dst = off_t0[PROBE_CASCADES - 1u - c]++;
         } else if (is_warm) {
-            dst = off_warm++;
+            dst = (g >= cursor) ? off_warm_after++ : off_warm_before++;
+            if (dst >= base_t1_after) {
+                continue;
+            }
         } else {
             dst = (g >= cursor) ? off_t1_after++ : off_t1_before++;
+            if (dst < base_t1_after + seen) {
+                continue;
+            }
+            dst -= seen;
         }
-        if (dst < update.pair_budget) {
-            push.selected[dst] = uint2((c << 16u) | pair_in_c, 0u);
+        if (dst < selected_pairs) {
+            uint slot = update.wraps[c].w;
+            float4 st0 = states.Load(int3(probe_texel(slot, pair_in_c * 2u), 0));
+            float4 st1 = states.Load(int3(probe_texel(slot, pair_in_c * 2u + 1u), 0));
+            uint turns = turn_of(update, all_finite4(st0) ? st0.w : 0.0)
+                       | (turn_of(update, all_finite4(st1) ? st1.w : 0.0) << 16u);
+            push.selected[dst] = uint4((c << 16u) | pair_in_c, 0u, turns, 0u);
         }
     }
 
@@ -268,7 +358,7 @@ void schedule_main(uint3 local: SV_GroupThreadID) {
     uint lane = t & 3u;
     uint word = select(lane == 0u, selected_pairs,
                 select(lane == 1u, unsettled_pairs,
-                select(lane == 2u, tot_b.z, entering_pairs)));
+                select(lane == 2u, scan_c[SCHED_THREADS - 1u], entering_pairs)));
     uint old;
     InterlockedExchange(((uint*)push.control)[lane], word, old);
 }
@@ -282,8 +372,18 @@ groupshared float st_min_back[RAYS];
 groupshared uint st_min_back_ray[RAYS];
 groupshared float st_far_front[RAYS];
 groupshared uint st_far_front_ray[RAYS];
-groupshared float st_pull_align[RAYS];
-groupshared float st_pull_clear[RAYS];
+// Walls near the probe: the way to each, and how far it is, by the nearest ray that hits it.
+groupshared float4 st_wall;
+groupshared uint st_on_wall[RAYS];
+groupshared float st_off_wall[RAYS];
+groupshared uint st_off_wall_ray[RAYS];
+
+// Whether ray `way`, of reach `reach`, hits the wall at `wall`, a way and how far it is, to within a
+// tenth of `spacing`.
+bool on_wall(float4 wall, float3 way, float reach, float spacing) {
+    float toward = dot(way, wall.xyz);
+    return toward > 0.2 && abs(toward * reach - wall.w) < 0.1 * spacing;
+}
 
 // Updates probe offsets and active/OFF states BEFORE irradiance and distance integration, packing
 // `(active, reset_age, age)` for both halves into `push.selected[pair_idx].y`.
@@ -295,18 +395,20 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
         return;
     }
     ProbeUpdate update = *push.update;
-    uint packed = push.selected[pair_idx].x;
-    uint cascade = packed >> 16u;
-    uint pair_in_c = packed & 0xFFFFu;
-    uint slot = update.wraps[cascade].w;
-    float spacing = max(update.spacings[cascade], 1e-6);
     uint r = local.x;
-    float3 rdir = ray_way(update, r);
+    uint4 selected = push.selected[pair_idx];
+    uint cascade = selected.x >> 16u;
+    uint pair_in_c = selected.x & 0xFFFFu;
+    uint slot = update.wraps[cascade].w;
+    float spacing = max(update.corners[cascade].w, 1e-6);
     uint packed_flags = 0u;
 
     for (uint half = 0u; half < 2u; half++) {
         uint probe_idx = pair_in_c * 2u + half;
         uint2 probe_xy = probe_texel(slot, probe_idx);
+        uint place = probe_place(slot, probe_idx);
+        uint turn = half_turn(selected, half);
+        float3 rdir = ray_way(place, turn, r);
         if (r == 0u) {
             float4 loaded = storage[update.states_storage][uint3(probe_xy, 0u)];
             st_prev = all_finite4(loaded) ? loaded : float4(0.0);
@@ -315,7 +417,6 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
 
         float3 offset = st_prev.xyz;
         float off_len = length(offset);
-        float3 pull_dir = off_len > 0.05 ? (-offset / off_len) : float3(0.0, 1.0, 0.0);
 
         float reach = push.rays[(pair_idx * 2u + half) * RAYS + r].w;
         bool is_back = reach < 0.0;
@@ -329,8 +430,6 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
         st_min_back_ray[r] = r;
         st_far_front[r] = is_front ? reach : (is_sky ? (MOST_NORM * spacing) : 0.0);
         st_far_front_ray[r] = r;
-        st_pull_align[r] = dot(rdir, pull_dir);
-        st_pull_clear[r] = is_sky ? FARTHEST : (is_front ? reach : 0.0);
 
         for (uint apart = RAYS / 2u; apart > 0u; apart >>= 1u) {
             GroupMemoryBarrierWithGroupSync();
@@ -349,23 +448,50 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                     st_far_front[r] = st_far_front[o];
                     st_far_front_ray[r] = st_far_front_ray[o];
                 }
-                if (st_pull_align[o] > st_pull_align[r]) {
-                    st_pull_align[r] = st_pull_align[o];
-                    st_pull_clear[r] = st_pull_clear[o];
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+
+        // The two nearest walls, neither behind the other, and how many rays hit each.
+        float4 walls[2];
+        uint hits[2];
+        for (uint i = 0u; i < 2u; i++) {
+            if (r == 0u) {
+                uint nearest = i == 0u ? st_min_front_ray[0] : st_off_wall_ray[0];
+                float dist = i == 0u ? st_min_front[0] : st_off_wall[0];
+                st_wall = float4(ray_way(place, turn, nearest), dist);
+            }
+            GroupMemoryBarrierWithGroupSync();
+            walls[i] = st_wall;
+            bool on = is_front && on_wall(walls[i], rdir, reach, spacing);
+            st_on_wall[r] = on ? 1u : 0u;
+            bool off = is_front && !on && dot(rdir, walls[i].xyz) < 0.5;
+            st_off_wall[r] = off ? reach : FARTHEST;
+            st_off_wall_ray[r] = r;
+            for (uint apart = RAYS / 2u; apart > 0u; apart >>= 1u) {
+                GroupMemoryBarrierWithGroupSync();
+                if (r < apart) {
+                    uint o = r + apart;
+                    st_on_wall[r] += st_on_wall[o];
+                    if (st_off_wall[o] < st_off_wall[r]) {
+                        st_off_wall[r] = st_off_wall[o];
+                        st_off_wall_ray[r] = st_off_wall_ray[o];
+                    }
                 }
             }
+            GroupMemoryBarrierWithGroupSync();
+            hits[i] = st_on_wall[0];
         }
         GroupMemoryBarrierWithGroupSync();
 
         if (r == 0u) {
             uint backs = st_backs[0];
             float min_front = st_min_front[0];
-            float3 min_front_dir = ray_way(update, st_min_front_ray[0]);
+            float3 min_front_dir = ray_way(place, turn, st_min_front_ray[0]);
             float min_back = st_min_back[0];
-            float3 min_back_dir = ray_way(update, st_min_back_ray[0]);
+            float3 min_back_dir = ray_way(place, turn, st_min_back_ray[0]);
             float farthest_front_dist = st_far_front[0];
-            float3 farthest_front_dir = ray_way(update, st_far_front_ray[0]);
-            float pull_clearance = st_pull_clear[0];
+            float3 farthest_front_dir = ray_way(place, turn, st_far_front_ray[0]);
 
             float prev_state = st_prev.w;
             // Inside-geometry hysteresis: turn OFF at >= 16 backfaces (25%), stay OFF until <= 8
@@ -404,32 +530,32 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                 }
             } else {
                 if (prev_state < RELOCATE_MAX_AGE) {
-                    if (min_front < 0.15 * spacing) {
-                        float push_cells = 0.15 - (min_front / spacing);
-                        if (push_cells > 0.05) {
-                            float3 cand = offset - min_front_dir * push_cells;
-                            float cand_len = length(cand);
-                            if (cand_len > MAX_OFFSET) {
-                                cand *= MAX_OFFSET / cand_len;
-                            }
-                            // Ignore sub-fp16 clamping drift when already pinned at `MAX_OFFSET`.
-                            if (dot(cand - offset, cand - offset) > 1.0e-6) {
-                                new_offset = cand;
-                            }
+                    float3 cand = offset;
+                    for (uint i = 0u; i < 2u; i++) {
+                        float away = walls[i].w / spacing;
+                        if (hits[i] >= WALL_RAYS && away < WALL_REACH) {
+                            cand += walls[i].xyz * (away - WALL_STAND);
                         }
-                    } else if (off_len > 0.05 && min_front > 0.35 * spacing
-                               && pull_clearance > (off_len + 0.20) * spacing) {
-                        float pull = min(off_len, 0.05);
-                        new_offset = offset + pull_dir * pull;
+                    }
+                    if (hits[0] < WALL_RAYS && min_front < NEAREST_THING * spacing) {
+                        cand -= min_front_dir * (NEAREST_THING - min_front / spacing);
+                    }
+                    cand = clamp(cand, -WALL_MOVE, WALL_MOVE);
+                    if (length(cand - offset) > LEAST_MOVE) {
+                        new_offset = cand;
                     }
                 }
                 bool relocated = any(new_offset != offset);
+                // The age of a probe that turns on. Where nothing changed, it's one near the open air's
+                // bound, and a turn of its rays found something: warm at once, so it doesn't hold up
+                // settling. Where meshes came, it warms with its neighbors.
+                float woken = update.bouncing != 0u && update.relit == 0u ? WARM_AGE : 1.0;
 
-                // Wide open-air hysteresis (1.8 / 3.0 * spacing) on cascades c < 2 exceeds the
-                // 64-ray Fibonacci angular gap so static boundary probes never flap; cascade 2
-                // stays active everywhere outside walls.
+                // Past 1.8 to 3 cells from anything, a probe turns off: farther apart than an
+                // update's rays stand at that distance, so none flaps. The coarsest cascade's stay
+                // on everywhere outside walls.
                 if (prev_state <= -1.5) {
-                    if (cascade < 2u && !(min_front < 1.8 * spacing)) {
+                    if (cascade < COARSEST && !(min_front < 1.8 * spacing)) {
                         active = false;
                         reset_age = false;
                         next_state = -2.0;
@@ -442,13 +568,10 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                     } else {
                         active = true;
                         reset_age = true;
-                        // When multi-bounce is already live, waking an OFF boundary probe refreshes
-                        // its texels (`reset_age`) directly at `WARM_AGE` so rotated-ray grazing
-                        // near the open-air threshold never stalls settling.
-                        next_state = update.bouncing != 0u ? WARM_AGE : 1.0;
+                        next_state = woken;
                     }
                 } else if (prev_state < 0.0) {
-                    if (cascade < 2u && min_front > 3.0 * spacing) {
+                    if (cascade < COARSEST && min_front > 3.0 * spacing) {
                         active = false;
                         reset_age = false;
                         next_state = -2.0;
@@ -459,10 +582,10 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                     } else {
                         active = true;
                         reset_age = true;
-                        next_state = update.bouncing != 0u ? WARM_AGE : 1.0;
+                        next_state = woken;
                     }
                 } else {
-                    if (cascade < 2u && min_front > 3.0 * spacing) {
+                    if (cascade < COARSEST && min_front > 3.0 * spacing) {
                         active = false;
                         reset_age = false;
                         next_state = -2.0;
@@ -476,10 +599,10 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                         } else {
                             active = true;
                             reset_age = true;
-                            // Open-air cascade 2 probes (> 3 cells from any geometry) stay active
+                            // The coarsest's open-air probes (> 3 cells from any geometry) stay active
                             // for sky visibility but mark settled on update 1 so warming budget
                             // goes to near-geometry probes.
-                            next_state = (cascade == 2u && min_front > 3.0 * spacing)
+                            next_state = (cascade == COARSEST && min_front > 3.0 * spacing)
                                 ? WARM_AGE
                                 : 1.0;
                         }
@@ -489,13 +612,13 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                         // rays do not overwrite valid texels before next frame traces `new_offset`.
                         active = !relocated;
                         reset_age = false;
-                        next_state = min(prev_state + 1.0, float(MAX_AGE));
+                        next_state = min(prev_state + 1.0, float(update.history));
                     }
                 }
             }
 
             storage[update.states_storage][uint3(probe_xy, 0u)] = float4(new_offset, next_state);
-            uint age_u = active ? clamp(uint(next_state + 0.5), 1u, MAX_AGE) : 1u;
+            uint age_u = active ? clamp(uint(next_state + 0.5), 1u, MOST_HISTORY) : 1u;
             uint half_flags = (active ? HALF_FLAG_ACTIVE : 0u)
                             | (reset_age ? HALF_FLAG_RESET_AGE : 0u)
                             | ((age_u & HALF_AGE_MASK) << HALF_AGE_SHIFT);
@@ -513,15 +636,36 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
     }
 }
 
+// How far a ray of `reach` (`probe_light`) reaches in cells, `inv_spacing` a unit, at most
+// `MOST_NORM`. A back face counts as nearer than it is, so what's behind it stays hidden.
+float reach_cells(float reach, float inv_spacing) {
+    float cells = reach >= SKY_MISS_THRESHOLD ? MOST_NORM
+        : (reach < 0.0 ? -0.2 * reach : reach) * inv_spacing;
+    return min(cells, MOST_NORM);
+}
+
 // Shared tile and preloaded rays for `irradiance_main`.
 groupshared float4 irr_rays[RAYS];
 groupshared float3 irr_dirs[RAYS];
+// The sky's luminance along each ray, whether or not something hides it there.
+groupshared float irr_sky[RAYS];
 groupshared float3 irr_nee_dir[NEE_RAYS];
 groupshared float3 irr_nee_flux[NEE_RAYS];
 groupshared float4 irr_tile[IRRADIANCE_TILE][IRRADIANCE_TILE];
+// Each interior texel's luminance: what this update found, and what the probe held.
+groupshared float2 irr_found[IRRADIANCE_TILE * IRRADIANCE_TILE];
+// 1 for each ray that reaches elsewhere than the probe's distances say.
+groupshared uint irr_moved[RAYS];
 
-// Integrates geometry-only irradiance (sqrt-encoded RGB) and linear sky visibility (A) for one
-// selected probe (`8x8` tile with 1-texel octahedral border), skipping OFF probes.
+// How rough the sky's cube is read along a ray, so that no small bright cloud is hit or missed by
+// chance: about as wide as the rays stand apart.
+static const float SKY_ROUGHNESS = 0.2;
+
+// Integrates geometry-only irradiance (sqrt-encoded RGB) and sky visibility (A) for one selected
+// probe (`8x8` tile with 1-texel octahedral border), skipping OFF probes.
+//
+// Sky visibility is the share of the sky's cosine-weighted light that nothing hides, not of its
+// directions, because a court open to the zenith sees none of a bright horizon.
 [shader("compute")]
 [numthreads(IRRADIANCE_TILE, IRRADIANCE_TILE, 1)]
 void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
@@ -530,13 +674,13 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     if (pair_idx >= push.control[0].x) {
         return;
     }
-    uint2 sel = push.selected[pair_idx];
+    uint4 sel = push.selected[pair_idx];
     uint half_flags = (half == 0u) ? (sel.y & 0xFFFFu) : (sel.y >> 16u);
     if ((half_flags & HALF_FLAG_ACTIVE) == 0u) {
         return;
     }
     bool reset_age = (half_flags & HALF_FLAG_RESET_AGE) != 0u;
-    uint age = max((half_flags >> HALF_AGE_SHIFT) & HALF_AGE_MASK, 1u);
+    float age = float(max((half_flags >> HALF_AGE_SHIFT) & HALF_AGE_MASK, 1u));
     uint cascade = sel.x >> 16u;
     uint pair_in_c = sel.x & 0xFFFFu;
     uint probe_idx = pair_in_c * 2u + half;
@@ -545,8 +689,32 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
 
     uint local_idx = thread.y * IRRADIANCE_TILE + thread.x;
     uint ray_base = (pair_idx * 2u + half) * RAYS;
-    irr_rays[local_idx] = push.rays[ray_base + local_idx];
-    irr_dirs[local_idx] = ray_way(update, local_idx);
+    if (local_idx < RAYS) {
+        float3 way = ray_way(probe_place(slot, probe_idx), half_turn(sel, half), local_idx);
+        irr_rays[local_idx] = push.rays[ray_base + local_idx];
+        irr_dirs[local_idx] = way;
+        float sky = 1.0;
+        uint levels = push.frame.specular_levels;
+        if (levels > 0u) {
+            float3 light = cubes[push.frame.specular].SampleLevel(samplers[LINEAR_CLAMP],
+                sky_way(push.frame.sky_turn, way), SKY_ROUGHNESS * float(levels - 1)).rgb;
+            // A black sky's visibility is the share of its directions.
+            sky = max(luminance(light), 1e-6);
+        }
+        irr_sky[local_idx] = sky;
+        irr_moved[local_idx] = 0u;
+        if (update.relit == RELIT_REBUILT) {
+            float2 uv = tile_uv(pair_tile(slot, probe_idx), DISTANCES_SIDE, way, DISTANCES_SIZE);
+            float4 both =
+                textures[update.distances_sampled].SampleLevel(samplers[LINEAR_CLAMP], uv, 0.0);
+            float2 moments = half == 0u ? both.rg : both.ba;
+            float spread = sqrt(max(moments.y - moments.x * moments.x, 0.0));
+            float reach =
+                reach_cells(irr_rays[local_idx].w, 1.0 / max(update.corners[cascade].w, 1e-6));
+            irr_moved[local_idx] =
+                abs(reach - moments.x) > max(2.0 * spread, REBUILT_REACH) ? 1u : 0u;
+        }
+    }
     if (update.emitter_count > 0u && local_idx < NEE_RAYS) {
         uint nee_base = (pair_idx * 2u + half) * NEE_RAYS * 2u + local_idx * 2u;
         irr_nee_dir[local_idx] = push.nee[nee_base].xyz;
@@ -557,11 +725,17 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     uint2 tile_origin = probe_texel(slot, probe_idx) * IRRADIANCE_TILE;
     bool interior = thread.x >= 1u && thread.x <= IRRADIANCE_SIDE
                  && thread.y >= 1u && thread.y <= IRRADIANCE_SIDE;
+    float3 fresh = float3(0.0);
+    float fresh_sky = 0.0;
+    float3 kept = float3(0.0);
+    float kept_sky = 0.0;
+    float2 found_here = float2(0.0);
     if (interior) {
         float3 dir = texel_way(thread.xy, IRRADIANCE_SIDE);
         float3 geom_sum = float3(0.0);
-        float sky_sum = 0.0;
         float w_sum = 0.0;
+        float sky_sum = 0.0;
+        float sky_whole = 0.0;
         for (uint r = 0u; r < RAYS; r++) {
             float4 found = irr_rays[r];
             // Skip opaque backface hits so trapped rays never darken valid probes.
@@ -569,71 +743,74 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
                 continue;
             }
             float w = max(dot(dir, irr_dirs[r]), 0.0);
+            float sky = w * irr_sky[r];
             if (found.w >= SKY_MISS_THRESHOLD) {
-                sky_sum += w;
+                sky_sum += sky;
             } else {
                 geom_sum += finite(max(found.rgb, 0.0)) * w;
             }
             w_sum += w;
+            sky_whole += sky;
         }
-        float3 fresh_geom = (w_sum > 1e-5) ? (geom_sum / w_sum) : float3(0.0);
-        float fresh_sky = (w_sum > 1e-5) ? (sky_sum / w_sum) : 0.0;
+        fresh = w_sum > 1e-5 ? geom_sum / w_sum : float3(0.0);
+        fresh_sky = sky_whole > 0.0 ? saturate(sky_sum / sky_whole) : 0.0;
         if (update.emitter_count > 0u) {
             float3 nee_sum = float3(0.0);
             for (uint i = 0u; i < NEE_RAYS; i++) {
                 float w = max(dot(dir, irr_nee_dir[i]), 0.0);
                 nee_sum += w * irr_nee_flux[i];
             }
-            fresh_geom += nee_sum / (PI * float(NEE_RAYS));
+            fresh += nee_sum / (PI * float(NEE_RAYS));
         }
-
-        float3 fresh_lin = min(finite(max(fresh_geom, 0.0)), BRIGHTEST);
-        float3 fresh_enc = encode_irradiance(fresh_lin);
-        float fresh_sky_sat = saturate(fresh_sky);
-        float3 kept_lin = fresh_lin;
-        float3 kept_enc = fresh_enc;
-        float kept_sky = fresh_sky_sat;
+        fresh = min(finite(max(fresh, 0.0)), BRIGHTEST);
+        kept = fresh;
+        kept_sky = fresh_sky;
         if (!reset_age) {
             float4 prev = storage[update.irradiance_storage][uint3(tile_origin + thread.xy, 0u)];
             if (all_finite4(prev)) {
-                kept_enc = max(prev.rgb, 0.0);
-                kept_lin = decode_irradiance(kept_enc);
+                kept = decode_irradiance(prev.rgb);
                 kept_sky = saturate(prev.a);
             }
         }
-        // Warming schedule: `age = 1` (`reset_age`) stores cold-start direct light; `age = 2..=6`
-        // uses `0.90` Jacobi multi-bounce sweeps to shed direct-only bias; `age = 7..=WARM_AGE`
-        // averages 5 independent 64-ray passes (`1 / (age - 5)`); settled probes drop to `0.025`
-        // for temporal stability. Blending runs in linear space before sqrt encoding so Monte Carlo
-        // variance suffers zero Jensen energy loss. Sky visibility is single-bounce so it averages
-        // smoothly across all passes (`1 / age`).
-        float sky_alpha = reset_age ? 1.0 : max(1.0 / float(age), 0.025);
-        float base_alpha;
-        if (reset_age) {
-            base_alpha = 1.0;
-        } else if (age <= 6u) {
-            base_alpha = 0.90;
-        } else if (age <= uint(WARM_AGE)) {
-            base_alpha = 1.0 / float(age - 5u);
-        } else {
-            base_alpha = 0.025;
+        found_here = float2(luminance(fresh), luminance(kept));
+    }
+    irr_found[local_idx] = found_here;
+    GroupMemoryBarrierWithGroupSync();
+
+    // While the lights change, a probe whose light is far from what it held starts over. Only then,
+    // since weighing what's found by what it is would bias the mean.
+    if (update.relit != 0u && update.relit != RELIT_WARM && age >= WARM_AGE) {
+        float2 sums = float2(0.0);
+        for (uint i = 0u; i < IRRADIANCE_TILE * IRRADIANCE_TILE; i++) {
+            sums += irr_found[i];
         }
-        // Fast-adapt settled probes only on large darkening (`kept - fresh > 0.35`, as RTXGI's
-        // `ProbeBlendingCS` does): a single-frame NEE/WRS outlier spikes upward, never dark. Cap
-        // upward steps per update in sqrt-encoded space so one noisy pass cannot inject a bright
-        // colored flash that takes ~40 updates at `0.025` to decay.
-        float3 darken = kept_enc - fresh_enc;
-        float darken_max = max(darken.r, max(darken.g, darken.b));
-        float alpha =
-            (!reset_age && darken_max > 0.35) ? min(max(base_alpha, 0.15), 1.0) : base_alpha;
-        float3 blended_lin = min(finite(max(lerp(kept_lin, fresh_lin, alpha), 0.0)), BRIGHTEST);
-        float3 rgb = encode_irradiance(blended_lin);
-        if (!reset_age && age > uint(WARM_AGE)) {
-            float3 max_enc = kept_enc + max(float3(MAX_BRIGHTEN_STEP), kept_enc * 0.05);
-            rgb = min(rgb, max_enc);
+        float dark = float(IRRADIANCE_SIDE * IRRADIANCE_SIDE) * RELIT_DARK
+            / max(update.base_exposure, 1e-6);
+        float off = abs(sums.x - sums.y) / max(max(sums.x, sums.y), dark);
+        uint moved = 0u;
+        for (uint i = 0u; i < RAYS; i++) {
+            moved += irr_moved[i];
         }
-        float sky_a = lerp(kept_sky, fresh_sky_sat, sky_alpha);
-        irr_tile[thread.y][thread.x] = nearest_half(float4(rgb, sky_a));
+        if (moved >= REBUILT_RAYS || off > RELIT) {
+            age = moved >= REBUILT_RAYS ? 0.0 : 1.0;
+            if (local_idx == 0u) {
+                uint3 at = uint3(probe_texel(slot, probe_idx), 0u);
+                float4 state = storage[update.states_storage][at];
+                storage[update.states_storage][at] = float4(state.xyz, age);
+            }
+        }
+    }
+    if (interior) {
+        // Bounced light comes from what the probes held, so newer updates outweigh older ones. The
+        // sky's visibility doesn't: its updates weigh the same, up to where the mean runs.
+        float runs = bounced_share(float(update.history));
+        float alpha = reset_age ? 1.0 : bounced_share(age);
+        float sky_alpha = reset_age ? 1.0 : max(1.0 / max(age, 1.0), runs);
+        // Blended in linear light: the mean of square roots would lose light to noise.
+        float3 light = min(finite(max(lerp(kept, fresh, alpha), 0.0)), BRIGHTEST);
+        float4 blended = float4(encode_irradiance(light), lerp(kept_sky, fresh_sky, sky_alpha));
+        irr_tile[thread.y][thread.x] =
+            dithered_half(blended, chances(tile_origin + thread.xy, update.seed));
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -642,13 +819,18 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
 }
 
 // Shared tile and preloaded ray distances for `distances_main`.
-groupshared float3 dist_dirs[RAYS];
-groupshared float dist_w0[RAYS];
-groupshared float dist_w1[RAYS];
+groupshared float3 dist_dirs[2][RAYS];
+groupshared float dist_reach[2][RAYS];
 groupshared float4 dist_tile[DISTANCES_TILE][DISTANCES_TILE];
+
+// The mean of `d^DISTANCE_POWER` over a sphere's ways: what a ray weighs in a texel on average.
+static const float DISTANCE_SHARE = 0.5 / (DISTANCE_POWER + 1.0);
 
 // Integrates cell-normalized radial distance moments (even probe RG, odd probe BA) for one
 // selected pair (`16x16` tile with 1-texel octahedral border), avoiding write-write races.
+//
+// An update counts in a texel's mean by how much its rays weigh there, because a narrow lobe holds
+// a ray or none of each update's. So the mean is that of all rays of all updates.
 [shader("compute")]
 [numthreads(DISTANCES_TILE, DISTANCES_TILE, 1)]
 void distances_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
@@ -656,12 +838,10 @@ void distances_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     if (pair_idx >= push.control[0].x) {
         return;
     }
-    uint2 sel = push.selected[pair_idx];
-    uint flags0 = sel.y & 0xFFFFu;
-    uint flags1 = sel.y >> 16u;
-    bool active0 = (flags0 & HALF_FLAG_ACTIVE) != 0u;
-    bool active1 = (flags1 & HALF_FLAG_ACTIVE) != 0u;
-    if (!active0 && !active1) {
+    uint4 sel = push.selected[pair_idx];
+    uint2 flags = uint2(sel.y & 0xFFFFu, sel.y >> 16u);
+    bool2 active = (flags & HALF_FLAG_ACTIVE) != 0u;
+    if (!any(active)) {
         return;
     }
 
@@ -669,16 +849,15 @@ void distances_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     uint cascade = sel.x >> 16u;
     uint pair_in_c = sel.x & 0xFFFFu;
     uint slot = update.wraps[cascade].w;
-    float spacing = max(update.spacings[cascade], 1e-6);
+    float inv_spacing = 1.0 / max(update.corners[cascade].w, 1e-6);
 
     uint local_idx = thread.y * DISTANCES_TILE + thread.x;
     if (local_idx < RAYS) {
-        dist_dirs[local_idx] = ray_way(update, local_idx);
-        if (active0) {
-            dist_w0[local_idx] = push.rays[(pair_idx * 2u) * RAYS + local_idx].w;
-        }
-        if (active1) {
-            dist_w1[local_idx] = push.rays[(pair_idx * 2u + 1u) * RAYS + local_idx].w;
+        for (uint half = 0u; half < 2u; half++) {
+            dist_dirs[half][local_idx] =
+                ray_way(probe_place(slot, pair_in_c * 2u + half), half_turn(sel, half), local_idx);
+            dist_reach[half][local_idx] =
+                reach_cells(push.rays[(pair_idx * 2u + half) * RAYS + local_idx].w, inv_spacing);
         }
     }
     GroupMemoryBarrierWithGroupSync();
@@ -687,75 +866,38 @@ void distances_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     bool interior = thread.x >= 1u && thread.x <= DISTANCES_SIDE
                  && thread.y >= 1u && thread.y <= DISTANCES_SIDE;
     if (interior) {
-        bool reset0 = (flags0 & HALF_FLAG_RESET_AGE) != 0u;
-        bool reset1 = (flags1 & HALF_FLAG_RESET_AGE) != 0u;
-        uint age0 = max((flags0 >> HALF_AGE_SHIFT) & HALF_AGE_MASK, 1u);
-        uint age1 = max((flags1 >> HALF_AGE_SHIFT) & HALF_AGE_MASK, 1u);
-
-        float4 pair = float4(0.0);
-        if (!(active0 && reset0 && active1 && reset1)) {
-            pair = storage[update.distances_storage][uint3(tile_origin + thread.xy, 0u)];
-        }
+        float4 pair = storage[update.distances_storage][uint3(tile_origin + thread.xy, 0u)];
         float3 dir = texel_way(thread.xy, DISTANCES_SIDE);
-        float inv_spacing = 1.0 / spacing;
-        float most_norm2 = MOST_NORM * MOST_NORM;
-
-        if (active0) {
-            float sum_r = 0.0;
-            float sum_r2 = 0.0;
+        for (uint half = 0u; half < 2u; half++) {
+            if (!active[half]) {
+                continue;
+            }
+            float2 sum = float2(0.0);
             float w_sum = 0.0;
             for (uint r = 0u; r < RAYS; r++) {
-                float d = max(dot(dir, dist_dirs[r]), 0.0);
-                // DISTANCE_POWER = 16.0 via 4 squarings.
-                float w = d * d;
-                w *= w;
-                w *= w;
-                w *= w;
-                float reach = dist_w0[r];
-                float r_norm = reach >= SKY_MISS_THRESHOLD ? MOST_NORM
-                    : reach < 0.0 ? min(0.2 * (-reach) * inv_spacing, MOST_NORM)
-                    : min(reach * inv_spacing, MOST_NORM);
-                sum_r += r_norm * w;
-                sum_r2 += (r_norm * r_norm) * w;
+                float w = pow(max(dot(dir, dist_dirs[half][r]), 0.0), DISTANCE_POWER);
+                float cells = dist_reach[half][r];
+                sum += float2(cells, cells * cells) * w;
                 w_sum += w;
             }
-            float2 fresh = (w_sum > 1e-6)
-                ? float2(clamp(sum_r / w_sum, 0.0, MOST_NORM),
-                         clamp(sum_r2 / w_sum, 0.0, most_norm2))
-                : float2(MOST_NORM, most_norm2);
-            float2 kept = (reset0 || !all_finite2(pair.rg)) ? fresh : max(pair.rg, 0.0);
-            float alpha = reset0 ? 1.0 : max(1.0 / float(age0), 0.025);
-            pair.rg = lerp(kept, fresh, alpha);
-        }
-
-        if (active1) {
-            float sum_r = 0.0;
-            float sum_r2 = 0.0;
-            float w_sum = 0.0;
-            for (uint r = 0u; r < RAYS; r++) {
-                float d = max(dot(dir, dist_dirs[r]), 0.0);
-                float w = d * d;
-                w *= w;
-                w *= w;
-                w *= w;
-                float reach = dist_w1[r];
-                float r_norm = reach >= SKY_MISS_THRESHOLD ? MOST_NORM
-                    : reach < 0.0 ? min(0.2 * (-reach) * inv_spacing, MOST_NORM)
-                    : min(reach * inv_spacing, MOST_NORM);
-                sum_r += r_norm * w;
-                sum_r2 += (r_norm * r_norm) * w;
-                w_sum += w;
+            float2 fresh = w_sum > 1e-12 ? sum / w_sum : float2(MOST_NORM, MOST_NORM * MOST_NORM);
+            float2 kept = half == 0u ? pair.rg : pair.ba;
+            float alpha = 1.0;
+            if ((flags[half] & HALF_FLAG_RESET_AGE) == 0u && all_finite2(kept)) {
+                float age = float(max((flags[half] >> HALF_AGE_SHIFT) & HALF_AGE_MASK, 1u));
+                float runs = bounced_share(float(update.history));
+                float share = w_sum / (float(RAYS) * DISTANCE_SHARE);
+                alpha = saturate(max(1.0 / age, runs) * share);
             }
-            float2 fresh = (w_sum > 1e-6)
-                ? float2(clamp(sum_r / w_sum, 0.0, MOST_NORM),
-                         clamp(sum_r2 / w_sum, 0.0, most_norm2))
-                : float2(MOST_NORM, most_norm2);
-            float2 kept = (reset1 || !all_finite2(pair.ba)) ? fresh : max(pair.ba, 0.0);
-            float alpha = reset1 ? 1.0 : max(1.0 / float(age1), 0.025);
-            pair.ba = lerp(kept, fresh, alpha);
+            float2 mean = lerp(kept, fresh, alpha);
+            if (half == 0u) {
+                pair.rg = mean;
+            } else {
+                pair.ba = mean;
+            }
         }
-
-        dist_tile[thread.y][thread.x] = nearest_half(pair);
+        dist_tile[thread.y][thread.x] =
+            dithered_half(pair, chances(tile_origin + thread.xy, update.seed));
     }
     GroupMemoryBarrierWithGroupSync();
 

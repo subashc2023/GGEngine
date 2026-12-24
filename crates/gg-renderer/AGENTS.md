@@ -84,8 +84,8 @@ cargo gg render-lab --update                    # the change is kept: its scores
 - Don't chase a difference below `noise`, which is the reference's own.
 - Two runs of one build differ by at most 0.0002 in `typical`, 0.0004 in `p90` and 0.0007 in
   `light`, on one machine. `--check` allows 0.003, 0.01 and 0.005, and what noise may add.
-- Each view has a run of its own, because a view's bounce light settles by what its run drew
-  before. So a view scores the same alone as with the rest.
+- Each view has a run of its own, because a view's bounce light settles within a few percent by
+  what its run drew before. So a view scores the same alone as with the rest.
 - Commit the showcase's `render_lab.scores` with the change that moves it. `--scene` and `--view`
   with `--update` rewrite only their own lines.
 - With its references kept, the lab takes under a minute for Sponza's three views and Bistro's on

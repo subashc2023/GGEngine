@@ -147,6 +147,9 @@ Each phase's milestones, and what each deferred, are in git history.
   three toroidal 24×12×24 probe cascades with geometry-only irradiance, sky visibility and specular
   occlusion, `Environment::bounce_light`, opt-in `App::bounce_light()`, `"Global illumination"`
   setting, `bounce_light` view mode and pass, and GPU regression tests (2026-12-18)
+- **Bounce light held to paths**: probes that converge, bounce light on in few updates, stand at
+  walls, weigh the sky they see and find changed lights and meshes, with a fourth, finer cascade
+  (2026-12-24)
 - **Paths ended and lit by chance, exactly**: pbrt's Russian roulette and one light a point, held to
   Cycles in the box lit by point lights and the sun (2026-12-15)
 - **Rough metals as Cycles renders them**: a metal's light scattered more than once, as Cycles'

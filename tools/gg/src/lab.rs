@@ -454,8 +454,8 @@ fn missing(path: &Path, fetched: &Fetch, project: &Path) -> Option<String> {
 impl Lab<'_> {
     /// Starts the game anew.
     ///
-    /// Each view has a run of its own, because a view's settled light depends on what its run drew
-    /// before: Bistro's bounce light settled to 3 times as much after Sponza's as in a fresh run.
+    /// Each view has a run of its own, because a view's settled light depends a little on what its run
+    /// drew before: Bistro's bounce light settles 2% brighter after Sponza's than in a fresh run.
     fn game(&self) -> Result<Game, Failure> {
         let log = self.out.join("game.log");
         Game::start(&self.exe, self.asked.size, &log, &self.pick)

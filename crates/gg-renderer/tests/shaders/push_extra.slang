@@ -17,7 +17,7 @@ struct Frame {
     float4 tint;
     float4 shade;
     float4 glow;
-    float4 haze[60];
+    float4 haze[62];
 };
 
 struct Push {

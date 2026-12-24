@@ -885,7 +885,9 @@ impl Recorder<'_> {
                 .flatten()
                 .or(viewing.bounce_ao_spacing);
             if let Some(spacing) = bounce_spacing {
-                settings.radius = settings.radius.min(0.25 * spacing);
+                settings.radius = settings
+                    .radius
+                    .min(crate::bounce_light::OCCLUSION_CELLS * spacing);
             }
             ao::Seen {
                 clip_from_view,

@@ -317,7 +317,7 @@ struct Split {
 // How many cascades of bounce light's probes there are, and the probes across, up and deep in
 // each: `CASCADES` and `PROBES` in src/bounce_light.rs.
 static const uint3 PROBES = uint3(24, 12, 24);
-static const uint PROBE_CASCADES = 3;
+static const uint PROBE_CASCADES = 4;
 
 // Bounce light's probes round what the view shows nearest, as bounce.slang reads them. All 0 for
 // none, as in every pass but those that shade lit draws and those that trace the probes.
