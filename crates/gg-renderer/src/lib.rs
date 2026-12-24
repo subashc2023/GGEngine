@@ -249,8 +249,8 @@ pub struct Renderer {
     glass_as_cycles: bool,
     /// What paths traced layer coats by as Cycles does ([`Renderer::trace_layers_as_cycles`]).
     cycles_layers: Option<ggx_layers::CyclesLayers>,
-    /// Whether what's inside a light's sphere is lit by it, as in Cycles
-    /// ([`Renderer::trace_lights_as_cycles`]).
+    /// Whether what's inside a light's sphere is lit by it, and smooth thin glass shows the sphere, as
+    /// in Cycles ([`Renderer::trace_lights_as_cycles`]).
     lights_as_cycles: bool,
     /// From asked to answered.
     picks: Picks,
@@ -1062,9 +1062,10 @@ impl Renderer {
         Ok(())
     }
 
-    /// Has the lights of a size that paths traced find light what's inside their spheres too, as
-    /// Cycles' do, where the engine's shine outward alone (shaders/trace.slang's `shone_from`). For
-    /// the GPU tests, which hold the rest of them to Cycles' renders.
+    /// Has the lights of a size that paths traced find light what's inside their spheres too, and
+    /// show behind smooth thin glass, as Cycles' do. The engine's shine outward alone, and stay hidden
+    /// from the camera behind what leaves its way straight (shaders/trace.slang's `shone_from` and
+    /// `meet`). For the GPU tests, which hold the rest of them to Cycles' renders.
     #[doc(hidden)]
     pub fn trace_lights_as_cycles(&mut self, as_cycles: bool) {
         self.lights_as_cycles = as_cycles;

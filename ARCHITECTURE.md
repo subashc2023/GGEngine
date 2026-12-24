@@ -3767,10 +3767,14 @@ a mode games ship with.
     weighed by the power heuristic. Once a bounce's walk says how far its way goes, it scans the
     lights for those it met before there, a test of a sphere each, as next-event estimation scans
     them to weigh each by its BRDF.
-  - The camera's own rays don't see one, as Cycles' don't by default: they see the bulb.
+  - The camera's own rays don't see one, as Cycles' don't by default: they see the bulb. Nor do they
+    past blends and smooth glass that leaves their way straight, so a window put before a lamp
+    doesn't show its sphere. Cycles' rays see one past the first pane. Reflections and refractions
+    show it.
   - It shines outward alone, as pbrt-v4's sphere does, so nothing inside is lit by it. Cycles' lights
     the inside too, and a white bulb there gives back nearly half as much light again, which only
-    bounces find, as fireflies. A switch only the GPU tests set takes it as Cycles does.
+    bounces find, as fireflies.
+  - A switch only the GPU tests set takes both as Cycles does.
   - A spot's cone dims it by the way its light goes. glTF's cone fades as the square of how far a
     cosine is into it, over a thousandth of the cosine at least, where Cycles' fades by a
     smoothstep. The box holds a hard edge, which both have.
@@ -3843,9 +3847,9 @@ a mode games ship with.
   MikkTSpace's frame as its bakers and Cycles take it: the interpolated tangent as it is, along U,
   shorter than a unit between unlike corners and not square to the normal, and the bitangent up
   the texture. The raster takes the same frame.
-  - A normal map can turn the normal away from the view. Paths and the raster then reflect nothing
-    toward it by GGX, as Cycles' GGX takes no view from below its normal, while a Lambertian base
-    is lit as ever.
+  - A normal map can turn the normal away from the view. Paths and the raster then pull it toward
+    the triangle's until it faces the view (shading.slang's `adapt_normal`). Cycles leaves it, and
+    its GGX reflects nothing there ([DEFECTS.md](docs/DEFECTS.md)).
   - Where it turns the normal past the interpolated normal's horizon, ways below that horizon light
     nothing, except a specular bounce's, as Cycles' `bump_shadowing_term` has it. In the raster, a
     model's lights and sky light nothing from there either. A sprite's quad only stands for a solid
@@ -3859,7 +3863,8 @@ a mode games ship with.
     - Under TAA, the reflections' taps below the horizon take no light (`sky_tap`).
     - Without TAA, the split sum weighs its lookup by GGX's lobe's shares above that horizon too
       (`split_sum_light`), so the bumps reflect nothing from below it.
-- Paths shade a smooth mesh by its interpolated normals, as Cycles does.
+- Paths shade a smooth mesh by its interpolated normals, as Cycles does, except at grazing views,
+  where they turn them as the raster does ([DEFECTS.md](docs/DEFECTS.md)).
   - Next-event estimation takes a light below a triangle's horizon if it's above the interpolated
     normal's, and the shadow ray decides. Bounces below the triangle's horizon end, as Cycles'
     samples do.

@@ -366,9 +366,10 @@
 //! - Glossy hall: a stone floor in strips of roughness 0.05 to 0.6, before tall windows and bright
 //!   and dark plinths.
 //! - Metals: gold, copper, steel and aluminum, balls of roughness 0.05 to 0.6 and turned pieces.
-//! - Car paint: a metallic base under KHR_materials_clearcoat, which the engine doesn't read yet.
-//! - Cloth: velvet over a ball and cotton over a chair, with KHR_materials_sheen, not read yet
-//!   either. The test lets both fall by position-based dynamics.
+//! - Car paint: a metallic base under KHR_materials_clearcoat, which paths traced show and the
+//!   raster doesn't.
+//! - Cloth: velvet over a ball and cotton over a chair, with KHR_materials_sheen, which the engine
+//!   doesn't read yet. The test lets both fall by position-based dynamics.
 //! - Skin: a sculpted head by a tall window, the sun on it from behind. Its subsurface scattering's
 //!   numbers have a place in `bust.rs`'s `skin`, for when the engine has any.
 //! - Foliage: potted plants, vines and a hedge of masked cards, the sun behind them.

@@ -1362,7 +1362,8 @@ pub(crate) fn clearcoats_dim_the_light_from_below_them() {
 /// normal map, and its factor and roughness from red and green, bend and weigh it as they should.
 ///
 /// Each pixel's paths draw the same ways of both, so 64 a pixel tell them within 0.5%: under a sky
-/// brighter to one side, and the sun, which only next-event estimation finds.
+/// brighter to one side, and the sun, which only next-event estimation finds. Then a lamp and the
+/// sun have sizes, which bounces off the clearcoat find too.
 pub(crate) fn a_clearcoat_over_black_shows_black_plastics_own_coat() {
     const SIZE: u32 = 24;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
@@ -1378,7 +1379,17 @@ pub(crate) fn a_clearcoat_over_black_shows_black_plastics_own_coat() {
         luminance: 1.0,
         rotation: 0.0,
     });
-    stores.lights = vec![sun(Vec3::new(-0.6, -0.3, -1.0), None)];
+    let small = sun(Vec3::new(-0.6, -0.3, -1.0), None);
+    let lamp = RenderLight {
+        kind: RenderLightKind::Point,
+        position: Vec3::new(-0.3, 0.4, 0.9),
+        direction: Vec3::NEG_Z,
+        color: Vec3::splat(0.5),
+        range: None,
+        shadow_distance: None,
+        size: 0.15,
+    };
+    let sized = vec![RenderLight { size: 0.1, ..small }, lamp];
     let mut map = |name: &str, texel: [u8; 4], holds: Map| {
         let texels = [texel; 16];
         let map = (stores.textures).add(name, [4, 4], texels.as_flattened(), Texels::Map(holds));
@@ -1422,27 +1433,28 @@ pub(crate) fn a_clearcoat_over_black_shows_black_plastics_own_coat() {
         },
     };
     let viewport = filling([SIZE, SIZE]);
-    let [plain, over] = [("plastic", plastic), ("coated", coated)].map(|(name, material)| {
+    let draws = [("plastic", plastic), ("coated", coated)].map(|(name, material)| {
         let vertices = flat([(&corners, &uvs)].into_iter());
         let mut draws = Draws::default();
         draw_triangles(&mut stores, &mut draws, name, &vertices, &material);
-        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-        traced_light(
-            &mut renderer,
-            &mut stores,
-            (viewport, viewpoint, &draws),
-            64,
-            2,
-        )
+        draws
     });
     let factor = 0.75 * 128.0 / 255.0;
-    for (i, (plain, over)) in plain.iter().zip(&over).enumerate() {
-        let expected = *plain * factor;
-        assert!(expected.min_element() > 0.0, "pixel {i} shows no light");
-        assert!(
-            (*over - expected).abs().max_element() < 0.005 * expected.max_element(),
-            "pixel {i}: {over} under a clearcoat, {expected} of the plastic's"
-        );
+    for (lit, lights) in [("the sun", vec![small]), ("lights of a size", sized)] {
+        stores.lights = lights;
+        let [plain, over] = draws.each_ref().map(|draws| {
+            settle(&mut renderer, &mut stores, viewport, viewpoint, draws);
+            let view = (viewport, viewpoint, draws);
+            traced_light(&mut renderer, &mut stores, view, 64, 2)
+        });
+        for (i, (plain, over)) in plain.iter().zip(&over).enumerate() {
+            let expected = *plain * factor;
+            assert!(expected.min_element() > 0.0, "pixel {i} shows no light");
+            assert!(
+                (*over - expected).abs().max_element() < 0.005 * expected.max_element(),
+                "pixel {i} under {lit}: {over} of a clearcoat, {expected} of the plastic's"
+            );
+        }
     }
 }
 

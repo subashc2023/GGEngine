@@ -162,7 +162,8 @@ struct Trace {
     // layer coats as Cycles does (`cycles_layer_albedo`); 0 to layer them as clearcoat.slang and
     // dielectric.slang do.
     uint2 cycles_layers;
-    // 1 to light what's inside a light's sphere, as Cycles does (`shone_from`).
+    // 1 to light what's inside a light's sphere, and show spheres past smooth thin glass, as Cycles
+    // does (`shone_from`, `meet`).
     uint lights_as_cycles;
 };
 
@@ -1842,7 +1843,9 @@ float3 shadow_start(Origin origin, float3 to_light, bool through) {
 //   `Trace::lights_as_cycles` takes it as Cycles does, for the GPU tests.
 // - Next-event estimation draws a way uniform over the cone a light spans, and bounces find it too
 //   (`meet`), weighed by the power heuristic. The camera's own rays don't see one, as Cycles'
-//   don't by default: they see the bulb.
+//   don't by default: they see the bulb. Nor do they past blends and smooth glass that leaves their
+//   way straight, where Cycles' do, as `Trace::lights_as_cycles` takes it: a window put before a
+//   lamp would show its sphere.
 // - A spot's cone dims it by the way its light goes, not by where the point it lights is. glTF's
 //   range dims it by how far its middle is from the point it lights.
 
@@ -2558,7 +2561,8 @@ struct PathState {
     VolumeStack volumes;
     // Where the path last bounced, its shading normal there, whether next-event estimation there
     // picked emitters on both sides (`Lobes::both`), whether its way ran below the interpolated
-    // normal, and its directional density: 0 before the first bounce, and of a delta.
+    // normal, and its directional density: 0 before the first bounce, and of a delta. The normal
+    // stays 0 while the path has only passed straight on from the camera (`meet`).
     float3 last_at;
     float3 last_normal;
     float last_density;
@@ -2618,8 +2622,9 @@ float3 clearcoat_way(Clearcoat coat, float3 view, float3 t, float3 b, float3 nor
 // Adds the lights of a size that path `p` meets within `reach` of `p.origin` along its way, each
 // weighed against next-event estimation from `p.last_at` finding it, and dimmed by the glass
 // between: `p.throughput` holds what glass took before `p.origin`. A `reach` of `FARTHEST` is out of
-// the world, where the disks of the sky are. The camera's rays meet none. A way crosses a light's
-// sphere where it first enters it, or, as Cycles takes it, leaves it from inside.
+// the world, where the disks of the sky are. A path meets none until something turns its way from the
+// camera's (`PathState::last_normal`). A way crosses a light's sphere where it first enters it, or, as
+// Cycles takes it, leaves it from inside.
 //
 // Called once the way's walk is done, so no walk holds a light the path is on its way to: held, up to
 // 1 frame in 5 read one wrong on an M5 Max under KosmicKrisp (docs/DEFECTS.md). And called from one
@@ -2714,7 +2719,7 @@ bool scatter_path<S : IScene, let COATED : bool, let SIZED : bool>(S scene, uint
         if (hit.found) {
             reach = distance(p.origin, found(frame.materials, hit, p.direction).world);
         }
-        if (p.bounce > 0) {
+        if (p.bounce > 0 && (any(p.last_normal != 0.0) || push.trace->lights_as_cycles != 0)) {
             meet(frame, p, reach);
         }
     }
@@ -2898,6 +2903,9 @@ bool scatter_path<S : IScene, let COATED : bool, let SIZED : bool>(S scene, uint
         if (SIZED) {
             // Where lights of a size are met from (`meet`).
             p.last_at = at.world;
+            if (!straight) {
+                p.last_normal = lit.normal;
+            }
         }
     } else {
         // Past the interpolated normal's horizon (which only a normal map reaches past): NEE

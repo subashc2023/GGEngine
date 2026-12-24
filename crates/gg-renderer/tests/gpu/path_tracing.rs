@@ -24,6 +24,7 @@ use gg_renderer::{
     TRACED_BOUNCES, Texels, Textures, Tracing, ViewMode, Viewpoint, Workflow, Wrap, codes,
 };
 
+use crate::cycles::Finish;
 use crate::support::*;
 
 /// Path-traced ground shades as its BRDF says, within 2% each channel.
@@ -3036,6 +3037,107 @@ pub(crate) fn a_lamp_gives_its_intensity_whatever_its_bulb() {
     assert!(
         shut_in < point * 1e-3,
         "its bulb shuts a point in: {shut_in}"
+    );
+    shut_down(renderer);
+}
+
+/// A lamp's sphere and a sun's disk stay hidden from the camera behind what leaves its way straight.
+///
+/// A lamp hangs over a floor, seen from above through two panes of smooth thin glass and a blend.
+/// Each pixel shows the floor lit as by a point there. One pane tilts, as the lamp shows in light
+/// that parallel panes reflect twice. The sun behind a pane shows nothing. Cycles shows both past its
+/// first pane ([`Renderer::trace_lights_as_cycles`]). A pane that reflects a lamp in front of it
+/// still shows its sphere, as much as the pane's faces return.
+pub(crate) fn a_lamps_sphere_stays_hidden_behind_clear_glass() {
+    const SIZE: u32 = 16;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let matte = |of: f32| Material {
+        base_color: Vec4::new(of, of, of, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        ..Material::default()
+    };
+    let clear = Finish::Pane {
+        color: Vec3::ONE,
+        roughness: 0.0,
+        ior: 1.5,
+    };
+    let gone = Material {
+        base_color: Vec4::new(1.0, 1.0, 1.0, 0.0),
+        alpha: AlphaMode::Blend,
+        ..Material::default()
+    };
+    let [floor, black, pane, gone] =
+        [matte(0.3), matte(0.0), clear.material(), gone].map(|material| {
+            let material = stores.materials.add(&material);
+            MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+        });
+    let layers = |layers: &[(&MeshDraw, f32)]| {
+        let mut draws = Draws::default();
+        for &(draw, up) in layers {
+            draws.push_draw(facing_up(6.0, Vec3::Y * up), draw, 0);
+        }
+        draws
+    };
+    let mut window = layers(&[(&floor, 0.0), (&pane, 2.0), (&gone, 2.1)]);
+    let tilted = Mat4::from_translation(Vec3::Y * 2.4) * Mat4::from_rotation_z(0.2);
+    window.push_draw(tilted * facing_up(3.0, Vec3::ZERO), &pane, 0);
+    let mirror = layers(&[(&black, 0.0), (&pane, 0.5)]);
+    let open = layers(&[(&pane, 2.0)]);
+    let viewport = filling([SIZE, SIZE]);
+    let viewpoint = looking_down(Vec3::Y * 4.0, 0.2, 10.0);
+    let mut seen = |draws: &Draws, kind: RenderLightKind, size: f32, as_cycles: bool| {
+        renderer.trace_lights_as_cycles(as_cycles);
+        stores.lights = vec![RenderLight {
+            kind,
+            position: Vec3::Y,
+            direction: Vec3::Y,
+            color: Vec3::splat(3.0),
+            range: None,
+            shadow_distance: None,
+            size,
+        }];
+        settle(&mut renderer, &mut stores, viewport, viewpoint, draws);
+        let view = (viewport, viewpoint, draws);
+        let light = traced_light(&mut renderer, &mut stores, view, 1024, 8);
+        let lights = light.iter().map(|pixel| pixel.y);
+        let mean = lights.clone().sum::<f32>() / light.len() as f32;
+        [mean, lights.fold(0.0, f32::max)]
+    };
+    let radius = 0.2;
+    let point = seen(&window, RenderLightKind::Point, 0.0, false);
+    let lamp = seen(&window, RenderLightKind::Point, radius, false);
+    let lamp_in_cycles = seen(&window, RenderLightKind::Point, radius, true);
+    let sun = seen(&open, RenderLightKind::Directional, 0.1, false);
+    let sun_in_cycles = seen(&open, RenderLightKind::Directional, 0.1, true);
+    let mirrored = seen(&mirror, RenderLightKind::Point, radius, false);
+    println!(
+        "behind panes, the mean and most of a point {point:?}, a lamp {lamp:?}, in Cycles \
+         {lamp_in_cycles:?}; a sun {sun:?}, in Cycles {sun_in_cycles:?}; a lamp mirrored \
+         {mirrored:?}"
+    );
+    // The lamp's light that a pane returns to the floor is found by its sphere alone, a hundredth.
+    assert!(
+        (lamp[0] / point[0] - 1.0).abs() < 0.02,
+        "{lamp:?} against {point:?}"
+    );
+    assert!(lamp[1] < point[0] * 1.5, "{lamp:?} against {point:?}");
+    assert_eq!(sun, [0.0; 2], "the sun's disk shows behind a pane");
+    let sphere = 3.0 / (PI * radius * radius);
+    let sine = math::libm::sinf(0.1);
+    let disk = 3.0 / (PI * sine * sine);
+    assert!(lamp_in_cycles[0] > sphere * 0.7, "{lamp_in_cycles:?}");
+    assert!(sun_in_cycles[0] > disk * 0.7, "{sun_in_cycles:?}");
+    // The near face returns a share, and so does the far one, summed.
+    let returned = slab_reflects(1.0, 1.5, DVec3::ONE).y as f32 * sphere;
+    assert!(
+        (mirrored[0] / returned - 1.0).abs() < 0.03,
+        "{mirrored:?} against {returned}"
     );
     shut_down(renderer);
 }

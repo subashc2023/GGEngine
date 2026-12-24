@@ -36,7 +36,8 @@ blender --background --factory-startup --python-exit-code 1 --python tools/blend
 
 - It takes 20 to 60 s a reference on an M5 Max's GPU.
 - `GG_CORNELL_PATHS=65536` checks to 0.04% of the light, in about 120 s there for the boxes and
-  15 s for the open sky.
+  15 s for the open sky. The open sky and the textured, smooth and glass boxes fail at that count
+  ([DEFECTS.md](../../docs/DEFECTS.md)).
 - The test writes its light, and each pixel's difference over the errors, in a folder of
   `target/tmp` named for each box.
 - The showcase's `cornell_box.ron` shows each box as a view, for the editor's Render to trace.
