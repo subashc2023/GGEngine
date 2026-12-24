@@ -319,10 +319,12 @@ const TRACER: &str = "tracer";
 /// skinned vertices.
 const TRACED_SHADERS: [&str; 4] = ["atmosphere", "opacity", "prefilter", "skin"];
 
-/// The code that feeds the tracer, tables and all.
-const TRACED_SOURCES: [&str; 4] = [
+/// The code that feeds the tracer, tables and all. `src/ggx_ltc.rs`'s table is the raster's alone.
+const TRACED_SOURCES: [&str; 6] = [
+    "src/cloth.rs",
     "src/ggx_coat.rs",
     "src/ggx_glass.rs",
+    "src/ggx_layers.rs",
     "src/trace.rs",
     "src/traced.rs",
 ];

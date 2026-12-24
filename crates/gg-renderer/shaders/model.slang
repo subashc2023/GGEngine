@@ -363,9 +363,8 @@ float4 glass_reflection(Frame* frame, Material material, Varyings input, float3 
         return float4(0.0);
     }
     float3 to_eye = normalize(frame.eye.xyz - input.world * frame.eye.w);
-    float3 vertex_normal;
-    float3 normal = adapted_shading_normal(material, geometric, to_eye, input.normal, input.tangent,
-                                           shows_front, surface, mapped, true, vertex_normal);
+    float3 normal = mirroring_normal(material, geometric, to_eye, input.normal, input.tangent,
+                                     shows_front, surface, mapped);
     // A mirror turns a way twice as far as its normal: GGX's slopes spread by alpha² / 2 each way,
     // a reflection's ways by 2 alpha² (`spread_roughness`).
     float alpha = roughness * roughness;
@@ -636,11 +635,9 @@ NormalTargets normal_main(Varyings input, bool front: SV_IsFrontFace) {
     bool shows_front = front != (input.side.x < 0.0);
     float3 view = normalize(frame.eye.xyz - input.world * frame.eye.w);
     float3 geometric = geometric_normal(face, view, input.normal);
-    float3 vertex_normal;
     NormalTargets out;
-    out.normal = float4(adapted_shading_normal(material, geometric, view, input.normal,
-                                               input.tangent, shows_front, surface, mapped, true,
-                                               vertex_normal),
+    out.normal = float4(mirroring_normal(material, geometric, view, input.normal, input.tangent,
+                                         shows_front, surface, mapped),
                         normal_alpha(material, surface, frame.reflections.max_roughness));
     out.motion = float4(input.moved, 0.0);
     return out;

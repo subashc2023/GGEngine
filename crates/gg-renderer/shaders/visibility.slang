@@ -353,10 +353,8 @@ void normal_main(uint3 pixel: SV_DispatchThreadID) {
         sampled_by(shown.material, 2, shown.uv, shown.uv_across, shown.uv_down).xy * 2.0 - 1.0;
     float4 surface = sampled_by(shown.material, 1, shown.uv, shown.uv_across, shown.uv_down);
     float3 view = normalize(frame.eye.xyz - shown.world * frame.eye.w);
-    float3 vertex_normal;
-    float3 normal = adapted_shading_normal(shown.material, shown.geometric, view, shown.normal,
-                                           shown.tangent, shown.front, surface, mapped, true,
-                                           vertex_normal);
+    float3 normal = mirroring_normal(shown.material, shown.geometric, view, shown.normal,
+                                     shown.tangent, shown.front, surface, mapped);
     float alpha = normal_alpha(shown.material, surface, frame.reflections.max_roughness);
     storage[push.target][at] = float4(normal, alpha);
 }

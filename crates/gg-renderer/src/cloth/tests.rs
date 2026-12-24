@@ -246,4 +246,4 @@ fn a_sheens_ways_there_and_back_differ_by_its_fit() {
 }
 
 /// How far [`a_sheens_ways_there_and_back_differ_by_its_fit`]'s light may differ, by roughness.
-const WAYS_APART: [f64; 5] = [1.0; 5];
+const WAYS_APART: [f64; 5] = [0.55, 0.24, 0.13, 0.055, 0.047];

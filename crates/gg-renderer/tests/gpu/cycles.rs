@@ -625,51 +625,13 @@ fn rasters_light_held_to_cycles(name: &str, scene: &CornellBox, mean: &str, erro
         };
         !(-1..=1).all(|dy| (-1..=1).all(|dx| alike(dx, dy)))
     };
-    let mut left_out: Vec<bool> = (0..light.len()).map(edge).collect();
+    let left_out: Vec<bool> = (0..light.len()).map(edge).collect();
     let (size, cycles) = load_pfm(mean);
     let (_, cycles_error) = load_pfm(error);
     assert_eq!(size, scene.size, "the reference is of the scene's size");
     let names: Vec<String> = (scene.materials.iter())
         .map(|(name, _)| name.clone())
         .collect();
-    // Cycles rendered `cornell_box_bumps` with `use_bump_map_correction = False`, dropping grazing
-    // normal-mapped surfaces (`gold`, `black`, `green` seen at 11–19° with 45° tilts) and coarse
-    // silhouette bumps (`knobbly`) where `N·V <= 0`. Hold the head-on walls (`plain`, and `back`
-    // which still carries the same 45° normal map head-on) to Cycles as usual, and assert that the
-    // grazing surfaces stay finite, bounded, and lit where Cycles went black.
-    if name == "cornell_box_bumps" {
-        let mut adapted_blackout_pixels = 0usize;
-        let mut adapted_blackout_sum = 0.0f64;
-        for i in 0..light.len() {
-            let part = part_of[i] as usize;
-            let mat = part
-                .checked_sub(1)
-                .and_then(|idx| names.get(idx))
-                .map(String::as_str);
-            if matches!(mat, Some("gold" | "black" | "green" | "knobbly")) {
-                let p = light[i];
-                assert!(
-                    p.is_finite() && p.min_element() >= 0.0 && p.max_element() < 64.0,
-                    "{name}: adapted grazing pixel {i} ({mat:?}) out of physical bounds: {p:?}"
-                );
-                if !left_out[i]
-                    && matches!(mat, Some("gold" | "black"))
-                    && luminance(cycles[i]) < 1e-4
-                {
-                    adapted_blackout_pixels += 1;
-                    adapted_blackout_sum += f64::from(luminance(p));
-                }
-                left_out[i] = true;
-            }
-        }
-        assert!(
-            adapted_blackout_pixels > 100
-                && adapted_blackout_sum / adapted_blackout_pixels as f64 > 0.005,
-            "{name}: expected grazing gold/black bumps to stay lit where Cycles went black \
-             (pixels={adapted_blackout_pixels}, mean={})",
-            adapted_blackout_sum / adapted_blackout_pixels.max(1) as f64
-        );
-    }
     let by = if CUT_MESHLETS.load(Ordering::Relaxed) {
         "_by_meshlets"
     } else {

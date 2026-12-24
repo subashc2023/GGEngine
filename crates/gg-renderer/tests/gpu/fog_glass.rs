@@ -13,15 +13,15 @@ use gg_core::math::Vec4;
 use gg_gpu::harness;
 use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, Births, BounceLight, Bursts, Circle, Clearcoat,
-    Draws, Emission, EmitterShape, Fog, Glyph, Map, Material, Mesh, MeshDraw, Meshes, ModelVertex,
-    PackedVertex, Particles, Projection, RenderData, RenderLight, RenderLightKind, Renderer,
-    Sampled, Settings, Sheen, SkyImage, Sprite, TRACED_BOUNCES, Texels, Texture, Tonemapper,
-    Viewpoint, Viewport, Volume, Workflow,
+    Draws, Emission, EmitterShape, Fog, Glyph, Map, Material, Mesh, MeshDraw, Meshes, Mipmaps,
+    ModelVertex, PackedVertex, Particles, Projection, RenderData, RenderLight, RenderLightKind,
+    Renderer, Sampled, Settings, Sheen, SkyImage, Sprite, TRACED_BOUNCES, Texels, Texture,
+    Tonemapper, Viewpoint, Viewport, Volume, Workflow,
 };
 
 use crate::cycles::{Finish, draw_triangles, flat};
 use crate::path_tracing::{
-    fresnel_dielectric, graded_sky, over_and_beside, slab_passes, slab_reflects,
+    fresnel_dielectric, graded_sky, over_and_beside, sheen_albedo, slab_passes, slab_reflects,
     square_over_a_floor,
 };
 use crate::support::*;
@@ -1187,6 +1187,10 @@ pub(crate) fn cloth_vanishes_in_a_uniform_sky() {
 /// round, its green over the sun's cosine is the same within 0.5%. Layered as Cycles does it, by
 /// what the sheen passes toward the view alone, the ways would be 20% apart and up.
 ///
+/// A sheen's textures scale its factors, the color by one's sRGB red, green and blue and the
+/// roughness by the other's alpha: under the sun, each channel's light is within 0.5% of that of a
+/// sheen whose factors are those products.
+///
 /// A black floor under a white sheen shows E of a uniform sky, the sheen's albedo toward the view.
 /// The same floor giving off light, in the dark, shows 1 less E of it, within 0.2%.
 pub(crate) fn a_sheen_shares_light_alike_either_way() {
@@ -1209,6 +1213,10 @@ pub(crate) fn a_sheen_shares_light_alike_either_way() {
         sheen: sheen(Vec3::X),
         ..Material::default()
     };
+    let [textured, scaled] = textured_sheen(&mut stores).map(|sheen| Material {
+        sheen: Some(sheen),
+        ..below
+    });
     let black = Material {
         base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
         workflow: metallic(0.0, 1.0),
@@ -1220,14 +1228,15 @@ pub(crate) fn a_sheen_shares_light_alike_either_way() {
         emissive: Vec3::splat(0.5),
         ..black
     };
-    let [below, black, glowing] = [below, black, glowing].map(|material| {
-        let material = stores.materials.add(&material);
-        let floor =
-            MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
-        let mut draws = Draws::default();
-        draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
-        draws
-    });
+    let [below, textured, scaled, black, glowing] =
+        [below, textured, scaled, black, glowing].map(|material| {
+            let material = stores.materials.add(&material);
+            let floor =
+                MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
+            let mut draws = Draws::default();
+            draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+            draws
+        });
     let viewport = filling([SIZE, SIZE]);
     // The floor's mean light seen from a cosine of `cosine` to it.
     let mut seen = |stores: &mut Stores, draws: &Draws, cosine: f32, paths: u32| {
@@ -1261,6 +1270,13 @@ pub(crate) fn a_sheen_shares_light_alike_either_way() {
         println!("seen at {one} and lit at {other}: {there}, the other way round {back}");
         assert!(there.y > 0.0 && (there.y / back.y - 1.0).abs() < 0.005);
     }
+    stores.lights = vec![sun(Vec3::new(-0.5, -0.4, 0.6), None)];
+    let [textured, scaled] = [&textured, &scaled].map(|draws| seen(&mut stores, draws, 0.3, 64));
+    println!("a sheen of textures shows {textured}, of their factors {scaled}");
+    assert!(
+        (textured / scaled - 1.0).abs().max_element() < 0.005,
+        "a sheen of textures shows {textured}, of their factors {scaled}"
+    );
     stores.lights.clear();
     for cosine in [0.1, 0.4, 0.7] {
         stores.sky = None;
@@ -1276,6 +1292,32 @@ pub(crate) fn a_sheen_shares_light_alike_either_way() {
         assert!(reflected > 0.01 && (reflected + passed - 1.0).abs() < 0.002);
     }
     shut_down(renderer);
+}
+
+/// A sheen whose textures scale its factors, no two of their channels alike, then one of the factors
+/// that makes.
+fn textured_sheen(stores: &mut Stores) -> [Sheen; 2] {
+    const COLOR: [u8; 4] = [188, 240, 137, 99];
+    const ROUGHNESS: [u8; 4] = [64, 120, 200, 204];
+    let mut sampled = |name: &str, texel: [u8; 4]| {
+        let texels = [texel; 16];
+        let texels = texels.as_flattened();
+        let added = (stores.textures).add(name, [4, 4], texels, Texels::Color(Mipmaps::Averaged));
+        Sampled::of(added.expect("a texture"))
+    };
+    let textured = Sheen {
+        color: Vec3::new(0.9, 1.0, 0.8),
+        color_texture: sampled("a sheen's color", COLOR),
+        roughness: 0.9,
+        roughness_texture: sampled("a sheen's roughness", ROUGHNESS),
+    };
+    let [r, g, b, _] = COLOR.map(decoded);
+    let scaled = Sheen {
+        color: textured.color * Vec3::new(r, g, b),
+        roughness: textured.roughness * f32::from(ROUGHNESS[3]) / 255.0,
+        ..Sheen::default()
+    };
+    [textured, scaled]
 }
 
 /// White metal under a clearcoat shows a uniform sky where a normal map turns either's normal from
@@ -1366,29 +1408,53 @@ pub(crate) fn clearcoats_and_normal_maps_vanish_in_a_uniform_sky() {
 }
 
 /// A smooth clearcoat dims what lies below it by its Fresnel, that of IOR 1.5, where light leaves the
-/// material straight: an emitter's, seen and lighting a floor, and what a pane passes. Each within 1%
-/// of its integral, though next-event estimation finds some of the light and bounces the rest, with
-/// a power heuristic between them. So each of the two ways dims it.
+/// material straight ([`dims_the_light_from_below`]).
+pub(crate) fn clearcoats_dim_the_light_from_below_them() {
+    let coat = Some(Clearcoat::default());
+    dims_the_light_from_below(Stores::default(), (coat, None), |c| {
+        1.0 - fresnel_dielectric(c, 1.5)
+    });
+}
+
+/// A sheen dims what lies below it by its albedo, by its color's strongest channel, where light
+/// leaves the material straight ([`dims_the_light_from_below`]). Its color and roughness are
+/// [`textured_sheen`]'s.
+pub(crate) fn sheens_dim_the_light_from_below_them() {
+    let mut stores = Stores::default();
+    let [textured, scaled] = textured_sheen(&mut stores);
+    let [strongest, roughness] = [scaled.color.max_element(), scaled.roughness].map(f64::from);
+    dims_the_light_from_below(stores, (None, Some(textured)), |c| {
+        1.0 - strongest * sheen_albedo(c, roughness)
+    });
+}
+
+/// Asserts that `clearcoat` or `sheen` passes `passes` of the light that leaves what it covers
+/// straight, by the cosine to it: an emitter's, seen and lighting a floor, and what a pane passes.
+/// Each is within 1% of its integral, though next-event estimation finds some of the light and
+/// bounces the rest, with a power heuristic between them. So each of the two ways dims it.
 ///
 /// - A black panel giving off light of 1, seen at a cosine of 0.2 to its normal: undimmed, it shows
 ///   half as much again.
 /// - A Lambertian floor of reflectance 0.5 lit by that panel, beside it, from cosines about as low.
 /// - That floor seen from under a pane of clear glass wide as the sky, whose light is uniform.
-pub(crate) fn clearcoats_dim_the_light_from_below_them() {
+fn dims_the_light_from_below(
+    mut stores: Stores,
+    (clearcoat, sheen): (Option<Clearcoat>, Option<Sheen>),
+    passes: impl Fn(f64) -> f64,
+) {
     const SIZE: u32 = 16;
     const PATHS: u32 = 1024;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
         return;
     };
     renderer.read_light(true);
-    let mut stores = Stores::default();
-    let coat = Some(Clearcoat::default());
     let panel = Material {
         base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
         workflow: metallic(0.0, 1.0),
         specular: 0.0,
         emissive: Vec3::ONE,
-        clearcoat: coat,
+        clearcoat,
+        sheen,
         ..Material::default()
     };
     let floor = Material {
@@ -1401,11 +1467,10 @@ pub(crate) fn clearcoats_dim_the_light_from_below_them() {
         workflow: metallic(0.0, 0.0),
         transmission: 1.0,
         double_sided: true,
-        clearcoat: coat,
+        clearcoat,
+        sheen,
         ..Material::default()
     };
-    // What the clearcoat passes at a cosine of `c`.
-    let passes = |c: f64| 1.0 - fresnel_dielectric(c, 1.5);
     let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
     // A level square of half side `half` about `at`, facing up or down.
     let square = |at: Vec3, half: f32, up: bool| {
@@ -1498,6 +1563,7 @@ pub(crate) fn clearcoats_dim_the_light_from_below_them() {
     }
     let seen = shown(&mut stores, &draws, Vec3::new(0.3, 1.5, 0.0), Vec3::ZERO);
     close("the floor under the pane", seen, lit[0], lit[1]);
+    shut_down(renderer);
 }
 
 /// A clearcoat over a black material that reflects nothing shows what black plastic does, its own

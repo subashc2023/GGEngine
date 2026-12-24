@@ -200,8 +200,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Image skies as Cycles renders them**: paths take an image sky's light from the image, its sun
   included, and draw ways toward it by exact chances over its texels; held pixel by pixel to
   Cycles on open ground under a sky made in code (2026-12-17)
-- **Hybrid ray-traced reflections, grazing normals, TAAU and temporal DoF**: physically-based
-  grazing normal adaptation in raster and paths, tangent-plane SSR with early mover motion and
+- **Hybrid ray-traced reflections, grazing normals, TAAU and temporal DoF**: smooth
+  meshes' grazing normals adapted in the raster, tangent-plane SSR with early mover motion and
   indirect ray-traced miss fallback over the shared traced scene (ray queries and walked BVH),
   TAAU disocclusion and mip-bias polish, skinned previous-frame limb motion, and temporal CoC
   resolve under TAA (2026-12-18)

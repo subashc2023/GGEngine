@@ -3903,11 +3903,12 @@ a mode games ship with.
   MikkTSpace's frame as its bakers and Cycles take it: the interpolated tangent as it is, along U,
   shorter than a unit between unlike corners and not square to the normal, and the bitangent up
   the texture. The raster takes the same frame.
-  - A normal map can turn the normal away from the view, as a smooth mesh's outline does. GGX then
-    reflects nothing in paths, a clearcoat's and glass's too, as in Cycles without its bump map
-    correction. The raster pulls the normal toward the triangle's instead, until it and what it
-    mirrors face the view (shading.slang's `adapt_normal`), so outlines show no black rims
-    ([DEFECTS.md](docs/DEFECTS.md)). Bounce light's probes and traced reflections do too.
+  - A normal map can turn the normal away from the view. GGX then reflects nothing, in paths and in
+    the raster, a clearcoat's and glass's too, as in Cycles without its bump map correction.
+  - A smooth mesh's interpolated normal faces away at its outline, where paths reflect nothing
+    either. The raster, bounce light's probes and traced reflections first pull it toward the
+    triangle's, until it and what it mirrors face the view (shading.slang's `adapt_normal`), so
+    outlines show no black rims ([DEFECTS.md](docs/DEFECTS.md)).
   - Where it turns the normal past the interpolated normal's horizon, ways below that horizon light
     nothing, except a specular bounce's, as Cycles' `bump_shadowing_term` has it. In the raster, a
     model's lights and sky light nothing from there either. A sprite's quad only stands for a solid

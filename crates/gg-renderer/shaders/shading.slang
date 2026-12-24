@@ -16,11 +16,12 @@
 //   color, 1 less that color's strongest channel, less Fresnel at v.h. Roughness is 1 less
 //   glossiness.
 // - Smith's height-correlated visibility, and light falloff by KHR_lights_punctual's reference.
-// - Grazing shading normals are pulled toward the geometric normal (`adapt_normal`) by
+// - Grazing interpolated normals are pulled toward the geometric normal (`adapt_normal`) by
 //   unfiltered roughness so smooth reflections stay above the face without black rims, except
-//   paths traced's, which take normals as Cycles does (`surface_about`), and a
-//   model's lights and sky light normal-mapped bumps from nowhere below its interpolated normal
-//   (`reflected`, `hidden_sky`, `sky_tap`, `split_sum_light`).
+//   paths traced's, which take normals as Cycles does (`surface_about`).
+// - A normal map's normal as paths traced and Cycles take it: GGX reflects nothing where it turns
+//   from the view (`Surface::specular_weight`), and a model's lights and sky light it from nowhere
+//   below its interpolated normal (`reflected`, `hidden_sky`, `sky_tap`, `split_sum_light`).
 // - Roughness widened by how far the normal turns across the pixel (`filtered_roughness`), so a
 //   highlight narrower than a pixel spreads over it rather than flickering as it moves.
 // - The sky's prefiltered light by the split sum, looked up along GGX's lobe and weighed by its
@@ -765,7 +766,7 @@ struct Surface {
     float alpha2;
     float roughness;
     // What specular light is scaled by: 1, or 0 where the view shows diffuse light alone (a
-    // diffuse color of 0 shows specular alone), and for paths where the normal faces away.
+    // diffuse color of 0 shows specular alone), or where the normal faces away from the view.
     float3 specular_weight;
     // Schlick's head-on color of the metal, or of a specular-glossiness material's specular, and
     // what its GGX takes of that Fresnel: how metallic the point is, times 1 more than
@@ -2073,7 +2074,7 @@ float3 geometric_normal(float3 raw, float3 view, float3 fallback) {
 // How strongly `adapt_normal` pulls grazing normals toward the geometric normal so smooth
 // reflections stay above the face: 0 on sprites and pure Lambertian diffuse materials, 1 on smooth
 // mirrors and glass. Uses unfiltered roughness so visibility, forward, glass, SSR normals, traced
-// reflections and bounce probes compute identical adapted normals.
+// reflections and bounce probes adapt a normal alike.
 float adaptation_strength(Material material, float4 surface, bool solid) {
     if (!solid) {
         return 0.0;
@@ -2141,24 +2142,35 @@ float3 adapt_normal(float3 geometric, float3 view, float3 normal, float s) {
     return sin(theta_max) * x_axis + cos(theta_max) * geometric;
 }
 
-// `shading_normal` adapted against `geometric` toward `view` by `adaptation_strength`. Without a
-// normal map, `vertex_normal` follows the adapted normal so coarse smooth silhouettes keep full
-// sky energy; with a normal map, `vertex_normal` stays at the interpolated normal clamped into the
-// visible hemisphere (`s = 0`).
+// `shading_normal` about the interpolated normal adapted against `geometric` toward `view` by
+// `adaptation_strength`, which `vertex_normal` holds, so coarse smooth outlines keep the sky's full
+// energy. A normal map bends that as it bends paths traced's and Cycles', even to face away from the
+// view.
 float3 adapted_shading_normal(Material material, float3 geometric, float3 view,
                               float3 interpolated, float4 tangent, bool front, float4 surface,
                               float2 mapped, bool solid, out float3 vertex_normal) {
-    float3 raw_vertex;
-    float3 raw_normal =
-        shading_normal(material, interpolated, tangent, front, mapped, raw_vertex);
+    float facing = front ? 1.0 : -1.0;
     float s = adaptation_strength(material, surface, solid);
-    float3 adapted = adapt_normal(geometric, view, raw_normal, s);
+    vertex_normal = adapt_normal(geometric, view, normalize(interpolated) * facing, s);
     if ((material.flags & NORMAL_MAPPED) == 0) {
-        vertex_normal = adapted;
-    } else {
-        vertex_normal = adapt_normal(geometric, view, raw_vertex, 0.0);
+        return vertex_normal;
     }
-    return adapted;
+    return bent_by_map(vertex_normal, tangent, facing, mapped, material.normal_scale);
+}
+
+// The unit normal by which the view's and traced reflections mirror the view off a model's point:
+// `adapted_shading_normal`, a normal map's adapted too. So the ray leaves above the triangle, where
+// it finds the scene and not the surface it left. What's found is weighed about the normal as the
+// map bends it.
+float3 mirroring_normal(Material material, float3 geometric, float3 view, float3 interpolated,
+                        float4 tangent, bool front, float4 surface, float2 mapped) {
+    float3 vertex_normal;
+    float3 normal = adapted_shading_normal(material, geometric, view, interpolated, tangent, front,
+                                           surface, mapped, true, vertex_normal);
+    if ((material.flags & NORMAL_MAPPED) == 0) {
+        return normal;
+    }
+    return adapt_normal(geometric, view, normal, adaptation_strength(material, surface, true));
 }
 
 // What `material` reflects head-on, of base color `base` where its metallic-roughness map holds
@@ -2221,15 +2233,20 @@ float3 diffuse_of(Material material, float3 base, float4 surface, float3 f0) {
 
 // What the lights shade at `world` of a point of `material` seen from `view`, with `lit`'s
 // arguments (`base`, its color's RGB), GGX's tables `coat` (`Frame::coat`), about its adapted
-// normal; `metallic`: how metallic it is, 0 for specular-glossiness.
+// normal; `metallic`: how metallic it is, 0 for specular-glossiness. GGX reflects nothing where a
+// normal map turns that from the view, as paths traced's and Cycles' doesn't.
 Surface surface_of(Material material, float3 world, float3 view, float3 geometric,
                    float3 interpolated, float4 tangent, bool front, float3 base, float4 surface,
                    float roughness, float2 mapped, float* coat, bool solid, out float metallic) {
     float3 vertex_normal;
     float3 normal = adapted_shading_normal(material, geometric, view, interpolated, tangent, front,
                                            surface, mapped, solid, vertex_normal);
-    return surface_about(material, world, view, normal, vertex_normal, base, surface, roughness,
-                         coat, metallic);
+    Surface out = surface_about(material, world, view, normal, vertex_normal, base, surface,
+                                roughness, coat, metallic);
+    if (!(dot(normal, view) > 0.0)) {
+        out.specular_weight = float3(0.0);
+    }
+    return out;
 }
 
 // `surface_of` about unit `normal`, `vertex_normal` before its normal map, whichever way they face.
