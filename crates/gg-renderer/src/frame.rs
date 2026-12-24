@@ -1461,7 +1461,8 @@ impl Renderer {
         .filter(|_| self.passes.meshes.casts(data.draws))
         .and_then(|caster| {
             let aspect = data.viewport.aspect();
-            Cascades::fit(caster, &data.viewpoint, aspect, data.shadow_quality)
+            let sized = self.passes.lighting.caster_sized();
+            Cascades::fit(caster, sized, &data.viewpoint, aspect, data.shadow_quality)
         });
         let shadow_lod = LodView::new(&unjittered, rendered);
         // The lamps' shadows, alike: each point and spot light that casts, in its kept tiles.

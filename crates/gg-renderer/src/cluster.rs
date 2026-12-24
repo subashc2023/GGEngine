@@ -652,6 +652,13 @@ impl Lighting {
         self.chosen.caster
     }
 
+    /// Whether [`Lighting::caster`]'s light has a size, so its shadows have penumbrae.
+    pub(crate) fn caster_sized(&self) -> bool {
+        self.chosen
+            .caster
+            .is_some_and(|(at, ..)| self.chosen.lights[at as usize].sized())
+    }
+
     /// Declares the clusters' buffer and their pass in `graph`, if a light is binned. The pass runs
     /// on the compute queue, beside the graphics passes declared between it and the first reader.
     ///

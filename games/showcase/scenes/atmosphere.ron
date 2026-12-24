@@ -150,7 +150,7 @@
                 shadows: true,
                 shadow_distance: 60.0,
                 radius: 0.0,
-                angle: 0.0,
+                angle: 0.00925025,
             ),
             Name: ("Sun"),
             Spin: (

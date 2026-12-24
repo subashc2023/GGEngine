@@ -583,7 +583,8 @@ mod tests {
 
     fn fitted(direction: Vec3, viewpoint: &Viewpoint) -> Cascades {
         let caster = (0, direction.normalize(), 60.0);
-        Cascades::fit_sized(caster, viewpoint, 16.0 / 9.0, SIZE, 0.0).expect("the view sees them")
+        Cascades::fit_sized(caster, viewpoint, 16.0 / 9.0, SIZE, 0.0, 8.0)
+            .expect("the view sees them")
     }
 
     /// What a texel of a still map holds: the grid's texel drawn there, the version of what held

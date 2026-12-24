@@ -240,6 +240,29 @@ float specular_occlusion(float n_dot_v, float occlusion, float roughness) {
     return saturate(pow(n_dot_v + occlusion, exp2(-16.0 * alpha - 1.0)) - 1.0 + occlusion);
 }
 
+// An orthonormal basis about unit `n` (Duff et al., "Building an Orthonormal Basis, Revisited",
+// 2017).
+void basis(float3 n, out float3 t, out float3 b) {
+    float s = n.z >= 0.0 ? 1.0 : -1.0;
+    float a = -1.0 / (s + n.z);
+    float c = n.x * n.y * a;
+    t = float3(1.0 + s * n.x * n.x * a, s * c, -s * n.x);
+    b = float3(c, s + n.y * n.y * a, -n.y);
+}
+
+// A golden angle's turn, by which each of a disk's samples follows the one before.
+static const float2 GOLDEN = float2(-0.7373688780783197, 0.6754902942615238);
+
+float2 turned_golden(float2 way) {
+    return float2(way.x * GOLDEN.x - way.y * GOLDEN.y, way.x * GOLDEN.y + way.y * GOLDEN.x);
+}
+
+// The way a disk's first sample is turned by `noise`, 0 to 1 twice, and how far out it is, 0 to 1.
+float3 turned_by(float2 noise) {
+    float turn = 2.0 * PI * noise.x;
+    return float3(cos(turn), sin(turn), noise.y);
+}
+
 // How lit `uv` at `depth` is in shadow map `map`, `size` texels across: texels 1 where `depth` is
 // no farther from the light, weighted by Castaño's kernel of 5 ("Shadow Mapping Summary", 2013, as
 // The Witness filters shadows): 4 at the point to 0 three texels away, in three straight pieces.
@@ -299,14 +322,101 @@ float3 passed_through(uint map, float2 uv, float depth, float size) {
     return passed;
 }
 
+// Shadows of lights of a size are percentage-closer soft shadows (Fernando, 2005): a search finds
+// what stands between a point and the light, takes it all at its mean depth, and a filter as wide as
+// the light's disk is there finds how much of the disk it covers.
+//
+// The search goes out to where something `LOOKED` times as near a lamp as the point is casts its
+// penumbra. What's nearer the lamp than that casts a narrower one than paths show.
+static const float LOOKED = 4.0;
+// A texel counts for as far as this many times the radius its own penumbra has. Counted only
+// within it, what's far from the point is missed from the penumbra's outer half.
+static const float LOOKED_WIDE = 2.0;
+// The reads that the search takes, of a texel each, and the filter, of four: in what the view shows,
+// and the sun's in its reflections. Fewer miss what's thin more often, which lights its penumbra: on
+// the tests' floor under a lamp of 20 cm, penumbrae are 5% too light with 5, and 3% with 8.
+static const uint PENUMBRA_READS = 8;
+static const uint REFLECTED_PENUMBRA_READS = 4;
+// The least illuminance, exposed, of a lamp whose penumbrae are filtered. What a white surface
+// reflects of less is under a 600th of white, whose edge nobody sees, and most lamps that reach a
+// point light it by less: their shadows are hard, which costs less.
+static const float SOFT_LEAST = 0.005;
+// The most texels the sun's search and filter reach, and `SOFT_MARGIN` in src/shadow.rs: the texels
+// inside its sphere's sides a cascade of a light of a size keeps its points to, so that they reach
+// only texels the map holds. What would cast a wider penumbra casts one this wide.
+static const float SUN_REACH = 32.0;
+static const float SOFT_MARGIN = 40.0;
+
+// How much of the light casting the frame's shadows, half the angle of whose disk has tangent
+// `tangent`, reaches a point at `uv` of shadow map `index`, `size` texels across, and `depth`, on a
+// surface whose normal is `off` in the light's space. A texel there is `texel` of the world's units,
+// which are `per_unit` of depth. `noise` turns the samples, a different way each pixel and frame,
+// which TAA averages.
+//
+// The point's own plane doesn't shade it: a read compares with the plane's depth where it falls.
+float sun_penumbra<let READS : uint>(uint index, float size, float2 uv, float depth, float3 off,
+                                     float texel, float per_unit, float tangent, float2 noise) {
+    Texture2D map = textures[NonUniformResourceIndex(index)];
+    // The radius of what casts a penumbra a depth of 1 nearer the light, in texels.
+    float widens = tangent / (per_unit * texel);
+    float facing = max(off.z, 0.05);
+    // A map's rows run down, against the light's space's Y.
+    float2 slope = float2(-off.x, off.y) * (texel * per_unit / facing);
+    float sine = sqrt(saturate(1.0 - off.z * off.z));
+    float nearest = depth + (sine + LAMP_SPARE) * texel * per_unit / facing;
+    float reach = clamp((1.0 - depth) * widens, 2.0, SUN_REACH);
+    float turn = 2.0 * PI * noise.x;
+    float2 way = float2(cos(turn), sin(turn));
+    float weights = 0.0;
+    float sum = 0.0;
+    float clear = 0.0;
+    [loop]
+    for (uint k = 0; k < READS; k++) {
+        float x = (float(k) + noise.y) / float(READS);
+        float r = reach * x * x;
+        float2 u = way * r;
+        way = turned_golden(way);
+        float found = map.SampleLevel(samplers[NEAREST_REPEAT], uv + u / size, 0.0).x;
+        bool shades = found > nearest + max(dot(slope, u), 0.0);
+        clear += shades ? 0.0 : 1.0;
+        float casts = (found - depth) * widens;
+        float wide = max(casts, 1.0);
+        float weight = shades && min(casts, SUN_REACH) * LOOKED_WIDE >= r - 1.5
+            ? x * x * x / (wide * wide)
+            : 0.0;
+        weights += weight;
+        sum += weight * casts;
+    }
+    if (weights <= 0.0) {
+        return 1.0;
+    }
+    if (clear == 0.0) {
+        return 0.0;
+    }
+    float wide = min(sum / weights, SUN_REACH);
+    float spread = sqrt(wide * wide + 1.0);
+    float lit = 0.0;
+    [loop]
+    for (uint k = 0; k < READS; k++) {
+        float2 u = way * (spread * sqrt((float(k) + noise.y) / float(READS)));
+        way = turned_golden(way);
+        lit += map.SampleCmpLevelZero(comparisons[COMPARISON_SAMPLER], uv + u / size,
+                                      nearest + max(dot(slope, u), 0.0));
+    }
+    return lit / float(READS);
+}
+
 // How much of the light casting the frame's shadows reaches `world`, 0 to 1 a channel; `normal` is
 // before the normal map. The nearest cascade holding the offset point and the filter's texels
 // shadows it, and lets through what glass does there (`passed_through`). Past them all, or the
 // shadows' reach, it's lit, and more and more so toward the reach. `known`: the share of that the
 // maps tell, the rest taken as lit: 1, falling to 0 toward the reach, and 0 past it or them all.
+// A light of `size`, half the angle its disk spans, casts penumbrae, by `READS` reads turned by
+// `noise` (`sun_penumbra`). At a size of 0 the shadows are hard.
 // The shadows are read through `frame`, each field where it's used, as `lit` says why: passed
 // whole, their 240 bytes spilled from an M3's registers in the light loop.
-float3 shadowed(Frame* frame, float3 world, float3 normal, float3 to_light, out float known) {
+float3 shadowed<let READS : uint>(Frame* frame, float3 world, float3 normal, float3 to_light,
+                                  float size, float2 noise, out float known) {
     known = 0.0;
     float depth = dot(frame.shadows.view_depth.xyz, world) + frame.shadows.view_depth.w;
     if (depth >= frame.shadows.reach) {
@@ -318,44 +428,57 @@ float3 shadowed(Frame* frame, float3 world, float3 normal, float3 to_light, out 
     float sine = sqrt(saturate(1.0 - n_dot_l * n_dot_l));
     // Texels across a cascade's sphere.
     float span = frame.shadows.map_size * SPAN;
-    float inside = 1.0 - 2.0 * MARGIN / span;
-    // Unrolled, so the cascades index by constants: indexed in a loop, arrays in registers go to
-    // memory, as an M3's model shaders spilled them.
-    [ForceUnroll]
-    for (uint i = 0; i < CASCADES; i++) {
-        float4 cascade = frame.shadows.cascades[i];
-        float3 n = (light - cascade.xyz) * cascade.w;
-        if (max(max(abs(n.x), abs(n.y)), abs(n.z)) >= inside) {
-            continue;
+    float inside = 1.0 - 2.0 * (size > 0.0 ? SOFT_MARGIN : MARGIN) / span;
+    // The cascade is found first, so the filters are inlined once, not in each of four turns.
+    uint i = 0;
+    float3 n = float3(0.0);
+    float4 cascade = float4(0.0);
+    for (; i < CASCADES; i++) {
+        cascade = frame.shadows.cascades[i];
+        n = (light - cascade.xyz) * cascade.w;
+        if (max(max(abs(n.x), abs(n.y)), abs(n.z)) < inside) {
+            break;
         }
-        float texel = 2.0 / (cascade.w * span);
-        // The light's space's +Z is toward the light.
-        float3 moved = off * (NORMAL_OFFSET * sine) + float3(0.0, 0.0, LIGHT_OFFSET);
-        n = (light + moved * texel - cascade.xyz) * cascade.w;
-        // The sphere's center's place in its map, which goes round its edges, and the depths the
-        // map keeps.
-        float4 placed = frame.shadow_places[i];
-        float2 offset = n.xy * float2(0.5, -0.5) * SPAN;
-        float map_depth = n.z * placed.z + placed.w;
-        float3 lit = float3(filtered(frame.shadows.maps[i], offset + placed.xy, map_depth,
-                                     frame.shadows.map_size));
-        uint passing = frame.shadows.passing[i];
-        if (passing != NO_PASSING) {
-            float4 pair = frame.shadows.passing_at[i / 2];
-            float2 at = (i & 1) == 0 ? pair.xy : pair.zw;
-            lit *= passed_through(passing, offset + at, map_depth, 0.5 * frame.shadows.map_size);
-        }
-        float fade_from = frame.shadows.fade_from;
-        float fade = saturate((depth - fade_from) / (frame.shadows.reach - fade_from));
-        known = 1.0 - fade;
-        return lerp(lit, float3(1.0), fade);
     }
-    return float3(1.0);
+    if (i == CASCADES) {
+        return float3(1.0);
+    }
+    float texel = 2.0 / (cascade.w * span);
+    // The sphere's center's place in its map, which goes round its edges, and the depths the map
+    // keeps.
+    float4 placed = frame.shadow_places[i];
+    // The light's space's +Z is toward the light.
+    float3 moved = off * (NORMAL_OFFSET * sine) + float3(0.0, 0.0, LIGHT_OFFSET);
+    float3 m = (light + moved * texel - cascade.xyz) * cascade.w;
+    float2 offset = m.xy * float2(0.5, -0.5) * SPAN;
+    float map_depth = m.z * placed.z + placed.w;
+    float3 lit;
+    if (size > 0.0) {
+        // From the point itself, unmoved.
+        lit = float3(sun_penumbra<READS>(
+            frame.shadows.maps[i], frame.shadows.map_size,
+            n.xy * float2(0.5, -0.5) * SPAN + placed.xy, n.z * placed.z + placed.w, off, texel,
+            cascade.w * placed.z, tan(size), noise));
+    } else {
+        lit = float3(filtered(frame.shadows.maps[i], offset + placed.xy, map_depth,
+                              frame.shadows.map_size));
+    }
+    uint passing = frame.shadows.passing[i];
+    if (passing != NO_PASSING) {
+        float4 pair = frame.shadows.passing_at[i / 2];
+        float2 at = (i & 1) == 0 ? pair.xy : pair.zw;
+        lit *= passed_through(passing, offset + at, map_depth, 0.5 * frame.shadows.map_size);
+    }
+    float fade_from = frame.shadows.fade_from;
+    float fade = saturate((depth - fade_from) / (frame.shadows.reach - fade_from));
+    known = 1.0 - fade;
+    return lerp(lit, float3(1.0), fade);
 }
 
+// `shadowed`'s, hard, for what the fog's volume blurs.
 float3 shadowed(Frame* frame, float3 world, float3 normal, float3 to_light) {
     float known;
-    return shadowed(frame, world, normal, to_light, known);
+    return shadowed<1>(frame, world, normal, to_light, 0.0, float2(0.0), known);
 }
 
 // Which of a cube's faces a point `off` from its middle is ahead of, as `Shape::axes` in
@@ -408,9 +531,149 @@ bool in_tile(LampFace face, float3 off, float size, out float2 uv, out float dep
 static const float LAMP_SLOPE = 2.5;
 static const float LAMP_SPARE = 0.5;
 
+// Where a way from the lamp whose first tile is `first`, a cube's, falls in a tile beside the one
+// `face`: `at` is where it crosses that one's plane, a unit ahead of the lamp. Its texel in
+// `atlas`, and what the depth there is times to be `face`'s.
+float2 lamp_beside(LampMaps maps, uint first, LampFace face, float2 at, out uint atlas,
+                   out float per) {
+    float3 way = face.ahead + face.right * at.x + face.down * at.y;
+    LampFace beside = loadAligned<16>(&maps.lamps[first + cube_face(way)]);
+    per = dot(beside.ahead, way);
+    atlas = atlas_of(maps.frame, beside);
+    float2 corner = float2(float(beside.tile & 0xFF), float(beside.tile >> 8 & 0xFF)) * LAMP_CELL;
+    return corner + 0.5 * float(beside.tile >> 16 & 0xFF) * LAMP_CELL
+        + float2(dot(beside.right, way), dot(beside.down, way)) / (per * beside.texel);
+}
+
+// How much of a lamp's sphere of `radius` reaches the point `off` from its middle, on a surface of
+// `normal`, by its tiles, a cube's or one, from `first` (`lamp_shadow`'s). `face` is the point's
+// own.
+//
+// All of it is in the plane of the point's tile, a unit ahead of the lamp, where depth is linear: a
+// way from the point to the lamp's disk crosses it straight, by the disk's radii times how much
+// nearer the lamp than the point it is, in 1 over the distance ahead. There, the disk that faces the
+// point is an ellipse, longer by 1 over the cosine of the point's way to the axis, away from it.
+//
+// The point's own plane doesn't shade it: a read compares with the plane's depth where it falls, not
+// the point's. `lift` moves the plane toward the light against rounding and what the tile's texels
+// miss of it, in world units. It isn't the point that moves, so the shadow stays where it is.
+//
+// `turn` turns the samples, a different way each pixel and frame, which TAA averages.
+//
+// A read of the search takes one texel. Gathering four found penumbrae no better, and Bistro's view
+// took a fifth longer to shade, by their arithmetic.
+float lamp_penumbra<let READS : uint>(LampMaps maps, uint first, bool cube, LampFace face,
+                                      float3 off, float3 normal, float radius, float lift,
+                                      float3 turn) {
+    float near = 1.0 / dot(face.ahead, off);
+    float2 point = float2(dot(face.right, off), dot(face.down, off)) * near;
+    float longer = sqrt(1.0 + dot(point, point));
+    float2 stretch = point / (1.0 + longer);
+    // The point's plane: its depth at the point, and how much more it is a unit along each way.
+    float above = -dot(normal, off);
+    float2 leans = float2(dot(normal, face.right), dot(normal, face.down));
+    float plane = LAMP_NEAR * near / max(1.0 - lift / max(above, 1.0e-6), 0.25);
+    float2 slope = leans * (plane / min(-above * near, -1.0e-3));
+    // The radius of what casts a penumbra a depth of 1 nearer the lamp than the point is.
+    float depth = LAMP_NEAR * near;
+    float widens = radius / LAMP_NEAR;
+
+    // The tile's middle, and half its side less the texels a read takes.
+    float texel = face.texel;
+    float side = float(face.tile >> 16 & 0xFF) * LAMP_CELL;
+    float2 middle = float2(float(face.tile & 0xFF), float(face.tile >> 8 & 0xFF)) * LAMP_CELL
+        + 0.5 * side;
+    float inside = (0.5 * side - 1.0) * texel;
+    float spare = inside - max(abs(point.x), abs(point.y));
+    uint own = atlas_of(maps.frame, face);
+
+    float reach = max(min(radius * (LOOKED - 1.0) * near, 1.0 - radius * near), 2.0 * texel);
+    bool whole = reach * longer <= spare;
+    float2 way = turn.xy;
+    float weights = 0.0;
+    float sum = 0.0;
+    float clear = 0.0;
+    [loop]
+    for (uint i = 0; i < READS; i++) {
+        // Closer together toward the middle, where what stands near the point shows.
+        float x = (float(i) + turn.z) / float(READS);
+        float r = reach * x * x;
+        float2 u = way * r;
+        way = turned_golden(way);
+        float2 moved = u + stretch * dot(point, u);
+        float2 at = point + moved;
+        float2 read = middle + at / texel;
+        uint atlas = own;
+        float per = 1.0;
+        if (!whole && max(abs(at.x), abs(at.y)) > inside) {
+            // Nothing shades past a spot's cone.
+            if (!cube) {
+                clear += 1.0;
+                continue;
+            }
+            read = lamp_beside(maps, first, face, at, atlas, per);
+        }
+        float found = textures[NonUniformResourceIndex(atlas)].Load(int3(int2(read), 0)).x * per;
+        float casts = (found - depth) * widens;
+        bool shades = found > plane + max(dot(slope, moved), 0.0);
+        clear += shades ? 0.0 : 1.0;
+        // By the area each read stands for, over the area its texel's penumbra spreads it over.
+        float wide = max(casts, texel);
+        float weight = shades && casts * LOOKED_WIDE >= r - 1.5 * texel
+            ? x * x * x / (wide * wide)
+            : 0.0;
+        weights += weight;
+        sum += weight * casts;
+    }
+    // Nothing stands between, or nothing is clear for as far as the filter could reach.
+    if (weights <= 0.0) {
+        return 1.0;
+    }
+    if (clear == 0.0) {
+        return 0.0;
+    }
+    // A texel more, so that a narrow penumbra's edge doesn't step from texel to texel.
+    float wide = sum / weights;
+    float spread = sqrt(wide * wide + texel * texel);
+    whole = spread * longer <= spare;
+    // The lamp's height over the point's horizon, a radius along each way: what's under it counts
+    // in the point's shading, not here.
+    float2 rise = radius
+        * (leans + (dot(leans, stretch) + above * near / longer) * point);
+    float size = maps.frame.lamp_size;
+    float lit = 0.0;
+    float count = 0.0;
+    [loop]
+    for (uint i = 0; i < READS; i++) {
+        float2 unit = way * sqrt((float(i) + turn.z) / float(READS));
+        way = turned_golden(way);
+        if (above + dot(rise, unit) <= 0.0) {
+            continue;
+        }
+        float2 u = unit * spread;
+        float2 moved = u + stretch * dot(point, u);
+        float2 at = point + moved;
+        float2 read = middle + at / texel;
+        uint atlas = own;
+        float per = 1.0;
+        if (!whole && max(abs(at.x), abs(at.y)) > inside) {
+            if (!cube) {
+                continue;
+            }
+            read = lamp_beside(maps, first, face, at, atlas, per);
+        }
+        lit += textures[NonUniformResourceIndex(atlas)].SampleCmpLevelZero(
+            comparisons[COMPARISON_SAMPLER], read / size,
+            (plane + max(dot(slope, moved), 0.0)) / per);
+        count += 1.0;
+    }
+    return count > 0.0 ? lit / count : 1.0;
+}
+
 // How much of `lights`' `i`th reaches `world`, 0 to 1, by its shadow's tiles: a point or spot
 // light's, by `normal`, the point's before the normal map. Everything outside the light's
-// sphere shades it, and nothing inside.
+// sphere shades it, and nothing inside. If `soft`, a light of a size has penumbrae
+// (`lamp_penumbra`), turned by `turn`.
 //
 // Everything is from where the light was as its tiles were drawn. A lamp among many that move waits
 // for its turn, and its shadow stays whole till then.
@@ -423,7 +686,8 @@ static const float LAMP_SPARE = 0.5;
 // Where two of a cube's faces meet, each needs an offset of its own: on a floor, the least in the
 // face that looks down at it and the most in the one beside. A step there would break a shadow in
 // two. So near an edge, a face takes on the offset of the one beside it, all of it at the edge.
-float lamp_shadow(LampMaps maps, Light* lights, uint i, float3 world, float3 normal) {
+float lamp_shadow<let READS : uint>(LampMaps maps, Light* lights, uint i, float3 world,
+                                    float3 normal, bool soft, float3 turn) {
     // The light's fields through its address, as `arriving` says why.
     uint shadow = lights[i].shadow;
     uint first = shadow & ~LAMP_CUBE;
@@ -448,6 +712,13 @@ float lamp_shadow(LampMaps maps, Light* lights, uint i, float3 world, float3 nor
     float texel = maps.lamps[first].texel * along;
     float4 eye = maps.frame.eye;
     float pixel = maps.frame.lamp_pixel * (eye.w == 0.0 ? 1.0 : distance(eye.xyz, world));
+    float radius = lights[i].size;
+    if (READS > 0 && soft && radius > 0.0) {
+        LampFace face = loadAligned<16>(&maps.lamps[cube ? first + cube_face(off) : first]);
+        float lift = (sine + LAMP_SPARE) * texel + pixel;
+        float lit = lamp_penumbra<READS>(maps, first, cube, face, off, normal, radius, lift, turn);
+        return lerp(1.0, lit, face.strength);
+    }
     off += normal * ((LAMP_SLOPE * sine + LAMP_SPARE) * texel + pixel);
     LampFace face = loadAligned<16>(&maps.lamps[cube ? first + cube_face(off) : first]);
     float size = maps.frame.lamp_size;
@@ -613,19 +884,165 @@ float3 brdf(Surface surface, float3 to_light, float n_dot_l, float* coat) {
     return diffuse + specular;
 }
 
+// What a point sees of a light of a size: a cone of even light, the sphere's or the disk's, cut by
+// the point's horizon.
+struct Shining {
+    // Unit, toward the middle of what's above the horizon, and the sine of half the cone it spans.
+    float3 to_light;
+    float sine;
+    // How much of the light is above the horizon, 0 to 1.
+    float above;
+};
+
+// A light spanning a cone of sine `sine` about unit `to_light`, as a point of horizon `normal` sees
+// it. What's above the horizon is taken as a cone of its own, as large, about its middle.
+//
+// Its two shares, of a disk cut by a line `t` of its radii under its middle, are polynomials within
+// 0.002 of the exact ones: the area's, 1/2 + (asin t + t sqrt(1 - t²)) / π, and the area's times its
+// middle's height over the line, t/2 + (t asin t + t² sqrt(1 - t²) + 2/3 (1 - t²)^(3/2)) / π.
+Shining shining(float3 to_light, float sine, float3 normal) {
+    Shining seen = { to_light, sine, 1.0 };
+    float height = dot(normal, to_light);
+    if (height >= sine) {
+        return seen;
+    }
+    if (height <= -sine) {
+        seen.above = 0.0;
+        return seen;
+    }
+    float t = height / sine;
+    float t2 = t * t;
+    float above = 0.5 + t * (0.6366 - t2 * (0.0232 + 0.1134 * t2));
+    float middle = 0.2122 + t * 0.5 + t2 * (0.3256 - 0.0378 * t2);
+    seen.above = max(above, 1.0e-4);
+    float raised = clamp(middle / seen.above, 0.0, 1.0) * sine;
+    seen.to_light = normalize(to_light + normal * (raised - height));
+    seen.sine = sine * sqrt(seen.above);
+    return seen;
+}
+
+// GGX's specular of a light spanning a cone of sine `sine` about unit `to_light`, evenly bright: what
+// a lobe of `alpha2`, roughness to the fourth power, about `normal` reflects toward `view`, at a
+// cosine of `n_dot_v` to it, per unit of Fresnel and of the light's irradiance on what faces it.
+// `v_dot_h`: the cosine Fresnel takes. As the cone narrows it's `ggx_specular`'s times n.l.
+//
+// The distribution's integral over the light is exact, in closed form. What's left, Smith's
+// visibility and Fresnel, is taken at one way, the light's middle as the lobe sees it.
+// - A way l is reflected by the normal h halfway to the view v, and h by l = 2 (v.h) h - v. So l is
+//   within a cone of cosine C about c just where 2 (v.h) (c.h) - (v.c + C) h² >= 0: the light's image
+//   among the normals is an elliptic cone, exactly.
+// - GGX's distribution times n.h is a clamped cosine's with its normals' tangent parts scaled by
+//   alpha (Walter; Heitz et al.'s linearly transformed cosines). So its integral over the cone is a
+//   Lambertian's light from the cone scaled back, which has a closed form: with eigenvalues e3 > 0 >
+//   e2, e1 of the scaled cone's quadratic form, it's e3 / sqrt((e3 - e1) (e3 - e2)) along e3's axis.
+// - e3 is alpha² times the largest root of the cubic below. Newton's steps from above fall to it: 3
+//   leave the light within 0.2%, over all roughnesses, sizes and ways. Its terms are written so that
+//   nothing cancels as the light narrows.
+// - The axis scaled back is the middle normal: halfway to a small light, and the lobe's peak for a
+//   smooth lobe reflecting inside a large one.
+// Held to integrals by the million over lights of up to 17 degrees' half-angle it's within 1% for
+// metals and 5% at Fresnel's rise, off the horizon.
+float sized_specular(float3 normal, float3 view, float n_dot_v, float alpha2, float3 to_light,
+                     float sine, out float v_dot_h) {
+    float n_dot_l = dot(normal, to_light);
+    float sine2 = sine * sine;
+    float cosine = sqrt(saturate(1.0 - sine2));
+    float versine = sine2 / (1.0 + cosine);
+    float3 between = view + to_light;
+    float3 crossed = cross(normal, between);
+    float up = n_dot_v + n_dot_l;
+    float across = n_dot_v * n_dot_l;
+    float along = dot(view, to_light) - across;
+    float facing = max(0.5 * dot(between, between) - versine, 1.0e-6);
+    float narrow = up * up - 2.0 * versine * across - sine2;
+    // alpha2 m³ - t m² + b m - d.
+    float b = dot(crossed, crossed) - 2.0 * versine * along - 2.0 * sine2 + alpha2 * narrow;
+    float t = 2.0 * across - facing - 2.0 * alpha2 * (across + cosine);
+    float d = sine2 * facing;
+    // Bounds from above: the root had the other two been one, and the root without the cube.
+    float m = (t + 2.0 * sqrt(max(t * t - 3.0 * alpha2 * b, 0.0))) / (3.0 * alpha2);
+    if (t < 0.0) {
+        float root = sqrt(max(b * b - 4.0 * t * d, 0.0));
+        m = b > 0.0 ? 2.0 * d / (b + root) : min(m, (root - b) / (-2.0 * t));
+    }
+    [ForceUnroll]
+    for (uint i = 0; i < 3; i++) {
+        float value = ((alpha2 * m - t) * m + b) * m - d;
+        float rise = (3.0 * alpha2 * m - 2.0 * t) * m + b;
+        m = max(m - value / max(rise, 1.0e-20), 0.0);
+    }
+    float rise = max((3.0 * alpha2 * m - 2.0 * t) * m + b, 1.0e-20);
+    float spread2 = max(narrow + (2.0 * (across + cosine) + m) * m, 1.0e-12);
+    // The light's share of the distribution, over π sine².
+    float share = alpha2 * m * sqrt(spread2) / (rise * PI * sine2);
+    // The middle normal's slope: these much of the view's and the light's tangent parts.
+    float g = cosine + m;
+    float of_view = (n_dot_v + n_dot_l * g) / spread2;
+    float of_light = (n_dot_l + n_dot_v * g) / spread2;
+    float view2 = 1.0 - n_dot_v * n_dot_v;
+    float light2 = 1.0 - n_dot_l * n_dot_l;
+    float n_dot_h = rsqrt(1.0 + of_view * of_view * view2 + of_light * of_light * light2
+                          + 2.0 * of_view * of_light * along);
+    v_dot_h = saturate((n_dot_v + of_view * view2 + of_light * along) * n_dot_h);
+    float cosine_l = max(2.0 * v_dot_h * n_dot_h - n_dot_v, 1.0e-4);
+    float visibility = 0.5
+        / (cosine_l * sqrt(n_dot_v * n_dot_v * (1.0 - alpha2) + alpha2)
+            + n_dot_v * sqrt(cosine_l * cosine_l * (1.0 - alpha2) + alpha2));
+    return share * 4.0 * v_dot_h / n_dot_h * visibility * cosine_l;
+}
+
+// `brdf` times n.l of a light of a size, `seen`, per unit of the light's irradiance on what faces
+// it. A sphere or a disk wholly above the horizon lights Lambert's diffuse as a point as bright.
+float3 sized_brdf(Surface surface, Shining seen, float* coat) {
+    float n_dot_l = dot(surface.normal, seen.to_light);
+    if (n_dot_l <= 0.0 || seen.above <= 0.0) {
+        return float3(0.0);
+    }
+    float v_dot_h;
+    float specular = sized_specular(surface.normal, surface.view, surface.n_dot_v, surface.alpha2,
+                                    seen.to_light, seen.sine, v_dot_h);
+    float3 fresnel = schlick(surface.metal, 1.0, v_dot_h) * surface.metal_weight
+        + surface.dielectric_weight * dielectric_fresnel(surface.dielectric, v_dot_h)
+        + surface.glass;
+    float3 kept;
+    if (surface.glossy) {
+        float3 halfway = normalize(seen.to_light + surface.view);
+        kept = 1.0 - schlick(surface.metal, 1.0, saturate(dot(surface.view, halfway)));
+    } else {
+        CoatColor albedo = coat_albedo_at(surface.dielectric, n_dot_l, surface.roughness, coat);
+        kept = float3(surface.through_coat * (1.0 - albedo));
+    }
+    return seen.above * (kept * surface.diffuse_color * (n_dot_l / PI)
+                         + fresnel * (specular * surface.specular_weight));
+}
+
 // The light the frame's `i`th light reflects from `surface` toward the view by `brdf`, the coat's
 // tables `coat`, before the exposure. Light `shadowing` takes `shadow`, a channel each, as
-// `shadow_of` found it, and one with a shadow in `lamps` that.
+// `shadow_of` found it, and one with a shadow in `lamps` that, its penumbra by `READS` reads
+// turned by `turn` (`turned_by`). A light of a size shines from all of its sphere or disk
+// (`sized_brdf`). With 0 `READS`, as in reflections, it shines from its middle, and its shadows are
+// hard.
 // On a `solid`'s surface (`lit`), none comes from below the interpolated normal, however a normal
 // map turns the normal toward the light: the surface hides it, as paths traced and Cycles take it.
-float3 reflected(Light* lights, float* coat, LampMaps lamps, Surface surface, uint i,
-                 uint shadowing, float3 shadow, bool solid) {
+float3 reflected<let READS : uint>(Light* lights, float* coat, LampMaps lamps, Surface surface,
+                                   uint i, uint shadowing, float3 shadow, bool solid,
+                                   float3 turn) {
     float3 to_light;
     float3 radiance = arriving(lights, i, surface.world, to_light);
     float n_dot_l = dot(surface.normal, to_light);
+    float size = READS > 0 ? lights[i].size : 0.0;
+    // The sine of half the angle it spans here: none of a point's.
+    float sine = 0.0;
+    if (size > 0.0) {
+        sine = lights[i].kind == 0 ? sin(size) : size / distance(lights[i].position, surface.world);
+        // Nothing inside its sphere is lit by it.
+        if (sine >= 1.0) {
+            return float3(0.0);
+        }
+    }
     // None from behind, or from past its range or outside its cone: a cluster lists every light
     // reaching its box, and most of its points can lie beyond a light's range.
-    if (n_dot_l <= 0.0 || (solid && dot(surface.vertex_normal, to_light) < 0.0)
+    if (n_dot_l <= -sine || (solid && dot(surface.vertex_normal, to_light) < -sine)
         || all(radiance <= 0.0)) {
         return float3(0.0);
     }
@@ -633,25 +1050,25 @@ float3 reflected(Light* lights, float* coat, LampMaps lamps, Surface surface, ui
         radiance *= shadow;
     } else if (lights[i].shadow != NO_LAMP_SHADOW) {
         // Its surface before the normal map faces the light too, or the surface itself shades it.
-        float lit = dot(surface.vertex_normal, to_light) <= 0.0
+        float lit = dot(surface.vertex_normal, to_light) <= -sine
             ? 0.0
-            : lamp_shadow(lamps, lights, i, surface.world, surface.vertex_normal);
+            : lamp_shadow<READS>(lamps, lights, i, surface.world, surface.vertex_normal,
+                                 luminance(radiance) * lamps.frame.exposure > SOFT_LEAST, turn);
         if (lit <= 0.0) {
             return float3(0.0);
         }
         radiance *= lit;
     }
+    // The nearer of its two horizons.
+    bool hidden = solid && dot(surface.vertex_normal, to_light) < n_dot_l;
+    float3 horizon = hidden ? surface.vertex_normal : surface.normal;
+    // A light wholly above it, a fifth as wide as the lobe or less, lights as a point as bright: a
+    // tilt of the normal by its half-angle's half dims GGX's peak by a 100th.
+    if (READS > 0
+        && (sine * sine > 0.04 * surface.alpha2 || dot(horizon, to_light) < sine)) {
+        return sized_brdf(surface, shining(to_light, sine, horizon), coat) * radiance;
+    }
     return brdf(surface, to_light, n_dot_l, coat) * (radiance * n_dot_l);
-}
-
-// An orthonormal basis about unit `n` (Duff et al., "Building an Orthonormal Basis, Revisited",
-// 2017).
-void basis(float3 n, out float3 t, out float3 b) {
-    float s = n.z >= 0.0 ? 1.0 : -1.0;
-    float a = -1.0 / (s + n.z);
-    float c = n.x * n.y * a;
-    t = float3(1.0 + s * n.x * n.x * a, s * c, -s * n.x);
-    b = float3(c, s + n.y * n.y * a, -n.y);
 }
 
 // GGX's Smith Λ toward unit `w`, above the horizon, of `alpha2`, roughness to the fourth power.
@@ -1225,8 +1642,8 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
 // where it lights the surface's back. Found once, before the lights' loops, so its filter's
 // unrolled cascades are inlined once, not in each loop. `to_light` is the unit way to the light, and
 // `known` is `shadowed`'s, 1 where no light needs it.
-float3 shadow_of(Frame* frame, Light* lights, Surface surface, out float3 to_light,
-                 out float known) {
+float3 shadow_of<let READS : uint>(Frame* frame, Light* lights, Surface surface, float2 noise,
+                                   out float3 to_light, out float known) {
     to_light = float3(0.0);
     known = 1.0;
     uint shadowing = frame.shadows.light;
@@ -1234,16 +1651,18 @@ float3 shadow_of(Frame* frame, Light* lights, Surface surface, out float3 to_lig
         return float3(1.0);
     }
     arriving(lights, shadowing, surface.world, to_light);
-    if (dot(surface.normal, to_light) <= 0.0) {
+    float size = lights[shadowing].size;
+    if (dot(surface.normal, to_light) <= -size) {
         return float3(1.0);
     }
-    return shadowed(frame, surface.world, surface.vertex_normal, to_light, known);
+    return shadowed<READS>(frame, surface.world, surface.vertex_normal, to_light, size, noise,
+                           known);
 }
 
-float3 shadow_of(Frame* frame, Light* lights, Surface surface) {
+float3 shadow_of(Frame* frame, Light* lights, Surface surface, float2 noise) {
     float3 to_light;
     float known;
-    return shadow_of(frame, lights, surface, to_light, known);
+    return shadow_of<PENUMBRA_READS>(frame, lights, surface, noise, to_light, known);
 }
 
 // The ambient light's share reaching `pixel`: the less of the view's ambient occlusion and the
@@ -2026,15 +2445,19 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
     // Found before the shadows, so the clusters' planes end before the shadows' reads begin.
     uint found = cluster(frame, world);
     uint shadowing = frame.shadows.light;
-    float3 shadow = shadow_of(frame, lights, lit);
+    float2 noise = noise_at(pixel, max(frame.sky_noise, 1) - 1);
+    float3 shadow = shadow_of(frame, lights, lit, noise);
+    float3 turn = turned_by(noise);
     LampMaps lamps = lamp_maps(frame, tiles);
     uint everywhere = frame.clusters.everywhere;
     for (uint i = 0; i < everywhere; i++) {
-        light_sum += reflected(lights, coat, lamps, lit, i, shadowing, shadow, solid);
+        light_sum += reflected<PENUMBRA_READS>(lights, coat, lamps, lit, i, shadowing, shadow,
+                                               solid, turn);
     }
     if (found == NO_CLUSTER) {
         for (uint i = everywhere; i < frame.light_count; i++) {
-            light_sum += reflected(lights, coat, lamps, lit, i, shadowing, shadow, solid);
+            light_sum += reflected<PENUMBRA_READS>(lights, coat, lamps, lit, i, shadowing, shadow,
+                                                   solid, turn);
         }
     } else {
         // Through the lights' address, which the cluster table follows (`Clusters` says why), by a
@@ -2046,8 +2469,8 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
         uint base = frame.clusters.across * frame.clusters.down * frame.clusters.slices
             + found * frame.clusters.words;
         for (uint k = 0; k < count; k++) {
-            light_sum += reflected(lights, coat, lamps, lit, at[base + k], shadowing, shadow,
-                                   solid);
+            light_sum += reflected<PENUMBRA_READS>(lights, coat, lamps, lit, at[base + k],
+                                                   shadowing, shadow, solid, turn);
         }
     }
     is_lit = !(luminance(light_sum * direct_scale) < emit_excess);

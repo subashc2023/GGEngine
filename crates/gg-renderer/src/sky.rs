@@ -114,6 +114,9 @@ pub struct SkySunData {
     pub(crate) way: Vec3,
     /// Sun illuminance facing `way`, in sky units (lux over sky luminance).
     pub(crate) color: Vec3,
+    /// Half the angle the sun's disk spans, in radians: an even disk's as wide as the light in the
+    /// image is spread.
+    pub(crate) size: f32,
 }
 
 impl SkySunData {
@@ -122,6 +125,7 @@ impl SkySunData {
         Found {
             way: self.way,
             color: self.color,
+            size: self.size,
         }
     }
 }
@@ -421,12 +425,14 @@ pub fn find_sky_sun(size: [u32; 2], pixels: &[u8], texels: Texels) -> Option<Sky
         return None;
     }
 
-    // Pass 3: integrate sun illuminance excess and excess-weighted direction within 4° of `peak`.
+    // Pass 3: integrate sun illuminance excess, excess-weighted direction and the excess squared,
+    // which tells how wide it's spread, within 4° of `peak`.
     let cos_sun_reach = libm::cosf(SUN_REACH);
     let (r0, r1) = rows_near(peak, SUN_REACH, h);
     let (c0, c_count) = cols_near(peak, SUN_REACH, w);
     let mut added = [0.0_f64; 3];
     let mut weighted = [0.0_f64; 3];
+    let (mut excess, mut squared) = (0.0_f64, 0.0_f64);
     for y in r0..r1 {
         let down = PI * (y as f32 + 0.5) / h_f;
         let sin_down = libm::sinf(down);
@@ -453,6 +459,8 @@ pub fn find_sky_sun(size: [u32; 2], pixels: &[u8], texels: Texels) -> Option<Sky
                     weighted[0] += f64::from(way.x) * weight;
                     weighted[1] += f64::from(way.y) * weight;
                     weighted[2] += f64::from(way.z) * weight;
+                    excess += weight;
+                    squared += weight * f64::from(bright - median);
                 }
             }
         }
@@ -467,11 +475,16 @@ pub fn find_sky_sun(size: [u32; 2], pixels: &[u8], texels: Texels) -> Option<Sky
         return None;
     }
     let way = weighted.try_normalize()?;
+    // Over an even disk, the excess's square over its square's integral is the disk's solid angle.
+    // A dim glow round the disk weighs little in it, where a mean distance would take it whole.
+    let solid = (excess * excess / squared) as f32;
+    let size = libm::sqrtf(solid / PI).min(SUN_REACH);
     Some(SkySunData {
         peak,
         median,
         way,
         color,
+        size,
     })
 }
 
@@ -482,6 +495,8 @@ pub(crate) struct Found {
     pub(crate) way: Vec3,
     /// Its illuminance facing it, in the sky's units: lux over the sky's luminance.
     pub(crate) color: Vec3,
+    /// Half the angle its disk spans, in radians.
+    pub(crate) size: f32,
 }
 
 impl Found {
@@ -495,7 +510,7 @@ impl Found {
             color: self.color * luminance,
             range: None,
             shadow_distance,
-            size: 0.0,
+            size: self.size,
         }
     }
 }
@@ -541,7 +556,7 @@ pub(crate) fn light_agrees_with_sun(lights: &LightSummary, sun: Found, luminance
 
 /// Logs an image sky's sun under a sky whose texel of 1 stands for `luminance`.
 ///
-/// Always logs `renderer.sky_sun` once per showing with the sun's illuminance and elevation, or
+/// Always logs `renderer.sky_sun` once per showing with the sun's illuminance, elevation and angle, or
 /// that the sky has none. Warns `renderer.sky_sun_replaces` only when shining directional lights
 /// disagree with the detected sun or extra directional lights are present.
 pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &LightSummary) {
@@ -560,6 +575,7 @@ pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &LightSummary) 
         found = true,
         lux = sky_lux,
         elevation,
+        angle = to_degrees(2.0 * sun.size),
         "the image sky's sun lights as a light"
     );
     if lights.shining_directional_count > 0
@@ -1327,6 +1343,42 @@ mod tests {
         (3 | r << 5 | g << 15 | b << 25 | r << 35 | g << 45 | b << 55).to_le_bytes()
     }
 
+    /// An image's sun is as wide as its disk, whatever dim glow is round it. A sun of one texel is
+    /// as wide as the texel.
+    #[test]
+    fn an_image_suns_size_is_its_disks() {
+        let size = [1024, 512];
+        let sun = texel_way(300, 150, size[0], size[1]);
+        for half in [1.0_f32, 1.8] {
+            let sky = hdr_pixels(size, |x, y| {
+                let off = to_degrees(libm::acosf(
+                    texel_way(x, y, size[0], size[1]).dot(sun).clamp(-1.0, 1.0),
+                ));
+                [if off < half {
+                    5000.0
+                } else if off < 4.0 {
+                    5.0
+                } else {
+                    0.1
+                }; 3]
+            });
+            let found = find_sky_sun(size, &sky, Texels::Hdr).expect("a sun");
+            let found = to_degrees(found.size);
+            assert!(
+                (found / half - 1.0).abs() < 0.05,
+                "{found} for {half} degrees"
+            );
+        }
+        let sky = hdr_pixels(size, |x, y| {
+            [if [x, y] == [300, 256] { 50_000.0 } else { 0.1 }; 3]
+        });
+        let found = find_sky_sun(size, &sky, Texels::Hdr).expect("a sun");
+        // A disk of the texel's area.
+        let texel = 2.0 * PI / size[0] as f32;
+        let expected = texel / libm::sqrtf(PI);
+        assert!((found.size / expected - 1.0).abs() < 0.01, "{}", found.size);
+    }
+
     #[test]
     fn cpu_find_sky_sun_matches_analytic_sun_hdr_and_bc6h() {
         // Non-HDR/BC6H formats, zero sizes, and truncated slices return None immediately.
@@ -1549,6 +1601,7 @@ mod tests {
         let sun = Found {
             way: Vec3::new(0.6, 0.8, 0.0).normalize(),
             color: Vec3::new(1.0, 0.95, 0.85),
+            size: 0.005,
         };
         let sky_color = sun.color * luminance;
         let sky_lux = sky_color.dot(LUMINANCE);
@@ -1620,6 +1673,7 @@ mod tests {
             median: 0.1,
             way: sun.way,
             color: sun.color,
+            size: sun.size,
         };
         let make_source = |shown: u64, rotation: f32| Source::Image {
             sky: SkyImage {

@@ -19,7 +19,8 @@
 //! A box holds much the view doesn't see: past the shadows' reach, beside the view, behind it. So a
 //! cascade draws only casters whose shadows can fall on what the view sees within the reach. Those
 //! casters are inside the outline of that part of the view, seen from the light, grown by
-//! [`MARGIN`] texels.
+//! [`MARGIN`] texels, or by [`SOFT_MARGIN`] for a light of a size, whose penumbrae's filter reaches
+//! farther.
 //!
 //! The maps last from frame to frame, and a frame draws only the tiles of each that the view needs
 //! and the map doesn't hold. What moves is drawn over a copy of them, in maps of its own. [`cache`]
@@ -120,6 +121,10 @@ const LOGARITHMIC: f32 = 0.75;
 /// These texels grow the cascade's sphere. They're the filter's reach, 3, the normal offset, at
 /// most 3, and 2 to spare. Equals `MARGIN` in `shaders/shading.slang`.
 const MARGIN: f32 = 8.0;
+
+/// [`MARGIN`] for a light of a size: its penumbrae's filter reaches 32 texels, `SUN_REACH` in
+/// `shaders/shading.slang`, which has this too. A cascade's texels are 3% wider for it.
+const SOFT_MARGIN: f32 = 40.0;
 
 /// The share of their reach after which the shadows fade, so they end without an edge.
 const FADE_FROM: f32 = 0.9;
@@ -385,6 +390,9 @@ pub(crate) struct Cascades {
     map_size: u32,
     /// The least radius of what casts, in texels.
     least: f32,
+    /// The texels inside its sphere's sides each cascade keeps its points to: [`MARGIN`], or
+    /// [`SOFT_MARGIN`].
+    margin: f32,
 }
 
 /// Where a cascade's box is in its map, and the depths the map holds.
@@ -411,11 +419,12 @@ impl Cascades {
     /// `None` if the view sees nothing within the distance.
     ///
     /// The light is [`LightSummary::shadow_caster`](crate::light::LightSummary::shadow_caster)'s,
-    /// given as its index as shaders read the lights, its unit direction and its shadow distance.
-    /// Each cascade's box fills its map from the map's first texel, between its sphere's sides,
-    /// until a [`Cache`] places it.
+    /// given as its index as shaders read the lights, its unit direction and its shadow distance,
+    /// and `sized` whether it has a size. Each cascade's box fills its map from the map's first
+    /// texel, between its sphere's sides, until a [`Cache`] places it.
     pub(crate) fn fit(
         caster: (u32, Vec3, f32),
+        sized: bool,
         viewpoint: &Viewpoint,
         aspect: f32,
         quality: ShadowQuality,
@@ -426,17 +435,20 @@ impl Cascades {
             aspect,
             quality.map_size(),
             quality.least(),
+            if sized { SOFT_MARGIN } else { MARGIN },
         )
     }
 
     /// [`Cascades::fit`] for maps of `map_size` texels a side, [`TILES`] tiles of an even count
-    /// each, leaving out casters of radius below `least` texels.
+    /// each, leaving out casters of radius below `least` texels, and keeping points `margin`
+    /// texels inside.
     fn fit_sized(
         (light, direction, distance): (u32, Vec3, f32),
         viewpoint: &Viewpoint,
         aspect: f32,
         map_size: u32,
         least: f32,
+        margin: f32,
     ) -> Option<Self> {
         // Any up but one along the light.
         let up = if direction.y.abs() > 0.99 {
@@ -508,8 +520,8 @@ impl Cascades {
         for (i, out) in spheres.iter_mut().enumerate() {
             let (from, to) = (splits[i], splits[i + 1]);
             let (center, radius) = across.sphere(from, to);
-            // Grown so the slice keeps MARGIN texels inside its sphere's sides.
-            let radius = radius / (1.0 - 2.0 * MARGIN / span as f32);
+            // Grown so the slice keeps `margin` texels inside its sphere's sides.
+            let radius = radius / (1.0 - 2.0 * margin / span as f32);
             let center = light_from_world.transform_point3(eye + forward * center);
             let texel = 2.0 * radius / span as f32;
             if !(texel > 0.0 && texel.is_finite()) {
@@ -548,6 +560,7 @@ impl Cascades {
             reach: far,
             map_size,
             least,
+            margin,
         })
     }
 
@@ -617,11 +630,11 @@ impl Cascades {
 
     /// The world planes that cascade `i`'s casters reach inside, besides its box's.
     ///
-    /// They're the sides of the view's outline, along the light, grown by [`MARGIN`] of the
+    /// They're the sides of the view's outline, along the light, grown by the margin of the
     /// cascade's texels. A point is inside where its dot product with XYZ, plus W, is at least 0.
     /// [`Vec4::W`] holds all points.
     pub(crate) fn casters(&self, i: usize) -> [Vec4; OUTLINE] {
-        let grow = MARGIN * self.texel(i);
+        let grow = self.margin * self.texel(i);
         let (x, y) = (self.light_from_world.row(0), self.light_from_world.row(1));
         self.outline.map(|side| {
             if side == Vec3::Z {
@@ -670,7 +683,7 @@ impl Cascades {
     /// [`Cascades::casters`] grows it and a texel more against rounding.
     fn outside(&self, i: usize, columns: [u32; 2], rows: [u32; 2], beside: u32) -> bool {
         let texel = self.texel(i);
-        let grow = (MARGIN + 1.0 + beside as f32) * texel;
+        let grow = (self.margin + 1.0 + beside as f32) * texel;
         let corner = self.corner(i);
         let (left, top) = (corner.x, corner.y);
         let [x0, x1] = columns.map(|column| left + column as f32 * texel);
@@ -1017,7 +1030,7 @@ mod tests {
         let (i, direction, distance) = caster(lights)?;
         let light = crate::light::shader_index(lights, i);
         let caster = (light, direction, distance);
-        Cascades::fit(caster, viewpoint, aspect, ShadowQuality::High)
+        Cascades::fit(caster, false, viewpoint, aspect, ShadowQuality::High)
     }
 
     /// Every quality reaches as far. Low ones' texels are twice as wide, and very high ones' half.
@@ -1026,7 +1039,7 @@ mod tests {
         let viewpoint = looking(Vec3::ZERO, Quat::IDENTITY);
         let fit = |quality| {
             let caster = (0, Vec3::NEG_Y, 80.0);
-            Cascades::fit(caster, &viewpoint, 16.0 / 9.0, quality).expect("it sees them")
+            Cascades::fit(caster, false, &viewpoint, 16.0 / 9.0, quality).expect("it sees them")
         };
         let [low, high, highest] = [
             ShadowQuality::Low,

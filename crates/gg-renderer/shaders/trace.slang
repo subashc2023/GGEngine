@@ -3945,7 +3945,10 @@ bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay r
             // know is left to a ray, which passes glass, as the maps do.
             float3 to_light;
             float known;
-            float3 sun_shadow = shadow_of(push.frame, frame.lights, lit, to_light, known);
+            // Turns a penumbra's reads.
+            float2 turn = noise_at(ray.pixel, max(frame.sky_noise, 1u) - 1u);
+            float3 sun_shadow = shadow_of<REFLECTED_PENUMBRA_READS>(push.frame, frame.lights, lit,
+                                                                    turn, to_light, known);
             float unknown = 1.0 - known;
             sun_shadow -= unknown;
             LampMaps lamps = lamp_maps(push.frame, frame.lamps);
@@ -3956,8 +3959,8 @@ bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay r
                 start.normal = lit.vertex_normal;
                 start.lifted = at.lifted;
                 start.lifted_far = at.lifted_far;
-                float3 light = reflected(frame.lights, push.coat, lamps, lit, shadowing, shadowing,
-                                         float3(unknown), true);
+                float3 light = reflected<0>(frame.lights, push.coat, lamps, lit, shadowing,
+                                            shadowing, float3(unknown), true, float3(0.0));
                 shadow.light = min(finite(max(light * frame.exposure, 0.0)), BRIGHTEST);
                 shadow.from = shadow_start(start, to_light, false);
                 shadow.way = to_light;
@@ -3965,8 +3968,8 @@ bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay r
             }
             uint everywhere = frame.clusters.everywhere;
             for (uint i = 0u; i < everywhere; i++) {
-                direct += reflected(frame.lights, push.coat, lamps, lit, i, shadowing,
-                                    sun_shadow, true);
+                direct += reflected<0>(frame.lights, push.coat, lamps, lit, i, shadowing,
+                                       sun_shadow, true, float3(0.0));
             }
             if (found_cluster == NO_CLUSTER) {
                 uint woff = frame.clusters.world_offset;
@@ -3991,8 +3994,9 @@ bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay r
                     uint count = buf[wbase + cell];
                     uint list_base = wbase + WORLD_GRID_CELLS + cell * frame.clusters.words;
                     for (uint k = 0u; k < count; k++) {
-                        direct += reflected(frame.lights, push.coat, lamps, lit,
-                                            buf[list_base + k], shadowing, sun_shadow, true);
+                        direct += reflected<0>(frame.lights, push.coat, lamps, lit,
+                                               buf[list_base + k], shadowing, sun_shadow, true,
+                                               float3(0.0));
                     }
                 } else {
                     for (uint i = everywhere; i < frame.light_count; i++) {
@@ -4003,8 +4007,8 @@ bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay r
                         if (shining.kind != 0u && reach2 >= 1.0) {
                             continue;
                         }
-                        direct += reflected(frame.lights, push.coat, lamps, lit, i, shadowing,
-                                            sun_shadow, true);
+                        direct += reflected<0>(frame.lights, push.coat, lamps, lit, i, shadowing,
+                                               sun_shadow, true, float3(0.0));
                     }
                 }
             } else {
@@ -4013,8 +4017,8 @@ bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay r
                 uint base = frame.clusters.across * frame.clusters.down * frame.clusters.slices
                     + found_cluster * frame.clusters.words;
                 for (uint k = 0u; k < count; k++) {
-                    direct += reflected(frame.lights, push.coat, lamps, lit, at_bits[base + k],
-                                        shadowing, sun_shadow, true);
+                    direct += reflected<0>(frame.lights, push.coat, lamps, lit, at_bits[base + k],
+                                           shadowing, sun_shadow, true, float3(0.0));
                 }
             }
         }

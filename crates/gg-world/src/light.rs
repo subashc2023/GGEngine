@@ -125,8 +125,7 @@ pub struct Light {
     /// same. Nothing inside the sphere shades its light or is lit by it, so a bulb's own mesh
     /// doesn't shut it in. Its transform's scale doesn't scale it.
     ///
-    /// Paths traced shine from it, and bounce light's shadows stop at it. The raster shines from a
-    /// point still. A light of a glTF model gets its bulb's as the model loads (gg-engine's
+    /// A light of a glTF model gets its bulb's as the model loads (gg-engine's
     /// `Context::add_model`).
     #[reflect(min = 0.0, default = 0.0)]
     pub radius: f32,
@@ -134,7 +133,7 @@ pub struct Light {
     /// 0.53 degrees. 0 shines all one way.
     ///
     /// A larger one softens its shadows with distance and widens its highlights. Its intensity
-    /// stays the same. Only paths traced and bounce light shine from it yet.
+    /// stays the same. An image sky's sun takes its angle from the image.
     #[reflect(degrees, min = 0.0, default = 0.0)]
     pub angle: f32,
 }

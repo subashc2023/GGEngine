@@ -3431,6 +3431,17 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     reflects what the view shows by its own steps through the copy, not by the reflections pass,
     so only what's on screen ([DEFECTS.md](docs/DEFECTS.md)). As what blends, it takes no ambient
     occlusion.
+- A light of a size lights by all of its sphere or disk, in closed form (`sized_brdf` in
+  [shading.slang](crates/gg-renderer/shaders/shading.slang)). One a tenth as wide as the lobe or
+  less, above the horizon, lights as a point, which is within 0.3%.
+  - Its highlight is GGX's distribution integrated over the light exactly (`sized_specular`). The
+    light's image among the normals is an elliptic cone, whose clamped cosine has a closed form.
+    Smith's visibility and Fresnel are taken at one way, the image's middle.
+  - It takes a lobe's normal, roughness and view alone, so any lobe can call it. It needs no table.
+  - What a surface sees of a light its plane cuts is taken as a smaller cone about the middle of
+    what's left.
+  - `a_lamps_highlights_match_paths` holds it to the paths: metal and plastic, of roughness 0.1 to
+    0.5, under lamps of 5 and 30 cm. Half the squares are within 0.2%, and nine in ten within 1%.
 - One directional light casts shadows: the brightest one that casts. It uses four cascades, kept
   steady in the world as the view moves. Point and spot lights cast by maps of their own (below).
   - The player's shadow quality sets how fine their maps are. The lowest also leaves out casters
@@ -3467,6 +3478,13 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - What a game's own shader draws moves, and is drawn anew each frame, because the shader may
     move its vertices by the frame's time or camera. Only the engine's opaque and masked model
     shaders keep their shadows.
+  - A light of an `angle`, as the sun's 0.53 degrees, casts penumbrae as lamps do, below
+    (`sun_penumbra` in [shading.slang](crates/gg-renderer/shaders/shading.slang)).
+    - The reads reach 32 texels at most. So its cascades keep their points that much farther
+      inside, which makes their texels 3% wider.
+    - A kept map holds depths up to 7 of its cascade's radii toward the light. A caster past them
+      casts as wide a penumbra as one there.
+    - `a_suns_penumbrae_match_paths` holds them to the paths, and across cascades' borders.
   - Glass casts what it lets through, colored, into a map of its own a cascade, half the shadow
     map's texels each way ([shadow.rs](crates/gg-renderer/src/shadow.rs)). Each texel sums the
     optical depth of the glass nearer the light than what the shadow map holds there, and keeps
@@ -3520,13 +3538,29 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - A light's `radius` is a sphere that shades nothing: a caster inside it isn't drawn, and one
     that reaches out is cut there, as Cycles' rays stop at the sphere. So a bulb's mesh doesn't
     shut its lamp in.
+  - A lamp of a `radius` casts penumbrae, by percentage-closer soft shadows (`lamp_penumbra` in
+    [shading.slang](crates/gg-renderer/shaders/shading.slang)). Eight reads of the tile, out to
+    where something a quarter of the way from the lamp shades, find what stands between. Eight
+    more filter as wide as the lamp's disk is there, at the mean depth found.
+    - The reads turn by a pixel's and a frame's noise, which TAA averages. Without TAA, penumbrae
+      show grain.
+    - Each compares with the depth of the point's own plane where it falls, so the point needs no
+      offset. The shadow then stays at its caster's foot, however wide the filter.
+    - The filter is a texel wide at least, so a shadow is sharper at its caster's foot than one of
+      a lamp of no size, whose filter is the cascades'.
+    - Where nothing found shades, or everything does, the second eight are skipped.
+    - A lamp too dim there for its penumbra to show casts a hard shadow, which costs less: one
+      whose light a white surface shows at under a 600th of white.
+    - In ray-traced reflections, lamps shine from points and cast hard shadows.
+    - `a_lamps_penumbrae_match_paths` holds penumbrae to the paths: within 2% of the lamp's light
+      in half their squares, and 8% in nine of ten.
   - Both sides of a triangle cast, as paths traced take them, so a lamp in a closed shade lights
     nothing outside. `a_point_lights_shadows_match_paths_on_every_face` holds them to the paths,
     pixel by pixel off the edges.
   - `shadow_distance` is how near what the lamp lights must be to the view for it to cast, fading
     over the last tenth.
   - Glass and what blends cast nothing. The fog's volume takes the shadows by one lookup a lamp,
-    and ray-traced reflections take them as the view does.
+    and ray-traced reflections take them hard.
 - A sky is an image or an atmosphere, prefiltered on the GPU only when it changes.
   - Image skies prefilter unturned (with specular faces at least 128 texels wide and 5 levels), and
     shaders turn their cube lookups by `sky_turn` so turning a sky costs no prefilter or allocation.
@@ -3535,7 +3569,8 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - The atmosphere is made from the brightest shining directional light.
   - An image's sun is found across workgroups (`sun_scan_main`, then `sun_reduce_main`) by its
     contrast with the sky around it. It lights as a directional light in place of the frame's, and
-    shadows as far as the brightest directional light would.
+    shadows as far as the brightest directional light would. Its angle is that of an even disk
+    whose light is spread as wide as the image's.
   - Swapping an image, or turning it about up, relights the world with no light to aim.
   - Either sky's light leaves its sun out, except to the path tracer, which takes an image's sun
     from the image ([Reference path tracer](#reference-path-tracer)).
@@ -3573,8 +3608,8 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
 - Bounce light's probes hold the light of paths, as far apart as they stand. The GPU tests hold them
   to paths traced in the Cornell boxes, a sunlit room and a court.
   - A probe's light is the mean of its updates, each of 64 rays that go on through one
-    low-discrepancy sequence. Updates in a still scene count up to 256, then stop. In one that
-    changes, each new one weighs 2.5%.
+    low-discrepancy sequence. Updates in a still scene count up to 256, then stop, which takes
+    thousands of frames. In one that changes, each new one weighs 2.5%.
   - Light bounces on by the probes a ray's hit reads. Four updates step past what they find, as the
     Chebyshev iteration does. So a white room, whose light bounces ten times, is right to a tenth
     once 10 updates have warmed its probes. Replacing what's held would leave a third of it unfound.

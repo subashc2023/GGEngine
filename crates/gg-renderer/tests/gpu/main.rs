@@ -21,6 +21,7 @@ mod path_tracing;
 mod post;
 mod retrace;
 mod shadows;
+mod soft_lights;
 mod streaming;
 mod support;
 mod views_misc;
@@ -145,6 +146,9 @@ fn main() -> ExitCode {
         path_tracing::path_traced_sunlight_matches_the_rasters,
         lamps::a_point_lights_shadows_match_paths_on_every_face,
         lamps::a_spots_shadow_matches_paths,
+        soft_lights::a_lamps_penumbrae_match_paths,
+        soft_lights::a_suns_penumbrae_match_paths,
+        soft_lights::a_lamps_highlights_match_paths,
         path_tracing::the_rasters_sky_light_matches_paths_traced,
         path_tracing::the_rasters_sky_light_matches_paths_traced_at_grazing,
         path_tracing::the_rasters_sky_reflections_of_a_hazy_horizon_match_paths_traced,
@@ -413,6 +417,9 @@ fn main() -> ExitCode {
         path_tracing::path_traced_sunlight_matches_the_rasters,
         lamps::a_point_lights_shadows_match_paths_on_every_face,
         lamps::a_spots_shadow_matches_paths,
+        soft_lights::a_lamps_penumbrae_match_paths,
+        soft_lights::a_suns_penumbrae_match_paths,
+        soft_lights::a_lamps_highlights_match_paths,
         path_tracing::the_rasters_sky_light_matches_paths_traced,
         path_tracing::the_rasters_sky_light_matches_paths_traced_at_grazing,
         path_tracing::the_rasters_sky_reflections_of_a_hazy_horizon_match_paths_traced,

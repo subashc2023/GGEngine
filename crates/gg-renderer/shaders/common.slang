@@ -18,10 +18,11 @@ static const float FARTHEST = 1.0e30;
 // there's no normal.
 static const float UNREFLECTING = 0.5;
 
-// Sampler indices in the bindless set: `Sampler::LinearClamp`, `Sampler::LinearRepeat` and
-// `COMPARISON_SAMPLER` in gg-gpu's bindless.rs.
+// Sampler indices in the bindless set: `Sampler::LinearClamp`, `Sampler::LinearRepeat`,
+// `Sampler::NearestRepeat` and `COMPARISON_SAMPLER` in gg-gpu's bindless.rs.
 static const uint LINEAR_CLAMP = 0;
 static const uint LINEAR_REPEAT = 2;
+static const uint NEAREST_REPEAT = 3;
 static const uint COMPARISON_SAMPLER = 9;
 
 // Luminance weights: Rec. 709's, the sRGB primaries' own, as ASC CDL's saturation weighs them.
