@@ -894,7 +894,10 @@ impl Context {
     }
 
     /// Whether the run opens its game's [front end](crate::FrontEnd), so that Escape pauses.
-    pub(crate) fn has_menus(&self) -> bool {
+    ///
+    /// A player's run does. A tool's, a headless one and a server's don't, unless `--menu` asks, so
+    /// what only a player should see, such as a fade, can stay out of what tools capture.
+    pub fn has_menus(&self) -> bool {
         self.ui.front.opens != Opens::Asleep
     }
 

@@ -18,7 +18,7 @@ use super::{Context, Pick, Seer};
 use crate::audio::Place;
 use crate::camera;
 use crate::camera::Camera;
-use crate::canvas::{self, Canvas};
+use crate::canvas::{self, CANVAS_HEIGHT, Canvas};
 #[cfg(feature = "dev")]
 use crate::cells::{CellState, WorldCellsInternal};
 use crate::codes;
@@ -42,7 +42,7 @@ use crate::physics::{
 use crate::render_thread::Extracted;
 #[cfg(doc)]
 use crate::{BoxCollider2D, Input, RigidBody2D, Transform};
-use crate::{EntityId, MeshDraw};
+use crate::{EntityId, MeshDraw, Panel};
 
 impl Context {
     /// The color each frame clears to, in linear RGBA.
@@ -393,6 +393,28 @@ impl Context {
         (self.frame.over).push_rect(&mut self.gpu.shaders, transform, color, width, 0);
     }
 
+    /// Darkens all that's drawn so far this frame, from 0 for not at all to 1 for black, as evenly as
+    /// it's seen. What the canvas takes afterwards isn't darkened.
+    ///
+    /// Alphas blend in linear light, where half as much light looks three quarters as bright. So the
+    /// light left is squared, or the dark would come all at the end.
+    pub fn darken(&mut self, dark: f32) {
+        if dark <= 0.0 {
+            return;
+        }
+        let light = 1.0 - dark.min(1.0);
+        let size = self.view().map_or([1, 1], |view| view.size);
+        let wide = size[0] as f32 / size[1].max(1) as f32 * CANVAS_HEIGHT;
+        let panel = Panel {
+            // Past the edges, so no rounding leaves a line of light.
+            size: Vec2::new(wide, CANVAS_HEIGHT) + 4.0,
+            colors: [Vec4::new(0.0, 0.0, 0.0, 1.0 - light * light); 4],
+            ..Panel::default()
+        };
+        self.canvas([Align::Center; 2])
+            .draw_panel(Mat4::IDENTITY, &panel);
+    }
+
     /// Draws on the game's view's canvas this frame, from `anchor`.
     ///
     /// The canvas holds a game's own UI, HUDs and menus. A layer lays them out each update in the
@@ -400,7 +422,7 @@ impl Context {
     ///
     /// `anchor` picks a view edge, corner or middle, across then down, like text alignment:
     /// `[Align::End, Align::Start]` is the top right. The canvas's origin is there, +Y up. The
-    /// canvas scales with the view: [`CANVAS_HEIGHT`](crate::CANVAS_HEIGHT) units to the view's
+    /// canvas scales with the view: [`CANVAS_HEIGHT`] units to the view's
     /// height as handed off, at any pixel count.
     ///
     /// The canvas draws in order over everything else, nearest entities and lines too, so captures

@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gg_core::Result;
-use gg_core::math::{Mat4, Vec2, Vec4};
+use gg_core::math::Vec2;
 use tracing::info;
 
 use super::flow::{self, Cover, Flow, Happened, Stage};
@@ -44,11 +44,10 @@ use super::{
 };
 use crate::asks::Goes;
 use crate::audio::own;
-use crate::canvas::CANVAS_HEIGHT;
 use crate::codes;
 use crate::game_ui::{GameUi, UiData, UiEvent, UiListWriter};
 use crate::layer::toggles_mode;
-use crate::{Align, Bus, Context, Event, Key, Music, PadButton, Panel, Sound, SoundOptions};
+use crate::{Bus, Context, Event, Key, Music, PadButton, Sound, SoundOptions};
 
 /// A page of the front end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1110,7 +1109,7 @@ impl Shell {
     }
 
     fn draw(&mut self, cx: &mut Context, dt: f32) {
-        darken(cx, self.shared.flow.veil());
+        cx.darken(self.shared.flow.veil());
         self.over_play.draw(cx, &self.shared, dt);
         // What arrives is over what leaves, whose shade goes slowly. The mark is on the dark that's
         // over everything else.
@@ -1119,31 +1118,10 @@ impl Shell {
         for &page in Page::ALL.iter().filter(leaves).chain(top) {
             self.pages[page as usize].ui.draw(cx);
         }
-        darken(cx, self.shared.flow.curtain());
+        cx.darken(self.shared.flow.curtain());
         self.pages[Page::Boot as usize].ui.draw(cx);
         self.over_play.draw_above(cx, &self.shared, dt);
     }
-}
-
-/// Darkens all that's drawn so far, from 0 for not at all to 1 for black, as evenly as it's seen.
-///
-/// Alphas blend in linear light, where half as much light looks three quarters as bright. So the
-/// light left is squared, or the dark would come all at the end.
-fn darken(cx: &mut Context, dark: f32) {
-    if dark <= 0.0 {
-        return;
-    }
-    let dark = 1.0 - (1.0 - dark) * (1.0 - dark);
-    let size = cx.view().map_or([1, 1], |view| view.size);
-    let wide = size[0] as f32 / size[1].max(1) as f32 * CANVAS_HEIGHT;
-    let panel = Panel {
-        // Past the edges, so no rounding leaves a line of light.
-        size: Vec2::new(wide, CANVAS_HEIGHT) + 4.0,
-        colors: [Vec4::new(0.0, 0.0, 0.0, dark); 4],
-        ..Panel::default()
-    };
-    cx.canvas([Align::Center; 2])
-        .draw_panel(Mat4::IDENTITY, &panel);
 }
 
 /// Where the pointer is, in the window's pixels.

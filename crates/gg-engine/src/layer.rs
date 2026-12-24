@@ -666,6 +666,8 @@ pub(crate) struct GpuPart {
     loader: Loader,
     /// What the renderer was streaming after the last frame it handed back.
     pub(crate) streamed: Streaming,
+    /// Whether bounce light was still settling in that frame.
+    pub(crate) light_settling: bool,
     /// The game's view's exposure value as its auto exposure adapted it, in the last frame the
     /// renderer handed back. A snapshot keeps it.
     pub(crate) adapted: Option<f32>,
@@ -687,6 +689,7 @@ impl Default for GpuPart {
             // Decodes on the calling thread, for a test or replay, because those draw nothing.
             loader: Loader::inline(),
             streamed: Streaming::default(),
+            light_settling: false,
             adapted: None,
             adapt_from: None,
             fonts,

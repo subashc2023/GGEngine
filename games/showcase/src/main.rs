@@ -16,6 +16,9 @@
 //! others, out of its frame. Parts that would light each other wherever they stood share one place
 //! instead, each its view's [`Scenery`].
 //!
+//! A player who picks a view whose surfaces bounce light sees it once that light has settled
+//! ([`Fade`]). A change of scene by Page Up and Page Down isn't hidden so.
+//!
 //! Play starts in `welcome.ron`, the backdrop behind the title and menus, so it holds no text. The
 //! engine's mark, `models/mark.gltf`, stands at night on a wet floor, `models/wet_floor.glb`. The
 //! left of the view stays dark for a menu.
@@ -408,6 +411,7 @@
 
 mod clouds;
 mod components;
+mod fade;
 mod gallery;
 mod systems;
 mod ui;
@@ -428,6 +432,7 @@ use gg_engine::{Data, GameMod, Grant, Mods};
 use components::{Hud, Jukebox, NavmeshLines, Themes, Tone, View, register, shown};
 #[cfg(doc)]
 use components::{Plasma, Scenery};
+use fade::Fade;
 use systems::{apply, dress_rewind};
 use ui::{draw_hud, drive_dialogue, drive_hud, drive_themes, drive_views, on_button, said};
 
@@ -665,10 +670,10 @@ const VIEW_KEYS: [Key; 10] = [
 
 /// The order of the [`View`] that `key` picks in `world`: one of [`VIEW_KEYS`] its own, V and E the
 /// next and Q the one before ([`stepped_view`]). `None` if no view has it.
-fn picked_view(world: &World, key: Key) -> Option<u32> {
+fn picked_view(world: &World, toward: Option<u32>, key: Key) -> Option<u32> {
     match key {
-        Key::KeyV | Key::KeyE => return stepped_view(world, true),
-        Key::KeyQ => return stepped_view(world, false),
+        Key::KeyV | Key::KeyE => return stepped_view(world, toward, true),
+        Key::KeyQ => return stepped_view(world, toward, false),
         _ => {}
     }
     let at = VIEW_KEYS.iter().position(|&picks| picks == key)?;
@@ -679,11 +684,17 @@ fn picked_view(world: &World, key: Key) -> Option<u32> {
         .then_some(order)
 }
 
-/// The order of the [`View`] after the one the view sees through, or the first after the last.
-/// Not `forward`, the one before it, or the last before the first. `None` without views.
-fn stepped_view(world: &World, forward: bool) -> Option<u32> {
+/// The order of the [`View`] that the view sees through, if it's one.
+fn seen_view(world: &World) -> Option<u32> {
     let mut views = world.query::<(&Camera, &View)>();
-    let seen = (views.find(|(camera, _)| camera.primary)).map(|(_, view)| view.order);
+    (views.find(|(camera, _)| camera.primary)).map(|(_, view)| view.order)
+}
+
+/// The order of the [`View`] after the one the view sees through, or is on its way `toward`, or the
+/// first after the last. Not `forward`, the one before it, or the last before the first. `None`
+/// without views.
+fn stepped_view(world: &World, toward: Option<u32>, forward: bool) -> Option<u32> {
+    let seen = toward.or_else(|| seen_view(world));
     let orders = || world.query::<&View>().map(|view| view.order);
     if forward {
         let after = |past: u32| orders().filter(|&order| order > past).min();
@@ -804,6 +815,7 @@ struct Showcase {
     /// The looks turn while it holds the cursor: from a click in the view until Escape, while the
     /// world has a look.
     grab: CursorGrab,
+    fade: Fade,
     /// The scenes, in the Scenes menu's order, for Page Up and Page Down.
     scenes: Vec<String>,
 }
@@ -1067,6 +1079,7 @@ impl Showcase {
             brutal: false,
             text: String::new(),
             grab: CursorGrab::default(),
+            fade: Fade::default(),
             scenes: Vec::new(),
         }
     }
@@ -1176,8 +1189,9 @@ impl Layer for Showcase {
     }
 
     /// Grabs the cursor while a look wants it, plays the music while a jukebox applies, and draws
-    /// the HUD while a HUD applies and the front end's menus don't show ([`shown`]).
-    fn update(&mut self, cx: &mut Context, _: Duration) {
+    /// the HUD while a HUD applies and the front end's menus don't show ([`shown`]). A change of view
+    /// darkens what's under the HUD.
+    fn update(&mut self, cx: &mut Context, dt: Duration) {
         self.grab.set_allowed(shown::<Look>(cx.world()).is_some());
         self.grab.update(cx);
         cx.set_navmesh_shown(shown::<NavmeshLines>(cx.world()).is_some());
@@ -1198,16 +1212,25 @@ impl Layer for Showcase {
         let only_texts = cx.world().scene() == Some("scenes/text.ron");
         cx.set_texts_shown(!cx.in_menus() || cx.world_held() || only_texts);
         if cx.in_menus() {
+            if let Some(order) = self.fade.end() {
+                self.commands.push(Command::View { order });
+            }
             self.give_way(cx);
             return;
         }
+        let seen = seen_view(cx.world());
+        let settling = cx.light_settling();
+        if let Some(order) = self.fade.go_on(seen, settling, dt.as_secs_f32()) {
+            self.commands.push(Command::View { order });
+        }
+        cx.darken(self.fade.dark());
         if let Some(hud) = shown::<Hud>(cx.world()).copied() {
             draw_hud(cx, hud, font, &mut self.text);
         }
         drive_hud(cx, assets.hud);
         drive_dialogue(cx, assets.dialogue);
         drive_themes(cx, assets.themes, &mut self.brutal);
-        drive_views(cx, assets.views);
+        drive_views(cx, assets.views, self.fade.toward());
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
@@ -1260,11 +1283,11 @@ impl Layer for Showcase {
                     .strip_prefix("view:")
                     .and_then(|key| key.parse().ok()),
                 // The arrows at the bar's ends.
-                Some(UiEvent::Next(by)) => stepped_view(cx.world(), by > 0),
+                Some(UiEvent::Next(by)) => stepped_view(cx.world(), self.fade.toward(), by > 0),
                 _ => None,
             };
             if let Some(order) = picked {
-                commands.push(Command::View { order });
+                self.fade.pick(cx, commands, order);
             }
         }
         // The page's name field takes the keys that type, and the views' keys type too.
@@ -1292,6 +1315,7 @@ impl Layer for Showcase {
                 let by = if key == Key::PageDown { 1 } else { count - 1 };
                 let at = at.map_or(0, |at| (at + by) % count);
                 let path = self.scenes[at].clone();
+                self.fade = Fade::default();
                 commands.push(Command::Scene { path });
             }
             Event::Key {
@@ -1299,8 +1323,8 @@ impl Layer for Showcase {
                 pressed: true,
                 repeat: false,
             } if !typing => {
-                if let Some(order) = picked_view(cx.world(), key) {
-                    commands.push(Command::View { order });
+                if let Some(order) = picked_view(cx.world(), self.fade.toward(), key) {
+                    self.fade.pick(cx, commands, order);
                 }
             }
             Event::PadButton {
@@ -1314,8 +1338,10 @@ impl Layer for Showcase {
                     PadButton::RightShoulder | PadButton::Select => Some(true),
                     _ => None,
                 };
-                if let Some(order) = forward.and_then(|forward| stepped_view(cx.world(), forward)) {
-                    commands.push(Command::View { order });
+                let toward = self.fade.toward();
+                let picked = forward.and_then(|forward| stepped_view(cx.world(), toward, forward));
+                if let Some(order) = picked {
+                    self.fade.pick(cx, commands, order);
                 }
             }
             _ => {}

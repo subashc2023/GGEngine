@@ -7,7 +7,7 @@ use gg_engine::reflect::Value;
 use gg_engine::{Collector2D, GameUi, Horde2D, Name, Rewind, SwarmSpawner2D, UiValue};
 
 use crate::components::{Dialogue, Hud, Themes, View, shown};
-use crate::{VIEW_KEYS, gallery};
+use crate::{VIEW_KEYS, gallery, seen_view};
 
 /// How far the HUD's labels are from the canvas's sides, then its top and bottom, in its units: the
 /// default theme's `margin.x` and `margin.y`, which keep inside the view's title-safe area.
@@ -165,15 +165,14 @@ impl fmt::Display for ViewTab<'_> {
 }
 
 /// Shows the views' bar while the world has a [`View`]: a tab for each, in order, labeled by its
-/// key and its camera's name ([`ViewTab`]), the primary camera's lit. Past [`NAMED_VIEWS`], only the
-/// one lit is named.
-pub(crate) fn drive_views(cx: &mut Context, ui: GameUi) {
+/// key and its camera's name ([`ViewTab`]), the primary camera's lit, or that of the view it's on its
+/// way `toward`. Past [`NAMED_VIEWS`], only the one lit is named.
+pub(crate) fn drive_views(cx: &mut Context, ui: GameUi, toward: Option<u32>) {
     let (mut uis, world) = cx.uis_and_world();
     let count = world.query::<&View>().count();
     ui.show(&mut uis, count > 0);
     if count > 0 {
-        let mut views = world.query::<(&Camera, &View)>();
-        let seen = (views.find(|(camera, _)| camera.primary)).map_or(0, |(_, view)| view.order);
+        let seen = toward.or_else(|| seen_view(world)).unwrap_or(0);
         ui.set(&mut uis, "seen", seen);
         let named = count <= NAMED_VIEWS;
         let mut list = ui.list(&mut uis, "views");

@@ -3647,7 +3647,8 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     lamp's cord, so one that turned off again would go on and off for good, and its light never settle.
   - A cut starts every probe over, and until they have settled the view shows light that flashes and
     mottles. So a frame updates up to a cascade's probes until then, seven to twelve times as many,
-    which takes about 30 frames.
+    which takes about 30 frames. A fade that hides the cut lasts until `Context::light_settling` is
+    false. The showcase fades between views so ([fade.rs](games/showcase/src/fade.rs)).
   - When the lights change, each active probe looks once whether its light is what it held. Those a
     fifth off warm anew, in step, because a lamp's light has to bounce between all a room's probes.
     A room follows a lamp in about 30 frames.

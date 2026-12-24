@@ -112,6 +112,9 @@ pub(crate) struct Extracted {
     /// What the renderer was still streaming to the GPU after the frame ([`Renderer::streaming`]).
     /// Empty once everything added before is drawable.
     pub(crate) streaming: Streaming,
+    /// Whether bounce light's probes were still settling after the frame
+    /// ([`Renderer::bounce_light_settling`]).
+    pub(crate) bounce_light_settling: bool,
     /// What a development build's tools ask of the frame, and what it brings back for them.
     #[cfg(feature = "dev")]
     pub(crate) dev: ExtractedDev,
@@ -138,9 +141,6 @@ pub(crate) struct ExtractedDev {
     /// How many paths each pixel had taken, if the frame showed paths traced
     /// ([`Renderer::path_traced`]).
     pub(crate) path_traced: Option<u32>,
-    /// Whether bounce light's probes were still settling after the frame
-    /// ([`Renderer::bounce_light_settling`]).
-    pub(crate) bounce_light_settling: bool,
     /// Whether lamps' shadows were still to be drawn after the frame, or fading
     /// ([`Renderer::lamp_shadows`]).
     pub(crate) lamps_settling: bool,
@@ -270,6 +270,7 @@ impl Default for Extracted {
             pixels_placed: None,
             loading: 0,
             streaming: Streaming::default(),
+            bounce_light_settling: false,
             #[cfg(feature = "dev")]
             dev: ExtractedDev::default(),
         }
@@ -482,6 +483,7 @@ impl Render for Renderer {
         frame.picked.clear();
         frame.picked.extend_from_slice(self.picked());
         frame.streaming = self.streaming();
+        frame.bounce_light_settling = self.bounce_light_settling();
         #[cfg(feature = "dev")]
         if list_images && rendered {
             frame.dev.images = Some(self.images().to_vec());
@@ -489,7 +491,6 @@ impl Render for Renderer {
         #[cfg(feature = "dev")]
         {
             frame.dev.path_traced = self.path_traced().filter(|_| rendered);
-            frame.dev.bounce_light_settling = self.bounce_light_settling();
             frame.dev.lamps_settling = self.lamp_shadows().settling;
         }
         #[cfg(feature = "dev")]

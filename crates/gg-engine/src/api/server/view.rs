@@ -392,7 +392,7 @@ impl Api {
             0
         };
         let lamps_settling = (1..=LAMPS_WAIT).contains(&self.lamps_settling);
-        let settling = (frame.dev.bounce_light_settling || lamps_settling) && !path_traced;
+        let settling = (frame.bounce_light_settling || lamps_settling) && !path_traced;
         self.film_back(back.as_ref(), streaming, settling, frame.viewpoint);
         // What it read back is the view's light for captures of light, else the view.
         let back = match (back, lit) {

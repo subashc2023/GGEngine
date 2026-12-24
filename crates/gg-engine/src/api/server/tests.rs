@@ -5883,7 +5883,7 @@ fn bounce_light_settling_holds_regular_captures_but_not_loading_or_path_traced()
     api.serve(&mut cx, &mut Stack::default(), &mut stepper);
     api.frame_back(&mut frame, &cx, &stepper);
     assert!(frame.dev.capture);
-    frame.dev.bounce_light_settling = true;
+    frame.bounce_light_settling = true;
     frame.dev.captured = Some(Ok(Shot {
         size: [1, 1],
         pixels: vec![0; 4],
@@ -5895,7 +5895,7 @@ fn bounce_light_settling_holds_regular_captures_but_not_loading_or_path_traced()
     assert_eq!(answer(Duration::from_millis(30)), None, "still settling");
     assert!(frame.dev.capture, "fresh capture still rides");
     // Once bounce light finishes settling, the waiting capture answers cleanly.
-    frame.dev.bounce_light_settling = false;
+    frame.bounce_light_settling = false;
     frame.dev.captured = Some(Ok(Shot {
         size: [1, 1],
         pixels: vec![0; 4],
@@ -5925,7 +5925,7 @@ fn bounce_light_settling_holds_regular_captures_but_not_loading_or_path_traced()
     assert!(frame.dev.capture);
     frame.dev.view_mode = Some(PATHS);
     frame.dev.path_traced = Some(gg_api::PATH_SAMPLES);
-    frame.dev.bounce_light_settling = true;
+    frame.bounce_light_settling = true;
     frame.dev.captured = Some(Ok(Shot {
         size: [1, 1],
         pixels: vec![0; 4],
