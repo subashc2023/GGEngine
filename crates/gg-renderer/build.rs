@@ -34,7 +34,7 @@ const SHADERS: [&str; 19] = [
 ];
 
 /// Shaders that compute, with their entry points.
-const COMPUTE: [(&str, &[&str]); 31] = [
+const COMPUTE: [(&str, &[&str]); 32] = [
     (
         "ao",
         &[
@@ -87,6 +87,10 @@ const COMPUTE: [(&str, &[&str]); 31] = [
     ("meshlets", &["meshlets_main"]),
     ("opacity", &["opacity_main"]),
     (
+        "near_light",
+        &["points_main", "accumulate_main", "blur_main", "spread_main"],
+    ),
+    (
         "motion_blur",
         &[
             "velocity_main",
@@ -136,6 +140,7 @@ const COMPUTE: [(&str, &[&str]); 31] = [
             "trace_cloth_main",
             "probes_main",
             "rt_reflections_main",
+            "near_main",
             "emitters_centroids_main",
             "emitters_morton_main",
             "emitters_radix_hist_main",
@@ -275,6 +280,7 @@ fn main() {
         ("walk_cloth_main", "compute"),
         ("probes_main", "compute"),
         ("rt_reflections_main", "compute"),
+        ("near_main", "compute"),
         ("emitters_centroids_main", "compute"),
         ("emitters_morton_main", "compute"),
         ("emitters_radix_hist_main", "compute"),
@@ -304,7 +310,7 @@ fn main() {
     // too, whose edits change nothing paths find.
     let paths: Vec<_> = (walked.iter())
         .chain(&[("trace_main", "compute")])
-        .filter(|(entry, _)| !matches!(*entry, "probes_main" | "rt_reflections_main"))
+        .filter(|(entry, _)| !matches!(*entry, "probes_main" | "rt_reflections_main" | "near_main"))
         .copied()
         .collect();
     jobs.add_defined("trace", TRACER, &paths, &["WALKED_PROBES"]);

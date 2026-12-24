@@ -34,7 +34,7 @@ use crate::{
     AmbientOcclusion, Antialiasing, Channel, ColorGrading, DrawCounts, Fog, Hdr, ImagePlacement,
     OFFSCREEN, Output, Pixels, Projection, Reflections, RenderData, RenderLight, Renderer,
     ViewMode, Viewpoint, Viewport, ao, atmosphere, behind, bloom, codes, depth_of_field, exposure,
-    fog, lamps, lens, mesh, motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
+    fog, lamps, lens, mesh, motion_blur, near, reflections, sky, smaa, taa, view_blur, view_mode,
 };
 
 mod carried;
@@ -227,6 +227,14 @@ fn arena_bytes(
                         totals.add_one(reflections::ReflectionPass::rt_upload_bytes());
                     }
                     totals.add_one(reflections::ReflectionPass::resolve_upload_bytes());
+                    if full
+                        .drawn
+                        .opaque
+                        .early()
+                        .is_some_and(|early| early.near.is_some())
+                    {
+                        totals.add_one(near::NearPass::upload_bytes());
+                    }
                     if full.post.coc.is_some() {
                         totals
                             .add_one(aligned(depth_of_field::DepthOfFieldPass::coc_upload_bytes()));
@@ -635,6 +643,7 @@ struct EarlyPasses {
     depth_shared: bool,
     back: Option<(PassId, ImageId)>,
     ao: Option<ao::Plan>,
+    near: Option<near::Plan>,
     reflections: Option<reflections::Plan>,
 }
 
@@ -644,7 +653,7 @@ impl EarlyPasses {
         let [colors, surfaces, planes] =
             (self.reflections.as_ref()).map_or([None; 3], reflections::Plan::sampled);
         [
-            self.ao.as_ref().map(ao::Plan::image),
+            (self.near.as_ref().map(near::Plan::image)).or(self.ao.as_ref().map(ao::Plan::image)),
             colors,
             surfaces,
             planes,
@@ -889,6 +898,9 @@ struct Viewing<'a> {
     reflections_first: usize,
     /// [`carried::Firsts::ao`].
     occlusion_first: usize,
+    /// How the view gathers its light in place of the occlusion, and [`carried::Firsts::near`].
+    near: Option<near::Gathers>,
+    near_first: usize,
     /// What the frame's output shows.
     light: OutputLight,
     /// Whether the frame keeps the view tonemapped in 8-bit sRGB: for a read back, and for an SDR
@@ -934,6 +946,7 @@ struct Recorder<'a> {
 /// names.
 struct Effects {
     occluded: Option<AmbientOcclusion>,
+    near: Option<near::Gathers>,
     occlusion_size: [u32; 2],
     occluded_against: Option<Mat4>,
     reflected: Option<Reflections>,
@@ -1558,6 +1571,7 @@ impl Renderer {
                 0
             },
             ao: !path_traced && effects.occluded.is_some(),
+            near: !path_traced && effects.near.is_some(),
             tables: atmosphere.is_some(),
             sky_light: self.carried.prefilters(sky),
             fog: !path_traced && effects.volumed,
@@ -1698,6 +1712,8 @@ impl Renderer {
             dof_coc_first: firsts.dof_coc,
             reflections_first: firsts.reflections,
             occlusion_first: firsts.ao,
+            near: effects.near,
+            near_first: firsts.near,
             light,
             sdr_kept: decided.sdr_kept,
             hdr_kept: decided.hdr_kept,
@@ -2035,18 +2051,19 @@ impl Renderer {
         // Whether the frame keeps the view's colors for the next frame's reflections, and whether
         // it accumulates its ambient occlusion for the next frame. Both are noted once it's
         // submitted.
-        let (keeps, accumulates) = match &planned {
+        let (keeps, accumulates, gathers) = match &planned {
             ViewPlan::View(view) => match &view.raster {
                 ViewRaster::Full(full) => (
                     full.post.keep.is_some(),
                     (full.drawn.opaque.early()).is_some_and(|early| early.ao.is_some()),
+                    (full.drawn.opaque.early()).is_some_and(|early| early.near.is_some()),
                 ),
-                ViewRaster::None | ViewRaster::IdsOnly(_) => (false, false),
+                ViewRaster::None | ViewRaster::IdsOnly(_) => (false, false, false),
             },
             ViewPlan::Kept(_)
             | ViewPlan::CanvasOnly(_)
             | ViewPlan::Pixels(_)
-            | ViewPlan::Nothing => (false, false),
+            | ViewPlan::Nothing => (false, false, false),
         };
         let recorder = Recorder {
             passes: &mut self.passes,
@@ -2176,6 +2193,18 @@ impl Renderer {
         }
         if accumulates {
             (self.carried.ao).accumulated(drawing, rendered, view_projection, unjittered);
+        }
+        if gathers {
+            let near = &mut self.carried.near;
+            (near.history).accumulated(drawing, rendered, view_projection, unjittered);
+            near.exposure = exposure;
+            let changing =
+                (self.passes.bounce_light.as_ref()).is_some_and(BounceLightPass::finds_change);
+            near.steady = if changing {
+                0
+            } else {
+                near.steady.saturating_add(1)
+            };
         }
         if effects.volumed {
             let reach = data.fog.map_or(0.0, |fog| fog.volume);
@@ -2538,6 +2567,7 @@ impl Renderer {
             self.passes.taa.moved(moved);
             self.passes.depth_of_field.moved(moved);
             self.carried.ao.moved(moved);
+            self.carried.near.history.moved(moved);
             self.carried.reflections.moved(moved);
             self.carried.fog.moved(moved);
             self.carried.bounce.moved(moved);
@@ -2666,6 +2696,7 @@ impl Renderer {
         }
         if decided.path_traced.is_some() {
             releases.ao = true;
+            releases.near = true;
             releases.reflections = true;
             releases.fog = true;
             releases.bounce = true;
@@ -2676,6 +2707,7 @@ impl Renderer {
                 occluded: None,
                 occlusion_size: [0, 0],
                 occluded_against: None,
+                near: None,
                 reflected: None,
                 traced: None,
                 rt_reflections: false,
@@ -2727,7 +2759,26 @@ impl Renderer {
             .flatten();
         // Ambient occlusion darkens only light from all around: a sky's, or bounce light's. It
         // needs a perspective, because it reads the perspective's depth.
+        // Where bounce light's rays run, a ray a pixel gathers the light in the occlusion's place.
+        let near =
+            (self.gathers_light && bounced.is_some() && perspective).then(|| near::Gathers {
+                against: (self.carried.near.history).against_unjittered(
+                    number,
+                    rendered,
+                    data.forgets_history(),
+                ),
+                most: self.carried.near.most(),
+                gathered: self.carried.near.history.count(),
+                exposure: self.carried.near.exposure,
+            });
+        if near.is_some() {
+            let size = near::gather_size(rendered);
+            (self.carried.near.history).prepare(&self.device, size)?;
+        } else if renders_view {
+            releases.near = true;
+        }
         let occluded = (data.ambient_occlusion)
+            .filter(|_| near.is_none())
             .filter(|occlusion| occlusion.darkens() && (skied || bounce_retained) && perspective);
         // The occlusion is averaged over frames in a history of the occlusion's size. A frame
         // rendering the view without occlusion defers releasing the history. The average is against
@@ -2795,6 +2846,7 @@ impl Renderer {
             occluded,
             occlusion_size,
             occluded_against,
+            near,
             reflected,
             traced,
             rt_reflections,

@@ -763,6 +763,22 @@ pub(crate) struct RtPlanInputs {
     pub(crate) aerial: Option<ImageId>,
 }
 
+impl RtPlanInputs {
+    /// Has `pass` read what rays read of the scene and its light, but for the view's depths.
+    pub(crate) fn read<'g>(&self, mut pass: ComputePass<'g>) -> ComputePass<'g> {
+        for buffer in [self.skin, self.clusters].into_iter().flatten() {
+            pass = pass.read_buffer(buffer);
+        }
+        (self.shadows.into_iter().flatten())
+            .chain(self.lamps.into_iter().flatten())
+            .chain(self.passing.into_iter().flatten())
+            .chain(self.bounce.into_iter().flatten())
+            .chain(self.sky.into_iter().flatten())
+            .chain(self.aerial)
+            .fold(pass, ComputePass::sample)
+    }
+}
+
 /// Callback building [`FrameData`] for ray-traced reflection shading from a bindless lookup.
 pub(crate) type RtFrameDataFn<'a> = dyn Fn(&dyn Fn(ImageId) -> u32) -> FrameData + 'a;
 

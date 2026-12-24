@@ -556,6 +556,12 @@ pub struct Settings<'a> {
     /// `shaders/visibility.slang` says. Otherwise they shade like everything else draws, to test
     /// or measure each.
     pub visibility_buffer: bool,
+    /// Under bounce light, gather what light reaches each point the view shows by rays of its own,
+    /// in place of the probes' light and ambient occlusion on what's opaque.
+    ///
+    /// Contacts darken and near surfaces color each other as paths traced show. It isn't on by
+    /// default, because it takes Bistro's frames about half as long again (docs/PLAN.md).
+    pub gathers_light: bool,
     /// Compute ambient occlusion at half the view's size or at its own, to test or measure each.
     ///
     /// Without it, the view's size decides: half past 1920 by 1080 pixels, upsampled by depth.

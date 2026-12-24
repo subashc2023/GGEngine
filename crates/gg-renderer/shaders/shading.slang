@@ -1520,6 +1520,11 @@ float3 near_light(float occlusion, float3 color) {
     return max(float3(occlusion), ((occlusion * a + b) * occlusion + c) * occlusion);
 }
 
+// The roughness from which a surface reflects some of the light gathered over its hemisphere, and
+// from which all of what it reflects is that.
+static const float GATHERED_FROM = 0.35;
+static const float GATHERED_WHOLE = 0.6;
+
 // The indirect light (sky and bounce probes) that `surface` diffuses, as luminance before the
 // exposure, and reflects, in `specular_light`, plus the geometry-only bounce component in
 // `bounce_only`: `dielectric` of it its dielectric's coat and base, 1 less how metallic it is,
@@ -1588,9 +1593,33 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
     ways.vertex_normal = surface.vertex_normal;
     ways.normal = normal;
     ways.view = surface.view;
-    float4 diff_probe;
+    // What's opaque takes the light gathered over its hemisphere (near_light.slang), which found
+    // what's near and what's far. So the material's occlusion map, which stands for what's near,
+    // darkens none of it. A lobe as wide as the hemisphere reflects that light too, and a narrower
+    // one the probes'.
+    bool gathered = taps && solid && (frame.probes.flags & PROBE_FLAG_NEAR) != 0u;
+    float3 gathered_diffuse = float3(0.0);
+    float3 gathered_specular = float3(0.0);
+    float wide = smoothstep(GATHERED_FROM, GATHERED_WHOLE, roughness);
+    if (gathered) {
+        float4 found = textures[frame.ambient_occlusion].Load(int3(int2(pixel), 0));
+        float3 light = found.rgb / max(frame.exposure, 1.0e-30);
+        gathered_diffuse = light * surface.diffuse_color * kept;
+        gathered_specular = light * from_gathered_alpha(found.a).x * ssr_left * reflectance;
+        if (ssr_left <= 0.0 || wide >= 1.0) {
+            specular_light = gathered_specular;
+            bounce_only = gathered_diffuse + gathered_specular;
+            return gathered_diffuse;
+        }
+    }
+    float4 diff_probe = float4(0.0);
     float4 spec_probe;
-    bounce_diffuse_specular(frame, ways, R, diff_probe, spec_probe);
+    if (gathered) {
+        ways.normal = R;
+        spec_probe = bounce_at(frame, ways);
+    } else {
+        bounce_diffuse_specular(frame, ways, R, diff_probe, spec_probe);
+    }
     float3 geom_diff = diff_probe.rgb;
     float sky_vis_N = diff_probe.a;
     float3 geom_spec = spec_probe.rgb;
@@ -1634,6 +1663,11 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
     float3 near = near_light(occlusion, surface.diffuse_color);
     float3 diffuse_indirect = (sky_diff + geom_diff) * surface.diffuse_color * near * kept;
     specular_light = (sky_spec + geom_spec * geom_spec_occ) * ssr_left * reflectance;
+    if (gathered) {
+        specular_light = lerp(specular_light, gathered_specular, wide);
+        bounce_only = gathered_diffuse + specular_light;
+        return gathered_diffuse;
+    }
     bounce_only = geom_diff * surface.diffuse_color * near * kept
         + geom_spec * (geom_spec_occ * ssr_left) * reflectance;
     return diffuse_indirect;
@@ -1673,7 +1707,9 @@ float ambient(Frame* frame, uint2 pixel, float occlusion) {
     if (frame.ambient_occlusion == 0) {
         return occlusion;
     }
-    return min(occlusion, textures[frame.ambient_occlusion].Load(int3(int2(pixel), 0)).r);
+    float4 found = textures[frame.ambient_occlusion].Load(int3(int2(pixel), 0));
+    return min(occlusion, (frame.probes.flags & PROBE_FLAG_NEAR) != 0u
+                              ? from_gathered_alpha(found.a).y : found.r);
 }
 
 // `material`'s roughness where its metallic-roughness map holds `surface`.

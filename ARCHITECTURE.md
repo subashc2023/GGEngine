@@ -3627,6 +3627,26 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - When meshes come or go, all probes look, those turned off too. One whose rays reach elsewhere
     than it held starts from nothing. Else a room whose walls load late keeps the open sky's light
     for minutes.
+- With `Settings::gathers_light` (`GG_GATHER=1`), rays of the view's own find what the probes can't:
+  contacts, creases and what near surfaces color
+  ([near_rays.slang](crates/gg-renderer/shaders/near_rays.slang),
+  [near_light.slang](crates/gg-renderer/shaders/near_light.slang)). It's off by default, for its
+  cost ([docs/PLAN.md](docs/PLAN.md#open)).
+  - It takes the place of ambient occlusion and of the probes' light on what's opaque. So nothing
+    near is counted twice, and nothing far is left out.
+  - A quarter of the pixels trace a ray a frame, by turns, over the plane the depth shows. Past 1920
+    by 1080, it gathers at half the view's size.
+  - A ray that hits a cell of the probes or more away takes their light there. Nearer, as inside a
+    shelf, probes see over what hides the hit. There it takes what the view gathered last frame, or
+    goes on as a path does.
+  - The lights at a hit are shadowed by rays. The shadow maps keep only the tiles the view reads, so
+    a hit off the view reads lit.
+  - Rays average over frames, then over neighbors on their plane, less where something is near. While
+    the probes find changed light, the mean holds 3 rays. A longer one would keep old light bouncing
+    between what the view shows.
+  - Each pixel keeps the way its light came by too. So bumps lean toward it, and rough surfaces
+    reflect it.
+  - `gathered_bounce_light_in_the_cornell_box_matches_paths` holds it to the paths.
 - Ambient occlusion and reflections need opaque depth before anything shades.
   - Without a visibility buffer, the view's two passes draw only depth, and a third draws everything
     shaded.

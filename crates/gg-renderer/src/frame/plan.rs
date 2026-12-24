@@ -19,6 +19,7 @@ use crate::fog::{Cover, FogPass};
 use crate::lens::LensPass;
 use crate::mesh::CullPlan;
 use crate::motion_blur::MotionBlurPass;
+use crate::near::{self, NearPass};
 use crate::particles::{self, ParticlePass, ParticlePlan};
 use crate::passes::Passes;
 use crate::reflections::{MediumPlanInputs, ReflectionPass, RtPlanInputs};
@@ -944,8 +945,11 @@ fn plan_draws(
         rt_reflections,
         reflections_first,
         occlusion_first,
+        near,
+        near_first,
         ..
     } = *viewing;
+    let emitter_tree = before.traced.as_ref().and_then(TracedPlan::emitter_tree);
     let Before {
         lamps,
         particles,
@@ -986,7 +990,9 @@ fn plan_draws(
     let visibility = (cull.as_ref())
         .filter(|cull| visibility_buffer && cull.by_meshlets())
         .map(|_| graph.visibility("view visibility", size));
-    let early = cull.is_some() && (occluded.is_some() || traced.is_some());
+    // The gather tilts its light to the shading's normals, as reflections' rays leave about them.
+    let normal = traced.is_some() || near.is_some();
+    let early = cull.is_some() && (occluded.is_some() || normal);
     let by_indices = (cull.as_ref()).is_some_and(CullPlan::by_indices);
     let by_indices_without_normals =
         (cull.as_ref()).is_some_and(CullPlan::by_indices_without_normals);
@@ -1047,22 +1053,21 @@ fn plan_draws(
                 None => rest.keep(depth).add(),
             }
         });
-        let normals =
-            (visibility.filter(|_| traced.is_some()).zip(cull)).map(|(visibility, cull)| {
-                let normals = graph.normals("view normals", size);
-                let find = graph.compute(label!("view normals")).sample(visibility);
-                let pass = cull.shaded(find).overwrite(normals).overwrite(motion).add();
-                (pass, normals)
-            });
+        let normals = (visibility.filter(|_| normal).zip(cull)).map(|(visibility, cull)| {
+            let normals = graph.normals("view normals", size);
+            let find = graph.compute(label!("view normals")).sample(visibility);
+            let pass = cull.shaded(find).overwrite(normals).overwrite(motion).add();
+            (pass, normals)
+        });
         let motion_pass = (visibility
-            .filter(|_| occluded.is_some() && traced.is_none())
+            .filter(|_| occluded.is_some() && !normal)
             .zip(cull))
         .map(|(visibility, cull)| {
             let find = graph.compute(label!("view motion")).sample(visibility);
             cull.shaded(find).overwrite(motion).add()
         });
         let opaque_motion = opaque_depth.map(|_| graph.motion("opaque motion", size));
-        let drawn_normals = if traced.is_some() {
+        let drawn_normals = if normal {
             if depth_first {
                 let normals = graph.normals("opaque normals", size);
                 let draw = culled(cull, skinned(skin, graph.render(label!("opaque normals"))));
@@ -1097,7 +1102,7 @@ fn plan_draws(
         } else {
             None
         };
-        let drawn_motion = if occluded.is_some() && traced.is_none() {
+        let drawn_motion = if occluded.is_some() && !normal {
             if depth_first {
                 let draw = culled(cull, skinned(skin, graph.render(label!("opaque motion"))));
                 Some(draw.clear(motion, [0.0; 4]).keep(depth).add())
@@ -1145,6 +1150,34 @@ fn plan_draws(
         } else {
             [normals, drawn_normals].map(|pair| pair.map(|(_, normals)| normals))
         };
+        let sky_irradiance = viewing.plan.as_ref().map(|plan| plan.sampled()[1]);
+        let aerial = viewing.tables.as_ref().map(atmosphere::Plan::aerial);
+        let rays_read = (rt_reflections || near.is_some()).then(|| RtPlanInputs {
+            #[cfg(target_os = "macos")]
+            metal: viewing.metal,
+            skin: reads.skin.map(SkinPlan::buffer),
+            clusters: reads.clusters.map(|clusters| clusters.buffer),
+            shadows: reads.maps,
+            passing: reads.passing,
+            bounce: reads.probes,
+            lamps: reads.lamps,
+            sky: reads.sky.map(sky::Plan::sampled),
+            aerial,
+        });
+        let scene = rays_read.as_ref().zip(emitter_tree);
+        let gathered = (near.zip(scene)).map(|(near, (scene, emitter_tree))| {
+            let inputs = near::Inputs {
+                depths,
+                motions,
+                normals: [normals, drawn_normals].map(|pair| pair.map(|(_, normals)| normals)),
+                view: size,
+                first: near_first,
+                frame: number,
+                against: near.against,
+                emitter_tree,
+            };
+            NearPass::plan(graph, &inputs, scene)
+        });
         // The back faces are drawn whenever the view traces reflections.
         let reflections = back.map(|(_, back)| {
             let prev_fog = traced
@@ -1155,25 +1188,12 @@ fn plan_draws(
                     debug_assert_eq!(sums, viewing.fog_first + 2);
                     (graph.target(sums), graph.target(far_sky))
                 });
-            let sky_irradiance = viewing.plan.as_ref().map(|plan| plan.sampled()[1]);
-            let aerial = viewing.tables.as_ref().map(atmosphere::Plan::aerial);
             let medium = MediumPlanInputs {
                 prev_fog,
                 sky_irradiance,
                 aerial,
             };
-            let rt_inputs = rt_reflections.then(|| RtPlanInputs {
-                #[cfg(target_os = "macos")]
-                metal: viewing.metal,
-                skin: reads.skin.map(SkinPlan::buffer),
-                clusters: reads.clusters.map(|clusters| clusters.buffer),
-                shadows: reads.maps,
-                passing: reads.passing,
-                bounce: reads.probes,
-                lamps: reads.lamps,
-                sky: reads.sky.map(sky::Plan::sampled),
-                aerial,
-            });
+            let rt_inputs = rays_read.filter(|_| rt_reflections);
             ReflectionPass::plan(
                 graph,
                 reflections_first,
@@ -1197,6 +1217,7 @@ fn plan_draws(
             depth_shared,
             back,
             ao,
+            near: gathered,
             reflections,
         }
     });
@@ -1656,6 +1677,8 @@ mod tests {
             dof_coc_first: 0,
             reflections_first: 0,
             occlusion_first: 0,
+            near: None,
+            near_first: 0,
             light: OutputLight::SDR,
             sdr_kept: false,
             hdr_kept: false,

@@ -94,6 +94,9 @@ float3 decode_irradiance(float3 encoded_rgb) {
 // `Probes::flags` bit 0: scene has a sky; bit 1: initial settle finished, hide warming probes.
 static const uint PROBE_FLAG_HAS_SKY = 1u;
 static const uint PROBE_FLAG_MATURE_ONLY = 2u;
+// Bit 2: `Frame::ambient_occlusion` is near_light.slang's image, what's opaque's light from all
+// around and in alpha how open it is.
+static const uint PROBE_FLAG_NEAR = 4u;
 
 // Packed per-half flags in `ProbesPush::selected[u].y` (low 16 bits = half 0, high 16 = half 1).
 static const uint HALF_FLAG_ACTIVE = 1u;

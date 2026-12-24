@@ -79,6 +79,7 @@ mod line;
 mod mesh;
 mod model;
 mod motion_blur;
+mod near;
 mod packed;
 mod packed_sheets;
 mod panel;
@@ -261,6 +262,8 @@ pub struct Renderer {
     vsync: bool,
     /// From [`Settings::visibility_buffer`].
     visibility_buffer: bool,
+    /// From [`Settings::gathers_light`].
+    gathers_light: bool,
     /// From [`Settings::half_size_occlusion`].
     half_size_occlusion: Option<bool>,
     /// From [`Settings::capture`].
@@ -442,6 +445,7 @@ impl Renderer {
             device: device.clone(),
             vsync: settings.vsync,
             visibility_buffer: settings.visibility_buffer,
+            gathers_light: settings.gathers_light,
             half_size_occlusion: settings.half_size_occlusion,
             capture: settings.capture,
             failed: false,

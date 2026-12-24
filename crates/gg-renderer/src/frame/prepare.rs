@@ -22,6 +22,7 @@ use crate::lens::LensPass;
 use crate::light::LightSummary;
 use crate::mesh::{Culling, MeshPass, Variant, VariantRequest, make_variant};
 use crate::motion_blur::MotionBlurPass;
+use crate::near::NearPass;
 use crate::parallel::{self, Making};
 use crate::particles::ParticlePass;
 use crate::passes::Passes;
@@ -72,6 +73,7 @@ impl Need {
     const CULL_BASE: u32 = 1 << 25;
     const CULL_MESHLETS: u32 = 1 << 26;
     const VIEW_SHADING: u32 = 1 << 27;
+    const NEAR: u32 = 1 << 31;
     const VIEW_NORMALS: u32 = 1 << 28;
     const VIEW_MOTION: u32 = 1 << 29;
     const BEHIND_DOWN: u32 = 1 << 30;
@@ -394,6 +396,9 @@ impl Preparer<'_> {
                             if early.ao.is_some() && self.passes.ao.is_none() {
                                 need.set(Need::AO);
                             }
+                            if early.near.is_some() && self.passes.near.is_none() {
+                                need.set(Need::NEAR);
+                            }
                             if early.reflections.is_some() {
                                 if self.passes.reflections.is_none() {
                                     need.set(Need::REFLECTIONS);
@@ -635,6 +640,9 @@ impl Preparer<'_> {
             let ao = need
                 .has(Need::AO)
                 .then(|| parallel::make(scope, || AoPass::new(device)));
+            let near = need
+                .has(Need::NEAR)
+                .then(|| parallel::make(scope, || NearPass::new(device, uses_queries)));
             let reflections = need
                 .has(Need::REFLECTIONS)
                 .then(|| parallel::make(scope, || ReflectionPass::new(device)));
@@ -776,6 +784,7 @@ impl Preparer<'_> {
                 sky: sky.map(Making::made).transpose()?,
                 atmosphere: atmosphere.map(Making::made).transpose()?,
                 ao: ao.map(Making::made).transpose()?,
+                near: near.map(Making::made).transpose()?,
                 reflections: reflections.map(Making::made).transpose()?,
                 reflections_rt: reflections_rt.map(Making::made).transpose()?,
                 behind: behind.map(Making::made).transpose()?,
@@ -827,6 +836,9 @@ impl Preparer<'_> {
         }
         if let Some(pass) = built.ao {
             self.passes.ao = Some(pass);
+        }
+        if let Some(pass) = built.near {
+            self.passes.near = Some(pass);
         }
         if let Some(pass) = built.reflections {
             self.passes.reflections = Some(pass);
@@ -1087,6 +1099,7 @@ struct BuiltPipelines {
     sky: Option<SkyPass>,
     atmosphere: Option<AtmospherePass>,
     ao: Option<AoPass>,
+    near: Option<NearPass>,
     reflections: Option<ReflectionPass>,
     reflections_rt: Option<crate::reflections::RtPipelines>,
     behind: Option<BehindPass>,

@@ -231,10 +231,12 @@ pub(crate) const TARGETS: usize = 2;
 /// - It keeps which frames' noise frames take.
 ///
 /// It's apart from [`AoPass`] because a frame takes its images as targets while recording.
-#[derive(Default)]
-pub(crate) struct History {
-    active: Option<[StorageImage; TARGETS]>,
-    staged: Option<[StorageImage; TARGETS]>,
+///
+/// `N` images, as [`near`](crate::near) keeps four.
+pub(crate) struct History<const N: usize = TARGETS> {
+    names: [&'static str; N],
+    active: Option<[StorageImage; N]>,
+    staged: Option<[StorageImage; N]>,
     last: Option<Accumulated>,
     /// Frames accumulated. The count picks each frame's noise among [`PHASES`].
     ///
@@ -258,7 +260,30 @@ struct Accumulated {
     unjittered: Mat4,
 }
 
-impl History {
+impl Default for History {
+    fn default() -> Self {
+        Self::named(["ambient occlusion history 0", "ambient occlusion history 1"])
+    }
+}
+
+impl<const N: usize> History<N> {
+    /// An empty one, its images to be named `names`.
+    pub(crate) fn named(names: [&'static str; N]) -> Self {
+        Self {
+            names,
+            active: None,
+            staged: None,
+            last: None,
+            accumulated: 0,
+            moving: 0,
+        }
+    }
+
+    /// The frames it has accumulated.
+    pub(crate) fn count(&self) -> u64 {
+        self.accumulated
+    }
+
     /// Moves what it keeps into the space of a frame whose origin is `by` further along.
     ///
     /// What was at `p` is at `p - by`: see [`RenderData::origin`](crate::RenderData::origin).
@@ -277,11 +302,11 @@ impl History {
         if (self.active.as_ref()).is_some_and(|images| images[0].size() == size) {
             return Ok(());
         }
-        let image = |name| StorageImage::new(device, size, 1, false, name);
-        self.staged = Some([
-            image("ambient occlusion history 0")?,
-            image("ambient occlusion history 1")?,
-        ]);
+        let mut images = Vec::with_capacity(N);
+        for name in self.names {
+            images.push(StorageImage::new(device, size, 1, false, name)?);
+        }
+        self.staged = images.try_into().ok();
         Ok(())
     }
 
@@ -318,6 +343,12 @@ impl History {
                 !cut && self.staged.is_none() && last.frame + 1 == frame && last.size == size
             })
             .map(|last| last.clip_from_world)
+    }
+
+    /// [`against`](Self::against)'s matrix without antialiasing's offset.
+    pub(crate) fn against_unjittered(&self, frame: u64, size: [u32; 2], cut: bool) -> Option<Mat4> {
+        let last = self.last?;
+        self.against(frame, size, cut).map(|_| last.unjittered)
     }
 
     /// Whether `unjittered` (world to clip, without antialiasing's offset) sees from elsewhere than
@@ -363,7 +394,7 @@ impl History {
     /// # Panics
     ///
     /// - [`prepare`](Self::prepare) hasn't made them.
-    pub(crate) fn targets(&mut self) -> [Target<'_>; TARGETS] {
+    pub(crate) fn targets(&mut self) -> [Target<'_>; N] {
         let images = self
             .staged
             .as_mut()

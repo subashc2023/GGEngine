@@ -10,6 +10,7 @@ use super::{
 };
 use crate::atmosphere::AerialData;
 use crate::behind::{BehindData, SplitData};
+use crate::bounce_light::PROBES_FLAG_NEAR;
 use crate::bounce_light::{ProbesData, StaticInputs};
 use crate::cluster::ClusterData;
 use crate::display::OutputLight;
@@ -27,7 +28,7 @@ use crate::sky::{SkyData, SkyLit, Source};
 use crate::tonemap::Look;
 use crate::upscale;
 use crate::{
-    Channel, DrawCounts, Reflections, RenderData, ViewMode, ao, atmosphere, exposure, fog,
+    Channel, DrawCounts, Reflections, RenderData, ViewMode, ao, atmosphere, exposure, fog, near,
     reflections, taa, view_mode,
 };
 
@@ -830,9 +831,8 @@ impl Recorder<'_> {
         // The view's data. Its shading pass samples the sky's light, the shadows' maps, the
         // ambient occlusion and the reflections through `sampled`'s indices.
         let early = drawn.opaque.early();
-        let occlusion = early
-            .and_then(|early| early.ao.as_ref())
-            .map(ao::Plan::image);
+        let occlusion = early.and_then(|early| early.sampled()[0]);
+        let gathers = early.is_some_and(|early| early.near.is_some());
         let reflections = early.and_then(|early| early.reflections.as_ref());
         let view_data = |sampled: &dyn Fn(ImageId) -> u32| {
             let lit = sky_data(viewing, sampled);
@@ -884,7 +884,13 @@ impl Recorder<'_> {
                 probes: bounce_lit
                     .then_some(before.bounce.as_ref())
                     .flatten()
-                    .map(|plan| plan.data(sampled))
+                    .map(|plan| {
+                        let mut probes = plan.data(sampled);
+                        if gathers {
+                            probes.flags |= PROBES_FLAG_NEAR;
+                        }
+                        probes
+                    })
                     .unwrap_or_default(),
                 reflection_planes: reflections
                     .map(|plan| plan.planes_data(sampled, ao::Unprojection::new(clip_from_view)))
@@ -1010,23 +1016,38 @@ impl Recorder<'_> {
                 ..shared
             }
         };
-        let rt_record = viewing.rt_reflections.then(|| reflections::RtRecordInputs {
-            traced: self
-                .passes
-                .traced
-                .as_ref()
-                .expect("made when ray-traced reflections are enabled"),
-            coat: meshes.coat_address(),
-            frame_data: &rt_frame_data,
+        let near_seen = viewing.near.map(|near| near::Seen {
+            clip_from_view,
+            world_from_view,
+            unjittered,
+            most: near.most,
+            gathered: near.gathered,
+            scale: exposure::rescale(exposure, near.exposure),
         });
+        let rt_record =
+            (viewing.rt_reflections || near_seen.is_some()).then(|| reflections::RtRecordInputs {
+                traced: self
+                    .passes
+                    .traced
+                    .as_ref()
+                    .expect("made when ray-traced reflections are enabled"),
+                coat: meshes.coat_address(),
+                frame_data: &rt_frame_data,
+            });
         // Records the occlusion and reflections `early` has, as the frame's next passes.
         let (ao_pass, reflection_pass) =
             (self.passes.ao.as_ref(), self.passes.reflections.as_ref());
+        let near_pass = self.passes.near.as_ref();
         let record_early = |frame: &mut Frame<'_>, early: &EarlyPasses| {
             if let (Some(plan), Some(seen)) = (&early.ao, &occlusion_seen) {
                 ao_pass
                     .expect("AO pass prepared before frame")
                     .record(frame, plan, seen)?;
+            }
+            if let (Some(plan), Some(seen), Some(scene)) = (&early.near, &near_seen, &rt_record) {
+                near_pass
+                    .expect("near light's pass prepared before frame")
+                    .record(frame, plan, seen, scene)?;
             }
             if let (Some(plan), Some(seen)) = (&early.reflections, &reflections_seen) {
                 reflection_pass

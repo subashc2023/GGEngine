@@ -111,3 +111,61 @@ float2 noise_at(uint2 pixel, uint frame) {
 float3 sky_way(float2 turn, float3 way) {
     return float3(turn.x * way.x - turn.y * way.z, way.y, turn.y * way.x + turn.x * way.z);
 }
+
+// `value` as a half float's bits, rounded to nearest, ties to even. Too small for a normal half is
+// 0; too large, infinite or NaN is infinite. By 32-bit integers, not `f32tof16`: slangc makes that
+// of 16-bit types, which take device features the engine doesn't enable, and it rounds as the
+// device likes.
+uint half_bits(float value) {
+    uint bits = asuint(value);
+    uint sign = (bits >> 16) & 0x8000u;
+    int exponent = int((bits >> 23) & 0xFFu) - 112;
+    if (exponent <= 0) {
+        return sign;
+    }
+    if (exponent >= 31) {
+        return sign | 0x7C00u;
+    }
+    uint mantissa = bits & 0x7FFFFFu;
+    uint half = sign | (uint(exponent) << 10) | (mantissa >> 13);
+    // Rounding up carries into the exponent, to infinity at the largest.
+    uint rest = mantissa & 0x1FFFu;
+    if (rest > 0x1000u || (rest == 0x1000u && (half & 1u) != 0u)) {
+        half += 1u;
+    }
+    return half;
+}
+
+// The float of `half_bits`' output, in the low 16 bits of `bits`.
+float from_half(uint bits) {
+    uint sign = (bits & 0x8000u) << 16;
+    uint exponent = (bits >> 10) & 0x1Fu;
+    uint mantissa = (bits & 0x3FFu) << 13;
+    if (exponent == 0) {
+        return asfloat(sign);
+    }
+    if (exponent == 31) {
+        return asfloat(sign | 0x7F800000u | mantissa);
+    }
+    return asfloat(sign | ((exponent + 112) << 23) | mantissa);
+}
+
+// How near_light.slang's image holds two numbers in alpha, as a whole number a half holds exactly:
+// `toward`, 0 to 3, over 32 times `open`, 0 to 1. `u`, 0 to 1, rounds them up or down.
+float gathered_alpha(float toward, float open, float u) {
+    return 32.0 * floor(saturate(toward / 3.0) * 62.0 + u) + floor(saturate(open) * 30.0 + u);
+}
+
+float2 from_gathered_alpha(float alpha) {
+    float toward = floor(alpha / 32.0);
+    return float2(toward * (3.0 / 62.0), saturate((alpha - 32.0 * toward) / 30.0));
+}
+
+// Two halves in a word, and back.
+uint halves(float low, float high) {
+    return half_bits(low) | (half_bits(high) << 16);
+}
+
+float2 from_halves(uint packed) {
+    return float2(from_half(packed & 0xFFFFu), from_half(packed >> 16));
+}

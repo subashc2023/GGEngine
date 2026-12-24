@@ -20,6 +20,7 @@ use crate::fog::FogPass;
 use crate::lens::LensPass;
 use crate::mesh::{MeshPass, Variant, VariantMask};
 use crate::motion_blur::MotionBlurPass;
+use crate::near::NearPass;
 use crate::particles::ParticlePass;
 use crate::reflections::ReflectionPass;
 use crate::skin::Skinning;
@@ -66,6 +67,7 @@ pub(crate) struct Passes {
     /// Writes emitters' births before the frame draws, and draws the particles.
     pub(crate) particles: ParticlePass,
     pub(crate) ao: Option<AoPass>,
+    pub(crate) near: Option<NearPass>,
     pub(crate) reflections: Option<ReflectionPass>,
     /// Copies the view behind glass that bends light.
     pub(crate) behind: Option<BehindPass>,
@@ -144,6 +146,7 @@ impl Passes {
             skinning: Skinning::new(),
             particles: ParticlePass::new(),
             ao: None,
+            near: None,
             reflections: None,
             behind: None,
             exposure: None,

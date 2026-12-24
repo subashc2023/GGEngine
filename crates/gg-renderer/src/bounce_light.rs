@@ -168,6 +168,10 @@ const PROBES_FLAG_HAS_SKY: u32 = 1;
 /// `shaders/bounce.slang`).
 const PROBES_FLAG_MATURE_ONLY: u32 = 2;
 
+/// [`ProbesData::flags`] bit 2: the frame's ambient occlusion is the gather's light
+/// ([`near`](crate::near)), which stands in for the probes' on what's opaque.
+pub(crate) const PROBES_FLAG_NEAR: u32 = 4;
+
 /// Focus histogram bins, stride and workgroup side (`BINS`, `STRIDE`, `GROUP` in `focus.slang`).
 const FOCUS_BINS: u64 = 96;
 const STRIDE: u32 = 8;
@@ -1495,6 +1499,11 @@ impl BounceLightPass {
         self.state.inactive();
         self.static_tracker.reset();
         self.pending_static = None;
+    }
+
+    /// Whether bounce light's probes find light that changed, or are still settling.
+    pub(crate) fn finds_change(&self) -> bool {
+        self.state.settling() || self.static_tracker.relit_rounds > 0
     }
 
     /// Whether bounce light's probes are still settling.

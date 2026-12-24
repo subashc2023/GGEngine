@@ -1148,6 +1148,7 @@ pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
         bounce_light: app.bounce_light || cfg!(feature = "dev"),
         micromaps: None,
         visibility_buffer: true,
+        gathers_light: std::env::var_os("GG_GATHER").is_some_and(|v| v == "1"),
         half_size_occlusion: None,
         upload_budget: gg_renderer::DEFAULT_UPLOAD_BUDGET,
         // Shaders compile lazily per variant on first use, so startup builds only Tier 0.

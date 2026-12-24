@@ -325,42 +325,6 @@ float4 rescale_flicker(float4 left, float s) {
     return float4(relit(x, s), clamp(left.y * d, -1.0, 1.0), clamp(left.z * d, -1.0, 1.0), left.w);
 }
 
-// `value` as IEEE-754 binary16 bits, rounded to nearest, ties to even. By 32-bit integers rather
-// than `f32tof16`, which slangc lowers through 16-bit types whose device features the engine
-// doesn't enable, and whose rounding varies by driver (same pattern as particle.slang).
-uint half_bits(float value) {
-    uint bits = asuint(value);
-    uint sign = (bits >> 16u) & 0x8000u;
-    int exponent = int((bits >> 23u) & 0xFFu) - 112;
-    if (exponent <= 0) {
-        return sign;
-    }
-    if (exponent >= 31) {
-        return sign | 0x7C00u;
-    }
-    uint mantissa = bits & 0x7FFFFFu;
-    uint h = sign | (uint(exponent) << 10u) | (mantissa >> 13u);
-    uint rest = mantissa & 0x1FFFu;
-    if (rest > 0x1000u || (rest == 0x1000u && (h & 1u) != 0u)) {
-        h += 1u;
-    }
-    return h;
-}
-
-// The float of `half_bits`' output, in the low 16 bits of `bits`.
-float from_half(uint bits) {
-    uint sign = (bits & 0x8000u) << 16u;
-    uint exponent = (bits >> 10u) & 0x1Fu;
-    uint mantissa = (bits & 0x3FFu) << 13u;
-    if (exponent == 0u) {
-        return asfloat(sign);
-    }
-    if (exponent == 31u) {
-        return asfloat(sign | 0x7F800000u | mantissa);
-    }
-    return asfloat(sign | ((exponent + 112u) << 23u) | mantissa);
-}
-
 float2 unpack_seen(uint word) {
     return float2(from_half(word & 0xFFFFu), from_half(word >> 16u));
 }

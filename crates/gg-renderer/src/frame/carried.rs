@@ -11,7 +11,7 @@ use crate::mesh::MeshPass;
 use crate::sky::{SkyLight, SkyLit, Source};
 use crate::{
     Antialiasing, Output, RenderData, ShadowQuality, ViewMode, ao, atmosphere, bloom, bounce_light,
-    depth_of_field, fog, lamps, reflections, shadow, sky, taa, view_blur,
+    depth_of_field, fog, lamps, near, reflections, shadow, sky, taa, view_blur,
 };
 
 /// The images frames carry from one to the next: TAA's history, depth of field's CoC history, the
@@ -31,6 +31,7 @@ pub(crate) struct Carried {
     pub(crate) dof_coc: depth_of_field::History,
     pub(super) reflections: reflections::Images,
     pub(super) ao: ao::History,
+    pub(super) near: near::Kept,
     pub(super) tables: atmosphere::Tables,
     pub(super) sky_light: SkyLight,
     pub(super) fog: fog::Volume,
@@ -57,6 +58,7 @@ pub(super) struct DeferredReleases {
     pub(super) dof_coc: bool,
     pub(super) dof_coc_forget: bool,
     pub(super) ao: bool,
+    pub(super) near: bool,
     pub(super) reflections: bool,
     pub(super) fog: bool,
     pub(super) bounce: bool,
@@ -80,6 +82,9 @@ impl DeferredReleases {
         }
         if self.ao {
             carried.ao.forget();
+        }
+        if self.near {
+            carried.near.history.forget();
         }
         if self.reflections {
             carried.reflections.forget();
@@ -295,6 +300,7 @@ pub(super) struct Bound {
     /// Number of reflections' targets bound this frame, 0 without them.
     pub(super) reflections: usize,
     pub(super) ao: bool,
+    pub(super) near: bool,
     pub(super) tables: bool,
     pub(super) sky_light: bool,
     pub(super) fog: bool,
@@ -316,6 +322,7 @@ impl Bound {
             dof_coc: false,
             reflections: 0,
             ao: false,
+            near: false,
             tables: false,
             sky_light: false,
             fog: false,
@@ -336,6 +343,7 @@ pub(super) struct Firsts {
     pub(crate) dof_coc: usize,
     pub(super) reflections: usize,
     pub(super) ao: usize,
+    pub(super) near: usize,
     pub(super) tables: usize,
     pub(super) sky_light: usize,
     pub(super) fog: usize,
@@ -354,7 +362,8 @@ impl Bound {
         let dof_coc = taa + self.taa;
         let reflections = after(dof_coc, self.dof_coc, depth_of_field::COC_TARGETS);
         let ao = reflections + self.reflections;
-        let tables = after(ao, self.ao, ao::TARGETS);
+        let near = after(ao, self.ao, ao::TARGETS);
+        let tables = after(near, self.near, near::TARGETS);
         let sky_light = after(tables, self.tables, atmosphere::TARGETS);
         let fog = after(sky_light, self.sky_light, sky::TARGETS);
         let bounce = after(fog, self.fog, fog::TARGETS);
@@ -366,6 +375,7 @@ impl Bound {
             dof_coc,
             reflections,
             ao,
+            near,
             tables,
             sky_light,
             fog,
@@ -452,6 +462,7 @@ impl Carried {
         self.dof_coc.commit();
         self.reflections.commit();
         self.ao.commit();
+        self.near.history.commit();
         self.tables.commit();
         self.sky_light.commit();
         self.fog.commit();
@@ -467,6 +478,7 @@ impl Carried {
         self.dof_coc.rollback();
         self.reflections.rollback();
         self.ao.rollback();
+        self.near.history.rollback();
         self.tables.rollback();
         self.sky_light.rollback();
         self.fog.rollback();
@@ -483,6 +495,7 @@ impl Carried {
         self.dof_coc.release();
         self.reflections.forget();
         self.ao.forget();
+        self.near.history.forget();
         self.tables.forget();
         self.sky_light.forget();
         self.fog.forget();
@@ -512,6 +525,7 @@ impl Carried {
             dof_coc,
             reflections,
             ao,
+            near,
             tables,
             sky_light,
             fog,
@@ -561,6 +575,8 @@ impl Carried {
         });
         let targets = targets.chain(reflected.into_iter().flatten());
         let targets = targets.chain(joined(next, firsts.ao, bound.ao.then(|| ao.targets())));
+        let gathered = bound.near.then(|| near.history.targets());
+        let targets = targets.chain(joined(next, firsts.near, gathered));
         let aired = bound.tables.then(|| tables.targets());
         let targets = targets.chain(joined(next, firsts.tables, aired));
         let lit = bound.sky_light.then(|| sky_light.targets());

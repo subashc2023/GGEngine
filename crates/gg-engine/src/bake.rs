@@ -935,6 +935,7 @@ impl Baker {
             bounce_light: false,
             micromaps: None,
             visibility_buffer: true,
+            gathers_light: false,
             half_size_occlusion: None,
             upload_budget: DEFAULT_UPLOAD_BUDGET,
             shaders: &[],

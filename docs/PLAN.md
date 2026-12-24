@@ -345,6 +345,14 @@ Each phase's milestones, and what each deferred, are in git history.
 
 ## Open
 
+- **Light gathered at close range, on by default**: `Settings::gathers_light` holds the render lab's
+  views to the paths, but takes Bistro's frames 1.4 to 1.5 times as long at 3024×1890 on an M5 Max,
+  and its noise fails five tests of still and scrolling views without antialiasing.
+  - Trace a cell far only, and past it take the probes' light by direction: an octahedral image of
+    each probe's radiance and share of sky, beside its irradiance. Most rays then light no hit.
+  - Light near hits only, and draw only emitters within a cell.
+  - Then time it by turns with the machine idle, and turn it on.
+
 **Phase 21** closes once two people on other networks, one on a phone's hotspot, play a match of
 Shards' shipped builds through the rented relay (`--relay`, the host printing its code).
 

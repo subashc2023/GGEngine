@@ -3103,9 +3103,10 @@ static const uint PROBE_PASSES = 8;
 //
 // A light of a size lights as one without: a sphere wholly above a point's horizon lights it exactly
 // so. Its shadow ray goes to a point drawn on its sphere, or a way drawn in its disk, as paths' do,
-// so it stops at the lamp's sphere, short of the lamp's own bulb.
+// so it stops at the lamp's sphere, short of the lamp's own bulb. The light of index `apart` is left
+// out.
 float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, float3 reflectance,
-                                      Origin origin, inout Random random) {
+                                      Origin origin, uint apart, inout Random random) {
     float total = 0.0;
     float held = 0.0;
     float3 unshadowed = float3(0.0);
@@ -3113,6 +3114,9 @@ float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, float3 
     float3 to_held = float3(0.0);
     uint held_light = 0;
     for (uint i = 0; i < frame.light_count; i++) {
+        if (i == apart) {
+            continue;
+        }
         Light shining = frame.lights[i];
         float3 between = shining.position - origin.x;
         float reach2 = dot(between, between) * shining.inverse_range * shining.inverse_range;
@@ -3364,7 +3368,7 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
                     bounced = diffused * lit.diffuse_color * diffuse_kept(lit)
                         + mirrored * reflectance;
                 }
-                own += probe_direct_light(frame, scene, lit, reflectance, from, random);
+                own += probe_direct_light(frame, scene, lit, reflectance, from, 0xFFFFFFFFu, random);
                 own += bounced;
             }
         }
@@ -4980,3 +4984,7 @@ void sky_main(uint3 thread: SV_GroupThreadID) {
         push.sky[2] = 0;
     }
 }
+
+// The gather's rays for the view's light at close range.
+#define NEAR_TRACES 1
+#include "near_rays.slang"

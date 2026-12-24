@@ -24,14 +24,21 @@ fn bounce_renderer(width: u32, height: u32) -> Option<Renderer> {
     } else {
         Tracing::Queried
     };
-    bounce_renderer_with(width, height, tracing)
+    bounce_renderer_with(width, height, tracing, false)
 }
 
 /// Creates a bounce-light-enabled renderer using an explicit [`Tracing`] mode.
-fn bounce_renderer_with(width: u32, height: u32, tracing: Tracing) -> Option<Renderer> {
+/// `gathers`: whether it gathers the view's light too (`Settings::gathers_light`).
+fn bounce_renderer_with(
+    width: u32,
+    height: u32,
+    tracing: Tracing,
+    gathers: bool,
+) -> Option<Renderer> {
     let settings = Settings {
         tracing,
         bounce_light: true,
+        gathers_light: gathers,
         ..settings(None)
     };
     match Renderer::headless_on(&harness::instance(), &settings, width, height) {
@@ -460,11 +467,28 @@ impl SimpleBox {
 /// leaks, verifies `ViewMode::Image("bounce light irradiance")` renders cleanly, and verifies
 /// `ViewMode::PathTraced` with `bounce_light: Some(...)` reports `bounce_light_settling() == false`.
 pub(crate) fn bounce_light_cornell_box_color_bleed_and_energy() {
+    cornell_box_bleeds(false);
+}
+
+/// The light gathered by the view's own rays is within 8% of the paths' on each of the box's
+/// surfaces, where the probes' alone is within 20%. As the probes settle, some 50 to 90 frames in,
+/// it's 6.5% off at worst on an M5 Max and 7.4% on lavapipe.
+pub(crate) fn gathered_bounce_light_in_the_cornell_box_matches_paths() {
+    cornell_box_bleeds(true);
+}
+
+fn cornell_box_bleeds(gathers: bool) {
     let scene = SimpleBox::read(include_str!("../references/cornell_box_lights.txt"));
     let [width, height] = scene.size;
-    let Some(mut renderer) = bounce_renderer(width, height) else {
+    let tracing = if WALKED.load(Ordering::Relaxed) {
+        Tracing::Walked
+    } else {
+        Tracing::Queried
+    };
+    let Some(mut renderer) = bounce_renderer_with(width, height, tracing, gathers) else {
         return;
     };
+    let most_err = if gathers { 0.08 } else { 0.20 };
     let mut stores = Stores {
         lights: scene.lights.clone(),
         ..Stores::default()
@@ -747,7 +771,7 @@ pub(crate) fn bounce_light_cornell_box_color_bleed_and_energy() {
         );
         if paths_lum >= 0.08 {
             worst_bright_err = worst_bright_err.max(err);
-            if err > 0.20 {
+            if err > most_err {
                 missed.push(format!("{name}: {:+.1}%", 100.0 * (ratio - 1.0)));
             }
         } else if abs_err > 0.025 || err > 0.40 {
@@ -3005,7 +3029,7 @@ pub(crate) fn walked_bounce_light_matches_queried() {
     const BARS: u32 = 8;
 
     let render_mode = |tracing: Tracing| -> Option<(u32, Vec<Vec3>, Vec<u8>)> {
-        let mut renderer = bounce_renderer_with(SIZE, SIZE, tracing)?;
+        let mut renderer = bounce_renderer_with(SIZE, SIZE, tracing, false)?;
         let mut stores = Stores::default();
         let sky = sky_texture(&mut stores.textures, [8, 4], |_, y| {
             if y < 2 {
