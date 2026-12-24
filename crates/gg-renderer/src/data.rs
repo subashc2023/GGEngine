@@ -152,16 +152,14 @@ impl Uploads {
             && self.kept_sprites.is_empty()
     }
 
-    /// Whether it may change what casts a shadow other than by the scene's changes: a mesh, a
-    /// shader, a texture or its pixels, or a material comes, changes or goes. A cut-out shadow
-    /// reads its material and texture. Textures of data, like pages of glyphs, are read by no
-    /// caster.
+    /// Whether it may change any of what casts a shadow, other than by the scene's changes: a mesh,
+    /// a shader or a texture comes, changes or goes. Textures of data, like pages of glyphs, are
+    /// read by no caster. A material that changes, or a texture's pixels, change only the casters
+    /// they cut out, which [`MeshPass::casters_read`](mesh::MeshPass::casters_read) notes.
     pub(crate) fn changes_casters(&self) -> bool {
         !(self.meshes.is_empty()
             && self.shaders.is_empty()
-            && self.textures.iter().all(texture::Change::of_data)
-            && self.writes.iter().all(|write| write.data)
-            && self.materials.is_empty())
+            && self.textures.iter().all(texture::Change::of_data))
     }
 
     /// Whether it adds or changes meshes or textures. A frame writes their uploads before drawing.

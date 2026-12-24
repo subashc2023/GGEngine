@@ -3,7 +3,7 @@
 //
 // - `light_main`, a thread a froxel: the fog's density and the light it scatters toward the eye,
 //   per unit of density: the sky's in the share the cover lets reach it (`sky_seen`), the sun's
-//   shadowed, and the point and spot lights' that light everywhere or in its cluster, unshadowed,
+//   shadowed, and the point and spot lights' that light everywhere or in its cluster, shadowed,
 //   by the same phase function. A frame without history lights the froxel's middle; others light an
 //   antithetic pair mirrored through the middle, averaging the density, shadow and sky share across
 //   both points (half the sky's ways at each) while taking phase, irradiance and lamps at the
@@ -88,12 +88,15 @@ static const uint NO_LIGHT = 0xFFFFFFFF;
 
 // What `lights`' `i`th scatters toward the eye at `point` seen along `way`, exposed: nothing for
 // a directional light, which the fog's sun stands for.
-float3 lamp(Fog fog, Light* lights, uint i, float3 point, float3 way) {
+float3 lamp(Fog fog, Light* lights, LampMaps maps, uint i, float3 point, float3 way) {
     if (lights[i].kind == 0) {
         return float3(0.0, 0.0, 0.0);
     }
     float3 to_light;
     float3 arrived = arriving(lights, i, point, to_light);
+    if (lights[i].shadow != NO_LAMP_SHADOW && any(arrived > 0.0)) {
+        arrived *= lamp_shadow_in_air(maps, lights, i, point, to_light);
+    }
     return arrived * (fog.scattered * fog_phase(fog.anisotropy, way, to_light));
 }
 
@@ -102,15 +105,16 @@ float3 lamp(Fog fog, Light* lights, uint i, float3 point, float3 way) {
 float3 lamps(Frame* frame, float3 point, float3 way) {
     Fog fog = frame.fog;
     Light* lights = frame.lights;
+    LampMaps maps = lamp_maps(frame, frame.lamps);
     float3 sum = float3(0.0, 0.0, 0.0);
     uint found = cluster(frame, point);
     uint everywhere = frame.clusters.everywhere;
     for (uint i = 0; i < everywhere; i++) {
-        sum += lamp(fog, lights, i, point, way);
+        sum += lamp(fog, lights, maps, i, point, way);
     }
     if (found == NO_CLUSTER) {
         for (uint i = everywhere; i < frame.light_count; i++) {
-            sum += lamp(fog, lights, i, point, way);
+            sum += lamp(fog, lights, maps, i, point, way);
         }
         return sum;
     }
@@ -120,7 +124,7 @@ float3 lamps(Frame* frame, float3 point, float3 way) {
     uint base = frame.clusters.across * frame.clusters.down * frame.clusters.slices
         + found * frame.clusters.words;
     for (uint k = 0; k < count; k++) {
-        sum += lamp(fog, lights, at[base + k], point, way);
+        sum += lamp(fog, lights, maps, at[base + k], point, way);
     }
     return sum;
 }

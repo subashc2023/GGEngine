@@ -329,6 +329,15 @@
 //! - Thin glass (`prefabs/cornell_box_thin_glass.prefab`): thin walls of glass where the short
 //!   block stood: a smooth green pane, a frosted pane before the tall block, and a floating
 //!   bubble.
+//! - Clearcoat (`prefabs/cornell_box_coat.prefab`): the tall block red car paint under a glossy
+//!   clearcoat, the short one blue under a rough one, and a sphere of a dielectric of IOR 1.8,
+//!   orange head-on, lit by its ceiling's light and the sun. The raster shows no clearcoat.
+//! - Sized lights (`prefabs/cornell_box_sized_lights.prefab`): its ceiling closed, lit by three
+//!   lamps of different radii, one round an opaque bulb, a spot with a radius and a sun with an
+//!   angle, with blocks of silver and glossy black plastic. Only paths traced light by a light's
+//!   size, so the raster shows hard shadows and small highlights.
+//! - Coats under sized lights (`prefabs/cornell_box_coat_lights.prefab`): the clearcoat view's two
+//!   blocks under three lamps with radii and a sun with an angle.
 //!
 //! # Render lab
 //!

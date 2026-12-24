@@ -24,7 +24,7 @@ use super::connection::{
 };
 use super::files::{engine_named, prune};
 use super::parse::{Among, METHODS, MOST_STEPS, parse};
-use super::view::{CAPTURE_WAIT, TRACE_WAIT};
+use super::view::{CAPTURE_WAIT, LAMPS_WAIT, TRACE_WAIT};
 use super::world::{Subject, listed};
 use crate::api::Waiting;
 use crate::args::Net;
@@ -5943,6 +5943,67 @@ fn bounce_light_settling_holds_regular_captures_but_not_loading_or_path_traced()
 const PATHS: ViewMode = ViewMode::PathTraced {
     bounces: gg_renderer::TRACED_BOUNCES,
 };
+
+/// A capture waits for lamps' shadows once nothing loads, however long the load took, and no more
+/// than [`LAMPS_WAIT`] frames of lamps that never settle.
+#[test]
+fn a_capture_waits_for_lamps_shadows_from_the_loads_end() {
+    let (mut api, _) = started("Api Lamps Settling");
+    let mut cx = Context::seeded(23);
+    let mut stepper = Stepper::default();
+    let mut frame = Extracted::default();
+    let dir = Scratch::new("api-lamps-settling");
+    fs::create_dir_all(&dir.0).expect("a directory");
+    let (to, answers) = mpsc::channel();
+    let mut ask = |api: &mut Api, frame: &mut Extracted, id| {
+        api.asked.push(Capturing {
+            connection: 1,
+            probe: None,
+            reply: reply(id, &to),
+            path: Some(dir.0.join(format!("{id}.png"))),
+            at: None,
+            own: false,
+            view_mode: None,
+            rect: None,
+            most_side: None,
+            light: false,
+            paths: None,
+            most_taken: 0,
+            since: Instant::now(),
+        });
+        api.serve(&mut cx, &mut Stack::default(), &mut stepper);
+        api.frame_back(frame, &cx, &stepper);
+        assert!(frame.dev.capture);
+    };
+    let back = |api: &mut Api, frame: &mut Extracted| {
+        frame.dev.captured = Some(Ok(Shot {
+            size: [1, 1],
+            pixels: vec![0; 4],
+        }));
+        api.frame_back(frame, &Context::seeded(23), &Stepper::default());
+        frame.dev.capture
+    };
+    frame.dev.lamps_settling = true;
+    ask(&mut api, &mut frame, 1);
+    frame.loading = 1;
+    assert!(
+        (0..2 * LAMPS_WAIT).all(|_| back(&mut api, &mut frame)),
+        "it loads"
+    );
+    frame.loading = 0;
+    assert!((0..12).all(|_| back(&mut api, &mut frame)), "they settle");
+    frame.dev.lamps_settling = false;
+    assert!(!back(&mut api, &mut frame), "they settled");
+    assert!(answers.recv_timeout(DEADLINE).is_ok());
+    frame.dev.lamps_settling = true;
+    ask(&mut api, &mut frame, 2);
+    let waited = (0..2 * LAMPS_WAIT).position(|_| !back(&mut api, &mut frame));
+    assert!(
+        waited.is_some_and(|frames| frames <= LAMPS_WAIT as usize),
+        "{waited:?}"
+    );
+    assert!(answers.recv_timeout(DEADLINE).is_ok());
+}
 
 /// A capture of paths traced rides on while the frames' pixels have taken fewer than
 /// [`gg_api::PATH_SAMPLES`].

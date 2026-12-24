@@ -45,6 +45,8 @@ struct Prepared {
     partial: u64,
     /// The lights as the binning pass copies them, and how they're binned.
     view_lights: u64,
+    /// Its lamps' tiles' address, or 0 for none.
+    lamp_faces: u64,
     clusters: ClusterData,
 }
 
@@ -379,6 +381,10 @@ impl Recorder<'_> {
             sky_turn: [1.0, 0.0],
             camera_moved: 0,
             filter_tiles: 0,
+            lamps: 0,
+            lamp_maps: [0; 2],
+            lamp_size: 0.0,
+            lamp_pixel: 0.0,
         }
     }
 
@@ -531,11 +537,12 @@ impl Recorder<'_> {
         };
         let biased = partial.mip_bias != 0.0;
         let partial = frame.upload(bytemuck::bytes_of(&partial))?.address();
-        let casting = if biased && (before.shadows.is_some() || cover.is_some()) {
-            frame.upload(bytemuck::bytes_of(&unbiased))?.address()
-        } else {
-            partial
-        };
+        let casting =
+            if biased && (before.shadows.is_some() || before.lamps.is_some() || cover.is_some()) {
+                frame.upload(bytemuck::bytes_of(&unbiased))?.address()
+            } else {
+                partial
+            };
         // Builds or refits the traced scene once before any before-view ray-tracing pass runs.
         if let Some(traced_plan) = &before.traced {
             let traced = (self.passes.traced.as_mut()).expect("made as the frame decided it");
@@ -729,8 +736,30 @@ impl Recorder<'_> {
                 Some(&main_lod),
             )?;
         }
+        // The lamps' tiles.
+        if let Some(lamps) = &before.lamps {
+            let casters = self.passes.meshes.lamp_casters.upload(frame)?;
+            let (meshes, work) = (&self.passes.meshes, &self.passes.lamp_work);
+            if let Some((pass, copy)) = lamps.still {
+                let mut pass = (frame.render(pass)).expect("the graph's own images are there");
+                meshes.draw_lamp_casters(&mut pass, casting, casters, &work.still, false);
+                drop(pass);
+                frame.copy_depth(copy, &work.tiles);
+            }
+            if let Some((copy, pass)) = lamps.moving {
+                frame.copy_depth(copy, &work.copies);
+                let mut pass = (frame.render(pass)).expect("the kept maps are always there");
+                meshes.draw_lamp_casters(&mut pass, casting, casters, &work.moving, true);
+            }
+        }
         let aspect = data.viewport.aspect();
         let (binning, viewpoint) = (before.clusters.as_ref(), &data.viewpoint);
+        let faces = self.passes.lamp_work.faces.as_slice();
+        let lamp_faces = if before.lamps.is_some() && !faces.is_empty() {
+            frame.upload(bytemuck::cast_slice(faces))?.address()
+        } else {
+            0
+        };
         let (view_lights, clusters) =
             (self.passes.lighting).bin(frame, binning, lights, viewpoint, aspect);
         Ok(Prepared {
@@ -741,6 +770,7 @@ impl Recorder<'_> {
             shared,
             partial,
             view_lights,
+            lamp_faces,
             clusters,
         })
     }
@@ -781,6 +811,7 @@ impl Recorder<'_> {
             shared,
             partial,
             view_lights,
+            lamp_faces,
             clusters,
             ..
         } = *prepared;
@@ -822,6 +853,10 @@ impl Recorder<'_> {
             let [radiance, radiance_size] = lit.map_or([0; 2], |sky| sky.radiance);
             let shared = FrameData {
                 lights: view_lights,
+                lamps: lamp_faces,
+                lamp_maps: (before.lamps).map_or([0; 2], |lamps| lamps.sampled(sampled)),
+                lamp_size: before.lamps.map_or(0.0, |lamps| lamps.size[0] as f32),
+                lamp_pixel: before.lamps.map_or(0.0, |lamps| lamps.pixel),
                 sky: lit.map(|sky| sky.data).unwrap_or_default(),
                 radiance,
                 radiance_size,
@@ -928,6 +963,12 @@ impl Recorder<'_> {
                 data.view_mode,
                 Some(ViewMode::Shading(Channel::ReflectionRays))
             ),
+            whole: matches!(
+                data.view_mode,
+                Some(ViewMode::Shading(
+                    Channel::TracedReflection | Channel::ReflectionRays
+                ))
+            ),
         });
         let rt_frame_data = |sampled: &dyn Fn(ImageId) -> u32| {
             let lit = sky_data(viewing, sampled);
@@ -948,6 +989,10 @@ impl Recorder<'_> {
                 });
             FrameData {
                 lights: view_lights,
+                lamps: lamp_faces,
+                lamp_maps: (before.lamps).map_or([0; 2], |lamps| lamps.sampled(sampled)),
+                lamp_size: before.lamps.map_or(0.0, |lamps| lamps.size[0] as f32),
+                lamp_pixel: before.lamps.map_or(0.0, |lamps| lamps.pixel),
                 sky: lit.map(|sky| sky.data).unwrap_or_default(),
                 radiance,
                 radiance_size,

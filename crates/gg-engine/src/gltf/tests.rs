@@ -137,6 +137,7 @@ pub(crate) fn model() -> Vec<u8> {
             "KHR_materials_transmission",
             "KHR_materials_ior",
             "KHR_materials_volume",
+            "KHR_materials_clearcoat",
         ],
         "extensionsRequired": ["KHR_materials_unlit", "KHR_materials_transmission"],
         "extensions": {"KHR_lights_punctual": {"lights": [
@@ -245,7 +246,7 @@ pub(crate) fn model() -> Vec<u8> {
                 "alphaMode": "BLEND",
                 "doubleSided": true,
                 // Their factors read; transmission's and thickness's textures and specular's
-                // color left out.
+                // color's left out.
                 "extensions": {
                     "KHR_materials_transmission": {
                         "transmissionFactor": 0.75,
@@ -260,7 +261,13 @@ pub(crate) fn model() -> Vec<u8> {
                     },
                     "KHR_materials_specular": {
                         "specularFactor": 0.5,
-                        "specularColorFactor": [1, 0.5, 0.5],
+                        "specularColorFactor": [2, 0.5, 0.25],
+                        "specularColorTexture": {"index": 2},
+                    },
+                    "KHR_materials_clearcoat": {
+                        "clearcoatFactor": 0.5,
+                        "clearcoatRoughnessFactor": 0.25,
+                        "clearcoatNormalTexture": {"index": 2, "scale": 2},
                     },
                 },
             },
@@ -276,6 +283,13 @@ pub(crate) fn model() -> Vec<u8> {
         "cameras": [{"type": "perspective"}, {"type": "orthographic"}],
     });
     glb(&gltf.to_string(), &bin.bytes)
+}
+
+/// A material's textures, all none but `slot`'s, `texture`.
+fn only(slot: Slot, texture: Option<Sampling>) -> [Option<Sampling>; Slot::ALL.len()] {
+    let mut textures = [None; Slot::ALL.len()];
+    textures[slot as usize] = texture;
+    textures
 }
 
 /// A model reads into parts, primitives and images, leaving out what `ignored` says.
@@ -373,7 +387,7 @@ fn a_model_reads_into_parts_primitives_and_images() {
                     },
                     occlusion_strength: 0.5,
                     emissive: [2.0, 1.0, 0.0],
-                    textures: [sampled(0, true, Wrap::Clamp), None, None, None, None],
+                    textures: only(Slot::BaseColor, sampled(0, true, Wrap::Clamp)),
                     alpha: AlphaMode::Mask { cutoff: 0.25 },
                     unlit: true,
                     ..Material::default()
@@ -404,6 +418,9 @@ fn a_model_reads_into_parts_primitives_and_images() {
                         sampled(1, false, Wrap::Repeat),
                         None,
                         None,
+                        None,
+                        None,
+                        sampled(1, false, Wrap::Repeat),
                     ],
                     alpha: AlphaMode::Blend,
                     double_sided: true,
@@ -414,6 +431,12 @@ fn a_model_reads_into_parts_primitives_and_images() {
                     }),
                     ior: 1.25,
                     specular: 0.5,
+                    specular_color: [2.0, 0.5, 0.25],
+                    clearcoat: Some(Clearcoat {
+                        factor: 0.5,
+                        roughness: 0.25,
+                        normal_scale: 2.0,
+                    }),
                     ..Material::default()
                 },
                 joints: Vec::new(),
@@ -471,7 +494,7 @@ fn a_model_reads_into_parts_primitives_and_images() {
                  texture samples it as colors",
             "material 1's transmissionTexture",
             "material 1's thicknessTexture",
-            "material 1's specularColorFactor",
+            "material 1's specularColorTexture",
             "material 1's emissiveTexture, which reads TEXCOORD_1 where its others read \
                  TEXCOORD_0",
         ]
@@ -566,17 +589,14 @@ fn a_gltf_reads_buffers_and_images_from_data_uris_and_files_beside_it() {
         indices: vec![0, 1, 2],
         mesh: None,
         material: Material {
-            textures: [
+            textures: only(
+                Slot::BaseColor,
                 Some(Sampling {
                     image: 0,
                     nearest: false,
                     wrap: Wrap::Repeat,
                 }),
-                None,
-                None,
-                None,
-                None,
-            ],
+            ),
             ..Material::default()
         },
         joints: Vec::new(),
@@ -970,7 +990,8 @@ fn specular_glossiness_and_dds_images_read_as_their_extensions_say() {
     let sampled = material
         .textures
         .map(|texture| texture.map(|texture| texture.image));
-    assert_eq!(sampled, [Some(0), Some(1), None, None, None]);
+    assert_eq!(sampled[..2], [Some(0), Some(1)]);
+    assert_eq!(sampled[2..], [None; Slot::ALL.len() - 2]);
     assert_eq!(material.map(Slot::MetallicRoughness), None, "colors");
     let dds = |compressed| crate::image::Format::Dds {
         compressed,
@@ -1240,6 +1261,18 @@ fn what_the_engine_doesnt_draw_or_that_isnt_gltf_is_refused_with_its_code() {
         }),
         (bad, "ior is 0.5: glTF's is 0, or 1 or more", |g| {
             g["materials"][0]["extensions"]["KHR_materials_ior"] = json!({"ior": 0.5});
+        }),
+        (
+            bad,
+            "specularColorFactor is [1.0, -0.5, 1.0], below 0",
+            |g| {
+                let specular = json!({"specularColorFactor": [1, -0.5, 1]});
+                g["materials"][0]["extensions"]["KHR_materials_specular"] = specular;
+            },
+        ),
+        (bad, "clearcoatRoughnessFactor is 2, outside 0 to 1", |g| {
+            let clearcoat = json!({"clearcoatFactor": 1, "clearcoatRoughnessFactor": 2});
+            g["materials"][0]["extensions"]["KHR_materials_clearcoat"] = clearcoat;
         }),
         (bad, "thicknessFactor is -1, below 0", |g| {
             let volume = json!({"thicknessFactor": -1});

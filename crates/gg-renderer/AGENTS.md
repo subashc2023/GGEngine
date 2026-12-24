@@ -5,12 +5,17 @@ Rules for work on rendering, beside the workspace's [AGENTS.md](../../AGENTS.md)
 ## Holding paths traced to Cycles
 
 `paths_traced_through_the_cornell_box_match_cycles` compares paths traced with Cycles' renders of
-nine boxes, at 1 and 8 bounces:
+twelve boxes, at 1 and 8 bounces:
 [tests/references/cornell_box.txt](tests/references/cornell_box.txt), lit by an emitter,
 [cornell_box_lights.txt](tests/references/cornell_box_lights.txt), by point lights and the sun,
+[cornell_box_sized_lights.txt](tests/references/cornell_box_sized_lights.txt), by lights of a size,
 [cornell_box_metal.txt](tests/references/cornell_box_metal.txt), its blocks rough silver and
 gold, [cornell_box_plastic.txt](tests/references/cornell_box_plastic.txt), its blocks black
 plastic, glossy and rough,
+[cornell_box_coat.txt](tests/references/cornell_box_coat.txt), its blocks car paint and lacquer
+under clearcoats, with a sphere of IOR 1.8,
+[cornell_box_coat_lights.txt](tests/references/cornell_box_coat_lights.txt), that paint and lacquer
+under lights of a size,
 [cornell_box_textured.txt](tests/references/cornell_box_textured.txt), its surfaces textured and
 normal-mapped, [cornell_box_smooth.txt](tests/references/cornell_box_smooth.txt), its blocks
 coarse smooth spheres, one normal-mapped,

@@ -1,5 +1,27 @@
 (
     entities: {
+        "0541ab7e72880625": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.6860488,
+                    near: 0.01,
+                ),
+                primary: false,
+            ),
+            Name: ("Sized lights"),
+            Scenery: (
+                prefab: Some("5c4a4cdbb69fc6da"),
+            ),
+            Transform: (
+                translation: (0.278, 0.273, -0.8),
+                rotation: (0.0, 1.0, 0.0, 0.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 11,
+                caption: "Lamps, a spot and a sun with sizes, and their soft shadows.",
+            ),
+        ),
         "0f88807a22fb1af1": (
             Camera: (
                 projection: Perspective(
@@ -42,6 +64,28 @@
             View: (
                 order: 2,
                 caption: "Its ceiling closed, lit by three lamps and the sun.",
+            ),
+        ),
+        "1c0ae2a1578b0bca": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.6860488,
+                    near: 0.01,
+                ),
+                primary: false,
+            ),
+            Name: ("Clearcoat"),
+            Scenery: (
+                prefab: Some("abadbf0de71751c4"),
+            ),
+            Transform: (
+                translation: (0.278, 0.273, -0.8),
+                rotation: (0.0, 1.0, 0.0, 0.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 10,
+                caption: "Car paint, blue lacquer and a jade sphere.",
             ),
         ),
         "38e107850a8d6966": (
@@ -196,6 +240,28 @@
             View: (
                 order: 3,
                 caption: "Rough silver and gold blocks under the ceiling light and the sun.",
+            ),
+        ),
+        "d2476f9e05b8a31c": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.6860488,
+                    near: 0.01,
+                ),
+                primary: false,
+            ),
+            Name: ("Coats under sized lights"),
+            Scenery: (
+                prefab: Some("e85b20c7f4913d6a"),
+            ),
+            Transform: (
+                translation: (0.278, 0.273, -0.8),
+                rotation: (0.0, 1.0, 0.0, 0.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 12,
+                caption: "Car paint and blue lacquer under lamps and a sun with sizes.",
             ),
         ),
         "e53fa78a8cca8d3e": (

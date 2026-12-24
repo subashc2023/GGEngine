@@ -1753,7 +1753,8 @@ pub(crate) fn dark_shades_have_no_bands() {
     shut_down(renderer);
 }
 
-/// How many frames draw a still blurred view before it's kept: `SETTLED` in src/kept_view.rs.
+/// How many frames draw a still blurred view of its own size before it's kept: `SETTLED` in
+/// src/kept_view.rs.
 const SETTLED: u64 = 128;
 
 /// A world for the tests of kept views: a ball over a floor of mirrors, in a sun's shadow, with a
@@ -2145,7 +2146,7 @@ pub(crate) fn a_kept_view_is_drawn_again_once_it_would_differ() {
         settle(&mut keeping, &mut drawing, frame, SETTLED + 1);
     }
     frame.render_scale = 0.5;
-    settle(&mut keeping, &mut drawing, frame, SETTLED + 1);
+    settle(&mut keeping, &mut drawing, frame, 4 * SETTLED + 1);
     settle(&mut keeping, &mut drawing, frame, 0);
 
     // A page that shows the view sharp, then back.
@@ -2156,7 +2157,7 @@ pub(crate) fn a_kept_view_is_drawn_again_once_it_would_differ() {
     for _ in 0..SETTLED + 8 {
         assert!(!keeping.keeps(sharp), "a sharp view kept");
     }
-    for _ in 0..=SETTLED {
+    for _ in 0..=4 * SETTLED {
         assert!(!keeping.keeps(frame), "kept as soon as it's blurred");
     }
     assert!(keeping.keeps(frame));

@@ -1406,7 +1406,7 @@ mod tests {
         assert!(!uploads.changes_casters());
         textures.write(sand, [0, 0], [2, 1], &[9; 8]);
         take(&mut uploads, &mut textures);
-        assert!(uploads.changes_casters());
+        assert!(!uploads.changes_casters(), "only what it cuts out");
         let writes: Vec<_> = uploads
             .writes
             .iter()

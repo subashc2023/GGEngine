@@ -9,8 +9,9 @@
 //!   the engine's.
 //! - Emitters' particles, born on the GPU into a pool of birth records. Only age carries a particle
 //!   on from its record.
-//! - Models, by glTF's metallic-roughness materials, with KHR_materials_specular's factor, or
-//!   KHR_materials_pbrSpecularGlossiness's, under the frame's lights.
+//! - Models, by glTF's metallic-roughness materials, with KHR_materials_ior's index and
+//!   KHR_materials_specular's factor, or KHR_materials_pbrSpecularGlossiness's, under the frame's
+//!   lights.
 //! - A directional light's shadows, in cascades fitted to the view.
 //! - A sky behind it all, an image or an atmosphere made from its sun, prefiltered on the GPU. The
 //!   atmosphere hazes what's far.
@@ -20,7 +21,8 @@
 //!   light lights shade from all around in place of the sky's.
 //! - Opaque and masked meshes by their meshlets, shaded from a visibility buffer.
 //! - Paths traced through the view's models in place of the view's light, as Cycles renders it:
-//!   through ray queries, or the renderer's own hierarchies on a GPU without them.
+//!   through ray queries, or the renderer's own hierarchies on a GPU without them. They show
+//!   KHR_materials_clearcoat and KHR_materials_specular's color too, which the raster doesn't.
 //! - Height fog, and a game's UI in the view's space.
 //! - With the `egui` feature, egui's UI over the view and in windows of its own.
 //!
@@ -63,10 +65,12 @@ mod fog;
 mod frame;
 mod ggx_coat;
 mod ggx_glass;
+mod ggx_layers;
 mod ggx_ltc;
 mod grid;
 mod kept_sprites;
 mod kept_view;
+mod lamps;
 mod lens;
 mod light;
 mod line;
@@ -139,6 +143,7 @@ pub use gg_gpu::{
 };
 pub use grid::{Grid, GridLines};
 pub use kept_sprites::{KeptSprite, KeptSprites, MAX_KEPT_SPRITES, Pose};
+pub use lamps::LampShadows;
 pub use lens::Lens;
 pub use light::{RenderLight, RenderLightKind};
 pub use line::Line;
@@ -146,7 +151,8 @@ pub use mesh::{Lod, Lods, MAX_LEVELS, Mesh, MeshDraw, Meshes, Scene};
 #[doc(hidden)]
 pub use model::Params as ModelParams;
 pub use model::{
-    AlphaMode, BadDraw, Material, MaterialId, Materials, ModelVertex, Sampled, Volume, Workflow,
+    AlphaMode, BadDraw, Clearcoat, Material, MaterialId, Materials, ModelVertex, Sampled, Volume,
+    Workflow,
 };
 pub use motion_blur::MotionBlur;
 pub use packed::{
@@ -241,6 +247,11 @@ pub struct Renderer {
     /// Whether paths traced take rough glass's refraction unchecked, as Cycles evaluates it
     /// ([`Renderer::trace_glass_as_cycles`]).
     glass_as_cycles: bool,
+    /// What paths traced layer coats by as Cycles does ([`Renderer::trace_layers_as_cycles`]).
+    cycles_layers: Option<ggx_layers::CyclesLayers>,
+    /// Whether what's inside a light's sphere is lit by it, as in Cycles
+    /// ([`Renderer::trace_lights_as_cycles`]).
+    lights_as_cycles: bool,
     /// From asked to answered.
     picks: Picks,
     instance: Arc<Instance>,
@@ -421,6 +432,8 @@ impl Renderer {
             view_read: frame::ViewRead::default(),
             read_light: false,
             glass_as_cycles: false,
+            cycles_layers: None,
+            lights_as_cycles: false,
             light_read: 0,
             picks: Picks::default(),
             instance: instance.clone(),
@@ -856,6 +869,11 @@ impl Renderer {
         self.carried.shadows.moved()
     }
 
+    /// What the last frame submitted did with its point and spot lights' shadow maps.
+    pub fn lamp_shadows(&self) -> LampShadows {
+        self.carried.lamps.did()
+    }
+
     /// The GPU memory, in bytes, of the frames' own images, the view's among them. Images whose
     /// uses in a frame don't overlap share it.
     pub fn transient_bytes(&self) -> u64 {
@@ -1024,6 +1042,32 @@ impl Renderer {
     #[doc(hidden)]
     pub fn trace_glass_as_cycles(&mut self, as_cycles: bool) {
         self.glass_as_cycles = as_cycles;
+    }
+
+    /// Has paths traced layer a clearcoat, and a dielectric's coat, over what's below as Cycles'
+    /// Principled BSDF does: scaled by 1 less its estimate of the coat's albedo toward the view
+    /// alone (shaders/trace.slang's `cycles_layer_albedo`). `table` is that estimate's, Cycles'
+    /// `ggx_gen_schlick_ior_s`, 32 by 32 by 32. For the GPU tests, which hold the coats' own
+    /// light, and the rest of what's coated, to Cycles' renders.
+    ///
+    /// # Errors
+    ///
+    /// - If the GPU is out of memory.
+    #[doc(hidden)]
+    pub fn trace_layers_as_cycles(&mut self, table: Option<Vec<f32>>) -> Result<()> {
+        self.cycles_layers = match table {
+            Some(table) => Some(ggx_layers::CyclesLayers::new(&self.device, table)?),
+            None => None,
+        };
+        Ok(())
+    }
+
+    /// Has the lights of a size that paths traced find light what's inside their spheres too, as
+    /// Cycles' do, where the engine's shine outward alone (shaders/trace.slang's `shone_from`). For
+    /// the GPU tests, which hold the rest of them to Cycles' renders.
+    #[doc(hidden)]
+    pub fn trace_lights_as_cycles(&mut self, as_cycles: bool) {
+        self.lights_as_cycles = as_cycles;
     }
 
     /// The view's light as the last [`Renderer::render`] read it back ([`Renderer::read_light`]):

@@ -17,6 +17,7 @@
 //!   window, where kira allocates as one starts.
 //! - A sand grid that never settles, its texture written where its cells change.
 //! - A tile world, its chunks made where the view sees them.
+//! - Two lamps that cast shadows, one still over what moves and one that moves.
 //!
 //! A pivot carries a camera round. The camera sees the scene under an environment with every effect
 //! on: temporal antialiasing, bloom, color grading, ambient occlusion, bounce light, fog,
@@ -76,7 +77,7 @@ use gg_engine::{
     Actions, Align, AnimationPlayer, Antialiasing, App, Atmosphere, AutoExposure, Belt, Binding,
     Blend, BounceLight, BoxCollider2D, Camera, Change, Circle, CircleCollider2D, ColorFilter,
     ColorGrading, Commands, Component, Context, DepthOfField, Entity, Environment, Event, Fog,
-    Font, GameUi, ItemLooks, Key, Layer, Lens, Light, Mesh, MeshDraw, Model, MotionBlur,
+    Font, GameUi, ItemLooks, Key, Layer, Lens, Light, LightKind, Mesh, MeshDraw, Model, MotionBlur,
     MouseButton, ParticleBlend, ParticleEmitter, Pick, Play, PlayerSettings, Projection, Queue,
     Queued, Reflect, Reflections, Shader, Sky, SoundLoop, Source, Sprite, SpriteSheet, Text,
     TextStyle, Texture, Tick, Ticker, Ticks, Tile, TileGen, TileWorld, Transform, Viewpoint, World,
@@ -269,6 +270,16 @@ fn pressed(key: Key) -> Event<'static> {
     }
 }
 
+/// The lamp that moves, at tick `tick`: a unit round its place, once each [`PERIOD`] ticks.
+fn lamp_at(tick: u64) -> Transform {
+    let turn = TAU * (tick % PERIOD) as f32 / PERIOD as f32;
+    let (sin, cos) = math::libm::sincosf(turn);
+    Transform {
+        translation: DVec3::new(3.0 + f64::from(cos), 1.0, 3.0 + f64::from(sin)),
+        ..Transform::IDENTITY
+    }
+}
+
 /// The atmosphere's sun at tick `tick`: 30° up, a degree higher every [`SUN_TICKS`] ticks.
 fn sun_at(tick: u64) -> Transform {
     let up = math::to_radians(30.0 + tick as f32 / SUN_TICKS as f32);
@@ -288,6 +299,7 @@ struct Moves {
     /// The emitter the ticks burst.
     sparks: Entity,
     sun: Entity,
+    lamp: Entity,
     /// The tick `smaa` asks switches it to SMAA.
     environment: Entity,
     texture: Texture,
@@ -614,6 +626,15 @@ impl Layer for Scene {
             ..Environment::default()
         });
         let sun = world.spawn((sun_at(0), Light::default()));
+        let [_, lamp] = [at(-3.0, 1.0, 3.0), lamp_at(0)].map(|there| {
+            let light = Light {
+                kind: LightKind::Point,
+                intensity: 4000.0,
+                range: Some(8.0),
+                ..Light::default()
+            };
+            world.spawn((there, light))
+        });
         // A mirrored copy culls the other way.
         pair.spawn(world, at(-4.0, 0.0, 2.0));
         let mirrored = Transform {
@@ -636,6 +657,7 @@ impl Layer for Scene {
             pivot,
             sparks,
             sun,
+            lamp,
             environment,
             texture: assets.texture,
             sheet: assets.sheet,
@@ -883,6 +905,7 @@ impl Ticker for Moves {
         let transform = world.get_mut::<Transform>(self.pivot).expect("alive");
         transform.rotation = Quat::from_rotation_y(turn);
         *world.get_mut::<Transform>(self.sun).expect("alive") = sun_at(tick.number + 1);
+        *world.get_mut::<Transform>(self.lamp).expect("alive") = lamp_at(tick.number + 1);
         if tick.number.is_multiple_of(16) {
             let emitter = world
                 .get_mut::<ParticleEmitter>(self.sparks)

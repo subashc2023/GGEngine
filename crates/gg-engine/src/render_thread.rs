@@ -141,6 +141,9 @@ pub(crate) struct ExtractedDev {
     /// Whether bounce light's probes were still settling after the frame
     /// ([`Renderer::bounce_light_settling`]).
     pub(crate) bounce_light_settling: bool,
+    /// Whether lamps' shadows were still to be drawn after the frame, or fading
+    /// ([`Renderer::lamp_shadows`]).
+    pub(crate) lamps_settling: bool,
     /// The client the view is published to, as the tool API's `view` asked.
     pub(crate) publish: Option<Publish>,
     /// The revision of the tool API's viewport the frame drew with.
@@ -487,6 +490,7 @@ impl Render for Renderer {
         {
             frame.dev.path_traced = self.path_traced().filter(|_| rendered);
             frame.dev.bounce_light_settling = self.bounce_light_settling();
+            frame.dev.lamps_settling = self.lamp_shadows().settling;
         }
         #[cfg(feature = "dev")]
         let (waited, publish) = if read_light && rendered {

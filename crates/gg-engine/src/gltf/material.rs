@@ -27,7 +27,7 @@ pub(crate) struct Material {
     /// The emissive factor, linear RGB, times KHR_materials_emissive_strength's strength.
     pub(crate) emissive: [f32; 3],
     /// Its textures, each at its [`Slot`]'s place.
-    pub(crate) textures: [Option<Sampling>; 5],
+    pub(crate) textures: [Option<Sampling>; Slot::ALL.len()],
     pub(crate) alpha: AlphaMode,
     /// Whether a triangle's back shows too.
     ///
@@ -47,6 +47,21 @@ pub(crate) struct Material {
     /// KHR_materials_specular's factor, 0 to 1: how strongly a metallic-roughness material's
     /// dielectric reflects.
     pub(crate) specular: f32,
+    /// KHR_materials_specular's color, linear RGB, 0 or more: what colors that reflection head-on.
+    pub(crate) specular_color: [f32; 3],
+    /// KHR_materials_clearcoat's, where its factor is over 0.
+    pub(crate) clearcoat: Option<Clearcoat>,
+}
+
+/// A clearcoat's factors, its textures in the material's `textures`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Clearcoat {
+    /// The share of the surface it covers, over 0 and to 1.
+    pub(crate) factor: f32,
+    /// 0 to 1.
+    pub(crate) roughness: f32,
+    /// Its normal map's scale of X and Y.
+    pub(crate) normal_scale: f32,
 }
 
 impl Default for Material {
@@ -59,7 +74,7 @@ impl Default for Material {
             normal_scale: 1.0,
             occlusion_strength: 1.0,
             emissive: [0.0; 3],
-            textures: [None; 5],
+            textures: [None; Slot::ALL.len()],
             alpha: AlphaMode::Opaque,
             double_sided: false,
             unlit: false,
@@ -68,6 +83,8 @@ impl Default for Material {
             volume: None,
             ior: 1.5,
             specular: 1.0,
+            specular_color: [1.0; 3],
+            clearcoat: None,
         }
     }
 }
@@ -102,7 +119,12 @@ impl Material {
             self.specular,
         ]
         .into_iter();
-        let numbers = numbers.chain(attenuation.to_array());
+        let coat = (self.clearcoat).map_or([0.0; 3], |coat| {
+            [coat.factor, coat.roughness, coat.normal_scale]
+        });
+        let numbers = (numbers.chain(attenuation.to_array()))
+            .chain(self.specular_color)
+            .chain(coat);
         workflow
             && distance > 0.0
             && (numbers.chain(self.base_color).chain(self.emissive)).all(f32::is_finite)
@@ -144,15 +166,23 @@ pub(crate) enum Slot {
     Normal,
     Occlusion,
     Emissive,
+    /// The clearcoat's factor, in red.
+    Clearcoat,
+    /// The clearcoat's roughness, in green.
+    ClearcoatRoughness,
+    ClearcoatNormal,
 }
 
 impl Slot {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::BaseColor,
         Self::MetallicRoughness,
         Self::Normal,
         Self::Occlusion,
         Self::Emissive,
+        Self::Clearcoat,
+        Self::ClearcoatRoughness,
+        Self::ClearcoatNormal,
     ];
 
     /// What its texture's image holds in a metallic-roughness material: sRGB-encoded colors
@@ -160,8 +190,11 @@ impl Slot {
     pub(crate) fn map(self) -> Option<Map> {
         match self {
             Self::BaseColor | Self::Emissive => None,
-            Self::MetallicRoughness | Self::Occlusion => Some(Map::MetallicRoughness),
-            Self::Normal => Some(Map::Normal),
+            Self::MetallicRoughness
+            | Self::Occlusion
+            | Self::Clearcoat
+            | Self::ClearcoatRoughness => Some(Map::MetallicRoughness),
+            Self::Normal | Self::ClearcoatNormal => Some(Map::Normal),
         }
     }
 }
@@ -231,7 +264,8 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         }
         let ior = match (extensions.ior.as_ref()).and_then(|read| read.ior) {
             None => 1.5,
-            // KHR_materials_ior's Fresnel of 1 at every angle, for KHR_materials_specular's color.
+            // KHR_materials_ior's Fresnel of 1 at every angle, for a specular-glossiness material's
+            // specular color written as KHR_materials_specular's.
             Some(0.0) => {
                 self.ignore(format!("material {index}'s ior of 0"));
                 1.5
@@ -284,15 +318,16 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
                 "material {index}'s specularFactor is {specular_factor}, outside 0 to 1"
             )));
         }
+        let specular_color =
+            (specular.and_then(|read| read.specular_color_factor)).unwrap_or([1.0; 3]);
+        if specular_color.iter().any(|&channel| channel < 0.0) {
+            return Err(model.bad(format!(
+                "material {index}'s specularColorFactor is {specular_color:?}, below 0"
+            )));
+        }
         if let Some(specular) = specular {
             let ignored = [
                 (specular.specular_texture.is_some(), "specularTexture"),
-                (
-                    specular
-                        .specular_color_factor
-                        .is_some_and(|color| color != [1.0; 3]),
-                    "specularColorFactor",
-                ),
                 (
                     specular.specular_color_texture.is_some(),
                     "specularColorTexture",
@@ -302,6 +337,22 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
                 self.ignore(format!("material {index}'s {what}"));
             }
         }
+        let coat = extensions.clearcoat.as_ref();
+        let coat_factor = (coat.and_then(|read| read.clearcoat_factor)).unwrap_or(0.0);
+        let coat_roughness = (coat.and_then(|read| read.clearcoat_roughness_factor)).unwrap_or(0.0);
+        for (factor, name) in [
+            (coat_factor, "clearcoatFactor"),
+            (coat_roughness, "clearcoatRoughnessFactor"),
+        ] {
+            if !(0.0..=1.0).contains(&factor) {
+                return Err(model.bad(format!(
+                    "material {index}'s {name} is {factor}, outside 0 to 1"
+                )));
+            }
+        }
+        // A factor of 0 is no clearcoat, whatever its textures hold.
+        let coat = coat.filter(|_| coat_factor > 0.0);
+        let coat_normals = coat.and_then(|read| read.clearcoat_normal_texture.as_ref());
         let strength = (extensions.emissive_strength.as_ref())
             .and_then(|strength| strength.emissive_strength)
             .unwrap_or(1.0);
@@ -352,6 +403,12 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             volume,
             ior,
             specular: specular_factor,
+            specular_color,
+            clearcoat: coat.map(|_| Clearcoat {
+                factor: coat_factor,
+                roughness: coat_roughness,
+                normal_scale: coat_normals.and_then(|normal| normal.scale).unwrap_or(1.0),
+            }),
             ..Material::default()
         };
         // The emissive factor times its strength can pass f32's range, even if each one is in it.
@@ -378,6 +435,24 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             (
                 Slot::Emissive,
                 (material.emissive_texture.as_ref(), "emissiveTexture"),
+            ),
+            (
+                Slot::Clearcoat,
+                (
+                    coat.and_then(|read| read.clearcoat_texture.as_ref()),
+                    "clearcoatTexture",
+                ),
+            ),
+            (
+                Slot::ClearcoatRoughness,
+                (
+                    coat.and_then(|read| read.clearcoat_roughness_texture.as_ref()),
+                    "clearcoatRoughnessTexture",
+                ),
+            ),
+            (
+                Slot::ClearcoatNormal,
+                (coat_normals.map(|n| &n.info), "clearcoatNormalTexture"),
             ),
         ];
         let mut set = None;

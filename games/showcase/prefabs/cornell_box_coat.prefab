@@ -1,0 +1,64 @@
+(
+    entities: {
+        "0be136997e248d3a": (
+            ModelRoot: ("a9a9e8e2b98134ea"),
+            Name: ("Jade sphere"),
+            Parent: ("b95e8eb41cec9a36"),
+            Transform: (
+                translation: (0.41, 0.06, 0.13),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "1b1dc1161f59d264": (
+            ModelRoot: ("96d173b0f4ffc40d"),
+            Name: ("Paint block"),
+            Parent: ("b95e8eb41cec9a36"),
+            Transform: (
+                translation: (0.3685, 0.0, 0.3515),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "573c2c6b69b35538": (
+            ModelRoot: ("92719d42d1620742"),
+            Name: ("Lacquer block"),
+            Parent: ("b95e8eb41cec9a36"),
+            Transform: (
+                translation: (0.186, 0.0, 0.1685),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "b95e8eb41cec9a36": (
+            ModelRoot: ("baf6d90d12d8e2b7"),
+            Name: ("Cornell box"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "feaab7fce71c95a2": (
+            Light: (
+                kind: Directional,
+                color: (0.90909094, 0.90909094, 1.0),
+                intensity: 0.55,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: true,
+                shadow_distance: 3.0,
+                radius: 0.0,
+                angle: 0.0,
+            ),
+            Name: ("Sun"),
+            Parent: ("b95e8eb41cec9a36"),
+            Transform: (
+                translation: (0.278, 0.6, -0.4),
+                rotation: (-0.8161027, -0.4896616, 0.0, 0.3069331),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

@@ -84,6 +84,9 @@ fn model() -> (Imported, Vec<Vec<u8>>) {
                 sampled(1, Wrap::Clamp),
                 None,
                 sampled(0, Wrap::Repeat),
+                None,
+                None,
+                sampled(1, Wrap::Clamp),
             ],
             alpha: AlphaMode::Mask { cutoff: 0.25 },
             double_sided: true,
@@ -96,6 +99,12 @@ fn model() -> (Imported, Vec<Vec<u8>>) {
             }),
             ior: 1.75,
             specular: 0.25,
+            specular_color: [2.0, 0.5, 0.0],
+            clearcoat: Some(Clearcoat {
+                factor: 0.75,
+                roughness: 0.125,
+                normal_scale: -2.0,
+            }),
         },
         joints: Vec::new(),
         weights: Vec::new(),
@@ -113,6 +122,7 @@ fn model() -> (Imported, Vec<Vec<u8>>) {
         range: Some(8.0),
         inner_cone: 0.25,
         outer_cone: 0.5,
+        radius: 0.03,
         ..Light::default()
     };
     let parts = vec![
@@ -195,6 +205,16 @@ fn a_cooked_model_reads_back_as_it_was_written() {
     let bytes = encode(&imported, &images);
     let read = decode("m", Path::new("m.glb"), &bytes).expect("a cooked model");
     assert_eq!(read, imported);
+    // Without its clearcoat, whose factors and textures are then left out: 3 floats, and 3 images
+    // and how each is sampled.
+    let mut bare = imported.clone();
+    let material = &mut bare.primitives[0].material;
+    material.clearcoat = None;
+    material.textures[Slot::ClearcoatNormal as usize] = None;
+    let shorter = encode(&bare, &images);
+    assert_eq!(bytes.len() - shorter.len(), 3 * 4 + 3 * (4 + 2));
+    let read = decode("m", Path::new("m.glb"), &shorter).expect("a model without a clearcoat");
+    assert_eq!(read, bare);
     // Its normal map as BC7 of values: the cooker keeps a DDS image's blocks.
     let bc7 = ktx2(Compressed::Bc7Unorm.vulkan(), [4, 4], &[vec![9; 16]], true);
     let mut kept = imported.clone();
@@ -259,6 +279,12 @@ fn a_cooked_model_that_doesnt_hold_together_is_refused() {
         "a light of a negative intensity",
         edited(&|imported| {
             imported.parts[0].light.as_mut().expect("a light").intensity = -1.0;
+        }),
+    ));
+    cases.push((
+        "a light of a negative radius",
+        edited(&|imported| {
+            imported.parts[0].light.as_mut().expect("a light").radius = -0.01;
         }),
     ));
     cases.push((
@@ -381,6 +407,17 @@ fn a_cooked_model_that_doesnt_hold_together_is_refused() {
                 values: vec![0.0, 0.0, 0.0, 2.0],
             });
         }),
+    ));
+    cases.push((
+        "a material with a clearcoat rougher than 1",
+        edited(&|imported| {
+            let coat = imported.primitives[0].material.clearcoat.as_mut();
+            coat.expect("a clearcoat").roughness = 1.5;
+        }),
+    ));
+    cases.push((
+        "a material with a specular color below 0",
+        edited(&|imported| imported.primitives[0].material.specular_color[1] = -0.5),
     ));
     cases.push((
         "a material with ior below 1",

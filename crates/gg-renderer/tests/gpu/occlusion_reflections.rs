@@ -4788,3 +4788,603 @@ pub(crate) fn rt_reflections_shade_more_than_256_off_frustum_point_lights() {
     );
     shut_down(renderer);
 }
+
+/// A glossy floor, or a ball on a gray one, before a gray wall, a white block and a black one, all
+/// unlit, under an even gray sky: what [`rough_reflections_match_paths_traced`] holds.
+///
+/// The blocks stand on the floor, 1.4 and 0.7 up. The camera looks on from 1.2 up, so the floor runs
+/// from 45 degrees to near grazing. A small lamp may hang before the wall, where it hides no floor, or
+/// above the view, where the ball shows it.
+struct Glossy {
+    square: Mesh<PackedVertex>,
+    cube: Mesh<PackedVertex>,
+    sphere: Mesh<PackedVertex>,
+    /// The glossy material, then the wall's, the first block's, the black one's and the lamp's.
+    materials: [gg_renderer::MaterialId; 5],
+    trial: Trial,
+}
+
+/// What [`against_paths`] draws, and how: a floor of metal of roughness 0.3 by default.
+#[derive(Clone, Copy, Debug)]
+struct Trial {
+    metal: f32,
+    roughness: f32,
+    /// The lamp's light over the white block's, or 0 for no lamp.
+    lamp: f32,
+    /// The first block is red, as bright as the wall, not white, and the lamp as red.
+    red: bool,
+    /// The floor is as bumpy as a street, by its normals.
+    bumps: bool,
+    /// The radius of the ball that's glossy in the floor's place, or 0 for none.
+    ball: f32,
+    moves: Moves,
+    size: [u32; 2],
+    /// The share of `size` that's drawn.
+    scale: f32,
+    ray_traced: bool,
+}
+
+impl Default for Trial {
+    fn default() -> Self {
+        Self {
+            metal: 1.0,
+            roughness: 0.3,
+            lamp: 0.0,
+            red: false,
+            bumps: false,
+            ball: 0.0,
+            moves: Moves::Nothing,
+            size: [320, 200],
+            scale: 1.0,
+            ray_traced: true,
+        }
+    }
+}
+
+/// What moves as [`against_paths`] draws.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Moves {
+    Nothing,
+    /// The camera steps aside each frame.
+    Camera,
+    /// The first block does.
+    Block,
+    /// The camera jumped aside 40 frames ago, without a cut.
+    Jump,
+    /// The first block took its color 40 frames ago, and was as gray as the wall.
+    Color,
+}
+
+/// [`Glossy`]'s blocks, from corner to corner: the white or red one, then the black.
+const BLOCKS: [[Vec3; 2]; 2] = [
+    [Vec3::new(-1.7, 0.0, -1.4), Vec3::new(-0.7, 1.4, -0.4)],
+    [Vec3::new(0.5, 0.0, -0.4), Vec3::new(1.5, 0.7, 0.4)],
+];
+
+/// How far behind the origin [`Glossy`]'s wall is.
+const WALL: f32 = -5.0;
+
+/// Where [`Glossy`]'s ball's middle is.
+const ROUND: Vec3 = Vec3::new(0.0, 0.85, 1.6);
+
+impl Glossy {
+    fn new(stores: &mut Stores, trial: Trial) -> Self {
+        let sky = sky_texture(&mut stores.textures, [128, 64], |_, _| [0.3; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        // Each texel tilted its own way, up to 17 degrees across and along.
+        let tilts = (0u32..1024 * 1024).map(|i| {
+            let mixed = (i ^ (i >> 7)).wrapping_mul(0x9E37_79B1);
+            let mixed = (mixed ^ (mixed >> 15)).wrapping_mul(0x85EB_CA77);
+            let [x, y] = [mixed >> 24, mixed >> 8 & 255].map(|tilt| 90 + (tilt * 76 / 255) as u8);
+            [x, y, 246, 255]
+        });
+        let tilts: Vec<[u8; 4]> = tilts.collect();
+        let bumps = trial.bumps.then(|| {
+            let map = Texels::Map(Map::Normal);
+            let bumps = (stores.textures).add("bumps", [1024; 2], tilts.as_flattened(), map);
+            Sampled::of(bumps.expect("a normal map"))
+        });
+        let base = if trial.metal > 0.0 { 0.9 } else { 0.0 };
+        let glossy = Material {
+            base_color: Vec4::new(base, base, base, 1.0),
+            workflow: metallic(trial.metal, trial.roughness),
+            normal_texture: bumps,
+            ..Material::default()
+        };
+        let unlit = |color: Vec3| Material {
+            base_color: color.extend(1.0),
+            unlit: true,
+            ..Material::default()
+        };
+        // Of the luminance 1, but the block's as dim as the wall if it's red.
+        let red = Vec3::new(4.7037, 0.0, 0.0);
+        let (hue, block) = if trial.red {
+            (red, red * 0.15)
+        } else {
+            (Vec3::ONE, Vec3::ONE)
+        };
+        let glowing = Material {
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            emissive: hue * trial.lamp,
+            specular: 0.0,
+            ..Material::default()
+        };
+        let gray = |gray: f32| unlit(Vec3::splat(gray));
+        Self {
+            square: model_square(&mut stores.meshes),
+            cube: unit_box(&mut stores.meshes),
+            sphere: sphere(&mut stores.meshes, 1.0, 64, 128),
+            materials: [&glossy, &gray(0.15), &unlit(block), &gray(0.01), &glowing]
+                .map(|material| stores.materials.add(material)),
+            trial,
+        }
+    }
+
+    /// Its draws, the first block `slid` across: the scene's instance, so its motion is known. The
+    /// block's color is the wall's if it's `faded`.
+    fn draws(&self, stores: &mut Stores, slid: f32, faded: bool) -> Draws {
+        let wall = Mat4::from_scale_rotation_translation(
+            Vec3::new(16.0, 3.0, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(0.0, 1.5, WALL),
+        );
+        let [first, black] = BLOCKS;
+        let slid = Vec3::X * slid;
+        let [glossy, gray, block, dark, glowing] = self.materials;
+        let round = self.trial.ball > 0.0;
+        let ball = Mat4::from_scale_rotation_translation(
+            Vec3::splat(self.trial.ball),
+            Quat::IDENTITY,
+            ROUND,
+        );
+        let hung = if round {
+            Vec3::new(0.8, 1.9, 2.6)
+        } else {
+            Vec3::new(-0.2, 1.0, -1.2)
+        };
+        let lamp = boxed(hung, hung + Vec3::new(0.25, 0.25, 0.2));
+        let places = [
+            (
+                true,
+                self.square,
+                facing_up(16.0, Vec3::new(0.0, 0.0, 2.9)),
+                if round { gray } else { glossy },
+            ),
+            (true, self.square, wall, gray),
+            (
+                true,
+                self.cube,
+                boxed(first[0] + slid, first[1] + slid),
+                if faded { gray } else { block },
+            ),
+            (true, self.cube, boxed(black[0], black[1]), dark),
+            (self.trial.lamp > 0.0, self.cube, lamp, glowing),
+            (round, self.sphere, ball, glossy),
+        ];
+        let mut draws = Draws::default();
+        for (id, (shown, mesh, transform, material)) in (1..).zip(places) {
+            if !shown {
+                continue;
+            }
+            let draw =
+                MeshDraw::with_material(mesh, material, &stores.materials, &mut stores.shaders);
+            if id == 3 {
+                stores.scene.set(0, transform, &draw, id);
+            } else {
+                draws.push_draw(transform, &draw, id);
+            }
+        }
+        draws.draw_scene();
+        draws
+    }
+
+    fn viewpoint(aside: f32) -> Viewpoint {
+        Viewpoint {
+            position: DVec3::new(f64::from(aside), 1.2, 4.0),
+            rotation: Quat::from_rotation_x(-0.25),
+            projection: Projection::Perspective {
+                fov: PI / 3.0,
+                near: 0.1,
+            },
+        }
+    }
+
+    /// Whether what's glossy shows at the middle of pixel `[x, y]` from the viewpoint at 0: of a
+    /// ball, its middle 85 in 100, whose outline antialiasing mixes.
+    fn shows(&self, [x, y]: [u32; 2]) -> bool {
+        let viewpoint = Self::viewpoint(0.0);
+        let [width, height] = self.trial.size.map(|side| side as f32);
+        let up = math::libm::tanf(PI / 6.0);
+        let across = ((x as f32 + 0.5) / width * 2.0 - 1.0) * up * width / height;
+        let down = (1.0 - (y as f32 + 0.5) / height * 2.0) * up;
+        let way = viewpoint.rotation * Vec3::new(across, down, -1.0);
+        let eye = viewpoint.position.as_vec3();
+        if self.trial.ball > 0.0 {
+            let way = way.normalize();
+            let to = ROUND - eye;
+            return (to - way * to.dot(way)).length() < 0.85 * self.trial.ball;
+        }
+        let far = -eye.y / way.y;
+        let hidden = BLOCKS.iter().any(|&[low, high]| {
+            let (a, b) = ((low - eye) / way, (high - eye) / way);
+            let (near, past) = (a.min(b).max_element(), a.max(b).min_element());
+            near < past && near > 0.0 && near < far
+        });
+        far > 0.0 && (eye + way * far).z > WALL && !hidden
+    }
+}
+
+/// The light under which [`Strays`] counts a difference as if of this much: a third of the wall's.
+const DIM: f32 = 0.05;
+
+/// How far [`Glossy`]'s light in the raster is from the paths', by squares of 8 pixels it fills: the
+/// mean of the differences and their sum, as shares of the light, and the difference 95 squares in
+/// 100 keep under and the most, as shares of their light or [`DIM`]. Each is the mean of the
+/// channels'.
+///
+/// Then the grain: the mean by which a pixel is off the 3 by 3 round it, as a share of the light.
+/// And the most that 999 of 1,000 of the pixels change by between two
+/// frames, in levels of 255.
+struct Strays {
+    mean: f32,
+    bias: f32,
+    most: f32,
+    worst: f32,
+    grain: f32,
+    flicker: f32,
+}
+
+/// [`Strays`] of `trial`, the raster under TAA with the engine's own reflections, traced through
+/// the scene if it asks: once settled or, where something moves, as it moves.
+fn against_paths(trial: Trial) -> Option<Strays> {
+    const SQUARE: u32 = 8;
+    /// A step of what moves, in world units a frame: 2 pixels or so of 200 lines.
+    const STEP: f32 = 0.03;
+    /// How far the view jumps.
+    const JUMP: f32 = 1.5;
+    /// Frames drawn before a jump or a change of color, and from it on.
+    const JUMPS: [u32; 2] = [60, 40];
+    let frames = match trial.moves {
+        Moves::Nothing => 200,
+        Moves::Camera | Moves::Block => 100,
+        Moves::Jump | Moves::Color => JUMPS[0] + JUMPS[1],
+    };
+    let [width, height] = trial.size;
+    let mut renderer = tracing_renderer(width, height)?;
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let glossy = Glossy::new(&mut stores, trial);
+    let viewport = filling(trial.size);
+    let at = |frame: u32| {
+        // Up to where it stops, the last frame's place.
+        let gone = (frame as f32 - (frames - 1) as f32) * STEP;
+        match trial.moves {
+            Moves::Nothing => (0.0, 0.0),
+            Moves::Camera => (gone, 0.0),
+            Moves::Block => (0.0, gone),
+            Moves::Jump if frame < JUMPS[0] => (JUMP, 0.0),
+            Moves::Jump | Moves::Color => (0.0, 0.0),
+        }
+    };
+    let (aside, slid) = at(0);
+    let fades = |frame: u32| trial.moves == Moves::Color && frame < JUMPS[0];
+    let draws = glossy.draws(&mut stores, slid, fades(0));
+    settle(
+        &mut renderer,
+        &mut stores,
+        viewport,
+        Glossy::viewpoint(aside),
+        &draws,
+    );
+    let mut shown: [Vec<Vec3>; 2] = Default::default();
+    for frame in 0..frames {
+        let (aside, slid) = at(frame);
+        let draws = glossy.draws(&mut stores, slid, fades(frame));
+        let data = RenderData {
+            antialiasing: Antialiasing::Taa,
+            render_scale: trial.scale,
+            reflections: Some(Reflections {
+                ray_traced: trial.ray_traced,
+                ..Reflections::default()
+            }),
+            ..stores.data(viewport, Glossy::viewpoint(aside), &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        if frame + 2 >= frames {
+            shown.swap(0, 1);
+            shown[1] = light_read(&renderer);
+        }
+    }
+    let draws = glossy.draws(&mut stores, 0.0, false);
+    let view = (viewport, Glossy::viewpoint(0.0), &draws);
+    // Nothing is brighter than the brightest light, so a pixel that is comes of a write the driver
+    // lost, as KosmicKrisp's may be in a frame of some thousands. That reference is traced again.
+    let brightest = 5.0 * trial.lamp.max(1.0);
+    let paths = (0..3)
+        .map(|_| traced_light(&mut renderer, &mut stores, view, 1024, 1))
+        .find(|paths| paths.iter().all(|light| light.max_element() < brightest))
+        .expect("a reference with no broken pixel");
+    shut_down(renderer);
+    let strays = Strays::of(&shown, &paths, trial.size, SQUARE, |pixel| {
+        glossy.shows(pixel)
+    });
+    let dump = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    for (what, light) in [("raster", &shown[1]), ("paths", &paths)] {
+        let Trial {
+            metal,
+            roughness,
+            moves,
+            ..
+        } = trial;
+        let name = format!("rough_{metal}_{roughness}_{moves:?}_{what}.pfm");
+        write_pfm(&dump.join(name), trial.size, light);
+    }
+    println!("{trial:?}: {strays}");
+    Some(strays)
+}
+
+impl Strays {
+    /// Those of the last of the two frames `shown` from `paths`, over the squares `side` pixels wide
+    /// whose every pixel `counts`.
+    fn of(
+        shown: &[Vec<Vec3>; 2],
+        paths: &[Vec3],
+        [width, height]: [u32; 2],
+        side: u32,
+        counts: impl Fn([u32; 2]) -> bool,
+    ) -> Self {
+        let gray = |light: Vec3| light.element_sum() / 3.0;
+        let at = |[x, y]: [u32; 2]| (y * width + x) as usize;
+        let (mut offs, mut changes) = (Vec::new(), Vec::new());
+        let (mut off, mut bias, mut lit) = (0.0, 0.0, 0.0);
+        let mut grain = 0.0;
+        for square in 0..(width / side) * (height / side) {
+            let corner = [square % (width / side), square / (width / side)].map(|at| at * side);
+            let pixels = (0..side * side).map(|i| [corner[0] + i % side, corner[1] + i / side]);
+            if !pixels.clone().all(&counts) {
+                continue;
+            }
+            let mean = |light: &[Vec3]| {
+                pixels.clone().map(|pixel| light[at(pixel)]).sum::<Vec3>() / (side * side) as f32
+            };
+            let (raster, traced) = (mean(&shown[1]), mean(paths));
+            let (strays, light) = (raster - traced, gray(traced));
+            let share = gray(strays.abs()) / light.max(DIM);
+            offs.push(if gray(strays) < 0.0 { -share } else { share });
+            off += gray(strays.abs());
+            bias += gray(strays);
+            lit += light;
+            for pixel in pixels {
+                changes.push(
+                    (level(gray(shown[0][at(pixel)])) - level(gray(shown[1][at(pixel)]))).abs(),
+                );
+                let [x, y] = pixel;
+                // One at the square's edge has pixels round it that may not count.
+                if [x, y]
+                    .iter()
+                    .any(|at| at.is_multiple_of(side) || at % side == side - 1)
+                {
+                    continue;
+                }
+                let light = &shown[1];
+                let round = (0..9).map(|i| gray(light[at([x + i % 3 - 1, y + i / 3 - 1])]));
+                let inner = ((side - 2) * (side - 2)) as f32;
+                grain += (gray(light[at(pixel)]) - round.sum::<f32>() / 9.0).abs() / inner;
+            }
+        }
+        let worst =
+            (offs.iter().copied()).fold(0.0, |a: f32, b| if b.abs() > a.abs() { b } else { a });
+        offs.iter_mut().for_each(|off| *off = off.abs());
+        offs.sort_by(f32::total_cmp);
+        changes.sort_by(f32::total_cmp);
+        Self {
+            mean: off / lit,
+            bias: bias / lit,
+            most: offs[offs.len() * 95 / 100],
+            worst,
+            grain: grain / lit,
+            flicker: changes[changes.len() * 999 / 1000],
+        }
+    }
+}
+
+impl std::fmt::Display for Strays {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [mean, bias, most, worst, grain] =
+            [self.mean, self.bias, self.most, self.worst, self.grain].map(|share| 100.0 * share);
+        write!(
+            f,
+            "off {mean:.2}%, bias {bias:+.2}%, 95 in 100 {most:.2}%, worst {worst:+.2}%, grain \
+             {grain:.2}%, flicker {:.2} levels",
+            self.flicker
+        )
+    }
+}
+
+/// Whether the GPU is lavapipe, on which one of [`against_paths`]'s trials takes about 20 s: it runs
+/// the first of each test's alone, which runs all their shaders.
+fn on_lavapipe() -> bool {
+    let renderer = renderer(1, 1);
+    let on = renderer.gpu_name().contains("llvmpipe");
+    shut_down(renderer);
+    on
+}
+
+/// The most of each of [`Strays`]'s shares and levels a trial may show; a moving one's flicker is
+/// its motion, so none is held there.
+struct Bounds {
+    mean: f32,
+    bias: f32,
+    most: f32,
+    worst: f32,
+    grain: f32,
+    flicker: f32,
+}
+
+/// Holds each of `trials` to its bounds, or the first alone on lavapipe.
+fn hold(trials: &[(Trial, Bounds)]) {
+    for (index, (trial, bounds)) in trials.iter().enumerate() {
+        if index > 0 && on_lavapipe() {
+            return;
+        }
+        let Some(strays) = against_paths(*trial) else {
+            return;
+        };
+        let within = strays.mean < bounds.mean
+            && strays.bias.abs() < bounds.bias
+            && strays.most < bounds.most
+            && strays.worst.abs() < bounds.worst
+            && strays.grain < bounds.grain
+            && strays.flicker < bounds.flicker;
+        assert!(within, "{trial:?}: {strays}");
+    }
+}
+
+/// Rough reflections match paths traced.
+///
+/// Under TAA, what's glossy in [`Glossy`] shows the paths' light: at the blocks' feet, where a
+/// reflection sharpens, at a glance, where it stretches, under a lamp, and round a ball. It holds
+/// still, drawn at the view's size or below. A mirror's stays as sharp as its rays, whatever the
+/// frames held. Without rays through the scene, more is off where the view shows nothing, but the
+/// blocks still meet their reflections.
+///
+/// A lamp 100 times as bright as white is 5 to 8% dim, most of it by antialiasing, which weighs
+/// light by 1 / (1 + its luminance). On bumps, few rays find it, and it's blotched, but its blotches
+/// hold still.
+pub(crate) fn rough_reflections_match_paths_traced() {
+    let floor = Trial::default();
+    let lit = Trial {
+        lamp: 10.0,
+        ..floor
+    };
+    let ball = Trial {
+        ball: 0.25,
+        size: [1280, 800],
+        ..floor
+    };
+    let bounds = |mean, bias, most, worst, flicker| Bounds {
+        mean,
+        bias,
+        most,
+        worst,
+        grain: 1.0,
+        flicker,
+    };
+    let dark = Trial {
+        ray_traced: false,
+        ..floor
+    };
+    hold(&[
+        (lit, bounds(0.02, 0.018, 0.06, 0.3, 1.0)),
+        (
+            Trial {
+                roughness: 0.045,
+                ..floor
+            },
+            bounds(0.006, 0.006, 0.02, 0.15, 0.5),
+        ),
+        (
+            Trial {
+                roughness: 0.1,
+                ..lit
+            },
+            bounds(0.02, 0.018, 0.05, 0.3, 1.5),
+        ),
+        (
+            Trial {
+                roughness: 0.5,
+                ..lit
+            },
+            bounds(0.02, 0.018, 0.06, 0.3, 1.0),
+        ),
+        (
+            Trial { metal: 0.0, ..lit },
+            bounds(0.022, 0.018, 0.045, 0.3, 1.0),
+        ),
+        (
+            Trial {
+                scale: 0.6,
+                ..floor
+            },
+            bounds(0.018, 0.018, 0.045, 0.45, 1.0),
+        ),
+        (
+            Trial {
+                lamp: 100.0,
+                ..floor
+            },
+            bounds(0.075, 0.065, 0.19, 0.5, 2.0),
+        ),
+        (
+            Trial {
+                bumps: true,
+                lamp: 100.0,
+                ..floor
+            },
+            bounds(0.16, 0.11, 0.39, 0.8, 6.0),
+        ),
+        (
+            Trial {
+                roughness: 0.25,
+                ..ball
+            },
+            bounds(0.006, 0.005, 0.015, 0.03, 0.5),
+        ),
+        (
+            Trial {
+                roughness: 0.1,
+                lamp: 100.0,
+                ..ball
+            },
+            bounds(0.12, 0.12, 0.11, 0.3, 4.0),
+        ),
+        (
+            Trial {
+                roughness: 0.1,
+                ..dark
+            },
+            bounds(0.018, 0.018, 0.1, 0.9, 1.5),
+        ),
+        (dark, bounds(0.024, 0.018, 0.09, 0.4, 1.0)),
+    ]);
+}
+
+/// Rough reflections follow the view and what moves or changes, as near the paths as a history can,
+/// and without grain.
+///
+/// [`Glossy`]'s camera or first block steps about 1.3 pixels a frame, and the light of the last frame
+/// is held to the paths' of that moment. Or the view jumped or the block turned red 40 frames ago,
+/// as bright as it was. A history held whole left 5 to 6% of the light off as the view or the block
+/// moved, and one held by its brightness alone, 6% after the block's color changed. Without one, the
+/// grain is 3 times as much.
+pub(crate) fn rough_reflections_follow_what_moves() {
+    let trial = |moves, roughness, red| Trial {
+        moves,
+        roughness,
+        red,
+        ..Trial::default()
+    };
+    let bounds = |mean, most, grain| Bounds {
+        mean,
+        bias: 0.018,
+        most,
+        worst: f32::INFINITY,
+        grain,
+        flicker: f32::INFINITY,
+    };
+    hold(&[
+        (trial(Moves::Block, 0.3, false), bounds(0.035, 0.14, 0.007)),
+        (trial(Moves::Camera, 0.3, false), bounds(0.015, 0.08, 0.005)),
+        (trial(Moves::Camera, 0.1, false), bounds(0.012, 0.07, 0.006)),
+        (
+            trial(Moves::Block, 0.045, false),
+            bounds(0.019, 0.06, 0.012),
+        ),
+        (trial(Moves::Jump, 0.3, true), bounds(0.028, 0.13, 0.0075)),
+        (trial(Moves::Color, 0.3, true), bounds(0.038, 0.25, 0.0075)),
+    ]);
+}

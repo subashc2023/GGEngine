@@ -8,8 +8,10 @@
 //   each level's sides half the last's, rounded up, so texel `c` of level `n` covers pixels
 //   `c * 2^n` to `(c + 1) * 2^n`. A pixel's back is its back faces' depth where that bounds what
 //   shows there, a closed mesh's far side; else its front moved `thickness` farther.
-// - `trace_main`: each pixel's mirror ray through the pyramid, into the first level of the
-//   reflections and of their surfaces, which shading tells apart by. Their images are the view's
+// - `trace_main`: each pixel's ray through the pyramid. Under temporal antialiasing it's a way over
+//   the surface's GGX lobe (lobe.slang), which resolve.slang averages: no blurs run, and what it
+//   found is kept linear. Else it's the mirror's, into the first level of the reflections and of
+//   their surfaces, which shading tells apart by. Their images are the view's
 //   padded to whole texels of their last level, so each level's texel `c` covers pixels `c * 2^n`
 //   to `(c + 1) * 2^n`, where shading samples it.
 // - `blur_main`: the coarser levels of both, which shading samples to blur a reflection.
@@ -43,6 +45,7 @@
 #include "mesh.slang"
 #include "fog.slang"
 #include "aerial.slang"
+#include "lobe.slang"
 
 [[vk::binding(0, 0)]] Texture2D<float> depths[];
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> storage[];
@@ -82,7 +85,7 @@ struct Trace {
     // Takes the kept colors to this frame's light: this frame's exposure over theirs.
     float scale;
     // Bindless textures, or 0 for none: world-space normals of what drew each of `Push`'s two
-    // depths, alpha `1 + roughness` or `UNREFLECTING` where there's one.
+    // depths, alpha `lobe_alpha`'s or `UNREFLECTING` where there's one.
     uint normals[2];
     // Not 0: the first level holds each ray's outcome, `trace_main` says how, for
     // `Channel::ReflectionRays`.
@@ -94,10 +97,13 @@ struct Trace {
     uint motions[2];
     // Bit 0: ray-traced fallback active (compacts SSR misses into `missed_pixels`).
     // Bit 1: medium transfer active (`push.medium` points to `MediumTrace`).
+    // Bit 2: each pixel traces its ray, which `ray_due` spreads over frames else.
     uint rt_flags;
     // Maximum roughness eligible for ray-traced fallback (`Reflections::max_roughness`).
     float rt_max_roughness;
-    uint unused0;
+    // 1 more than which of 64 frames' noise turns the rays over their lobes, for resolve.slang to
+    // average; 0 for mirrors' rays, which the blurs widen.
+    uint noise;
 };
 
 // Medium parameters for un-fogging / un-hazing kept frame N-1 colors and re-applying frame N
@@ -156,6 +162,8 @@ struct ReflectionPush {
     uint* dispatch_args;
     // Medium transfer parameters when `Trace::rt_flags` bit 1 is set.
     MediumTrace* medium;
+    // Each pixel's ray where `Trace::noise` asks, as `ray_packed` has it, row by row.
+    uint2* found;
 };
 [[vk::push_constant]] ConstantBuffer<ReflectionPush> push;
 
@@ -312,12 +320,13 @@ float3 normal_at(Trace trace, int2 pixel, float3 center) {
 // The normal at `pixel`, in the view, whose point is `center` and nearer depth `z`: the shading's,
 // where what drew that depth has normals and drew one there; else `normal_at`'s. `reflects`:
 // whether the surface there may show a reflection, as one of unknown roughness may. `roughness`:
-// unfiltered roughness decoded from `1 + roughness` when `shaded.a > UNREFLECTING`, or 0 when
-// falling back to depth normals.
+// unfiltered roughness decoded by `lobe_surface` when `shaded.a > UNREFLECTING`, or 0 when
+// falling back to depth normals. `reflectance`: how much it reflects head-on.
 float3 surface_normal(Trace trace, int2 pixel, float3 center, float z, out bool reflects,
-                      out float roughness) {
+                      out float roughness, out float reflectance) {
     reflects = true;
     roughness = 0.0;
+    reflectance = 0.04;
     int3 at = int3(pixel, 0);
     [unroll]
     for (uint i = 0; i < 2; i++) {
@@ -325,7 +334,9 @@ float3 surface_normal(Trace trace, int2 pixel, float3 center, float z, out bool 
             float4 shaded = textures[trace.normals[i]].Load(at);
             if (shaded.a > 0.0) {
                 reflects = shaded.a > UNREFLECTING;
-                roughness = reflects ? saturate(shaded.a - 1.0) : 1.0;
+                float2 surface = lobe_surface(shaded.a);
+                roughness = reflects ? surface.x : 1.0;
+                reflectance = surface.y;
                 return normalize(mul(trace.view_from_world, float4(shaded.xyz, 0.0)).xyz);
             }
         }
@@ -440,9 +451,27 @@ bool was_hidden(Trace trace, float2 uv, float depth) {
 }
 
 // Whether every component of `v` is a finite number, told by its bits, as `finite` tells NaN.
+// The world motion, since the last frame, of what's drawn at `pixel`.
+float3 motion_at(Trace trace, int2 pixel) {
+    if (trace.motions[0] == 0 && trace.motions[1] == 0) {
+        return float3(0.0);
+    }
+    float a = depths[push.depths.x].Load(int3(pixel, 0));
+    float b = depths[push.depths.y].Load(int3(pixel, 0));
+    uint motion = a >= b ? trace.motions[0] : trace.motions[1];
+    return motion != 0 ? textures[motion].Load(int3(pixel, 0)).xyz : float3(0.0);
+}
+
 bool all_finite(float3 v) {
     return all((asuint(v) & 0x7F800000) != 0x7F800000);
 }
+
+// The most of a glossy surface's kept color, as luminance over white, that isn't its highlight.
+static const float HIGHLIGHT = 1.5;
+// The least motion of a hit about the surface that counts, as a share of the surface's depth.
+static const float MOVING_LEAST = 1.0e-4;
+// The least roughness of a lobe, `LEAST_ROUGHNESS` in shading.slang.
+static const float LEAST_LOBE = 0.045;
 
 // Workgroup counters for compacting SSR-missed pixels into `push.missed_pixels` without subgroup
 // operations.
@@ -457,10 +486,10 @@ static const uint RT_MAX_GROUPS_X = 4096u;
 // Each pixel's mirror ray, into the reflections' first level: the colors found, compressed
 // (`reflection_compressed`), times their trust, and that trust; 0 where nothing was found, or
 // nothing opaque that reflects is. And into their surfaces' first level: the pixel's normal in the
-// view, and its ray's spread times that trust, 0 where nothing opaque that reflects is. The spread is in pixels per unit of a lobe's angle's
-// tangent: `t / (d + t)` of the pixels a unit spans a unit ahead, for a point `d` from the eye and
-// its hit `t` from the point, as a flat mirror shows what it reflects `d + t` away; shading narrows
-// it where the surface curves.
+// view, and its ray's spread times that trust, 0 where nothing opaque that reflects is. The spread
+// is in pixels per unit of a lobe's angle's tangent: `t / (d + t)` of the pixels a unit spans a
+// unit ahead, for a point `d` from the eye and its hit `t` from the point, as a flat mirror shows
+// what it reflects `d + t` away; shading narrows it where the surface curves.
 //
 // Where `Trace::rays` asks, the first level holds each ray's outcome instead, by `stored_as`, as
 // `Channel::ReflectionRays` lists them: red how far behind what's there it passed, green its trust,
@@ -482,25 +511,53 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
     float3 center = float3(0.0);
     bool reflects = false;
     float roughness = 1.0;
+    float reflectance = 0.04;
     float3 normal = float3(0.0);
     if (in_bounds) {
         float z = nearest_at(trace, 0, int2(pixel));
         center = position(trace, (float2(pixel) + 0.5) / size, view_depth(trace, z));
         if (z > 0.0) {
-            normal = surface_normal(trace, int2(pixel), center, z, reflects, roughness);
+            normal = surface_normal(trace, int2(pixel), center, z, reflects, roughness,
+                                    reflectance);
         }
     }
     // Nothing where padding past the view, nothing opaque, unreflecting, or non-finite normal
     // (as with sky on both sides).
     bool valid = in_bounds && reflects && all_finite(normal);
     float trust = 0.0;
+    bool lobes = trace.noise != 0u;
+    // Whether the pixel's ray waits for a later frame.
+    bool waits = false;
+    uint found_at = pixel.y * trace.size.x + pixel.x;
     if (!valid) {
-        storage[trace.target][to] = float4(0.0);
-        storage[trace.surfaces][to] = float4(0.0);
-        storage_rg32f[trace.planes][to] = float2(0.0, 0.0);
+        if (lobes) {
+            if (in_bounds) {
+                storage[trace.target][to] = float4(0.0);
+                storage[trace.surfaces][to] = float4(0.0);
+                push.found[found_at] = uint2(0u);
+            }
+        } else {
+            storage[trace.target][to] = float4(0.0);
+            storage[trace.surfaces][to] = float4(0.0);
+            storage_rg32f[trace.planes][to] = float2(0.0, 0.0);
+        }
     } else {
         float3 view = normalize(center);
         float3 ray = reflect(view, normal);
+        // How likely the ray was, by solid angle: a way over the surface's lobe, where one's drawn.
+        float density = 1.0;
+        bool due = true;
+        if (lobes) {
+            // A normal of the depth's alone tells no roughness, so its lobe is the narrowest.
+            Lobe lobe = lobe_of(normal, -view, max(roughness, LEAST_LOBE), reflectance);
+            ray = lobe_way(lobe, noise_at(pixel, ray_noise(roughness, trace.noise - 1u)), density);
+            if (!(density > 0.0)) {
+                ray = reflect(view, normal);
+            }
+            // The channels that show rays show each pixel's.
+            bool whole = (trace.rt_flags & 4u) != 0u;
+            due = whole || ray_due(pixel, trace.noise - 1u, ray_every(lobe, roughness));
+        }
         // Rays back toward the view find what's behind it, which it doesn't show: faded out from
         // across the view to halfway toward it.
         float away = saturate(1.0 - 2.0 * dot(ray, -view));
@@ -513,10 +570,12 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
         float3 origin = screen(trace, center);
         float3 way = screen(trace, center + ray * reach) - origin;
         float t = 0.0;
-        bool found = away > 0.0 && march(trace, origin, way, t);
+        bool found = due && away > 0.0 && march(trace, origin, way, t);
         float3 stopped = origin + clamp(t, 0.0, 1.0) * way;
         float3 reached = position(trace, stopped.xy / size, view_depth(trace, stopped.z));
         float3 color = float3(0.0);
+        // Whether what the ray hit moves about the surface.
+        bool moves = false;
         // FFX_SSSR_ValidateHit: what's found as far as two pixels from where the ray set out is the
         // surface itself; the sky isn't found. Inside a closed mesh, the ray found it wherever it
         // came in. Elsewhere, it isn't found from behind, and is trusted less the farther behind
@@ -531,7 +590,11 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
         // ray is still inside, and in the same mesh, as far as its intervals overlap. One that came
         // in through the front takes them where it did.
         float2 from = stopped.xy;
-        if (found && apart && closed) {
+        // Beside an outline, the kept colors mix what's either side of it, as antialiasing weighs
+        // them: a small bright lamp's outline darker than its share, and what's behind it brighter.
+        // A lobe's rays that hit there are traced through the scene instead, where they can be.
+        bool mixed = false;
+        if (found && apart && (closed || (lobes && rt_enabled))) {
             // Only inset when `hit` sits on a closed mesh's silhouette outline (any 3x3 neighbor
             // across a depth discontinuity), where TAA and bilinear sampling mix foreground and
             // background colors. Interior front faces keep secant-refined `stopped.xy` so curved
@@ -551,7 +614,8 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
                     }
                 }
             }
-            if (at_outline) {
+            mixed = lobes && rt_enabled && at_outline;
+            if (at_outline && !mixed) {
                 // A pixel a step. Apart, the ray moved 2 pixels at least, so its whole way spans 2
                 // or more.
                 float3 per_pixel = way / max(abs(way.x), abs(way.y));
@@ -587,17 +651,23 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
         }
         if (found && apart && surface > 0.0) {
             float3 seen = position(trace, from / size, view_depth(trace, surface));
+            float3 world_moved = motion_at(trace, hit);
+            if (lobes) {
+                float3 about = world_moved - motion_at(trace, int2(pixel));
+                moves = length(about) > MOVING_LEAST * center.z;
+            }
             bool hit_reflects;
             float hit_roughness;
+            float hit_reflectance;
             float3 facing = surface_normal(
                 trace, hit,
                 position(trace, (float2(hit) + 0.5) / size, view_depth(trace, surface)), surface,
-                hit_reflects, hit_roughness);
+                hit_reflects, hit_roughness, hit_reflectance);
             outcome = float3(1.0, 0.0, 1.0);
             // When RT fallback is active, drop closed-mesh hidden back-side hits so RT shades the
             // true back face instead of proxying front-face colors.
             bool closed_back_side = rt_enabled && closed && dot(facing, ray) > 0.0;
-            if (!closed_back_side && (closed || dot(facing, ray) <= 0.0)) {
+            if (!closed_back_side && !mixed && (closed || dot(facing, ray) <= 0.0)) {
                 // Trusted less toward the view's edges and toward the ray's reach. Where no back
                 // face bounds it, it found the front, the less the farther behind it in view-Z the
                 // ray passed, matching `depth_main`'s thickness interval.
@@ -615,18 +685,6 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
                 // faded smoothly toward that view's edges too, and nothing where it was out of
                 // view or hidden. Subtract per-pixel world motion at the hit so moving reflectors
                 // track without lag.
-                float3 world_moved = float3(0.0);
-                if (trace.motions[0] != 0 || trace.motions[1] != 0) {
-                    float da = depths[push.depths.x].Load(int3(hit, 0));
-                    float db = depths[push.depths.y].Load(int3(hit, 0));
-                    if (da >= db) {
-                        if (trace.motions[0] != 0) {
-                            world_moved = textures[trace.motions[0]].Load(int3(hit, 0)).xyz;
-                        }
-                    } else if (trace.motions[1] != 0) {
-                        world_moved = textures[trace.motions[1]].Load(int3(hit, 0)).xyz;
-                    }
-                }
                 float3 seen_prev = seen - mul((float3x3)trace.view_from_world, world_moved);
                 float4 then = mul(trace.previous_clip_from_view, float4(seen_prev, 1.0));
                 float2 kept = then.xy / then.w * 0.5 + 0.5;
@@ -676,6 +734,12 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
                     } else {
                         color = finite(found * trace.scale);
                     }
+                    // A glossy surface's highlight is where the view sees it, not where the ray
+                    // does. So what's past `HIGHLIGHT` is the traced scene's to find, by a share
+                    // that leaves no edge.
+                    if (lobes && rt_enabled && hit_reflects) {
+                        trust *= HIGHLIGHT / max(luminance(color), HIGHLIGHT);
+                    }
                     outcome = float3(1.0 - behind * behind, trust, 0.0);
                 } else {
                     trust = 0.0;
@@ -689,15 +753,34 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
         // Kept a number, which shading picks a level by, as `min` keeps no NaN on every device.
         bool kept = all_finite(float3(spread, trust, 0.0));
         trust = kept ? trust : 0.0;
-        storage[trace.target][to] = trace.rays != 0 ? float4(stored_as(outcome), 1.0)
-            : kept ? float4(reflection_compressed(color) * trust, trust)
-            : float4(0.0);
-        storage[trace.surfaces][to] =
-            float4(normal, kept ? min(spread * trust, BRIGHTEST) : 0.0);
-        storage_rg32f[trace.planes][to] = float2(1.0, 1.0 / max(center.z, 1.0e-6));
+        if (lobes) {
+            // Linear, so what resolve.slang averages keeps its mean.
+            storage[trace.target][to] = trace.rays != 0 ? float4(stored_as(outcome), 1.0)
+                                                        : float4(color * trust, trust);
+            float3 world_normal = mul(float4(normal, 0.0), trace.view_from_world).xyz;
+            storage[trace.surfaces][to] =
+                float4(lobe_octahedral(world_normal),
+                       lobe_alpha(max(roughness, LEAST_LOBE), reflectance),
+                       min(center.z, BRIGHTEST));
+            float3 world_ray = mul(float4(ray, 0.0), trace.view_from_world).xyz;
+            waits = !due;
+            // One that hit too near to tell from its own surface says nothing of the sky, so where
+            // none is traced through the scene, those round it stand for it.
+            bool blind = found && !apart && !rt_enabled;
+            push.found[found_at] = due && density > 0.0 && !blind
+                ? ray_packed(world_ray, trust > 0.0 ? distance : RAY_ESCAPED, density, moves)
+                : uint2(0u);
+        } else {
+            storage[trace.target][to] = trace.rays != 0 ? float4(stored_as(outcome), 1.0)
+                : kept ? float4(reflection_compressed(color) * trust, trust)
+                : float4(0.0);
+            storage[trace.surfaces][to] =
+                float4(normal, kept ? min(spread * trust, BRIGHTEST) : 0.0);
+            storage_rg32f[trace.planes][to] = float2(1.0, 1.0 / max(center.z, 1.0e-6));
+        }
     }
     if (rt_enabled) {
-        bool need_rt = valid && roughness < trace.rt_max_roughness && trust < 0.99;
+        bool need_rt = valid && !waits && roughness < trace.rt_max_roughness && trust < 0.99;
         uint local_idx = local.y * GROUP + local.x;
         if (local_idx == 0u) {
             wg_miss_count = 0u;

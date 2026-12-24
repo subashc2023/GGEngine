@@ -651,10 +651,11 @@ MarkedTargets shown(Varyings input) {
     material.occlusion_strength = 1.0;
     material.cutoff = 0.0;
     material.flags = 0;
-    material.specular = float3(0.0);
+    material.specular = float3(1.0);
     material.glossiness = 0.0;
     material.transmission = 0.0;
     material.specular_factor = 1.0;
+    material.ior = 1.5;
     // Keep sharp-bilinear filtering on opaque interiors, but fall back to nearest on the 1-px
     // silhouette rim so transparent (0, 0, 0, 0) neighbors never bend normals or roughness.
     bool rim = c.magnified && raw_alpha < 1.0;
@@ -713,9 +714,9 @@ MarkedTargets shown(Varyings input) {
     float base_alpha = base_roughness * base_roughness;
     float roughness = sqrt(sqrt(saturate(base_alpha * base_alpha + normal_spread)));
     bool is_lit;
-    float4 shaded = lit(push.frame, whole.lights, whole.coat, material, input.world, geometric,
-                        input.normal, input.tangent, true, color, surface, roughness, mapped,
-                        occlusion, float3(0.0), float4(0.0), pixel, taps, false, is_lit);
+    float4 shaded = lit(push.frame, whole.lights, whole.lamps, whole.coat, material, input.world,
+                        geometric, input.normal, input.tangent, true, color, surface, roughness,
+                        mapped, occlusion, float3(0.0), float4(0.0), pixel, taps, false, is_lit);
     float v = is_lit ? 1.0 : 0.0;
 #if defined(CUT)
     out.color = shaded;

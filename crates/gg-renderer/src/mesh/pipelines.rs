@@ -47,10 +47,11 @@ pub(crate) enum Variant {
     ShadedEqualScaled = 26,
     MeshletShadedEqual = 27,
     MeshletShadedEqualScaled = 28,
+    LampShadow = 29,
 }
 
 impl Variant {
-    pub(crate) const COUNT: usize = 29;
+    pub(crate) const COUNT: usize = 30;
 
     fn from_index(index: u8) -> Self {
         match index {
@@ -83,6 +84,7 @@ impl Variant {
             26 => Self::ShadedEqualScaled,
             27 => Self::MeshletShadedEqual,
             28 => Self::MeshletShadedEqualScaled,
+            29 => Self::LampShadow,
             _ => unreachable!("variant index out of range"),
         }
     }
@@ -145,7 +147,9 @@ const SCALED: [u32; 1] = [1];
 /// or meshlet geometry).
 struct Geometry<'a> {
     spirv: &'a [u8],
+    /// The module of its shadows' fragment shader, if they have one, and the shader's name.
     shadow: Option<&'a [u8]>,
+    shadow_entry: &'static CStr,
     normals: Option<&'a [u8]>,
     entry: &'a CStr,
     mesh: Option<&'a [u8]>,
@@ -177,6 +181,9 @@ pub(super) fn available_mask(added: &shader::Added, device: &Device) -> VariantM
                 mask.insert(Variant::DepthScaled);
             }
         }
+    }
+    if has_meshlets && writes_depth {
+        mask.insert(Variant::LampShadow);
     }
     if has_normals {
         mask.insert(Variant::Normals);
@@ -255,6 +262,7 @@ pub(crate) fn make_variant(
     let vertex_geo = || Geometry {
         spirv: &added.spirv,
         shadow: added.shadow.as_deref(),
+        shadow_entry: c"shadow_main",
         normals: (added.meshlets.as_deref()).map(|m| m.normals.as_slice()),
         entry: c"vertex_main",
         mesh: None,
@@ -268,6 +276,7 @@ pub(crate) fn make_variant(
             Geometry {
                 spirv: &added.spirv,
                 shadow: added.shadow.as_deref(),
+                shadow_entry: c"shadow_main",
                 normals: Some(meshlets.normals.as_slice()),
                 entry: c"mesh_main",
                 mesh: Some(meshlets.mesh.as_slice()),
@@ -276,6 +285,7 @@ pub(crate) fn make_variant(
             Geometry {
                 spirv: meshlets.vertices.as_slice(),
                 shadow: meshlets.vertices_shadow.as_deref(),
+                shadow_entry: c"shadow_main",
                 normals: Some(meshlets.vertices_normals.as_slice()),
                 entry: c"meshlet_vertex_main",
                 mesh: None,
@@ -315,7 +325,7 @@ pub(crate) fn make_variant(
                 spirv: geo.shadow.unwrap_or(geo.spirv),
                 vertex: geo.entry,
                 mesh: geo.mesh,
-                fragment: geo.shadow.map(|_| c"shadow_main"),
+                fragment: geo.shadow.map(|_| geo.shadow_entry),
                 format: Format::DEPTH,
                 blend: Blend::Opaque,
                 depth_write: true,
@@ -496,6 +506,16 @@ pub(crate) fn make_variant(
             true,
             &SCALED,
         ),
+        Variant::LampShadow => {
+            let meshlets = added.meshlets.as_deref();
+            let geo = Geometry {
+                shadow: meshlets.map(|meshlets| meshlets.lamp.as_slice()),
+                shadow_entry: c"lamp_main",
+                ..vertex_geo()
+            };
+            let label = format!("{name} lamp shadow");
+            depth_only(geo, &label, true, &[])
+        }
         Variant::MeshletShadow => {
             depth_only(meshlet_geo(), &format!("{name} meshlets shadow"), true, &[])
         }
@@ -737,6 +757,9 @@ pub(crate) struct VariantRequest<'a> {
     pub(crate) early_motion: bool,
     pub(crate) early_back: bool,
     pub(crate) shadows: bool,
+    /// Whether lamps' shadows are drawn, and whether from a light of some size.
+    pub(crate) lamps: bool,
+    pub(crate) lamps_cut: bool,
     pub(crate) passing: bool,
     pub(crate) glass_depth: bool,
     pub(crate) glass_backs: bool,
@@ -1057,6 +1080,10 @@ impl MeshPass {
                     }
                 }
 
+                if req.lamps && shader.writes_depth {
+                    add(Way::Shadows(Casting::All), false, false, false);
+                }
+
                 if req.passing && shader.has_passing {
                     add(Way::Passing(0), false, false, false);
                 }
@@ -1067,6 +1094,10 @@ impl MeshPass {
 
                 if req.glass_backs && shader.has_backs {
                     add(Way::GlassBacks, false, false, false);
+                }
+
+                if req.lamps && req.lamps_cut && shader.writes_depth && shader.has_meshlets {
+                    mask.insert(Variant::LampShadow);
                 }
 
                 // Frame-1 streaming anticipation: compile visibility and shadow variants in the

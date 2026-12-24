@@ -6,8 +6,8 @@ use gg_gpu::{ComputePass, Graph, ImageId, ImageKind, PassId, RenderPass};
 
 use super::{
     Before, Blended, Canvas, CanvasOnlyPasses, Drawn, EarlyPasses, Finish, FullRaster, Glass,
-    IdsRaster, KeptPasses, MovingDraw, Opaque, Post, ShadowDraw, ShadowPasses, Shadowed, Upscale,
-    ViewPasses, ViewRaster, Viewing, show_missing,
+    IdsRaster, KeptPasses, LampPasses, Lamped, MovingDraw, Opaque, Post, ShadowDraw, ShadowPasses,
+    Shadowed, Upscale, ViewPasses, ViewRaster, Viewing, show_missing,
 };
 use crate::ao::AoPass;
 use crate::bloom::BloomPass;
@@ -34,7 +34,7 @@ use crate::view_blur::ViewBlurPass;
 use crate::view_mode::ViewModePass;
 use crate::{
     FrameImage, MotionBlur, Outline, RenderData, Tonemapper, atmosphere, behind, bloom,
-    depth_of_field, fog, lens, motion_blur, sky, smaa, taa, upscale, view_blur, view_mode,
+    depth_of_field, fog, lamps, lens, motion_blur, sky, smaa, taa, upscale, view_blur, view_mode,
 };
 
 /// `pass`, taking what `cull` keeps, if the frame culls.
@@ -106,6 +106,8 @@ struct Reads<'r> {
     sky: Option<&'r sky::Plan>,
     /// Bounce light's probes, where the frame takes it.
     probes: Option<[ImageId; bounce_light::TARGETS]>,
+    /// The lamps' atlases, where one casts shadows.
+    lamps: [Option<ImageId>; 2],
 }
 
 impl<'r> Reads<'r> {
@@ -113,7 +115,7 @@ impl<'r> Reads<'r> {
         skin: Option<&'r SkinPlan>,
         particles: &'r Option<ParticlePlan>,
         clusters: &'r Option<ClusterPlan>,
-        shadows: &Option<ShadowPasses>,
+        (shadows, lamps): (&Option<ShadowPasses>, Option<LampPasses>),
         bounce: &Option<bounce_light::Plan>,
         data: &RenderData<'_>,
         viewing: &Viewing<'r>,
@@ -131,11 +133,13 @@ impl<'r> Reads<'r> {
             tables: viewing.tables.as_ref(),
             sky: viewing.plan.as_ref(),
             probes: bounce.as_ref().map(bounce_light::Plan::images),
+            lamps: lamps.map_or([None; 2], |lamps| lamps.atlases),
         }
     }
 
     /// What the draws light by: the sky's light as its prefiltering frame left it, the
-    /// atmosphere's tables, the shadows, with what glass lets through, and bounce light's probes.
+    /// atmosphere's tables, the shadows, with what glass lets through, the lamps' shadows, and
+    /// bounce light's probes.
     fn lit(self) -> impl Iterator<Item = ImageId> + 'r {
         let tables = self.tables.into_iter().flat_map(atmosphere::Plan::sampled);
         (self.sky.into_iter().flat_map(sky::Plan::sampled))
@@ -143,6 +147,7 @@ impl<'r> Reads<'r> {
             .chain(self.maps.into_iter().flatten())
             .chain(self.passing.into_iter().flatten())
             .chain(self.probes.into_iter().flatten())
+            .chain(self.lamps.into_iter().flatten())
     }
 
     /// `pass`, reading all that shading needs: `kept`'s culled runs, the skinned vertices, the
@@ -181,6 +186,7 @@ impl Planner<'_> {
         data: &RenderData<'_>,
         viewing: &Viewing<'_>,
         shadowed: Option<&Shadowed>,
+        lamped: Option<&Lamped>,
     ) -> ViewPasses {
         let _zone = gg_core::zone!();
         let skin = (self.passes.skinning).plan(
@@ -221,20 +227,22 @@ impl Planner<'_> {
             )
         } else {
             let cover = viewing.fog_volume.and_then(|volumed| volumed.cover());
-            let mut before = self.plan_before(skin.as_ref(), data, viewing, shadowed, cover);
+            let mut before =
+                self.plan_before(skin.as_ref(), data, viewing, shadowed, lamped, cover);
             let drawn = plan_draws(self.graph, skin.as_ref(), &mut before, data, viewing);
             let Before {
                 particles,
                 bounce,
                 clusters,
                 shadows,
+                lamps,
                 ..
             } = &before;
             let reads = Reads::new(
                 skin.as_ref(),
                 particles,
                 clusters,
-                shadows,
+                (shadows, *lamps),
                 bounce,
                 data,
                 viewing,
@@ -343,6 +351,7 @@ impl Planner<'_> {
         data: &RenderData<'_>,
         viewing: &Viewing<'_>,
         shadowed: Option<&Shadowed>,
+        lamped: Option<&Lamped>,
         cover: Option<Cover>,
     ) -> Before {
         let graph = &mut *self.graph;
@@ -495,8 +504,35 @@ impl Planner<'_> {
             let pass = culled(cull.as_ref(), skinned(skin, pass)).add();
             (pass, image)
         });
+        // The lamps' tiles: what holds still into a scratch map, copied into the atlas; then the
+        // atlas's own tiles under what moves, and what moves over them.
+        let lamps = lamped.map(|lamped| {
+            let atlas = graph.target(lamped.first);
+            let still = lamped.still.map(|(first, extent)| {
+                let scratch = graph.depth(lamps::SCRATCH, lamped.scratch);
+                let pass = graph.render(label!("lamp shadows")).depth(scratch);
+                let pass = skinned(skin, pass.within(first, extent)).add();
+                let copy = graph.copy_depth(label!("lamp shadow tiles"), scratch, atlas);
+                (pass, copy)
+            });
+            let over = lamped.moving.then(|| graph.target(lamped.first + 1));
+            let moving = over.zip(lamped.movers).map(|(over, (first, extent))| {
+                let copy = graph.copy_depth(label!("lamp shadows still"), atlas, over);
+                let pass = graph.render(label!("lamp shadows moving")).keep_depth(over);
+                (copy, skinned(skin, pass.within(first, extent)).add())
+            });
+            LampPasses {
+                still,
+                moving,
+                atlases: [Some(atlas), over],
+                faces: lamped.faces,
+                size: lamped.size,
+                pixel: 1.0 / viewing.lod.pixels_per_unit,
+            }
+        });
         let clusters = passes.lighting.plan(graph);
         Before {
+            lamps,
             particles,
             cull,
             traced,
@@ -911,6 +947,7 @@ fn plan_draws(
         ..
     } = *viewing;
     let Before {
+        lamps,
         particles,
         cull,
         bounce,
@@ -919,7 +956,15 @@ fn plan_draws(
         cover,
         ..
     } = before;
-    let reads = Reads::new(skin, particles, clusters, shadows, bounce, data, viewing);
+    let reads = Reads::new(
+        skin,
+        particles,
+        clusters,
+        (shadows, *lamps),
+        bounce,
+        data,
+        viewing,
+    );
     let hdr = graph.hdr("view colors", size);
     let ids = view_ids(graph, size, false);
     // Motion is drawn every frame, antialiased or not, like the IDs, so one pipeline draws each
@@ -1125,6 +1170,7 @@ fn plan_draws(
                 shadows: reads.maps,
                 passing: reads.passing,
                 bounce: reads.probes,
+                lamps: reads.lamps,
                 sky: reads.sky.map(sky::Plan::sampled),
                 aerial,
             });
@@ -1137,6 +1183,7 @@ fn plan_draws(
                 motions,
                 medium,
                 size,
+                viewing.lobes,
                 rt_inputs,
             )
         });
@@ -1600,6 +1647,7 @@ mod tests {
             occlusion_size: SIZE,
             reflected: None,
             traced: None,
+            lobes: None,
             rt_reflections: false,
             resolved: 0,
             taa_fresh: false,

@@ -315,9 +315,9 @@ void shade_main(uint3 pixel: SV_DispatchThreadID) {
     float4 reflected = reflection(frame, pixel.xy, roughness, verified_sky);
     bool is_lit;
     storage[push.target][at] =
-        lit(frame, whole.lights, whole.coat, material, shown.world, shown.geometric, shown.normal,
-            shown.tangent, shown.front, color, surface, roughness, mapped, occlusion, emission,
-            reflected, pixel.xy, true, true, mat_occlusion, verified_sky, is_lit);
+        lit(frame, whole.lights, whole.lamps, whole.coat, material, shown.world, shown.geometric,
+            shown.normal, shown.tangent, shown.front, color, surface, roughness, mapped, occlusion,
+            emission, reflected, pixel.xy, true, true, mat_occlusion, verified_sky, is_lit);
     if (push.lit != NO_LIT) {
         float v = is_lit ? 1.0 : 0.0;
         lit_images[push.lit][at] = float4(v, v, v, 1.0);

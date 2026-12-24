@@ -553,7 +553,8 @@ impl Context {
     /// # What it reads
     ///
     /// - Each node's transform (a matrix, or translation, rotation and scale) and its
-    ///   KHR_lights_punctual light, which becomes a [`Light`] on the node's entity.
+    ///   KHR_lights_punctual light, which becomes a [`Light`] on the node's entity. A point or spot
+    ///   light that glowing surfaces shut in takes the radius of its bulb (below).
     /// - Each primitive's positions, normals, tangents, the texture coordinates its material's
     ///   textures name, COLOR_0 (floats or normalized integers) and 8, 16 or 32-bit indices. A
     ///   primitive without normals draws flat. A lit normal map without tangents takes
@@ -563,7 +564,12 @@ impl Context {
     ///   strength; emissive factor times KHR_materials_emissive_strength, and its texture; each
     ///   texture's wrapping and whether it magnifies to the nearest texel; alpha mode and cutoff;
     ///   double-sidedness (else only triangles' fronts draw); KHR_materials_unlit;
-    ///   KHR_materials_transmission's factor, which makes it glass, showing what's behind it.
+    ///   KHR_materials_transmission's factor, which makes it glass, showing what's behind it;
+    ///   KHR_materials_volume's attenuation, which makes that glass a solid's where it's thick.
+    /// - What each material's dielectric reflects: KHR_materials_ior's index and
+    ///   KHR_materials_specular's factor and color. KHR_materials_clearcoat's factor, roughness,
+    ///   normal map and their textures. Paths traced show both, and the raster neither a clearcoat
+    ///   nor a specular color.
     /// - Buffers in files in the model's folder, named by URIs relative to the model's and read no
     ///   further than their byteLength, in base64 data URIs, or in a GLB's BIN chunk. Images there
     ///   or in buffer views: PNGs or JPEGs like `add_texture`'s, or BC7 DDS files with one level
@@ -574,6 +580,22 @@ impl Context {
     ///   cubic-spline translations, rotations and scales, played by an [`AnimationPlayer`] on a
     ///   root.
     ///
+    /// # Lamps
+    ///
+    /// A point or spot light inside its own bulb would be shut in by it, so it takes the bulb's
+    /// [radius](Light::radius), which nothing within shades. Of 512 rays from the light spread
+    /// evenly, over half must first meet the bulb: glowing surfaces, of an emissive factor above 0 or
+    /// unlit, seen from either side. The bulb ends where the next surface met is over half as far
+    /// again, and within half a meter. The radius holds 19 in 20 of the bulb's meetings and a tenth
+    /// over, 5 mm at least.
+    ///
+    /// - A shade, a lantern's frame or its glass round the bulb goes on shading the light, by its own
+    ///   material: glass without KHR_materials_transmission shuts the light in.
+    /// - A light in the open, beside a sign, or in a lantern beside its bulb takes a radius of 0. So
+    ///   does one in a room whose walls glow, however near them, as they run on past half a meter.
+    /// - The bulb goes on giving off its own light beside its lamp's, mostly a small part of it.
+    /// - A placed model's scale doesn't scale the radius, as it doesn't the light's range.
+    ///
     /// # What it ignores
     ///
     /// It logs these at info level as `engine.model_ignored`, and the model draws as at rest:
@@ -582,7 +604,8 @@ impl Context {
     ///   WEIGHTS_1, and extensions that the model uses without requiring and this doesn't read;
     /// - a material's texture that reads other texture coordinates than its others, or whose image
     ///   another texture samples as what it doesn't, as data where it samples colors; its
-    ///   KHR_materials_transmission texture;
+    ///   KHR_materials_transmission, KHR_materials_volume and KHR_materials_specular textures, and
+    ///   an index of refraction of 0;
     /// - a primitive's TANGENT with non-finite numbers, which glTF forbids: it draws without
     ///   tangents.
     ///
@@ -599,18 +622,19 @@ impl Context {
     ///   weights other than 0, a sampler that wraps across and down differently, a texture without
     ///   an image, a required extension except KHR_materials_unlit, KHR_lights_punctual,
     ///   KHR_materials_emissive_strength, KHR_materials_pbrSpecularGlossiness,
-    ///   KHR_materials_specular, KHR_materials_transmission and MSFT_texture_dds, or over 8 GiB to
-    ///   read (buffers, images as read and as decoded, vertices and nodes).
+    ///   KHR_materials_specular, KHR_materials_transmission, KHR_materials_ior,
+    ///   KHR_materials_volume, KHR_materials_clearcoat and MSFT_texture_dds, or over 8 GiB to read
+    ///   (buffers, images as read and as decoded, vertices and nodes).
     /// - `asset.bad_model` for a file that can't be read, isn't a regular file or isn't glTF, as
     ///   far as reading checks: an accessor past its buffer view; an index past its vertices; a
     ///   skinned primitive without JOINTS_0 and WEIGHTS_0 or moved by a joint past its skin's; a
     ///   skin's joint outside the scene; animation times that don't go up from 0; a node with two
     ///   parents; a matrix that isn't a translation, rotation and scale; a light the extension
-    ///   doesn't allow; a transmission or specular factor outside 0 to 1; a URI that's neither a
-    ///   data URI nor a relative path, or has a `..`; an image that isn't a PNG, JPEG or BC7 DDS as
-    ///   far as its header; integers written as floats, such as `1.0`, though glTF allows them;
-    ///   positions that span more than the packed vertices reach with an f32, like -f32::MAX
-    ///   beside 0.
+    ///   doesn't allow; a transmission, specular or clearcoat factor, or a clearcoat's roughness,
+    ///   outside 0 to 1; a specular color below 0; a URI that's neither a data URI nor a relative
+    ///   path, or has a `..`; an image that isn't a PNG, JPEG or BC7 DDS as far as its header;
+    ///   integers written as floats, such as `1.0`, though glTF allows them; positions that span
+    ///   more than the packed vertices reach with an f32, like -f32::MAX beside 0.
     /// - `renderer.too_many_textures` if the renderer hasn't room for its images.
     pub fn add_model(&mut self, name: &str, path: impl AsRef<Path>) -> Result<Model> {
         let zone = gg_core::zone!();

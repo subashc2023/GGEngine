@@ -7,16 +7,17 @@ Run it in Blender 5.3 or later, without a window or the user's settings::
         --python tools/blender/cycles_reference.py -- '{"scene": SCENE, "out": OUT,
         "bounces": 8, "batches": 16, "samples": 16384, "shadows": true, "filter": "box"}'
 
-`scene` is a file of the format crates/gg-renderer/tests/references/cornell_box.txt describes,
-with the lights cornell_box_lights.txt adds, the metals cornell_box_metal.txt adds, the plastics
-cornell_box_plastic.txt adds, the textures cornell_box_textured.txt adds, the spheres
-cornell_box_smooth.txt adds, the glass cornell_box_glass.txt adds, the thin walls
-cornell_box_thin_glass.txt adds and the sky open_sky.txt adds. `bounces` is the most
-a path bounces, as Cycles' Max Bounces counts them: 0 lights each point only straight from the
-lights. `shadows` false turns every object's shadow-ray visibility off, so nothing casts a shadow.
-`filter` is `box`, a box filter a pixel wide, as the engine's paths jitter within their pixels, or
-`point`, a sample at each pixel's middle, as the raster takes one. `out` is the path the images go
-to, without an extension:
+`scene` is a file of the format crates/gg-renderer/tests/references/cornell_box.txt describes, with
+the lights cornell_box_lights.txt adds, the metals cornell_box_metal.txt adds, the plastics
+cornell_box_plastic.txt adds, the layered materials cornell_box_coat.txt adds, the textures
+cornell_box_textured.txt adds, the spheres cornell_box_smooth.txt adds, the glass
+cornell_box_glass.txt adds, the thin walls cornell_box_thin_glass.txt adds, the lights of a size
+cornell_box_sized_lights.txt adds and the sky open_sky.txt adds. `bounces` is the most a path
+bounces, as Cycles' Max Bounces counts them: 0 lights each point only straight from the lights.
+`shadows` false turns every object's shadow-ray visibility off, so nothing casts a shadow. `filter`
+is `box`, a box filter a pixel wide, as the engine's paths jitter within their pixels, or `point`, a
+sample at each pixel's middle, as the raster takes one. `out` is the path the images go to, without
+an extension:
 
 - OUT.pfm: each pixel's light, the mean of the batches, linear Rec. 709 RGB.
 - OUT_error.pfm: the standard error of that mean, each channel's, from the batches' spread.
@@ -27,11 +28,14 @@ Each batch renders `samples` paths a pixel with a seed of its own, so the batche
 independent. The settings make Cycles a plain path tracer: no clamping, glossy filter, light
 threshold, adaptive sampling or denoising, and every kind of bounce up to `bounces`. Its materials
 are a Diffuse BSDF of roughness 0, Lambertian, and an Emission, or a Principled BSDF by
-Multiscatter GGX, Blender's default, its Specular Tint white and its diffuse Lambertian:
+Multiscatter GGX, Blender's default, its Specular Tint white unless it's layered, and its diffuse
+Lambertian:
 
 - for a metal, of Metallic 1: Schlick's Fresnel of its base color;
 - for a plastic, of Metallic 0, IOR 1.5 and Specular IOR Level 0.5: the dielectric Blender's glTF
   importer makes of glTF's default IOR and a specular factor of 1;
+- for a layered material, of its own Metallic and IOR, a Specular IOR Level half its specular
+  factor, its specular color as the Specular Tint, and a Coat of IOR 1.5 and a white tint;
 - for glass, of Metallic 0, Transmission Weight 1, its IOR and no thin wall: a solid's glass, with
   a Volume Absorption of each channel's ln(1 / color) / distance where it absorbs, as glTF's
   KHR_materials_volume has a color take on that share each distance;
@@ -46,8 +50,9 @@ Mapping node: the world, of strength 1, that Cycles draws ways toward by its imp
 Quads are flat. A sphere is smooth, of custom normals out from its middle, its corners shared so
 that MikkTSpace's tangents are the ones its file's format gives. Every object keeps Cycles' default
 Geometry Offset of 0.1, which lifts shadow rays off a smooth triangle that turns from the light,
-and no Shading Offset. Its point lights have no radius and its suns no angle: deltas, as the
-engine's lights are.
+and no Shading Offset. A light without a size in its file is a delta: a point or a spot of no
+radius, or a sun of no angle. One with a size is a sphere, with soft falloff off, or a disk of the
+sky.
 
 Textures are images made from the scene's texels, sampled at the nearest texel (Closest) at their
 full size, with the texture cache off, as the engine's paths sample them. Maps hook up as Blender's
@@ -121,6 +126,20 @@ def read_scene(path):
                     'roughness': values[3],
                     'maps': {},
                 }
+            elif kind == 'layered':
+                values = [float(word) for word in rest[1:]]
+                if len(values) != 12:
+                    raise ValueError(f'{where}: a layered material takes 12 numbers')
+                scene['materials'][rest[0]] = {
+                    'layered': values[0:3],
+                    'metallic': values[3],
+                    'roughness': values[4],
+                    'ior': values[5],
+                    'specular': values[6],
+                    'tint': values[7:10],
+                    'coat': values[10:12],
+                    'maps': {},
+                }
             elif kind == 'glass':
                 values = [float(word) for word in rest[1:]]
                 if len(values) not in (5, 9):
@@ -189,7 +208,27 @@ def read_scene(path):
                 })
             elif kind in ('point', 'sun'):
                 values = [float(word) for word in rest]
-                scene['lights'].append((kind.upper(), Vector(values[0:3]), values[3:6]))
+                if len(values) not in (6, 7):
+                    raise ValueError(f'{where}: a {kind} takes 6 numbers, or 7 with its size')
+                size = values[6] if len(values) == 7 else 0.0
+                scene['lights'].append({
+                    'kind': kind.upper(),
+                    'at': Vector(values[0:3]),
+                    'color': values[3:6],
+                    'size': size,
+                })
+            elif kind == 'spot':
+                values = [float(word) for word in rest]
+                if len(values) != 11:
+                    raise ValueError(f'{where}: a spot takes 11 numbers')
+                scene['lights'].append({
+                    'kind': 'SPOT',
+                    'at': Vector(values[0:3]),
+                    'way': Vector(values[3:6]),
+                    'color': values[6:9],
+                    'cone': values[9],
+                    'size': values[10],
+                })
             elif kind == 'sky':
                 if len(rest) != 22:
                     raise ValueError(f'{where}: a sky takes its size and 20 numbers')
@@ -361,7 +400,8 @@ def material_of(name, made_of, textures, images):
     """The material `made_of` says, as `read_scene` reads it, with its maps of `textures`.
 
     Lambertian of its `reflectance` that gives off its `emission`, a metal of head-on color
-    `metal` and `roughness`, a plastic of base color `plastic` and `roughness`, or glass of base
+    `metal` and `roughness`, a plastic of base color `plastic` and `roughness`, a layered
+    material of base color `layered` and the rest of its line, or glass of base
     color `glass`, `roughness` and `ior`: a thin wall's if `thin`, else a solid's that `absorbs`
     the attenuation color it takes on each distance, or nothing. `images` holds each texture's
     image.
@@ -445,21 +485,25 @@ def material_of(name, made_of, textures, images):
                 volume.inputs['Density'].default_value = density
                 links.new(volume.outputs['Volume'], output.inputs['Volume'])
         return material
-    if 'metal' in made_of or 'plastic' in made_of:
-        metal = 'metal' in made_of
+    if 'metal' in made_of or 'plastic' in made_of or 'layered' in made_of:
+        kind = next(kind for kind in ('metal', 'plastic', 'layered') if kind in made_of)
+        coat, coat_roughness = made_of.get('coat', (0.0, 0.0))
         principled = nodes.new('ShaderNodeBsdfPrincipled')
         principled.distribution = 'MULTI_GGX'
         inputs = {
-            'Metallic': 1.0 if metal else 0.0,
+            'Metallic': made_of.get('metallic', 1.0 if kind == 'metal' else 0.0),
             'Roughness': made_of['roughness'],
-            'IOR': 1.5,
-            'Specular IOR Level': 0.5,
-            'Specular Tint': (1.0, 1.0, 1.0, 1.0),
+            'IOR': made_of.get('ior', 1.5),
+            'Specular IOR Level': 0.5 * made_of.get('specular', 1.0),
+            'Specular Tint': (*made_of.get('tint', (1.0, 1.0, 1.0)), 1.0),
             'Diffuse Roughness': 0.0,
             'Subsurface Weight': 0.0,
             'Transmission Weight': 0.0,
             'Anisotropic': 0.0,
-            'Coat Weight': 0.0,
+            'Coat Weight': coat,
+            'Coat Roughness': coat_roughness,
+            'Coat IOR': 1.5,
+            'Coat Tint': (1.0, 1.0, 1.0, 1.0),
             'Sheen Weight': 0.0,
             'Thin Film Thickness': 0.0,
             'Emission Strength': 0.0,
@@ -467,7 +511,7 @@ def material_of(name, made_of, textures, images):
         }
         for socket, value in inputs.items():
             principled.inputs[socket].default_value = value
-        times('color', made_of['metal' if metal else 'plastic'], principled.inputs['Base Color'])
+        times('color', made_of[kind], principled.inputs['Base Color'])
         if 'surface' in maps:
             channels = nodes.new('ShaderNodeSeparateColor')
             links.new(sampled('surface').outputs['Color'], channels.inputs['Color'])
@@ -575,26 +619,34 @@ def build(read, bounces, shadows, point):
         mesh.materials.append(material(sphere['material']))
         mesh.update()
         placed(name, mesh)
-    for kind, where, color in read['lights']:
+    def shining(way):
+        """A turn that points a light's -Z, the way it shines, along `way` of the file's world."""
+        return (UP.to_3x3() @ way).normalized().to_track_quat('-Z', 'Y').to_matrix().to_4x4()
+
+    for given in read['lights']:
+        kind, where, color, size = (given[key] for key in ('kind', 'at', 'color', 'size'))
         strongest = max(color)
         if strongest <= 0.0:
             continue
         light = bpy.data.lights.new(kind.lower(), kind)
         light.color = [channel / strongest for channel in color]
         held = bpy.data.objects.new(kind.lower(), light)
-        if kind == 'POINT':
-            # A point's power is its flux: each steradian gets a 4π-th of it.
+        if kind in ('POINT', 'SPOT'):
+            # A point's or a spot's power is a point's flux: each steradian gets a 4π-th of it.
             light.energy = 4.0 * math.pi * strongest
-            light.shadow_soft_size = 0.0
-            if hasattr(light, 'use_soft_falloff'):
-                light.use_soft_falloff = False
+            light.shadow_soft_size = size
+            # A sphere, where soft falloff would be a disk facing what it lights.
+            light.use_soft_falloff = False
             held.matrix_world = UP @ Matrix.Translation(where)
+            if kind == 'SPOT':
+                light.spot_size = 2.0 * math.radians(given['cone'])
+                light.spot_blend = 0.0
+                held.matrix_world = Matrix.Translation(UP @ where) @ shining(given['way'])
         else:
             # A sun's strength is what it gives a surface facing it. It shines down its -Z.
             light.energy = strongest
-            light.angle = 0.0
-            way = (UP.to_3x3() @ where).normalized()
-            held.matrix_world = way.to_track_quat('-Z', 'Y').to_matrix().to_4x4()
+            light.angle = math.radians(size)
+            held.matrix_world = shining(where)
         scene.collection.objects.link(held)
     eye, toward, fov = read['camera']
     camera = bpy.data.cameras.new('camera')

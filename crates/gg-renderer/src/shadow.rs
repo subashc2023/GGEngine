@@ -66,6 +66,9 @@ pub(crate) const OUTLINE: usize = 6;
 /// The memory given is the four maps of what holds still. Once something that casts moves, four
 /// more of that size hold them with it drawn over. A frame that draws part of a map takes a map's
 /// worth more, for the scratch map it draws into.
+///
+/// Point and spot lights that cast take as much again, for tiles of their own in one atlas, twice
+/// that once something moves in their light, and a quarter more in frames that draw tiles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShadowQuality {
     /// In maps of 1,024 texels a side, which take 16 MiB. What reaches fewer than 4 of a map's

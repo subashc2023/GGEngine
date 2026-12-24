@@ -15,8 +15,8 @@ use std::sync::Arc;
 use gg_core::math::{Vec2, Vec3, Vec4};
 use gg_core::{Error, Result};
 use gg_renderer::{
-    AlphaMode, Map, Material, MaterialId, Materials, Mesh, MeshDraw, Meshes, Mipmaps, ModelMesh,
-    ModelVertex, PackedVertex, Sampled, Shaders, SkinVertex, Texels, Texture, Textures,
+    AlphaMode, Clearcoat, Map, Material, MaterialId, Materials, Mesh, MeshDraw, Meshes, Mipmaps,
+    ModelMesh, ModelVertex, PackedVertex, Sampled, Shaders, SkinVertex, Texels, Texture, Textures,
     add_map_mipmaps, widen_by_normals,
 };
 
@@ -537,6 +537,15 @@ pub(crate) fn material(read: &gltf::Material, images: &[(Texture, Texels)]) -> M
         volume: read.volume,
         ior: read.ior,
         specular: read.specular,
+        specular_color: Vec3::from(read.specular_color),
+        clearcoat: read.clearcoat.map(|coat| Clearcoat {
+            factor: coat.factor,
+            texture: white(Slot::Clearcoat),
+            roughness: coat.roughness,
+            roughness_texture: white(Slot::ClearcoatRoughness),
+            normal_texture: sampled(Slot::ClearcoatNormal),
+            normal_scale: coat.normal_scale,
+        }),
     }
 }
 
@@ -1064,7 +1073,7 @@ pub(crate) mod tests {
         };
         for primitive in &mut imported.primitives {
             let material = &mut primitive.material;
-            material.textures = [None; 5];
+            material.textures = [None; Slot::ALL.len()];
             material.textures[Slot::MetallicRoughness as usize] = sampling(0);
             material.textures[Slot::Normal as usize] = sampling(1);
             material.normal_scale = 0.5;

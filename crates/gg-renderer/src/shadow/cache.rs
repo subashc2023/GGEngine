@@ -59,6 +59,11 @@ const NEAR: f32 = 6.0;
 pub(crate) struct Moved<'a> {
     /// Round what holds still and came or went.
     pub(crate) still: &'a [Vec4],
+    /// Round what holds still and the view now draws at another level of detail, which the
+    /// cascades' maps draw it at too. The lamps' pick levels of their own ([`crate::lamps`]).
+    pub(crate) levels: &'a [Vec4],
+    /// Whether what holds still may have changed level anywhere: `levels` had no room.
+    pub(crate) every_level: bool,
     /// Round what moves and came, went or moved: where it was and where it is.
     pub(crate) moved: &'a [Vec4],
     /// Round all that moves.
@@ -171,13 +176,15 @@ impl Cache {
                 && kept.map_size == cascades.map_size
                 && kept.least == cascades.least
         };
+        let moved = moved.filter(|moved| !moved.every_level);
         let kept = self.kept.as_ref().filter(same).zip(moved);
         let mut steps = [Step::FRESH; CASCADES];
         let mut maps: [Kept; CASCADES] = std::array::from_fn(|i| Kept::fresh(cascades, i));
         cascades.placed = [Place::FRESH; CASCADES];
         if let Some((kept, moved)) = kept {
             for i in 0..CASCADES {
-                let (still, map, place) = kept.maps[i].next(cascades, i, moved.still);
+                let (still, map, place) =
+                    kept.maps[i].next(cascades, i, [moved.still, moved.levels]);
                 let (moving, map) = map.over(cascades, i, place, still, &moved);
                 steps[i] = Step { still, moving };
                 (maps[i], cascades.placed[i]) = (map, place);
@@ -220,8 +227,9 @@ impl Kept {
     }
 
     /// What the next frame does with the still map for cascade `i` of `cascades`, what the map
-    /// holds after, and where the frame places the box in it. `moved` is [`Moved::still`].
-    fn next(&self, cascades: &Cascades, i: usize, moved: &[Vec4]) -> (Redraw, Self, Place) {
+    /// holds after, and where the frame places the box in it. `moved` is [`Moved::still`] and
+    /// [`Moved::levels`].
+    fn next(&self, cascades: &Cascades, i: usize, moved: [&[Vec4]; 2]) -> (Redraw, Self, Place) {
         let sphere = cascades.spheres[i];
         let (size, at) = (i64::from(cascades.map_size), cascades.at[i]);
         if self.radius != sphere.w {
@@ -260,7 +268,7 @@ impl Kept {
                 take(&mut held, [[across[0], down[0]], [across[1], down[1]]]);
             }
         }
-        for &caster in moved {
+        for &caster in moved.into_iter().flatten() {
             if let Some(tiles) = cascades.tiles_under(i, origin, far, caster) {
                 take(&mut held, tiles);
             }
@@ -876,6 +884,7 @@ mod tests {
                 still,
                 moved: &changed,
                 movers,
+                ..Moved::default()
             });
             let steps = self.cache.plan(&mut cascades, moved);
             self.cache.commit();

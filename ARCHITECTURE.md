@@ -2882,13 +2882,14 @@ those after it. Sponza at 3840×2160 goes from 11.5 ms a frame to 0.2 on an M5 M
   - The settings are compared each frame. The draws are compared only once the time stands still,
     against a copy. So a view blurred over a running world costs nothing more.
 - It's kept once 128 frames drew it alike. Until then antialiasing, ambient occlusion and reflections
-  settle.
+  settle. A view drawn at half its size takes 512, because a shown pixel then takes a quarter as much
+  light a frame.
 - A sharp view is always drawn, because it would show the noise of the frame it stopped at. So a
   page of graphics settings shows what each setting does.
 - What's kept is the blurred view's own image, before tonemapping. So the display's settings, HDR
   and the canvas change over it.
 - The graph holds every other image and buffer meanwhile. What accumulates over frames counts only
-  the frames that drew. So the game goes on without a hitch, as if the pause had been 128 frames.
+  the frames that drew. So the game goes on without a hitch, as if the pause had been those alone.
 
 - Colors are linear 16-bit floats, which games' pipelines are made for.
   - A shader's float can be infinite. So passes that read colors treat NaN as 0 and infinity as
@@ -3431,7 +3432,7 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     so only what's on screen ([DEFECTS.md](docs/DEFECTS.md)). As what blends, it takes no ambient
     occlusion.
 - One directional light casts shadows: the brightest one that casts. It uses four cascades, kept
-  steady in the world as the view moves.
+  steady in the world as the view moves. Point and spot lights cast by maps of their own (below).
   - The player's shadow quality sets how fine their maps are. The lowest also leaves out casters
     too small to show, because drawing the casters is most of shadows' cost.
   - Each cascade's map of what holds still is kept from frame to frame, in 32 by 32 tiles
@@ -3460,8 +3461,9 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - A kept tile holds every caster over it, not only those the view's outline keeps, so it stays
     right as the view turns.
   - A frame draws every map afresh, as a renderer that keeps nothing would, when anything may have
-    changed: the light turns, the cascades change size, the origin moves, or a mesh, texture,
-    material or shader comes or changes.
+    changed: the light turns, the cascades change size, the origin moves, or a mesh, texture or
+    shader comes or changes. A material that changes, or a texture's pixels, change only the tiles
+    under the casters they cut out.
   - What a game's own shader draws moves, and is drawn anew each frame, because the shader may
     move its vertices by the frame's time or camera. Only the engine's opaque and masked model
     shaders keep their shadows.
@@ -3479,6 +3481,52 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
       formulas.
     - The maps are drawn afresh each frame glass casts, after the shadow maps, from one culling
       view of the glass in all four cascades.
+- Lamps, the point and spot lights, cast shadows into tiles of one atlas, kept from frame to frame
+  ([lamps.rs](crates/gg-renderer/src/lamps.rs)).
+  - A point light takes six tiles, the faces of a cube. A spot takes one, or six past 50 degrees
+    from its axis. Each tile holds 8 texels past its face's sides, so the filter reads one tile
+    across a cube's edges. The filter is the cascades'.
+  - A tile's side follows how large its lamp's reach is on screen, from 128 texels to an eighth of
+    the atlas's, or a spot's to a quarter. The atlas takes as much memory as the cascades' still
+    maps at each shadow quality. Where the lamps don't fit, all their tiles halve alike. Past that,
+    the lamps that send the view least light shade unshadowed. A lamp that gains or loses its
+    shadow in view fades over 16 frames.
+  - A tile is drawn again only when its lamp moves by a millimeter or turns, something that holds
+    still over it comes, goes or changes, or its size changes. So a scene and a view that hold
+    still cost the lamps' lookups alone, and a view that moves draws a lamp's tiles anew each time
+    its reach on screen has grown or shrunk by about 1.7 times.
+    - A texture's pixels or a material that change count only for the casters they cut out. A mesh,
+      a texture or a shader that comes, as while a scene loads, counts for every tile.
+    - A tile picks its casters' levels of detail by its own texels, not the view's. The shader's
+      offset takes a pixel of the view more, because the view may draw a coarser level.
+    - The offset is all along the normal. Toward the light, as the cascades' last texel is, it
+      would take a point at a thin wall's foot through the wall. It grows with the tile's slope to
+      the surface, which jumps where two of a cube's faces meet. So near an edge each face takes on
+      the offset of the one beside it, and a shadow crosses unbroken.
+  - What moves is drawn over a copy of the tile, in a second atlas that the view reads there. Only
+    the lamps whose light reaches the view take it.
+  - A frame draws at most 48 tiles of what holds still, in a scratch map, and copies them. A lamp
+    shows its shadow once all its tiles are there. `gg capture` waits for them, up to 240 frames
+    from when nothing loads. A lamp that moves has all its tiles drawn at once, half as fine, so its
+    shadow never mixes two places.
+    - Past 48, as with more than eight point lights that move, lamps take turns. A lamp's wait
+      counts more the longer it is, and four times as much where the lamp or a caster moved, so
+      none waits for good.
+    - A lamp that waits keeps the shadow it had, whole, cast from where it was. Shaders read that
+      place with its tiles.
+  - The CPU finds each tile's casters. The cascades' culling is a view a map on the GPU, and a draw
+    a run in each. A lamp's tile sees few of a scene's runs, and dozens of tiles may be drawn in
+    one frame, so finding them first costs less than drawing the empty runs.
+  - A light's `radius` is a sphere that shades nothing: a caster inside it isn't drawn, and one
+    that reaches out is cut there, as Cycles' rays stop at the sphere. So a bulb's mesh doesn't
+    shut its lamp in.
+  - Both sides of a triangle cast, as paths traced take them, so a lamp in a closed shade lights
+    nothing outside. `a_point_lights_shadows_match_paths_on_every_face` holds them to the paths,
+    pixel by pixel off the edges.
+  - `shadow_distance` is how near what the lamp lights must be to the view for it to cast, fading
+    over the last tenth.
+  - Glass and what blends cast nothing. The fog's volume takes the shadows by one lookup a lamp,
+    and ray-traced reflections take them as the view does.
 - A sky is an image or an atmosphere, prefiltered on the GPU only when it changes.
   - Image skies prefilter unturned (with specular faces at least 128 texels wide and 5 levels), and
     shaders turn their cube lookups by `sky_turn` so turning a sky costs no prefilter or allocation.
@@ -3505,7 +3553,7 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - A game's blending shader draws unfogged unless it fogs itself, like `shaders/fog.slang` does.
   - Within its volume's reach under a perspective, the fog is lit in 3D images of froxels, 8 pixels
     across through 1080p (aspect-preserving up to 240 along the longer side, matching 240×135×64 at
-    4K) and 64 slices deep: the sun's light shadowed, and lamps' unshadowed. Each frame's light
+    4K) and 64 slices deep: the sun's light and lamps' shadowed. Each frame's light
     samples antithetic pairs for density, sun shadows and sky cover across an 8-frame cycle
     dividing TAA's offsets, blends a tenth into the previous frame reprojected at each froxel's
     middle, and sums front to back. The fog's pass and what blends read the sums, and the closed
@@ -3553,10 +3601,58 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     reflections' normals.
   - With reflections on, every culled run draws once more, by indices, for its far sides' depth.
 - Reflections are traced from depth before shading. So the visibility buffer's shading and forward
-  shaders take them alike, by one sample.
+  shaders take them alike.
   - A composite after shading would need normal, roughness and specular weight in images. Every
     pipeline, games' too, would have to draw those images.
-  - Rays sampled from GGX by roughness would need roughness before the trace, and a denoiser.
+  - The pass that finds normals writes each surface's roughness and head-on reflectance beside them,
+    so the trace knows each lobe before anything shades.
+- Under TAA, a reflection is the light over each pixel's own GGX lobe, as paths traced find it
+  ([resolve.slang](crates/gg-renderer/shaders/resolve.slang)). So it sharpens where what it shows
+  touches the floor, and stretches at a glance.
+  - Each pixel traces a ray off a normal visible from the view, turned by the frame's noise. Below
+    roughness 0.2 it does each frame, and above every second, or every fourth where the surface
+    shows less than a quarter of what it reflects.
+  - A ray that escapes a ray-traced scene takes the sky its way. So what hides the sky from a lobe
+    hides that part of it alone.
+  - A ray that hits beside an outline on screen is traced through the scene, because the kept colors
+    mix both its sides. So is what a highlight adds past 1.5 times white: the kept colors hold it
+    where the view sees it, not where the ray does.
+  - Without ray tracing, a ray that meets its own surface within 2 pixels is left out, and its
+    neighbors stand for it. Taken as the sky's, it drew a light line at every contact.
+  - Each pixel then takes its neighbors' hits as its own, weighed by what its lobe reflects from
+    them over the density they were drawn by. This ratio estimator adds rays without widening the
+    lobe. The weights hold the Fresnel's shape, and shading multiplies its size and the albedo in.
+  - Neighbors come from as many pixels as the lobe spans, fewer on a curve, whose rays part faster.
+    On a ball of roughness 0.25, taking them as from a floor left the light 1.6% off, not 0.3%.
+    Bumps don't count as curves, because a few pixels' rays leave a lamp-lit street in specks.
+  - A lobe thinner than half a pixel takes its own ray, over 8 frames while nothing moves. More would
+    blur what antialiasing averages. Where that ray strays by more than white, it takes neighbors and
+    frames too, because antialiasing weighs light by 1 / (1 + its luminance) and would dim it.
+  - Up to 128 frames average. The last frame's are found at the reflection's image: as far behind the
+    surface as its rays went, and nearer behind one that bulges. Where the surface there was another,
+    they're found where the surface was.
+  - A lobe shows things near and far at once, and one place of the last frame holds the light of one.
+    So as the view steps, the history shortens by how fast their images part, to 4 frames at a walk.
+    Where a ray round the pixel lately hit what moves, it's 2.
+  - Changes in place are found by the light. A mean of the last 4 frames or so holds the long one,
+    and this frame's holds each of its channels, within the spread the rays show. No clamp to
+    neighbors' colors does, because it would darken a small bright light's reflection.
+  - One ray adds at most half of what the frame's others and the last few frames found, times the
+    frames held, past its share of them. So lamps don't sparkle on bumpy streets as the view moves.
+    A lamp of 100 times white is 5 to 8% dim on a still floor, most of it by antialiasing.
+  - Light is averaged linearly, and rounded up or down by noise as it's kept. Half floats rounded
+    toward 0 each frame settled 2.5% too dark.
+  - The lobes are right at any roughness, so they fade into the sky's light over the last tenth
+    below `max_roughness`. Blurred mirrors fade over the last quarter.
+  - `rough_reflections_match_paths_traced` holds floors and balls of roughness 0.045 to 0.5 to the
+    paths, and `rough_reflections_follow_what_moves` a view and a block that move, and a block that
+    changes color.
+  - Shading reads one texel in place of the blurs' levels, and takes no taps of the sky where the
+    rays found it. So Bistro's and Sponza's frames take 0.77 and 0.85 times what mirrors' rays and
+    their blurs took. A ray a pixel each frame took 1.30 and 1.04 times.
+- Without TAA, each pixel traces its mirror's ray, and shading blurs what the rays found by
+  roughness. Nothing would average a lobe's noise away, as with the sky's light. So a rough floor
+  shows a blurred mirror: evenly wide, at the contact and at a glance.
 - Ray-traced reflections send screen-space misses through the shared [traced scene](#reference-path-tracer).
   - On macOS, `GG_METAL_REFLECTIONS=1` opts into Metal intersections for the first ray on Apple
     GPU family 9 or newer when Vulkan lacks ray queries and can export a Metal heap.
@@ -3642,10 +3738,17 @@ a mode games ship with.
   `PathIntegrator` traces them. Nothing is clamped or blurred, and what's taken by chance, a light,
   a lobe or a path's going on, is weighed by 1 over its chance. So the mean of the paths is the
   light, and their only error is noise.
-  - At each point, next-event estimation proposes up to three unshadowed candidates — one delta
-    light picked in one pass by luminance, one emitter picked by a light tree, and one sky
-    direction — chooses one by streaming weighted reservoir sampling, and traces at most one
-    shadow ray per bounce.
+  - At each point, next-event estimation proposes up to four unshadowed candidates — one delta
+    light and one light of a size, each picked in one pass by luminance, one emitter picked by a
+    light tree, and one sky direction — chooses one by streaming weighted reservoir sampling, and
+    traces at most one shadow ray per bounce. That ray is traced last, once the next way is drawn,
+    so its walk holds the path and none of the point's lobes.
+  - Nor does a walk hold the scene, the path's light, a light of a size the path is on its way to, or
+    more of the frame than its exposure. Each is read where it's used, and light goes into the
+    pixel's sums as it's found. What's held across a walk, KosmicKrisp can lose
+    ([DEFECTS.md](docs/DEFECTS.md)).
+  - A frame with a clearcoat, with a light of a size, or with both traces by a pipeline of its own,
+    made as a frame first needs it. So a frame without them holds and pays nothing for them.
   - The emitter light tree (shared with bounce light via `TracedScene`) builds and refits on the
     GPU in 10 multi-workgroup compute stages using at most 16 KiB of workgroup shared memory per
     pass, with a deterministic 30-bit radix sort and Karras wavefront reduction.
@@ -3653,6 +3756,26 @@ a mode games ship with.
     weighed by the power heuristic.
   - Emission lights what it faces, and an unlit material's color is its emission. The raster lights
     nothing by emission, so the two differ where emitters glow.
+- A light of a size shines as Cycles' does. `Light::radius` makes a point or a spot a sphere, and
+  `Light::angle` makes a directional light a disk of the sky. The sized box holds them to Cycles.
+  - A sphere gives off its intensity over its disk's area, π r², and a disk of half-angle a its
+    light over π sin² a. So each lights what faces it as it would without a size.
+  - A sphere is no surface. Rays pass on through it, lit, and shadow rays stop at it, so a lamp's
+    own bulb doesn't shut it in. Bounce light's probes stop theirs there too. Traced reflections
+    trace shadows only from the sun, whose rays go on to the sky.
+  - Next-event estimation draws a way uniform over the cone a light spans, and bounces find it too,
+    weighed by the power heuristic. Once a bounce's walk says how far its way goes, it scans the
+    lights for those it met before there, a test of a sphere each, as next-event estimation scans
+    them to weigh each by its BRDF.
+  - The camera's own rays don't see one, as Cycles' don't by default: they see the bulb.
+  - It shines outward alone, as pbrt-v4's sphere does, so nothing inside is lit by it. Cycles' lights
+    the inside too, and a white bulb there gives back nearly half as much light again, which only
+    bounces find, as fireflies. A switch only the GPU tests set takes it as Cycles does.
+  - A spot's cone dims it by the way its light goes. glTF's cone fades as the square of how far a
+    cosine is into it, over a thousandth of the cosine at least, where Cycles' fades by a
+    smoothstep. The box holds a hard edge, which both have.
+  - glTF's range dims a light by how far its middle is from what it lights. Cycles has none, so a
+    test holds it to the light of a point of the same range.
 - An image sky lights as Cycles' world lights by an Environment Texture: its image read along each
   way, sun and all, filtered bilinearly. Its sun lights from the image and not as a light, so it
   shows in mirrors, its shadows have penumbrae, and bounces find it. The open sky's scene holds it
@@ -3671,10 +3794,12 @@ a mode games ship with.
   adds it, the Principled BSDF's default. A factor from Cycles' own tables of GGX's albedo scales
   its GGX, so a white metal loses none (`ggx_albedo.slang`).
 - A dielectric is a coat over a Lambertian base, and the light that bounces between them is summed
-  (`dielectric.slang`). The raster shades it alike.
-  - The coat is the Principled BSDF's specular, as Blender's glTF importer makes it: IOR 1.5,
-    glTF's, its Specular IOR Level half the specular factor. Its GGX takes the dielectric's own
-    Fresnel, scaled by Multiscatter GGX. The black plastic box holds it to Cycles.
+  (`dielectric.slang`). The raster shades it alike, except that it takes a specular color as white.
+  - The coat is the Principled BSDF's specular, as Blender's glTF importer makes it: the material's
+    IOR (KHR_materials_ior), its Specular IOR Level half the specular factor, and its Specular Tint
+    the specular color (KHR_materials_specular). Its GGX takes the dielectric's own Fresnel, scaled
+    by Multiscatter GGX. The black plastic box holds it to Cycles, and the coated box an IOR of 1.8.
+  - An IOR past the coat's tables, 2.7, reflects as 2.7. Diamond's is 2.42.
   - The base gives off the same light each way, so the series sums in closed form: b (1 − A(wi))
     (1 − A(wo)) / (π (1 − Ā)), A the coat's albedo and Ā its mean. b, glTF's base color, is the
     albedo seen through the coat.
@@ -3685,6 +3810,32 @@ a mode games ship with.
   - Cycles' Principled BSDF scales the diffuse by 1 less its estimate of the specular's albedo
     toward the view alone, so it's not reciprocal. Of white, lit at a cosine of 0.05, it reflects
     up to 36% more than it's lit by at roughness 0.25, and lit head-on 4.4% less.
+- A clearcoat (KHR_materials_clearcoat) is Cycles' Principled BSDF's Coat over the whole material,
+  metal or dielectric: GGX of IOR 1.5 about a normal of its own
+  ([`clearcoat.slang`](crates/gg-renderer/shaders/clearcoat.slang)). Only paths trace it. The raster
+  draws the material bare.
+  - Its factor is the share of the surface it covers, so a point mixes the material bare and coated.
+    The base color is the albedo seen through the clearcoat, as glTF and Cycles take it.
+  - A coated white metal reflects all of a white sky seen from any way, within 0.3%. Of a lobe below,
+    the clearcoat lets through p(v) p(l) / (H(v) H(l)): p is what it passes at a way's cosine, and H
+    is solved for that by Sinkhorn's scaling, from tables
+    ([`ggx_layers.rs`](crates/gg-renderer/src/ggx_layers.rs)). A dielectric's base takes the coat's
+    closed form, over both coats.
+  - Where the layers share a normal, they reflect the same light either way, within 0.25%.
+  - Where a normal map turns one from the other, only p(v) takes the clearcoat's normal. So the
+    layers still show no more than a white sky's light seen from any way, and a metal all of it
+    within 0.5% from a cosine of 0.1 up. They aren't reciprocal then, as no normal-mapped surface is.
+  - A coated white dielectric loses up to 1.8% of a white sky, because its Fresnel leans its lobe
+    toward grazing, and more where the normals part ([DEFECTS.md](docs/DEFECTS.md)). Tests in f64
+    hold all of these.
+  - Cycles scales what's below by 1 less its estimate of the clearcoat's albedo toward the view
+    alone, so its light seen the other way differs by up to half. The coated box's test holds the
+    clearcoat, its sampling and all else to Cycles by layering as Cycles does, through a switch only
+    the GPU tests set. White cubes and normal-mapped squares that vanish in a uniform sky hold the
+    rest.
+  - It dims light given off below it by its albedo toward the view, for bounces and next-event
+    estimation alike. Of glass below, it keeps that share too, from either side, as Cycles does. A
+    coated panel's light and a coated pane's hold both to their integrals.
 - A specular-glossiness material keeps glTF's BRDF: Lambertian diffuse less Fresnel at v·h, and
   GGX of Schlick's Fresnel ([DEFECTS.md](docs/DEFECTS.md)).
 - Paths read a material's maps at their full size, as Cycles reads images without its texture
@@ -3730,8 +3881,10 @@ a mode games ship with.
 - The GPU tests hold the paths to Cycles in the Cornell box, at 1 and at 8 bounces: every pixel's
   mean within its standard errors and Cycles'
   (`paths_traced_through_the_cornell_box_match_cycles`). The box is lit by its ceiling's emitter,
-  then by point lights and the sun, a hundredfold apart, then by its emitter and the sun with
-  blocks of rough silver and gold, then with blocks of glossy and rough black plastic. Then its
+  then by point lights and the sun, a hundredfold apart, then by lamps, a spot and a sun with sizes,
+  one lamp round an opaque bulb, then by its emitter and the sun with blocks of rough silver and
+  gold, then with blocks of glossy and rough black plastic, then with blocks of car paint and of
+  lacquer and a sphere of IOR 1.8, then with that paint and lacquer under lights of a size. Then its
   surfaces are textured: a floor of tiles, normal maps on a Lambertian wall and a copper face, a
   block's metallic and roughness from maps, and a patterned emitter. Then its blocks are coarse
   smooth spheres of chalk, of a normal map's knobs and of brass, lit by its emitter and the sun,
@@ -3882,6 +4035,9 @@ a mode games ship with.
     (`renderer.bad_draw`).
 - glTF is read over serde_json, not the `gltf` crate, whose public calls panic on some malformed
   files.
+- A model's lamps take the radius of their bulbs as the model is read, from its triangles alone
+  ([`lamps.rs`](crates/gg-engine/src/gltf/lamps.rs)). glTF's lights are points, and in Bistro 72 of
+  96 sit inside a closed bulb, which shuts them in. A cooked model holds the radii.
 - Meshes and textures stream within 16 MiB a frame, so no frame waits for copies.
   - They stream through a transfer queue where there is one.
   - A transfer queue of granularity (0, 0, 0) copies only whole images, not streamed rows. Uploads

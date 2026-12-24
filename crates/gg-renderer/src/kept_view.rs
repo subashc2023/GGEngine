@@ -1,7 +1,7 @@
 //! The blurred view kept from an earlier frame, as behind a pause menu that holds the world still.
 //!
 //! Frames draw a blurred view ([`RenderData::view_blur`]) until nothing it's drawn from has changed
-//! for [`SETTLED`] frames. Later frames show it as the last of those left it, and run only the
+//! for [`settled_after`] frames. Later frames show it as the last of those left it, and run only the
 //! canvas's pass and those after it. The graph holds the rest ([`Graph::held`]), so the frame that
 //! draws the view again finds every image and buffer.
 //!
@@ -22,14 +22,24 @@ use crate::{
     ShadowQuality, SkyImage, Tonemapper, Viewpoint,
 };
 
-/// How many frames in a row draw the view from the same inputs before it's kept.
+/// How many frames in a row draw a view of its own size from the same inputs before it's kept.
 ///
 /// Antialiasing takes 4% of each frame where a pixel is still. A reflected pixel settles through
 /// two such stages in a row, because the rays read the view as the last frame resolved it. So after
 /// `n` frames, `0.96^n + n * 0.04 * 0.96^(n - 1)` of the old color is left: 27% at 64 frames and
 /// 3.4% at 128, where one stage left 7% at 64. The blur averages that over its width. Ambient
 /// occlusion settles sooner. So do the exposure and an image sky's sun, read back two frames later.
-pub(crate) const SETTLED: u32 = 128;
+const SETTLED: u32 = 128;
+
+/// As [`SETTLED`], of a view drawn at `render_scale` of its size.
+///
+/// Below 1, antialiasing takes a drawn pixel's light by how near it lands to the shown pixel, so a
+/// shown pixel takes the scale squared as much a frame. At half, reflections went on brightening by
+/// up to 7 levels past 128 frames.
+fn settled_after(render_scale: f32) -> u32 {
+    let scale = render_scale.clamp(0.25, 1.0);
+    (SETTLED as f32 / (scale * scale)).ceil() as u32
+}
 
 /// What the view's colors are drawn from, besides the lights, the draws and the uploads.
 ///
@@ -157,8 +167,8 @@ impl KeptView {
     /// Takes what the next frame's view is drawn from: `data`, relative to its origin. `changed`
     /// says whether the frame's uploads change anything, or earlier ones are still on their way.
     ///
-    /// Returns whether the view has settled: the last [`SETTLED`] frames that drew it drew it from
-    /// the same.
+    /// Returns whether the view has settled: the last [`settled_after`] frames that drew it drew it
+    /// from the same.
     pub(crate) fn settled(&mut self, data: &RenderData<'_>, changed: bool) -> bool {
         let inputs = Inputs::of(data).filter(|_| !changed);
         if inputs.is_none() || inputs != self.inputs {
@@ -171,7 +181,7 @@ impl KeptView {
         }
         let (lights, draws) = self.copies.get_or_insert_default();
         if lights == data.lights && draws.same(data.draws) {
-            return self.drawn >= SETTLED;
+            return self.drawn >= settled_after(data.render_scale);
         }
         lights.clear();
         lights.extend_from_slice(data.lights);
@@ -272,8 +282,8 @@ mod tests {
         draws
     }
 
-    /// A view settles once [`SETTLED`] frames have drawn it from the same, and starts over as any
-    /// of its inputs changes, both from the first and back to it.
+    /// A view settles once [`SETTLED`] frames have drawn it from the same, or 4 times as many at half
+    /// its size, and starts over as any of its inputs changes, both from the first and back to it.
     #[test]
     fn a_view_settles_again_after_each_change() {
         let (draws, canvas) = (sprite_at(0.0), Draws::default());
@@ -281,7 +291,7 @@ mod tests {
         let mut kept = KeptView::default();
         // The frames drawn before the view settles.
         let mut settle = |kept: &mut KeptView, change: Change| {
-            for drawn in 0..SETTLED * 3 {
+            for drawn in 0..SETTLED * 5 {
                 let data = change(frame(&mut uploads, &draws, &canvas));
                 if kept.settled(&data, false) {
                     return Some(drawn);
@@ -436,11 +446,18 @@ mod tests {
         ];
         for (i, change) in under.into_iter().enumerate() {
             // Draws alone are compared with the copies there are.
+            let scale = change(frame(&mut Uploads::default(), &draws, &canvas)).render_scale;
+            let drawn = |frames| [Some(frames), Some(frames + 1)];
             let after = settle(&mut kept, change);
-            let drawn = [Some(SETTLED), Some(SETTLED + 1)];
-            assert!(drawn.contains(&after), "change {i}: {after:?}");
+            assert!(
+                drawn(settled_after(scale)).contains(&after),
+                "change {i}: {after:?}"
+            );
             let back = settle(&mut kept, same);
-            assert!(drawn.contains(&back), "back from change {i}: {back:?}");
+            assert!(
+                drawn(SETTLED).contains(&back),
+                "back from change {i}: {back:?}"
+            );
         }
         let never: [Change; 6] = [
             |data| RenderData {

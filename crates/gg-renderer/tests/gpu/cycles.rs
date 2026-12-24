@@ -15,9 +15,9 @@ use gg_core::math::Vec4;
 use gg_gpu::harness;
 use gg_gpu::harness::Tests;
 use gg_renderer::{
-    Draws, Map, Material, MeshDraw, Mipmaps, ModelVertex, Projection, RenderData, RenderLight,
-    RenderLightKind, Renderer, Sampled, SkyImage, Texels, Textures, ViewMode, Viewpoint, Viewport,
-    Volume, Wrap,
+    Clearcoat, Draws, Map, Material, MeshDraw, Mipmaps, ModelVertex, Projection, RenderData,
+    RenderLight, RenderLightKind, Renderer, Sampled, SkyImage, Texels, Textures, ViewMode,
+    Viewpoint, Viewport, Volume, Wrap,
 };
 
 use crate::support::*;
@@ -36,7 +36,7 @@ const CYCLES_PATHS: f64 = 262_144.0;
 
 /// The Cornell boxes [`paths_traced_through_the_cornell_box_match_cycles`] traces: each one's name,
 /// scene, and Cycles' renders of it.
-const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 9] = [
+const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 12] = [
     (
         "cornell_box",
         include_str!("../references/cornell_box.txt"),
@@ -58,6 +58,22 @@ const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 9] = [
                 8,
                 "cornell_box_lights_8.pfm",
                 "cornell_box_lights_8_error.pfm",
+            ),
+        ],
+    ),
+    (
+        "cornell_box_sized_lights",
+        include_str!("../references/cornell_box_sized_lights.txt"),
+        [
+            (
+                1,
+                "cornell_box_sized_lights_1.pfm",
+                "cornell_box_sized_lights_1_error.pfm",
+            ),
+            (
+                8,
+                "cornell_box_sized_lights_8.pfm",
+                "cornell_box_sized_lights_8_error.pfm",
             ),
         ],
     ),
@@ -90,6 +106,30 @@ const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 9] = [
                 8,
                 "cornell_box_plastic_8.pfm",
                 "cornell_box_plastic_8_error.pfm",
+            ),
+        ],
+    ),
+    (
+        "cornell_box_coat",
+        include_str!("../references/cornell_box_coat.txt"),
+        [
+            (1, "cornell_box_coat_1.pfm", "cornell_box_coat_1_error.pfm"),
+            (8, "cornell_box_coat_8.pfm", "cornell_box_coat_8_error.pfm"),
+        ],
+    ),
+    (
+        "cornell_box_coat_lights",
+        include_str!("../references/cornell_box_coat_lights.txt"),
+        [
+            (
+                1,
+                "cornell_box_coat_lights_1.pfm",
+                "cornell_box_coat_lights_1_error.pfm",
+            ),
+            (
+                8,
+                "cornell_box_coat_lights_8.pfm",
+                "cornell_box_coat_lights_8_error.pfm",
             ),
         ],
     ),
@@ -197,14 +237,17 @@ pub(crate) fn run_cornell_boxes(tests: &mut Tests, way: &str) {
 /// blocks lit only by the light in its ceiling, an emitter. Then it's
 /// `references/cornell_box_lights.txt`, the box lit instead by three point lights and the sun, a
 /// hundredfold apart, so the light each point picks changes across it. Then it's
-/// `references/cornell_box_metal.txt`, its blocks rough silver and gold, lit by its ceiling's light
-/// and the sun: what they scatter more than once comes by Cycles' Multiscatter GGX, which gives the
-/// silver seen head-on twice the light it scatters once. Then it's
-/// `references/cornell_box_plastic.txt`, its blocks black plastic, glossy and rough, lit alike: the
-/// Principled BSDF's specular alone, the coat paths traced lay over a dielectric's base. Then it's
-/// `references/cornell_box_textured.txt`, lit alike, its maps sampled at the nearest texel: tiles
-/// on its floor, a normal map's facets on its back wall, a block whose metallic and roughness come
-/// from maps, a ridged copper face, and a patterned light. Then it's
+/// `references/cornell_box_sized_lights.txt`, those lights of a size: spheres of three radii, one
+/// round an opaque bulb, a spot's sphere behind a hard-edged cone, and the sun's disk, with their
+/// penumbrae, and their highlights on rough silver and glossy black plastic, where next-event
+/// estimation and bounces share them. Then it's `references/cornell_box_metal.txt`, its blocks
+/// rough silver and gold, lit by its ceiling's light and the sun: what they scatter more than once
+/// comes by Cycles' Multiscatter GGX, which gives the silver seen head-on twice the light it
+/// scatters once. Then it's `references/cornell_box_plastic.txt`, its blocks black plastic, glossy
+/// and rough, lit alike: the Principled BSDF's specular alone, the coat paths traced lay over a
+/// dielectric's base. Then it's `references/cornell_box_textured.txt`, lit alike, its maps sampled
+/// at the nearest texel: tiles on its floor, a normal map's facets on its back wall, a block whose
+/// metallic and roughness come from maps, a ridged copper face, and a patterned light. Then it's
 /// `references/cornell_box_smooth.txt`, its blocks three coarse smooth spheres, of chalk, of knobs
 /// a normal map gives, and of brass, lit alike: their terminators, where Cycles' Geometry Offset
 /// lifts shadow rays off the facets, and a normal map on interpolated tangents. Then it's
@@ -216,17 +259,22 @@ pub(crate) fn run_cornell_boxes(tests: &mut Tests, way: &str) {
 /// far side. Then it's `references/cornell_box_thin_glass.txt`, thin walls of glass: a smooth
 /// tinted pane, a frosted one and a floating bubble, which reflect and let through what OpenPBR's
 /// slab sums, and which the camera's rays count as bounces where later rays pass a smooth wall.
+/// Then it's `references/cornell_box_coat.txt`, its blocks car paint and lacquer under clearcoats
+/// and a sphere of IOR 1.8, and `references/cornell_box_coat_lights.txt`, that paint and lacquer
+/// under lights of a size, whose highlights the clearcoats' lobes share with next-event estimation.
 /// Rough glass refracts as Cycles evaluates it ([`Renderer::trace_glass_as_cycles`]), where views
-/// take the textbook BTDF, which [`rough_glass_vanishes_in_a_uniform_sky`] holds. Each is traced
-/// bouncing at most once, then at most 8 times. Cycles rendered each with the same camera and box
-/// filter, by `tools/blender/cycles_reference.py`: 16 batches of 16,384 paths a pixel, their mean
-/// `BOX_B.pfm` and its standard error `BOX_B_error.pfm`, BOX the box's file and B the bounces. At
-/// once, a bounce counted wrong is 14% of the light; at 8, the light of 9 bounces and more is
-/// 0.08%. The engine traces [`CORNELL_PATHS`] paths a pixel and reads its light back as floats
-/// after each of [`CORNELL_BATCHES`] batches, so each pixel's spread over them gives its standard
-/// error. That's at least what Cycles' spread says a path of its varies by: where a pixel's light
-/// comes by rare paths, as at a penumbra's end, its batches may miss them all and claim no noise.
-/// Each mean's difference from Cycles', over both standard errors:
+/// take the textbook BTDF, which [`rough_glass_vanishes_in_a_uniform_sky`] holds. Lights' spheres
+/// light what's inside them, as Cycles' do, where views' shine outward alone, which
+/// [`a_lamp_gives_its_intensity_whatever_its_bulb`] holds. Each is traced bouncing at most once,
+/// then at most 8 times. Cycles rendered each with the same camera and box filter, by
+/// `tools/blender/cycles_reference.py`: 16 batches of 16,384 paths a pixel, their mean `BOX_B.pfm`
+/// and its standard error `BOX_B_error.pfm`, BOX the box's file and B the bounces. At once, a
+/// bounce counted wrong is 14% of the light; at 8, the light of 9 bounces and more is 0.08%. The
+/// engine traces [`CORNELL_PATHS`] paths a pixel and reads its light back as floats after each of
+/// [`CORNELL_BATCHES`] batches, so each pixel's spread over them gives its standard error. That's
+/// at least what Cycles' spread says a path of its varies by: where a pixel's light comes by rare
+/// paths, as at a penumbra's end, its batches may miss them all and claim no noise. Each mean's
+/// difference from Cycles', over both standard errors:
 ///
 /// - lies within 6 at every pixel, in each channel, the engine's error there the larger of its
 ///   own and its 3 by 3 neighbors' mean;
@@ -277,6 +325,16 @@ const OPEN_SKY: (&str, &str, [CyclesRender; 2]) = (
 /// It skips lavapipe, as the boxes do.
 pub(crate) fn paths_traced_under_the_sky_match_cycles() {
     traced_as_cycles(OPEN_SKY);
+}
+
+/// What Cycles' Principled BSDF takes a dielectric's GGX to reflect, by which it scales what lies
+/// below: its `ggx_gen_schlick_ior_s` (intern/cycles/scene/shader.tables), as Blender 5.3 holds it,
+/// 32 by 32 by 32 little-endian floats. Copyright Blender Foundation, under the Apache License 2.0.
+fn cycles_layers() -> Vec<f32> {
+    let bytes = include_bytes!("../references/cycles_gen_schlick_ior_s.f32");
+    (bytes.as_chunks::<4>().0.iter())
+        .map(|bytes| f32::from_le_bytes(*bytes))
+        .collect()
 }
 
 /// Paths find an image sky's sun however bright the sky: under a sky 32,768 times as bright, seen
@@ -357,6 +415,13 @@ fn traced_as_cycles((name, text, references): (&str, &str, [CyclesRender; 2])) {
     // microfacets the textbook BTDF rejects: up to 84 of the errors in an 8-pixel square of the
     // rough box's amber sphere. `rough_glass_vanishes_in_a_uniform_sky` holds the textbook BTDF.
     renderer.trace_glass_as_cycles(true);
+    // Only the coated boxes have a coat over anything that Cycles layers another way.
+    if name.starts_with("cornell_box_coat") && std::env::var_os("GG_CORNELL_OWN_LAYERS").is_none() {
+        (renderer.trace_layers_as_cycles(Some(cycles_layers()))).expect("Cycles' layers");
+    }
+    // Cycles' spheres light what's inside them, as the engine's don't.
+    // `a_lamp_gives_its_intensity_whatever_its_bulb` holds that.
+    renderer.trace_lights_as_cycles(true);
     let mut stores = Stores {
         lights: scene.lights.clone(),
         ..Stores::default()
@@ -1356,6 +1421,17 @@ pub(crate) enum Finish {
     Metal { color: Vec3, roughness: f32 },
     /// glTF's dielectric, of specular factor 1: its base color and its roughness.
     Plastic { color: Vec3, roughness: f32 },
+    /// glTF's metallic-roughness material whole: its base color, metallic and roughness, its IOR,
+    /// specular factor and color, and its clearcoat's factor and roughness.
+    Layered {
+        color: Vec3,
+        metal: f32,
+        roughness: f32,
+        ior: f32,
+        specular: f32,
+        specular_color: Vec3,
+        clearcoat: [f32; 2],
+    },
     /// A solid's glass, glTF's transmission of 1 in a volume: its base color, roughness and IOR,
     /// and the attenuation color it takes on each distance, if it absorbs.
     Glass {
@@ -1397,6 +1473,28 @@ impl Finish {
             Self::Plastic { color, roughness } => Material {
                 base_color: color.extend(1.0),
                 workflow: metallic(0.0, roughness),
+                double_sided: true,
+                ..Material::default()
+            },
+            Self::Layered {
+                color,
+                metal,
+                roughness,
+                ior,
+                specular,
+                specular_color,
+                clearcoat: [factor, coat_roughness],
+            } => Material {
+                base_color: color.extend(1.0),
+                workflow: metallic(metal, roughness),
+                ior,
+                specular,
+                specular_color,
+                clearcoat: (factor > 0.0).then(|| Clearcoat {
+                    factor,
+                    roughness: coat_roughness,
+                    ..Clearcoat::default()
+                }),
                 double_sided: true,
                 ..Material::default()
             },
@@ -1565,6 +1663,20 @@ impl CornellBox {
                     };
                     materials.push((rest[0].to_owned(), finish));
                 }
+                "layered" => {
+                    let read = numbers(&rest[1..]);
+                    assert_eq!(read.len(), 12, "a layered material takes 12 numbers");
+                    let finish = Finish::Layered {
+                        color: Vec3::from_slice(&read[..3]),
+                        metal: read[3],
+                        roughness: read[4],
+                        ior: read[5],
+                        specular: read[6],
+                        specular_color: Vec3::from_slice(&read[7..10]),
+                        clearcoat: [read[10], read[11]],
+                    };
+                    materials.push((rest[0].to_owned(), finish));
+                }
                 "glass" => {
                     let read = numbers(&rest[1..]);
                     assert!(
@@ -1670,7 +1782,10 @@ impl CornellBox {
                     });
                 }
                 "point" | "sun" => {
+                    // Its size last, if it has one: a point's radius, or the angle a sun spans.
                     let read = numbers(rest);
+                    assert!(matches!(read.len(), 6 | 7), "a light of 6 numbers, or 7");
+                    let size = read.get(6).copied().unwrap_or(0.0);
                     let (at, color) = (Vec3::from_slice(&read[..3]), Vec3::from_slice(&read[3..6]));
                     let point = kind == "point";
                     lights.push(RenderLight {
@@ -1684,7 +1799,33 @@ impl CornellBox {
                         color,
                         range: None,
                         shadow_distance: None,
-                        size: 0.0,
+                        size: if point {
+                            size
+                        } else {
+                            math::to_radians(size) * 0.5
+                        },
+                    });
+                }
+                "spot" => {
+                    let read = numbers(rest);
+                    assert_eq!(read.len(), 11, "a spot takes 11 numbers");
+                    let vector = |at: usize| Vec3::from_slice(&read[at..at + 3]);
+                    // glTF's cone fades over a thousandth of its cosine at least, as the square of
+                    // how far into it. Two thirds of that past Cycles' hard edge, it lights as much.
+                    let edge = math::libm::acosf(
+                        math::libm::cosf(math::to_radians(read[9])) - 0.001 * 2.0 / 3.0,
+                    );
+                    lights.push(RenderLight {
+                        kind: RenderLightKind::Spot {
+                            inner: edge,
+                            outer: edge,
+                        },
+                        position: vector(0),
+                        direction: vector(3).normalize(),
+                        color: vector(6),
+                        range: None,
+                        shadow_distance: None,
+                        size: read[10],
                     });
                 }
                 "sky" => {

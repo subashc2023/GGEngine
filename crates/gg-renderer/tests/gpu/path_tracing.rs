@@ -339,7 +339,7 @@ impl Dielectric {
 }
 
 /// The coat's slices of z: src/ggx_coat.rs's `COAT_SLICES`.
-const COAT_SLICES: usize = 15;
+const COAT_SLICES: usize = 22;
 
 /// The coat's slice of z for IOR `eta`, kept to the last: the slice below, and the fraction of the
 /// way to the next, as dielectric.slang's `coat_slice` has them.
@@ -2945,6 +2945,97 @@ pub(crate) fn coincident_light_and_emitter_produce_no_nan() {
     assert!(
         mean.y > 0.05,
         "expected positive floor illumination beside coincident light/emitter, got {mean}"
+    );
+    shut_down(renderer);
+}
+
+/// A lamp lights a floor by its intensity whatever its size and whatever its bulb is made of.
+///
+/// A sphere above a surface's horizon lights it as its middle would: the inverse square times the
+/// cosine, exactly. So each lamp's floor is held to the light of a point there, by the same BRDF, and
+/// to the light KHR_lights_punctual's range leaves of it.
+///
+/// A white bulb inside the sphere neither shades it nor, as the sphere shines outward alone, gives
+/// back more: Cycles' spheres light it from all round ([`Renderer::trace_lights_as_cycles`]), and the
+/// floor by nearly half more. A lamp of no size lights nothing from inside its bulb.
+pub(crate) fn a_lamp_gives_its_intensity_whatever_its_bulb() {
+    const SIZE: u32 = 16;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let matte = |of: f32| Material {
+        base_color: Vec4::new(of, of, of, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        ..Material::default()
+    };
+    let [floor, bulb] = [matte(0.3), matte(1.0)].map(|material| {
+        let material = stores.materials.add(&material);
+        MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+    });
+    let at = Vec3::new(0.0, 1.0, 0.0);
+    let mut open = Draws::default();
+    open.push_draw(facing_up(6.0, Vec3::ZERO), &floor, 0);
+    let mut lamp = Draws::default();
+    lamp.push_draw(facing_up(6.0, Vec3::ZERO), &floor, 0);
+    // A cube of 0.1 across, its corners 0.087 from its middle.
+    let turns = [0.0, 1.0, 2.0, 3.0].map(|quarters| Quat::from_rotation_y(quarters * FRAC_PI_2));
+    let ends = [1.0, -1.0].map(|quarters| Quat::from_rotation_x(quarters * FRAC_PI_2));
+    for turn in turns.into_iter().chain(ends) {
+        let face = Mat4::from_scale_rotation_translation(
+            Vec3::new(0.1, 0.1, 1.0),
+            turn,
+            at + turn * (Vec3::Z * 0.05),
+        );
+        lamp.push_draw(face, &bulb, 0);
+    }
+    // The floor beside the lamp, which the view leaves out.
+    let viewpoint = looking_down(Vec3::new(1.2, 3.0, 0.0), 0.5, 10.0);
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &lamp);
+    let mut mean = |size: f32, range: Option<f32>, draws: &Draws, as_cycles: bool| {
+        renderer.trace_lights_as_cycles(as_cycles);
+        stores.lights = vec![RenderLight {
+            kind: RenderLightKind::Point,
+            position: at,
+            direction: Vec3::NEG_Y,
+            color: Vec3::splat(3.0),
+            range,
+            shadow_distance: None,
+            size,
+        }];
+        let view = (viewport, viewpoint, draws);
+        let light = traced_light(&mut renderer, &mut stores, view, 1024, 8);
+        light.iter().map(|pixel| pixel.y).sum::<f32>() / light.len() as f32
+    };
+    let point = mean(0.0, None, &open, false);
+    let sphere = mean(0.1, None, &open, false);
+    let bulb = mean(0.1, None, &lamp, false);
+    let lit_within = mean(0.1, None, &lamp, true);
+    let shut_in = mean(0.0, None, &lamp, false);
+    let [point_near, sphere_near] = [0.0, 0.1].map(|size| mean(size, Some(2.0), &open, false));
+    println!(
+        "point {point}, sphere {sphere}, with its bulb {bulb}, lit within {lit_within}, point in \
+         its bulb {shut_in}; of a range, point {point_near} and sphere {sphere_near}"
+    );
+    for (light, of, off) in [
+        (sphere, point, 0.002),
+        (bulb, point, 0.005),
+        (sphere_near, point_near, 0.002),
+    ] {
+        assert!((light / of - 1.0).abs() < off, "{light} against {of}");
+    }
+    assert!(point_near < point * 0.9, "the range dims it: {point_near}");
+    assert!(
+        lit_within > bulb * 1.1,
+        "Cycles' lights its bulb: {lit_within}"
+    );
+    assert!(
+        shut_in < point * 1e-3,
+        "its bulb shuts a point in: {shut_in}"
     );
     shut_down(renderer);
 }

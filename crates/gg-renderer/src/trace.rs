@@ -19,6 +19,7 @@
 //!
 //! [`ViewMode::PathTraced`]: crate::ViewMode::PathTraced
 
+use std::ffi::CStr;
 use std::mem::offset_of;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +29,7 @@ use gg_core::math::{Mat4, libm};
 use gg_core::{Result, label};
 use gg_gpu::{BufferId, ComputePass, ComputePipeline, Device, Frame, Graph, ImageId, PassId};
 
+use crate::light::GpuLight;
 use crate::mesh::{FrameData, MeshPass};
 use crate::traced::{Gathered, SceneData, TracedPlan, TracedScene, plan_traced};
 
@@ -164,6 +166,10 @@ pub(crate) struct TraceData {
     rows: [[f32; 3]; 3],
     glass_as_cycles: u32,
     sky_turn: [f32; 2],
+    cycles_layers: [u32; 2],
+    lights_as_cycles: u32,
+    /// To a multiple of `world_from_clip`'s alignment.
+    unused: u32,
 }
 
 impl TraceData {
@@ -184,12 +190,15 @@ impl TraceData {
             rows: found.rows,
             glass_as_cycles: 0,
             sky_turn: [1.0, 0.0],
+            cycles_layers: [0; 2],
+            lights_as_cycles: 0,
+            unused: 0,
         }
     }
 }
 
 const _: () = {
-    assert!(size_of::<TraceData>() == 176);
+    assert!(size_of::<TraceData>() == 192);
     assert!(offset_of!(TraceData, world_from_clip) == 0);
     assert!(offset_of!(TraceData, scene) == 64);
     assert!(offset_of!(TraceData, instances) == 72);
@@ -200,6 +209,8 @@ const _: () = {
     assert!(offset_of!(TraceData, rows) == 128);
     assert!(offset_of!(TraceData, glass_as_cycles) == 164);
     assert!(offset_of!(TraceData, sky_turn) == 168);
+    assert!(offset_of!(TraceData, cycles_layers) == 176);
+    assert!(offset_of!(TraceData, lights_as_cycles) == 184);
 };
 
 /// `TracePush` in `shaders/trace.slang`, field for field.
@@ -244,7 +255,7 @@ pub(crate) struct Seen<'a> {
     /// Unjittered.
     pub(crate) clip_from_world: Mat4,
     /// The lights, as shaders read them.
-    pub(crate) lights: &'a [u8],
+    pub(crate) lights: &'a [GpuLight],
     /// The luminance a sky texel of 1 stands for, if there's a sky, and whether its light was
     /// prefiltered anew in this frame.
     pub(crate) sky: Option<f32>,
@@ -262,6 +273,13 @@ pub(crate) struct Seen<'a> {
     pub(crate) bounces: u32,
     /// [`Renderer::trace_glass_as_cycles`](crate::Renderer::trace_glass_as_cycles).
     pub(crate) glass_as_cycles: bool,
+    /// Where [`CyclesLayers`](crate::ggx_layers::CyclesLayers)' table is, or 0 to layer coats as the
+    /// engine does.
+    pub(crate) cycles_layers: u64,
+    /// Whether any material has a clearcoat.
+    pub(crate) coated: bool,
+    /// [`Renderer::trace_lights_as_cycles`](crate::Renderer::trace_lights_as_cycles).
+    pub(crate) lights_as_cycles: bool,
     /// The GPU time of the frame two before, if known ([`Frame::gpu_time`]).
     pub(crate) gpu_time: Option<Duration>,
 }
@@ -293,9 +311,46 @@ impl Plan {
     }
 }
 
+/// The paths' entries in `shaders/trace.slang`, by ray queries and by walks, and their pipelines'
+/// names: for a frame without clearcoats or lights of a size, with clearcoats, or coats layered as
+/// Cycles does, then each again with lights of a size.
+const KERNELS: [(&str, &CStr, &CStr); 4] = [
+    ("path trace", c"trace_main", c"walk_main"),
+    (
+        "path trace of coats",
+        c"trace_coated_main",
+        c"walk_coated_main",
+    ),
+    (
+        "path trace of sized lights",
+        c"trace_sized_main",
+        c"walk_sized_main",
+    ),
+    (
+        "path trace of coats and sized lights",
+        c"trace_coated_sized_main",
+        c"walk_coated_sized_main",
+    ),
+];
+
+/// Makes the pipeline of `KERNELS[kernel]`.
+fn kernel(device: &Arc<Device>, uses_queries: bool, kernel: usize) -> Result<ComputePipeline> {
+    let (name, queried, walked) = KERNELS[kernel];
+    if uses_queries {
+        ComputePipeline::new(device, name, QUERIED, queried)
+    } else {
+        ComputePipeline::new(device, name, WALKED, walked)
+    }
+}
+
 /// Accumulating path-tracing pass sharing geometry and tables from [`TracedScene`].
 pub(crate) struct TracePass {
-    pipeline: ComputePipeline,
+    device: Arc<Device>,
+    uses_queries: bool,
+    /// The paths' pipelines by [`KERNELS`], each past the first made as a frame first needs it.
+    kernels: [Option<ComputePipeline>; KERNELS.len()],
+    /// Which of them the frame being recorded traces by.
+    kernel: usize,
     weighing: ComputePipeline,
     summing: ComputePipeline,
     /// What the last frame that traced read besides its instances.
@@ -308,6 +363,8 @@ pub(crate) struct TracePass {
     exposure: f32,
     bounces: u32,
     glass_as_cycles: bool,
+    cycles_layers: u64,
+    lights_as_cycles: bool,
     /// The paths each pixel took before the frame being recorded, and those it takes.
     taken: u32,
     taking: u32,
@@ -322,13 +379,12 @@ pub(crate) struct TracePass {
 impl TracePass {
     /// Creates path-tracing pipelines for ray queries (`uses_queries`) or walked hierarchies.
     pub(crate) fn new(device: &Arc<Device>, uses_queries: bool) -> Result<Self> {
-        let (spirv, entry) = if uses_queries {
-            (QUERIED, c"trace_main")
-        } else {
-            (WALKED, c"walk_main")
-        };
+        let spirv = if uses_queries { QUERIED } else { WALKED };
         Ok(Self {
-            pipeline: ComputePipeline::new(device, "path trace", spirv, entry)?,
+            device: Arc::clone(device),
+            uses_queries,
+            kernels: [Some(kernel(device, uses_queries, 0)?), None, None, None],
+            kernel: 0,
             weighing: ComputePipeline::new(
                 device,
                 "path traced sky weights",
@@ -345,6 +401,8 @@ impl TracePass {
             exposure: 0.0,
             bounces: 0,
             glass_as_cycles: false,
+            cycles_layers: 0,
+            lights_as_cycles: false,
             taken: 0,
             taking: 0,
             waiting: false,
@@ -421,7 +479,12 @@ impl TracePass {
 
     /// Updates path accumulation and emitter-tree state from `gathered`, `traced`, and `seen`.
     ///
-    /// Whatever `frame` made anew of `plan`'s buffers starts over, because it holds zeros.
+    /// Whatever `frame` made anew of `plan`'s buffers starts over, because it holds zeros. The first
+    /// frame that traces a clearcoat, a light of a size or both makes its pipeline.
+    ///
+    /// # Errors
+    ///
+    /// - If the device can't make that pipeline.
     pub(crate) fn prepare(
         &mut self,
         frame: &Frame<'_>,
@@ -429,7 +492,14 @@ impl TracePass {
         gathered: Gathered,
         traced: &mut TracedScene,
         seen: &Seen<'_>,
-    ) {
+    ) -> Result<()> {
+        let coated = seen.coated || seen.cycles_layers != 0;
+        let sized = seen.lights.iter().any(GpuLight::sized);
+        self.kernel = usize::from(coated) + 2 * usize::from(sized);
+        let made = &mut self.kernels[self.kernel];
+        if made.is_none() {
+            *made = Some(kernel(&self.device, self.uses_queries, self.kernel)?);
+        }
         let new_tree = plan.traced.has_new_tree(frame);
         let picked_changed =
             traced.prepare_emitters(seen.number, gathered, seen.uploaded, new_tree);
@@ -451,13 +521,15 @@ impl TracePass {
             || frame.is_new(plan.sums)
             || seen.size != self.size
             || seen.clip_from_world != self.clip_from_world
-            || seen.lights != &self.lights[..]
+            || bytemuck::cast_slice::<_, u8>(seen.lights) != &self.lights[..]
             || seen.sky != self.sky
             || seen.turn != self.turn
             || seen.prefiltered
             || seen.exposure != self.exposure
             || seen.bounces != self.bounces
             || seen.glass_as_cycles != self.glass_as_cycles
+            || seen.cycles_layers != self.cycles_layers
+            || seen.lights_as_cycles != self.lights_as_cycles
             || seen.uploaded
             || picked_changed;
         if restart {
@@ -466,17 +538,21 @@ impl TracePass {
             self.size = seen.size;
             self.clip_from_world = seen.clip_from_world;
             self.lights.clear();
-            self.lights.extend_from_slice(seen.lights);
+            self.lights
+                .extend_from_slice(bytemuck::cast_slice(seen.lights));
             self.sky = seen.sky;
             self.turn = seen.turn;
             self.exposure = seen.exposure;
             self.bounces = seen.bounces;
             self.glass_as_cycles = seen.glass_as_cycles;
+            self.cycles_layers = seen.cycles_layers;
+            self.lights_as_cycles = seen.lights_as_cycles;
         }
         self.number = seen.number;
         self.waiting = traced.is_partial();
         let left = remaining_samples(seen.samples, self.taken);
         self.taking = self.pace.next(seen.gpu_time, left);
+        Ok(())
     }
 
     /// Records `plan`'s passes through `traced`, returning the readback frame number or 0.
@@ -565,6 +641,9 @@ impl TracePass {
             rows: found.rows,
             glass_as_cycles: u32::from(self.glass_as_cycles),
             sky_turn: [libm::cosf(self.turn), libm::sinf(self.turn)],
+            cycles_layers: bytemuck::cast(self.cycles_layers),
+            lights_as_cycles: u32::from(self.lights_as_cycles),
+            unused: 0,
         };
         push.trace = pass.upload(bytemuck::bytes_of(&trace))?.address();
         push.frame = pass.upload(bytemuck::bytes_of(&shared))?.address();
@@ -575,7 +654,8 @@ impl TracePass {
                 .expect("path tracing plans emitters"),
         );
         push.sky = pass.address(plan.sky);
-        pass.set_pipeline(&self.pipeline);
+        let kernel = self.kernels[self.kernel].as_ref();
+        pass.set_pipeline(kernel.expect("prepared"));
         pass.push_constants(bytemuck::bytes_of(&push));
         let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));
         pass.dispatch([across, down, 1]);

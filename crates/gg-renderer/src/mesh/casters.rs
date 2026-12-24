@@ -21,6 +21,8 @@
 //!   that comes to hold still, where it is.
 //! - A draw that differs from the draw in its place in the frame the maps hold, where it was and
 //!   where it is. The draws' own instances never move: each frame makes them anew.
+//! - A caster cut out by its material's alpha, whose material changed or whose texture's pixels
+//!   were written since the frame the maps hold, where it is.
 //! - A multi-level caster whose main-view LOD level differs from the frame the maps hold, where it
 //!   is: its shadow tiles hold the earlier level and must redraw so a finer cached caster never
 //!   self-shadows a coarser receiver.
@@ -37,9 +39,9 @@ use gg_gpu::Faces;
 use super::cull::casting_shader;
 use super::draw::LodView;
 use super::{GpuMesh, GpuShader, Held, MeshPass, scene};
-use crate::Draws;
 use crate::draws::Run;
 use crate::shadow::Moved;
+use crate::{Draws, Uploads, model};
 
 /// The frames a scene's instance holds still for before the shadow maps take it as still:
 /// `STILL_AFTER` in `shaders/gather.slang`.
@@ -77,6 +79,10 @@ pub(crate) struct Casters {
     /// World spheres, center and radius, round what holds still and came or went. The scene's,
     /// then the draws' of the frame last asked about.
     still: Vec<Vec4>,
+    /// Likewise round what holds still and changed only its level of detail, and whether they had
+    /// no room for all.
+    levels: Vec<Vec4>,
+    every_level: bool,
     /// Likewise round what moves and came, went or moved: where it was and where it is.
     moved: Vec<Vec4>,
     /// How many of `still` and of `moved` are the scene's.
@@ -89,6 +95,9 @@ pub(crate) struct Casters {
     last: Last,
     /// By mesh handle, a bit each: the meshes whose joints moved, came or went.
     posed: Vec<u64>,
+    /// The materials that changed, or whose base color's pixels did, since the frame the maps
+    /// hold: their handles, sorted.
+    read: Vec<u32>,
     /// How much of each of the scene's runs moves, in the frame last asked about. Empty where
     /// anything may have changed. The next field holds the draws' runs', likewise.
     scene_runs: Vec<Moves>,
@@ -132,21 +141,33 @@ fn stretch(transform: &Mat4) -> f32 {
 
 /// The world sphere round drawable mesh `mesh` of `meshes` placed by `transform`, as the culling
 /// takes it. `None` for a mesh that isn't drawable, which casts nothing.
-fn sphere_of(meshes: &[Held<GpuMesh>], mesh: u32, transform: &Mat4) -> Option<Vec4> {
+pub(super) fn sphere_of(meshes: &[Held<GpuMesh>], mesh: u32, transform: &Mat4) -> Option<Vec4> {
     let lods = &meshes.get(mesh as usize)?.ready()?.lods;
     let center = transform.transform_point3(lods.center);
     Some(center.extend(lods.radius * stretch(transform)))
 }
 
 /// A renderer's meshes and shaders, by handle.
-type Registered<'a> = (&'a [Held<GpuMesh>], &'a [Option<GpuShader>]);
+pub(super) type Registered<'a> = (&'a [Held<GpuMesh>], &'a [Option<GpuShader>]);
 
 /// Whether every instance of `mesh` drawn by `shader` moves: a game's shader may move its vertices,
 /// and a skinned mesh's joints move them. `None` for a shader that casts nothing.
-fn moves_whole((meshes, shaders): Registered<'_>, mesh: u32, shader: u32) -> Option<bool> {
+pub(super) fn moves_whole(
+    (meshes, shaders): Registered<'_>,
+    mesh: u32,
+    shader: u32,
+) -> Option<bool> {
     let shader = casting_shader(shaders, shader)?;
     let mesh = meshes.get(mesh as usize).and_then(Held::ready);
     Some(!shader.has_meshlets || mesh.is_some_and(|mesh| mesh.skinned.is_some()))
+}
+
+/// The material a model's draw of parameters `params` names, by its handle.
+pub(super) fn material_of(params: &[u8]) -> u32 {
+    let handle = params
+        .first_chunk()
+        .expect("a model's draw names its material");
+    u32::from_ne_bytes(*handle)
 }
 
 /// Adds `sphere` to `list`. Returns whether it has bounds and room.
@@ -263,6 +284,11 @@ impl Casters {
         runs.get(run).copied().unwrap_or_default()
     }
 
+    /// Whether a model's draw of parameters `params` is cut out by a material that changed.
+    fn recut(&self, params: &[u8]) -> bool {
+        !self.read.is_empty() && self.read.binary_search(&material_of(params)).is_ok()
+    }
+
     /// Whether mesh `mesh`'s joints moved, came or went.
     fn posed(&self, mesh: u32) -> bool {
         (self.posed.get(mesh as usize / 64)).is_some_and(|word| word >> (mesh % 64) & 1 == 1)
@@ -270,6 +296,31 @@ impl Casters {
 }
 
 impl MeshPass {
+    /// Notes the materials that `uploads` change, and those whose base color's pixels they write:
+    /// what a cut-out shadow reads.
+    pub(crate) fn casters_read(&mut self, uploads: &Uploads) {
+        let read = &mut self.casters.read;
+        let before = read.len();
+        read.extend(uploads.materials.iter().map(|change| match change {
+            model::Change::Set(handle, _) | model::Change::Removed(handle) => *handle,
+        }));
+        let written = |texture| {
+            let mut writes = uploads.writes.iter();
+            writes.any(|write| !write.data && write.index == texture)
+        };
+        if uploads.writes.iter().any(|write| !write.data) {
+            let materials = self.materials.entries();
+            read.extend(
+                materials
+                    .filter_map(|(handle, entry)| written(entry.color_texture()).then_some(handle)),
+            );
+        }
+        if read.len() > before {
+            read.sort_unstable();
+            read.dedup();
+        }
+    }
+
     /// What casts and changed since the frame whose shadows the maps keep, and what moves, for a
     /// frame that draws `draws` under main-view LOD basis `lod`. `None` if anything may have
     /// changed.
@@ -287,6 +338,8 @@ impl MeshPass {
         }
         Some(Moved {
             still: &casters.still,
+            levels: &casters.levels,
+            every_level: casters.every_level,
             moved: &casters.moved,
             movers: &casters.movers,
         })
@@ -301,6 +354,8 @@ impl MeshPass {
         casters.still.truncate(casters.scene[0]);
         casters.moved.truncate(casters.scene[1]);
         casters.movers.clear();
+        casters.levels.clear();
+        casters.every_level = false;
         casters.scene_runs.clear();
         casters.runs.clear();
         if casters.scene_all || !casters.last.known {
@@ -336,6 +391,10 @@ impl MeshPass {
             let moves = |shader: &GpuShader| !shader.has_meshlets;
             casting_shader(shaders, shader).is_some_and(moves) || casters.posed(mesh)
         };
+        // Whether a run's shader cuts its draws out by their materials.
+        let cuts = |casters: &Casters, shader: u32| {
+            !casters.read.is_empty() && casting_shader(shaders, shader).is_some_and(|s| s.masked)
+        };
         // The scene's runs that move whole.
         casters.scene_runs.resize(scene.runs().len(), Moves::None);
         for (index, run) in scene.runs().iter().enumerate() {
@@ -368,6 +427,22 @@ impl MeshPass {
                 return None;
             }
         }
+        // Those cut out by a material that changed.
+        for (index, run) in scene.runs().iter().enumerate() {
+            if !cuts(casters, run.shader) {
+                continue;
+            }
+            let whole = casters.scene_runs[index] == Moves::All;
+            for &slot in scene.slots(run) {
+                let (transform, params) = scene.instance(slot);
+                if casters.recut(params)
+                    && let Some(sphere) = sphere_of(meshes, run.mesh, &transform)
+                    && !casters.changed(whole || scene.slot_moves(slot), sphere)
+                {
+                    return None;
+                }
+            }
+        }
         // Multi-level scene casters whose main-view LOD level changed since the frame the maps
         // hold: redraw only their tiles so a finer cached caster never self-shadows a coarser
         // receiver. Single-level runs skip in O(1), and an unchanged view skips all of them.
@@ -395,8 +470,12 @@ impl MeshPass {
                     }
                     let center = transform.transform_point3(lods.center);
                     let sphere = center.extend(lods.radius * stretch(&transform));
-                    if !casters.changed(whole || moving, sphere) {
-                        return None;
+                    if whole || moving {
+                        if !casters.changed(true, sphere) {
+                            return None;
+                        }
+                    } else if !add(&mut casters.levels, sphere) {
+                        casters.every_level = true;
                     }
                 }
             }
@@ -444,8 +523,15 @@ impl MeshPass {
                     .and_then(Held::ready)
                     .map(|mesh| &mesh.lods)
                     .filter(|lods| lod_changed && lods.levels.len() > 1);
+                let cut = cuts(casters, run.shader);
+                let each = run.params.len() / run.instances.len().max(1);
+                let recut = |casters: &Casters, i: usize| {
+                    cut && casters
+                        .recut(&draws.params[run.params.start + (i - run.instances.start) * each..])
+                };
                 let same = |casters: &Casters, i: usize, j: usize| {
                     same_draw((draws, run, i), (&casters.last, last, j))
+                        && !recut(casters, i)
                         && lods.is_none_or(|lods| {
                             lod.level(lods, &draws.transforms[i])
                                 == casters.last.lod.level(lods, &draws.transforms[i])
@@ -466,6 +552,16 @@ impl MeshPass {
                         }
                         let (now_at, was_at) = (draws.transforms[i], casters.last.transforms[j]);
                         let sphere = sphere_of(meshes, run.mesh, &now_at);
+                        // Only its level differs.
+                        if !moves
+                            && !recut(casters, i)
+                            && same_draw((draws, run, i), (&casters.last, last, j))
+                        {
+                            if sphere.is_some_and(|sphere| !add(&mut casters.levels, sphere)) {
+                                casters.every_level = true;
+                            }
+                            continue;
+                        }
                         if sphere.is_some_and(|sphere| !casters.changed(moves, sphere)) {
                             return None;
                         }
@@ -514,6 +610,7 @@ impl MeshPass {
         let casters = &mut self.casters;
         casters.still.clear();
         casters.moved.clear();
+        casters.read.clear();
         (casters.scene, casters.scene_all) = ([0; 2], false);
         let last = &mut casters.last;
         last.runs.clear();
@@ -559,6 +656,7 @@ impl MeshPass {
         let casters = &mut self.casters;
         casters.still.clear();
         casters.moved.clear();
+        casters.read.clear();
         (casters.scene, casters.scene_all) = ([0; 2], false);
         casters.last.known = false;
     }

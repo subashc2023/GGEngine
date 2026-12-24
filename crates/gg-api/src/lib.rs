@@ -598,9 +598,9 @@ pub use world::*;
 /// The glTF 2.0 extensions the engine's model reader understands.
 ///
 /// Covers unlit materials, punctual lights, emission above 1, specular-glossiness materials,
-/// specular and transmission factors, glass IOR and volume, and DDS textures. Both `gg-engine`'s
-/// glTF loader and `gg-art`'s model lint share this list.
-pub const GLTF_READ_EXTENSIONS: [&str; 9] = [
+/// specular and transmission factors, IOR, glass volume, clearcoats, and DDS textures. Both
+/// `gg-engine`'s glTF loader and `gg-art`'s model lint share this list.
+pub const GLTF_READ_EXTENSIONS: [&str; 10] = [
     "KHR_materials_unlit",
     "KHR_lights_punctual",
     "KHR_materials_emissive_strength",
@@ -609,6 +609,7 @@ pub const GLTF_READ_EXTENSIONS: [&str; 9] = [
     "KHR_materials_transmission",
     "KHR_materials_ior",
     "KHR_materials_volume",
+    "KHR_materials_clearcoat",
     "MSFT_texture_dds",
 ];
 

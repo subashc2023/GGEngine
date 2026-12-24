@@ -34,7 +34,7 @@ const SHADERS: [&str; 19] = [
 ];
 
 /// Shaders that compute, with their entry points.
-const COMPUTE: [(&str, &[&str]); 30] = [
+const COMPUTE: [(&str, &[&str]); 31] = [
     (
         "ao",
         &[
@@ -119,6 +119,7 @@ const COMPUTE: [(&str, &[&str]); 30] = [
             "keep_main",
         ],
     ),
+    ("resolve", &["resolve_main"]),
     ("view_blur", &["first_main", "last_main"]),
     ("view_distances", &["distances_main"]),
     ("view_mode", &["view_mode_main"]),
@@ -129,6 +130,9 @@ const COMPUTE: [(&str, &[&str]); 30] = [
         "trace",
         &[
             "trace_main",
+            "trace_coated_main",
+            "trace_sized_main",
+            "trace_coated_sized_main",
             "probes_main",
             "rt_reflections_main",
             "emitters_centroids_main",
@@ -243,6 +247,9 @@ fn main() {
             ("motion_main", "fragment"),
         ];
         jobs.add(name, &format!("{name}_normals"), normals);
+        // Their shadows from a light of some size, cut at its sphere, likewise apart.
+        let lamp = &[("vertex_main", "vertex"), ("lamp_main", "fragment")];
+        jobs.add(name, &format!("{name}_lamp"), lamp);
         let normals = &[
             meshlets,
             ("normal_main", "fragment"),
@@ -261,6 +268,9 @@ fn main() {
     // that trace nothing. So a device without them takes no SPIR-V that needs them.
     let walked = &[
         ("walk_main", "compute"),
+        ("walk_coated_main", "compute"),
+        ("walk_sized_main", "compute"),
+        ("walk_coated_sized_main", "compute"),
         ("probes_main", "compute"),
         ("rt_reflections_main", "compute"),
         ("emitters_centroids_main", "compute"),

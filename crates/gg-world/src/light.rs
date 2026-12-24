@@ -104,26 +104,37 @@ pub struct Light {
     pub outer_cone: f32,
     /// Whether it casts shadows.
     ///
-    /// Only a world's brightest directional light does. Point and spot lights cast none yet.
     /// Opaque things between the light and a model shade the model, out to the shadow distance.
+    ///
+    /// Of directional lights, only a world's brightest casts them. Of point and spot lights, those
+    /// that light the view most do, about 40 at the lowest shadow quality and 160 at the next.
+    /// One that holds still costs little, as its shadow is kept, and one that moves is drawn anew
+    /// each frame.
     #[reflect(default = true)]
     pub shadows: bool,
-    /// Shadow reach ahead of the camera in world units. Shadows fade over its last tenth. A
-    /// farther reach is less sharp, because the shadow maps spread wider.
+    /// Shadow reach ahead of the camera in world units. Shadows fade over its last tenth.
+    ///
+    /// A directional light's are less sharp for a farther reach, because its shadow maps spread
+    /// wider. A point or spot light casts while anything it lights is this near the camera.
     #[reflect(min = 0.0, default = 100.0)]
     pub shadow_distance: f32,
     /// Radius of the sphere a point or spot light shines from, in world units, like a lamp's bulb.
     /// 0 shines from a point.
     ///
     /// A larger one softens its shadows and widens its highlights, and its intensity stays the
-    /// same. Nothing inside the sphere shades its light, so a bulb's own mesh doesn't shut it in.
+    /// same. Nothing inside the sphere shades its light or is lit by it, so a bulb's own mesh
+    /// doesn't shut it in. Its transform's scale doesn't scale it.
+    ///
+    /// Paths traced shine from it, and bounce light's shadows stop at it. The raster shines from a
+    /// point still. A light of a glTF model gets its bulb's as the model loads (gg-engine's
+    /// `Context::add_model`).
     #[reflect(min = 0.0, default = 0.0)]
     pub radius: f32,
     /// How wide a directional light looks from the world: the angle its disk spans. The sun spans
     /// 0.53 degrees. 0 shines all one way.
     ///
     /// A larger one softens its shadows with distance and widens its highlights. Its intensity
-    /// stays the same.
+    /// stays the same. Only paths traced and bounce light shine from it yet.
     #[reflect(degrees, min = 0.0, default = 0.0)]
     pub angle: f32,
 }

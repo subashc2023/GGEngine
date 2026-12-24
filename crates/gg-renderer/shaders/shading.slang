@@ -42,6 +42,8 @@
 #include "aerial.slang"
 #include "ggx_albedo.slang"
 #include "dielectric.slang"
+#include "lobe.slang"
+#include "clearcoat.slang"
 
 // `PackedVertex` in src/packed.rs, as words; `position_z_sign` holds Z and the bitangent's sign.
 struct PackedVertex {
@@ -163,6 +165,7 @@ static const uint UNLIT = 1;
 static const uint NORMAL_MAPPED = 2;
 static const uint SPECULAR_GLOSSINESS = 4;
 static const uint BLENDED = 8;
+static const uint CLEARCOAT_NORMAL_MAPPED = 32;
 static const uint SOLID = 16;
 // `MARGIN` in src/shadow.rs: the texels inside its sphere's sides a cascade keeps its points to.
 static const float MARGIN = 8.0;
@@ -354,6 +357,128 @@ float3 shadowed(Frame* frame, float3 world, float3 normal, float3 to_light) {
     return shadowed(frame, world, normal, to_light, known);
 }
 
+// Which of a cube's faces a point `off` from its middle is ahead of, as `Shape::axes` in
+// src/lamps.rs numbers them.
+uint cube_face(float3 off) {
+    float3 far = abs(off);
+    uint axis = far.x >= far.y && far.x >= far.z ? 0 : (far.y >= far.z ? 1 : 2);
+    float along = axis == 0 ? off.x : (axis == 1 ? off.y : off.z);
+    return 2 * axis + (along < 0.0 ? 1 : 0);
+}
+
+// What lit shading reads of the frame's lamps' shadows. The tiles' address comes apart, as `lit`
+// takes its lights': from the frame loaded whole. The rest is read through the frame where it's
+// used: held across a walk of the hierarchies, it brings back KosmicKrisp's lost register writes.
+struct LampMaps {
+    LampFace* lamps;
+    Frame* frame;
+};
+
+LampMaps lamp_maps(Frame* frame, LampFace* tiles) {
+    LampMaps maps = { tiles, frame };
+    return maps;
+}
+
+// The atlas that `face`'s tile is read from.
+uint atlas_of(Frame* frame, LampFace face) {
+    return (face.tile >> 24) == 0 ? frame.lamp_maps.x : frame.lamp_maps.y;
+}
+
+// Where a point `off` from `face`'s place falls: in the atlas, `size` texels across, and its depth.
+// False where the tile doesn't hold it and the filter's texels round it, 3 each way. Nothing
+// shades such a point: it's behind a spot, or past its cone as the tile has it.
+bool in_tile(LampFace face, float3 off, float size, out float2 uv, out float depth) {
+    float along = dot(face.ahead, off);
+    float2 at = float2(dot(face.right, off), dot(face.down, off)) / (along * face.spread);
+    float2 first = float2(float(face.tile & 0xFF), float(face.tile >> 8 & 0xFF)) * LAMP_CELL;
+    float side = float(face.tile >> 16 & 0xFF) * LAMP_CELL;
+    uv = (first + (at * 0.5 + 0.5) * side) / size;
+    depth = LAMP_NEAR / along;
+    return along > 0.0 && max(abs(at.x), abs(at.y)) * side <= side - 6.0;
+}
+
+// The offset along the normal that keeps a surface from shading itself in a lamp's tile, in texels:
+// `LAMP_SLOPE` times the sine of the tile's axis's angle to the normal, and `LAMP_SPARE` more.
+//
+// A texel lies across the axis. So on a plane, a texel of the filter's that is `d` away is up to
+// `d` sines nearer the light, by the normal. The filter's reach 3 away, and weigh less than a
+// twentieth past 2.5. The spare is against rounding and the caster's level of detail, which is up
+// to half a texel off.
+static const float LAMP_SLOPE = 2.5;
+static const float LAMP_SPARE = 0.5;
+
+// How much of `lights`' `i`th reaches `world`, 0 to 1, by its shadow's tiles: a point or spot
+// light's, by `normal`, the point's before the normal map. Everything outside the light's
+// sphere shades it, and nothing inside.
+//
+// Everything is from where the light was as its tiles were drawn. A lamp among many that move waits
+// for its turn, and its shadow stays whole till then.
+//
+// The offset is all along the normal: toward the light, it would take a point at a thin wall's foot
+// through the wall. It's by the texel's size where the point is, and a pixel of the view more
+// against the receiver's level of detail: the view may draw it that much farther in than the tile
+// did.
+//
+// Where two of a cube's faces meet, each needs an offset of its own: on a floor, the least in the
+// face that looks down at it and the most in the one beside. A step there would break a shadow in
+// two. So near an edge, a face takes on the offset of the one beside it, all of it at the edge.
+float lamp_shadow(LampMaps maps, Light* lights, uint i, float3 world, float3 normal) {
+    // The light's fields through its address, as `arriving` says why.
+    uint shadow = lights[i].shadow;
+    uint first = shadow & ~LAMP_CUBE;
+    bool cube = shadow != first;
+    float3 off = world - maps.lamps[first].place;
+    float along;
+    float sine;
+    if (cube) {
+        float3 far = abs(off);
+        along = max(max(far.x, far.y), far.z);
+        // 1 in the point's own face, and in another as near as its edge.
+        float3 near = far / max(along, 1.0e-6);
+        near *= near;
+        float3 sines = sqrt(saturate(1.0 - normal * normal)) * (near * near);
+        sine = max(max(sines.x, sines.y), sines.z);
+    } else {
+        float3 ahead = maps.lamps[first].ahead;
+        along = max(dot(ahead, off), 0.0);
+        float facing = dot(normal, ahead);
+        sine = sqrt(saturate(1.0 - facing * facing));
+    }
+    float texel = maps.lamps[first].texel * along;
+    float4 eye = maps.frame.eye;
+    float pixel = maps.frame.lamp_pixel * (eye.w == 0.0 ? 1.0 : distance(eye.xyz, world));
+    off += normal * ((LAMP_SLOPE * sine + LAMP_SPARE) * texel + pixel);
+    LampFace face = loadAligned<16>(&maps.lamps[cube ? first + cube_face(off) : first]);
+    float size = maps.frame.lamp_size;
+    float2 uv;
+    float depth;
+    if (!in_tile(face, off, size, uv, depth)) {
+        return 1.0;
+    }
+    float lit = filtered(atlas_of(maps.frame, face), uv, depth, size);
+    return lerp(1.0, lit, face.strength);
+}
+
+// `lamp_shadow` for a point in the air, by the four texels round it.
+float lamp_shadow_in_air(LampMaps maps, Light* lights, uint i, float3 world, float3 to_light) {
+    uint shadow = lights[i].shadow;
+    uint first = shadow & ~LAMP_CUBE;
+    float3 off = world - maps.lamps[first].place;
+    float3 far = abs(off);
+    float along = max(max(far.x, far.y), far.z);
+    off += to_light * (LIGHT_OFFSET * maps.lamps[first].texel * along);
+    LampFace face = loadAligned<16>(&maps.lamps[shadow != first ? first + cube_face(off) : first]);
+    float2 uv;
+    float depth;
+    if (!in_tile(face, off, maps.frame.lamp_size, uv, depth)) {
+        return 1.0;
+    }
+    Texture2D atlas = textures[NonUniformResourceIndex(atlas_of(maps.frame, face))];
+    float lit = atlas.SampleCmpLevelZero(
+        comparisons[COMPARISON_SAMPLER], uv, depth);
+    return lerp(1.0, lit, face.strength);
+}
+
 // What a point's lights shade.
 struct Surface {
     float3 world;
@@ -379,13 +504,13 @@ struct Surface {
     // dielectric's Fresnel: 1 less how metallic the point is, times 1 more than its
     // `dielectric_again`; 0 for a specular-glossiness material, or a dielectric of IOR 1.
     Dielectric dielectric;
-    float dielectric_weight;
+    CoatColor dielectric_weight;
     // The coat's albedo toward the view, A(v), and what its base gives off toward the view per
     // unit of light the coat lets through, (1 - A(v)) / (1 - Ā): dielectric.slang's `coat_albedo`
     // and `coat_mean`. 0 and 1 for a specular-glossiness material (`glossy`), whose diffuse loses
     // Schlick's Fresnel at v.h instead.
-    float coat;
-    float through_coat;
+    CoatColor coat;
+    CoatColor through_coat;
     bool glossy;
     // What the raster's glass reflects by GGX of Fresnel 1, per unit of its lobe: its glass's
     // share, (1 - metallic) times the transmission, of what its faces reflect (`glass_faces`),
@@ -431,16 +556,15 @@ float ggx_spread(float3 n_cross_h, float n_dot_h, float alpha2) {
     return dot(n_cross_h, n_cross_h) + alpha2 * n_dot_h * n_dot_h;
 }
 
-// GGX's specular for `surface` lit from `to_light`, at a cosine of `n_dot_l` to its normal, per
-// unit of Fresnel: its distribution times Smith's height-correlated visibility. `v_dot_h`: the
-// cosine Fresnel takes, of the view to the halfway way.
-float ggx_specular(Surface surface, float3 to_light, float n_dot_l, out float v_dot_h) {
-    float n_dot_v = surface.n_dot_v;
-    float alpha2 = surface.alpha2;
-    float3 halfway = normalize(to_light + surface.view);
-    float n_dot_h = saturate(dot(surface.normal, halfway));
-    v_dot_h = saturate(dot(surface.view, halfway));
-    float spread = ggx_spread(cross(surface.normal, halfway), n_dot_h, alpha2);
+// GGX's specular about `normal` of `alpha2`, seen from `view` at a cosine of `n_dot_v` and lit from
+// `to_light` at one of `n_dot_l`, per unit of Fresnel: its distribution times Smith's
+// height-correlated visibility. `v_dot_h`: the cosine Fresnel takes, of the view to the halfway way.
+float ggx_reflected(float3 normal, float3 view, float n_dot_v, float alpha2, float3 to_light,
+                    float n_dot_l, out float v_dot_h) {
+    float3 halfway = normalize(to_light + view);
+    float n_dot_h = saturate(dot(normal, halfway));
+    v_dot_h = saturate(dot(view, halfway));
+    float spread = ggx_spread(cross(normal, halfway), n_dot_h, alpha2);
     float distribution = alpha2 / (PI * spread * spread);
     float visibility = 0.5
         / (n_dot_l * sqrt(n_dot_v * n_dot_v * (1.0 - alpha2) + alpha2)
@@ -448,15 +572,23 @@ float ggx_specular(Surface surface, float3 to_light, float n_dot_l, out float v_
     return distribution * visibility;
 }
 
+// `ggx_reflected` of `surface`.
+float ggx_specular(Surface surface, float3 to_light, float n_dot_l, out float v_dot_h) {
+    return ggx_reflected(surface.normal, surface.view, surface.n_dot_v, surface.alpha2, to_light,
+                         n_dot_l, v_dot_h);
+}
+
 // What `surface` reflects toward its view of light from `to_light`, at a cosine of `n_dot_l` to its
-// normal, per unit of that light, as paths traced take it: GGX of the metal's Fresnel, the
-// dielectric's and the raster's glass's, each by its weight, and the diffuse. A metallic-roughness
-// material's diffuse is the coat's base, b (1 - A(v)) (1 - A(l)) / (π (1 - Ā)), A the coat's albedo
-// from its tables `coat` (dielectric.slang). A specular-glossiness material's is Lambertian less
-// Fresnel at v.h, as glTF's BRDF has it.
-float3 brdf(Surface surface, float3 to_light, float n_dot_l, float* coat) {
+// normal, per unit of that light, as paths traced take it, in two parts:
+// - `specular`: GGX of the metal's Fresnel, the dielectric's and the raster's glass's, each by its
+//   weight.
+// - `diffuse`: a metallic-roughness material's is the coat's base, b (1 - A(v)) (1 - A(l)) / (π (1 -
+//   Ā)), A the coat's albedo from its tables `coat` (dielectric.slang). A specular-glossiness
+//   material's is Lambertian less Fresnel at v.h, as glTF's BRDF has it.
+void brdf_parts(Surface surface, float3 to_light, float n_dot_l, float* coat, out float3 specular,
+                out float3 diffuse) {
     float v_dot_h;
-    float specular = ggx_specular(surface, to_light, n_dot_l, v_dot_h);
+    float once = ggx_specular(surface, to_light, n_dot_l, v_dot_h);
     float3 fresnel = schlick(surface.metal, 1.0, v_dot_h) * surface.metal_weight
         + surface.dielectric_weight * dielectric_fresnel(surface.dielectric, v_dot_h)
         + surface.glass;
@@ -465,19 +597,28 @@ float3 brdf(Surface surface, float3 to_light, float n_dot_l, float* coat) {
         kept = 1.0 - schlick(surface.metal, 1.0, v_dot_h);
     } else {
         // What the coat lets through from the light: 1 less its albedo that way.
-        float albedo = coat_albedo_at(surface.dielectric, n_dot_l, surface.roughness, coat);
+        CoatColor albedo = coat_albedo_at(surface.dielectric, n_dot_l, surface.roughness, coat);
         kept = float3(surface.through_coat * (1.0 - albedo));
     }
-    return kept * surface.diffuse_color / PI + fresnel * (specular * surface.specular_weight);
+    diffuse = kept * surface.diffuse_color / PI;
+    specular = fresnel * (once * surface.specular_weight);
+}
+
+// `brdf_parts`' two, summed.
+float3 brdf(Surface surface, float3 to_light, float n_dot_l, float* coat) {
+    float3 specular;
+    float3 diffuse;
+    brdf_parts(surface, to_light, n_dot_l, coat, specular, diffuse);
+    return diffuse + specular;
 }
 
 // The light the frame's `i`th light reflects from `surface` toward the view by `brdf`, the coat's
 // tables `coat`, before the exposure. Light `shadowing` takes `shadow`, a channel each, as
-// `shadow_of` found it.
+// `shadow_of` found it, and one with a shadow in `lamps` that.
 // On a `solid`'s surface (`lit`), none comes from below the interpolated normal, however a normal
 // map turns the normal toward the light: the surface hides it, as paths traced and Cycles take it.
-float3 reflected(Light* lights, float* coat, Surface surface, uint i, uint shadowing,
-                 float3 shadow, bool solid) {
+float3 reflected(Light* lights, float* coat, LampMaps lamps, Surface surface, uint i,
+                 uint shadowing, float3 shadow, bool solid) {
     float3 to_light;
     float3 radiance = arriving(lights, i, surface.world, to_light);
     float n_dot_l = dot(surface.normal, to_light);
@@ -489,6 +630,15 @@ float3 reflected(Light* lights, float* coat, Surface surface, uint i, uint shado
     }
     if (i == shadowing) {
         radiance *= shadow;
+    } else if (lights[i].shadow != NO_LAMP_SHADOW) {
+        // Its surface before the normal map faces the light too, or the surface itself shades it.
+        float lit = dot(surface.vertex_normal, to_light) <= 0.0
+            ? 0.0
+            : lamp_shadow(lamps, lights, i, surface.world, surface.vertex_normal);
+        if (lit <= 0.0) {
+            return float3(0.0);
+        }
+        radiance *= lit;
     }
     return brdf(surface, to_light, n_dot_l, coat) * (radiance * n_dot_l);
 }
@@ -746,7 +896,7 @@ float3 hidden_sky(Frame* frame, float3 n, float3 v) {
 
 // Where GGX's lobes as cosines start in the buffer of GGX's tables, after the coat's: `GGX_LTC` in
 // src/ggx_ltc.rs, four tables of 32 rows of 32 entries.
-static const uint LTC_FIRST = COAT_MEAN_FIRST + COAT_SLICES * 32;
+static const uint LTC_FIRST = LAYER_TABLES_END;
 
 // GGX's lobe toward a view at a cosine of `n_dot_v` to the normal, of `roughness`, as a linearly
 // transformed cosine, from GGX's tables `tables` (src/ggx_ltc.rs): p, q, r and s of M's inverse,
@@ -1131,14 +1281,25 @@ float through_alpha(float alpha, float ior) {
 }
 
 // The alpha beside the normal of `material`, where its metallic-roughness map holds `surface`, for
-// the reflections' trace: `UNREFLECTING`, or `1 + roughness` where it may show one (strictly above
-// `UNREFLECTING`, and encoding the unfiltered roughness for ray-traced reflections). `most` is
-// `Reflected::max_roughness`. `filtered_roughness` only widens the roughness tested here, so
-// `reflection` shows nothing of what's marked.
+// the reflections' trace: `UNREFLECTING`, or `lobe_alpha` of its unfiltered roughness and head-on
+// reflectance where it may show one. A metal's reflectance counts as `METAL_REFLECTANCE`, whose
+// Fresnel hardly changes over a lobe. `most` is `Reflected::max_roughness`. `filtered_roughness`
+// only widens the roughness tested here, so `reflection` shows nothing of what's marked.
+static const float METAL_REFLECTANCE = 0.75;
 float normal_alpha(Material material, float4 surface, float most) {
     float roughness = roughness_of(material, surface);
     bool reflects = roughness < most && (material.flags & UNLIT) == 0;
-    return reflects ? 1.0 + roughness : UNREFLECTING;
+    if (!reflects) {
+        return UNREFLECTING;
+    }
+    float3 specular = material.specular;
+    float reflectance = max(specular.r, max(specular.g, specular.b));
+    if ((material.flags & SPECULAR_GLOSSINESS) == 0) {
+        float root = (material.ior - 1.0) / (material.ior + 1.0);
+        float metallic = saturate(material.metallic * surface.b);
+        reflectance = lerp(root * root, METAL_REFLECTANCE, metallic);
+    }
+    return lobe_alpha(roughness, reflectance);
 }
 
 // Geometric specular antialiasing's screen-space variance of the pixel's filter, and the most it
@@ -1161,6 +1322,9 @@ float filtered_roughness(float roughness, float3 across, float3 down) {
 // The share of `Reflected::roughness`, below it, over which the view's reflections fade into the
 // sky's specular light.
 static const float ROUGHNESS_FADE = 0.25;
+// And where resolve.slang averaged their lobes, which are right up to there: enough that a map's
+// roughness crossing it shows no edge.
+static const float LOBE_FADE = 0.1;
 // The reflections' levels: `LEVELS` in src/reflections.rs.
 static const uint REFLECTED_LEVELS = 7;
 // A reflection's blur in pixels, as a standard deviation, per pixel its lobe's tangent spreads and
@@ -1288,42 +1452,47 @@ float2 curve(Texture2D surfaces, uint2 pixel, float3 normal) {
     return float2(length(sides[1] - sides[0]), length(sides[3] - sides[2])) / (2.0 * span);
 }
 
-// The view's reflection at `pixel` (reflections.slang): RGB the light its mirror ray found,
-// exposed, blurred by the lobe; alpha the share of the sky's specular light it replaces, fading out
-// toward `Reflected::roughness`; 0 for none. Where `Frame::view_mode` asks, the first level as it
-// is.
+// The view's reflection at `pixel` (reflections.slang): RGB the light its lobe's rays found,
+// exposed, as resolve.slang averaged them, or its mirror ray's blurred by the lobe; alpha the share
+// of the sky's specular light it replaces, fading out toward `Reflected::roughness`; 0 for none.
+// Where `Frame::view_mode` asks, the first level as it is.
 //
-// The blur has the variance of a Gaussian as wide as GGX's lobe at the ray's hit or, where it found
-// nothing, at those round it that did: the pixel's own reflection and the levels, mixed to that
-// variance. On a curve the lobe spans fewer pixels: a ball's reflection stays on its side facing
-// what it shows, read from levels fine enough not to swim as the view turns. It takes in only
-// surfaces facing as the pixel's does, and its share is their mean trust.
+// Without `ReflectionPlanes::planes`, resolve.slang averaged the lobe's rays. The blur of a
+// mirror's ray has the variance of a Gaussian as wide as GGX's lobe at the ray's hit or, where it
+// found nothing, at those round it that did: the pixel's own reflection and the levels, mixed to
+// that variance. On a curve the lobe spans fewer pixels: a ball's reflection stays on its side
+// facing what it shows, read from levels fine enough not to swim as the view turns. It takes in
+// only surfaces facing as the pixel's does, and its share is their mean trust.
 float4 reflection(Frame* frame, uint2 pixel, float roughness, out float verified_sky) {
     verified_sky = 0.0;
     Reflected reflected = frame.reflections;
     if (reflected.colors == 0) {
         return float4(0.0);
     }
+    bool lobes = frame.reflection_planes.planes == 0;
     // Shown as traced, whatever the roughness: the first level, light times trust, unblurred, or
     // each ray's outcome.
     if (frame.view_mode > VIEW_MODE_BOUNCE_LIGHT) {
-        float4 traced = textures[reflected.colors].Load(int3(int2(pixel), 0));
-        if (frame.view_mode == VIEW_MODE_TRACED_REFLECTION && traced.a > 0.0) {
+        uint rays = lobes ? reflected.surfaces : reflected.colors;
+        float4 traced = textures[rays].Load(int3(int2(pixel), 0));
+        if (!lobes && frame.view_mode == VIEW_MODE_TRACED_REFLECTION && traced.a > 0.0) {
             traced.rgb = reflection_expanded(traced.rgb / traced.a) * traced.a;
         }
         return traced;
     }
     float most = reflected.max_roughness;
-    float fade = saturate((most - roughness) / (most * ROUGHNESS_FADE));
+    float fade = saturate((most - roughness) / (most * (lobes ? LOBE_FADE : ROUGHNESS_FADE)));
     if (!(fade > 0.0)) {
         return float4(0.0);
+    }
+    // Averaged over the lobe already, by resolve.slang.
+    if (lobes) {
+        float4 mean = textures[reflected.colors].Load(int3(int2(pixel), 0));
+        return mean.a > 0.0 ? float4(mean.rgb / mean.a, saturate(mean.a) * fade) : float4(0.0);
     }
     Texture2D colors = textures[reflected.colors];
     Texture2D surfaces = textures[reflected.surfaces];
     ReflectionPlanes rp = frame.reflection_planes;
-    if (rp.planes == 0) {
-        return float4(0.0);
-    }
     Texture2D planes = textures[rp.planes];
     int3 at = int3(int2(pixel), 0);
     float4 own = colors.Load(at);
@@ -1434,6 +1603,23 @@ uint cluster(Frame* frame, float3 world) {
     return (at.z * frame.clusters.down + at.y) * frame.clusters.across + at.x;
 }
 
+// Unit `normal` bent along `tangent`, interpolated from tangents unit at the corners, by a normal
+// map's X and Y, `mapped`, -1 to 1, scaled by `scale`; `facing` is -1 where `normal` was flipped
+// toward a view of its back, else 1.
+float3 bent_by_map(float3 normal, float4 tangent, float facing, float2 mapped, float scale) {
+    // MikkTSpace's frame, as its bakers and Cycles' Normal Map node take it: the tangent as
+    // interpolated, shorter than a unit between unlike corners and not square to the normal.
+    // Squared up, the map's X and Y would bend a smooth mesh's normal further than it was
+    // baked to.
+    float3 along = tangent.xyz * facing;
+    // Flipped with them, as glTF flips all three; their cross product alone isn't.
+    float3 bitangent = cross(normal, along) * tangent.w * facing;
+    // Z from the map's X and Y, all a BC5 map holds; then scaled, as glTF scales X and Y.
+    float z = sqrt(saturate(1.0 - dot(mapped, mapped)));
+    float3 local = float3(mapped * scale, z);
+    return normalize(along * local.x + bitangent * local.y + normal * local.z);
+}
+
 // Which way a point of `material` faces, as `lit` shades it: its `interpolated` normal, flipped
 // toward the view on a back face (a double-sided material's), then bent along `tangent` by its
 // normal map's X and Y, `mapped`, -1 to 1, if it has one. `tangent` is interpolated from tangents
@@ -1445,17 +1631,7 @@ float3 shading_normal(Material material, float3 interpolated, float4 tangent, bo
     float3 normal = normalize(interpolated) * facing;
     vertex_normal = normal;
     if ((material.flags & NORMAL_MAPPED) != 0) {
-        // MikkTSpace's frame, as its bakers and Cycles' Normal Map node take it: the tangent as
-        // interpolated, shorter than a unit between unlike corners and not square to the normal.
-        // Squared up, the map's X and Y would bend a smooth mesh's normal further than it was
-        // baked to.
-        float3 along = tangent.xyz * facing;
-        // Flipped with them, as glTF flips all three; their cross product alone isn't.
-        float3 bitangent = cross(normal, along) * tangent.w * facing;
-        // Z from the map's X and Y, all a BC5 map holds; then scaled, as glTF scales X and Y.
-        float z = sqrt(saturate(1.0 - dot(mapped, mapped)));
-        float3 local = float3(mapped * material.normal_scale, z);
-        normal = normalize(along * local.x + bitangent * local.y + normal * local.z);
+        normal = bent_by_map(normal, tangent, facing, mapped, material.normal_scale);
     }
     return normal;
 }
@@ -1500,6 +1676,11 @@ float adaptation_strength(Material material, float4 surface, bool solid) {
     } else {
         r = roughness_of(material, surface);
     }
+    return lobe_adaptation(r);
+}
+
+// `adaptation_strength` of a lobe of GGX of roughness `r`.
+float lobe_adaptation(float r) {
     float alpha = r * r;
     return (1.0 - alpha) * (sqrt(saturate(1.0 - alpha)) + alpha);
 }
@@ -1561,13 +1742,14 @@ float3 adapted_shading_normal(Material material, float3 geometric, float3 view,
 }
 
 // What `material` reflects head-on, of base color `base` where its metallic-roughness map holds
-// `surface`: a specular-glossiness material's specular color, or the dielectric's 0.04 times its
-// specular factor mixed with `base` by how metallic it is.
+// `surface`: a specular-glossiness material's specular color, or the dielectric's
+// (`dielectric_of`), 0.04 by default, mixed with `base` by how metallic it is.
 float3 specular_color(Material material, float3 base, float4 surface) {
     if ((material.flags & SPECULAR_GLOSSINESS) != 0) {
         return material.specular * surface.rgb;
     }
-    float3 dielectric = float3(0.04 * material.specular_factor);
+    float3 dielectric =
+        float3(dielectric_of(material.specular_factor, material.ior, material.specular).f0);
     return lerp(dielectric, base, saturate(material.metallic * surface.b));
 }
 
@@ -1648,11 +1830,12 @@ Surface surface_of(Material material, float3 world, float3 view, float3 geometri
         out.metal = f0;
         out.metal_weight = float3(kept);
         out.dielectric.eta = 1.0;
-        out.dielectric.f0 = 0.0;
+        out.dielectric.f0 = CoatColor(0.0);
         out.dielectric.f0_real = 0.0;
-        out.dielectric_weight = 0.0;
-        out.coat = 0.0;
-        out.through_coat = 1.0;
+        out.dielectric.colored = false;
+        out.dielectric_weight = CoatColor(0.0);
+        out.coat = CoatColor(0.0);
+        out.through_coat = CoatColor(1.0);
         return out;
     }
     out.metal = base;
@@ -1660,13 +1843,18 @@ Surface surface_of(Material material, float3 world, float3 view, float3 geometri
         ? metallic * scattered_again(base, out.n_dot_v, roughness, coat)
         : float3(0.0);
     out.metal_weight = metallic + again;
-    Dielectric dielectric = dielectric_of(material.specular_factor);
+    Dielectric dielectric =
+        dielectric_of(material.specular_factor, material.ior, material.specular);
     bool reflecting = dielectric.eta != 1.0;
-    float coat_again =
-        reflecting ? dielectric_again(dielectric, out.n_dot_v, roughness, coat) : 0.0;
+    float albedo = 1.0;
+    CoatColor coat_again = CoatColor(0.0);
+    if (reflecting) {
+        coat_again = dielectric_again(dielectric, out.n_dot_v, roughness, coat, albedo);
+    }
     out.dielectric = dielectric;
-    out.dielectric_weight = reflecting ? (1.0 - metallic) * kept * (1.0 + coat_again) : 0.0;
-    out.coat = coat_albedo(dielectric, coat_again, out.n_dot_v, roughness, coat);
+    out.dielectric_weight =
+        reflecting ? (1.0 - metallic) * kept * (1.0 + coat_again) : CoatColor(0.0);
+    out.coat = coat_albedo(dielectric, coat_again, albedo, out.n_dot_v, roughness, coat);
     out.through_coat = (1.0 - out.coat) / (1.0 - coat_mean(dielectric, roughness, coat));
     return out;
 }
@@ -1720,15 +1908,15 @@ float3 passing(Frame* frame, Material material, float3 world, float3 geometric,
 // unlit.
 //
 // `frame` is read through, each field where it's used. Held whole, its 528 bytes spilled from an
-// M3's registers each pixel: 8 of Bistro's 47 ms at 3024×1890. `lights` and `coat` are its lights'
-// and the coat's tables' addresses, from a frame loaded whole: read through `frame`, each would be
-// an address read through an address, which AMD's driver miscompiles (`compile` in
-// src/shader/mod.rs says how).
-float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 world,
-           float3 geometric, float3 interpolated, float4 tangent, bool front, float4 color,
-           float4 surface, float roughness, float2 mapped, float occlusion, float3 emission,
-           float4 reflection, uint2 pixel, bool taps, bool solid, float mat_occlusion,
-           float verified_sky, out bool is_lit) {
+// M3's registers each pixel: 8 of Bistro's 47 ms at 3024×1890. `lights`, `tiles` and `coat` are
+// its lights', their shadows' tiles' and the coat's tables' addresses, from a frame loaded whole: read
+// through `frame`, each would be an address read through an address, which AMD's driver miscompiles
+// (`compile` in src/shader/mod.rs says how).
+float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material material,
+           float3 world, float3 geometric, float3 interpolated, float4 tangent, bool front,
+           float4 color, float4 surface, float roughness, float2 mapped, float occlusion,
+           float3 emission, float4 reflection, uint2 pixel, bool taps, bool solid,
+           float mat_occlusion, float verified_sky, out bool is_lit) {
     if (frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT) {
         is_lit = false;
         return surface_in_mode(frame.view_mode, material, interpolated, tangent, front, color,
@@ -1827,13 +2015,14 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
     uint found = cluster(frame, world);
     uint shadowing = frame.shadows.light;
     float3 shadow = shadow_of(frame, lights, lit);
+    LampMaps lamps = lamp_maps(frame, tiles);
     uint everywhere = frame.clusters.everywhere;
     for (uint i = 0; i < everywhere; i++) {
-        light_sum += reflected(lights, coat, lit, i, shadowing, shadow, solid);
+        light_sum += reflected(lights, coat, lamps, lit, i, shadowing, shadow, solid);
     }
     if (found == NO_CLUSTER) {
         for (uint i = everywhere; i < frame.light_count; i++) {
-            light_sum += reflected(lights, coat, lit, i, shadowing, shadow, solid);
+            light_sum += reflected(lights, coat, lamps, lit, i, shadowing, shadow, solid);
         }
     } else {
         // Through the lights' address, which the cluster table follows (`Clusters` says why), by a
@@ -1845,7 +2034,8 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
         uint base = frame.clusters.across * frame.clusters.down * frame.clusters.slices
             + found * frame.clusters.words;
         for (uint k = 0; k < count; k++) {
-            light_sum += reflected(lights, coat, lit, at[base + k], shadowing, shadow, solid);
+            light_sum += reflected(lights, coat, lamps, lit, at[base + k], shadowing, shadow,
+                                   solid);
         }
     }
     is_lit = !(luminance(light_sum * direct_scale) < emit_excess);
@@ -1857,11 +2047,12 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
 }
 
 // Convenience overload for callers without separate material AO or RT-verified sky (e.g. sprites).
-float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 world,
-           float3 geometric, float3 interpolated, float4 tangent, bool front, float4 color,
-           float4 surface, float roughness, float2 mapped, float occlusion, float3 emission,
-           float4 reflection, uint2 pixel, bool taps, bool solid, out bool is_lit) {
-    return lit(frame, lights, coat, material, world, geometric, interpolated, tangent, front, color,
-               surface, roughness, mapped, occlusion, emission, reflection, pixel, taps, solid,
-               occlusion, 0.0, is_lit);
+float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material material,
+           float3 world, float3 geometric, float3 interpolated, float4 tangent, bool front,
+           float4 color, float4 surface, float roughness, float2 mapped, float occlusion,
+           float3 emission, float4 reflection, uint2 pixel, bool taps, bool solid,
+           out bool is_lit) {
+    return lit(frame, lights, tiles, coat, material, world, geometric, interpolated, tangent,
+               front, color, surface, roughness, mapped, occlusion, emission, reflection, pixel,
+               taps, solid, occlusion, 0.0, is_lit);
 }

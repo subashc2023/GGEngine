@@ -265,9 +265,10 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
                                  glass_roughness(material, surface));
 #endif
     bool is_lit;
-    out.color = lit(frame, whole.lights, whole.coat, material, input.world, geometric, input.normal,
-                    input.tangent, shows_front, color, surface, roughness, mapped, occlusion,
-                    emission, reflected, pixel, taps, true, mat_occlusion, verified_sky, is_lit);
+    out.color = lit(frame, whole.lights, whole.lamps, whole.coat, material, input.world, geometric,
+                    input.normal, input.tangent, shows_front, color, surface, roughness, mapped,
+                    occlusion, emission, reflected, pixel, taps, true, mat_occlusion, verified_sky,
+                    is_lit);
     out.motion = float4(input.moved, 0.0);
 #if defined(REFRACTING)
     // Its light where it covers, `a`, over what it lets through of the view as drawn before it.
@@ -582,6 +583,30 @@ void shadow_main(Varyings input) {
 #endif
 
 #if defined(OPAQUE) || defined(MASKED)
+// A lamp's shadow, of a caster that may reach into the light's own sphere: none inside it, as
+// light shines from the sphere's surface, and none below a masked material's cutoff. `push.view` is
+// the sphere's radius and how far off the tile's axis a texel is, per unit along it, and
+// `push.draw` the tile's middle in the target, its X in the low half.
+[shader("fragment")]
+void lamp_main(Varyings input) {
+#if defined(MASKED)
+    // Loaded whole, as `shadow_main` says why.
+    Frame frame = loadAligned<8>(push.frame);
+    Material material = frame.materials[push.params[input.instance.x].material];
+    float alpha = sampled(material, 0, input.uv, frame.mip_bias).a * material.base_color.a
+        * input.color.a * tint_of(input.instance.x).a;
+    bool holed = alpha < material.cutoff;
+#else
+    bool holed = false;
+#endif
+    float2 middle = float2(float(push.draw & 0xFFFF), float(push.draw >> 16));
+    float2 off = (input.position.xy - middle) * push.view.y;
+    float along = LAMP_NEAR / input.position.z;
+    if (holed || along * along * (1.0 + dot(off, off)) < push.view.x * push.view.x) {
+        discard;
+    }
+}
+
 // The world normal and world motion of what's opaque, drawn together before reflections and
 // ambient occlusion run.
 struct NormalTargets {

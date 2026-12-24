@@ -481,7 +481,11 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         };
         match tangents {
             Some(tangents) => read.tangents = tangents,
-            None if !material.unlit && material.texture(Slot::Normal).is_some() => {
+            None if !material.unlit
+                && (material.texture(Slot::Normal))
+                    .or(material.texture(Slot::ClearcoatNormal))
+                    .is_some() =>
+            {
                 read.make_tangents(&mut self.memory)?;
             }
             None => {

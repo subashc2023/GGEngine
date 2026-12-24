@@ -243,12 +243,15 @@ pub struct RenderLight {
     /// How far the light reaches. Its falloff eases to 0 there, as KHR_lights_punctual recommends.
     /// `None` reaches as far as the falloff takes it. Ignored for a directional light.
     pub range: Option<f32>,
-    /// How far ahead of the view a directional light casts shadows, in world units. `None` casts
+    /// How far ahead of the view the light casts shadows, in world units. `None` casts
     /// none.
     ///
     /// Only the frame's brightest such light casts them (the first, among equals). The shadows are
-    /// in cascades fitted to the view, fading out over the last tenth. Ignored for point and spot
-    /// lights.
+    /// in cascades fitted to the view, fading out over the last tenth.
+    ///
+    /// A point or spot light casts them while what it lights is nearer than this to the view,
+    /// fading alike. Those that light the view most have maps, as many as fit
+    /// ([`ShadowQuality`](crate::ShadowQuality)).
     pub shadow_distance: Option<f32>,
     /// Radius of the sphere a point or spot light shines from, in world units, or half the angle a
     /// directional light's disk spans, in radians. 0 or more, and 0 for a light of no size.
@@ -302,9 +305,19 @@ pub(crate) struct GpuLight {
     /// like KHR_lights_punctual's reference. 0 and 1 for other kinds.
     angle_scale: f32,
     angle_offset: f32,
-    /// [`RenderLight::size`].
+    /// [`RenderLight::size`], or 0 below [`LEAST_SIZE`].
     size: f32,
+    /// Where its shadow's tiles are among a frame's ([`crate::lamps`]), or [`lamps::NONE`]. Until
+    /// a frame's lamps are planned, the bits of a point or spot light's shadow distance, 0 for one
+    /// that casts none.
+    ///
+    /// [`lamps::NONE`]: crate::lamps::NONE
+    shadow: u32,
 }
+
+/// The least size a light is traced with, in world units or radians: a smaller one is a point's. It
+/// keeps its light and the chance of a way toward it within an `f32`.
+const LEAST_SIZE: f32 = 1e-5;
 
 const _: () = {
     assert!(offset_of!(GpuLight, position) == 0);
@@ -315,7 +328,8 @@ const _: () = {
     assert!(offset_of!(GpuLight, angle_scale) == 44);
     assert!(offset_of!(GpuLight, angle_offset) == 48);
     assert!(offset_of!(GpuLight, size) == 52);
-    assert!(size_of::<GpuLight>() == 56);
+    assert!(offset_of!(GpuLight, shadow) == 56);
+    assert!(size_of::<GpuLight>() == 60);
 };
 
 impl GpuLight {
@@ -343,8 +357,54 @@ impl GpuLight {
             color: light.color,
             angle_scale,
             angle_offset,
-            size: light.size,
+            size: if light.size >= LEAST_SIZE {
+                light.size
+            } else {
+                0.0
+            },
+            shadow: match light.kind {
+                RenderLightKind::Directional => 0,
+                _ => light.shadow_distance.unwrap_or(0.0).to_bits(),
+            },
         }
+    }
+
+    /// Whether it has a size, so that traced paths may meet it.
+    pub(crate) fn sized(&self) -> bool {
+        self.size > 0.0
+    }
+
+    pub(crate) fn position(&self) -> Vec3 {
+        self.position
+    }
+
+    pub(crate) fn color(&self) -> Vec3 {
+        self.color
+    }
+
+    pub(crate) fn size(&self) -> f32 {
+        self.size
+    }
+
+    /// How far it reaches. `None` for as far as its falloff takes it.
+    pub(crate) fn range(&self) -> Option<f32> {
+        (self.inverse_range > 0.0).then(|| 1.0 / self.inverse_range)
+    }
+
+    /// A spot's outer angle's cosine, and the way it shines.
+    pub(crate) fn cone(&self) -> Option<(f32, Vec3)> {
+        (self.kind == 2).then(|| (-self.angle_offset / self.angle_scale, self.direction))
+    }
+
+    /// Takes the shadow distance of a point or spot light that casts, leaving it without a shadow
+    /// until [`GpuLight::set_shadow`].
+    pub(crate) fn take_shadow_distance(&mut self) -> Option<f32> {
+        let distance = f32::from_bits(std::mem::replace(&mut self.shadow, crate::lamps::NONE));
+        (self.kind != 0 && distance > 0.0 && distance.is_finite()).then_some(distance)
+    }
+
+    pub(crate) fn set_shadow(&mut self, shadow: u32) {
+        self.shadow = shadow;
     }
 }
 

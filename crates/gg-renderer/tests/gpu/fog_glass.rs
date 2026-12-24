@@ -12,8 +12,8 @@ use gg_core::math::Vec3;
 use gg_core::math::Vec4;
 use gg_gpu::harness;
 use gg_renderer::{
-    AlphaMode, AmbientOcclusion, Antialiasing, Births, BounceLight, Bursts, Circle, Draws,
-    Emission, EmitterShape, Fog, Glyph, Map, Material, Mesh, MeshDraw, Meshes, ModelVertex,
+    AlphaMode, AmbientOcclusion, Antialiasing, Births, BounceLight, Bursts, Circle, Clearcoat,
+    Draws, Emission, EmitterShape, Fog, Glyph, Map, Material, Mesh, MeshDraw, Meshes, ModelVertex,
     PackedVertex, Particles, Projection, RenderData, RenderLight, RenderLightKind, Renderer,
     Sampled, Settings, SkyImage, Sprite, TRACED_BOUNCES, Texels, Texture, Tonemapper, Viewpoint,
     Viewport, Volume, Workflow,
@@ -1063,19 +1063,402 @@ pub(crate) fn path_traced_sunlight_passes_through_glass() {
 /// - The solid's BTDF rejects the microsurface's normals that face away from either way. Cycles'
 ///   evaluation takes light through them ([`Renderer::trace_glass_as_cycles`]), and shows the cube
 ///   5.2% too bright: 100 of its standard errors.
-/// - Each pixel's standard error is the spread of 64 batches of 16 paths. Each pixel is within 6 of
-///   them of the sky, and a half float's step, which the light is read back in. The pixels whose
-///   batches differ show the glass: their mean is within 4 of its standard errors and 0.1%, for
-///   that step and the tables' interpolation.
 /// - Paths bounce up to 32 times. At 8 the cube loses 1.2% of the light, and at 16 too little to
 ///   show.
+///
+/// [`vanish_in_a_uniform_sky`] says how closely, 0.1% allowed for the tables' interpolation.
 pub(crate) fn rough_glass_vanishes_in_a_uniform_sky() {
+    const ROUGHNESS: f32 = 0.5;
+    let solid = Finish::Glass {
+        color: Vec3::ONE,
+        roughness: ROUGHNESS,
+        ior: 1.5,
+        absorbs: None,
+    };
+    let pane = Finish::Pane {
+        color: Vec3::ONE,
+        roughness: ROUGHNESS,
+        ior: 1.5,
+    };
+    vanish_in_a_uniform_sky(&[
+        ("a cube", solid.material(), 6, 0.001),
+        ("a pane", pane.material(), 1, 0.001),
+    ]);
+}
+
+/// White under clearcoats vanishes in a uniform sky: paths traced off it show the sky's light, as
+/// clearcoat.slang layers it.
+///
+/// - A cube of white metal of roughness 0.4 under a glossy clearcoat, car paint's layers, keeps all
+///   of it: 0.2% is allowed for the tables' interpolation (src/ggx_layers/tests.rs).
+/// - A cube of a white dielectric of IOR 1.8 under a rough clearcoat over 0.6 of it keeps all but 0.6
+///   of the 1% or so its Fresnel's lean toward grazing costs.
+/// - A cube of white rough glass and a pane of it keep all of it too, less what a glass's tables do
+///   (`rough_glass_vanishes_in_a_uniform_sky`): what the clearcoat reflects, the glass doesn't get.
+///   Given all of it, they'd show 4% too much and up.
+pub(crate) fn clearcoats_vanish_in_a_uniform_sky() {
+    let layered = |metal, roughness, ior, clearcoat| {
+        Finish::Layered {
+            color: Vec3::ONE,
+            metal,
+            roughness,
+            ior,
+            specular: 1.0,
+            specular_color: Vec3::ONE,
+            clearcoat,
+        }
+        .material()
+    };
+    let glassy = |finish: Finish| Material {
+        clearcoat: Some(Clearcoat {
+            roughness: 0.3,
+            ..Clearcoat::default()
+        }),
+        ..finish.material()
+    };
+    let solid = glassy(Finish::Glass {
+        color: Vec3::ONE,
+        roughness: 0.4,
+        ior: 1.5,
+        absorbs: None,
+    });
+    let pane = glassy(Finish::Pane {
+        color: Vec3::ONE,
+        roughness: 0.4,
+        ior: 1.5,
+    });
+    vanish_in_a_uniform_sky(&[
+        ("car paint", layered(1.0, 0.4, 1.5, [1.0, 0.05]), 6, 0.002),
+        ("lacquer", layered(0.0, 0.5, 1.8, [0.6, 0.3]), 6, 0.006),
+        ("coated glass", solid, 6, 0.002),
+        ("a coated pane", pane, 1, 0.002),
+    ]);
+}
+
+/// White metal under a clearcoat shows a uniform sky where a normal map turns either's normal from
+/// the other's, at a glance too: within 0.5%, as clearcoat.slang shares the light out about the
+/// metal's normal. Layered by the clearcoat's normal alone, the metal's bumps would show up to 1.24
+/// of the sky, and the clearcoat's as little as 0.14.
+pub(crate) fn clearcoats_and_normal_maps_vanish_in_a_uniform_sky() {
+    const SIZE: u32 = 16;
+    const SKY: f32 = 0.5;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    if renderer.gpu_name().contains("llvmpipe") {
+        harness::skip("24 views' paths take too long on lavapipe");
+        return;
+    }
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    // Normals 20 degrees from straight out, toward the view: +X, as the square's U.
+    let tilt = math::to_radians(20.0);
+    let across = ((math::libm::sinf(tilt) * 0.5 + 0.5) * 255.0).round() as u8;
+    let texels = [[across, 128, 255, 255]; 16];
+    let normals = (stores.textures)
+        .add(
+            "tilted",
+            [4, 4],
+            texels.as_flattened(),
+            Texels::Map(Map::Normal),
+        )
+        .expect("a map");
+    let normals = Some(Sampled::of(normals));
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let corners = corners.map(|(x, y)| Vec3::new(x, y, 0.0));
+    let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+    let viewport = filling([SIZE, SIZE]);
+    for roughness in [0.05, 0.2, 0.4] {
+        let metal = Material {
+            workflow: metallic(1.0, roughness),
+            clearcoat: Some(Clearcoat::default()),
+            ..Material::default()
+        };
+        let bumpy_metal = Material {
+            normal_texture: normals,
+            ..metal
+        };
+        let bumpy_coat = Material {
+            clearcoat: Some(Clearcoat {
+                normal_texture: normals,
+                ..Clearcoat::default()
+            }),
+            ..metal
+        };
+        for (what, material) in [("metal's", bumpy_metal), ("clearcoat's", bumpy_coat)] {
+            for cosine in [0.05, 0.1, 0.2, 0.4] {
+                // From 6 away, at `cosine` to the square, which fills the view.
+                let back = Vec3::new((1.0f32 - cosine * cosine).sqrt(), 0.0, cosine);
+                let up = back.cross(Vec3::Y);
+                let viewpoint = Viewpoint {
+                    position: (back * 6.0).as_dvec3(),
+                    rotation: Quat::from_mat3(&math::Mat3::from_cols(Vec3::Y, up, back)),
+                    projection: Projection::Perspective {
+                        fov: math::to_radians(0.4),
+                        near: 0.01,
+                    },
+                };
+                let vertices = flat([(&corners, &uvs)].into_iter());
+                let mut draws = Draws::default();
+                draw_triangles(&mut stores, &mut draws, what, &vertices, &material);
+                settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+                let view = (viewport, viewpoint, &draws);
+                let read = traced_light(&mut renderer, &mut stores, view, 256, 32);
+                let shown = read.iter().map(|light| light.x).sum::<f32>() / read.len() as f32 / SKY;
+                let case = format!(
+                    "the {what} bumps, over roughness {roughness} at a cosine of {cosine}: \
+                     {shown:.4} of the sky"
+                );
+                println!("{case}");
+                assert!((shown - 1.0).abs() < 0.005, "{case}");
+            }
+        }
+    }
+}
+
+/// A smooth clearcoat dims what lies below it by its Fresnel, that of IOR 1.5, where light leaves the
+/// material straight: an emitter's, seen and lighting a floor, and what a pane passes. Each within 1%
+/// of its integral, though next-event estimation finds some of the light and bounces the rest, with
+/// a power heuristic between them. So each of the two ways dims it.
+///
+/// - A black panel giving off light of 1, seen at a cosine of 0.2 to its normal: undimmed, it shows
+///   half as much again.
+/// - A Lambertian floor of reflectance 0.5 lit by that panel, beside it, from cosines about as low.
+/// - That floor seen from under a pane of clear glass wide as the sky, whose light is uniform.
+pub(crate) fn clearcoats_dim_the_light_from_below_them() {
+    const SIZE: u32 = 16;
+    const PATHS: u32 = 1024;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let coat = Some(Clearcoat::default());
+    let panel = Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        emissive: Vec3::ONE,
+        clearcoat: coat,
+        ..Material::default()
+    };
+    let floor = Material {
+        base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        ..Material::default()
+    };
+    let pane = Material {
+        workflow: metallic(0.0, 0.0),
+        transmission: 1.0,
+        double_sided: true,
+        clearcoat: coat,
+        ..Material::default()
+    };
+    // What the clearcoat passes at a cosine of `c`.
+    let passes = |c: f64| 1.0 - fresnel_dielectric(c, 1.5);
+    let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+    // A level square of half side `half` about `at`, facing up or down.
+    let square = |at: Vec3, half: f32, up: bool| {
+        let mut corners = [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)];
+        if !up {
+            corners.reverse();
+        }
+        flat(
+            [(
+                &corners.map(|(x, z)| at + half * Vec3::new(x, 0.0, z)),
+                &uvs,
+            )]
+            .into_iter(),
+        )
+    };
+    let viewport = filling([SIZE, SIZE]);
+    // The light the middle of the view shows from `eye` toward `at`, of paths that light only the
+    // first surface they meet.
+    let mut shown = |stores: &mut Stores, draws: &Draws, eye: Vec3, at: Vec3| {
+        let back = (eye - at).normalize();
+        let right = Vec3::Z.cross(back).normalize();
+        let viewpoint = Viewpoint {
+            position: eye.as_dvec3(),
+            rotation: Quat::from_mat3(&math::Mat3::from_cols(right, back.cross(right), back)),
+            projection: Projection::Perspective {
+                fov: math::to_radians(0.5),
+                near: 0.01,
+            },
+        };
+        settle(&mut renderer, stores, viewport, viewpoint, draws);
+        let view = (viewport, viewpoint, draws);
+        let read = traced_light(&mut renderer, stores, view, PATHS, 0);
+        read.iter().map(|light| f64::from(light.x)).sum::<f64>() / read.len() as f64
+    };
+    let close = |what: &str, shown: f64, expected: f64, undimmed: f64| {
+        let case = format!("{what}: {shown:.6}, {expected:.6} expected, {undimmed:.6} undimmed");
+        println!("{case}");
+        assert!((shown / expected - 1.0).abs() < 0.01, "{case}");
+        assert!(undimmed > 1.05 * expected, "{case}");
+    };
+
+    // The panel, of side 1, faces down 0.6 over the floor. The floor is seen 2.5 beside its middle.
+    const HEIGHT: f32 = 0.6;
+    const BESIDE: f32 = 2.5;
+    let mut draws = Draws::default();
+    let vertices = square(Vec3::ZERO, 6.0, true);
+    draw_triangles(&mut stores, &mut draws, "the floor", &vertices, &floor);
+    let vertices = square(Vec3::new(0.0, HEIGHT, 0.0), 0.5, false);
+    draw_triangles(&mut stores, &mut draws, "the panel", &vertices, &panel);
+    let middle = Vec3::new(0.0, HEIGHT, 0.0);
+    let below = Vec3::new((1.0f32 - 0.04).sqrt(), -0.2, 0.0) * 2.0;
+    let seen = shown(&mut stores, &draws, middle + below, middle);
+    close("the panel", seen, passes(0.2), 1.0);
+    // The floor's light, over the panel: 0.5 / π ∫ p(c) c² / r² dA, c the cosine at either end.
+    let mut lit = [0.0; 2];
+    const STEPS: u32 = 64;
+    for i in 0..STEPS * STEPS {
+        let [x, z] = [i % STEPS, i / STEPS].map(|i| (f64::from(i) + 0.5) / f64::from(STEPS) - 0.5);
+        let across = f64::from(BESIDE) - x;
+        let height = f64::from(HEIGHT);
+        let distance2 = across * across + z * z + height * height;
+        let c = height / distance2.sqrt();
+        let given = 0.5 / std::f64::consts::PI * c * c / distance2 / f64::from(STEPS * STEPS);
+        lit[0] += given * passes(c);
+        lit[1] += given;
+    }
+    let at = Vec3::new(BESIDE, 0.0, 0.0);
+    let seen = shown(&mut stores, &draws, at + Vec3::new(0.5, 3.0, 0.0), at);
+    close("the floor by the panel", seen, lit[0], lit[1]);
+
+    // From between the floor and the pane, 2 over it: 2 ∫ t(c) p(c) c dc, t what the pane passes.
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [1.0; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let mut draws = Draws::default();
+    let vertices = square(Vec3::ZERO, 6.0, true);
+    draw_triangles(&mut stores, &mut draws, "the floor", &vertices, &floor);
+    let vertices = square(Vec3::new(0.0, 2.0, 0.0), 400.0, true);
+    draw_triangles(&mut stores, &mut draws, "the pane", &vertices, &pane);
+    let mut lit = [0.0; 2];
+    const COSINES: u32 = 4096;
+    for i in 0..COSINES {
+        let c = (f64::from(i) + 0.5) / f64::from(COSINES);
+        let given = 0.5 * 2.0 * c * slab_passes(c, 1.5, DVec3::ONE).x / f64::from(COSINES);
+        lit[0] += given * passes(c);
+        lit[1] += given;
+    }
+    let seen = shown(&mut stores, &draws, Vec3::new(0.3, 1.5, 0.0), Vec3::ZERO);
+    close("the floor under the pane", seen, lit[0], lit[1]);
+}
+
+/// A clearcoat over a black material that reflects nothing shows what black plastic does, its own
+/// coat, which Cycles holds: both are GGX of IOR 1.5, off a normal map alike. So the clearcoat's
+/// normal map, and its factor and roughness from red and green, bend and weigh it as they should.
+///
+/// Each pixel's paths draw the same ways of both, so 64 a pixel tell them within 0.5%: under a sky
+/// brighter to one side, and the sun, which only next-event estimation finds.
+pub(crate) fn a_clearcoat_over_black_shows_black_plastics_own_coat() {
+    const SIZE: u32 = 24;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [8, 4], |x, _| {
+        [0.2 + 0.1 * x as f32; 3]
+    });
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    stores.lights = vec![sun(Vec3::new(-0.6, -0.3, -1.0), None)];
+    let mut map = |name: &str, texel: [u8; 4], holds: Map| {
+        let texels = [texel; 16];
+        let map = (stores.textures).add(name, [4, 4], texels.as_flattened(), Texels::Map(holds));
+        Sampled::of(map.expect("a map"))
+    };
+    // Red 0.5 and green 0.6: the clearcoat's factor, and the roughness of both.
+    let surface = map("surface", [128, 153, 0, 255], Map::MetallicRoughness);
+    let normals = map("tilted", [160, 110, 255, 255], Map::Normal);
+    let black = Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        workflow: metallic(0.0, 0.5),
+        ..Material::default()
+    };
+    let plastic = Material {
+        metallic_roughness_texture: surface,
+        normal_texture: Some(normals),
+        normal_scale: 1.5,
+        ..black
+    };
+    let coated = Material {
+        specular: 0.0,
+        clearcoat: Some(Clearcoat {
+            factor: 0.75,
+            texture: surface,
+            roughness: 0.5,
+            roughness_texture: surface,
+            normal_texture: Some(normals),
+            normal_scale: 1.5,
+        }),
+        ..black
+    };
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let corners = corners.map(|(x, y)| Vec3::new(x, y, 0.0));
+    let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+    let viewpoint = Viewpoint {
+        position: Vec3::new(0.0, 0.0, 2.0).as_dvec3(),
+        rotation: Quat::IDENTITY,
+        projection: Projection::Perspective {
+            fov: math::to_radians(45.0),
+            near: 0.01,
+        },
+    };
+    let viewport = filling([SIZE, SIZE]);
+    let [plain, over] = [("plastic", plastic), ("coated", coated)].map(|(name, material)| {
+        let vertices = flat([(&corners, &uvs)].into_iter());
+        let mut draws = Draws::default();
+        draw_triangles(&mut stores, &mut draws, name, &vertices, &material);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        traced_light(
+            &mut renderer,
+            &mut stores,
+            (viewport, viewpoint, &draws),
+            64,
+            2,
+        )
+    });
+    let factor = 0.75 * 128.0 / 255.0;
+    for (i, (plain, over)) in plain.iter().zip(&over).enumerate() {
+        let expected = *plain * factor;
+        assert!(expected.min_element() > 0.0, "pixel {i} shows no light");
+        assert!(
+            (*over - expected).abs().max_element() < 0.005 * expected.max_element(),
+            "pixel {i}: {over} under a clearcoat, {expected} of the plastic's"
+        );
+    }
+}
+
+/// Asserts that each of `cases`, its name, material and how many of a unit cube's faces it has,
+/// shows the light of the uniform sky around it, paths traced.
+///
+/// Each pixel's standard error is the spread of 64 batches of 16 paths. Each pixel is within 6 of
+/// them of the sky, past the share of it the case allows, and a half float's step, which the light
+/// is read back in. The pixels whose batches differ show the finish: their mean is within 4 of its
+/// standard errors and that share.
+fn vanish_in_a_uniform_sky(cases: &[(&str, Material, usize, f64)]) {
     const SIZE: u32 = 48;
     const SKY: f32 = 0.5;
     const PATHS: u32 = 1_024;
     const BATCHES: u32 = 64;
     const BOUNCES: u32 = 32;
-    const ROUGHNESS: f32 = 0.5;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
         return;
     };
@@ -1105,17 +1488,6 @@ pub(crate) fn rough_glass_vanishes_in_a_uniform_sky() {
         })
         .collect();
     let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
-    let solid = Finish::Glass {
-        color: Vec3::ONE,
-        roughness: ROUGHNESS,
-        ior: 1.5,
-        absorbs: None,
-    };
-    let pane = Finish::Pane {
-        color: Vec3::ONE,
-        roughness: ROUGHNESS,
-        ior: 1.5,
-    };
     // Toward the origin from above the cube's corner, so three of its faces show.
     let eye = Vec3::new(1.6, 1.3, 2.0);
     let forward = -eye.normalize();
@@ -1136,10 +1508,10 @@ pub(crate) fn rough_glass_vanishes_in_a_uniform_sky() {
     let (sky, batches) = (f64::from(SKY), f64::from(BATCHES));
     // A half float's step from 0.5 to 1, 2⁻¹¹.
     let step = 1.0 / 2048.0;
-    for (what, finish, faces) in [("a cube", solid, &faces[..]), ("a pane", pane, &faces[..1])] {
-        let vertices = flat(faces.iter().map(|corners| (corners, &uvs)));
+    for &(what, material, count, allowed) in cases {
+        let vertices = flat(faces[..count].iter().map(|corners| (corners, &uvs)));
         let mut draws = Draws::default();
-        draw_triangles(&mut stores, &mut draws, what, &vertices, &finish.material());
+        draw_triangles(&mut stores, &mut draws, what, &vertices, &material);
         settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
         let view = (viewport, viewpoint, &draws);
         // Each pixel's mean so far, and the sum of its batches' squared means.
@@ -1160,7 +1532,8 @@ pub(crate) fn rough_glass_vanishes_in_a_uniform_sky() {
             let mean = mean.as_dvec3();
             let spread = (*squares - batches * mean * mean) / (batches - 1.0);
             let error = spread.max(DVec3::ZERO) / batches;
-            let z = (mean - sky).abs() / (error + step * step).powf(0.5);
+            let past = ((mean - sky).abs() - allowed * sky).max(DVec3::ZERO);
+            let z = past / (error + step * step).powf(0.5);
             farthest = farthest.max(z.max_element());
             if spread.max_element() > 0.0 {
                 sum += mean;
@@ -1182,7 +1555,7 @@ pub(crate) fn rough_glass_vanishes_in_a_uniform_sky() {
         assert!(farthest < 6.0, "{what}: a pixel strays too far: {summary}");
         let off = ((shown - sky).abs() - 4.0 * error).max_element();
         assert!(
-            off < 0.001 * sky,
+            off < allowed * sky,
             "{what}: its pixels stray too far: {summary}"
         );
     }
@@ -2914,6 +3287,89 @@ pub(crate) fn nested_solid_glass_preserves_outer_absorption_and_relative_ior() {
         center.y > 0.89 && center.z > 0.89,
         "nested glass green/blue {center} should suffer no inner Fresnel loss (~0.92)"
     );
+    shut_down(renderer);
+}
+
+/// Glass dims a lamp of a size inside it once, whatever a path passes through on the way.
+///
+/// The view looks straight into a glass cube that absorbs red, at a lamp's sphere 0.6 from its near
+/// face. A card of alpha 0 stands between the two. Paths pass it in two stretches, each dimmed by its
+/// own length, so it must change nothing: a lamp dimmed by the whole way and again by the first
+/// stretch loses half its red.
+pub(crate) fn glass_dims_a_lamp_inside_it_once() {
+    const SIZE: u32 = 32;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+    let faces = cube_faces(Vec3::ZERO, 1.0);
+    let glass = Finish::Glass {
+        color: Vec3::ONE,
+        roughness: 0.0,
+        ior: 1.5,
+        absorbs: Some((Vec3::new(math::libm::expf(-2.0), 1.0, 1.0), 1.0)),
+    };
+    let mut alone = Draws::default();
+    draw_triangles(
+        &mut stores,
+        &mut alone,
+        "glass",
+        &flat(faces.iter().map(|corners| (corners, &uvs))),
+        &glass.material(),
+    );
+    let mut behind_card = Draws::default();
+    draw_triangles(
+        &mut stores,
+        &mut behind_card,
+        "glass round a card",
+        &flat(faces.iter().map(|corners| (corners, &uvs))),
+        &glass.material(),
+    );
+    let card = stores.materials.add(&Material {
+        base_color: Vec4::new(1.0, 1.0, 1.0, 0.0),
+        alpha: AlphaMode::Blend,
+        double_sided: true,
+        ..Material::default()
+    });
+    let square = model_square(&mut stores.meshes);
+    let card = MeshDraw::with_material(square, card, &stores.materials, &mut stores.shaders);
+    behind_card.push_draw(Mat4::from_translation(Vec3::Z * 0.6), &card, 0);
+    let radius = 0.4;
+    stores.lights = vec![RenderLight {
+        kind: RenderLightKind::Point,
+        position: Vec3::ZERO,
+        direction: Vec3::NEG_Y,
+        color: Vec3::splat(3.0),
+        range: None,
+        shadow_distance: None,
+        size: radius,
+    }];
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 5.0),
+        projection: Projection::Orthographic {
+            height: 0.1,
+            near: 0.1,
+            far: 20.0,
+        },
+        ..Viewpoint::default()
+    };
+    let viewport = filling([SIZE, SIZE]);
+    let [alone, behind_card] = [&alone, &behind_card].map(|draws| {
+        settle(&mut renderer, &mut stores, viewport, viewpoint, draws);
+        let view = (viewport, viewpoint, draws);
+        let light = traced_light(&mut renderer, &mut stores, view, 128, 0);
+        light.iter().sum::<Vec3>() / light.len() as f32
+    });
+    println!("lamp in glass {alone}, behind a card {behind_card}");
+    // Through the near face, which reflects 0.04, then 0.6 of glass that takes 2 a unit of red.
+    let radiance = 3.0 / (PI * radius * radius) * 0.96;
+    let expected = Vec3::new(math::libm::expf(-2.0 * 0.6), 1.0, 1.0) * radiance;
+    for (light, of) in [(alone, expected), (behind_card, expected)] {
+        let off = (light / of - 1.0).abs().max_element();
+        assert!(off < 0.01, "{light} against {of}");
+    }
     shut_down(renderer);
 }
 

@@ -270,6 +270,7 @@ pub(crate) fn takes(transform: &Transform) -> bool {
 /// - Its color and intensity aren't negative.
 /// - Its range, if any, is above 0.
 /// - A spot's inner angle is from 0 up to an outer one above it, of at most a quarter turn.
+/// - Its radius, which the engine gives it, isn't negative.
 pub(crate) fn allowed(light: &Light) -> bool {
     let Light {
         color,
@@ -277,6 +278,7 @@ pub(crate) fn allowed(light: &Light) -> bool {
         range,
         inner_cone,
         outer_cone,
+        radius,
         ..
     } = *light;
     color.is_finite()
@@ -286,4 +288,6 @@ pub(crate) fn allowed(light: &Light) -> bool {
         && range.is_none_or(|range| range.is_finite() && range > 0.0)
         && (0.0..outer_cone).contains(&inner_cone)
         && outer_cone <= std::f32::consts::FRAC_PI_2
+        && radius.is_finite()
+        && radius >= 0.0
 }

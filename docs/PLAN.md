@@ -219,6 +219,9 @@ Each phase's milestones, and what each deferred, are in git history.
   `Sky::Atmosphere` horizon haze upgrading all seven D-grade scenes (`climb`, `caves`, `colony`,
   `factory`, `village`, `talk`, `world`) to B+/A- with freshly recorded `crossing.recording`
   (2026-12-19)
+- **Shadows of point and spot lights**: tiles of one atlas, sized by what the light covers on
+  screen and kept while it and its casters hold still, in models, sprites, glass, fog and ray-traced
+  reflections; nothing inside a light's `radius` shades it (2026-12-23)
 - **2D art pipeline**: looks with light, ink and palette, a platformer's `side` view, rigs' clips
   baked to frames that `World::baked` plays by name, backdrops that repeat, and `gg art view`
   (2026-12-22)
@@ -329,6 +332,9 @@ Each phase's milestones, and what each deferred, are in git history.
   for one rendered revision, recipe publication, texture load or range of settled ticks.
 - **Faster drawing and checks** (2026-12-21). Frames reuse unchanged world data and track image
   lifetimes. Pixel probes read one texel, native builds refresh one binary and gates keep separate logs.
+- **Car paint in the paths** (2026-12-23). A dielectric's coat reflects by its own IOR and specular
+  color, and paths trace a clearcoat over any material, losing none of a white sky; held pixel by
+  pixel to Cycles in a coated box. The raster draws neither a clearcoat nor a specular color yet.
 - **The render lab** (2026-12-23). `gg render-lab` scores the raster's light against the path
   tracer's in the views of real scenes, shows where it's off, and holds a change to a baseline.
 
@@ -484,12 +490,12 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Bloom's radius and threshold, lens dirt and flares, `.cube` LUTs, curves, lens distortion, moving dither | A look needs them |
 | Depth of field: bokeh shapes, autofocus, a camera's sensor and focal length, a full-size pass for circles under a texel past 1,200 rows | A look or its cost needs it |
 | Motion blur: inner edges and tile neighbors as later filters do, a shutter in time, objects kept sharp | Edges look wrong, or high refresh rates |
-| Shadows from point and spot lights and several suns, for models and sprites alike; blended cascades, a setting for their count, soft and contact shadows | A game needs them |
+| Shadows from several suns; colored ones from lamps through glass; blended cascades, a setting for their count, soft and contact shadows | A game needs them |
 | A model's lights left out where a scene places it: the 16 Bistros shine 16 suns | A scene places a sun-holding model more than once |
 | Skies: clouds, night, space, sunlight dimmed at each point, haze on unlit draws; image skies turned, mipped, prefiltered over frames | A sky needs it |
-| Fog: local volumes, fog that drifts, lamps' shadows in it, a scattering scale per light, quality levels, orthographic views' volume, its passes on the compute queue; its cover kept between frames, or one per band of distance for long reaches; a floor on the sky's light it keeps from covered air | A game needs mist or shadowed lamps, cheaper fog, a reach past 500, or covered fog reads as black smoke |
+| Fog: local volumes, fog that drifts, a scattering scale per light, quality levels, orthographic views' volume, its passes on the compute queue; its cover kept between frames, or one per band of distance for long reaches; a floor on the sky's light it keeps from covered air | A game needs mist or shadowed lamps, cheaper fog, a reach past 500, or covered fog reads as black smoke |
 | AO: bent normals, normal maps' horizons, ortho views, quality settings, a visibility bitmask, ray traced | A look, projection or device needs it |
-| Reflections: probes, rays sampled by roughness, cheaper traces, ortho views, TAA's history reused | Interiors, rough glossy floors, slow devices |
+| Reflections: probes, rays over the lobes without TAA, half the pixels traced, ortho views | Interiors without ray tracing, players on SMAA, slow devices |
 | HD-2D: sprites in reflections, which needs their normals written; billboards casting turned to the sun, not the view, whose side light now thins their shadows; sprite shadows' and tilt-shift's frame times measured | A scene's water should mirror its sprites, a side sun looks wrong, or a profile asks |
 | The tile grid drawn in 3D at scale: machines, belts and items as instanced models, culled by chunk, measured first at 100,000 machines; walls cut away near the cursor | A 3D flagship begins |
 | Drawing at scale: culling for tilted and perspective views; children, parallax, motor-juiced rows and tables with other drawn kinds indexed; textures, lights and tile maps on the map, and picks on it; the index's scan of moving rows (0.8 ms at a million) and `Placements` visiting every row | A game draws a large world at an angle, a large world's drawn rows aren't plain sprites, or a profile asks |
@@ -500,7 +506,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Particle pools that shrink, and bursts faster than a lifetime | A game's peak or burst rate needs it |
 | Detail that falls to fit the GPU: a frame's caps sized by its memory budget, the farthest draws dropped first, and textures streamed without their largest mips. The caps are now the same on every GPU, and a world past its memory ends a shipped game | A game's world nears the memory of a GPU it targets |
 | Upscalers behind the render scale: DLSS, FSR, XeSS | A game's frame needs one |
-| The tracer held to Cycles past Lambertian surfaces, metals, plastic's coat, textures, smooth meshes, glass and image skies, a scene each: spots' cones and lights' ranges | Traced views must stand for Blender's light past those |
+| The tracer held to Cycles past Lambertian surfaces, metals, plastic's coat, textures, smooth meshes, glass, image skies and lights' sizes, a scene each: a spot's soft edge and lights' ranges, which glTF defines its own way | Traced views must stand for Blender's light past those |
 
 ### Text, a game's UI and audio
 

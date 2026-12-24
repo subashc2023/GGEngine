@@ -16,7 +16,7 @@ use crate::systems::apply;
 /// Each box: its name, which names its model and its prefab, and its file in gg-renderer's
 /// references, which its test `paths_traced_through_the_cornell_box_match_cycles` traces. In the
 /// order of the scene's views.
-const BOXES: [(&str, &str); 9] = [
+const BOXES: [(&str, &str); 12] = [
     (
         "cornell_box",
         include_str!("../../../../crates/gg-renderer/tests/references/cornell_box.txt"),
@@ -53,6 +53,20 @@ const BOXES: [(&str, &str); 9] = [
         "cornell_box_thin_glass",
         include_str!("../../../../crates/gg-renderer/tests/references/cornell_box_thin_glass.txt"),
     ),
+    (
+        "cornell_box_coat",
+        include_str!("../../../../crates/gg-renderer/tests/references/cornell_box_coat.txt"),
+    ),
+    (
+        "cornell_box_sized_lights",
+        include_str!(
+            "../../../../crates/gg-renderer/tests/references/cornell_box_sized_lights.txt"
+        ),
+    ),
+    (
+        "cornell_box_coat_lights",
+        include_str!("../../../../crates/gg-renderer/tests/references/cornell_box_coat_lights.txt"),
+    ),
 ];
 
 /// The showcase's Cornell scene shows the boxes gg-renderer's paths are held to, a view of each.
@@ -62,10 +76,9 @@ const BOXES: [(&str, &str); 9] = [
 ///   quad's triangles flat and each sphere's smooth, as the renderer's test draws them, its
 ///   textures PNGs sampled at the nearest texel. `GG_UPDATE_REFERENCES=1` writes them again.
 /// - The scene is exposed at 1 under no sky.
-/// - A pick of a view puts its box in place of the last: the box's prefab alone, holding its
-///   parts' models, each at its origin, and nothing else to see, and its lights, as its file has
-///   them. The view sees through the
-///   file's camera. The test picks each view in turn, then the first again.
+/// - A pick of a view puts its box in place of the last: the box's prefab alone, holding its parts'
+///   models, each at its origin, and nothing else to see, and its lights, as its file has them. The
+///   view sees through the file's camera. The test picks each view in turn, then the first again.
 #[test]
 fn the_cornell_scene_shows_the_renderers_boxes() {
     let update = std::env::var_os("GG_UPDATE_REFERENCES").is_some_and(|value| value == "1");
@@ -100,7 +113,7 @@ fn the_cornell_scene_shows_the_renderers_boxes() {
     );
     assert_eq!(environment.sky, Sky::ClearColor, "no sky");
     assert!(environment.fog.is_none(), "no fog");
-    for order in [1, 2, 3, 4, 5, 6, 7, 8, 9, 1] {
+    for order in (1..=boxes.len() as u32).chain([1]) {
         let (name, boxed) = &boxes[order as usize - 1];
         apply(cx.world_mut(), &Command::View { order });
         shows(cx.world(), order, name, boxed);
@@ -173,36 +186,48 @@ fn shows(world: &World, order: u32, name: &str, boxed: &Cornell) {
     );
 
     let lit = world.query::<(gg_engine::Entity, &Light)>();
-    let mut lights: Vec<(bool, Vec3, Vec3)> = lit
+    let mut lights: Vec<Lamp> = lit
         .map(|(entity, light)| {
             assert!(light.range.is_none(), "{name}: a light of no range");
             let global = world.global_transform(entity).expect("placed");
-            let at = match light.kind {
-                LightKind::Point => global.matrix.translation.as_vec3(),
-                LightKind::Directional => global.rotation * Vec3::NEG_Z,
-                LightKind::Spot => panic!("{name}: no spot"),
+            let (at, way) = (
+                global.matrix.translation.as_vec3(),
+                global.rotation * Vec3::NEG_Z,
+            );
+            if light.kind == LightKind::Spot {
+                assert!(
+                    light.inner_cone.to_bits() == light.outer_cone.to_bits(),
+                    "{name}: a hard edge"
+                );
+            }
+            // What its kind doesn't read is 0, as the file gives none.
+            let (at, way, cone, size) = match light.kind {
+                LightKind::Point => (at, Vec3::ZERO, 0.0, light.radius),
+                LightKind::Directional => (Vec3::ZERO, way, 0.0, light.angle),
+                LightKind::Spot => (at, way, light.outer_cone, light.radius),
             };
-            (
-                light.kind == LightKind::Point,
+            Lamp {
+                kind: light.kind,
                 at,
-                light.color * light.intensity,
-            )
+                way,
+                light: light.color * light.intensity,
+                cone,
+                size,
+            }
         })
         .collect();
     for lamp in &boxed.lights {
-        let at = if lamp.point {
-            lamp.at
-        } else {
-            lamp.at.normalize()
-        };
-        let same = |&(point, there, light): &(bool, Vec3, Vec3)| {
-            let off = (light - lamp.light).abs().max_element();
-            point == lamp.point
-                && there.distance(at) < 1e-5
+        let same = |found: &Lamp| {
+            let off = (found.light - lamp.light).abs().max_element();
+            found.kind == lamp.kind
+                && found.at.distance(lamp.at) < 1e-5
+                && found.way.distance(lamp.way) < 1e-5
                 && off <= 1e-5 * lamp.light.max_element()
+                && (found.cone - lamp.cone).abs() < 1e-6
+                && (found.size - lamp.size).abs() < 1e-6
         };
         let found = lights.iter().position(same);
-        let found = found.unwrap_or_else(|| panic!("{name}: no light is the file's at {at}"));
+        let found = found.unwrap_or_else(|| panic!("{name}: no light is the file's {lamp:?}"));
         lights.swap_remove(found);
     }
     assert!(
@@ -212,8 +237,8 @@ fn shows(world: &World, order: u32, name: &str, boxed: &Cornell) {
 }
 
 /// A Cornell box as its file says, in the format `cornell_box.txt` gives, with the textures
-/// `cornell_box_textured.txt` adds, the spheres `cornell_box_smooth.txt` adds and the glass
-/// `cornell_box_glass.txt` adds.
+/// `cornell_box_textured.txt` adds, the spheres `cornell_box_smooth.txt` adds, the glass
+/// `cornell_box_glass.txt` adds and the lights' sizes `cornell_box_sized_lights.txt` adds.
 struct Cornell {
     /// Where the camera is, a point it looks at, and its field of view from top to bottom, in
     /// degrees.
@@ -426,6 +451,17 @@ enum Finish {
     Metal { color: Vec3, roughness: f32 },
     /// glTF's dielectric, of IOR 1.5 and specular factor 1: its base color and its roughness.
     Plastic { color: Vec3, roughness: f32 },
+    /// glTF's metallic-roughness material whole: its base color, metallic and roughness, its IOR,
+    /// specular factor and color, and its clearcoat's factor and roughness.
+    Layered {
+        color: Vec3,
+        metallic: f32,
+        roughness: f32,
+        ior: f32,
+        specular: f32,
+        tint: Vec3,
+        coat: [f32; 2],
+    },
     /// A solid's glass, glTF's transmission of 1 in a volume: its base color, roughness and IOR,
     /// and the attenuation color it takes on each distance, if it absorbs.
     Glass {
@@ -444,13 +480,20 @@ enum Finish {
 }
 
 /// A light of a [`Cornell`] box, and what it gives at an exposure of 1.
+#[derive(Debug)]
 struct Lamp {
-    /// A point light, or else the sun.
-    point: bool,
-    /// Where a point light is, or the way the sun shines, of any length.
+    kind: LightKind,
+    /// Where a point light or a spot is: 0 for the sun.
     at: Vec3,
-    /// A point light's candela, or the sun's lux.
+    /// The way a spot or the sun shines, a unit: 0 for a point light.
+    way: Vec3,
+    /// A point light's or a spot's candela, or the sun's lux.
     light: Vec3,
+    /// The angle of a spot's hard edge from its way, in radians.
+    cone: f32,
+    /// The radius of a point light or a spot, or the angle the sun's disk spans, in radians: 0 for
+    /// none.
+    size: f32,
 }
 
 impl Cornell {
@@ -492,6 +535,20 @@ impl Cornell {
                         Finish::Metal { color, roughness }
                     } else {
                         Finish::Plastic { color, roughness }
+                    };
+                    materials.push((rest[0].to_owned(), finish));
+                }
+                "layered" => {
+                    let read = numbers(1);
+                    assert_eq!(read.len(), 12, "a layered material takes 12 numbers");
+                    let finish = Finish::Layered {
+                        color: vector(&read, 0),
+                        metallic: read[3],
+                        roughness: read[4],
+                        ior: read[5],
+                        specular: read[6],
+                        tint: vector(&read, 7),
+                        coat: [read[10], read[11]],
                     };
                     materials.push((rest[0].to_owned(), finish));
                 }
@@ -585,10 +642,37 @@ impl Cornell {
                 }
                 "point" | "sun" => {
                     let read = numbers(0);
+                    let size = read.get(6).copied().unwrap_or(0.0);
+                    let (at, light) = (vector(&read, 0), vector(&read, 3));
+                    lights.push(if kind == "point" {
+                        Lamp {
+                            kind: LightKind::Point,
+                            at,
+                            way: Vec3::ZERO,
+                            light,
+                            cone: 0.0,
+                            size,
+                        }
+                    } else {
+                        Lamp {
+                            kind: LightKind::Directional,
+                            at: Vec3::ZERO,
+                            way: at.normalize(),
+                            light,
+                            cone: 0.0,
+                            size: to_radians(size),
+                        }
+                    });
+                }
+                "spot" => {
+                    let read = numbers(0);
                     lights.push(Lamp {
-                        point: kind == "point",
+                        kind: LightKind::Spot,
                         at: vector(&read, 0),
-                        light: vector(&read, 3),
+                        way: vector(&read, 3).normalize(),
+                        light: vector(&read, 6),
+                        cone: to_radians(read[9]),
+                        size: read[10],
                     });
                 }
                 _ => panic!("no line of a Cornell box starts {kind:?}"),
@@ -621,7 +705,7 @@ fn model(name: &str, boxed: &Cornell, part: &Part) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let (mut nodes, mut meshes, mut materials) = (Vec::new(), Vec::new(), Vec::new());
     let (mut accessors, mut views) = (Vec::new(), Vec::new());
-    let (mut glows, mut glass, mut solid) = (false, false, false);
+    let (mut glows, mut glass, mut solid, mut layered) = (false, false, false, false);
     let quads = || part.quads.iter().map(|&quad| &boxed.quads[quad]);
     let spheres = || part.spheres.iter().map(|&sphere| &boxed.spheres[sphere]);
     // The textures the part's materials map, in the box's order.
@@ -755,6 +839,30 @@ fn model(name: &str, boxed: &Cornell, part: &Part) -> Vec<u8> {
                 r#"{{"name":"{material}","pbrMetallicRoughness":{{"baseColorFactor":{}{base},"metallicFactor":0,"roughnessFactor":{roughness}{surface}}}{normal},"doubleSided":true}}"#,
                 opaque(color)
             ),
+            Finish::Layered {
+                color,
+                metallic,
+                roughness,
+                ior,
+                specular,
+                tint,
+                coat: [coat, coat_roughness],
+            } => {
+                layered = true;
+                let mut extensions = format!(
+                    r#""KHR_materials_ior":{{"ior":{ior}}},"KHR_materials_specular":{{"specularFactor":{specular},"specularColorFactor":{}}}"#,
+                    list(tint)
+                );
+                if coat > 0.0 {
+                    extensions += &format!(
+                        r#","KHR_materials_clearcoat":{{"clearcoatFactor":{coat},"clearcoatRoughnessFactor":{coat_roughness}}}"#
+                    );
+                }
+                format!(
+                    r#"{{"name":"{material}","pbrMetallicRoughness":{{"baseColorFactor":{}{base},"metallicFactor":{metallic},"roughnessFactor":{roughness}{surface}}}{normal},"doubleSided":true,"extensions":{{{extensions}}}}}"#,
+                    opaque(color)
+                )
+            }
             Finish::Glass {
                 color,
                 roughness,
@@ -834,6 +942,9 @@ fn model(name: &str, boxed: &Cornell, part: &Part) -> Vec<u8> {
     }
     if solid {
         used += r#","KHR_materials_volume""#;
+    }
+    if layered {
+        used += r#","KHR_materials_ior","KHR_materials_clearcoat""#;
     }
     let roots: Vec<String> = (0..nodes.len()).map(|node| node.to_string()).collect();
     let json = format!(

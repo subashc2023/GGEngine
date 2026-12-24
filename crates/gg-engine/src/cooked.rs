@@ -22,7 +22,8 @@
 //!             parent's index, its primitive's and its skin's, each u32::MAX for none; and its
 //!             light's kind,
 //!             a byte (0 for none, then directional, point, spot), and, if it has one, its color
-//!             (3 f32s), intensity, range (0 for none), inner cone and outer cone (an f32 each)
+//!             (3 f32s), intensity, range (0 for none), inner cone, outer cone and radius (an f32
+//!             each)
 //! primitives  a count, then each one's name, as a string; its mesh: its packing (8 f32s: offset,
 //!             step, offset and scale of its texture coordinates), its vertices' count and each
 //!             vertex as `PackedVertex` lays it out (3 u16s, an i16, 4 i16s, 2 u16s and 4 bytes),
@@ -38,10 +39,13 @@
 //!             specular-glossiness),
 //!             then its metallic and roughness (an f32 each) or its specular color (3 f32s) and
 //!             glossiness (an f32), its normal scale and occlusion strength (an f32 each),
-//!             emission (3 f32s), transmission, ior and specular factor (an f32 each), and its
+//!             emission (3 f32s), transmission, ior and specular factor (an f32 each), its specular
+//!             color (3 f32s), and its
 //!             volume: a solidity flag (a byte: 0 for none, 1 for solid) followed, if solid, by
-//!             its attenuation color (3 f32s) and attenuation distance (an f32); each of its
-//!             textures in `Slot`'s order, as its image (u32::MAX for none), whether it's nearest
+//!             its attenuation color (3 f32s) and attenuation distance (an f32); its clearcoat: a
+//!             flag (a byte: 0 for none, 1 for one) followed, if it has one, by its factor,
+//!             roughness and normal scale (an f32 each); each of its textures in `Slot`'s order,
+//!             the clearcoat's 3 only if it has one, as its image (u32::MAX for none), whether it's nearest
 //!             (a byte) and its wrap (a byte: clamp, repeat, mirror); its alpha mode (a byte:
 //!             opaque, mask, blend), the mask's cutoff (an f32), and whether it's double-sided and
 //!             unlit (a byte each)
@@ -68,7 +72,7 @@ use gg_renderer::{
 };
 
 use crate::codes;
-use crate::gltf::{self, Imported, Material, Part, Primitive, Sampling};
+use crate::gltf::{self, Clearcoat, Imported, Material, Part, Primitive, Sampling, Slot};
 use crate::image::{Image, read_ktx2};
 use crate::model;
 use crate::package::{Files, Kind};
@@ -164,6 +168,7 @@ fn encode_part(bytes: &mut Vec<u8>, part: &Part) {
             light.range.unwrap_or(0.0),
             light.inner_cone,
             light.outer_cone,
+            light.radius,
         ],
     );
 }
@@ -238,6 +243,15 @@ fn encode_mesh(bytes: &mut Vec<u8>, mesh: &ModelMesh) {
     }
 }
 
+/// How many of a material's textures it's written with, in `Slot`'s order: a clearcoat's are the
+/// last.
+fn textures_of(clearcoat: Option<Clearcoat>) -> usize {
+    match clearcoat {
+        Some(_) => Slot::ALL.len(),
+        None => Slot::Clearcoat as usize,
+    }
+}
+
 fn encode_material(bytes: &mut Vec<u8>, material: &Material) {
     floats(bytes, &material.base_color);
     match material.workflow {
@@ -263,6 +277,7 @@ fn encode_material(bytes: &mut Vec<u8>, material: &Material) {
         bytes,
         &[material.transmission, material.ior, material.specular],
     );
+    floats(bytes, &material.specular_color);
     match material.volume {
         None => bytes.push(0),
         Some(volume) => {
@@ -271,7 +286,14 @@ fn encode_material(bytes: &mut Vec<u8>, material: &Material) {
             floats(bytes, &[volume.attenuation_distance]);
         }
     }
-    for texture in material.textures {
+    match material.clearcoat {
+        None => bytes.push(0),
+        Some(coat) => {
+            bytes.push(1);
+            floats(bytes, &[coat.factor, coat.roughness, coat.normal_scale]);
+        }
+    }
+    for texture in &material.textures[..textures_of(material.clearcoat)] {
         index(bytes, texture.map(|texture| texture.image));
         let (nearest, wrap) = texture.map_or((false, Wrap::Repeat), |texture| {
             (texture.nearest, texture.wrap)
@@ -682,7 +704,7 @@ impl<'a> Reader<'a> {
             3 => LightKind::Spot,
             _ => return Err(format!("has a light of kind {kind}")),
         };
-        let [r, g, b, intensity, range, inner_cone, outer_cone] = self.floats()?;
+        let [r, g, b, intensity, range, inner_cone, outer_cone, radius] = self.floats()?;
         if !(range.is_finite() && range >= 0.0) {
             return Err("has a light whose range is negative or not finite".to_owned());
         }
@@ -693,12 +715,13 @@ impl<'a> Reader<'a> {
             range: (range > 0.0).then_some(range),
             inner_cone,
             outer_cone,
+            radius,
             // The rest is the default, like glTF's light: glTF says nothing of shadows.
             ..Light::default()
         };
         if !gltf::allowed(&light) {
-            let problem = "has a light of a negative color or intensity, a cone's angles out of \
-                           order or past a quarter turn, or a number that isn't finite";
+            let problem = "has a light of a negative color, intensity or radius, a cone's angles \
+                           out of order or past a quarter turn, or a number that isn't finite";
             return Err(problem.to_owned());
         }
         Ok(Some(light))
@@ -730,6 +753,7 @@ impl<'a> Reader<'a> {
         let [normal_scale, occlusion_strength] = self.floats()?;
         let emissive = self.floats()?;
         let [transmission, ior, specular] = self.floats()?;
+        let specular_color = self.floats()?;
         let flag = |byte: u8, what: &str| match byte {
             0 => Ok(false),
             1 => Ok(true),
@@ -745,8 +769,19 @@ impl<'a> Reader<'a> {
         } else {
             None
         };
-        let mut textures = [None; 5];
-        for texture in &mut textures {
+        let [coated]: [u8; 1] = self.take(1)?.try_into().expect("a byte");
+        let clearcoat = if flag(coated, "clearcoat")? {
+            let [factor, roughness, normal_scale] = self.floats()?;
+            Some(Clearcoat {
+                factor,
+                roughness,
+                normal_scale,
+            })
+        } else {
+            None
+        };
+        let mut textures = [None; Slot::ALL.len()];
+        for texture in &mut textures[..textures_of(clearcoat)] {
             let image = self.index()?;
             let [nearest, wrap]: [u8; 2] = self.take(2)?.try_into().expect("two bytes");
             let wrap = match wrap {
@@ -787,6 +822,8 @@ impl<'a> Reader<'a> {
             volume,
             ior,
             specular,
+            specular_color,
+            clearcoat,
         };
         if !material.is_finite() {
             return Err("has a material of a number that isn't finite".to_owned());
@@ -815,6 +852,16 @@ impl<'a> Reader<'a> {
                 "has a material whose specular is {}, outside 0 to 1",
                 material.specular
             ));
+        }
+        if material.specular_color.iter().any(|&channel| channel < 0.0) {
+            return Err("has a material whose specularColor is below 0".to_owned());
+        }
+        if let Some(coat) = material.clearcoat
+            && ![coat.factor, coat.roughness]
+                .iter()
+                .all(|factor| (0.0..=1.0).contains(factor))
+        {
+            return Err("has a material whose clearcoat is outside 0 to 1".to_owned());
         }
         if let Some(volume) = material.volume
             && !volume

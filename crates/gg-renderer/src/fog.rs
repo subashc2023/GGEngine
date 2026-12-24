@@ -120,13 +120,12 @@ pub struct Fog {
     /// This is Henyey-Greenstein's g. At 0 the fog scatters alike every way. Toward 1, a glow round
     /// the sun narrows and brightens. Clamped to 0.99. 0.6 by default.
     pub anisotropy: f32,
-    /// How far from the eye the fog takes the sun's shadows and the frame's point and spot
-    /// lights, in world units. 64 by default.
+    /// How far from the eye the fog takes the sun's shadows, and the frame's point and spot
+    /// lights with theirs, in world units. 64 by default.
     ///
     /// Within it, the fog is lit in froxels, 8 pixels across through 1080p (capped at 240 along
-    /// the longer side) and 64 slices deep, so a shadow narrower than a froxel blurs. Point and
-    /// spot lights cast no shadows into it. The sky's light
-    /// reaches only air that sees the sky past what's opaque, in the share it sees: none under a
+    /// the longer side) and 64 slices deep, so a shadow narrower than a froxel blurs. The sky's
+    /// light reaches only air that sees the sky past what's opaque, in the share it sees: none under a
     /// roof. Past it, and in an orthographic view, every point is lit alike by the sky and the sun,
     /// as if nothing shadowed it. 0 for nowhere, which costs nothing.
     pub volume: f32,

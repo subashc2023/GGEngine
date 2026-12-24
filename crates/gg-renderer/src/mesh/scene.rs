@@ -533,14 +533,37 @@ impl Kept {
     /// Each instance that moves: the index of its run and its transform. An instance that went
     /// since [`Kept::settle`] last ran is left out.
     pub(crate) fn moving(&self) -> impl Iterator<Item = (usize, Mat4)> + '_ {
+        (self.moving_slots()).map(|(run, slot)| (run, self.instance(slot).0))
+    }
+
+    /// Each instance that moves, as [`Kept::moving`] has them: the index of its run and its slot.
+    pub(crate) fn moving_slots(&self) -> impl Iterator<Item = (usize, u32)> + '_ {
         self.moving.iter().filter_map(|&slot| {
             let batch = (*self.slots.get(slot as usize)?)?.batch;
             let key = |run: &SceneRun| (run.shader, run.mesh, faces(run.faces));
             let run =
                 (self.runs).binary_search_by_key(&(batch.shader, batch.mesh, batch.faces), key);
-            let transform = Mat4::from_cols_array(&self.records[slot as usize].transform);
-            Some((run.ok()?, transform))
+            Some((run.ok()?, slot))
         })
+    }
+
+    /// The slots of `run`'s instances, in draw order.
+    pub(crate) fn slots(&self, run: &SceneRun) -> &[u32] {
+        &self.order[run.first as usize..(run.first + run.count) as usize]
+    }
+
+    /// Whether slot `slot`'s instance moves ([`Kept::settle`]).
+    pub(crate) fn slot_moves(&self, slot: u32) -> bool {
+        self.listed.get(slot as usize).copied().unwrap_or(false)
+    }
+
+    /// Slot `slot`'s instance's transform and its parameters' bytes, as many as any draw's.
+    pub(crate) fn instance(&self, slot: u32) -> (Mat4, &[u8]) {
+        let record = &self.records[slot as usize];
+        (
+            Mat4::from_cols_array(&record.transform),
+            bytemuck::cast_slice(&record.params),
+        )
     }
 
     /// In draw order.

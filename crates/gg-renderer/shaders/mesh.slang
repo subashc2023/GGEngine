@@ -4,6 +4,7 @@
 // matches its Rust one field for field:
 // - `Corner`: `Corner` in src/sprite.rs.
 // - `Light`: `GpuLight` in src/light.rs.
+// - `LampFace`: `GpuFace` in src/lamps.rs.
 // - `Material`: `Entry` in src/model.rs.
 // - `Shadows`: `ShadowData` in src/shadow.rs.
 // - `Clusters`: `ClusterData` in src/cluster.rs.
@@ -60,7 +61,40 @@ struct Light {
     // The radius of the sphere a point or spot shines from, or half the angle a directional light's
     // disk spans, in radians. 0 for a light of no size.
     float size;
+    // The first of its shadow's tiles in `Frame::lamps`, with `LAMP_CUBE` set for six, or
+    // `NO_LAMP_SHADOW`: always for a directional light, whose shadows are `Frame::shadows`.
+    uint shadow;
 };
+
+// `Light::shadow` of a light without tiles, and its bit for the six faces of a cube: `NONE` and
+// `CUBE` in src/lamps.rs.
+static const uint NO_LAMP_SHADOW = 0xFFFFFFFF;
+static const uint LAMP_CUBE = 0x80000000;
+
+// A tile of a point or spot light's shadow map (src/lamps.rs). A point `off` from `place` falls at
+// `float2(dot(right, off), dot(down, off)) / (dot(ahead, off) * spread)` in the tile, -1 to 1, at
+// depth `LAMP_NEAR / dot(ahead, off)`, nearer the light larger. The tile goes on 8 texels past its
+// face's sides.
+struct LampFace {
+    float3 right;
+    // World units a texel spans, per unit along `ahead`.
+    float texel;
+    float3 down;
+    // How much of the shadow shows, 0 to 1.
+    float strength;
+    float3 ahead;
+    // The tile's first cell of the atlas, across then down, and its side in cells, a byte each. Then
+    // 1 to read the atlas with what moves drawn over it, else 0.
+    uint tile;
+    // Where the light was as the tile was drawn: not where it is, while it waits for its turn.
+    float3 place;
+    float spread;
+};
+
+// `NEAR` in src/lamps.rs: a tile's depth is this over the distance along its axis.
+static const float LAMP_NEAR = 1.0 / 256.0;
+// `CELL` in src/lamps.rs: the atlas's texels a cell.
+static const float LAMP_CELL = 128.0;
 
 // A model's material, as glTF's metallic-roughness materials describe them, or
 // KHR_materials_pbrSpecularGlossiness's.
@@ -77,13 +111,15 @@ struct Material {
     // The alpha below which the masked shader discards.
     float cutoff;
     // 1 if it's unlit, 2 if it has a normal map, 4 if it's a specular-glossiness material, 8 if it
-    // blends, and 16 if its glass is a solid's (shading.slang's `SOLID`): the last two only paths
-    // traced read.
+    // blends, 16 if its glass is a solid's (shading.slang's `SOLID`), and 32 if its clearcoat has a
+    // normal map: 8 and 32 only paths traced read.
     uint flags;
     // Each texture's index and its sampler's: base color, metallic-roughness (or
     // specular-glossiness), normal, occlusion and emissive maps.
     uint2 textures[5];
-    // A specular-glossiness material's specular color, linear RGB, and glossiness, 0 for the other.
+    // A specular-glossiness material's specular color, linear RGB, and glossiness. For the other,
+    // KHR_materials_specular's color, which its dielectric reflects head-on in traced rays'
+    // light alone (dielectric.slang's `CoatColor`), and 0.
     float3 specular;
     float glossiness;
     // The share of its dielectric's diffuse light passing through: glass's, straight through a thin
@@ -93,13 +129,22 @@ struct Material {
     // factor: its Fresnel, head-on and at grazing, times this, from 0, none, to 1. 1 for a
     // specular-glossiness material.
     float specular_factor;
-    // The index of refraction of its glass, KHR_materials_ior's.
+    // The index of refraction of its dielectric and its glass, KHR_materials_ior's.
     float ior;
     // What a solid's glass absorbs per world unit, linear RGB, by Beer and Lambert's law: light
     // that travels x through it keeps exp(-absorption x). 0 for the others.
     float3 absorption;
-    // To 144 bytes, as model.rs's `Entry` is.
-    float3 unused;
+    // The share of it a clearcoat covers, KHR_materials_clearcoat's factor: 0 for none, as an unlit
+    // material's is. Then the clearcoat's roughness, and its normal map's scale. Only paths traced
+    // read it (clearcoat.slang).
+    float clearcoat;
+    float clearcoat_roughness;
+    float clearcoat_normal_scale;
+    // Its textures, each its index in 28 bits and its sampler's in the top 4: its factor's in red,
+    // its roughness's in green, and its normal map, bent by where `flags` holds 32.
+    uint clearcoat_textures[3];
+    // To 160 bytes, as model.rs's `Entry` is.
+    uint unused;
 };
 
 static const uint CASCADES = 4;
@@ -236,11 +281,12 @@ struct Reflected {
     // A bindless texture of the view's size padded to whole texels of its last level, in levels:
     // each pixel's mirror-ray light, exposed and `reflection_compressed`, times its trust, and the
     // trust in alpha; each level the binomial mean of the 4 by 4 under it. 0 without them, and in
-    // every pass but those shading the view.
+    // every pass but those shading the view. Where `ReflectionPlanes::planes` is 0, the view's size
+    // in one level: each lobe's light as resolve.slang averages it, exposed, times its trust.
     uint colors;
     // A bindless texture like `colors`: each pixel's normal in the view, 0 where nothing opaque is,
     // and in alpha how far its reflection spreads, in pixels per unit of the lobe angle's tangent,
-    // times its trust.
+    // times its trust. Where `ReflectionPlanes::planes` is 0, each ray's light times its trust.
     uint surfaces;
     // The roughness past which a surface takes the sky's specular light alone. The pass that finds
     // the normals reads it too, before there are `colors`.
@@ -269,7 +315,8 @@ struct ReflectionPlanes {
     float2 view_mul;
     float2 view_add;
     // Bindless `rg32f` texture matching `Reflected::colors`'s size and levels: each texel holds
-    // the binomial mean of `(coverage, coverage / depth)`. 0 without reflections.
+    // the binomial mean of `(coverage, coverage / depth)`. 0 without reflections, and where rays
+    // spread over their lobes.
     uint planes;
     uint _pad;
 };
@@ -416,6 +463,14 @@ struct Frame {
     uint camera_moved;
     // Whether a flat tile layer filters its colors across shared edges.
     uint filter_tiles;
+    // The tiles of its lights' shadows that `Light::shadow` names.
+    LampFace* lamps;
+    // The atlases those tiles are in, bindless: what holds still, and that with what moves drawn
+    // over it. Then their texels a side.
+    uint2 lamp_maps;
+    float lamp_size;
+    // World units a pixel of the view spans, per unit of distance under perspective.
+    float lamp_pixel;
 };
 
 // What the view shows in place of its light, `Frame::view_mode`, numbered as `Channel` in

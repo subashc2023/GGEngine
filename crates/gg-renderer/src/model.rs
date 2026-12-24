@@ -64,6 +64,12 @@ pub(crate) static OPAQUE_NORMALS_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_opaque_normals.spv"));
 pub(crate) static MASKED_NORMALS_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_masked_normals.spv"));
+/// The opaque and masked vertex shaders again, with `lamp_main`, which cuts their shadows at a
+/// light's own sphere.
+pub(crate) static OPAQUE_LAMP_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/model_opaque_lamp.spv"));
+pub(crate) static MASKED_LAMP_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/model_masked_lamp.spv"));
 pub(crate) static OPAQUE_MESHLETS_NORMALS_SPIRV: &[u8] = include_bytes!(concat!(
     env!("OUT_DIR"),
     "/model_opaque_meshlets_normals.spv"
@@ -123,6 +129,7 @@ pub(crate) struct MeshletSpirv {
     pub(crate) visibility_primitive: &'static [u8],
     pub(crate) normals: &'static [u8],
     pub(crate) vertices_normals: &'static [u8],
+    pub(crate) lamp: &'static [u8],
 }
 
 /// A model mesh's vertex.
@@ -253,18 +260,27 @@ pub struct Material {
     /// does the raster, from the view as drawn before its glass that bends light
     /// (ARCHITECTURE.md's Glass).
     pub volume: Option<Volume>,
-    /// The index of refraction of its glass, KHR_materials_ior's: 1.5 by default, glTF's.
+    /// The index of refraction of its dielectric, KHR_materials_ior's: 1.5 by default, glTF's.
     ///
-    /// A solid's glass refracts by it, and a thin wall's faces reflect by it. A dielectric's coat
-    /// reflects as IOR 1.5's whatever it is (docs/DEFECTS.md's Rendering).
+    /// A [`Workflow::MetallicRoughness`]'s dielectric reflects by it, up to IOR 2.7, which higher
+    /// ones reflect as. A solid's glass refracts by it, and a thin wall's faces reflect by it.
     pub ior: f32,
     /// How strongly a [`Workflow::MetallicRoughness`]'s dielectric reflects, as Blender's glTF
-    /// importer reads KHR_materials_specular's factor: head-on, 0.04 times this, and toward
-    /// grazing as a dielectric of the IOR that reflects that head-on.
+    /// importer reads KHR_materials_specular's factor: head-on, what its IOR does times this, and
+    /// toward grazing as a dielectric of the IOR that reflects that head-on.
     ///
-    /// 1 reflects as glTF's metallic-roughness does, IOR 1.5, and 0 not at all: a dielectric of 0
-    /// is Lambertian diffuse alone. A specular-glossiness material ignores it.
+    /// 1 reflects as its IOR does, and 0 not at all: a dielectric of 0 is Lambertian diffuse alone.
+    /// A specular-glossiness material ignores it.
     pub specular: f32,
+    /// What colors its dielectric's reflection head-on, linear RGB, white toward grazing, as
+    /// Blender's glTF importer reads KHR_materials_specular's color. White by default.
+    ///
+    /// Its channels can pass 1. The reflection's never do. A specular-glossiness material ignores
+    /// it, and the raster takes it as white: only traced rays show it.
+    pub specular_color: Vec3,
+    /// A clear layer over all the rest, as KHR_materials_clearcoat has it: car paint's lacquer.
+    /// `None` for none. Only paths traced show it: the raster draws the material bare.
+    pub clearcoat: Option<Clearcoat>,
 }
 
 impl Default for Material {
@@ -288,6 +304,45 @@ impl Default for Material {
             volume: None,
             ior: 1.5,
             specular: 1.0,
+            specular_color: Vec3::ONE,
+            clearcoat: None,
+        }
+    }
+}
+
+/// A clear coat over a [`Material`], metal or dielectric, as glTF's KHR_materials_clearcoat has it:
+/// a dielectric of IOR 1.5, which reflects white and lets the rest through to what's below.
+///
+/// Paths traced layer it as Cycles' Principled BSDF has its Coat, but reflecting alike either way
+/// where the material shares its normal (ARCHITECTURE.md's Reference path tracer). An unlit material
+/// shows none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clearcoat {
+    /// The share of the surface it covers, 0 to 1, multiplied by `texture`'s red.
+    pub factor: f32,
+    /// A [`Map::MetallicRoughness`](crate::Map::MetallicRoughness).
+    pub texture: Sampled,
+    /// Multiplied by `roughness_texture`'s green, and kept to 0.045 at least, as the material's is.
+    pub roughness: f32,
+    /// A [`Map::MetallicRoughness`](crate::Map::MetallicRoughness).
+    pub roughness_texture: Sampled,
+    /// A [`Map::Normal`](crate::Map::Normal), X and Y scaled by `normal_scale`.
+    ///
+    /// Without one, the coat faces as the vertices' normals say, whatever the material's own map.
+    pub normal_texture: Option<Sampled>,
+    pub normal_scale: f32,
+}
+
+impl Default for Clearcoat {
+    /// A smooth coat over the whole of its material.
+    fn default() -> Self {
+        Self {
+            factor: 1.0,
+            texture: Sampled::WHITE,
+            roughness: 0.0,
+            roughness_texture: Sampled::WHITE,
+            normal_texture: None,
+            normal_scale: 1.0,
         }
     }
 }
@@ -500,12 +555,13 @@ pub(crate) struct Entry {
     occlusion_strength: f32,
     /// The alpha below which the masked shader discards; the others read none.
     cutoff: f32,
-    /// [`UNLIT`], [`NORMAL_MAPPED`], [`SPECULAR_GLOSSINESS`], [`BLENDED`] and [`SOLID`].
+    /// [`UNLIT`], [`NORMAL_MAPPED`], [`SPECULAR_GLOSSINESS`], [`BLENDED`], [`SOLID`] and
+    /// [`CLEARCOAT_NORMAL_MAPPED`].
     flags: u32,
     /// Each texture's index and sampler: base color, metallic-roughness, normal map, occlusion and
     /// emissive.
     textures: [[u32; 2]; 5],
-    /// A [`Workflow::SpecularGlossiness`]'s; 0 for the other.
+    /// A [`Workflow::SpecularGlossiness`]'s; [`Material::specular_color`] for the other.
     specular: Vec3,
     glossiness: f32,
     /// 0 for an unlit material.
@@ -516,12 +572,18 @@ pub(crate) struct Entry {
     ior: f32,
     /// A [`SOLID`]'s [`Volume::absorption`]; 0 for the others.
     absorption: Vec3,
+    /// [`Clearcoat::factor`]; 0 for none, and for an unlit material.
+    clearcoat: f32,
+    clearcoat_roughness: f32,
+    clearcoat_normal_scale: f32,
+    /// Its factor's, roughness's and normal map's textures, each by [`packed`].
+    clearcoat_textures: [u32; 3],
     /// To a multiple of `base_color`'s alignment, so nothing pads it.
-    unused: [f32; 3],
+    unused: u32,
 }
 
 const _: () = {
-    assert!(size_of::<Entry>() == 144);
+    assert!(size_of::<Entry>() == 160);
     assert!(offset_of!(Entry, base_color) == 0);
     assert!(offset_of!(Entry, emissive) == 16);
     assert!(offset_of!(Entry, metallic) == 28);
@@ -529,8 +591,18 @@ const _: () = {
     assert!(offset_of!(Entry, textures) == 52);
     assert!(offset_of!(Entry, specular) == 92);
     assert!(offset_of!(Entry, absorption) == 120);
-    assert!(offset_of!(Entry, unused) == 132);
+    assert!(offset_of!(Entry, clearcoat) == 132);
+    assert!(offset_of!(Entry, clearcoat_textures) == 144);
+    assert!(offset_of!(Entry, unused) == 156);
 };
+
+/// `sampled`'s texture and sampler in a word: the texture's index in 28 bits, its sampler's in the
+/// top 4.
+fn packed(sampled: Sampled) -> u32 {
+    const { assert!(Sampler::ALL.len() <= 16) };
+    assert!(sampled.texture.index < 1 << 28, "fewer than 2^28 textures");
+    sampled.texture.index | sampled.sampler() << 28
+}
 
 /// Drawn unlit.
 const UNLIT: u32 = 1;
@@ -544,8 +616,15 @@ const BLENDED: u32 = 8;
 /// Its glass is a solid's, a metallic-roughness material's with a [`Volume`]: paths traced refract
 /// into it and out of it, where a thin wall passes light straight through.
 const SOLID: u32 = 16;
+/// Its clearcoat has a normal map.
+const CLEARCOAT_NORMAL_MAPPED: u32 = 32;
 
 impl Entry {
+    /// Its base color's texture, by its handle.
+    pub(crate) fn color_texture(&self) -> u32 {
+        self.textures[0][0]
+    }
+
     /// Whether paths traced pass light through it, so rays test what they find of it: it blends,
     /// or it's a thin wall's glass. Shadow rays pass no solid's glass, as Cycles' don't pass what
     /// refracts.
@@ -562,6 +641,11 @@ impl Entry {
     /// Whether paths traced find light it gives off: it's unlit, or it emits.
     pub(crate) fn glows(&self) -> bool {
         self.flags & UNLIT != 0 || self.emissive.max_element() > 0.0
+    }
+
+    /// Whether it has a clearcoat.
+    pub(crate) fn is_coated(&self) -> bool {
+        self.clearcoat > 0.0
     }
 
     /// Whether it's lit glass whose roughness may be above 0, needing the behind-glass mip
@@ -586,7 +670,7 @@ impl Entry {
             Workflow::MetallicRoughness {
                 metallic,
                 roughness,
-            } => (metallic, roughness, Vec3::ZERO, 0.0),
+            } => (metallic, roughness, material.specular_color, 0.0),
             Workflow::SpecularGlossiness {
                 specular,
                 glossiness,
@@ -601,11 +685,17 @@ impl Entry {
         let volume = material
             .volume
             .filter(|_| transmission > 0.0 && !specular_glossiness);
+        let bare = Clearcoat {
+            factor: 0.0,
+            ..Clearcoat::default()
+        };
+        let clearcoat = (material.clearcoat.filter(|_| !material.unlit)).unwrap_or(bare);
         let flags = (u32::from(material.unlit) * UNLIT)
             | (u32::from(material.normal_texture.is_some()) * NORMAL_MAPPED)
             | (u32::from(specular_glossiness) * SPECULAR_GLOSSINESS)
             | (u32::from(matches!(material.alpha, AlphaMode::Blend)) * BLENDED)
-            | (u32::from(volume.is_some()) * SOLID);
+            | (u32::from(volume.is_some()) * SOLID)
+            | (u32::from(clearcoat.normal_texture.is_some()) * CLEARCOAT_NORMAL_MAPPED);
         let sampled = |sampled: Sampled| [sampled.texture.index, sampled.sampler()];
         Self {
             base_color: material.base_color,
@@ -633,7 +723,15 @@ impl Entry {
             },
             ior: material.ior,
             absorption: volume.map_or(Vec3::ZERO, |volume| volume.absorption()),
-            unused: [0.0; 3],
+            clearcoat: clearcoat.factor,
+            clearcoat_roughness: clearcoat.roughness,
+            clearcoat_normal_scale: clearcoat.normal_scale,
+            clearcoat_textures: [
+                packed(clearcoat.texture),
+                packed(clearcoat.roughness_texture),
+                packed(clearcoat.normal_texture.unwrap_or(Sampled::WHITE)),
+            ],
+            unused: 0,
         }
     }
 }
@@ -1095,7 +1193,33 @@ mod tests {
             plain.specular,
             plain.glossiness,
         );
-        assert_eq!(surface, (1.0, 1.0, Vec3::ZERO, 0.0));
+        assert_eq!(surface, (1.0, 1.0, Vec3::ONE, 0.0));
+        assert_eq!(plain.clearcoat, 0.0, "without a clearcoat");
+        let coat = Clearcoat {
+            factor: 0.5,
+            roughness: 0.25,
+            normal_texture: Some(Sampled {
+                nearest: true,
+                wrap: Wrap::Clamp,
+                texture: Texture { index: 9 },
+            }),
+            ..Clearcoat::default()
+        };
+        let coated = Entry::new(&Material {
+            clearcoat: Some(coat),
+            ..Material::default()
+        });
+        assert_eq!(coated.flags, CLEARCOAT_NORMAL_MAPPED);
+        assert_eq!((coated.clearcoat, coated.clearcoat_roughness), (0.5, 0.25));
+        let [factor, _, normals] = coated.clearcoat_textures;
+        assert_eq!(factor, white.index | anisotropic << 28);
+        assert_eq!(normals, 9 | Sampler::NearestClamp.index() << 28);
+        let unlit = Entry::new(&Material {
+            clearcoat: Some(coat),
+            unlit: true,
+            ..Material::default()
+        });
+        assert_eq!((unlit.clearcoat, unlit.flags), (0.0, UNLIT));
         let glossy = Entry::new(&Material {
             workflow: Workflow::SpecularGlossiness {
                 specular: Vec3::splat(0.5),

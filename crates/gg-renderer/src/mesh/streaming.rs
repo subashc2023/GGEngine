@@ -290,6 +290,12 @@ impl MaterialTable {
             .unwrap_or(0)
     }
 
+    /// Each live material's handle and entry.
+    pub(super) fn entries(&self) -> impl Iterator<Item = (u32, &model::Entry)> + '_ {
+        let rows = self.handle_to_row.iter().zip(0..);
+        rows.filter_map(|(row, handle)| Some((handle, self.entries.get((*row)? as usize)?)))
+    }
+
     /// Returns the live material entry for `handle`, or `None` if removed or missing.
     pub(super) fn entry(&self, handle: u32) -> Option<&model::Entry> {
         let row = (*self.handle_to_row.get(handle as usize)?)?;

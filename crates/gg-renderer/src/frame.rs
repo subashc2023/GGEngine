@@ -34,7 +34,7 @@ use crate::{
     AmbientOcclusion, Antialiasing, Channel, ColorGrading, DrawCounts, Fog, Hdr, ImagePlacement,
     OFFSCREEN, Output, Pixels, Projection, Reflections, RenderData, RenderLight, Renderer,
     ViewMode, Viewpoint, Viewport, ao, atmosphere, behind, bloom, codes, depth_of_field, exposure,
-    fog, lens, mesh, motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
+    fog, lamps, lens, mesh, motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
 };
 
 mod carried;
@@ -206,6 +206,10 @@ fn arena_bytes(
                     totals.add_pair(mesh::draws_bytes(data.draws));
                     totals.add_pair(mesh::draws_bytes(data.canvas));
                     totals.add_one(passes.particles.upload_bytes());
+                    if let Some(lamps) = &full.before.lamps {
+                        totals.add_pair(passes.meshes.lamp_casters.bytes());
+                        totals.add_one(aligned(lamps.faces * size_of::<lamps::GpuFace>()));
+                    }
                     if let Some(cull) = &full.before.cull {
                         totals.add_one(cull.upload_bytes());
                     }
@@ -222,6 +226,7 @@ fn arena_bytes(
                     {
                         totals.add_one(reflections::ReflectionPass::rt_upload_bytes());
                     }
+                    totals.add_one(reflections::ReflectionPass::resolve_upload_bytes());
                     if full.post.coc.is_some() {
                         totals
                             .add_one(aligned(depth_of_field::DepthOfFieldPass::coc_upload_bytes()));
@@ -409,6 +414,7 @@ struct Before {
     bounce: Option<bounce_light::Plan>,
     clusters: Option<ClusterPlan>,
     shadows: Option<ShadowPasses>,
+    lamps: Option<LampPasses>,
     /// Draws what covers the fog from above, and its depth, if the frame fits a cover
     /// ([`fog::Volumed::cover`]).
     cover: Option<(PassId, ImageId)>,
@@ -635,8 +641,8 @@ struct EarlyPasses {
 impl EarlyPasses {
     /// What the view's shading passes sample: the ambient occlusion and reflections the view has.
     fn sampled(&self) -> [Option<ImageId>; 4] {
-        let reflected = (self.reflections.as_ref()).map(reflections::Plan::sampled);
-        let [colors, surfaces, planes] = [0, 1, 2].map(|i| reflected.map(|images| images[i]));
+        let [colors, surfaces, planes] =
+            (self.reflections.as_ref()).map_or([None; 3], reflections::Plan::sampled);
         [
             self.ao.as_ref().map(ao::Plan::image),
             colors,
@@ -676,6 +682,49 @@ struct ShadowPasses {
     /// Each cascade's pass drawing what glass lets through, after its shadow map, and the map it
     /// draws, where glass casts ([`crate::shadow`]).
     passing: Option<[(PassId, ImageId); CASCADES]>,
+}
+
+/// What a frame draws of its lamps' shadows ([`crate::lamps`]), before the view's passes sample
+/// them.
+#[derive(Clone, Copy)]
+struct LampPasses {
+    /// The tiles of what holds still, into a scratch map, then their copy into the atlas.
+    still: Option<(PassId, PassId)>,
+    /// The copy of the atlas's tiles into the moving atlas, then what moves over them.
+    moving: Option<(PassId, PassId)>,
+    /// The atlas, and the moving atlas if the view reads it.
+    atlases: [Option<ImageId>; 2],
+    /// How many tiles its shaders read.
+    faces: usize,
+    size: [u32; 2],
+    /// `lamp_pixel` of [`FrameData`](mesh::FrameData).
+    pixel: f32,
+}
+
+impl LampPasses {
+    /// The atlases as a pass that samples them takes them, by `sampled`'s indices: the still one
+    /// in the moving one's place where the view reads none.
+    fn sampled(self, sampled: &dyn Fn(ImageId) -> u32) -> [u32; 2] {
+        let [still, moving] = self.atlases.map(|atlas| atlas.map(sampled));
+        let still = still.unwrap_or(0);
+        [still, moving.unwrap_or(still)]
+    }
+}
+
+/// The first texel of the tiles a pass draws, and how many across and down they span.
+type Extent = ([u32; 2], [u32; 2]);
+
+/// A frame's lamps' shadows before its passes are planned.
+#[derive(Clone, Copy)]
+struct Lamped {
+    /// The atlas's target. The moving atlas follows, if `moving`.
+    first: usize,
+    moving: bool,
+    still: Option<Extent>,
+    movers: Option<Extent>,
+    faces: usize,
+    size: [u32; 2],
+    scratch: [u32; 2],
 }
 
 /// What a frame draws of a cascade's still map, as its [`Redraw`](shadow::Redraw) says.
@@ -821,6 +870,8 @@ struct Viewing<'a> {
     occlusion_size: [u32; 2],
     reflected: Option<Reflections>,
     traced: Option<(Reflections, reflections::Kept)>,
+    /// How reflections' rays spread over their lobes, under antialiasing over frames.
+    lobes: Option<reflections::Lobes>,
     /// Whether SSR misses fall back to ray-traced reflections through `Before::traced`.
     rt_reflections: bool,
     /// TAA's first target ([`carried::Firsts::taa`]).
@@ -1190,6 +1241,7 @@ impl Renderer {
         // uploads bring something, or an asset is still on its way to the GPU.
         let casters_unsteady =
             data.uploads.changes_casters() || !self.passes.meshes.streaming().is_empty();
+        self.passes.meshes.casters_read(data.uploads);
         let had_uploads = !data.uploads.is_empty();
         let had_uploads_assets = data.uploads.uploads_assets();
         // CPU-side scene, shader, mesh, material, and kept-sprite updates run before the retry
@@ -1412,6 +1464,35 @@ impl Renderer {
             Cascades::fit(caster, &data.viewpoint, aspect, data.shadow_quality)
         });
         let shadow_lod = LodView::new(&unjittered, rendered);
+        // The lamps' shadows, alike: each point and spot light that casts, in its kept tiles.
+        let lamps_cast = renders_view
+            && !path_traced
+            && self.passes.lighting.lamps_cast()
+            && self.passes.meshes.casts(data.draws);
+        if lamps_cast {
+            self.passes.meshes.find_lamp_movers(data.draws);
+        }
+        let lamp_casters = std::mem::take(&mut self.passes.meshes.lamp_casters);
+        let moved = (cascades.is_some() || lamps_cast)
+            .then(|| self.passes.meshes.casters_moved(data.draws, shadow_lod))
+            .flatten()
+            .filter(|_| !casters_unsteady);
+        let lamped = lamps_cast && {
+            let seen = lamps::Seen {
+                clip_from_world: unjittered,
+                lod: shadow_lod,
+                eye: data.viewpoint.position.as_vec3(),
+                origin: data.origin,
+                exposure: data.exposure,
+                quality: data.shadow_quality,
+                cut: data.forgets_history(),
+            };
+            let lights = self.passes.lighting.lights_mut();
+            (self.carried.lamps).plan(lights, &seen, moved, lamp_casters.movers())
+        };
+        if !lamps_cast {
+            self.passes.lighting.uncast_lamps();
+        }
         let shadowed = match cascades {
             Some(mut cascades) => {
                 let fresh = pre_acquire!(
@@ -1422,11 +1503,8 @@ impl Renderer {
                 if fresh {
                     releases.casters = true;
                 }
-                let moved = (!fresh)
-                    .then(|| self.passes.meshes.casters_moved(data.draws, shadow_lod))
-                    .flatten()
-                    .filter(|_| !casters_unsteady);
-                let steps = self.carried.shadows.cache.plan(&mut cascades, moved);
+                let steps =
+                    (self.carried.shadows.cache).plan(&mut cascades, moved.filter(|_| !fresh));
                 // The moving maps are made once something moves over a still map.
                 if steps.iter().any(|step| step.moving.is_some()) {
                     pre_acquire!(self.carried.shadows.prepare_moving(&self.device));
@@ -1436,11 +1514,21 @@ impl Renderer {
             None => {
                 if renders_view {
                     releases.shadows = true;
-                    releases.casters = true;
+                    releases.casters |= !lamped;
                 }
                 None
             }
         };
+        self.passes.meshes.lamp_casters = lamp_casters;
+        if lamped {
+            let work = &mut self.passes.lamp_work;
+            std::mem::swap(work, &mut self.carried.lamps.work);
+            (self.passes.meshes).find_lamp_casters(data.draws, &work.still, &work.moving);
+            let moving = self.carried.lamps.moves();
+            pre_acquire!((self.carried.lamps).prepare(&self.device, data.shadow_quality, moving));
+        } else if renders_view {
+            releases.lamps = self.carried.lamps.rest();
+        }
         // The frame's passes. The view's images are its own, at its size, so it never shows
         // stretched. A resizing drag makes them again every frame, in the blocks they fit, or in
         // new ones as they grow. Growing them in steps and rendering into part of them would avoid
@@ -1463,12 +1551,18 @@ impl Renderer {
                 0
             },
             dof_coc: !path_traced && dof_coc,
-            reflections: !path_traced && effects.reflected.is_some(),
+            reflections: if !path_traced && effects.reflected.is_some() {
+                self.carried.reflections.target_count()
+            } else {
+                0
+            },
             ao: !path_traced && effects.occluded.is_some(),
             tables: atmosphere.is_some(),
             sky_light: self.carried.prefilters(sky),
             fog: !path_traced && effects.volumed,
             bounce: !path_traced && effects.bounced.is_some(),
+            lamps: lamped,
+            moving_lamps: lamped && self.carried.lamps.moves(),
             shadows: !path_traced && shadowed.is_some(),
             moving_shadows: !path_traced
                 && shadowed
@@ -1594,6 +1688,7 @@ impl Renderer {
             occlusion_size: effects.occlusion_size,
             reflected: effects.reflected,
             traced: effects.traced,
+            lobes: self.carried.reflections.lobes(drawing),
             rt_reflections: effects.rt_reflections,
             resolved: firsts.taa,
             taa_fresh,
@@ -1613,6 +1708,17 @@ impl Renderer {
             moving_first: firsts.moving_shadows,
             passing: self.passes.meshes.passes_light(data.draws),
         });
+        let work = &self.passes.lamp_work;
+        let extent = |draws: &[lamps::FaceDraw]| (!draws.is_empty()).then(|| lamps::extent(draws));
+        let lamp_tiles = lamped.then(|| Lamped {
+            first: firsts.lamps,
+            moving: bound.moving_lamps,
+            still: extent(&work.still),
+            movers: extent(&work.moving),
+            faces: work.faces.len(),
+            size: lamps::Lamps::size(data.shadow_quality),
+            scratch: lamps::Lamps::scratch(data.shadow_quality),
+        });
         let planned = match decided.shows {
             Shows::View => {
                 let planner = plan::Planner {
@@ -1621,7 +1727,8 @@ impl Renderer {
                     missing: &mut self.missing,
                     images: &mut self.images,
                 };
-                let view = planner.plan_view(data, &viewing, shadowed.as_ref());
+                let view =
+                    planner.plan_view(data, &viewing, shadowed.as_ref(), lamp_tiles.as_ref());
                 // The kept maps and bounce light's probe atlases are targets, which the graph
                 // doesn't list.
                 if let (true, Some(shadowed)) = (data.list_images, &shadowed) {
@@ -1870,11 +1977,15 @@ impl Renderer {
             // puts it first among the lights.
             let lights = self.passes.lighting.lights();
             let lights = &lights[usize::from(image_sun.is_some()).min(lights.len())..];
+            let cycles_layers = match &mut self.cycles_layers {
+                Some(layers) => layers.written(&mut frame)?,
+                None => 0,
+            };
             let seen = trace::Seen {
                 number,
                 size,
                 clip_from_world: unjittered,
-                lights: bytemuck::cast_slice(lights),
+                lights,
                 sky: sky.map(|(_, luminance)| luminance),
                 prefiltered: plan.is_some(),
                 turn: sky.map_or(0.0, |(source, _)| source.turn()),
@@ -1883,9 +1994,12 @@ impl Renderer {
                 samples: decided.samples,
                 bounces: decided.bounces,
                 glass_as_cycles: self.glass_as_cycles,
+                cycles_layers,
+                coated: self.passes.meshes.has_clearcoats(),
+                lights_as_cycles: self.lights_as_cycles,
                 gpu_time: frame.gpu_time(),
             };
-            trace.prepare(&frame, trace_plan, gathered, traced, &seen);
+            trace.prepare(&frame, trace_plan, gathered, traced, &seen)?;
         } else if let (true, Some(traced), Some(gathered)) =
             (has_bounce_plan, &mut self.passes.traced, gathered)
         {
@@ -2011,6 +2125,11 @@ impl Renderer {
         // The maps hold the shadows this frame drew or kept.
         if let Some(shadowed) = &shadowed {
             self.carried.shadows.commit(shadowed.steps);
+        }
+        if lamped {
+            self.carried.lamps.commit();
+        }
+        if shadowed.is_some() || lamped {
             self.passes.meshes.casters_drawn(data.draws, shadow_lod);
         }
         if let Some(tables) = &tables {
@@ -2039,6 +2158,19 @@ impl Renderer {
             (self.carried.reflections).kept(drawing, rendered, unjittered, self.exposed, medium);
         } else if data.view_mode.is_some() && effects.traced.is_some() {
             self.carried.reflections.carry(drawing);
+        }
+        if bound.reflections > 0
+            && effects.traced.is_some()
+            && self.carried.reflections.lobes(drawing).is_some()
+        {
+            let eye = data.viewpoint.position.as_vec3();
+            (self.carried.reflections).resolved(
+                drawing,
+                view_projection,
+                unjittered,
+                eye,
+                self.exposed,
+            );
         }
         if accumulates {
             (self.carried.ao).accumulated(drawing, rendered, view_projection, unjittered);
@@ -2612,7 +2744,15 @@ impl Renderer {
             reflections.reflects() && (skied || bounce_retained) && perspective
         });
         if reflected.is_some() {
-            self.carried.reflections.prepare(&self.device, rendered)?;
+            // Antialiasing's frames average each lobe's rays. A frame that shows a part of its
+            // shading or an image instead, unantialiased, goes on as the frame before did.
+            let lobes = match self.carried.reflections.spreads() {
+                Some(spreads) if data.view_mode.is_some() => spreads,
+                _ => data.antialiasing == Antialiasing::Taa,
+            };
+            self.carried
+                .reflections
+                .prepare(&self.device, rendered, lobes)?;
         } else if renders_view {
             releases.reflections = true;
         }

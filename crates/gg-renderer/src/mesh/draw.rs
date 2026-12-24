@@ -620,12 +620,12 @@ const LOD_ERROR_PIXELS: f32 = 1.0;
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct LodView {
     /// `C`'s fourth row. A point's clip W is the row's dot product with the point, with W 1.
-    pub(super) w: Vec4,
+    pub(crate) w: Vec4,
     /// The length of `w`'s XYZ: W's change per world unit of distance, 1 under perspective and 0
     /// under orthographic.
-    pub(super) w_slope: f32,
+    pub(crate) w_slope: f32,
     /// Pixels a world unit spans where W is 1, the larger of across and down.
-    pub(super) pixels_per_unit: f32,
+    pub(crate) pixels_per_unit: f32,
 }
 
 impl LodView {
@@ -981,6 +981,16 @@ pub(crate) struct FrameData {
     pub(crate) camera_moved: u32,
     /// Filter a flat tile layer in the view, where neither TAA nor scene lights shade its edges.
     pub(crate) filter_tiles: u32,
+    /// Address of the frame's lamps' [tiles](crate::lamps::GpuFace). 0 without any, where no
+    /// light's `shadow` names one.
+    pub(crate) lamps: u64,
+    /// The lamps' atlases, still then moving, in the bindless set, in passes that sample them.
+    pub(crate) lamp_maps: [u32; 2],
+    /// The atlases' texels a side.
+    pub(crate) lamp_size: f32,
+    /// World units a pixel of the view spans at one unit ahead of it under perspective, or
+    /// anywhere without.
+    pub(crate) lamp_pixel: f32,
 }
 
 const _: () = {
@@ -1002,7 +1012,9 @@ const _: () = {
     assert!(offset_of!(FrameData, sky_turn) == 1040);
     assert!(offset_of!(FrameData, camera_moved) == 1048);
     assert!(offset_of!(FrameData, filter_tiles) == 1052);
-    assert!(size_of::<FrameData>() == 1056);
+    assert!(offset_of!(FrameData, lamps) == 1056);
+    assert!(offset_of!(FrameData, lamp_maps) == 1064);
+    assert!(size_of::<FrameData>() == 1080);
 };
 
 #[cfg(test)]

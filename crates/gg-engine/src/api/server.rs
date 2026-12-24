@@ -285,6 +285,8 @@ pub(crate) struct Api {
     pacer: Option<Pacer>,
     /// Whether an unpublished frame has been warned of since the view was asked for.
     view_warned: bool,
+    /// The frames in a row that lamps' shadows were still to be drawn, with nothing loading.
+    lamps_settling: u32,
     pngs: Sender<Writing>,
     /// Where snapshots without a path go, and how many have gone there. The count numbers their
     /// files.
@@ -511,6 +513,7 @@ impl Api {
             memory: None,
             pacer: None,
             view_warned: false,
+            lamps_settling: 0,
             pngs,
             snapshots: crate::beside_exe("snapshots"),
             snapshotted: 0,

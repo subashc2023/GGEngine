@@ -20,12 +20,14 @@ use crate::{Draws, codes, model, shader};
 mod casters;
 mod cull;
 mod draw;
+mod lamp_casters;
 mod pipelines;
 mod registry;
 mod scene;
 mod streaming;
 mod visibility;
 
+pub(crate) use casters::STILL_AFTER;
 use cull::RunSlot;
 #[cfg(test)]
 pub(crate) use cull::SPIRV as CULL_SPIRV;
@@ -33,6 +35,7 @@ pub(crate) use cull::{COUNTS, CullBase, CullPlan, CullView, Culling, FIRST, coun
 #[cfg(test)]
 pub(crate) use cull::{GATHER_SPIRV, PYRAMID_SPIRV};
 pub(crate) use draw::{Casting, FrameData, LodView, Part, Push, Runs, Uploaded, Way, draws_bytes};
+pub(crate) use lamp_casters::LampCasters;
 use pipelines::Early;
 pub(crate) use pipelines::{Variant, VariantMask, VariantRequest, make_variant};
 pub(crate) use registry::{Change, Positions, bad_mesh, check, check_lods};
@@ -303,6 +306,7 @@ pub(crate) struct MeshPass {
     skinned: Vec<u64>,
     /// The meshes `skinned` holds an address for.
     skinned_set: Vec<u32>,
+    pub(crate) lamp_casters: LampCasters,
     /// Whether the last frame's uploads changed what's drawn: a mesh, texture or material came,
     /// changed or went.
     uploaded: bool,
@@ -697,6 +701,7 @@ impl MeshPass {
             meshlet_table: MeshletTable::default(),
             skinned: Vec::new(),
             skinned_set: Vec::new(),
+            lamp_casters: LampCasters::default(),
             uploaded: false,
             cpu_uploaded: false,
             changes: 0,
@@ -797,6 +802,11 @@ impl MeshPass {
     /// changed or went.
     pub(crate) fn uploaded(&self) -> bool {
         self.uploaded
+    }
+
+    /// Whether any material has a clearcoat, which paths traced then trace.
+    pub(crate) fn has_clearcoats(&self) -> bool {
+        self.materials.entries.iter().any(model::Entry::is_coated)
     }
 
     /// How many uploads or shader changes have changed what's drawn: while it holds, so do the

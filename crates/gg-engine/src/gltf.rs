@@ -8,13 +8,14 @@ mod buffers;
 /// The JSON fields reading uses, with glTF's defaults. Lists keep the file's order and attributes
 /// go by name, so nothing follows a hash's order.
 mod json;
+mod lamps;
 mod material;
 mod mesh;
 mod scene;
 
 #[cfg(feature = "dev")]
 pub(crate) use material::holds;
-pub(crate) use material::{Material, Sampling, Slot};
+pub(crate) use material::{Clearcoat, Material, Sampling, Slot};
 pub use mesh::Primitive;
 pub(crate) use scene::{allowed, takes};
 
@@ -215,6 +216,7 @@ pub(crate) fn read(
     };
     reader.scene()?;
     reader.animations()?;
+    lamps::size(&mut reader.imported.parts, &reader.imported.primitives);
     animation::reach(model, &mut reader.imported, &mut reader.memory, LEAF)?;
     Ok(reader.imported)
 }
@@ -323,12 +325,12 @@ impl Memory<'_> {
 }
 
 /// The extensions the engine reads: unlit materials, lights, emission above 1, specular-glossiness
-/// materials, the specular and transmission factors, glass's IOR and volume, and DDS images
-/// sampled instead of textures' sources.
+/// materials, the specular factors and the transmission factor, a dielectric's IOR, glass's volume,
+/// clearcoats, and DDS images sampled instead of textures' sources.
 ///
 /// Builds without `dev` have no gg-api, so the list is here too, and builds with `dev` check that
 /// it matches `gg_api::GLTF_READ_EXTENSIONS`.
-const READ_EXTENSIONS: [&str; 9] = [
+const READ_EXTENSIONS: [&str; 10] = [
     "KHR_materials_unlit",
     "KHR_lights_punctual",
     "KHR_materials_emissive_strength",
@@ -337,6 +339,7 @@ const READ_EXTENSIONS: [&str; 9] = [
     "KHR_materials_transmission",
     "KHR_materials_ior",
     "KHR_materials_volume",
+    "KHR_materials_clearcoat",
     "MSFT_texture_dds",
 ];
 #[cfg(feature = "dev")]

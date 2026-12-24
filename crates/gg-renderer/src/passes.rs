@@ -79,6 +79,8 @@ pub(crate) struct Passes {
     /// The rectangles a frame copies into a kept shadow map, of what holds still or of what moves,
     /// kept so that copies allocate nothing once grown.
     pub(crate) shadow_copies: Vec<gg_gpu::CopyRegion>,
+    /// What the frame draws of its lamps' shadows.
+    pub(crate) lamp_work: crate::lamps::Work,
     /// Reusable scratch list of missing `(shader_index, Variant)` pairs built by
     /// `Renderer::prepare_pipelines`, cleared each frame so steady-state frames allocate nothing.
     pub(crate) missing_variants: Vec<(usize, Variant)>,
@@ -151,6 +153,7 @@ impl Passes {
             view_blur: None,
             ui: UiPass::new(device),
             shadow_copies: Vec::new(),
+            lamp_work: crate::lamps::Work::default(),
             missing_variants: Vec::new(),
             wanted_variants: Vec::new(),
         }))

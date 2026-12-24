@@ -11,7 +11,7 @@ use crate::mesh::MeshPass;
 use crate::sky::{SkyLight, SkyLit, Source};
 use crate::{
     Antialiasing, Output, RenderData, ShadowQuality, ViewMode, ao, atmosphere, bloom, bounce_light,
-    depth_of_field, fog, reflections, shadow, sky, taa, view_blur,
+    depth_of_field, fog, lamps, reflections, shadow, sky, taa, view_blur,
 };
 
 /// The images frames carry from one to the next: TAA's history, depth of field's CoC history, the
@@ -36,6 +36,7 @@ pub(crate) struct Carried {
     pub(super) fog: fog::Volume,
     pub(super) bounce: bounce_light::Images,
     pub(crate) shadows: shadow::Maps,
+    pub(crate) lamps: lamps::Lamps,
     /// Resized or re-spaced offscreen output staged until `frame.submit()` succeeds.
     pub(super) pending_offscreen: Option<ColorImage>,
     /// Resized `RenderData::pixels` texture staged until `Frames::begin` succeeds.
@@ -61,6 +62,7 @@ pub(super) struct DeferredReleases {
     pub(super) bounce: bool,
     pub(super) bounce_inactive: bool,
     pub(super) shadows: bool,
+    pub(super) lamps: bool,
     pub(super) tables: bool,
     pub(super) sky_light: bool,
     pub(super) particles: bool,
@@ -90,6 +92,9 @@ impl DeferredReleases {
         }
         if self.shadows {
             carried.shadows.release();
+        }
+        if self.lamps {
+            carried.lamps.release();
         }
         if self.tables {
             carried.tables.forget();
@@ -287,7 +292,8 @@ pub(super) struct Bound {
     /// Number of TAA history targets bound this frame (0 when TAA is off; varies with render scale).
     pub(super) taa: usize,
     pub(crate) dof_coc: bool,
-    pub(super) reflections: bool,
+    /// Number of reflections' targets bound this frame, 0 without them.
+    pub(super) reflections: usize,
     pub(super) ao: bool,
     pub(super) tables: bool,
     pub(super) sky_light: bool,
@@ -296,6 +302,9 @@ pub(super) struct Bound {
     /// The shadows' still maps, and their moving maps beside them.
     pub(super) shadows: bool,
     pub(super) moving_shadows: bool,
+    /// The lamps' atlas, and the moving atlas beside it.
+    pub(super) lamps: bool,
+    pub(super) moving_lamps: bool,
 }
 
 impl Bound {
@@ -305,7 +314,7 @@ impl Bound {
             windows,
             taa: 0,
             dof_coc: false,
-            reflections: false,
+            reflections: 0,
             ao: false,
             tables: false,
             sky_light: false,
@@ -313,6 +322,8 @@ impl Bound {
             bounce: false,
             shadows: false,
             moving_shadows: false,
+            lamps: false,
+            moving_lamps: false,
         }
     }
 }
@@ -331,6 +342,7 @@ pub(super) struct Firsts {
     pub(super) bounce: usize,
     pub(super) shadows: usize,
     pub(super) moving_shadows: usize,
+    pub(super) lamps: usize,
 }
 
 impl Bound {
@@ -341,13 +353,14 @@ impl Bound {
         let taa = 1 + self.windows;
         let dof_coc = taa + self.taa;
         let reflections = after(dof_coc, self.dof_coc, depth_of_field::COC_TARGETS);
-        let ao = after(reflections, self.reflections, reflections::TARGETS);
+        let ao = reflections + self.reflections;
         let tables = after(ao, self.ao, ao::TARGETS);
         let sky_light = after(tables, self.tables, atmosphere::TARGETS);
         let fog = after(sky_light, self.sky_light, sky::TARGETS);
         let bounce = after(fog, self.fog, fog::TARGETS);
         let shadows = after(bounce, self.bounce, bounce_light::TARGETS);
         let moving_shadows = after(shadows, self.shadows, shadow::TARGETS);
+        let lamps = after(moving_shadows, self.moving_shadows, shadow::TARGETS);
         Firsts {
             taa,
             dof_coc,
@@ -359,6 +372,7 @@ impl Bound {
             bounce,
             shadows,
             moving_shadows,
+            lamps,
         }
     }
 }
@@ -443,6 +457,7 @@ impl Carried {
         self.fog.commit();
         self.bounce.commit();
         self.shadows.commit_staged();
+        self.lamps.commit_staged();
     }
 
     /// Discards all staged carried images and pending offscreen/pixels targets on skip or rollback,
@@ -457,6 +472,7 @@ impl Carried {
         self.fog.rollback();
         self.bounce.rollback();
         self.shadows.rollback();
+        self.lamps.rollback();
         self.pending_offscreen = None;
         self.pending_pixels = None;
     }
@@ -472,6 +488,7 @@ impl Carried {
         self.fog.forget();
         self.bounce.forget();
         self.shadows.release();
+        self.lamps.release();
     }
 
     /// The frame's targets: `output` (or its staged offscreen replacement), the `windows`, then
@@ -500,6 +517,7 @@ impl Carried {
             fog,
             bounce,
             shadows,
+            lamps,
             pending_offscreen,
             ..
         } = self;
@@ -533,8 +551,15 @@ impl Carried {
         let targets = targets.chain(taa_targets.into_iter().flatten());
         let dof_coc = bound.dof_coc.then(|| dof_coc.targets());
         let targets = targets.chain(joined(next, firsts.dof_coc, dof_coc));
-        let reflected = bound.reflections.then(|| reflections.targets());
-        let targets = targets.chain(joined(next, firsts.reflections, reflected));
+        let reflected = (bound.reflections > 0).then(|| {
+            debug_assert_eq!(
+                *next, firsts.reflections,
+                "carried targets out of order with Bound::firsts"
+            );
+            *next += bound.reflections;
+            reflections.targets()
+        });
+        let targets = targets.chain(reflected.into_iter().flatten());
         let targets = targets.chain(joined(next, firsts.ao, bound.ao.then(|| ao.targets())));
         let aired = bound.tables.then(|| tables.targets());
         let targets = targets.chain(joined(next, firsts.tables, aired));
@@ -550,7 +575,15 @@ impl Carried {
             [None, None]
         };
         let targets = targets.chain(joined(next, firsts.shadows, still));
-        targets.chain(joined(next, firsts.moving_shadows, moving))
+        let targets = targets.chain(joined(next, firsts.moving_shadows, moving));
+        let [still, moving] = if bound.lamps {
+            lamps.targets(bound.moving_lamps)
+        } else {
+            [None, None]
+        };
+        let one = |target: Option<Target<'a>>| target.map(|target| [target]);
+        let targets = targets.chain(joined(next, firsts.lamps, one(still)));
+        targets.chain(joined(next, firsts.lamps + lamps::TARGETS, one(moving)))
     }
 }
 

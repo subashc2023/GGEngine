@@ -1446,6 +1446,86 @@ pub(crate) fn bounce_light_bright_specular_and_emissive_firefly_resistance() {
     shut_down(renderer);
 }
 
+/// Bounce light's probes see a lamp past its own bulb, as far as its size reaches.
+///
+/// A lamp hangs in a closed room, in the open and then in a white cube its sphere holds. The floor
+/// gets as much bounce light either way. A lamp of no size in the cube lights none.
+pub(crate) fn bounce_light_of_a_lamp_passes_its_own_bulb() {
+    const SIZE: [u32; 2] = [96, 72];
+    let viewport = filling(SIZE);
+    let viewpoint = look_at(
+        Vec3::new(1.3, 1.0, 1.3),
+        Vec3::new(-0.4, 0.2, -0.4),
+        60.0,
+        0.05,
+    );
+    // Each in a renderer of its own, as probes keep light from frame to frame.
+    let run = |size: f32, bulb: bool| -> Option<f32> {
+        let mut renderer = bounce_renderer(SIZE[0], SIZE[1])?;
+        let lamp = Vec3::new(0.0, 1.3, 0.0);
+        let mut stores = Stores {
+            lights: vec![RenderLight {
+                kind: RenderLightKind::Point,
+                position: lamp,
+                direction: Vec3::NEG_Y,
+                color: Vec3::splat(6.0),
+                range: None,
+                shadow_distance: None,
+                size,
+            }],
+            ..Stores::default()
+        };
+        let white = Material {
+            base_color: Vec4::new(0.7, 0.7, 0.7, 1.0),
+            workflow: metallic(0.0, 1.0),
+            specular: 0.0,
+            ..Material::default()
+        };
+        let mut draws = Draws::default();
+        // The room's floor, ceiling and walls, 0.2 thick round 3 by 2 by 3.
+        for (name, corners) in [
+            ("floor", [[-1.7, -0.2, -1.7], [1.7, 0.0, 1.7]]),
+            ("ceiling", [[-1.7, 2.0, -1.7], [1.7, 2.2, 1.7]]),
+            ("left wall", [[-1.7, 0.0, -1.7], [-1.5, 2.0, 1.7]]),
+            ("right wall", [[1.5, 0.0, -1.7], [1.7, 2.0, 1.7]]),
+            ("back wall", [[-1.5, 0.0, -1.7], [1.5, 2.0, -1.5]]),
+            ("front wall", [[-1.5, 0.0, 1.5], [1.5, 2.0, 1.7]]),
+        ] {
+            let corners = corners.map(Vec3::from_array);
+            push_box(&mut stores, &mut draws, None, name, corners, &white);
+        }
+        if bulb {
+            let corners = [lamp - 0.04, lamp + 0.04];
+            push_box(&mut stores, &mut draws, None, "bulb", corners, &white);
+        }
+        let light = render_bounce_frames(
+            &mut renderer,
+            &mut stores,
+            (viewport, viewpoint, &draws),
+            BounceLight { spacing: 0.5 },
+            Some(ViewMode::Shading(Channel::BounceLight)),
+            1.0,
+            40,
+        );
+        assert_all_finite(&light, "a lamp's bounce light");
+        shut_down(renderer);
+        Some(light.iter().map(|pixel| pixel.y).sum::<f32>() / light.len() as f32)
+    };
+    let Some(in_the_open) = run(0.08, false) else {
+        return;
+    };
+    let in_its_bulb = run(0.08, true).expect("a renderer");
+    let shut_in = run(0.0, true).expect("a renderer");
+    println!("in the open {in_the_open}, in its bulb {in_its_bulb}, shut in {shut_in}");
+    assert!(in_the_open > 0.1, "the lamp lights the room: {in_the_open}");
+    let off = (in_its_bulb / in_the_open - 1.0).abs();
+    assert!(
+        off < 0.1,
+        "in its bulb {in_its_bulb}, in the open {in_the_open}"
+    );
+    assert!(shut_in < in_the_open * 0.1, "shut in, it lights {shut_in}");
+}
+
 /// Verifies single-sided solid glass transmits bounce light cleanly without blacking out probes.
 pub(crate) fn bounce_light_solid_glass_transmits_without_blackout() {
     const SIZE: [u32; 2] = [128, 96];

@@ -205,6 +205,7 @@ pub(crate) struct Added {
 ///   shader too.
 /// - `vertices_normals`: `meshlet_vertex_main` and `normal_main`: the same as `normals`, through
 ///   vertex shaders.
+/// - `lamp`: `vertex_main` and `lamp_main`, by indices, for shadows from a light of some size.
 pub(crate) struct Meshlets {
     pub(crate) vertices: Vec<u8>,
     pub(crate) vertices_shadow: Option<Vec<u8>>,
@@ -214,6 +215,7 @@ pub(crate) struct Meshlets {
     pub(crate) visibility_primitive: Vec<u8>,
     pub(crate) normals: Vec<u8>,
     pub(crate) vertices_normals: Vec<u8>,
+    pub(crate) lamp: Vec<u8>,
 }
 
 /// A shader's modules, as [`Added`] keeps them, and whether they scale ([`Added::scales`]).
@@ -363,10 +365,10 @@ impl Shaders {
     ///   Reflected reflections; float mip_bias; float alpha; uint sky_noise; float4
     ///   shadow_places[4]; float* coat; uint radiance; uint radiance_size; Behind behind; Split
     ///   split; Probes probes; ReflectionPlanes reflection_planes; float2 sky_turn; uint
-    ///   camera_moved; uint filter_tiles; }`, 1056
-    ///   bytes. A shader may instead declare a struct of only its first fields, because the engine
-    ///   adds fields at its end. `shaders/mesh.slang` declares it and its structs, and says what
-    ///   each field holds and when it's 0. Beyond that:
+    ///   camera_moved; uint filter_tiles; LampFace* lamps; uint2 lamp_maps; float lamp_size; float
+    ///   lamp_pixel; }`, 1080 bytes. A shader may instead declare a struct of only its first
+    ///   fields, because the engine adds fields at its end. `shaders/mesh.slang` declares it and
+    ///   its structs, and says what each field holds and when it's 0. Beyond that:
     ///   - `lights` are [`RenderData`](crate::RenderData)'s: those lighting everywhere (directional
     ///     lights and those without a range) first, then the rest, each in given order.
     ///   - `ambient_occlusion` is the view's [`AmbientOcclusion`](crate::AmbientOcclusion). Opaque
@@ -646,6 +648,7 @@ impl Shaders {
                     visibility_primitive: module(meshlets.visibility_primitive),
                     normals: module(meshlets.normals),
                     vertices_normals: module(meshlets.vertices_normals),
+                    lamp: module(meshlets.lamp),
                 })
             }),
             scales: modules.scales,
@@ -677,6 +680,7 @@ impl Shaders {
                 visibility_primitive: model::OPAQUE_VISIBILITY_PRIMITIVE_SPIRV,
                 normals: model::OPAQUE_NORMALS_SPIRV,
                 vertices_normals: model::OPAQUE_MESHLETS_NORMALS_SPIRV,
+                lamp: model::OPAQUE_LAMP_SPIRV,
             }),
             AlphaMode::Mask { .. } => Some(model::MeshletSpirv {
                 vertices: model::MASKED_MESHLETS_SPIRV,
@@ -687,6 +691,7 @@ impl Shaders {
                 visibility_primitive: model::MASKED_VISIBILITY_PRIMITIVE_SPIRV,
                 normals: model::MASKED_NORMALS_SPIRV,
                 vertices_normals: model::MASKED_MESHLETS_NORMALS_SPIRV,
+                lamp: model::MASKED_LAMP_SPIRV,
             }),
             AlphaMode::Blend => None,
         };
@@ -1610,7 +1615,7 @@ mod tests {
             refusal::<Vertex, Color>("push_extra.slang"),
             &[
                 "its push constants' view isn't a float2",
-                "its frame's data, Frame, take 1060 bytes, past the 1056 the engine's take",
+                "its frame's data, Frame, take 1092 bytes, past the 1080 the engine's take",
                 "it reads brightness from its push constants, past the 128 bytes",
             ],
         );
@@ -1790,6 +1795,8 @@ mod tests {
             ("masked shadows", model::MASKED_SHADOW_SPIRV),
             ("opaque normals", model::OPAQUE_NORMALS_SPIRV),
             ("masked normals", model::MASKED_NORMALS_SPIRV),
+            ("opaque lamp shadows", model::OPAQUE_LAMP_SPIRV),
+            ("masked lamp shadows", model::MASKED_LAMP_SPIRV),
             ("blended", model::BLENDED_SPIRV),
             ("masked visibility", model::MASKED_VISIBILITY_SPIRV),
             (
@@ -1895,6 +1902,8 @@ mod tests {
             "aerial.slang",
             "ggx_albedo.slang",
             "dielectric.slang",
+            "lobe.slang",
+            "clearcoat.slang",
             "fog.slang",
         ];
         for file in files {

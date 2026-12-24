@@ -625,6 +625,27 @@ impl Lighting {
         &self.chosen.lights
     }
 
+    /// [`Lighting::lights`], for the frame's lamps to tell each where its shadow's tiles are
+    /// ([`crate::lamps`]).
+    pub(crate) fn lights_mut(&mut self) -> &mut [GpuLight] {
+        &mut self.chosen.lights
+    }
+
+    /// Whether a point or spot light has a shadow distance, before the frame's lamps are planned.
+    pub(crate) fn lamps_cast(&self) -> bool {
+        (self.chosen.lights.iter()).any(|light| {
+            let mut light = *light;
+            light.take_shadow_distance().is_some()
+        })
+    }
+
+    /// Leaves every point and spot light without a shadow, for a frame that plans no lamps.
+    pub(crate) fn uncast_lamps(&mut self) {
+        for light in &mut self.chosen.lights {
+            light.take_shadow_distance();
+        }
+    }
+
     /// The shadows' caster among [`Lighting::lights`], as the last [`Lighting::order`] found it:
     /// its index as shaders read the lights, its unit direction and its shadow distance.
     pub(crate) fn caster(&self) -> Option<(u32, Vec3, f32)> {

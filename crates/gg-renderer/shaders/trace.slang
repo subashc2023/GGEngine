@@ -4,16 +4,18 @@
 // the mean, exposed, into the view's colors for the tonemap pass.
 //
 // Unidirectional path tracing with next-event estimation, as pbrt-v4's `PathIntegrator` has it:
-// - At each point a path reaches, next-event estimation (`direct_light`) proposes up to three
-//   unshadowed direct-light estimates — one delta light (`light_proposal`), one emitter triangle
-//   picked by the light tree (`emitter_proposal`), and one sky direction (`sky_proposal`) — selects
-//   one by streaming WRS weighted by luminance (`consider_proposal`), and traces at most one shadow
-//   ray per bounce. An image sky's sun isn't among the frame's lights: it lights from the sky's
-//   image. The atmosphere's cube leaves out the sun's disk: its sun is a light.
-// - Then a bounce by one of the point's lobes (`Lobes`): diffuse, specular, or its glass's.
-// - Emitters and the sky are found both ways, by next-event estimation and by bouncing into them.
-//   Each way's light is weighed against the other's density by the power heuristic (Veach, 1997,
-//   chapter 9), so their weights add to 1 for each path.
+// - At each point a path reaches, next-event estimation (`direct_light`) proposes up to four
+//   unshadowed direct-light estimates — one delta light (`light_proposal`), one light of a size
+//   (`sized_proposal`), one emitter triangle picked by the light tree (`emitter_proposal`), and one
+//   sky direction (`sky_proposal`) — selects one by streaming WRS weighted by luminance
+//   (`consider_proposal`), and traces at most one shadow ray per bounce. An image sky's sun isn't
+//   among the frame's lights: it lights from the sky's image. The atmosphere's cube leaves out the
+//   sun's disk: its sun is a light.
+// - Then a bounce by one of the point's lobes (`Lobes`): diffuse, specular, its glass's or its
+//   clearcoat's.
+// - Emitters, lights of a size (`Shone`) and the sky are found both ways, by next-event estimation
+//   and by bouncing into them. Each way's light is weighed against the other's density by the power
+//   heuristic (Veach, 1997, chapter 9), so their weights add to 1 for each path.
 // - Emission counts wherever a path finds it: emitters light what they face. An unlit material's
 //   color is its emission.
 // - Bounces count as Cycles' Max Bounces counts them: at `Trace::bounces` of 0, points are lit only
@@ -29,7 +31,9 @@
 //   Lambertian base, the light between them summed (dielectric.slang): the coat is Cycles'
 //   Principled BSDF's specular, GGX of the dielectric's own Fresnel. Its metal is GGX of Schlick's
 //   Fresnel of its color. Each GGX is scaled as Cycles' Multiscatter GGX scales it
-//   (`scattered_again`, `dielectric_again`). A specular-glossiness material keeps glTF's BRDF.
+//   (`scattered_again`, `dielectric_again`). A specular-glossiness material keeps glTF's BRDF. A
+//   clearcoat covers any of them, as Cycles' Principled BSDF's Coat, but alike either way
+//   (clearcoat.slang).
 // - Glass is Cycles' Principled BSDF's glass (`Glass`): a solid's (`SOLID`) its GGX glass, which
 //   reflects and refracts off the normals of its microsurface, and a thin wall's its thin glass,
 //   OpenPBR's, which reflects what its two faces return and lets the rest through. Each reflection
@@ -68,10 +72,14 @@
 // Rays find what they hit through ray queries (`trace_main`), or, on a GPU without them, by walking
 // the hierarchies of boxes src/trace.rs builds with gg-bvh (`walk_main`): one over the scene's
 // instances, and one over each mesh's triangles. Both find the same triangles, front faces and
-// masks, and shadow rays pass the same glass and blends.
+// masks, and shadow rays pass the same glass and blends. A frame with a clearcoat, with a light of
+// a size, or with both traces by an entry of its own (`trace_coated_main` and the rest).
 //
 // `Traced`, `Trace`, `TracePush` and `Instance` match `Traced`, `TraceData`, `TracePush` and
 // `Instance` in src/trace.rs field for field.
+
+// A dielectric's specular color shows in what rays find (dielectric.slang).
+#define COLORED_COATS
 
 #include "shading.slang"
 #include "fog.slang"
@@ -150,6 +158,12 @@ struct Trace {
     // The cosine and sine of how far an image sky is turned about +Y, counterclockwise seen from
     // above, as sky.rs's `SkyImage::rotation`; 1 and 0 for the atmosphere.
     float2 sky_turn;
+    // Cycles' table of what a dielectric's GGX reflects, an address as two words, for paths to
+    // layer coats as Cycles does (`cycles_layer_albedo`); 0 to layer them as clearcoat.slang and
+    // dielectric.slang do.
+    uint2 cycles_layers;
+    // 1 to light what's inside a light's sphere, as Cycles does (`shone_from`).
+    uint lights_as_cycles;
 };
 
 // What the passes read: the paths' (`trace_main`, `walk_main`) all; the emitters'
@@ -315,6 +329,56 @@ bool almost_specular(float alpha) {
     return alpha * alpha <= 2e-10;
 }
 
+// Whether paths layer coats as Cycles does, for the GPU tests that compare them.
+bool layered_as_cycles() {
+    return any(push.trace->cycles_layers != 0);
+}
+
+// What Cycles' `bsdf_microfacet_estimate_albedo` takes `dielectric`'s GGX of `roughness` to reflect
+// toward a view at a cosine of `mu`: by its table of Fresnel's mean rise over the lobe, linear in
+// mu's square root, in roughness and in z between its entries. It counts light that scatters more
+// than once as if it all came back.
+float3 cycles_layer_albedo(Dielectric dielectric, float mu, float roughness) {
+    float* table = bit_cast<float*>(push.trace->cycles_layers);
+    float slices = sqrt(abs((dielectric.eta - 1.0) / (dielectric.eta + 1.0))) * 31.0;
+    uint slice = min(uint(slices), 31);
+    uint next = min(slice + 1, 31);
+    float y = sqrt(saturate(mu));
+    float rise = lerp(read_table(table, slice * 1024, 32, roughness, y),
+                      read_table(table, next * 1024, 32, roughness, y), slices - float(slice));
+    return lerp(dielectric.f0, float3(1.0), rise);
+}
+
+// The clearcoat's map `which` of `material` at `uv`: its factor's, its roughness's or its normals'.
+float4 clearcoat_sampled(Material material, uint which, float2 uv) {
+    uint packed = material.clearcoat_textures[which];
+    Texture2D texture = textures[NonUniformResourceIndex(texture_slot(packed & 0x0FFFFFFF))];
+    return texture.SampleGrad(samplers[NonUniformResourceIndex(packed >> 28)], uv, float2(0.0),
+                              float2(0.0));
+}
+
+// The share of `material` its clearcoat covers at `uv`, and in `roughness` how rough it is, floored
+// as `roughness_of` floors the material's.
+float clearcoat_factor(Material material, float2 uv, out float roughness) {
+    roughness = clamp(material.clearcoat_roughness * clearcoat_sampled(material, 1, uv).g,
+                      LEAST_ROUGHNESS, 1.0);
+    return saturate(material.clearcoat * clearcoat_sampled(material, 0, uv).r);
+}
+
+// What `material`'s clearcoat at `uv` lets through straight, or of what lies below it gives off,
+// toward a way at a cosine of `mu` to the interpolated normal: 1 less its albedo there, by the
+// share it covers, as the Principled BSDF's Coat dims its emission.
+float clearcoat_passes(Material material, float2 uv, float mu) {
+    if (!(material.clearcoat > 0.0)) {
+        return 1.0;
+    }
+    float roughness;
+    float weight = clearcoat_factor(material, uv, roughness);
+    float passed = layered_as_cycles()
+        ? 1.0 - cycles_layer_albedo(clearcoat_dielectric(), mu, roughness).x
+        : clearcoat_passed(mu, roughness, push.coat);
+    return lerp(1.0, saturate(passed), weight);
+}
 
 // What candidate `primitive` of the instance of custom index `instance` lets straight through of
 // light along `direction`, where its second and third corners weigh `weights`: all where it
@@ -355,6 +419,7 @@ float3 passed(Material* materials, uint instance, uint primitive, float2 weights
                     through);
     } else {
         slab(abs(dot(normal, direction)), material.ior, color.rgb, reflected, through);
+        through *= clearcoat_passes(material, uv, abs(dot(normal, direction)));
     }
     return left + (1.0 - left) * (1.0 - metallic) * material.transmission * through;
 }
@@ -934,8 +999,8 @@ Walked walked_scene(Trace trace) {
     return scene;
 }
 
-// The scene as `probes_main` walks it: read anew by each walk, so that nothing of it is held from
-// one to the next (`probe_light`).
+// The scene as `walk_main` and `probes_main` walk it: read anew by each walk, so that nothing of it
+// is held from one to the next (`PathState`, `probe_light`).
 struct Rewalked : IScene {
     Hit nearest(Material* materials, float3 origin, float3 direction) {
         return walked_scene(*push.trace).nearest(materials, origin, direction);
@@ -1173,6 +1238,19 @@ float ggx_distribution(float3 h, float alpha2) {
 float specular_density(float3 v, float3 l, float alpha2) {
     float3 h = normalize(v + l);
     return ggx_distribution(h, alpha2) / ((1.0 + smith_lambda(v, alpha2)) * 4.0 * v.z);
+}
+
+// The density by solid angle with which GGX's normals about `coat`'s visible from `view` reflect it
+// to `way`, both in the world: `specular_density` about a normal of its own. 0 below its horizon.
+float clearcoat_density(Clearcoat coat, float3 view, float3 way) {
+    if (!(dot(coat.normal, way) > 0.0)) {
+        return 0.0;
+    }
+    float3 h = normalize(view + way);
+    float n_dot_h = dot(coat.normal, h);
+    float spread = ggx_spread(cross(coat.normal, h), n_dot_h, clearcoat_alpha2(coat));
+    float shadowed = 1.0 + smith_lambda(float3(0.0, 0.0, coat.n_dot_v), clearcoat_alpha2(coat));
+    return clearcoat_alpha2(coat) / (PI * spread * spread * shadowed * 4.0 * coat.n_dot_v);
 }
 
 // Where Cycles' tables of GGX glass's albedo start in the buffer of GGX's tables, after
@@ -1445,13 +1523,15 @@ float3 glass_way(Glass glass, float3 v, inout Random random, out bool delta, out
     return l.z < 0.0 ? l : float3(0.0);
 }
 
-// What a point scatters, about its shading normal, +Z, in three lobes, and the chance a bounce
-// picks each. Their sum is shading.slang's `brdf` and its glass.
+// What a point scatters, about its shading normal, +Z, in four lobes, and the chance a bounce
+// picks each. Their sum is shading.slang's `brdf` and its glass, by what the clearcoat over them
+// lets through, and the clearcoat's own.
 // - Specular: GGX scattering once, of the metal's Fresnel and the dielectric's coat's, or a
 //   specular-glossiness material's.
 // - Diffuse: the coat's Lambertian base, or a specular-glossiness material's Lambertian diffuse
 //   less Fresnel at v.h.
 // - Its glass (`Glass`): off its face and through it.
+// - Its clearcoat (clearcoat.slang), over the rest: GGX about a normal of its own.
 // Each lobe's chance is its share of what it scatters toward the view, which bounds its weight. A
 // bounce picks one by its chance, then a way by it, and weighs the way by every lobe's density:
 // one-sample multiple importance sampling over the lobes (Veach, 1997, 9.2.4), as pbrt-v4's and
@@ -1470,36 +1550,104 @@ struct Lobes {
     float specular_chance;
     float diffuse_chance;
     float glass_chance;
+    float clearcoat_chance;
+    Clearcoat clearcoat;
 };
 
 // `lit`'s lobes, `v` toward its view about its normal, `dielectric` the weight of its dielectric's
-// coat and base, 1 less how metallic it is, less its glass's share, and `glass` its glass. Every
-// chance is 0 where it scatters nothing.
-Lobes lobes_of(Surface lit, float3 v, float dielectric, Glass glass) {
+// coat and base, 1 less how metallic it is, less its glass's share, `glass` its glass, already less
+// what the clearcoat takes, and `clearcoat` its clearcoat. Every chance is 0 where it scatters
+// nothing.
+Lobes lobes_of(Surface lit, float3 v, float dielectric, Glass glass, Clearcoat clearcoat) {
     Lobes lobes;
     lobes.v = v;
     lobes.alpha2 = lit.alpha2;
     lobes.glass = glass;
+    lobes.clearcoat = clearcoat;
     // Each lobe's share by its albedo toward the view: the coat's and the metal's, none where
     // `specular_weight` takes them away, and the base's, the base color times what the coat lets
-    // through; a specular-glossiness material's diffuse less its head-on Fresnel.
-    float specular = (dielectric * lit.coat
-        + luminance(schlick(lit.metal, 1.0, lit.n_dot_v) * lit.metal_weight))
-        * luminance(lit.specular_weight);
+    // through; a specular-glossiness material's diffuse less its head-on Fresnel. Then all three
+    // by what the clearcoat leaves, and its own albedo.
+    float over = clearcoat.weight * (1.0 - clearcoat.passed);
+    float under = 1.0 - over;
+    float specular = luminance(dielectric * lit.coat
+        + schlick(lit.metal, 1.0, lit.n_dot_v) * lit.metal_weight)
+        * luminance(lit.specular_weight) * under;
     float diffuse = lit.glossy
         ? luminance(lit.diffuse_color * (1.0 - lit.metal))
-        : luminance(lit.diffuse_color) * (1.0 - lit.coat);
+        : luminance(lit.diffuse_color * (1.0 - lit.coat));
+    diffuse *= under;
     float clear = luminance(glass.reflected) + luminance(glass.passed);
-    float shares_sum = specular + diffuse + clear;
+    float shares_sum = specular + diffuse + clear + over;
     float scale = shares_sum > 0.0 ? 1.0 / shares_sum : 0.0;
     lobes.specular_chance = specular * scale;
     lobes.diffuse_chance = diffuse * scale;
     lobes.glass_chance = clear * scale;
+    lobes.clearcoat_chance = over * scale;
     bool glassy = lobes.glass_chance > 0.0;
     lobes.both = glassy && !almost_specular(glass.alpha_through);
-    lobes.estimated = lobes.specular_chance + lobes.diffuse_chance > 0.0 || lobes.both
-        || (glassy && !almost_specular(glass.alpha));
+    lobes.estimated = lobes.specular_chance + lobes.diffuse_chance + lobes.clearcoat_chance > 0.0
+        || lobes.both || (glassy && !almost_specular(glass.alpha));
     return lobes;
+}
+
+// `lit`'s `specular` and `diffuse` as `brdf_parts` gives them, the diffuse Lambertian, by what the
+// coats over them leave as Cycles layers them (`layered_as_cycles`): 1 less each coat's albedo
+// toward the view.
+float3 cycles_layered(Surface lit, Clearcoat clearcoat, float3 specular, float3 diffuse) {
+    if (!lit.glossy) {
+        diffuse = lit.diffuse_color / PI;
+        if (lit.dielectric.eta != 1.0) {
+            // `closure_layer_albedo`: the strongest channel's, by what Multiscatter GGX leaves each
+            // channel of its scaling.
+            float3 albedo = cycles_layer_albedo(lit.dielectric, lit.n_dot_v, lit.roughness);
+            float once;
+            float3 again = dielectric_again(lit.dielectric, lit.n_dot_v, lit.roughness, push.coat,
+                                            once);
+            diffuse *= 1.0 - once * (1.0 + again) * max(albedo.r, max(albedo.g, albedo.b));
+        }
+    }
+    float under = 1.0;
+    if (clearcoat.weight > 0.0) {
+        under -= clearcoat.weight
+            * cycles_layer_albedo(clearcoat_dielectric(), clearcoat.n_dot_v, clearcoat.roughness).x;
+    }
+    return (specular + diffuse) * under;
+}
+
+// Whether light from `way`, `l` about `lit`'s normal, comes through its glass: from below its normal
+// and its interpolated normal both. A clearcoat's normal is its own, so it reflects ways below the
+// other's.
+bool comes_through(Surface lit, float3 way, float3 l) {
+    return l.z < 0.0 && dot(lit.vertex_normal, way) < 0.0;
+}
+
+// What `lit`'s coat and base, metal and clearcoat reflect toward its view of light from `way`, `l`
+// about its normal, per unit of that light, times the cosine to it: `brdf`, below what the
+// clearcoat lets through, and the clearcoat's own, about its own normal.
+float3 reflected_by<let COATED : bool>(Surface lit, Lobes lobes, float3 way, float3 l) {
+    bool as_cycles = COATED && layered_as_cycles();
+    Clearcoat clearcoat = lobes.clearcoat;
+    if (!COATED || (!(clearcoat.weight > 0.0) && !as_cycles)) {
+        return l.z > 0.0 ? brdf(lit, way, l.z, push.coat) * l.z : float3(0.0);
+    }
+    float3 light = float3(0.0);
+    float n_dot_l = clearcoat.weight > 0.0 ? dot(clearcoat.normal, way) : 0.0;
+    if (l.z > 0.0) {
+        float3 specular;
+        float3 diffuse;
+        brdf_parts(lit, way, l.z, push.coat, specular, diffuse);
+        if (as_cycles) {
+            light = cycles_layered(lit, clearcoat, specular, diffuse) * l.z;
+        } else {
+            float2 through = clearcoat_through(clearcoat, l.z, lit.roughness, push.coat);
+            light = (specular * through.x + diffuse * through.y) * l.z;
+        }
+    }
+    if (n_dot_l > 0.0) {
+        light += clearcoat_reflected(clearcoat, lit.view, way, n_dot_l, push.coat) * n_dot_l;
+    }
+    return light;
 }
 
 // The density by solid angle with which a bounce of `lobes` takes way `l` by its specular lobe,
@@ -1511,17 +1659,20 @@ float specular_bounce_density(Lobes lobes, float3 l) {
     return lobes.specular_chance * specular_density(lobes.v, l, lobes.alpha2);
 }
 
-// The density by solid angle with which a bounce of `lobes` takes way `l`, about the normal, which
-// is above the triangle's horizon if `above`. Bounces take ways above both horizons, or below both
-// through glass, as Cycles' sampling does: 0 elsewhere. `beneath`: below the interpolated normal,
-// where the diffuse takes none.
-float bounce_density(Lobes lobes, float3 l, bool above, bool beneath) {
+// The density by solid angle with which a bounce of `lobes` takes way `l` about the normal, `way` in
+// the world as `view`, toward the view, which is above the triangle's horizon if `above`. Bounces
+// take ways above both horizons, or below both through glass, as Cycles' sampling does: 0 elsewhere.
+// `beneath`: below the interpolated normal, where the diffuse takes none.
+float bounce_density(Lobes lobes, float3 view, float3 way, float3 l, bool above, bool beneath) {
     float density = 0.0;
     if (above && l.z > 0.0) {
         density = specular_bounce_density(lobes, l);
         if (!beneath) {
             density += lobes.diffuse_chance * l.z / PI;
         }
+    }
+    if (above && lobes.clearcoat_chance > 0.0) {
+        density += lobes.clearcoat_chance * clearcoat_density(lobes.clearcoat, view, way);
     }
     if (lobes.glass_chance > 0.0 && (l.z > 0.0) == above) {
         float glass;
@@ -1532,20 +1683,18 @@ float bounce_density(Lobes lobes, float3 l, bool above, bool beneath) {
 }
 
 // What `lit` scatters toward its view of light from way `way`, `l` about its normal, per unit of
-// that light, times the cosine of `l` to the normal, as next-event estimation takes it: by `brdf`
-// and its glass's reflection above its normal, except ways below its interpolated normal, and
-// through its glass below its normal, except ways on the reflection side of its interpolated
-// normal.
-float3 scattered_toward(Surface lit, Lobes lobes, float3 way, float3 l) {
-    float3 light = float3(0.0);
-    if (l.z > 0.0) {
-        if (dot(lit.vertex_normal, way) < 0.0) {
-            return light;
-        }
-        light = brdf(lit, way, l.z, push.coat) * l.z;
-    }
-    if (l.z < 0.0 && dot(lit.vertex_normal, way) >= 0.0) {
+// that light, times the cosine of `l` to the normal, as next-event estimation takes it: by
+// `reflected_by` and its glass's reflection above its normal, except ways below its interpolated
+// normal, and through its glass below its normal, except ways on the reflection side of its
+// interpolated normal, which only its clearcoat reflects.
+float3 scattered_toward<let COATED : bool>(Surface lit, Lobes lobes, float3 way, float3 l) {
+    bool beneath = dot(lit.vertex_normal, way) < 0.0;
+    if (l.z > 0.0 && beneath) {
         return float3(0.0);
+    }
+    float3 light = beneath ? float3(0.0) : reflected_by<COATED>(lit, lobes, way, l);
+    if (l.z < 0.0 && !beneath) {
+        return light;
     }
     if (lobes.glass_chance > 0.0) {
         float unused;
@@ -1681,6 +1830,121 @@ float3 shadow_start(Origin origin, float3 to_light, bool through) {
     return shadow_from(origin.x, origin.geometric, origin.normal, origin.lifted, to_light);
 }
 
+// Lights of a size, as Cycles has them. A point or a spot of radius r is a sphere giving off its
+// intensity over its disk's area, π r², each way, and a directional light of half-angle a a disk of
+// the sky giving off its light over π sin² a. So each lights what faces it, from however far, as it
+// would without a size.
+// - A sphere is no surface: rays pass on through it, lit. Next-event estimation's shadow rays stop
+//   at it, so nothing inside shades its light: a bulb's own mesh doesn't shut its lamp in.
+// - It shines outward alone, as pbrt-v4's sphere does: nothing inside is lit by it. So a lamp gives
+//   the world its intensity whatever its bulb is made of. Cycles' shines inward too: a white bulb
+//   inside then gives nearly half as much light again, which only bounces find: fireflies.
+//   `Trace::lights_as_cycles` takes it as Cycles does, for the GPU tests.
+// - Next-event estimation draws a way uniform over the cone a light spans, and bounces find it too
+//   (`meet`), weighed by the power heuristic. The camera's own rays don't see one, as Cycles'
+//   don't by default: they see the bulb.
+// - A spot's cone dims it by the way its light goes, not by where the point it lights is. glTF's
+//   range dims it by how far its middle is from the point it lights.
+
+// 1 less the cosine of half the cone a sphere of squared radius `radius2` spans from a point whose
+// squared distance to its middle is `distance2`, outside it.
+float cone_of(float radius2, float distance2) {
+    float sine2 = radius2 / distance2;
+    return sine2 / (1.0 + sqrt(max(1.0 - sine2, 0.0)));
+}
+
+// 1 less the cosine of `angle`.
+float versine(float angle) {
+    float s = sin(0.5 * angle);
+    return 2.0 * s * s;
+}
+
+// What glTF's range leaves of `light` at a squared distance of `distance2` from its middle, as
+// shading.slang's `arriving` has it.
+float in_range(Light light, float distance2) {
+    float reach2 = distance2 * light.inverse_range * light.inverse_range;
+    return saturate(1.0 - reach2 * reach2);
+}
+
+// What a spot's cone leaves of its light going along `way`, as shading.slang's `arriving` has it:
+// all of a point's.
+float in_cone(Light light, float3 way) {
+    float cone = saturate(dot(light.direction, way) * light.angle_scale + light.angle_offset);
+    return cone * cone;
+}
+
+// A way drawn toward a light of a size.
+struct Shone {
+    // Unit, toward it, and the point it leaves its sphere from.
+    float3 way;
+    float3 target;
+    // Its light along `way`, over the density by solid angle `way` was drawn with, and that density.
+    float3 light;
+    float density;
+};
+
+// The way numbers `u` draw toward `light`, of a size, from `x`: uniform over the cone it spans. From
+// inside its sphere it gives no light, or as Cycles takes it, every way finds it: by its cosine to
+// `n`, or uniform over them all where `both`, as Cycles draws them.
+Shone shone_from(Light light, float3 x, float3 n, bool both, float2 u) {
+    Shone shone;
+    float turn = 2.0 * PI * u.y;
+    float3 axis;
+    float cone;
+    float distance2 = 0.0;
+    float radius2 = 0.0;
+    if (light.kind == 0) {
+        axis = -light.direction;
+        cone = versine(light.size);
+        // π sin² a is π (1 - cos a) (1 + cos a), and the cone 2 π (1 - cos a).
+        shone.light = light.color * (2.0 / (2.0 - cone));
+    } else {
+        float3 between = light.position - x;
+        distance2 = dot(between, between);
+        radius2 = light.size * light.size;
+        float window = in_range(light, distance2);
+        if (distance2 <= radius2 && push.trace->lights_as_cycles == 0) {
+            shone = {};
+            return shone;
+        }
+        if (distance2 <= radius2) {
+            float3 t, b;
+            basis(n, t, b);
+            float z = both ? 1.0 - 2.0 * u.x : sqrt(1.0 - u.x);
+            float r = sqrt(both ? max(1.0 - z * z, 0.0) : u.x);
+            shone.way = t * (r * cos(turn)) + b * (r * sin(turn)) + n * z;
+            shone.density = both ? 0.25 / PI : z / PI;
+            shone.light = z > 0.0 || both
+                ? light.color * (window / (PI * radius2 * shone.density))
+                : float3(0.0);
+            float along = dot(between, shone.way);
+            float across2 = max(distance2 - along * along, 0.0);
+            shone.target = x + shone.way * (along + sqrt(max(radius2 - across2, 0.0)));
+            return shone;
+        }
+        axis = between * rsqrt(distance2);
+        cone = cone_of(radius2, distance2);
+        shone.light = light.color * (window * 2.0 * cone / radius2);
+    }
+    // 1 less the drawn way's cosine to the axis, and its sine.
+    float off = u.x * cone;
+    float sine2 = off * (2.0 - off);
+    float r = sqrt(sine2);
+    float3 t, b;
+    basis(axis, t, b);
+    shone.way = t * (r * cos(turn)) + b * (r * sin(turn)) + axis * (1.0 - off);
+    shone.density = 1.0 / (2.0 * PI * cone);
+    shone.target = float3(0.0);
+    if (light.kind != 0) {
+        float near = sqrt(distance2) * (1.0 - off) - sqrt(max(radius2 - distance2 * sine2, 0.0));
+        // Put back on the sphere, as Cycles puts it, so a small one far off keeps its size.
+        float3 out = normalize(x + shone.way * near - light.position);
+        shone.target = light.position + out * light.size;
+        shone.light *= in_cone(light, -shone.way);
+    }
+    return shone;
+}
+
 // One unshadowed direct-light candidate before unified visibility testing (`direct_light`).
 struct DirectProposal {
     // Unshadowed, MIS-weighted, unexposed contribution ready to multiply by shadow-ray visibility.
@@ -1701,8 +1965,11 @@ DirectProposal no_proposal() {
 }
 
 // Unshadowed proposal for one of the frame's delta lights, selected in one pass by luminance WRS.
-DirectProposal light_proposal(Frame frame, Surface lit, Lobes lobes, Origin origin, float3 t,
-                              float3 b, inout Random random) {
+// Those of a size are `sized_proposal`'s.
+DirectProposal light_proposal<let COATED : bool, let SIZED : bool>(Frame frame, Surface lit,
+                                                                   Lobes lobes, Origin origin,
+                                                                   float3 t, float3 b,
+                                                                   inout Random random) {
     float total = 0.0;
     float held = 0.0;
     float3 unshadowed = float3(0.0);
@@ -1714,7 +1981,7 @@ DirectProposal light_proposal(Frame frame, Surface lit, Lobes lobes, Origin orig
         Light shining = frame.lights[i];
         float3 between = shining.position - origin.x;
         float reach2 = dot(between, between) * shining.inverse_range * shining.inverse_range;
-        if (shining.kind != 0 && reach2 >= 1.0) {
+        if ((shining.kind != 0 && reach2 >= 1.0) || (SIZED && shining.size > 0.0)) {
             continue;
         }
         float3 to_light;
@@ -1723,7 +1990,7 @@ DirectProposal light_proposal(Frame frame, Surface lit, Lobes lobes, Origin orig
             continue;
         }
         float3 l = float3(dot(to_light, t), dot(to_light, b), dot(lit.normal, to_light));
-        float3 reflected = scattered_toward(lit, lobes, to_light, l) * arrived;
+        float3 reflected = scattered_toward<COATED>(lit, lobes, to_light, l) * arrived;
         float share = luminance(reflected);
         uint exp_bits = asuint(share) & 0x7F800000u;
         if (exp_bits == 0x7F800000u || exp_bits == 0u || !(share > 0.0)) {
@@ -1735,7 +2002,7 @@ DirectProposal light_proposal(Frame frame, Surface lit, Lobes lobes, Origin orig
             unshadowed = reflected;
             to_held = to_light;
             held_light = i;
-            held_through = l.z < 0.0;
+            held_through = comes_through(lit, to_light, l);
         }
     }
     if (!(held > 0.0)) {
@@ -1754,9 +2021,80 @@ DirectProposal light_proposal(Frame frame, Surface lit, Lobes lobes, Origin orig
     return p;
 }
 
+// The light `shone` brings from a light of a size, reflected or let through by `lit`, MIS-weighted.
+// `through`: it comes through `lit`'s glass.
+float3 shone_onto<let COATED : bool>(Shone shone, Surface lit, Lobes lobes, Origin origin,
+                                     float3 t, float3 b, out bool through) {
+    float3 l = float3(dot(shone.way, t), dot(shone.way, b), dot(lit.normal, shone.way));
+    through = comes_through(lit, shone.way, l);
+    if (!any(shone.light > 0.0)) {
+        return float3(0.0);
+    }
+    float3 reflected = scattered_toward<COATED>(lit, lobes, shone.way, l) * shone.light;
+    if (!any(reflected > 0.0)) {
+        return float3(0.0);
+    }
+    bool above = dot(origin.geometric, shone.way) > 0.0;
+    float density = bounce_density(lobes, lit.view, shone.way, l, above, false);
+    return reflected * weighed(shone.density, density);
+}
+
+// Unshadowed MIS-weighted proposal for one of the frame's lights of a size, selected in one pass by
+// luminance WRS as `light_proposal` selects, each by a way drawn toward it by numbers they share.
+//
+// The pass holds only which light it picked, and draws its way again after: with the way held too,
+// up to 1 frame in 2 read a value wrong after a walk on an M5 Max under KosmicKrisp
+// (docs/DEFECTS.md).
+DirectProposal sized_proposal<let COATED : bool>(Frame frame, Surface lit, Lobes lobes,
+                                                 Origin origin, float3 t, float3 b,
+                                                 inout Random random) {
+    float2 u = float2(next(random), next(random));
+    float total = 0.0;
+    float held = 0.0;
+    uint held_light = 0;
+    bool through;
+    for (uint i = 0; i < frame.light_count; i++) {
+        Light shining = frame.lights[i];
+        if (!(shining.size > 0.0)) {
+            continue;
+        }
+        float3 between = shining.position - origin.x;
+        float reach2 = dot(between, between) * shining.inverse_range * shining.inverse_range;
+        if (shining.kind != 0 && reach2 >= 1.0) {
+            continue;
+        }
+        Shone shone = shone_from(shining, origin.x, lit.normal, lobes.both, u);
+        float share = luminance(shone_onto<COATED>(shone, lit, lobes, origin, t, b, through));
+        uint exp_bits = asuint(share) & 0x7F800000u;
+        if (exp_bits == 0x7F800000u || exp_bits == 0u || !(share > 0.0)) {
+            continue;
+        }
+        total += share;
+        if (held == 0.0 || next(random) * total < share) {
+            held = share;
+            held_light = i;
+        }
+    }
+    if (!(held > 0.0)) {
+        return no_proposal();
+    }
+    Light picked = frame.lights[held_light];
+    Shone shone = shone_from(picked, origin.x, lit.normal, lobes.both, u);
+    float3 unshadowed = shone_onto<COATED>(shone, lit, lobes, origin, t, b, through);
+    DirectProposal p;
+    p.unshadowed = total == held ? unshadowed : (unshadowed / held) * total;
+    p.to_light = shone.way;
+    p.target = shone.target;
+    p.finite = picked.kind != 0;
+    p.through = through;
+    p.valid = true;
+    return p;
+}
+
 // Unshadowed MIS-weighted proposal for an emitter triangle picked by the light tree.
-DirectProposal emitter_proposal(Frame frame, Surface lit, Lobes lobes, Origin origin, float3 t,
-                                float3 b, inout Random random) {
+DirectProposal emitter_proposal<let COATED : bool>(Frame frame, Surface lit, Lobes lobes,
+                                                   Origin origin, float3 t, float3 b,
+                                                   inout Random random) {
     float chance;
     uint picked = picked_emitter(origin.x, lit.normal, lobes.both, random, chance);
     if (!(chance > 0.0)) {
@@ -1791,7 +2129,7 @@ DirectProposal emitter_proposal(Frame frame, Surface lit, Lobes lobes, Origin or
         return no_proposal();
     }
     float3 l = float3(dot(to_light, t), dot(to_light, b), dot(lit.normal, to_light));
-    float3 reflected = scattered_toward(lit, lobes, to_light, l);
+    float3 reflected = scattered_toward<COATED>(lit, lobes, to_light, l);
     if (!any(reflected > 0.0)) {
         return no_proposal();
     }
@@ -1808,19 +2146,25 @@ DirectProposal emitter_proposal(Frame frame, Surface lit, Lobes lobes, Origin or
     if (!any(given > 0.0)) {
         return no_proposal();
     }
+    if (COATED && material.clearcoat > 0.0) {
+        float3 normal = normalize(w.x * turned(corners.a, transform).normal
+            + w.y * turned(corners.b, transform).normal
+            + w.z * turned(corners.c, transform).normal);
+        given *= clearcoat_passes(material, uv, abs(dot(normal, to_light)));
+    }
     float density = chance * distance2 / (0.5 * sqrt(crossed2) * abs(facing));
     if (!(density > 0.0)) {
         return no_proposal();
     }
     bool above = dot(origin.geometric, to_light) > 0.0;
-    float weight = weighed(density, bounce_density(lobes, l, above, false));
+    float weight = weighed(density, bounce_density(lobes, lit.view, to_light, l, above, false));
     DirectProposal p;
     p.unshadowed = reflected * given * (weight / (density * frame.exposure));
     p.to_light = to_light;
     // To just short of it, so the shadow ray doesn't find it.
     p.target = offset_ray(origin.x + to, facing > 0.0 ? front : -front);
     p.finite = true;
-    p.through = l.z < 0.0;
+    p.through = comes_through(lit, to_light, l);
     p.valid = true;
     return p;
 }
@@ -1953,14 +2297,13 @@ float3 sky_direction(inout Random random, out float density) {
         return float3(0.0, 1.0, 0.0);
     }
     // The cell whose sums before and after it hold the word drawn: one of some weight.
+    // Every thread takes as many steps, a power of two each: a loop they leave apart is where
+    // KosmicKrisp loses registers.
     uint low = 0;
-    uint high = count;
-    while (high - low > 1) {
-        uint middle = (low + high) / 2;
-        if (sky_sum(middle) <= drawn) {
-            low = middle;
-        } else {
-            high = middle;
+    for (uint step = 1u << firstbithigh(count); step > 0; step >>= 1) {
+        uint next_cell = low + step;
+        if (next_cell < count && sky_sum(next_cell) <= drawn) {
+            low = next_cell;
         }
     }
     float2 cell = float2(low % grid.x, low / grid.x);
@@ -1986,15 +2329,16 @@ float sky_density(float3 way) {
 }
 
 // Unshadowed MIS-weighted proposal for a sky direction drawn from its distribution.
-DirectProposal sky_proposal(Frame frame, Surface lit, Lobes lobes, Origin origin, float3 t,
-                            float3 b, inout Random random) {
+DirectProposal sky_proposal<let COATED : bool>(Frame frame, Surface lit, Lobes lobes,
+                                               Origin origin, float3 t, float3 b,
+                                               inout Random random) {
     float density;
     float3 to_sky = sky_direction(random, density);
     if (!(density > 0.0)) {
         return no_proposal();
     }
     float3 l = float3(dot(to_sky, t), dot(to_sky, b), dot(lit.normal, to_sky));
-    float3 reflected = scattered_toward(lit, lobes, to_sky, l);
+    float3 reflected = scattered_toward<COATED>(lit, lobes, to_sky, l);
     if (!any(reflected > 0.0)) {
         return no_proposal();
     }
@@ -2003,13 +2347,13 @@ DirectProposal sky_proposal(Frame frame, Surface lit, Lobes lobes, Origin origin
         return no_proposal();
     }
     bool above = dot(origin.geometric, to_sky) > 0.0;
-    float weight = weighed(density, bounce_density(lobes, l, above, false));
+    float weight = weighed(density, bounce_density(lobes, lit.view, to_sky, l, above, false));
     DirectProposal p;
     p.unshadowed = reflected * sky * (weight / density);
     p.to_light = to_sky;
     p.target = float3(0.0);
     p.finite = false;
-    p.through = l.z < 0.0;
+    p.through = comes_through(lit, to_sky, l);
     p.valid = true;
     return p;
 }
@@ -2039,50 +2383,66 @@ void consider_proposal(DirectProposal candidate, inout DirectProposal held, inou
     }
 }
 
-// Unified next-event estimation: proposes lights, emitters and sky, selects one by streaming WRS,
-// and traces at most one shadow ray per bounce. Preserves exact MIS unbiasedness. Unexposed.
-float3 direct_light<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes, Origin origin,
-                                float3 t, float3 b, inout Random random) {
+// A shadow ray still to trace, and the light it brings where nothing stops it, unexposed: 0 for no
+// ray. It starts at `from` along unit `way`, to `reach`: 0 where its light is at the point itself.
+struct ShadowRay {
+    float3 light;
+    float3 from;
+    float3 way;
+    float reach;
+};
+
+ShadowRay no_shadow_ray() {
+    ShadowRay ray = {};
+    return ray;
+}
+
+// Unified next-event estimation: proposes lights, emitters and sky, and selects one by streaming
+// WRS, whose shadow ray `step_path` traces. Preserves exact MIS unbiasedness. Unexposed.
+// `COATED`: a clearcoat may cover `lit`. `SIZED`: some of the lights have a size.
+ShadowRay direct_light<let COATED : bool, let SIZED : bool>(Frame frame, Surface lit, Lobes lobes,
+                                                            Origin origin, float3 t, float3 b,
+                                                            inout Random random) {
     DirectProposal held = no_proposal();
     float held_share = 0.0;
     float total_share = 0.0;
     if (frame.light_count > 0) {
-        DirectProposal p = light_proposal(frame, lit, lobes, origin, t, b, random);
+        DirectProposal p = light_proposal<COATED, SIZED>(frame, lit, lobes, origin, t, b, random);
+        consider_proposal(p, held, held_share, total_share, random);
+    }
+    if (SIZED) {
+        DirectProposal p = sized_proposal<COATED>(frame, lit, lobes, origin, t, b, random);
         consider_proposal(p, held, held_share, total_share, random);
     }
     if (push.emitter_count > 0) {
-        DirectProposal p = emitter_proposal(frame, lit, lobes, origin, t, b, random);
+        DirectProposal p = emitter_proposal<COATED>(frame, lit, lobes, origin, t, b, random);
         consider_proposal(p, held, held_share, total_share, random);
     }
     if (frame.specular_levels > 0) {
-        DirectProposal p = sky_proposal(frame, lit, lobes, origin, t, b, random);
+        DirectProposal p = sky_proposal<COATED>(frame, lit, lobes, origin, t, b, random);
         consider_proposal(p, held, held_share, total_share, random);
     }
     if (!(held_share > 0.0)) {
-        return float3(0.0);
+        return no_shadow_ray();
     }
-    float3 from = shadow_start(origin, held.to_light, held.through);
-    float3 vis = float3(1.0);
-    float3 shadow_dir = held.to_light;
-    float shadow_reach = FARTHEST;
-    bool trace_shadow = !held.finite;
+    ShadowRay ray;
+    ray.from = shadow_start(origin, held.to_light, held.through);
+    ray.way = held.to_light;
+    ray.reach = FARTHEST;
     if (held.finite) {
-        float3 between = held.target - from;
+        float3 between = held.target - ray.from;
         float reach2 = dot(between, between);
+        ray.reach = 0.0;
         if (reach2 > 1e-12 && dot(between, held.to_light) > 0.0) {
-            shadow_reach = sqrt(reach2);
-            shadow_dir = between / shadow_reach;
-            trace_shadow = true;
+            ray.reach = sqrt(reach2);
+            ray.way = between / ray.reach;
         }
-    }
-    if (trace_shadow) {
-        vis = scene.visibility(frame.materials, from, shadow_dir, shadow_reach);
     }
     // Divide by `held_share` before multiplying by `total_share` so extreme ratios between classes
     // never overflow `total_share / held_share` to +Inf and turn shadowed/zero channels into NaN.
-    float3 estimate =
+    ray.light =
         total_share == held_share ? held.unshadowed : (held.unshadowed / held_share) * total_share;
-    return estimate * vis;
+    return ray;
 }
 
 // What a smooth thin wall of `material` lets straight through along `direction`, per unit of light
@@ -2111,7 +2471,32 @@ float3 passed_straight(Material material, float3 color, float4 surface, float2 m
     float3 reflected;
     float3 passed;
     slab(c, material.ior, color, reflected, passed);
-    return (1.0 - metallic) * material.transmission * passed;
+    float coat = clearcoat_passes(material, at.uv, abs(dot(normalize(at.normal), direction)));
+    return (1.0 - metallic) * material.transmission * coat * passed;
+}
+
+// The clearcoat of `material`, whose lit point is `lit`, at the hit `at`, `geometric` its triangle's
+// normal toward the view: about its own normal map's normal, else the interpolated normal, whatever
+// the material's normal map. Weight 0 for none.
+Clearcoat clearcoat_at(Material material, Found at, Surface lit, float3 geometric) {
+    Clearcoat none = {};
+    if (!(material.clearcoat > 0.0)) {
+        return none;
+    }
+    float roughness;
+    float weight = clearcoat_factor(material, at.uv, roughness);
+    if (!(weight > 0.0)) {
+        return none;
+    }
+    float facing = at.front ? 1.0 : -1.0;
+    float3 normal = at.flat ? geometric : normalize(at.normal) * facing;
+    if ((material.flags & CLEARCOAT_NORMAL_MAPPED) != 0) {
+        float2 mapped = clearcoat_sampled(material, 2, at.uv).xy * 2.0 - 1.0;
+        normal = bent_by_map(normal, at.tangent, facing, mapped, material.clearcoat_normal_scale);
+    }
+    normal = adapt_normal(geometric, lit.view, normal, lobe_adaptation(roughness));
+    return clearcoat_of(weight, normal, max(dot(normal, lit.view), 1e-4), roughness, lit.n_dot_v,
+                        lit.roughness, lit.dielectric.eta, push.coat);
 }
 
 // The most times a path passes through blends and straight through smooth thin walls, which aren't
@@ -2160,15 +2545,20 @@ void pop_volume(inout VolumeStack v) {
 
 // Per-path state carried across bounce iterations of a pixel's path in `traced`. Contains no local
 // arrays so it stays in registers.
+//
+// It's all of a path that a walk holds. The scene and the frame are read anew where they're used,
+// and the path's light goes into the sums as it's found: with them held, an M5 Max under KosmicKrisp
+// lost one after a walk now and then (docs/DEFECTS.md).
 struct PathState {
     float3 origin;
     float3 direction;
-    float3 light;
+    // Where `push.sums` keeps its pixel's block (`traced`), which takes its light as it's found.
+    uint block;
     float3 throughput;
     VolumeStack volumes;
     // Where the path last bounced, its shading normal there, whether next-event estimation there
     // picked emitters on both sides (`Lobes::both`), whether its way ran below the interpolated
-    // normal, and its directional density: 0 before the first bounce.
+    // normal, and its directional density: 0 before the first bounce, and of a delta.
     float3 last_at;
     float3 last_normal;
     float last_density;
@@ -2179,9 +2569,15 @@ struct PathState {
     Random random;
 };
 
+// Adds `light`, which path `p` brings its pixel.
+void bring(PathState p, float3 light) {
+    push.sums[p.block].rgb += light;
+}
+
 // Initializes camera ray `sample_index` for `pixel` with box-filter jittering.
-PathState start_path(Trace trace, uint2 pixel, uint sample_index) {
+PathState start_path(Trace trace, uint2 pixel, uint sample_index, uint block) {
     PathState p;
+    p.block = block;
     p.random = seeded(pixel, sample_index);
     float2 at = (float2(pixel) + float2(next(p.random), next(p.random))) / float2(trace.size);
     float4 clip = float4(at * 2.0 - 1.0, 1.0, 1.0);
@@ -2190,7 +2586,6 @@ PathState start_path(Trace trace, uint2 pixel, uint sample_index) {
     float4 far = mul(trace.world_from_clip, float4(clip.xy, 0.0, 1.0));
     p.origin = near.xyz / near.w;
     p.direction = normalize(far.xyz - p.origin * far.w);
-    p.light = float3(0.0);
     p.throughput = float3(1.0);
     p.volumes = empty_volumes();
     p.last_at = float3(0.0);
@@ -2203,10 +2598,126 @@ PathState start_path(Trace trace, uint2 pixel, uint sample_index) {
     return p;
 }
 
+// A way of `coat`'s lobe, seen from `view`, about the normal `normal` and its basis `t` and `b`,
+// drawn by `u` off a normal of the clearcoat visible from the view: 0 for one below the
+// clearcoat's horizon.
+float3 clearcoat_way(Clearcoat coat, float3 view, float3 t, float3 b, float3 normal, float2 u) {
+    float3 coat_t;
+    float3 coat_b;
+    basis(coat.normal, coat_t, coat_b);
+    float3 v =
+        normalize(float3(dot(view, coat_t), dot(view, coat_b), coat.n_dot_v));
+    float3 l = reflect(-v, visible_normal(v, sqrt(clearcoat_alpha2(coat)), u));
+    if (!(l.z > 0.0)) {
+        return float3(0.0);
+    }
+    float3 way = coat_t * l.x + coat_b * l.y + coat.normal * l.z;
+    return float3(dot(way, t), dot(way, b), dot(way, normal));
+}
+
+// Adds the lights of a size that path `p` meets within `reach` of `p.origin` along its way, each
+// weighed against next-event estimation from `p.last_at` finding it, and dimmed by the glass
+// between: `p.throughput` holds what glass took before `p.origin`. A `reach` of `FARTHEST` is out of
+// the world, where the disks of the sky are. The camera's rays meet none. A way crosses a light's
+// sphere where it first enters it, or, as Cycles takes it, leaves it from inside.
+//
+// Called once the way's walk is done, so no walk holds a light the path is on its way to: held, up to
+// 1 frame in 5 read one wrong on an M5 Max under KosmicKrisp (docs/DEFECTS.md). And called from one
+// place: from two, one for a hit and one for a miss, 1 frame in 2 did.
+void meet(Frame frame, PathState p, float reach) {
+    bool weighs = p.last_density > 0.0 && !p.last_beneath;
+    // How far the path had come since it last bounced: blends and smooth thin walls don't turn it.
+    float come = dot(p.origin - p.last_at, p.direction);
+    float3 absorption = p.volumes.s0.xyz;
+    float3 met = float3(0.0);
+    for (uint i = 0; i < frame.light_count; i++) {
+        Light shining = frame.lights[i];
+        if (!(shining.size > 0.0)) {
+            continue;
+        }
+        float3 given;
+        float density;
+        if (shining.kind == 0) {
+            float cone = versine(shining.size);
+            // Half the squared distance between two unit ways is 1 less their cosine.
+            float3 off = p.direction + shining.direction;
+            if (reach < FARTHEST || 0.5 * dot(off, off) >= cone) {
+                continue;
+            }
+            // Glass the path never leaves takes all it absorbs any of.
+            given = select(absorption > 0.0, 0.0, 1.0) * shining.color
+                / (PI * cone * (2.0 - cone));
+            density = 1.0 / (2.0 * PI * cone);
+        } else {
+            float3 between = shining.position - p.last_at;
+            float distance2 = dot(between, between);
+            float radius2 = shining.size * shining.size;
+            float along = dot(between, p.direction);
+            bool outside = distance2 > radius2;
+            float3 across = between - along * p.direction;
+            float across2 = dot(across, across);
+            if (across2 >= radius2 || (outside && along <= 0.0)
+                || (!outside && push.trace->lights_as_cycles == 0)) {
+                continue;
+            }
+            float half_chord = sqrt(radius2 - across2);
+            float at = (outside ? along - half_chord : along + half_chord) - come;
+            if (at < 0.0 || at >= reach) {
+                continue;
+            }
+            given = shining.color * (in_range(shining, distance2) / (PI * radius2))
+                * exp(-absorption * at);
+            if (outside) {
+                given *= in_cone(shining, -p.direction);
+                density = 1.0 / (2.0 * PI * cone_of(radius2, distance2));
+            } else {
+                density = p.last_both ? 0.25 / PI : max(dot(p.last_normal, p.direction), 0.0) / PI;
+            }
+        }
+        met += given * (weighs ? weighed(p.last_density, density) : 1.0);
+    }
+    if (any(met > 0.0)) {
+        bring(p, p.throughput * met);
+    }
+}
+
 // Advances path `p` by one ray segment (transparent pass or bounce). Returns true while the path
 // continues, false once it terminates.
-bool step_path<S : IScene>(Frame frame, S scene, uint bounces, inout PathState p) {
-    Hit hit = scene.nearest(frame.materials, p.origin, p.direction);
+bool step_path<S : IScene, let COATED : bool, let SIZED : bool>(S scene, uint bounces,
+                                                                inout PathState p) {
+    ShadowRay shadow = no_shadow_ray();
+    bool goes_on = scatter_path<S, COATED, SIZED>(scene, bounces, p, shadow);
+    // Traced last, once the next way is drawn, so its walk holds the path and none of the point's
+    // lobes, as `PathState` says why.
+    if (any(shadow.light > 0.0)) {
+        float3 passed = float3(1.0);
+        if (shadow.reach > 0.0) {
+            passed = scene.visibility(loadAligned<8>(push.frame).materials, shadow.from,
+                                      shadow.way, shadow.reach);
+        }
+        bring(p, shadow.light * passed);
+    }
+    return goes_on;
+}
+
+// `step_path` up to its shadow ray, `shadow`: what the segment finds, the light there and the next
+// way.
+bool scatter_path<S : IScene, let COATED : bool, let SIZED : bool>(S scene, uint bounces,
+                                                                   inout PathState p,
+                                                                   inout ShadowRay shadow) {
+    // Loaded whole, as model.slang's `shadow_main` says why, and again once the walk is done, so
+    // the walk holds none of it.
+    Hit hit = scene.nearest(loadAligned<8>(push.frame).materials, p.origin, p.direction);
+    Frame frame = loadAligned<8>(push.frame);
+    if (SIZED) {
+        float reach = FARTHEST;
+        if (hit.found) {
+            reach = distance(p.origin, found(frame.materials, hit, p.direction).world);
+        }
+        if (p.bounce > 0) {
+            meet(frame, p, reach);
+        }
+    }
     if (!hit.found) {
         if (frame.specular_levels > 0) {
             float3 sky = sky_light(frame, p.direction);
@@ -2216,7 +2727,7 @@ bool step_path<S : IScene>(Frame frame, S scene, uint bounces, inout PathState p
             // A path that leaves the world from inside glass never leaves the glass, which
             // takes all it absorbs any of.
             float3 left = select(p.volumes.s0.xyz > 0.0, 0.0, 1.0);
-            p.light += p.throughput * left * sky * weight;
+            bring(p, p.throughput * left * sky * weight);
         }
         return false;
     }
@@ -2241,11 +2752,15 @@ bool step_path<S : IScene>(Frame frame, S scene, uint bounces, inout PathState p
     }
     float3 given = emitted(material, color, at.uv, at.emissive);
     if (any(given > 0.0)) {
+        if (COATED) {
+            given *=
+                clearcoat_passes(material, at.uv, abs(dot(normalize(at.normal), p.direction)));
+        }
         float weight = p.last_density > 0.0 && !p.last_beneath
             ? hit_weight(hit, at, p.direction, p.last_at, p.last_normal, p.last_both,
                          p.last_density)
             : 1.0;
-        p.light += p.throughput * given * (weight / frame.exposure);
+        bring(p, p.throughput * given * (weight / frame.exposure));
     }
     // An unlit surface scatters nothing.
     if ((material.flags & UNLIT) != 0) {
@@ -2286,9 +2801,17 @@ bool step_path<S : IScene>(Frame frame, S scene, uint bounces, inout PathState p
     basis(lit.normal, t, b);
     float3 view = -p.direction;
     float3 v = normalize(float3(dot(view, t), dot(view, b), lit.n_dot_v));
-    // Its glass, beside its coat and base (`surface_of`).
+    Clearcoat clearcoat = {};
+    if (COATED) {
+        clearcoat = clearcoat_at(material, at, lit, geometric);
+    }
+    // Its glass, beside its coat and base (`surface_of`). A clearcoat leaves it what it doesn't
+    // reflect toward the view, from either side of the glass, as Cycles' does.
     Glass glass = no_glass();
     float glass_weight = (1.0 - metallic) * material.transmission;
+    if (clearcoat.weight > 0.0 && glass_weight > 0.0) {
+        glass_weight *= clearcoat_passes(material, at.uv, clearcoat.n_dot_v);
+    }
     if (glass_weight > 0.0) {
         float glassy = glass_roughness(material, surface);
         if ((material.flags & SOLID) != 0) {
@@ -2303,7 +2826,7 @@ bool step_path<S : IScene>(Frame frame, S scene, uint bounces, inout PathState p
         }
     }
     float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
-    Lobes lobes = lobes_of(lit, v, dielectric, glass);
+    Lobes lobes = lobes_of(lit, v, dielectric, glass, clearcoat);
     // Next-event estimation finds nothing where every lobe is a delta, as smooth glass's are.
     if (lobes.estimated) {
         Origin from;
@@ -2312,16 +2835,20 @@ bool step_path<S : IScene>(Frame frame, S scene, uint bounces, inout PathState p
         from.normal = lit.vertex_normal;
         from.lifted = at.lifted;
         from.lifted_far = at.lifted_far;
-        p.light += p.throughput * direct_light(frame, scene, lit, lobes, from, t, b, p.random);
+        shadow = direct_light<COATED, SIZED>(frame, lit, lobes, from, t, b, p.random);
+        shadow.light *= p.throughput;
     }
     // The next way: one lobe, picked by its chance. A way below the normal is the glass's.
     float picked = next(p.random);
-    float specular_from = lobes.glass_chance;
+    float glass_from = lobes.clearcoat_chance;
+    float specular_from = glass_from + lobes.glass_chance;
     float diffuse_from = specular_from + lobes.specular_chance;
     float3 l;
     bool delta = false;
     float3 delta_weight = float3(0.0);
-    if (picked < specular_from) {
+    if (picked < glass_from) {
+        l = clearcoat_way(clearcoat, view, t, b, lit.normal, float2(next(p.random), next(p.random)));
+    } else if (picked < specular_from) {
         l = glass_way(glass, v, p.random, delta, delta_weight);
     } else if (picked < diffuse_from) {
         float3 m = visible_normal(v, sqrt(lit.alpha2), float2(next(p.random), next(p.random)));
@@ -2340,7 +2867,7 @@ bool step_path<S : IScene>(Frame frame, S scene, uint bounces, inout PathState p
     if (l.z == 0.0) {
         return false;
     }
-    bool through = l.z < 0.0;
+    bool through = l.z < 0.0 && picked >= glass_from;
     // A smooth thin wall's or matched-IOR solid's straight-through delta keeps the ray's direction.
     bool straight_thin = delta && through && glass.thin;
     bool straight = straight_thin || (delta && through && abs(glass.eta - 1.0) < 1e-4);
@@ -2368,6 +2895,10 @@ bool step_path<S : IScene>(Frame frame, S scene, uint bounces, inout PathState p
         // can't find it.
         p.last_density = 0.0;
         p.last_beneath = false;
+        if (SIZED) {
+            // Where lights of a size are met from (`meet`).
+            p.last_at = at.world;
+        }
     } else {
         // Past the interpolated normal's horizon (which only a normal map reaches past): NEE
         // rejects reflected ways below it and transmitted ways above it. For reflection, Cycles'
@@ -2379,14 +2910,15 @@ bool step_path<S : IScene>(Frame frame, S scene, uint bounces, inout PathState p
         if (beneath && picked >= diffuse_from) {
             return false;
         }
-        float density = bounce_density(lobes, l, !through, beneath);
+        float density = bounce_density(lobes, view, p.direction, l, !through, beneath);
         if (!(density > 0.0)) {
             return false;
         }
         if (beneath) {
             lit.diffuse_color = float3(0.0);
         }
-        float3 scattered = through ? float3(0.0) : brdf(lit, p.direction, l.z, push.coat) * l.z;
+        float3 scattered =
+            through ? float3(0.0) : reflected_by<COATED>(lit, lobes, p.direction, l);
         if (lobes.glass_chance > 0.0) {
             float unused;
             scattered += glass_scattered(glass, v, l, unused);
@@ -2428,8 +2960,12 @@ static const float PROBE_LEAST_ROUGHNESS = 0.25;
 // The most glass and blends a probe ray passes through before terminating.
 static const uint PROBE_PASSES = 8;
 
-// Diffuse-only direct light from `frame.lights` at a probe hit via one-pass luminance WRS,
-// eliminating smooth GGX specular fireflies in 64-ray probe integration.
+// Light from one of `frame.lights` at a probe's hit, by all the lobes of `lit`. It's picked in one
+// pass by the luminance `lit` sends on of each, its specular lobe spread evenly as `reflectance`.
+//
+// A light of a size lights as one without: a sphere wholly above a point's horizon lights it exactly
+// so. Its shadow ray goes to a point drawn on its sphere, or a way drawn in its disk, as paths' do,
+// so it stops at the lamp's sphere, short of the lamp's own bulb.
 float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, float3 reflectance,
                                       Origin origin, inout Random random) {
     float total = 0.0;
@@ -2443,6 +2979,10 @@ float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, float3 
         float3 between = shining.position - origin.x;
         float reach2 = dot(between, between) * shining.inverse_range * shining.inverse_range;
         if (shining.kind != 0 && reach2 >= 1.0) {
+            continue;
+        }
+        // Nothing inside a light's sphere is lit by it.
+        if (shining.kind != 0 && dot(between, between) <= shining.size * shining.size) {
             continue;
         }
         float3 to_light;
@@ -2459,8 +2999,8 @@ float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, float3 
             float3 f0 = lit.metal;
             kept_diff = 1.0 - f0 - (1.0 - f0) * diffuse_fresnel(n_dot_l);
         } else {
-            float albedo = coat_albedo_at(lit.dielectric, n_dot_l, lit.roughness, push.coat);
-            kept_diff = float3(lit.through_coat * (1.0 - albedo));
+            float3 albedo = coat_albedo_at(lit.dielectric, n_dot_l, lit.roughness, push.coat);
+            kept_diff = lit.through_coat * (1.0 - albedo);
         }
         float3 reflected =
             (kept_diff * lit.diffuse_color + reflectance) * (arrived * n_dot_l / PI);
@@ -2488,8 +3028,16 @@ float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, float3 
     float reach = FARTHEST;
     Light shining = frame.lights[held_light];
     bool trace_shadow = shining.kind == 0;
+    float3 target = shining.position;
+    if (shining.size > 0.0) {
+        Shone shone = shone_from(shining, origin.x, lit.normal, false,
+                                 float2(next(random), next(random)));
+        way = shone.way;
+        to_held = way;
+        target = shone.target;
+    }
     if (shining.kind != 0) {
-        float3 between = shining.position - from;
+        float3 between = target - from;
         float reach2 = dot(between, between);
         if (reach2 > 1e-12 && dot(between, to_held) > 0.0) {
             reach = sqrt(reach2);
@@ -2515,7 +3063,7 @@ float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, float3 
 //   `glass_faces` before stepping through, matching `probe_visibility` without backface termination;
 //   double-sided thin glass shades both faces via `slab()`, and single-sided thin glass backfaces
 //   pass through. Opaque single-sided backfaces return `(0, 0, 0, -total_dist)`.
-// - Opaque hits evaluate diffuse-only direct light, physical emission (divided by `base_exposure`)
+// - Opaque hits evaluate direct light, physical emission (divided by `base_exposure`)
 //   with balance-heuristic MIS against probe emitter NEE, and multi-bounce probe lookup.
 //
 // It holds little across a walk: it reads the frame after the hit, and the probes round the hit
@@ -2823,31 +3371,27 @@ static const uint SUM_BLOCK = 4096u;
 // in its own inner loop rather than flattening `(sample, bounce)` into one loop: flattening kept
 // `PathState` live across divergent sample restarts and corrupted isolated textured pixels to NaN
 // on Apple M5 Max under KosmicKrisp.
-void traced<S : IScene>(Trace trace, S scene, uint2 pixel) {
+void traced<S : IScene, let COATED : bool, let SIZED : bool>(Trace trace, S scene, uint2 pixel) {
     if (pixel.x >= trace.size.x || pixel.y >= trace.size.y) {
         return;
     }
-    // Loaded whole, as model.slang's `shadow_main` says why.
+    // Loaded whole, as model.slang's `shadow_main` says why. Only its exposure is used, once the
+    // paths are done, but it's loaded here: loaded there, pixels came out wrong in 1 to 6% of frames
+    // on an M5 Max under KosmicKrisp (docs/DEFECTS.md).
     Frame frame = loadAligned<8>(push.frame);
     uint base = (pixel.y * trace.size.x + pixel.x) * 2u;
-    // Each path's light goes into the sums as it's traced, so no sum is held across a path. Held
-    // there, the sums' blue restarted from 0 for one SIMD group in a frame, on an M5 Max under
-    // KosmicKrisp, in most runs of 65,536 paths a pixel, though no code wrote it.
     if (trace.taken == 0) {
         push.sums[base] = float4(0.0);
         push.sums[base + 1u] = float4(0.0);
     }
     for (uint s = 0; s < trace.samples; s++) {
         uint n = trace.taken + s;
-        PathState p = start_path(trace, pixel, n);
-        while (step_path(frame, scene, trace.bounces, p)) {
+        PathState p = start_path(trace, pixel, n, base);
+        while (step_path<S, COATED, SIZED>(scene, trace.bounces, p)) {
         }
-        float4 block = push.sums[base] + float4(p.light, 0.0);
         if (((n + 1u) & (SUM_BLOCK - 1u)) == 0u) {
-            push.sums[base + 1u] = push.sums[base + 1u] + block;
+            push.sums[base + 1u] = push.sums[base + 1u] + push.sums[base];
             push.sums[base] = float4(0.0);
-        } else {
-            push.sums[base] = block;
         }
     }
     uint total = trace.taken + trace.samples;
@@ -2865,23 +3409,66 @@ void trace_main(uint3 pixel: SV_DispatchThreadID) {
     Trace trace = *push.trace;
     Queried scene;
     scene.address = trace.scene;
-    traced(trace, scene, pixel.xy);
+    traced<Queried, false, false>(trace, scene, pixel.xy);
 }
 
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void walk_main(uint3 pixel: SV_DispatchThreadID) {
+    Rewalked scene;
+    traced<Rewalked, false, false>(*push.trace, scene, pixel.xy);
+}
+
+// `trace_main` and `walk_main` where a material has a clearcoat or coats are layered as Cycles does
+// (`coated`), where some of the frame's lights have a size (`sized`), and where both are so
+// (`coated_sized`). Apart from them, so a frame without either holds none of their registers.
+
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void trace_coated_main(uint3 pixel: SV_DispatchThreadID) {
     Trace trace = *push.trace;
-    // Written out: through `walked_scene`, 1 frame in 10 took a wrong value on an M5 Max under
-    // KosmicKrisp (docs/DEFECTS.md).
-    Walked scene;
-    scene.nodes = bit_cast<Node4*>(trace.scene);
-    scene.parts = bit_cast<uint2*>(trace.parts);
-    scene.instances = bit_cast<Instance*>(trace.instances);
-    scene.count = trace.instance_count;
-    scene.center = trace.center;
-    scene.rows = trace.rows;
-    traced(trace, scene, pixel.xy);
+    Queried scene;
+    scene.address = trace.scene;
+    traced<Queried, true, false>(trace, scene, pixel.xy);
+}
+
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void walk_coated_main(uint3 pixel: SV_DispatchThreadID) {
+    Rewalked scene;
+    traced<Rewalked, true, false>(*push.trace, scene, pixel.xy);
+}
+
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void trace_sized_main(uint3 pixel: SV_DispatchThreadID) {
+    Trace trace = *push.trace;
+    Queried scene;
+    scene.address = trace.scene;
+    traced<Queried, false, true>(trace, scene, pixel.xy);
+}
+
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void walk_sized_main(uint3 pixel: SV_DispatchThreadID) {
+    Rewalked scene;
+    traced<Rewalked, false, true>(*push.trace, scene, pixel.xy);
+}
+
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void trace_coated_sized_main(uint3 pixel: SV_DispatchThreadID) {
+    Trace trace = *push.trace;
+    Queried scene;
+    scene.address = trace.scene;
+    traced<Queried, true, true>(trace, scene, pixel.xy);
+}
+
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void walk_coated_sized_main(uint3 pixel: SV_DispatchThreadID) {
+    Rewalked scene;
+    traced<Rewalked, true, true>(*push.trace, scene, pixel.xy);
 }
 
 void probes_walk(uint3 group, uint3 local) {
@@ -2922,6 +3509,10 @@ static const uint RT_REFLECTION_PASSES = 8u;
 // while letting curved surfaces widen further via `filtered_roughness`.
 static const float RT_MIN_HIT_ROUGHNESS = 0.12;
 
+// The rays a lobe's mean holds that each one's share of the sky is chosen for, as shading.slang's
+// `SKY_TAPS_AVERAGED`: 64 frames of 9 pixels', and 24 where they're grainy.
+static const float LOBE_RAYS_AVERAGED = 1024.0;
+
 // Data for `rt_reflections_main`, uploaded and bound at `push.probes`.
 // Pure POD (zero pointers, 128 bytes); matches `RtReflectionData` in `src/reflections.rs` field
 // for field.
@@ -2941,8 +3532,9 @@ struct RtReflectionData {
     float depth_add;
     // 88..92: maximum reflection ray reach in world units (`Reflections::distance`).
     float distance;
-    // 92..96: padding.
-    uint _pad0;
+    // 92..96: not 0 where each ray is a way over its surface's lobe (`Trace::noise` in
+    // reflections.slang): `surfaces` holds lobe.slang's surfaces, and `push.tree` each pixel's ray.
+    uint lobes;
     // 96..104: view dimensions in pixels.
     uint2 size;
     // 104..112: bindless sampled front depth textures (same pair as `reflections.slang`).
@@ -3004,21 +3596,40 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
 
     uint3 to = uint3(pixel, 0);
     float4 old_surface = storage[rt.surfaces][to];
-    float normal_len2 = dot(old_surface.xyz, old_surface.xyz);
-    if (!(normal_len2 > 1.0e-8 && normal_len2 < 1.0e8)) {
-        return;
-    }
-    float3 view_normal = old_surface.xyz * rsqrt(normal_len2);
     float3 world_pos = mul(rt.world_from_ahead, float4(center, 1.0)).xyz;
-    float3 normal_world = normalize(mul((float3x3)rt.world_from_ahead, view_normal));
+    bool lobes = rt.lobes != 0u;
+    float3 view_normal = float3(0.0);
+    float3 normal_world;
+    float3 lobe_ray = float3(0.0);
+    float density = 0.0;
+    uint2* rays = (uint2*)push.tree;
+    uint ray_at = pixel.y * rt.size.x + pixel.x;
+    if (lobes) {
+        if (!(old_surface.z >= 1.0)) {
+            return;
+        }
+        normal_world = lobe_from_octahedral(old_surface.xy);
+        float went;
+        lobe_ray = ray_unpacked(rays[ray_at], went, density);
+        if (!(density > 0.0)) {
+            return;
+        }
+    } else {
+        float normal_len2 = dot(old_surface.xyz, old_surface.xyz);
+        if (!(normal_len2 > 1.0e-8 && normal_len2 < 1.0e8)) {
+            return;
+        }
+        view_normal = old_surface.xyz * rsqrt(normal_len2);
+        normal_world = normalize(mul((float3x3)rt.world_from_ahead, view_normal));
+    }
 
     // Loaded whole, as `traced` and `probe_rays` say why.
     Frame frame = loadAligned<8>(push.frame);
     float3 to_eye = normalize(frame.eye.xyz - world_pos * frame.eye.w);
-    if (!(dot(to_eye, normal_world) > 0.0)) {
+    if (!lobes && !(dot(to_eye, normal_world) > 0.0)) {
         return;
     }
-    float3 R = reflect(-to_eye, normal_world);
+    float3 R = lobes ? lobe_ray : reflect(-to_eye, normal_world);
     float d_eye = length(center);
     float spread_angle = abs(rt.view_mul.y) / float(max(rt.size.y, 1u));
     float bias = max(1.0e-3, 2.0e-3 * d_eye);
@@ -3041,6 +3652,13 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
     // Whether the ray left the scene, or found nothing more within its reach.
     bool escaped = false;
     bool past_reach = false;
+    // A light's highlight on what a rough lobe's ray hits is a speck its rays rarely meet, a hundred
+    // times what's round it. As wide as the lobe that blurs it, it holds the same light, and most
+    // rays near it find some.
+    float least_roughness = RT_MIN_HIT_ROUGHNESS;
+    if (lobes) {
+        least_roughness = max(least_roughness, lobe_surface(old_surface.z).x);
+    }
     bool unlit_scene = frame.light_count == 0u && frame.specular_levels == 0u
         && frame.probes.irradiance == 0u;
 
@@ -3160,7 +3778,7 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
             float2 mapped = sampled_by(material, 2, at.uv, diffs.duv_1, diffs.duv_2).xy * 2.0 - 1.0;
             float raw_roughness = roughness_of(material, surface_map);
             float roughness = max(filtered_roughness(raw_roughness, diffs.dn_1, diffs.dn_2),
-                                  RT_MIN_HIT_ROUGHNESS);
+                                  least_roughness);
             float metallic;
             Surface lit = surface_of(material, at.world, -R, geometric, at.normal, at.tangent,
                                      at.front, color.rgb, surface_map, roughness, mapped, push.coat,
@@ -3190,10 +3808,11 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
                 from.lifted = at.lifted;
                 from.lifted_far = at.lifted_far;
                 float3 sun_shadow = shadow_found(frame, scene, lit, from);
+                LampMaps lamps = lamp_maps(push.frame, frame.lamps);
                 uint everywhere = frame.clusters.everywhere;
                 for (uint i = 0u; i < everywhere; i++) {
-                    direct +=
-                        reflected(frame.lights, push.coat, lit, i, shadowing, sun_shadow, true);
+                    direct += reflected(frame.lights, push.coat, lamps, lit, i, shadowing,
+                                        sun_shadow, true);
                 }
                 if (found_cluster == NO_CLUSTER) {
                     uint woff = frame.clusters.world_offset;
@@ -3218,8 +3837,8 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
                         uint count = buf[wbase + cell];
                         uint list_base = wbase + WORLD_GRID_CELLS + cell * frame.clusters.words;
                         for (uint k = 0u; k < count; k++) {
-                            direct += reflected(frame.lights, push.coat, lit, buf[list_base + k],
-                                                shadowing, sun_shadow, true);
+                            direct += reflected(frame.lights, push.coat, lamps, lit,
+                                                buf[list_base + k], shadowing, sun_shadow, true);
                         }
                     } else {
                         for (uint i = everywhere; i < frame.light_count; i++) {
@@ -3230,7 +3849,7 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
                             if (shining.kind != 0u && reach2 >= 1.0) {
                                 continue;
                             }
-                            direct += reflected(frame.lights, push.coat, lit, i, shadowing,
+                            direct += reflected(frame.lights, push.coat, lamps, lit, i, shadowing,
                                                 sun_shadow, true);
                         }
                     }
@@ -3240,7 +3859,7 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
                     uint base = frame.clusters.across * frame.clusters.down * frame.clusters.slices
                         + found_cluster * frame.clusters.words;
                     for (uint k = 0u; k < count; k++) {
-                        direct += reflected(frame.lights, push.coat, lit, at_bits[base + k],
+                        direct += reflected(frame.lights, push.coat, lamps, lit, at_bits[base + k],
                                             shadowing, sun_shadow, true);
                     }
                 }
@@ -3316,6 +3935,45 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
     float covered = 1.0 - left;
     float sky_escape = escaped ? left : 0.0;
     float filled = escaped || past_reach ? covered : 1.0;
+    if (lobes) {
+        // A ray that escaped finds the sky, or nothing under none, so it's known whole. The sky's
+        // texels span the way's share of its lobe, as shading.slang's `sky_tap` reads them.
+        float known = filled;
+        if (escaped && (frame.radiance != 0u || frame.specular_levels == 0u)) {
+            if (frame.radiance != 0u) {
+                float size = float(frame.radiance_size);
+                float texel = 4.0 * PI / (6.0 * size * size);
+                float solid = 1.0 / (LOBE_RAYS_AVERAGED * density);
+                float above = max(dot(R, normal_world), 1.0e-4);
+                float level = min(0.5 * log2(solid / texel), log2(above / sqrt(texel)) - 1.0);
+                accum += throughput * frame.sky_luminance * frame.exposure
+                    * cubes[frame.radiance]
+                          .SampleLevel(samplers[LINEAR_CLAMP], sky_way(frame.sky_turn, R),
+                                       clamp(level, 0.0, log2(size)))
+                          .rgb;
+            }
+            known = 1.0;
+        } else if (!escaped && !past_reach) {
+            accum /= max(covered, 1.0e-4);
+        }
+        float reached = any_hit
+            ? saturate((rt.distance - first_hit_dist) / max(rt.distance * 0.25, 1.0e-4)) : 1.0;
+        // What fades toward the reach leaves the rest to the sky as shading takes it.
+        float trusted = known * (any_hit && !escaped ? reached : 1.0);
+        float4 seen = storage[rt.reflected][to];
+        float rest = saturate(1.0 - seen.a);
+        if (trusted > 0.0) {
+            float3 light = min(finite(accum), BRIGHTEST) * (trusted / known);
+            storage[rt.reflected][to] = float4(min(seen.rgb + rest * light, BRIGHTEST),
+                                               saturate(seen.a + rest * trusted));
+        }
+        // Where it's mostly what this ray found, how far that was.
+        if (rest > 0.5) {
+            rays[ray_at] = ray_packed(R, any_hit ? first_hit_dist : RAY_ESCAPED, density,
+                                      ray_moves(rays[ray_at]));
+        }
+        return;
+    }
     if (!any_hit || !(covered > 1.0e-4)) {
         if (sky_escape > 1.0e-4) {
             storage[rt.surfaces][to] = float4(view_normal * (1.0 + sky_escape), old_surface.w);
