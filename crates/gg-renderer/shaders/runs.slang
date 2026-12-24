@@ -45,4 +45,7 @@ struct Run {
     // First culled index in each view's culled index buffer, and how many indices it has room for.
     uint index_first;
     uint index_room;
+    // 1 if its materials have layers (layers.slang), which the visibility buffer's shading shades
+    // apart, else 0.
+    uint layered;
 };

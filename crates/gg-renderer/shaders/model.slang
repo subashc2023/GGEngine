@@ -23,6 +23,9 @@
 //
 // What blends fogs itself (fog.slang); the fog's pass fogs what's opaque.
 //
+// The build compiles it again for opaque, masked and blended materials with LAYERED defined, for
+// those with a clearcoat or a colored dielectric (layers.slang).
+//
 // Kept meshlets also draw into the visibility buffer, which visibility.slang shades: each fragment
 // writes its draw, meshlet, triangle and ID, cut out as `fragment_main` cuts it.
 
@@ -214,6 +217,10 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     float3 unit = normalize(input.normal);
     float roughness = filtered_roughness(roughness_of(material, surface), ddx(unit), ddy(unit));
     float3 face = cross(ddy(input.world), ddx(input.world));
+#if defined(LAYERED)
+    LayerMaps layer_maps =
+        layer_maps_at(material, input.uv, whole.mip_bias, ddx(unit), ddy(unit));
+#endif
 #if defined(MASKED)
     if (color.a < material.cutoff) {
         discard;
@@ -256,7 +263,12 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     // The view's ambient occlusion and reflections are of the opaque depth; what blends over it
     // takes neither.
     occlusion = ambient(frame, pixel, mat_occlusion);
+#if defined(LAYERED)
+    reflected = layered_reflection(frame, pixel, material, layer_maps, surface, roughness,
+                                   verified_sky);
+#else
     reflected = reflection(frame, pixel, roughness, verified_sky);
+#endif
     taps = true;
 #elif defined(GLASS)
     // Glass reflects the view as drawn before it, using unfloored glass roughness so smooth panes
@@ -265,10 +277,13 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
                                  glass_roughness(material, surface));
 #endif
     bool is_lit;
-    out.color = lit(frame, whole.lights, whole.lamps, whole.coat, material, input.world, geometric,
-                    input.normal, input.tangent, shows_front, color, surface, roughness, mapped,
-                    occlusion, emission, reflected, pixel, taps, true, mat_occlusion, verified_sky,
-                    is_lit);
+    out.color = lit(frame, whole.lights, whole.lamps, whole.coat, material,
+#if defined(LAYERED)
+                    layer_maps,
+#endif
+                    input.world, geometric, input.normal, input.tangent, shows_front, color,
+                    surface, roughness, mapped, occlusion, emission, reflected, pixel, taps, true,
+                    mat_occlusion, verified_sky, is_lit);
     out.motion = float4(input.moved, 0.0);
 #if defined(REFRACTING)
     // Its light where it covers, `a`, over what it lets through of the view as drawn before it.
@@ -625,6 +640,10 @@ NormalTargets normal_main(Varyings input, bool front: SV_IsFrontFace) {
     float2 mapped = sampled(material, 2, input.uv, frame.mip_bias).xy * 2.0 - 1.0;
     float4 surface = sampled(material, 1, input.uv, frame.mip_bias);
     float3 face = cross(ddy(input.world), ddx(input.world));
+#if defined(LAYERED)
+    LayerMaps layer_maps =
+        layer_maps_at(material, input.uv, frame.mip_bias, float3(0.0), float3(0.0));
+#endif
 #if defined(MASKED)
     float alpha = sampled(material, 0, input.uv, frame.mip_bias).a * material.base_color.a
         * input.color.a * tint_of(input.instance.x).a;
@@ -639,6 +658,11 @@ NormalTargets normal_main(Varyings input, bool front: SV_IsFrontFace) {
     out.normal = float4(mirroring_normal(material, geometric, view, input.normal, input.tangent,
                                          shows_front, surface, mapped),
                         normal_alpha(material, surface, frame.reflections.max_roughness));
+#if defined(LAYERED)
+    out.normal = layered_normal(push.frame, material, layer_maps, surface,
+                                uint2(input.position.xy), geometric, view, input.normal,
+                                input.tangent, shows_front, out.normal);
+#endif
     out.motion = float4(input.moved, 0.0);
     return out;
 }

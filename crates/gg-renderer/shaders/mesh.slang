@@ -112,14 +112,14 @@ struct Material {
     float cutoff;
     // 1 if it's unlit, 2 if it has a normal map, 4 if it's a specular-glossiness material, 8 if it
     // blends, 16 if its glass is a solid's (shading.slang's `SOLID`), and 32 if its clearcoat has a
-    // normal map: 8 and 32 only paths traced read.
+    // normal map: 8 only paths traced read.
     uint flags;
     // Each texture's index and its sampler's: base color, metallic-roughness (or
     // specular-glossiness), normal, occlusion and emissive maps.
     uint2 textures[5];
     // A specular-glossiness material's specular color, linear RGB, and glossiness. For the other,
-    // KHR_materials_specular's color, which its dielectric reflects head-on in traced rays'
-    // light alone (dielectric.slang's `CoatColor`), and 0.
+    // KHR_materials_specular's color, which its dielectric reflects head-on, taken as white by
+    // shaders of materials without layers (dielectric.slang's `CoatColor`), and 0.
     float3 specular;
     float glossiness;
     // The share of its dielectric's diffuse light passing through: glass's, straight through a thin
@@ -135,8 +135,7 @@ struct Material {
     // that travels x through it keeps exp(-absorption x). 0 for the others.
     float3 absorption;
     // The share of it a clearcoat covers, KHR_materials_clearcoat's factor: 0 for none, as an unlit
-    // material's is. Then the clearcoat's roughness, and its normal map's scale. Only paths traced
-    // read it (clearcoat.slang).
+    // material's is. Then the clearcoat's roughness, and its normal map's scale (clearcoat.slang).
     float clearcoat;
     float clearcoat_roughness;
     float clearcoat_normal_scale;
@@ -292,7 +291,10 @@ struct Reflected {
     uint colors;
     // A bindless texture like `colors`: each pixel's normal in the view, 0 where nothing opaque is,
     // and in alpha how far its reflection spreads, in pixels per unit of the lobe angle's tangent,
-    // times its trust. Where `ReflectionPlanes::planes` is 0, each ray's light times its trust.
+    // times its trust. Where `ReflectionPlanes::planes` is 0, each pixel's lobe, that `colors`
+    // averages there, as lobe.slang keeps a surface; or where the view shows rays, each ray's light
+    // times its trust. The pass that finds the normals gets no texture, but 1 where rays will spread
+    // over lobes.
     uint surfaces;
     // The roughness past which a surface takes the sky's specular light alone. The pass that finds
     // the normals reads it too, before there are `colors`.

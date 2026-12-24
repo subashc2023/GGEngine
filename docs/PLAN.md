@@ -334,7 +334,9 @@ Each phase's milestones, and what each deferred, are in git history.
   lifetimes. Pixel probes read one texel, native builds refresh one binary and gates keep separate logs.
 - **Car paint in the paths** (2026-12-23). A dielectric's coat reflects by its own IOR and specular
   color, and paths trace a clearcoat over any material, losing none of a white sky; held pixel by
-  pixel to Cycles in a coated box. The raster draws neither a clearcoat nor a specular color yet.
+  pixel to Cycles in a coated box.
+- **Car paint in the raster** (2026-12-24). The realtime view draws clearcoats and specular colors as
+  paths trace them, by shaders that only such materials take, and each layer has traced reflections.
 - **Cloth in the paths** (2026-12-24). Paths trace KHR_materials_sheen over any material, as Cycles'
   sheen, held pixel by pixel to Cycles in a box of velvet and cotton. The raster draws no sheen yet.
 - **The render lab** (2026-12-23). `gg render-lab` scores the raster's light against the path

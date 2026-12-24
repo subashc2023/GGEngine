@@ -275,7 +275,7 @@ void take_past(Resolve resolve, int2 texel, float weight, float3 at, float ahead
     float2 uv = (float2(texel) + 0.5) / float2(resolve.size);
     float3 there = resolve.previous_eye
         + (resolve.previous_across.xyz * uv.x + resolve.previous_down.xyz * uv.y
-           + resolve.previous_corner.xyz) * surface.w;
+           + resolve.previous_corner.xyz) * abs(surface.w);
     if (abs(dot(there - at, n)) > PLANE_SLACK * ahead
         || dot(lobe_from_octahedral(surface.xy), n) < ALIKE
         || abs(lobe_surface(surface.z).x - roughness) > 0.1) {
@@ -291,20 +291,24 @@ void take_past(Resolve resolve, int2 texel, float weight, float3 at, float ahead
 
 // What the last frame held round `texel`, a place in its pixels from the first's middle, of the
 // surface at `at` then: bilinear, or where none of the 4 is that surface, any of those round them.
-Past past_at(Resolve resolve, float2 texel, float3 at, float ahead, float3 n, float roughness) {
+// `in_4`: of a lobe with one in 4 of its surface's pixels, bilinear between those.
+Past past_at(Resolve resolve, float2 texel, float3 at, float ahead, float3 n, float roughness,
+             bool in_4) {
     Past past = { float4(0.0), float4(0.0), 0.0, 0.0 };
+    int apart = in_4 ? 2 : 1;
+    texel = in_4 ? (texel - 1.0) * 0.5 : texel;
     float2 corner = floor(texel);
     float2 f = texel - corner;
     // A still view's rounding.
     f = select(f < 0.01, float2(0.0), select(f > 0.99, float2(1.0), f));
-    int2 first = int2(corner);
+    int2 first = in_4 ? int2(corner) * 2 + 1 : int2(corner);
     for (int y = 0; y < 2; y++) {
         for (int x = 0; x < 2; x++) {
             float weight = (x == 0 ? 1.0 - f.x : f.x) * (y == 0 ? 1.0 - f.y : f.y);
-            take_past(resolve, first + int2(x, y), weight, at, ahead, n, roughness, past);
+            take_past(resolve, first + int2(x, y) * apart, weight, at, ahead, n, roughness, past);
         }
     }
-    if (past.weight < 0.05) {
+    if (past.weight < 0.05 && !in_4) {
         int2 nearest = int2(floor(texel + 0.5));
         static const int2 ROUND[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
         for (uint i = 0; i < 4; i++) {
@@ -415,6 +419,8 @@ void resolve_main(uint3 thread: SV_DispatchThreadID) {
         storage[resolve.kept][to] = float4(0.0);
         return;
     }
+    // A lobe that has one in 4 of its surface's pixels traces each every frame, and takes only those.
+    bool in_4 = surface.w < 0.0;
     float2 traits = lobe_surface(surface.z);
     Here here;
     here.roughness = traits.x;
@@ -482,19 +488,19 @@ void resolve_main(uint3 thread: SV_DispatchThreadID) {
     // Another turn than the rays', of the same noise.
     uint noise = ray_noise(here.roughness, resolve.noise - 1u);
     float2 turned = noise_at(pixel + uint2(17, 43), noise);
-    uint every = ray_every(here.lobe, here.roughness);
+    uint every = in_4 ? 1u : ray_every(here.lobe, here.roughness);
     bool thin = every == 1u && density > 0.0 && max(blurs.x, blurs.y) < THIN
         && strays < THIN_STRAYS;
     uint count = thin ? 0u : settled ? NEIGHBORS : NEIGHBORS_UNSETTLED;
     // No more than there are in the ellipse, or some count twice.
-    count = min(count, uint(PI * radii.x * radii.y));
+    count = min(count, uint(PI * radii.x * radii.y * (in_4 ? 0.25 : 1.0)));
     for (uint i = 0; i < count; i++) {
         // A sunflower's seeds, evenly over the disk.
         float r = sqrt((float(i) + turned.y) / float(count));
         float angle = 2.0 * PI * (float(i) * 0.61803399 + turned.x);
         float2 spot = float2(cos(angle), sin(angle)) * r * radii;
         int2 near = int2(floor(float2(pixel) + 0.5 + side * spot.y + up * spot.x));
-        near = ray_near(near, resolve.noise - 1u, every);
+        near = in_4 ? near | 1 : ray_near(near, resolve.noise - 1u, every);
         if (all(near >= 0) && all(near < int2(resolve.size)) && any(near != int2(pixel))) {
             take_ray(resolve, here, near, false, sums);
         }
@@ -544,10 +550,11 @@ void resolve_main(uint3 thread: SV_DispatchThreadID) {
         float3 image = here.at * (1.0 + behind / here.ahead);
         float2 texel;
         if (shown_then(resolve, pixel, image, image - moved, texel)) {
-            past = past_at(resolve, texel, here.at - moved, here.ahead, n, here.roughness);
+            past = past_at(resolve, texel, here.at - moved, here.ahead, n, here.roughness, in_4);
         }
         if (past.weight < 0.05) {
-            past = past_at(resolve, surface_texel, here.at - moved, here.ahead, n, here.roughness);
+            past = past_at(resolve, surface_texel, here.at - moved, here.ahead, n, here.roughness,
+                           in_4);
         }
     }
     float held = 0.0;

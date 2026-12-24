@@ -162,14 +162,15 @@ impl ReflectionData {
     /// surface as showing no reflection.
     ///
     /// That's `settings`'. They mark none if the view shows the rays themselves (`rays_shown`),
-    /// which it does at any roughness.
-    pub(crate) fn marking(settings: &Reflections, rays_shown: bool) -> Self {
+    /// which it does at any roughness. And whether the trace's rays will spread over their `lobes`.
+    pub(crate) fn marking(settings: &Reflections, rays_shown: bool, lobes: bool) -> Self {
         Self {
             max_roughness: if rays_shown {
                 f32::MAX
             } else {
                 settings.max_roughness
             },
+            surfaces: u32::from(lobes),
             ..Self::default()
         }
     }
@@ -843,26 +844,32 @@ impl Plan {
         self.rt.is_some()
     }
 
-    /// What shading samples: the reflections, their surfaces and their planes; or the lobes' means
-    /// and each ray's light, for the channels that show rays.
+    /// What shading samples: the reflections, their surfaces and their planes; or the lobes' means,
+    /// each ray's light, for the channels that show rays, and each pixel's lobe.
     pub(crate) fn sampled(&self) -> [Option<ImageId>; 3] {
         match &self.after {
             After::Blurs { planes, .. } => {
                 [Some(self.reflected), Some(self.surfaces), Some(*planes)]
             }
-            After::Resolve { light, .. } => [Some(*light), Some(self.reflected), None],
+            After::Resolve { light, .. } => {
+                [Some(*light), Some(self.reflected), Some(self.surfaces)]
+            }
         }
     }
 
     /// The reflections' part of the frame's data, for `settings`.
     ///
-    /// It uses the indices `sampled` gives (a sampling pass's).
+    /// It uses the indices `sampled` gives (a sampling pass's). Under lobes, its surfaces are each
+    /// pixel's lobe, or each ray's light where the view shows rays (`rays_shown`).
     pub(crate) fn data(
         &self,
         sampled: impl Fn(ImageId) -> u32,
         settings: &Reflections,
+        rays_shown: bool,
     ) -> ReflectionData {
-        let [colors, surfaces, _] = self.sampled().map(|image| image.map_or(0, &sampled));
+        let [colors, first, last] = self.sampled().map(|image| image.map_or(0, &sampled));
+        let resolved = matches!(self.after, After::Resolve { .. });
+        let surfaces = if resolved && !rays_shown { last } else { first };
         ReflectionData {
             colors,
             surfaces,

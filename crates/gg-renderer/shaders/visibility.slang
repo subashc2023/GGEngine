@@ -17,6 +17,10 @@
 // ambient occlusion runs without reflections, `motion_main` finds world motion alone without
 // reading materials or textures.
 //
+// The build compiles it again with `LAYERED` defined, for frames that show materials with layers
+// (layers.slang): its `shade_main` shades their pixels alone, over what the other left, and its
+// `normal_main` finds every pixel's normals.
+//
 // `ShadePush` and `Shading` match their namesakes in src/mesh/visibility.rs field for field. A
 // change here needs AMD's ISA checked again, under both slangc releases the build may use, as
 // shading.slang's light loop does.
@@ -47,7 +51,9 @@ struct Shading {
     uint2 previous;
     // What the textures' derivatives are scaled by, as `Frame::mip_bias` biases levels: 2 to it.
     float mip_scale;
-    uint unused;
+    // 1 if some of the runs are `Run::layered`: `shade_main` then leaves their pixels to the
+    // `LAYERED` one, which runs after it and shades them alone. Else 0.
+    uint layers;
 };
 
 struct ShadePush {
@@ -124,6 +130,11 @@ struct Shown {
     float4 tangent;
     bool front;
 };
+
+// Whether what drew where the visibility buffer holds `seen`, which isn't 0, has layers.
+bool layered(uint2 seen) {
+    return push.runs[(seen.x - 1) >> 1].layered != 0;
+}
 
 // What `pixel` shows, where the visibility buffer holds `seen`: in x, 1 + 2 * the culling run's
 // index + its view pass; in y, its meshlet and triangle. It takes the material table's address, not
@@ -276,6 +287,15 @@ void shade_main(uint3 pixel: SV_DispatchThreadID) {
     }
     uint3 at = uint3(pixel.xy, 0);
     uint2 seen = visibilities[push.visibility].Load(int3(pixel.xy, 0));
+#if defined(LAYERED)
+    if (seen.x == 0 || !layered(seen)) {
+        return;
+    }
+#else
+    if (shading.layers != 0 && seen.x != 0 && layered(seen)) {
+        return;
+    }
+#endif
     if (seen.x == 0) {
         storage[push.target][at] = shading.clear;
         if (push.motion != NO_MOTION) {
@@ -312,12 +332,23 @@ void shade_main(uint3 pixel: SV_DispatchThreadID) {
     float roughness = filtered_roughness(roughness_of(material, surface), shown.normal_across,
                                          shown.normal_down);
     float verified_sky;
+#if defined(LAYERED)
+    LayerMaps layer_maps = layer_maps_by(material, uv, uv_across, uv_down, shown.normal_across,
+                                         shown.normal_down);
+    float4 reflected = layered_reflection(frame, pixel.xy, material, layer_maps, surface,
+                                          roughness, verified_sky);
+#else
     float4 reflected = reflection(frame, pixel.xy, roughness, verified_sky);
+#endif
     bool is_lit;
     storage[push.target][at] =
-        lit(frame, whole.lights, whole.lamps, whole.coat, material, shown.world, shown.geometric,
-            shown.normal, shown.tangent, shown.front, color, surface, roughness, mapped, occlusion,
-            emission, reflected, pixel.xy, true, true, mat_occlusion, verified_sky, is_lit);
+        lit(frame, whole.lights, whole.lamps, whole.coat, material,
+#if defined(LAYERED)
+            layer_maps,
+#endif
+            shown.world, shown.geometric, shown.normal, shown.tangent, shown.front, color, surface,
+            roughness, mapped, occlusion, emission, reflected, pixel.xy, true, true, mat_occlusion,
+            verified_sky, is_lit);
     if (push.lit != NO_LIT) {
         float v = is_lit ? 1.0 : 0.0;
         lit_images[push.lit][at] = float4(v, v, v, 1.0);
@@ -356,7 +387,17 @@ void normal_main(uint3 pixel: SV_DispatchThreadID) {
     float3 normal = mirroring_normal(shown.material, shown.geometric, view, shown.normal,
                                      shown.tangent, shown.front, surface, mapped);
     float alpha = normal_alpha(shown.material, surface, frame.reflections.max_roughness);
-    storage[push.target][at] = float4(normal, alpha);
+    float4 marked = float4(normal, alpha);
+#if defined(LAYERED)
+    if (layered(seen)) {
+        LayerMaps layer_maps = layer_maps_by(shown.material, shown.uv, shown.uv_across,
+                                             shown.uv_down, float3(0.0), float3(0.0));
+        marked = layered_normal(push.frame, shown.material, layer_maps, surface, pixel.xy,
+                                shown.geometric, view, shown.normal, shown.tangent, shown.front,
+                                marked);
+    }
+#endif
+    storage[push.target][at] = marked;
 }
 
 // Each pixel's world motion since the frame before, where a meshlet's triangle drew; 0 elsewhere.

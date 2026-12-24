@@ -47,7 +47,7 @@ use streaming::{
 };
 #[cfg(test)]
 pub(crate) use visibility::SPIRV as VISIBILITY_SPIRV;
-pub(crate) use visibility::{Motion, Normals, Shaded};
+pub(crate) use visibility::{Layered, Motion, Normals, Shaded};
 
 /// How many consecutive committed frames a GPU table stays at or below half capacity before
 /// opportunistically shrinking on the next prepare.
@@ -300,6 +300,8 @@ pub(crate) struct MeshPass {
     shading: Option<ComputePipeline>,
     normals: Option<ComputePipeline>,
     motion: Option<ComputePipeline>,
+    /// The shading and normals of what has layers, for frames that show any.
+    layered: Option<visibility::Layered>,
     /// By mesh handle, where this frame's skin pass moved the mesh's vertices, or 0 if it didn't.
     /// The mesh's draws read the moved vertices instead. Kept across frames, so it allocates
     /// nothing once grown.
@@ -444,6 +446,8 @@ pub(super) struct GpuShader {
     scales: bool,
     /// Whether this shader's fragment shader can discard fragments ([`shader::Added::discards`]).
     discards: bool,
+    /// Whether it's a model shader for materials with layers ([`shader::Added::layered`]).
+    layered: bool,
 }
 
 impl GpuShader {
@@ -695,6 +699,7 @@ impl MeshPass {
             shading: None,
             normals: None,
             motion: None,
+            layered: None,
             scene: scene::Kept::default(),
             casters: casters::Casters::default(),
             kept_sprites: crate::kept_sprites::Table::default(),
@@ -739,6 +744,10 @@ impl MeshPass {
         self.normals.is_some()
     }
 
+    pub(crate) fn has_layered(&self) -> bool {
+        self.layered.is_some()
+    }
+
     pub(crate) fn has_motion(&self) -> bool {
         self.motion.is_some()
     }
@@ -749,6 +758,10 @@ impl MeshPass {
 
     pub(crate) fn install_normals(&mut self, pipeline: ComputePipeline) {
         self.normals = Some(pipeline);
+    }
+
+    pub(crate) fn install_layered(&mut self, pipelines: visibility::Layered) {
+        self.layered = Some(pipelines);
     }
 
     pub(crate) fn install_motion(&mut self, pipeline: ComputePipeline) {

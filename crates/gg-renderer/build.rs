@@ -263,6 +263,29 @@ fn main() {
         ];
         jobs.add(name, &format!("{name}_meshlets_normals"), normals);
     }
+    // The shaders of materials with layers over them (shaders/layers.slang). Only what shades, or
+    // finds normals, differs: the rest of their modules are the plain shaders' own.
+    let layered = &["LAYERED"];
+    for name in ["model", "model_opaque", "model_masked"] {
+        jobs.add_defined(name, &format!("{name}_layered"), drawing, layered);
+    }
+    for name in ["model_opaque", "model_masked"] {
+        let entries = &[meshlets, ("fragment_main", "fragment")];
+        jobs.add_defined(name, &format!("{name}_layered_meshlets"), entries, layered);
+        for (spirv, vertex) in [
+            ("normals", ("vertex_main", "vertex")),
+            ("meshlets_normals", meshlets),
+        ] {
+            let normals = &[
+                vertex,
+                ("normal_main", "fragment"),
+                ("motion_main", "fragment"),
+            ];
+            jobs.add_defined(name, &format!("{name}_layered_{spirv}"), normals, layered);
+        }
+    }
+    let shaded = &[("shade_main", "compute"), ("normal_main", "compute")];
+    jobs.add_defined("visibility", "visibility_layered", shaded, layered);
     let shadow = &[meshlets, ("shadow_main", "fragment")];
     let spirv = "model_masked_meshlets_shadow";
     jobs.add("model_masked", spirv, shadow);

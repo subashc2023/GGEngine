@@ -705,7 +705,7 @@ pub(crate) fn path_traced_sunlight_matches_the_rasters() {
 const SUNLIGHT_ERROR: f32 = 0.005;
 
 /// Two black renders give a relative error of 0/0. They must fail the comparison too.
-fn misses(error: f32, bound: f32) -> bool {
+pub(crate) fn misses(error: f32, bound: f32) -> bool {
     !error.is_finite() || error.abs() >= bound
 }
 

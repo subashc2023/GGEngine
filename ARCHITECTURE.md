@@ -3414,6 +3414,18 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   (`the_rasters_sky_light_matches_paths_traced`) and under TAA
   (`the_rasters_sky_light_under_taa_matches_paths_traced`,
   `a_windows_reflection_under_taa_streaks_as_the_paths_do`).
+- A clearcoat lies over the rest as paths traced layer it
+  ([layers.slang](crates/gg-renderer/shaders/layers.slang)).
+  - Materials with one, or with a dielectric's specular color, draw through shaders of their own:
+    the model shaders again, compiled with `LAYERED`. RGB coats for every dielectric cost a view of
+    them up to an eighth of its frame. In the visibility buffer, a second pass shades their pixels
+    alone, which the first leaves.
+  - Each light reflects off both layers, as a point or by its size, each layer above its own horizon.
+  - The sky's and bounce light reflect off each layer by its own lobe. What's below keeps what the
+    clearcoat passes toward the view. The sky's taps on GGX below it weigh what it passes each way,
+    or metal showed up to 18% too much ground near a ball's outline.
+  - `clearcoats_match_paths_traced` and `a_dielectrics_specular_color_matches_paths_traced` hold both
+    to the paths, on balls of paint and metal under a lamp, a sky and beside a bright block.
 - Glass takes its share as paths traced weigh it, (1 − metallic) times the transmission, and its
   coat and base the rest. It reflects by GGX of Fresnel 1.
   - A smooth thin wall passes and reflects what Cycles' thin wall does at the view's cosine, as
@@ -3661,6 +3673,11 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     pipeline, games' too, would have to draw those images.
   - The pass that finds normals writes each surface's roughness and head-on reflectance beside them,
     so the trace knows each lobe before anything shades.
+  - Under a clearcoat, a surface has two lobes and a pixel holds one. Where both reflect sharply
+    enough and their roughnesses are more than 0.1 apart, they share its pixels: the rougher's has
+    one in 4, traced every frame. Shading reads each layer's from the pixels nearest that have it, a
+    sharp one's along its edges. One lobe for both lost a metal's block or a clearcoat's mirror.
+  - Without TAA, each ray is the mirror's, so both layers blur the same rays, each by its roughness.
 - Under TAA, a reflection is the light over each pixel's own GGX lobe, as paths traced find it
   ([resolve.slang](crates/gg-renderer/shaders/resolve.slang)). So it sharpens where what it shows
   touches the floor, and stretches at a glance.
@@ -3855,7 +3872,7 @@ a mode games ship with.
   adds it, the Principled BSDF's default. A factor from Cycles' own tables of GGX's albedo scales
   its GGX, so a white metal loses none (`ggx_albedo.slang`).
 - A dielectric is a coat over a Lambertian base, and the light that bounces between them is summed
-  (`dielectric.slang`). The raster shades it alike, except that it takes a specular color as white.
+  (`dielectric.slang`). The raster shades it alike.
   - The coat is the Principled BSDF's specular, as Blender's glTF importer makes it: the material's
     IOR (KHR_materials_ior), its Specular IOR Level half the specular factor, and its Specular Tint
     the specular color (KHR_materials_specular). Its GGX takes the dielectric's own Fresnel, scaled
@@ -3873,8 +3890,8 @@ a mode games ship with.
     up to 36% more than it's lit by at roughness 0.25, and lit head-on 4.4% less.
 - A clearcoat (KHR_materials_clearcoat) is Cycles' Principled BSDF's Coat over the whole material,
   metal or dielectric: GGX of IOR 1.5 about a normal of its own
-  ([`clearcoat.slang`](crates/gg-renderer/shaders/clearcoat.slang)). Only paths trace it. The raster
-  draws the material bare.
+  ([`clearcoat.slang`](crates/gg-renderer/shaders/clearcoat.slang)). The raster layers it alike,
+  except over glass, which it draws bare.
   - Its factor is the share of the surface it covers, so a point mixes the material bare and coated.
     The base color is the albedo seen through the clearcoat, as glTF and Cycles take it.
   - A coated white metal reflects all of a white sky seen from any way, within 0.3%. Of a lobe below,

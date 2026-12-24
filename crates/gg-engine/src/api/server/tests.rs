@@ -5969,7 +5969,8 @@ fn a_capture_waits_for_lamps_shadows_from_the_loads_end() {
             light: false,
             paths: None,
             most_taken: 0,
-            since: Instant::now(),
+            // Asked later than now, so a slow machine doesn't end the wait by `CAPTURE_WAIT`.
+            since: Instant::now() + Duration::from_secs(3600),
         });
         api.serve(&mut cx, &mut Stack::default(), &mut stepper);
         api.frame_back(frame, &cx, &stepper);

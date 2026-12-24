@@ -3,7 +3,8 @@
 //
 // Each pixel's surface is kept as four half floats, for the next frame's history too: its world
 // normal, octahedral, in XY; what `normal_alpha` (shading.slang) made of its roughness and head-on
-// reflectance in Z, 0 for a surface that shows no reflection; and how far ahead it is in W.
+// reflectance in Z, 0 for a surface that shows no reflection; and how far ahead it is in W, below 0
+// where the pixel is one in 4 of a lobe that shares its surface with a sharper one (layers.slang).
 //
 // Each pixel's ray is kept as two words: its world way, octahedral, 16 bits a coordinate; then its
 // density by solid angle and how far it went, 16 bits and 15, by their logarithms; and in the last
@@ -34,6 +35,14 @@ static const float NARROW = 0.08;
 
 uint ray_noise(float roughness, uint frame) {
     return roughness < NARROW ? frame & 7u : frame;
+}
+
+// A lobe that shares its surface with a sharper one has the pixels odd across and down, one in 4,
+// whose normals its passes write this many times as long, against 1.
+static const float ONE_IN_4 = 2.0;
+
+bool one_in_4(uint2 pixel) {
+    return all((pixel & 1u) == 1u);
 }
 
 // Every how many frames a pixel of `lobe` and `roughness` traces its ray: 1, 2 or 4.

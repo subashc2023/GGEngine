@@ -77,6 +77,7 @@ impl Need {
     const VIEW_NORMALS: u32 = 1 << 28;
     const VIEW_MOTION: u32 = 1 << 29;
     const BEHIND_DOWN: u32 = 1 << 30;
+    const VIEW_LAYERS: u32 = 1 << 31;
 
     fn set(&mut self, bit: u32) {
         self.0 |= bit;
@@ -384,6 +385,16 @@ impl Preparer<'_> {
                             && !self.passes.meshes.has_shading()
                         {
                             need.set(Need::VIEW_SHADING);
+                        }
+                        if matches!(
+                            full.drawn.opaque,
+                            Opaque::Visibility {
+                                layers: Some(_),
+                                ..
+                            }
+                        ) && !self.passes.meshes.has_layered()
+                        {
+                            need.set(Need::VIEW_LAYERS);
                         }
                         let early = full.drawn.opaque.early();
                         if let Some(early) = early {
@@ -722,6 +733,9 @@ impl Preparer<'_> {
             let view_normals = need
                 .has(Need::VIEW_NORMALS)
                 .then(|| parallel::make(scope, || MeshPass::make_normals(device)));
+            let view_layers = need
+                .has(Need::VIEW_LAYERS)
+                .then(|| parallel::make(scope, || MeshPass::make_layered(device)));
             let view_motion = need
                 .has(Need::VIEW_MOTION)
                 .then(|| parallel::make(scope, || MeshPass::make_motion(device)));
@@ -809,6 +823,7 @@ impl Preparer<'_> {
                 cull_meshlets: cull_meshlets.map(Making::made).transpose()?,
                 view_shading: view_shading.map(Making::made).transpose()?,
                 view_normals: view_normals.map(Making::made).transpose()?,
+                view_layers: view_layers.map(Making::made).transpose()?,
                 view_motion: view_motion.map(Making::made).transpose()?,
                 tonemap_built,
                 outline_built,
@@ -919,6 +934,9 @@ impl Preparer<'_> {
         }
         if let Some(p) = built.view_normals {
             self.passes.meshes.install_normals(p);
+        }
+        if let Some(p) = built.view_layers {
+            self.passes.meshes.install_layered(p);
         }
         if let Some(p) = built.view_motion {
             self.passes.meshes.install_motion(p);
@@ -1124,6 +1142,7 @@ struct BuiltPipelines {
     cull_meshlets: Option<gg_gpu::ComputePipeline>,
     view_shading: Option<gg_gpu::ComputePipeline>,
     view_normals: Option<gg_gpu::ComputePipeline>,
+    view_layers: Option<crate::mesh::Layered>,
     view_motion: Option<gg_gpu::ComputePipeline>,
     tonemap_built: Vec<(Format, Pipeline)>,
     outline_built: Vec<(Format, Pipeline)>,

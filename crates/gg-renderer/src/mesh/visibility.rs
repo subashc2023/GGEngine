@@ -2,7 +2,8 @@
 //! (`shaders/visibility.slang`).
 //!
 //! The opaque and masked model shaders' kept meshlets draw into the visibility buffer. This module
-//! also first finds the view's normals there, for reflections.
+//! also first finds the view's normals there, for reflections. What has layers over its material
+//! (`shaders/layers.slang`) shades in a pass of its own, after the rest.
 
 use std::mem::offset_of;
 use std::sync::Arc;
@@ -17,6 +18,17 @@ use super::cull::CullPlan;
 use crate::shader;
 
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/visibility.spv"));
+/// The same, for frames that show materials with layers.
+pub(crate) static LAYERED_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/visibility_layered.spv"));
+
+/// The view's shading and normals for frames that show materials with layers over them.
+pub(crate) struct Layered {
+    /// Shades the pixels that show them, which the plain shading leaves.
+    shading: ComputePipeline,
+    /// Finds every pixel's normals.
+    normals: ComputePipeline,
+}
 
 /// Pixels across and down per workgroup: `GROUP` in `shaders/visibility.slang`.
 const GROUP: u32 = 8;
@@ -43,7 +55,8 @@ struct Shading {
     meshlets: [u32; 2],
     previous: [u32; 2],
     mip_scale: f32,
-    unused: u32,
+    /// Whether [`CullPlan::layered`].
+    layers: u32,
 }
 
 const _: () = {
@@ -56,7 +69,7 @@ const _: () = {
     assert!(offset_of!(Shading, meshlets) == 104);
     assert!(offset_of!(Shading, previous) == 112);
     assert!(offset_of!(Shading, mip_scale) == 120);
-    assert!(offset_of!(Shading, unused) == 124);
+    assert!(offset_of!(Shading, layers) == 124);
     assert!(size_of::<Shading>() == 128);
 };
 
@@ -169,6 +182,16 @@ impl MeshPass {
         ComputePipeline::new(device, "view normals", &spirv, c"normal_main")
     }
 
+    /// Builds the visibility-buffer shading and normals of what has layers on a worker thread.
+    pub(crate) fn make_layered(device: &Arc<Device>) -> Result<Layered> {
+        let spirv = shader::non_uniform(LAYERED_SPIRV);
+        let make = |name, entry| ComputePipeline::new(device, name, &spirv, entry);
+        Ok(Layered {
+            shading: make("view layers", c"shade_main")?,
+            normals: make("view normals layered", c"normal_main")?,
+        })
+    }
+
     /// Builds the visibility-buffer motion compute pipeline on a worker thread.
     pub(crate) fn make_motion(device: &Arc<Device>) -> Result<ComputePipeline> {
         let spirv = shader::non_uniform(SPIRV);
@@ -181,11 +204,15 @@ impl MeshPass {
     /// Where a run's meshlets drew, each pixel's color (and motion when `view.motion` is `Some`)
     /// is what the model shader's fragment would write. Elsewhere, each pixel gets the clear color
     /// and no motion.
+    ///
+    /// Where the plan [has layers](CullPlan::layered), it leaves the pixels of runs that do as they
+    /// were. A pass after it, with `layers`, shades those alone.
     pub(crate) fn shade(
         &self,
         pass: &mut Compute<'_, '_>,
         plan: &CullPlan,
         view: &Shaded,
+        layers: bool,
     ) -> Result<()> {
         let seen = Seen {
             clip_from_world: view.clip_from_world,
@@ -203,10 +230,12 @@ impl MeshPass {
             motion,
             pass.storage(view.lit, 0),
         ];
-        let pipeline = self
-            .shading
-            .as_ref()
-            .expect("view shading pipeline prepared before frame");
+        let pipeline = if layers {
+            self.layered.as_ref().map(|layered| &layered.shading)
+        } else {
+            self.shading.as_ref()
+        };
+        let pipeline = pipeline.expect("view shading pipeline prepared before frame");
         self.over_visibility(pass, plan, pipeline, &seen, targets)
     }
 
@@ -235,10 +264,12 @@ impl MeshPass {
             pass.storage(view.motion, 0),
             NO_LIT,
         ];
-        let pipeline = self
-            .normals
-            .as_ref()
-            .expect("view normals pipeline prepared before frame");
+        let pipeline = if plan.layered() {
+            self.layered.as_ref().map(|layered| &layered.normals)
+        } else {
+            self.normals.as_ref()
+        };
+        let pipeline = pipeline.expect("view normals pipeline prepared before frame");
         self.over_visibility(pass, plan, pipeline, &seen, targets)
     }
 
@@ -292,7 +323,7 @@ impl MeshPass {
             meshlets: kept.meshlets,
             previous: kept.previous,
             mip_scale: seen.mip_scale,
-            unused: 0,
+            layers: u32::from(plan.layered()),
         };
         let push = ShadePush {
             shading: pass.upload(bytemuck::bytes_of(&shading))?.address(),

@@ -58,6 +58,16 @@ struct Lit {
     canvas_data: u64,
 }
 
+/// Whether the view shows its reflections' rays, or what each found.
+fn rays_shown(data: &RenderData<'_>) -> bool {
+    matches!(
+        data.view_mode,
+        Some(ViewMode::Shading(
+            Channel::TracedReflection | Channel::ReflectionRays
+        ))
+    )
+}
+
 /// The sky's light the view's pass shades by: as the frame prefilters it, through `sampled`'s
 /// indices, or as an earlier frame left it.
 fn sky_data(viewing: &Viewing<'_>, sampled: &dyn Fn(ImageId) -> u32) -> Option<SkyLit> {
@@ -519,15 +529,12 @@ impl Recorder<'_> {
         };
         // The part of the frame's data that the casters, the visibility buffer's draws and the
         // passes that find normals read: all except what only the view samples.
-        let rays_shown = matches!(
-            data.view_mode,
-            Some(ViewMode::Shading(
-                Channel::TracedReflection | Channel::ReflectionRays
-            ))
-        );
+        let rays_shown = rays_shown(data);
         let partial = FrameData {
             reflections: (viewing.traced)
-                .map(|(settings, _)| ReflectionData::marking(&settings, rays_shown))
+                .map(|(settings, _)| {
+                    ReflectionData::marking(&settings, rays_shown, viewing.lobes.is_some())
+                })
                 .unwrap_or_default(),
             ..shared
         };
@@ -879,7 +886,7 @@ impl Recorder<'_> {
                 ),
                 aerial: aerial.unwrap_or_default(),
                 reflections: (reflections.zip(traced))
-                    .map(|(plan, (settings, _))| plan.data(sampled, &settings))
+                    .map(|(plan, (settings, _))| plan.data(sampled, &settings, rays_shown(data)))
                     .unwrap_or_default(),
                 probes: bounce_lit
                     .then_some(before.bounce.as_ref())
@@ -1105,6 +1112,7 @@ impl Recorder<'_> {
                     second,
                     ref early,
                     shade,
+                    layers,
                     rest,
                 },
                 Some(plan),
@@ -1167,6 +1175,7 @@ impl Recorder<'_> {
                 let mut shade = frame.compute(shade);
                 let (frame_data, lit) = view_data(&|image| shade.sampled(image));
                 let shared = shade.upload(bytemuck::bytes_of(&frame_data))?.address();
+                // Each pass's own image indices are the same.
                 let seen = Shaded {
                     clip_from_world: view_projection,
                     clear: data.clear_color,
@@ -1178,8 +1187,11 @@ impl Recorder<'_> {
                     lit: drawn.lit,
                     frame: shared,
                 };
-                meshes.shade(&mut shade, plan, &seen)?;
+                meshes.shade(&mut shade, plan, &seen, false)?;
                 drop(shade);
+                if let Some(layers) = layers {
+                    meshes.shade(&mut frame.compute(layers), plan, &seen, true)?;
+                }
                 let pass = (frame.render(rest)).expect("the graph's own images are always there");
                 (pass, shared, frame_data, lit)
             }

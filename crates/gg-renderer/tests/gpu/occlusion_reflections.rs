@@ -5029,13 +5029,13 @@ const DIM: f32 = 0.05;
 /// Then the grain: the mean by which a pixel is off the 3 by 3 round it, as a share of the light.
 /// And the most that 999 of 1,000 of the pixels change by between two
 /// frames, in levels of 255.
-struct Strays {
-    mean: f32,
-    bias: f32,
-    most: f32,
-    worst: f32,
+pub(crate) struct Strays {
+    pub(crate) mean: f32,
+    pub(crate) bias: f32,
+    pub(crate) most: f32,
+    pub(crate) worst: f32,
     grain: f32,
-    flicker: f32,
+    pub(crate) flicker: f32,
 }
 
 /// [`Strays`] of `trial`, the raster under TAA with the engine's own reflections, traced through
@@ -5130,7 +5130,7 @@ fn against_paths(trial: Trial) -> Option<Strays> {
 impl Strays {
     /// Those of the last of the two frames `shown` from `paths`, over the squares `side` pixels wide
     /// whose every pixel `counts`.
-    fn of(
+    pub(crate) fn of(
         shown: &[Vec<Vec3>; 2],
         paths: &[Vec3],
         [width, height]: [u32; 2],
@@ -5207,7 +5207,7 @@ impl std::fmt::Display for Strays {
 
 /// Whether the GPU is lavapipe, on which one of [`against_paths`]'s trials takes about 20 s: it runs
 /// the first of each test's alone, which runs all their shaders.
-fn on_lavapipe() -> bool {
+pub(crate) fn on_lavapipe() -> bool {
     let renderer = renderer(1, 1);
     let on = renderer.gpu_name().contains("llvmpipe");
     shut_down(renderer);

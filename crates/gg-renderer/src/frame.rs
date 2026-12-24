@@ -474,6 +474,8 @@ enum Opaque {
         /// Ambient occlusion and reflections, if the view has either.
         early: Option<EarlyPasses>,
         shade: PassId,
+        /// Shades what has layers over its material, if the plan has any ([`CullPlan::layered`]).
+        layers: Option<PassId>,
         rest: PassId,
     },
     /// The two passes draw only every culled run's depth, for the ambient occlusion and

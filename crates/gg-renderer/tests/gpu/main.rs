@@ -15,6 +15,7 @@ mod canvas_ui;
 mod cycles;
 mod fog_glass;
 mod lamps;
+mod layers;
 mod lighting_sky;
 mod occlusion_reflections;
 mod path_tracing;
@@ -260,6 +261,8 @@ fn main() -> ExitCode {
         occlusion_reflections::rough_normal_mapped_curved_reflections_stay_finite_and_bounded,
         occlusion_reflections::rough_reflections_do_not_bleed_across_parallel_heights,
         occlusion_reflections::reflections_and_ao_follow_moving_scene_objects,
+        layers::clearcoats_match_paths_traced,
+        layers::a_dielectrics_specular_color_matches_paths_traced,
         occlusion_reflections::rough_reflections_match_paths_traced,
         occlusion_reflections::rough_reflections_follow_what_moves,
         occlusion_reflections::rt_reflections_show_geometry_behind_the_camera,
@@ -483,6 +486,8 @@ fn main() -> ExitCode {
         bounce_light::bounce_light_normal_mapped_wall_no_dark_bias_artifacts,
         bounce_light::bounce_light_covered_glossy_floor_and_open_mirror_specular,
         bounce_light::bounce_light_skyless_rough_metal_receives_specular_bounce,
+        layers::clearcoats_match_paths_traced,
+        layers::a_dielectrics_specular_color_matches_paths_traced,
         occlusion_reflections::rough_reflections_match_paths_traced,
         occlusion_reflections::rough_reflections_follow_what_moves,
         occlusion_reflections::rt_reflections_show_geometry_behind_the_camera,

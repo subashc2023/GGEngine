@@ -107,12 +107,15 @@ pub struct Shaders {
 
 /// The names of the engine's shaders added when first asked for, by slot: the model shaders, then
 /// circle, line, grid, text, the cut sprite shader and panel.
-const LAZY: [&str; 12] = [
+const LAZY: [&str; 15] = [
     "model",
     "model masked",
     "model blended",
     "model glass",
     "model refracting",
+    "model layered",
+    "model masked layered",
+    "model blended layered",
     "circle",
     "line",
     "grid",
@@ -122,7 +125,7 @@ const LAZY: [&str; 12] = [
     "sprite kept",
 ];
 /// How many of [`LAZY`]'s slots, the first, hold model shaders ([`Added::model`]).
-const MODELS: usize = 5;
+const MODELS: usize = 8;
 
 /// A change to a renderer's shaders, carried by [`Uploads::take`](crate::Uploads::take).
 pub(crate) enum Change {
@@ -176,6 +179,9 @@ pub(crate) struct Added {
     /// Whether it's one of the engine's model shaders, whose draws' parameters are a
     /// [`model::Params`]: the path tracer traces their materials.
     pub(crate) model: bool,
+    /// Whether it's one of those for materials with layers over them
+    /// ([`Shaders::layered_model`]), whose pixels in the visibility buffer shade apart.
+    pub(crate) layered: bool,
     /// Whether its fragment shaders scale their derivatives where specialized to
     /// (`SCALED` in shaders/shading.slang): only the engine's model shaders'.
     pub(crate) scales: bool,
@@ -227,6 +233,7 @@ struct Modules<'a> {
     backs: Option<&'a [u8]>,
     passing: Option<&'a [u8]>,
     meshlets: Option<&'a model::MeshletSpirv>,
+    layered: bool,
     scales: bool,
     splits: bool,
 }
@@ -242,6 +249,7 @@ impl<'a> Modules<'a> {
             backs: None,
             passing: None,
             meshlets: None,
+            layered: false,
             scales: false,
             splits: false,
         }
@@ -573,6 +581,7 @@ impl Shaders {
             passing: None,
             meshlets: None,
             model: false,
+            layered: false,
             scales: false,
             splits: false,
             discards,
@@ -631,6 +640,7 @@ impl Shaders {
             blend,
             ids,
             model,
+            layered: modules.layered,
             shadow: modules.shadow.map(module),
             canvas: modules.canvas.map(module),
             through: modules.through.map(module),
@@ -663,7 +673,25 @@ impl Shaders {
     /// It's added like a game's shader, when first asked for. So a renderer without models makes no
     /// pipeline for it, and games' handles come where they would have.
     pub(crate) fn model(&mut self, alpha: AlphaMode) -> Shader<PackedVertex, model::Params> {
+        self.model_by(alpha, false)
+    }
+
+    /// The engine's model shader for materials covering what's behind as `alpha` says, with layers
+    /// over them ([`Entry::is_layered`](model::Entry::is_layered)), added like
+    /// [`model`](Self::model) adds those without.
+    pub(crate) fn layered_model(
+        &mut self,
+        alpha: AlphaMode,
+    ) -> Shader<PackedVertex, model::Params> {
+        self.model_by(alpha, true)
+    }
+
+    /// [`model`](Self::model), or [`layered_model`](Self::layered_model) if `layered`.
+    fn model_by(&mut self, alpha: AlphaMode, layered: bool) -> Shader<PackedVertex, model::Params> {
         let (slot, spirv, blend) = match alpha {
+            AlphaMode::Opaque if layered => (5, model::OPAQUE_LAYERED_SPIRV, Blend::Opaque),
+            AlphaMode::Mask { .. } if layered => (6, model::MASKED_LAYERED_SPIRV, Blend::Opaque),
+            AlphaMode::Blend if layered => (7, model::BLENDED_LAYERED_SPIRV, Blend::Alpha),
             AlphaMode::Opaque => (0, model::OPAQUE_SPIRV, Blend::Opaque),
             AlphaMode::Mask { .. } => (1, model::MASKED_SPIRV, Blend::Opaque),
             AlphaMode::Blend => (2, model::BLENDED_SPIRV, Blend::Alpha),
@@ -695,9 +723,26 @@ impl Shaders {
             }),
             AlphaMode::Blend => None,
         };
+        // Those with layers shade and find normals their own way, and draw all else alike.
+        let meshlets = meshlets.map(|plain| match alpha {
+            AlphaMode::Opaque if layered => model::MeshletSpirv {
+                vertices: model::OPAQUE_LAYERED_MESHLETS_SPIRV,
+                normals: model::OPAQUE_LAYERED_NORMALS_SPIRV,
+                vertices_normals: model::OPAQUE_LAYERED_MESHLETS_NORMALS_SPIRV,
+                ..plain
+            },
+            AlphaMode::Mask { .. } if layered => model::MeshletSpirv {
+                vertices: model::MASKED_LAYERED_MESHLETS_SPIRV,
+                normals: model::MASKED_LAYERED_NORMALS_SPIRV,
+                vertices_normals: model::MASKED_LAYERED_MESHLETS_NORMALS_SPIRV,
+                ..plain
+            },
+            _ => plain,
+        });
         let modules = Modules {
             shadow,
             meshlets: meshlets.as_ref(),
+            layered,
             scales: true,
             splits: alpha == AlphaMode::Blend,
             ..Modules::of(spirv)
@@ -757,7 +802,8 @@ impl Shaders {
         self.removed.contains(&index)
     }
 
-    /// Adds the engine's model shader for each alpha mode, and for glass, not yet asked for.
+    /// Adds the engine's model shader for each alpha mode, with layers and without, and for glass,
+    /// not yet asked for.
     ///
     /// [`MeshDraw::with_material`](crate::MeshDraw::with_material) does the same on first use.
     /// After this, a material made later, such as by a model read again, adds no shader. Adding one
@@ -773,28 +819,31 @@ impl Shaders {
         }
         self.glass();
         self.refracting_glass();
+        for alpha in modes {
+            self.layered_model(alpha);
+        }
     }
 
     /// Added when first asked for, as the model shaders are.
     pub(crate) fn circle(&mut self) -> Shader<Corner, circle::Params> {
         let modules = Modules::with_canvas(circle::SPIRV, circle::CANVAS_SPIRV);
-        self.lazy(5, modules.splitting(), Blend::Alpha, true)
+        self.lazy(8, modules.splitting(), Blend::Alpha, true)
     }
 
     /// Added when first asked for, as the model shaders are.
     pub(crate) fn line(&mut self) -> Shader<Corner, line::Params> {
-        self.lazy(6, Modules::of(line::SPIRV).splitting(), Blend::Alpha, true)
+        self.lazy(9, Modules::of(line::SPIRV).splitting(), Blend::Alpha, true)
     }
 
     /// Added when first asked for, as the model shaders are.
     pub(crate) fn grid(&mut self) -> Shader<Vec2, grid::Params> {
-        self.lazy(7, Modules::of(grid::SPIRV), Blend::Alpha, false)
+        self.lazy(10, Modules::of(grid::SPIRV), Blend::Alpha, false)
     }
 
     /// Added when first asked for, as the model shaders are.
     pub(crate) fn text(&mut self) -> Shader<Corner, text::Params> {
         let modules = Modules::with_canvas(text::SPIRV, text::CANVAS_SPIRV);
-        self.lazy(8, modules.splitting(), Blend::Alpha, true)
+        self.lazy(11, modules.splitting(), Blend::Alpha, true)
     }
 
     /// The sprite shader for sprites drawn opaque, cut out below their cutoffs, with their shadows
@@ -804,20 +853,20 @@ impl Shaders {
             shadow: Some(sprite::CUT_SHADOW_SPIRV),
             ..Modules::of(sprite::CUT_SPIRV)
         };
-        self.lazy(9, modules, Blend::Opaque, true)
+        self.lazy(12, modules, Blend::Opaque, true)
     }
 
     /// Added when first asked for, as the model shaders are.
     pub(crate) fn panel(&mut self) -> Shader<Corner, panel::Params> {
         let modules = Modules::with_canvas(panel::SPIRV, panel::CANVAS_SPIRV);
-        self.lazy(10, modules.splitting(), Blend::Alpha, true)
+        self.lazy(13, modules.splitting(), Blend::Alpha, true)
     }
 
     /// The sprite shader for kept sprites ([`KeptSprites`](crate::KeptSprites)), each instance a
     /// slot of the renderer's table. Added when first asked for, as the model shaders are.
     pub(crate) fn sprite_kept(&mut self) -> Shader<Corner, u32> {
         let modules = Modules::of(sprite::KEPT_SPIRV).splitting();
-        self.lazy(11, modules, Blend::Alpha, true)
+        self.lazy(14, modules, Blend::Alpha, true)
     }
 
     /// The engine's shaders added so far when first asked for, each with its name and index.
@@ -845,12 +894,15 @@ impl Shaders {
             2 => self.model(AlphaMode::Blend).index,
             3 => self.glass().index,
             4 => self.refracting_glass().index,
-            5 => self.circle().index,
-            6 => self.line().index,
-            7 => self.grid().index,
-            8 => self.text().index,
-            9 => self.sprite_cut().index,
-            10 => self.panel().index,
+            5 => self.layered_model(AlphaMode::Opaque).index,
+            6 => (self.layered_model(AlphaMode::Mask { cutoff: 0.5 })).index,
+            7 => self.layered_model(AlphaMode::Blend).index,
+            8 => self.circle().index,
+            9 => self.line().index,
+            10 => self.grid().index,
+            11 => self.text().index,
+            12 => self.sprite_cut().index,
+            13 => self.panel().index,
             _ => self.sprite_kept().index,
         };
         Some(shader)

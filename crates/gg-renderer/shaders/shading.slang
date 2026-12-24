@@ -34,9 +34,15 @@
 // - The shadow-casting light lights only what its shadow maps see, and through glass only what the
 //   glass lets through (`passed_through`).
 // - Light times exposure, plus emission, then an atmosphere's haze (aerial.slang).
+// - Where `LAYERED` is defined, for the materials that have them, a clearcoat over all of it and a
+//   dielectric's specular color (layers.slang).
 //
 // A point shades by the lights that light everywhere, then its cluster's (clusters.slang), in the
 // frame's order; in no cluster, or without clusters, by every light.
+
+#if defined(LAYERED)
+#define COLORED_COATS
+#endif
 
 #include "common.slang"
 #include "mesh.slang"
@@ -46,6 +52,9 @@
 #include "dielectric.slang"
 #include "lobe.slang"
 #include "clearcoat.slang"
+#if defined(LAYERED)
+#include "layers.slang"
+#endif
 
 // `PackedVertex` in src/packed.rs, as words; `position_z_sign` holds Z and the bitangent's sign.
 struct PackedVertex {
@@ -790,6 +799,10 @@ struct Surface {
     // over the lobe's albedo, as Cycles' Multiscatter GGX scales a lobe of Fresnel 1. 0 elsewhere,
     // and on paths traced, whose glass is a lobe of its own (trace.slang's `Glass`).
     float3 glass;
+#if defined(LAYERED)
+    // What lies over all of it (layers.slang).
+    Layers layers;
+#endif
 };
 
 // The light `lights`' `i`th shines on `world`, before its shadows and the exposure, and which way
@@ -992,16 +1005,22 @@ float sized_specular(float3 normal, float3 view, float n_dot_v, float alpha2, fl
     return share * 4.0 * v_dot_h / n_dot_h * visibility * cosine_l;
 }
 
-// `brdf` times n.l of a light of a size, `seen`, per unit of the light's irradiance on what faces
-// it. A sphere or a disk wholly above the horizon lights Lambert's diffuse as a point as bright.
-float3 sized_brdf(Surface surface, Shining seen, float* coat) {
-    float n_dot_l = dot(surface.normal, seen.to_light);
-    if (n_dot_l <= 0.0 || seen.above <= 0.0) {
-        return float3(0.0);
-    }
+// Whether a light spanning a cone of sine `sine`, its middle `height` above the nearer of a point's
+// horizons, lights a lobe of `alpha2` by its size. One wholly above it, a fifth as wide as the lobe
+// or less, lights as a point as bright: a tilt of the normal by its half-angle's half dims GGX's peak
+// by a 100th.
+bool as_sized(float sine, float alpha2, float height) {
+    return sine * sine > 0.04 * alpha2 || height < sine;
+}
+
+// `brdf_parts`' two times n.l, `n_dot_l`, of a light of a size, `seen`, per unit of the irradiance
+// on what faces it of what's above the horizon. A sphere or a disk wholly above it lights Lambert's
+// diffuse as a point as bright.
+void sized_parts(Surface surface, Shining seen, float n_dot_l, float* coat, out float3 specular,
+                 out float3 diffuse) {
     float v_dot_h;
-    float specular = sized_specular(surface.normal, surface.view, surface.n_dot_v, surface.alpha2,
-                                    seen.to_light, seen.sine, v_dot_h);
+    float once = sized_specular(surface.normal, surface.view, surface.n_dot_v, surface.alpha2,
+                                seen.to_light, seen.sine, v_dot_h);
     float3 fresnel = schlick(surface.metal, 1.0, v_dot_h) * surface.metal_weight
         + surface.dielectric_weight * dielectric_fresnel(surface.dielectric, v_dot_h)
         + surface.glass;
@@ -1013,8 +1032,20 @@ float3 sized_brdf(Surface surface, Shining seen, float* coat) {
         CoatColor albedo = coat_albedo_at(surface.dielectric, n_dot_l, surface.roughness, coat);
         kept = float3(surface.through_coat * (1.0 - albedo));
     }
-    return seen.above * (kept * surface.diffuse_color * (n_dot_l / PI)
-                         + fresnel * (specular * surface.specular_weight));
+    diffuse = kept * surface.diffuse_color * (n_dot_l / PI);
+    specular = fresnel * (once * surface.specular_weight);
+}
+
+// `sized_parts`' two, summed, by how much of the light is above the horizon.
+float3 sized_brdf(Surface surface, Shining seen, float* coat) {
+    float n_dot_l = dot(surface.normal, seen.to_light);
+    if (n_dot_l <= 0.0 || seen.above <= 0.0) {
+        return float3(0.0);
+    }
+    float3 specular;
+    float3 diffuse;
+    sized_parts(surface, seen, n_dot_l, coat, specular, diffuse);
+    return seen.above * (diffuse + specular);
 }
 
 // The light the frame's `i`th light reflects from `surface` toward the view by `brdf`, the coat's
@@ -1025,6 +1056,7 @@ float3 sized_brdf(Surface surface, Shining seen, float* coat) {
 // hard.
 // On a `solid`'s surface (`lit`), none comes from below the interpolated normal, however a normal
 // map turns the normal toward the light: the surface hides it, as paths traced and Cycles take it.
+// Where `LAYERED`, it reflects off the layers over the surface too.
 float3 reflected<let READS : uint>(Light* lights, float* coat, LampMaps lamps, Surface surface,
                                    uint i, uint shadowing, float3 shadow, bool solid,
                                    float3 turn) {
@@ -1041,6 +1073,11 @@ float3 reflected<let READS : uint>(Light* lights, float* coat, LampMaps lamps, S
             return float3(0.0);
         }
     }
+#if defined(LAYERED)
+    if (surface.layers.coat.weight > 0.0) {
+        n_dot_l = max(n_dot_l, dot(surface.layers.coat.normal, to_light));
+    }
+#endif
     // None from behind, or from past its range or outside its cone: a cluster lists every light
     // reaching its box, and most of its points can lie beyond a light's range.
     if (n_dot_l <= -sine || (solid && dot(surface.vertex_normal, to_light) < -sine)
@@ -1060,16 +1097,17 @@ float3 reflected<let READS : uint>(Light* lights, float* coat, LampMaps lamps, S
         }
         radiance *= lit;
     }
+#if defined(LAYERED)
+    return layered_light(surface, to_light, sine, solid, coat) * radiance;
+#else
     // The nearer of its two horizons.
     bool hidden = solid && dot(surface.vertex_normal, to_light) < n_dot_l;
     float3 horizon = hidden ? surface.vertex_normal : surface.normal;
-    // A light wholly above it, a fifth as wide as the lobe or less, lights as a point as bright: a
-    // tilt of the normal by its half-angle's half dims GGX's peak by a 100th.
-    if (READS > 0
-        && (sine * sine > 0.04 * surface.alpha2 || dot(horizon, to_light) < sine)) {
+    if (READS > 0 && as_sized(sine, surface.alpha2, dot(horizon, to_light))) {
         return sized_brdf(surface, shining(to_light, sine, horizon), coat) * radiance;
     }
     return brdf(surface, to_light, n_dot_l, coat) * (radiance * n_dot_l);
+#endif
 }
 
 // GGX's Smith Λ toward unit `w`, above the horizon, of `alpha2`, roughness to the fourth power.
@@ -1144,6 +1182,9 @@ void sky_tap(Frame* frame, Surface surface, SkyLobe lobe, uint i, float2 turned,
         + surface.dielectric_weight * dielectric_fresnel(surface.dielectric, v_dot_m)
         + surface.glass;
     float3 weight = fresnel * shadowing;
+#if defined(LAYERED)
+    weight *= way_through(surface.layers, l.z);
+#endif
     float spread = m.z * m.z * (alpha2 - 1.0) + 1.0;
     float density = alpha2 / (PI * spread * spread) * lobe.per_distribution;
     float solid = 1.0 / (SKY_TAPS_AVERAGED * density);
@@ -1737,18 +1778,11 @@ float through_alpha(float alpha, float ior) {
     return saturate(alpha * 3.4 * (ior - 1.0) * (ior - 0.5) * (ior - 0.5) / (ior * ior * ior));
 }
 
-// The alpha beside the normal of `material`, where its metallic-roughness map holds `surface`, for
-// the reflections' trace: `UNREFLECTING`, or `lobe_alpha` of its unfiltered roughness and head-on
-// reflectance where it may show one. A metal's reflectance counts as `METAL_REFLECTANCE`, whose
-// Fresnel hardly changes over a lobe. `most` is `Reflected::max_roughness`. `filtered_roughness`
-// only widens the roughness tested here, so `reflection` shows nothing of what's marked.
+// How much `material` reflects head-on where its metallic-roughness map holds `surface`, as the
+// reflections' trace takes it: a metal's as `METAL_REFLECTANCE`, whose Fresnel hardly changes over a
+// lobe.
 static const float METAL_REFLECTANCE = 0.75;
-float normal_alpha(Material material, float4 surface, float most) {
-    float roughness = roughness_of(material, surface);
-    bool reflects = roughness < most && (material.flags & UNLIT) == 0;
-    if (!reflects) {
-        return UNREFLECTING;
-    }
+float head_on_reflectance(Material material, float4 surface) {
     float3 specular = material.specular;
     float reflectance = max(specular.r, max(specular.g, specular.b));
     if ((material.flags & SPECULAR_GLOSSINESS) == 0) {
@@ -1756,7 +1790,20 @@ float normal_alpha(Material material, float4 surface, float most) {
         float metallic = saturate(material.metallic * surface.b);
         reflectance = lerp(root * root, METAL_REFLECTANCE, metallic);
     }
-    return lobe_alpha(roughness, reflectance);
+    return reflectance;
+}
+
+// The alpha beside the normal of `material`, where its metallic-roughness map holds `surface`, for
+// the reflections' trace: `UNREFLECTING`, or `lobe_alpha` of its unfiltered roughness and head-on
+// reflectance where it may show one. `most` is `Reflected::max_roughness`. `filtered_roughness`
+// only widens the roughness tested here, so `reflection` shows nothing of what's marked.
+float normal_alpha(Material material, float4 surface, float most) {
+    float roughness = roughness_of(material, surface);
+    bool reflects = roughness < most && (material.flags & UNLIT) == 0;
+    if (!reflects) {
+        return UNREFLECTING;
+    }
+    return lobe_alpha(roughness, head_on_reflectance(material, surface));
 }
 
 // Geometric specular antialiasing's screen-space variance of the pixel's filter, and the most it
@@ -2310,6 +2357,9 @@ Surface surface_about(Material material, float3 world, float3 view, float3 norma
     out.roughness = roughness;
     out.specular_weight = float3(1.0);
     out.glass = float3(0.0);
+#if defined(LAYERED)
+    out.layers = no_layers();
+#endif
     if (out.glossy) {
         out.metal = f0;
         out.metal_weight = float3(kept);
@@ -2396,7 +2446,13 @@ float3 passing(Frame* frame, Material material, float3 world, float3 geometric,
 // its lights', their shadows' tiles' and the coat's tables' addresses, from a frame loaded whole: read
 // through `frame`, each would be an address read through an address, which AMD's driver miscompiles
 // (`compile` in src/shader/mod.rs says how).
+//
+// Where `LAYERED`, `maps` is what its layers' maps hold there, and `reflection` that of what's below
+// them (`layered_reflection`).
 float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material material,
+#if defined(LAYERED)
+           LayerMaps maps,
+#endif
            float3 world, float3 geometric, float3 interpolated, float4 tangent, bool front,
            float4 color, float4 surface, float roughness, float2 mapped, float occlusion,
            float3 emission, float4 reflection, uint2 pixel, bool taps, bool solid,
@@ -2449,6 +2505,18 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
     float3 sky_reflected = float3(0.0);
     float3 bounce_indirect = float3(0.0);
     float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
+#if defined(LAYERED)
+    float3 over = clearcoat_normal(material, maps, geometric, view, interpolated, tangent, front,
+                                   solid);
+    lit.layers = layers_of(maps, lit, over, coat);
+    // The clearcoat dims light given off below it by what it passes at the interpolated normal, as in
+    // paths traced.
+    if (lit.layers.coat.weight > 0.0) {
+        emission *= lerp(1.0, clearcoat_passed(dot(lit.vertex_normal, view), maps.clearcoat_filtered,
+                                               coat),
+                         maps.clearcoat);
+    }
+#endif
     if (frame.specular_levels > 0 || frame.probes.irradiance != 0) {
         float3 reflectance;
         sky_diffused = sky_light(frame, coat, lit, dielectric, occlusion, mat_occlusion,
@@ -2459,6 +2527,30 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
         float3 reflectance = specular_reflectance(frame, coat, lit, dielectric);
         mirrored = reflection.rgb * reflection.a * reflectance;
     }
+#if defined(LAYERED)
+    if (lit.layers.coat.weight > 0.0) {
+        float passed = lit.layers.passed;
+        sky_diffused *= passed;
+        sky_reflected *= passed;
+        bounce_indirect *= passed;
+        mirrored *= passed;
+        Surface over_lit = clearcoat_surface(lit);
+        float4 over_reflection = maps.clearcoat_reflection;
+        float3 reflectance = float3(0.0);
+        if (frame.specular_levels > 0 || frame.probes.irradiance != 0) {
+            float3 over_reflected;
+            float3 over_bounced;
+            sky_light(frame, coat, over_lit, 1.0, occlusion, mat_occlusion, over_reflection.a,
+                      maps.clearcoat_verified, pixel, taps, solid, reflectance, over_reflected,
+                      over_bounced);
+            sky_reflected += over_reflected;
+            bounce_indirect += over_bounced;
+        } else if (over_reflection.a > 0.0) {
+            reflectance = specular_reflectance(frame, coat, over_lit, 1.0);
+        }
+        mirrored += over_reflection.rgb * over_reflection.a * reflectance;
+    }
+#endif
     float exposure = frame.exposure;
     // Collapsed to one scalar across the light loop to avoid spilling `emission` and indirect RGB
     // on Apple GPUs: `emit_lum > 0 && emit_lum > indirect_lum + direct_lum` iff
@@ -2493,6 +2585,9 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
     }
     if (frame.view_mode == VIEW_MODE_DIFFUSE_LIGHT) {
         lit.specular_weight = float3(0.0);
+#if defined(LAYERED)
+        lit.layers.coat_scale = 0.0;
+#endif
     }
     float3 light_sum = float3(0.0);
     // Found before the shadows, so the clusters' planes end before the shadows' reads begin.
@@ -2534,6 +2629,7 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
     return float4(min(hazed(frame, world, shown), BRIGHTEST), color.a);
 }
 
+#if !defined(LAYERED)
 // Convenience overload for callers without separate material AO or RT-verified sky (e.g. sprites).
 float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material material,
            float3 world, float3 geometric, float3 interpolated, float4 tangent, bool front,
@@ -2544,3 +2640,4 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
                front, color, surface, roughness, mapped, occlusion, emission, reflection, pixel,
                taps, solid, occlusion, 0.0, is_lit);
 }
+#endif

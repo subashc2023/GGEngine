@@ -1224,21 +1224,29 @@ fn plan_draws(
     let sampled_early = early.as_ref().map_or([None; 4], EarlyPasses::sampled);
     let opaque = match (visibility.zip(cull), second, early) {
         (Some((visibility, cull)), Some(second), early) => {
-            let shade = graph.compute(label!("view shading")).sample(visibility);
-            let shade = (reads.lit().chain(sampled_early.into_iter().flatten()))
-                .fold(shade, ComputePass::sample);
-            let shade = match reads.clusters {
-                Some(clusters) => shade.read_buffer(clusters.buffer),
-                None => shade,
-            };
-            let shade = cull.shaded(shade).overwrite(hdr).overwrite(lit);
             let early_motion = early.as_ref().is_some_and(|early| early.early_motion);
-            let shade = if early_motion {
-                shade
-            } else {
-                shade.overwrite(motion)
+            // The second keeps what the first shaded, and shades over it.
+            let mut shading_pass = |label, kept: bool| {
+                let shade = graph.compute(label).sample(visibility);
+                let shade = (reads.lit().chain(sampled_early.into_iter().flatten()))
+                    .fold(shade, ComputePass::sample);
+                let shade = match reads.clusters {
+                    Some(clusters) => shade.read_buffer(clusters.buffer),
+                    None => shade,
+                };
+                let written = [Some(hdr), Some(lit), (!early_motion).then_some(motion)];
+                let written = written.into_iter().flatten();
+                let shade = written.fold(cull.shaded(shade), |shade, image| {
+                    if kept {
+                        shade.write(image)
+                    } else {
+                        shade.overwrite(image)
+                    }
+                });
+                shade.add()
             };
-            let shade = shade.add();
+            let shade = shading_pass(label!("view shading"), false);
+            let layers = (cull.layered()).then(|| shading_pass(label!("view layers"), true));
             let rest = shading(graph, label!("view rest"), Some(cull), sampled_early);
             Opaque::Visibility {
                 visibility,
@@ -1246,6 +1254,7 @@ fn plan_draws(
                 second,
                 early,
                 shade,
+                layers,
                 rest,
             }
         }

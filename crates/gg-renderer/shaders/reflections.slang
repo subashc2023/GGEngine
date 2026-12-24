@@ -321,9 +321,11 @@ float3 normal_at(Trace trace, int2 pixel, float3 center) {
 // where what drew that depth has normals and drew one there; else `normal_at`'s. `reflects`:
 // whether the surface there may show a reflection, as one of unknown roughness may. `roughness`:
 // unfiltered roughness decoded by `lobe_surface` when `shaded.a > UNREFLECTING`, or 0 when
-// falling back to depth normals. `reflectance`: how much it reflects head-on.
+// falling back to depth normals. `reflectance`: how much it reflects head-on. `in_4`: whether it's a
+// lobe's pixel among a sharper one's (`ONE_IN_4`).
 float3 surface_normal(Trace trace, int2 pixel, float3 center, float z, out bool reflects,
-                      out float roughness, out float reflectance) {
+                      out float roughness, out float reflectance, out bool in_4) {
+    in_4 = false;
     reflects = true;
     roughness = 0.0;
     reflectance = 0.04;
@@ -337,6 +339,7 @@ float3 surface_normal(Trace trace, int2 pixel, float3 center, float z, out bool 
                 float2 surface = lobe_surface(shaded.a);
                 roughness = reflects ? surface.x : 1.0;
                 reflectance = surface.y;
+                in_4 = dot(shaded.xyz, shaded.xyz) > ONE_IN_4;
                 return normalize(mul(trace.view_from_world, float4(shaded.xyz, 0.0)).xyz);
             }
         }
@@ -512,13 +515,14 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
     bool reflects = false;
     float roughness = 1.0;
     float reflectance = 0.04;
+    bool in_4 = false;
     float3 normal = float3(0.0);
     if (in_bounds) {
         float z = nearest_at(trace, 0, int2(pixel));
         center = position(trace, (float2(pixel) + 0.5) / size, view_depth(trace, z));
         if (z > 0.0) {
             normal = surface_normal(trace, int2(pixel), center, z, reflects, roughness,
-                                    reflectance);
+                                    reflectance, in_4);
         }
     }
     // Nothing where padding past the view, nothing opaque, unreflecting, or non-finite normal
@@ -556,7 +560,8 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
             }
             // The channels that show rays show each pixel's.
             bool whole = (trace.rt_flags & 4u) != 0u;
-            due = whole || ray_due(pixel, trace.noise - 1u, ray_every(lobe, roughness));
+            due = whole || in_4
+                || ray_due(pixel, trace.noise - 1u, ray_every(lobe, roughness));
         }
         // Rays back toward the view find what's behind it, which it doesn't show: faded out from
         // across the view to halfway toward it.
@@ -659,10 +664,11 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
             bool hit_reflects;
             float hit_roughness;
             float hit_reflectance;
+            bool hit_in_4;
             float3 facing = surface_normal(
                 trace, hit,
                 position(trace, (float2(hit) + 0.5) / size, view_depth(trace, surface)), surface,
-                hit_reflects, hit_roughness, hit_reflectance);
+                hit_reflects, hit_roughness, hit_reflectance, hit_in_4);
             outcome = float3(1.0, 0.0, 1.0);
             // When RT fallback is active, drop closed-mesh hidden back-side hits so RT shades the
             // true back face instead of proxying front-face colors.
@@ -761,7 +767,7 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
             storage[trace.surfaces][to] =
                 float4(lobe_octahedral(world_normal),
                        lobe_alpha(max(roughness, LEAST_LOBE), reflectance),
-                       min(center.z, BRIGHTEST));
+                       min(center.z, BRIGHTEST) * (in_4 ? -1.0 : 1.0));
             float3 world_ray = mul(float4(ray, 0.0), trace.view_from_world).xyz;
             waits = !due;
             // One that hit too near to tell from its own surface says nothing of the sky, so where

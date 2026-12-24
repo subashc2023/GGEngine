@@ -717,6 +717,7 @@ fn make_gpu_shader(
     let has_passing = added.passing.is_some();
     let scales = added.scales && device.ignores_anisotropic_bias();
     let discards = added.discards;
+    let layered = added.layered;
     GpuShader {
         source: added,
         built,
@@ -737,6 +738,7 @@ fn make_gpu_shader(
         has_normals,
         scales,
         discards,
+        layered,
     }
 }
 

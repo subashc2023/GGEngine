@@ -589,6 +589,8 @@ pub(crate) struct Bounds {
     cascade_meshlets: bool,
     /// Whether any run exceeded the culling instance or byte budget and must draw unculled.
     has_unculled: bool,
+    /// Whether any run drawn by its meshlets has a shader for materials with layers.
+    layered: bool,
 }
 
 impl Bounds {
@@ -965,6 +967,11 @@ impl CullPlan {
         self.bounds.by_indices_without_normals
     }
 
+    /// Whether the visibility buffer may show materials with layers, whose pixels shade apart.
+    pub(crate) fn layered(&self) -> bool {
+        self.bounds.layered
+    }
+
     /// Whether any run exceeded the culling budget and will draw unculled.
     pub(crate) fn has_unculled(&self) -> bool {
         self.bounds.has_unculled
@@ -1093,6 +1100,8 @@ struct GpuRun {
     /// First culled index in each view's culled index buffer, and how many indices it has room for.
     index_first: u32,
     index_room: u32,
+    /// 1 if its shader is for materials with layers ([`GpuShader`]'s `layered`), else 0.
+    layered: u32,
 }
 
 const _: () = {
@@ -1103,7 +1112,8 @@ const _: () = {
     assert!(offset_of!(GpuRun, passes) == 88);
     assert!(offset_of!(GpuRun, index_first) == 92);
     assert!(offset_of!(GpuRun, index_room) == 96);
-    assert!(size_of::<GpuRun>() == 100);
+    assert!(offset_of!(GpuRun, layered) == 100);
+    assert!(size_of::<GpuRun>() == 104);
 };
 
 /// `Copy` in `shaders/gather.slang`.
@@ -1576,6 +1586,7 @@ impl MeshPass {
                     shader.writes_depth,
                     shader.prepass_depth() && !shader.has_normals,
                 );
+                bounds.layered |= shader.layered && placed.is_some();
             }
         }
         // Frame entries next, in leader draw-index order.
@@ -1616,6 +1627,7 @@ impl MeshPass {
                             shader.writes_depth,
                             shader.prepass_depth() && !shader.has_normals,
                         );
+                        bounds.layered |= shader.layered && placed.is_some();
                     } else {
                         *forward = false;
                     }
@@ -1640,6 +1652,7 @@ impl MeshPass {
                             shader.writes_depth,
                             shader.prepass_depth() && !shader.has_normals,
                         );
+                        bounds.layered |= shader.layered && placed.is_some();
                     }
                 }
             }
@@ -2382,6 +2395,7 @@ impl Culling {
             passes: u32::from(shader.passes_light()),
             index_first,
             index_room,
+            layered: u32::from(shader.layered),
         });
         // Its meshlets' words and indices were taken above.
         *totals = Totals {

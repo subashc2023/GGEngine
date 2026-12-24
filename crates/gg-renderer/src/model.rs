@@ -26,6 +26,41 @@ pub(crate) static MASKED_SPIRV: &[u8] =
 pub(crate) static GLASS_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/model_glass.spv"));
 pub(crate) static REFRACTING_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_refracting.spv"));
+/// The blended, opaque and masked shaders again, for materials with layers over them
+/// ([`Entry::is_layered`]).
+///
+/// The opaque and masked ones' modules that find normals or draw meshlets shaded follow. The rest of
+/// their modules are the plain shaders'.
+pub(crate) static BLENDED_LAYERED_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/model_layered.spv"));
+pub(crate) static OPAQUE_LAYERED_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/model_opaque_layered.spv"));
+pub(crate) static MASKED_LAYERED_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/model_masked_layered.spv"));
+pub(crate) static OPAQUE_LAYERED_MESHLETS_SPIRV: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/model_opaque_layered_meshlets.spv"
+));
+pub(crate) static MASKED_LAYERED_MESHLETS_SPIRV: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/model_masked_layered_meshlets.spv"
+));
+pub(crate) static OPAQUE_LAYERED_NORMALS_SPIRV: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/model_opaque_layered_normals.spv"
+));
+pub(crate) static MASKED_LAYERED_NORMALS_SPIRV: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/model_masked_layered_normals.spv"
+));
+pub(crate) static OPAQUE_LAYERED_MESHLETS_NORMALS_SPIRV: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/model_opaque_layered_meshlets_normals.spv"
+));
+pub(crate) static MASKED_LAYERED_MESHLETS_NORMALS_SPIRV: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/model_masked_layered_meshlets_normals.spv"
+));
 /// The masked vertex shader again, with `shadow_main`, which draws its shadows cut out.
 pub(crate) static MASKED_SHADOW_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_masked_shadow.spv"));
@@ -276,10 +311,10 @@ pub struct Material {
     /// Blender's glTF importer reads KHR_materials_specular's color. White by default.
     ///
     /// Its channels can pass 1. The reflection's never do. A specular-glossiness material ignores
-    /// it, and the raster takes it as white: only traced rays show it.
+    /// it, and the raster's glass takes it as white. A color costs the raster more than white.
     pub specular_color: Vec3,
     /// A clear layer over all the rest, as KHR_materials_clearcoat has it: car paint's lacquer.
-    /// `None` for none. Only paths traced show it: the raster draws the material bare.
+    /// `None` for none. The raster's glass doesn't show it.
     pub clearcoat: Option<Clearcoat>,
     /// The sheen of fibers standing off it, over all the rest, as KHR_materials_sheen has it:
     /// velvet's or cotton's. `None` for none. Only paths traced show it: the raster draws the
@@ -347,8 +382,8 @@ impl Default for Sheen {
 /// A clear coat over a [`Material`], metal or dielectric, as glTF's KHR_materials_clearcoat has it:
 /// a dielectric of IOR 1.5, which reflects white and lets the rest through to what's below.
 ///
-/// Paths traced layer it as Cycles' Principled BSDF has its Coat, but reflecting alike either way
-/// where the material shares its normal (ARCHITECTURE.md's Reference path tracer). An unlit material
+/// The raster and paths traced layer it as Cycles' Principled BSDF has its Coat, but reflecting alike
+/// either way where the material shares its normal (ARCHITECTURE.md's Reference path tracer). An unlit material
 /// shows none.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clearcoat {
@@ -487,6 +522,9 @@ struct Drawn {
     /// Glass that bends light or blurs it, a solid's or a rough wall's: it takes the shader of
     /// glass that bends light ([`Shaders::refracting_glass`]).
     bends: bool,
+    /// It has layers over it ([`Entry::is_layered`]): it takes a shader that draws them
+    /// ([`Shaders::layered_model`]), unless it's glass.
+    layered: bool,
     double_sided: bool,
     removed: bool,
 }
@@ -504,6 +542,7 @@ impl Drawn {
             alpha: material.alpha,
             glass,
             bends: glass && (material.volume.is_some() || rough),
+            layered: Entry::new(material).is_layered(),
             double_sided: material.double_sided,
             removed: false,
         }
@@ -524,8 +563,8 @@ impl Materials {
     /// Puts `material` in place of `id`'s, replacing any writes still waiting.
     ///
     /// Draws take it from the frame that writes it. Existing draws keep their shader and faces, so
-    /// a change of alpha mode or sidedness, or into or out of glass, needs them made again. Does
-    /// nothing if `id` was removed.
+    /// a change of alpha mode or sidedness, into or out of glass, or to a first clearcoat or specular
+    /// color or from the last, needs them made again. Does nothing if `id` was removed.
     ///
     /// # Panics
     ///
@@ -689,6 +728,13 @@ impl Entry {
         self.clearcoat > 0.0
     }
 
+    /// Whether the raster draws it by a shader for layers over a material (shaders/layers.slang):
+    /// it has a clearcoat, or its dielectric reflects a color.
+    pub(crate) fn is_layered(&self) -> bool {
+        let dielectric = self.flags & (SPECULAR_GLOSSINESS | UNLIT) == 0;
+        self.is_coated() || (dielectric && self.specular_factor > 0.0 && self.specular != Vec3::ONE)
+    }
+
     /// Whether it has a sheen.
     pub(crate) fn is_cloth(&self) -> bool {
         self.sheen.max_element() > 0.0
@@ -823,7 +869,8 @@ impl MeshDraw {
     /// emissive.
     ///
     /// It draws through the engine's model shader for the material's alpha mode, or for glass, or
-    /// for glass that bends light or blurs it: a solid's or a rough wall's.
+    /// for glass that bends light or blurs it: a solid's or a rough wall's. A material with a
+    /// clearcoat or a dielectric's specular color takes its alpha mode's shader that draws them.
     /// `shaders` adds that shader when first asked.
     ///
     /// # Panics
@@ -842,6 +889,8 @@ impl MeshDraw {
             shaders.refracting_glass()
         } else if drawn.glass {
             shaders.glass()
+        } else if drawn.layered {
+            shaders.layered_model(drawn.alpha)
         } else {
             shaders.model(drawn.alpha)
         };
