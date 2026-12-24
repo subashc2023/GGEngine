@@ -46,7 +46,7 @@ static const uint LAYER_TABLES_END = LAYER_BASE_FIRST + LAYER_IORS * LAYER_COATS
 struct Clearcoat {
     // The share of the surface it covers: 0 for none, and nothing else then holds.
     float weight;
-    // Unit, facing the view, and the view's cosine to it.
+    // Unit, and the view's cosine to it: 0 where it faces away, and the clearcoat reflects nothing.
     float3 normal;
     float n_dot_v;
     // GGX's, alpha's square root.

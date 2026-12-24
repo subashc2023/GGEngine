@@ -1510,7 +1510,7 @@ impl BounceLightPass {
     pub(crate) fn plan_before(
         graph: &mut Graph,
         state: FrameState,
-        sky: impl Iterator<Item = ImageId>,
+        sky: impl Iterator<Item = ImageId> + Clone,
         skin: Option<BufferId>,
         emitter_tree: BufferId,
     ) -> Plan {
@@ -1548,11 +1548,8 @@ impl BounceLightPass {
             .write_buffer(selected)
             .write_buffer(control)
             .add();
-        let sky: Vec<ImageId> = sky.collect();
-        let mut rays = sky.iter().copied().fold(
-            graph.compute(label!("bounce light rays")),
-            ComputePass::sample,
-        );
+        let rays = graph.compute(label!("bounce light rays"));
+        let mut rays = sky.clone().fold(rays, ComputePass::sample);
         if let Some(skin) = skin {
             rays = rays.read_buffer(skin);
         }
@@ -1574,7 +1571,7 @@ impl BounceLightPass {
             .write(states)
             .add();
         let irradiance_pass = graph.compute(label!("bounce light irradiance"));
-        let irradiance_pass = (sky.iter().copied())
+        let irradiance_pass = sky
             .fold(irradiance_pass, ComputePass::sample)
             .sample(distances)
             .read_buffer(rays_buf)

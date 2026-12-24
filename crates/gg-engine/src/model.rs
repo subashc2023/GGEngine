@@ -16,8 +16,8 @@ use gg_core::math::{Vec2, Vec3, Vec4};
 use gg_core::{Error, Result};
 use gg_renderer::{
     AlphaMode, Clearcoat, Map, Material, MaterialId, Materials, Mesh, MeshDraw, Meshes, Mipmaps,
-    ModelMesh, ModelVertex, PackedVertex, Sampled, Shaders, SkinVertex, Texels, Texture, Textures,
-    add_map_mipmaps, widen_by_normals,
+    ModelMesh, ModelVertex, PackedVertex, Sampled, Shaders, Sheen, SkinVertex, Texels, Texture,
+    Textures, add_map_mipmaps, widen_by_normals,
 };
 
 use crate::codes;
@@ -545,6 +545,12 @@ pub(crate) fn material(read: &gltf::Material, images: &[(Texture, Texels)]) -> M
             roughness_texture: white(Slot::ClearcoatRoughness),
             normal_texture: sampled(Slot::ClearcoatNormal),
             normal_scale: coat.normal_scale,
+        }),
+        sheen: read.sheen.map(|sheen| Sheen {
+            color: Vec3::from(sheen.color),
+            color_texture: white(Slot::Sheen),
+            roughness: sheen.roughness,
+            roughness_texture: white(Slot::SheenRoughness),
         }),
     }
 }

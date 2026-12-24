@@ -87,6 +87,8 @@ fn model() -> (Imported, Vec<Vec<u8>>) {
                 None,
                 None,
                 sampled(1, Wrap::Clamp),
+                sampled(0, Wrap::Mirror),
+                None,
             ],
             alpha: AlphaMode::Mask { cutoff: 0.25 },
             double_sided: true,
@@ -104,6 +106,10 @@ fn model() -> (Imported, Vec<Vec<u8>>) {
                 factor: 0.75,
                 roughness: 0.125,
                 normal_scale: -2.0,
+            }),
+            sheen: Some(Sheen {
+                color: [0.25, 0.5, 1.0],
+                roughness: 0.625,
             }),
         },
         joints: Vec::new(),
@@ -215,6 +221,15 @@ fn a_cooked_model_reads_back_as_it_was_written() {
     assert_eq!(bytes.len() - shorter.len(), 3 * 4 + 3 * (4 + 2));
     let read = decode("m", Path::new("m.glb"), &shorter).expect("a model without a clearcoat");
     assert_eq!(read, bare);
+    // Without its sheen: 4 floats and 2 images left out, and the clearcoat's kept.
+    let mut plain = imported.clone();
+    let material = &mut plain.primitives[0].material;
+    material.sheen = None;
+    material.textures[Slot::Sheen as usize] = None;
+    let shorter = encode(&plain, &images);
+    assert_eq!(bytes.len() - shorter.len(), 4 * 4 + 2 * (4 + 2));
+    let read = decode("m", Path::new("m.glb"), &shorter).expect("a model without a sheen");
+    assert_eq!(read, plain);
     // Its normal map as BC7 of values: the cooker keeps a DDS image's blocks.
     let bc7 = ktx2(Compressed::Bc7Unorm.vulkan(), [4, 4], &[vec![9; 16]], true);
     let mut kept = imported.clone();
@@ -413,6 +428,13 @@ fn a_cooked_model_that_doesnt_hold_together_is_refused() {
         edited(&|imported| {
             let coat = imported.primitives[0].material.clearcoat.as_mut();
             coat.expect("a clearcoat").roughness = 1.5;
+        }),
+    ));
+    cases.push((
+        "a material with a sheen past 1",
+        edited(&|imported| {
+            let sheen = imported.primitives[0].material.sheen.as_mut();
+            sheen.expect("a sheen").color[1] = 1.5;
         }),
     ));
     cases.push((

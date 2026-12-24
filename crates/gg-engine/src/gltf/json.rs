@@ -265,6 +265,17 @@ pub(super) struct MaterialExtensions {
     pub(super) volume: Option<Volume>,
     #[serde(rename = "KHR_materials_clearcoat")]
     pub(super) clearcoat: Option<Clearcoat>,
+    #[serde(rename = "KHR_materials_sheen")]
+    pub(super) sheen: Option<Sheen>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct Sheen {
+    pub(super) sheen_color_factor: Option<[f32; 3]>,
+    pub(super) sheen_color_texture: Option<TextureInfo>,
+    pub(super) sheen_roughness_factor: Option<f32>,
+    pub(super) sheen_roughness_texture: Option<TextureInfo>,
 }
 
 #[derive(Deserialize, Default)]

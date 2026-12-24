@@ -646,7 +646,7 @@ mod tests {
         assert!(!lint.failed());
 
         // An unsupported extension still triggers lint.required / lint.ignored.
-        gltf["extensionsUsed"] = json!(["KHR_materials_specular", "KHR_materials_clearcoat"]);
+        gltf["extensionsUsed"] = json!(["KHR_materials_specular", "KHR_materials_iridescence"]);
         gltf["extensionsRequired"] = json!(["KHR_materials_ior", "KHR_draco_mesh_compression"]);
         let lint = linted(&gltf);
         assert_eq!(

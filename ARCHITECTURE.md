@@ -3749,8 +3749,8 @@ a mode games ship with.
     more of the frame than its exposure. Each is read where it's used, and light goes into the
     pixel's sums as it's found. What's held across a walk, KosmicKrisp can lose
     ([DEFECTS.md](docs/DEFECTS.md)).
-  - A frame with a clearcoat, with a light of a size, or with both traces by a pipeline of its own,
-    made as a frame first needs it. So a frame without them holds and pays nothing for them.
+  - A frame with a clearcoat, with a light of a size, with both or with a sheen traces by a pipeline
+    of its own, made as a frame first needs it. So a frame without them holds and pays nothing for them.
   - The emitter light tree (shared with bounce light via `TracedScene`) builds and refits on the
     GPU in 10 multi-workgroup compute stages using at most 16 KiB of workgroup shared memory per
     pass, with a deterministic 30-bit radix sort and Karras wavefront reduction.
@@ -3842,6 +3842,25 @@ a mode games ship with.
   - It dims light given off below it by its albedo toward the view, for bounces and next-event
     estimation alike. Of glass below, it keeps that share too, from either side, as Cycles does. A
     coated panel's light and a coated pane's hold both to their integrals.
+- A sheen (KHR_materials_sheen) is Cycles' Principled BSDF's Sheen over all of the material, its
+  clearcoat too: cloth's, as Blender's glTF importer makes it
+  ([`cloth.slang`](crates/gg-renderer/shaders/cloth.slang)). Only paths trace it. The raster draws
+  the material bare.
+  - It's the light that fibers standing off a surface scatter, fitted by linearly transformed cosines
+    (Zeltner, Burley and Chiang, 2022), from Cycles' own table. Bounces draw ways by the same cosine.
+  - The fit isn't quite reciprocal. Over every pair of ways, 4.5% of a white sheen's light differs from
+    the way back's at roughness 1, 13% at 0.42 and 54% at 0.1. Paths keep it, as Cycles does.
+  - What it passes at a cosine to its normal is p: 1 less its albedo there by its color's strongest
+    channel, so it doesn't tint what's below. Of a dielectric's base, it lets through p(v) p(l) over
+    their mean, solved from a table ([`cloth.rs`](crates/gg-renderer/src/cloth.rs)), so white linen
+    shows all of a white sky.
+  - Of GGX, and of what a clearcoat covers, it lets through the lesser of p(v) and p(l),
+    KHR_materials_sheen's own scaling. White velvet loses up to 1.6% of a white sky, and a white metal
+    under a white sheen up to 16% ([DEFECTS.md](docs/DEFECTS.md)).
+  - So what's below reflects alike either way, and the layers never add light. Cycles scales it by p(v)
+    alone. The cloth box's test takes that by the switch that layers clearcoats as Cycles does, and
+    holds the sheen's own light, its sampling and all else to Cycles.
+  - It dims light given off below it, and glass below, as a clearcoat does.
 - A specular-glossiness material keeps glTF's BRDF: Lambertian diffuse less Fresnel at v·h, and
   GGX of Schlick's Fresnel ([DEFECTS.md](docs/DEFECTS.md)).
 - Paths read a material's maps at their full size, as Cycles reads images without its texture
@@ -3849,9 +3868,11 @@ a mode games ship with.
   MikkTSpace's frame as its bakers and Cycles take it: the interpolated tangent as it is, along U,
   shorter than a unit between unlike corners and not square to the normal, and the bitangent up
   the texture. The raster takes the same frame.
-  - A normal map can turn the normal away from the view. Paths and the raster then pull it toward
-    the triangle's until it faces the view (shading.slang's `adapt_normal`). Cycles leaves it, and
-    its GGX reflects nothing there ([DEFECTS.md](docs/DEFECTS.md)).
+  - A normal map can turn the normal away from the view, as a smooth mesh's outline does. GGX then
+    reflects nothing in paths, a clearcoat's and glass's too, as in Cycles without its bump map
+    correction. The raster pulls the normal toward the triangle's instead, until it and what it
+    mirrors face the view (shading.slang's `adapt_normal`), so outlines show no black rims
+    ([DEFECTS.md](docs/DEFECTS.md)). Bounce light's probes and traced reflections do too.
   - Where it turns the normal past the interpolated normal's horizon, ways below that horizon light
     nothing, except a specular bounce's, as Cycles' `bump_shadowing_term` has it. In the raster, a
     model's lights and sky light nothing from there either. A sprite's quad only stands for a solid
@@ -3865,8 +3886,7 @@ a mode games ship with.
     - Under TAA, the reflections' taps below the horizon take no light (`sky_tap`).
     - Without TAA, the split sum weighs its lookup by GGX's lobe's shares above that horizon too
       (`split_sum_light`), so the bumps reflect nothing from below it.
-- Paths shade a smooth mesh by its interpolated normals, as Cycles does, except at grazing views,
-  where they turn them as the raster does ([DEFECTS.md](docs/DEFECTS.md)).
+- Paths shade a smooth mesh by its interpolated normals, as Cycles does.
   - Next-event estimation takes a light below a triangle's horizon if it's above the interpolated
     normal's, and the shadow ray decides. Bounces below the triangle's horizon end, as Cycles'
     samples do.
@@ -3891,9 +3911,10 @@ a mode games ship with.
   then by point lights and the sun, a hundredfold apart, then by lamps, a spot and a sun with sizes,
   one lamp round an opaque bulb, then by its emitter and the sun with blocks of rough silver and
   gold, then with blocks of glossy and rough black plastic, then with blocks of car paint and of
-  lacquer and a sphere of IOR 1.8, then with that paint and lacquer under lights of a size. Then its
-  surfaces are textured: a floor of tiles, normal maps on a Lambertian wall and a copper face, a
-  block's metallic and roughness from maps, and a patterned emitter. Then its blocks are coarse
+  lacquer and a sphere of IOR 1.8, then with that paint and lacquer under lights of a size, then with
+  blocks of velvet and cotton and a sphere of dusty car paint. Then its surfaces are textured: a floor
+  of tiles, normal maps on a Lambertian wall and a copper face, a block's metallic and roughness from
+  maps, and a patterned emitter. Then its blocks are coarse
   smooth spheres of chalk, of a normal map's knobs and of brass, lit by its emitter and the sun,
   their terminators toward the camera. Then its blocks are solids of smooth glass: a block that
   absorbs toward cyan, and clear and amber spheres. Then that glass is rough. Then thin walls of

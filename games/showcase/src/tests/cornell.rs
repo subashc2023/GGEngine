@@ -16,7 +16,7 @@ use crate::systems::apply;
 /// Each box: its name, which names its model and its prefab, and its file in gg-renderer's
 /// references, which its test `paths_traced_through_the_cornell_box_match_cycles` traces. In the
 /// order of the scene's views.
-const BOXES: [(&str, &str); 12] = [
+const BOXES: [(&str, &str); 13] = [
     (
         "cornell_box",
         include_str!("../../../../crates/gg-renderer/tests/references/cornell_box.txt"),
@@ -66,6 +66,10 @@ const BOXES: [(&str, &str); 12] = [
     (
         "cornell_box_coat_lights",
         include_str!("../../../../crates/gg-renderer/tests/references/cornell_box_coat_lights.txt"),
+    ),
+    (
+        "cornell_box_cloth",
+        include_str!("../../../../crates/gg-renderer/tests/references/cornell_box_cloth.txt"),
     ),
 ];
 
@@ -452,7 +456,8 @@ enum Finish {
     /// glTF's dielectric, of IOR 1.5 and specular factor 1: its base color and its roughness.
     Plastic { color: Vec3, roughness: f32 },
     /// glTF's metallic-roughness material whole: its base color, metallic and roughness, its IOR,
-    /// specular factor and color, and its clearcoat's factor and roughness.
+    /// specular factor and color, its clearcoat's factor and roughness, and its sheen's color and
+    /// roughness, if it has one.
     Layered {
         color: Vec3,
         metallic: f32,
@@ -461,6 +466,7 @@ enum Finish {
         specular: f32,
         tint: Vec3,
         coat: [f32; 2],
+        sheen: Option<(Vec3, f32)>,
     },
     /// A solid's glass, glTF's transmission of 1 in a volume: its base color, roughness and IOR,
     /// and the attenuation color it takes on each distance, if it absorbs.
@@ -540,7 +546,10 @@ impl Cornell {
                 }
                 "layered" => {
                     let read = numbers(1);
-                    assert_eq!(read.len(), 12, "a layered material takes 12 numbers");
+                    assert!(
+                        matches!(read.len(), 12 | 16),
+                        "a layered material takes 12 numbers, or 16 with a sheen"
+                    );
                     let finish = Finish::Layered {
                         color: vector(&read, 0),
                         metallic: read[3],
@@ -549,6 +558,7 @@ impl Cornell {
                         specular: read[6],
                         tint: vector(&read, 7),
                         coat: [read[10], read[11]],
+                        sheen: (read.len() == 16).then(|| (vector(&read, 12), read[15])),
                     };
                     materials.push((rest[0].to_owned(), finish));
                 }
@@ -705,7 +715,8 @@ fn model(name: &str, boxed: &Cornell, part: &Part) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let (mut nodes, mut meshes, mut materials) = (Vec::new(), Vec::new(), Vec::new());
     let (mut accessors, mut views) = (Vec::new(), Vec::new());
-    let (mut glows, mut glass, mut solid, mut layered) = (false, false, false, false);
+    let (mut glows, mut glass, mut solid) = (false, false, false);
+    let (mut layered, mut cloth) = (false, false);
     let quads = || part.quads.iter().map(|&quad| &boxed.quads[quad]);
     let spheres = || part.spheres.iter().map(|&sphere| &boxed.spheres[sphere]);
     // The textures the part's materials map, in the box's order.
@@ -847,6 +858,7 @@ fn model(name: &str, boxed: &Cornell, part: &Part) -> Vec<u8> {
                 specular,
                 tint,
                 coat: [coat, coat_roughness],
+                sheen,
             } => {
                 layered = true;
                 let mut extensions = format!(
@@ -856,6 +868,13 @@ fn model(name: &str, boxed: &Cornell, part: &Part) -> Vec<u8> {
                 if coat > 0.0 {
                     extensions += &format!(
                         r#","KHR_materials_clearcoat":{{"clearcoatFactor":{coat},"clearcoatRoughnessFactor":{coat_roughness}}}"#
+                    );
+                }
+                if let Some((color, roughness)) = sheen {
+                    cloth = true;
+                    extensions += &format!(
+                        r#","KHR_materials_sheen":{{"sheenColorFactor":{},"sheenRoughnessFactor":{roughness}}}"#,
+                        list(color)
                     );
                 }
                 format!(
@@ -945,6 +964,9 @@ fn model(name: &str, boxed: &Cornell, part: &Part) -> Vec<u8> {
     }
     if layered {
         used += r#","KHR_materials_ior","KHR_materials_clearcoat""#;
+    }
+    if cloth {
+        used += r#","KHR_materials_sheen""#;
     }
     let roots: Vec<String> = (0..nodes.len()).map(|node| node.to_string()).collect();
     let json = format!(

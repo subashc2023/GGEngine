@@ -568,8 +568,9 @@ impl Context {
     ///   KHR_materials_volume's attenuation, which makes that glass a solid's where it's thick.
     /// - What each material's dielectric reflects: KHR_materials_ior's index and
     ///   KHR_materials_specular's factor and color. KHR_materials_clearcoat's factor, roughness,
-    ///   normal map and their textures. Paths traced show both, and the raster neither a clearcoat
-    ///   nor a specular color.
+    ///   normal map and their textures. KHR_materials_sheen's color and roughness, and their
+    ///   textures. Paths traced show all of it, and the raster no clearcoat, sheen or specular
+    ///   color.
     /// - Buffers in files in the model's folder, named by URIs relative to the model's and read no
     ///   further than their byteLength, in base64 data URIs, or in a GLB's BIN chunk. Images there
     ///   or in buffer views: PNGs or JPEGs like `add_texture`'s, or BC7 DDS files with one level
@@ -623,18 +624,19 @@ impl Context {
     ///   an image, a required extension except KHR_materials_unlit, KHR_lights_punctual,
     ///   KHR_materials_emissive_strength, KHR_materials_pbrSpecularGlossiness,
     ///   KHR_materials_specular, KHR_materials_transmission, KHR_materials_ior,
-    ///   KHR_materials_volume, KHR_materials_clearcoat and MSFT_texture_dds, or over 8 GiB to read
-    ///   (buffers, images as read and as decoded, vertices and nodes).
+    ///   KHR_materials_volume, KHR_materials_clearcoat, KHR_materials_sheen and MSFT_texture_dds,
+    ///   or over 8 GiB to read (buffers, images as read and as decoded, vertices and nodes).
     /// - `asset.bad_model` for a file that can't be read, isn't a regular file or isn't glTF, as
     ///   far as reading checks: an accessor past its buffer view; an index past its vertices; a
     ///   skinned primitive without JOINTS_0 and WEIGHTS_0 or moved by a joint past its skin's; a
     ///   skin's joint outside the scene; animation times that don't go up from 0; a node with two
     ///   parents; a matrix that isn't a translation, rotation and scale; a light the extension
-    ///   doesn't allow; a transmission, specular or clearcoat factor, or a clearcoat's roughness,
-    ///   outside 0 to 1; a specular color below 0; a URI that's neither a data URI nor a relative
-    ///   path, or has a `..`; an image that isn't a PNG, JPEG or BC7 DDS as far as its header;
-    ///   integers written as floats, such as `1.0`, though glTF allows them; positions that span
-    ///   more than the packed vertices reach with an f32, like -f32::MAX beside 0.
+    ///   doesn't allow; a transmission, specular or clearcoat factor, a sheen's color, or a
+    ///   clearcoat's or sheen's roughness, outside 0 to 1; a specular color below 0; a URI that's
+    ///   neither a data URI nor a relative path, or has a `..`; an image that isn't a PNG, JPEG or
+    ///   BC7 DDS as far as its header; integers written as floats, such as `1.0`, though glTF
+    ///   allows them; positions that span more than the packed vertices reach with an f32, like
+    ///   -f32::MAX beside 0.
     /// - `renderer.too_many_textures` if the renderer hasn't room for its images.
     pub fn add_model(&mut self, name: &str, path: impl AsRef<Path>) -> Result<Model> {
         let zone = gg_core::zone!();

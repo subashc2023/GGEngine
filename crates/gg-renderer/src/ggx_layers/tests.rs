@@ -20,12 +20,12 @@ const CLEARCOAT_IOR: f64 = 1.5;
 const LEAST_ROUGHNESS: f64 = 0.045;
 
 /// The roughness at `x` along the tables' roughnesses, 0 to 1.
-fn roughness_at(x: f64) -> f64 {
+pub(crate) fn roughness_at(x: f64) -> f64 {
     LEAST_ROUGHNESS + (1.0 - LEAST_ROUGHNESS) * x * x
 }
 
 /// Where `roughness` is along the tables' roughnesses: clearcoat.slang's `layer_axis`.
-fn axis(roughness: f64) -> f64 {
+pub(crate) fn axis(roughness: f64) -> f64 {
     ((roughness - LEAST_ROUGHNESS) / (1.0 - LEAST_ROUGHNESS))
         .max(0.0)
         .sqrt()
@@ -63,7 +63,7 @@ fn passed_entry(i: usize, steps: u32) -> f64 {
 /// its cosine to the normal and to the microsurface's normal it reflects off, and that way's share
 /// of the light, by the midpoint rule, `steps` by `steps`, over the normals visible from the view,
 /// as ggx_coat's `once` integrates them.
-fn lobe(roughness: f64, mu: f64, steps: u32, mut take: impl FnMut(f64, f64, f64)) {
+pub(crate) fn lobe(roughness: f64, mu: f64, steps: u32, mut take: impl FnMut(f64, f64, f64)) {
     let alpha = roughness * roughness;
     let lambda = |z: f64, xy2: f64| 0.5 * ((1.0 + alpha * alpha * xy2 / (z * z)).sqrt() - 1.0);
     let v = [(1.0 - mu * mu).max(0.0).sqrt(), mu];
@@ -236,7 +236,7 @@ fn write_tables() {
 }
 
 /// `table`'s slices of `rows` rows at `slices`, linear between them, each read at `x` and `y`.
-fn sliced(table: &[f64], count: usize, rows: usize, slices: f64, x: f64, y: f64) -> f64 {
+pub(crate) fn sliced(table: &[f64], count: usize, rows: usize, slices: f64, x: f64, y: f64) -> f64 {
     let slice = (slices as usize).min(count - 2);
     let [low, high] = [slice, slice + 1].map(|slice| read(table, slice * rows * 32, rows, x, y));
     low + (high - low) * (slices - slice as f64)
@@ -310,7 +310,7 @@ fn shown(layers: Layers, albedo: f64, over: f64, below: f64) -> f64 {
 }
 
 /// Roughnesses the clearcoats' tests take, most between the tables' entries: from shading's least up.
-const ROUGHNESSES: [f64; 6] = [LEAST_ROUGHNESS, 0.055, 0.12, 0.25, 0.4, 1.0];
+pub(crate) const ROUGHNESSES: [f64; 6] = [LEAST_ROUGHNESS, 0.055, 0.12, 0.25, 0.4, 1.0];
 
 /// Cosines of the view to the clearcoat's normal, where it isn't that of the material below, with the
 /// clearcoat's albedo of `coat_roughness` at each.

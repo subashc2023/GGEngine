@@ -11,8 +11,8 @@
 //   (`consider_proposal`), and traces at most one shadow ray per bounce. An image sky's sun isn't
 //   among the frame's lights: it lights from the sky's image. The atmosphere's cube leaves out the
 //   sun's disk: its sun is a light.
-// - Then a bounce by one of the point's lobes (`Lobes`): diffuse, specular, its glass's or its
-//   clearcoat's.
+// - Then a bounce by one of the point's lobes (`Lobes`): diffuse, specular, its glass's, its
+//   clearcoat's or its sheen's.
 // - Emitters, lights of a size (`Shone`) and the sky are found both ways, by next-event estimation
 //   and by bouncing into them. Each way's light is weighed against the other's density by the power
 //   heuristic (Veach, 1997, chapter 9), so their weights add to 1 for each path.
@@ -33,7 +33,7 @@
 //   Fresnel of its color. Each GGX is scaled as Cycles' Multiscatter GGX scales it
 //   (`scattered_again`, `dielectric_again`). A specular-glossiness material keeps glTF's BRDF. A
 //   clearcoat covers any of them, as Cycles' Principled BSDF's Coat, but alike either way
-//   (clearcoat.slang).
+//   (clearcoat.slang). A cloth's sheen covers it all, as its Sheen, and so again (cloth.slang).
 // - Glass is Cycles' Principled BSDF's glass (`Glass`): a solid's (`SOLID`) its GGX glass, which
 //   reflects and refracts off the normals of its microsurface, and a thin wall's its thin glass,
 //   OpenPBR's, which reflects what its two faces return and lets the rest through. Each reflection
@@ -73,7 +73,8 @@
 // the hierarchies of boxes src/trace.rs builds with gg-bvh (`walk_main`): one over the scene's
 // instances, and one over each mesh's triangles. Both find the same triangles, front faces and
 // masks, and shadow rays pass the same glass and blends. A frame with a clearcoat, with a light of
-// a size, or with both traces by an entry of its own (`trace_coated_main` and the rest).
+// a size, with both or with a sheen traces by an entry of its own (`trace_coated_main` and the
+// rest).
 //
 // On an M5 Max under KosmicKrisp, a value held across a walk can read wrong after it, in a rare
 // frame (docs/DEFECTS.md). So a kernel that walks holds little there:
@@ -95,6 +96,7 @@
 #include "fog.slang"
 #include "ggx_albedo.slang"
 #include "dielectric.slang"
+#include "cloth.slang"
 #include "emitter_tree.slang"
 #include "equirect.slang"
 
@@ -169,8 +171,8 @@ struct Trace {
     // above, as sky.rs's `SkyImage::rotation`; 1 and 0 for the atmosphere.
     float2 sky_turn;
     // Cycles' table of what a dielectric's GGX reflects, an address as two words, for paths to
-    // layer coats as Cycles does (`cycles_layer_albedo`); 0 to layer them as clearcoat.slang and
-    // dielectric.slang do.
+    // layer sheens and coats as Cycles does (`cycles_layer_albedo`); 0 to layer them as
+    // cloth.slang, clearcoat.slang and dielectric.slang do.
     uint2 cycles_layers;
     // 1 to light what's inside a light's sphere, and show spheres past smooth thin glass, as Cycles
     // does (`shone_from`, `meet`).
@@ -360,12 +362,16 @@ float3 cycles_layer_albedo(Dielectric dielectric, float mu, float roughness) {
     return lerp(dielectric.f0, float3(1.0), rise);
 }
 
-// The clearcoat's map `which` of `material` at `uv`: its factor's, its roughness's or its normals'.
-float4 clearcoat_sampled(Material material, uint which, float2 uv) {
-    uint packed = material.clearcoat_textures[which];
+// `packed`, a texture's index in 28 bits and its sampler's in the top 4, at `uv`.
+float4 packed_sampled(uint packed, float2 uv) {
     Texture2D texture = textures[NonUniformResourceIndex(texture_slot(packed & 0x0FFFFFFF))];
     return texture.SampleGrad(samplers[NonUniformResourceIndex(packed >> 28)], uv, float2(0.0),
                               float2(0.0));
+}
+
+// The clearcoat's map `which` of `material` at `uv`: its factor's, its roughness's or its normals'.
+float4 clearcoat_sampled(Material material, uint which, float2 uv) {
+    return packed_sampled(material.clearcoat_textures[which], uv);
 }
 
 // The share of `material` its clearcoat covers at `uv`, and in `roughness` how rough it is, floored
@@ -389,6 +395,26 @@ float clearcoat_passes(Material material, float2 uv, float mu) {
         ? 1.0 - cycles_layer_albedo(clearcoat_dielectric(), mu, roughness).x
         : clearcoat_passed(mu, roughness, push.coat);
     return lerp(1.0, saturate(passed), weight);
+}
+
+// The color of `material`'s sheen at `uv`, and in `roughness` how rough it is.
+float3 sheen_color(Material material, float2 uv, out float roughness) {
+    roughness = clamp(material.sheen_roughness * packed_sampled(material.sheen_textures[1], uv).a,
+                      LEAST_SHEEN_ROUGHNESS, 1.0);
+    return saturate(material.sheen * packed_sampled(material.sheen_textures[0], uv).rgb);
+}
+
+// `clearcoat_passes` times what `material`'s sheen over the clearcoat passes: 1 less its albedo by
+// its color's strongest channel, as the Principled BSDF's Sheen dims its emission.
+float layers_pass(Material material, float2 uv, float mu) {
+    float passed = clearcoat_passes(material, uv, mu);
+    if (any(material.sheen > 0.0)) {
+        float roughness;
+        float3 color = sheen_color(material, uv, roughness);
+        float strongest = max(color.r, max(color.g, color.b));
+        passed *= 1.0 - strongest * sheen_albedo(mu, roughness, push.coat);
+    }
+    return passed;
 }
 
 // What candidate `primitive` of the instance of custom index `instance` lets straight through of
@@ -430,7 +456,7 @@ float3 passed(Material* materials, uint instance, uint primitive, float2 weights
                     through);
     } else {
         slab(abs(dot(normal, direction)), material.ior, color.rgb, reflected, through);
-        through *= clearcoat_passes(material, uv, abs(dot(normal, direction)));
+        through *= layers_pass(material, uv, abs(dot(normal, direction)));
     }
     return left + (1.0 - left) * (1.0 - metallic) * material.transmission * through;
 }
@@ -1271,6 +1297,7 @@ static const uint GLASS_E_FIRST = LTC_FIRST + 4 * 1024;
 static const uint GLASS_E_AVG_FIRST = GLASS_E_FIRST + 32 * 1024;
 static const uint GLASS_INV_E_FIRST = GLASS_E_AVG_FIRST + 32 * 32;
 static const uint GLASS_INV_E_AVG_FIRST = GLASS_INV_E_FIRST + 32 * 1024;
+static const uint GLASS_TABLES_END = GLASS_INV_E_AVG_FIRST + 32 * 32;
 
 // What a solid's glass of relative IOR `eta` and `roughness`, tinted by `tint` each crossing,
 // scatters in all over what it scatters once, seen at a cosine of `mu`, from GGX's tables
@@ -1534,15 +1561,16 @@ float3 glass_way(Glass glass, float3 v, inout Random random, out bool delta, out
     return l.z < 0.0 ? l : float3(0.0);
 }
 
-// What a point scatters, about its shading normal, +Z, in four lobes, and the chance a bounce
-// picks each. Their sum is shading.slang's `brdf` and its glass, by what the clearcoat over them
-// lets through, and the clearcoat's own.
+// What a point scatters, about its shading normal, +Z, in five lobes, and the chance a bounce
+// picks each. Their sum is shading.slang's `brdf` and its glass, by what the clearcoat and the
+// sheen over them let through, and their own.
 // - Specular: GGX scattering once, of the metal's Fresnel and the dielectric's coat's, or a
 //   specular-glossiness material's.
 // - Diffuse: the coat's Lambertian base, or a specular-glossiness material's Lambertian diffuse
 //   less Fresnel at v.h.
 // - Its glass (`Glass`): off its face and through it.
 // - Its clearcoat (clearcoat.slang), over the rest: GGX about a normal of its own.
+// - Its sheen (cloth.slang), over the clearcoat too: a linearly transformed cosine.
 // Each lobe's chance is its share of what it scatters toward the view, which bounds its weight. A
 // bounce picks one by its chance, then a way by it, and weighs the way by every lobe's density:
 // one-sample multiple importance sampling over the lobes (Veach, 1997, 9.2.4), as pbrt-v4's and
@@ -1563,24 +1591,35 @@ struct Lobes {
     float glass_chance;
     float clearcoat_chance;
     Clearcoat clearcoat;
+    float sheen_chance;
+    Sheen sheen;
 };
 
 // `lit`'s lobes, `v` toward its view about its normal, `dielectric` the weight of its dielectric's
 // coat and base, 1 less how metallic it is, less its glass's share, `glass` its glass, already less
-// what the clearcoat takes, and `clearcoat` its clearcoat. Every chance is 0 where it scatters
-// nothing.
-Lobes lobes_of(Surface lit, float3 v, float dielectric, Glass glass, Clearcoat clearcoat) {
+// what the layers over it take, `clearcoat` its clearcoat and `sheen` its sheen. Every chance is 0
+// where it scatters nothing.
+Lobes lobes_of<let LAYERS : uint>(Surface lit, float3 v, float dielectric, Glass glass,
+                                  Clearcoat clearcoat, Sheen sheen) {
     Lobes lobes;
     lobes.v = v;
     lobes.alpha2 = lit.alpha2;
     lobes.glass = glass;
     lobes.clearcoat = clearcoat;
+    lobes.sheen = sheen;
     // Each lobe's share by its albedo toward the view: the coat's and the metal's, none where
     // `specular_weight` takes them away, and the base's, the base color times what the coat lets
     // through; a specular-glossiness material's diffuse less its head-on Fresnel. Then all three
-    // by what the clearcoat leaves, and its own albedo.
+    // by what the clearcoat leaves, and its own albedo, none where it faces away. Then all by what
+    // the sheen leaves, and its own albedo.
     float over = clearcoat.weight * (1.0 - clearcoat.passed);
     float under = 1.0 - over;
+    float cloth = 0.0;
+    if (LAYERS > 1) {
+        over *= sheen.passed;
+        under *= sheen.passed;
+        cloth = luminance(sheen.color);
+    }
     float specular = luminance(dielectric * lit.coat
         + schlick(lit.metal, 1.0, lit.n_dot_v) * lit.metal_weight)
         * luminance(lit.specular_weight) * under;
@@ -1589,16 +1628,24 @@ Lobes lobes_of(Surface lit, float3 v, float dielectric, Glass glass, Clearcoat c
         : luminance(lit.diffuse_color * (1.0 - lit.coat));
     diffuse *= under;
     float clear = luminance(glass.reflected) + luminance(glass.passed);
-    float shares_sum = specular + diffuse + clear + over;
+    float own = clearcoat.n_dot_v > 0.0 ? over : 0.0;
+    float shares_sum = specular + diffuse + clear + own;
+    if (LAYERS > 1) {
+        shares_sum += cloth;
+    }
     float scale = shares_sum > 0.0 ? 1.0 / shares_sum : 0.0;
     lobes.specular_chance = specular * scale;
     lobes.diffuse_chance = diffuse * scale;
     lobes.glass_chance = clear * scale;
-    lobes.clearcoat_chance = over * scale;
+    lobes.clearcoat_chance = own * scale;
+    lobes.sheen_chance = cloth * scale;
     bool glassy = lobes.glass_chance > 0.0;
     lobes.both = glassy && !almost_specular(glass.alpha_through);
     lobes.estimated = lobes.specular_chance + lobes.diffuse_chance + lobes.clearcoat_chance > 0.0
         || lobes.both || (glassy && !almost_specular(glass.alpha));
+    if (LAYERS > 1) {
+        lobes.estimated = lobes.estimated || lobes.sheen_chance > 0.0;
+    }
     return lobes;
 }
 
@@ -1633,30 +1680,54 @@ bool comes_through(Surface lit, float3 way, float3 l) {
     return l.z < 0.0 && dot(lit.vertex_normal, way) < 0.0;
 }
 
-// What `lit`'s coat and base, metal and clearcoat reflect toward its view of light from `way`, `l`
-// about its normal, per unit of that light, times the cosine to it: `brdf`, below what the
-// clearcoat lets through, and the clearcoat's own, about its own normal.
-float3 reflected_by<let COATED : bool>(Surface lit, Lobes lobes, float3 way, float3 l) {
-    bool as_cycles = COATED && layered_as_cycles();
+// What `lit`'s coat and base, metal, clearcoat and sheen reflect toward its view of light from
+// `way`, `l` about its normal, per unit of that light, times the cosine to it: `brdf`, below what
+// the clearcoat lets through, and the clearcoat's own, about its own normal, both below what the
+// sheen lets through, and the sheen's own.
+float3 reflected_by<let LAYERS : uint>(Surface lit, Lobes lobes, float3 way, float3 l) {
+    bool as_cycles = LAYERS > 0 && layered_as_cycles();
     Clearcoat clearcoat = lobes.clearcoat;
-    if (!COATED || (!(clearcoat.weight > 0.0) && !as_cycles)) {
+    Sheen sheen = lobes.sheen;
+    bool cloth = LAYERS > 1 && sheen.strongest > 0.0;
+    if (LAYERS == 0 || (!(clearcoat.weight > 0.0) && !as_cycles && !cloth)) {
         return l.z > 0.0 ? brdf(lit, way, l.z, push.coat) * l.z : float3(0.0);
     }
+    float2 kept = float2(1.0);
+    if (cloth) {
+        bool bare = !lit.glossy && !(clearcoat.weight > 0.0);
+        kept = as_cycles
+            ? float2(sheen.passed)
+            : sheen_through(sheen, dot(sheen.normal, way), bare, push.coat);
+    }
     float3 light = float3(0.0);
-    float n_dot_l = clearcoat.weight > 0.0 ? dot(clearcoat.normal, way) : 0.0;
+    float n_dot_l =
+        clearcoat.weight > 0.0 && clearcoat.n_dot_v > 0.0 ? dot(clearcoat.normal, way) : 0.0;
     if (l.z > 0.0) {
         float3 specular;
         float3 diffuse;
         brdf_parts(lit, way, l.z, push.coat, specular, diffuse);
         if (as_cycles) {
             light = cycles_layered(lit, clearcoat, specular, diffuse) * l.z;
+            if (LAYERS > 1) {
+                light *= kept.x;
+            }
         } else {
             float2 through = clearcoat_through(clearcoat, l.z, lit.roughness, push.coat);
+            if (LAYERS > 1) {
+                through *= kept;
+            }
             light = (specular * through.x + diffuse * through.y) * l.z;
         }
     }
     if (n_dot_l > 0.0) {
-        light += clearcoat_reflected(clearcoat, lit.view, way, n_dot_l, push.coat) * n_dot_l;
+        float own = clearcoat_reflected(clearcoat, lit.view, way, n_dot_l, push.coat) * n_dot_l;
+        if (LAYERS > 1) {
+            own *= kept.x;
+        }
+        light += own;
+    }
+    if (cloth) {
+        light += sheen.color * sheen_density(sheen, way);
     }
     return light;
 }
@@ -1673,8 +1744,9 @@ float specular_bounce_density(Lobes lobes, float3 l) {
 // The density by solid angle with which a bounce of `lobes` takes way `l` about the normal, `way` in
 // the world as `view`, toward the view, which is above the triangle's horizon if `above`. Bounces
 // take ways above both horizons, or below both through glass, as Cycles' sampling does: 0 elsewhere.
-// `beneath`: below the interpolated normal, where the diffuse takes none.
-float bounce_density(Lobes lobes, float3 view, float3 way, float3 l, bool above, bool beneath) {
+// `beneath`: below the interpolated normal, where the diffuse and the sheen take none.
+float bounce_density<let LAYERS : uint>(Lobes lobes, float3 view, float3 way, float3 l, bool above,
+                                        bool beneath) {
     float density = 0.0;
     if (above && l.z > 0.0) {
         density = specular_bounce_density(lobes, l);
@@ -1684,6 +1756,9 @@ float bounce_density(Lobes lobes, float3 view, float3 way, float3 l, bool above,
     }
     if (above && lobes.clearcoat_chance > 0.0) {
         density += lobes.clearcoat_chance * clearcoat_density(lobes.clearcoat, view, way);
+    }
+    if (LAYERS > 1 && above && !beneath && lobes.sheen_chance > 0.0) {
+        density += lobes.sheen_chance * sheen_density(lobes.sheen, way);
     }
     if (lobes.glass_chance > 0.0 && (l.z > 0.0) == above) {
         float glass;
@@ -1698,12 +1773,12 @@ float bounce_density(Lobes lobes, float3 view, float3 way, float3 l, bool above,
 // `reflected_by` and its glass's reflection above its normal, except ways below its interpolated
 // normal, and through its glass below its normal, except ways on the reflection side of its
 // interpolated normal, which only its clearcoat reflects.
-float3 scattered_toward<let COATED : bool>(Surface lit, Lobes lobes, float3 way, float3 l) {
+float3 scattered_toward<let LAYERS : uint>(Surface lit, Lobes lobes, float3 way, float3 l) {
     bool beneath = dot(lit.vertex_normal, way) < 0.0;
     if (l.z > 0.0 && beneath) {
         return float3(0.0);
     }
-    float3 light = beneath ? float3(0.0) : reflected_by<COATED>(lit, lobes, way, l);
+    float3 light = beneath ? float3(0.0) : reflected_by<LAYERS>(lit, lobes, way, l);
     if (l.z < 0.0 && !beneath) {
         return light;
     }
@@ -1979,7 +2054,7 @@ DirectProposal no_proposal() {
 
 // Unshadowed proposal for one of the frame's delta lights, selected in one pass by luminance WRS.
 // Those of a size are `sized_proposal`'s.
-DirectProposal light_proposal<let COATED : bool, let SIZED : bool>(Frame frame, Surface lit,
+DirectProposal light_proposal<let LAYERS : uint, let SIZED : bool>(Frame frame, Surface lit,
                                                                    Lobes lobes, Origin origin,
                                                                    float3 t, float3 b,
                                                                    inout Random random) {
@@ -2003,7 +2078,7 @@ DirectProposal light_proposal<let COATED : bool, let SIZED : bool>(Frame frame, 
             continue;
         }
         float3 l = float3(dot(to_light, t), dot(to_light, b), dot(lit.normal, to_light));
-        float3 reflected = scattered_toward<COATED>(lit, lobes, to_light, l) * arrived;
+        float3 reflected = scattered_toward<LAYERS>(lit, lobes, to_light, l) * arrived;
         float share = luminance(reflected);
         uint exp_bits = asuint(share) & 0x7F800000u;
         if (exp_bits == 0x7F800000u || exp_bits == 0u || !(share > 0.0)) {
@@ -2036,19 +2111,19 @@ DirectProposal light_proposal<let COATED : bool, let SIZED : bool>(Frame frame, 
 
 // The light `shone` brings from a light of a size, reflected or let through by `lit`, MIS-weighted.
 // `through`: it comes through `lit`'s glass.
-float3 shone_onto<let COATED : bool>(Shone shone, Surface lit, Lobes lobes, Origin origin,
+float3 shone_onto<let LAYERS : uint>(Shone shone, Surface lit, Lobes lobes, Origin origin,
                                      float3 t, float3 b, out bool through) {
     float3 l = float3(dot(shone.way, t), dot(shone.way, b), dot(lit.normal, shone.way));
     through = comes_through(lit, shone.way, l);
     if (!any(shone.light > 0.0)) {
         return float3(0.0);
     }
-    float3 reflected = scattered_toward<COATED>(lit, lobes, shone.way, l) * shone.light;
+    float3 reflected = scattered_toward<LAYERS>(lit, lobes, shone.way, l) * shone.light;
     if (!any(reflected > 0.0)) {
         return float3(0.0);
     }
     bool above = dot(origin.geometric, shone.way) > 0.0;
-    float density = bounce_density(lobes, lit.view, shone.way, l, above, false);
+    float density = bounce_density<LAYERS>(lobes, lit.view, shone.way, l, above, false);
     return reflected * weighed(shone.density, density);
 }
 
@@ -2058,7 +2133,7 @@ float3 shone_onto<let COATED : bool>(Shone shone, Surface lit, Lobes lobes, Orig
 // The pass holds only which light it picked, and draws its way again after: with the way held too,
 // up to 1 frame in 2 read a value wrong after a walk on an M5 Max under KosmicKrisp
 // (docs/DEFECTS.md).
-DirectProposal sized_proposal<let COATED : bool>(Frame frame, Surface lit, Lobes lobes,
+DirectProposal sized_proposal<let LAYERS : uint>(Frame frame, Surface lit, Lobes lobes,
                                                  Origin origin, float3 t, float3 b,
                                                  inout Random random) {
     float2 u = float2(next(random), next(random));
@@ -2077,7 +2152,7 @@ DirectProposal sized_proposal<let COATED : bool>(Frame frame, Surface lit, Lobes
             continue;
         }
         Shone shone = shone_from(shining, origin.x, lit.normal, lobes.both, u);
-        float share = luminance(shone_onto<COATED>(shone, lit, lobes, origin, t, b, through));
+        float share = luminance(shone_onto<LAYERS>(shone, lit, lobes, origin, t, b, through));
         uint exp_bits = asuint(share) & 0x7F800000u;
         if (exp_bits == 0x7F800000u || exp_bits == 0u || !(share > 0.0)) {
             continue;
@@ -2093,7 +2168,7 @@ DirectProposal sized_proposal<let COATED : bool>(Frame frame, Surface lit, Lobes
     }
     Light picked = frame.lights[held_light];
     Shone shone = shone_from(picked, origin.x, lit.normal, lobes.both, u);
-    float3 unshadowed = shone_onto<COATED>(shone, lit, lobes, origin, t, b, through);
+    float3 unshadowed = shone_onto<LAYERS>(shone, lit, lobes, origin, t, b, through);
     DirectProposal p;
     p.unshadowed = total == held ? unshadowed : (unshadowed / held) * total;
     p.to_light = shone.way;
@@ -2105,7 +2180,7 @@ DirectProposal sized_proposal<let COATED : bool>(Frame frame, Surface lit, Lobes
 }
 
 // Unshadowed MIS-weighted proposal for an emitter triangle picked by the light tree.
-DirectProposal emitter_proposal<let COATED : bool>(Frame frame, Surface lit, Lobes lobes,
+DirectProposal emitter_proposal<let LAYERS : uint>(Frame frame, Surface lit, Lobes lobes,
                                                    Origin origin, float3 t, float3 b,
                                                    inout Random random) {
     float chance;
@@ -2142,7 +2217,7 @@ DirectProposal emitter_proposal<let COATED : bool>(Frame frame, Surface lit, Lob
         return no_proposal();
     }
     float3 l = float3(dot(to_light, t), dot(to_light, b), dot(lit.normal, to_light));
-    float3 reflected = scattered_toward<COATED>(lit, lobes, to_light, l);
+    float3 reflected = scattered_toward<LAYERS>(lit, lobes, to_light, l);
     if (!any(reflected > 0.0)) {
         return no_proposal();
     }
@@ -2159,18 +2234,19 @@ DirectProposal emitter_proposal<let COATED : bool>(Frame frame, Surface lit, Lob
     if (!any(given > 0.0)) {
         return no_proposal();
     }
-    if (COATED && material.clearcoat > 0.0) {
+    if (LAYERS > 0 && (material.clearcoat > 0.0 || any(material.sheen > 0.0))) {
         float3 normal = normalize(w.x * turned(corners.a, transform).normal
             + w.y * turned(corners.b, transform).normal
             + w.z * turned(corners.c, transform).normal);
-        given *= clearcoat_passes(material, uv, abs(dot(normal, to_light)));
+        given *= layers_pass(material, uv, abs(dot(normal, to_light)));
     }
     float density = chance * distance2 / (0.5 * sqrt(crossed2) * abs(facing));
     if (!(density > 0.0)) {
         return no_proposal();
     }
     bool above = dot(origin.geometric, to_light) > 0.0;
-    float weight = weighed(density, bounce_density(lobes, lit.view, to_light, l, above, false));
+    float bounced = bounce_density<LAYERS>(lobes, lit.view, to_light, l, above, false);
+    float weight = weighed(density, bounced);
     DirectProposal p;
     p.unshadowed = reflected * given * (weight / (density * frame.exposure));
     p.to_light = to_light;
@@ -2342,7 +2418,7 @@ float sky_density(float3 way) {
 }
 
 // Unshadowed MIS-weighted proposal for a sky direction drawn from its distribution.
-DirectProposal sky_proposal<let COATED : bool>(Frame frame, Surface lit, Lobes lobes,
+DirectProposal sky_proposal<let LAYERS : uint>(Frame frame, Surface lit, Lobes lobes,
                                                Origin origin, float3 t, float3 b,
                                                inout Random random) {
     float density;
@@ -2351,7 +2427,7 @@ DirectProposal sky_proposal<let COATED : bool>(Frame frame, Surface lit, Lobes l
         return no_proposal();
     }
     float3 l = float3(dot(to_sky, t), dot(to_sky, b), dot(lit.normal, to_sky));
-    float3 reflected = scattered_toward<COATED>(lit, lobes, to_sky, l);
+    float3 reflected = scattered_toward<LAYERS>(lit, lobes, to_sky, l);
     if (!any(reflected > 0.0)) {
         return no_proposal();
     }
@@ -2360,7 +2436,8 @@ DirectProposal sky_proposal<let COATED : bool>(Frame frame, Surface lit, Lobes l
         return no_proposal();
     }
     bool above = dot(origin.geometric, to_sky) > 0.0;
-    float weight = weighed(density, bounce_density(lobes, lit.view, to_sky, l, above, false));
+    float bounced = bounce_density<LAYERS>(lobes, lit.view, to_sky, l, above, false);
+    float weight = weighed(density, bounced);
     DirectProposal p;
     p.unshadowed = reflected * sky * (weight / density);
     p.to_light = to_sky;
@@ -2412,27 +2489,28 @@ ShadowRay no_shadow_ray() {
 
 // Unified next-event estimation: proposes lights, emitters and sky, and selects one by streaming
 // WRS, whose shadow ray `step_path` traces. Preserves exact MIS unbiasedness. Unexposed.
-// `COATED`: a clearcoat may cover `lit`. `SIZED`: some of the lights have a size.
-ShadowRay direct_light<let COATED : bool, let SIZED : bool>(Frame frame, Surface lit, Lobes lobes,
+// `LAYERS`: 1 if a clearcoat may cover `lit`, 2 if a sheen may too, else 0. `SIZED`: some of the
+// lights have a size.
+ShadowRay direct_light<let LAYERS : uint, let SIZED : bool>(Frame frame, Surface lit, Lobes lobes,
                                                             Origin origin, float3 t, float3 b,
                                                             inout Random random) {
     DirectProposal held = no_proposal();
     float held_share = 0.0;
     float total_share = 0.0;
     if (frame.light_count > 0) {
-        DirectProposal p = light_proposal<COATED, SIZED>(frame, lit, lobes, origin, t, b, random);
+        DirectProposal p = light_proposal<LAYERS, SIZED>(frame, lit, lobes, origin, t, b, random);
         consider_proposal(p, held, held_share, total_share, random);
     }
     if (SIZED) {
-        DirectProposal p = sized_proposal<COATED>(frame, lit, lobes, origin, t, b, random);
+        DirectProposal p = sized_proposal<LAYERS>(frame, lit, lobes, origin, t, b, random);
         consider_proposal(p, held, held_share, total_share, random);
     }
     if (push.emitter_count > 0) {
-        DirectProposal p = emitter_proposal<COATED>(frame, lit, lobes, origin, t, b, random);
+        DirectProposal p = emitter_proposal<LAYERS>(frame, lit, lobes, origin, t, b, random);
         consider_proposal(p, held, held_share, total_share, random);
     }
     if (frame.specular_levels > 0) {
-        DirectProposal p = sky_proposal<COATED>(frame, lit, lobes, origin, t, b, random);
+        DirectProposal p = sky_proposal<LAYERS>(frame, lit, lobes, origin, t, b, random);
         consider_proposal(p, held, held_share, total_share, random);
     }
     if (!(held_share > 0.0)) {
@@ -2459,12 +2537,11 @@ ShadowRay direct_light<let COATED : bool, let SIZED : bool>(Frame frame, Surface
 }
 
 // What a smooth thin wall of `material` lets straight through along `direction`, per unit of light
-// behind it, where its color is `color` and its maps hold `surface` and `mapped`, `at` the hit and
-// `geometric` the face normal oriented toward `-direction`: its glass's share of what its slab
-// lets through at its adapted shading normal, as Cycles' transparent closure passes it. 0 for any
-// other material or a rough wall.
+// behind it, where its color is `color` and its maps hold `surface` and `mapped`, `at` the hit: its
+// glass's share of what its slab lets through at its shading normal, as Cycles' transparent closure
+// passes it. 0 for any other material, a rough wall, or a normal that faces away.
 float3 passed_straight(Material material, float3 color, float4 surface, float2 mapped, Found at,
-                       float3 geometric, float3 direction) {
+                       float3 direction) {
     if (material.transmission <= 0.0 || (material.flags & SOLID) != 0) {
         return float3(0.0);
     }
@@ -2473,8 +2550,8 @@ float3 passed_straight(Material material, float3 color, float4 surface, float2 m
         return float3(0.0);
     }
     float3 vertex_normal;
-    float3 normal = adapted_shading_normal(material, geometric, -direction, at.normal, at.tangent,
-                                           at.front, surface, mapped, true, vertex_normal);
+    float3 normal =
+        shading_normal(material, at.normal, at.tangent, at.front, mapped, vertex_normal);
     float c = -dot(normal, direction);
     if (!(c > 0.0)) {
         return float3(0.0);
@@ -2484,13 +2561,14 @@ float3 passed_straight(Material material, float3 color, float4 surface, float2 m
     float3 reflected;
     float3 passed;
     slab(c, material.ior, color, reflected, passed);
-    float coat = clearcoat_passes(material, at.uv, abs(dot(normalize(at.normal), direction)));
-    return (1.0 - metallic) * material.transmission * coat * passed;
+    float over = layers_pass(material, at.uv, abs(dot(normalize(at.normal), direction)));
+    return (1.0 - metallic) * material.transmission * over * passed;
 }
 
 // The clearcoat of `material`, whose lit point is `lit`, at the hit `at`, `geometric` its triangle's
 // normal toward the view: about its own normal map's normal, else the interpolated normal, whatever
-// the material's normal map. Weight 0 for none.
+// the material's normal map. Where that faces away, it reflects nothing, and passes what it passes at
+// grazing, as Cycles' Coat does. Weight 0 for none.
 Clearcoat clearcoat_at(Material material, Found at, Surface lit, float3 geometric) {
     Clearcoat none = {};
     if (!(material.clearcoat > 0.0)) {
@@ -2507,9 +2585,27 @@ Clearcoat clearcoat_at(Material material, Found at, Surface lit, float3 geometri
         float2 mapped = clearcoat_sampled(material, 2, at.uv).xy * 2.0 - 1.0;
         normal = bent_by_map(normal, at.tangent, facing, mapped, material.clearcoat_normal_scale);
     }
-    normal = adapt_normal(geometric, lit.view, normal, lobe_adaptation(roughness));
-    return clearcoat_of(weight, normal, max(dot(normal, lit.view), 1e-4), roughness, lit.n_dot_v,
-                        lit.roughness, lit.dielectric.eta, push.coat);
+    float n_dot_v = dot(normal, lit.view);
+    n_dot_v = n_dot_v > 0.0 ? max(n_dot_v, 1e-4) : 0.0;
+    return clearcoat_of(weight, normal, n_dot_v, roughness, lit.n_dot_v, lit.roughness,
+                        lit.dielectric.eta, push.coat);
+}
+
+// The sheen of `material`, whose lit point is `lit`, at the hit `at`, seen from `lit`'s view: about
+// its normal, or between it and its clearcoat's by how much of it the clearcoat covers, as Cycles
+// has it.
+Sheen sheen_at(Material material, Found at, Surface lit, Clearcoat clearcoat) {
+    if (!any(material.sheen > 0.0)) {
+        return no_sheen();
+    }
+    float roughness;
+    float3 color = sheen_color(material, at.uv, roughness);
+    float3 normal = lit.normal;
+    if (clearcoat.weight > 0.0) {
+        normal = normalize(lerp(normal, clearcoat.normal, clearcoat.weight));
+    }
+    return sheen_of(color, roughness, normal, lit.view, lit.dielectric.eta, lit.roughness,
+                    push.coat);
 }
 
 // The most times a path passes through blends and straight through smooth thin walls, which aren't
@@ -2698,10 +2794,10 @@ void meet(Frame frame, PathState p, float reach) {
 
 // Advances path `p` by one ray segment (transparent pass or bounce). Returns true while the path
 // continues, false once it terminates.
-bool step_path<S : IScene, let COATED : bool, let SIZED : bool>(S scene, uint bounces,
+bool step_path<S : IScene, let LAYERS : uint, let SIZED : bool>(S scene, uint bounces,
                                                                 inout PathState p) {
     ShadowRay shadow = no_shadow_ray();
-    bool goes_on = scatter_path<S, COATED, SIZED>(scene, bounces, p, shadow);
+    bool goes_on = scatter_path<S, LAYERS, SIZED>(scene, bounces, p, shadow);
     // Traced last, once the next way is drawn, so its walk holds the path and none of the point's
     // lobes, as `PathState` says why.
     if (any(shadow.light > 0.0)) {
@@ -2717,7 +2813,7 @@ bool step_path<S : IScene, let COATED : bool, let SIZED : bool>(S scene, uint bo
 
 // `step_path` up to its shadow ray, `shadow`: what the segment finds, the light there and the next
 // way.
-bool scatter_path<S : IScene, let COATED : bool, let SIZED : bool>(S scene, uint bounces,
+bool scatter_path<S : IScene, let LAYERS : uint, let SIZED : bool>(S scene, uint bounces,
                                                                    inout PathState p,
                                                                    inout ShadowRay shadow) {
     // Loaded whole, as model.slang's `shadow_main` says why, and again once the walk is done, so
@@ -2767,9 +2863,9 @@ bool scatter_path<S : IScene, let COATED : bool, let SIZED : bool>(S scene, uint
     }
     float3 given = emitted(material, color, at.uv, at.emissive);
     if (any(given > 0.0)) {
-        if (COATED) {
+        if (LAYERS > 0) {
             given *=
-                clearcoat_passes(material, at.uv, abs(dot(normalize(at.normal), p.direction)));
+                layers_pass(material, at.uv, abs(dot(normalize(at.normal), p.direction)));
         }
         float weight = p.last_density > 0.0 && !p.last_beneath
             ? hit_weight(hit, at, p.direction, p.last_at, p.last_normal, p.last_both,
@@ -2788,7 +2884,7 @@ bool scatter_path<S : IScene, let COATED : bool, let SIZED : bool>(S scene, uint
     // emitters through them too, so the two ways weigh each other right.
     if (p.bounce > bounces) {
         float3 through =
-            passed_straight(material, color.rgb, surface, mapped, at, geometric, p.direction);
+            passed_straight(material, color.rgb, surface, mapped, at, p.direction);
         if (!any(through > 0.0)) {
             return false;
         }
@@ -2802,9 +2898,17 @@ bool scatter_path<S : IScene, let COATED : bool, let SIZED : bool>(S scene, uint
     }
     float roughness = roughness_of(material, surface);
     float metallic;
-    Surface lit = surface_of(material, at.world, -p.direction, geometric, at.normal, at.tangent,
-                             at.front, color.rgb, surface, roughness, mapped, push.coat, true,
-                             metallic);
+    float3 vertex_normal;
+    float3 normal =
+        shading_normal(material, at.normal, at.tangent, at.front, mapped, vertex_normal);
+    Surface lit = surface_about(material, at.world, -p.direction, normal, vertex_normal, color.rgb,
+                                surface, roughness, push.coat, metallic);
+    // GGX, its glass's too, reflects nothing where the normal faces away from the view, as Cycles'
+    // doesn't: a smooth mesh's at its outline, or a normal map's.
+    bool facing = dot(lit.normal, lit.view) > 0.0;
+    if (!facing) {
+        lit.specular_weight = float3(0.0);
+    }
     // A flat face's own normal, as Cycles takes it, where its corners' packed copies of it
     // would tip ways at its horizon to either side.
     if (at.flat) {
@@ -2817,15 +2921,22 @@ bool scatter_path<S : IScene, let COATED : bool, let SIZED : bool>(S scene, uint
     float3 view = -p.direction;
     float3 v = normalize(float3(dot(view, t), dot(view, b), lit.n_dot_v));
     Clearcoat clearcoat = {};
-    if (COATED) {
+    if (LAYERS > 0) {
         clearcoat = clearcoat_at(material, at, lit, geometric);
     }
+    Sheen sheen = no_sheen();
+    if (LAYERS > 1) {
+        sheen = sheen_at(material, at, lit, clearcoat);
+    }
     // Its glass, beside its coat and base (`surface_of`). A clearcoat leaves it what it doesn't
-    // reflect toward the view, from either side of the glass, as Cycles' does.
+    // reflect toward the view, from either side of the glass, as Cycles' does, and so does a sheen.
     Glass glass = no_glass();
-    float glass_weight = (1.0 - metallic) * material.transmission;
+    float glass_weight = facing ? (1.0 - metallic) * material.transmission : 0.0;
     if (clearcoat.weight > 0.0 && glass_weight > 0.0) {
         glass_weight *= clearcoat_passes(material, at.uv, clearcoat.n_dot_v);
+    }
+    if (LAYERS > 1) {
+        glass_weight *= sheen.passed;
     }
     if (glass_weight > 0.0) {
         float glassy = glass_roughness(material, surface);
@@ -2841,7 +2952,7 @@ bool scatter_path<S : IScene, let COATED : bool, let SIZED : bool>(S scene, uint
         }
     }
     float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
-    Lobes lobes = lobes_of(lit, v, dielectric, glass, clearcoat);
+    Lobes lobes = lobes_of<LAYERS>(lit, v, dielectric, glass, clearcoat, sheen);
     // Next-event estimation finds nothing where every lobe is a delta, as smooth glass's are.
     if (lobes.estimated) {
         Origin from;
@@ -2850,18 +2961,26 @@ bool scatter_path<S : IScene, let COATED : bool, let SIZED : bool>(S scene, uint
         from.normal = lit.vertex_normal;
         from.lifted = at.lifted;
         from.lifted_far = at.lifted_far;
-        shadow = direct_light<COATED, SIZED>(frame, lit, lobes, from, t, b, p.random);
+        shadow = direct_light<LAYERS, SIZED>(frame, lit, lobes, from, t, b, p.random);
         shadow.light *= p.throughput;
     }
     // The next way: one lobe, picked by its chance. A way below the normal is the glass's.
     float picked = next(p.random);
-    float glass_from = lobes.clearcoat_chance;
+    float sheen_from = lobes.clearcoat_chance;
+    float glass_from = sheen_from;
+    if (LAYERS > 1) {
+        glass_from += lobes.sheen_chance;
+    }
     float specular_from = glass_from + lobes.glass_chance;
     float diffuse_from = specular_from + lobes.specular_chance;
     float3 l;
     bool delta = false;
     float3 delta_weight = float3(0.0);
-    if (picked < glass_from) {
+    bool as_cloth = LAYERS > 1 && picked >= sheen_from && picked < glass_from;
+    if (as_cloth) {
+        float3 way = sheen_way(sheen, float2(next(p.random), next(p.random)));
+        l = float3(dot(way, t), dot(way, b), dot(way, lit.normal));
+    } else if (picked < sheen_from) {
         l = clearcoat_way(clearcoat, view, t, b, lit.normal, float2(next(p.random), next(p.random)));
     } else if (picked < specular_from) {
         l = glass_way(glass, v, p.random, delta, delta_weight);
@@ -2920,23 +3039,24 @@ bool scatter_path<S : IScene, let COATED : bool, let SIZED : bool>(S scene, uint
     } else {
         // Past the interpolated normal's horizon (which only a normal map reaches past): NEE
         // rejects reflected ways below it and transmitted ways above it. For reflection, Cycles'
-        // Lambertian takes no way (`bump_shadowing_term`), so diffuse bounces end while specular
-        // and glass keep full MIS weight (`last_beneath`). For transmission, glass keeps full MIS
-        // weight against the rejected NEE direction.
+        // Lambertian and its sheen take no way (`bump_shadowing_term`), so their bounces end while
+        // specular and glass keep full MIS weight (`last_beneath`). For transmission, glass keeps
+        // full MIS weight against the rejected NEE direction.
         bool beneath = through ? dot(p.direction, lit.vertex_normal) >= 0.0
                                : dot(p.direction, lit.vertex_normal) < 0.0;
-        if (beneath && picked >= diffuse_from) {
+        if (beneath && (picked >= diffuse_from || as_cloth)) {
             return false;
         }
-        float density = bounce_density(lobes, view, p.direction, l, !through, beneath);
+        float density = bounce_density<LAYERS>(lobes, view, p.direction, l, !through, beneath);
         if (!(density > 0.0)) {
             return false;
         }
         if (beneath) {
             lit.diffuse_color = float3(0.0);
+            lobes.sheen.color = float3(0.0);
         }
         float3 scattered =
-            through ? float3(0.0) : reflected_by<COATED>(lit, lobes, p.direction, l);
+            through ? float3(0.0) : reflected_by<LAYERS>(lit, lobes, p.direction, l);
         if (lobes.glass_chance > 0.0) {
             float unused;
             scattered += glass_scattered(glass, v, l, unused);
@@ -3389,13 +3509,15 @@ static const uint SUM_BLOCK = 4096u;
 // in its own inner loop rather than flattening `(sample, bounce)` into one loop: flattening kept
 // `PathState` live across divergent sample restarts and corrupted isolated textured pixels to NaN
 // on Apple M5 Max under KosmicKrisp.
-void traced<S : IScene, let COATED : bool, let SIZED : bool>(Trace trace, S scene, uint2 pixel) {
+void traced<S : IScene, let LAYERS : uint, let SIZED : bool>(Trace trace, S scene, uint2 pixel) {
     if (pixel.x >= trace.size.x || pixel.y >= trace.size.y) {
         return;
     }
     // Loaded whole, as model.slang's `shadow_main` says why. Only its exposure is used, once the
     // paths are done, but it's loaded here: loaded there, pixels came out wrong in 1 to 6% of frames
-    // on an M5 Max under KosmicKrisp (docs/DEFECTS.md).
+    // on an M5 Max under KosmicKrisp (docs/DEFECTS.md). Where a sheen may cover points, it's the
+    // other way round: held over the paths, the exposure was lost in 3% of frames, and loaded there
+    // in none.
     Frame frame = loadAligned<8>(push.frame);
     uint base = (pixel.y * trace.size.x + pixel.x) * 2u;
     if (trace.taken == 0) {
@@ -3405,7 +3527,7 @@ void traced<S : IScene, let COATED : bool, let SIZED : bool>(Trace trace, S scen
     for (uint s = 0; s < trace.samples; s++) {
         uint n = trace.taken + s;
         PathState p = start_path(trace, pixel, n, base);
-        while (step_path<S, COATED, SIZED>(scene, trace.bounces, p)) {
+        while (step_path<S, LAYERS, SIZED>(scene, trace.bounces, p)) {
         }
         if (((n + 1u) & (SUM_BLOCK - 1u)) == 0u) {
             push.sums[base + 1u] = push.sums[base + 1u] + push.sums[base];
@@ -3416,7 +3538,8 @@ void traced<S : IScene, let COATED : bool, let SIZED : bool>(Trace trace, S scen
     float3 mean = total > 0u
         ? (push.sums[base + 1u].rgb + push.sums[base].rgb) / float(total)
         : float3(0.0);
-    float3 shown = min(mean * frame.exposure, BRIGHTEST);
+    float exposure = LAYERS > 1 ? loadAligned<8>(push.frame).exposure : frame.exposure;
+    float3 shown = min(mean * exposure, BRIGHTEST);
     storage[trace.target][uint3(pixel, 0)] = float4(nearest_half(shown), 1.0);
 }
 
@@ -3427,19 +3550,20 @@ void trace_main(uint3 pixel: SV_DispatchThreadID) {
     Trace trace = *push.trace;
     Queried scene;
     scene.address = trace.scene;
-    traced<Queried, false, false>(trace, scene, pixel.xy);
+    traced<Queried, 0, false>(trace, scene, pixel.xy);
 }
 
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void walk_main(uint3 pixel: SV_DispatchThreadID) {
     Rewalked scene;
-    traced<Rewalked, false, false>(*push.trace, scene, pixel.xy);
+    traced<Rewalked, 0, false>(*push.trace, scene, pixel.xy);
 }
 
 // `trace_main` and `walk_main` where a material has a clearcoat or coats are layered as Cycles does
 // (`coated`), where some of the frame's lights have a size (`sized`), and where both are so
-// (`coated_sized`). Apart from them, so a frame without either holds none of their registers.
+// (`coated_sized`). Apart from them, so a frame without either holds none of their registers. Where
+// a material has a sheen, one more traces all of it (`cloth`).
 
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
@@ -3447,14 +3571,14 @@ void trace_coated_main(uint3 pixel: SV_DispatchThreadID) {
     Trace trace = *push.trace;
     Queried scene;
     scene.address = trace.scene;
-    traced<Queried, true, false>(trace, scene, pixel.xy);
+    traced<Queried, 1, false>(trace, scene, pixel.xy);
 }
 
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void walk_coated_main(uint3 pixel: SV_DispatchThreadID) {
     Rewalked scene;
-    traced<Rewalked, true, false>(*push.trace, scene, pixel.xy);
+    traced<Rewalked, 1, false>(*push.trace, scene, pixel.xy);
 }
 
 [shader("compute")]
@@ -3463,14 +3587,14 @@ void trace_sized_main(uint3 pixel: SV_DispatchThreadID) {
     Trace trace = *push.trace;
     Queried scene;
     scene.address = trace.scene;
-    traced<Queried, false, true>(trace, scene, pixel.xy);
+    traced<Queried, 0, true>(trace, scene, pixel.xy);
 }
 
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void walk_sized_main(uint3 pixel: SV_DispatchThreadID) {
     Rewalked scene;
-    traced<Rewalked, false, true>(*push.trace, scene, pixel.xy);
+    traced<Rewalked, 0, true>(*push.trace, scene, pixel.xy);
 }
 
 [shader("compute")]
@@ -3479,14 +3603,30 @@ void trace_coated_sized_main(uint3 pixel: SV_DispatchThreadID) {
     Trace trace = *push.trace;
     Queried scene;
     scene.address = trace.scene;
-    traced<Queried, true, true>(trace, scene, pixel.xy);
+    traced<Queried, 1, true>(trace, scene, pixel.xy);
 }
 
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void walk_coated_sized_main(uint3 pixel: SV_DispatchThreadID) {
     Rewalked scene;
-    traced<Rewalked, true, true>(*push.trace, scene, pixel.xy);
+    traced<Rewalked, 1, true>(*push.trace, scene, pixel.xy);
+}
+
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void trace_cloth_main(uint3 pixel: SV_DispatchThreadID) {
+    Trace trace = *push.trace;
+    Queried scene;
+    scene.address = trace.scene;
+    traced<Queried, 2, true>(trace, scene, pixel.xy);
+}
+
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void walk_cloth_main(uint3 pixel: SV_DispatchThreadID) {
+    Rewalked scene;
+    traced<Rewalked, 2, true>(*push.trace, scene, pixel.xy);
 }
 
 void probes_walk(uint3 group, uint3 local) {

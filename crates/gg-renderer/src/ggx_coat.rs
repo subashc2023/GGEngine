@@ -2,8 +2,8 @@
 //! specular as a coat over a Lambertian base (shaders/dielectric.slang's `coat_albedo` and
 //! `coat_mean`), and Cycles' tables of GGX's albedo, which scale GGX as Multiscatter GGX does
 //! (shaders/ggx_albedo.slang). One buffer, [`CoatTables`], holds them all, GGX's lobes as cosines
-//! ([`GGX_LTC`]), what a clearcoat lets through (src/ggx_layers.rs) and Cycles' tables of GGX
-//! glass's albedo (src/ggx_glass.rs).
+//! ([`GGX_LTC`]), what a clearcoat lets through (src/ggx_layers.rs), Cycles' tables of GGX glass's
+//! albedo (src/ggx_glass.rs) and a sheen's tables (src/cloth.rs).
 //!
 //! The coat is the Principled BSDF's specular: GGX of the dielectric's own Fresnel, scaled as
 //! Cycles' Multiscatter GGX scales it. Its tests write the tables from integrals in f64
@@ -14,6 +14,7 @@ use std::sync::Arc;
 use gg_core::Result;
 use gg_gpu::{Device, Frame, GpuBuffer};
 
+use crate::cloth::{SHEEN_BASE, SHEEN_LTC};
 use crate::ggx_glass::{GGX_GLASS_E, GGX_GLASS_E_AVG, GGX_GLASS_INV_E, GGX_GLASS_INV_E_AVG};
 use crate::ggx_layers::{LAYER_BASE, LAYER_PASSED, LAYER_SPECULAR};
 use crate::ggx_ltc::GGX_LTC;
@@ -2918,8 +2919,8 @@ pub(crate) static GGX_COAT_RISE_MEANS: [f32; 2 * COAT_SLICES * 32] = [
 ];
 
 /// GGX's tables in GPU memory, [`GGX_E`], [`GGX_E_AVG`], [`GGX_COAT`], [`GGX_COAT_MEAN`],
-/// [`GGX_LTC`] then src/ggx_glass.rs's tables, as shading reads them: `Frame::coat` in
-/// shaders/mesh.slang, and `TracePush::coat` in shaders/trace.slang. ggx_albedo.slang says why
+/// [`GGX_LTC`], src/ggx_glass.rs's tables then src/cloth.rs's, as shading reads them: `Frame::coat`
+/// in shaders/mesh.slang, and `TracePush::coat` in shaders/trace.slang. ggx_albedo.slang says why
 /// shaders hold no tables of their own.
 ///
 /// They are written in the first frame.
@@ -2930,9 +2931,10 @@ pub(crate) struct CoatTables {
 
 /// [`CoatTables`]' tables in order: where each starts is `GGX_E_AVG_FIRST`, `COAT_FIRST`,
 /// `COAT_MEAN_FIRST`, `COAT_RISE_FIRST`, `LAYER_PASSED_FIRST`, `LAYER_SPECULAR_FIRST`,
-/// `LAYER_BASE_FIRST`, `LTC_FIRST` and the `GLASS_` firsts in shaders/ggx_albedo.slang,
-/// dielectric.slang, clearcoat.slang, shading.slang and trace.slang.
-static TABLES: [&[f32]; 13] = [
+/// `LAYER_BASE_FIRST`, `LTC_FIRST`, the `GLASS_` firsts and the `SHEEN_` firsts in
+/// shaders/ggx_albedo.slang, dielectric.slang, clearcoat.slang, shading.slang, trace.slang and
+/// cloth.slang.
+static TABLES: [&[f32]; 15] = [
     &GGX_E,
     &GGX_E_AVG,
     &GGX_COAT,
@@ -2946,6 +2948,8 @@ static TABLES: [&[f32]; 13] = [
     &GGX_GLASS_E_AVG,
     &GGX_GLASS_INV_E,
     &GGX_GLASS_INV_E_AVG,
+    &SHEEN_LTC,
+    &SHEEN_BASE,
 ];
 
 impl CoatTables {

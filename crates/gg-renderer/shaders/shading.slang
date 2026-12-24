@@ -17,7 +17,8 @@
 //   glossiness.
 // - Smith's height-correlated visibility, and light falloff by KHR_lights_punctual's reference.
 // - Grazing shading normals are pulled toward the geometric normal (`adapt_normal`) by
-//   unfiltered roughness so smooth reflections stay above the face without black rims, and a
+//   unfiltered roughness so smooth reflections stay above the face without black rims, except
+//   paths traced's, which take normals as Cycles does (`surface_about`), and a
 //   model's lights and sky light normal-mapped bumps from nowhere below its interpolated normal
 //   (`reflected`, `hidden_sky`, `sky_tap`, `split_sum_light`).
 // - Roughness widened by how far the normal turns across the pixel (`filtered_roughness`), so a
@@ -493,7 +494,7 @@ struct Surface {
     float alpha2;
     float roughness;
     // What specular light is scaled by: 1, or 0 where the view shows diffuse light alone (a
-    // diffuse color of 0 shows specular alone).
+    // diffuse color of 0 shows specular alone), and for paths where the normal faces away.
     float3 specular_weight;
     // Schlick's head-on color of the metal, or of a specular-glossiness material's specular, and
     // what its GGX takes of that Fresnel: how metallic the point is, times 1 more than
@@ -1652,8 +1653,8 @@ float3 geometric_normal(float3 raw, float3 view, float3 fallback) {
 
 // How strongly `adapt_normal` pulls grazing normals toward the geometric normal so smooth
 // reflections stay above the face: 0 on sprites and pure Lambertian diffuse materials, 1 on smooth
-// mirrors and glass. Uses unfiltered roughness so visibility, forward, glass, SSR normals, path
-// tracing, and bounce probes compute identical adapted normals.
+// mirrors and glass. Uses unfiltered roughness so visibility, forward, glass, SSR normals, traced
+// reflections and bounce probes compute identical adapted normals.
 float adaptation_strength(Material material, float4 surface, bool solid) {
     if (!solid) {
         return 0.0;
@@ -1800,20 +1801,31 @@ float3 diffuse_of(Material material, float3 base, float4 surface, float3 f0) {
 }
 
 // What the lights shade at `world` of a point of `material` seen from `view`, with `lit`'s
-// arguments (`base`, its color's RGB), GGX's tables `coat` (`Frame::coat`); `metallic`: how
-// metallic it is, 0 for specular-glossiness.
+// arguments (`base`, its color's RGB), GGX's tables `coat` (`Frame::coat`), about its adapted
+// normal; `metallic`: how metallic it is, 0 for specular-glossiness.
+Surface surface_of(Material material, float3 world, float3 view, float3 geometric,
+                   float3 interpolated, float4 tangent, bool front, float3 base, float4 surface,
+                   float roughness, float2 mapped, float* coat, bool solid, out float metallic) {
+    float3 vertex_normal;
+    float3 normal = adapted_shading_normal(material, geometric, view, interpolated, tangent, front,
+                                           surface, mapped, solid, vertex_normal);
+    return surface_about(material, world, view, normal, vertex_normal, base, surface, roughness,
+                         coat, metallic);
+}
+
+// `surface_of` about unit `normal`, `vertex_normal` before its normal map, whichever way they face.
 //
 // Glass takes its transmission's share of the dielectric, its coat and base the rest, as the
 // Principled BSDF weighs its glass beside them: a specular-glossiness material's specular and
 // diffuse alike. Its glass's own light is `Surface::glass` on the raster, and on paths traced
 // trace.slang's `Glass`.
-Surface surface_of(Material material, float3 world, float3 view, float3 geometric,
-                   float3 interpolated, float4 tangent, bool front, float3 base, float4 surface,
-                   float roughness, float2 mapped, float* coat, bool solid, out float metallic) {
+Surface surface_about(Material material, float3 world, float3 view, float3 normal,
+                      float3 vertex_normal, float3 base, float4 surface, float roughness,
+                      float* coat, out float metallic) {
     Surface out;
     out.world = world;
-    out.normal = adapted_shading_normal(material, geometric, view, interpolated, tangent, front,
-                                        surface, mapped, solid, out.vertex_normal);
+    out.normal = normal;
+    out.vertex_normal = vertex_normal;
     out.view = view;
     out.n_dot_v = max(dot(out.normal, view), 1e-4);
     float3 f0 = specular_color(material, base, surface);

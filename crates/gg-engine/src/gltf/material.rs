@@ -51,6 +51,17 @@ pub(crate) struct Material {
     pub(crate) specular_color: [f32; 3],
     /// KHR_materials_clearcoat's, where its factor is over 0.
     pub(crate) clearcoat: Option<Clearcoat>,
+    /// KHR_materials_sheen's, where its color factor isn't black.
+    pub(crate) sheen: Option<Sheen>,
+}
+
+/// A sheen's factors, its textures in the material's `textures`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sheen {
+    /// Linear RGB, 0 to 1.
+    pub(crate) color: [f32; 3],
+    /// 0 to 1.
+    pub(crate) roughness: f32,
 }
 
 /// A clearcoat's factors, its textures in the material's `textures`.
@@ -85,6 +96,7 @@ impl Default for Material {
             specular: 1.0,
             specular_color: [1.0; 3],
             clearcoat: None,
+            sheen: None,
         }
     }
 }
@@ -122,9 +134,14 @@ impl Material {
         let coat = (self.clearcoat).map_or([0.0; 3], |coat| {
             [coat.factor, coat.roughness, coat.normal_scale]
         });
+        let sheen = (self.sheen).map_or([0.0; 4], |sheen| {
+            let [r, g, b] = sheen.color;
+            [r, g, b, sheen.roughness]
+        });
         let numbers = (numbers.chain(attenuation.to_array()))
             .chain(self.specular_color)
-            .chain(coat);
+            .chain(coat)
+            .chain(sheen);
         workflow
             && distance > 0.0
             && (numbers.chain(self.base_color).chain(self.emissive)).all(f32::is_finite)
@@ -171,10 +188,14 @@ pub(crate) enum Slot {
     /// The clearcoat's roughness, in green.
     ClearcoatRoughness,
     ClearcoatNormal,
+    /// The sheen's color.
+    Sheen,
+    /// The sheen's roughness, in alpha: often of its color's image.
+    SheenRoughness,
 }
 
 impl Slot {
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::BaseColor,
         Self::MetallicRoughness,
         Self::Normal,
@@ -183,13 +204,15 @@ impl Slot {
         Self::Clearcoat,
         Self::ClearcoatRoughness,
         Self::ClearcoatNormal,
+        Self::Sheen,
+        Self::SheenRoughness,
     ];
 
     /// What its texture's image holds in a metallic-roughness material: sRGB-encoded colors
     /// (`None`) or a map of data.
     pub(crate) fn map(self) -> Option<Map> {
         match self {
-            Self::BaseColor | Self::Emissive => None,
+            Self::BaseColor | Self::Emissive | Self::Sheen | Self::SheenRoughness => None,
             Self::MetallicRoughness
             | Self::Occlusion
             | Self::Clearcoat
@@ -353,6 +376,21 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         // A factor of 0 is no clearcoat, whatever its textures hold.
         let coat = coat.filter(|_| coat_factor > 0.0);
         let coat_normals = coat.and_then(|read| read.clearcoat_normal_texture.as_ref());
+        let sheen = extensions.sheen.as_ref();
+        let sheen_color = (sheen.and_then(|read| read.sheen_color_factor)).unwrap_or([0.0; 3]);
+        let sheen_roughness = (sheen.and_then(|read| read.sheen_roughness_factor)).unwrap_or(0.0);
+        if !(sheen_color.iter()).all(|channel| (0.0..=1.0).contains(channel)) {
+            return Err(model.bad(format!(
+                "material {index}'s sheenColorFactor is {sheen_color:?}, outside 0 to 1"
+            )));
+        }
+        if !(0.0..=1.0).contains(&sheen_roughness) {
+            return Err(model.bad(format!(
+                "material {index}'s sheenRoughnessFactor is {sheen_roughness}, outside 0 to 1"
+            )));
+        }
+        // Black is no sheen, whatever its textures hold.
+        let sheen = sheen.filter(|_| sheen_color != [0.0; 3]);
         let strength = (extensions.emissive_strength.as_ref())
             .and_then(|strength| strength.emissive_strength)
             .unwrap_or(1.0);
@@ -409,6 +447,10 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
                 roughness: coat_roughness,
                 normal_scale: coat_normals.and_then(|normal| normal.scale).unwrap_or(1.0),
             }),
+            sheen: sheen.map(|_| Sheen {
+                color: sheen_color,
+                roughness: sheen_roughness,
+            }),
             ..Material::default()
         };
         // The emissive factor times its strength can pass f32's range, even if each one is in it.
@@ -453,6 +495,20 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             (
                 Slot::ClearcoatNormal,
                 (coat_normals.map(|n| &n.info), "clearcoatNormalTexture"),
+            ),
+            (
+                Slot::Sheen,
+                (
+                    sheen.and_then(|read| read.sheen_color_texture.as_ref()),
+                    "sheenColorTexture",
+                ),
+            ),
+            (
+                Slot::SheenRoughness,
+                (
+                    sheen.and_then(|read| read.sheen_roughness_texture.as_ref()),
+                    "sheenRoughnessTexture",
+                ),
             ),
         ];
         let mut set = None;

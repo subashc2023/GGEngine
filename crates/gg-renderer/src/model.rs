@@ -281,6 +281,10 @@ pub struct Material {
     /// A clear layer over all the rest, as KHR_materials_clearcoat has it: car paint's lacquer.
     /// `None` for none. Only paths traced show it: the raster draws the material bare.
     pub clearcoat: Option<Clearcoat>,
+    /// The sheen of fibers standing off it, over all the rest, as KHR_materials_sheen has it:
+    /// velvet's or cotton's. `None` for none. Only paths traced show it: the raster draws the
+    /// material bare.
+    pub sheen: Option<Sheen>,
 }
 
 impl Default for Material {
@@ -306,6 +310,36 @@ impl Default for Material {
             specular: 1.0,
             specular_color: Vec3::ONE,
             clearcoat: None,
+            sheen: None,
+        }
+    }
+}
+
+/// Cloth's sheen over a [`Material`], as glTF's KHR_materials_sheen has it: the light its fibers
+/// scatter, most toward grazing.
+///
+/// Paths traced layer it as Cycles' Principled BSDF has its Sheen, over a clearcoat too, but what's
+/// below reflects alike either way (ARCHITECTURE.md's Reference path tracer). An unlit material
+/// shows none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sheen {
+    /// Linear RGB, 0 to 1, multiplied by `color_texture`'s colors. Black is none.
+    pub color: Vec3,
+    pub color_texture: Sampled,
+    /// 0 to 1, multiplied by `roughness_texture`'s alpha: how far the fibers stray from standing
+    /// straight. Smooth ones show at grazing alone, and at 0 not at all.
+    pub roughness: f32,
+    pub roughness_texture: Sampled,
+}
+
+impl Default for Sheen {
+    /// A white sheen of roughness 0.5.
+    fn default() -> Self {
+        Self {
+            color: Vec3::ONE,
+            color_texture: Sampled::WHITE,
+            roughness: 0.5,
+            roughness_texture: Sampled::WHITE,
         }
     }
 }
@@ -578,12 +612,17 @@ pub(crate) struct Entry {
     clearcoat_normal_scale: f32,
     /// Its factor's, roughness's and normal map's textures, each by [`packed`].
     clearcoat_textures: [u32; 3],
+    /// [`Sheen::color`]; 0 for none, and for an unlit material.
+    sheen: Vec3,
+    sheen_roughness: f32,
+    /// Its color's and roughness's textures, each by [`packed`].
+    sheen_textures: [u32; 2],
     /// To a multiple of `base_color`'s alignment, so nothing pads it.
-    unused: u32,
+    unused: [u32; 3],
 }
 
 const _: () = {
-    assert!(size_of::<Entry>() == 160);
+    assert!(size_of::<Entry>() == 192);
     assert!(offset_of!(Entry, base_color) == 0);
     assert!(offset_of!(Entry, emissive) == 16);
     assert!(offset_of!(Entry, metallic) == 28);
@@ -593,7 +632,9 @@ const _: () = {
     assert!(offset_of!(Entry, absorption) == 120);
     assert!(offset_of!(Entry, clearcoat) == 132);
     assert!(offset_of!(Entry, clearcoat_textures) == 144);
-    assert!(offset_of!(Entry, unused) == 156);
+    assert!(offset_of!(Entry, sheen) == 156);
+    assert!(offset_of!(Entry, sheen_textures) == 172);
+    assert!(offset_of!(Entry, unused) == 180);
 };
 
 /// `sampled`'s texture and sampler in a word: the texture's index in 28 bits, its sampler's in the
@@ -648,6 +689,11 @@ impl Entry {
         self.clearcoat > 0.0
     }
 
+    /// Whether it has a sheen.
+    pub(crate) fn is_cloth(&self) -> bool {
+        self.sheen.max_element() > 0.0
+    }
+
     /// Whether it's lit glass whose roughness may be above 0, needing the behind-glass mip
     /// pyramid (`shaders/behind.slang`).
     pub(crate) fn is_rough_glass(&self) -> bool {
@@ -690,6 +736,10 @@ impl Entry {
             ..Clearcoat::default()
         };
         let clearcoat = (material.clearcoat.filter(|_| !material.unlit)).unwrap_or(bare);
+        let sheen = (material.sheen.filter(|_| !material.unlit)).unwrap_or(Sheen {
+            color: Vec3::ZERO,
+            ..Sheen::default()
+        });
         let flags = (u32::from(material.unlit) * UNLIT)
             | (u32::from(material.normal_texture.is_some()) * NORMAL_MAPPED)
             | (u32::from(specular_glossiness) * SPECULAR_GLOSSINESS)
@@ -731,7 +781,10 @@ impl Entry {
                 packed(clearcoat.roughness_texture),
                 packed(clearcoat.normal_texture.unwrap_or(Sampled::WHITE)),
             ],
-            unused: 0,
+            sheen: sheen.color,
+            sheen_roughness: sheen.roughness,
+            sheen_textures: [packed(sheen.color_texture), packed(sheen.roughness_texture)],
+            unused: [0; 3],
         }
     }
 }
@@ -1220,6 +1273,34 @@ mod tests {
             ..Material::default()
         });
         assert_eq!((unlit.clearcoat, unlit.flags), (0.0, UNLIT));
+        assert!(!plain.is_cloth(), "without a sheen");
+        let sheen = Sheen {
+            color: Vec3::new(0.5, 0.25, 0.0),
+            roughness: 0.75,
+            roughness_texture: Sampled {
+                nearest: true,
+                wrap: Wrap::Clamp,
+                texture: Texture { index: 9 },
+            },
+            ..Sheen::default()
+        };
+        let cloth = Material {
+            sheen: Some(sheen),
+            ..Material::default()
+        };
+        let velvet = Entry::new(&cloth);
+        assert!(velvet.is_cloth());
+        assert_eq!((velvet.sheen, velvet.sheen_roughness), (sheen.color, 0.75));
+        let textures = [
+            white.index | anisotropic << 28,
+            9 | Sampler::NearestClamp.index() << 28,
+        ];
+        assert_eq!(velvet.sheen_textures, textures);
+        let unlit = Entry::new(&Material {
+            unlit: true,
+            ..cloth
+        });
+        assert!(!unlit.is_cloth(), "an unlit material's sheen shows");
         let glossy = Entry::new(&Material {
             workflow: Workflow::SpecularGlossiness {
                 specular: Vec3::splat(0.5),

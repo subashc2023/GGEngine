@@ -335,6 +335,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Car paint in the paths** (2026-12-23). A dielectric's coat reflects by its own IOR and specular
   color, and paths trace a clearcoat over any material, losing none of a white sky; held pixel by
   pixel to Cycles in a coated box. The raster draws neither a clearcoat nor a specular color yet.
+- **Cloth in the paths** (2026-12-24). Paths trace KHR_materials_sheen over any material, as Cycles'
+  sheen, held pixel by pixel to Cycles in a box of velvet and cotton. The raster draws no sheen yet.
 - **The render lab** (2026-12-23). `gg render-lab` scores the raster's light against the path
   tracer's in the views of real scenes, shows where it's off, and holds a change to a baseline.
 

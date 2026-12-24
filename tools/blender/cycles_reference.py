@@ -9,7 +9,8 @@ Run it in Blender 5.3 or later, without a window or the user's settings::
 
 `scene` is a file of the format crates/gg-renderer/tests/references/cornell_box.txt describes, with
 the lights cornell_box_lights.txt adds, the metals cornell_box_metal.txt adds, the plastics
-cornell_box_plastic.txt adds, the layered materials cornell_box_coat.txt adds, the textures
+cornell_box_plastic.txt adds, the layered materials cornell_box_coat.txt adds, the sheens
+cornell_box_cloth.txt adds to them, the textures
 cornell_box_textured.txt adds, the spheres cornell_box_smooth.txt adds, the glass
 cornell_box_glass.txt adds, the thin walls cornell_box_thin_glass.txt adds, the lights of a size
 cornell_box_sized_lights.txt adds and the sky open_sky.txt adds. `bounces` is the most a path
@@ -35,7 +36,9 @@ Lambertian:
 - for a plastic, of Metallic 0, IOR 1.5 and Specular IOR Level 0.5: the dielectric Blender's glTF
   importer makes of glTF's default IOR and a specular factor of 1;
 - for a layered material, of its own Metallic and IOR, a Specular IOR Level half its specular
-  factor, its specular color as the Specular Tint, and a Coat of IOR 1.5 and a white tint;
+  factor, its specular color as the Specular Tint, a Coat of IOR 1.5 and a white tint, and a Sheen
+  of weight 1 tinted by its color, if it has one, as Blender's glTF importer makes
+  KHR_materials_sheen;
 - for glass, of Metallic 0, Transmission Weight 1, its IOR and no thin wall: a solid's glass, with
   a Volume Absorption of each channel's ln(1 / color) / distance where it absorbs, as glTF's
   KHR_materials_volume has a color take on that share each distance;
@@ -128,8 +131,8 @@ def read_scene(path):
                 }
             elif kind == 'layered':
                 values = [float(word) for word in rest[1:]]
-                if len(values) != 12:
-                    raise ValueError(f'{where}: a layered material takes 12 numbers')
+                if len(values) not in (12, 16):
+                    raise ValueError(f'{where}: a layered material takes 12 numbers, or 16 with a sheen')
                 scene['materials'][rest[0]] = {
                     'layered': values[0:3],
                     'metallic': values[3],
@@ -138,6 +141,7 @@ def read_scene(path):
                     'specular': values[6],
                     'tint': values[7:10],
                     'coat': values[10:12],
+                    'sheen': values[12:16] or None,
                     'maps': {},
                 }
             elif kind == 'glass':
@@ -488,6 +492,8 @@ def material_of(name, made_of, textures, images):
     if 'metal' in made_of or 'plastic' in made_of or 'layered' in made_of:
         kind = next(kind for kind in ('metal', 'plastic', 'layered') if kind in made_of)
         coat, coat_roughness = made_of.get('coat', (0.0, 0.0))
+        sheen = made_of.get('sheen')
+        *sheen_color, sheen_roughness = sheen or (0.0, 0.0, 0.0, 0.5)
         principled = nodes.new('ShaderNodeBsdfPrincipled')
         principled.distribution = 'MULTI_GGX'
         inputs = {
@@ -504,7 +510,9 @@ def material_of(name, made_of, textures, images):
             'Coat Roughness': coat_roughness,
             'Coat IOR': 1.5,
             'Coat Tint': (1.0, 1.0, 1.0, 1.0),
-            'Sheen Weight': 0.0,
+            'Sheen Weight': 1.0 if sheen else 0.0,
+            'Sheen Roughness': sheen_roughness,
+            'Sheen Tint': (*sheen_color, 1.0),
             'Thin Film Thickness': 0.0,
             'Emission Strength': 0.0,
             'Alpha': 1.0,

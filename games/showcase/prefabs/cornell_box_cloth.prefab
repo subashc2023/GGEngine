@@ -1,0 +1,64 @@
+(
+    entities: {
+        "1d5c27eb4b57d28c": (
+            Light: (
+                kind: Directional,
+                color: (0.90909094, 0.90909094, 1.0),
+                intensity: 0.55,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: true,
+                shadow_distance: 3.0,
+                radius: 0.0,
+                angle: 0.0,
+            ),
+            Name: ("Sun"),
+            Parent: ("abda41ead3b10034"),
+            Transform: (
+                translation: (0.278, 0.6, -0.4),
+                rotation: (-0.8161027, -0.4896616, 0.0, 0.3069331),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "76f005745d7fa908": (
+            ModelRoot: ("45980a763009ded9"),
+            Name: ("Velvet block"),
+            Parent: ("abda41ead3b10034"),
+            Transform: (
+                translation: (0.3685, 0.0, 0.3515),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "7eba10ee1b59afaa": (
+            ModelRoot: ("4c50190ee0cc9aed"),
+            Name: ("Cotton block"),
+            Parent: ("abda41ead3b10034"),
+            Transform: (
+                translation: (0.186, 0.0, 0.1685),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "abda41ead3b10034": (
+            ModelRoot: ("05b0e475255219ab"),
+            Name: ("Cornell box"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "bcd2e00ce865711e": (
+            ModelRoot: ("c22090f382249615"),
+            Name: ("Dusted sphere"),
+            Parent: ("abda41ead3b10034"),
+            Transform: (
+                translation: (0.41, 0.06, 0.13),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

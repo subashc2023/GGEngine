@@ -143,8 +143,14 @@ struct Material {
     // Its textures, each its index in 28 bits and its sampler's in the top 4: its factor's in red,
     // its roughness's in green, and its normal map, bent by where `flags` holds 32.
     uint clearcoat_textures[3];
-    // To 160 bytes, as model.rs's `Entry` is.
-    uint unused;
+    // Its sheen's color, KHR_materials_sheen's, linear RGB, 0 for none, as an unlit material's is,
+    // and roughness. Then its color's texture and its roughness's, in alpha, each as the
+    // clearcoat's are. Only paths traced read it (cloth.slang).
+    float3 sheen;
+    float sheen_roughness;
+    uint sheen_textures[2];
+    // To 192 bytes, as model.rs's `Entry` is.
+    uint unused[3];
 };
 
 static const uint CASCADES = 4;

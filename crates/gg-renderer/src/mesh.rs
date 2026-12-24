@@ -809,6 +809,11 @@ impl MeshPass {
         self.materials.entries.iter().any(model::Entry::is_coated)
     }
 
+    /// Whether any material has a sheen, which paths traced then trace.
+    pub(crate) fn has_sheens(&self) -> bool {
+        self.materials.entries.iter().any(model::Entry::is_cloth)
+    }
+
     /// How many uploads or shader changes have changed what's drawn: while it holds, so do the
     /// meshes, shaders, textures and materials.
     pub(crate) fn changes(&self) -> u64 {

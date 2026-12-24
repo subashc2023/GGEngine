@@ -8,18 +8,19 @@ use gg_core::math::{DVec3, Mat4, Quat, Vec3};
 use gg_gpu::harness::{self, Tests};
 use gg_renderer::{
     Antialiasing, BounceLight, Channel, Clearcoat, Draws, Material, MeshDraw, Projection,
-    Reflections, RenderLight, RenderLightKind, Renderer, Settings, SkyImage, Tracing, ViewMode,
-    Viewpoint, Volume,
+    Reflections, RenderLight, RenderLightKind, Renderer, Settings, Sheen, SkyImage, Tracing,
+    ViewMode, Viewpoint, Volume,
 };
 
 use crate::support::*;
 
 /// What takes each kernel, or each way through it. The scene and its frames go by these words.
-const SHOWN: [&str; 9] = [
+const SHOWN: [&str; 10] = [
     "paths",
     "paths with coats",
     "paths with lights of a size",
     "paths with coats and lights of a size",
+    "paths with sheens, coats and lights of a size",
     "probes",
     "reflections",
     "reflections with lamps' shadows",
@@ -160,6 +161,7 @@ fn scene(shown: &str, stores: &mut Stores) -> Draws {
     };
     let mut paint = of(Vec3::new(0.8, 0.05, 0.05), 0.0, 0.4);
     paint.clearcoat = shown.contains("coats").then(Clearcoat::default);
+    paint.sheen = shown.contains("sheens").then(Sheen::default);
     let mut glass = of(Vec3::new(0.8, 0.9, 0.8), 0.0, 0.0);
     glass.transmission = 1.0;
     glass.volume = Some(Volume {

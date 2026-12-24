@@ -15,8 +15,8 @@ use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, Births, BounceLight, Bursts, Circle, Clearcoat,
     Draws, Emission, EmitterShape, Fog, Glyph, Map, Material, Mesh, MeshDraw, Meshes, ModelVertex,
     PackedVertex, Particles, Projection, RenderData, RenderLight, RenderLightKind, Renderer,
-    Sampled, Settings, SkyImage, Sprite, TRACED_BOUNCES, Texels, Texture, Tonemapper, Viewpoint,
-    Viewport, Volume, Workflow,
+    Sampled, Settings, Sheen, SkyImage, Sprite, TRACED_BOUNCES, Texels, Texture, Tonemapper,
+    Viewpoint, Viewport, Volume, Workflow,
 };
 
 use crate::cycles::{Finish, draw_triangles, flat};
@@ -1106,6 +1106,7 @@ pub(crate) fn clearcoats_vanish_in_a_uniform_sky() {
             specular: 1.0,
             specular_color: Vec3::ONE,
             clearcoat,
+            sheen: Vec4::ZERO,
         }
         .material()
     };
@@ -1133,6 +1134,148 @@ pub(crate) fn clearcoats_vanish_in_a_uniform_sky() {
         ("coated glass", solid, 6, 0.002),
         ("a coated pane", pane, 1, 0.002),
     ]);
+}
+
+/// White cloth vanishes in a uniform sky, paths traced ([`vanish_in_a_uniform_sky`]).
+///
+/// - Lambertian linen under a white sheen loses none of it, whatever the sheen's color: what it
+///   doesn't reflect goes on to what's below, and that shares it out whole (shaders/cloth.slang's
+///   `sheen_through`).
+/// - White velvet, whose dielectric reflects too, loses up to 1.6% of it.
+/// - A cube of white rough glass and a pane of it keep all of it: what the sheen reflects, the
+///   glass doesn't get.
+pub(crate) fn cloth_vanishes_in_a_uniform_sky() {
+    let under = |finish: Finish, roughness: f32| Material {
+        sheen: Some(Sheen {
+            roughness,
+            ..Sheen::default()
+        }),
+        ..finish.material()
+    };
+    let linen = Finish::Matte {
+        reflectance: Vec3::ONE,
+        emission: Vec3::ZERO,
+    };
+    let velvet = Finish::Plastic {
+        color: Vec3::ONE,
+        roughness: 0.5,
+    };
+    let glass = Finish::Glass {
+        color: Vec3::ONE,
+        roughness: 0.4,
+        ior: 1.5,
+        absorbs: None,
+    };
+    let pane = Finish::Pane {
+        color: Vec3::ONE,
+        roughness: 0.4,
+        ior: 1.5,
+    };
+    vanish_in_a_uniform_sky(&[
+        ("linen", under(linen, 0.3), 6, 0.002),
+        ("velvet", under(velvet, 0.7), 6, 0.016),
+        ("glass under a sheen", under(glass, 0.6), 6, 0.002),
+        ("a pane under a sheen", under(pane, 0.6), 1, 0.002),
+    ]);
+}
+
+/// What lies below a sheen reflects alike either way, and gives off what the sheen passes, paths
+/// traced.
+///
+/// A white dielectric floor lies under a sheen whose color has no green, so its green is only
+/// what's below the sheen. Lit by the sun from one way and seen from another, then the other way
+/// round, its green over the sun's cosine is the same within 0.5%. Layered as Cycles does it, by
+/// what the sheen passes toward the view alone, the ways would be 20% apart and up.
+///
+/// A black floor under a white sheen shows E of a uniform sky, the sheen's albedo toward the view.
+/// The same floor giving off light, in the dark, shows 1 less E of it, within 0.2%.
+pub(crate) fn a_sheen_shares_light_alike_either_way() {
+    const SIZE: u32 = 16;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let sheen = |color: Vec3| {
+        Some(Sheen {
+            color,
+            roughness: 0.4,
+            ..Sheen::default()
+        })
+    };
+    let below = Material {
+        workflow: metallic(0.0, 0.5),
+        sheen: sheen(Vec3::X),
+        ..Material::default()
+    };
+    let black = Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        sheen: sheen(Vec3::ONE),
+        ..Material::default()
+    };
+    let glowing = Material {
+        emissive: Vec3::splat(0.5),
+        ..black
+    };
+    let [below, black, glowing] = [below, black, glowing].map(|material| {
+        let material = stores.materials.add(&material);
+        let floor =
+            MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+        draws
+    });
+    let viewport = filling([SIZE, SIZE]);
+    // The floor's mean light seen from a cosine of `cosine` to it.
+    let mut seen = |stores: &mut Stores, draws: &Draws, cosine: f32, paths: u32| {
+        let elevation = math::libm::asinf(cosine);
+        let toward = Vec3::new(0.0, cosine, math::libm::cosf(elevation));
+        let viewpoint = Viewpoint {
+            position: (toward * 10.0).as_dvec3(),
+            rotation: Quat::from_rotation_x(-elevation),
+            projection: Projection::Orthographic {
+                height: 0.5,
+                near: 0.1,
+                far: 30.0,
+            },
+        };
+        settle(&mut renderer, stores, viewport, viewpoint, draws);
+        let view = (viewport, viewpoint, draws);
+        let light = traced_light(&mut renderer, stores, view, paths, 0);
+        light.iter().sum::<Vec3>() / light.len() as f32
+    };
+    for (one, other) in [(0.15, 0.9), (0.3, 1.0), (0.2, 0.5)] {
+        let [there, back] = [(one, other), (other, one)].map(|(cosine, lit): (f32, f32)| {
+            let across = (1.0 - lit * lit).sqrt();
+            let from = Vec3::new(
+                across * math::libm::sinf(2.0),
+                lit,
+                across * math::libm::cosf(2.0),
+            );
+            stores.lights = vec![sun(-from, None)];
+            seen(&mut stores, &below, cosine, 64) / lit
+        });
+        println!("seen at {one} and lit at {other}: {there}, the other way round {back}");
+        assert!(there.y > 0.0 && (there.y / back.y - 1.0).abs() < 0.005);
+    }
+    stores.lights.clear();
+    for cosine in [0.1, 0.4, 0.7] {
+        stores.sky = None;
+        let passed = seen(&mut stores, &glowing, cosine, 64).x / 0.5;
+        let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.5; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let reflected = seen(&mut stores, &black, cosine, 4096).x / 0.5;
+        println!("at {cosine}, a sheen reflects {reflected} and passes {passed}");
+        assert!(reflected > 0.01 && (reflected + passed - 1.0).abs() < 0.002);
+    }
+    shut_down(renderer);
 }
 
 /// White metal under a clearcoat shows a uniform sky where a normal map turns either's normal from

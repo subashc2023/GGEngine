@@ -16,7 +16,7 @@ use gg_gpu::harness;
 use gg_gpu::harness::Tests;
 use gg_renderer::{
     Clearcoat, Draws, Map, Material, MeshDraw, Mipmaps, ModelVertex, Projection, RenderData,
-    RenderLight, RenderLightKind, Renderer, Sampled, SkyImage, Texels, Textures, ViewMode,
+    RenderLight, RenderLightKind, Renderer, Sampled, Sheen, SkyImage, Texels, Textures, ViewMode,
     Viewpoint, Viewport, Volume, Wrap,
 };
 
@@ -36,7 +36,7 @@ const CYCLES_PATHS: f64 = 262_144.0;
 
 /// The Cornell boxes [`paths_traced_through_the_cornell_box_match_cycles`] traces: each one's name,
 /// scene, and Cycles' renders of it.
-const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 12] = [
+const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 13] = [
     (
         "cornell_box",
         include_str!("../references/cornell_box.txt"),
@@ -130,6 +130,22 @@ const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 12] = [
                 8,
                 "cornell_box_coat_lights_8.pfm",
                 "cornell_box_coat_lights_8_error.pfm",
+            ),
+        ],
+    ),
+    (
+        "cornell_box_cloth",
+        include_str!("../references/cornell_box_cloth.txt"),
+        [
+            (
+                1,
+                "cornell_box_cloth_1.pfm",
+                "cornell_box_cloth_1_error.pfm",
+            ),
+            (
+                8,
+                "cornell_box_cloth_8.pfm",
+                "cornell_box_cloth_8_error.pfm",
             ),
         ],
     ),
@@ -262,6 +278,8 @@ pub(crate) fn run_cornell_boxes(tests: &mut Tests, way: &str) {
 /// Then it's `references/cornell_box_coat.txt`, its blocks car paint and lacquer under clearcoats
 /// and a sphere of IOR 1.8, and `references/cornell_box_coat_lights.txt`, that paint and lacquer
 /// under lights of a size, whose highlights the clearcoats' lobes share with next-event estimation.
+/// Then it's `references/cornell_box_cloth.txt`, its blocks velvet and cotton under sheens, and a
+/// sphere of half-metal car paint under a clearcoat and a sheen.
 /// Rough glass refracts as Cycles evaluates it ([`Renderer::trace_glass_as_cycles`]), where views
 /// take the textbook BTDF, which [`rough_glass_vanishes_in_a_uniform_sky`] holds. Lights' spheres
 /// light what's inside them, as Cycles' do, where views' shine outward alone, which
@@ -415,8 +433,11 @@ fn traced_as_cycles((name, text, references): (&str, &str, [CyclesRender; 2])) {
     // microfacets the textbook BTDF rejects: up to 84 of the errors in an 8-pixel square of the
     // rough box's amber sphere. `rough_glass_vanishes_in_a_uniform_sky` holds the textbook BTDF.
     renderer.trace_glass_as_cycles(true);
-    // Only the coated boxes have a coat over anything that Cycles layers another way.
-    if name.starts_with("cornell_box_coat") && std::env::var_os("GG_CORNELL_OWN_LAYERS").is_none() {
+    // Only the coated boxes and cloth have a coat or a sheen over anything that Cycles layers
+    // another way.
+    if (name.starts_with("cornell_box_coat") || name == "cornell_box_cloth")
+        && std::env::var_os("GG_CORNELL_OWN_LAYERS").is_none()
+    {
         (renderer.trace_layers_as_cycles(Some(cycles_layers()))).expect("Cycles' layers");
     }
     // Cycles' spheres light what's inside them, as the engine's don't.
@@ -431,52 +452,6 @@ fn traced_as_cycles((name, text, references): (&str, &str, [CyclesRender; 2])) {
     let viewpoint = scene.viewpoint();
     let viewport = filling(scene.size);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    // Cycles rendered `cornell_box_smooth` with `use_bump_map_correction = False`, darkening the
-    // 1 to 3 px outer silhouette rim of coarse smooth spheres where interpolated/mapped normals
-    // dip past `N·V <= 0`. `adapt_normal` keeps those silhouettes physically lit, so leave out
-    // only the coarse spheres' 3-pixel outer silhouettes from Cycles' pixel check while verifying
-    // they stay finite and at least as bright as Cycles' dimmed rim.
-    let sphere_rim: Option<Vec<bool>> = (name == "cornell_box_smooth").then(|| {
-        let quad_count = scene.quads.len();
-        let parts = scene.parts_drawn(&mut stores, |part, _| Material {
-            base_color: Vec4::new((part + 1) as f32 / 64.0, 0.0, 0.0, 1.0),
-            unlit: true,
-            double_sided: true,
-            ..Material::default()
-        });
-        settle(&mut renderer, &mut stores, viewport, viewpoint, &parts);
-        let data = RenderData {
-            clear_color: [0.0, 0.0, 0.0, 1.0],
-            ..stores.data(viewport, viewpoint, &parts)
-        };
-        render_without_ui(&mut renderer, data);
-        let part_of: Vec<usize> = light_read(&renderer)
-            .into_iter()
-            .map(|p| (p.x * 64.0).round() as usize)
-            .collect();
-        let mut rim = vec![false; (width * height) as usize];
-        for y in 0..height {
-            for x in 0..width {
-                let i = (y * width + x) as usize;
-                let part = part_of[i];
-                let radius = if part > quad_count { 3i32 } else { 1i32 };
-                'near: for dy in -radius..=radius {
-                    for dx in -radius..=radius {
-                        let nx = (x as i32 + dx).clamp(0, width as i32 - 1) as u32;
-                        let ny = (y as i32 + dy).clamp(0, height as i32 - 1) as u32;
-                        let other = part_of[(ny * width + nx) as usize];
-                        if (part > quad_count && other != part)
-                            || (part <= quad_count && other > quad_count)
-                        {
-                            rim[i] = true;
-                            break 'near;
-                        }
-                    }
-                }
-            }
-        }
-        rim
-    });
     let view = (viewport, viewpoint, &draws);
     for (bounces, reference, error) in references {
         let (size, cycles) = load_pfm(reference);
@@ -488,15 +463,7 @@ fn traced_as_cycles((name, text, references): (&str, &str, [CyclesRender; 2])) {
             mean: &cycles,
             error: &cycles_error,
         };
-        compared_with_cycles(
-            &mut renderer,
-            &mut stores,
-            view,
-            paths,
-            bounces,
-            rendered,
-            sphere_rim.as_deref(),
-        );
+        compared_with_cycles(&mut renderer, &mut stores, view, paths, bounces, rendered);
     }
 }
 
@@ -768,7 +735,6 @@ fn compared_with_cycles(
     paths: u32,
     bounces: u32,
     rendered: Rendered,
-    left_out: Option<&[bool]>,
 ) {
     let pixels = (rendered.size[0] * rendered.size[1]) as usize;
     // Each pixel's mean so far, and the sum of its batches' squared means.
@@ -799,31 +765,6 @@ fn compared_with_cycles(
             (spread.max(DVec3::ZERO) / batches).max(error * error * CYCLES_PATHS / f64::from(paths))
         })
         .collect();
-    if let Some(masked) = left_out {
-        for (i, &is_rim) in masked.iter().enumerate() {
-            if !is_rim {
-                continue;
-            }
-            let p = mean[i];
-            assert!(
-                p.is_finite() && p.min_element() >= 0.0,
-                "{}: sphere silhouette pixel {i} is non-finite or negative: {p:?}",
-                rendered.name
-            );
-            for c in 0..3 {
-                let err = (variance[i][c]
-                    + f64::from(rendered.error[i][c]) * f64::from(rendered.error[i][c]))
-                .sqrt();
-                assert!(
-                    f64::from(p[c]) + 6.0 * err + 1e-3 >= f64::from(rendered.mean[i][c]),
-                    "{}: sphere silhouette pixel {i} ch {c} darkened below Cycles ({} vs {})",
-                    rendered.name,
-                    p[c],
-                    rendered.mean[i][c]
-                );
-            }
-        }
-    }
     let walked = if WALKED.load(Ordering::Relaxed) {
         "_walked"
     } else {
@@ -838,7 +779,7 @@ fn compared_with_cycles(
         variance: &variance,
         toward_zero: None,
         precision: 0.0,
-        left_out,
+        left_out: None,
         light_file: format!("traced_{bounces}{walked}"),
         z_file: format!("z_{bounces}{walked}"),
         parts: None,
@@ -1422,7 +1363,8 @@ pub(crate) enum Finish {
     /// glTF's dielectric, of specular factor 1: its base color and its roughness.
     Plastic { color: Vec3, roughness: f32 },
     /// glTF's metallic-roughness material whole: its base color, metallic and roughness, its IOR,
-    /// specular factor and color, and its clearcoat's factor and roughness.
+    /// specular factor and color, its clearcoat's factor and roughness, and its sheen's color and
+    /// roughness.
     Layered {
         color: Vec3,
         metal: f32,
@@ -1431,6 +1373,7 @@ pub(crate) enum Finish {
         specular: f32,
         specular_color: Vec3,
         clearcoat: [f32; 2],
+        sheen: Vec4,
     },
     /// A solid's glass, glTF's transmission of 1 in a volume: its base color, roughness and IOR,
     /// and the attenuation color it takes on each distance, if it absorbs.
@@ -1484,6 +1427,7 @@ impl Finish {
                 specular,
                 specular_color,
                 clearcoat: [factor, coat_roughness],
+                sheen,
             } => Material {
                 base_color: color.extend(1.0),
                 workflow: metallic(metal, roughness),
@@ -1494,6 +1438,11 @@ impl Finish {
                     factor,
                     roughness: coat_roughness,
                     ..Clearcoat::default()
+                }),
+                sheen: (sheen.truncate() != Vec3::ZERO).then(|| Sheen {
+                    color: sheen.truncate(),
+                    roughness: sheen.w,
+                    ..Sheen::default()
                 }),
                 double_sided: true,
                 ..Material::default()
@@ -1665,7 +1614,10 @@ impl CornellBox {
                 }
                 "layered" => {
                     let read = numbers(&rest[1..]);
-                    assert_eq!(read.len(), 12, "a layered material takes 12 numbers");
+                    assert!(
+                        matches!(read.len(), 12 | 16),
+                        "a layered material takes 12 numbers, or 16 with a sheen"
+                    );
                     let finish = Finish::Layered {
                         color: Vec3::from_slice(&read[..3]),
                         metal: read[3],
@@ -1674,6 +1626,10 @@ impl CornellBox {
                         specular: read[6],
                         specular_color: Vec3::from_slice(&read[7..10]),
                         clearcoat: [read[10], read[11]],
+                        sheen: read.get(12..).map_or(Vec4::ZERO, |sheen| match *sheen {
+                            [r, g, b, roughness] => Vec4::new(r, g, b, roughness),
+                            _ => Vec4::ZERO,
+                        }),
                     };
                     materials.push((rest[0].to_owned(), finish));
                 }

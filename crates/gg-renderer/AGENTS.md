@@ -5,7 +5,7 @@ Rules for work on rendering, beside the workspace's [AGENTS.md](../../AGENTS.md)
 ## Holding paths traced to Cycles
 
 `paths_traced_through_the_cornell_box_match_cycles` compares paths traced with Cycles' renders of
-twelve boxes, at 1 and 8 bounces:
+thirteen boxes, at 1 and 8 bounces:
 [tests/references/cornell_box.txt](tests/references/cornell_box.txt), lit by an emitter,
 [cornell_box_lights.txt](tests/references/cornell_box_lights.txt), by point lights and the sun,
 [cornell_box_sized_lights.txt](tests/references/cornell_box_sized_lights.txt), by lights of a size,
@@ -16,6 +16,8 @@ plastic, glossy and rough,
 under clearcoats, with a sphere of IOR 1.8,
 [cornell_box_coat_lights.txt](tests/references/cornell_box_coat_lights.txt), that paint and lacquer
 under lights of a size,
+[cornell_box_cloth.txt](tests/references/cornell_box_cloth.txt), its blocks velvet and cotton under
+sheens, with a sphere of car paint under dust,
 [cornell_box_textured.txt](tests/references/cornell_box_textured.txt), its surfaces textured and
 normal-mapped, [cornell_box_smooth.txt](tests/references/cornell_box_smooth.txt), its blocks
 coarse smooth spheres, one normal-mapped,
@@ -36,8 +38,7 @@ blender --background --factory-startup --python-exit-code 1 --python tools/blend
 
 - It takes 20 to 60 s a reference on an M5 Max's GPU.
 - `GG_CORNELL_PATHS=65536` checks to 0.04% of the light, in about 120 s there for the boxes and
-  15 s for the open sky. The open sky and the textured, smooth and glass boxes fail at that count
-  ([DEFECTS.md](../../docs/DEFECTS.md)).
+  15 s for the open sky. Every box and the sky pass at that count.
 - The test writes its light, and each pixel's difference over the errors, in a folder of
   `target/tmp` named for each box.
 - The showcase's `cornell_box.ron` shows each box as a view, for the editor's Render to trace.

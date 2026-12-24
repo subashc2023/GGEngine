@@ -278,6 +278,8 @@ pub(crate) struct Seen<'a> {
     pub(crate) cycles_layers: u64,
     /// Whether any material has a clearcoat.
     pub(crate) coated: bool,
+    /// Whether any material has a sheen.
+    pub(crate) cloth: bool,
     /// [`Renderer::trace_lights_as_cycles`](crate::Renderer::trace_lights_as_cycles).
     pub(crate) lights_as_cycles: bool,
     /// The GPU time of the frame two before, if known ([`Frame::gpu_time`]).
@@ -313,8 +315,9 @@ impl Plan {
 
 /// The paths' entries in `shaders/trace.slang`, by ray queries and by walks, and their pipelines'
 /// names: for a frame without clearcoats or lights of a size, with clearcoats, or coats layered as
-/// Cycles does, then each again with lights of a size.
-const KERNELS: [(&str, &CStr, &CStr); 4] = [
+/// Cycles does, then each again with lights of a size. The last is for a frame with a sheen,
+/// whatever else it has.
+const KERNELS: [(&str, &CStr, &CStr); 5] = [
     ("path trace", c"trace_main", c"walk_main"),
     (
         "path trace of coats",
@@ -330,6 +333,11 @@ const KERNELS: [(&str, &CStr, &CStr); 4] = [
         "path trace of coats and sized lights",
         c"trace_coated_sized_main",
         c"walk_coated_sized_main",
+    ),
+    (
+        "path trace of cloth",
+        c"trace_cloth_main",
+        c"walk_cloth_main",
     ),
 ];
 
@@ -383,7 +391,13 @@ impl TracePass {
         Ok(Self {
             device: Arc::clone(device),
             uses_queries,
-            kernels: [Some(kernel(device, uses_queries, 0)?), None, None, None],
+            kernels: [
+                Some(kernel(device, uses_queries, 0)?),
+                None,
+                None,
+                None,
+                None,
+            ],
             kernel: 0,
             weighing: ComputePipeline::new(
                 device,
@@ -480,7 +494,7 @@ impl TracePass {
     /// Updates path accumulation and emitter-tree state from `gathered`, `traced`, and `seen`.
     ///
     /// Whatever `frame` made anew of `plan`'s buffers starts over, because it holds zeros. The first
-    /// frame that traces a clearcoat, a light of a size or both makes its pipeline.
+    /// frame that traces a clearcoat, a light of a size, both or a sheen makes its pipeline.
     ///
     /// # Errors
     ///
@@ -495,7 +509,11 @@ impl TracePass {
     ) -> Result<()> {
         let coated = seen.coated || seen.cycles_layers != 0;
         let sized = seen.lights.iter().any(GpuLight::sized);
-        self.kernel = usize::from(coated) + 2 * usize::from(sized);
+        self.kernel = if seen.cloth {
+            KERNELS.len() - 1
+        } else {
+            usize::from(coated) + 2 * usize::from(sized)
+        };
         let made = &mut self.kernels[self.kernel];
         if made.is_none() {
             *made = Some(kernel(&self.device, self.uses_queries, self.kernel)?);

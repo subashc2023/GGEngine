@@ -22,7 +22,8 @@
 //! - Opaque and masked meshes by their meshlets, shaded from a visibility buffer.
 //! - Paths traced through the view's models in place of the view's light, as Cycles renders it:
 //!   through ray queries, or the renderer's own hierarchies on a GPU without them. They show
-//!   KHR_materials_clearcoat and KHR_materials_specular's color too, which the raster doesn't.
+//!   KHR_materials_clearcoat, KHR_materials_sheen and KHR_materials_specular's color too, which the
+//!   raster doesn't.
 //! - Height fog, and a game's UI in the view's space.
 //! - With the `egui` feature, egui's UI over the view and in windows of its own.
 //!
@@ -46,6 +47,7 @@ mod behind;
 mod bloom;
 mod bounce_light;
 mod circle;
+mod cloth;
 mod cluster;
 /// The codes of gg-renderer's errors and log events.
 pub mod codes;
@@ -151,8 +153,8 @@ pub use mesh::{Lod, Lods, MAX_LEVELS, Mesh, MeshDraw, Meshes, Scene};
 #[doc(hidden)]
 pub use model::Params as ModelParams;
 pub use model::{
-    AlphaMode, BadDraw, Clearcoat, Material, MaterialId, Materials, ModelVertex, Sampled, Volume,
-    Workflow,
+    AlphaMode, BadDraw, Clearcoat, Material, MaterialId, Materials, ModelVertex, Sampled, Sheen,
+    Volume, Workflow,
 };
 pub use motion_blur::MotionBlur;
 pub use packed::{
@@ -1044,11 +1046,11 @@ impl Renderer {
         self.glass_as_cycles = as_cycles;
     }
 
-    /// Has paths traced layer a clearcoat, and a dielectric's coat, over what's below as Cycles'
-    /// Principled BSDF does: scaled by 1 less its estimate of the coat's albedo toward the view
-    /// alone (shaders/trace.slang's `cycles_layer_albedo`). `table` is that estimate's, Cycles'
-    /// `ggx_gen_schlick_ior_s`, 32 by 32 by 32. For the GPU tests, which hold the coats' own
-    /// light, and the rest of what's coated, to Cycles' renders.
+    /// Has paths traced layer a sheen, a clearcoat, and a dielectric's coat, over what's below as
+    /// Cycles' Principled BSDF does: scaled by 1 less its estimate of the coat's albedo toward the
+    /// view alone (shaders/trace.slang's `cycles_layer_albedo`). `table` is that estimate's,
+    /// Cycles' `ggx_gen_schlick_ior_s`, 32 by 32 by 32. For the GPU tests, which hold the coats'
+    /// own light, and the rest of what's coated, to Cycles' renders.
     ///
     /// # Errors
     ///

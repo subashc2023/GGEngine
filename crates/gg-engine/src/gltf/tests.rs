@@ -138,6 +138,7 @@ pub(crate) fn model() -> Vec<u8> {
             "KHR_materials_ior",
             "KHR_materials_volume",
             "KHR_materials_clearcoat",
+            "KHR_materials_sheen",
         ],
         "extensionsRequired": ["KHR_materials_unlit", "KHR_materials_transmission"],
         "extensions": {"KHR_lights_punctual": {"lights": [
@@ -268,6 +269,12 @@ pub(crate) fn model() -> Vec<u8> {
                         "clearcoatFactor": 0.5,
                         "clearcoatRoughnessFactor": 0.25,
                         "clearcoatNormalTexture": {"index": 2, "scale": 2},
+                    },
+                    "KHR_materials_sheen": {
+                        "sheenColorFactor": [0.25, 0.5, 1],
+                        "sheenColorTexture": {"index": 0},
+                        "sheenRoughnessFactor": 0.75,
+                        "sheenRoughnessTexture": {"index": 1},
                     },
                 },
             },
@@ -421,6 +428,8 @@ fn a_model_reads_into_parts_primitives_and_images() {
                         None,
                         None,
                         sampled(1, false, Wrap::Repeat),
+                        sampled(0, true, Wrap::Clamp),
+                        sampled(0, false, Wrap::Repeat),
                     ],
                     alpha: AlphaMode::Blend,
                     double_sided: true,
@@ -436,6 +445,10 @@ fn a_model_reads_into_parts_primitives_and_images() {
                         factor: 0.5,
                         roughness: 0.25,
                         normal_scale: 2.0,
+                    }),
+                    sheen: Some(Sheen {
+                        color: [0.25, 0.5, 1.0],
+                        roughness: 0.75,
                     }),
                     ..Material::default()
                 },
@@ -1273,6 +1286,18 @@ fn what_the_engine_doesnt_draw_or_that_isnt_gltf_is_refused_with_its_code() {
         (bad, "clearcoatRoughnessFactor is 2, outside 0 to 1", |g| {
             let clearcoat = json!({"clearcoatFactor": 1, "clearcoatRoughnessFactor": 2});
             g["materials"][0]["extensions"]["KHR_materials_clearcoat"] = clearcoat;
+        }),
+        (
+            bad,
+            "sheenColorFactor is [0.5, 1.5, 0.0], outside 0 to 1",
+            |g| {
+                let sheen = json!({"sheenColorFactor": [0.5, 1.5, 0]});
+                g["materials"][0]["extensions"]["KHR_materials_sheen"] = sheen;
+            },
+        ),
+        (bad, "sheenRoughnessFactor is 2, outside 0 to 1", |g| {
+            let sheen = json!({"sheenColorFactor": [1, 1, 1], "sheenRoughnessFactor": 2});
+            g["materials"][0]["extensions"]["KHR_materials_sheen"] = sheen;
         }),
         (bad, "thicknessFactor is -1, below 0", |g| {
             let volume = json!({"thicknessFactor": -1});

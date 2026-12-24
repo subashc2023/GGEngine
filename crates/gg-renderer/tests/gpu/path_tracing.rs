@@ -1,6 +1,7 @@
 //! GPU tests for path-traced BRDFs, sky sampling, bumps, masks, micromaps, emitters, and walked hierarchies.
 
 use std::collections::HashSet;
+use std::f32::consts::FRAC_1_SQRT_2;
 use std::f32::consts::FRAC_PI_2;
 use std::f32::consts::FRAC_PI_4;
 use std::f32::consts::PI;
@@ -2151,11 +2152,13 @@ pub(crate) fn path_traced_light_is_even_where_a_normal_map_turns_from_the_view()
     );
 }
 
-/// Metal whose normal map turns away from the view keeps grazing reflection via `adapt_normal`.
+/// Metal whose normal map turns away from the view reflects nothing traced, as in Cycles, and the
+/// raster keeps its grazing reflection via `adapt_normal`.
 ///
 /// A white metal floor of roughness 0.5 is [`floor_turned_from_the_view`], under a uniform sky of
-/// 0.5. Normal adaptation pulls the shading normal back into the visible hemisphere in both the
-/// raster and path tracer, so neither blacks out nor blows up past `1.02 * sky`, and both agree.
+/// 0.5. The raster pulls the shading normal back into the visible hemisphere, so it neither blacks
+/// out nor blows up past `1.02 * sky`. It agrees with paths traced of a floor whose map holds the
+/// normal it turns to ([`turned_by_the_raster`]).
 pub(crate) fn metal_turned_from_the_view_reflects_no_sky() {
     const SIZE: u32 = 32;
     const SKY: f32 = 0.5;
@@ -2169,6 +2172,17 @@ pub(crate) fn metal_turned_from_the_view_reflects_no_sky() {
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
     let raster = light_read(&renderer);
+    let view = (viewport, viewpoint, &draws);
+    let away = traced_light(&mut renderer, &mut stores, view, 16, TRACED_BOUNCES);
+    assert!(
+        away.iter().all(|&pixel| pixel == Vec3::ZERO),
+        "metal turned from the view reflects traced"
+    );
+    // The square's +Y runs away from the view.
+    let down = -FRAC_1_SQRT_2;
+    let turned = turned_by_the_raster(FLOOR_TURNED, Vec3::new(0.0, down, -down), 0.5);
+    let (draws, _) = floor_turned_by(&mut stores, metallic(1.0, 0.5), turned);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     let view = (viewport, viewpoint, &draws);
     let traced = traced_light(&mut renderer, &mut stores, view, 256, TRACED_BOUNCES);
     for (i, &pixel) in raster.iter().enumerate() {
@@ -2277,7 +2291,8 @@ const BUMPS_SKY_LIGHT_ERROR: [[f32; 3]; 5] = [
 /// 0.6) and roughness 0.5, seen 45 degrees off head-on, toward their +Y. Under TAA, the sky's
 /// specular light is `sky_lobe`'s taps, and `adapt_normal` keeps bumps tilted 64 degrees away from
 /// the view reflecting above zero without blowup. Once TAA settles, each square's mean light stays
-/// within physical sky bounds and within [`BUMPS_REFLECTION_ERROR`] of 256 paths a pixel.
+/// within physical sky bounds and within [`BUMPS_REFLECTION_ERROR`] of 256 paths a pixel. The paths'
+/// squares hold the normals the raster turns theirs to ([`turned_by_the_raster`]).
 pub(crate) fn the_rasters_sky_reflections_on_bumps_under_taa_match_paths_traced() {
     let Some(mut renderer) = tracing_renderer(BUMPS_SIDE, BUMPS_SIDE) else {
         return;
@@ -2292,6 +2307,7 @@ pub(crate) fn the_rasters_sky_reflections_on_bumps_under_taa_match_paths_traced(
         workflow: metallic(1.0, 0.5),
         ..Material::default()
     };
+    let turned = bumps_turned_by_the_raster(&mut stores, gold, 45.0, 0.5);
     let bumps = bumps(&mut stores, gold);
     let viewport = filling([BUMPS_SIDE; 2]);
     let light = |frame: Vec<u8>| -> Vec<Vec3> {
@@ -2312,6 +2328,8 @@ pub(crate) fn the_rasters_sky_reflections_on_bumps_under_taa_match_paths_traced(
             render_without_ui(&mut renderer, data);
         }
         let raster = light(frame_pixels(&mut renderer));
+        let (draws, _) = bumps_facing(&turned, up, 45.0);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
         let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 256);
         let traced = light(frame);
         for &(at, tilt, toward) in &BUMPS {
@@ -2361,7 +2379,8 @@ const BUMPS_REFLECTION_ERROR: [[f32; 3]; 5] = [[0.03, 0.06, 0.09]; 5];
 /// the sky and the ground, none below the interpolated normal's horizon (shading.slang's
 /// `split_sum_light`), with `adapt_normal` keeping bumps tilted 64 degrees away from the view
 /// reflecting within physical sky bounds. They lie under [`graded_sky`], then under a sky of one
-/// color. Each square's mean light is within [`BUMPS_SPLIT_SUM_ERROR`] of 256 paths a pixel.
+/// color. Each square's mean light is within [`BUMPS_SPLIT_SUM_ERROR`] of 256 paths a pixel, whose
+/// squares hold the normals the raster turns theirs to.
 pub(crate) fn the_rasters_sky_reflections_on_bumps_match_paths_traced() {
     let Some(mut renderer) = tracing_renderer(BUMPS_SIDE, BUMPS_SIDE) else {
         return;
@@ -2373,6 +2392,7 @@ pub(crate) fn the_rasters_sky_reflections_on_bumps_match_paths_traced() {
         workflow: metallic(1.0, 0.5),
         ..Material::default()
     };
+    let turned = bumps_turned_by_the_raster(&mut stores, gold, 45.0, 0.5);
     let bumps = bumps(&mut stores, gold);
     let viewport = filling([BUMPS_SIDE; 2]);
     let graded_img = graded_sky(&mut stores.textures);
@@ -2397,6 +2417,8 @@ pub(crate) fn the_rasters_sky_reflections_on_bumps_match_paths_traced() {
             settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
             render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
             let raster = light_read(&renderer);
+            let (draws, _) = bumps_facing(&turned, up, 45.0);
+            settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
             let view = (viewport, viewpoint, &draws);
             let traced = traced_light(&mut renderer, &mut stores, view, 256, TRACED_BOUNCES);
             for &(at, tilt, toward) in &BUMPS {
@@ -2477,16 +2499,68 @@ const BUMPS_SIDE: u32 = 105;
 /// The bumps tests' view's pixels per unit of the world.
 const BUMPS_PER_UNIT: f32 = 15.0;
 
+/// What each of [`BUMPS`]' normal maps holds, X and Y.
+fn bumps_mapped() -> [[u8; 2]; 9] {
+    BUMPS.map(|(_, tilt, toward)| {
+        let [tilt, toward] = [tilt, toward].map(math::to_radians);
+        let sine = math::libm::sinf(tilt);
+        [math::libm::cosf(toward), math::libm::sinf(toward)]
+            .map(|axis| (255.0 * (0.5 + 0.5 * sine * axis)).round() as u8)
+    })
+}
+
 /// [`BUMPS`]' squares of `material`, each with its own normal map, added to `stores`.
 fn bumps(stores: &mut Stores, material: Material) -> Vec<MeshDraw> {
+    mapped_squares(stores, material, bumps_mapped())
+}
+
+/// [`bumps`] for paths traced: [`turned_by_the_raster`] seen from `seen` degrees off head-on, toward
+/// their +Y, of `roughness`.
+fn bumps_turned_by_the_raster(
+    stores: &mut Stores,
+    material: Material,
+    seen: f32,
+    roughness: f32,
+) -> Vec<MeshDraw> {
+    let (sine, cosine) = math::libm::sincosf(math::to_radians(seen));
+    let view = Vec3::new(0.0, sine, cosine);
+    let maps = bumps_mapped().map(|mapped| turned_by_the_raster(mapped, view, roughness));
+    mapped_squares(stores, material, maps)
+}
+
+/// The normal map, X and Y, whose normal is the one the raster turns that of `mapped` to on a flat
+/// face, +Z, of a metal of `roughness`, seen from unit `view`: shading.slang's `adapt_normal`.
+///
+/// Paths traced take normal maps' normals as they are, as Cycles does, so a test holds the raster to
+/// paths of what it draws.
+fn turned_by_the_raster(mapped: [u8; 2], view: Vec3, roughness: f32) -> [u8; 2] {
+    let [x, y] = mapped.map(|byte| f32::from(byte) / 255.0 * 2.0 - 1.0);
+    let normal = Vec3::new(x, y, (1.0 - x * x - y * y).max(0.0).sqrt());
+    let alpha = roughness * roughness;
+    let s = (1.0 - alpha) * ((1.0 - alpha).sqrt() + alpha);
+    let least = (0.5 * view.z).min(0.01);
+    let seen = normal.dot(view);
+    if seen >= least && normal.z >= least && 2.0 * seen * normal.z - view.z >= least {
+        return mapped;
+    }
+    let sine = math::libm::hypotf(x, y);
+    let toward = Vec3::new(x, y, 0.0) / sine;
+    let along = view.dot(toward);
+    let farthest = math::libm::atan2f(along, view.z)
+        + math::libm::acosf((least / math::libm::hypotf(along, view.z)).clamp(-1.0, 1.0));
+    let most = ((1.0 - 0.5 * s) * farthest).min(math::libm::acosf(least));
+    if math::libm::atan2f(sine, normal.z) <= most {
+        return mapped;
+    }
+    let turned = toward * math::libm::sinf(most);
+    [turned.x, turned.y].map(|axis| (255.0 * (0.5 + 0.5 * axis)).round() as u8)
+}
+
+/// Squares of `material`, each with a normal map of one of `maps`' X and Y, added to `stores`.
+fn mapped_squares(stores: &mut Stores, material: Material, maps: [[u8; 2]; 9]) -> Vec<MeshDraw> {
     let square = model_square(&mut stores.meshes);
-    (BUMPS.iter().enumerate())
-        .map(|(i, &(_, tilt, toward))| {
-            let [tilt, toward] = [tilt, toward].map(math::to_radians);
-            let sine = math::libm::sinf(tilt);
-            let byte = |axis: f32| (255.0 * (0.5 + 0.5 * sine * axis)).round() as u8;
-            let x = byte(math::libm::cosf(toward));
-            let y = byte(math::libm::sinf(toward));
+    (maps.into_iter().enumerate())
+        .map(|(i, [x, y])| {
             let pixels = [[x, y, 255, 255]; 16];
             let texels = Texels::Map(Map::Normal);
             let name = format!("bumps {i}");
@@ -2549,15 +2623,22 @@ fn bump_light(light: &[Vec3], [x, y]: [i32; 2], seen: f32) -> f32 {
 /// sky of one color: its draws, and the viewpoint that sees it from +Z, down at 45 degrees. The
 /// view is orthographic, so every point is seen at one angle.
 fn floor_turned_from_the_view(stores: &mut Stores, workflow: Workflow) -> (Draws, Viewpoint) {
+    floor_turned_by(stores, workflow, FLOOR_TURNED)
+}
+
+/// The X and Y that [`floor_turned_from_the_view`]'s normal map holds: a Y of about 0.9. It tilts
+/// toward the square's +Y, the world's -Z.
+const FLOOR_TURNED: [u8; 2] = [128, 242];
+
+/// [`floor_turned_from_the_view`], its normal map holding X and Y of `[x, y]`.
+fn floor_turned_by(stores: &mut Stores, workflow: Workflow, [x, y]: [u8; 2]) -> (Draws, Viewpoint) {
     let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.5; 3]);
     stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
     });
-    // A Y of 242/255 as a normal map holds it, about 0.9. It tilts toward the square's +Y, the
-    // world's -Z.
-    let pixels = [[128, 242, 255, 255]; 16];
+    let pixels = [[x, y, 255, 255]; 16];
     let texels = Texels::Map(Map::Normal);
     let added = (stores.textures).add("tilted", [4, 4], pixels.as_flattened(), texels);
     let white = Material {
