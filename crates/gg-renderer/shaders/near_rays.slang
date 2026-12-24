@@ -193,26 +193,15 @@ float found_share(Hit hit, Found at, float3 start, float3 way) {
     return found / (found + (float(NEE_RAYS) / float(RAYS)) * drawn);
 }
 
-// The lights' light that `lit`, where a ray ended, sends on: the shadows' caster's by its maps, and
-// where they don't reach by a ray, and one of the others' by a ray.
+// The lights' light that `lit`, where a ray ended, sends on: one light's, by a ray. The sun too:
+// its maps draw only the tiles the view reads, so they show points off the view as lit.
 float3 near_direct<S : IScene>(S scene, Surface lit, float3 reflectance, Origin from,
                                inout Random random) {
     Frame frame = loadAligned<8>(push.frame);
-    uint sun = 0xFFFFFFFFu;
-    float3 light = float3(0.0);
-    if (sun < frame.light_count) {
-        float3 toward;
-        float3 arrived = arriving(frame.lights, sun, from.x, toward);
-        float n_dot_l = dot(lit.normal, toward);
-        if (n_dot_l > 0.0 && dot(lit.vertex_normal, toward) > 0.0) {
-            light = brdf(lit, toward, n_dot_l, push.coat) * arrived * n_dot_l
-                * shadow_found(frame, scene, lit, from);
-        }
+    if (frame.light_count == 0u) {
+        return float3(0.0);
     }
-    if (frame.light_count > (sun < frame.light_count ? 1u : 0u)) {
-        light += probe_direct_light(frame, scene, lit, reflectance, from, sun, random);
-    }
-    return light;
+    return probe_direct_light(frame, scene, lit, reflectance, from, 0xFFFFFFFFu, random);
 }
 
 // The light coming to `origin` along `way`, exposed, and in `went` how far off it left something,

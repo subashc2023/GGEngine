@@ -79,8 +79,8 @@ fn stay_the_same(shown: &str, frames: usize) {
     let draws = scene(shown, &mut stores);
     settle(&mut renderer, &mut stores, filling([SIZE; 2]), VIEW, &draws);
     let mut next = 0;
-    let mut trace = |light: &mut Vec<u8>| {
-        trace(shown, &mut renderer, &mut stores, &draws, next);
+    let mut trace = |light: &mut Vec<u8>, bare: bool| {
+        trace(shown, &mut renderer, &mut stores, &draws, next, bare);
         next += 1;
         let read = renderer.light_read().expect("a wait for the frame");
         let read = read.expect("the frame read the view's light back");
@@ -89,22 +89,24 @@ fn stay_the_same(shown: &str, frames: usize) {
     };
     // The lamps' shadows and the sky's light settle first.
     let mut light = Vec::new();
-    (0..2 * PERIOD).for_each(|_| trace(&mut light));
+    (0..2 * PERIOD).for_each(|_| trace(&mut light, false));
     let mut periods = [(); 3].map(|()| vec![Vec::new(); PERIOD]);
-    periods.iter_mut().flatten().for_each(&mut trace);
+    (periods.iter_mut().flatten()).for_each(|light| trace(light, false));
     let [first, second, third] = periods;
     let held: Vec<_> = (first.into_iter().zip(second).zip(third))
         .map(|((first, second), third)| if second == third { third } else { first })
         .collect();
+    // Where the kernel doesn't run, or shows nothing, no frame could come out wrong.
+    (0..PERIOD).for_each(|_| trace(&mut light, true));
+    let shows = off(&light, &held[PERIOD - 1]);
+    assert!(shows > 1000, "{shown}: it shows at only {shows} pixels");
     // A frame after a wrong one may only hold what that one got wrong.
     let (mut wrong, mut was_wrong) = (0, false);
     for frame in 0..frames {
-        trace(&mut light);
-        let held = &held[frame % PERIOD];
-        let is_wrong = light != *held;
+        trace(&mut light, false);
+        let off = off(&light, &held[frame % PERIOD]);
+        let is_wrong = off > 0;
         if is_wrong && !was_wrong {
-            let pixels = light.as_chunks::<8>().0.iter().zip(held.as_chunks::<8>().0);
-            let off = pixels.filter(|(now, then)| now != then).count();
             println!("  {shown}: frame {frame} is off at {off} pixels");
             wrong += 1;
         }
@@ -117,33 +119,48 @@ fn stay_the_same(shown: &str, frames: usize) {
     );
 }
 
-/// Renders frame `frame`, or as many as its paths take.
-fn trace(shown: &str, renderer: &mut Renderer, stores: &mut Stores, draws: &Draws, frame: usize) {
+/// How many pixels of a view's light differ from another's.
+fn off(light: &[u8], held: &[u8]) -> usize {
+    let pixels = light.as_chunks::<8>().0.iter().zip(held.as_chunks::<8>().0);
+    pixels.filter(|(now, then)| now != then).count()
+}
+
+/// Renders frame `frame`, or as many as its paths take. A `bare` one goes without the kernel.
+fn trace(
+    shown: &str,
+    renderer: &mut Renderer,
+    stores: &mut Stores,
+    draws: &Draws,
+    frame: usize,
+    bare: bool,
+) {
     const SAMPLES: u32 = 4;
     let paths = shown.starts_with("paths");
     for _ in 0..100 {
         let mut data = stores.data(filling([SIZE; 2]), VIEW, draws);
         data.cut = frame.is_multiple_of(RUN);
-        if paths {
+        if paths && !bare {
             // Paths start over as their bounces change.
             data.view_mode = Some(ViewMode::PathTraced {
                 samples: Some(SAMPLES),
                 bounces: 3 + frame as u32 % 2,
             });
         } else if shown == "probes" {
-            data.bounce_light = Some(BounceLight { spacing: 0.5 });
+            data.bounce_light = (!bare).then_some(BounceLight { spacing: 0.5 });
             data.view_mode = Some(ViewMode::Shading(Channel::BounceLight));
-        } else {
+        } else if !paths {
             data.reflections = Some(Reflections {
-                ray_traced: true,
+                ray_traced: !bare,
                 ..Reflections::default()
             });
             if shown.contains("lobes") {
                 data.antialiasing = Antialiasing::Taa;
+                // Without a sky, nothing reflects but under bounce light.
+                data.bounce_light = Some(BounceLight { spacing: 0.5 });
             }
         }
         render_without_ui(renderer, data);
-        if !paths || renderer.path_traced() == Some(SAMPLES) {
+        if !paths || bare || renderer.path_traced() == Some(SAMPLES) {
             return;
         }
     }
