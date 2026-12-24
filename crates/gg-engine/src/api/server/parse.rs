@@ -1,6 +1,7 @@
 //! Reads a request into the main loop's call, checking its parameters.
 
 use std::fmt::Display;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use gg_api::asset::AssetKind;
@@ -13,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use subsecond::JumpTable;
 
-use super::view::{checked_view_mode, checked_viewpoint, checked_viewport};
+use super::view::{checked_view_mode, checked_viewpoint, checked_viewport, is_light};
 use super::world::Subject;
 use crate::Key;
 use crate::codes;
@@ -55,6 +56,10 @@ pub(super) enum Call {
         /// The part kept (nonzero area), and the most pixels of the longer side (from 1).
         rect: Option<[u32; 4]>,
         most_side: Option<u32>,
+        /// The paths a pixel to wait for, and the most each bounces, which only a `view_mode` of
+        /// paths traced gives.
+        paths: Option<u32>,
+        bounces: Option<u32>,
     },
     /// Consecutive frames.
     ///
@@ -562,6 +567,8 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 view_mode,
                 rect,
                 most_side,
+                paths,
+                bounces,
             } = take(method, params)?;
             if path.as_deref().is_some_and(|path| !path.is_absolute()) {
                 let what = "takes an absolute path, since the game's working directory may not be \
@@ -591,6 +598,26 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
             if most_side == Some(0) {
                 return Err(bad_params(method, "takes a `most_side` of 1 pixel or more"));
             }
+            if path.as_deref().is_some_and(is_light) {
+                if at.is_some() || rect.is_some() || most_side.is_some() {
+                    let what = "takes a `.pfm` path without `at`, `rect` or `most_side`";
+                    return Err(bad_params(method, what));
+                }
+                if matches!(view_mode, Some(gg_api::ViewMode::Image(_))) {
+                    let what = "takes a `.pfm` path with any `view_mode` but an image";
+                    return Err(bad_params(method, what));
+                }
+            }
+            if let Some(bounces) = bounces {
+                if view_mode != Some(gg_api::ViewMode::PathTraced) {
+                    let what = "takes `bounces` only with a `view_mode` of `path_traced`";
+                    return Err(bad_params(method, what));
+                }
+                if bounces > gg_api::MOST_BOUNCES {
+                    let what = format!("takes `bounces` of at most {}", gg_api::MOST_BOUNCES);
+                    return Err(bad_params(method, what));
+                }
+            }
             Call::Capture {
                 path,
                 at,
@@ -599,6 +626,8 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 view_mode,
                 rect,
                 most_side,
+                paths: paths.map(NonZeroU32::get),
+                bounces,
             }
         }
         "spectrogram" => {

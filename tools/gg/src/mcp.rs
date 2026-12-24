@@ -502,6 +502,20 @@ const TOOLS: &[Tool] = &[
                 },
                 "inline": {"type": "boolean", "default": false,
                            "description": "Whether the answer holds the PNG too"},
+                "paths": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "With `path_traced`, the paths a pixel to wait for (1024), as \
+                                    long as pixels keep taking them",
+                },
+                "bounces": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": gg_api::MOST_BOUNCES,
+                    "description": "With a `view_mode` of `path_traced`, the most times a path \
+                                    bounces (16): at 0, only light straight from lights, emitters \
+                                    and the sky shows",
+                },
             })
         },
         required: &[],
@@ -2094,7 +2108,8 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
 /// An inlined PNG is scaled down to what a model reads ([`INLINED_SIDE`]), unless `most_side`
 /// says otherwise. Parts not given are left out, because an older game's API refuses some.
 ///
-/// Fails with `gg.args` for wrong-typed `own`, `rect`, or `most_side`, or a `most_side` of 0.
+/// Fails with `gg.args` for wrong-typed `own`, `rect`, `most_side`, `paths` or `bounces`, or a
+/// `most_side` or `paths` of 0.
 fn capture_params(arguments: &mut Map<String, Value>, inline: bool) -> Result<Value, Failure> {
     let mut params = Map::new();
     match arguments.remove("own") {
@@ -2135,6 +2150,21 @@ fn capture_params(arguments: &mut Map<String, Value>, inline: bool) -> Result<Va
                     )
                 })?;
             params.insert("most_side".to_owned(), json!(side));
+        }
+    }
+    for (name, least) in [("paths", 1), ("bounces", 0)] {
+        match arguments.remove(name) {
+            None | Some(Value::Null) => {}
+            Some(given) => {
+                let count = given.as_u64().filter(|&count| count >= least);
+                let count = count.ok_or_else(|| {
+                    Failure::new(
+                        codes::GG_ARGS,
+                        format!("`{name}` is a whole number from {least}, not {given}"),
+                    )
+                })?;
+                params.insert(name.to_owned(), json!(count));
+            }
         }
     }
     if inline && !params.contains_key("most_side") {

@@ -111,7 +111,10 @@ pub(crate) fn leave_out(skip: &[gg_api::Pass], frame: &mut crate::render_thread:
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ViewMode {
     Shading(gg_renderer::Channel),
-    PathTraced,
+    /// Paths traced that bounce at most `bounces` times.
+    PathTraced {
+        bounces: u32,
+    },
     Image(std::sync::Arc<str>),
 }
 
@@ -123,7 +126,11 @@ impl ViewMode {
         use gg_renderer::Channel;
         let channel = match view_mode {
             Api::Image(name) => return Self::Image(name.as_str().into()),
-            Api::PathTraced => return Self::PathTraced,
+            Api::PathTraced => {
+                return Self::PathTraced {
+                    bounces: gg_renderer::TRACED_BOUNCES,
+                };
+            }
             Api::BaseColor => Channel::BaseColor,
             Api::Normal => Channel::Normal,
             Api::VertexNormal => Channel::VertexNormal,
@@ -144,13 +151,18 @@ impl ViewMode {
         Self::Shading(channel)
     }
 
+    /// Whether it shows paths traced, which bounce light's settling doesn't change.
+    pub(crate) fn traces(view_mode: Option<&Self>) -> bool {
+        matches!(view_mode, Some(Self::PathTraced { .. }))
+    }
+
     /// As the renderer takes it.
     pub(crate) fn renderer(&self) -> gg_renderer::ViewMode<'_> {
         match self {
             Self::Shading(channel) => gg_renderer::ViewMode::Shading(*channel),
-            Self::PathTraced => gg_renderer::ViewMode::PathTraced {
+            Self::PathTraced { bounces } => gg_renderer::ViewMode::PathTraced {
                 samples: None,
-                bounces: gg_renderer::TRACED_BOUNCES,
+                bounces: *bounces,
             },
             Self::Image(name) => gg_renderer::ViewMode::Image(name),
         }

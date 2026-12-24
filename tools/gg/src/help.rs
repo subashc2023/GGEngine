@@ -664,11 +664,13 @@ scene.
             Help {
                 name: "capture",
                 usage: "capture [--own] [--view-mode <NAME>[,<NAME>...]]... [--rect X,Y,W,H]
-                [--most-side <N>] [PATH]",
+                [--most-side <N>] [--paths <N>] [--bounces <N>] [PATH]",
                 summary: "Write its view as a PNG, or a part of its shading or an image in place of its light",
                 details: "\
 Writes the view as it's shown, the viewport included, at PATH, or in `captures` beside the game,
-which keeps the newest 32.
+which keeps the newest 32. A PATH that ends in `.pfm` holds the view's light instead, unrounded:
+linear RGB in 32-bit floats, times the exposure, before tonemapping, bloom and the rest that follows
+the light, and without the UI. It takes any view mode but an image, and no rectangle or size.
   --own              As the game shows it on its own
   --rect X,Y,W,H     Keep only this rectangle of pixels from the view's top left, as a HUD's corner
   --most-side N      Scale the PNG down so that its longer side has at most N pixels
@@ -678,6 +680,10 @@ which keeps the newest 32.
                      Several, as `--view-mode base_color,normal` or repeated, are captured in order
                      from one world, pausing the game for them if it plays, and print an array of
                      the answers; PATH refuses them
+  --paths N          Where the view shows `path_traced`, wait for N paths a pixel, as long as pixels
+                     keep taking them; past 30 s, give `--timeout` too
+  --bounces N        With `--view-mode path_traced`, let paths bounce at most N times, 0 to 64 (16):
+                     at 0, only light straight from lights, emitters and the sky shows
 Parts of shading: `base_color`, `normal`, `vertex_normal`, `metallic`, `roughness`, `occlusion`,
 `emissive`, `specular_color` (what it reflects head-on), `direct_light`, `sky_light`, `reflection`,
 `traced_reflection` (before its blur, at any roughness, black where its ray found nothing),
@@ -690,7 +696,7 @@ without it). An unlit material, a sprite, a circle or text shows its base color,
 rest; particles don't show. Or `path_traced`: the light as paths traced through its models find
 it, a reference for the rest that keeps accumulating frame by frame until the view or scene
 changes, slower on a GPU without ray queries; a capture waits up to 25 s for at least 1,024 paths
-a pixel.
+a pixel, unless `--paths` says how many.
 ",
             },
             Help {

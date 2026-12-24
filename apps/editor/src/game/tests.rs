@@ -1321,6 +1321,7 @@ fn a_new_or_an_open_turns_the_view_to_the_games_camera() {
         revision: 1,
         run: 1,
         seen: None,
+        tracer: None,
     };
     ends.answer
         .send(("viewport".to_owned(), Ok(json!(held))))
@@ -1420,6 +1421,7 @@ fn the_first_frame_through_the_games_camera_turns_the_view_to_the_editors() {
             revision,
             run: 1,
             seen: None,
+            tracer: None,
         };
         let answer = ("viewport".to_owned(), Ok(json!(state)));
         ends.answer.send(answer).expect("sent");
@@ -1909,6 +1911,7 @@ fn the_look_goes_to_the_game_as_the_user_changes_it() {
             revision,
             run: 1,
             seen: None,
+            tracer: None,
         };
         let answer = ("viewport".to_owned(), Ok(json!(state)));
         ends.answer.send(answer).expect("sent");
@@ -2105,6 +2108,7 @@ fn the_grid_follows_a_turn_another_clients_viewpoint_makes() {
             revision,
             run: 1,
             seen: None,
+            tracer: None,
         };
         let answer = ("viewport".to_owned(), Ok(json!(state)));
         ends.answer.send(answer).expect("sent");
@@ -2161,6 +2165,7 @@ fn the_passes_left_out_go_to_the_game_and_are_taken_from_other_clients() {
             revision,
             run: 1,
             seen: None,
+            tracer: None,
         };
         let answer = ("viewport".to_owned(), Ok(json!(state)));
         ends.answer.send(answer).expect("sent");
@@ -2226,6 +2231,7 @@ fn the_settings_frame_rate_limit_caps_the_game() {
             revision,
             run: 1,
             seen: None,
+            tracer: None,
         };
         let answer = ("viewport".to_owned(), Ok(json!(state)));
         ends.answer.send(answer).expect("sent");
@@ -2287,6 +2293,7 @@ fn the_settings_game_render_scale_scales_the_game() {
             revision,
             run: 1,
             seen: None,
+            tracer: None,
         };
         let answer = ("viewport".to_owned(), Ok(json!(state)));
         ends.answer.send(answer).expect("sent");

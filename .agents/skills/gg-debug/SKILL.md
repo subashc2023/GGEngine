@@ -25,7 +25,8 @@ description: Finding why a GGEngine game misbehaves, and measuring it. Read befo
   `render_scale`).
 - **How a frame is made.** `gg capture --view-mode` shows one part of the shading or one image the
   frame makes; `gg help capture` says how each reads. `gg pixel` reads the numbers shading took
-  and made at one pixel, and `gg pick` names the entity there. Tracy and RenderDoc: the engine's
+  and made at one pixel, and `gg pick` names the entity there. A capture to a `.pfm` holds the light
+  as floats. Tracy and RenderDoc: the engine's
   `crates/gg-renderer/AGENTS.md`.
 - **The simulation.** `--record`, `--replay`, `--dump` and `--sync-test`. For a slow link, `--link`.
 - **Luau scripts.** `gg debug` sets a script's breakpoints by path and line, and reads the stack's

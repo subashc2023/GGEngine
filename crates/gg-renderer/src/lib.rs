@@ -173,7 +173,7 @@ pub use texture::{
 pub use tonemap::Tonemapper;
 pub use upscale::MIN_RENDER_SCALE;
 pub use view::{ImagePlacement, Outline};
-pub use view_mode::{Channel, FrameImage, TRACED_BOUNCES, ViewMode};
+pub use view_mode::{Channel, FrameImage, TRACED_BOUNCES, TRACER, ViewMode};
 pub use viewpoint::{Projection, Viewpoint};
 pub use vulkan::Vulkan;
 
@@ -1009,10 +1009,9 @@ impl Renderer {
 
     /// Has later frames read the view's light back, as [`Renderer::light_read`] gives it: the
     /// paths' colors where the view shows [`ViewMode::PathTraced`], else what the tonemapping reads.
-    /// For the GPU tests, which compare it with other renderers' as floats.
     ///
-    /// A frame that reads its view back ([`RenderData::read_view`]) reads none.
-    #[doc(hidden)]
+    /// The tool API's captures of light and the GPU tests compare it with other renderers' as
+    /// floats. A frame that reads its view back ([`RenderData::read_view`]) reads none.
     pub fn read_light(&mut self, read: bool) {
         self.read_light = read;
     }
@@ -1028,10 +1027,9 @@ impl Renderer {
 
     /// The view's light as the last [`Renderer::render`] read it back ([`Renderer::read_light`]):
     /// each pixel's light, exposed, before tonemapping and the canvas, as linear RGBA in 16-bit
-    /// floats. For the GPU tests.
+    /// floats.
     ///
     /// Waits for the GPU to finish that frame, holding back the next. `None` if that call read none.
-    #[doc(hidden)]
     pub fn light_read(&self) -> Result<Option<ImageRead<'_>>> {
         if self.light_read == 0 {
             return Ok(None);

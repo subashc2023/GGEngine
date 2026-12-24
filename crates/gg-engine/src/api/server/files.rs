@@ -84,6 +84,8 @@ pub(super) struct Png {
     pub(super) named: bool,
     pub(super) ticks: u64,
     pub(super) streaming: bool,
+    /// How many paths each pixel had taken, if it showed paths traced.
+    pub(super) paths: Option<u32>,
     pub(super) reply: Reply,
 }
 
@@ -139,6 +141,12 @@ pub(super) struct Refining {
 /// The frames are numbered from 1 and answered once all are written.
 pub(super) enum Writing {
     Capture(Png),
+    /// A view's light, for a PFM at `captured`'s path, and the answer once it's written.
+    Light {
+        light: Arc<gg_api::pfm::Image>,
+        captured: Captured,
+        reply: Reply,
+    },
     Spectrogram(Hearing),
     Fit(Fitting),
     Refine(Refining),
@@ -155,6 +163,21 @@ pub(super) fn write_pngs(pngs: &Receiver<Writing>) {
     for writing in pngs {
         let png = match writing {
             Writing::Capture(png) => png,
+            Writing::Light {
+                light,
+                captured,
+                reply,
+            } => {
+                let path = captured.path.as_deref().expect("a light's file");
+                let written = crate::dirs::write_whole(path, &gg_api::pfm::encode(&light));
+                match written {
+                    Ok(()) => reply.result(&captured),
+                    Err(error) => {
+                        reply.send(Err(failure(&unwritten(path, error.into()))));
+                    }
+                }
+                continue;
+            }
             Writing::Spectrogram(hearing) => {
                 match heard(&hearing) {
                     Ok(heard) => hearing.reply.result(&heard),
@@ -225,6 +248,7 @@ pub(super) fn write_pngs(pngs: &Receiver<Writing>) {
                 pixel,
                 ticks: png.ticks,
                 streaming: png.streaming,
+                paths: png.paths,
             });
         match written {
             Ok(captured) => png.reply.result(&captured),
@@ -494,6 +518,14 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
     }
 }
 
+/// Why the capture at `path` wasn't written.
+fn unwritten(path: &Path, error: Box<dyn std::error::Error + Send + Sync>) -> Error {
+    let message = format!("can't write the capture {}", path.display());
+    Error::new(codes::API_CAPTURE_FILE, message)
+        .with_about(crate::assets::about_file(None, path))
+        .with_source(error)
+}
+
 /// Writes `shot` as an 8-bit RGB PNG at `path`, quickly compressed, whole or not at all.
 ///
 /// It makes the `captures` directory if needed. The pixels are sRGB, which readers assume for a
@@ -501,12 +533,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
 ///
 /// Fails with `api.capture_file`.
 fn write_png(path: &Path, shot: &Shot, named: bool) -> Result<()> {
-    let failed = |error: Box<dyn std::error::Error + Send + Sync>| {
-        let message = format!("can't write the capture {}", path.display());
-        Error::new(codes::API_CAPTURE_FILE, message)
-            .with_about(crate::assets::about_file(None, path))
-            .with_source(error)
-    };
+    let failed = |error| unwritten(path, error);
     let [width, height] = shot.size;
     let (pixels, _) = shot.pixels.as_chunks::<4>();
     let rgb: Vec<u8> = (pixels.iter())

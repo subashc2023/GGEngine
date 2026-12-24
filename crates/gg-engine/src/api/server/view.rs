@@ -3,7 +3,7 @@
 //! What rides with frames is captures, films, picks and images.
 
 use std::mem;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -41,7 +41,8 @@ pub(super) const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 /// The longest a `capture` of paths traced waits for every pixel's [`gg_api::PATH_SAMPLES`].
 ///
 /// It is under gg's 30 s for an answer. After this wait, the capture fails, saying how many samples
-/// each pixel took.
+/// each pixel took. One that says how many paths to wait for fails only once pixels took no more
+/// for this long.
 pub(super) const TRACE_WAIT: Duration = Duration::from_secs(25);
 
 /// How long a `capture` waits before the game warns what it waits for (`api.capture_waiting`).
@@ -102,7 +103,7 @@ pub(super) struct Picking {
 /// `own` is the game's own view, which a bare frame shows. `view_mode` replaces the view's light.
 /// `rect` is the part kept (nonzero area), and `most_side` the most pixels of its longer side.
 /// [`CAPTURE_WAIT`] counts from `since`. With `at` and no path, the capture answers the pixel and
-/// writes no PNG.
+/// writes no PNG. With `light`, it writes the view's light as a PFM.
 pub(super) struct Capturing {
     /// The sample requested, and whether its pick may name the entity.
     pub(super) probe: Option<(Probe, bool)>,
@@ -111,9 +112,31 @@ pub(super) struct Capturing {
     pub(super) at: Option<[f64; 2]>,
     pub(super) own: bool,
     pub(super) view_mode: Option<ViewMode>,
+    pub(super) light: bool,
     pub(super) rect: Option<[u32; 4]>,
     pub(super) most_side: Option<u32>,
+    /// The paths a pixel it waits for, else [`gg_api::PATH_SAMPLES`].
+    pub(super) paths: Option<u32>,
+    /// When it was asked or, for one that gave `paths`, when pixels last took more than the
+    /// `most_taken` before.
     pub(super) since: Instant,
+    pub(super) most_taken: u32,
+}
+
+impl Capturing {
+    /// Notes that each pixel took `taken` paths by `now`, and returns whether those are short of
+    /// what it waits for.
+    fn traced(&mut self, taken: u32, now: Instant) -> bool {
+        if self.paths.is_some() && taken > self.most_taken {
+            (self.most_taken, self.since) = (taken, now);
+        }
+        taken < self.paths.unwrap_or(gg_api::PATH_SAMPLES)
+    }
+}
+
+/// Whether a `capture` to `path` takes the view's light, as a PFM.
+pub(super) fn is_light(path: &Path) -> bool {
+    (path.extension()).is_some_and(|extension| extension.eq_ignore_ascii_case("pfm"))
 }
 
 /// A `frames` request capturing consecutive frames, or waiting to.
@@ -147,6 +170,12 @@ impl Filming {
         let last = self.viewpoints.len().checked_sub(1)?;
         self.viewpoints.get(next.min(last)).copied()
     }
+}
+
+/// What a frame read back for its captures.
+enum Read {
+    View(Arc<Shot>),
+    Light(Arc<gg_api::pfm::Image>),
 }
 
 /// A `frames` frame back from the renderer, its view cropped to the film's rect.
@@ -291,9 +320,9 @@ impl Api {
     ///   each capture's PNG and answers. This happens only if every texture and mesh added before
     ///   is there, none decoding or streaming, and (except for path-traced views) bounce light has
     ///   settled. Otherwise it happens only for captures that waited [`CAPTURE_WAIT`], saying so.
-    ///   A view showing paths traced is taken only once every pixel has taken
-    ///   [`gg_api::PATH_SAMPLES`]. Captures that waited [`TRACE_WAIT`] fail with
-    ///   `api.path_traced`. The rest ride on with the next frame.
+    ///   A view showing paths traced is taken only once every pixel has taken the paths the
+    ///   capture asks. Captures that waited [`TRACE_WAIT`] fail with `api.path_traced`. The rest
+    ///   ride on with the next frame.
     /// - Answers picks whose answers came back into `cx`. It names each entity as `cx`'s world
     ///   does now.
     /// - Has the next frame handed off read its view back. `cx` hands the frame off, showing the
@@ -342,39 +371,58 @@ impl Api {
             publish.started = cx.dev.started;
         }
         let back = (frame.dev.captured.take()).map(|shot| shot.map(Arc::new));
-        let came_back = back.is_some();
+        let lit = (frame.dev.lit.take()).map(|light| light.map(Arc::new));
+        let came_back = back.is_some() || lit.is_some();
         let streaming = frame.loading > 0 || !frame.streaming.is_empty();
         // A non-path-traced capture waits for bounce light to settle too, so it shows the light a
         // still view settles to. Path-traced views trace rays directly and ignore probes.
         let path_traced =
-            frame.dev.view_mode == Some(ViewMode::PathTraced) || frame.dev.path_traced.is_some();
+            ViewMode::traces(frame.dev.view_mode.as_ref()) || frame.dev.path_traced.is_some();
         let settling = frame.dev.bounce_light_settling && !path_traced;
         self.film_back(back.as_ref(), streaming, settling, frame.viewpoint);
-        // Paths traced short of their samples.
-        let tracing = (frame.dev.path_traced).filter(|&taken| taken < gg_api::PATH_SAMPLES);
+        // What it read back is the view's light for captures of light, else the view.
+        let back = match (back, lit) {
+            (_, Some(light)) => Some(light.map(Read::Light)),
+            (Some(shot), None) => Some(shot.map(Read::View)),
+            (None, None) => None,
+        };
+        let paths = frame.dev.path_traced;
+        // Whether a capture waits for more paths.
+        let mut tracing = false;
         match back {
-            Some(Ok(shot)) => {
+            Some(Ok(read)) => {
                 let now = Instant::now();
-                if let Some(taken) = tracing {
+                if let Some(taken) = paths {
                     let late = (self.riding).extract_if(.., |capturing| {
-                        now.duration_since(capturing.since) >= TRACE_WAIT
+                        let short = capturing.traced(taken, now);
+                        let late = now.duration_since(capturing.since) >= TRACE_WAIT;
+                        tracing |= short && !late;
+                        short && late
                     });
                     for capturing in late {
-                        let message = format!(
-                            "the view's paths traced took {taken} of {} a pixel in {} s; a \
-                             smaller view or a faster GPU takes them sooner",
-                            gg_api::PATH_SAMPLES,
-                            TRACE_WAIT.as_secs()
-                        );
+                        let asked = capturing.paths.unwrap_or(gg_api::PATH_SAMPLES);
+                        let seconds = TRACE_WAIT.as_secs();
+                        let message = match capturing.paths {
+                            Some(_) => format!(
+                                "the view's paths traced took {taken} of {asked} a pixel, and no \
+                                 more in {seconds} s, as where what they read keeps changing: \
+                                 pause the game"
+                            ),
+                            None => format!(
+                                "the view's paths traced took {taken} of {asked} a pixel in \
+                                 {seconds} s; a smaller view or a faster GPU takes them sooner, \
+                                 and `paths` waits longer"
+                            ),
+                        };
                         let error = gg_core::Error::new(codes::API_PATH_TRACED, message);
                         capturing.reply.send(Err(failure(&error)));
                     }
                 }
                 let taken = (self.riding).extract_if(.., |capturing| {
-                    let waits = streaming
-                        || (settling && capturing.view_mode != Some(ViewMode::PathTraced));
-                    tracing.is_none()
-                        && (!waits || now.duration_since(capturing.since) >= CAPTURE_WAIT)
+                    let waits =
+                        streaming || (settling && !ViewMode::traces(capturing.view_mode.as_ref()));
+                    let short = paths.is_some_and(|taken| capturing.traced(taken, now));
+                    !short && (!waits || now.duration_since(capturing.since) >= CAPTURE_WAIT)
                 });
                 for Capturing {
                     reply,
@@ -388,7 +436,34 @@ impl Api {
                 } in taken
                 {
                     let unfinished =
-                        streaming || (settling && view_mode != Some(ViewMode::PathTraced));
+                        streaming || (settling && !ViewMode::traces(view_mode.as_ref()));
+                    let shot = match &read {
+                        Read::View(shot) => shot,
+                        Read::Light(light) => {
+                            let path = path.expect("a capture of light names its file");
+                            let [width, height] = light.size;
+                            let writing = Writing::Light {
+                                light: light.clone(),
+                                captured: gg_api::Captured {
+                                    path: Some(path),
+                                    width,
+                                    height,
+                                    pixel: None,
+                                    ticks: self.riding_ticks,
+                                    streaming: unfinished,
+                                    paths,
+                                },
+                                reply,
+                            };
+                            // The thread runs until the API drops.
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "the writing thread runs until the API drops"
+                            )]
+                            let _ = self.pngs.send(writing);
+                            continue;
+                        }
+                    };
                     if probe.is_some() || frame.dev.capture_pixel.is_some() {
                         let at = at.expect("a probe asks for a pixel");
                         let ([width, height], pixel) = match frame.dev.capture_pixel {
@@ -399,7 +474,7 @@ impl Api {
                                 });
                                 ([w, h], color)
                             }
-                            None => (shot.size, pixel_at(&shot, at)),
+                            None => (shot.size, pixel_at(shot, at)),
                         };
                         let captured = gg_api::Captured {
                             width,
@@ -408,6 +483,7 @@ impl Api {
                             ticks: self.riding_ticks,
                             streaming: unfinished,
                             path: None,
+                            paths,
                         };
                         let Some((probe, named)) = probe else {
                             reply.result(&captured);
@@ -467,6 +543,7 @@ impl Api {
                         named,
                         ticks: self.riding_ticks,
                         streaming: unfinished,
+                        paths,
                         reply,
                     };
                     // The thread runs until the API drops.
@@ -545,13 +622,14 @@ impl Api {
                 reply.result(&entity);
             }
         }
-        let (bare, view_mode) = (self.bare, &self.view_mode);
+        let (bare, view_mode, light) = (self.bare, &self.view_mode, self.light);
         // Each frame reads at most one capture's ID. A skipped frame tries again with a new ticket.
         let picks = |c: &Capturing| matches!(c.probe, Some((Probe::Pick, _)));
         let mut picking = self.riding.iter().any(picks);
         let kind = (self.asked).extract_if(.., |capturing| {
             if capturing.own != bare
                 || capturing.view_mode != *view_mode
+                || capturing.light != light
                 || (self.film_viewpoint && capturing.probe.is_some())
             {
                 return false;
@@ -577,10 +655,11 @@ impl Api {
             && self
                 .riding
                 .iter()
-                .any(|capturing| capturing.view_mode != Some(ViewMode::PathTraced));
-        self.warn_stuck(came_back, streaming, settling_riding, tracing.is_some());
+                .any(|capturing| !ViewMode::traces(capturing.view_mode.as_ref()));
+        self.warn_stuck(came_back, streaming, settling_riding, tracing);
         let filming = self.film_hands(streaming, settling, ticks);
         frame.dev.capture = !self.riding.is_empty() || filming;
+        frame.dev.light = light;
         let publishing = frame.dev.publish.as_ref().is_some_and(|p| !p.skip);
         frame.dev.capture_pixel = match self.riding.as_slice() {
             [one]
@@ -661,7 +740,7 @@ impl Api {
         if film.back.len() == film.handed.len() {
             return;
         }
-        let unfinished = streaming || (settling && film.view_mode != Some(ViewMode::PathTraced));
+        let unfinished = streaming || (settling && !ViewMode::traces(film.view_mode.as_ref()));
         let shot = match back {
             Some(Ok(shot)) => crop(shot, film.rect).ok_or_else(|| {
                 let message = format!(
@@ -718,7 +797,7 @@ impl Api {
         let Some(film) = film else {
             return false;
         };
-        let waits = streaming || (settling && film.view_mode != Some(ViewMode::PathTraced));
+        let waits = streaming || (settling && !ViewMode::traces(film.view_mode.as_ref()));
         film.started |= !waits || film.since.elapsed() >= CAPTURE_WAIT;
         if film.started {
             film.handed.push(ticks);
@@ -736,9 +815,10 @@ impl Api {
 
     /// Whether the frame being made is unpublished.
     ///
-    /// It is when bare, or when showing what a capture asks in place of the view's light.
+    /// It is when bare, when showing what a capture asks in place of the view's light, or when it
+    /// reads the light back rather than the view.
     fn apart(&self) -> bool {
-        self.bare || self.view_mode.is_some()
+        self.bare || self.view_mode.is_some() || self.light
     }
 
     /// While the view is published, waits at most `timeout` for the client to take the frame

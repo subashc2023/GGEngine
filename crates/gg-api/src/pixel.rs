@@ -382,6 +382,7 @@ mod tests {
             pixel,
             ticks: 9,
             streaming: false,
+            paths: None,
         }
     }
 

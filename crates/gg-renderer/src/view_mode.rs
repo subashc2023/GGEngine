@@ -62,6 +62,12 @@ pub enum ViewMode<'a> {
 /// them is the light of 17 bounces and more.
 pub const TRACED_BOUNCES: u32 = 16;
 
+/// A digest of what decides the light [`ViewMode::PathTraced`] finds: the tracer's compiled
+/// shaders, those that make the skies and masks it reads, and the code that feeds them.
+///
+/// Light traced and kept with it stays good while it does, for the same scene.
+pub const TRACER: &str = env!("GG_TRACER");
+
 /// An image a frame made that [`ViewMode::Image`] finds, as [`Renderer::images`] lists them.
 ///
 /// It has its debug name, what it holds, which says how a view mode reads it, and its size in

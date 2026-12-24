@@ -79,7 +79,7 @@ use edits::{Offer, assets_named, operations, save_prefab, words};
 use files::{Fitting, Hearing, Refining, Taken, Writing, write_pngs, write_snapshots};
 use observation::Stamp;
 use parse::{Call, Hold, WorldToScreenTarget, bad_params};
-use view::{Capturing, Filming, Picking, input_event};
+use view::{Capturing, Filming, Picking, input_event, is_light};
 #[cfg(test)]
 use world::list;
 use world::{EntitiesCache, Listing, Subject, Which, assets, entity, field};
@@ -255,12 +255,14 @@ pub(crate) struct Api {
     films: Vec<Filming>,
     film_frame: bool,
     film_viewpoint: bool,
-    /// Whether the frame being made is bare, and what it shows in place of the view's light.
+    /// Whether the frame being made is bare, what it shows in place of the view's light, and
+    /// whether it reads the light back rather than the view.
     ///
-    /// Both are decided as the frame started, from the film capturing, else from the oldest
+    /// They're decided as the frame started, from the film capturing, else from the oldest
     /// capture waiting. A bare frame is apart, not published.
     bare: bool,
     view_mode: Option<ViewMode>,
+    light: bool,
     /// The viewport as clients set it. Each part is `None` where it's the game's own. `seen` is
     /// filled in as the viewport is answered.
     viewport: ViewportState,
@@ -484,6 +486,7 @@ impl Api {
             film_viewpoint: false,
             bare: false,
             view_mode: None,
+            light: false,
             viewport: ViewportState {
                 viewpoint: None,
                 outline: None,
@@ -497,6 +500,7 @@ impl Api {
                 revision: 0,
                 run,
                 seen: None,
+                tracer: Some(gg_renderer::TRACER.to_owned()),
             },
             picks: Vec::new(),
             images_asked: Vec::new(),
@@ -583,16 +587,17 @@ impl Api {
         let film = (self.films.first()).filter(|film| film.handed.len() < film.count as usize);
         let kind = match (self.riding.first(), film, self.asked.first()) {
             (Some(capturing), ..) | (None, None, Some(capturing)) => {
-                Some((capturing.own, capturing.view_mode.clone()))
+                Some((capturing.own, capturing.view_mode.clone(), capturing.light))
             }
-            (None, Some(film), _) => Some((false, film.view_mode.clone())),
+            (None, Some(film), _) => Some((false, film.view_mode.clone(), false)),
             (None, None, None) => None,
         };
-        (self.bare, self.view_mode) = kind.unwrap_or_default();
+        (self.bare, self.view_mode, self.light) = kind.unwrap_or_default();
         cx.dev.viewport.bare = self.bare;
         cx.dev.viewport.captured = self.view_mode.clone();
         let filming = film.filter(|film| {
             !self.bare
+                && !self.light
                 && self.view_mode == film.view_mode
                 && (film.viewpoints.is_empty() || !self.riding.iter().any(|c| c.probe.is_some()))
         });
@@ -1110,16 +1115,24 @@ impl Api {
                 view_mode,
                 rect,
                 most_side,
+                paths,
+                bounces,
             } => self.asked.push(Capturing {
                 reply,
                 probe: probe.map(|probe| (probe, names)),
+                light: path.as_deref().is_some_and(is_light),
                 path,
                 at,
                 own,
-                view_mode: view_mode.as_ref().map(ViewMode::of),
+                view_mode: match bounces {
+                    Some(bounces) => Some(ViewMode::PathTraced { bounces }),
+                    None => view_mode.as_ref().map(ViewMode::of),
+                },
                 rect,
                 most_side,
+                paths,
                 since: Instant::now(),
+                most_taken: 0,
             }),
             Call::Frames {
                 dir,

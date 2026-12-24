@@ -3769,7 +3769,8 @@ a mode games ship with.
     gg-bvh holds each triangle in one leaf.
   - An exact copy of an instance is traced once, because shadow rays would pass both.
 - Light accumulates over frames until the samples asked for, or without a cap while the view stays
-  still (`samples: None`, as the viewport uses it; captures wait for at least 1,024 paths a pixel).
+  still (`samples: None`, as the viewport uses it; captures wait for at least 1,024 paths a pixel,
+  or as many as they ask).
   Each pixel sums paths in 4,096-path blocks folded into a total slot so long runs keep `f32`
   precision. Accumulation starts over when anything it reads changes.
   - A frame takes the paths that come nearest 33 ms on the GPU, by the time of the last frame

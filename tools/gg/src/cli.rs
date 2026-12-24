@@ -106,7 +106,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-pub(crate) const VALUED: [&str; 81] = [
+pub(crate) const VALUED: [&str; 83] = [
     "--words",
     "--revision",
     "--recipe",
@@ -188,6 +188,8 @@ pub(crate) const VALUED: [&str; 81] = [
     "--seed",
     "--key",
     "--answers",
+    "--bounces",
+    "--paths",
 ];
 
 /// The flags of [`VALUED`] that take every argument up to the next flag, one at least.
@@ -877,7 +879,7 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
         }
         "capture" => {
             let usage = "capture [--own] [--view-mode <NAME>[,<NAME>...]]... [--rect X,Y,W,H] \
-                         [--most-side <N>] [PATH]";
+                         [--most-side <N>] [--paths <N>] [--bounces <N>] [PATH]";
             let path = parsed.positional(0, 1, usage)?;
             let mut params = json!({});
             if let Some(path) = path.first() {
@@ -894,6 +896,14 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 params["most_side"] = json!(side.ok_or_else(|| {
                     bad("`--most-side` takes a whole number of pixels from 1".to_owned())
                 })?);
+            }
+            for (flag, param) in [("--paths", "paths"), ("--bounces", "bounces")] {
+                if let Some(given) = parsed.value(flag) {
+                    let count = given.parse::<u32>().map_err(|_| {
+                        bad(format!("`{flag}` takes a whole number, not `{given}`"))
+                    })?;
+                    params[param] = json!(count);
+                }
             }
             let given = parsed.values("--view-mode");
             let view_modes = (given.iter().flat_map(|names| names.split(',')))

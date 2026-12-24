@@ -124,12 +124,17 @@ pub(crate) struct ExtractedDev {
     output: Option<Outcome>,
     /// Whether the frame reads the game's view back, for the tool API's captures.
     pub(crate) capture: bool,
+    /// Whether what it reads back is the view's light, unrounded, in place of the view
+    /// ([`Renderer::light_read`]).
+    pub(crate) light: bool,
     /// A lone pixel request needs just its texel unless another client needs the whole view.
     pub(crate) capture_pixel: Option<[u32; 2]>,
     /// An ID to read with the capture, in view pixels. Extraction gives it a fresh ticket.
     pub(crate) probe: Option<PixelPick>,
     /// The view it read back, if asked and rendered.
     pub(crate) captured: Option<Result<Shot>>,
+    /// The light it read back, if asked for it and rendered.
+    pub(crate) lit: Option<Result<gg_api::pfm::Image>>,
     /// How many paths each pixel had taken, if the frame showed paths traced
     /// ([`Renderer::path_traced`]).
     pub(crate) path_traced: Option<u32>,
@@ -354,9 +359,25 @@ impl Render for Renderer {
             self.adapt_from(adapted);
         }
         #[cfg(feature = "dev")]
-        let read_view = frame.dev.capture || frame.dev.publish.as_ref().is_some_and(|p| !p.skip);
+        let read_light = frame.dev.capture && frame.dev.light;
+        #[cfg(feature = "dev")]
+        let read_view = !read_light
+            && (frame.dev.capture || frame.dev.publish.as_ref().is_some_and(|p| !p.skip));
         #[cfg(not(feature = "dev"))]
         let read_view = false;
+        #[cfg(feature = "dev")]
+        {
+            self.read_light(read_light);
+            if read_light {
+                // What follows the light, or changes it as a camera would. The frame after has
+                // them again, as extraction sets them each frame.
+                frame.bloom = 0.0;
+                frame.depth_of_field = None;
+                frame.motion_blur = None;
+                frame.lens = gg_renderer::Lens::NONE;
+                frame.view_blur = 0.0;
+            }
+        }
         #[cfg(feature = "dev")]
         let read_picks = !frame.dev.bare;
         #[cfg(not(feature = "dev"))]
@@ -468,7 +489,9 @@ impl Render for Renderer {
             frame.dev.bounce_light_settling = self.bounce_light_settling();
         }
         #[cfg(feature = "dev")]
-        let (waited, publish) = if read_view && rendered {
+        let (waited, publish) = if read_light && rendered {
+            (frame.take_light(self), Duration::ZERO)
+        } else if read_view && rendered {
             frame.take_view(self)
         } else {
             (Duration::ZERO, Duration::ZERO)
@@ -497,6 +520,33 @@ impl Render for Renderer {
 
 #[cfg(feature = "dev")]
 impl Extracted {
+    /// Waits for the GPU and takes the view's light, once the frame has rendered and read it back.
+    /// Returns the wait.
+    fn take_light(&mut self, renderer: &Renderer) -> Duration {
+        let start = Instant::now();
+        let read = renderer.light_read();
+        let waited = start.elapsed();
+        let light = read.and_then(|read| {
+            let read = read.ok_or_else(|| {
+                let message = "the game's view has no light, as while it has no area, or shows \
+                               pixels from elsewhere, as the editor shows a game's";
+                Error::new(codes::API_NO_VIEW, message)
+            })?;
+            let mut bytes = vec![0; read.bytes() as usize];
+            read.read_into(&mut bytes)?;
+            let half = |low, high| gg_core::math::from_half(u16::from_le_bytes([low, high]));
+            let pixels = bytes.as_chunks::<8>().0.iter();
+            Ok(gg_api::pfm::Image {
+                size: read.size(),
+                pixels: pixels
+                    .map(|&[r, r2, g, g2, b, b2, ..]| [half(r, r2), half(g, g2), half(b, b2)])
+                    .collect(),
+            })
+        });
+        self.dev.lit = Some(light);
+        waited
+    }
+
     /// Waits for the GPU and takes the view, once the frame has rendered and read the view back.
     ///
     /// Captures get a copy of the view, or the error. Unless publishing is skipped, the client's

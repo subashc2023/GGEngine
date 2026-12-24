@@ -567,6 +567,7 @@ pub mod fetch;
 mod input;
 mod look;
 pub mod luau;
+pub mod pfm;
 pub mod pixel;
 pub mod private;
 pub mod project;
@@ -1208,6 +1209,7 @@ mod tests {
             revision: 3,
             run: 7,
             seen: Some(seen),
+            tracer: None,
         };
         assert_eq!(state, expected);
         let moded = ViewportState {

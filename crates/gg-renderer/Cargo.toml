@@ -31,6 +31,8 @@ egui = ["dep:epaint"]
 # on macOS do.
 [build-dependencies]
 syn.workspace = true
+# The path tracer's digest (`gg_renderer::TRACER`).
+gg-sha256.workspace = true
 
 [dev-dependencies]
 egui.workspace = true

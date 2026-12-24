@@ -5699,6 +5699,9 @@ fn captures_ride_with_frames_of_their_kind_and_bare_ones_go_unpublished() {
             view_mode,
             rect: None,
             most_side: None,
+            light: false,
+            paths: None,
+            most_taken: 0,
             since: Instant::now(),
         });
     }
@@ -5794,6 +5797,9 @@ fn a_capture_waits_within_its_bound_for_assets_to_stream() {
             view_mode: None,
             rect: None,
             most_side: None,
+            light: false,
+            paths: None,
+            most_taken: 0,
             since,
         });
     }
@@ -5857,6 +5863,9 @@ fn bounce_light_settling_holds_regular_captures_but_not_loading_or_path_traced()
             view_mode: None,
             rect: None,
             most_side: None,
+            light: false,
+            paths: None,
+            most_taken: 0,
             since,
         });
     }
@@ -5899,15 +5908,18 @@ fn bounce_light_settling_holds_regular_captures_but_not_loading_or_path_traced()
         path: Some(dir.0.join("3.png")),
         at: None,
         own: false,
-        view_mode: Some(ViewMode::PathTraced),
+        view_mode: Some(PATHS),
         rect: None,
         most_side: None,
+        light: false,
+        paths: None,
+        most_taken: 0,
         since: Instant::now(),
     });
     api.serve(&mut cx, &mut Stack::default(), &mut stepper);
     api.frame_back(&mut frame, &cx, &stepper);
     assert!(frame.dev.capture);
-    frame.dev.view_mode = Some(ViewMode::PathTraced);
+    frame.dev.view_mode = Some(PATHS);
     frame.dev.path_traced = Some(gg_api::PATH_SAMPLES);
     frame.dev.bounce_light_settling = true;
     frame.dev.captured = Some(Ok(Shot {
@@ -5922,6 +5934,11 @@ fn bounce_light_settling_holds_regular_captures_but_not_loading_or_path_traced()
     );
     assert!(!frame.dev.capture);
 }
+
+/// Paths traced as a view shows them unless a capture says how far they bounce.
+const PATHS: ViewMode = ViewMode::PathTraced {
+    bounces: gg_renderer::TRACED_BOUNCES,
+};
 
 /// A capture of paths traced rides on while the frames' pixels have taken fewer than
 /// [`gg_api::PATH_SAMPLES`].
@@ -5948,9 +5965,12 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
             path: Some(dir.0.join(format!("{id}.png"))),
             at: None,
             own: false,
-            view_mode: Some(ViewMode::PathTraced),
+            view_mode: Some(PATHS),
             rect: None,
             most_side: None,
+            light: false,
+            paths: None,
+            most_taken: 0,
             since,
         });
     }
@@ -5991,7 +6011,7 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
     // Interactive path tracing accumulates without a sample cap, and a capture asked once the
     // viewport has already accumulated past `PATH_SAMPLES` completes immediately.
     assert_eq!(
-        ViewMode::PathTraced.renderer(),
+        PATHS.renderer(),
         gg_renderer::ViewMode::PathTraced {
             samples: None,
             bounces: gg_renderer::TRACED_BOUNCES,
@@ -6003,9 +6023,12 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
         path: Some(dir.0.join("3.png")),
         at: None,
         own: false,
-        view_mode: Some(ViewMode::PathTraced),
+        view_mode: Some(PATHS),
         rect: None,
         most_side: None,
+        light: false,
+        paths: None,
+        most_taken: 0,
         since: Instant::now(),
     });
     api.serve(&mut cx, &mut Stack::default(), &mut stepper);
@@ -6020,6 +6043,76 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
     let (id, code, _) = answer(DEADLINE).expect("an answer past PATH_SAMPLES");
     assert_eq!((id, code), (3, None));
     assert!(!frame.dev.capture);
+}
+
+/// A capture that says how many paths to wait for waits as long as pixels keep taking them, however
+/// long ago it was asked, and answers how many they took. It fails once they take none for
+/// [`TRACE_WAIT`].
+#[test]
+fn a_capture_waits_for_the_paths_it_asks_while_they_come() {
+    let (mut api, _) = started("Api Paths Asked");
+    let mut cx = Context::seeded(15);
+    let mut stepper = Stepper::default();
+    let mut frame = Extracted::default();
+    let dir = Scratch::new("api-paths-asked");
+    fs::create_dir_all(&dir.0).expect("a directory");
+    let (to, answers) = mpsc::channel();
+    let long_ago = Instant::now()
+        .checked_sub(TRACE_WAIT + Duration::from_secs(1))
+        .expect("a time that long ago");
+    let path = dir.0.join("light.pfm");
+    let asked = |id, path: &Path| Capturing {
+        probe: None,
+        reply: reply(id, &to),
+        path: Some(path.to_owned()),
+        at: None,
+        own: false,
+        view_mode: Some(PATHS),
+        light: true,
+        rect: None,
+        most_side: None,
+        paths: Some(4_096),
+        since: long_ago,
+        most_taken: 0,
+    };
+    api.asked.push(asked(1, &path));
+    let light = gg_api::pfm::Image {
+        size: [1, 1],
+        pixels: vec![[0.25, 70_000.0, 0.0]],
+    };
+    // Paths past the default count, short of those asked, then enough.
+    for taken in [4, 2_048, 4_100] {
+        api.serve(&mut cx, &mut Stack::default(), &mut stepper);
+        api.frame_back(&mut frame, &cx, &stepper);
+        assert!(frame.dev.capture && frame.dev.light, "it reads the light");
+        frame.dev.path_traced = Some(taken);
+        frame.dev.lit = Some(Ok(light.clone()));
+    }
+    api.frame_back(&mut frame, &cx, &stepper);
+    let (line, _) = answers.recv_timeout(DEADLINE).expect("an answer");
+    let answer: Value = serde_json::from_str(&line).expect("an answer's JSON");
+    assert_eq!(answer["result"]["paths"], 4_100, "{line}");
+    let written = fs::read(&path).expect("the light, written");
+    assert_eq!(gg_api::pfm::decode(&written), Ok(light.clone()));
+    assert!(!frame.dev.capture);
+
+    // Paths that start over each frame, as in a world that moves, never come to more.
+    api.asked.push(asked(2, &path));
+    for taken in [4, 4] {
+        api.serve(&mut cx, &mut Stack::default(), &mut stepper);
+        api.frame_back(&mut frame, &cx, &stepper);
+        for riding in &mut api.riding {
+            riding.since = long_ago;
+        }
+        frame.dev.path_traced = Some(taken);
+        frame.dev.lit = Some(Ok(light.clone()));
+    }
+    api.frame_back(&mut frame, &cx, &stepper);
+    let (line, _) = answers.recv_timeout(DEADLINE).expect("a failure");
+    let answer: Value = serde_json::from_str(&line).expect("an answer's JSON");
+    assert_eq!(answer["error"]["code"], "api.path_traced", "{line}");
+    let message = answer["error"]["message"].as_str().expect("a message");
+    assert!(message.contains("took 4 of 4096"), "{message}");
 }
 
 /// An `images` has frames list their images until one frame brings its images back.
@@ -6099,6 +6192,9 @@ fn a_capture_with_a_pixel_answers_its_bytes_and_writes_nothing() {
             view_mode: None,
             rect,
             most_side,
+            light: false,
+            paths: None,
+            most_taken: 0,
             since: Instant::now(),
         });
     }
@@ -6814,6 +6910,8 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         view_mode: None,
         rect: None,
         most_side: None,
+        paths: None,
+        bounces: None,
     };
     assert_eq!(parse(&request("capture", json!({"own": true}))), Ok(own));
     let shown = Call::Capture {
@@ -6824,6 +6922,8 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         view_mode: Some(gg_api::ViewMode::Image("view depth".to_owned())),
         rect: None,
         most_side: None,
+        paths: None,
+        bounces: None,
     };
     let given = json!({"view_mode": {"image": "view depth"}});
     assert_eq!(parse(&request("capture", given)), Ok(shown));
@@ -6835,6 +6935,8 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         view_mode: None,
         rect: None,
         most_side: None,
+        paths: None,
+        bounces: None,
     };
     assert_eq!(
         parse(&request("capture", json!({"at": [3, 4.5]}))),
@@ -6848,11 +6950,26 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         panic!("a rect parses");
     };
     assert_eq!((rect, most_side), (Some([1, 2, 30, 40]), Some(16)));
+    let pfm = std::env::temp_dir().join("light.pfm");
+    let given = json!({"path": pfm, "view_mode": "path_traced", "paths": 4096, "bounces": 0});
+    let Ok(Call::Capture { paths, bounces, .. }) = parse(&request("capture", given)) else {
+        panic!("light of paths traced parses");
+    };
+    assert_eq!((paths, bounces), (Some(4096), Some(0)));
     for given in [
         json!({"rect": [1, 2, 0, 40]}),
         json!({"most_side": 0}),
         json!({"probe": "pick"}),
         json!({"probe": "view", "at": [0, 0], "most_side": 1}),
+        // Light is of the whole view, as a PFM, and an image isn't light.
+        json!({"path": pfm, "at": [0, 0]}),
+        json!({"path": pfm, "rect": [0, 0, 8, 8]}),
+        json!({"path": pfm, "most_side": 8}),
+        json!({"path": pfm, "view_mode": {"image": "view depth"}}),
+        json!({"paths": 0}),
+        json!({"bounces": 1}),
+        json!({"bounces": 1, "view_mode": "roughness"}),
+        json!({"bounces": 65, "view_mode": "path_traced"}),
     ] {
         let refused = parse(&request("capture", given.clone())).err();
         assert_eq!(

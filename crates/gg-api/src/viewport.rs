@@ -7,6 +7,17 @@ use serde::{Deserialize, Serialize};
 
 /// What `capture` takes: the PNG's `path`, and more.
 ///
+/// A `path` that ends in `.pfm` takes the view's light instead, unrounded: linear RGB in 32-bit
+/// floats ([`crate::pfm`]).
+///
+/// - It's the light the tonemapping reads, times the exposure, before the canvas and the UI. It
+///   leaves out the bloom, depth of field, motion blur, lens effects and color grading.
+/// - The raster's and [`ViewMode::PathTraced`]'s are in the same units.
+/// - Of the other view modes, it takes every one but [`ViewMode::Image`]: a part of shading, each
+///   value linear.
+/// - It's of the whole view. With `at`, `rect` or `most_side`, it's refused with
+///   `api.bad_params`.
+///
 /// `path` is an absolute path in a directory that exists. Without it, the PNG goes in `captures`
 /// beside the executable, named for the run, as `sandbox-4242-7.png`. The newest 32 there are kept,
 /// and older ones are removed as each is written, except those a client named. With `at` and no
@@ -53,6 +64,20 @@ pub struct Capture {
     /// 0 is refused with `api.bad_params`. Left out when `None`, like `rect`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub most_side: Option<u32>,
+    /// The paths a pixel to wait for, where the view shows [`ViewMode::PathTraced`], in place of
+    /// [`PATH_SAMPLES`].
+    ///
+    /// The capture then waits as long as pixels keep taking paths, and fails with
+    /// `api.path_traced` once they took none for 25 s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<NonZeroU32>,
+    /// The most times a path bounces, from 0 to 64, in place of 16, for a `view_mode` of
+    /// [`ViewMode::PathTraced`].
+    ///
+    /// At 0, points are lit only straight from lights, emitters and the sky. Each more adds the
+    /// light that bounced once more. Refused with another `view_mode` or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounces: Option<u32>,
 }
 
 /// What `capture` answers: the PNG's `path`, its size, and the pixel asked for.
@@ -88,6 +113,10 @@ pub struct Captured {
     /// That frame shows a stand-in for a texture, or nothing for a mesh.
     #[serde(default)]
     pub streaming: bool,
+    /// How many paths each pixel had taken, where the view shows [`ViewMode::PathTraced`]: what
+    /// was asked for or a few more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<u32>,
 }
 
 /// The most frames a `frames` captures.
@@ -448,7 +477,8 @@ pub enum ViewMode {
     /// shaders (and skinned meshes without ray queries). The view keeps growing less noisy frame
     /// by frame until something it reads changes. A capture waits until every pixel has taken at
     /// least [`PATH_SAMPLES`] paths, at most 25 s. After that, it fails with `api.path_traced`,
-    /// saying how many each took. A GPU without ray queries, as macOS's are, traces the same
+    /// saying how many each took. [`Capture::paths`] asks for more or fewer, however long they
+    /// take. A GPU without ray queries, as macOS's are, traces the same
     /// light several times slower.
     PathTraced,
     /// An image the frame makes, by debug name, read by its kind:
@@ -467,8 +497,12 @@ pub enum ViewMode {
 /// The most bytes a [`ViewMode::Image`]'s name has.
 pub const MOST_IMAGE_NAME: usize = 64;
 
-/// The minimum paths a pixel takes before a capture of [`ViewMode::PathTraced`] completes.
+/// The minimum paths a pixel takes before a capture of [`ViewMode::PathTraced`] completes, unless
+/// it asks for others ([`Capture::paths`]).
 pub const PATH_SAMPLES: u32 = 1_024;
+
+/// The most [`Capture::bounces`] takes.
+pub const MOST_BOUNCES: u32 = 64;
 
 /// What `viewport` answers: the viewport once set, each part `None` where it's the game's own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -507,6 +541,13 @@ pub struct ViewportState {
     /// `None` before the first frame, and while the viewpoint has a number that isn't finite, which
     /// JSON can't carry. A `viewport` setting a viewpoint answers before a frame draws with it.
     pub seen: Option<Viewpoint>,
+    /// A digest of the path tracer the game was built with: its compiled shaders and the code
+    /// that feeds them.
+    ///
+    /// By it, a tool tells whether light it traced and kept is still what this game would trace.
+    /// `None` from an engine older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracer: Option<String>,
 }
 
 /// Who set each part of the viewport, by the name it said hello with; `None` where it's the game's
