@@ -729,8 +729,8 @@ is a JSON object of parts, as the API's `viewport` takes them, set before the vi
   {\"view_mode\":\"roughness\"} or {\"view_mode\":{\"image\":\"view depth\"}};
 - `skip`, the passes the view leaves out, to narrow down which one makes what it shows:
   {\"skip\":[\"reflections\",\"shadows\"]}, of `ambient_occlusion`, `bounce_light`, `reflections`,
-  `shadows`, `fog`, `bloom`, `depth_of_field`, `motion_blur`, `antialiasing`, `color_grading`, `lens`
-  and `auto_exposure`;
+  `shadows`, `fog`, `bloom`, `depth_of_field`, `motion_blur`, `antialiasing`, `color_grading`,
+  `lens`, `auto_exposure`, `lights` and `sky`;
 - `max_fps`, the most frames a second a game embedded in a tool renders, as the editor's game frame
   rate limit sets it: {\"max_fps\":10};
 - `render_scale`, the share of the view's pixels rendered across and down, 0.25 to 1, in place of
@@ -774,7 +774,8 @@ with the world, which `capture` shows; a shape round a first-person view's eye i
   lights      Point lights' ranges, spot lights' cones, a directional light's arrow ahead
   sounds      Where sounds play, with circles as far as they're heard
 Passes, for `--skip`: `ambient_occlusion`, `bounce_light`, `reflections`, `shadows`, `fog`,
-`bloom`, `depth_of_field`, `motion_blur`, `antialiasing`, `color_grading`, `lens`, `auto_exposure`.
+`bloom`, `depth_of_field`, `motion_blur`, `antialiasing`, `color_grading`, `lens`, `auto_exposure`,
+`lights`, `sky`.
 ",
             },
             Help {

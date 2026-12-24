@@ -118,6 +118,8 @@ fn pass_label(pass: Pass) -> &'static str {
         Pass::ColorGrading => "Color grading",
         Pass::Lens => "Lens",
         Pass::AutoExposure => "Auto exposure",
+        Pass::Lights => "Lights",
+        Pass::Sky => "Sky",
     }
 }
 

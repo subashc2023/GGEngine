@@ -331,7 +331,7 @@ pub struct ViewportSettings {
 /// A pass of the view the viewport can leave out, to find which makes what the view shows.
 ///
 /// Each pass is named as the world `Environment`'s field that turns it on, or `shadows`, the
-/// lights' field. The view draws as it would if the environment were without the pass, with every
+/// lights' field, or `lights`. The view draws as it would if the environment were without the pass, with every
 /// frame as valid. The game, its environment and lights among it, is unchanged, and a capture of
 /// the game's own view shows it as it is. A pass the view doesn't run leaves nothing out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -362,11 +362,17 @@ pub enum Pass {
     Lens,
     /// Auto exposure: the view is exposed at the environment's exposure.
     AutoExposure,
+    /// The lights: none shines, and models show what else lights them, or black. An image sky's sun
+    /// is the sky's.
+    Lights,
+    /// The sky: the clear color shows, and nothing lights the world from all around. Without lights
+    /// either, unless they're left out too, models draw unlit.
+    Sky,
 }
 
 impl Pass {
     /// Every pass, in the order of its variants.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::AmbientOcclusion,
         Self::BounceLight,
         Self::Reflections,
@@ -379,6 +385,8 @@ impl Pass {
         Self::ColorGrading,
         Self::Lens,
         Self::AutoExposure,
+        Self::Lights,
+        Self::Sky,
     ];
 }
 

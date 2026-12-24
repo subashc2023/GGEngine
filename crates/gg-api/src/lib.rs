@@ -1095,6 +1095,8 @@ mod tests {
             "color_grading",
             "lens",
             "auto_exposure",
+            "lights",
+            "sky",
         ];
         assert_eq!(names, expected.map(|name| serde_json::json!(name)));
         for refused in [

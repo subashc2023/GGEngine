@@ -695,7 +695,7 @@ fn the_passes_the_viewport_leaves_out_are_left_out_of_the_frame_but_a_bare_one()
     };
 
     /// Each pass of a frame, in [`gg_api::Pass::ALL`]'s order. Shadows are given by the light's
-    /// shadow distance.
+    /// shadow distance, and the lights and the sky by whether they light.
     type Passes = (
         Option<AmbientOcclusion>,
         Option<BounceLight>,
@@ -708,7 +708,7 @@ fn the_passes_the_viewport_leaves_out_are_left_out_of_the_frame_but_a_bare_one()
         Antialiasing,
         ColorGrading,
         Lens,
-        Option<AutoExposure>,
+        (Option<AutoExposure>, bool, bool),
     );
 
     fn passes(frame: &Extracted) -> Passes {
@@ -724,13 +724,18 @@ fn the_passes_the_viewport_leaves_out_are_left_out_of_the_frame_but_a_bare_one()
             frame.antialiasing,
             frame.color_grading,
             frame.lens,
-            frame.auto_exposure,
+            (
+                frame.auto_exposure,
+                frame.lights[0].color.max_element() > 1.0,
+                frame.atmosphere.is_some(),
+            ),
         )
     }
     let mut cx = Context::seeded(1);
     // Every pass on, and none at the value that leaving it out would give.
     let everything = Environment {
         auto_exposure: Some(crate::AutoExposure::default()),
+        sky: crate::Sky::Atmosphere(crate::Atmosphere::default()),
         bloom: 0.5,
         color_grading: ColorGrading {
             contrast: 1.5,
@@ -764,7 +769,7 @@ fn the_passes_the_viewport_leaves_out_are_left_out_of_the_frame_but_a_bare_one()
         Antialiasing::Taa,
         everything.color_grading,
         everything.lens,
-        everything.auto_exposure,
+        (everything.auto_exposure, true, true),
     );
     assert_eq!(drawn, game, "the game's own");
     cx.dev.viewport.skip = gg_api::Pass::ALL.to_vec();
@@ -780,7 +785,7 @@ fn the_passes_the_viewport_leaves_out_are_left_out_of_the_frame_but_a_bare_one()
         Antialiasing::None,
         ColorGrading::IDENTITY,
         Lens::NONE,
-        None,
+        (None, false, false),
     );
     assert_eq!(passes(&handed_off(&mut cx)), none, "every pass left out");
     cx.dev.viewport.skip = vec![gg_api::Pass::Reflections];

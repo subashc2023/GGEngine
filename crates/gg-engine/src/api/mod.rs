@@ -70,8 +70,8 @@ impl ViewportSettings {
         self.captured.as_ref().or(set).cloned()
     }
 
-    /// Turns off each pass the viewport leaves out in `frame`, unless the frame is bare. `frame` is
-    /// as extracted from the game's environment and lights. See [`gg_api::Pass`].
+    /// Turns off each pass the viewport leaves out in `frame`, unless the frame is bare, as
+    /// [`leave_out`] does.
     pub(crate) fn leave_out(&self, frame: &mut crate::render_thread::Extracted) {
         if !self.bare {
             leave_out(&self.skip, frame);
@@ -79,8 +79,8 @@ impl ViewportSettings {
     }
 }
 
-/// Turns off each pass in `skip` in `frame`. `frame` is as extracted from the game's environment
-/// and lights. See [`gg_api::Pass`].
+/// Turns off each pass in `skip` in `frame`, except the lights' ([`leave_out_of_lights`]). `frame` is
+/// as extracted from the game's environment. See [`gg_api::Pass`].
 #[cfg(feature = "dev")]
 pub(crate) fn leave_out(skip: &[gg_api::Pass], frame: &mut crate::render_thread::Extracted) {
     use gg_api::Pass;
@@ -89,11 +89,8 @@ pub(crate) fn leave_out(skip: &[gg_api::Pass], frame: &mut crate::render_thread:
             Pass::AmbientOcclusion => frame.ambient_occlusion = None,
             Pass::BounceLight => frame.bounce_light = None,
             Pass::Reflections => frame.reflections = None,
-            Pass::Shadows => {
-                for light in &mut frame.lights {
-                    light.shadow_distance = None;
-                }
-            }
+            // The frame takes its lights later (`leave_out_of_lights`).
+            Pass::Shadows | Pass::Lights => {}
             Pass::Fog => frame.fog = None,
             Pass::Bloom => frame.bloom = 0.0,
             Pass::DepthOfField => frame.depth_of_field = None,
@@ -102,9 +99,42 @@ pub(crate) fn leave_out(skip: &[gg_api::Pass], frame: &mut crate::render_thread:
             Pass::ColorGrading => frame.color_grading = gg_renderer::ColorGrading::IDENTITY,
             Pass::Lens => frame.lens = gg_renderer::Lens::NONE,
             Pass::AutoExposure => frame.auto_exposure = None,
+            Pass::Sky => {
+                frame.sky = None;
+                frame.atmosphere = None;
+            }
         }
     }
 }
+
+/// Leaves the passes in `skip` that are the lights' out of a frame's `lights`, once it has them.
+#[cfg(feature = "dev")]
+pub(crate) fn leave_out_of_lights(
+    skip: &[gg_api::Pass],
+    lights: &mut Vec<gg_renderer::RenderLight>,
+) {
+    if skip.contains(&gg_api::Pass::Shadows) {
+        for light in &mut *lights {
+            light.shadow_distance = None;
+        }
+    }
+    if skip.contains(&gg_api::Pass::Lights) {
+        // A black one takes their place, because models draw unlit in a frame without lights.
+        lights.clear();
+        lights.push(BLACK_LIGHT);
+    }
+}
+
+/// A light that keeps a frame's models lit, by nothing: a frame without lights or a sky draws them
+/// unlit.
+pub(crate) const BLACK_LIGHT: gg_renderer::RenderLight = gg_renderer::RenderLight {
+    kind: gg_renderer::RenderLightKind::Directional,
+    position: gg_core::math::Vec3::ZERO,
+    direction: gg_core::math::Vec3::NEG_Z,
+    color: gg_core::math::Vec3::ZERO,
+    range: None,
+    shadow_distance: None,
+};
 
 /// Like [`gg_renderer::ViewMode`], with an owned image name so frames take it without allocating.
 #[cfg(feature = "dev")]

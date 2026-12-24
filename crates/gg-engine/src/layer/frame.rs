@@ -6,7 +6,7 @@ use bytemuck::NoUninit;
 use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_renderer::{
     Antialiasing, Circle, ColorGrading, Lens, Line, MAX_PICKS, MIN_RENDER_SCALE, Mesh, Projection,
-    RenderLight, RenderLightKind, Shader, Shaders, Sprite, Tonemapper, Viewpoint, Viewport,
+    Shader, Shaders, Sprite, Tonemapper, Viewpoint, Viewport,
 };
 use gg_world::WorldInternal;
 use tracing::warn;
@@ -1216,22 +1216,12 @@ impl Context {
         if frame.lights.is_empty() && !self.drawing.lit.is_empty() {
             // Keep lighting active when every world light is frustum-culled; an empty light list
             // tells the renderer to shade skyless scenes unlit.
-            frame.lights.push(RenderLight {
-                kind: RenderLightKind::Directional,
-                position: Vec3::ZERO,
-                direction: Vec3::NEG_Z,
-                color: Vec3::ZERO,
-                range: None,
-                shadow_distance: None,
-            });
+            frame.lights.push(crate::api::BLACK_LIGHT);
         }
         #[cfg(feature = "dev")]
-        if !self.dev.viewport.bare
-            && (self.dev.viewport.skip.contains(&gg_api::Pass::Shadows)
-                || self.dev.overlays.skip.contains(&gg_api::Pass::Shadows))
-        {
-            for light in &mut frame.lights {
-                light.shadow_distance = None;
+        if !self.dev.viewport.bare {
+            for skip in [&self.dev.viewport.skip, &self.dev.overlays.skip] {
+                crate::api::leave_out_of_lights(skip, &mut frame.lights);
             }
         }
         frame.pixels = self.frame.shown;

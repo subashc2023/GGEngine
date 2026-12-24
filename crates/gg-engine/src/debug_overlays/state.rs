@@ -183,7 +183,7 @@ pub(crate) const CHANNELS: [(Channel, &str); 16] = [
 ];
 
 /// The passes' names in the Render menu, in [`Pass::ALL`]'s order.
-pub(crate) const PASSES: [&str; 12] = [
+pub(crate) const PASSES: [&str; 14] = [
     "Ambient occlusion",
     "Bounce light",
     "Reflections",
@@ -196,6 +196,8 @@ pub(crate) const PASSES: [&str; 12] = [
     "Color grading",
     "Lens",
     "Auto exposure",
+    "Lights",
+    "Sky",
 ];
 
 /// Which overlays are on, the Render menu's choices and whether the bar shows.
