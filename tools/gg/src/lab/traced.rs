@@ -41,6 +41,10 @@ impl Of {
 /// doesn't bounce has little noise.
 const PARTS_FEWER: u32 = 4;
 
+/// How many times light is traced before a pixel that can't be light fails the run. Under
+/// KosmicKrisp, 1 of 55 references of 4,096 paths a pixel had one.
+const TRIES: u32 = 3;
+
 impl Lab<'_> {
     /// `subject`'s traced light and its noise's score, traced now unless it's kept.
     pub(super) fn reference(
@@ -84,7 +88,7 @@ impl Lab<'_> {
         game: &mut Game,
         subject: &Subject<'_>,
         of: Of,
-        trace: impl FnOnce(&mut Game, &std::path::Path) -> Result<f32, Failure>,
+        trace: impl Fn(&mut Game, &std::path::Path) -> Result<f32, Failure>,
     ) -> Result<(Image, f32), Failure> {
         let asked = self.asked;
         let paths = self.paths(of);
@@ -120,7 +124,24 @@ impl Lab<'_> {
         ));
         let noise = {
             let _tracing = self.tracing.lock().unwrap_or_else(PoisonError::into_inner);
-            trace(game, &path)?
+            // Without it, what a run leaves here isn't kept.
+            crate::ops::remove_if_present(&beside);
+            let mut tried = 1;
+            loop {
+                let noise = trace(game, &path)?;
+                let Some([x, y]) = gg_lab::stray(&read_light(&path)?) else {
+                    break noise;
+                };
+                let lost = format!(
+                    "{}: the pixel at {x}, {y} is brighter than any light, a value the GPU lost",
+                    subject.name
+                );
+                if tried == TRIES {
+                    return Err(failed(format!("{lost}, in each of {TRIES} traces")));
+                }
+                told(&format!("{lost}; tracing again"));
+                tried += 1;
+            }
         };
         let about = json!({
             "view": subject.name,

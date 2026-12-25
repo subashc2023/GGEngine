@@ -220,8 +220,10 @@ pub fn merged(kept: Vec<Row>, new: &[Row]) -> Vec<Row> {
 /// How much worse than the baseline a score may be before it's worse: some ten times what two runs
 /// of one build differ by.
 const MARGIN_LIGHT: f32 = 0.005;
-const MARGIN_TYPICAL: f32 = 0.003;
-const MARGIN_P90: f32 = 0.01;
+/// And a share of what there was. When a scene's textures come, by how busy the CPU is, moves what
+/// its light has settled to as it's captured: Bistro's `typical` by 2.5% and its `p90` by 4.5%.
+const MARGIN_TYPICAL: [f32; 2] = [0.003, 0.03];
+const MARGIN_P90: [f32; 2] = [0.01, 0.05];
 /// About the least an eye finds, and a share of what there was. Which frames a run captures moves
 /// patches by up to a tenth, flicker that comes in bursts by half, and crawl by a fifth.
 const MARGIN_PATCHES: [f32; 2] = [0.005, 0.1];
@@ -256,8 +258,8 @@ pub fn worse(kept: &Row, new: &Row) -> Vec<String> {
     let shared = |[least, share]: [f32; 2], was: f32| least + share * was;
     let margins = [
         MARGIN_LIGHT,
-        MARGIN_TYPICAL + noisy(was[1]),
-        MARGIN_P90 + noisy(was[2]),
+        shared(MARGIN_TYPICAL, was[1]) + noisy(was[1]),
+        shared(MARGIN_P90, was[2]) + noisy(was[2]),
         shared(MARGIN_PATCHES, was[3]),
         shared(MARGIN_FLICKER, was[4]),
         shared(MARGIN_CRAWL, was[5]),
@@ -363,6 +365,20 @@ mod tests {
         };
         assert_eq!(worse(&noisy(0.01), &noisy(0.03)), [""; 0]);
         assert_eq!(worse(&noisy(0.3), &noisy(0.32)).len(), 1);
+    }
+
+    /// Seven runs of one build scored Bistro so, by when its textures came.
+    #[test]
+    fn what_runs_of_one_build_differ_by_is_no_worse() {
+        let kept = row("bistro", 1.0763, 0.2425, 0.7847);
+        assert_eq!(
+            worse(&kept, &row("bistro", 1.0794, 0.2485, 0.8202)),
+            [""; 0]
+        );
+        assert_eq!(
+            worse(&kept, &row("bistro", 1.0763, 0.2555, 0.8402)).len(),
+            2
+        );
     }
 
     /// Patches, flicker and crawl have margins that grow with what there was.
