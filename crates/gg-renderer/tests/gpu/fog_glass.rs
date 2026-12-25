@@ -14,9 +14,9 @@ use gg_gpu::harness;
 use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, Births, BounceLight, Bursts, Circle, Clearcoat,
     Draws, Emission, EmitterShape, Fog, Glyph, Map, Material, Mesh, MeshDraw, Meshes, Mipmaps,
-    ModelVertex, PackedVertex, Particles, Projection, RenderData, RenderLight, RenderLightKind,
-    Renderer, Sampled, Settings, Sheen, SkyImage, Sprite, TRACED_BOUNCES, Texels, Texture,
-    Tonemapper, Viewpoint, Viewport, Volume, Workflow,
+    ModelVertex, PackedVertex, Particles, Projection, Reflections, RenderData, RenderLight,
+    RenderLightKind, Renderer, Sampled, Settings, Sheen, SkyImage, Sprite, TRACED_BOUNCES, Texels,
+    Texture, Tonemapper, Viewpoint, Viewport, Volume, Workflow,
 };
 
 use crate::cycles::{Finish, draw_triangles, flat};
@@ -176,6 +176,14 @@ fn ramped_floor(meshes: &mut Meshes, side: f32) -> Mesh<PackedVertex> {
 /// reflect the floor at a glance, where the raster reflects the sky (docs/DEFECTS.md), and the
 /// floor's far edge shows through it, which the paths' pixels take a share of.
 ///
+/// Then it's hollow, its wall a hundredth as thick as it's wide, of glass that passes as much
+/// through that wall. Its far wall colors what shows as its near one does (`beyond_main` in
+/// model.slang), without which red would be 3.3 times as bright. The far wall doesn't bend it, so
+/// the mean may stray by 0.004.
+///
+/// From half way down inside the cyan ball, the floor straight below is darkened over that half once,
+/// within 0.01.
+///
 /// On lavapipe it draws only the raster, under validation: the paths' 1,024 frames take minutes
 /// there.
 pub(crate) fn the_rasters_solid_glass_bends_light_as_paths_traced_do() {
@@ -219,7 +227,16 @@ pub(crate) fn the_rasters_solid_glass_bends_light_as_paths_traced_do() {
         attenuation_color: Vec3::new(0.3, 0.8, 0.9),
         attenuation_distance: 1.0,
     };
-    for (name, absorbs) in [("clear", None), ("cyan", Some(cyan))] {
+    let walled = Volume {
+        attenuation_distance: 0.02,
+        ..cyan
+    };
+    let cases = [
+        ("clear", None, false, 0.03, 0.002),
+        ("cyan", Some(cyan), false, 0.03, 0.002),
+        ("hollow", Some(walled), true, 0.03, 0.004),
+    ];
+    for (name, absorbs, hollow, most_off, mean_off) in cases {
         let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
             return;
         };
@@ -232,7 +249,18 @@ pub(crate) fn the_rasters_solid_glass_bends_light_as_paths_traced_do() {
             rotation: 0.0,
         });
         let floor = ramped_floor(&mut stores.meshes, 8.0);
-        let ball = sphere(&mut stores.meshes, 1.0, 48, 96);
+        let (mut vertices, mut indices) = sphere_of(1.0, 48, 96);
+        if hollow {
+            // The wall's inside, facing the hollow.
+            let (inner, turned) = sphere_of(0.98, 48, 96);
+            let first = vertices.len() as u32;
+            vertices.extend(inner.into_iter().map(|vertex| ModelVertex {
+                normal: -vertex.normal,
+                ..vertex
+            }));
+            indices.extend(turned.iter().rev().map(|index| first + index));
+        }
+        let ball = add_model(&mut stores.meshes, "ball", &vertices, &indices);
         let unlit = stores.materials.add(&Material {
             unlit: true,
             double_sided: true,
@@ -255,6 +283,27 @@ pub(crate) fn the_rasters_solid_glass_bends_light_as_paths_traced_do() {
         settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
         render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
         let raster = light_read(&renderer);
+        if name == "cyan" {
+            let within = Viewpoint {
+                position: (CENTER - 0.5 * Vec3::Y).as_dvec3(),
+                rotation: Quat::from_rotation_x(-FRAC_PI_2),
+                ..viewpoint
+            };
+            render_without_ui(&mut renderer, stores.data(viewport, within, &draws));
+            let light = light_read(&renderer);
+            let first = (SIZE / 2 - 1) * (SIZE + 1);
+            let below = [0, 1, SIZE, SIZE + 1].map(|beside| light[(first + beside) as usize]);
+            let below = below.iter().sum::<Vec3>() / 4.0;
+            // What the face passes head-on of the floor's middle, and reflects of the sky.
+            let passed = cyan.attenuation_color.map(math::libm::sqrtf) * 0.96;
+            let expected = Vec3::new(0.5, 0.5, 0.25) * passed + 0.04 * 0.5;
+            let off = (below - expected).abs().max_element();
+            println!("cyan, from inside: {below} for {expected}");
+            assert!(
+                off < 0.01,
+                "from inside: {below} for {expected}, {off:.4} off"
+            );
+        }
         if renderer.gpu_name().contains("llvmpipe") {
             harness::skip("traced comparison takes too many frames on lavapipe");
             continue;
@@ -279,9 +328,9 @@ pub(crate) fn the_rasters_solid_glass_bends_light_as_paths_traced_do() {
             traced[most_at]
         );
         println!("{summary}");
-        assert!(most < 0.03, "a pixel strays too far: {summary}");
+        assert!(most < most_off, "a pixel strays too far: {summary}");
         assert!(
-            signed.abs().max_element() < 0.002,
+            signed.abs().max_element() < mean_off,
             "the mean strays: {summary}"
         );
     }
@@ -748,6 +797,99 @@ pub(crate) fn the_rasters_glass_reflects_what_the_view_shows() {
     );
     println!("{summary}");
     assert!(most < 0.02 && mean < 0.005, "{summary}");
+}
+
+/// The raster's glass reflects what's behind the camera where the frame traces its reflections.
+///
+/// A smooth thin pane of clear glass lies 0.5 over a black unlit floor, seen straight down under a
+/// uniform sky, and a red unlit wall hangs over the camera's left. With `ray_traced`, the pane's
+/// left reflects the wall as its slab reflects it, and its right the sky, within 2% of the strongest
+/// channel, under TAA too, where half its pixels trace each frame. Without, both reflect the sky.
+pub(crate) fn the_rasters_glass_reflects_whats_behind_the_camera() {
+    const SIZE: u32 = 64;
+    const SKY: f32 = 0.1;
+    const RED: Vec3 = Vec3::new(1.2, 0.04, 0.04);
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [16, 8], |_, _| [SKY; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let square = model_square(&mut stores.meshes);
+    let unlit = |color: Vec3| Material {
+        base_color: color.extend(1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let pane = Finish::Pane {
+        color: Vec3::ONE,
+        roughness: 0.0,
+        ior: 1.5,
+    };
+    let [floor, wall, pane] = [unlit(Vec3::ZERO), unlit(RED), pane.material()].map(|material| {
+        let material = stores.materials.add(&material);
+        MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+    });
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(12.0, Vec3::ZERO), &floor, 0);
+    draws.push_draw(facing_up(12.0, Vec3::new(0.0, 0.5, 0.0)), &pane, 0);
+    // Facing down over the camera, x from -6 to -0.5.
+    let over = Mat4::from_scale_rotation_translation(
+        Vec3::new(5.5, 10.0, 1.0),
+        Quat::from_rotation_x(FRAC_PI_2),
+        Vec3::new(-3.25, 4.0, 0.0),
+    );
+    draws.push_draw(over, &wall, 0);
+    let eye = Vec3::new(0.0, 2.0, 0.0);
+    let viewpoint = Viewpoint {
+        position: eye.as_dvec3(),
+        rotation: Quat::from_rotation_x(-FRAC_PI_2),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let (none, taa) = (Antialiasing::None, Antialiasing::Taa);
+    for (ray_traced, antialiasing) in [(false, none), (true, none), (true, taa)] {
+        // The first frames build what rays walk.
+        for _ in 0..8 {
+            let data = RenderData {
+                antialiasing,
+                reflections: Some(Reflections {
+                    ray_traced,
+                    ..Reflections::default()
+                }),
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let light = light_read(&renderer);
+        for (side, x) in [("left", 16), ("right", 48)] {
+            let way = (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let slope = way * math::libm::tanf(PI / 6.0);
+            let cosine = 1.0 / (1.0 + slope * slope).sqrt();
+            let mirrored = if ray_traced && side == "left" {
+                RED
+            } else {
+                Vec3::splat(SKY)
+            };
+            let expected = slab_reflects(f64::from(cosine), 1.5, DVec3::ONE) * mirrored.as_dvec3();
+            let shown = light[(SIZE / 2 * SIZE + x) as usize].as_dvec3();
+            let off = (shown - expected).abs().max_element() / expected.max_element();
+            assert!(
+                off < 0.02,
+                "{side}, traced: {ray_traced}, {antialiasing:?}: {shown} for {expected}, {off:.4} off"
+            );
+        }
+    }
+    shut_down(renderer);
 }
 
 /// What blends splits at the raster's nearest glass, a fragment at a time: glass covers what's

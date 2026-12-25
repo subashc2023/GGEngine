@@ -272,6 +272,7 @@ impl Preparer<'_> {
                     lamps_cut: false,
                     passing: false,
                     glass_depth: false,
+                    glass_front: false,
                     glass_backs: false,
                     uploads_assets: false,
                     anticipate_visibility: false,
@@ -306,6 +307,7 @@ impl Preparer<'_> {
                         lamps_cut: false,
                         passing: false,
                         glass_depth: false,
+                        glass_front: false,
                         glass_backs: false,
                         uploads_assets: false,
                         anticipate_visibility: false,
@@ -354,6 +356,7 @@ impl Preparer<'_> {
                             lamps_cut: false,
                             passing: false,
                             glass_depth: false,
+                            glass_front: false,
                             glass_backs: false,
                             uploads_assets,
                             anticipate_visibility: false,
@@ -545,6 +548,11 @@ impl Preparer<'_> {
                                 .blended
                                 .as_ref()
                                 .is_some_and(|b| b.glass_depth.is_some()),
+                            glass_front: full
+                                .drawn
+                                .glass
+                                .as_ref()
+                                .is_some_and(|g| g.rays.is_some()),
                             glass_backs: full
                                 .drawn
                                 .glass
@@ -1008,6 +1016,7 @@ impl Preparer<'_> {
                 lamps_cut: false,
                 passing: false,
                 glass_depth: false,
+                glass_front: false,
                 glass_backs: false,
                 uploads_assets: false,
                 anticipate_visibility: false,

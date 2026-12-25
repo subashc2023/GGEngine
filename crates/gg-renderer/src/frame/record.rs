@@ -9,7 +9,7 @@ use super::{
     Opaque, Post, Recorder, ShadowDraw, Shown, ViewPasses, ViewRaster, Viewing, canvas_projection,
 };
 use crate::atmosphere::AerialData;
-use crate::behind::{BehindData, SplitData};
+use crate::behind::{BehindData, GlassData, SplitData};
 use crate::bounce_light::PROBES_FLAG_NEAR;
 use crate::bounce_light::{ProbesData, StaticInputs};
 use crate::cluster::ClusterData;
@@ -396,6 +396,7 @@ impl Recorder<'_> {
             lamp_maps: [0; 2],
             lamp_size: 0.0,
             lamp_pixel: 0.0,
+            glass: GlassData::default(),
         }
     }
 
@@ -1398,12 +1399,40 @@ impl Recorder<'_> {
                 meshes.draw(
                     &mut pass, at, shared, biased, size, draws, uploaded, rest, way, None, None,
                 )?;
+                drop(pass);
+                let mut pass = (frame.render(backs.beyond_pass))
+                    .expect("the graph's own images are always there");
+                let beyond_data = FrameData {
+                    behind: glass
+                        .behind
+                        .beyond_data(backs, |image| pass.sampled(image), at),
+                    ..frame_data
+                };
+                let beyond = pass.upload(bytemuck::bytes_of(&beyond_data))?.address();
+                let way = Way::GlassBeyond;
+                meshes.draw(
+                    &mut pass, at, beyond, biased, size, draws, uploaded, rest, way, None, None,
+                )?;
             }
             self.passes
                 .behind
                 .as_ref()
                 .expect("behind pass prepared before frame")
                 .record(frame, &glass.behind);
+            if let (Some(rays), Some(seen), Some(scene)) =
+                (&glass.rays, &reflections_seen, &rt_record)
+            {
+                let mut pass =
+                    (frame.render(rays.front)).expect("the graph's own images are always there");
+                let way = Way::GlassFront;
+                meshes.draw(
+                    &mut pass, at, shared, biased, size, draws, uploaded, rest, way, None, None,
+                )?;
+                drop(pass);
+                reflection_pass
+                    .expect("reflection pass prepared before frame")
+                    .record_glass(frame, rays, seen, scene, frame_data.sky_noise)?;
+            }
             let mut pass =
                 (frame.render(glass.pass)).expect("the graph's own images are always there");
             let thickness = (data.reflections.filter(Reflections::reflects))
@@ -1425,6 +1454,9 @@ impl Recorder<'_> {
                 behind: glass
                     .behind
                     .data(|image| pass.sampled(image), at, thickness),
+                glass: glass
+                    .behind
+                    .glass_data(|image| pass.sampled(image), glass.rays),
                 split: glass_depth.map_or(SplitData::default(), |(_, image)| {
                     SplitData::in_front(pass.sampled(image))
                 }),

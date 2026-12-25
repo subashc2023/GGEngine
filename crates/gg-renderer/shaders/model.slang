@@ -18,8 +18,9 @@
 // model_refracting.slang includes it with REFRACTING defined too, for glass that bends light or
 // blurs it, a solid's or a rough wall's: `fragment_main` draws its own light over what it lets
 // through of the view as drawn before it (refraction.slang), and writes depth. `back_main` draws a
-// solid's back faces' normals, from which its rays leave it. Both glass shaders draw what they let
-// through of the shadows' light into their maps of it by `passing_main`.
+// solid's back faces' normals, from which its rays leave it, and `beyond_main` what solids past
+// those take of the light. Both glass shaders draw what they let through of the shadows' light into
+// their maps of it by `passing_main`, and their normals by `front_main`, for their rays.
 //
 // What blends fogs itself (fog.slang); the fog's pass fogs what's opaque.
 //
@@ -274,7 +275,7 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     // Glass reflects the view as drawn before it, using unfloored glass roughness so smooth panes
     // stay sharp.
     reflected = glass_reflection(frame, material, input, geometric, shows_front, surface, mapped,
-                                 glass_roughness(material, surface));
+                                 glass_roughness(material, surface), verified_sky);
 #endif
     bool is_lit;
     out.color = lit(frame, whole.lights, whole.lamps, whole.coat, material,
@@ -291,8 +292,8 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     // glass-exit-space colors and apply eye-to-glass haze and fog once (skipping air fog/haze
     // when looking out from inside a solid).
     float a = color.a;
-    Through through =
-        refracting(frame, material, input, geometric, shows_front, color, surface, mapped);
+    Through through = refracting(frame, material, input, geometric, shows_front, color, surface,
+                                 mapped, reflected);
     float3 passed = through.passed;
     float4 eye_haze = float4(0.0, 0.0, 0.0, 1.0);
     if (frame.view_mode == VIEW_MODE_LIGHT) {
@@ -369,10 +370,14 @@ float covered(Material material, float alpha) {
 
 // What glass reflects of the view as drawn before it (refraction.slang's `found_shown`), as `lit`
 // takes the view's reflections: what the mirror's way off its shading normal finds, exposed,
-// blurred by its lobe of `roughness`, and 1 in alpha. Else nothing, and `lit` takes the sky's light.
-// None where the view shows an input, or without the view as drawn before glass, as on the canvas.
+// blurred by its lobe of `roughness`, and 1 in alpha. Else what its ray found off the view, where
+// the frame traces any (`with_traced`), or nothing, and `lit` takes the sky's light: unoccluded by
+// `verified_sky`, the share of the ray that found it. None where the view shows an input, or
+// without the view as drawn before glass, as on the canvas.
 float4 glass_reflection(Frame* frame, Material material, Varyings input, float3 geometric,
-                        bool shows_front, float4 surface, float2 mapped, float roughness) {
+                        bool shows_front, float4 surface, float2 mapped, float roughness,
+                        out float verified_sky) {
+    verified_sky = 0.0;
     bool input_shown = frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT;
     if (input_shown || frame.behind.levels == 0) {
         return float4(0.0);
@@ -384,8 +389,34 @@ float4 glass_reflection(Frame* frame, Material material, Varyings input, float3 
     // a reflection's ways by 2 alpha² (`spread_roughness`).
     float alpha = roughness * roughness;
     float3 spread = float3(0.0, 0.0, 2.0 * alpha * alpha);
-    return found_shown(frame, push.clip_from_world, push.view, input.world,
-                       reflect(-to_eye, normal), spread);
+    float4 shown = found_shown(frame, push.clip_from_world, push.view, input.world,
+                               reflect(-to_eye, normal), spread);
+    return with_traced(frame, push.view, input.position.xyz, roughness, shown, verified_sky);
+}
+
+// The view's nearest glass, for its rays to set out from (glass_rays.slang): its normal in the
+// world, as `glass_reflection` mirrors by it, and its roughness in alpha.
+[shader("fragment")]
+float4 front_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
+    // Loaded whole, as `shadow_main` says why.
+    Frame frame = loadAligned<8>(push.frame);
+    Material material = frame.materials[push.params[input.instance.x].material];
+    // Sampled and differentiated before the discard, as `fragment_main` says why.
+    float4 color =
+        sampled(material, 0, input.uv, frame.mip_bias) * material.base_color * input.color
+        * tint_of(input.instance.x);
+    float4 surface = sampled(material, 1, input.uv, frame.mip_bias);
+    float2 mapped = sampled(material, 2, input.uv, frame.mip_bias).xy * 2.0 - 1.0;
+    float3 face = cross(ddy(input.world), ddx(input.world));
+    if (covered(material, color.a) == 0.0) {
+        discard;
+    }
+    bool shows_front = front != (input.side.x < 0.0);
+    float3 view = normalize(frame.eye.xyz - input.world * frame.eye.w);
+    float3 geometric = geometric_normal(face, view, input.normal);
+    float3 normal = mirroring_normal(material, geometric, view, input.normal, input.tangent,
+                                     shows_front, surface, mapped);
+    return float4(normal, glass_roughness(material, surface));
 }
 
 // What passes straight through glass toward the view (`passing`); none where the view shows an
@@ -521,9 +552,11 @@ float4 passing_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
 #if defined(REFRACTING)
 // What glass that bends light lets through toward the view where it shows (refraction.slang): none
 // where the view shows an input, or has no light to see by, where it covers as other materials do,
-// and none without the view as drawn before it, as on the canvas.
+// and none without the view as drawn before it, as on the canvas. `mirrored` is what it reflects of
+// that view (`glass_reflection`).
 Through refracting(Frame* frame, Material material, Varyings input, float3 geometric,
-                   bool shows_front, float4 color, float4 surface, float2 mapped) {
+                   bool shows_front, float4 color, float4 surface, float2 mapped,
+                   float4 mirrored) {
     Through none = none_through();
     bool input_shown = frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT;
     bool unlit = frame.light_count == 0 && frame.specular_levels == 0
@@ -546,10 +579,10 @@ Through refracting(Frame* frame, Material material, Varyings input, float3 geome
     }
     if (shows_front) {
         return solid_through(frame, push.clip_from_world, push.view, material, input.world,
-                             normal, to_eye, color.rgb, weight, glassy, pixel);
+                             normal, to_eye, color.rgb, weight, glassy, pixel, mirrored);
     }
     return solid_from_inside(frame, push.clip_from_world, push.view, material, input.world,
-                             normal, to_eye, color.rgb, weight);
+                             normal, to_eye, color.rgb, weight, pixel);
 }
 
 // A solid's back face's normal in the world, facing out of it, as `fragment_main` bends it, and 1
@@ -574,6 +607,89 @@ float4 back_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
     return float4(shading_normal(material, input.normal, input.tangent, true, mapped,
                                  vertex_normal),
                   1.0);
+}
+
+// Whether world point `at` is in the cube the mesh's positions are packed in (`Header`), which holds
+// the mesh, as `transform` places it.
+bool in_packed_box(float4x4 transform, float3 at) {
+    Header header = *(Header*)push.vertices;
+    float3 x = float3(transform[0][0], transform[1][0], transform[2][0]);
+    float3 y = float3(transform[0][1], transform[1][1], transform[2][1]);
+    float3 z = float3(transform[0][2], transform[1][2], transform[2][2]);
+    float3 from = at - float3(transform[0][3], transform[1][3], transform[2][3]);
+    // By Cramer's rule.
+    float3 local = float3(dot(from, cross(y, z)), dot(from, cross(z, x)), dot(from, cross(x, y)))
+        / dot(x, cross(y, z));
+    return all(local >= header.offset) && all(local <= header.offset + 65535.0 * header.step);
+}
+
+// What a solid's face takes of the light past the view's nearest back face of such glass, as
+// optical depths that sum in any order (`Blend::Added`): in all, per channel, and in alpha what the
+// face reflects alone. So a bottle's far wall colors what shows through its near one, from which
+// its ray leaves it. Drawn from the view, both sides of each triangle, without depth.
+//
+// Each face takes what its Fresnel does, times its color's square root, and its glass's share once,
+// where the view's way goes in, as `passing_main` counts the light's. Inside, light falls by Beer
+// and Lambert's law along the view's way: each face takes away the absorption times its distance
+// that way from the instance's origin where the way goes in, and adds it where the way leaves. Each
+// distance stops at the nearest back face, and at what's opaque. So what's nearer than the one, or
+// behind the other, sums to nothing.
+//
+// From inside a solid, its way in doesn't draw, so its way out has nothing to sum with. Where the
+// pixel's way starts in the box its mesh is packed in, distances are from the nearest back face
+// instead, where the way in would add nothing. They aren't everywhere, because far behind that face
+// they're too long for half floats to tell a wall's thickness.
+//
+// A way bends toward the normal inside a wall, which shortens it by the ratio of its cosines
+// outside and inside. That's taken at the nearest back face, which a bottle's far wall meets at the
+// same slant. One ratio for all of a pixel's faces keeps their distances in step.
+[shader("fragment")]
+float4 beyond_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
+    // Loaded whole, as `shadow_main` says why.
+    Frame whole = loadAligned<8>(push.frame);
+    Frame* frame = push.frame;
+    Material material = whole.materials[push.params[input.instance.x].material];
+    // Sampled before the discard, as `fragment_main` says why.
+    float4 color =
+        sampled(material, 0, input.uv, whole.mip_bias) * material.base_color * input.color
+        * tint_of(input.instance.x);
+    float4 surface = sampled(material, 1, input.uv, whole.mip_bias);
+    float a = covered(material, color.a);
+    // Depth falls away from the view, to 0 where nothing was drawn.
+    float back = depth_shown(frame.behind.backs, push.view, input.position.xyz);
+    float opaque = depth_shown(frame.behind.depth, push.view, input.position.xyz);
+    if ((material.flags & SOLID) == 0 || a == 0.0 || !(back > opaque)) {
+        discard;
+    }
+    float3 to_eye = normalize(frame.eye.xyz - input.world * frame.eye.w);
+    float at = input.position.z;
+    bool going_in = front != (input.side.x < 0.0);
+    float3 deep = float3(0.0);
+    float reflected = 0.0;
+    if (at < back * (1.0 - SAME_GLASS) && at >= opaque) {
+        float c = max(abs(dot(normalize(input.normal), to_eye)), 1e-4);
+        float passed = 1.0 - fresnel_dielectric(c, material.ior);
+        float3 face = passed * sqrt(saturate(color.rgb));
+        bool glossy = (material.flags & SPECULAR_GLOSSINESS) != 0;
+        float metallic = glossy ? 0.0 : saturate(material.metallic * surface.b);
+        float weight = (1.0 - metallic) * material.transmission;
+        float3 through = going_in ? 1.0 - a * (1.0 - weight * face) : face;
+        deep = -log(max(through, LEAST_PASSED));
+        reflected = -log(max(going_in ? 1.0 - a * weight * (1.0 - passed) : passed, LEAST_PASSED));
+    }
+    float3 stopped = world_at(frame, push.view, float3(input.position.xy, clamp(at, opaque, back)));
+    float4x4 transform = push.transforms[input.instance.x];
+    float3 origin = float3(transform[0][3], transform[1][3], transform[2][3]);
+    if (in_packed_box(transform, world_at(frame, push.view, float3(input.position.xy, 1.0)))) {
+        origin = world_at(frame, push.view, float3(input.position.xy, back));
+    }
+    float3 nearest = textures[frame.behind.back_normals].Load(int3(int2(input.position.xy), 0)).xyz;
+    float slant = max(abs(dot(nearest, to_eye)), 1e-4);
+    float bent = 1.0 - (1.0 - slant * slant) / (material.ior * material.ior);
+    float shorter = slant / sqrt(max(bent, slant * slant));
+    float away = shorter * dot(origin - stopped, to_eye);
+    deep += material.absorption * (going_in ? -away : away);
+    return float4(deep, reflected);
 }
 #endif
 

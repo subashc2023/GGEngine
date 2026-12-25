@@ -64,11 +64,13 @@ pub(crate) static MASKED_LAYERED_MESHLETS_NORMALS_SPIRV: &[u8] = include_bytes!(
 /// The masked vertex shader again, with `shadow_main`, which draws its shadows cut out.
 pub(crate) static MASKED_SHADOW_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_masked_shadow.spv"));
-/// The glass vertex shader again, with `through_main`, multiplying what's behind by what passes.
+/// The glass vertex shader again, with `through_main`, multiplying what's behind by what passes,
+/// and `front_main`, which draws the nearest glass's normals.
 pub(crate) static GLASS_THROUGH_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_glass_through.spv"));
 /// The vertex shader of glass that bends light again, with `back_main`, which draws its solids'
-/// back faces' normals.
+/// back faces' normals, `beyond_main`, which draws what its solids past those take of the light,
+/// and `front_main`.
 pub(crate) static REFRACTING_BACKS_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_refracting_backs.spv"));
 /// Each glass vertex shader again, with `passing_main`, which draws what the glass lets through of

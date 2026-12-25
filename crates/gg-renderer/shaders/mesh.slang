@@ -12,7 +12,8 @@
 // - `Aerial`: `AerialData` in src/atmosphere.rs.
 // - `Reflected` and `ReflectionPlanes`: `ReflectionData` and `ReflectionPlanesData` in
 //   src/reflections.rs.
-// - `Behind` and `Split`: `BehindData` and `SplitData` in src/behind.rs.
+// - `Behind`, `GlassFound` and `Split`: `BehindData`, `GlassData` and `SplitData` in
+//   src/behind.rs.
 // - `Probes`: `ProbesData` in src/bounce_light.rs.
 // - `Push` and `Frame`: `Push` and `FrameData` in src/mesh/draw.rs.
 
@@ -352,6 +353,21 @@ struct Behind {
     float thickness;
 };
 
+// What glass finds past what `Behind` holds, in the pass that draws it, as bindless textures at the
+// view's size. All 0 in every other pass, and each where the frame doesn't draw it.
+struct GlassFound {
+    // What the solids' glass past `Behind::backs` takes of the light behind it, straight along the
+    // view's way (model.slang's `beyond_main`).
+    uint beyond;
+    // What the view's nearest glass reflects off the view, by a mirror ray a pixel
+    // (glass_rays.slang): the light found, compressed (`reflection_compressed`), times its trust,
+    // and that trust; the rays' surfaces, whose lengths past 1 are the shares of the rays that
+    // found the sky; and that glass's depth.
+    uint traced;
+    uint traced_surfaces;
+    uint front;
+};
+
 // Which side of the view's nearest glass a pass draws of what blends, `Split::side`: all of it,
 // only what's behind the glass, or only what isn't.
 static const uint SPLIT_WHOLE = 0;
@@ -484,6 +500,7 @@ struct Frame {
     float lamp_size;
     // World units a pixel of the view spans, per unit of distance under perspective.
     float lamp_pixel;
+    GlassFound glass;
 };
 
 // What the view shows in place of its light, `Frame::view_mode`, numbered as `Channel` in

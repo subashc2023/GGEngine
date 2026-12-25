@@ -163,11 +163,13 @@ pub(crate) struct Added {
     pub(crate) canvas: Option<Vec<u8>>,
     /// What draws first where it blends, multiplying the view's colors by what passes through it.
     ///
-    /// It's a module of its vertex shader and `through_main`. The engine's glass shader has one.
+    /// It's a module of its vertex shader, `through_main` and `front_main`, which draws the nearest
+    /// glass's normals for its rays. The engine's glass shader has one.
     pub(crate) through: Option<Vec<u8>>,
-    /// What draws the back faces of its solids' glass, for its rays to find where they leave: a
-    /// module of its vertex shader and `back_main`. Only the shader of glass that bends light has
-    /// one, and only it writes depth while it blends.
+    /// What draws the back faces of its solids' glass, for its rays to find where they leave, and
+    /// what its solids past those take of the light: a module of its vertex shader, `back_main`,
+    /// `beyond_main` and `front_main`. Only the shader of glass that bends light has one, and only
+    /// it writes depth while it blends.
     pub(crate) backs: Option<Vec<u8>>,
     /// What draws what it lets through of the shadows' light into their maps of it
     /// ([`crate::shadow`]): a module of its vertex shader and `passing_main`. Only the engine's
@@ -374,9 +376,9 @@ impl Shaders {
     ///   shadow_places[4]; float* coat; uint radiance; uint radiance_size; Behind behind; Split
     ///   split; Probes probes; ReflectionPlanes reflection_planes; float2 sky_turn; uint
     ///   camera_moved; uint filter_tiles; LampFace* lamps; uint2 lamp_maps; float lamp_size; float
-    ///   lamp_pixel; }`, 1080 bytes. A shader may instead declare a struct of only its first
-    ///   fields, because the engine adds fields at its end. `shaders/mesh.slang` declares it and
-    ///   its structs, and says what each field holds and when it's 0. Beyond that:
+    ///   lamp_pixel; GlassFound glass; }`, 1096 bytes. A shader may instead declare a struct of
+    ///   only its first fields, because the engine adds fields at its end. `shaders/mesh.slang`
+    ///   declares it and its structs, and says what each field holds and when it's 0. Beyond that:
     ///   - `lights` are [`RenderData`](crate::RenderData)'s: those lighting everywhere (directional
     ///     lights and those without a range) first, then the rest, each in given order.
     ///   - `ambient_occlusion` is the view's [`AmbientOcclusion`](crate::AmbientOcclusion). Opaque
@@ -387,7 +389,7 @@ impl Shaders {
     ///   - `aerial`'s `luminance` is 0 in the canvas's pass too.
     ///   - `reflections` are the view's [`Reflections`](crate::Reflections), which opaque fragments
     ///     sample at their pixel in place of the sky's specular light.
-    ///   - `behind` is all 0 except in the pass drawing the engine's glass.
+    ///   - `behind` and `glass` are all 0 except in the pass drawing the engine's glass.
     ///   - `split` is all 0 except in the two passes where the engine's shaders that blend draw
     ///     apart at glass. A game's shader draws whole, after glass, which doesn't cover it.
     ///   - `mip_bias` is below 0 in a view rendered below its size. A shader that samples with
@@ -1667,7 +1669,7 @@ mod tests {
             refusal::<Vertex, Color>("push_extra.slang"),
             &[
                 "its push constants' view isn't a float2",
-                "its frame's data, Frame, take 1092 bytes, past the 1080 the engine's take",
+                "its frame's data, Frame, take 1108 bytes, past the 1096 the engine's take",
                 "it reads brightness from its push constants, past the 128 bytes",
             ],
         );

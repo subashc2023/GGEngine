@@ -479,7 +479,8 @@ impl GpuShader {
         self.has_passing
     }
 
-    /// Whether it draws nearest glass depth ([`Way::GlassDepth`]).
+    /// Whether it draws nearest glass depth ([`Way::GlassDepth`]), and its normals
+    /// ([`Way::GlassFront`]).
     pub(super) fn has_glass_depth(&self) -> bool {
         self.has_through || self.has_backs
     }
@@ -577,8 +578,10 @@ impl GpuShader {
             Way::Visibility => meshlets.then_some(Variant::Visibility),
             Way::Canvas => self.has_canvas.then_some(Variant::Canvas),
             Way::GlassBacks => self.has_backs.then_some(Variant::Backs),
+            Way::GlassBeyond => self.has_backs.then_some(Variant::Beyond),
             Way::Passing(_) => self.has_passing.then_some(Variant::Passing),
             Way::GlassDepth => self.has_glass_depth().then_some(Variant::GlassDepth),
+            Way::GlassFront => self.has_glass_depth().then_some(Variant::GlassFront),
         }
     }
 

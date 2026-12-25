@@ -26,6 +26,8 @@ use gg_core::math::Mat4;
 use gg_core::{Result, label};
 use gg_gpu::{ComputePipeline, Device, Frame, Graph, ImageId, PassId};
 
+use crate::reflections::GlassRays;
+
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/behind.spv"));
 
 /// The most levels of the colors: `BEHIND_LEVELS` in `shaders/mesh.slang`.
@@ -114,6 +116,29 @@ const _: () = {
     assert!(size_of::<BehindData>() == 112);
 };
 
+/// What glass finds past what [`BehindData`] holds: `GlassFound` in
+/// `shaders/mesh.slang`, field for field. All 0 in every pass but the one drawing glass.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, NoUninit)]
+pub(crate) struct GlassData {
+    /// What the solids' glass past their nearest back faces takes of the light behind it,
+    /// bindless, or 0 for none.
+    beyond: u32,
+    /// What the nearest glass's rays found off the view, their surfaces, and that glass's depth,
+    /// bindless, or 0 for none ([`GlassRays`]).
+    traced: u32,
+    traced_surfaces: u32,
+    front: u32,
+}
+
+const _: () = {
+    assert!(offset_of!(GlassData, beyond) == 0);
+    assert!(offset_of!(GlassData, traced) == 4);
+    assert!(offset_of!(GlassData, traced_surfaces) == 8);
+    assert!(offset_of!(GlassData, front) == 12);
+    assert!(size_of::<GlassData>() == 16);
+};
+
 /// Where what blends splits at the view's nearest glass: `Split` in `shaders/mesh.slang`, field
 /// for field. All 0, drawing it whole, in every pass but the two that draw it apart.
 #[repr(C)]
@@ -153,12 +178,15 @@ pub(crate) struct BehindPass {
 }
 
 /// The back faces of solids' glass that bends light, drawn alone in a frame's graph
-/// ([`Way::GlassBacks`](crate::mesh::Way::GlassBacks)).
+/// ([`Way::GlassBacks`](crate::mesh::Way::GlassBacks)), and what such glass past them takes of the
+/// light ([`Way::GlassBeyond`](crate::mesh::Way::GlassBeyond)).
 #[derive(Clone, Copy)]
 pub(crate) struct Backs {
     pub(crate) pass: PassId,
     pub(crate) depth: ImageId,
     pub(crate) normals: ImageId,
+    pub(crate) beyond_pass: PassId,
+    pub(crate) beyond: ImageId,
 }
 
 /// What's behind a frame's glass, in its graph.
@@ -228,7 +256,7 @@ impl Plan {
         let backs = self
             .backs
             .iter()
-            .flat_map(|backs| [backs.depth, backs.normals]);
+            .flat_map(|backs| [backs.depth, backs.normals, backs.beyond]);
         (self.colors.iter().flatten().copied())
             .chain([self.depth])
             .chain(backs)
@@ -255,6 +283,40 @@ impl Plan {
             backs,
             back_normals,
             thickness,
+        }
+    }
+
+    /// The rest that pass reads, `rays` those of the nearest glass, where the frame traces them.
+    pub(crate) fn glass_data(
+        &self,
+        sampled: impl Fn(ImageId) -> u32,
+        rays: Option<GlassRays>,
+    ) -> GlassData {
+        let rays = rays.map(|rays| [rays.reflected, rays.surfaces, rays.depth].map(&sampled));
+        let [traced, traced_surfaces, front] = rays.unwrap_or_default();
+        GlassData {
+            beyond: self.backs.map_or(0, |backs| sampled(backs.beyond)),
+            traced,
+            traced_surfaces,
+            front,
+        }
+    }
+
+    /// The frame's data for the pass that draws what's past the solids' back faces
+    /// ([`Backs::beyond_pass`]), which samples only `backs`' depth and normals, and the view's
+    /// depth.
+    pub(crate) fn beyond_data(
+        &self,
+        backs: Backs,
+        sampled: impl Fn(ImageId) -> u32,
+        clip_from_world: Mat4,
+    ) -> BehindData {
+        BehindData {
+            world_from_clip: clip_from_world.inverse(),
+            depth: sampled(self.view_depth),
+            backs: sampled(backs.depth),
+            back_normals: sampled(backs.normals),
+            ..BehindData::default()
         }
     }
 }

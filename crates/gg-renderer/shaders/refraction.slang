@@ -3,14 +3,16 @@
 // behind.slang). Included where used, after shading.slang, never compiled alone.
 //
 // A point's reflection takes the mirror's way off its shading normal, and steps through the view's
-// depth as a way past the glass does (`found_shown`). Where it finds nothing, the point reflects
-// the sky's light, as `lit` takes it.
+// depth as a way past the glass does (`found_shown`). Where it finds nothing, the point takes what
+// its ray found off the view (`with_traced`), or else reflects the sky's light, as `lit` takes it.
 //
 // A point's ray goes one way through, as paths traced take it (trace.slang's `Glass`):
 // - Into a solid's front face, it bends by Snell's law at the shading normal. It leaves where it
 //   first passes behind the depth of the solids' back faces, drawn alone, whose normals bend it
 //   again. Inside, it falls by Beer and Lambert's law over the way it took. An opaque surface
 //   inside the solid stops it there.
+// - Past there, a hollow solid's far wall, and any solid behind it, take their share of its light
+//   straight along the view's way, unbent (model.slang's `beyond_main`).
 // - Through a thin wall, it goes straight on.
 // - Past the glass, it steps through the depth of the view as drawn before glass, and takes the
 //   colors where it passes behind what's shown, as reflections.slang's rays take theirs. Where it
@@ -21,22 +23,26 @@
 // its depth taken linearly between the ends', as a line's points' depths are.
 //
 // Where paths traced differ (docs/DEFECTS.md's Rendering):
-// - Light reflected inside a solid leaves it toward the sky (`solid_through`), not toward what
-//   the view shows.
-// - A ray finds only what the view shows: nothing off its edges, behind what's opaque, or behind
-//   other glass that bends light, which writes depth. Nor does a reflection: no glass reflects
-//   glass.
+// - Light reflected inside a solid whose faces aren't parallel leaves it toward the sky
+//   (`solid_through`), not toward what the view shows.
+// - A ray finds only what the view shows: nothing off its edges or behind what's opaque. Other
+//   solids' glass only dims it, and glass that bends light hides other glass behind it by its
+//   depth. No glass reflects glass, except that the nearest glass's rays do, where the frame traces
+//   reflections (`with_traced`).
 
 #pragma once
 
 // The steps a ray takes on screen, closer together near its start, before halving the last.
 static const uint BENT_STEPS = 32;
-static const uint BENT_HALVINGS = 6;
+static const uint BENT_HALVINGS = 12;
 // Share of the view's height over which glass reflections fade toward its edges, matching
 // reflections.slang's `EDGE_FADE`, and how many pixels past `from` a reflection ray starts so
 // grazing glass doesn't false-hit frames or floors immediately behind it.
 static const float REFLECT_EDGE_FADE = 0.05;
 static const float REFLECT_OFFSET = 1.5;
+// How far apart two pipelines may place one triangle's depth, as a share of it, and so of its
+// distance: the same glass.
+static const float SAME_GLASS = 1e-5;
 
 // The world point at `screen`, a point on screen.
 float3 world_at(Frame* frame, float2 view, float3 screen) {
@@ -140,9 +146,11 @@ bool march(Frame* frame, float2 view, uint depths, uint stops, float3 from, floa
             }
             float3 found = lerp(from, to, far);
             float shown = depth_shown(crossed, view, found);
-            float behind_by = length(world_at(frame, view, found)
-                                     - world_at(frame, view, float3(found.xy, shown)));
-            if (crossed != depths || behind_by <= thickness) {
+            float3 reached = world_at(frame, view, found);
+            float behind_by = length(reached - world_at(frame, view, float3(found.xy, shown)));
+            // What's shown there is between the halving's ends, which far off are meters apart.
+            float apart = length(reached - world_at(frame, view, lerp(from, to, near)));
+            if (crossed != depths || behind_by <= thickness + apart) {
                 t = far;
                 stopped = crossed != depths;
                 return true;
@@ -200,6 +208,19 @@ float3 sky_toward(Frame* frame, float3 point, float3 normal, float3 way, float r
         light = light * probed.a + probed.rgb;
     }
     return light * frame.exposure;
+}
+
+// `sky_toward` as seen from `point`, through the fog.
+float3 fogged_sky(Frame* frame, float3 point, float3 normal, float3 way, float roughness) {
+    float3 sky = sky_toward(frame, point, normal, way, roughness);
+    if (frame.view_mode == VIEW_MODE_LIGHT && frame.fog.density > 0.0) {
+        Fog sky_fog_params = fog_from(frame.fog, frame.camera, point);
+        float4 sky_fog = fog_along_analytic(sky_fog_params, frame.irradiance,
+                                            frame.specular_levels, frame.sky_turn, point, way, 0.0,
+                                            true);
+        sky = fogged(sky_fog, float4(sky, 1.0)).rgb;
+    }
+    return sky;
 }
 
 // Level `level` of the view's colors before glass that bends light round `pixel`, read smoothly:
@@ -374,6 +395,59 @@ float4 found_shown(Frame* frame, float4x4 clip_from_world, float2 view, float3 o
     return found_shown_ray(frame, clip_from_world, view, origin, way, spread, true);
 }
 
+// The roughness from which glass takes no ray's light, one mirror's way standing for too wide a
+// lobe, and to which it takes all of it: glass_rays.slang's `TRACED_GLASS_NONE`.
+static const float TRACED_GLASS_NONE = 0.3;
+static const float TRACED_GLASS_ALL = 0.15;
+// How far apart in depth two neighboring pixels may be to show one sheet of glass, as a share of it.
+static const float ONE_SHEET = 0.02;
+
+// `shown`, what glass at `position` on screen reflects of the view (`found_shown`), and for the
+// rest what its ray found of the scene, where it's the nearest glass and the frame traces rays from
+// that (glass_rays.slang). `verified_sky` is the share of the ray that found the sky. Where its
+// pixel's ray waits for another frame, it takes the mean of its neighbors' of the same sheet.
+float4 with_traced(Frame* frame, float2 view, float3 position, float roughness, float4 shown,
+                   out float verified_sky) {
+    verified_sky = 0.0;
+    float trust = 1.0 - smoothstep(TRACED_GLASS_ALL, TRACED_GLASS_NONE, roughness);
+    if (frame.glass.traced == 0 || shown.a >= 1.0 || trust <= 0.0) {
+        return shown;
+    }
+    int3 texel = int3(int2(position.xy), 0);
+    float front = textures[frame.glass.front].Load(texel).r;
+    if (abs(position.z - front) > SAME_GLASS * front) {
+        return shown;
+    }
+    float4 traced = textures[frame.glass.traced].Load(texel);
+    // At least 1 for a ray, and 0 for none.
+    float surface = length(textures[frame.glass.traced_surfaces].Load(texel).xyz);
+    if (!(surface > 0.0)) {
+        static const int2 BESIDE[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+        traced = float4(0.0);
+        float count = 0.0;
+        for (uint i = 0; i < 4; i++) {
+            int3 at = int3(clamp(texel.xy + BESIDE[i], int2(0), int2(view) - 1), 0);
+            float its = length(textures[frame.glass.traced_surfaces].Load(at).xyz);
+            float apart = abs(textures[frame.glass.front].Load(at).r - front);
+            if (its > 0.0 && apart < ONE_SHEET * front) {
+                traced += textures[frame.glass.traced].Load(at);
+                surface += its;
+                count += 1.0;
+            }
+        }
+        traced /= max(count, 1.0);
+        surface /= max(count, 1.0);
+    }
+    verified_sky = trust * saturate(surface - 1.0);
+    float rest = (1.0 - shown.a) * trust * traced.a;
+    if (!(rest > 0.0)) {
+        return shown;
+    }
+    float3 light = reflection_expanded(traced.rgb / traced.a);
+    float found = shown.a + rest;
+    return float4((shown.rgb * shown.a + light * rest) / found, found);
+}
+
 // The light a ray from world point `origin` along unit `way` finds past the glass, as the view's
 // colors hold it, exposed: what the view showed before glass (`found_shown_ray`), else the sky's
 // (and bounce probes' when active, biased along `normal`).
@@ -384,15 +458,7 @@ float3 found_behind(Frame* frame, float4x4 clip_from_world, float2 view, float3 
         return shown.rgb;
     }
     // At infinity, the ways' spread alone, as the sky's light prefiltered for GGX's reflection.
-    float3 sky = sky_toward(frame, origin, normal, way, spread_roughness(spread.z));
-    if (frame.view_mode == VIEW_MODE_LIGHT && frame.fog.density > 0.0) {
-        Fog sky_fog_params = fog_from(frame.fog, frame.camera, origin);
-        float4 sky_fog = fog_along_analytic(sky_fog_params, frame.irradiance,
-                                            frame.specular_levels, frame.sky_turn, origin, way, 0.0,
-                                            true);
-        sky = fogged(sky_fog, float4(sky, 1.0)).rgb;
-    }
-    return sky;
+    return fogged_sky(frame, origin, normal, way, spread_roughness(spread.z));
 }
 
 // What glass that bends light lets through toward the view, per channel, and the light it lets
@@ -417,10 +483,21 @@ Through none_through() {
     return out;
 }
 
+// What the solids' glass past the nearest back face takes of the light behind it at `pixel`, as
+// optical depths (model.slang's `beyond_main`): in all, per channel, and in alpha what its faces
+// reflect alone.
+float4 beyond_backs(Frame* frame, float2 pixel) {
+    if (frame.glass.beyond == 0) {
+        return float4(0.0);
+    }
+    return max(textures[frame.glass.beyond].Load(int3(int2(pixel), 0)), 0.0);
+}
+
 // What a point of a solid's glass of `material` lets through toward the view: at `world`, of
 // shading normal `normal`, facing the view, which is `to_eye` away, and of base color `base` and
 // glass roughness `roughness`. `weight` is its glass's share, (1 - metallic) times its
-// transmission. `pixel` is where it shows.
+// transmission. `pixel` is where it shows, and `mirrored` what its reflection finds there of the
+// view, its trust in alpha (model.slang's `glass_reflection`).
 //
 // Each face it crosses passes what the dielectric's face does, tinted by the base color's square
 // root, as paths traced cross it. So head-on, a clear solid's two faces pass what Cycles' does.
@@ -429,13 +506,21 @@ Through none_through() {
 // darkened over the way in again. So a clear solid in a uniform sky shows the sky whole, and past
 // total internal reflection, the sky's light that way alone.
 //
+// Between faces that are nearly parallel, a pane's or a bottle's wall's, that light leaves along
+// the front face's mirror's way instead, so it's what `mirrored` found there. There it goes back
+// and forth, each time leaving what the face it meets lets out, as `slab` sums it.
+//
+// The walls past the far face take their share of the light by `beyond_backs`. What they reflect is
+// taken as the light along the front face's mirror's way too, through the first wall again: half of
+// it by their near faces, and half by their far ones, through their glass there and back.
+//
 // Rough, it blurs what it lets through by its faces' spread of ways (`lobe_colors`). Its
 // microsurface's slopes spread as GGX's do, by alpha² / 2 each way, and each face turns a way by
 // its share of Snell's law: 1 - 1 / IOR going in, and IOR - 1 going out, which turns what the
 // first spread by IOR too.
 Through solid_through(Frame* frame, float4x4 clip_from_world, float2 view, Material material,
                       float3 world, float3 normal, float3 to_eye, float3 base, float weight,
-                      float roughness, float2 pixel) {
+                      float roughness, float2 pixel, float4 mirrored) {
     float ior = material.ior;
     float alpha = roughness * roughness;
     float slopes = 0.5 * alpha * alpha;
@@ -483,6 +568,8 @@ Through solid_through(Frame* frame, float4x4 clip_from_world, float2 view, Mater
             out.light = col;
             return out;
         }
+        float4 beyond = beyond_backs(frame, pixel);
+        float3 mirror = float3(0.0);
         float3 exit_normal = normal;
         int2 texel = int2(clamp(at.xy, 0.0, view - 1.0));
         float3 outward = textures[frame.behind.back_normals].Load(int3(texel, 0)).xyz;
@@ -490,17 +577,25 @@ Through solid_through(Frame* frame, float4x4 clip_from_world, float2 view, Mater
             outward = normalize(outward);
             exit_normal = outward;
             float reflected = fresnel_dielectric(max(dot(inside, outward), 1e-4), 1.0 / ior);
-            float3 back = reflect(inside, outward);
-            float3 inner_sky = sky_toward(frame, world, normal, back, roughness);
-            if (frame.view_mode == VIEW_MODE_LIGHT && frame.fog.density > 0.0) {
-                Fog inner_fog_params = fog_from(frame.fog, frame.camera, left);
-                float4 inner_fog = fog_along_analytic(inner_fog_params, frame.irradiance,
-                                                      frame.specular_levels, frame.sky_turn, left,
-                                                      back, 0.0, true);
-                inner_sky = fogged(inner_fog, float4(inner_sky, 1.0)).rgb;
+            // 1 where the faces are parallel, falling to 0 at 26 degrees apart.
+            float parallel = smoothstep(0.9, 0.98, -dot(outward, normal));
+            if (parallel > 0.0 || beyond.a > 0.0) {
+                mirror = mirrored.rgb * mirrored.a;
+                if (mirrored.a < 1.0) {
+                    mirror += (1.0 - mirrored.a)
+                        * fogged_sky(frame, world, normal, reflect(-to_eye, normal), roughness);
+                }
             }
-            out.inner = out.passed * reflected * absorbed * tint * inner_sky;
-            out.passed *= (1.0 - reflected) * tint;
+            float3 back = mirror;
+            if (parallel < 1.0) {
+                float3 elsewhere =
+                    fogged_sky(frame, world, normal, reflect(inside, outward), roughness);
+                back = lerp(elsewhere, mirror, parallel);
+            }
+            float3 again = 1.0 / max(1.0 - reflected * reflected * absorbed * absorbed, 1e-4);
+            out.inner = out.passed * reflected * absorbed * tint * back
+                * lerp(float3(1.0), (1.0 - reflected) * again, parallel);
+            out.passed *= (1.0 - reflected) * tint * lerp(float3(1.0), again, parallel);
             if (reflected >= 1.0) {
                 return out;
             }
@@ -512,8 +607,14 @@ Through solid_through(Frame* frame, float4x4 clip_from_world, float2 view, Mater
                                   2.0 * into_spread * ior * crossed,
                                   into_spread * ior * ior + out_spread);
         out.light = found_behind(frame, clip_from_world, view, left, exit_normal, way, quadratic);
+        float3 through = exp(beyond.a - beyond.rgb);
+        out.inner += out.passed * (1.0 - exp(-beyond.a)) * 0.5 * (1.0 + through * through)
+            * absorbed * tint * tint * mirror;
+        out.passed *= exp(-beyond.rgb);
         return out;
     }
+    float4 beyond = beyond_backs(frame, pixel);
+    out.passed *= exp(beyond.a - beyond.rgb);
     float3 quadratic = float3(0.0, 0.0, into_spread);
     out.light = found_behind(frame, clip_from_world, view, left, normal, way, quadratic);
     return out;
@@ -521,9 +622,11 @@ Through solid_through(Frame* frame, float4x4 clip_from_world, float2 view, Mater
 
 // What a point of a solid's smooth glass lets through toward a view inside the solid, through its
 // back face: what leaves at shading normal `normal`, which faces the view `to_eye` away, darkened
-// over the way from the view. None past total internal reflection.
+// over the way from the view and by the solids past there, whose faces count as reflecting nothing.
+// None past total internal reflection.
 Through solid_from_inside(Frame* frame, float4x4 clip_from_world, float2 view, Material material,
-                          float3 world, float3 normal, float3 to_eye, float3 base, float weight) {
+                          float3 world, float3 normal, float3 to_eye, float3 base, float weight,
+                          float2 pixel) {
     float ior = material.ior;
     Through out = none_through();
     float3 way = refract(-to_eye, normal, ior);
@@ -534,6 +637,8 @@ Through solid_from_inside(Frame* frame, float4x4 clip_from_world, float2 view, M
     float crossed = length(frame.camera - world);
     out.passed = weight * (1.0 - fresnel_dielectric(c, 1.0 / ior)) * sqrt(saturate(base))
         * exp(-material.absorption * crossed);
+    float4 beyond = beyond_backs(frame, pixel);
+    out.passed *= exp(beyond.a - beyond.rgb);
     out.light =
         found_behind(frame, clip_from_world, view, world, -normal, normalize(way), float3(0.0));
     return out;

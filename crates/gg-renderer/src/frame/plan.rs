@@ -22,7 +22,7 @@ use crate::motion_blur::MotionBlurPass;
 use crate::near::{self, NearPass};
 use crate::particles::{self, ParticlePass, ParticlePlan};
 use crate::passes::Passes;
-use crate::reflections::{MediumPlanInputs, ReflectionPass, RtPlanInputs};
+use crate::reflections::{GlassRays, MediumPlanInputs, ReflectionPass, RtPlanInputs};
 use crate::shadow::{self, CASCADES, Moving, Redraw, TILES};
 use crate::skin::SkinPlan;
 use crate::smaa::SmaaPass;
@@ -1233,6 +1233,7 @@ fn plan_draws(
             ao,
             near: gathered,
             reflections,
+            rays: rays_read,
         }
     });
     let sampled_early = early.as_ref().map_or([None; 4], EarlyPasses::sampled);
@@ -1339,30 +1340,48 @@ fn plan_draws(
     // lets through. The pass that draws glass splits there: the view's colors and depth are
     // copied, and a pass of its own draws the glass and what blends after it, except what blends
     // behind it where that splits. Before the copy, the back faces of solids' glass that bends
-    // light draw into a depth and normals of their own.
+    // light draw into a depth and normals of their own, then what's past them into an image.
     let glass = glassy.then(|| {
         let backs = bends.then(|| {
             let back_depth = graph.depth("glass back depth", size);
             let back_normals = graph.normals("glass back normals", size);
             let draw = skinned(skin, graph.render(label!("glass back faces")));
             let draw = culled(cull, draw).clear(back_normals, [0.0; 4]);
+            let pass = draw.depth(back_depth).add();
+            let beyond = graph.hdr("glass beyond", size);
+            let draw = skinned(skin, graph.render(label!("glass beyond")));
+            let draw = culled(cull, draw)
+                .sample(back_depth)
+                .sample(back_normals)
+                .sample(depth);
             behind::Backs {
-                pass: draw.depth(back_depth).add(),
+                pass,
                 depth: back_depth,
                 normals: back_normals,
+                beyond_pass: draw.clear(beyond, [0.0; 4]).add(),
+                beyond,
             }
         });
         let behind = behind::Plan::new(graph, hdr, depth, size, backs, viewing.rough_glass);
+        // What the nearest glass reflects off the view, by the rays opaque mirrors take.
+        let scene = opaque.early().and_then(|early| early.rays);
+        let rays = (scene.filter(|_| rt_reflections)).map(|scene| {
+            GlassRays::plan(graph, depth, size, &scene, |pass| {
+                culled(cull, skinned(skin, pass))
+            })
+        });
         let pass = reads.shading(graph.render(label!("view glass")), cull, sampled_early);
         let fading = blended.as_ref().and_then(|blended| blended.distances);
         let glass_depth = blended.as_ref().and_then(|blended| blended.glass_depth);
         let sampled = (behind.sampled())
             .chain(volume_images.into_iter().flat_map(|(s, f)| [s, f]))
             .chain(fading.map(|(_, image)| image))
-            .chain(glass_depth.map(|(_, image)| image));
+            .chain(glass_depth.map(|(_, image)| image))
+            .chain((rays.iter()).flat_map(|rays| [rays.depth, rays.surfaces, rays.reflected]));
         let pass = sampling(sampled, pass);
         Glass {
             behind,
+            rays,
             pass: pass
                 .keep(hdr)
                 .keep(ids)

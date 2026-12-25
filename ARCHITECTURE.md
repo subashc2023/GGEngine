@@ -2973,7 +2973,7 @@ nothing.
 | Distances | Where soft particles draw over something opaque: how far ahead along the view what's opaque is, from depth | `view distances` (`view distances`) | `particles.rs` |
 | Fog | Under a perspective: after the shadows, draws what covers the fog from above; lights a volume of froxels within its reach, blended into the last frame's, and sums it front to back. Fogs what's opaque from depth | `fog cover` (`fog cover`), `fog volume light`, `fog volume sums`, `fog` | `fog.rs`, `fog/cover.rs` |
 | What blends, apart | Under fog or soft particles, or where what blends splits at glass: what blends, fogging itself, soft particles fading by the distances. Before it where it splits, the depth of the nearest glass; after the rest, what blends behind that glass | `glass depth` (`glass depth`), `view blended` | `frame/plan.rs`, `frame/record.rs`, `behind.rs` |
-| Glass | Where the view draws glass: the back faces of solids' glass that bends light; a copy of the view's colors (and 6 mip levels only when any glass draw is rough) and depth; then glass, and what blends in front of it | `glass back faces` (`glass back depth`, `glass back normals`), `behind glass`, `behind glass level`, `view glass` (`behind glass`, optional `behind glass 1`–`6`, `behind glass depth`) | `behind.rs`, `frame/plan.rs`, `frame/record.rs` |
+| Glass | Where the view draws glass: the back faces of solids' glass that bends light, and what such glass past them takes of the light; a copy of the view's colors (and 6 mip levels only when any glass draw is rough) and depth; where the frame traces reflections, the nearest glass's normals and depth, and mirror rays from its pixels; then glass, and what blends in front of it | `glass back faces` (`glass back depth`, `glass back normals`), `glass beyond` (`glass beyond`), `behind glass`, `behind glass level`, `glass front` (`glass front normals`, `glass front depth`), `glass rays reset`, `glass rays`, `glass rays dispatch`, `glass reflections` (`glass reflections`), `view glass` (`behind glass`, optional `behind glass 1`–`6`, `behind glass depth`) | `behind.rs`, `reflections/glass.rs`, `frame/plan.rs`, `frame/record.rs` |
 | Antialiasing | TAA's resolve, at the view's size; or SMAA | `taa resolve` (`view resolved`); `smaa edges`, `smaa weights`, `smaa blend` (`view antialiased`) | `taa.rs`, `smaa.rs` |
 | Keep | Copies the antialiased colors, and how far ahead they are, for the next frame's reflections | `reflections keep` | `reflections.rs` |
 | Exposure meter | Luminance histogram and mean, read back two frames later | `exposure clear`, `exposure histogram`, `exposure average`, `read exposure` | `exposure.rs` |
@@ -3110,13 +3110,21 @@ nothing.
     it reflects, and what glass that bends light lets through. On a frame that draws any glass,
     the pass that draws glass splits there. A copy of the view's colors and depth, its colors in
     levels, sits between the halves. Before it, the back faces of solids' glass that bends light
-    draw into a depth and normals of their own.
+    draw into a depth and normals of their own. Then every face of such glass adds what it takes of
+    the light past them into an image, in any order: a bottle's far wall, or a bottle behind it.
   - Glass reflects what the view shows. Its mirror's way steps through the copy's depth, as the
     view's reflections step, and takes the colors where it passes behind what's shown, blurred by
     its lobe; else the sky's light. `the_rasters_glass_reflects_what_the_view_shows` holds a
     pane's reflection to what its slab reflects.
+  - Where the frame traces its opaque reflections, smooth glass takes what the view doesn't show
+    from a mirror ray of its own a pixel ([glass.rs](crates/gg-renderer/src/reflections/glass.rs)):
+    a window facing the camera mirrors the street behind it. Under TAA, every other pixel traces
+    each frame, by turns. Only the nearest layer of glass traces,
+    since a ray a layer would cost as much again for what the nearest mostly hides.
+    `the_rasters_glass_reflects_whats_behind_the_camera` holds it to the slab.
   - It draws once, its own light over what it lets through, and writes depth. So only the nearest
-    such glass shows: other glass behind it is hidden there, because it isn't in the copy.
+    such glass shows. Other solids' glass behind it dims and colors what shows through it, straight
+    along the view's way, without its own light or bending.
   - Other glass draws twice: first multiplying what's behind by what passes through it, then adding
     its own light. Two panes in the wrong order differ only by a share of their own light. So glass
     is batched by mesh in the GPU scene and culled as opaque meshes are, unsorted.
@@ -3442,16 +3450,18 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - A solid's glass bends what's behind it as paths traced do, by Snell's law at each face, and
     darkens it by Beer and Lambert's law over the way inside, which its rays find in screen space
     ([refraction.slang](crates/gg-renderer/shaders/refraction.slang)). What its far face reflects
-    back inside takes the sky's light its way, so a clear solid in a uniform sky shows the sky
-    whole. `the_rasters_solid_glass_bends_light_as_paths_traced_do` holds it to the paths.
+    back inside takes the sky's light its way, or between parallel faces what the front face's
+    reflection found, so a clear solid in a uniform sky shows the sky whole. A hollow solid's far
+    wall takes its share of the light past the near one, from the sum of all such faces along the
+    view's way. `the_rasters_solid_glass_bends_light_as_paths_traced_do` holds both to the paths.
   - Rough glass blurs what's behind it by GGX's own lobe: its slopes are Student's t of 2 degrees
     of freedom, a mixture of Gaussians that the copy's levels take shares of. So the blur keeps
     GGX's long tails, which a Gaussian as wide at half height would cut to half the width of the
     paths' at an edge. `the_rasters_frosted_glass_blurs_as_paths_traced_do` holds it to the paths.
   - It casts what it lets through of the sun's light, colored, into maps of its own (below). It
     reflects what the view shows by its own steps through the copy, not by the reflections pass,
-    so only what's on screen ([DEFECTS.md](docs/DEFECTS.md)). As what blends, it takes no ambient
-    occlusion.
+    and the rest by its own rays where the frame traces reflections. As what blends, it takes no
+    ambient occlusion.
 - A light of a size lights by all of its sphere or disk, in closed form (`sized_brdf` in
   [shading.slang](crates/gg-renderer/shaders/shading.slang)). One a tenth as wide as the lobe or
   less, above the horizon, lights as a point, which is within 0.3%.

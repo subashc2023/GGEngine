@@ -34,7 +34,7 @@ const SHADERS: [&str; 19] = [
 ];
 
 /// Shaders that compute, with their entry points.
-const COMPUTE: [(&str, &[&str]); 32] = [
+const COMPUTE: [(&str, &[&str]); 33] = [
     (
         "ao",
         &[
@@ -83,6 +83,7 @@ const COMPUTE: [(&str, &[&str]); 32] = [
     ("fogging", &["fog_main"]),
     ("fog_volume", &["light_main", "sum_main"]),
     ("gather", &["gather_main"]),
+    ("glass_rays", &["glass_rays_main"]),
     ("lens", &["lens_main"]),
     ("meshlets", &["meshlets_main"]),
     ("opacity", &["opacity_main"]),
@@ -208,11 +209,21 @@ fn main() {
     jobs.add("model_masked", "model_masked_shadow", shadow);
     // The cut sprite shader's shadows, likewise.
     jobs.add("sprite_cut", "sprite_cut_shadow", shadow);
-    // What passes through glass, likewise apart.
-    let through = &[("vertex_main", "vertex"), ("through_main", "fragment")];
+    // What passes through glass, and its normals for its rays, likewise apart.
+    let through = &[
+        ("vertex_main", "vertex"),
+        ("through_main", "fragment"),
+        ("front_main", "fragment"),
+    ];
     jobs.add("model_glass", "model_glass_through", through);
-    // The back faces of solids' glass that bends light, likewise apart.
-    let backs = &[("vertex_main", "vertex"), ("back_main", "fragment")];
+    // The back faces of solids' glass that bends light, what's past them, and the glass's normals,
+    // likewise apart.
+    let backs = &[
+        ("vertex_main", "vertex"),
+        ("back_main", "fragment"),
+        ("beyond_main", "fragment"),
+        ("front_main", "fragment"),
+    ];
     jobs.add("model_refracting", "model_refracting_backs", backs);
     // What glass lets through of the shadows' light, into their maps of it, likewise apart.
     let passing = &[("vertex_main", "vertex"), ("passing_main", "fragment")];

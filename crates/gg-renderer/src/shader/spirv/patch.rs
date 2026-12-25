@@ -761,7 +761,7 @@ pub(in crate::shader) fn return_no_motion(spirv: Vec<u8>) -> Vec<u8> {
 /// Custom game shaders write color at location 0, ID at location 1 and optionally motion at
 /// location 2, leaving location 3 to this patcher so auto-exposure treats them as unlit:
 ///
-/// - [`Blend::Opaque`] and [`Blend::Summed`]: constant `float4(0, 0, 0, 0)`.
+/// - [`Blend::Opaque`], [`Blend::Summed`] and [`Blend::Added`]: constant `float4(0, 0, 0, 0)`.
 /// - [`Blend::Multiply`]: constant `float4(1, 1, 1, 1)`.
 /// - [`Blend::Alpha`], [`Blend::PremultipliedAlpha`] and [`Blend::Through`]:
 ///   `float4(0, 0, 0, color.w)` via `OpCompositeExtract` and `OpCompositeConstruct` beside each
@@ -866,7 +866,7 @@ pub(in crate::shader) fn return_unlit(spirv: Vec<u8>, blend: Blend) -> Vec<u8> {
 
     let base = words[3];
     let (mode, end_bound) = match blend {
-        Blend::Opaque | Blend::Summed => {
+        Blend::Opaque | Blend::Summed | Blend::Added => {
             let Some(end_bound) = base.checked_add(2) else {
                 return spirv;
             };

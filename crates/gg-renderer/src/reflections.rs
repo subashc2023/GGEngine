@@ -42,6 +42,9 @@ use crate::shadow::CASCADES;
 use crate::trace::{QUERIED, TraceData, TracePush, WALKED};
 use crate::traced::TracedScene;
 
+mod glass;
+pub(crate) use glass::GlassRays;
+
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/reflections.spv"));
 static RESOLVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/resolve.spv"));
 
@@ -77,7 +80,8 @@ fn padded(size: [u32; 2]) -> [u32; 2] {
 /// leaves the sky's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reflections {
-    /// How far a ray reaches, in world units, fading over its last quarter.
+    /// How far a ray reaches, in world units, fading over its last quarter. Glass's own rays, with
+    /// [`ray_traced`](Self::ray_traced), reach any distance.
     ///
     /// 100 by default. If it isn't positive and finite, nothing reflects, and none of it runs.
     pub distance: f32,
@@ -99,6 +103,8 @@ pub struct Reflections {
     ///
     /// False by default (screen-space reflections alone). On a renderer that traces nothing
     /// ([`Tracing::Off`](crate::Tracing::Off)), reflections fall back to screen-space tracing.
+    /// With it, the view's nearest smooth glass traces what it reflects off the view too: a ray a
+    /// pixel of glass, or under TAA one for every other pixel.
     pub ray_traced: bool,
 }
 
@@ -742,6 +748,8 @@ pub(crate) struct ReflectionPass {
 
 pub(crate) struct RtPipelines {
     shade: ComputePipeline,
+    /// Lists the pixels of the nearest glass that trace ([`GlassRays`]).
+    glass: ComputePipeline,
     #[cfg(target_os = "macos")]
     generate: Option<ComputePipeline>,
 }
@@ -982,6 +990,7 @@ impl ReflectionPass {
         };
         Ok(RtPipelines {
             shade: ComputePipeline::new(device, "reflections rt", spirv, c"rt_reflections_main")?,
+            glass: ComputePipeline::new(device, "glass rays", glass::SPIRV, c"glass_rays_main")?,
             #[cfg(target_os = "macos")]
             generate,
         })

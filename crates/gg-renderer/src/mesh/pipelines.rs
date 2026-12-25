@@ -48,10 +48,12 @@ pub(crate) enum Variant {
     MeshletShadedEqual = 27,
     MeshletShadedEqualScaled = 28,
     LampShadow = 29,
+    Beyond = 30,
+    GlassFront = 31,
 }
 
 impl Variant {
-    pub(crate) const COUNT: usize = 30;
+    pub(crate) const COUNT: usize = 32;
 
     fn from_index(index: u8) -> Self {
         match index {
@@ -85,6 +87,8 @@ impl Variant {
             27 => Self::MeshletShadedEqual,
             28 => Self::MeshletShadedEqualScaled,
             29 => Self::LampShadow,
+            30 => Self::Beyond,
+            31 => Self::GlassFront,
             _ => unreachable!("variant index out of range"),
         }
     }
@@ -203,12 +207,14 @@ pub(super) fn available_mask(added: &shader::Added, device: &Device) -> VariantM
     }
     if added.backs.is_some() {
         mask.insert(Variant::Backs);
+        mask.insert(Variant::Beyond);
     }
     if added.passing.is_some() {
         mask.insert(Variant::Passing);
     }
     if glass {
         mask.insert(Variant::GlassDepth);
+        mask.insert(Variant::GlassFront);
     }
     if has_meshlets {
         mask.insert(Variant::MeshletShaded);
@@ -452,6 +458,35 @@ pub(crate) fn make_variant(
                     constants: &[],
                 },
             )
+        }
+        Variant::Beyond => {
+            let spirv = added
+                .backs
+                .as_deref()
+                .expect("beyond variant requires backs module");
+            Pipeline::graphics(
+                device,
+                &GraphicsDesc::new(
+                    &format!("{name} beyond"),
+                    spirv,
+                    c"beyond_main",
+                    Format::HDR,
+                    Blend::Added,
+                ),
+            )
+        }
+        Variant::GlassFront => {
+            let spirv = (added.through.as_deref())
+                .or(added.backs.as_deref())
+                .expect("glass front variant requires through or backs module");
+            let label = format!("{name} glass front");
+            let format = Format::HDR.with_depth();
+            let desc = GraphicsDesc::new(&label, spirv, c"front_main", format, Blend::Opaque);
+            let desc = GraphicsDesc {
+                depth_write: true,
+                ..desc
+            };
+            Pipeline::graphics(device, &desc)
         }
         Variant::Passing => {
             let spirv = added
@@ -764,6 +799,7 @@ pub(crate) struct VariantRequest<'a> {
     pub(crate) lamps_cut: bool,
     pub(crate) passing: bool,
     pub(crate) glass_depth: bool,
+    pub(crate) glass_front: bool,
     pub(crate) glass_backs: bool,
     pub(crate) uploads_assets: bool,
     pub(crate) anticipate_visibility: bool,
@@ -1094,8 +1130,13 @@ impl MeshPass {
                     add(Way::GlassDepth, false, false, false);
                 }
 
+                if req.glass_front && shader.has_glass_depth() {
+                    add(Way::GlassFront, false, false, false);
+                }
+
                 if req.glass_backs && shader.has_backs {
                     add(Way::GlassBacks, false, false, false);
+                    add(Way::GlassBeyond, false, false, false);
                 }
 
                 if req.lamps && req.lamps_cut && shader.writes_depth && shader.has_meshlets {

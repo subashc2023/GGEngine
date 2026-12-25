@@ -166,6 +166,8 @@ pub enum Blend {
     /// [`Format::HDR`](crate::Format::HDR) target cleared to 0, colors sum in any order, and alpha
     /// keeps the largest.
     Summed,
+    /// The output adds to it, its alpha too.
+    Added,
 }
 
 impl Blend {
@@ -214,6 +216,14 @@ impl Blend {
                 .src_alpha_blend_factor(vk::BlendFactor::ONE)
                 .dst_alpha_blend_factor(vk::BlendFactor::ONE)
                 .alpha_blend_op(vk::BlendOp::MAX),
+            Self::Added => vk::PipelineColorBlendAttachmentState::default()
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::ONE)
+                .dst_color_blend_factor(vk::BlendFactor::ONE)
+                .color_blend_op(vk::BlendOp::ADD)
+                .src_alpha_blend_factor(vk::BlendFactor::ONE)
+                .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+                .alpha_blend_op(vk::BlendOp::ADD),
         }
         .color_write_mask(vk::ColorComponentFlags::RGBA)
     }

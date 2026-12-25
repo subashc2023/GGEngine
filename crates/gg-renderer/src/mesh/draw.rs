@@ -76,8 +76,9 @@ impl MeshPass {
     ///   at its place.
     /// - Shaded, the rest draw around their glass, as [`Part`] says: those writing depth or before
     ///   the scene's place first, then glass that bends light, then other glass, then those after
-    ///   the scene's place. [`Way::GlassBacks`] draws only glass that bends light, and
-    ///   [`Way::Passing`] and [`Way::GlassDepth`] only glass.
+    ///   the scene's place. [`Way::GlassBacks`] and [`Way::GlassBeyond`] draw only glass that
+    ///   bends light, and [`Way::Passing`], [`Way::GlassDepth`] and [`Way::GlassFront`] only
+    ///   glass.
     /// - A culled run draws what its view kept, a draw per level. Culled glass draws with the rest,
     ///   what both the view's passes kept.
     /// - Any other run is one instanced draw, or one draw per stretch of instances at one level.
@@ -144,11 +145,11 @@ impl MeshPass {
             Way::Shaded { part, .. } => Some(part),
             _ => None,
         };
-        if way == Way::GlassBacks {
+        if matches!(way, Way::GlassBacks | Way::GlassBeyond) {
             stage(Stage::Backs);
         } else if let Way::Passing(_) = way {
             stage(Stage::Passing);
-        } else if way == Way::GlassDepth {
+        } else if matches!(way, Way::GlassDepth | Way::GlassFront) {
             stage(Stage::GlassDepth);
         } else if part == Some(Part::BehindGlass) {
             stage(Stage::BehindGlass);
@@ -291,7 +292,7 @@ impl MeshPass {
             let flipped =
                 matches!(way, Way::BackFaces | Way::GlassBacks) || stage == Stage::BendingInside;
             let run_faces = match (way, flipped, run_faces) {
-                (Way::Passing(_) | Way::GlassDepth, _, _) => Faces::Both,
+                (Way::Passing(_) | Way::GlassDepth | Way::GlassBeyond, _, _) => Faces::Both,
                 (_, true, Faces::CounterClockwise) => Faces::Clockwise,
                 (_, true, Faces::Clockwise) => Faces::CounterClockwise,
                 _ => run_faces,
@@ -500,6 +501,10 @@ pub(crate) enum Way {
     /// rays to find where they leave (`shaders/refraction.slang`). It draws the shader of such
     /// glass's runs by its back faces' pipeline, with faces flipped.
     GlassBacks,
+    /// What solids' glass that bends light, past [`Way::GlassBacks`]'s nearest faces, takes of the
+    /// light behind it, summed in any order: a bottle's far wall. It draws the same runs, both
+    /// sides of each triangle.
+    GlassBeyond,
     /// What glass lets through of the shadows' light, into that cascade's map of it
     /// ([`crate::shadow`]): glass, what the culling's view in its slot kept of culled runs, by its
     /// passing pipelines, both sides of each triangle.
@@ -508,6 +513,10 @@ pub(crate) enum Way {
     /// ([`Part::BehindGlass`]): glass, as [`Way::Shaded`] draws it, by its glass depth pipelines,
     /// both sides of each triangle.
     GlassDepth,
+    /// The normals of the view's nearest glass, its roughness beside them, and its depth, for its
+    /// rays to set out from ([`crate::reflections::GlassRays`]): glass, by the faces that
+    /// [`Way::Shaded`] draws of it.
+    GlassFront,
 }
 
 /// Which of the runs [`Way::Shaded`] draws, where a view's pass splits at its glass, which then
@@ -537,7 +546,7 @@ pub(crate) enum Part {
 enum Stage {
     /// Culled runs that write depth.
     Culled,
-    /// The rest: in every way but [`Way::Shaded`] and [`Way::GlassBacks`].
+    /// The rest: in every way but [`Way::Shaded`], [`Way::GlassBacks`] and [`Way::GlassBeyond`].
     Rest,
     /// The rest before the glass: those writing depth, and those before the scene's place.
     BeforeGlass,
@@ -551,11 +560,11 @@ enum Stage {
     AfterGlass,
     /// [`Part::BehindGlass`]'s: what blends after the scene's place by shaders that split.
     BehindGlass,
-    /// [`Way::GlassBacks`]'s.
+    /// [`Way::GlassBacks`]'s and [`Way::GlassBeyond`]'s.
     Backs,
     /// [`Way::Passing`]'s.
     Passing,
-    /// [`Way::GlassDepth`]'s.
+    /// [`Way::GlassDepth`]'s and [`Way::GlassFront`]'s.
     GlassDepth,
 }
 
@@ -991,6 +1000,9 @@ pub(crate) struct FrameData {
     /// World units a pixel of the view spans at one unit ahead of it under perspective, or
     /// anywhere without.
     pub(crate) lamp_pixel: f32,
+    /// What glass finds past what `behind` holds ([`GlassData`](crate::behind::GlassData)). None
+    /// except in the pass drawing glass.
+    pub(crate) glass: crate::behind::GlassData,
 }
 
 const _: () = {
@@ -1014,7 +1026,8 @@ const _: () = {
     assert!(offset_of!(FrameData, filter_tiles) == 1052);
     assert!(offset_of!(FrameData, lamps) == 1056);
     assert!(offset_of!(FrameData, lamp_maps) == 1064);
-    assert!(size_of::<FrameData>() == 1080);
+    assert!(offset_of!(FrameData, glass) == 1080);
+    assert!(size_of::<FrameData>() == 1096);
 };
 
 #[cfg(test)]

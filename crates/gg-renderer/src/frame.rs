@@ -226,6 +226,9 @@ fn arena_bytes(
                     {
                         totals.add_one(reflections::ReflectionPass::rt_upload_bytes());
                     }
+                    if (full.drawn.glass.as_ref()).is_some_and(|glass| glass.rays.is_some()) {
+                        totals.add_one(reflections::GlassRays::upload_bytes());
+                    }
                     totals.add_one(reflections::ReflectionPass::resolve_upload_bytes());
                     if full
                         .drawn
@@ -455,6 +458,9 @@ struct Drawn {
 /// what isn't behind the nearest glass of what splits.
 struct Glass {
     behind: behind::Plan,
+    /// The rays of what the nearest glass reflects off the view, where the frame traces
+    /// reflections.
+    rays: Option<reflections::GlassRays>,
     pass: PassId,
 }
 
@@ -647,6 +653,8 @@ struct EarlyPasses {
     ao: Option<ao::Plan>,
     near: Option<near::Plan>,
     reflections: Option<reflections::Plan>,
+    /// What rays read of the scene, where near light or reflections trace any.
+    rays: Option<reflections::RtPlanInputs>,
 }
 
 impl EarlyPasses {
