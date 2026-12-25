@@ -707,6 +707,13 @@ impl Entry {
         self.textures[0][0]
     }
 
+    /// Whether it samples the texture of handle `texture`.
+    pub(crate) fn samples(&self, texture: u32) -> bool {
+        let mut packed = self.clearcoat_textures.iter().chain(&self.sheen_textures);
+        self.textures.iter().any(|&[index, _]| index == texture)
+            || packed.any(|word| word & 0x0FFF_FFFF == texture)
+    }
+
     /// Whether paths traced pass light through it, so rays test what they find of it: it blends,
     /// or it's a thin wall's glass. Shadow rays pass no solid's glass, as Cycles' don't pass what
     /// refracts.

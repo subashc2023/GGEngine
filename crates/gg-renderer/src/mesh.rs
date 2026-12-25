@@ -321,6 +321,11 @@ pub(crate) struct MeshPass {
     /// How many frames' uploads or shader changes have changed what's drawn
     /// ([`changes`](Self::changes)).
     changes: u64,
+    /// How many meshes became drawable or went ([`mesh_changes`](Self::mesh_changes)).
+    mesh_changes: u64,
+    /// How often a material in use, or a texture that a material samples, changed
+    /// ([`surface_changes`](Self::surface_changes)).
+    surface_changes: u64,
     /// How many frames' shaders, scene updates, or origin moves changed what's drawn
     /// ([`scene_changes`](Self::scene_changes)).
     scene_changes: u64,
@@ -718,6 +723,8 @@ impl MeshPass {
             uploaded: false,
             cpu_uploaded: false,
             changes: 0,
+            mesh_changes: 0,
+            surface_changes: 0,
             scene_changes: 0,
             regions: Vec::new(),
             params_scratch: Vec::new(),
@@ -839,6 +846,17 @@ impl MeshPass {
     /// meshes, shaders, textures and materials.
     pub(crate) fn changes(&self) -> u64 {
         self.changes
+    }
+
+    /// How many meshes became drawable, or went.
+    pub(crate) fn mesh_changes(&self) -> u64 {
+        self.mesh_changes
+    }
+
+    /// How often what surfaces are made of changed: a material in use, or a texture that a material
+    /// samples. Pages of glyphs, maps and other textures that only sprites show don't count.
+    pub(crate) fn surface_changes(&self) -> u64 {
+        self.surface_changes
     }
 
     /// How many frames' shaders, scene updates, or origin moves have changed what's drawn.

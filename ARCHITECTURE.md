@@ -3661,7 +3661,11 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   to paths traced in the Cornell boxes, a sunlit room and a court.
   - A probe's light is the mean of its updates, each of 64 rays that go on through one
     low-discrepancy sequence. Updates in a still scene count up to 256, then stop, which takes
-    thousands of frames. In one that changes, each new one weighs 2.5%.
+    thousands of frames. In one that changes, each new one weighs 2.5%. The sequence runs on past
+    what the mean holds: updates picked by frame instead leave a room's light straying 1.8% over
+    time, not 1.1%.
+  - A probe keeps its light by 7 by 7 ways, from edge to edge of an octahedron, so each axis is one of
+    them. Read between ways that lean 19 degrees off it, a sunlit room's ceiling comes out 4% dark.
   - 16 more rays go round the four lamps that light the probe most, within 35 cm of each and more often
     the nearer. A lampshade's inside is a few square centimeters far brighter than its room, and gives
     the render lab's lamp room over half of its bounced light. Rays spread evenly find it by luck, and
@@ -3690,6 +3694,10 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - Probes stand 0.2 cells off walls. Light is read on surfaces only, and between a wall and its
     probes nothing interpolates. A probe half a cell off is nearer all that lights the wall, and
     found too much in every room.
+  - The wall is the plane through all of an update's hits on it. The nearest ray's way leans off it,
+    and by a floor too few hits lie on the plane across that. Probes then stand 0.2 or 0.9 cells off
+    by luck, and blotch the wall's foot by up to half its light. A second wall moves a probe along the
+    first only, or a pedestal across from a wall would draw it off the wall.
   - The finest cascade's probes are half a `BounceLight::spacing` apart where the view looks near.
   - A probe in open air turns on once a ray finds something near it, and then stays on. Few rays find a
     lamp's cord, so one that turned off again would go on and off for good, and its light never settle.
@@ -3709,12 +3717,21 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - Reflections found while probes start over aren't averaged on. They're mostly of a sky that nothing
     hides. A mean that held them would keep itself wrong, because the view it's drawn into is what the
     next frame's rays find: Bistro's lamp posts and cobbles shone for three seconds.
-  - When the lights change, each active probe looks once whether its light is what it held. Those a
-    fifth off warm anew, in step, because a lamp's light has to bounce between all a room's probes.
-    A room follows a lamp in about 30 frames.
+  - When a lamp, the sky or a surface's material changes, each active probe traces its last update's
+    rays again, and its light changes by as much as what they find. So a room follows a lamp that dims
+    or turns on in about 60 frames, and one too far to light it leaves it as it was.
+    - One new update beside the mean can't tell. Where a patch of sun lights a room, half of them are a
+      fifth off by chance, and probes that started over for that left its walls 15% uneven while any
+      lamp flickered.
+    - They look four times, because light bounces on between a room's probes. Settled ones take no new
+      rays meanwhile, unless lights keep changing for longer than that.
+    - The more of a probe's light is new, the fewer updates its mean counts as. One with mostly new light
+      warms anew, in step with the others.
+  - When the sun comes, goes or turns by a fifth within a round of looks, new rays look, and a probe a
+    fifth off warms anew. Rays that missed the sun's patch before can't tell that it's gone.
   - When meshes come or go, all probes look, those turned off too. One whose rays reach elsewhere
     than it held starts from nothing. Else a room whose walls load late keeps the open sky's light
-    for minutes.
+    for minutes. Textures that only sprites show, such as pages of glyphs, start no look.
 - With `Settings::gathers_light` (`GG_GATHER=1`), rays of the view's own find what the probes can't:
   contacts, creases and what near surfaces color
   ([near_rays.slang](crates/gg-renderer/shaders/near_rays.slang),

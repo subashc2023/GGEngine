@@ -333,9 +333,26 @@ const _: () = {
 };
 
 impl GpuLight {
-    /// Its bytes before [`shadow`](Self::shadow): what it gives off.
-    pub(crate) fn unshadowed(&self) -> &[u8] {
-        &bytemuck::bytes_of(self)[..offset_of!(Self, shadow)]
+    /// Its bytes before [`shadow`](Self::shadow): what it gives off, its color rounded to within 0.4%.
+    ///
+    /// An atmosphere dims the sun by the viewer's height, some 0.001% for each half meter climbed.
+    pub(crate) fn given(&self) -> [u8; offset_of!(Self, shadow)] {
+        let rounded = |part: f32| f32::from_bits(part.to_bits().wrapping_add(1 << 15) & !0xFFFF);
+        let given = Self {
+            color: Vec3::from_array(self.color.to_array().map(rounded)),
+            ..*self
+        };
+        let mut bytes = [0; offset_of!(Self, shadow)];
+        bytes.copy_from_slice(&bytemuck::bytes_of(&given)[..offset_of!(Self, shadow)]);
+        bytes
+    }
+
+    /// The luminance a directional light gives a surface that faces it, along its way. 0 for a lamp.
+    pub(crate) fn sunlight(&self) -> Vec3 {
+        match self.kind {
+            0 => self.direction * self.color.dot(Vec3::new(0.2126, 0.7152, 0.0722)),
+            _ => Vec3::ZERO,
+        }
     }
 
     pub(crate) fn new(light: &RenderLight) -> Self {

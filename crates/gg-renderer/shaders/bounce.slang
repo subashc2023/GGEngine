@@ -5,8 +5,9 @@
 //
 // - Each cascade holds `PROBES` probes spaced by `Probes::corners[c].w`, with toroidal wrapping
 //   (`Probes::wraps[c].xyz`) and a stable image slot (`Probes::wraps[c].w` in 0..3).
-// - Irradiance tiles are `IRRADIANCE_SIDE` (6x6) inside a 1-texel octahedral border (`8x8` tile,
-//   the upper half of a `768 x 4608` atlas). RGB stores sqrt-encoded (`GAMMA = 2.0`) geometry-only irradiance over π;
+// - Irradiance tiles are `IRRADIANCE_WAYS` squared (7x7) in `8x8` texels, the upper half of a
+//   `768 x 4608` atlas. Texels' centers go from edge to edge of the octahedron, so that each axis is
+//   one's (`irradiance_way`). RGB stores sqrt-encoded (`GAMMA = 2.0`) geometry-only irradiance over π;
 //   A stores the share of the sky's cosine-weighted light that nothing hides, in [0, 1].
 // - Guides are that atlas's lower half, a tile a probe as above it: how much light comes to the probe
 //   by each of `GUIDE_SIDE` squared cells of the octahedron, 2 by 2 a texel. The gather's rays go more
@@ -17,15 +18,17 @@
 // - Distance tiles are `DISTANCES_SIDE` (14x14) inside a 1-texel border (`16x16` tile,
 //   `768 x 4608` atlas), pair-packed with even probe moments in RG and odd probe moments in BA.
 //   Moments are cell-normalized (divided by cascade spacing) and clamped to `MOST_NORM`.
-// - States (`96 x 288` atlas) store cell-normalized probe offset in XYZ and state/age in W:
-//   `0` entering/uninitialized, `1..256` active age, `-1` inside geometry (OFF), `-2` open air
-//   (OFF). Half more than an age is a probe that the coarsest cascade kept on until now.
+// - States (`96 x 288`, the first third of a `96 x 864` atlas) store cell-normalized probe offset in XYZ
+//   and state/age in W:
+//   `0` entering/uninitialized, `1..1023` the updates an active probe has had (`counted`), `-1` inside
+//   geometry (OFF), `-2` open air (OFF). Half more than a count is a probe that the coarsest cascade
+//   kept on until now.
 
 #pragma once
 
 // Irradiance tile and atlas dimensions (`768 x 4608`, guides below).
-static const uint IRRADIANCE_SIDE = 6;
-static const uint IRRADIANCE_TILE = IRRADIANCE_SIDE + 2;
+static const uint IRRADIANCE_WAYS = 7;
+static const uint IRRADIANCE_TILE = 8;
 
 // Distance tile and atlas dimensions (`768 x 4608`, pair-packed: even rg, odd ba).
 static const uint DISTANCES_SIDE = 14;
@@ -39,6 +42,8 @@ static const float2 IRRADIANCE_SIZE =
     float2(PROBE_COLUMNS * IRRADIANCE_TILE, 2u * PROBE_ROWS * PROBE_CASCADES * IRRADIANCE_TILE);
 static const float2 DISTANCES_SIZE =
     float2(PAIR_COLUMNS * DISTANCES_TILE, PROBE_ROWS * PROBE_CASCADES * DISTANCES_TILE);
+
+static const uint2 RECORD_APART = uint2(0u, PROBE_ROWS * PROBE_CASCADES);
 
 // Ray counts and pair counts per cascade and total.
 static const uint RAYS = 64;
@@ -117,14 +122,22 @@ static const uint PROBE_FLAG_NEAR = 4u;
 // Packed per-half flags in `ProbesPush::selected[u].y` (low 16 bits = half 0, high 16 = half 1).
 static const uint HALF_FLAG_ACTIVE = 1u;
 static const uint HALF_FLAG_RESET_AGE = 2u;
-static const uint HALF_AGE_SHIFT = 2u;
-static const uint HALF_AGE_MASK = 0x3FFFu;
+// The probe traced its last rays again (`follows`).
+static const uint HALF_FLAG_FOLLOWS = 4u;
+static const uint HALF_AGE_SHIFT = 3u;
+static const uint HALF_AGE_MASK = 0x1FFFu;
 
-// `ProbeUpdate::relit`: active probes look for light that isn't what they hold, those found warm, or
-// where meshes came or went, all probes look, those turned off too.
-static const uint RELIT_FIND = 1u;
-static const uint RELIT_WARM = 2u;
-static const uint RELIT_REBUILT = 3u;
+// Bits of `ProbeUpdate::relit`, what probes do once the lights or the scene have changed:
+// - `RELIT_LOOKS`: active ones look for light that isn't what they hold.
+// - `RELIT_WARMS`: those found warm, and settled ones update beside them.
+// - `RELIT_FOLLOWS`: settled ones trace their last rays again, and change by as much as what those find.
+// - `RELIT_REBUILT`: those turned off look too, because meshes came or went.
+// - `RELIT_WAITS`: a look is due once meshes have loaded. Settled ones keep what their last rays found.
+static const uint RELIT_LOOKS = 1u;
+static const uint RELIT_WARMS = 2u;
+static const uint RELIT_FOLLOWS = 4u;
+static const uint RELIT_REBUILT = 8u;
+static const uint RELIT_WAITS = 16u;
 
 // Per-frame probe update parameters: `ProbesUpdate` in src/bounce_light.rs (256 bytes).
 struct ProbeUpdate {
@@ -156,10 +169,10 @@ struct ProbeUpdate {
     uint states_sampled;
     // 240: emitter triangle count for probe NEE.
     uint emitter_count;
-    // 244: the age updates count up to, at most `MOST_HISTORY`: how long a probe remembers.
+    // 244: how many updates a probe remembers, at most `MOST_HISTORY`.
     uint history;
-    // 248: `RELIT_FIND` or `RELIT_REBUILT`, and `RELIT_WARM`, by turns after the lights or the meshes
-    // change, else 0.
+    // 248: `RELIT_LOOKS` and `RELIT_WARMS`, by turns after the lights or the scene change, and other such
+    // bits, else 0.
     uint relit;
     // 252: of `pair_budget`, the pairs that settled probes may take.
     uint steady_budget;
@@ -177,7 +190,7 @@ struct ProbesPush {
     // 24: scheduled pairs (`x = (cascade << 16) | pair_in_cascade`, `y = packed half flags`,
     // `z` = each half's `turn_of`, 16 bits each).
     uint4* selected;
-    // 32: `{ selected_pairs, unsettled_pairs, active_probes, entering_pairs }`.
+    // 32: `{ selected_pairs, unsettled_pairs, active_pairs, entering_pairs }`.
     uint4* control;
     // 40: bitmask of cascades needing `entering_main`.
     uint cascade_mask;
@@ -189,12 +202,24 @@ struct ProbesPush {
 
 // The updates a probe's running mean holds at most (`MOST_HISTORY` in src/bounce_light.rs).
 static const uint MOST_HISTORY = 256u;
+// The most updates a probe counts: a half float holds no half past it.
+static const float MOST_COUNTED = 1023.0;
 
-// Which turn of its rays a probe of state `state` takes next, the same in every pass of an update:
-// its age, or past `history` one the frame picks.
+// What a probe that has had `count` updates counts after the next. Past `MOST_COUNTED` it goes back to
+// as many as a mean holds, because `turn_of` needs a count that goes on, and a mean only one that's
+// past `ProbeUpdate::history`.
+float counted(float count) {
+    float next = floor(count) + 1.0;
+    return next > MOST_COUNTED ? float(MOST_HISTORY) : next;
+}
+
+// Which turn of its rays a probe of state `state` takes next, the same in every pass of an update: as
+// many as it has had, or one the frame picks for a probe that's off.
+//
+// Turns must run on for as long as a probe lives. Any others are no even stretch of `ray_way`'s
+// sequence: in a sunlit room where something moves, the light then strays 1.8% over time, not 1.1%.
 uint turn_of(ProbeUpdate update, float state) {
-    uint age = uint(max(state, 0.0) + 0.5);
-    return state >= 0.0 && age < update.history ? age : MOST_HISTORY + update.seed % MOST_HISTORY;
+    return state >= 0.0 ? uint(state + 0.5) : MOST_HISTORY + update.seed % MOST_HISTORY;
 }
 
 // Point `index` of the R2 sequence (Roberts, 2018) from a start of `seed`'s own, by pcg2d (Jarzynski
@@ -298,6 +323,22 @@ float3 texel_way(uint2 texel, uint side) {
     return from_octahedral(p);
 }
 
+// The unit direction of texel `texel` of an irradiance tile, each part below `IRRADIANCE_WAYS`.
+//
+// A floor, a ceiling or a wall along an axis reads one texel, whose hemisphere is its own. Were the
+// axes between texels, it would read hemispheres that lean 19 degrees off it, and light would lose or
+// gain by that at each bounce.
+float3 irradiance_way(uint2 texel) {
+    return from_octahedral(float2(texel) / float(IRRADIANCE_WAYS - 1u) * 2.0 - 1.0);
+}
+
+// Atlas UV for direction `w` inside irradiance tile `tile`. Texels on both sides of the octahedron's
+// folds hold the same ways, so no border repeats them.
+float2 irradiance_uv(uint2 tile, float3 w) {
+    float2 inside = (octahedral(w) * 0.5 + 0.5) * float(IRRADIANCE_WAYS - 1u) + 0.5;
+    return (float2(tile * IRRADIANCE_TILE) + inside) / IRRADIANCE_SIZE;
+}
+
 // Probe linear index in a cascade from toroidal 3D slot: across (X), up (Y), deep (Z).
 uint probe_index(uint3 slot) {
     return slot.x + PROBES.x * (slot.y + PROBES.y * slot.z);
@@ -311,6 +352,13 @@ uint3 probe_slot(uint index) {
 // Texel in the states atlas (and tile in the irradiance atlas) for probe `index` in image `slot`.
 uint2 probe_texel(uint slot, uint index) {
     return uint2(index % PROBE_COLUMNS, index / PROBE_COLUMNS + slot * PROBE_ROWS);
+}
+
+// The first of two texels, `RECORD_APART` apart, of what the last rays of probe `index` of image `slot`
+// found: the mean of their light over all ways, and in W the rays' turn; and in the second's XYZ, the mean
+// of its luminance times its way, and in W the share of the sky's light that nothing hid.
+uint2 record_texel(uint slot, uint index) {
+    return probe_texel(slot, index) + RECORD_APART;
 }
 
 // The first texel of probe `index`'s guide, in image `slot`.
@@ -560,8 +608,7 @@ bool cascade_bounce_single(Frame* frame, uint cascade, Ways ways, bool mature_on
             continue;
         }
         uint2 tile = probe_texel(slot, index);
-        float4 sample = irradiance.SampleLevel(
-            clamp_, tile_uv(tile, IRRADIANCE_SIDE, ways.normal, IRRADIANCE_SIZE), 0.0);
+        float4 sample = irradiance.SampleLevel(clamp_, irradiance_uv(tile, ways.normal), 0.0);
         // Decode sqrt-encoded irradiance per probe before weighted sum; alpha stays linear sky_vis.
         float3 geom = decode_irradiance(sample.rgb);
         geom_sum += mature * geom;
@@ -654,10 +701,8 @@ bool cascade_bounce_pair(Frame* frame, uint cascade, Ways ways, float3 reflect_d
             continue;
         }
         uint2 tile = probe_texel(slot, index);
-        float4 diff_sample = irradiance.SampleLevel(
-            clamp_, tile_uv(tile, IRRADIANCE_SIDE, ways.normal, IRRADIANCE_SIZE), 0.0);
-        float4 spec_sample = irradiance.SampleLevel(
-            clamp_, tile_uv(tile, IRRADIANCE_SIDE, reflect_dir, IRRADIANCE_SIZE), 0.0);
+        float4 diff_sample = irradiance.SampleLevel(clamp_, irradiance_uv(tile, ways.normal), 0.0);
+        float4 spec_sample = irradiance.SampleLevel(clamp_, irradiance_uv(tile, reflect_dir), 0.0);
         diff_geom_sum += mature * decode_irradiance(diff_sample.rgb);
         diff_sky_sum += mature * saturate(diff_sample.a);
         spec_geom_sum += mature * decode_irradiance(spec_sample.rgb);

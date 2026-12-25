@@ -3265,7 +3265,20 @@ bool beside_lamp(Frame frame, float3 world) {
     return false;
 }
 
-// Traces one bounce-light probe ray from `origin` along `direction`.
+// How many rays of a probe's update draw random numbers: those it traces, then its emitters' samples.
+static const uint PROBE_DRAWS = ALL_RAYS + NEE_RAYS;
+
+// Random numbers for draw `draw` of probe `group_x & 1` of scheduled pair `group_x >> 1`, by the probe and
+// its turn alone. So a turn traced again draws the same lights (probes.slang's `follows`). They're made
+// after a walk, from memory, so that none is held across it.
+Random probe_random(uint group_x, uint draw) {
+    uint4 selected = loadAligned<8>(push.probes).selected[group_x >> 1u];
+    uint half = group_x & 1u;
+    uint probe = ((selected.x >> 16u) * PROBE_PAIRS + (selected.x & 0xFFFFu)) * 2u + half;
+    return seeded(uint2(probe, draw), half_turn(selected, half));
+}
+
+// Traces one bounce-light probe ray from `origin` along `direction`, ray `ray` of probe `group_x`.
 // - Unoccluded sky misses return `(0, 0, 0, SKY_MISS)`; sky misses after glass attenuation return
 //   `SKY_MISS` with probability `saturate(luminance(throughput))` so tinted/partial glass preserves
 //   accumulated light and attenuates sky visibility.
@@ -3284,7 +3297,7 @@ bool beside_lamp(Frame frame, float3 world) {
 // before the shadow ray. With more held, a value still read wrong after a walk in 1 frame of
 // 329,000 on an M5 Max under KosmicKrisp (`Walked::walk`, docs/DEFECTS.md).
 float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
-                               bool bouncing, float base_exposure, inout Random random) {
+                               bool bouncing, float base_exposure, uint group_x, uint ray) {
     float3 throughput = float3(1.0);
     float3 light = float3(0.0);
     float3 start = origin;
@@ -3296,6 +3309,7 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
     float inv_base_exposure = 1.0 / max(base_exposure, 1e-6);
     for (uint passes = 0; passes <= PROBE_PASSES; passes++) {
         Hit hit = scene.nearest_face(materials, origin, direction);
+        Random random = probe_random(group_x, ray + passes * PROBE_DRAWS);
         if (!hit.found) {
             if (!hit_any) {
                 return float4(0.0, 0.0, 0.0, SKY_MISS);
@@ -3584,13 +3598,11 @@ void probe_rays<S : IScene>(S scene, uint group_x, uint ray_idx) {
     float3 offset = state_finite ? state.xyz : float3(0.0);
     float3 origin = corner.xyz + (float3(at_cell) + offset) * corner.w;
 
-    uint probe_global = cascade * (PROBE_PAIRS * 2u) + probe_idx;
-    Random random = seeded(uint2(probe_global, ray_idx), update.seed);
     uint place = probe_place(slot, probe_idx);
     uint turn = half_turn(probes.selected[pair_idx], half);
     float3 dir = ray_way(place, turn, ray_idx);
     float4 found = probe_light(scene, origin, dir, update.bouncing != 0u, update.base_exposure,
-                               random);
+                               group_x, ray_idx);
     // Read anew after a walk, which may lose an address held: a write would then land anywhere.
     float4* found_at = loadAligned<8>(push.probes).rays;
     found_at[group_x * ALL_RAYS + ray_idx] = found;
@@ -3603,7 +3615,7 @@ void probe_rays<S : IScene>(S scene, uint group_x, uint ray_idx) {
         float4 lit = float4(0.0);
         if (way.w > 0.0) {
             lit = probe_light(scene, origin, way.xyz, update.bouncing != 0u, update.base_exposure,
-                              random);
+                              group_x, RAYS + aimed);
         }
         found_at = loadAligned<8>(push.probes).rays;
         found_at[group_x * ALL_RAYS + RAYS + aimed] = lit;
@@ -3613,6 +3625,7 @@ void probe_rays<S : IScene>(S scene, uint group_x, uint ray_idx) {
         float3 nee_dir;
         float3 nee_flux;
         float2 u = r2_point(~place, turn * NEE_RAYS + ray_idx);
+        Random random = probe_random(group_x, ALL_RAYS + ray_idx);
         probe_nee(loadAligned<8>(push.frame), scene, origin, update.base_exposure, u, random,
                   nee_dir, nee_flux);
         uint nee_base = group_x * NEE_STRIDE + ray_idx * 2u;

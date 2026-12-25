@@ -331,17 +331,15 @@ impl MaterialTable {
     }
 
     /// Applies `changes` for frame `frame_number`, recording removed live handles into
-    /// `removed_handles`.
+    /// `removed_handles`. Returns whether any changed or removed a material it had.
     pub(super) fn apply(
         &mut self,
         changes: &mut Vec<model::Change>,
         frame_number: u64,
         removed_handles: &mut Vec<u32>,
-    ) {
+    ) -> bool {
         removed_handles.clear();
-        if changes.is_empty() {
-            return;
-        }
+        let mut replaced = false;
         for change in changes.drain(..) {
             match change {
                 model::Change::Set(index, entry) => {
@@ -350,6 +348,7 @@ impl MaterialTable {
                         self.handle_to_row.resize(at + 1, None);
                     }
                     if let Some(row) = self.handle_to_row[at] {
+                        replaced = true;
                         self.entries[row as usize] = entry;
                         self.mark_dirty(row);
                     } else {
@@ -387,6 +386,7 @@ impl MaterialTable {
                 }
             }
         }
+        replaced || !removed_handles.is_empty()
     }
 
     /// Prepares the GPU table for current material rows before a frame begins.
@@ -1064,16 +1064,18 @@ impl MeshPass {
         if !uploads.meshes.is_empty() {
             self.cpu_uploaded = true;
             for change in uploads.meshes.drain(..) {
+                self.mesh_changes += u64::from(matches!(change, Change::Removed(_)));
                 self.mesh_changed(change, frame_number);
             }
         }
         if !uploads.materials.is_empty() {
             self.cpu_uploaded = true;
-            self.materials.apply(
+            let replaced = self.materials.apply(
                 &mut uploads.materials,
                 frame_number,
                 &mut self.removed_materials,
             );
+            self.surface_changes += u64::from(replaced);
             if !self.removed_materials.is_empty() {
                 self.removed_materials.sort_unstable();
                 let shaders = &self.shaders;
@@ -1891,6 +1893,15 @@ impl MeshPass {
                         && done == Advanced::Drawable
                     {
                         self.streaming_paused_warned = false;
+                        match item.asset {
+                            Asset::Mesh { .. } => self.mesh_changes += 1,
+                            Asset::Texture { .. } => {
+                                let mut materials = self.materials.entries();
+                                let sampled =
+                                    materials.any(|(_, material)| material.samples(item.index));
+                                self.surface_changes += u64::from(sampled);
+                            }
+                        }
                         item.streamed();
                     }
                 }
