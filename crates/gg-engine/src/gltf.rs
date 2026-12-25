@@ -15,7 +15,7 @@ mod scene;
 
 #[cfg(feature = "dev")]
 pub(crate) use material::holds;
-pub(crate) use material::{Clearcoat, Material, Sampling, Sheen, Slot};
+pub(crate) use material::{Clearcoat, Material, Sampling, Sheen, Slot, Translucency};
 pub use mesh::Primitive;
 pub(crate) use scene::{allowed, takes};
 
@@ -326,11 +326,11 @@ impl Memory<'_> {
 
 /// The extensions the engine reads: unlit materials, lights, emission above 1, specular-glossiness
 /// materials, the specular factors and the transmission factor, a dielectric's IOR, glass's volume,
-/// clearcoats, sheens, and DDS images sampled instead of textures' sources.
+/// clearcoats, sheens, diffuse transmission, and DDS images sampled instead of textures' sources.
 ///
 /// Builds without `dev` have no gg-api, so the list is here too, and builds with `dev` check that
 /// it matches `gg_api::GLTF_READ_EXTENSIONS`.
-const READ_EXTENSIONS: [&str; 11] = [
+const READ_EXTENSIONS: [&str; 12] = [
     "KHR_materials_unlit",
     "KHR_lights_punctual",
     "KHR_materials_emissive_strength",
@@ -341,6 +341,7 @@ const READ_EXTENSIONS: [&str; 11] = [
     "KHR_materials_volume",
     "KHR_materials_clearcoat",
     "KHR_materials_sheen",
+    "KHR_materials_diffuse_transmission",
     "MSFT_texture_dds",
 ];
 #[cfg(feature = "dev")]

@@ -2058,7 +2058,7 @@ impl Renderer {
                 glass_as_cycles: self.glass_as_cycles,
                 cycles_layers,
                 coated: self.passes.meshes.has_clearcoats(),
-                cloth: self.passes.meshes.has_sheens(),
+                cloth: self.passes.meshes.has_cloth(),
                 lights_as_cycles: self.lights_as_cycles,
                 gpu_time: frame.gpu_time(),
             };

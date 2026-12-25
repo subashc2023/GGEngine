@@ -28,6 +28,7 @@ use crate::hot_reload::Asset as HotAsset;
 use crate::image::{self, Image};
 #[cfg(doc)]
 use crate::light::Light;
+use crate::loader::Normals;
 use crate::model;
 use crate::package;
 use crate::perf;
@@ -261,7 +262,10 @@ impl Context {
                 let size = self.packed_at(path, held).map_or(held, |(_, even)| even);
                 takes(path, size)?;
                 let texels = self.texture_texels(path);
-                let normals = self.paired_normals(path, &image);
+                let normals = (self.paired_normals(path, &image))
+                    .map_or(Normals::None, |(normals, scale)| {
+                        Normals::Widen(normals, scale)
+                    });
                 let (loader, textures) = (&mut self.gpu.loader, &mut self.gpu.textures);
                 let texture = loader.load_paired(textures, name, path, image, texels, normals)?;
                 let id = self.texture_name(&named, path, file.as_deref(), None);
@@ -583,8 +587,9 @@ impl Context {
     /// - What each material's dielectric reflects: KHR_materials_ior's index and
     ///   KHR_materials_specular's factor and color. KHR_materials_clearcoat's factor, roughness,
     ///   normal map and their textures. KHR_materials_sheen's color and roughness, and their
-    ///   textures. Paths traced show all of it, and the raster no clearcoat, sheen or specular
-    ///   color on glass.
+    ///   textures. KHR_materials_diffuse_transmission's factor and color, and their textures: the
+    ///   light a leaf or a curtain lets through. Paths traced show all of it, and the raster no
+    ///   clearcoat, sheen, diffuse transmission or specular color on glass.
     /// - Buffers in files in the model's folder, named by URIs relative to the model's and read no
     ///   further than their byteLength, in base64 data URIs, or in a GLB's BIN chunk. Images there
     ///   or in buffer views: PNGs or JPEGs like `add_texture`'s, or BC7 DDS files with one level
@@ -621,8 +626,8 @@ impl Context {
     ///   another texture samples as what it doesn't, as data where it samples colors; its
     ///   KHR_materials_transmission, KHR_materials_volume and KHR_materials_specular textures, and
     ///   an index of refraction of 0;
-    /// - a primitive's TANGENT with non-finite numbers, which glTF forbids: it draws without
-    ///   tangents.
+    /// - a primitive's TANGENT where its numbers aren't finite, which glTF forbids: those vertices
+    ///   draw as without one, and the others keep theirs.
     ///
     /// It ignores these without a log: minification filters, morph targets while their weights are
     /// 0, the other scenes, and anything the scene doesn't reach. It samples trilinearly and
@@ -638,15 +643,17 @@ impl Context {
     ///   an image, a required extension except KHR_materials_unlit, KHR_lights_punctual,
     ///   KHR_materials_emissive_strength, KHR_materials_pbrSpecularGlossiness,
     ///   KHR_materials_specular, KHR_materials_transmission, KHR_materials_ior,
-    ///   KHR_materials_volume, KHR_materials_clearcoat, KHR_materials_sheen and MSFT_texture_dds,
-    ///   or over 8 GiB to read (buffers, images as read and as decoded, vertices and nodes).
+    ///   KHR_materials_volume, KHR_materials_clearcoat, KHR_materials_sheen,
+    ///   KHR_materials_diffuse_transmission and MSFT_texture_dds, or over 8 GiB to read (buffers,
+    ///   images as read and as decoded, vertices and nodes).
     /// - `asset.bad_model` for a file that can't be read, isn't a regular file or isn't glTF, as
     ///   far as reading checks: an accessor past its buffer view; an index past its vertices; a
     ///   skinned primitive without JOINTS_0 and WEIGHTS_0 or moved by a joint past its skin's; a
     ///   skin's joint outside the scene; animation times that don't go up from 0; a node with two
     ///   parents; a matrix that isn't a translation, rotation and scale; a light the extension
-    ///   doesn't allow; a transmission, specular or clearcoat factor, a sheen's color, or a
-    ///   clearcoat's or sheen's roughness, outside 0 to 1; a specular color below 0; a URI that's
+    ///   doesn't allow; a transmission, specular, clearcoat or diffuse transmission factor, a
+    ///   sheen's or diffuse transmission's color, or a clearcoat's or sheen's roughness, outside
+    ///   0 to 1; a specular color below 0; a URI that's
     ///   neither a data URI nor a relative path, or has a `..`; an image that isn't a PNG, JPEG or
     ///   BC7 DDS as far as its header; integers written as floats, such as `1.0`, though glTF
     ///   allows them; positions that span more than the packed vertices reach with an f32, like
@@ -845,6 +852,10 @@ impl Context {
             made.materials.clone(),
             made.images.clone(),
         );
+        for (_, spread) in made.spreads.drain(..) {
+            self.gpu.textures.remove(spread);
+            self.gpu.loader.forget(spread);
+        }
         made.skinned.clear();
         for mesh in meshes {
             self.gpu.meshes.remove(mesh);

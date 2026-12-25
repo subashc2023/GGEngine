@@ -22,8 +22,9 @@
 // - A normal map's normal as paths traced and Cycles take it: GGX reflects nothing where it turns
 //   from the view (`Surface::specular_weight`), and a model's lights and sky light it from nowhere
 //   below its interpolated normal (`reflected`, `hidden_sky`, `sky_tap`, `split_sum_light`).
-// - Roughness widened by how far the normal turns across the pixel (`filtered_roughness`), so a
-//   highlight narrower than a pixel spreads over it rather than flickering as it moves.
+// - Roughness widened by how far the normal turns across the pixel (`filtered_roughness`) and by the
+//   normals under a normal map's texels (`mapped_spread`, or the metallic-roughness map's levels),
+//   so a highlight narrower than a pixel spreads over it rather than flickering as it moves.
 // - The sky's prefiltered light by the split sum, looked up along GGX's lobe and weighed by its
 //   shares of the sky above the horizon and the ground below, as linearly transformed cosines
 //   (`split_sum_light`). Under TAA, what's opaque or masked takes the sky's specular by taps along
@@ -36,12 +37,16 @@
 // - Light times exposure, plus emission, then an atmosphere's haze (aerial.slang).
 // - Where `LAYERED` is defined, for the materials that have them, a clearcoat over all of it, a
 //   cloth's sheen over that, and a dielectric's specular color (layers.slang).
+// - Where `TRANSLUCENT` is, for those and for what rays find, the diffuse light a material lets
+//   through from behind it (`let_through`): lights by `light_through`, and the sky and bounce light
+//   by `light_behind`.
 //
 // A point shades by the lights that light everywhere, then its cluster's (clusters.slang), in the
 // frame's order; in no cluster, or without clusters, by every light.
 
 #if defined(LAYERED)
 #define COLORED_COATS
+#define TRANSLUCENT
 #endif
 
 #include "common.slang"
@@ -232,6 +237,27 @@ float4 sampled_by(Material material, uint which, float2 uv, float2 across, float
     uint2 at = material.textures[which];
     Texture2D texture = textures[NonUniformResourceIndex(texture_slot(at.x))];
     return texture.SampleGrad(samplers[NonUniformResourceIndex(at.y)], uv, across, down);
+}
+
+// What the normals under the texels that `material`'s normal map is sampled over add to GGX's alpha
+// squared, at `uv`, which changes by `across` and `down` a pixel: 0 where the material has no
+// texture of it, as where its metallic-roughness map's levels hold it (src/texture.rs's
+// `normal_spread`).
+float mapped_spread(Material material, float2 uv, float2 across, float2 down) {
+    if (material.normal_spread == 0) {
+        return 0.0;
+    }
+    uint packed = material.normal_spread;
+    Texture2D texture = textures[NonUniformResourceIndex(texture_slot(packed & 0x0FFFFFFF))];
+    float root =
+        texture.SampleGrad(samplers[NonUniformResourceIndex(packed >> 28)], uv, across, down).a;
+    // Its first level is the normal map's third. Nearer, the spread falls with the level, to none
+    // at the normal map's first: a level picked as the samplers pick theirs, of 16 samples at most.
+    float2 size;
+    texture.GetDimensions(size.x, size.y);
+    float2 lengths = float2(dot(across * size, across * size), dot(down * size, down * size));
+    float finest = max(min(lengths.x, lengths.y), max(lengths.x, lengths.y) / 256.0);
+    return root * root * saturate(1.0 + 0.25 * log2(max(finest, 1e-9)));
 }
 
 float pow5(float x) {
@@ -834,6 +860,10 @@ struct Surface {
     // over the lobe's albedo, as Cycles' Multiscatter GGX scales a lobe of Fresnel 1. 0 elsewhere,
     // and on paths traced, whose glass is a lobe of its own (trace.slang's `Glass`).
     float3 glass;
+#if defined(TRANSLUCENT)
+    // The diffuse color of light from behind it, which it lets through (`let_through`): 0 for none.
+    float3 translucent;
+#endif
 #if defined(LAYERED)
     // What lies over all of it (layers.slang).
     Layers layers;
@@ -1083,6 +1113,107 @@ float3 sized_brdf(Surface surface, Shining seen, float* coat) {
     return seen.above * (diffuse + specular);
 }
 
+#if defined(TRANSLUCENT)
+// The share and color of the light that `material` lets through from behind, in alpha and RGB, at
+// `uv`, which changes by `across` and `down` a pixel. 0 for none.
+float4 translucency_at(Material material, float2 uv, float2 across, float2 down) {
+    if (!(material.translucency > 0.0)) {
+        return float4(0.0);
+    }
+    uint maps[2] = material.translucent_textures;
+    Texture2D shares = textures[NonUniformResourceIndex(texture_slot(maps[0] & 0x0FFFFFFF))];
+    Texture2D colors = textures[NonUniformResourceIndex(texture_slot(maps[1] & 0x0FFFFFFF))];
+    float share =
+        shares.SampleGrad(samplers[NonUniformResourceIndex(maps[0] >> 28)], uv, across, down).a;
+    float3 color =
+        colors.SampleGrad(samplers[NonUniformResourceIndex(maps[1] >> 28)], uv, across, down).rgb;
+    return saturate(float4(material.translucent_color * color, material.translucency * share));
+}
+
+// Has `lit`, a point of `material` that's `metallic`, let through light from behind it, as
+// KHR_materials_diffuse_transmission mixes it: `through`'s alpha of what it diffuses comes from
+// behind instead, colored `through`'s RGB rather than the base color (`translucency_at`).
+void let_through(inout Surface lit, Material material, float metallic, float4 through) {
+    float diffused = lit.glossy ? 1.0 - max(max(lit.metal.r, lit.metal.g), lit.metal.b)
+                                : 1.0 - metallic;
+    lit.diffuse_color *= 1.0 - through.a;
+    lit.translucent = through.rgb * (through.a * diffused * (1.0 - material.transmission));
+}
+
+// Whether light on unit way `to_light` comes to `surface` from behind it, and through it.
+bool comes_behind(Surface surface, float3 to_light) {
+    return any(surface.translucent > 0.0) && dot(surface.vertex_normal, to_light) < 0.0;
+}
+
+// What `surface` lets through toward its view of light from unit `to_light`, behind it, at a cosine
+// of `mu` to its normal turned over, per unit of that light: Lambertian, as `brdf_parts`' `diffuse`
+// is, its light coming in through the coat of its far side, which is its near side's own. So it's
+// the same either way, and what it diffuses and lets through is all that the coat does toward the
+// view. GGX's tables `coat`.
+float3 translucent_btdf(Surface surface, float3 to_light, float mu, float* coat) {
+    float3 kept;
+    if (surface.glossy) {
+        float3 turned_over = to_light + (2.0 * mu) * surface.normal;
+        float3 halfway = normalize(turned_over + surface.view);
+        kept = 1.0 - schlick(surface.metal, 1.0, saturate(dot(surface.view, halfway)));
+    } else {
+        CoatColor albedo = coat_albedo_at(surface.dielectric, mu, surface.roughness, coat);
+        kept = float3(surface.through_coat * (1.0 - albedo));
+    }
+    return kept * surface.translucent / PI;
+}
+
+// What `surface` lets through toward its view of a light behind it spanning a cone of sine `sine`
+// about unit `to_light`, a point's if 0, per unit of its irradiance on what faces it: of what's
+// above its far side's horizon and, on a `solid`, the interpolated normal's.
+float3 light_through(Surface surface, float3 to_light, float sine, bool solid, float* coat) {
+    float3 horizon = -surface.normal;
+    if (solid && dot(surface.vertex_normal, to_light) > dot(surface.normal, to_light)) {
+        horizon = -surface.vertex_normal;
+    }
+    Shining seen = shining(to_light, sine, horizon);
+    float mu = -dot(surface.normal, seen.to_light);
+    if (!(mu > 0.0) || !(seen.above > 0.0)) {
+        return float3(0.0);
+    }
+    float3 light = translucent_btdf(surface, seen.to_light, mu, coat) * (mu * seen.above);
+#if defined(LAYERED)
+    light *= layers_through(surface, seen.to_light, mu, coat);
+#endif
+    return light;
+}
+
+// The sky's and bounce light from round `surface`'s far side that it lets through toward its view,
+// as luminance before the exposure, and in `bounced` bounce light's part. `occlusion`: the share of
+// it that reaches the far side. `solid` as `lit` has it, and `mature_only` as `bounce_at_with`.
+float3 light_behind(Frame* frame, Surface surface, float occlusion, bool solid, bool mature_only,
+                    out float3 bounced) {
+    float3 normal = -surface.normal;
+    float3 vertex_normal = -surface.vertex_normal;
+    float4 found = float4(0.0, 0.0, 0.0, 1.0);
+    if (frame.probes.irradiance != 0) {
+        Ways ways;
+        ways.world = surface.world;
+        ways.vertex_normal = vertex_normal;
+        ways.normal = normal;
+        ways.view = reflect(surface.view, surface.normal);
+        found = bounce_at_with(frame, ways, mature_only);
+    }
+    float3 sky = float3(0.0);
+    if (frame.specular_levels > 0) {
+        sky = cubes[frame.irradiance]
+            .SampleLevel(samplers[LINEAR_CLAMP], sky_way(frame.sky_turn, normal), 0.0).rgb;
+        if (solid) {
+            sky = max(sky - hidden_sky(frame, normal, vertex_normal), 0.0);
+        }
+        sky *= found.a * frame.sky_luminance;
+    }
+    float3 through = surface.translucent * diffuse_kept(surface) * occlusion;
+    bounced = found.rgb * through;
+    return bounced + sky * through;
+}
+#endif
+
 // The light the frame's `i`th light reflects from `surface` toward the view by `brdf`, the coat's
 // tables `coat`, before the exposure. Light `shadowing` takes `shadow`, a channel each, as
 // `shadow_of` found it, and one with a shadow in `lamps` that, its penumbra by `READS` reads
@@ -1091,7 +1222,8 @@ float3 sized_brdf(Surface surface, Shining seen, float* coat) {
 // hard.
 // On a `solid`'s surface (`lit`), none comes from below the interpolated normal, however a normal
 // map turns the normal toward the light: the surface hides it, as paths traced and Cycles take it.
-// Where `LAYERED`, it reflects off the layers over the surface too.
+// Where `LAYERED`, it reflects off the layers over the surface too. Where `TRANSLUCENT`, what comes
+// from behind the surface comes through it (`light_through`), by the shadows on its far side.
 float3 reflected<let READS : uint>(Light* lights, float* coat, LampMaps lamps, Surface surface,
                                    uint i, uint shadowing, float3 shadow, bool solid,
                                    float3 turn) {
@@ -1114,27 +1246,45 @@ float3 reflected<let READS : uint>(Light* lights, float* coat, LampMaps lamps, S
         n_dot_l = max(n_dot_l, dot(surface.layers.coat.normal, to_light));
     }
 #endif
+    // The interpolated normal of the side it lights.
+    float3 side = surface.vertex_normal;
     // None from behind, or from past its range or outside its cone: a cluster lists every light
     // reaching its box, and most of its points can lie beyond a light's range.
-    if (n_dot_l <= -sine || (solid && dot(surface.vertex_normal, to_light) < -sine)
-        || all(radiance <= 0.0)) {
+    bool faces = !(n_dot_l <= -sine || (solid && dot(side, to_light) < -sine));
+#if defined(TRANSLUCENT)
+    float3 through = float3(0.0);
+    if (any(surface.translucent > 0.0) && any(radiance > 0.0)) {
+        through = light_through(surface, to_light, sine, solid, coat);
+        side = comes_behind(surface, to_light) ? -side : side;
+    }
+    if ((!faces && all(through <= 0.0)) || all(radiance <= 0.0)) {
         return float3(0.0);
     }
+#else
+    if (!faces || all(radiance <= 0.0)) {
+        return float3(0.0);
+    }
+#endif
     if (i == shadowing) {
         radiance *= shadow;
     } else if (lights[i].shadow != NO_LAMP_SHADOW) {
         // Its surface before the normal map faces the light too, or the surface itself shades it.
-        float lit = dot(surface.vertex_normal, to_light) <= -sine
+        float lit = dot(side, to_light) <= -sine
             ? 0.0
-            : lamp_shadow<READS>(lamps, lights, i, surface.world, surface.vertex_normal,
+            : lamp_shadow<READS>(lamps, lights, i, surface.world, side,
                                  luminance(radiance) * lamps.frame.exposure > SOFT_LEAST, turn);
         if (lit <= 0.0) {
             return float3(0.0);
         }
         radiance *= lit;
     }
+#if defined(TRANSLUCENT)
+    if (!faces) {
+        return through * radiance;
+    }
+#endif
 #if defined(LAYERED)
-    return layered_light(surface, to_light, sine, solid, coat) * radiance;
+    return (through + layered_light(surface, to_light, sine, solid, coat)) * radiance;
 #else
     // The nearer of its two horizons.
     bool hidden = solid && dot(surface.vertex_normal, to_light) < n_dot_l;
@@ -1774,9 +1924,9 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
 }
 
 // How much of the frame's shadow-casting light reaches `surface`, by `shadowed`; 1 without one, or
-// where it lights the surface's back. Found once, before the lights' loops, so its filter's
-// unrolled cascades are inlined once, not in each loop. `to_light` is the unit way to the light, and
-// `known` is `shadowed`'s, 1 where no light needs it.
+// where it lights the back of a surface that lets none through. Found once, before the lights'
+// loops, so its filter's unrolled cascades are inlined once, not in each loop. `to_light` is the unit
+// way to the light, and `known` is `shadowed`'s, 1 where no light needs it.
 float3 shadow_of<let READS : uint, let COUNT : uint>(Frame* frame, Light* lights, Surface surface,
                                                     float2 noise, out float3 to_light,
                                                     out float known) {
@@ -1788,11 +1938,17 @@ float3 shadow_of<let READS : uint, let COUNT : uint>(Frame* frame, Light* lights
     }
     arriving(lights, shadowing, surface.world, to_light);
     float size = lights[shadowing].size;
-    if (dot(surface.normal, to_light) <= -size) {
+    float3 side = surface.vertex_normal;
+#if defined(TRANSLUCENT)
+    bool behind = comes_behind(surface, to_light);
+    side = behind ? -side : side;
+#else
+    bool behind = false;
+#endif
+    if (!behind && dot(surface.normal, to_light) <= -size) {
         return float3(1.0);
     }
-    return shadowed<READS, COUNT>(frame, surface.world, surface.vertex_normal, to_light, size,
-                                 noise, known);
+    return shadowed<READS, COUNT>(frame, surface.world, side, to_light, size, noise, known);
 }
 
 float3 shadow_of(Frame* frame, Light* lights, Surface surface, float2 noise) {
@@ -1860,12 +2016,20 @@ bool matte(Material material, float4 surface) {
     return material.specular_factor <= 0.0 && material.metallic * surface.b <= 0.0;
 }
 
+// `roughness` with `spread`, a normal map's own under the texels sampled (`mapped_spread`), added to
+// the lobe's alpha squared.
+float widened(float roughness, float spread) {
+    float alpha = roughness * roughness;
+    return sqrt(sqrt(saturate(alpha * alpha + spread)));
+}
+
 // The alpha beside the normal of `material`, where its metallic-roughness map holds `surface`, for
-// the reflections' trace: `UNREFLECTING`, or `lobe_alpha` of its unfiltered roughness and head-on
-// reflectance where it may show one. `most` is `Reflected::max_roughness`. `filtered_roughness`
-// only widens the roughness tested here, so `reflection` shows nothing of what's marked.
-float normal_alpha(Material material, float4 surface, float most) {
-    float roughness = roughness_of(material, surface);
+// the reflections' trace: `UNREFLECTING`, or `lobe_alpha` of its roughness and head-on reflectance
+// where it may show one. The roughness is widened by its normal map's `spread` (`mapped_spread`), as
+// its highlights' is. `most` is `Reflected::max_roughness`. The interpolated normal's change only
+// widens the roughness tested here, so `reflection` shows nothing of what's marked.
+float normal_alpha(Material material, float4 surface, float spread, float most) {
+    float roughness = widened(roughness_of(material, surface), spread);
     if (roughness >= most || matte(material, surface) || (material.flags & UNLIT) != 0) {
         return UNREFLECTING;
     }
@@ -1881,7 +2045,7 @@ static const float SPECULAR_THRESHOLD = 0.2;
 // `roughness` widened for a normal that turns by `across` and `down` a pixel across and down, the
 // interpolated normal's change: the pixel's spread of normals added to the lobe's alpha squared
 // (Tokuyoshi and Kaplanyan, "Improved Geometric Specular Antialiasing", 2019, as Filament's
-// `normalFiltering` has it). A normal map's own spread within the pixel isn't counted.
+// `normalFiltering` has it). A normal map's own spread is counted before (`widened`).
 float filtered_roughness(float roughness, float3 across, float3 down) {
     float spread = min(2.0 * SPECULAR_VARIANCE * (dot(across, across) + dot(down, down)),
                        SPECULAR_THRESHOLD);
@@ -2423,6 +2587,9 @@ Surface surface_about(Material material, float3 world, float3 view, float3 norma
     out.roughness = roughness;
     out.specular_weight = float3(1.0);
     out.glass = float3(0.0);
+#if defined(TRANSLUCENT)
+    out.translucent = float3(0.0);
+#endif
 #if defined(LAYERED)
     out.layers = no_layers();
 #endif
@@ -2576,6 +2743,9 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
     float3 over = clearcoat_normal(material, maps, geometric, view, interpolated, tangent, front,
                                    solid);
     lit.layers = layers_of(maps, lit, over, coat);
+    if (material.translucency > 0.0) {
+        let_through(lit, material, metallic, maps.translucency);
+    }
     emission *= layers_pass(maps, dot(lit.vertex_normal, view), coat);
 #endif
     if (frame.specular_levels > 0 || frame.probes.irradiance != 0) {
@@ -2623,6 +2793,12 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
                 * (sheen * near * (all_round.a * frame.sky_luminance));
         }
     }
+    if (any(lit.translucent > 0.0)) {
+        float3 bounced;
+        bool mature_only = (frame.probes.flags & PROBE_FLAG_MATURE_ONLY) != 0u;
+        sky_diffused += passed * light_behind(frame, lit, occlusion, solid, mature_only, bounced);
+        bounce_indirect += passed * bounced;
+    }
 #endif
     float exposure = frame.exposure;
     // Collapsed to one scalar across the light loop to avoid spilling `emission` and indirect RGB
@@ -2657,6 +2833,7 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
         lit.diffuse_color = float3(0.0);
 #if defined(LAYERED)
         lit.layers.sheen.color = float3(0.0);
+        lit.translucent = float3(0.0);
 #endif
     }
     if (frame.view_mode == VIEW_MODE_DIFFUSE_LIGHT) {

@@ -16,7 +16,7 @@ use gg_renderer::{
     Draws, Emission, EmitterShape, Fog, Glyph, Map, Material, Mesh, MeshDraw, Meshes, Mipmaps,
     ModelVertex, PackedVertex, Particles, Projection, Reflections, RenderData, RenderLight,
     RenderLightKind, Renderer, Sampled, Settings, Sheen, SkyImage, Sprite, TRACED_BOUNCES, Texels,
-    Texture, Tonemapper, Viewpoint, Viewport, Volume, Workflow,
+    Texture, Tonemapper, Translucency, Viewpoint, Viewport, Volume, Workflow,
 };
 
 use crate::cycles::{Finish, draw_triangles, flat};
@@ -1255,6 +1255,7 @@ pub(crate) fn clearcoats_vanish_in_a_uniform_sky() {
             specular_color: Vec3::ONE,
             clearcoat,
             sheen: Vec4::ZERO,
+            through: Vec4::ZERO,
         }
         .material()
     };
@@ -1292,6 +1293,8 @@ pub(crate) fn clearcoats_vanish_in_a_uniform_sky() {
 /// - White velvet, whose dielectric reflects too, loses up to 1.6% of it.
 /// - A cube of white rough glass and a pane of it keep all of it: what the sheen reflects, the
 ///   glass doesn't get.
+/// - A white curtain loses none of it, whatever share of it comes through, and lacquered paper no
+///   more than the lacquer over any dielectric does.
 pub(crate) fn cloth_vanishes_in_a_uniform_sky() {
     let under = |finish: Finish, roughness: f32| Material {
         sheen: Some(Sheen {
@@ -1319,7 +1322,24 @@ pub(crate) fn cloth_vanishes_in_a_uniform_sky() {
         roughness: 0.4,
         ior: 1.5,
     };
+    let through = |finish: Finish, factor: f32| Material {
+        translucency: Some(Translucency {
+            factor,
+            ..Translucency::default()
+        }),
+        ..finish.material()
+    };
+    let lacquered = Material {
+        clearcoat: Some(Clearcoat {
+            factor: 0.6,
+            roughness: 0.3,
+            ..Clearcoat::default()
+        }),
+        ..through(velvet, 0.6)
+    };
     vanish_in_a_uniform_sky(&[
+        ("a curtain", through(velvet, 0.3), 1, 0.002),
+        ("lacquered paper", lacquered, 6, 0.006),
         ("linen", under(linen, 0.3), 6, 0.002),
         ("velvet", under(velvet, 0.7), 6, 0.016),
         ("glass under a sheen", under(glass, 0.6), 6, 0.002),

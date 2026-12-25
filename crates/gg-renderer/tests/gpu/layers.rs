@@ -1,5 +1,5 @@
-//! What lies over a material in the raster, held to paths traced: clearcoats, cloth's sheen, and a
-//! dielectric's specular color.
+//! What lies over a material in the raster, held to paths traced: clearcoats, cloth's sheen, a
+//! dielectric's specular color, and the light a leaf lets through.
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -7,7 +7,8 @@ use std::sync::atomic::Ordering;
 use gg_core::math::{self, DVec3, Mat4, Quat, Vec3, Vec4};
 use gg_renderer::{
     AlphaMode, Antialiasing, Clearcoat, Draws, Map, Material, MeshDraw, Projection, Reflections,
-    RenderData, RenderLight, RenderLightKind, Sampled, Sheen, Texels, Viewpoint,
+    RenderData, RenderLight, RenderLightKind, Sampled, Sheen, SkyImage, Texels, Translucency,
+    Viewpoint,
 };
 
 use crate::occlusion_reflections::{Strays, on_lavapipe};
@@ -29,6 +30,8 @@ enum Lit {
     Sky,
     /// That sky, and a bright block standing beside the ball, which reflects it.
     Block,
+    /// No light but a curtain's beside the ball, which reflects it: a lamp's behind the curtain.
+    Curtain,
 }
 
 /// A ball of paint: a red dielectric's, or a metal's, by default under a lamp, drawn under TAA with
@@ -54,6 +57,9 @@ struct Ball {
     glow: f32,
     /// Drawn by meshlets into the visibility buffer, not forward.
     meshlets: bool,
+    /// A leaf in its place, green, which lets through this share of its diffuse light: a flat
+    /// square, turned from the view, its lamp behind it and casting shadows. 0 for a ball.
+    through: f32,
 }
 
 impl Default for Ball {
@@ -71,6 +77,7 @@ impl Default for Ball {
             blends: false,
             glow: 0.0,
             meshlets: false,
+            through: 0.0,
         }
     }
 }
@@ -95,6 +102,12 @@ impl Ball {
             } else {
                 Vec4::new(0.55, 0.04, 0.03, 1.0)
             },
+            double_sided: self.through > 0.0,
+            translucency: (self.through > 0.0).then(|| Translucency {
+                factor: self.through,
+                color: Vec3::new(0.3, 0.6, 0.05),
+                ..Translucency::default()
+            }),
             workflow: metallic(f32::from(u8::from(self.metal)), self.roughness),
             specular: self.factor,
             specular_color: self.specular,
@@ -129,21 +142,69 @@ fn off(ball: Ball) -> Option<Strays> {
     let mut stores = Stores::default();
     let cut = CUT_MESHLETS.swap(ball.meshlets, Ordering::Relaxed);
     let round = sphere(&mut stores.meshes, 1.0, 96, 192);
+    let flat = model_square(&mut stores.meshes);
     CUT_MESHLETS.store(cut, Ordering::Relaxed);
     let paint = ball.material(&mut stores);
     let paint = stores.materials.add(&paint);
     let mut draws = Draws::default();
-    let draw = MeshDraw::with_material(round, paint, &stores.materials, &mut stores.shaders);
-    draws.push_draw(Mat4::IDENTITY, &draw, 1);
+    let leaf = ball.through > 0.0;
+    let shape = if leaf { flat } else { round };
+    let draw = MeshDraw::with_material(shape, paint, &stores.materials, &mut stores.shaders);
+    let placed = if leaf {
+        Mat4::from_scale_rotation_translation(
+            Vec3::splat(2.6),
+            Quat::from_rotation_y(0.4),
+            Vec3::ZERO,
+        )
+    } else {
+        Mat4::IDENTITY
+    };
+    draws.push_draw(placed, &draw, 1);
     if let Lit::Lamp(size) = ball.lit {
         stores.lights = vec![RenderLight {
             kind: RenderLightKind::Point,
-            position: Vec3::new(1.5, 2.5, 4.0),
+            position: Vec3::new(1.5, 2.5, if leaf { -4.0 } else { 4.0 }),
             direction: Vec3::NEG_Y,
             color: Vec3::splat(40.0),
             range: None,
-            shadow_distance: None,
+            shadow_distance: leaf.then_some(20.0),
             size,
+        }];
+    } else if ball.lit == Lit::Curtain {
+        // Black: reflections are traced only under a sky.
+        let texture = sky_texture(&mut stores.textures, [32, 16], |_, _| [0.0; 3]);
+        stores.sky = Some(SkyImage {
+            texture,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let square = model_square(&mut stores.meshes);
+        let cloth = Material {
+            base_color: Vec4::new(0.7, 0.6, 0.5, 1.0),
+            workflow: metallic(0.0, 0.8),
+            double_sided: true,
+            translucency: Some(Translucency {
+                color: Vec3::new(0.8, 0.5, 0.3),
+                ..Translucency::default()
+            }),
+            ..Material::default()
+        };
+        let cloth = stores.materials.add(&cloth);
+        let draw = MeshDraw::with_material(square, cloth, &stores.materials, &mut stores.shaders);
+        // Facing the ball, out of the view.
+        let to_ball = Vec3::new(-0.83, 0.0, -0.557);
+        let hung = Vec3::new(2.4, 0.2, 1.6);
+        let turned = Quat::from_rotation_arc(Vec3::Z, to_ball.normalize());
+        let placed = Mat4::from_scale_rotation_translation(Vec3::splat(2.0), turned, hung);
+        draws.push_draw(placed, &draw, 2);
+        stores.lights = vec![RenderLight {
+            kind: RenderLightKind::Point,
+            position: hung - 1.5 * to_ball + Vec3::Y * 0.4,
+            direction: Vec3::NEG_Y,
+            color: Vec3::splat(40.0),
+            range: None,
+            shadow_distance: Some(20.0),
+            size: 0.0,
         }];
     } else {
         stores.sky = Some(graded_sky(&mut stores.textures));
@@ -336,6 +397,48 @@ pub(crate) fn a_dielectrics_specular_color_matches_paths_traced() {
         (ball(0.2, 0.0, Lit::Sky), [0.014, 0.028]),
         (ball(0.3, 0.0, Lit::Lamp(0.0)), [0.005, 0.006]),
         (ball(0.3, 0.03, Lit::Block), [0.023, 0.044]),
+    ]);
+}
+
+/// What a leaf lets through matches paths traced: under a lamp behind it, which casts shadows but
+/// not the leaf's own on itself, and under a sky, whose light comes through from the ground and the
+/// horizon behind it. Bare, under a clearcoat, and under a sheen. Then in a metal ball that reflects
+/// a curtain, out of the view, whose light is all from behind it.
+pub(crate) fn leaves_match_paths_traced() {
+    let leaf = |coat, lit| Ball {
+        roughness: 0.45,
+        coat,
+        through: 0.6,
+        lit,
+        ..Ball::default()
+    };
+    let raw = |ball| Ball { taa: false, ..ball };
+    let velvet = Ball {
+        sheen: (Vec3::new(0.5, 0.42, 0.3), 0.45),
+        ..leaf(0.0, Lit::Lamp(0.0))
+    };
+    hold(&[
+        (leaf(0.0, Lit::Lamp(0.0)), [0.003, 0.004]),
+        (
+            Ball {
+                meshlets: true,
+                ..raw(leaf(0.0, Lit::Lamp(0.4)))
+            },
+            [0.002, 0.003],
+        ),
+        (leaf(0.0, Lit::Sky), [0.011, 0.02]),
+        (raw(leaf(0.12, Lit::Lamp(0.0))), [0.002, 0.003]),
+        (leaf(0.12, Lit::Sky), [0.016, 0.026]),
+        (raw(velvet), [0.002, 0.003]),
+        (
+            Ball {
+                metal: true,
+                roughness: 0.2,
+                lit: Lit::Curtain,
+                ..Ball::default()
+            },
+            [0.025, 0.035],
+        ),
     ]);
 }
 

@@ -139,6 +139,7 @@ pub(crate) fn model() -> Vec<u8> {
             "KHR_materials_volume",
             "KHR_materials_clearcoat",
             "KHR_materials_sheen",
+            "KHR_materials_diffuse_transmission",
         ],
         "extensionsRequired": ["KHR_materials_unlit", "KHR_materials_transmission"],
         "extensions": {"KHR_lights_punctual": {"lights": [
@@ -275,6 +276,12 @@ pub(crate) fn model() -> Vec<u8> {
                         "sheenColorTexture": {"index": 0},
                         "sheenRoughnessFactor": 0.75,
                         "sheenRoughnessTexture": {"index": 1},
+                    },
+                    "KHR_materials_diffuse_transmission": {
+                        "diffuseTransmissionFactor": 0.5,
+                        "diffuseTransmissionTexture": {"index": 1},
+                        "diffuseTransmissionColorFactor": [0.5, 1, 0.25],
+                        "diffuseTransmissionColorTexture": {"index": 0},
                     },
                 },
             },
@@ -430,6 +437,8 @@ fn a_model_reads_into_parts_primitives_and_images() {
                         sampled(1, false, Wrap::Repeat),
                         sampled(0, true, Wrap::Clamp),
                         sampled(0, false, Wrap::Repeat),
+                        sampled(0, false, Wrap::Repeat),
+                        sampled(0, true, Wrap::Clamp),
                     ],
                     alpha: AlphaMode::Blend,
                     double_sided: true,
@@ -449,6 +458,10 @@ fn a_model_reads_into_parts_primitives_and_images() {
                     sheen: Some(Sheen {
                         color: [0.25, 0.5, 1.0],
                         roughness: 0.75,
+                    }),
+                    translucency: Some(Translucency {
+                        factor: 0.5,
+                        color: [0.5, 1.0, 0.25],
                     }),
                     ..Material::default()
                 },
@@ -1026,8 +1039,8 @@ fn specular_glossiness_and_dds_images_read_as_their_extensions_say() {
     );
 }
 
-/// A TANGENT that isn't finite is ignored and noted in `ignored`, and MikkTSpace makes a normal
-/// map's.
+/// A TANGENT that isn't finite is ignored and noted in `ignored`, and MikkTSpace makes that vertex's
+/// for a normal map, its bitangent running as the others' do.
 ///
 /// A tool can leave such a TANGENT where a triangle's texture coordinates have no area. Other
 /// attributes that aren't finite still fail.
@@ -1049,10 +1062,15 @@ fn tangents_that_arent_finite_are_ignored() {
     let tangents = view(&floats(&[
         1., 0., 0., 1., nan, nan, nan, 0., 1., 0., 0., 1.,
     ]));
-    let nans = view(&floats(&[nan; 9]));
+    let nans = view(&floats(&[nan; 12]));
     gltf["buffers"][0]["byteLength"] = json!(bin.len());
     let accessors = gltf["accessors"].as_array_mut().expect("accessors");
-    for (view, kind) in [(normals, "VEC3"), (tangents, "VEC4"), (nans, "VEC3")] {
+    for (view, kind) in [
+        (normals, "VEC3"),
+        (tangents, "VEC4"),
+        (nans, "VEC3"),
+        (nans, "VEC4"),
+    ] {
         accessors
             .push(json!({"bufferView": view, "componentType": 5126, "count": 3, "type": kind}));
     }
@@ -1069,17 +1087,22 @@ fn tangents_that_arent_finite_are_ignored() {
         .push(texture);
     gltf["materials"][0]["normalTexture"] = json!({"index": 1});
     let read = |gltf: &Value| read_glb(&glb(&gltf.to_string(), &bin));
-    let imported = read(&gltf).expect("a model");
-    let ignored = "primitive 0 of mesh 0's TANGENT, which holds numbers that aren't finite: \
-                       it's drawn as without one";
-    assert_eq!(imported.ignored, [ignored]);
-    // MikkTSpace's tangent runs along U, which runs along X. The bitangent is -Y, against V, up
-    // the image.
-    let made = &imported.primitives[0].tangents;
-    assert!(
-        made.iter().all(|tangent| tangent == &[1.0, 0.0, 0.0, -1.0]),
-        "{made:?}"
-    );
+    // MikkTSpace's tangent runs along U, which runs along X. Its bitangent is -Y, against V, up the
+    // image, but the finite tangents' runs down it.
+    for (accessor, ignored, w) in [(4, 1, 1.0), (6, 3, -1.0)] {
+        gltf["meshes"][0]["primitives"][0]["attributes"]["TANGENT"] = json!(accessor);
+        let imported = read(&gltf).expect("a model");
+        let ignored = format!(
+            "primitive 0 of mesh 0's TANGENT at {ignored} of its 3 vertices, which holds numbers \
+             that aren't finite: they're drawn as without one"
+        );
+        assert_eq!(imported.ignored, [ignored]);
+        let made = &imported.primitives[0].tangents;
+        assert!(
+            made.iter().all(|tangent| tangent == &[1.0, 0.0, 0.0, w]),
+            "{made:?}"
+        );
+    }
     gltf["meshes"][0]["primitives"][0]["attributes"]["NORMAL"] = json!(5);
     let error = read(&gltf).expect_err("normals that aren't finite");
     assert!(error.to_string().contains("isn't finite"), "{error}");
@@ -1299,6 +1322,18 @@ fn what_the_engine_doesnt_draw_or_that_isnt_gltf_is_refused_with_its_code() {
             let sheen = json!({"sheenColorFactor": [1, 1, 1], "sheenRoughnessFactor": 2});
             g["materials"][0]["extensions"]["KHR_materials_sheen"] = sheen;
         }),
+        (bad, "diffuseTransmissionFactor is 2, outside 0 to 1", |g| {
+            let through = json!({"diffuseTransmissionFactor": 2});
+            g["materials"][0]["extensions"]["KHR_materials_diffuse_transmission"] = through;
+        }),
+        (
+            bad,
+            "diffuseTransmissionColorFactor is [0.5, 1.5, 0.0], outside 0 to 1",
+            |g| {
+                let through = json!({"diffuseTransmissionColorFactor": [0.5, 1.5, 0]});
+                g["materials"][0]["extensions"]["KHR_materials_diffuse_transmission"] = through;
+            },
+        ),
         (bad, "thicknessFactor is -1, below 0", |g| {
             let volume = json!({"thicknessFactor": -1});
             g["materials"][0]["extensions"]["KHR_materials_volume"] = volume;

@@ -375,6 +375,10 @@ float3 near_light<S : IScene>(NearRays rays, S scene, float3 origin, float3 way,
         if (at.flat) {
             lit.vertex_normal = geometric;
         }
+        if (material.translucency > 0.0) {
+            let_through(lit, material, metallic,
+                        translucency_at(material, at.uv, float2(0.0), float2(0.0)));
+        }
         if (glass) {
             float3 reflected;
             float3 through;
@@ -419,6 +423,10 @@ float3 near_light<S : IScene>(NearRays rays, S scene, float3 origin, float3 way,
             float4 mirrored;
             bounce_for_probe(push.frame, ways, toward, diffused, mirrored);
             float3 bounced = diffused.rgb * diffuse + mirrored.rgb * reflectance;
+            if (any(lit.translucent > 0.0)) {
+                float3 unused;
+                bounced += light_behind(push.frame, lit, 1.0, false, false, unused);
+            }
             Frame frame = loadAligned<8>(push.frame);
             if (frame.specular_levels > 0u) {
                 SamplerState clamp_ = samplers[LINEAR_CLAMP];

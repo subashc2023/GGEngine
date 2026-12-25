@@ -289,7 +289,9 @@ impl Context {
             }
         };
         // The replaced images fill these textures, so drop their pixels if they're still decoding.
-        for &(image, _) in &self.project.loaded.made[model.index()].images[..replaced] {
+        let made = &self.project.loaded.made[model.index()];
+        let images = made.images[..replaced].iter().map(|&(image, _)| image);
+        for image in images.chain(made.spreads.iter().map(|&(_, spread)| spread)) {
             self.gpu.loader.forget(image);
         }
         self.add_assets(|assets| {

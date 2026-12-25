@@ -59,8 +59,9 @@ ash = "0.38.0"
 # alone; on Linux through X11, which Wayland's sessions serve through XWayland.
 arboard = { version = "3.7.0", default-features = false }
 arrayvec = { version = "0.7.8", default-features = false, features = ["serde", "std"] }
-# Decodes BC7 and BC5 on the CPU, as GPUs do, for the cooker's tests of what it compressed: bcdec's
-# port, in safe Rust alone.
+# Decodes BC7, BC5 and BC6H on the CPU, as GPUs do: for gg-renderer, normal maps to find their spread
+# and skies to find their sun, and for the cooker's tests of what it compressed. It's bcdec's port, in
+# safe Rust alone.
 bcdec_rs = "0.2.1"
 # MikkTSpace's tangents, as glTF asks for a model's normal map that comes without them: the
 # reference's port, in safe Rust alone, without std, its square roots and arccosines the engine's.

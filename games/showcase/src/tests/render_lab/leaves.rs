@@ -57,13 +57,14 @@ pub(super) fn texture(size: u32) -> Texture {
 
 /// What a leaf is made of.
 ///
-/// KHR_materials_diffuse_transmission's factor would go here once the engine reads it: about half
-/// of what a leaf scatters comes out of its other side.
+/// About half of what a leaf scatters comes out of its other side. That light has gone through all
+/// of its green, which takes most of its blue.
 pub(super) fn material() -> Material {
     Material {
         colors: Some("leaf"),
         masked: true,
         double_sided: true,
+        through: Some((0.5, dvec3(1.0, 1.0, 0.6))),
         ..Material::new("Leaf", [1.0; 3], 0.45)
     }
 }

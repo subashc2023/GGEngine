@@ -320,14 +320,16 @@ void shade_main(uint3 pixel: SV_DispatchThreadID) {
         sampled_by(material, 4, uv, uv_across, uv_down).rgb * material.emissive + shown.emissive;
     color.a = 1.0;
     float occlusion = ambient(frame, pixel.xy, mat_occlusion);
-    float roughness = filtered_roughness(roughness_of(material, surface), shown.normal_across,
-                                         shown.normal_down);
+    float spread = mapped_spread(material, uv, uv_across, uv_down);
+    float unfiltered = widened(roughness_of(material, surface), spread);
+    float roughness = filtered_roughness(unfiltered, shown.normal_across, shown.normal_down);
     float verified_sky;
 #if defined(LAYERED)
     LayerMaps layer_maps = layer_maps_by(material, uv, uv_across, uv_down, shown.normal_across,
                                          shown.normal_down);
-    float4 reflected = layered_reflection(frame, pixel.xy, material, layer_maps, surface,
-                                          roughness, verified_sky);
+    float4 reflected =
+        layered_reflection(frame, pixel.xy, layer_maps,
+                           below_clearcoat(material, surface, unfiltered), roughness, verified_sky);
 #else
     float4 reflected = reflection(frame, pixel.xy, roughness, verified_sky);
 #endif
@@ -377,13 +379,16 @@ void normal_main(uint3 pixel: SV_DispatchThreadID) {
     float3 view = normalize(frame.eye.xyz - shown.world * frame.eye.w);
     float3 normal = mirroring_normal(shown.material, shown.geometric, view, shown.normal,
                                      shown.tangent, shown.front, surface, mapped);
-    float alpha = normal_alpha(shown.material, surface, frame.reflections.max_roughness);
+    float spread = mapped_spread(shown.material, shown.uv, shown.uv_across, shown.uv_down);
+    float alpha = normal_alpha(shown.material, surface, spread, frame.reflections.max_roughness);
     float4 marked = float4(normal, alpha);
 #if defined(LAYERED)
     if (layered(seen)) {
         LayerMaps layer_maps = layer_maps_by(shown.material, shown.uv, shown.uv_across,
                                              shown.uv_down, float3(0.0), float3(0.0));
-        marked = layered_normal(push.frame, shown.material, layer_maps, surface, pixel.xy,
+        float below = below_clearcoat(shown.material, surface,
+                                      widened(roughness_of(shown.material, surface), spread));
+        marked = layered_normal(push.frame, shown.material, layer_maps, below, pixel.xy,
                                 shown.geometric, view, shown.normal, shown.tangent, shown.front,
                                 marked);
     }

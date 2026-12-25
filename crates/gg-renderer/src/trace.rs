@@ -282,7 +282,7 @@ pub(crate) struct Seen<'a> {
     pub(crate) cycles_layers: u64,
     /// Whether any material has a clearcoat.
     pub(crate) coated: bool,
-    /// Whether any material has a sheen.
+    /// Whether any material has a sheen or lets diffuse light through.
     pub(crate) cloth: bool,
     /// [`Renderer::trace_lights_as_cycles`](crate::Renderer::trace_lights_as_cycles).
     pub(crate) lights_as_cycles: bool,
@@ -319,8 +319,8 @@ impl Plan {
 
 /// The paths' entries in `shaders/trace.slang`, by ray queries and by walks, and their pipelines'
 /// names: for a frame without clearcoats or lights of a size, with clearcoats, or coats layered as
-/// Cycles does, then each again with lights of a size. The last is for a frame with a sheen,
-/// whatever else it has.
+/// Cycles does, then each again with lights of a size. The last is for a frame with a sheen or
+/// something translucent, whatever else it has.
 const KERNELS: [(&str, &CStr, &CStr); 5] = [
     ("path trace", c"trace_main", c"walk_main"),
     (

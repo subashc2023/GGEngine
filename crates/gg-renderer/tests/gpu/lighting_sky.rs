@@ -1495,13 +1495,15 @@ pub(crate) fn a_masked_textures_coverage_holds_as_it_shrinks() {
     shut_down(renderer);
 }
 
-/// A bumpy plane's highlight keeps its brightness at 16 pixels across as at 256.
+/// A bumpy plane's highlight keeps its brightness at 128 and 16 pixels across as at 256.
 ///
-/// The plane is lit and seen head on. 16 pixels is its normal map's fifth level, and 256 its first.
-/// The metallic-roughness map's levels are widened by the normals' spread under each texel
-/// ([`gg_renderer::widen_by_normals`]). Widened, the small plane's highlight still reads about 25%
-/// brighter, on an RTX 4090 and on lavapipe, so the test allows 50%. Unwidened, the averaged
-/// normals are flat, and it's 7.7 times as bright. Seen orthographically, only the levels differ.
+/// The plane is lit and seen head on. 16 pixels is its normal map's fifth level, 128 its second and
+/// 256 its first. The normals' spread under each texel widens the roughness: in the
+/// metallic-roughness map's levels ([`gg_renderer::widen_by_normals`]), or without such a map from a
+/// texture of its own ([`gg_renderer::normal_spread`]). Widened, the small plane's highlight still
+/// reads about 25% brighter, on an RTX 4090 and on lavapipe, so the test allows 50%. Unwidened, the
+/// averaged normals are flat, and it's 7.7 times as bright. Seen orthographically, only the levels
+/// differ.
 pub(crate) fn a_bumpy_planes_highlight_holds_as_it_shrinks() {
     const SIZE: u32 = 256;
     let mut renderer = renderer(SIZE, SIZE);
@@ -1530,23 +1532,35 @@ pub(crate) fn a_bumpy_planes_highlight_holds_as_it_shrinks() {
     gg_renderer::add_map_mipmaps(&mut surface, [SIZE, SIZE]);
     let paired = gg_renderer::widen_by_normals(&mut surface, [SIZE; 2], &normals, [SIZE; 2], 1.0);
     assert!(paired);
+    let texels = Texels::Map(Map::Normal);
+    let spread = gg_renderer::normal_spread([SIZE; 2], &normals, texels, 1.0);
     let textures = &mut stores.textures;
-    let normals = textures.add("bumps", [SIZE; 2], &normals, Texels::Map(Map::Normal));
+    let normals = textures.add("bumps", [SIZE; 2], &normals, texels);
+    let spread = textures.add("spread", [SIZE / 4; 2], &spread, Texels::MaskLevels);
     let surface = textures.add(
         "rough",
         [SIZE; 2],
         &surface,
         Texels::MapLevels(Map::MetallicRoughness),
     );
-    let material = stores.materials.add(&Material {
+    let mapped = Material {
         base_color: Vec4::ONE,
         workflow: metallic(1.0, 1.0),
         metallic_roughness_texture: Sampled::of(surface.expect("a texture")),
         normal_texture: Some(Sampled::of(normals.expect("a texture"))),
         ..Material::default()
-    });
+    };
+    let unmapped = Material {
+        workflow: metallic(0.0, 77.0 / 255.0),
+        metallic_roughness_texture: Sampled::WHITE,
+        normal_spread: Some(spread.expect("a texture")),
+        ..mapped
+    };
     let square = model_square(&mut stores.meshes);
-    let draw = MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
+    let [mapped, unmapped] = [mapped, unmapped].map(|material| {
+        let material = stores.materials.add(&material);
+        MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+    });
     stores.lights = vec![RenderLight {
         kind: RenderLightKind::Directional,
         position: Vec3::ZERO,
@@ -1558,10 +1572,10 @@ pub(crate) fn a_bumpy_planes_highlight_holds_as_it_shrinks() {
     }];
     let viewport = filling([SIZE, SIZE]);
     // The mean red light the plane reflects, `across` pixels a side, on pixels' edges.
-    let mut reflected = |across: u32| {
+    let mut reflected = |draw: &MeshDraw, across: u32| {
         let mut draws = Draws::default();
         let scale = Vec3::splat(across as f32 / SIZE as f32);
-        draws.push_draw(Mat4::from_scale(scale), &draw, 1);
+        draws.push_draw(Mat4::from_scale(scale), draw, 1);
         settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
         let data = RenderData {
             view_mode: Some(ViewMode::Shading(Channel::SpecularLight)),
@@ -1572,12 +1586,19 @@ pub(crate) fn a_bumpy_planes_highlight_holds_as_it_shrinks() {
         let pixels = frame.as_chunks::<4>().0.iter();
         pixels.map(|pixel| decoded(pixel[0])).sum::<f32>() / (across * across) as f32
     };
-    let [large, small] = [SIZE, 16].map(&mut reflected);
-    assert!(large > 0.01, "the plane reflects {large} at {SIZE} pixels");
-    assert!(
-        (small / large - 1.0).abs() < 0.5,
-        "the plane reflects {large} at {SIZE} pixels and {small} at 16"
-    );
+    for (draw, spread) in [
+        (mapped, "its surface map's levels"),
+        (unmapped, "a texture"),
+    ] {
+        let sizes = [SIZE, 128, 16];
+        let [large, half, small] = sizes.map(|across| reflected(&draw, across));
+        assert!(large > 0.01, "the plane reflects {large} at {SIZE} pixels");
+        assert!(
+            (small / large - 1.0).abs() < 0.5 && (half / large - 1.0).abs() < 0.5,
+            "the plane reflects {large}, {half} and {small} at {sizes:?} pixels, its spread in \
+             {spread}"
+        );
+    }
     shut_down(renderer);
 }
 

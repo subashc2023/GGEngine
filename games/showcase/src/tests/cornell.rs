@@ -456,8 +456,9 @@ enum Finish {
     /// glTF's dielectric, of IOR 1.5 and specular factor 1: its base color and its roughness.
     Plastic { color: Vec3, roughness: f32 },
     /// glTF's metallic-roughness material whole: its base color, metallic and roughness, its IOR,
-    /// specular factor and color, its clearcoat's factor and roughness, and its sheen's color and
-    /// roughness, if it has one.
+    /// specular factor and color, its clearcoat's factor and roughness, its sheen's color and
+    /// roughness, if it has one, and the share and color of the diffuse light it lets through, if it
+    /// lets some.
     Layered {
         color: Vec3,
         metallic: f32,
@@ -467,6 +468,7 @@ enum Finish {
         tint: Vec3,
         coat: [f32; 2],
         sheen: Option<(Vec3, f32)>,
+        through: Option<(f32, Vec3)>,
     },
     /// A solid's glass, glTF's transmission of 1 in a volume: its base color, roughness and IOR,
     /// and the attenuation color it takes on each distance, if it absorbs.
@@ -547,8 +549,9 @@ impl Cornell {
                 "layered" => {
                     let read = numbers(1);
                     assert!(
-                        matches!(read.len(), 12 | 16),
-                        "a layered material takes 12 numbers, or 16 with a sheen"
+                        matches!(read.len(), 12 | 16 | 20),
+                        "a layered material takes 12 numbers, 16 with a sheen, or 20 that lets \
+                         light through too"
                     );
                     let finish = Finish::Layered {
                         color: vector(&read, 0),
@@ -558,7 +561,10 @@ impl Cornell {
                         specular: read[6],
                         tint: vector(&read, 7),
                         coat: [read[10], read[11]],
-                        sheen: (read.len() == 16).then(|| (vector(&read, 12), read[15])),
+                        sheen: (read.len() >= 16)
+                            .then(|| (vector(&read, 12), read[15]))
+                            .filter(|(color, _)| *color != Vec3::ZERO),
+                        through: (read.len() == 20).then(|| (read[16], vector(&read, 17))),
                     };
                     materials.push((rest[0].to_owned(), finish));
                 }
@@ -716,7 +722,7 @@ fn model(name: &str, boxed: &Cornell, part: &Part) -> Vec<u8> {
     let (mut nodes, mut meshes, mut materials) = (Vec::new(), Vec::new(), Vec::new());
     let (mut accessors, mut views) = (Vec::new(), Vec::new());
     let (mut glows, mut glass, mut solid) = (false, false, false);
-    let (mut layered, mut cloth) = (false, false);
+    let (mut layered, mut cloth, mut translucent) = (false, false, false);
     let quads = || part.quads.iter().map(|&quad| &boxed.quads[quad]);
     let spheres = || part.spheres.iter().map(|&sphere| &boxed.spheres[sphere]);
     // The textures the part's materials map, in the box's order.
@@ -859,6 +865,7 @@ fn model(name: &str, boxed: &Cornell, part: &Part) -> Vec<u8> {
                 tint,
                 coat: [coat, coat_roughness],
                 sheen,
+                through,
             } => {
                 layered = true;
                 let mut extensions = format!(
@@ -874,6 +881,13 @@ fn model(name: &str, boxed: &Cornell, part: &Part) -> Vec<u8> {
                     cloth = true;
                     extensions += &format!(
                         r#","KHR_materials_sheen":{{"sheenColorFactor":{},"sheenRoughnessFactor":{roughness}}}"#,
+                        list(color)
+                    );
+                }
+                if let Some((share, color)) = through {
+                    translucent = true;
+                    extensions += &format!(
+                        r#","KHR_materials_diffuse_transmission":{{"diffuseTransmissionFactor":{share},"diffuseTransmissionColorFactor":{}}}"#,
                         list(color)
                     );
                 }
@@ -967,6 +981,9 @@ fn model(name: &str, boxed: &Cornell, part: &Part) -> Vec<u8> {
     }
     if cloth {
         used += r#","KHR_materials_sheen""#;
+    }
+    if translucent {
+        used += r#","KHR_materials_diffuse_transmission""#;
     }
     let roots: Vec<String> = (0..nodes.len()).map(|node| node.to_string()).collect();
     let json = format!(

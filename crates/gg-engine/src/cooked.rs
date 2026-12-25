@@ -45,8 +45,11 @@
 //!             its attenuation color (3 f32s) and attenuation distance (an f32); its clearcoat: a
 //!             flag (a byte: 0 for none, 1 for one) followed, if it has one, by its factor,
 //!             roughness and normal scale (an f32 each); its sheen: a flag (a byte: 0 for none, 1
-//!             for one) followed, if it has one, by its color (3 f32s) and roughness (an f32); each
-//!             of its textures in `Slot`'s order, the clearcoat's 3 and the sheen's 2 only if it
+//!             for one) followed, if it has one, by its color (3 f32s) and roughness (an f32); the
+//!             diffuse light it lets through: a flag (a byte: 0 for none, 1 for some) followed, if
+//!             it lets some, by its share (an f32) and its color (3 f32s); each
+//!             of its textures in `Slot`'s order, the clearcoat's 3, the sheen's 2 and the 2 of the
+//!             light let through only if it
 //!             has one, as its image (u32::MAX for none), whether it's nearest (a byte) and its
 //!             wrap (a byte: clamp, repeat, mirror); its alpha mode (a byte: opaque, mask, blend),
 //!             the mask's cutoff (an f32), and whether it's double-sided and unlit (a byte each)
@@ -73,7 +76,9 @@ use gg_renderer::{
 };
 
 use crate::codes;
-use crate::gltf::{self, Clearcoat, Imported, Material, Part, Primitive, Sampling, Sheen, Slot};
+use crate::gltf::{
+    self, Clearcoat, Imported, Material, Part, Primitive, Sampling, Sheen, Slot, Translucency,
+};
 use crate::image::{Image, read_ktx2};
 use crate::model;
 use crate::package::{Files, Kind};
@@ -244,15 +249,20 @@ fn encode_mesh(bytes: &mut Vec<u8>, mesh: &ModelMesh) {
     }
 }
 
-/// Which of a material's textures it's written with, in `Slot`'s order: a clearcoat's and a sheen's
-/// only if it has them.
-fn textures_of(clearcoat: Option<Clearcoat>, sheen: Option<Sheen>) -> impl Iterator<Item = usize> {
+/// Which of a material's textures it's written with, in `Slot`'s order: a clearcoat's, a sheen's and
+/// those of the light it lets through only if it has them.
+fn textures_of(
+    clearcoat: Option<Clearcoat>,
+    sheen: Option<Sheen>,
+    translucency: Option<Translucency>,
+) -> impl Iterator<Item = usize> {
     (Slot::ALL.into_iter())
         .filter(move |slot| match slot {
             Slot::Clearcoat | Slot::ClearcoatRoughness | Slot::ClearcoatNormal => {
                 clearcoat.is_some()
             }
             Slot::Sheen | Slot::SheenRoughness => sheen.is_some(),
+            Slot::Translucency | Slot::TranslucentColor => translucency.is_some(),
             _ => true,
         })
         .map(|slot| slot as usize)
@@ -307,7 +317,15 @@ fn encode_material(bytes: &mut Vec<u8>, material: &Material) {
             floats(bytes, &[sheen.roughness]);
         }
     }
-    for slot in textures_of(material.clearcoat, material.sheen) {
+    match material.translucency {
+        None => bytes.push(0),
+        Some(through) => {
+            bytes.push(1);
+            floats(bytes, &[through.factor]);
+            floats(bytes, &through.color);
+        }
+    }
+    for slot in textures_of(material.clearcoat, material.sheen, material.translucency) {
         let texture = material.textures[slot];
         index(bytes, texture.map(|texture| texture.image));
         let (nearest, wrap) = texture.map_or((false, Wrap::Repeat), |texture| {
@@ -805,8 +823,18 @@ impl<'a> Reader<'a> {
         } else {
             None
         };
+        let [translucent]: [u8; 1] = self.take(1)?.try_into().expect("a byte");
+        let translucency = if flag(translucent, "translucency")? {
+            let [factor, r, g, b] = self.floats()?;
+            Some(Translucency {
+                factor,
+                color: [r, g, b],
+            })
+        } else {
+            None
+        };
         let mut textures = [None; Slot::ALL.len()];
-        for slot in textures_of(clearcoat, sheen) {
+        for slot in textures_of(clearcoat, sheen, translucency) {
             let image = self.index()?;
             let [nearest, wrap]: [u8; 2] = self.take(2)?.try_into().expect("two bytes");
             let wrap = match wrap {
@@ -850,6 +878,7 @@ impl<'a> Reader<'a> {
             specular_color,
             clearcoat,
             sheen,
+            translucency,
         };
         if !material.is_finite() {
             return Err("has a material of a number that isn't finite".to_owned());
@@ -895,6 +924,13 @@ impl<'a> Reader<'a> {
                 .all(|factor| (0.0..=1.0).contains(factor))
         {
             return Err("has a material whose sheen is outside 0 to 1".to_owned());
+        }
+        if let Some(through) = material.translucency
+            && !(through.color.iter())
+                .chain([&through.factor])
+                .all(|factor| (0.0..=1.0).contains(factor))
+        {
+            return Err("has a material whose translucency is outside 0 to 1".to_owned());
         }
         if let Some(volume) = material.volume
             && !volume

@@ -2,9 +2,10 @@
 // sheen over all of it (cloth.slang), layered as paths traced layer them. Included by shading.slang
 // where `LAYERED` is defined, never compiled alone.
 //
-// - Materials with either, or a dielectric's specular color that isn't white, draw through shaders of
-//   their own (`Entry::is_layered` in src/model.rs): model.slang's and visibility.slang's
-//   again, with `LAYERED` defined. So every other material's shaders hold none of it.
+// - Materials with either, or a dielectric's specular color that isn't white, or that let diffuse
+//   light through, draw through shaders of their own (`Entry::is_layered` in src/model.rs):
+//   model.slang's and visibility.slang's again, with `LAYERED` defined. So every other material's
+//   shaders hold none of it.
 // - A light reflects off the clearcoat about its own normal, and off what's below by `T` of its way
 //   and the view's (`clearcoat_through`), as a point or by its size (`layered_light`). A sheen's
 //   lobe is wide, so it takes a light of a size from its middle.
@@ -33,6 +34,8 @@ struct LayerMaps {
     // Its sheen's color and roughness.
     float3 sheen;
     float sheen_roughness;
+    // The diffuse light it lets through, as shading.slang's `translucency_at` has it.
+    float4 translucency;
 };
 
 // `packed`, a texture's index in 28 bits and its sampler's in the top 4, at `uv`, its level biased
@@ -72,23 +75,30 @@ LayerMaps layer_maps(Material material, float covered, float rough, float2 mappe
 // `layer_maps` of a fragment at `uv`.
 LayerMaps layer_maps_at(Material material, float2 uv, float bias, float3 across, float3 down) {
     uint maps[3] = material.clearcoat_textures;
-    return layer_maps(material, layer_sampled(maps[0], uv, bias).r,
-                      layer_sampled(maps[1], uv, bias).g, layer_sampled(maps[2], uv, bias).xy,
-                      float4(layer_sampled(material.sheen_textures[0], uv, bias).rgb,
-                             layer_sampled(material.sheen_textures[1], uv, bias).a),
-                      across, down);
+    LayerMaps out =
+        layer_maps(material, layer_sampled(maps[0], uv, bias).r,
+                   layer_sampled(maps[1], uv, bias).g, layer_sampled(maps[2], uv, bias).xy,
+                   float4(layer_sampled(material.sheen_textures[0], uv, bias).rgb,
+                          layer_sampled(material.sheen_textures[1], uv, bias).a),
+                   across, down);
+    float scale = exp2(bias);
+    out.translucency = translucency_at(material, uv, ddx(uv) * scale, ddy(uv) * scale);
+    return out;
 }
 
 // `layer_maps` at `uv`, which changes by `uv_across` and `uv_down` a pixel.
 LayerMaps layer_maps_by(Material material, float2 uv, float2 uv_across, float2 uv_down,
                         float3 across, float3 down) {
     uint maps[3] = material.clearcoat_textures;
-    return layer_maps(material, layer_sampled_by(maps[0], uv, uv_across, uv_down).r,
-                      layer_sampled_by(maps[1], uv, uv_across, uv_down).g,
-                      layer_sampled_by(maps[2], uv, uv_across, uv_down).xy,
-                      float4(layer_sampled_by(material.sheen_textures[0], uv, uv_across, uv_down).rgb,
-                             layer_sampled_by(material.sheen_textures[1], uv, uv_across, uv_down).a),
-                      across, down);
+    LayerMaps out =
+        layer_maps(material, layer_sampled_by(maps[0], uv, uv_across, uv_down).r,
+                   layer_sampled_by(maps[1], uv, uv_across, uv_down).g,
+                   layer_sampled_by(maps[2], uv, uv_across, uv_down).xy,
+                   float4(layer_sampled_by(material.sheen_textures[0], uv, uv_across, uv_down).rgb,
+                          layer_sampled_by(material.sheen_textures[1], uv, uv_across, uv_down).a),
+                   across, down);
+    out.translucency = translucency_at(material, uv, uv_across, uv_down);
+    return out;
 }
 
 // Which way the clearcoat of `material` faces: its interpolated normal, or that bent by its own
@@ -110,18 +120,23 @@ float3 clearcoat_normal(Material material, LayerMaps maps, float3 geometric, flo
 // lobe's.
 static const float LOBES_APART = 0.1;
 
-// Whether the view's reflections follow `material`'s clearcoat, of `maps`, rather than what's below
-// it, at `pixel`, where its metallic-roughness map holds `surface`. `most` is
+// The roughness of what's below a clearcoat, `roughness` widened by its normal map's spread, as
+// `clearcoat_traced` takes it: past any that reflects where `material` is `matte`.
+float below_clearcoat(Material material, float4 surface, float roughness) {
+    return matte(material, surface) ? 2.0 : roughness;
+}
+
+// Whether the view's reflections follow the clearcoat of `maps` rather than what's below it, of
+// `below_clearcoat`'s roughness `below`, at `pixel`, as `normal_alpha` marks it. `most` is
 // `Reflected::max_roughness`. Rays follow one lobe a pixel. So where both layers reflect sharply
 // enough, the rougher's take one pixel in 4, whose light changes slowest across the view, and
 // `layered_reflection` reads each layer's from the pixels beside those of the other.
-bool clearcoat_traced(Material material, LayerMaps maps, float4 surface, float most, uint2 pixel) {
+bool clearcoat_traced(LayerMaps maps, float below, float most, uint2 pixel) {
     float over = maps.clearcoat_roughness;
-    float below = roughness_of(material, surface);
     if (!(maps.clearcoat > 0.0) || over >= most) {
         return false;
     }
-    if (below >= most || matte(material, surface)) {
+    if (below >= most) {
         return true;
     }
     // A mirror's rays without lobes find what both reflect.
@@ -131,22 +146,23 @@ bool clearcoat_traced(Material material, LayerMaps maps, float4 surface, float m
 }
 
 // The normal of the lobe that the view's reflections follow at `pixel`, and its `lobe_alpha`: the
-// clearcoat's, or `below`, the normal and `normal_alpha` of what's below it. `ONE_IN_4` times as long
-// where it's a rougher lobe's pixel among a sharper one's.
-float4 layered_normal(Frame* frame, Material material, LayerMaps maps, float4 surface,
+// clearcoat's, or `below`, the normal and `normal_alpha` of what's below it, whose roughness
+// `unfiltered` is as `clearcoat_traced` takes it. `ONE_IN_4` times as long where it's a rougher
+// lobe's pixel among a sharper one's.
+float4 layered_normal(Frame* frame, Material material, LayerMaps maps, float unfiltered,
                       uint2 pixel, float3 geometric, float3 view, float3 interpolated,
                       float4 tangent, bool front, float4 below) {
     // Without lobes, every ray is a mirror's, and the levels blur alike normals' together.
     uint2 at = frame.reflections.surfaces != 0 ? pixel : uint2(0);
     float most = frame.reflections.max_roughness;
-    bool over = clearcoat_traced(material, maps, surface, most, at);
+    bool over = clearcoat_traced(maps, unfiltered, most, at);
     float4 lobe = below;
     if (over) {
         lobe.xyz = clearcoat_normal(material, maps, geometric, view, interpolated, tangent, front,
                                     true);
         lobe.w = lobe_alpha(maps.clearcoat_roughness, clearcoat_dielectric().f0_real);
     }
-    if (over != clearcoat_traced(material, maps, surface, most, uint2(0))) {
+    if (over != clearcoat_traced(maps, unfiltered, most, uint2(0))) {
         lobe.xyz *= ONE_IN_4;
     }
     return lobe;
@@ -200,10 +216,11 @@ float4 reflection_beside(Frame* frame, int2 pixel, float roughness, float own, f
     return sum.a > 0.0 ? float4(sum.rgb / sum.a, saturate(sum.a / count) * fade) : float4(0.0);
 }
 
-// The view's reflection of what's below `maps`' clearcoat, of `roughness` as filtered, and in `maps`
-// the clearcoat's own: each as `reflection` has it, `verified_sky` too.
-float4 layered_reflection(Frame* frame, uint2 pixel, Material material, inout LayerMaps maps,
-                          float4 surface, float roughness, out float verified_sky) {
+// The view's reflection of what's below `maps`' clearcoat, of `roughness` as filtered and
+// `unfiltered` as `clearcoat_traced` takes it, and in `maps` the clearcoat's own: each as
+// `reflection` has it, `verified_sky` too.
+float4 layered_reflection(Frame* frame, uint2 pixel, inout LayerMaps maps, float unfiltered,
+                          float roughness, out float verified_sky) {
     maps.clearcoat_reflection = float4(0.0);
     maps.clearcoat_verified = 0.0;
     float over = maps.clearcoat_filtered;
@@ -218,8 +235,7 @@ float4 layered_reflection(Frame* frame, uint2 pixel, Material material, inout La
     }
     verified_sky = 0.0;
     float most = frame.reflections.max_roughness;
-    float unfiltered = roughness_of(material, surface);
-    bool own_over = clearcoat_traced(material, maps, surface, most, pixel);
+    bool own_over = clearcoat_traced(maps, unfiltered, most, pixel);
     bool both = max(maps.clearcoat_roughness, unfiltered) < most;
     float unused;
     float4 own = reflection(frame, pixel, own_over ? over : roughness, unused);
@@ -400,6 +416,22 @@ Surface clearcoat_surface(Surface below) {
     out.layers = no_layers();
     out.layers.sheen = below.layers.sheen;
     return out;
+}
+
+// What `surface`'s layers pass, from unit `way` behind it and toward its view, of the diffuse light
+// it lets through, `way` at a cosine of `mu` to its normal turned over: the same layers cover both of
+// its sides.
+float layers_through(Surface surface, float3 way, float mu, float* tables) {
+    Layers layers = surface.layers;
+    float kept = 1.0;
+    if (layers.coat.weight > 0.0) {
+        kept = clearcoat_through(layers.coat, mu, surface.roughness, tables).y;
+    }
+    if (layers.sheen.strongest > 0.0) {
+        bool bare = !surface.glossy && !(layers.coat.weight > 0.0);
+        kept *= sheen_through(layers.sheen, -dot(layers.sheen.normal, way), bare, tables).y;
+    }
+    return kept;
 }
 
 // What of a light spanning a cone of sine `sine` about unit `to_light`, a point's if 0, `surface`

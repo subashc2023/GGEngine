@@ -9,8 +9,8 @@ Run it in Blender 5.3 or later, without a window or the user's settings::
 
 `scene` is a file of the format crates/gg-renderer/tests/references/cornell_box.txt describes, with
 the lights cornell_box_lights.txt adds, the metals cornell_box_metal.txt adds, the plastics
-cornell_box_plastic.txt adds, the layered materials cornell_box_coat.txt adds, the sheens
-cornell_box_cloth.txt adds to them, the textures
+cornell_box_plastic.txt adds, the layered materials cornell_box_coat.txt adds, the sheens and the
+light let through that cornell_box_cloth.txt adds to them, the textures
 cornell_box_textured.txt adds, the spheres cornell_box_smooth.txt adds, the glass
 cornell_box_glass.txt adds, the thin walls cornell_box_thin_glass.txt adds, the lights of a size
 cornell_box_sized_lights.txt adds and the sky open_sky.txt adds. `bounces` is the most a path
@@ -38,7 +38,10 @@ Lambertian:
 - for a layered material, of its own Metallic and IOR, a Specular IOR Level half its specular
   factor, its specular color as the Specular Tint, a Coat of IOR 1.5 and a white tint, and a Sheen
   of weight 1 tinted by its color, if it has one, as Blender's glTF importer makes
-  KHR_materials_sheen;
+  KHR_materials_sheen. One that lets diffuse light through is a Mix Shader, by the share it lets
+  through, of that and of the same but Thin Wall, of Subsurface Weight and Anisotropy 1 and the
+  light's color, whose base is a Translucent BSDF alone: KHR_materials_diffuse_transmission's own
+  mix, which Blender's glTF importer doesn't read;
 - for glass, of Metallic 0, Transmission Weight 1, its IOR and no thin wall: a solid's glass, with
   a Volume Absorption of each channel's ln(1 / color) / distance where it absorbs, as glTF's
   KHR_materials_volume has a color take on that share each distance;
@@ -131,8 +134,9 @@ def read_scene(path):
                 }
             elif kind == 'layered':
                 values = [float(word) for word in rest[1:]]
-                if len(values) not in (12, 16):
-                    raise ValueError(f'{where}: a layered material takes 12 numbers, or 16 with a sheen')
+                if len(values) not in (12, 16, 20):
+                    raise ValueError(f'{where}: a layered material takes 12 numbers, 16 with a '
+                                     'sheen, or 20 that lets light through too')
                 scene['materials'][rest[0]] = {
                     'layered': values[0:3],
                     'metallic': values[3],
@@ -142,6 +146,7 @@ def read_scene(path):
                     'tint': values[7:10],
                     'coat': values[10:12],
                     'sheen': values[12:16] or None,
+                    'through': (values[16], values[17:20]) if len(values) == 20 else None,
                     'maps': {},
                 }
             elif kind == 'glass':
@@ -531,6 +536,24 @@ def material_of(name, made_of, textures, images):
                 product.inputs[1].default_value = principled.inputs[socket].default_value
                 links.new(product.outputs['Value'], principled.inputs[socket])
         bent(principled.inputs['Normal'])
+        if made_of.get('through'):
+            share, color = made_of['through']
+            translucent = nodes.new('ShaderNodeBsdfPrincipled')
+            translucent.distribution = 'MULTI_GGX'
+            inputs.update({
+                'Thin Wall': True,
+                'Subsurface Weight': 1.0,
+                'Subsurface Anisotropy': 1.0,
+                'Base Color': (*color, 1.0),
+            })
+            for socket, value in inputs.items():
+                translucent.inputs[socket].default_value = value
+            mixed = nodes.new('ShaderNodeMixShader')
+            mixed.inputs['Factor'].default_value = share
+            links.new(principled.outputs['BSDF'], mixed.inputs[1])
+            links.new(translucent.outputs['BSDF'], mixed.inputs[2])
+            links.new(mixed.outputs['Shader'], output.inputs['Surface'])
+            return material
         links.new(principled.outputs['BSDF'], output.inputs['Surface'])
         return material
     if 'surface' in maps:

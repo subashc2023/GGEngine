@@ -149,8 +149,16 @@ struct Material {
     float3 sheen;
     float sheen_roughness;
     uint sheen_textures[2];
-    // To 192 bytes, as model.rs's `Entry` is.
-    uint unused[3];
+    // The texture of its normal map's spread, as the clearcoat's are, or 0 for none
+    // (shading.slang's `mapped_spread`).
+    uint normal_spread;
+    // The share of its diffuse light it lets through to its other side,
+    // KHR_materials_diffuse_transmission's factor: 0 for none, as an unlit material's is. Then that
+    // light's color, linear RGB, and the factor's texture, in alpha, and the color's, each as the
+    // clearcoat's are (shading.slang's `let_through`).
+    float translucency;
+    float3 translucent_color;
+    uint translucent_textures[2];
 };
 
 static const uint CASCADES = 4;

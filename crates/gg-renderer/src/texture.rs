@@ -949,16 +949,8 @@ pub fn widen_by_normals(
     normals_size: [u32; 2],
     normal_scale: f32,
 ) -> bool {
-    // How many levels `larger` is above `[width, height]`, if `larger` is a power of two times it.
-    let above = |[width, height]: [u32; 2], larger: [u32; 2]| {
-        (0..u32::BITS)
-            .find(|&up| [u64::from(width) << up, u64::from(height) << up] == larger.map(u64::from))
-    };
-    // The normal map's level as large as the metallic-roughness map's first.
-    let first = match (above(size, normals_size), above(normals_size, size)) {
-        (Some(up), _) => i64::from(up),
-        (None, Some(down)) => -i64::from(down),
-        (None, None) => return false,
+    let Some(first) = paired_level(size, normals_size) else {
+        return false;
     };
     let _zone = gg_core::zone!();
     let mut levels = Vec::new();
@@ -969,23 +961,7 @@ pub fn widen_by_normals(
         at += bytes;
     }
     assert_eq!(pixels.len(), at, "a {size:?} map's full chain");
-    // Each X and Y byte pair's normal, in a table, because building one per texel is slow in debug
-    // builds.
-    let built: Vec<[f32; 3]> = (0..=u16::MAX)
-        .map(|bytes| {
-            let [x, y] = bytes
-                .to_be_bytes()
-                .map(|byte| f32::from(byte) / 255.0 * 2.0 - 1.0);
-            let z = (1.0 - x * x - y * y).clamp(0.0, 1.0).sqrt();
-            let [x, y] = [x * normal_scale, y * normal_scale];
-            let length = (x * x + y * y + z * z).sqrt();
-            if length > 0.0 {
-                [x / length, y / length, z / length]
-            } else {
-                [0.0, 0.0, 1.0]
-            }
-        })
-        .collect();
+    let built = built_normals(normal_scale);
     let first_normals = normals.as_chunks::<4>().0;
     let normal = |i: usize| {
         let [x, y, ..] = first_normals[i];
@@ -1014,6 +990,143 @@ pub fn widen_by_normals(
     true
 }
 
+/// The level of a `normals_size` normal map as large as a `size` metallic-roughness map's first,
+/// negative if its own first is smaller.
+///
+/// It's `None` unless the sizes have one aspect and are equal or a power of two apart, as
+/// [`widen_by_normals`] needs them.
+#[doc(hidden)]
+pub fn paired_level(size: [u32; 2], normals_size: [u32; 2]) -> Option<i64> {
+    // How many levels `larger` is above `[width, height]`, if `larger` is a power of two times it.
+    let above = |[width, height]: [u32; 2], larger: [u32; 2]| {
+        (0..u32::BITS)
+            .find(|&up| [u64::from(width) << up, u64::from(height) << up] == larger.map(u64::from))
+    };
+    match (above(size, normals_size), above(normals_size, size)) {
+        (Some(up), _) => Some(i64::from(up)),
+        (None, Some(down)) => Some(-i64::from(down)),
+        (None, None) => None,
+    }
+}
+
+/// The unit normal of each X and Y byte pair of a normal map, X's the high byte, with X and Y times
+/// `normal_scale`, built like shaders build it.
+///
+/// It's a table because building one per texel is slow in debug builds.
+fn built_normals(normal_scale: f32) -> Vec<[f32; 3]> {
+    (0..=u16::MAX)
+        .map(|bytes| {
+            let [x, y] = bytes
+                .to_be_bytes()
+                .map(|byte| f32::from(byte) / 255.0 * 2.0 - 1.0);
+            let z = (1.0 - x * x - y * y).clamp(0.0, 1.0).sqrt();
+            let [x, y] = [x * normal_scale, y * normal_scale];
+            let length = (x * x + y * y + z * z).sqrt();
+            if length > 0.0 {
+                [x / length, y / length, z / length]
+            } else {
+                [0.0, 0.0, 1.0]
+            }
+        })
+        .collect()
+}
+
+/// The size of [`normal_spread`]'s texture for a normal map of `size`: its third level's.
+#[doc(hidden)]
+pub fn normal_spread_size(size: [u32; 2]) -> [u32; 2] {
+    size.map(|side| (side / 4).max(1))
+}
+
+/// The spread of the normals under a normal map's texels, as a texture of its own
+/// ([`Material::normal_spread`](crate::Material::normal_spread)).
+///
+/// It's for a map whose spread no metallic-roughness map's levels hold ([`widen_by_normals`]).
+/// `pixels` starts with the first level of a `size` normal map of `texels`: RGBA8, BC7 or BC5. Its
+/// other levels aren't read, because a file's may be normalized, or made from another map. X and Y
+/// are times `normal_scale`.
+///
+/// Gives the full chain of [`Texels::MaskLevels`] of [`normal_spread_size`]. Its first level is the
+/// normal map's third, so a texel is a compressed block's. A byte is the square root of what the
+/// normals add to GGX's alpha squared, at most 1, which keeps small spreads' steps small.
+///
+/// # Panics
+///
+/// - If `texels` aren't a normal map's, or `pixels` holds less than its first level.
+#[doc(hidden)]
+pub fn normal_spread(size: [u32; 2], pixels: &[u8], texels: Texels, normal_scale: f32) -> Vec<u8> {
+    let _zone = gg_core::zone!();
+    let bc5 = match texels {
+        Texels::Map(Map::Normal) | Texels::MapLevels(Map::Normal) => None,
+        Texels::CompressedMap {
+            map: Map::Normal,
+            bc5,
+            ..
+        } => Some(bc5),
+        _ => panic!("{texels:?} aren't a normal map's"),
+    };
+    let built = built_normals(normal_scale);
+    let [width, height] = size.map(|side| side as usize);
+    let first = normal_spread_size(size);
+    let [across, down] = first.map(|side| side as usize);
+    let mut means = Vec::with_capacity(across * down);
+    // A block's texels, and the bytes of one.
+    let mut block = [0; 64];
+    let bytes = if bc5 == Some(true) { 2 } else { 4 };
+    for y in 0..down {
+        for x in 0..across {
+            let (columns, rows) = (width.min(4), height.min(4));
+            match bc5 {
+                None => {
+                    for row in 0..rows {
+                        let at = ((y * 4 + row) * width + x * 4) * 4;
+                        block[row * 16..][..columns * 4]
+                            .copy_from_slice(&pixels[at..at + columns * 4]);
+                    }
+                }
+                Some(bc5) => {
+                    let at = (y * width.div_ceil(4) + x) * 16;
+                    let packed = &pixels[at..at + 16];
+                    if bc5 {
+                        bcdec_rs::bc5(packed, &mut block, 8, false);
+                    } else {
+                        bcdec_rs::bc7(packed, &mut block, 16);
+                    }
+                }
+            }
+            // Written out, because it's three times as slow by ranges and arrays in debug builds.
+            let (mut sum_x, mut sum_y, mut sum_z) = (0.0, 0.0, 0.0);
+            for row in 0..rows {
+                let mut at = row * 4 * bytes;
+                let end = at + columns * bytes;
+                while at < end {
+                    let [x, y, z] = built[usize::from(block[at]) << 8 | usize::from(block[at + 1])];
+                    sum_x += x;
+                    sum_y += y;
+                    sum_z += z;
+                    at += bytes;
+                }
+            }
+            let share = 1.0 / (rows * columns) as f32;
+            means.push([sum_x * share, sum_y * share, sum_z * share, 0.0]);
+        }
+    }
+    let mut levels = Vec::new();
+    let mut sizes = mip_sizes(first[0], first[1]);
+    let mut from = sizes.next().expect("a chain has its first level");
+    let append = |levels: &mut Vec<u8>, means: &[[f32; 4]]| {
+        for &[x, y, z, _] in means {
+            levels.push((spread_of([x, y, z]).min(1.0).sqrt() * 255.0).round() as u8);
+        }
+    };
+    append(&mut levels, &means);
+    for to in sizes {
+        means = shrink(|i| means[i], from, to, false);
+        append(&mut levels, &means);
+        from = to;
+    }
+    levels
+}
+
 /// Widens linear `roughness` (0 to 1) by the spread of unit normals whose mean is `mean`
 /// ([`widen_by_normals`]).
 ///
@@ -1021,19 +1134,23 @@ pub fn widen_by_normals(
 /// GGX's alpha squared. A mean of unit length leaves `roughness` unchanged; normals that cancel
 /// yield 1.
 #[doc(hidden)]
-pub fn widen_roughness(roughness: f32, [x, y, z]: [f32; 3]) -> f32 {
+pub fn widen_roughness(roughness: f32, mean: [f32; 3]) -> f32 {
+    let g = roughness.clamp(0.0, 1.0);
+    (g * g * g * g + spread_of(mean)).sqrt().sqrt().min(1.0)
+}
+
+/// What unit normals whose mean is `[x, y, z]` add to GGX's alpha squared ([`widen_roughness`]).
+fn spread_of([x, y, z]: [f32; 3]) -> f32 {
     let r2 = (x * x + y * y + z * z).min(1.0);
     // 2 / κ, infinite where the normals cancel. There's none for 1 - r² under 1e-6. That's
     // rounding's error for normals all alike, well under the 1.5e-5 of two normals a byte apart.
-    let spread = if 1.0 - r2 < 1e-6 {
+    if 1.0 - r2 < 1e-6 {
         0.0
     } else if r2 <= 0.0 {
         1.0
     } else {
         2.0 * (1.0 - r2) / (r2.sqrt() * (3.0 - r2))
-    };
-    let g = roughness.clamp(0.0, 1.0);
-    (g * g * g * g + spread).sqrt().sqrt().min(1.0)
+    }
 }
 
 /// `roughness`, a byte, widened by the spread of normals whose mean is `mean`
@@ -1844,6 +1961,70 @@ mod tests {
                 1.0
             ));
             assert_eq!(pixels, surface(51));
+        }
+    }
+
+    /// A normal map's spread is the same from its RGBA8 as from its BC5 or BC7 blocks.
+    ///
+    /// Under normals tilted ±30° in a checker, a texel adds 2 / κ = 0.26 to alpha squared, for r =
+    /// cos 30°, and its byte is that's root. A flat map's texels add none.
+    #[test]
+    fn normals_spread_alike_from_any_format() {
+        // X 0.498 and -0.498, as bytes hold them.
+        let tilted = |i: usize| (i % 4 + i / 4).is_multiple_of(2);
+        let rgba8: Vec<u8> = (0..64)
+            .flat_map(|i| {
+                [
+                    if tilted(i % 8 + i / 8 * 4) { 191 } else { 64 },
+                    128,
+                    255,
+                    255,
+                ]
+            })
+            .collect();
+        // A block of BC4 holds two values, then 3 bits a texel that pick one.
+        let bc4 = |ends: [u8; 2]| {
+            let picks = (0..16).fold(0_u64, |picks, i| picks | u64::from(!tilted(i)) << (3 * i));
+            let mut block = ends.to_vec();
+            block.extend_from_slice(&picks.to_le_bytes()[..6]);
+            block
+        };
+        let bc5 = [bc4([191, 64]), bc4([128, 128])].concat().repeat(4);
+        // BC7's mode 6: a one after six zeros, two ends' RGBA of 7 bits each, their shared lowest
+        // bits, then 4 bits a texel, the first's 3, that mix the ends.
+        let fields = [95, 32, 64, 64, 127, 127, 127, 127].map(|end| (end, 7));
+        let fields = [(1 << 6, 7)]
+            .into_iter()
+            .chain(fields)
+            .chain([(1, 1), (0, 1)]);
+        let picks = (0..16).map(|i| (if tilted(i) { 0 } else { 15 }, if i == 0 { 3 } else { 4 }));
+        let (block, bits) = fields
+            .chain(picks)
+            .fold((0_u128, 0), |(block, at), (bits, count)| {
+                (block | u128::from(bits as u32) << at, at + count)
+            });
+        assert_eq!(bits, 128);
+        let bc7 = block.to_le_bytes().repeat(4);
+        let compressed = |bc5| Texels::CompressedMap {
+            map: Map::Normal,
+            bc5,
+            mipmapped: false,
+        };
+        assert_eq!(normal_spread_size([8, 8]), [2, 2]);
+        for (texels, pixels) in [
+            (Texels::Map(Map::Normal), rgba8),
+            (compressed(true), bc5),
+            (compressed(false), bc7),
+        ] {
+            let levels = normal_spread([8, 8], &pixels, texels, 1.0);
+            assert_eq!(levels, [129; 5], "of {texels:?}");
+            assert_eq!(normal_spread([8, 8], &pixels, texels, 0.0), [0; 5]);
+        }
+        // Past the last whole block, and in a map smaller than one.
+        for (size, texels) in [([10, 9], 2 * 2 + 1), ([2, 1], 1)] {
+            let flat = [128, 128, 255, 255].repeat((size[0] * size[1]) as usize);
+            let levels = normal_spread(size, &flat, Texels::Map(Map::Normal), 1.0);
+            assert_eq!(levels, vec![0; texels], "{size:?}");
         }
     }
 

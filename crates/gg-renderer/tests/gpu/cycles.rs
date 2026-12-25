@@ -16,8 +16,8 @@ use gg_gpu::harness;
 use gg_gpu::harness::Tests;
 use gg_renderer::{
     Clearcoat, Draws, Map, Material, MeshDraw, Mipmaps, ModelVertex, Projection, RenderData,
-    RenderLight, RenderLightKind, Renderer, Sampled, Sheen, SkyImage, Texels, Textures, ViewMode,
-    Viewpoint, Viewport, Volume, Wrap,
+    RenderLight, RenderLightKind, Renderer, Sampled, Sheen, SkyImage, Texels, Textures,
+    Translucency, ViewMode, Viewpoint, Viewport, Volume, Wrap,
 };
 
 use crate::support::*;
@@ -278,8 +278,9 @@ pub(crate) fn run_cornell_boxes(tests: &mut Tests, way: &str) {
 /// Then it's `references/cornell_box_coat.txt`, its blocks car paint and lacquer under clearcoats
 /// and a sphere of IOR 1.8, and `references/cornell_box_coat_lights.txt`, that paint and lacquer
 /// under lights of a size, whose highlights the clearcoats' lobes share with next-event estimation.
-/// Then it's `references/cornell_box_cloth.txt`, its blocks velvet and cotton under sheens, and a
-/// sphere of half-metal car paint under a clearcoat and a sheen.
+/// Then it's `references/cornell_box_cloth.txt`, its blocks velvet and cotton under sheens, a
+/// sphere of half-metal car paint under a clearcoat and a sheen, and a linen curtain and a lacquered
+/// paper lantern that let light through, lit from both sides.
 /// Rough glass refracts as Cycles evaluates it ([`Renderer::trace_glass_as_cycles`]), where views
 /// take the textbook BTDF, which [`rough_glass_vanishes_in_a_uniform_sky`] holds. Lights' spheres
 /// light what's inside them, as Cycles' do, where views' shine outward alone, which
@@ -1325,8 +1326,8 @@ pub(crate) enum Finish {
     /// glTF's dielectric, of specular factor 1: its base color and its roughness.
     Plastic { color: Vec3, roughness: f32 },
     /// glTF's metallic-roughness material whole: its base color, metallic and roughness, its IOR,
-    /// specular factor and color, its clearcoat's factor and roughness, and its sheen's color and
-    /// roughness.
+    /// specular factor and color, its clearcoat's factor and roughness, its sheen's color and
+    /// roughness, and the color and share of the diffuse light it lets through.
     Layered {
         color: Vec3,
         metal: f32,
@@ -1336,6 +1337,7 @@ pub(crate) enum Finish {
         specular_color: Vec3,
         clearcoat: [f32; 2],
         sheen: Vec4,
+        through: Vec4,
     },
     /// A solid's glass, glTF's transmission of 1 in a volume: its base color, roughness and IOR,
     /// and the attenuation color it takes on each distance, if it absorbs.
@@ -1390,6 +1392,7 @@ impl Finish {
                 specular_color,
                 clearcoat: [factor, coat_roughness],
                 sheen,
+                through,
             } => Material {
                 base_color: color.extend(1.0),
                 workflow: metallic(metal, roughness),
@@ -1405,6 +1408,11 @@ impl Finish {
                     color: sheen.truncate(),
                     roughness: sheen.w,
                     ..Sheen::default()
+                }),
+                translucency: (through.w > 0.0).then(|| Translucency {
+                    factor: through.w,
+                    color: through.truncate(),
+                    ..Translucency::default()
                 }),
                 double_sided: true,
                 ..Material::default()
@@ -1577,8 +1585,9 @@ impl CornellBox {
                 "layered" => {
                     let read = numbers(&rest[1..]);
                     assert!(
-                        matches!(read.len(), 12 | 16),
-                        "a layered material takes 12 numbers, or 16 with a sheen"
+                        matches!(read.len(), 12 | 16 | 20),
+                        "a layered material takes 12 numbers, 16 with a sheen, or 20 that lets \
+                         light through too"
                     );
                     let finish = Finish::Layered {
                         color: Vec3::from_slice(&read[..3]),
@@ -1588,9 +1597,9 @@ impl CornellBox {
                         specular: read[6],
                         specular_color: Vec3::from_slice(&read[7..10]),
                         clearcoat: [read[10], read[11]],
-                        sheen: read.get(12..).map_or(Vec4::ZERO, |sheen| match *sheen {
-                            [r, g, b, roughness] => Vec4::new(r, g, b, roughness),
-                            _ => Vec4::ZERO,
+                        sheen: read.get(12..16).map_or(Vec4::ZERO, Vec4::from_slice),
+                        through: (read.get(16..20)).map_or(Vec4::ZERO, |read| {
+                            Vec3::from_slice(&read[1..]).extend(read[0])
                         }),
                     };
                     materials.push((rest[0].to_owned(), finish));

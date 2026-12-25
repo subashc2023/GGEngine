@@ -154,7 +154,7 @@ pub use mesh::{Lod, Lods, MAX_LEVELS, Mesh, MeshDraw, Meshes, Scene};
 pub use model::Params as ModelParams;
 pub use model::{
     AlphaMode, BadDraw, Clearcoat, Material, MaterialId, Materials, ModelVertex, Sampled, Sheen,
-    Volume, Workflow,
+    Translucency, Volume, Workflow,
 };
 pub use motion_blur::MotionBlur;
 pub use packed::{
@@ -175,8 +175,8 @@ pub use text::Glyph;
 pub use texture::{Map, Mipmaps, Texels, Texture, Textures};
 #[doc(hidden)]
 pub use texture::{
-    add_levels, add_map_mipmaps, add_mask_mipmaps, downsample_mask, widen_by_normals,
-    widen_roughness,
+    add_levels, add_map_mipmaps, add_mask_mipmaps, downsample_mask, normal_spread,
+    normal_spread_size, paired_level, widen_by_normals, widen_roughness,
 };
 pub use tonemap::Tonemapper;
 pub use trace::TRACED_BOUNCES;

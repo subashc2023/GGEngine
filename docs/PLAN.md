@@ -340,6 +340,9 @@ Each phase's milestones, and what each deferred, are in git history.
   below it each have traced reflections.
 - **Cloth in the paths** (2026-12-24). Paths trace KHR_materials_sheen over any material, as Cycles'
   sheen, held pixel by pixel to Cycles in a box of velvet and cotton.
+- **Leaves that pass light** (2026-12-25). Materials let diffuse light through as
+  KHR_materials_diffuse_transmission has it, in paths held to Cycles and in the raster, so the lab's
+  leaves glow with the sun behind them.
 - **The render lab** (2026-12-23). `gg render-lab` scores the raster's light against the path
   tracer's in the views of real scenes, shows where it's off, and holds a change to a baseline.
 - **Lights with a size in the raster** (2026-12-24). Lamps' spheres and the sun's disk cast penumbrae

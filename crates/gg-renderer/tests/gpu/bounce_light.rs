@@ -8,8 +8,8 @@ use gg_gpu::harness;
 use gg_renderer::{
     AlphaMode, Births, BounceLight, Bursts, Channel, Draws, Emission, EmitterShape, Fog, Map,
     Material, MeshDraw, Mipmaps, Particles, Projection, Reflections, RenderData, RenderLight,
-    RenderLightKind, Renderer, Sampled, Settings, SkyImage, Texels, Tracing, ViewMode, Viewpoint,
-    Viewport, Volume, Wrap,
+    RenderLightKind, Renderer, Sampled, Settings, SkyImage, Texels, Tracing, Translucency, ViewMode,
+    Viewpoint, Viewport, Volume, Wrap,
 };
 
 use crate::cycles::{Finish, draw_triangles, flat};
@@ -2050,6 +2050,10 @@ fn uneven_along_the_foot(viewpoint: Viewpoint, size: u32, light: &[Vec3], paths:
 /// The room's walls send light on some ten times. Its light was 0.58 of the paths' in the render
 /// lab's room while each probe's updates only replaced what it held, and 1.4 of them after walls
 /// that had loaded late.
+///
+/// Then with a curtain over its window, through which all of its light comes. Its light is held less
+/// closely: probes 1 apart find 0.82 of the light of a source that large beside a wall, as of a
+/// glowing panel in the curtain's place.
 pub(crate) fn bounce_light_fills_a_sunlit_room_as_paths_do() {
     const SIZE: u32 = 96;
     let paint = |color: f32, roughness: f32, specular: f32| Material {
@@ -2068,9 +2072,37 @@ pub(crate) fn bounce_light_fills_a_sunlit_room_as_paths_do() {
     // The walls are 0.86 and 0.95 cells of the finest probes off the nearest.
     let light = BounceLight { spacing: 0.917 };
     let channel = Some(ViewMode::Shading(Channel::BounceLight));
-    for (name, walls, floor) in [
-        ("matte", paint(0.8, 1.0, 0.0), paint(0.4, 1.0, 0.0)),
-        ("glossy", paint(0.8, 0.9, 1.0), paint(0.4, 0.4, 1.0)),
+    let curtain = Material {
+        double_sided: true,
+        translucency: Some(Translucency {
+            factor: 0.6,
+            color: Vec3::splat(0.8),
+            ..Translucency::default()
+        }),
+        ..paint(0.8, 1.0, 0.0)
+    };
+    for (name, walls, floor, curtain, slack) in [
+        (
+            "matte",
+            paint(0.8, 1.0, 0.0),
+            paint(0.4, 1.0, 0.0),
+            None,
+            0.15,
+        ),
+        (
+            "glossy",
+            paint(0.8, 0.9, 1.0),
+            paint(0.4, 0.4, 1.0),
+            None,
+            0.15,
+        ),
+        (
+            "curtained",
+            paint(0.8, 1.0, 0.0),
+            paint(0.4, 1.0, 0.0),
+            Some(curtain),
+            0.25,
+        ),
     ] {
         let Some(mut renderer) = bounce_renderer(SIZE, SIZE) else {
             return;
@@ -2090,6 +2122,18 @@ pub(crate) fn bounce_light_fills_a_sunlit_room_as_paths_do() {
         let most = MAX_SETTLE_FRAMES;
         settle_bounce(&mut renderer, &mut stores, view, light, channel, most);
         draw_room(&mut stores, &mut draws, "walls", &walls);
+        if let Some(curtain) = curtain {
+            let square = model_square(&mut stores.meshes);
+            let cloth = stores.materials.add(&curtain);
+            let (materials, shaders) = (&stores.materials, &mut stores.shaders);
+            let draw = MeshDraw::with_material(square, cloth, materials, shaders);
+            let hung = Mat4::from_scale_rotation_translation(
+                Vec3::new(1.6, 1.4, 1.0),
+                Quat::from_rotation_y(math::to_radians(90.0)),
+                Vec3::new(-2.6, 1.5, 0.0),
+            );
+            draws.push_draw(hung, &draw, 0);
+        }
         let view = (viewport, viewpoint, &draws);
         let late = render_bounce_frames(
             &mut renderer,
@@ -2122,7 +2166,7 @@ pub(crate) fn bounce_light_fills_a_sunlit_room_as_paths_do() {
              {uneven:.3} uneven along a wall's foot"
         );
         assert!(
-            (first - 1.0).abs() < 0.15 && (late - 1.0).abs() < 0.15,
+            (first - 1.0).abs() < slack && (late - 1.0).abs() < slack,
             "a {name} room holds {first:.3} of the paths' bounced light, and {late:.3} once its walls \
              came late"
         );

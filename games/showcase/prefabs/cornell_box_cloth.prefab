@@ -60,5 +60,25 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "eaa28fb55907abd3": (
+            ModelRoot: ("9631d66bbcc4dd53"),
+            Name: ("Linen pane"),
+            Parent: ("abda41ead3b10034"),
+            Transform: (
+                translation: (0.16, 0.27, 0.12),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "eb2ff7ecc6d6f560": (
+            ModelRoot: ("2db7d1c648412985"),
+            Name: ("Paper sphere"),
+            Parent: ("abda41ead3b10034"),
+            Transform: (
+                translation: (0.43, 0.42, 0.16),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
     },
 )

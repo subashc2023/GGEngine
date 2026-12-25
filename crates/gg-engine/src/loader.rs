@@ -23,7 +23,8 @@ use std::time::Instant;
 
 use gg_core::{Error, Result};
 use gg_renderer::{
-    SkySunData, Texels, Texture, Textures, add_levels, find_sky_sun, widen_by_normals,
+    Map, SkySunData, Texels, Texture, Textures, add_levels, find_sky_sun, normal_spread,
+    widen_by_normals,
 };
 use tracing::debug;
 
@@ -83,17 +84,29 @@ struct Workers {
     threads: Vec<JoinHandle<()>>,
 }
 
+/// What an image has to do with its material's normal map ([`Loader::load_paired`]).
+pub(crate) enum Normals {
+    /// Nothing that its texture shows.
+    None,
+    /// It's a metallic-roughness map, whose levels widen by this normal map's spread at this normal
+    /// scale. The normal map is read as far as its header.
+    Widen(Image, f32),
+    /// It's the normal map, whose spread at each scale fills a texture reserved for it
+    /// ([`normal_spread`]).
+    Spread(Vec<(Texture, f32)>),
+}
+
 /// An image to decode: `texture`'s, `name`'s from `path`, read as far as its header.
 ///
 /// If given, `levels` says which mip levels to make ([`add_levels`]). The texture was reserved for
-/// them. `normals` widens them; see [`Loader::load_paired`].
+/// them.
 struct Job {
     texture: Texture,
     name: String,
     path: PathBuf,
     image: Image,
     levels: Option<Texels>,
-    normals: Option<(Image, f32)>,
+    normals: Normals,
 }
 
 /// `texture`'s pixels (levels included) and optional sky sun decoded, or why they didn't.
@@ -102,6 +115,8 @@ struct Done {
     name: String,
     path: PathBuf,
     pixels: Result<Vec<u8>>,
+    /// The textures of [`Normals::Spread`], each with its levels if the image decoded.
+    spreads: Vec<(Texture, Option<Vec<u8>>)>,
     sun: Option<SkySunData>,
     #[cfg(feature = "dev")]
     sha256: Option<String>,
@@ -147,7 +162,7 @@ impl Loader {
         image: Image,
         texels: impl Into<Texels>,
     ) -> Result<Texture> {
-        self.load_paired(textures, name, path, image, texels.into(), None)
+        self.load_paired(textures, name, path, image, texels.into(), Normals::None)
     }
 
     /// Hands out a texture of `textures` for `image` and decodes its pixels.
@@ -163,9 +178,9 @@ impl Loader {
     /// Pixels that don't decode warn `asset.bad_texture`, when taken or at once. The texture
     /// keeps its stand-in and the handle stays its own.
     ///
-    /// `normals` is the material's normal map, read as far as its header, and its normal scale.
-    /// On a thread, the levels' roughness widens by the normals' spread ([`widen_by_normals`]).
-    /// Inline, frames make the levels plainly.
+    /// On a thread, the levels' roughness widens by the normals' spread ([`widen_by_normals`]), or
+    /// the spread fills its textures, as `normals` says. Inline, neither is done: frames make the
+    /// levels plainly, and the spread's textures keep their stand-ins, which spread none.
     ///
     /// Fails like [`Textures::reserve`] does.
     pub(crate) fn load_paired(
@@ -175,7 +190,7 @@ impl Loader {
         path: &Path,
         image: Image,
         texels: Texels,
-        normals: Option<(Image, f32)>,
+        normals: Normals,
     ) -> Result<Texture> {
         if let Kind::Threads {
             count,
@@ -212,7 +227,7 @@ impl Loader {
             path: path.to_owned(),
             image,
             levels,
-            normals,
+            normals: if threaded { normals } else { Normals::None },
         };
         match &self.kind {
             Kind::Threads {
@@ -220,6 +235,10 @@ impl Loader {
                 ..
             } => {
                 self.images.pending.insert(texture.index());
+                if let Normals::Spread(spreads) = &job.normals {
+                    let spreads = spreads.iter().map(|(texture, _)| texture.index());
+                    self.images.pending.extend(spreads);
+                }
                 // Fails only once every thread has panicked. `take` resumes their panics.
                 #[expect(
                     clippy::let_underscore_must_use,
@@ -250,7 +269,15 @@ impl Loader {
         else {
             return;
         };
-        while let Ok(done) = workers.done.try_recv() {
+        while let Ok(mut done) = workers.done.try_recv() {
+            for (texture, levels) in done.spreads.drain(..) {
+                if images.pending.remove(&texture.index())
+                    && let Some(levels) = levels
+                {
+                    let filled = textures.fill(texture, levels);
+                    filled.expect("a spread's levels fill the texture reserved for them");
+                }
+            }
             if images.pending.remove(&done.texture.index()) {
                 images.fill(textures, done);
             }
@@ -349,9 +376,9 @@ pub(crate) fn source_sha256(path: &Path, image: &Image) -> Option<String> {
 
 /// Decodes `job`'s image and makes the mip levels its texture was reserved for.
 ///
-/// Levels are made for PNG or JPEG; cooked images bring their own. Levels widen by the normal
-/// map's spread if the image is paired with one. Logs `asset.texture_decoded` with how long the
-/// decode took, and how much of that the levels took, if made.
+/// Levels are made for PNG or JPEG; cooked images bring their own. A normal map's spread goes where
+/// `job` says ([`Normals`]). Logs `asset.texture_decoded` with how long the decode took, and how much
+/// of that the levels took, if made.
 fn decode(job: Job) -> Done {
     let _zone = gg_core::zone!("decode an image");
     let started = Instant::now();
@@ -366,6 +393,12 @@ fn decode(job: Job) -> Done {
     let size = image.size;
     #[cfg(feature = "dev")]
     let sha256 = source_sha256(&path, &image);
+    let mapped = image.texels(Texels::Map(Map::Normal));
+    let (normals, spreads) = match normals {
+        Normals::None => (None, Vec::new()),
+        Normals::Widen(image, scale) => (Some((image, scale)), Vec::new()),
+        Normals::Spread(spreads) => (None, spreads),
+    };
     let mut leveled = None;
     // The cooker found a cooked sky's before it compressed the texels.
     let cooked_sun = match image.format {
@@ -398,6 +431,15 @@ fn decode(job: Job) -> Done {
         }
         pixels
     });
+    let spreads = (spreads.into_iter())
+        .map(|(texture, scale)| {
+            let levels = pixels.as_ref().ok();
+            (
+                texture,
+                levels.map(|pixels| normal_spread(size, pixels, mapped, scale)),
+            )
+        })
+        .collect();
     if pixels.is_ok() {
         debug!(
             code = codes::ASSET_TEXTURE_DECODED.as_str(),
@@ -414,6 +456,7 @@ fn decode(job: Job) -> Done {
         name,
         path,
         pixels,
+        spreads,
         sun,
         #[cfg(feature = "dev")]
         sha256,
@@ -449,6 +492,7 @@ impl Images {
             name,
             path,
             pixels,
+            spreads: _,
             sun,
             #[cfg(feature = "dev")]
             sha256,
@@ -560,7 +604,7 @@ mod tests {
         let surface = rgba8(vec![[255, 51, 0, 255]; 4]);
         let [left, right] = [[191, 128, 255, 255], [64, 128, 255, 255]];
         let checker = rgba8(vec![left, right, right, left]);
-        for (normals, roughness) in [(Some((checker, 1.0)), 181), (None, 51)] {
+        for (normals, roughness) in [(Normals::Widen(checker, 1.0), 181), (Normals::None, 51)] {
             let job = Job {
                 texture: Texture::WHITE,
                 name: "rough".to_owned(),

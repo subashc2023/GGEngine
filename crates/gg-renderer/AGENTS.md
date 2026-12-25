@@ -17,7 +17,7 @@ under clearcoats, with a sphere of IOR 1.8,
 [cornell_box_coat_lights.txt](tests/references/cornell_box_coat_lights.txt), that paint and lacquer
 under lights of a size,
 [cornell_box_cloth.txt](tests/references/cornell_box_cloth.txt), its blocks velvet and cotton under
-sheens, with a sphere of car paint under dust,
+sheens, with a sphere of car paint under dust, and a curtain and a lantern that let light through,
 [cornell_box_textured.txt](tests/references/cornell_box_textured.txt), its surfaces textured and
 normal-mapped, [cornell_box_smooth.txt](tests/references/cornell_box_smooth.txt), its blocks
 coarse smooth spheres, one normal-mapped,

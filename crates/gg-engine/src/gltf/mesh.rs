@@ -138,6 +138,10 @@ impl Primitive {
     /// corners first reach them. A corner MikkTSpace gives none takes +X. That happens only in a
     /// triangle of no area.
     ///
+    /// Tangents it has, one per vertex, stay where they're finite. The others take MikkTSpace's,
+    /// whose bitangent runs down the image if most of those that stay run so: such a model's normal
+    /// maps are green down.
+    ///
     /// Fails, changing nothing, if `memory` lacks room for the tangents and split vertices beside
     /// the old.
     fn make_tangents(&mut self, memory: &mut Memory) -> Result<()> {
@@ -156,7 +160,21 @@ impl Primitive {
             reason = "its error type has no values, so it never fails"
         )]
         let _ = bevy_mikktspace::generate_tangents::<_, Libm>(&mut corners);
-        let Corners { tangents, .. } = corners;
+        let Corners { mut tangents, .. } = corners;
+        if !self.tangents.is_empty() {
+            let had = |corner: usize| self.tangents[self.indices[corner] as usize];
+            let alike = (tangents.iter().enumerate())
+                .filter(|&(corner, _)| finite(had(corner)))
+                .map(|(corner, made)| (made[3] * had(corner)[3]).signum());
+            let turned = if alike.sum::<f32>() < 0.0 { -1.0 } else { 1.0 };
+            for (corner, made) in tangents.iter_mut().enumerate() {
+                if finite(had(corner)) {
+                    *made = had(corner);
+                } else {
+                    made[3] *= turned;
+                }
+            }
+        }
         let mut placed: BTreeMap<(u32, [u32; 4]), u32> = BTreeMap::new();
         let indices: Vec<u32> = (self.indices.iter().zip(&tangents))
             .map(|(&vertex, tangent)| {
@@ -201,6 +219,10 @@ impl Primitive {
         memory.release(before + made - count * size_of::<u32>());
         Ok(())
     }
+}
+
+fn finite(tangent: [f32; 4]) -> bool {
+    tangent.into_iter().all(f32::is_finite)
 }
 
 /// The bytes a [`Primitive`] vertex takes: position, texture coordinates, color, normal, tangent.
@@ -405,26 +427,23 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             }
             None => None,
         };
-        // Tangents not all finite are ignored, and the primitive is drawn as without them. A tool
-        // can leave such tangents where a triangle's texture coordinates have no area.
+        // Tangents that aren't finite are ignored. A tool can leave them where a triangle's texture
+        // coordinates have no area. The others keep, because they say which way normal maps' green
+        // runs.
+        let mut ignored_tangents = 0;
         let tangents = match primitive.attributes.get("TANGENT") {
             Some(&accessor) => {
-                let (_, finite) = self.floats(&what, "TANGENT", accessor, &[4], false)?;
-                let tangents = if finite {
-                    Some(self.copied(accessor)?)
-                } else {
-                    None
-                };
-                if tangents.is_none() {
+                self.floats(&what, "TANGENT", accessor, &[4], false)?;
+                let tangents: Vec<[f32; 4]> = self.copied(accessor)?;
+                same_count("TANGENT", tangents.len())?;
+                ignored_tangents = tangents.iter().filter(|&&tangent| !finite(tangent)).count();
+                if ignored_tangents > 0 {
                     self.imported.ignored.push(format!(
-                        "{what}'s TANGENT, which holds numbers that aren't finite: it's drawn as \
-                         without one"
+                        "{what}'s TANGENT at {ignored_tangents} of its {vertices} vertices, which \
+                         holds numbers that aren't finite: they're drawn as without one"
                     ));
                 }
-                if let Some(tangents) = &tangents {
-                    same_count("TANGENT", tangents.len())?;
-                }
-                tangents
+                Some(tangents)
             }
             None => None,
         };
@@ -484,15 +503,24 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
                 None
             }
         };
+        let mapped = !material.unlit
+            && (material.texture(Slot::Normal))
+                .or(material.texture(Slot::ClearcoatNormal))
+                .is_some();
         match tangents {
-            Some(tangents) => read.tangents = tangents,
-            None if !material.unlit
-                && (material.texture(Slot::Normal))
-                    .or(material.texture(Slot::ClearcoatNormal))
-                    .is_some() =>
-            {
-                read.make_tangents(&mut self.memory)?;
+            Some(tangents) => {
+                read.tangents = tangents;
+                if ignored_tangents > 0 && mapped {
+                    read.make_tangents(&mut self.memory)?;
+                } else if ignored_tangents > 0 {
+                    let unsound = read
+                        .tangents
+                        .iter_mut()
+                        .filter(|tangent| !finite(**tangent));
+                    unsound.for_each(|tangent| *tangent = [1.0, 0.0, 0.0, 1.0]);
+                }
             }
+            None if mapped => read.make_tangents(&mut self.memory)?,
             None => {
                 let vertices = read.positions.len();
                 read.tangents = self.memory.filled([1.0, 0.0, 0.0, 1.0], vertices)?;

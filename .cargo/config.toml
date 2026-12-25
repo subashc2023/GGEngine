@@ -48,6 +48,11 @@ debug = "line-tables-only"
 [profile.dev.package.zune-jpeg]
 opt-level = 3
 
+# Debug builds decode a DDS model's normal maps as they load, to find how far their normals spread:
+# Bistro's 119, 542 million texels, in about 2 min of thread time unoptimized, 11 s so, on an M5 Max.
+[profile.dev.package.bcdec_rs]
+opt-level = 3
+
 # Debug builds bake the field of each font a game brings as a layer adds it, at each run's start: on
 # one thread of an M5 Max, a font like Inter in about 2 s unoptimized, 0.04 s so.
 [profile.dev.package.gg-msdf]

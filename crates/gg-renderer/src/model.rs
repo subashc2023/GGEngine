@@ -262,6 +262,12 @@ pub struct Material {
     /// Without one, the surface faces as its vertices' normals say.
     pub normal_texture: Option<Sampled>,
     pub normal_scale: f32,
+    /// How far the normals under `normal_texture`'s texels spread, sampled as it is, where the
+    /// metallic-roughness texture's levels don't hold it: `None` where they do.
+    ///
+    /// It widens the roughness, so that bumps too small to see blur highlights and don't sparkle.
+    /// Models' textures come with theirs ([`normal_spread`](crate::normal_spread)).
+    pub normal_spread: Option<Texture>,
     /// A [`Map::MetallicRoughness`](crate::Map::MetallicRoughness) whose red darkens ambient light
     /// by `occlusion_strength`.
     ///
@@ -322,6 +328,9 @@ pub struct Material {
     /// The sheen of fibers standing off it, over all the rest, as KHR_materials_sheen has it:
     /// velvet's or cotton's. `None` for none. The raster's glass doesn't show it.
     pub sheen: Option<Sheen>,
+    /// The light it lets through to its other side, scattered every way: a leaf's, a curtain's or a
+    /// paper lampshade's. `None` for none. The raster's glass doesn't show it.
+    pub translucency: Option<Translucency>,
 }
 
 impl Default for Material {
@@ -334,6 +343,7 @@ impl Default for Material {
             metallic_roughness_texture: Sampled::WHITE,
             normal_texture: None,
             normal_scale: 1.0,
+            normal_spread: None,
             occlusion_texture: Sampled::WHITE,
             occlusion_strength: 1.0,
             emissive: Vec3::ZERO,
@@ -348,6 +358,40 @@ impl Default for Material {
             specular_color: Vec3::ONE,
             clearcoat: None,
             sheen: None,
+            translucency: None,
+        }
+    }
+}
+
+/// How a [`Material`] lets diffuse light through, as glTF's KHR_materials_diffuse_transmission has
+/// it: a share of what it would diffuse leaves its other side instead, in a color of its own.
+///
+/// - It's a thin sheet's: light meets it at one point and leaves from there. A closed mesh's light
+///   crosses its near face and its far one.
+/// - What its coat and the layers over it reflect of light from behind doesn't come through, as
+///   nothing of what they reflect from in front is diffused.
+/// - A sheet whose back shows needs [`Material::double_sided`]. Its shadow is as dark as others'.
+/// - An unlit material lets none through.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Translucency {
+    /// The share of its diffuse light it lets through, 0 to 1, multiplied by `texture`'s alpha. The
+    /// base color diffuses the rest. A leaf's is about half.
+    pub factor: f32,
+    pub texture: Sampled,
+    /// The color of the light let through, linear RGB, 0 to 1, multiplied by `color_texture`'s
+    /// colors. The base color doesn't tint it.
+    pub color: Vec3,
+    pub color_texture: Sampled,
+}
+
+impl Default for Translucency {
+    /// Half of its diffuse light, white.
+    fn default() -> Self {
+        Self {
+            factor: 0.5,
+            texture: Sampled::WHITE,
+            color: Vec3::ONE,
+            color_texture: Sampled::WHITE,
         }
     }
 }
@@ -496,6 +540,10 @@ impl MaterialId {
 
 /// A material registry change carried to the renderer by [`Uploads`](crate::Uploads).
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly all are sets, so a box each would save nothing"
+)]
 pub(crate) enum Change {
     Set(u32, Entry),
     Removed(u32),
@@ -565,8 +613,9 @@ impl Materials {
     /// Puts `material` in place of `id`'s, replacing any writes still waiting.
     ///
     /// Draws take it from the frame that writes it. Existing draws keep their shader and faces, so
-    /// a change of alpha mode or sidedness, into or out of glass, or to a first clearcoat, sheen or
-    /// specular color or from the last, needs them made again. Does nothing if `id` was removed.
+    /// a change of alpha mode or sidedness, into or out of glass, or to a first clearcoat, sheen,
+    /// translucency or specular color or from the last, needs them made again. Does nothing if `id`
+    /// was removed.
     ///
     /// # Panics
     ///
@@ -658,12 +707,18 @@ pub(crate) struct Entry {
     sheen_roughness: f32,
     /// Its color's and roughness's textures, each by [`packed`].
     sheen_textures: [u32; 2],
-    /// To a multiple of `base_color`'s alignment, so nothing pads it.
-    unused: [u32; 3],
+    /// [`Material::normal_spread`]'s texture with the normal map's sampler, by [`packed`]; 0 for
+    /// none.
+    normal_spread: u32,
+    /// [`Translucency::factor`]; 0 for none, and for an unlit material.
+    translucency: f32,
+    translucent_color: Vec3,
+    /// Its factor's and color's textures, each by [`packed`].
+    translucent_textures: [u32; 2],
 }
 
 const _: () = {
-    assert!(size_of::<Entry>() == 192);
+    assert!(size_of::<Entry>() == 208);
     assert!(offset_of!(Entry, base_color) == 0);
     assert!(offset_of!(Entry, emissive) == 16);
     assert!(offset_of!(Entry, metallic) == 28);
@@ -675,7 +730,10 @@ const _: () = {
     assert!(offset_of!(Entry, clearcoat_textures) == 144);
     assert!(offset_of!(Entry, sheen) == 156);
     assert!(offset_of!(Entry, sheen_textures) == 172);
-    assert!(offset_of!(Entry, unused) == 180);
+    assert!(offset_of!(Entry, normal_spread) == 180);
+    assert!(offset_of!(Entry, translucency) == 184);
+    assert!(offset_of!(Entry, translucent_color) == 188);
+    assert!(offset_of!(Entry, translucent_textures) == 200);
 };
 
 /// `sampled`'s texture and sampler in a word: the texture's index in 28 bits, its sampler's in the
@@ -738,16 +796,21 @@ impl Entry {
     }
 
     /// Whether the raster draws it by a shader for layers over a material (shaders/layers.slang):
-    /// it has a clearcoat or a sheen, or its dielectric reflects a color.
+    /// it has a clearcoat or a sheen, lets diffuse light through, or its dielectric reflects a color.
     pub(crate) fn is_layered(&self) -> bool {
         let dielectric = self.flags & (SPECULAR_GLOSSINESS | UNLIT) == 0;
         let colored = dielectric && self.specular_factor > 0.0 && self.specular != Vec3::ONE;
-        self.is_coated() || self.is_cloth() || colored
+        self.is_coated() || self.is_cloth() || self.is_translucent() || colored
     }
 
     /// Whether it has a sheen.
     pub(crate) fn is_cloth(&self) -> bool {
         self.sheen.max_element() > 0.0
+    }
+
+    /// Whether it lets diffuse light through.
+    pub(crate) fn is_translucent(&self) -> bool {
+        self.translucency > 0.0
     }
 
     /// Whether it's lit glass whose roughness may be above 0, needing the behind-glass mip
@@ -809,6 +872,11 @@ impl Entry {
             color: Vec3::ZERO,
             ..Sheen::default()
         });
+        let translucency =
+            (material.translucency.filter(|_| !material.unlit)).unwrap_or(Translucency {
+                factor: 0.0,
+                ..Translucency::default()
+            });
         let flags = (u32::from(material.unlit) * UNLIT)
             | (u32::from(material.normal_texture.is_some()) * NORMAL_MAPPED)
             | (u32::from(specular_glossiness) * SPECULAR_GLOSSINESS)
@@ -853,7 +921,16 @@ impl Entry {
             sheen: sheen.color,
             sheen_roughness: sheen.roughness,
             sheen_textures: [packed(sheen.color_texture), packed(sheen.roughness_texture)],
-            unused: [0; 3],
+            normal_spread: (material.normal_texture.zip(material.normal_spread))
+                .map_or(0, |(normals, texture)| {
+                    packed(Sampled { texture, ..normals })
+                }),
+            translucency: translucency.factor,
+            translucent_color: translucency.color,
+            translucent_textures: [
+                packed(translucency.texture),
+                packed(translucency.color_texture),
+            ],
         }
     }
 }
@@ -893,8 +970,8 @@ impl MeshDraw {
     ///
     /// It draws through the engine's model shader for the material's alpha mode, or for glass, or
     /// for glass that bends light or blurs it: a solid's or a rough wall's. A material with a
-    /// clearcoat, a sheen or a dielectric's specular color takes its alpha mode's shader that draws
-    /// them.
+    /// clearcoat, a sheen, translucency or a dielectric's specular color takes its alpha mode's
+    /// shader that draws them.
     /// `shaders` adds that shader when first asked.
     ///
     /// # Panics
@@ -1374,6 +1451,32 @@ mod tests {
             ..cloth
         });
         assert!(!unlit.is_cloth(), "an unlit material's sheen shows");
+        assert!(!plain.is_translucent(), "nothing passes light by default");
+        let translucency = Translucency {
+            factor: 0.25,
+            color: Vec3::new(0.5, 1.0, 0.0),
+            color_texture: sheen.roughness_texture,
+            ..Translucency::default()
+        };
+        let leaf = Material {
+            translucency: Some(translucency),
+            ..Material::default()
+        };
+        let green = Entry::new(&leaf);
+        assert!(green.is_translucent() && green.is_layered());
+        assert_eq!(
+            (green.translucency, green.translucent_color),
+            (0.25, translucency.color)
+        );
+        assert_eq!(green.translucent_textures, textures);
+        let unlit = Entry::new(&Material {
+            unlit: true,
+            ..leaf
+        });
+        assert!(
+            !unlit.is_translucent(),
+            "an unlit material lets light through"
+        );
         let glossy = Entry::new(&Material {
             workflow: Workflow::SpecularGlossiness {
                 specular: Vec3::splat(0.5),

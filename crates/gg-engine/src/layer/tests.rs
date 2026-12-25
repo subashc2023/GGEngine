@@ -2357,10 +2357,10 @@ fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
         cx.gpu.meshes.count() - meshes,
         cx.gpu.textures.count() - textures,
     );
-    let counts = (model.primitives.len() as u32, model.images.len() as u32);
+    let counts = (model.primitives.len() as u32, model.images.len() as u32 + 1);
     assert_eq!(
         added, counts,
-        "a mesh for each primitive, a texture for each image"
+        "a mesh for each primitive, a texture for each image and for the normal map's spread"
     );
     // By ID, like text names it. A run without `dev` finds the ID only in the package.
     cx.load_named([Asset::Texture("5f3c9a1e07b2d846")], false);
@@ -2942,8 +2942,8 @@ fn a_scene_loads_the_textures_it_names_and_refuses_those_it_cant() {
     cx.load_scene_file(&path).expect("loaded");
     assert_eq!(
         cx.gpu.textures.count(),
-        count + 4,
-        "each once, the model's two images among them"
+        count + 5,
+        "each once, the model's two images and its normal map's spread among them"
     );
     assert!(
         cx.project.assets.model(model).is_some(),

@@ -9,7 +9,7 @@ use gg_gpu::harness::{self, Tests};
 use gg_renderer::{
     Antialiasing, BounceLight, Channel, Clearcoat, Draws, Material, MeshDraw, Projection,
     Reflections, RenderLight, RenderLightKind, Renderer, Settings, Sheen, SkyImage, Tracing,
-    ViewMode, Viewpoint, Volume,
+    Translucency, ViewMode, Viewpoint, Volume,
 };
 
 use crate::support::*;
@@ -180,8 +180,9 @@ fn trace(
     panic!("{:?} of {SAMPLES} paths", renderer.path_traced());
 }
 
-/// A glossy floor and balls, some of glass and some that glow, between walls: most of it beside and
-/// behind the view, past the sun's shadow maps. Half its ceiling is open.
+/// A glossy floor and balls, some of glass, some that glow and some that let light through, between
+/// walls: most of it beside and behind the view, past the sun's shadow maps. Half its ceiling is
+/// open.
 fn scene(shown: &str, stores: &mut Stores) -> Draws {
     let lobes = shown.contains("lobes");
     let of = |color: Vec3, metal: f32, roughness: f32| Material {
@@ -192,6 +193,8 @@ fn scene(shown: &str, stores: &mut Stores) -> Draws {
     let mut paint = of(Vec3::new(0.8, 0.05, 0.05), 0.0, 0.4);
     paint.clearcoat = shown.contains("coats").then(Clearcoat::default);
     paint.sheen = shown.contains("sheens").then(Sheen::default);
+    let through = !shown.starts_with("paths") || shown.contains("sheens");
+    paint.translucency = through.then(Translucency::default);
     let mut glass = of(Vec3::new(0.8, 0.9, 0.8), 0.0, 0.0);
     glass.transmission = 1.0;
     glass.volume = Some(Volume {

@@ -213,7 +213,11 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     // Widened by the normal's change a pixel across and down, and the face's geometric normal
     // before any discard so screen-space derivatives stay well-defined.
     float3 unit = normalize(input.normal);
-    float roughness = filtered_roughness(roughness_of(material, surface), ddx(unit), ddy(unit));
+    float sharpened = exp2(whole.mip_bias);
+    float spread =
+        mapped_spread(material, input.uv, ddx(input.uv) * sharpened, ddy(input.uv) * sharpened);
+    float unfiltered = widened(roughness_of(material, surface), spread);
+    float roughness = filtered_roughness(unfiltered, ddx(unit), ddy(unit));
     float3 face = cross(ddy(input.world), ddx(input.world));
 #if defined(LAYERED)
     LayerMaps layer_maps =
@@ -262,7 +266,8 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     // takes neither.
     occlusion = ambient(frame, pixel, mat_occlusion);
 #if defined(LAYERED)
-    reflected = layered_reflection(frame, pixel, material, layer_maps, surface, roughness,
+    reflected = layered_reflection(frame, pixel, layer_maps,
+                                   below_clearcoat(material, surface, unfiltered), roughness,
                                    verified_sky);
 #else
     reflected = reflection(frame, pixel, roughness, verified_sky);
@@ -752,6 +757,9 @@ NormalTargets normal_main(Varyings input, bool front: SV_IsFrontFace) {
     // Sampled and differentiated before the discard, as `fragment_main` says why.
     float2 mapped = sampled(material, 2, input.uv, frame.mip_bias).xy * 2.0 - 1.0;
     float4 surface = sampled(material, 1, input.uv, frame.mip_bias);
+    float sharpened = exp2(frame.mip_bias);
+    float spread =
+        mapped_spread(material, input.uv, ddx(input.uv) * sharpened, ddy(input.uv) * sharpened);
     float3 face = cross(ddy(input.world), ddx(input.world));
 #if defined(LAYERED)
     LayerMaps layer_maps =
@@ -770,9 +778,11 @@ NormalTargets normal_main(Varyings input, bool front: SV_IsFrontFace) {
     NormalTargets out;
     out.normal = float4(mirroring_normal(material, geometric, view, input.normal, input.tangent,
                                          shows_front, surface, mapped),
-                        normal_alpha(material, surface, frame.reflections.max_roughness));
+                        normal_alpha(material, surface, spread, frame.reflections.max_roughness));
 #if defined(LAYERED)
-    out.normal = layered_normal(push.frame, material, layer_maps, surface,
+    float below =
+        below_clearcoat(material, surface, widened(roughness_of(material, surface), spread));
+    out.normal = layered_normal(push.frame, material, layer_maps, below,
                                 uint2(input.position.xy), geometric, view, input.normal,
                                 input.tangent, shows_front, out.normal);
 #endif

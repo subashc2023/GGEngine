@@ -341,7 +341,8 @@
 //! - Coats under sized lights (`prefabs/cornell_box_coat_lights.prefab`): the clearcoat view's two
 //!   blocks under three lamps with radii and a sun with an angle.
 //! - Cloth (`prefabs/cornell_box_cloth.prefab`): the tall block dark red velvet, the short one light
-//!   cotton, and a sphere of blue car paint under dust, lit by its ceiling's light and the sun.
+//!   cotton, and a sphere of blue car paint under dust, with a linen curtain and a paper lantern
+//!   that let light through, lit by its ceiling's light and the sun.
 //!
 //! # Render lab
 //!

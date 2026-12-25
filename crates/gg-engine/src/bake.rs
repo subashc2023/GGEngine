@@ -1106,7 +1106,8 @@ impl Baker {
         for &mesh in &made.meshes {
             self.drawing.meshes.remove(mesh);
         }
-        for &(texture, _) in &made.images {
+        let images = made.images.iter().map(|&(texture, _)| texture);
+        for texture in images.chain(made.spreads.iter().map(|&(_, spread)| spread)) {
             self.drawing.textures.remove(texture);
         }
         drawn

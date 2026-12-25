@@ -1,22 +1,30 @@
 # The Cornell box of cornell_box.txt, its blocks cloth: the tall one dark red velvet, whose sheen is
 # strong and smooth, and the short one light cotton, whose sheen is weak and rough. Before the tall
-# block, a sphere of blue car paint, half metal, under a clearcoat and dust. Its ceiling's light lights
+# block, a sphere of blue car paint, half metal, under a clearcoat and dust. Over the short block hangs
+# a linen curtain and over the tall one a lacquered paper lantern, a hollow sphere, which both let
+# light through. Its ceiling's light lights
 # it, and the sun falls in through its open front. gpu.rs's
 # `paths_traced_through_the_cornell_box_match_cycles` traces it, and tools/blender's
 # cycles_reference.py renders its references with Cycles, each of a number of bounces.
 #
-# Its format is cornell_box_coat.txt's, with four numbers more after a layered material's clearcoat:
+# Its format is cornell_box_coat.txt's, with four numbers more after a layered material's clearcoat,
+# or eight:
 #
-# layered NAME  ...  COAT  ROUGHNESS  R G B  ROUGHNESS
+# layered NAME  ...  COAT  ROUGHNESS  R G B  ROUGHNESS  SHARE  R G B
 #                               its sheen's color, linear Rec. 709, and roughness
 #                               (KHR_materials_sheen). Cycles' Principled BSDF's Sheen of weight 1,
-#                               tinted by the color, as Blender's glTF importer makes it
+#                               tinted by the color, as Blender's glTF importer makes it. Then the
+#                               share of its diffuse light that it lets through to its other side,
+#                               and that light's color (KHR_materials_diffuse_transmission). Cycles'
+#                               Translucent BSDF, below the same layers
 #
 # - Cycles scales all below a sheen by 1 less its albedo toward the view alone, by its color's
 #   strongest channel. Paths traced layer it alike either way (shaders/cloth.slang), so the test has
 #   them layer as Cycles does, through a switch only it sets, as cornell_box_coat.txt says. The sheen's
 #   own light, its sampling and all else is as views trace it. The layering the switch leaves out is
 #   held by src/cloth/tests.rs and by cloth in a uniform sky.
+# - The ceiling's light reaches the linen and the lantern from behind, and the sun from the front.
+#   What the linen lets through isn't its own color's.
 # - The tall block's faces are seen from head-on to grazing, where a sheen shows most. No roughness
 #   here is one the tables hold.
 
@@ -30,6 +38,8 @@ material light  0 0 0  17 12 4
 layered velvet  0.14 0.012 0.03  0  0.8  1.5  1  1 1 1  0  0  0.9 0.4 0.5  0.3
 layered cotton  0.62 0.6 0.52  0  0.9  1.5  1  1 1 1  0  0  0.3 0.3 0.35  0.65
 layered dusted  0.1 0.25 0.6  0.6  0.35  1.5  1  1 1 1  0.7  0.12  0.5 0.42 0.3  0.45
+layered linen  0.72 0.66 0.52  0  0.8  1.5  1  1 1 1  0  0  0.2 0.22 0.25  0.5  0.4  0.75 0.6 0.35
+layered paper  0.6 0.35 0.2  0  0.4  1.5  1  1 1 1  0.6  0.15  0 0 0  0.5  0.6  0.85 0.4 0.15
 
 quad white 0.5528 0 0  0 0 0  0 0 0.5592  0.5496 0 0.5592
 quad white 0 0.5488 0  0.213 0.5488 0  0.213 0.5488 0.227  0 0.5488 0.227
@@ -53,5 +63,7 @@ quad velvet 0.423 0 0.247  0.423 0.33 0.247  0.472 0.33 0.406  0.472 0 0.406
 quad velvet 0.472 0 0.406  0.472 0.33 0.406  0.314 0.33 0.456  0.314 0 0.456
 quad velvet 0.314 0 0.456  0.314 0.33 0.456  0.265 0.33 0.296  0.265 0 0.296
 quad velvet 0.265 0 0.296  0.265 0.33 0.296  0.423 0.33 0.247  0.423 0 0.247
+quad linen 0.07 0.5 0.09  0.25 0.5 0.15  0.25 0.27 0.15  0.07 0.27 0.09
 sphere dusted 0.41 0.06 0.13  0.06  64 32
+sphere paper 0.43 0.42 0.16  0.055  32 16
 quad light 0.343 0.5488 0.227  0.343 0.5488 0.332  0.213 0.5488 0.332  0.213 0.5488 0.227

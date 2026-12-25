@@ -3450,10 +3450,10 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   `a_windows_reflection_under_taa_streaks_as_the_paths_do`).
 - A clearcoat lies over the rest, and a cloth's sheen over both, as paths traced layer them
   ([layers.slang](crates/gg-renderer/shaders/layers.slang)).
-  - Materials with either, or with a dielectric's specular color, draw through shaders of their own:
-    the model shaders again, compiled with `LAYERED`. RGB coats for every dielectric cost a view of
-    them up to an eighth of its frame. In the visibility buffer, a second pass shades their pixels
-    alone, which the first leaves.
+  - Materials with either, with a dielectric's specular color, or that let diffuse light through,
+    draw through shaders of their own: the model shaders again, compiled with `LAYERED`. RGB coats
+    for every dielectric cost a view of them up to an eighth of its frame. In the visibility buffer,
+    a second pass shades their pixels alone, which the first leaves.
   - Each light reflects off both layers, as a point or by its size, each layer above its own horizon.
   - The sky's and bounce light reflect off each layer by its own lobe. What's below keeps what the
     clearcoat passes toward the view. The sky's taps on GGX below it weigh what it passes each way,
@@ -3463,6 +3463,15 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - `clearcoats_match_paths_traced`, `sheens_match_paths_traced` and
     `a_dielectrics_specular_color_matches_paths_traced` hold them to the paths, on balls under a
     lamp, a sky and beside a bright block.
+- A leaf or a curtain lets through diffuse light from behind it, as paths traced do (`let_through`
+  in [shading.slang](crates/gg-renderer/shaders/shading.slang)).
+  - A light behind it lights its far side, by the shadows there, as a point or by its size.
+  - The sky's and bounce light come through from round its far side by the probes, darkened by the
+    view's ambient occlusion, which sees its near side alone.
+  - What probes', the gather's and reflections' rays find lets light through too, so a leaf lights
+    the ground under it, and a mirror shows it glowing. Its shadow is as dark as an opaque one's.
+  - `leaves_match_paths_traced` holds a leaf to the paths, bare and under layers, with a lamp behind
+    it and under a sky, and a metal ball that reflects a curtain with a lamp behind it.
 - Glass takes its share as paths traced weigh it, (1 − metallic) times the transmission, and its
   coat and base the rest. It reflects by GGX of Fresnel 1.
   - A smooth thin wall passes and reflects what Cycles' thin wall does at the view's cosine, as
@@ -3987,8 +3996,9 @@ a mode games ship with.
     more of the frame than its exposure. Each is read where it's used, and light goes into the
     pixel's sums as it's found. What's held across a walk, KosmicKrisp can lose
     ([DEFECTS.md](docs/DEFECTS.md)).
-  - A frame with a clearcoat, with a light of a size, with both or with a sheen traces by a pipeline
-    of its own, made as a frame first needs it. So a frame without them holds and pays nothing for them.
+  - A frame with a clearcoat, with a light of a size, with both, or with a sheen or something
+    translucent traces by a pipeline of its own, made as a frame first needs it. So a frame without
+    them holds and pays nothing for them.
   - The emitter light tree (shared with bounce light via `TracedScene`) builds and refits on the
     GPU in 10 multi-workgroup compute stages using at most 16 KiB of workgroup shared memory per
     pass, with a deterministic 30-bit radix sort and Karras wavefront reduction.
@@ -4099,6 +4109,14 @@ a mode games ship with.
     alone. The cloth box's test takes that by the switch that layers clearcoats as Cycles does, and
     holds the sheen's own light, its sampling and all else to Cycles.
   - It dims light given off below it, and glass below, as a clearcoat does.
+- The diffuse light a leaf or a curtain lets through (KHR_materials_diffuse_transmission) is Cycles'
+  Translucent BSDF: Lambertian about the normal turned over, in a color of its own.
+  - It takes its share of what the base diffuses, below the same coats. The far side's coat passes
+    light in as the near side's does, so it's the same either way, and a white curtain shows all of a
+    white sky.
+  - Cycles scales it by what the coats pass toward the view alone, which the cloth box's test takes
+    by its switch. A linen curtain and a lacquered lantern there hold it to Cycles, lit from both
+    sides.
 - A specular-glossiness material keeps glTF's BRDF: Lambertian diffuse less Fresnel at v·h, and
   GGX of Schlick's Fresnel ([DEFECTS.md](docs/DEFECTS.md)).
 - Paths read a material's maps at their full size, as Cycles reads images without its texture

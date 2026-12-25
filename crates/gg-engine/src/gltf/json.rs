@@ -267,6 +267,17 @@ pub(super) struct MaterialExtensions {
     pub(super) clearcoat: Option<Clearcoat>,
     #[serde(rename = "KHR_materials_sheen")]
     pub(super) sheen: Option<Sheen>,
+    #[serde(rename = "KHR_materials_diffuse_transmission")]
+    pub(super) diffuse_transmission: Option<DiffuseTransmission>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct DiffuseTransmission {
+    pub(super) diffuse_transmission_factor: Option<f32>,
+    pub(super) diffuse_transmission_texture: Option<TextureInfo>,
+    pub(super) diffuse_transmission_color_factor: Option<[f32; 3]>,
+    pub(super) diffuse_transmission_color_texture: Option<TextureInfo>,
 }
 
 #[derive(Deserialize, Default)]

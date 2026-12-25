@@ -14,17 +14,19 @@ use std::sync::Arc;
 
 use gg_core::math::{Vec2, Vec3, Vec4};
 use gg_core::{Error, Result};
+#[cfg(feature = "dev")]
+use gg_renderer::normal_spread;
 use gg_renderer::{
     AlphaMode, Clearcoat, Map, Material, MaterialId, Materials, Mesh, MeshDraw, Meshes, Mipmaps,
     ModelMesh, ModelVertex, PackedVertex, Sampled, Shaders, Sheen, SkinVertex, Texels, Texture,
-    Textures, add_map_mipmaps, widen_by_normals,
+    Textures, Translucency, add_map_mipmaps, normal_spread_size, paired_level, widen_by_normals,
 };
 
 use crate::codes;
 use crate::gltf::{self, Imported, Primitive, Slot};
-use crate::image::{Format, Image};
+use crate::image::{Compressed, Format, Image};
 use crate::jobs;
-use crate::loader::Loader;
+use crate::loader::{Loader, Normals};
 pub(crate) use crate::models::{Nodes, Surface};
 
 /// What a model is made of on the renderer.
@@ -33,6 +35,7 @@ pub(crate) use crate::models::{Nodes, Surface};
 ///
 /// - each primitive's mesh and material;
 /// - each image's texture and the texels its levels are made from (what it holds);
+/// - the textures of its normal maps' spreads ([`spreads`]), each with its image and scale;
 /// - the counts of primitives and images now. A reload that drops some keeps their meshes,
 ///   materials and textures for a later reload to give back;
 /// - each skinned primitive's mesh, which skinned parts draw copies of;
@@ -44,10 +47,14 @@ pub(crate) struct Made {
     pub(crate) skinned: Vec<Option<Arc<ModelMesh>>>,
     pub(crate) materials: Vec<MaterialId>,
     pub(crate) images: Vec<(Texture, Texels)>,
+    pub(crate) spreads: Vec<(Spread, Texture)>,
     counts: (usize, usize),
     #[cfg(feature = "dev")]
     read: Vec<gltf::Material>,
 }
+
+/// A normal map's image, by its place in its model, and the normal scale its spread is made at.
+pub(crate) type Spread = (usize, f32);
 
 /// The renderer's stores a model adds to, and replaces in when read again.
 pub(crate) struct Stores<'a> {
@@ -60,7 +67,8 @@ pub(crate) struct Stores<'a> {
 /// Adds what model `name` (`imported`, from `path`) draws to `stores`.
 ///
 /// - Images become textures through `loader`, with mip levels per [`texels`]. A metallic-roughness
-///   map's levels are widened by its normal map's spread ([`spread_source`]).
+///   map's levels are widened by its normal map's spread ([`spread_source`]). Other normal maps'
+///   spreads become textures of their own ([`spreads`]).
 /// - Then each primitive's mesh and material are added, drawn through the model shader. The shader
 ///   is added for every alpha mode, so a later material change adds none.
 ///
@@ -91,15 +99,35 @@ pub(crate) fn add(
         materials,
     } = stores;
     // Checked first, so a model adds all of itself or nothing; nothing else can fail.
-    room(name, images.len(), textures)?;
+    let spreads = spreads(&primitives, &images);
+    let distinct = distinct(&spreads);
+    room(name, images.len(), distinct.len(), textures)?;
     let packed = model_meshes(name, &mut primitives)?;
     let surfaces = Arc::new(packed.iter().map(|(_, mesh)| Surface::of(mesh)).collect());
     let skinned = skinned(&packed);
     shaders.add_model_shaders();
+    let made_spreads: Vec<(Spread, Texture)> = (distinct.into_iter())
+        .map(|(at, scale)| {
+            let size = normal_spread_size(images[at].size);
+            let texture = textures.reserve(&spread_name(name, at), size, Texels::MaskLevels);
+            let texture = texture.expect("an image read fits a texture, and there's room for it");
+            ((at, scale), texture)
+        })
+        .collect();
     // Each metallic-roughness map's normal map, read only as far as its header. It widens the
     // metallic-roughness map's levels.
     let normals: Vec<_> = (0..images.len())
-        .map(|i| spread_source(&primitives, i).map(|(at, scale)| (images[at].clone(), scale)))
+        .map(|i| match spread_source(&primitives, i) {
+            Some((at, scale)) => Normals::Widen(images[at].clone(), scale),
+            None => {
+                let spreads = made_spreads.iter().filter(|&&((at, _), _)| at == i);
+                Normals::Spread(
+                    spreads
+                        .map(|&((_, scale), texture)| (texture, scale))
+                        .collect(),
+                )
+            }
+        })
         .collect();
     let images: Vec<_> = (images.into_iter().zip(normals).enumerate())
         .map(|(i, (image, normals))| {
@@ -116,8 +144,13 @@ pub(crate) fn add(
             mesh.expect("a mesh checked as the renderer checks it")
         })
         .collect();
-    let added = (primitives.iter())
-        .map(|primitive| materials.add(&material(&primitive.material, &images)))
+    let added = (primitives.iter().zip(&spreads))
+        .map(|(primitive, &spreads)| {
+            materials.add(&Material {
+                normal_spread: spread_of(spreads, &made_spreads),
+                ..material(&primitive.material, &images)
+            })
+        })
         .collect();
     let made = Made {
         counts: (meshes.len(), images.len()),
@@ -125,6 +158,7 @@ pub(crate) fn add(
         skinned,
         materials: added,
         images,
+        spreads: made_spreads,
         #[cfg(feature = "dev")]
         read: primitives
             .iter()
@@ -239,7 +273,11 @@ pub(crate) fn reload(
         );
         return Err(Error::new(codes::ASSET_MODEL_CHANGED, message));
     }
-    room(name, counts.1.saturating_sub(made.images.len()), textures)?;
+    let spreads = spreads(&primitives, &images);
+    let mut spread = distinct(&spreads);
+    spread.retain(|&wanted| whole && spread_of(Some(wanted), &made.spreads).is_none());
+    let more = counts.1.saturating_sub(made.images.len());
+    room(name, more, spread.len(), textures)?;
     let packed = model_meshes(name, &mut primitives)?;
     let surfaces = Arc::new(packed.iter().map(|(_, mesh)| Surface::of(mesh)).collect());
     let skinned = skinned(&packed);
@@ -256,6 +294,27 @@ pub(crate) fn reload(
     let widened: Vec<_> = (0..images.len())
         .map(|i| widened_levels(&primitives, &images, i))
         .collect();
+    let spread_name = |at| spread_name(name, at);
+    let levels = |at: usize, scale: f32| {
+        let image: &Image = &images[at];
+        let texels = image.texels(Texels::Map(Map::Normal));
+        let levels = normal_spread(image.size, &image.pixels, texels, scale);
+        (normal_spread_size(image.size), levels)
+    };
+    for &((at, scale), texture) in &made.spreads {
+        if at < images.len() && texels(&primitives, at) == Texels::Map(Map::Normal) {
+            let (size, levels) = levels(at, scale);
+            let replaced =
+                textures.replace(&spread_name(at), texture, size, levels, Texels::MaskLevels);
+            replaced.expect("a decoded image's spread fits a texture of one");
+        }
+    }
+    for (at, scale) in spread {
+        let (size, levels) = levels(at, scale);
+        let texture = textures.add(&spread_name(at), size, levels, Texels::MaskLevels);
+        let texture = texture.expect("a decoded image's spread fits a texture, and there's room");
+        made.spreads.push(((at, scale), texture));
+    }
     for ((i, image), widened) in images.into_iter().enumerate().zip(widened) {
         let name = format!("{name} image {i}");
         let made_from = texels(&primitives, i);
@@ -302,8 +361,11 @@ pub(crate) fn reload(
     if !whole {
         return Ok((was.clone(), changed, added));
     }
-    for (i, primitive) in primitives.iter().enumerate() {
-        let material = material(&primitive.material, &made.images);
+    for (i, (primitive, &spreads)) in primitives.iter().zip(&spreads).enumerate() {
+        let material = Material {
+            normal_spread: spread_of(spreads, &made.spreads),
+            ..material(&primitive.material, &made.images)
+        };
         match made.materials.get(i) {
             Some(&id) => materials.replace(id, &material),
             None => made.materials.push(materials.add(&material)),
@@ -326,13 +388,14 @@ pub(crate) fn reload(
 }
 
 /// Fails with `renderer.too_many_textures` if `textures` hasn't room for `images` more of model
-/// `name`'s images.
-fn room(name: &str, images: usize, textures: &Textures) -> Result<()> {
-    if images > textures.room() as usize {
+/// `name`'s images and `spreads` more of its normal maps' spreads.
+fn room(name: &str, images: usize, spreads: usize, textures: &Textures) -> Result<()> {
+    if images + spreads > textures.room() as usize {
         return Err(Error::new(
             gg_renderer::codes::RENDERER_TOO_MANY_TEXTURES,
             format!(
-                "model {name:?} has {images} images, but the renderer holds {} more textures",
+                "model {name:?} has {images} images and {spreads} normal maps that take a texture \
+                 more each, but the renderer holds {} more textures",
                 textures.room()
             ),
         ));
@@ -527,6 +590,8 @@ pub(crate) fn material(read: &gltf::Material, images: &[(Texture, Texels)]) -> M
         metallic_roughness_texture: white(Slot::MetallicRoughness),
         normal_texture: sampled(Slot::Normal),
         normal_scale: read.normal_scale,
+        // `add` and `reload` give it, from the model's `Made`.
+        normal_spread: None,
         occlusion_texture: white(Slot::Occlusion),
         occlusion_strength: read.occlusion_strength,
         emissive: Vec3::from(read.emissive),
@@ -552,6 +617,12 @@ pub(crate) fn material(read: &gltf::Material, images: &[(Texture, Texels)]) -> M
             color_texture: white(Slot::Sheen),
             roughness: sheen.roughness,
             roughness_texture: white(Slot::SheenRoughness),
+        }),
+        translucency: read.translucency.map(|through| Translucency {
+            factor: through.factor,
+            texture: white(Slot::Translucency),
+            color: Vec3::from(through.color),
+            color_texture: white(Slot::TranslucentColor),
         }),
     }
 }
@@ -631,6 +702,62 @@ pub(crate) fn spread_source(primitives: &[Primitive], image: usize) -> Option<(u
         });
     let first = sources.next()??;
     sources.all(|other| other == Some(first)).then_some(first)
+}
+
+/// By primitive, the normal map whose spread its material takes from a texture of its own
+/// ([`gg_renderer::normal_spread`]), and its scale.
+///
+/// It's `None` without a normal map, and where the metallic-roughness map's levels hold the spread:
+/// it has one source ([`spread_source`]), of a size that pairs, and both were read as RGBA8, here or
+/// by the cooker. A DDS holds BC7, whose blocks the cooker keeps, and the cooker compresses the normal
+/// maps it read to BC5. A cooked DDS surface map beside such a BC5 can't be told from one that holds
+/// the spread, and is taken for one.
+fn spreads(primitives: &[Primitive], images: &[Image]) -> Vec<Option<Spread>> {
+    let held = |material: &gltf::Material, normals: Spread| {
+        material
+            .texture(Slot::MetallicRoughness)
+            .is_some_and(|surface| {
+                let [surface_image, normal_image] =
+                    [surface.image, normals.0].map(|at| &images[at]);
+                spread_source(primitives, surface.image) == Some(normals)
+                    && paired_level(surface_image.size, normal_image.size).is_some()
+                    && matches!(
+                        (surface_image.compressed(), normal_image.compressed()),
+                        (None, None) | (Some(_), Some(Compressed::Bc5))
+                    )
+            })
+    };
+    (primitives.iter())
+        .map(|primitive| {
+            let material = &primitive.material;
+            let normals = material.texture(Slot::Normal)?;
+            let spread = (normals.image, material.normal_scale);
+            (!material.unlit && !held(material, spread)).then_some(spread)
+        })
+        .collect()
+}
+
+/// Each spread of `spreads` once, in order.
+fn distinct(spreads: &[Option<Spread>]) -> Vec<Spread> {
+    let mut distinct = Vec::new();
+    for &spread in spreads.iter().flatten() {
+        if !distinct.contains(&spread) {
+            distinct.push(spread);
+        }
+    }
+    distinct
+}
+
+/// The texture of `wanted` among `made`.
+fn spread_of(wanted: Option<Spread>, made: &[(Spread, Texture)]) -> Option<Texture> {
+    let wanted = wanted?;
+    made.iter()
+        .find_map(|&(spread, texture)| (spread == wanted).then_some(texture))
+}
+
+/// The renderer's name for the spread of model `name`'s image `at`.
+fn spread_name(name: &str, at: usize) -> String {
+    format!("{name} image {at} spread")
 }
 
 /// Decoded `images`' `image` with its full chain of levels, like the loader's threads make them.
@@ -1126,6 +1253,60 @@ pub(crate) mod tests {
             .iter_mut()
             .for_each(|primitive| glossy(&mut primitive.material));
         assert_eq!(spread_source(&primitives, 0), None);
+    }
+
+    /// A normal map's spread takes a texture of its own where no metallic-roughness map's levels hold
+    /// it ([`spreads`]), once for each scale.
+    #[test]
+    fn normal_maps_spread_on_their_own_where_no_surface_map_holds_it() {
+        let Imported { mut primitives, .. } = paired(imported());
+        let image = |size, format| Image {
+            size: [size; 2],
+            pixels: Vec::new(),
+            format,
+        };
+        let dds = Format::Dds {
+            compressed: Compressed::Bc7Unorm,
+            mipmapped: true,
+        };
+        // A DDS decoded, as a reload has it.
+        let blocks = Format::Bc {
+            compressed: Compressed::Bc7Unorm,
+            mipmapped: true,
+        };
+        let cooked = |compressed| Format::Ktx2 {
+            compressed,
+            mipmapped: true,
+            zstd: true,
+        };
+        let own = Some((1, 0.5));
+        for (surface, normals, spread) in [
+            (image(8, Format::Png), image(16, Format::Jpeg), None),
+            (image(8, Format::Png), image(9, Format::Png), own),
+            (image(8, dds), image(8, dds), own),
+            (image(8, dds), image(8, Format::Png), own),
+            (image(8, blocks), image(8, Format::Rgba8), own),
+            (
+                image(8, cooked(Compressed::Bc7Unorm)),
+                image(8, cooked(Compressed::Bc5)),
+                None,
+            ),
+            (
+                image(8, cooked(Compressed::Bc7Unorm)),
+                image(8, cooked(Compressed::Bc7Unorm)),
+                own,
+            ),
+        ] {
+            assert_eq!(spreads(&primitives, &[surface, normals]), [spread; 2]);
+        }
+        let images = [image(8, Format::Png), image(8, Format::Png)];
+        primitives[1].material.normal_scale = 1.0;
+        let unshared = spreads(&primitives, &images);
+        assert_eq!(unshared, [own, Some((1, 1.0))]);
+        assert_eq!(distinct(&unshared), [(1, 0.5), (1, 1.0)]);
+        primitives[0].material.unlit = true;
+        primitives[1].material.textures[Slot::Normal as usize] = None;
+        assert_eq!(spreads(&primitives, &images), [None; 2]);
     }
 
     /// RGBA8 normals tilted ±30° across, in a checker `side` texels square, and a 4 by 4 map of

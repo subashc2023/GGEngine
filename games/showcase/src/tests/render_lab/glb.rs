@@ -28,6 +28,8 @@ pub(super) struct Material {
     pub(super) coat: Option<(f64, f64)>,
     /// KHR_materials_sheen's color and roughness.
     pub(super) sheen: Option<(DVec3, f64)>,
+    /// KHR_materials_diffuse_transmission's factor and color, which `colors`' texture multiplies.
+    pub(super) through: Option<(f64, DVec3)>,
 }
 
 /// What passes through a [`Material`].
@@ -57,6 +59,7 @@ impl Material {
             glass: Glass::No,
             coat: None,
             sheen: None,
+            through: None,
         }
     }
 
@@ -146,6 +149,14 @@ impl Material {
                 r#""KHR_materials_sheen":{{"sheenColorFactor":[{}],"sheenRoughnessFactor":{}}}"#,
                 numbers(color),
                 roughness as f32
+            ));
+        }
+        if let Some((factor, color)) = self.through {
+            extensions.push(format!(
+                r#""KHR_materials_diffuse_transmission":{{"diffuseTransmissionFactor":{},"diffuseTransmissionColorFactor":[{}]{}}}"#,
+                factor as f32,
+                numbers(color),
+                texture("diffuseTransmissionColorTexture", self.colors),
             ));
         }
         if !extensions.is_empty() {
@@ -333,6 +344,7 @@ impl Model {
         // Every extension a material names, once.
         let used = [
             "KHR_materials_clearcoat",
+            "KHR_materials_diffuse_transmission",
             "KHR_materials_emissive_strength",
             "KHR_materials_ior",
             "KHR_materials_sheen",
