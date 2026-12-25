@@ -416,7 +416,7 @@ impl NearPass {
             };
             let push = TracePush {
                 trace: pass
-                    .upload(bytemuck::bytes_of(&TraceData::scene(traced.data())))?
+                    .upload(bytemuck::bytes_of(&TraceData::scene(traced.data(&pass))))?
                     .address(),
                 frame: pass.upload(bytemuck::bytes_of(&shaded))?.address(),
                 traced: traced.traced_address(),

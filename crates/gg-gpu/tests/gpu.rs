@@ -89,6 +89,7 @@ fn main() -> ExitCode {
         held_images_show_as_an_earlier_frame_left_them,
         images_declared_anew_keep_those_made,
         frames_time_their_passes_on_the_gpu,
+        a_slow_pass_is_named_and_its_stage_timed(&log),
     );
     run!(
         tests on every path,
@@ -600,9 +601,9 @@ fn sampled_images_keep_their_layout() {
 /// - The next frame samples them again without declaring the cube. A frame may do that when the
 ///   cube's last use sampled it.
 ///
-/// Synchronization validation sees each use wait for the write before it. A storage image's slot
-/// to sample through comes only once a frame has left it sampled. An offscreen image written as
-/// storage is refused.
+/// Synchronization validation sees the cube's layouts change in turn, but not the writes or the
+/// sampling. A storage image's slot to sample through comes only once a frame has left it sampled.
+/// An offscreen image written as storage is refused.
 fn compute_passes_write_cubes_that_passes_sample() {
     let device = device();
     let spirv = spirv(
@@ -822,8 +823,8 @@ fn a_volume_samples_between_its_slices() {
 ///   and the other draws none. Each instance covers its own pixel in the color it reads.
 /// - The counts and colors come back by their buffers' names as the frame two later begins.
 ///
-/// It runs three frames, so synchronization validation sees each frame's writes wait for the
-/// frame before's reads of the commands and the copies.
+/// It runs three frames, whose writes wait for the frame before's draws and copies.
+/// Synchronization validation can't check that, because it doesn't see what shaders write.
 fn compute_passes_write_buffers_that_draws_take_commands_from() {
     let device = device();
     let spirv = spirv(
@@ -1602,8 +1603,11 @@ fn tlas_updates_refit_moved_instances_and_fall_back_on_count_change() {
 }
 
 /// A [`DynamicBlas`] built, updated in place, and rebuilt in place from a graph buffer written by
-/// a compute pass traces each pose in the same frame with a constant address. Under
-/// synchronization validation (and without requiring opacity micromaps).
+/// a compute pass traces each pose in the same frame with a constant address.
+///
+/// Later frames also build another, twice in one pass, or update the first after a TLAS over it.
+/// Synchronization validation sees a build wait for the last build of the same BLAS. It can't see
+/// one wait for the vertices, the rays or the TLAS's reads. No micromaps are needed.
 fn dynamic_blases_update_and_rebuild_from_graph_buffers() {
     const RAYS: usize = 8;
     let device = device();
@@ -1660,6 +1664,7 @@ fn dynamic_blases_update_and_rebuild_from_graph_buffers() {
         .expect("a buffer");
     let mut tlas = Tlas::new(&device, "dynamic TLAS").expect("a TLAS");
     let mut dyn_blas: Option<DynamicBlas> = None;
+    let mut other: Option<DynamicBlas> = None;
     let mut dyn_addr = 0;
     let mut found = Vec::new();
 
@@ -1745,6 +1750,8 @@ fn dynamic_blases_update_and_rebuild_from_graph_buffers() {
                         (4, 2, true)
                     );
                     dyn_blas = Some(built);
+                    let built = build.build_dynamic_blas(graph_tris, "other dynamic quad");
+                    other = Some(built.expect("another dynamic BLAS"));
                     build
                         .build_tlas(&mut tlas, &instances, 0, 0)
                         .expect("empty TLAS");
@@ -1765,18 +1772,23 @@ fn dynamic_blases_update_and_rebuild_from_graph_buffers() {
                 }
                 3 => {
                     let db = dyn_blas.as_mut().expect("built in frame 0");
+                    let other = other.as_mut().expect("built in frame 0");
+                    build.update_dynamic_blas(other, graph_tris);
                     build.rebuild_dynamic_blas(db, graph_tris);
                     assert_eq!(db.address(), dyn_addr, "in-place rebuild keeps address");
+                    build.update_dynamic_blas(other, graph_tris);
                     build
                         .update_tlas(&mut tlas, &instances, 0, 1)
                         .expect("TLAS update");
                 }
                 _ => {
                     let db = dyn_blas.as_mut().expect("built in frame 0");
-                    build.update_dynamic_blas(db, graph_tris);
+                    let other = other.as_mut().expect("built in frame 0");
+                    build.update_dynamic_blas(other, graph_tris);
                     build
                         .update_tlas(&mut tlas, &instances, 0, 1)
                         .expect("TLAS update");
+                    build.update_dynamic_blas(db, graph_tris);
                 }
             }
         }
@@ -1829,7 +1841,7 @@ fn dynamic_blases_update_and_rebuild_from_graph_buffers() {
     check_trace_hits("update_dynamic_blas Pose B", &found[2], &expected_b);
     check_trace_hits("rebuild_dynamic_blas Pose C", &found[3], &expected_c);
 
-    drop((frames, image, copy, trace, tlas, dyn_blas, instances));
+    drop((frames, image, copy, trace, tlas, dyn_blas, other, instances));
     drop((index_buffer, device));
 }
 
@@ -2115,9 +2127,9 @@ fn micro_triangle(u: f32, v: f32, level: u32) -> u32 {
 /// lavapipe. The pass runs beside a graphics pass that clears the image. It writes the commands,
 /// and the colors it reads from a buffer that each frame writes before its passes. The two colors
 /// swap each frame. Read-backs and draws wait for the pass. The next frame's pass waits for them
-/// before writing over its output. Synchronization validation sees these waits across the queues.
-/// It runs four frames, so two begin after the first with what another frame left in each graph
-/// buffer.
+/// before writing over its output. Synchronization validation can't check these waits, because it
+/// doesn't see what shaders write. It runs four frames, so two begin after the first with what
+/// another frame left in each graph buffer.
 fn compute_queue_passes_run_beside_the_graphics_queues() {
     let device = device();
     let spirv = spirv(
@@ -2231,9 +2243,8 @@ fn compute_queue_passes_run_beside_the_graphics_queues() {
 ///
 /// It clears an image, passes over it drawing nothing, then samples it into another, over more
 /// frames than are in flight. The image reads back like the clear left it. Synchronization
-/// validation sees the second pass's load wait for the first's writes, and the next frame's clear
-/// wait for the sampling. A pass over the image before anything drew into it is refused before
-/// it's recorded.
+/// validation sees the second pass's load wait for the first's writes. A pass over the image before
+/// anything drew into it is refused before it's recorded.
 fn passes_over_keep_what_their_target_holds() {
     let device = device();
     let mut image = ColorImage::new(&device, 16, 16, "kept test target").expect("an image");
@@ -2279,8 +2290,7 @@ fn passes_over_keep_what_their_target_holds() {
 ///
 /// Each frame's pixels can be found once the frame has finished, until the frame two later reads
 /// into its slot's buffer. A frame reads a larger image than its slot read before, whole, and
-/// samples it after. Synchronization validation checks the copies' barriers and the sampling
-/// after.
+/// samples it after. Synchronization validation checks the copies' barriers.
 fn images_read_back_once_their_frame_has_finished() {
     let device = device();
     let mut images = [
@@ -2495,9 +2505,9 @@ fn depth_clears_in_every_pass() {
 ///
 /// A depth as near as the map's or nearer reads 1, and a farther one 0. So half the bias nearer
 /// than the slope reads 1. It wouldn't without the bias, or with the bias's sign wrong.
-/// Synchronization validation sees the sampling wait for the depth, and the next frame's depth
-/// wait for the sampling. A pipeline without a fragment shader draws only depth. A pipeline clamps
-/// or biases depth only where its targets have depth, and draws IDs only beside a color target.
+/// Synchronization validation sees the depth change layouts between the draws and the sampling, but
+/// not the sampling. A pipeline without a fragment shader draws only depth. A pipeline clamps or
+/// biases depth only where its targets have depth, and draws IDs only beside a color target.
 fn shadow_maps_draw_depth_alone_and_sample_by_comparison() {
     let device = device();
     let spirv = spirv(
@@ -3191,8 +3201,9 @@ fn depth_targets_copy_into_each_other_and_are_drawn_over() {
     assert!(refused.contains("no pass has drawn into it"), "{refused}");
 }
 
-/// Uses a depth target in each way a frame can, so synchronization validation sees each use wait
-/// for the last, within a frame and across frames.
+/// Uses a depth target in each way a frame can, so synchronization validation sees each draw, copy
+/// and change of layout wait for the last, within a frame and across frames. It doesn't see the
+/// sampling.
 ///
 /// - Frame 1 clears and draws it, then samples it.
 /// - Frame 2 copies all of a graph's depth into it, then a compute pass and a drawing pass sample
@@ -3504,9 +3515,8 @@ fn comparisons_wrap_round_the_maps_edges() {
 /// layout its reads left; frame 5 also samples between its reads.
 ///
 /// Synchronization validation sees each copy wait for the pass before it, a pass wait for the
-/// copies and sampling before it, and the host wait for the copies. A pixel outside the IDs is
-/// refused before anything is recorded. A read of IDs that no pass renders is refused as the graph
-/// is built.
+/// copies before it, and the host wait for the copies. A pixel outside the IDs is refused before
+/// anything is recorded. A read of IDs that no pass renders is refused as the graph is built.
 fn ids_read_back_two_frames_later() {
     let device = device();
     let mut image = ColorImage::new(&device, 8, 4, "read test target").expect("an image");
@@ -3607,7 +3617,7 @@ fn ids_read_back_two_frames_later() {
 /// is cleared red and read back. After its last use, another is cleared blue and sampled into the
 /// target. The two take no more memory than the larger. Used together, they take more.
 /// Synchronization validation tracks the shared memory. It sees each first use wait for the
-/// memory's last use before it, in its frame or the one before.
+/// memory's last draw, clear or copy before it, in its frame or the one before.
 fn the_graphs_own_images_share_memory_where_their_uses_dont_overlap() {
     let device = device();
     let spirv = sampling_spirv();
@@ -3741,7 +3751,8 @@ fn depth_and_colors_take_turns_in_memory() {
 ///
 /// The kept image keeps its bindless slot, which a remade image wouldn't: retired slots wait for
 /// their frames. The new image of another size takes the block of the one it replaces if it fits.
-/// Synchronization validation sees each image's first use in reused memory wait for the last.
+/// Synchronization validation sees each image's first use in reused memory wait for the last clear
+/// there, but not for the sampling.
 fn images_declared_anew_keep_those_made() {
     let device = device();
     let mut image = ColorImage::new(&device, 2, 1, "anew test target").expect("an image");
@@ -3804,7 +3815,7 @@ fn images_declared_anew_keep_those_made() {
 /// Two images, sampled together, each take memory of their own. Once frames declare only one,
 /// both stay for [`UNDECLARED_FRAMES`] frames less one, then the other's memory goes. Declared
 /// every other frame, both images stay. Synchronization validation sees the remade images' first
-/// uses follow the retired ones'.
+/// uses follow the retired ones' clears, but not their sampling.
 fn images_left_undeclared_free_their_memory() {
     let device = device();
     let mut image = ColorImage::new(&device, 2, 1, "undeclared test target").expect("an image");
@@ -3868,7 +3879,8 @@ fn images_left_undeclared_free_their_memory() {
 /// [`UNDECLARED_FRAMES`] then hold it and declare only an image of their own, whose uses the shown
 /// image's overlap. Each shows blue. The frames' memory stays, so the next frame that declares it
 /// all makes nothing again. An image isn't held once another used its memory, or before any frame
-/// drew it. Synchronization validation sees each use wait for the last.
+/// drew it. Synchronization validation sees each clear and change of layout wait for the last, but
+/// not the sampling.
 fn held_images_show_as_an_earlier_frame_left_them() {
     const SIZE: [u32; 2] = [64, 64];
     let device = device();
@@ -3994,6 +4006,64 @@ fn frames_time_their_passes_on_the_gpu() {
             "after frame {number}: {timed:?}"
         );
     }
+}
+
+/// While a compute pass runs long, the wait's `gpu.slow_wait` names it. Its stage has nearly all
+/// the frame's GPU time.
+///
+/// The marks and the stages' timestamps come between passes that compute and passes that draw.
+fn a_slow_pass_is_named_and_its_stage_timed(log: &Path) {
+    let device = device();
+    let spirv = spirv("spin", &[("main", "compute")]);
+    let spin = ComputePipeline::new(&device, "spin", &spirv, c"main").expect("a pipeline");
+    let mut image = ColorImage::new(&device, 64, 64, "slow test target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    frames.time_stages(true);
+    frames.mark_passes().expect("the marks' memory");
+    let mut graph = Graph::default();
+    let (target, spun) = (graph.target(0), graph.buffer("test spun", 4));
+    let mut add = |stage, slow| {
+        graph.stage(stage);
+        let compute = graph.compute(slow).write_buffer(spun).add();
+        let draw = graph.render(label!("test draw")).clear(target, [0.0; 4]);
+        (compute, draw.add())
+    };
+    let passes = [
+        add("before", label!("test quick")),
+        add("during", label!("test slow")),
+        add("after", label!("test last")),
+    ];
+    for _ in 0..3 {
+        let mut frame = frames
+            .begin([Target::Image(&mut image)], &graph)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        for ((compute, draw), turns) in passes.into_iter().zip([1, 20_000_000, 1]) {
+            let mut pass = frame.compute(compute);
+            pass.set_pipeline(&spin);
+            let push = [pass.address(spun), turns];
+            pass.push_constants(&push.map(u64::to_ne_bytes).concat());
+            pass.dispatch([1, 1, 1]);
+            drop(pass);
+            drop(frame.render(draw));
+        }
+        frame.submit().expect("the frame's submission");
+        harness::settle_slowly(&mut frames, Duration::from_millis(10)).expect("the frame's end");
+    }
+    let log = std::fs::read_to_string(log).expect("the JSON log");
+    let named =
+        |line: &str| line.contains("gpu.slow_wait") && line.contains(r#"test slow\" of frame"#);
+    assert!(
+        log.lines().any(named),
+        "no warning names the slow pass, by itself or as the last of a run"
+    );
+    let stages = frames.stage_times();
+    let whole = frames.gpu_time().expect("the first frame's time");
+    let names: Vec<&str> = stages.iter().map(|&(name, _)| name).collect();
+    assert_eq!(names, ["before", "during", "after"]);
+    let sum: Duration = stages.iter().map(|&(_, time)| time).sum();
+    assert!(sum.abs_diff(whole) < whole / 100, "{stages:?} of {whole:?}");
+    assert!(stages[1].1 > whole * 9 / 10, "{stages:?} of {whole:?}");
 }
 
 /// Streamed textures can be written over on every upload path the GPU has.

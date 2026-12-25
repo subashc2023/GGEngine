@@ -593,6 +593,10 @@ pub struct Settings<'a> {
     /// path. RenderDoc's layer must be active, as under `renderdoccmd capture`, or the renderer
     /// doesn't start (`renderer.no_renderdoc`).
     pub capture: Option<NonZeroU64>,
+    /// Time each stage of a frame on the GPU ([`Renderer::stage_times`]), and have the messages of
+    /// a hang name the pass the GPU was in ([`Frames::mark_passes`](gg_gpu::Frames::mark_passes)).
+    /// Development builds do. It takes about 1% of Bistro's GPU time on an M5 Max.
+    pub watched: bool,
     /// The most frames skipped in a row for want of GPU memory, at least 16 ms each. The next one
     /// without room fails with `gpu.out_of_memory`. `None` skips them for as long as it lasts.
     ///

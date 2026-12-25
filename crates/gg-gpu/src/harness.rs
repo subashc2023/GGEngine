@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::wait::Watch;
-use crate::{Device, Instance, InstanceDesc, Validation};
+use crate::{Device, Frames, Instance, InstanceDesc, Validation};
 
 /// The instance [`instance`] gives, made by its first call. [`Tests::finish`] destroys it.
 static SHARED: Mutex<Option<Arc<Instance>>> = Mutex::new(None);
@@ -345,6 +345,12 @@ pub fn limit_memory(device: &Device, headroom: u64) {
 /// in place of the engine's. The device is then hung.
 pub fn miss_a_signal(device: &Device, slice: Duration, deadline: Duration) -> gg_core::Result<()> {
     device.miss_a_signal(Watch::new(slice, Some(deadline)))
+}
+
+/// Waits for `frames`' last frame, warning `gpu.slow_wait` after each `slice` in place of the
+/// engine's.
+pub fn settle_slowly(frames: &mut Frames, slice: Duration) -> gg_core::Result<()> {
+    frames.settle_by(slice)
 }
 
 fn parse_shard(value: &str) -> (usize, usize) {

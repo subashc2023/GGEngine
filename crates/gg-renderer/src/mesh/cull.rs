@@ -380,8 +380,9 @@ pub(crate) struct Culling {
     params_words: u32,
     /// The first pass's push. `None` if no run is culled.
     ///
-    /// The second pass's push differs only in view and pyramid. `meshlets_pushed` is the push for
-    /// meshlets, and is `None` unless a run is culled by meshlets.
+    /// The second pass's push differs only in view. `meshlets_pushed` is the push for meshlets, and
+    /// is `None` unless a run is culled by meshlets. Both leave out the graph's own buffers, which
+    /// each pass gives by what it declared.
     pushed: Option<CullPush>,
     meshlets_pushed: Option<MeshletPush>,
     /// Meshlet words per view that the frame planned.
@@ -1850,17 +1851,6 @@ impl MeshPass {
         for (_, tiles) in tiled {
             culling.view_words.extend_from_slice(&tiles);
         }
-        let [kept_transforms, kept_ids, kept_params] =
-            culling.kept(frame.address(plan.instances), plan.views as u64, PREVIOUS);
-        // Laid out as one view's kept instances, each run's at its `output`, with last frame's
-        // transforms.
-        let [transforms, ids, params] = culling.kept(frame.address(plan.gathered), 1, 1);
-        let (commands, scratch, counts) = (
-            frame.address(plan.commands),
-            frame.address(plan.scratch),
-            frame.address(plan.counts),
-        );
-        let indices = plan.indices.map_or(0, |indices| frame.address(indices));
         let [scene, order] = self.scene.addresses();
         let number = frame.number();
         let mut address = |bytes: &[u8]| -> Result<u64> { Ok(frame.upload(bytes)?.address()) };
@@ -1873,9 +1863,10 @@ impl MeshPass {
             frame_params: uploaded.params,
             scene,
             order,
-            transforms,
-            ids,
-            params,
+            // The gather's pass gives the graph's own.
+            transforms: 0,
+            ids: 0,
+            params: 0,
             copy_count: copy_count as u32,
             groups: gather_groups,
             frame: halves(number),
@@ -1887,16 +1878,16 @@ impl MeshPass {
             blocks: address(bytemuck::cast_slice(&culling.blocks))?,
             levels: address(bytemuck::cast_slice(&culling.levels))?,
             views: address(bytemuck::cast_slice(&culling.view_words))?,
-            transforms,
-            ids,
-            params,
-            kept_transforms,
-            kept_ids,
-            kept_params,
-            commands,
-            scratch,
-            counts,
-            // Only the second pass's, once the pyramid is built.
+            // Each pass gives the graph's own (`Culling::dispatch`).
+            transforms: 0,
+            ids: 0,
+            params: 0,
+            kept_transforms: 0,
+            kept_ids: 0,
+            kept_params: 0,
+            commands: 0,
+            scratch: 0,
+            counts: 0,
             pyramid: 0,
             run_count: run_count as u32,
             block_count: block_count as u32,
@@ -1908,14 +1899,22 @@ impl MeshPass {
             .as_ref()
             .expect("cull base pipelines prepared before frame");
         let mut pass = frame.compute(plan.gather);
+        let [transforms, ids, params] = culling.gathered(plan, &pass);
         pass.set_pipeline(&base.gather);
-        pass.push_constants(bytemuck::bytes_of(&gather));
+        pass.push_constants(bytemuck::bytes_of(&GatherPush {
+            transforms,
+            ids,
+            params,
+            ..gather
+        }));
         pass.dispatch([gather_groups, 1, 1]);
         drop(pass);
         // Every view except the second pass's, which is the last.
         culling.dispatch(
             frame,
+            plan,
             [plan.choose, plan.offsets, plan.write],
+            None,
             &push,
             plan.views - 1,
         );
@@ -1929,19 +1928,20 @@ impl MeshPass {
                 blocks: push.blocks,
                 levels: push.levels,
                 views: push.views,
-                transforms,
-                scratch,
-                counts,
+                // The pass gives the graph's own (`Culling::meshlets_dispatch`).
+                transforms: 0,
+                scratch: 0,
+                counts: 0,
                 pyramid: 0,
                 bounds: self.meshlet_table.address(),
-                commands,
-                indices,
+                commands: 0,
+                indices: 0,
                 run_count: push.run_count,
                 block_count: push.block_count,
                 instances,
                 unused: 0,
             };
-            culling.meshlets_dispatch(&mut pass, &meshlets, meshlet_views);
+            culling.meshlets_dispatch(&mut pass, plan, None, &meshlets, meshlet_views);
             culling.meshlets_pushed = Some(meshlets);
         }
         Ok(true)
@@ -1976,7 +1976,6 @@ impl MeshPass {
             .base
             .as_ref()
             .expect("cull base pipelines prepared before frame");
-        let pyramid = frame.address(second.pyramid);
         let (mut source, mut source_size) = (0, second.size);
         let mut target = 0;
         for (i, level) in levels.enumerate() {
@@ -1990,7 +1989,7 @@ impl MeshPass {
                 0
             };
             let built = PyramidPush {
-                pyramid,
+                pyramid: pass.address(second.pyramid),
                 source,
                 source_width: source_size[0],
                 source_height: source_size[1],
@@ -2010,19 +2009,17 @@ impl MeshPass {
         let view = (plan.second() * size_of::<GpuView>()) as u64;
         let push = CullPush {
             views: push.views + view,
-            pyramid,
             ..push
         };
         let passes = [second.choose, second.offsets, second.write];
-        culling.dispatch(frame, passes, &push, 1);
+        culling.dispatch(frame, plan, passes, Some(second.pyramid), &push, 1);
         let mut pass = frame.compute(second.meshlets);
         if let Some(meshlets) = culling.meshlets_pushed {
             let meshlets = MeshletPush {
                 views: meshlets.views + view,
-                pyramid,
                 ..meshlets
             };
-            culling.meshlets_dispatch(&mut pass, &meshlets, 1);
+            culling.meshlets_dispatch(&mut pass, plan, Some(second.pyramid), &meshlets, 1);
         }
         drop(pass);
         frame.read_back(second.read)?;
@@ -2214,9 +2211,26 @@ impl Culled for SceneRun {
 }
 
 impl Culling {
-    /// Records a culling pass's `passes` (choose, offsets, write), each pushing `push`, for its
-    /// first `views` views.
-    fn dispatch(&self, frame: &mut Frame<'_>, passes: [PassId; 3], push: &CullPush, views: usize) {
+    /// Addresses of `plan`'s gathered instances, for `pass`: laid out as one view's kept
+    /// instances, each run's at its `output`, with last frame's transforms.
+    fn gathered(&self, plan: &CullPlan, pass: &Compute<'_, '_>) -> [u64; 3] {
+        self.kept(pass.address(plan.gathered), 1, 1)
+    }
+
+    /// Records a culling pass's `passes` (choose, offsets, write) of `plan`, each pushing `push`,
+    /// for its first `views` views. They test against `pyramid`, if any.
+    ///
+    /// Each pushes the buffers it declared, which [`Compute::address`] checks, and 0 for those it
+    /// doesn't read: validation can't see what shaders reach by address.
+    fn dispatch(
+        &self,
+        frame: &mut Frame<'_>,
+        plan: &CullPlan,
+        passes: [PassId; 3],
+        pyramid: Option<BufferId>,
+        push: &CullPush,
+        views: usize,
+    ) {
         let base = self
             .base
             .as_ref()
@@ -2225,27 +2239,80 @@ impl Culling {
         let runs = u64::from(push.run_count).min(MOST_GROUPS) as u32;
         let [choose, offsets, write] = passes;
         let views = views as u32;
-        for (pass, pipeline, across) in [
-            (choose, &base.choose, groups),
-            (offsets, &base.offsets, runs),
-            (write, &base.write, groups),
-        ] {
-            let mut pass = frame.compute(pass);
-            pass.set_pipeline(pipeline);
-            pass.push_constants(bytemuck::bytes_of(push));
-            pass.dispatch([across, views, 1]);
-        }
+
+        let mut pass = frame.compute(choose);
+        let [transforms, _, params] = self.gathered(plan, &pass);
+        let chosen = CullPush {
+            transforms,
+            params,
+            scratch: pass.address(plan.scratch),
+            counts: pass.address(plan.counts),
+            pyramid: pyramid.map_or(0, |pyramid| pass.address(pyramid)),
+            ..*push
+        };
+        pass.set_pipeline(&base.choose);
+        pass.push_constants(bytemuck::bytes_of(&chosen));
+        pass.dispatch([groups, views, 1]);
+        drop(pass);
+
+        let mut pass = frame.compute(offsets);
+        let placed = CullPush {
+            commands: pass.address(plan.commands),
+            scratch: pass.address(plan.scratch),
+            counts: pass.address(plan.counts),
+            ..*push
+        };
+        pass.set_pipeline(&base.offsets);
+        pass.push_constants(bytemuck::bytes_of(&placed));
+        pass.dispatch([runs, views, 1]);
+        drop(pass);
+
+        let mut pass = frame.compute(write);
+        let [transforms, ids, params] = self.gathered(plan, &pass);
+        let [kept_transforms, kept_ids, kept_params] =
+            self.kept(pass.address(plan.instances), plan.views as u64, PREVIOUS);
+        let written = CullPush {
+            transforms,
+            ids,
+            params,
+            kept_transforms,
+            kept_ids,
+            kept_params,
+            scratch: pass.address(plan.scratch),
+            ..*push
+        };
+        pass.set_pipeline(&base.write);
+        pass.push_constants(bytemuck::bytes_of(&written));
+        pass.dispatch([groups, views, 1]);
     }
 
-    /// Records a culling pass's meshlet culling, pushing `push`, for its first `views` views.
-    fn meshlets_dispatch(&self, pass: &mut Compute<'_, '_>, push: &MeshletPush, views: usize) {
+    /// Records a culling pass's meshlet culling of `plan`, pushing `push` with the buffers `pass`
+    /// declared, for its first `views` views. It tests against `pyramid`, if any.
+    fn meshlets_dispatch(
+        &self,
+        pass: &mut Compute<'_, '_>,
+        plan: &CullPlan,
+        pyramid: Option<BufferId>,
+        push: &MeshletPush,
+        views: usize,
+    ) {
         let meshlets = self
             .meshlets
             .as_ref()
             .expect("cull meshlets pipeline prepared before frame");
         let groups = u64::from(push.block_count).min(MOST_GROUPS) as u32;
+        let [transforms, ..] = self.gathered(plan, pass);
+        let push = MeshletPush {
+            transforms,
+            scratch: pass.address(plan.scratch),
+            counts: pass.address(plan.counts),
+            pyramid: pyramid.map_or(0, |pyramid| pass.address(pyramid)),
+            commands: pass.address(plan.commands),
+            indices: plan.indices.map_or(0, |indices| pass.address(indices)),
+            ..*push
+        };
         pass.set_pipeline(meshlets);
-        pass.push_constants(bytemuck::bytes_of(push));
+        pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch([groups, views as u32, 1]);
     }
 

@@ -66,7 +66,7 @@ fn floor_and_plates(stores: &mut Stores, plates: usize) -> Draws {
 ///
 /// The opaque plates shadow the floor a unit along +X, and the transparent one shadows none, at
 /// each quality. A frame has shadow maps only when shadows are cast: four, of each quality's size.
-/// Synchronization validation sees each map drawn, sampled, then held and sampled again.
+/// Each map is drawn, sampled, then held and sampled again.
 pub(crate) fn shadows_fall_where_their_casters_put_them() {
     const SIZE: u32 = 128;
     let mut renderer = renderer(SIZE, SIZE);

@@ -1005,10 +1005,21 @@ impl Device {
         values: &[u64],
         subject: impl fmt::Display,
     ) -> Result<()> {
+        self.wait_semaphores_by(Watch::WORK, semaphores, values, subject)
+    }
+
+    /// [`Device::wait_semaphores`], waiting as `watch` says.
+    pub(crate) fn wait_semaphores_by(
+        &self,
+        watch: Watch<'_>,
+        semaphores: &[vk::Semaphore],
+        values: &[u64],
+        subject: impl fmt::Display,
+    ) -> Result<()> {
         let info = vk::SemaphoreWaitInfo::default()
             .semaphores(semaphores)
             .values(values);
-        self.wait(Watch::WORK, "vkWaitSemaphores", subject, |timeout| {
+        self.wait(watch, "vkWaitSemaphores", subject, |timeout| {
             // SAFETY: the semaphores are live timelines of the device.
             wait::timed_out(unsafe { self.raw.wait_semaphores(&info, timeout) })
         })

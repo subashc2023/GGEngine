@@ -28,6 +28,7 @@ use gg_renderer::{
 };
 
 use crate::codes;
+use crate::perf;
 #[cfg(feature = "dev")]
 use crate::viewports::Drawn;
 // The main thread's wait for the renderer answers what the driver sends its windows meanwhile.
@@ -336,6 +337,8 @@ pub(crate) struct Rendered {
     pub(crate) drawn: DrawCounts,
     /// GPU time of the frame two before ([`Renderer::gpu_time`]).
     pub(crate) gpu: Option<Duration>,
+    /// GPU time of that frame's stages ([`Renderer::stage_times`]).
+    pub(crate) stages: perf::StageTimes,
     /// The game's view's exposure value, as its auto exposure adapted it ([`Renderer::adapted`]).
     pub(crate) adapted: Option<f32>,
 }
@@ -514,6 +517,7 @@ impl Render for Renderer {
             publish,
             drawn,
             gpu: self.gpu_time(),
+            stages: perf::stage_times(self.stage_times()),
             adapted: self.adapted(),
         }
     }
@@ -925,6 +929,7 @@ mod tests {
                     triangles: 0,
                 },
                 gpu: None,
+                stages: perf::StageTimes::default(),
                 adapted: None,
             }
         }

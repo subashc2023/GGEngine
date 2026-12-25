@@ -1157,6 +1157,7 @@ pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
         pipeline_cache: None,
         pipeline_cache_file: None,
         capture: args.capture,
+        watched: cfg!(feature = "dev"),
         // 10 to 12 s in a window with focus. A player can't leave a frozen window by its menus. A
         // development build's tools still reach the run, to undo the edit that filled the GPU.
         most_skipped: (!cfg!(feature = "dev")).then_some(600),
@@ -1285,6 +1286,7 @@ impl Ran {
             publish_ms_p95 = perf.publish.p95,
             gpu_ms_mean = perf.gpu.mean,
             gpu_ms_p95 = perf.gpu.p95,
+            gpu_stages_ms_mean = perf.gpu_stages,
             draws_max = perf.draws_max,
             instances_max = perf.instances_max,
             triangles_max = perf.triangles_max,

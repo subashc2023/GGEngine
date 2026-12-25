@@ -204,8 +204,10 @@ impl<'a> Frame<'a> {
         Build {
             frame: self,
             buffer_uses: decl.buffer_uses.clone(),
+            pass,
             wrote_as: false,
             needs_query_barrier: false,
+            waited: false,
         }
     }
 }
@@ -216,12 +218,17 @@ pub struct Build<'p, 'a> {
     frame: &'p mut Frame<'a>,
     /// Its buffer uses, in its graph's.
     buffer_uses: Range<usize>,
+    pass: PassId,
     /// Whether this pass recorded any acceleration structure build, update or copy, so dropping it
     /// must make those writes visible to ray queries and later builds.
     wrote_as: bool,
     /// Whether an acceleration structure write earlier in this pass needs a barrier before a
     /// compaction query or copy reads it.
     needs_query_barrier: bool,
+    /// Whether [`DynamicBlas`]es built in place already wait for earlier traces and builds: one
+    /// barrier serves them all, so they overlap. It doesn't serve one this pass built before, nor
+    /// those a TLAS has read since.
+    waited: bool,
 }
 
 impl Build<'_, '_> {
@@ -495,10 +502,13 @@ impl Build<'_, '_> {
             vertices,
             triangles: count,
             opaque,
+            built_in: (self.frame.number(), self.pass),
         })
     }
 
     /// Rebuilds `blas` from scratch in place with zero allocations.
+    ///
+    /// It may overlap the pass's builds of other BLASes on the GPU.
     ///
     /// # Panics
     ///
@@ -514,6 +524,8 @@ impl Build<'_, '_> {
     }
 
     /// Refits `blas` in place (`MODE_UPDATE`) with zero allocations.
+    ///
+    /// It may overlap the pass's builds of other BLASes on the GPU.
     ///
     /// # Panics
     ///
@@ -551,6 +563,7 @@ impl Build<'_, '_> {
         unsafe { record_tlas(&device, commands, tlas, instances, first, count, false) }?;
         self.wrote_as = true;
         self.needs_query_barrier = true;
+        self.waited = false;
         Ok(())
     }
 
@@ -574,6 +587,7 @@ impl Build<'_, '_> {
         unsafe { record_tlas(&device, commands, tlas, instances, first, count, true) }?;
         self.wrote_as = true;
         self.needs_query_barrier = true;
+        self.waited = false;
         Ok(())
     }
 
@@ -610,15 +624,22 @@ impl Build<'_, '_> {
         } else {
             c"rebuild dynamic BLAS"
         };
+        let built_in = (self.frame.number(), self.pass);
+        let waits = !self.waited || blas.built_in == built_in;
+        blas.built_in = built_in;
+        self.waited = true;
         let commands = self.frame.commands();
         // SAFETY: the commands are recording inside the build pass, outside a render pass. The
-        // barrier orders this build or update after earlier frames' traces and builds that used
-        // `blas` or its scratch. `blas`'s structure and scratch were sized for these exact vertex
-        // count, triangle count and flags, and retire by frames. Vertex and index ranges fit,
-        // retire by frames, and their writes are visible to builds.
+        // pass's barrier, recorded here or by a build in place before this one, orders this build
+        // or update after what used `blas` or its scratch: earlier frames' traces and builds, and
+        // this pass's own builds of `blas` or of a TLAS. `blas`'s structure and scratch were sized
+        // for these exact vertex count, triangle count and flags, and retire by frames. Vertex and
+        // index ranges fit, retire by frames, and their writes are visible to builds.
         unsafe {
             device.begin_label(commands, label);
-            record_as_pre_barrier(&device, commands);
+            if waits {
+                record_as_pre_barrier(&device, commands);
+            }
             record_build(&device, commands, &info, count);
             device.end_label(commands);
         }

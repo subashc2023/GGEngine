@@ -249,6 +249,7 @@ fn status_in(frames: u64, stopped: bool, paused: bool) -> Result<Value, Failure>
         cursor_grabbed: false,
         files_looked: None,
         held: Vec::new(),
+        frame_times: None,
     };
     Ok(json!(status))
 }
@@ -274,6 +275,7 @@ fn scene_status(scene: Option<&str>, unsaved: bool) -> Result<Value, Failure> {
         cursor_grabbed: false,
         files_looked: None,
         held: Vec::new(),
+        frame_times: None,
     };
     Ok(json!(status))
 }

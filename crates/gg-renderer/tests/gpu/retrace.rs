@@ -72,6 +72,7 @@ fn stay_the_same(shown: &str, frames: usize) {
         tracing: Tracing::Walked,
         bounce_light: true,
         gathers_light: shown == "close-range light",
+        watched: true,
         ..settings(None)
     };
     let mut renderer = Renderer::headless_on(&harness::instance(), &settings, SIZE, SIZE)

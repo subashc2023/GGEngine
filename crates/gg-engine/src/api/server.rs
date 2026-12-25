@@ -899,6 +899,7 @@ impl Api {
                 if grant.has(&Capability::Read(None)) {
                     status.peers = stack.peer_comparison();
                 }
+                status.frame_times = cx.frame.perf.last_second();
                 reply.result(&status);
             }
             Call::Pause => {
@@ -2109,6 +2110,7 @@ impl Api {
             cursor_grabbed: cx.cursor_grabbed(),
             files_looked: files_looked(cx),
             held: self.held(cx),
+            frame_times: None,
         }
     }
 

@@ -1556,6 +1556,7 @@ impl Renderer {
             self.images.clear();
         }
         graph.clear();
+        graph.stage("sky");
         let output = graph.target(0);
         let size = data.viewport.size;
         // The images frames carry, as the targets after the windows'.
@@ -1957,14 +1958,14 @@ impl Renderer {
         // What rays trace, gathered once for paths and before-view tracing passes alike.
         let gathered = match &mut self.passes.traced {
             Some(traced) if traces_paths || has_before_traced => {
-                let uploaded = self.passes.meshes.uploaded();
+                let bakes = traces_paths && !self.passes.meshes.uploaded();
                 let gathered = traced.gather(
                     &mut frame,
                     &mut self.passes.meshes,
                     &self.passes.skinning,
                     skin_buffer,
                     data.draws,
-                    uploaded,
+                    bakes,
                 )?;
                 #[cfg(target_os = "macos")]
                 traced.prepare_metal(

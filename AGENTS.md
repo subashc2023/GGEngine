@@ -274,7 +274,10 @@ Each check runs at the earliest stage that can catch its failure, because later 
 
 - Validation errors are test failures. Debug builds and tests run under the Khronos validation layer
   with synchronization validation, and any validation message fails a test. GPU tests also fail
-  without synchronization validation, which needs a layer that takes `VK_EXT_layer_settings`.
+  without synchronization validation, which needs a layer that takes `VK_EXT_layer_settings`. It
+  sees attachments, copies, layouts, indirect draws and ray structures' builds, but nothing a shader
+  reads or writes. So take a buffer's address from the pass that uses it, which panics unless it
+  declared the buffer.
 - Name and time everything. Every Vulkan object gets a debug name and every pass a debug label. Work
   of about 10 µs or more gets a zone (`gg_core::zone!`), but no draw, sprite or other item of a loop
   over a frame's content does.

@@ -3044,12 +3044,18 @@ nothing.
     lavapipe, and missed signals hang so.
   - The device is then hung: drops leak what the GPU may still use, the instance included.
   - A wait for the display only warns, because a hidden window may hold its images for good.
+  - In development builds, a frame's messages of a slow wait, a hang and a lost device name the pass
+    the GPU was in, or on a Mac the few it may have been in
+    ([`marks.rs`](crates/gg-gpu/src/frame/marks.rs)).
   - Waiting for queues to idle waits on a timeline each submission signals, because
     `vkDeviceWaitIdle` has no timeout.
 - Every Vulkan object has a debug name and every pass a label.
   - Runs of draws are labeled with their shader's name.
   - Each queue writes a timestamp as a frame's first pass begins and as its last pass ends. These
     feed `engine.perf`'s `gpu_ms_mean` and `gpu_ms_p95`.
+  - Development builds write one more as each stage of a frame begins, such as the shadows or the
+    reflections ([`plan.rs`](crates/gg-renderer/src/frame/plan.rs) names them). They feed
+    `engine.perf`'s `gpu_stages_ms_mean`, the Performance panel and the tool API's `status`.
   - With the `tracy` feature, every pass writes two timestamps, for Tracy's GPU timelines. On an M3
     under KosmicKrisp, those timestamps idle the GPU 3.8 ms a frame.
 
@@ -3822,6 +3828,8 @@ a mode games ship with.
     over `"skinned vertices"`; walked hierarchies stay scoped to unskinned meshes.
   - During animation or instance moves, the TLAS and skinned dynamic BLASes refit in place and
     rebuild once motion settles (or after a refit cap) without restarting settled samples.
+    Characters that keep moving take turns to rebuild, each every 17 frames, and a frame's builds of
+    them may overlap on the GPU.
   - A walk meets a mesh's triangles from its ray's origin, or from far off, from where the ray
     passes nearest the mesh's middle, sheared by a precomputed permuted basis so the ray runs
     along an axis. A corner shears the same for every triangle that has it, so no ray passes
@@ -3837,7 +3845,10 @@ a mode games ship with.
   - Each triangle is cut into 1,024 micro-triangles. One is marked opaque or transparent only
     where the alpha test's answer is certain, else left to the test. So rays skip most tests and
     find what testing finds.
-  - It's baked the frame after the mesh is first traced, and dropped as anything uploads.
+  - It's baked the frame after paths are first traced through the mesh, and dropped as a mesh,
+    material, texture or shader changes.
+  - Bounce light and traced reflections bake none. A bake takes up to 76 ms of a frame in Bistro
+    (RTX 4090), and by their count their rays would win back less than 1 ms.
   - Only ray queries have them, not walks. They change no image, only time.
 - The paths are textbook: unidirectional, with next-event estimation, as pbrt-v4's
   `PathIntegrator` traces them. Nothing is clamped or blurred, and what's taken by chance, a light,

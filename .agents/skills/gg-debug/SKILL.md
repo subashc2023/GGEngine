@@ -17,8 +17,12 @@ description: Finding why a GGEngine game misbehaves, and measuring it. Read befo
 - **Debug overlays** (`App::debug_overlays`). The key below Esc opens their bar, and
   `gg overlays --on colliders,velocities` turns them on. A capture shows world overlays, which
   draw lines. It doesn't show stats and panels, which are UI.
-- **Live frame times.** A game's FPS and Frame overlays, or the Performance panel; in the editor,
-  the game's first.
+- **Live frame times.** `gg status` gives the last second's under `frame_times`: a frame's mean
+  time, the GPU's, and the GPU's by stage (shadows, reflections, shading and so on). On screen, a
+  game's FPS and Frame overlays, or the Performance panel; in the editor, the game's first.
+- **A GPU that hangs.** The log's `gpu.slow_wait` comes 5 s into a wait, and then `gpu.hang` or
+  `gpu.device_lost`. Each names the pass the GPU was in, or on a Mac the first and last of the few
+  it may have been in.
 - **Frame caps.** `--max-fps N` or `--vsync` caps frames; at 2 to 10 fps you can watch frame by
   frame. A drawn title bar's gear limits the frame rate. The editor's gear limits its own and the
   game's (the viewport's `max_fps`), and sets the game's render scale (the viewport's

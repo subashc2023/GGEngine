@@ -639,7 +639,7 @@ impl TracePass {
         }
         let mut pass = frame.compute(plan.pass);
         let shared = frame_data(&|image| pass.sampled(image));
-        let found = traced.data();
+        let found = traced.data(&pass);
         // If TLAS creation or rebuild deferred on OOM (`tree_address() == 0`), trace zero paths so
         // `trace_main` never queries a null or stale TLAS while still writing valid pixels into
         // transient `plan.shown` for tonemap and readback.

@@ -110,6 +110,33 @@ pub struct Status {
     /// Left out when nothing is held, and from an engine older than this field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<String>,
+    /// What the last whole second's frames took, on `status`.
+    ///
+    /// Left out before a second of frames has run, and from an engine older than this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_times: Option<FrameTimes>,
+}
+
+/// What a second of a game's frames took, as means in milliseconds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameTimes {
+    /// How many frames it covers.
+    pub frames: u64,
+    /// From one frame's start to the next's.
+    pub frame_ms: f64,
+    /// On the GPU. `None` where it writes no timestamps.
+    pub gpu_ms: Option<f64>,
+    /// The parts of `gpu_ms`, in the order a frame runs them. On a GPU with a compute queue, whose
+    /// parts come last, they add up to more, because its queues run side by side.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpu_stages: Vec<StageTime>,
+}
+
+/// The GPU time of one stage of a frame, such as `shadows`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StageTime {
+    pub stage: String,
+    pub ms: f64,
 }
 
 /// What this peer compared after both players' inputs arrived.

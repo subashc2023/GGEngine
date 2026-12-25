@@ -20,6 +20,38 @@ use crate::{Context, DevUi};
 /// measured.
 pub(crate) const KEPT: usize = 16_384;
 
+/// The most of a frame's stages on the GPU that are measured.
+const STAGES: usize = 16;
+
+/// The GPU time of a frame's stages, unnamed past those it has. Shipped games time none.
+pub(crate) type StageTimes = [(&'static str, Duration); STAGES];
+
+/// `times`, up to as many as are measured.
+pub(crate) fn stage_times(times: &[(&'static str, Duration)]) -> StageTimes {
+    std::array::from_fn(|i| times.get(i).copied().unwrap_or_default())
+}
+
+/// The GPU time of one of the frames' stages, in nanoseconds.
+struct Stage {
+    name: &'static str,
+    /// Over the whole run.
+    sum: u64,
+    /// Over the second under way.
+    now: u64,
+    /// Over the last whole second.
+    last: u64,
+}
+
+/// Frames' times summed over a second of frames.
+#[derive(Clone, Copy, Default)]
+struct Second {
+    frames: u64,
+    /// Those whose GPU time came back.
+    gpu_frames: u64,
+    frame: u64,
+    gpu: u64,
+}
+
 /// The fewest frames the graph shows, at one pixel each.
 ///
 /// Each bar is as many whole pixels wide as still leaves room for that many bars.
@@ -115,6 +147,13 @@ pub(crate) struct Perf {
     gpu_measured: u64,
     sum: Sample,
     max: Sample,
+    /// The GPU time of the stages of the render the frame under way took back.
+    pending_stages: Option<StageTimes>,
+    /// The frames' stages on the GPU, in the order a frame runs them.
+    stages: Vec<Stage>,
+    /// The second under way, and the last whole one.
+    now: Second,
+    last: Second,
 }
 
 impl Perf {
@@ -175,6 +214,7 @@ impl Perf {
             sample.wait = nanos(rendered.wait);
             sample.publish = nanos(rendered.publish);
             sample.gpu = rendered.gpu.map_or(0, nanos);
+            self.pending_stages = Some(rendered.stages);
             self.last_gpu = sample.gpu;
             sample.draws = rendered.drawn.draws as u64;
             sample.instances = rendered.drawn.instances as u64;
@@ -196,6 +236,7 @@ impl Perf {
 
     /// Measures the frame under way, which took `time`, unless `time` is zero.
     fn end(&mut self, time: Duration) {
+        let stages = self.pending_stages.take();
         let Some(mut sample) = self.pending.take() else {
             return;
         };
@@ -208,6 +249,66 @@ impl Perf {
             return;
         }
         self.add(sample);
+        self.add_stages(&sample, &stages.unwrap_or_default());
+    }
+
+    /// Adds `sample`, just measured, and the GPU time of its stages to the second under way.
+    fn add_stages(&mut self, sample: &Sample, stages: &StageTimes) {
+        self.now.frames += 1;
+        self.now.gpu_frames += u64::from(sample.gpu > 0);
+        self.now.frame += sample.frame;
+        self.now.gpu += sample.gpu;
+        // A stage new to the run goes after the one before it in its frame.
+        let mut next = 0;
+        for &(name, time) in stages.iter().take_while(|(name, _)| !name.is_empty()) {
+            let found = self.stages.iter().position(|stage| stage.name == name);
+            let at = found.unwrap_or_else(|| {
+                self.stages
+                    .reserve(STAGES.saturating_sub(self.stages.len()));
+                let stage = Stage {
+                    name,
+                    sum: 0,
+                    now: 0,
+                    last: 0,
+                };
+                self.stages.insert(next, stage);
+                next
+            });
+            self.stages[at].sum += nanos(time);
+            self.stages[at].now += nanos(time);
+            next = at + 1;
+        }
+        if self.now.frame >= 1_000_000_000 {
+            self.last = std::mem::take(&mut self.now);
+            for stage in &mut self.stages {
+                stage.last = std::mem::take(&mut stage.now);
+            }
+        }
+    }
+
+    /// The mean times of the last whole second's frames, for tools. `None` before a second of
+    /// frames was measured.
+    #[cfg(feature = "dev")]
+    pub(crate) fn last_second(&self) -> Option<gg_api::FrameTimes> {
+        let Second {
+            frames,
+            gpu_frames,
+            frame,
+            gpu,
+        } = self.last;
+        let mean = |sum: u64, frames: u64| ms(sum as f64 / frames as f64);
+        let stages = self.stages.iter().filter(|stage| stage.last > 0);
+        (frames > 0).then(|| gg_api::FrameTimes {
+            frames,
+            frame_ms: mean(frame, frames),
+            gpu_ms: (gpu_frames > 0).then(|| mean(gpu, gpu_frames)),
+            gpu_stages: stages
+                .map(|stage| gg_api::StageTime {
+                    stage: stage.name.to_owned(),
+                    ms: mean(stage.last, gpu_frames),
+                })
+                .collect(),
+        })
     }
 
     /// Measures `times`, a frame of another process, as that process measured it.
@@ -274,6 +375,17 @@ impl Perf {
         })
     }
 
+    /// The mean GPU time of each stage in milliseconds, such as `culling 0.21, shadows 0.7`. A
+    /// frame without a stage counts as taking none of it. `None` where no stage was timed.
+    fn stages_text(&self) -> Option<String> {
+        let stages = self.stages.iter().map(|stage| {
+            let mean = ms(stage.sum as f64 / self.gpu_measured as f64);
+            format!("{} {mean}", stage.name)
+        });
+        let stages: Vec<String> = stages.collect();
+        (!stages.is_empty()).then(|| stages.join(", "))
+    }
+
     /// The run summed up, in milliseconds.
     pub(crate) fn summary(&self) -> Summary {
         let stats = |field: fn(&Sample) -> u64| {
@@ -304,6 +416,7 @@ impl Perf {
             wait: stats(|s| s.wait),
             publish: stats(|s| s.publish),
             gpu,
+            gpu_stages: self.stages_text(),
             draws_max: self.max.draws,
             instances_max: self.max.instances,
             triangles_max: self.max.triangles,
@@ -331,6 +444,8 @@ pub(crate) struct Summary {
     pub(crate) publish: Stats,
     /// Covers only the frames whose GPU time came back.
     pub(crate) gpu: Stats,
+    /// The mean GPU time of each stage of those frames.
+    pub(crate) gpu_stages: Option<String>,
     pub(crate) draws_max: u64,
     pub(crate) instances_max: u64,
     pub(crate) triangles_max: u64,
@@ -603,6 +718,12 @@ fn show(perf: &Perf, ui: &mut egui::Ui) {
             for (&(name, tip, _), total) in RENDERING.iter().zip(rendering) {
                 row(ui, None, (name, tip), total);
             }
+            // The parts of the last, over the last whole second.
+            for stage in perf.stages.iter().filter(|stage| stage.last > 0) {
+                row_name(ui, None, &format!("  {}", stage.name));
+                ui.label(millis_text(stage.last as f64 / perf.last.gpu_frames as f64));
+                ui.end_row();
+            }
         });
 }
 
@@ -794,6 +915,7 @@ mod tests {
             publish: Duration::ZERO,
             drawn,
             gpu: None,
+            stages: StageTimes::default(),
             adapted: None,
         }
     }
@@ -921,6 +1043,7 @@ mod tests {
         let render = Rendered {
             publish: 3 * MS,
             gpu: Some(8 * MS),
+            stages: StageTimes::default(),
             ..rendered(10 * MS, 4 * MS, drew, true)
         };
         perf.rendered(MS, 5 * MS, Some(&render));
@@ -1006,6 +1129,49 @@ mod tests {
             (Some(3.0), Some(4.0), Some(2.0))
         );
         assert_eq!(Perf::default().summary().gpu, Stats::default());
+    }
+
+    /// Each stage's time covers the frames whose GPU time came back, over the run and over the last
+    /// whole second.
+    #[test]
+    fn gpu_stages_are_measured_over_the_run_and_the_last_second() {
+        let mut perf = Perf::default();
+        // The first frame isn't measured. Then a second of frames that soon draw shadows, one in two
+        // timed, and a second of frames that draw none.
+        for frame in 0..=20 {
+            perf.start_frame(if frame == 0 { Duration::ZERO } else { 100 * MS });
+            let mut stages = StageTimes::default();
+            let timed = frame % 2 == 0;
+            if timed {
+                stages[0] = ("culling", MS);
+                stages[1] = ("post", 2 * MS);
+                if (3..=10).contains(&frame) {
+                    stages[1] = ("shadows", 5 * MS);
+                    stages[2] = ("post", 2 * MS);
+                }
+            }
+            let render = Rendered {
+                gpu: timed.then_some(6 * MS),
+                stages,
+                ..rendered(MS, Duration::ZERO, DrawCounts::default(), true)
+            };
+            perf.rendered(Duration::ZERO, Duration::ZERO, Some(&render));
+            #[cfg(feature = "dev")]
+            if frame == 12 {
+                let second = perf.last_second().expect("a second of frames");
+                let stages = second.gpu_stages.iter();
+                let stages: Vec<_> = stages.map(|s| (s.stage.as_str(), s.ms)).collect();
+                assert_eq!((second.frames, second.gpu_ms), (10, Some(6.0)));
+                assert_eq!(second.frame_ms, 100.0);
+                assert_eq!(stages, [("culling", 1.0), ("shadows", 4.0), ("post", 2.0)]);
+            }
+        }
+        perf.finish(100 * MS);
+        let stages = perf.summary().gpu_stages;
+        assert_eq!(stages.as_deref(), Some("culling 1, shadows 2, post 2"));
+        assert_eq!(run(&[1, 2]).summary().gpu_stages, None);
+        #[cfg(feature = "dev")]
+        assert_eq!(perf.last_second().expect("another").gpu_stages.len(), 2);
     }
 
     #[test]

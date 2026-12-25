@@ -1922,7 +1922,7 @@ impl BounceLightPass {
                 update.distances_sampled = pass.sampled(distances);
                 update.states_sampled = pass.sampled(states);
                 let shared = frame_data(lights_addr, &|image| pass.sampled(image));
-                let trace = TraceData::scene(traced.data());
+                let trace = TraceData::scene(traced.data(&pass));
                 let probes_push = ProbesPush {
                     update: pass.upload(bytemuck::bytes_of(&update))?.address(),
                     rays: pass.address(plan.rays_buf),

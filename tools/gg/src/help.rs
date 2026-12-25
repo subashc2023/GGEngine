@@ -483,6 +483,9 @@ a game built with another CARGO_TARGET_DIR is under that directory, which gg the
 - `cells`: in a world of cells, how many are in, and how many out keep what they held.
 - `cursor_grabbed`: whether the game wants the cursor grabbed, so it looks about by `motion`.
 - `held`: what `input` holds down, as `KeyR` or `mouse left`, until an event lets go of it.
+- `frame_times`: what the last whole second's frames took, as means in ms: `frame_ms`, `gpu_ms`, and
+  the GPU's time by stage (`gpu_stages`), which adds up to about `gpu_ms`, or to more where a
+  compute queue runs some of it beside the rest.
 - `observation` names the run, current world, edited scene, code and edit revisions and tick.
   Compare `scene_generation` across opens and `generation` across plays. A failed scene reload
   leaves the applied text in use. See the `error` code under `reload`.

@@ -1594,7 +1594,7 @@ pub(crate) fn the_canvas_shows_its_colors_under_any_tonemapper() {
 /// The band and glow are read off the disc's row.
 ///
 /// - Outlines of no IDs, or 0, NaN and negative widths, change no pixel.
-/// - Picks are read back first: synchronization validation sees the outline's ID reads wait.
+/// - Picks are read back first, so the outline's ID reads wait for a copy too.
 /// - The view read back shows the outline as the frame does.
 pub(crate) fn outlines_match_their_reference() {
     const WIDTH: u32 = 240;

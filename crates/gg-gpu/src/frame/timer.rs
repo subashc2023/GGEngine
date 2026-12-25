@@ -7,7 +7,14 @@
 //!
 //! Without the feature, a queue writes two timestamps a frame, not two a pass. On an M3 under
 //! KosmicKrisp at 1280×720, timestamps for each pass left the GPU idle 3.8 ms of the 16 Bistros'
-//! 18 ms.
+//! 18 ms. Where the frames time their stages ([`Frames::time_stages`](crate::Frames::time_stages)),
+//! it writes one more as each stage begins, and a stage lasts until the next begins.
+//!
+//! KosmicKrisp latches a timestamp only as the next render pass begins, and doesn't hold it back
+//! for the fragment work before. So a barrier comes before a stage's timestamp, and an empty render
+//! pass after it where the stage begins by computing. On an M5 Max, a Bistro frame's stages are
+//! then within 3% of what Metal System Trace says. Without the barrier, antialiasing's 3.2 ms came
+//! out as 5.5.
 //!
 //! Each timestamp is written once everything before it on the queue has run through every stage.
 //! So a pass's time includes its barriers' waits. A queue's passes follow one another on its
@@ -41,6 +48,12 @@ const MOST_TIMESTAMPS: u32 = 1 << 15;
 /// How often Tracy's timelines are given the GPU's clock again.
 const SYNC_EVERY: Duration = Duration::from_secs(1);
 
+/// The most stages a frame times on a queue. Passes past them count under the last.
+///
+/// With the frame's end, their timestamps fit the least pool. So a frame that begins more stages
+/// than those before it makes no pool and allocates nothing.
+pub(crate) const MOST_STAGES: usize = 31;
+
 /// The timestamps the frames write on a queue, and what they come to.
 pub(crate) struct Timer {
     /// Names the queue's timeline and pools.
@@ -54,6 +67,13 @@ pub(crate) struct Timer {
     left: Vec<usize>,
     /// What a slot's timestamps are read into.
     results: Vec<u64>,
+    /// Whether each stage is timed, rather than the frame alone.
+    pub(crate) stages: bool,
+    /// For each slot, the stage begun at each of its timestamps except the last. A frame that
+    /// times no stages has one, unnamed. Empty with Tracy's timeline.
+    begun: Vec<Vec<&'static str>>,
+    /// The stages of the last frame whose timestamps came back, in order, each with its ticks.
+    staged: Vec<(&'static str, u64)>,
     /// The bits of the queue's timestamps that count: the bits both queues' timestamps count.
     /// `None` for a queue that writes no timestamps, or that the device doesn't have. That queue's
     /// passes go untimed.
@@ -102,7 +122,12 @@ impl Timer {
             pools: vec![(vk::QueryPool::null(), 0); FRAMES_IN_FLIGHT as usize],
             written: vec![0; FRAMES_IN_FLIGHT as usize],
             left: vec![0; FRAMES_IN_FLIGHT as usize],
-            results: Vec::new(),
+            results: Vec::with_capacity(MOST_STAGES + 1),
+            stages: false,
+            begun: (0..FRAMES_IN_FLIGHT)
+                .map(|_| Vec::with_capacity(MOST_STAGES))
+                .collect(),
+            staged: Vec::with_capacity(MOST_STAGES),
             mask,
             timeline,
             span: None,
@@ -119,6 +144,12 @@ impl Timer {
     /// and for a queue that writes no timestamps.
     pub(crate) fn span(&self) -> Option<(u64, u64)> {
         self.span
+    }
+
+    /// The stages of the last frame whose timestamps came back, in order, each with its ticks. A
+    /// stage the frame came back to is there again.
+    pub(crate) fn staged(&self) -> &[(&'static str, u64)] {
+        &self.staged
     }
 
     /// The bits of the queue's timestamps that count, `None` for a queue that writes none.
@@ -138,6 +169,7 @@ impl Timer {
         clock: &mut Option<u64>,
     ) -> Result<()> {
         let written = std::mem::take(&mut self.written[slot]);
+        self.staged.clear();
         let Some(mask) = self.mask else {
             return Ok(());
         };
@@ -192,6 +224,12 @@ impl Timer {
         let ticks = self.results[self.results.len() - 1].wrapping_sub(self.results[0]) & mask;
         let first = self.results[0] & mask;
         self.span = Some((first, first.wrapping_add(ticks)));
+        let begun = self.begun[slot].iter().zip(self.results.windows(2));
+        (self.staged).extend(
+            begun
+                .filter(|(stage, _)| !stage.is_empty())
+                .map(|(&stage, times)| (stage, times[1].wrapping_sub(times[0]) & mask)),
+        );
         Ok(())
     }
 
@@ -212,6 +250,7 @@ impl Timer {
     ) -> Result<()> {
         self.written[slot] = 0;
         self.left[slot] = passes;
+        self.begun[slot].clear();
         if self.mask.is_none() {
             return Ok(());
         }
@@ -226,6 +265,8 @@ impl Timer {
             });
         let needed = if self.each_pass() {
             needed
+        } else if self.stages {
+            needed.min(MOST_STAGES as u32 + 1)
         } else {
             needed.min(2)
         };
@@ -261,31 +302,47 @@ impl Timer {
         Ok(())
     }
 
-    /// Writes the timestamp a pass named `label` begins at, into slot `slot`'s pool.
+    /// Writes the timestamp a pass of stage `stage` named `label` begins at, into slot `slot`'s
+    /// pool.
     ///
     /// [`Timer::begin_frame`] readied the pool. The timestamp is written in `commands`, which run
     /// on the timer's queue after the commands the pool was readied in. Without Tracy's timeline,
-    /// only the frame's first pass on the queue writes it.
+    /// only the frame's first pass on the queue writes it, and each that begins a timed stage.
+    ///
+    /// Returns whether it recorded an empty render pass to latch the timestamp.
     pub(crate) fn begin(
         &mut self,
         device: &Device,
         commands: vk::CommandBuffer,
         slot: usize,
         label: Label,
+        stage: &'static str,
         is_render: bool,
-    ) {
+    ) -> bool {
         self.in_render = is_render;
-        if !self.each_pass() && self.written[slot] > 0 {
-            return;
+        let stage = if self.stages { stage } else { "" };
+        let staged = !self.each_pass();
+        let begun = &self.begun[slot];
+        if staged && (begun.last() == Some(&stage) || begun.len() == MOST_STAGES) {
+            return false;
         }
+        if staged && self.flush_with_render_pass && self.written[slot] > 0 {
+            finish_stages(device, commands);
+        }
+        let mut flushed = false;
         if let Some(query) = self.write(device, commands, slot) {
-            if self.flush_with_render_pass && !is_render && query == 0 {
+            if self.flush_with_render_pass && !is_render && (staged || query == 0) {
                 flush_render_pass(device, commands);
+                flushed = true;
+            }
+            if staged {
+                self.begun[slot].push(stage);
             }
             if let Some((timeline, _)) = &self.timeline {
                 timeline.begin(label, id(slot, query));
             }
         }
+        flushed
     }
 
     /// Writes the timestamp the pass begun last ends at. Without Tracy's timeline, it writes it
@@ -344,6 +401,20 @@ impl Timer {
             // SAFETY: the caller guarantees nothing uses it; null pools are allowed.
             unsafe { device.raw().destroy_query_pool(pool, None) };
         }
+    }
+}
+
+/// Has `commands` run nothing after this until all before it has finished.
+fn finish_stages(device: &Device, commands: vk::CommandBuffer) {
+    let all = vk::MemoryBarrier2::default()
+        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+        .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS);
+    // SAFETY: the commands are recording outside a render pass.
+    unsafe {
+        device.raw().cmd_pipeline_barrier2(
+            commands,
+            &vk::DependencyInfo::default().memory_barriers(slice::from_ref(&all)),
+        );
     }
 }
 

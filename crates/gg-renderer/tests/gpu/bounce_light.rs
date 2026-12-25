@@ -29,7 +29,7 @@ fn bounce_renderer(width: u32, height: u32) -> Option<Renderer> {
 
 /// Creates a bounce-light-enabled renderer using an explicit [`Tracing`] mode.
 /// `gathers`: whether it gathers the view's light too (`Settings::gathers_light`).
-fn bounce_renderer_with(
+pub(crate) fn bounce_renderer_with(
     width: u32,
     height: u32,
     tracing: Tracing,

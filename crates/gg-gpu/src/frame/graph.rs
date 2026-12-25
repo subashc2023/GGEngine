@@ -66,6 +66,8 @@ pub struct Graph {
     written: Vec<bool>,
     /// The image it takes as the frames before left it ([`Graph::held`]), if any.
     pub(crate) held: Option<ImageId>,
+    /// The stage the next pass is in ([`Graph::stage`]).
+    stage: &'static str,
     #[cfg(target_os = "macos")]
     pub(crate) after_metal: Option<usize>,
 }
@@ -419,6 +421,8 @@ pub(crate) struct Access {
 pub(crate) struct PassDecl {
     pub(crate) label: Label,
     pub(crate) kind: PassKind,
+    /// The stage of the frame it's in ([`Graph::stage`]).
+    pub(crate) stage: &'static str,
     /// The queue it was added to run on.
     pub(crate) queue: Queue,
     /// Its uses, in [`Graph::uses`].
@@ -486,10 +490,17 @@ impl Graph {
         self.lifetimes.clear();
         self.written.clear();
         self.held = None;
+        self.stage = "";
         #[cfg(target_os = "macos")]
         {
             self.after_metal = None;
         }
+    }
+
+    /// Puts the passes added from here on in the frame's stage `name`, whose GPU time
+    /// [`Frames::stage_times`](crate::Frames::stage_times) gives.
+    pub fn stage(&mut self, name: &'static str) {
+        self.stage = name;
     }
 
     /// Starts a graphics batch after the frame's optional Metal intersection.
@@ -905,6 +916,7 @@ impl Graph {
         self.passes.push(PassDecl {
             label,
             kind,
+            stage: self.stage,
             queue,
             uses,
             buffer_uses,

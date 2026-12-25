@@ -409,7 +409,11 @@ impl Renderer {
         if let Some(data) = settings.pipeline_cache {
             device.load_pipeline_cache(data, settings.pipeline_cache_file)?;
         }
-        let frames = Box::new(Frames::new(device)?);
+        let mut frames = Box::new(Frames::new(device)?);
+        frames.time_stages(settings.watched);
+        if settings.watched {
+            frames.mark_passes()?;
+        }
         let passes = Passes::new(device, output.format(), settings)?;
         Ok(Self {
             frames,
@@ -831,6 +835,13 @@ impl Renderer {
     /// feature, Tracy's GPU timeline shows each pass.
     pub fn gpu_time(&self) -> Option<Duration> {
         self.frames.gpu_time()
+    }
+
+    /// The GPU time of each stage of the frame [`Renderer::gpu_time`] gives, in order, as
+    /// [`Frames::stage_times`](gg_gpu::Frames::stage_times) says. Empty unless the renderer is
+    /// [watched](Settings::watched).
+    pub fn stage_times(&self) -> &[(&'static str, Duration)] {
+        self.frames.stage_times()
     }
 
     /// What lit shading multiplied light by in the last frame: [`RenderData::exposure`], or what

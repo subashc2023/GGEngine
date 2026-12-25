@@ -190,6 +190,7 @@ impl Planner<'_> {
         lamped: Option<&Lamped>,
     ) -> ViewPasses {
         let _zone = gg_core::zone!();
+        self.graph.stage("culling");
         let skin = (self.passes.skinning).plan(
             self.graph,
             data.draws,
@@ -295,6 +296,7 @@ impl Planner<'_> {
         let size = viewing.view_size;
         let mut cull = (self.passes.meshes.cull_bounds(data.draws, &viewing.lod))
             .map(|bounds| CullPlan::new(graph, bounds, 0));
+        graph.stage("visibility");
         let hdr = graph.hdr("view colors", size);
         let ids = view_ids(graph, size, false);
         let motion = graph.motion("view motion", size);
@@ -370,6 +372,7 @@ impl Planner<'_> {
         }) + usize::from(cover.is_some());
         let cull = (passes.meshes.cull_bounds(data.draws, &viewing.lod))
             .map(|bounds| CullPlan::new(graph, bounds, drawn));
+        graph.stage("probes");
         let runs_rt_reflections = viewing.rt_reflections && cull.is_some();
         let traced = (viewing.bounce.is_some() || runs_rt_reflections).then(|| {
             plan_traced(
@@ -395,6 +398,7 @@ impl Planner<'_> {
                 emitter_tree,
             )
         });
+        graph.stage("shadows");
         let shadows = shadowed.map(|shadowed| {
             let labels = [
                 label!("shadow cascade 0"),
@@ -619,6 +623,7 @@ impl Planner<'_> {
         // drawn without antialiasing, doesn't make them, so the image list leaves them out and
         // offers only what a show finds.
         let unlisted_from = data.list_images.then(|| graph.images().count());
+        graph.stage("antialiasing");
         let taa = antialiased.then(|| {
             let drawn = [hdr, depth, motion];
             taa_pass.plan(
@@ -660,6 +665,7 @@ impl Planner<'_> {
             .map(|taa_plan| TaaPass::plan_keep_depth(graph, taa_plan));
         let smaa = smaa.then(|| SmaaPass::plan(graph, hdr, size));
         let unlisted = unlisted_from.map_or(0..0, |from| from..graph.images().count());
+        graph.stage("post");
         let shown = taa.as_ref().map_or(hdr, taa::Plan::shown);
         let shown = smaa.as_ref().map_or(shown, smaa::Plan::shown);
         // A frame showing something in place of the view's light keeps nothing. The next reflects
@@ -761,6 +767,7 @@ pub(super) fn plan_frame(
     windows: usize,
     window_passes: &mut Vec<PassId>,
 ) -> PassId {
+    graph.stage("post");
     let pass = view_shows
         .into_iter()
         .fold(
@@ -788,6 +795,7 @@ pub(super) fn plan_canvas_only(
     hdr_kept: bool,
     hdr_output: bool,
 ) -> CanvasOnlyPasses {
+    graph.stage("post");
     let colors = graph.hdr("canvas colors", view_size);
     let ids = view_ids(graph, view_size, false);
     let pass = graph
@@ -873,6 +881,7 @@ pub(super) fn plan_kept(
     upscaled: bool,
 ) -> KeptPasses {
     let view_size = viewing.view_size;
+    graph.stage("post");
     let colors = graph.held(blurred_view(upscaled), view_size);
     let ids = view_ids(graph, view_size, upscaled);
     let canvas = plan_canvas(graph, data, viewing, ids, |pass| pass);
@@ -1000,6 +1009,8 @@ fn plan_draws(
     let depth_shared = depth_first || (early && by_indices && !by_indices_without_normals);
     let opaque_depth = (early && visibility.is_some() && by_indices && by_indices_without_normals)
         .then(|| graph.depth("opaque depth", size));
+    let shades = visibility.is_none() && !depth_first;
+    graph.stage(if shades { "shading" } else { "visibility" });
     let first = match (visibility, depth_first) {
         (Some(visibility), _) => {
             let first = skinned(skin, graph.render(label!("view visibility")));
@@ -1046,6 +1057,7 @@ fn plan_draws(
     });
     let cull = cull.as_ref();
     let early = early.then(|| {
+        graph.stage("occlusion");
         let rest = visibility.filter(|_| by_indices).map(|_| {
             let rest = culled(cull, skinned(skin, graph.render(label!("opaque depth"))));
             match opaque_depth {
@@ -1176,6 +1188,7 @@ fn plan_draws(
                 against: near.against,
                 emitter_tree,
             };
+            graph.stage("near light");
             NearPass::plan(graph, &inputs, scene)
         });
         // The back faces are drawn whenever the view traces reflections.
@@ -1194,6 +1207,7 @@ fn plan_draws(
                 aerial,
             };
             let rt_inputs = rays_read.filter(|_| rt_reflections);
+            graph.stage("reflections");
             ReflectionPass::plan(
                 graph,
                 reflections_first,
@@ -1222,6 +1236,7 @@ fn plan_draws(
         }
     });
     let sampled_early = early.as_ref().map_or([None; 4], EarlyPasses::sampled);
+    graph.stage("shading");
     let opaque = match (visibility.zip(cull), second, early) {
         (Some((visibility, cull)), Some(second), early) => {
             let early_motion = early.as_ref().is_some_and(|early| early.early_motion);
@@ -1278,6 +1293,7 @@ fn plan_draws(
             unreachable!("only a view that culls has a visibility buffer or early passes")
         }
     };
+    graph.stage("fog and glass");
     // Bounce light's cascades stand round what the view shows nearest, from opaque depth.
     let focus = bounce
         .as_ref()
@@ -1431,6 +1447,7 @@ fn plan_finish(
         (None, _) => None,
     };
     let trace = (path_traced == Some(true)).then(|| {
+        graph.stage("paths");
         let sky = plan.iter().flat_map(sky::Plan::sampled);
         TracePass::plan(
             graph,
@@ -1443,6 +1460,7 @@ fn plan_finish(
             read_light,
         )
     });
+    graph.stage("post");
     // What's shown in the view's place shows without the canvas.
     let own = Look {
         tonemapper: data.tonemapper,

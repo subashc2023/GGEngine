@@ -23,12 +23,14 @@ mod builds;
 mod compute;
 #[deny(unsafe_code)]
 pub(crate) mod graph;
+mod marks;
 mod pass;
 mod timer;
 mod transients;
 mod upload;
 
 use std::ffi::{CStr, CString};
+use std::fmt;
 use std::mem::ManuallyDrop;
 use std::ops::Range;
 use std::slice;
@@ -44,12 +46,14 @@ use crate::buffer::Buffer;
 use crate::codes;
 use crate::swapchain::{Failure, Stretch, failure};
 use crate::vma::Memory;
+use crate::wait::Watch;
 use crate::{
     COLOR_RANGE, ColorImage, DEPTH_RANGE, DepthImage, Device, StorageImage, Swapchain, copy_region,
     vk_error, vk_failed,
 };
 use batches::{Plan, Timelines, Written};
 use graph::{Access, BufferDecl, Hazard, ImageDecl, PassKind, Queue, Use};
+use marks::Marks;
 use timer::Timer;
 use transients::Transients;
 use upload::Arena;
@@ -203,6 +207,10 @@ pub struct Frames {
     gpu_time: Option<Duration>,
     /// The last timestamp of the last frame that was timed, in the bits that count.
     timed_end: Option<u64>,
+    /// The stages of the last frame whose timestamps came back, as [`Frames::stage_times`] says.
+    stage_times: Vec<(&'static str, Duration)>,
+    /// How far the GPU got through each frame, where passes are marked ([`Frames::mark_passes`]).
+    marks: Option<Marks>,
     /// The barriers before the pass or the blit being recorded, kept so frames don't allocate.
     barriers: Vec<vk::ImageMemoryBarrier2<'static>>,
     buffer_barriers: Vec<vk::BufferMemoryBarrier2<'static>>,
@@ -449,6 +457,8 @@ impl Frames {
             timers,
             gpu_time: None,
             timed_end: None,
+            stage_times: Vec::with_capacity(timer::MOST_STAGES),
+            marks: None,
             barriers: Vec::new(),
             buffer_barriers: Vec::new(),
             spare_targets: Vec::new(),
@@ -888,6 +898,9 @@ impl Frames {
                 vk_failed("vkResetCommandPool", format_args!("frame {slot}'s pool")),
             )?;
         }
+        if let Some(marks) = &mut self.marks {
+            marks.begin_frame(slot, self.submitted + 1);
+        }
         let mut passes = [0; 2];
         for &batch in &self.plan.of_pass {
             passes[self.plan.batches[batch].queue.index()] += 1;
@@ -1052,8 +1065,53 @@ impl Frames {
         self.gpu_time
     }
 
-    /// Takes [`Frames::gpu_time`] from the timers' spans, once they've read a frame's timestamps.
+    /// Times each stage of the frames begun after ([`Graph::stage`]), if `on`.
+    ///
+    /// Each stage costs a timestamp. On KosmicKrisp it lets no pass after it run beside one before
+    /// it, so the frames take a little longer. With gg-core's `tracy` feature, which times each
+    /// pass, no stage is timed.
+    pub fn time_stages(&mut self, on: bool) {
+        for timer in &mut self.timers {
+            timer.stages = on;
+        }
+    }
+
+    /// The GPU time of each stage of the frame [`Frames::gpu_time`] gives, in the order they
+    /// first ran, those only the compute queue ran last. On one queue they add up to about that
+    /// time. On two they add up to more, because the queues run side by side.
+    ///
+    /// A stage lasts from its first pass's beginning to the next stage's on the same queue. One
+    /// that ran more than once, or on both queues, has the sum. Empty unless the stages were timed
+    /// ([`Frames::time_stages`]).
+    pub fn stage_times(&self) -> &[(&'static str, Duration)] {
+        &self.stage_times
+    }
+
+    /// Has the GPU mark each pass of the frames begun after as finished. The messages of a slow
+    /// wait, a hang and a lost device then name the pass the GPU was in.
+    ///
+    /// # Errors
+    ///
+    /// - The marks' buffer can't be made, such as with `gpu.out_of_memory`.
+    pub fn mark_passes(&mut self) -> Result<()> {
+        if self.marks.is_none() {
+            self.marks = Some(Marks::new(&self.device)?);
+        }
+        Ok(())
+    }
+
+    /// Takes [`Frames::gpu_time`] and [`Frames::stage_times`] from the timers, once they've read a
+    /// frame's timestamps.
     fn time_finished(&mut self) {
+        let period = f64::from(self.device.limits().timestamp_period);
+        let time = |ticks: u64| Duration::from_nanos((ticks as f64 * period) as u64);
+        self.stage_times.clear();
+        for &(stage, ticks) in self.timers.iter().flat_map(Timer::staged) {
+            match (self.stage_times.iter_mut()).find(|(name, _)| *name == stage) {
+                Some((_, sum)) => *sum += time(ticks),
+                None => self.stage_times.push((stage, time(ticks))),
+            }
+        }
         let spans = self.timers.iter().filter_map(Timer::span);
         let Some((first, last)) = spans.reduce(|(a, b), (c, d)| (a.min(c), b.max(d))) else {
             self.gpu_time = None;
@@ -1063,8 +1121,7 @@ impl Frames {
         let mask = (self.timers.iter().find_map(Timer::mask)).expect("a timed queue's mask");
         let ticks = timer::frame_ticks(first, last, self.timed_end, mask);
         self.timed_end = Some(last & mask);
-        let period = f64::from(self.device.limits().timestamp_period);
-        self.gpu_time = Some(Duration::from_nanos((ticks as f64 * period) as u64));
+        self.gpu_time = Some(time(ticks));
     }
 
     /// The bytes of GPU memory the graphs' own images are in, as the last frame begun made or
@@ -1148,7 +1205,27 @@ impl Frames {
     }
 
     fn wait(&self, frame: u64) -> Result<()> {
-        wait_on(&self.device, self.timeline, "frame timeline", frame)
+        self.wait_by(Watch::WORK, frame)
+    }
+
+    /// Waits for the GPU to finish `frame` as `watch` says.
+    fn wait_by(&self, watch: Watch<'_>, frame: u64) -> Result<()> {
+        let progress = Marks::progress(self.marks.as_ref());
+        wait_on(
+            &self.device,
+            watch,
+            self.timeline,
+            "frame timeline",
+            frame,
+            progress,
+        )
+    }
+
+    /// [`Frames::settle`], warning after each `slice` and never failing for its length, for tests
+    /// of slow frames.
+    pub(crate) fn settle_by(&mut self, slice: Duration) -> Result<()> {
+        self.wait_by(Watch::new(slice, None), self.submitted)?;
+        self.note_finished()
     }
 }
 
@@ -1173,13 +1250,21 @@ fn skip_lost(acquired: Result<Option<u32>>, target: usize) -> Result<Option<u32>
     }
 }
 
-/// Waits until `timeline`, the semaphore named `name`, reaches `value`.
+/// Waits until `timeline`, the semaphore named `name`, reaches `value`. Its messages end with
+/// `progress`.
 ///
 /// Past the deadline it fails with `gpu.hang`, as [`Device::wait`] says.
-fn wait_on(device: &Device, timeline: vk::Semaphore, name: &str, value: u64) -> Result<()> {
+fn wait_on(
+    device: &Device,
+    watch: Watch<'_>,
+    timeline: vk::Semaphore,
+    name: &str,
+    value: u64,
+    progress: impl fmt::Display,
+) -> Result<()> {
     let _zone = gg_core::zone!("wait for the GPU");
-    let subject = format_args!("semaphore {name:?} reaching {value}");
-    device.wait_semaphores(&[timeline], &[value], subject)
+    let subject = format_args!("semaphore {name:?} reaching {value}{progress}");
+    device.wait_semaphores_by(watch, &[timeline], &[value], subject)
 }
 
 /// Where the `read`th ID that slot `slot`'s frame reads back goes in `Frames::reads`.
@@ -1536,9 +1621,11 @@ impl Drop for Frames {
             if self.transfers_submitted > 0 {
                 wait_on(
                     &self.device,
+                    Watch::WORK,
                     self.transfer_timeline,
                     "upload timeline",
                     self.transfers_submitted,
+                    "",
                 )
             } else {
                 Ok(())
@@ -1785,13 +1872,11 @@ impl<'a> Frame<'a> {
         let commands = self.commands();
         let device = &self.frames.device;
         let timer = &mut self.frames.timers[self.queue.index()];
-        timer.begin(
-            device,
-            commands,
-            self.slot,
-            decl.label,
-            matches!(decl.kind, graph::PassKind::Render),
-        );
+        let draws = matches!(decl.kind, graph::PassKind::Render);
+        let flushed = timer.begin(device, commands, self.slot, decl.label, decl.stage, draws);
+        if let Some(marks) = &mut self.frames.marks {
+            marks.begin(draws || flushed);
+        }
         // SAFETY: the commands are recording outside a pass.
         unsafe { device.begin_label(commands, decl.label.name()) };
         for &(buffer, _) in graph.buffer_uses(pass) {
@@ -1869,6 +1954,10 @@ impl<'a> Frame<'a> {
         unsafe { device.end_label(commands) };
         let timer = &mut self.frames.timers[self.queue.index()];
         timer.end(device, commands, self.slot);
+        if let Some(marks) = &mut self.frames.marks {
+            let decl = &self.graph.passes[self.next - 1];
+            marks.mark(device, commands, self.slot, decl.label, decl.kind);
+        }
     }
 
     /// `image`'s image, view and size, for recording commands that use it. For a target, they're
@@ -2293,9 +2382,10 @@ impl<'a> Frame<'a> {
 
     /// The address shaders reach `buffer`, one of the graph's own, through during the frame.
     ///
-    /// It's for data a pass reads in place, such as a table of where compute shaders write. A pass
-    /// that reaches the buffer must use it as its graph declared, as it must through
-    /// [`Pass::address`] and [`Compute::address`].
+    /// It's for data written before the passes that points into the buffer, such as a table of what
+    /// rays hit. Elsewhere, take the address from the pass, by [`Pass::address`] or
+    /// [`Compute::address`]: those check that it declared the buffer. This can't, and validation
+    /// doesn't see what shaders reach by address.
     ///
     /// # Panics
     ///
@@ -2714,6 +2804,7 @@ impl<'a> Frame<'a> {
             scratch,
             timelines,
             plan,
+            marks,
             #[cfg(target_os = "macos")]
             packets,
             ..
@@ -2767,7 +2858,7 @@ impl<'a> Frame<'a> {
             let queue = ready.expect("a frame's batches each wait for batches planned before it");
             left -= submits.len();
             let _zone = gg_core::zone!("submit");
-            let work = format_args!("frame {frame}");
+            let work = format_args!("frame {frame}{}", Marks::progress(marks.as_ref()));
             #[cfg(target_os = "macos")]
             if let Some(job) = &self.intersection
                 && queue == Queue::Graphics

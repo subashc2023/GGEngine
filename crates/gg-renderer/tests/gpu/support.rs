@@ -59,6 +59,7 @@ pub(crate) fn settings(uploads: Option<UploadPath>) -> Settings<'static> {
         pipeline_cache: None,
         pipeline_cache_file: None,
         capture: None,
+        watched: false,
         most_skipped: None,
     }
 }

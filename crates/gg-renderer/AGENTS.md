@@ -152,7 +152,9 @@ To capture a headless run instead:
 
 ## Profiling on a Mac
 
-Don't trust Tracy's pass times on a Mac: use Metal System Trace, which times each Metal encoder.
+Start with `gg status`, whose `frame_times` gives the last second's GPU time by stage. The renderer
+names the stages in [plan.rs](src/frame/plan.rs). For the passes in a stage, don't trust Tracy's
+times on a Mac: use Metal System Trace, which times each Metal encoder.
 
 - KosmicKrisp's timestamps are good only at render passes' edges, and a pass's fragment work lands
   after its end. So Tracy's pass times blame the wrong passes.

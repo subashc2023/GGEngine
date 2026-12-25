@@ -20,7 +20,7 @@ use gg_core::Result;
 
 use crate::buffer::Buffer;
 use crate::device::Retired;
-use crate::frame::BufferId;
+use crate::frame::{BufferId, PassId};
 use crate::vma::Memory;
 use crate::{Device, GpuBuffer, vk_failed};
 
@@ -63,6 +63,8 @@ pub struct DynamicBlas {
     pub(crate) vertices: u32,
     pub(crate) triangles: u32,
     pub(crate) opaque: bool,
+    /// The number of the last frame that built it, and the build pass.
+    pub(crate) built_in: (u64, PassId),
 }
 
 impl DynamicBlas {

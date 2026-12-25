@@ -942,6 +942,7 @@ impl Baker {
             pipeline_cache: None,
             pipeline_cache_file: None,
             capture: None,
+            watched: false,
             most_skipped: None,
         };
         let side = cell.max(1) * SAMPLES;

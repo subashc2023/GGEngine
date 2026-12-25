@@ -18,12 +18,13 @@ use gg_core::math::Vec4;
 use gg_gpu::harness;
 use gg_gpu::{BUFFER_SHRINK_WINDOW, ColorSpace};
 use gg_renderer::{
-    AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, Draws, Hdr, Map, Material, MeshDraw,
-    Mipmaps, ModelMesh, ModelVertex, Outline, PixelPick, Projection, Reflections, RenderData,
-    RenderLight, RenderLightKind, Renderer, Sampled, Settings, SkinVertex, SkyImage,
+    AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, BounceLight, Draws, Hdr, Map, Material,
+    MeshDraw, Mipmaps, ModelMesh, ModelVertex, Outline, PixelPick, Projection, Reflections,
+    RenderData, RenderLight, RenderLightKind, Renderer, Sampled, Settings, SkinVertex, SkyImage,
     TRACED_BOUNCES, Texels, Textures, Tracing, ViewMode, Viewpoint, Workflow, Wrap, codes,
 };
 
+use crate::bounce_light::bounce_renderer_with;
 use crate::cycles::Finish;
 use crate::support::*;
 
@@ -1761,7 +1762,8 @@ pub(crate) fn path_traced_masks_cover_as_the_raster_draws_them() {
 /// filtered bilinear and one nearest, times their vertices' alpha, 0.3 to 1, so the cutoff of 0.5
 /// crosses discs. Traced with micromaps and without (`Settings::micromaps: Some(false)`), the
 /// pixels are equal, byte for byte: a known micro-triangle changes no path, so one marked wrong
-/// would show. With micromaps, tracing starts over once, as their BLASes come in.
+/// would show. With micromaps, tracing starts over once, as their BLASes come in: frames of bounce
+/// light before it bake none.
 pub(crate) fn path_traced_micromaps_change_no_pixel() {
     const SIZE: u32 = 64;
     const SAMPLES: u32 = 32;
@@ -1769,6 +1771,7 @@ pub(crate) fn path_traced_micromaps_change_no_pixel() {
         let settings = Settings {
             tracing: Tracing::Queried,
             micromaps: Some(micromaps),
+            bounce_light: true,
             ..settings(None)
         };
         let mut renderer = match Renderer::headless_on(&harness::instance(), &settings, SIZE, SIZE)
@@ -1859,6 +1862,14 @@ pub(crate) fn path_traced_micromaps_change_no_pixel() {
         };
         let viewport = filling([SIZE, SIZE]);
         settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        // As many frames as a queue, a bake and its trace would take.
+        for _ in 0..4 {
+            let data = RenderData {
+                bounce_light: Some(BounceLight { spacing: 1.0 }),
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
         // Each frame's paths, until the pixels have taken them all.
         let mut taken = Vec::new();
         for _ in 0..4 * SAMPLES {
@@ -3517,7 +3528,7 @@ pub(crate) fn many_emitters_build_deterministically_and_refit() {
 /// animated joint poses across frames.
 pub(crate) fn path_traced_skinned_mesh_follows_animated_pose() {
     const SIZE: u32 = 64;
-    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+    let Some(mut renderer) = bounce_renderer_with(SIZE, SIZE, Tracing::Queried, true) else {
         return;
     };
     let mut stores = Stores::default();
@@ -3604,6 +3615,32 @@ pub(crate) fn path_traced_skinned_mesh_follows_animated_pose() {
         left_bent[0] > 180 && top_bent[0] < 10,
         "bent skinned pose did not update dynamic BLAS: top={top_bent:?}, left={left_bent:?}"
     );
+    // Probes, close-range light and reflections trace it too. Each of their passes checks that it
+    // declared the skinned vertices, whose reads validation doesn't see.
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.3; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let facing = Viewpoint {
+        projection: Projection::Perspective {
+            fov: 0.7,
+            near: 0.1,
+        },
+        ..viewpoint
+    };
+    for _ in 0..4 {
+        let data = RenderData {
+            bounce_light: Some(BounceLight { spacing: 1.0 }),
+            reflections: Some(Reflections {
+                ray_traced: true,
+                ..Reflections::default()
+            }),
+            ..stores.data(viewport, facing, &bent)
+        };
+        render_without_ui(&mut renderer, data);
+    }
     shut_down(renderer);
 }
 

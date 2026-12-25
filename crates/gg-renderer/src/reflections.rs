@@ -1480,7 +1480,7 @@ impl ReflectionPass {
                     && (!traced.uses_queries() || traced.tree_address() != 0)
                 {
                     let rt_frame = (rt_inputs.frame_data)(&|image| pass.sampled(image));
-                    let trace_data = TraceData::scene(traced.data());
+                    let trace_data = TraceData::scene(traced.data(&pass));
                     let rt_data = RtReflectionData {
                         world_from_ahead: seen.world_from_view * ahead,
                         view_mul: view_mul.to_array(),

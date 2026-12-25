@@ -23,9 +23,9 @@
 //!   (`TracedInstance::tested`), and take the rest as found. Through ray queries, a mesh's BLAS
 //!   meets each triangle once while an instance of it is tested, as shadow rays passing glass and
 //!   blends need.
-//! - Through ray queries on a device with micromaps, an unskinned mesh traced under a masked
-//!   material also has a BLAS over opacity micromaps, by which rays skip the alpha test where its
-//!   answer is certain, as [`Micromaps`] says.
+//! - Through ray queries on a device with micromaps, an unskinned mesh that paths are traced
+//!   through under a masked material also has a BLAS over opacity micromaps, by which rays skip the
+//!   alpha test where its answer is certain, as [`Micromaps`] says.
 //! - The emitters, every triangle of the instances that give off light, are in a table written as
 //!   they change, with a multi-workgroup chain of compute passes building or refitting an emitter
 //!   light tree over them in a frame's graph buffer.
@@ -51,8 +51,8 @@ use gg_bvh::{Placed, Scene as Parts, Top};
 use gg_core::math::{DMat4, DVec3, Mat4, Vec3};
 use gg_core::{Error, Result, label};
 use gg_gpu::{
-    Blas, BufferId, ComputePipeline, Device, DynamicBlas, Frame, GpuBuffer, Graph, GraphTriangles,
-    Opacity, PassId, Tlas, TlasInstance, Triangles,
+    Blas, BufferId, Compute, ComputePipeline, Device, DynamicBlas, Frame, GpuBuffer, Graph,
+    GraphTriangles, Opacity, PassId, Tlas, TlasInstance, Triangles,
 };
 use tracing::{debug, warn};
 
@@ -94,6 +94,16 @@ const TREE_BYTES: u64 = 136;
 /// Consecutive in-place refits a [`DynamicBlas`] performs before a full rebuild restores BVH
 /// quality.
 const MAX_BLAS_UPDATES: u32 = 16;
+
+/// Whether `mesh`, skinned and posed anew in frame `number` after `updates` refits, is rebuilt
+/// rather than refitted.
+///
+/// Meshes take turns by their handles, so characters first seen together don't all rebuild in one
+/// frame, every 17th.
+fn rebuilds(number: u64, mesh: u32, updates: u32) -> bool {
+    let turn = (number + u64::from(mesh)).is_multiple_of(u64::from(MAX_BLAS_UPDATES) + 1);
+    turn || updates >= MAX_BLAS_UPDATES
+}
 
 /// Consecutive in-place refits a [`Tlas`] performs before a full rebuild restores BVH quality.
 const MAX_TLAS_UPDATES: u32 = 16;
@@ -561,7 +571,8 @@ struct MicromapBlas {
 /// Rays skip the alpha test where the micromap's answer is certain. `shaders/opacity.slang` says
 /// how they're baked.
 ///
-/// - A frame that traces such an instance queues its mesh and material, if it uploaded nothing.
+/// - A frame that traces paths through such an instance queues its mesh and material, if it
+///   uploaded nothing. Probes' and reflections' rays are too few to win a bake back.
 /// - The next bakes up to [`MOST_BAKED`] of them, and builds a micromap and BLAS of each.
 /// - The one after traces the new BLASes, which start tracing over.
 ///
@@ -580,7 +591,7 @@ struct Micromaps {
     next_tag_id: u32,
     /// Set when the last recorded frame installed new micromap BLASes, forcing a gather next frame.
     just_built: bool,
-    /// Set when a masked instance skipped queuing due to an upload in that frame.
+    /// Set when a masked instance skipped queuing, in a frame that uploaded or traced no paths.
     needs_queue: bool,
     /// Candidate `needs_queue` discovered during the current gather, committed on success.
     next_needs_queue: bool,
@@ -816,7 +827,8 @@ struct GatherInputs<'a> {
     skinning: &'a Skinning,
     skin_buffer: Option<BufferId>,
     draws: &'a Draws,
-    uploaded: bool,
+    /// Whether instances may queue micromaps.
+    bakes: bool,
     found: &'a [TracedInstance],
 }
 
@@ -1098,7 +1110,7 @@ impl Queried {
             skinning,
             skin_buffer,
             draws,
-            uploaded,
+            bakes,
             found,
         } = *inputs;
         // A mesh gone or streamed anew has another BLAS made when next traced.
@@ -1246,10 +1258,10 @@ impl Queried {
                             let start = self.staged_joints.len();
                             self.staged_joints.extend_from_slice(joints);
                             let end = self.staged_joints.len();
-                            let work = if entry.updates < MAX_BLAS_UPDATES {
-                                SkinnedWork::Update
-                            } else {
+                            let work = if rebuilds(frame.number(), found.mesh, entry.updates) {
                                 SkinnedWork::Rebuild
+                            } else {
+                                SkinnedWork::Update
                             };
                             self.skinned_work.push(SkinnedTask {
                                 mesh: found.mesh,
@@ -1355,10 +1367,10 @@ impl Queried {
                             || micromaps.planned.iter().any(planned)
                             || micromaps.baking.iter().any(planned);
                         if !pending {
-                            if uploaded {
-                                micromaps.next_needs_queue = true;
-                            } else {
+                            if bakes {
                                 micromaps.next_queued.push(key);
+                            } else {
+                                micromaps.next_needs_queue = true;
                             }
                         }
                     }
@@ -1397,11 +1409,11 @@ impl Queried {
             != bytemuck::cast_slice::<TlasInstance, u8>(&self.instances)
     }
 
-    fn micromaps_active(&self, mesh_changes: u64, uploaded: bool) -> bool {
+    fn micromaps_active(&self, mesh_changes: u64, bakes: bool) -> bool {
         self.micromaps.as_ref().is_some_and(|m| {
             m.changes != mesh_changes
                 || m.just_built
-                || (m.needs_queue && !uploaded)
+                || (m.needs_queue && bakes)
                 || !m.planned.is_empty()
                 || !m.queued.is_empty()
                 || !m.baking.is_empty()
@@ -2489,6 +2501,8 @@ pub(crate) struct TracedScene {
     next_emitters: Vec<[u32; 2]>,
     /// Emitter table buffer with transactional staging and shrink window.
     emitter_table: StagedTable,
+    /// The frame's skinned vertices, if the hit table points into them: its rays' passes read them.
+    skin: Option<BufferId>,
     /// Emitter tree capacity planned for the next frame, at least one, power of two.
     emitter_room: u32,
     /// Emitters picked from the tree in the current frame (0 while tree room is too small).
@@ -2607,6 +2621,7 @@ impl TracedScene {
             emitters: Vec::new(),
             next_emitters: Vec::new(),
             emitter_table: StagedTable::new(64, size_of::<[u32; 2]>()),
+            skin: None,
             emitter_room: 1,
             emitter_picked: 0,
             emitter_building: false,
@@ -2800,7 +2815,8 @@ impl TracedScene {
     /// reporting a geometry change. Commits host state and `since` atomically only after every
     /// fallible GPU call returns `Ok`. On material-only changes (`table_changed &&
     /// !geometry_changed`), uploads only the hit and emitter tables with no TLAS or scene-BVH
-    /// rebuild.
+    /// rebuild. Masked instances queue micromaps only if it `bakes`: where a view traces paths and
+    /// the frame uploaded nothing.
     pub(crate) fn gather(
         &mut self,
         frame: &mut Frame<'_>,
@@ -2808,10 +2824,11 @@ impl TracedScene {
         skinning: &Skinning,
         skin_buffer: Option<BufferId>,
         draws: &Draws,
-        uploaded: bool,
+        bakes: bool,
     ) -> Result<Gathered> {
         let _zone = gg_core::zone!("traced scene");
         meshes.traced_draws(draws, &mut self.since.next);
+        self.skin = None;
         let counts = [meshes.changes(), meshes.scene_changes()];
         let mut pending_tlas = false;
         if let Scene::Queried(queried) = &mut self.scene {
@@ -2826,7 +2843,7 @@ impl TracedScene {
         let has_skins = !draws.skins.is_empty()
             || matches!(&self.scene, Scene::Queried(q) if q.has_active_skinned);
         let (micromaps_active, force_tlas_build) = match &self.scene {
-            Scene::Queried(q) => (q.micromaps_active(counts[0], uploaded), q.force_tlas_build),
+            Scene::Queried(q) => (q.micromaps_active(counts[0], bakes), q.force_tlas_build),
             Scene::Walked(_) => (false, false),
         };
         let can_fast_path = !self.since.is_stale(counts)
@@ -2915,7 +2932,7 @@ impl TracedScene {
                     skinning,
                     skin_buffer,
                     draws,
-                    uploaded,
+                    bakes,
                     found,
                 };
                 let outcome = queried.gather(frame, &inputs, traced, geometry, emitters, warned)?;
@@ -3015,6 +3032,7 @@ impl TracedScene {
         )?;
         self.gpu_dirty = false;
         // Atomic commit: every fallible GPU call succeeded.
+        self.skin = skin_buffer.filter(|_| has_active_skinned);
         if table_changed {
             std::mem::swap(&mut self.traced, &mut self.next_traced);
         }
@@ -3329,8 +3347,16 @@ impl TracedScene {
         }
     }
 
-    /// Returns shader-ready scene lookup fields for the last committed gather.
-    pub(crate) fn data(&self) -> SceneData {
+    /// Returns shader-ready scene lookup fields for the last committed gather, for `pass` to trace.
+    ///
+    /// # Panics
+    ///
+    /// - If the hit table points into skinned vertices that `pass` wasn't added reading. Validation
+    ///   can't see such a read.
+    pub(crate) fn data(&self, pass: &Compute<'_, '_>) -> SceneData {
+        if let Some(skin) = self.skin {
+            pass.address(skin);
+        }
         if let Some(walked) = self.walked_parts() {
             SceneData {
                 scene: halves(walked.nodes),
@@ -3442,6 +3468,25 @@ mod tests {
             .filter(|_| gather(&mut since, [1, 1], &[8], false))
             .count();
         assert_eq!(still, 0, "still frames gather nothing");
+    }
+
+    /// Of 50 characters first seen in one frame and posed in each since, at most 3 rebuild in a
+    /// frame, and each within every 17.
+    #[test]
+    fn characters_seen_together_rebuild_apart() {
+        let mut updates = [0; 50];
+        for number in 1..=64 {
+            let mut rebuilt = 0;
+            for (mesh, updates) in updates.iter_mut().enumerate() {
+                if rebuilds(number, mesh as u32, *updates) {
+                    (*updates, rebuilt) = (0, rebuilt + 1);
+                } else {
+                    *updates += 1;
+                }
+                assert!(*updates <= MAX_BLAS_UPDATES);
+            }
+            assert!(rebuilt <= 3, "{rebuilt} rebuild in frame {number}");
+        }
     }
 
     /// Material, tint and emissive edits leave geometry keys equal while geometry edits differ.

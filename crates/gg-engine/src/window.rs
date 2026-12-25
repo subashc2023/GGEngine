@@ -1926,6 +1926,7 @@ mod tests {
                         triangles: 0,
                     },
                     gpu: None,
+                    stages: crate::perf::StageTimes::default(),
                     adapted: None,
                 }
             }
