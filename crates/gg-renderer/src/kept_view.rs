@@ -51,6 +51,7 @@ struct Inputs {
     antialiasing: Antialiasing,
     render_scale: f32,
     exposure: f32,
+    emission_luminance: Option<f32>,
     auto_exposure: Option<AutoExposure>,
     from_viewport: bool,
     time: f32,
@@ -82,6 +83,7 @@ impl Inputs {
             antialiasing,
             render_scale,
             exposure,
+            emission_luminance,
             auto_exposure,
             from_viewport,
             time,
@@ -130,6 +132,7 @@ impl Inputs {
             antialiasing,
             render_scale,
             exposure,
+            emission_luminance,
             auto_exposure,
             from_viewport,
             time,
@@ -240,6 +243,7 @@ mod tests {
             antialiasing: Antialiasing::Taa,
             render_scale: 1.0,
             exposure: 1.0,
+            emission_luminance: None,
             auto_exposure: None,
             from_viewport: false,
             time: 1.0,
@@ -335,7 +339,7 @@ mod tests {
         for (i, change) in over.into_iter().enumerate() {
             assert_eq!(settle(&mut kept, change), Some(0), "change {i}");
         }
-        let under: [Change; 25] = [
+        let under: [Change; 26] = [
             |data| RenderData {
                 clear_color: [0.1; 4],
                 ..data
@@ -354,6 +358,10 @@ mod tests {
             },
             |data| RenderData {
                 exposure: 2.0,
+                ..data
+            },
+            |data| RenderData {
+                emission_luminance: Some(2.0),
                 ..data
             },
             |data| RenderData {

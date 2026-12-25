@@ -711,6 +711,7 @@
         "9f39b1c4d6087ed0": (
             Environment: (
                 exposure: 15.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: r#None,
                 antialiasing: r#None,

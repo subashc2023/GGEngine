@@ -48,8 +48,9 @@ pub(crate) fn tonemappers_match_their_reference() {
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     // Gray at 0.5 and at 2.
     let grays = [[80, 16], [144, 16]];
-    // Stephen Hill's fit of ACES's transforms, whose matrices keep gray gray.
+    // Stephen Hill's fit of ACES's transforms, whose matrices keep gray gray, of light 1/0.6 brighter.
     let aces = |v: f32| {
+        let v = v / 0.6;
         (v * (v + 0.024_578_6) - 0.000_090_537) / (v * (0.983_729 * v + 0.432_951) + 0.238_081)
     };
     let mut rows = Vec::new();
@@ -58,6 +59,7 @@ pub(crate) fn tonemappers_match_their_reference() {
         Tonemapper::PbrNeutral,
         Tonemapper::Aces,
         Tonemapper::Agx,
+        Tonemapper::Photographic,
     ] {
         let data = RenderData {
             tonemapper,
@@ -71,6 +73,8 @@ pub(crate) fn tonemappers_match_their_reference() {
             Tonemapper::PbrNeutral => Some([0.46, 0.96]),
             Tonemapper::Aces => Some([aces(0.5), aces(2.0)]),
             Tonemapper::Agx => None,
+            // From 0.444 up, it rolls off to 1.
+            Tonemapper::Photographic => Some([0.4949, 0.8537]),
         };
         for (pixel, gray) in grays.into_iter().zip(expected.into_iter().flatten()) {
             let gray = encoded(gray);
@@ -83,7 +87,7 @@ pub(crate) fn tonemappers_match_their_reference() {
         rows.extend(frame);
     }
     shut_down(renderer);
-    compare("tonemappers", WIDTH, HEIGHT * 4, &rows);
+    compare("tonemappers", WIDTH, HEIGHT * 5, &rows);
 }
 
 /// Colors past a half float's most show as white through PBR Neutral, and NaN shows as black.
@@ -1147,6 +1151,7 @@ pub(crate) fn hdr_keeps_sdrs_mid_tones_and_rolls_highlights_off_to_its_peak() {
         (grays, [at(8, 14).y, at(24, 14).y])
     };
     let aces = |v: f32| {
+        let v = v / 0.6;
         (v * (v + 0.024_578_6) - 0.000_090_537) / (v * (0.983_729 * v + 0.432_951) + 0.238_081)
     };
     let dim = Hdr {
@@ -1175,8 +1180,18 @@ pub(crate) fn hdr_keeps_sdrs_mid_tones_and_rolls_highlights_off_to_its_peak() {
                             let rolled = headroom - d * d / (x + d - 0.76);
                             Some(if x < 0.76 { x } else { rolled })
                         }
-                        Tonemapper::Aces => (gray <= 1.0).then(|| aces(gray)),
+                        Tonemapper::Aces => (gray <= 0.6).then(|| aces(gray)),
                         Tonemapper::Agx => None,
+                        Tonemapper::Photographic => {
+                            let past = gray - 0.444;
+                            let t = (gray / 0.2152).min(1.0);
+                            let toe = 0.2152 * math::libm::powf(gray / 0.2152, 1.28);
+                            Some(if past > 0.0 {
+                                0.444 + past / (1.0 + past / (headroom - 0.444))
+                            } else {
+                                toe + (gray - toe) * t * t * (3.0 - 2.0 * t)
+                            })
+                        }
                         Tonemapper::None => Some(gray.min(headroom)),
                     };
                     if let Some(want) = want {
@@ -1184,7 +1199,7 @@ pub(crate) fn hdr_keeps_sdrs_mid_tones_and_rolls_highlights_off_to_its_peak() {
                             (got - want).abs() <= tolerance * want + 1e-4,
                             "{what}: {gray} shows at {got} times white, not {want}"
                         );
-                    } else if gray <= 1.0 {
+                    } else if tonemapper == Tonemapper::Agx && gray <= 1.0 {
                         // SDR's frame is dithered in steps of 8 bits.
                         assert!(
                             (got - sdr).abs() <= 0.01 * sdr + 0.002,
@@ -4623,9 +4638,10 @@ pub(crate) fn lenses_vignette_fringe_and_grain_the_view() {
 ///
 /// 1. A 100% unlit view (bright unlit sprites, unlit model, bright clear color) produces zero
 ///    exposure drift from its starting `EV100 = 12.0` across 30 frames.
-/// 2. A mostly-unlit view (85% bright unlit sprites and emissive-only model over a 15% lit patch
-///    at `EV100 = 10.0`) settles within 0.15 stops of the lit patch's exposure, matching the
+/// 2. A mostly-unlit view (85% bright unlit sprites and unlit model over a 15% lit patch at
+///    `EV100 = 10.0`) settles within 0.15 stops of the lit patch's exposure, matching the
 ///    overlay-free control at both native resolution and `render_scale = 0.75` under TAA.
+/// 3. A patch that gives off as much light as the lit one reflects is metered as it is.
 pub(crate) fn auto_exposure_meters_only_lit_pixels() {
     const SIZE: u32 = 128;
     let viewport = filling([SIZE, SIZE]);
@@ -4698,8 +4714,12 @@ pub(crate) fn auto_exposure_meters_only_lit_pixels() {
     }
 
     // 2. Mostly-unlit view: 15.2% lit patch at EV100 = 10.0 (128 cd/m^2) + 84.8% bright unlit
-    // sprites and emissive-only model, verified against an overlay-free control and at 0.75x TAA.
-    let settle_ev = |with_overlays: bool, antialiasing: Antialiasing, render_scale: f32| -> f32 {
+    // sprites and model, verified against an overlay-free control and at 0.75x TAA.
+    let settle_ev = |glowing: bool,
+                     with_overlays: bool,
+                     antialiasing: Antialiasing,
+                     render_scale: f32|
+     -> f32 {
         let mut renderer = renderer(SIZE, SIZE);
         let mut stores = Stores {
             lights: vec![RenderLight {
@@ -4709,23 +4729,27 @@ pub(crate) fn auto_exposure_meters_only_lit_pixels() {
             ..Stores::default()
         };
         let square = model_square(&mut stores.meshes);
+        let [base_color, emissive] = if glowing {
+            [Vec4::W, Vec4::ONE]
+        } else {
+            [Vec4::ONE, Vec4::W]
+        };
         let lit_mat = stores.materials.add(&Material {
-            base_color: Vec4::ONE,
+            base_color,
+            emissive: emissive.truncate(),
             workflow: metallic(0.0, 1.0),
             specular: 0.0,
             ..Material::default()
         });
         let lit_patch =
             MeshDraw::with_material(square, lit_mat, &stores.materials, &mut stores.shaders);
-        let emissive_mat = stores.materials.add(&Material {
-            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
-            emissive: Vec3::splat(200.0),
-            workflow: metallic(0.0, 1.0),
-            specular: 0.0,
+        let unlit_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(200.0, 200.0, 200.0, 1.0),
+            unlit: true,
             ..Material::default()
         });
-        let emissive_model =
-            MeshDraw::with_material(square, emissive_mat, &stores.materials, &mut stores.shaders);
+        let unlit_model =
+            MeshDraw::with_material(square, unlit_mat, &stores.materials, &mut stores.shaders);
         let mut draws = Draws::default();
         // 15.2% lit patch: x in [-1.0, -0.22], y in [-1.0, -0.22].
         draws.push_draw(quad(-0.61, -0.61, 0.78, 0.78, -0.5), &lit_patch, 0);
@@ -4738,8 +4762,8 @@ pub(crate) fn auto_exposure_meters_only_lit_pixels() {
                     ..Sprite::default()
                 },
             );
-            // 23.8% bright emissive-only surface: x in [-1.0, -0.22], y in [-0.22, 1.0].
-            draws.push_draw(quad(-0.61, 0.39, 0.78, 1.22, -0.2), &emissive_model, 0);
+            // 23.8% bright unlit surface: x in [-1.0, -0.22], y in [-0.22, 1.0].
+            draws.push_draw(quad(-0.61, 0.39, 0.78, 1.22, -0.2), &unlit_model, 0);
         }
         settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
 
@@ -4749,6 +4773,7 @@ pub(crate) fn auto_exposure_meters_only_lit_pixels() {
             let data = RenderData {
                 clear_color: [0.0, 0.0, 0.0, 1.0],
                 exposure: gg_renderer::light_scale(14.0),
+                emission_luminance: Some(128.0),
                 auto_exposure: Some(auto_exposure),
                 antialiasing,
                 render_scale,
@@ -4762,12 +4787,17 @@ pub(crate) fn auto_exposure_meters_only_lit_pixels() {
         ev100
     };
 
-    let control_ev = settle_ev(false, Antialiasing::None, 1.0);
-    let overlay_ev = settle_ev(true, Antialiasing::None, 1.0);
-    let scaled_taa_ev = settle_ev(true, Antialiasing::Taa, 0.75);
+    let control_ev = settle_ev(false, false, Antialiasing::None, 1.0);
+    let overlay_ev = settle_ev(false, true, Antialiasing::None, 1.0);
+    let scaled_taa_ev = settle_ev(false, true, Antialiasing::Taa, 0.75);
+    let glowing_ev = settle_ev(true, false, Antialiasing::None, 1.0);
     assert!(
         (control_ev - 10.0).abs() < 0.05,
         "lit patch control settled at EV100 {control_ev}, not 10.0"
+    );
+    assert!(
+        (glowing_ev - 10.0).abs() < 0.05,
+        "a patch giving off 128 cd/m² settled at EV100 {glowing_ev}, not 10.0"
     );
     assert!(
         (overlay_ev - 10.0).abs() < 0.15 && (overlay_ev - control_ev).abs() < 0.15,

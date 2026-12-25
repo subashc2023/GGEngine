@@ -34,7 +34,8 @@
 // - The view's reflections replace the sky's specular light where found (`reflection`).
 // - The shadow-casting light lights only what its shadow maps see, and through glass only what the
 //   glass lets through (`passed_through`).
-// - Light times exposure, plus emission, then an atmosphere's haze (aerial.slang).
+// - Light times exposure, plus emission as `Frame::emission_shown` scales it, then an atmosphere's
+//   haze (aerial.slang).
 // - Where `LAYERED` is defined, for the materials that have them, a clearcoat over all of it, a
 //   cloth's sheen over that, and a dielectric's specular color (layers.slang).
 // - Where `TRANSLUCENT` is, for those and for what rays find, the diffuse light a material lets
@@ -2700,6 +2701,7 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
         bool unlit = (material.flags & UNLIT) != 0;
         return float4(unlit ? float3(0.0) : min(reflection.rgb, BRIGHTEST), color.a);
     }
+    emission *= frame.emission_shown;
     bool unlit = frame.light_count == 0 && frame.specular_levels == 0
         && frame.probes.irradiance == 0;
     if (unlit || (material.flags & UNLIT) != 0) {
@@ -2712,6 +2714,7 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
             : min(color.rgb + emission, BRIGHTEST);
         return float4(shown, color.a);
     }
+    is_lit = true;
     float3 view = normalize(frame.eye.xyz - world * frame.eye.w);
     float metallic;
     Surface lit = surface_of(material, world, view, geometric, interpolated, tangent, front,
@@ -2801,13 +2804,6 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
     }
 #endif
     float exposure = frame.exposure;
-    // Collapsed to one scalar across the light loop to avoid spilling `emission` and indirect RGB
-    // on Apple GPUs: `emit_lum > 0 && emit_lum > indirect_lum + direct_lum` iff
-    // `direct_lum < emit_excess`.
-    float emit_lum = luminance(emission);
-    float emit_excess = emit_lum > 0.0
-        ? emit_lum - luminance((sky_diffused + sky_reflected) * exposure + mirrored)
-        : -1.0;
     float3 rest;
     float direct_scale = exposure;
     if (frame.view_mode == VIEW_MODE_LIGHT) {
@@ -2874,7 +2870,6 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
                                                    shadowing, shadow, solid, turn);
         }
     }
-    is_lit = !(luminance(light_sum * direct_scale) < emit_excess);
     float3 shown = light_sum * direct_scale + rest;
     if (frame.view_mode != VIEW_MODE_LIGHT) {
         return float4(min(shown, BRIGHTEST), color.a);

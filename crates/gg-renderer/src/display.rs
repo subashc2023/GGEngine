@@ -47,9 +47,8 @@ impl Default for DisplayOutput {
 
 /// An HDR display's light, as a player sets it.
 ///
-/// Up to about three quarters of white, the view shows as in SDR, with SDR's white at
-/// `paper_white`. Brighter light rolls off to `peak` rather than to white
-/// ([`Tonemapper`](crate::Tonemapper)).
+/// The view's mid-tones show as in SDR, with SDR's white at `paper_white`. Brighter light rolls off
+/// to `peak` rather than to white, from where the [`Tonemapper`](crate::Tonemapper) says.
 ///
 /// The canvas's white is the paper white too. What it draws past white shows brighter, up to
 /// 10,000 nits and whatever the peak, as a picture to set the peak by needs. The display clips it.

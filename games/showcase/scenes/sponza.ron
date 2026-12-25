@@ -19,9 +19,10 @@
                 pull_in: 0.25,
             ),
             Environment: (
-                exposure: 11.8,
+                exposure: 9.0,
+                emission_luminance: None,
                 auto_exposure: None,
-                tonemapper: PbrNeutral,
+                tonemapper: Photographic,
                 antialiasing: Taa,
                 sky: Image("93955ed372497870"),
                 sky_luminance: 30000.0,
@@ -162,9 +163,10 @@
                 primary: false,
             ),
             Environment: (
-                exposure: 12.5,
+                exposure: 11.5,
+                emission_luminance: None,
                 auto_exposure: None,
-                tonemapper: PbrNeutral,
+                tonemapper: Photographic,
                 antialiasing: Taa,
                 sky: Image("93955ed372497870"),
                 sky_luminance: 30000.0,
@@ -253,7 +255,8 @@
                 primary: true,
             ),
             Environment: (
-                exposure: 14.2,
+                exposure: 9.9,
+                emission_luminance: None,
                 auto_exposure: Some((
                     min: 0.0,
                     max: 18.0,
@@ -263,7 +266,7 @@
                     low_percentile: 0.1,
                     high_percentile: 0.9,
                 )),
-                tonemapper: PbrNeutral,
+                tonemapper: Photographic,
                 antialiasing: Taa,
                 sky: Atmosphere((
                     rayleigh: (5.802, 13.558, 33.1),

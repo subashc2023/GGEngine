@@ -73,6 +73,9 @@ struct VolumeFrame {
     float turn;
     // Its texture slot is 0 where nothing covers the fog, or the probes say what does.
     Cover cover;
+    // Takes the light the frame before kept to this one's exposure.
+    float rescale;
+    uint unused[3];
 };
 
 struct VolumePush {
@@ -332,6 +335,7 @@ void light_main(uint3 froxel: SV_DispatchThreadID) {
         if (clip.w > 0.0 && all(then >= 0.0) && all(then <= 1.0) && lit_itself(then)) {
             SamplerState clamp_ = samplers[LINEAR_CLAMP];
             float4 last = volumes[push.history].SampleLevel(clamp_, then, 0.0);
+            last.rgb *= volume.rescale;
             lit = lerp(last, lit, volume.blend);
             if (froxel.z == uint(FOG_SLICES) - 1) {
                 float last_sky = textures[push.far_sky_history].SampleLevel(clamp_, then.xy, 0.0).r;

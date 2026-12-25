@@ -2019,6 +2019,7 @@
         "a950b0e2c9b79631": (
             Environment: (
                 exposure: 15.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: r#None,
                 antialiasing: r#None,

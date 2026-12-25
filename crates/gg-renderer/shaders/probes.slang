@@ -1012,7 +1012,7 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     uint3 at = uint3(probe_texel(slot, probe_idx), 0u);
     float4 state = storage[update.states_storage][at];
     float count = state.w;
-    float dark = RELIT_DARK / max(update.base_exposure, 1e-6);
+    float dark = RELIT_DARK / max(push.frame.exposure, 1e-6);
     uint moved = 0u;
     for (uint i = 0u; i < RAYS; i++) {
         moved += irr_moved[i];

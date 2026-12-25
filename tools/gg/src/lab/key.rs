@@ -3,7 +3,8 @@
 //! - The tracer, by the digest the game gives (`ViewportState::tracer`), and with it how many
 //!   times paths bounce when all of a view's light is asked for.
 //! - The scene's text, without its environments' settings that only the raster reads
-//!   ([`RASTER_ONLY`]), so tuning those keeps the references.
+//!   ([`RASTER_ONLY`]), so tuning those keeps the references, or that are unset, so one the engine
+//!   adds does too.
 //! - Every file the scene leads to, by asset ID or by path: prefabs, models, their buffers and
 //!   textures, scripts, and each one's ID file.
 //! - The view, by its name and by the viewpoint the game drew from.
@@ -50,7 +51,8 @@ pub(super) fn key(parts: &[(&str, &str)]) -> String {
     hex(&hash.finalize())[..32].to_owned()
 }
 
-/// `text`, a scene's or a prefab's, without what [`RASTER_ONLY`] names in its environments.
+/// `text`, a scene's or a prefab's, without what [`RASTER_ONLY`] names in its environments, and
+/// what's `None` there.
 fn traced_text(text: &str) -> String {
     const START: &str = "Environment: (";
     let mut out = String::with_capacity(text.len());
@@ -64,8 +66,9 @@ fn traced_text(text: &str) -> String {
             let end = value_end(fields, ',');
             // With its comma.
             let (field, more) = fields.split_at((end + 1).min(fields.len()));
-            let name = field.split(':').next().unwrap_or_default().trim();
-            if !RASTER_ONLY.contains(&name) {
+            let (name, value) = field.split_once(':').unwrap_or((field, ""));
+            let unset = value.trim().trim_end_matches(',') == "None";
+            if !unset && !RASTER_ONLY.contains(&name.trim()) {
                 out.push_str(field);
             }
             fields = more;
@@ -277,6 +280,11 @@ mod tests {
         let tuned = scene("11.8", "None", "Some((color: (1.0, 0.5, 0.2)))");
         assert_eq!(traced_text(&tuned), kept);
         assert_ne!(traced_text(&scene("12.0", "None", "None")), kept);
+        // A setting left unset is as if the scene didn't have it.
+        let added = tuned.replace("11.8,", "11.8, emission_luminance: None,");
+        assert_eq!(traced_text(&added), kept);
+        let set = tuned.replace("11.8,", "11.8, emission_luminance: Some(1.0),");
+        assert_ne!(traced_text(&set), kept);
         // Only the environment's own fields go.
         for part in [
             "exposure: 11.8",

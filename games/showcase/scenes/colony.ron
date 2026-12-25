@@ -3,6 +3,7 @@
         "a2c2000000000201": (
             Environment: (
                 exposure: 15.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: r#None,

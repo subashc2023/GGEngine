@@ -862,6 +862,7 @@
         "bf63207e048b5155": (
             Environment: (
                 exposure: 15.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: r#None,
                 antialiasing: r#None,

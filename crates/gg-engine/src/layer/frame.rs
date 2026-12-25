@@ -1144,6 +1144,8 @@ impl Context {
         frame.render_scale = self.view.render_scale;
         self.view.display.extract(frame);
         frame.exposure = self.drawing.environment.unwrap_or_default().light_scale();
+        frame.emission_luminance =
+            (self.drawing.environment).and_then(|seen| seen.emission_luminance);
         frame.auto_exposure = self.drawing.environment.and_then(|seen| seen.auto_exposure);
         frame.adapt_from = self.gpu.adapt_from.take();
         let sky = self.drawing.environment.and_then(|seen| seen.sky());

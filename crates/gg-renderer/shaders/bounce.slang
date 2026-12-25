@@ -154,8 +154,8 @@ struct ProbeUpdate {
     uint4 wraps[PROBE_CASCADES];
     // 128..192: xyz = cascade corner in frame space, w = spacing (0 = inactive).
     float4 corners[PROBE_CASCADES];
-    // 192: what light is divided by to go into the probes, the exposure before it adapts.
-    float base_exposure;
+    // 192: the exposure an emission of 1 shows as 1 at, `Frame::emission_exposure`.
+    float emission_exposure;
     // 196: 1 if previous-frame probes hold valid light, else 0.
     uint bouncing;
     // 200: deterministic RNG seed.

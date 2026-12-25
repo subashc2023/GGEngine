@@ -129,8 +129,8 @@ fn the_render_labs_models_are_what_its_code_makes() {
 ///
 /// - A pick of a view puts its place in the world alone, and with it each model the code makes for
 ///   the view. Its prefab saves to its own bytes.
-/// - Its exposure is fixed, and the one its emitters' light was written for: glTF gives emission as
-///   the view shows it.
+/// - Its exposure is fixed. An emission of 1 gives off what its models' was written for, which is
+///   what shows white at their exposure.
 /// - It has bounce light, ambient occlusion and ray-traced reflections, and nothing that a view of
 ///   paths traced leaves out: no grade, blur or lens.
 #[test]
@@ -156,11 +156,12 @@ fn the_render_labs_views_show_what_its_code_makes() {
             panic!("{stem}: one primary view, not {}", primary.len());
         };
         assert_eq!(view.order, order, "{stem}: the view picked");
+        let white = 1.0 / environment.light_scale();
+        let emitted = f64::from(environment.emission_luminance.unwrap_or(white));
         assert!(
-            (f64::from(environment.exposure) - shown.exposure).abs() < 1e-6,
-            "{stem}: exposed at {}, and its emitters for {}",
-            environment.exposure,
-            shown.exposure
+            (emitted * views::scale(shown.exposure) - 1.0).abs() < 1e-3,
+            "{stem}: an emission of 1 gives off {emitted} cd/m², and its emitters are for {}",
+            1.0 / views::scale(shown.exposure)
         );
         assert_eq!(environment.auto_exposure, None, "{stem}");
         assert_eq!(environment.antialiasing, Antialiasing::Taa, "{stem}");

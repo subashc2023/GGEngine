@@ -264,6 +264,14 @@ pub struct RenderData<'a> {
     /// Unlit draws (sprites, text, unlit materials) keep their colors. Shaders read it from the
     /// frame's data ([`Shaders::add`]).
     pub exposure: f32,
+    /// The luminance an emission of 1 gives off, in cd/m²: materials'
+    /// ([`Material::emissive`](crate::Material::emissive)) and draws'
+    /// ([`MeshDraw::emitting`](crate::MeshDraw::emitting)).
+    ///
+    /// Emission is light, so it's exposed as the lights' is. `None` is what shows as 1 at
+    /// `exposure`, 1 over it: white, until the exposure adapts away from there. Set it to change
+    /// `exposure` without changing how much of the light is emitters'. 1 takes emission in cd/m².
+    pub emission_luminance: Option<f32>,
     /// How the exposure adapts to what the view sees: see [`AutoExposure`]. `None` exposes every
     /// frame at `exposure`.
     ///
@@ -271,7 +279,7 @@ pub struct RenderData<'a> {
     ///   as it begins, so no frame waits. It shades at the last frame's exposure, moved toward the
     ///   last metering by how far `time` moved.
     /// - Until a metering comes back, frames shade at `exposure`, within the bounds. Then they take
-    ///   the metering's exposure at once.
+    ///   each metering's exposure at once, until the light has settled ([`AutoExposure`]).
     /// - A change to the bounds, the compensation or the speeds applies in its frame. A change to
     ///   the percentiles drops earlier meterings until one made with them comes back. That
     ///   metering is taken at once.
@@ -394,6 +402,7 @@ pub struct RenderData<'a> {
     /// - Ambient occlusion doesn't average with the frame before's.
     /// - The fog's volume doesn't blend into the frame before's light.
     /// - Motion blur treats the camera as still.
+    /// - An exposure that adapts takes what it meters of the new view at once.
     ///
     /// A frame [`from_viewport`](Self::from_viewport) keeps the first three histories, because a
     /// tool's look cuts with every move, and they follow a move.
@@ -456,6 +465,15 @@ pub struct RenderData<'a> {
 }
 
 impl RenderData<'_> {
+    /// The exposure an emission of 1 shows as 1 at: 1 over
+    /// [`emission_luminance`](Self::emission_luminance), or [`exposure`](Self::exposure). More than
+    /// 0, and infinite for an emission that gives nothing off.
+    pub(crate) fn emission_exposure(&self) -> f32 {
+        (self.emission_luminance.filter(|given| given.is_finite()))
+            .map_or(self.exposure, |given| 1.0 / given.max(0.0))
+            .max(f32::MIN_POSITIVE)
+    }
+
     /// Whether the frame keeps none of the view's histories, as [`cut`](Self::cut) and
     /// [`jumped`](Self::jumped) say.
     pub(crate) fn forgets_history(&self) -> bool {

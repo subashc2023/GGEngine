@@ -696,6 +696,7 @@
         "db5b5fab8f4d3e27": (
             Environment: (
                 exposure: 13.5,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,

@@ -19,16 +19,21 @@ static const float3x3 REC709_TO_REC2020 = float3x3(
     0.069097, 0.919541, 0.011362,
     0.016391, 0.088013, 0.895595);
 
-// SMPTE ST 2084's encoding (PQ) of light whose 1 is 10,000 nits. It takes 0 to about 7e-7, so 0 is
-// kept apart: black is 0 exactly.
+// SMPTE ST 2084's encoding (PQ) of light whose 1 is 10,000 nits, and its constants.
+static const float PQ_M1 = 0.1593017578125;
+static const float PQ_M2 = 78.84375;
+static const float PQ_C1 = 0.8359375;
+static const float PQ_C2 = 18.8515625;
+static const float PQ_C3 = 18.6875;
+
+float3 pq(float3 light) {
+    float3 p = pow(light, PQ_M1);
+    return pow((PQ_C1 + PQ_C2 * p) / (1.0 + PQ_C3 * p), PQ_M2);
+}
+
+// `pq` as a target takes it. It takes 0 to about 7e-7, so 0 is kept apart: black is 0 exactly.
 float3 pq_encoded(float3 light) {
-    const float M1 = 0.1593017578125;
-    const float M2 = 78.84375;
-    const float C1 = 0.8359375;
-    const float C2 = 18.8515625;
-    const float C3 = 18.6875;
-    float3 p = pow(saturate(light), M1);
-    return select(light <= 0.0, float3(0.0), pow((C1 + C2 * p) / (1.0 + C3 * p), M2));
+    return select(light <= 0.0, float3(0.0), pq(saturate(light)));
 }
 
 // `color`, linear with SDR's white at 1, as a target of `space` takes it. `white` is what the

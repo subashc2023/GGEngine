@@ -408,6 +408,8 @@ impl Recorder<'_> {
             lamp_pixel: 0.0,
             glass: GlassData::default(),
             drawn_scale: 1.0,
+            emission_exposure: data.emission_exposure(),
+            emission_shown: exposure / data.emission_exposure(),
             unused: 0,
         }
     }
@@ -579,7 +581,7 @@ impl Recorder<'_> {
             )?;
         }
         // Bounce light's probes, before the view's draws: its rays share this frame's uploaded
-        // light array and take the unadapted scene exposure (`data.exposure`).
+        // light array.
         if let Some(plan) = &before.bounce {
             let traced_data = |lights_addr: u64, sampled: &dyn Fn(ImageId) -> u32| {
                 let lit = sky_data(viewing, sampled);
@@ -609,7 +611,7 @@ impl Recorder<'_> {
                 traced,
                 &self.passes.meshes,
                 lights,
-                data.exposure,
+                data.emission_exposure(),
                 static_inputs,
                 traced_data,
             )?;

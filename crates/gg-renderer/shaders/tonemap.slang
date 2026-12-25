@@ -63,7 +63,8 @@ struct Push {
 static const uint PBR_NEUTRAL = 0;
 static const uint ACES = 1;
 static const uint AGX = 2;
-static const uint NONE = 3;
+static const uint PHOTOGRAPHIC = 3;
+static const uint NONE = 4;
 
 // No view image: `NO_IMAGE` in src/tonemap.rs.
 static const uint NO_IMAGE = 0xFFFFFFFFu;
@@ -83,9 +84,9 @@ float3 sampled(float2 at) {
 
 #include "tent.slang"
 
-// A tonemapper's curve past its knee, for an HDR target: from the curve's value there, `at`, along
-// its `slope` there, rolling off to `headroom` as light grows without end. `past` is how far the
-// light is past the knee.
+// A tonemapper's curve past its knee, for an HDR target, and for SDR's too in `photographic`: from
+// the curve's value there, `at`, along its `slope` there, rolling off to `headroom` as light grows
+// without end. `past` is how far the light is past the knee.
 float3 shoulder(float3 past, float at, float slope) {
     float3 risen = slope * past;
     return at + risen / (1.0 + risen / (push.headroom - at));
@@ -124,12 +125,16 @@ static const float3x3 ACES_OUTPUT = float3x3(
     -0.10208, 1.10813, -0.00605,
     -0.00327, -0.07276, 1.07602);
 
+// What light is brightened by first, as three.js does for the same fit: 0.18 then shows as 0.21, as
+// AgX shows it, where the fit alone shows it as 0.11.
+static const float ACES_LIFT = 1.0 / 0.6;
+
 // The fit at 1, its knee in HDR, and its slope there.
 static const float ACES_AT_KNEE = 0.6191154;
 static const float ACES_KNEE_SLOPE = 0.3253934;
 
 float3 aces(float3 color) {
-    color = mul(ACES_INPUT, color);
+    color = mul(ACES_INPUT, color * ACES_LIFT);
     // The RRT and ODT, fitted.
     float3 a = color * (color + 0.0245786) - 0.000090537;
     float3 b = color * (0.983729 * color + 0.4329510) + 0.238081;
@@ -187,6 +192,64 @@ float3 agx(float3 color) {
     }
     color = mul(color, AGX_OUTSET);
     color = pow(max(color, 0.0), 2.2);
+    return clamp(mul(color, REC2020_TO_SRGB), 0.0, push.headroom);
+}
+
+// A photograph's look, after Gran Turismo 7's tonemapping, which Polyphony Digital published under
+// the MIT license:
+// https://blog.selfshadow.com/publications/s2025-shading-course/pdi/supplemental/gt7_tone_mapping.cpp
+//
+// - Shade darkens by a power of 1.28, eased into light as it is by `PHOTO_TOE`. So middle gray shows
+//   as it is, and shade keeps its detail.
+// - Past `PHOTO_KNEE` light rolls off by `shoulder`. Theirs reaches white at 1.5 times white, and
+//   what's brighter loses its detail.
+// - A curve on each channel turns hues and grays bright colors. A curve on ICtCp's intensity keeps
+//   hues, but bright colors never whiten. So colors are `PHOTO_HUE` of the second, faded to gray as
+//   its light passes the peak, and the rest of the first.
+//
+// Theirs are in units of 100 nits with white at 250, so these are over 2.5.
+static const float PHOTO_TOE = 0.2152;
+static const float PHOTO_KNEE = 0.444;
+static const float PHOTO_HUE = 0.6;
+// The share of PQ's 10,000 nits that light of 1 is seen at.
+static const float PHOTO_WHITE = 0.025;
+// Rec. 2020's primaries to the eye's cones and back, and their light in PQ to ICtCp and back, as
+// ITU-R BT.2100 gives them.
+static const float3x3 REC2020_TO_LMS = float3x3(
+    0.412109375, 0.523925781, 0.063964844,
+    0.166748047, 0.720458984, 0.112792969,
+    0.024169922, 0.075439453, 0.900390625);
+static const float3x3 LMS_TO_REC2020 = float3x3(
+    3.436606694, -2.506452119, 0.069845424,
+    -0.791329556, 1.983600452, -0.192270896,
+    -0.025949900, -0.098913715, 1.124863614);
+static const float3x3 LMS_TO_ICTCP = float3x3(
+    0.5, 0.5, 0.0,
+    1.613769531, -3.323486328, 1.709716797,
+    4.378173828, -4.245605469, -0.132568359);
+static const float3x3 ICTCP_TO_LMS = float3x3(
+    1.0, 0.008609037, 0.111029625,
+    1.0, -0.008609037, -0.111029625,
+    1.0, 0.560031336, -0.320627175);
+
+float3 ictcp(float3 rec2020) {
+    return mul(LMS_TO_ICTCP, pq(mul(REC2020_TO_LMS, rec2020) * PHOTO_WHITE));
+}
+
+float3 photographic(float3 color) {
+    color = mul(color, SRGB_TO_REC2020);
+    float3 toe = PHOTO_TOE * pow(color / PHOTO_TOE, 1.28);
+    float3 curved = lerp(toe, color, smoothstep(0.0, PHOTO_TOE, color));
+    float3 rolled = shoulder(max(color - PHOTO_KNEE, 0.0), PHOTO_KNEE, 1.0);
+    curved = select(color > PHOTO_KNEE, rolled, curved);
+    float3 seen = ictcp(color);
+    // The peak is gray, so its intensity is any channel's.
+    float peak = pq(float3(push.headroom * PHOTO_WHITE)).x;
+    float chroma = 1.0 - smoothstep(0.98, 1.16, seen.x / peak);
+    float3 encoded = mul(ICTCP_TO_LMS, float3(ictcp(curved).x, seen.yz * chroma));
+    float3 p = pow(max(encoded, 0.0), 1.0 / PQ_M2);
+    float3 lms = pow(max(p - PQ_C1, 0.0) / (PQ_C2 - PQ_C3 * p), 1.0 / PQ_M1) / PHOTO_WHITE;
+    color = lerp(curved, mul(LMS_TO_REC2020, lms), PHOTO_HUE);
     return clamp(mul(color, REC2020_TO_SRGB), 0.0, push.headroom);
 }
 
@@ -333,6 +396,9 @@ float4 fragment_main(float4 position: SV_Position) : SV_Target {
         break;
     case AGX:
         color = agx(color);
+        break;
+    case PHOTOGRAPHIC:
+        color = photographic(color);
         break;
     default:
         // As drawn, as far as the target's light goes: 1 in SDR. HDR shows what's past 1 too.

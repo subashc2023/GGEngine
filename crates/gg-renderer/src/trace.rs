@@ -268,6 +268,8 @@ pub(crate) struct Seen<'a> {
     /// 0 for the atmosphere.
     pub(crate) turn: f32,
     pub(crate) exposure: f32,
+    /// The exposure an emission of 1 shows as 1 at.
+    pub(crate) emission_exposure: f32,
     /// As [`MeshPass::uploaded`] says.
     pub(crate) uploaded: bool,
     /// The paths a pixel takes in all: `Some(n)` stops at `n.max(1)`; `None` accumulates without a
@@ -373,6 +375,7 @@ pub(crate) struct TracePass {
     sky: Option<f32>,
     turn: f32,
     exposure: f32,
+    emission_exposure: f32,
     bounces: u32,
     glass_as_cycles: bool,
     cycles_layers: u64,
@@ -417,6 +420,7 @@ impl TracePass {
             sky: None,
             turn: 0.0,
             exposure: 0.0,
+            emission_exposure: 0.0,
             bounces: 0,
             glass_as_cycles: false,
             cycles_layers: 0,
@@ -548,6 +552,7 @@ impl TracePass {
             || seen.turn != self.turn
             || seen.prefiltered
             || seen.exposure != self.exposure
+            || seen.emission_exposure != self.emission_exposure
             || seen.bounces != self.bounces
             || seen.glass_as_cycles != self.glass_as_cycles
             || seen.cycles_layers != self.cycles_layers
@@ -565,6 +570,7 @@ impl TracePass {
             self.sky = seen.sky;
             self.turn = seen.turn;
             self.exposure = seen.exposure;
+            self.emission_exposure = seen.emission_exposure;
             self.bounces = seen.bounces;
             self.glass_as_cycles = seen.glass_as_cycles;
             self.cycles_layers = seen.cycles_layers;

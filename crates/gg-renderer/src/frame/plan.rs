@@ -1638,6 +1638,7 @@ mod tests {
             antialiasing: Antialiasing::Taa,
             render_scale: 1.0,
             exposure: 1.0,
+            emission_luminance: None,
             auto_exposure: None,
             from_viewport: false,
             time: 0.0,

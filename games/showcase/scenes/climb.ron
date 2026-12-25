@@ -193,6 +193,7 @@
         "734ff5241ba82815": (
             Environment: (
                 exposure: 15.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Smaa,

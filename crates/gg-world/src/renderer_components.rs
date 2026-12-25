@@ -810,6 +810,7 @@ fn tonemapper_name(tonemapper: Tonemapper) -> &'static str {
         Tonemapper::PbrNeutral => "PbrNeutral",
         Tonemapper::Aces => "Aces",
         Tonemapper::Agx => "Agx",
+        Tonemapper::Photographic => "Photographic",
         Tonemapper::None => "None",
     }
 }
@@ -824,7 +825,8 @@ impl Reflect for Tonemapper {
         });
         let doc = "How the view's colors, drawn in high dynamic range, map into the range it shows: \
                    Khronos PBR Neutral, which keeps materials' colors; ACES, the film look; AgX, \
-                   Blender's; or none, each channel clamped.";
+                   Blender's; Photographic, a photograph's look, for worlds lit like real places; \
+                   or none, each channel clamped.";
         types.add::<Self>("Tonemapper".into(), doc.into(), |_| {
             Ok(Shape::Enum(variants.into()))
         })

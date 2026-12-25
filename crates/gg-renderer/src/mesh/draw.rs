@@ -1006,6 +1006,11 @@ pub(crate) struct FrameData {
     /// The pixels drawn per pixel the view shows, each way
     /// ([`mip_scale`](crate::upscale::mip_scale)). 1 on the canvas.
     pub(crate) drawn_scale: f32,
+    /// The exposure an emission of 1 shows as 1 at
+    /// ([`RenderData::emission_luminance`](crate::RenderData::emission_luminance)).
+    pub(crate) emission_exposure: f32,
+    /// What an emission of 1 shows as: `exposure` over it.
+    pub(crate) emission_shown: f32,
     pub(crate) unused: u32,
 }
 
@@ -1032,7 +1037,8 @@ const _: () = {
     assert!(offset_of!(FrameData, lamp_maps) == 1112);
     assert!(offset_of!(FrameData, glass) == 1128);
     assert!(offset_of!(FrameData, drawn_scale) == 1144);
-    assert!(size_of::<FrameData>() == 1152);
+    assert!(offset_of!(FrameData, emission_exposure) == 1148);
+    assert!(size_of::<FrameData>() == 1160);
 };
 
 #[cfg(test)]

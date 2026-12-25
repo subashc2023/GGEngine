@@ -29,22 +29,30 @@ static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tonemap.spv"));
 /// [`RenderData::tonemapper`](crate::RenderData::tonemapper) picks.
 ///
 /// On an HDR display, 1 shows at the paper white, and highlights roll off to the display's peak
-/// rather than to 1 ([`Hdr`](crate::Hdr)). Darker light maps as in SDR: up to 0.76 for
-/// [`PbrNeutral`](Self::PbrNeutral), and up to about 0.6 for [`Aces`](Self::Aces) and
-/// [`Agx`](Self::Agx), where light of 1 maps.
+/// rather than to 1 ([`Hdr`](crate::Hdr)). What shows darker maps as in SDR: up to 0.76 for
+/// [`PbrNeutral`](Self::PbrNeutral), about 0.6 for [`Aces`](Self::Aces) and [`Agx`](Self::Agx), and
+/// 0.44 for [`Photographic`](Self::Photographic).
+///
+/// Middle gray, 0.18, shows as 0.14 through [`PbrNeutral`](Self::PbrNeutral), as itself through
+/// [`Photographic`](Self::Photographic), and as 0.21 through [`Aces`](Self::Aces) and
+/// [`Agx`](Self::Agx).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tonemapper {
     /// Khronos PBR Neutral: base colors up to about 0.76 show as they are, less a dielectric's 0.04
     /// reflection. So glTF materials keep their colors. Brighter light rolls off toward white,
-    /// slightly desaturated.
+    /// slightly desaturated. Shade loses detail and gains saturation: light of 0.02 shows as 0.0025.
     #[default]
     PbrNeutral,
     /// ACES, as Stephen Hill fitted its reference rendering and output transforms. It gives the
-    /// film look: more contrast, darker mid-tones, shifted hues, saturated highlights.
+    /// film look: more contrast, darker shade, shifted hues, saturated highlights.
     Aces,
     /// AgX, Blender's default since 4.0, like three.js has it. Very bright saturated light doesn't
     /// clip to its primaries, but every color shifts a little.
     Agx,
+    /// A photograph's look, after Gran Turismo 7's tonemapping, for worlds lit like real places.
+    /// Shade keeps its detail, colors keep their hue and saturation, and highlights whiten as they
+    /// roll off.
+    Photographic,
     /// Each channel clamped to 0 to 1. A world without an environment shows this.
     ///
     /// It dithers only what the canvas covers and a blurred view. Colors of 8 bits stay exact where
@@ -55,7 +63,13 @@ pub enum Tonemapper {
 
 impl Tonemapper {
     /// In index order.
-    pub const ALL: [Self; 4] = [Self::PbrNeutral, Self::Aces, Self::Agx, Self::None];
+    pub const ALL: [Self; 5] = [
+        Self::PbrNeutral,
+        Self::Aces,
+        Self::Agx,
+        Self::Photographic,
+        Self::None,
+    ];
 
     /// Its index in [`ALL`](Self::ALL), which the tonemap shader switches on.
     pub fn index(self) -> u32 {
@@ -63,7 +77,8 @@ impl Tonemapper {
             Self::PbrNeutral => 0,
             Self::Aces => 1,
             Self::Agx => 2,
-            Self::None => 3,
+            Self::Photographic => 3,
+            Self::None => 4,
         }
     }
 }

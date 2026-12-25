@@ -32,12 +32,21 @@ pub struct Environment {
     /// Unlit content (sprites, text, unlit materials) is unaffected.
     #[reflect(default = 15.0)]
     pub exposure: f32,
+    /// Candela per square meter that an emission of 1 gives off: glowing materials' and
+    /// [`Emissive`](crate::Emissive)'s.
+    ///
+    /// Emission is light, exposed as the lights' is. `None` (default) is what shows as 1, white, at
+    /// `exposure`: 1.2 × 2^EV100. Give it to change `exposure` without changing how brightly
+    /// emitters light beside the lights, or as 1 for emission in candela per square meter, as glTF
+    /// has it.
+    pub emission_luminance: Option<f32>,
     /// How exposure adapts to the view's light, like eyes do ([`AutoExposure`]).
     ///
     /// The view uses `exposure` until first metered, then moves toward the meter. `None` (default)
     /// keeps `exposure`.
     pub auto_exposure: Option<AutoExposure>,
-    /// Maps the view's HDR colors into the shown range. Khronos PBR Neutral by default.
+    /// Maps the view's HDR colors into the shown range. Khronos PBR Neutral by default, which suits
+    /// flat art and products. [`Tonemapper::Photographic`] suits worlds lit like real places.
     ///
     /// It maps the world's sprites and text too. A game's canvas shows its colors as given, over
     /// what the tonemapper shows.
@@ -122,6 +131,7 @@ impl Default for Environment {
     fn default() -> Self {
         Self {
             exposure: 15.0,
+            emission_luminance: None,
             auto_exposure: None,
             tonemapper: Tonemapper::default(),
             antialiasing: Antialiasing::default(),
@@ -184,13 +194,15 @@ impl Environment {
 /// simulation's time, so a paused game's exposure holds.
 ///
 /// Until a metering returns, two frames later, frames shade at `exposure`. That first metering is
-/// taken at once. A change to the bounds, compensation or speeds shows in the frame it's made, so
-/// a script can ease the compensation each tick. A change to the percentiles waits for a metering
-/// by them, which is taken at once. The tool API's viewport adapts apart from the game's view. So
-/// looking round a dark room exposes neither the view nor a capture of it for the room.
+/// taken at once, and so is each after it until the view's bounced light has settled. A cut to
+/// another place does the same. A change to the bounds, compensation or speeds shows in the frame
+/// it's made, so a script can ease the compensation each tick. A change to the percentiles waits
+/// for a metering by them, which is taken at once. The tool API's viewport adapts apart from the
+/// game's view. So looking round a dark room exposes neither the view nor a capture of it for the
+/// room.
 ///
-/// What isn't lit (sprites, text, unlit materials) shows its colors at any exposure. It is still
-/// metered as though lit, brighter at darker exposures, so a view of little else runs to a bound.
+/// What isn't lit (sprites, text, unlit materials) shows its colors at any exposure, and isn't
+/// metered. Emission is light, so it's exposed and metered like the rest.
 #[derive(Reflect)]
 #[reflect(remote = AutoExposure)]
 struct AutoExposureMirror {

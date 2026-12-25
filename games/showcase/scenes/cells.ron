@@ -65,6 +65,7 @@
         "5b0c7e1a2f394d68": (
             Environment: (
                 exposure: 15.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,

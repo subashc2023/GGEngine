@@ -276,8 +276,8 @@ pub struct Material {
     pub occlusion_strength: f32,
     /// Emitted light, linear RGB, multiplied by its emissive texture's colors.
     ///
-    /// It is added as the view shows it, not scaled by exposure. So emissive white shows white at
-    /// any light.
+    /// 1 gives off [`RenderData::emission_luminance`](crate::RenderData::emission_luminance), which
+    /// by default shows white at the frame's given exposure, whatever else lights the surface.
     pub emissive: Vec3,
     pub emissive_texture: Sampled,
     pub alpha: AlphaMode,
@@ -949,7 +949,7 @@ pub struct Params {
     /// It is scalars, not a `Vec4`, so the struct stays 4-byte aligned and 32 bytes. That matches
     /// how Slang lays out `float tint[4]` and `float emissive[3]` after a `uint`.
     tint: [f32; 4],
-    /// Linear RGB added to the material's emission, as the view shows it: unscaled by exposure.
+    /// Linear RGB added to the material's emission, in its unit.
     emissive: [f32; 3],
 }
 
@@ -1024,9 +1024,8 @@ impl MeshDraw {
     /// The same draw with `emissive`, linear RGB, added to its emissive.
     ///
     /// Only a draw through one of `shaders`' model shaders changes, as in
-    /// [`tinted`](Self::tinted). The emissive adds to its material's emission. Like emission, it is
-    /// added as the view shows it, not scaled by exposure: an emissive of 1 shows white at any light,
-    /// and more blooms.
+    /// [`tinted`](Self::tinted). The emissive adds to its material's emission, in its unit
+    /// ([`Material::emissive`]): by default an emissive of 1 shows white, and more blooms.
     pub fn emitting(&self, emissive: Vec3, shaders: &Shaders) -> Self {
         let mut draw = *self;
         if draw.is_model(shaders) {

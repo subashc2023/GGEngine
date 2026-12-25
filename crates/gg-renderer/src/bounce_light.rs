@@ -270,8 +270,8 @@ pub(crate) struct ProbesUpdate {
     pub(crate) wraps: [[u32; 4]; CASCADES],
     /// Cascade corners in frame space (`xyz`) and spacing (`w`, 0 = inactive).
     pub(crate) corners: [Vec4; CASCADES],
-    /// The exposure before it adapts, which emission is divided by.
-    pub(crate) base_exposure: f32,
+    /// The exposure an emission of 1 shows as 1 at, which emission is divided by.
+    pub(crate) emission_exposure: f32,
     /// 1 when previous-frame probes hold valid light to bounce, else 0.
     pub(crate) bouncing: u32,
     /// Deterministic RNG seed.
@@ -311,7 +311,7 @@ const _: () = {
     assert!(offset_of!(ProbesUpdate, moved) == 0);
     assert!(offset_of!(ProbesUpdate, wraps) == 64);
     assert!(offset_of!(ProbesUpdate, corners) == 128);
-    assert!(offset_of!(ProbesUpdate, base_exposure) == 192);
+    assert!(offset_of!(ProbesUpdate, emission_exposure) == 192);
     assert!(offset_of!(ProbesUpdate, bouncing) == 196);
     assert!(offset_of!(ProbesUpdate, seed) == 200);
     assert!(offset_of!(ProbesUpdate, pair_budget) == 204);
@@ -824,7 +824,8 @@ pub(crate) struct FrameState {
     next_initial_load_complete: bool,
     /// GPU `ProbesData` template with `corners`, `wraps`, and `flags` populated.
     probes: ProbesData,
-    /// GPU `ProbesUpdate` template (slot indices, `emitter_count`, and `base_exposure` set at record).
+    /// GPU `ProbesUpdate` template (slot indices, `emitter_count`, and `emission_exposure` set at
+    /// record).
     update: ProbesUpdate,
 }
 
@@ -1040,7 +1041,7 @@ impl SchedulerState {
             moved,
             wraps: probes.wraps,
             corners: probes.corners,
-            base_exposure: 0.0,
+            emission_exposure: 0.0,
             bouncing,
             seed,
             pair_budget,
@@ -1325,8 +1326,8 @@ impl SkySignature {
 /// Deterministic fingerprint of all world state that affects bounce-light probe radiance.
 ///
 /// Any change to geometry, materials, textures, shaders, retained or frame-pushed draws, emitters,
-/// lights, sky/atmosphere, floating origin, or base exposure alters this signature and wakes probe
-/// updates immediately.
+/// lights, sky/atmosphere, floating origin, or emitters' luminance alters this signature and wakes
+/// probe updates immediately. The exposure doesn't: probes hold light as it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SceneSignature {
     mesh_changes: u64,
@@ -1338,7 +1339,8 @@ struct SceneSignature {
     sun_bits: [u32; 3],
     emitter_count: u32,
     origin_bits: [u64; 3],
-    base_exposure_bits: u32,
+    /// The exposure an emission of 1 shows as 1 at, or 0 without emitters.
+    emission_bits: u32,
     sky: SkySignature,
 }
 
@@ -1347,7 +1349,7 @@ fn scene_signature(
     inputs: StaticInputs<'_>,
     emitter_count: u32,
     origin: DVec3,
-    base_exposure: f32,
+    emission_exposure: f32,
     draw_scratch: &mut Vec<u8>,
 ) -> SceneSignature {
     meshes.traced_draws(inputs.draws, draw_scratch);
@@ -1362,17 +1364,22 @@ fn scene_signature(
             .map(f32::to_bits),
         emitter_count,
         origin_bits: [origin.x.to_bits(), origin.y.to_bits(), origin.z.to_bits()],
-        base_exposure_bits: base_exposure.to_bits(),
+        emission_bits: if emitter_count > 0 {
+            emission_exposure.to_bits()
+        } else {
+            0
+        },
         sky: SkySignature::new(inputs.sky, inputs.atmosphere),
     }
 }
 
 impl SceneSignature {
     /// Whether what gives off light and what surfaces are made of is the same in `other`: lights, sky,
-    /// exposure, materials and their textures.
+    /// emission's luminance, materials and their textures.
     fn lit_as(&self, other: &Self) -> bool {
-        (self.lights_hash, self.sky, self.base_exposure_bits)
-            == (other.lights_hash, other.sky, other.base_exposure_bits)
+        let emitting = self.emitter_count > 0 && other.emitter_count > 0;
+        (self.lights_hash, self.sky) == (other.lights_hash, other.sky)
+            && (!emitting || self.emission_bits == other.emission_bits)
             && self.surface_changes == other.surface_changes
     }
 
@@ -1882,11 +1889,10 @@ impl BounceLightPass {
     /// Records `plan`'s probe update passes into `frame`, tracing through `traced`.
     ///
     /// `lights_addr` is the frame's single shared GPU light-array address, forwarded into
-    /// `frame_data` so probe rays never re-upload the light array. `base_exposure` is the
-    /// unadapted scene exposure written to `ProbesUpdate::base_exposure`. Once a still scene's probes
-    /// hold [`MOST_HISTORY`] updates, probe ray-tracing and atlas-integration dispatches freeze
-    /// (`pair_budget = 0`) until any scene, lighting, sky, origin, exposure, or cascade change wakes
-    /// them.
+    /// `frame_data` so probe rays never re-upload the light array. `emission_exposure` is the
+    /// exposure an emission of 1 shows as 1 at. Once a still scene's probes hold [`MOST_HISTORY`]
+    /// updates, probe ray-tracing and atlas-integration dispatches freeze (`pair_budget = 0`) until
+    /// any scene, lighting, sky, origin, or cascade change wakes them.
     #[expect(
         clippy::too_many_arguments,
         reason = "each recording input is borrowed separately from the frame"
@@ -1898,7 +1904,7 @@ impl BounceLightPass {
         traced: &TracedScene,
         meshes: &MeshPass,
         lights_addr: u64,
-        base_exposure: f32,
+        emission_exposure: f32,
         static_inputs: StaticInputs<'_>,
         frame_data: impl Fn(u64, &dyn Fn(ImageId) -> u32) -> FrameData,
     ) -> Result<()> {
@@ -1907,7 +1913,7 @@ impl BounceLightPass {
         let [irradiance, distances, states] = plan.images;
         let emitter_count = traced.picked_emitters();
         let mut base_update = state.update;
-        base_update.base_exposure = base_exposure;
+        base_update.emission_exposure = emission_exposure;
         base_update.emitter_count = emitter_count;
         let missing_tlas = traced.uses_queries() && traced.tree_address() == 0;
         let static_eligible = !state.needs_clear
@@ -1925,7 +1931,7 @@ impl BounceLightPass {
             static_inputs,
             emitter_count,
             state.seen.origin,
-            base_exposure,
+            emission_exposure,
             &mut self.draw_scratch,
         );
         let pairs = Pairs {
@@ -2897,7 +2903,7 @@ mod tests {
             sun_bits: [0; 3],
             emitter_count: 0,
             origin_bits: [0, 0, 0],
-            base_exposure_bits: 1.0f32.to_bits(),
+            emission_bits: 0,
             sky: SkySignature::new(None, None),
         };
         let base = sig(42, 1, 1);

@@ -10,6 +10,7 @@
             ),
             Environment: (
                 exposure: 15.25,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
@@ -105,6 +106,7 @@
             ),
             Environment: (
                 exposure: 14.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Smaa,
@@ -190,6 +192,7 @@
             ),
             Environment: (
                 exposure: 15.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
@@ -305,6 +308,7 @@
             ),
             Environment: (
                 exposure: 15.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
@@ -371,6 +375,7 @@
             ),
             Environment: (
                 exposure: 14.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
@@ -434,6 +439,7 @@
             ),
             Environment: (
                 exposure: 15.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
@@ -993,6 +999,7 @@
             ),
             Environment: (
                 exposure: 15.35,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
@@ -1110,6 +1117,7 @@
             ),
             Environment: (
                 exposure: 14.85,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
@@ -1363,6 +1371,7 @@
             ),
             Environment: (
                 exposure: 15.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,

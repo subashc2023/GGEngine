@@ -183,6 +183,7 @@
         "46b5026c5fb1d346": (
             Environment: (
                 exposure: 15.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: r#None,
                 antialiasing: r#None,

@@ -70,6 +70,7 @@
             ),
             Environment: (
                 exposure: 5.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,

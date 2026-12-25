@@ -27,6 +27,7 @@ use gg_gpu::{
 };
 
 use crate::RenderLight;
+use crate::exposure::rescale;
 use crate::light::LUMINANCE;
 use crate::mesh::FrameData;
 use crate::reflections::ReflectionPass;
@@ -370,6 +371,8 @@ struct VolumeFrame {
     jitter: Vec3,
     turn: f32,
     cover: CoverData,
+    rescale: f32,
+    unused: [u32; 3],
 }
 
 const _: () = {
@@ -378,7 +381,8 @@ const _: () = {
     assert!(offset_of!(VolumeFrame, last_eye) == 128);
     assert!(offset_of!(VolumeFrame, jitter) == 144);
     assert!(offset_of!(VolumeFrame, cover) == 160);
-    assert!(size_of::<VolumeFrame>() == 192);
+    assert!(offset_of!(VolumeFrame, rescale) == 192);
+    assert!(size_of::<VolumeFrame>() == 208);
 };
 
 /// The fog's volume, kept from frame to frame in storage images, made at the froxels' size, as
@@ -397,7 +401,8 @@ pub(crate) struct Volume {
 }
 
 /// The last frame that lit the volume: its number, the froxels across and down, the volume's
-/// reach, its world-to-clip matrix without antialiasing's offset, and its eye.
+/// reach, its world-to-clip matrix without antialiasing's offset, its eye, and the exposure of the
+/// light in it.
 #[derive(Clone, Copy)]
 struct Lit {
     frame: u64,
@@ -405,6 +410,7 @@ struct Lit {
     reach: f32,
     clip_from_world: Mat4,
     eye: Vec3,
+    exposure: f32,
 }
 
 /// What says how much light from all around reaches the volume's air.
@@ -423,9 +429,9 @@ pub(crate) struct Volumed {
     first: usize,
     /// Which of its two light images the frame lights.
     turn: usize,
-    /// The last frame's world-to-clip matrix without antialiasing's offset and its eye, if the
-    /// frame blends into its light.
-    history: Option<(Mat4, Vec3)>,
+    /// The last frame's world-to-clip matrix without antialiasing's offset, its eye and its
+    /// exposure, if the frame blends into its light.
+    history: Option<(Mat4, Vec3, f32)>,
     /// Where in its froxel the frame samples, 0 to 1 each way, before each froxel's own turn. A
     /// frame without history samples the middles.
     jitter: Vec3,
@@ -524,7 +530,7 @@ impl Volume {
                     && last.size == [across, down]
                     && last.reach == reach
             })
-            .map(|last| (last.clip_from_world, last.eye));
+            .map(|last| (last.clip_from_world, last.eye, last.exposure));
         let index = self.lit % JITTERS + 1;
         let jitter = Vec3::new(halton(index, 2), halton(index, 3), halton(index, 5));
         Volumed {
@@ -538,7 +544,7 @@ impl Volume {
     }
 
     /// Notes that submitted frame `frame` lit the volume, drawn at `size` and reaching `reach`, by
-    /// `clip_from_world` without antialiasing's offset, from `eye`.
+    /// `clip_from_world` without antialiasing's offset, from `eye`, at `exposure`.
     pub(crate) fn lit(
         &mut self,
         frame: u64,
@@ -546,6 +552,7 @@ impl Volume {
         reach: f32,
         clip_from_world: Mat4,
         eye: Vec3,
+        exposure: f32,
     ) {
         let [across, down, _] = froxels(size);
         self.lit += 1;
@@ -555,6 +562,7 @@ impl Volume {
             reach,
             clip_from_world,
             eye,
+            exposure,
         });
     }
 
@@ -792,7 +800,8 @@ impl FogPass {
                 air: Air { cover, .. },
                 ..
             } = volume.volumed;
-            let (last_clip_from_world, last_eye) = history.unwrap_or((Mat4::ZERO, Vec3::ZERO));
+            let (last_clip_from_world, last_eye, last_exposure) =
+                history.unwrap_or((Mat4::ZERO, Vec3::ZERO, data.exposure));
             // A frame may plan for probes that no light reaches yet.
             let air = (volume.air).filter(|_| data.probes.irradiance != 0);
             let unlit = VolumePush {
@@ -839,6 +848,8 @@ impl FogPass {
                     (Some(cover), Some(image)) => cover.data(pass.sampled(image)),
                     _ => CoverData::default(),
                 },
+                rescale: rescale(data.exposure, last_exposure),
+                unused: [0; 3],
             };
             let push = VolumePush {
                 volume: pass.upload(bytemuck::bytes_of(&lit))?.address(),
@@ -1092,7 +1103,7 @@ mod tests {
         let places: Vec<(Vec3, f32)> = (0..2 * CYCLE)
             .map(|frame| {
                 let volumed = volume.volumed(0, frame as u64, size, 64.0, false, Air::default());
-                volume.lit(frame as u64, size, 64.0, Mat4::IDENTITY, Vec3::ZERO);
+                volume.lit(frame as u64, size, 64.0, Mat4::IDENTITY, Vec3::ZERO, 1.0);
                 (volumed.jitter, volumed.around)
             })
             .collect();
@@ -1123,12 +1134,12 @@ mod tests {
         let first = 10;
         let f0 = volume.volumed(first, 1, size, 64.0, false, Air::default());
         let written_f0 = first + 3 + f0.turn;
-        volume.lit(1, size, 64.0, Mat4::IDENTITY, Vec3::ZERO);
+        volume.lit(1, size, 64.0, Mat4::IDENTITY, Vec3::ZERO, 1.0);
         let f1 = volume.volumed(first, 2, size, 64.0, false, Air::default());
         assert_eq!(f1.prev_targets(), (first + 2, written_f0));
         let written_f1 = first + 3 + f1.turn;
         assert_ne!(written_f0, written_f1);
-        volume.lit(2, size, 64.0, Mat4::IDENTITY, Vec3::ZERO);
+        volume.lit(2, size, 64.0, Mat4::IDENTITY, Vec3::ZERO, 1.0);
         let f2 = volume.volumed(first, 3, size, 64.0, false, Air::default());
         assert_eq!(f2.prev_targets(), (first + 2, written_f1));
     }

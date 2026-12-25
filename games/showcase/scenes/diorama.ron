@@ -1277,6 +1277,7 @@
         "eeaf64e9aafe7999": (
             Environment: (
                 exposure: 13.05,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,

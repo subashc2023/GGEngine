@@ -29,8 +29,9 @@ impl Default for Tint {
 
 /// Light an entity's models give off, linear RGB, added to their materials' emission.
 ///
-/// It is added as the view shows it, as a material's is, not scaled by exposure. So an emissive of
-/// 1 shows white at any light, and brighter ones bloom. It reaches everything the entity carries,
+/// It is light, as a material's is: 1 gives off the environment's
+/// [`emission_luminance`](crate::Environment::emission_luminance), by default what shows white at
+/// its `exposure`, and brighter ones bloom. It reaches everything the entity carries,
 /// like a [`Tint`]: its children, and a model root's nodes. Emissives down the hierarchy add. None is
 /// black. Only model draws ([`MeshDraw::with_material`]'s) take it, and unlit materials ignore it.
 /// So a glowing pickup or target needs no asset of its own.

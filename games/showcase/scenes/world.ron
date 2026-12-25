@@ -10,6 +10,7 @@
         "5ce2f00000000002": (
             Environment: (
                 exposure: 12.95,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,

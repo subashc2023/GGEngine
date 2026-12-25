@@ -10,6 +10,7 @@
             ),
             Environment: (
                 exposure: 11.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: Agx,
                 antialiasing: Taa,
@@ -72,6 +73,7 @@
             ),
             Environment: (
                 exposure: 4.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: Agx,
                 antialiasing: Taa,
@@ -151,6 +153,7 @@
             ),
             Environment: (
                 exposure: 12.6,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: Agx,
                 antialiasing: Taa,
@@ -213,6 +216,7 @@
             ),
             Environment: (
                 exposure: 8.1,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: Agx,
                 antialiasing: Taa,
@@ -275,6 +279,7 @@
             ),
             Environment: (
                 exposure: 13.4,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: Agx,
                 antialiasing: Taa,
@@ -337,6 +342,7 @@
             ),
             Environment: (
                 exposure: 13.6,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: Agx,
                 antialiasing: Taa,
@@ -399,6 +405,7 @@
             ),
             Environment: (
                 exposure: 12.2,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: Agx,
                 antialiasing: Taa,
@@ -461,6 +468,7 @@
             ),
             Environment: (
                 exposure: 14.3,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: Agx,
                 antialiasing: Taa,
@@ -523,6 +531,7 @@
             ),
             Environment: (
                 exposure: 4.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: Agx,
                 antialiasing: Taa,
@@ -585,6 +594,7 @@
             ),
             Environment: (
                 exposure: 6.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: Agx,
                 antialiasing: Taa,
@@ -647,6 +657,7 @@
             ),
             Environment: (
                 exposure: 14.1,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: Agx,
                 antialiasing: Taa,
@@ -709,6 +720,7 @@
             ),
             Environment: (
                 exposure: 10.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: Agx,
                 antialiasing: Taa,

@@ -81,6 +81,7 @@
         "873752785259c1c2": (
             Environment: (
                 exposure: 5.5,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,

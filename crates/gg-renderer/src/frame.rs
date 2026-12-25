@@ -1979,7 +1979,15 @@ impl Renderer {
         }
         // What lit shading multiplies light by in this frame, as its view's exposure adapts.
         let adapting = &mut self.adapting[usize::from(data.from_viewport)];
-        let exposure = adapting.step(data.auto_exposure, data.exposure, number, data.time);
+        let settling = self.bounce_settling || !self.passes.meshes.streaming().is_empty();
+        let exposure = adapting.step(
+            data.auto_exposure,
+            data.exposure,
+            number,
+            data.time,
+            data.forgets_history(),
+            settling,
+        );
         self.exposed = exposure;
         debug_assert_eq!(number, frame.number(), "the frame begun is the one planned");
         self.passes.meshes.upload(
@@ -2052,6 +2060,7 @@ impl Renderer {
                 prefiltered: plan.is_some(),
                 turn: sky.map_or(0.0, |(source, _)| source.turn()),
                 exposure,
+                emission_exposure: data.emission_exposure(),
                 uploaded: self.passes.meshes.uploaded(),
                 samples: decided.samples,
                 bounces: decided.bounces,
@@ -2263,7 +2272,7 @@ impl Renderer {
         if effects.volumed {
             let reach = data.fog.map_or(0.0, |fog| fog.volume);
             let eye = data.viewpoint.position.as_vec3();
-            (self.carried.fog).lit(drawing, rendered, reach, unjittered, eye);
+            (self.carried.fog).lit(drawing, rendered, reach, unjittered, eye, exposure);
         }
         if let (true, Some(plan_state), Some(pass)) = (
             bounce_lit,

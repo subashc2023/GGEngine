@@ -15,6 +15,7 @@ pub enum Tonemapper {
     PbrNeutral,
     Aces,
     Agx,
+    Photographic,
     #[default]
     None,
 }
@@ -26,6 +27,7 @@ impl Tonemapper {
             "PbrNeutral" => Self::PbrNeutral,
             "Aces" => Self::Aces,
             "Agx" => Self::Agx,
+            "Photographic" => Self::Photographic,
             "None" => Self::None,
             _ => return None,
         })
@@ -38,6 +40,7 @@ impl Tonemapper {
             Self::PbrNeutral => pbr_neutral(light),
             Self::Aces => aces(light),
             Self::Agx => agx(light),
+            Self::Photographic => photographic(light),
             Self::None => light,
         };
         shown.clamp(Vec3::ZERO, Vec3::ONE)
@@ -80,24 +83,25 @@ fn aces(color: Vec3) -> Vec3 {
         [-0.10208, 1.10813, -0.00605],
         [-0.00327, -0.07276, 1.07602],
     ]);
-    let color = INPUT * color;
+    let color = INPUT * (color / 0.6);
     let over = color * (color + 0.024_578_6) - 0.000_090_537;
     let under = color * (0.983_729 * color + 0.432_951) + 0.238_081;
     OUTPUT * (over / under)
 }
 
+// The shader multiplies rows by these, so its rows are the columns here.
+const TO_REC2020: Mat3 = Mat3::from_cols_array_2d(&[
+    [0.6274, 0.0691, 0.0164],
+    [0.3293, 0.9195, 0.0880],
+    [0.0433, 0.0113, 0.8956],
+]);
+const FROM_REC2020: Mat3 = Mat3::from_cols_array_2d(&[
+    [1.6605, -0.1246, -0.0182],
+    [-0.5876, 1.1329, -0.1006],
+    [-0.0728, -0.0083, 1.1187],
+]);
+
 fn agx(color: Vec3) -> Vec3 {
-    // The shader multiplies rows by these, so its rows are the columns here.
-    const TO_REC2020: Mat3 = Mat3::from_cols_array_2d(&[
-        [0.6274, 0.0691, 0.0164],
-        [0.3293, 0.9195, 0.0880],
-        [0.0433, 0.0113, 0.8956],
-    ]);
-    const FROM_REC2020: Mat3 = Mat3::from_cols_array_2d(&[
-        [1.6605, -0.1246, -0.0182],
-        [-0.5876, 1.1329, -0.1006],
-        [-0.0728, -0.0083, 1.1187],
-    ]);
     const INSET: Mat3 = Mat3::from_cols_array_2d(&[
         [0.856_627_15, 0.137_318_97, 0.111_898_21],
         [0.095_121_24, 0.761_242, 0.076_799_42],
@@ -124,6 +128,55 @@ fn agx(color: Vec3) -> Vec3 {
     let color = (OUTSET * color).to_array();
     let color = color.map(|of| libm::powf(of.max(0.0), 2.2));
     FROM_REC2020 * Vec3::from_array(color)
+}
+
+fn photographic(color: Vec3) -> Vec3 {
+    const TOE: f32 = 0.2152;
+    const KNEE: f32 = 0.444;
+    const WHITE: f32 = 0.025;
+    const TO_LMS: Mat3 = rows([
+        [0.412_109_38, 0.523_925_8, 0.063_964_844],
+        [0.166_748_05, 0.720_459, 0.112_792_97],
+        [0.024_169_922, 0.075_439_45, 0.900_390_6],
+    ]);
+    const TO_ICTCP: Mat3 = rows([
+        [0.5, 0.5, 0.0],
+        [1.613_769_5, -3.323_486_3, 1.709_716_8],
+        [4.378_174, -4.245_605_5, -0.132_568_36],
+    ]);
+    // PQ's constants.
+    const M1: f32 = 0.159_301_76;
+    const M2: f32 = 78.84375;
+    const C1: f32 = 0.835_937_5;
+    const C2: f32 = 18.851_563;
+    const C3: f32 = 18.6875;
+    let each = |of: Vec3, curve: &dyn Fn(f32) -> f32| Vec3::from_array(of.to_array().map(curve));
+    let eased = |of: f32, from: f32, to: f32| {
+        let t = ((of - from) / (to - from)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let pq = |of: f32| {
+        let p = libm::powf(of * WHITE, M1);
+        libm::powf((C1 + C2 * p) / (1.0 + C3 * p), M2)
+    };
+    let ictcp = |of: Vec3| TO_ICTCP * each(TO_LMS * of, &pq);
+    let color = TO_REC2020 * color;
+    let curved = each(color, &|of| {
+        if of > KNEE {
+            let past = of - KNEE;
+            return KNEE + past / (1.0 + past / (1.0 - KNEE));
+        }
+        let toe = TOE * libm::powf(of / TOE, 1.28);
+        toe + (of - toe) * eased(of, 0.0, TOE)
+    });
+    let seen = ictcp(color);
+    let chroma = 1.0 - eased(seen.x / pq(1.0), 0.98, 1.16);
+    let encoded = Vec3::new(ictcp(curved).x, seen.y * chroma, seen.z * chroma);
+    let lms = each(TO_ICTCP.inverse() * encoded, &|of| {
+        let p = libm::powf(of.max(0.0), 1.0 / M2);
+        libm::powf((p - C1).max(0.0) / (C2 - C3 * p), 1.0 / M1) / WHITE
+    });
+    FROM_REC2020 * curved.lerp(TO_LMS.inverse() * lms, 0.6)
 }
 
 /// `light` as `tonemapper` shows it: a display's light, from 0 to 1.
@@ -237,8 +290,8 @@ mod tests {
     }
 
     /// Each tonemapper at places its curve is known: PBR Neutral keeps colors below its knee less
-    /// 0.04, ACES maps 1 to 0.6191 before its output's matrix, which keeps gray, and AgX maps
-    /// middle gray to about 0.18.
+    /// 0.04, ACES maps 0.6 to 0.6191 before its output's matrix, which keeps gray, AgX maps 1 to
+    /// 0.59, and the photographic curve keeps middle gray and a color's hue.
     #[test]
     fn tonemappers_show_what_the_engine_does() {
         let gray = |tonemapper: Tonemapper, of: f32| tonemapper.shown([of; 3]);
@@ -248,14 +301,26 @@ mod tests {
             Tonemapper::PbrNeutral.shown([0.5, 0.2, 0.0]),
             Vec3::new(0.5, 0.2, 0.0),
         );
-        near(gray(Tonemapper::Aces, 1.0), Vec3::splat(0.6191));
+        near(gray(Tonemapper::Aces, 0.6), Vec3::splat(0.6191));
         near(gray(Tonemapper::Agx, 1.0), Vec3::splat(0.590));
+        near(gray(Tonemapper::Photographic, 0.18), Vec3::splat(0.18));
+        near(gray(Tonemapper::Photographic, 1.0), Vec3::splat(0.722));
+        near(
+            Tonemapper::Photographic.shown([0.5, 0.2, 0.05]),
+            Vec3::new(0.499, 0.199, 0.044),
+        );
         near(gray(Tonemapper::None, 7.0), Vec3::ONE);
-        for tonemapper in [Tonemapper::PbrNeutral, Tonemapper::Aces, Tonemapper::Agx] {
+        for tonemapper in [
+            Tonemapper::PbrNeutral,
+            Tonemapper::Aces,
+            Tonemapper::Agx,
+            Tonemapper::Photographic,
+        ] {
             assert!(gray(tonemapper, 1e6).min_element() > 0.95, "{tonemapper:?}");
         }
         near(Tonemapper::Agx.shown([f32::NAN; 3]), Vec3::ZERO);
-        assert_eq!(Tonemapper::named("Aces"), Some(Tonemapper::Aces));
+        let named = Tonemapper::named("Photographic");
+        assert_eq!(named, Some(Tonemapper::Photographic));
         assert_eq!(Tonemapper::named("Filmic"), None);
     }
 

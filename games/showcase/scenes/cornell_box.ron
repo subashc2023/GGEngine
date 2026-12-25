@@ -267,6 +267,7 @@
         "e53fa78a8cca8d3e": (
             Environment: (
                 exposure: -0.2630344,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: Agx,
                 antialiasing: Taa,

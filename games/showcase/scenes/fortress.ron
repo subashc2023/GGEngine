@@ -945,6 +945,7 @@
             ),
             Environment: (
                 exposure: 15.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: r#None,
                 antialiasing: r#None,

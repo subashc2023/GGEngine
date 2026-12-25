@@ -834,6 +834,7 @@
         "7768c69a7c070467": (
             Environment: (
                 exposure: 6.3,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,

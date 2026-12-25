@@ -6,10 +6,10 @@ use std::sync::atomic::Ordering;
 use gg_core::math::{self, DVec3, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_gpu::harness;
 use gg_renderer::{
-    AlphaMode, Births, BounceLight, Bursts, Channel, Draws, Emission, EmitterShape, Fog, Map,
-    Material, MeshDraw, Mipmaps, Particles, Projection, Reflections, RenderData, RenderLight,
-    RenderLightKind, Renderer, Sampled, Settings, SkyImage, Texels, Tracing, Translucency, ViewMode,
-    Viewpoint, Viewport, Volume, Wrap,
+    AlphaMode, AutoExposure, Births, BounceLight, Bursts, Channel, Draws, Emission, EmitterShape,
+    Fog, Map, Material, MeshDraw, Mipmaps, Particles, Projection, Reflections, RenderData,
+    RenderLight, RenderLightKind, Renderer, Sampled, Settings, SkyImage, Texels, Tracing,
+    Translucency, ViewMode, Viewpoint, Viewport, Volume, Wrap,
 };
 
 use crate::cycles::{Finish, draw_triangles, flat};
@@ -983,6 +983,50 @@ pub(crate) fn bounce_light_emissive_only_cornell_box_lights_without_direct_light
         }
     }
 
+    // Emission is light: 3 stops under the given exposure, an adapted one takes the same 3 stops
+    // off what the probes hold of it, off the emitter and off paths.
+    let down = math::libm::log2f(8.0 / 1.2);
+    let adapted = AutoExposure {
+        min: down,
+        max: down,
+        ..AutoExposure::default()
+    };
+    let mut dimmed = |view_mode| {
+        for frame in 1..=200 {
+            let data = RenderData {
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                auto_exposure: Some(adapted),
+                bounce_light: Some(light),
+                view_mode,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            let settled = match view_mode {
+                None => frame >= 2 && !renderer.bounce_light_settling(),
+                Some(_) => renderer.path_traced() == Some(32),
+            };
+            if settled {
+                return light_read(&renderer);
+            }
+        }
+        panic!("{view_mode:?} never settled");
+    };
+    let dim = dimmed(None);
+    let dim_paths = dimmed(Some(ViewMode::PathTraced {
+        samples: Some(32),
+        bounces: 8,
+    }));
+    for (what, dim, full) in [("raster", &dim, &lit), ("paths", &dim_paths, &paths)] {
+        for (part, quads) in [("floor", 0), ("back wall", 9), ("emitter", 22)] {
+            let [dim, full] = [dim, full].map(|light| mean_over(light, &inside, &[quads]).0);
+            let kept = 8.0 * luminance(dim) / luminance(full);
+            assert!(
+                (kept - 1.0).abs() < 0.05,
+                "{what}: 3 stops down, the {part} shows {kept} times an eighth of {full}"
+            );
+        }
+    }
+
     // With bounce light disabled on a lightless emissive scene, emissive panels must still show
     // their emission on top of base color instead of rendering solid black.
     renderer.read_light(true);
@@ -1016,6 +1060,39 @@ pub(crate) fn bounce_light_emissive_only_cornell_box_lights_without_direct_light
         "non-emissive walls should keep unlit base color when scene has no lights: {back_unlit}"
     );
 
+    shut_down(renderer);
+
+    // The light the view gathers itself takes an emitter's as the probes do.
+    let tracing = if WALKED.load(Ordering::Relaxed) {
+        Tracing::Walked
+    } else {
+        Tracing::Queried
+    };
+    let Some(mut renderer) = bounce_renderer_with(width, height, tracing, true) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let draws = scene.draws(&mut stores);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    renderer.read_light(true);
+    let mut gathered = |auto_exposure| {
+        for _ in 0..MAX_SETTLE_FRAMES {
+            let data = RenderData {
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                auto_exposure,
+                bounce_light: Some(light),
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        luminance(mean_over(&light_read(&renderer), &inside, &[0]).0)
+    };
+    let (full, dim) = (gathered(None), gathered(Some(adapted)));
+    let paths = luminance(floor_paths);
+    assert!(
+        (full / paths - 1.0).abs() < 0.1 && (8.0 * dim / full - 1.0).abs() < 0.05,
+        "the floor gathers {full}, {dim} 3 stops down, and paths find {paths}"
+    );
     shut_down(renderer);
 }
 

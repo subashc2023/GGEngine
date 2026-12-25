@@ -27,6 +27,10 @@ const LOWEST: f32 = -12.0;
 /// Pixels across and down per histogram workgroup: `GROUP` in `shaders/exposure.slang`.
 const GROUP: u32 = 16;
 
+/// The most frames whose meterings are taken at once while their light settles. A cut's takes some
+/// 45, and light that a flickering lamp keeps changing never does.
+const MOST_SETTLING: u64 = 64;
+
 /// The names of the buffers frames read the meter back from: the game's view's and a tool's
 /// viewport's. The two adapt separately: see
 /// [`RenderData::from_viewport`](crate::RenderData::from_viewport).
@@ -55,8 +59,8 @@ fn exposure_value(scale: f32) -> f32 {
 /// What colors kept from a frame exposed at `then` are multiplied by to match a frame exposed at
 /// `now`.
 ///
-/// The colors kept are antialiasing's history and reflections' colors. The factor is `now` over
-/// `then`, or 1 where that isn't positive and finite.
+/// The colors kept are antialiasing's history, reflections' colors and the fog's volume. The factor
+/// is `now` over `then`, or 1 where that isn't positive and finite.
 pub(crate) fn rescale(now: f32, then: f32) -> f32 {
     Some(now / then)
         .filter(|scale| scale.is_finite() && *scale > 0.0)
@@ -71,8 +75,12 @@ pub(crate) fn rescale(now: f32, then: f32) -> f32 {
 /// meter takes the mean log2 luminance of the pixels between two percentiles. A reflected-light
 /// meter of ISO 100 and K = 12.5 calls for an exposure value of log2(luminance × 100 / 12.5). The
 /// exposure moves toward that, less the compensation and kept between `min` and `max`, at its own
-/// speeds up and down. Unlit things (sprites, text, unlit or emissive-dominated materials,
-/// unlit particles, clear color) show their colors at any exposure and are excluded from metering.
+/// speeds up and down. Unlit things (sprites, text, unlit materials and particles, clear color) show
+/// their colors at any exposure and are excluded from metering.
+///
+/// It takes each metering at once until the view's models have streamed and its bounced light has
+/// settled, at most 64 frames: from its first frame, and again from a cut
+/// ([`RenderData::cut`](crate::RenderData::cut)).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AutoExposure {
     /// The lowest EV100 it adapts to. What calls for lower shows darker. 0 by default, about a
@@ -323,9 +331,14 @@ pub(crate) fn metered((frame, read): (u64, &[u8])) -> Option<(u64, f32)> {
 #[derive(Debug, Default)]
 pub(crate) struct Adapting {
     percentiles: Option<[f32; 2]>,
+    /// The first frame whose metering counts.
     since: u64,
-    mean: Option<f32>,
+    /// The last metering that counts: its frame, and its mean.
+    metered: Option<(u64, f32)>,
     fresh: bool,
+    /// The first frame from `since` on lit by settled light, once one was. Meterings are taken at
+    /// once until one of it or a later frame has been.
+    settled: Option<u64>,
     taken: bool,
     called: f32,
     time: f32,
@@ -352,25 +365,30 @@ impl Adapting {
     /// Takes frame `frame`'s mean, if adapting and the frame metered by the current percentiles.
     pub(crate) fn meter(&mut self, frame: u64, mean: f32) {
         if self.percentiles.is_some() && frame >= self.since {
-            self.mean = Some(mean);
+            self.metered = Some((frame, mean));
             self.fresh = true;
         }
     }
 
     /// What lit shading multiplies light by in frame `number`, at `time` seconds: `scale`, unless
-    /// `auto_exposure` adapts it.
+    /// `auto_exposure` adapts it. `cut` says whether the view cut to this frame's, and `settling`
+    /// whether the last frame's models were streaming or its bounced light settling.
     ///
     /// When it adapts, the exposure value called for, before the compensation, moves toward the
     /// last mean's. It moves by at most a speed's stops a second, and never past the last mean's.
     /// It shows less the compensation, within the bounds. It starts at `scale`'s value, or at
-    /// [`adapt_from`](Self::adapt_from)'s. It takes the first mean metered by its percentiles at
-    /// once, also after they change. Until then it moves toward the last mean of those before.
+    /// [`adapt_from`](Self::adapt_from)'s. It takes means metered by its percentiles at once until
+    /// it has taken one of settled light, also after they change, and after a cut. A room's first
+    /// frame after a cut has none of its bounced light, and moving on from there would take seconds.
+    /// Until the first of them it moves toward the last mean of those before, but a cut's hold.
     pub(crate) fn step(
         &mut self,
         auto_exposure: Option<AutoExposure>,
         scale: f32,
         number: u64,
         time: f32,
+        cut: bool,
+        settling: bool,
     ) -> f32 {
         // A NaN's max is the number, 0.
         let dt = (time - self.time).max(0.0);
@@ -385,6 +403,9 @@ impl Adapting {
         };
         let compensation = auto_exposure.compensation;
         let percentiles = [auto_exposure.low_percentile, auto_exposure.high_percentile];
+        if cut && self.percentiles.is_some() {
+            self.adapt_from(self.called);
+        }
         match self.percentiles {
             None => {
                 let from = self.from.unwrap_or(exposure_value(scale) + compensation);
@@ -400,14 +421,21 @@ impl Adapting {
                 self.percentiles = Some(percentiles);
                 self.since = number;
                 self.fresh = false;
+                self.settled = None;
                 self.taken = false;
             }
-            Some(_) => {}
+            Some(_) => {
+                let waits = settling && number <= self.since + MOST_SETTLING;
+                if self.settled.is_none() && !waits && number > self.since {
+                    self.settled = Some(number - 1);
+                }
+            }
         }
-        if let Some(mean) = self.mean {
+        if let Some((frame, mean)) = self.metered {
             let target = auto_exposure.called(mean);
             self.called = if self.fresh && !self.taken {
-                self.taken = true;
+                self.fresh = false;
+                self.taken = self.settled.is_some_and(|settled| frame >= settled);
                 target
             } else {
                 // No time moves nothing, where an infinite speed times 0 would be NaN.
@@ -472,7 +500,8 @@ mod tests {
                     adapting.meter(frame - 2, mean);
                 }
                 let at = time + 0.1 * i as f32;
-                exposure_value(adapting.step(auto_exposure, light_scale(15.0), frame, at))
+                let scale = light_scale(15.0);
+                exposure_value(adapting.step(auto_exposure, scale, frame, at, false, false))
             })
             .collect()
     }
@@ -623,6 +652,45 @@ mod tests {
         let metered = [Some(5.0), Some(5.0), Some(5.0)];
         let got = shown(&mut adapting, Some(WIDE), 11, 1.0, &metered);
         assert_near(&got, &[15.0, 15.0, 8.0]);
+    }
+
+    /// A cut holds the exposure for the two frames that no metering of the new view has come back
+    /// for, then takes each metering at once while bounced light settles, and one of settled light.
+    /// From there it moves at its speeds. Light that never settles counts as settled after
+    /// [`MOST_SETTLING`] frames.
+    #[test]
+    fn a_cut_takes_meterings_at_once_until_light_settles() {
+        let scale = light_scale(15.0);
+        let mut adapting = Adapting::default();
+        // Sunlight, settled at 15. Then a cut at frame 4 to a room whose light fills up until frame
+        // 7's, for 5, 6, 7 and 8, and goes on to 7.
+        let bright = shown(&mut adapting, Some(WIDE), 1, 0.0, &[None, None, Some(12.0)]);
+        assert_near(&bright, &[15.0; 3]);
+        let mut frame = |number: u64, mean: f32, cut, settling| {
+            adapting.meter(number - 2, mean);
+            let time = 0.1 * (number - 1) as f32;
+            exposure_value(adapting.step(Some(WIDE), scale, number, time, cut, settling))
+        };
+        let got = [
+            frame(4, 12.0, true, false),
+            frame(5, 12.0, false, true),
+            frame(6, 2.0, false, true),
+            frame(7, 3.0, false, true),
+            frame(8, 4.0, false, false),
+            frame(9, 5.0, false, false),
+            frame(10, 4.0, false, false),
+        ];
+        assert_near(&got, &[15.0, 15.0, 5.0, 6.0, 7.0, 8.0, 7.9]);
+        // Another cut, to light that never settles.
+        frame(11, 4.0, true, false);
+        frame(12, 4.0, false, true);
+        let last = 11 + MOST_SETTLING;
+        for number in 13..=last + 2 {
+            let mean = (number % 2) as f32;
+            assert_near(&[frame(number, mean, false, true)], &[mean + METER]);
+        }
+        let slowed = frame(last + 3, 12.0, false, true);
+        assert!(slowed < 5.0, "{slowed} after light counts as settled");
     }
 
     /// NaN and infinite fields take the default's. A `max` below `min` is `min`, and negative

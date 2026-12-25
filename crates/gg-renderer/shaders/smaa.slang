@@ -11,11 +11,11 @@
 //
 // The view's colors are HDR; the reference's are as a display shows them. So SMAA sees light as
 // color grading and the tonemapper will show it, about: times color grading's slope, then rolled
-// off invertibly toward 1 above a shoulder (Khronos PBR Neutral's 0.76; under no tonemapper, which
-// clamps, the last 256th below 1). Edges are found on its sRGB-encoded luma, which the reference's
-// threshold is for; the blend mixes it and takes it back. So a pixel half covered by a bright sky
-// shows half of it once tonemapped, and an edge below the shoulder blends exactly as after color
-// grading and the tonemapper.
+// off invertibly toward 1 above a shoulder (Khronos PBR Neutral's 0.76 or the photographic curve's
+// 0.444; under no tonemapper, which clamps, the last 256th below 1). Edges are found on its
+// sRGB-encoded luma, which the reference's threshold is for; the blend mixes it and takes it back.
+// So a pixel half covered by a bright sky shows half of it once tonemapped, and an edge below the
+// shoulder blends exactly as after color grading and the tonemapper.
 //
 // `Push` matches `SmaaPush` in src/smaa.rs field for field.
 

@@ -102,7 +102,7 @@ static const float LAMP_CELL = 64.0;
 struct Material {
     // Linear RGBA, alpha not multiplied in: a specular-glossiness material's diffuse color.
     float4 base_color;
-    // Linear RGB, as the view shows it.
+    // Linear RGB, 1 of which shows as `Frame::emission_shown`.
     float3 emissive;
     // A metallic-roughness material's, 0 for the other.
     float metallic;
@@ -513,6 +513,10 @@ struct Frame {
     GlassFound glass;
     // The pixels drawn per pixel the view shows, each way: its render scale. 1 on the canvas.
     float drawn_scale;
+    // The exposure an emission of 1 shows as 1 at: an emission over it is light, in cd/m².
+    float emission_exposure;
+    // What an emission of 1 shows as, `exposure` over `emission_exposure`.
+    float emission_shown;
     uint unused;
 };
 

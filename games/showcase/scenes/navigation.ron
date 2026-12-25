@@ -746,6 +746,7 @@
         "7a4c9e1d3f2b6085": (
             Environment: (
                 exposure: 13.7,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,

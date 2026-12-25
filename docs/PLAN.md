@@ -529,7 +529,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Tile maps: layers, sloped or one-way tiles, chunks drawn from a cache | A script digs or builds rooms, or a map's tiles cost a frame |
 | Building: footprints colliding on tile maps (tile worlds' collide), floors that speed or slow walkers, footprints indexed by chunk for `fits` and the colony (each now reads the grid's children) | A game builds on a map, walks by floors, or holds thousands of buildings on one grid |
 | glTF that `add_model` refuses or ignores: morph targets, over 4 joints, cameras, sparse accessors, transmission's and thickness's textures, Draco | Each with its first model |
-| Materials: back-face culling for games' meshes, emission in physical units | A game needs one |
+| Materials: back-face culling for games' meshes | A game needs one |
 | SMAA's other presets, T2x, S2x and 4x, edges by depth or color; FXAA; exclusive fullscreen and its resolutions | A game needs them |
 | Exposure metered by center or spot, local, adapting while paused, on the GPU without lag | A game's light needs it |
 | Bloom's radius and threshold, lens dirt and flares, `.cube` LUTs, curves, lens distortion, moving dither | A look needs them |

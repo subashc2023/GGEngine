@@ -54,12 +54,14 @@ const _: () = {
 /// Where SMAA's view of light starts rolling off toward 1 under `tonemapper` (`seen` in
 /// `shaders/smaa.slang`).
 ///
-/// PBR Neutral's 0.76 serves ACES and AgX too. They roll off sooner and more gently. Under
-/// no tonemapper, which clamps at 1, it's 1 − 1/256: nearly the clamp, yet invertible.
+/// PBR Neutral's 0.76 serves ACES and AgX too. They roll off sooner and more gently. The
+/// photographic curve's is `PHOTO_KNEE` in `shaders/tonemap.slang`, with the same roll-off. Under no
+/// tonemapper, which clamps at 1, it's 1 − 1/256: nearly the clamp, yet invertible.
 fn shoulder(tonemapper: Tonemapper) -> f32 {
     match tonemapper {
         Tonemapper::None => 255.0 / 256.0,
         Tonemapper::PbrNeutral | Tonemapper::Aces | Tonemapper::Agx => 0.76,
+        Tonemapper::Photographic => 0.444,
     }
 }
 

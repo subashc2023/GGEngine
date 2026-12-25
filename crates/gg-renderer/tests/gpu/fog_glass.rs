@@ -3241,7 +3241,8 @@ pub(crate) fn the_viewport_turning_keeps_the_fog_and_occlusion_histories() {
 /// A lamp in fog in the dark lights the air round it.
 ///
 /// The air the lamp is seen through shows brighter than the air a quarter of the view aside. With
-/// no volume, lamps light no fog, and the two show alike.
+/// no volume, lamps light no fog, and the two show alike. The light the volume keeps follows the
+/// exposure in the frame it changes.
 pub(crate) fn lamps_light_the_fog_round_them() {
     const SIZE: [u32; 2] = [96, 64];
     let mut renderer = renderer(SIZE[0], SIZE[1]);
@@ -3310,6 +3311,24 @@ pub(crate) fn lamps_light_the_fog_round_them() {
     assert!(
         close(near, far),
         "without a volume, the air through the lamp shows {near:?}, unlike the air aside's {far:?}"
+    );
+    renderer.read_light(true);
+    let mut exposed = |exposure, frames| {
+        for _ in 0..frames {
+            let data = RenderData {
+                fog: Some(fog),
+                exposure,
+                ..stores.data(filling(SIZE), looking, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        light_read(&renderer)[(through[1] * SIZE[0] + through[0]) as usize].x
+    };
+    let (before, after) = (exposed(1.0, 24), exposed(0.125, 1));
+    let kept = after / before;
+    assert!(
+        (kept / 0.125 - 1.0).abs() < 0.1,
+        "3 stops down, the fog shows {kept} of its light, not an eighth"
     );
     shut_down(renderer);
 }

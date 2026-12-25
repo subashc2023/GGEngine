@@ -3,6 +3,7 @@
         "10198019752b6401": (
             Environment: (
                 exposure: 5.0,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,

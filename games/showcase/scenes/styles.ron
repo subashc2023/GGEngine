@@ -18,6 +18,7 @@
             ),
             Environment: (
                 exposure: 13.9,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
@@ -82,6 +83,7 @@
             ),
             Environment: (
                 exposure: 12.3,
+                emission_luminance: None,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,

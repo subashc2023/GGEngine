@@ -361,7 +361,7 @@ float3 near_light<S : IScene>(NearRays rays, S scene, float3 origin, float3 way,
         if (bounce == 0u && any(given > 0.0)) {
             given *= found_share(hit, at, start, way);
         }
-        light += throughput * given;
+        light += throughput * given * push.frame->emission_shown;
         if ((material.flags & UNLIT) != 0u) {
             break;
         }
@@ -502,7 +502,8 @@ void near_pixel<S : IScene>(S scene, uint2 thread) {
         float3 toward;
         float3 flux;
         float2 u = noise_at(pixel, rays.noise + 23u);
-        probe_nee(loadAligned<8>(push.frame), scene, origin, 1.0, u, random, toward, flux);
+        Frame frame = loadAligned<8>(push.frame);
+        probe_nee(frame, scene, origin, 1.0 / frame.emission_shown, u, random, toward, flux);
         float3 lit = finite(flux * max(dot(toward, near_normal(packed)), 0.0) / PI);
         light = min(light + lit, BRIGHTEST);
         ways += toward * luminance(lit);

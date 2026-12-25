@@ -1860,8 +1860,8 @@ float3 scattered_toward<let LAYERS : uint>(Surface lit, Lobes lobes, float3 way,
     return light;
 }
 // The light a material gives off where its color, maps', vertices' and tint's, is `color`, at `uv`,
-// with its instance's `emissive`: an unlit one's color, else its emission. As the view shows it,
-// exposed.
+// with its instance's `emissive`: an unlit one's color, else its emission. Light once it's over
+// `Frame::emission_exposure`. The raster and what reflects show an unlit surface's color itself.
 float3 emitted(Material material, float4 color, float2 uv, float3 emissive) {
     if ((material.flags & UNLIT) != 0) {
         return color.rgb;
@@ -2320,7 +2320,7 @@ DirectProposal emitter_proposal<let LAYERS : uint>(Frame frame, Surface lit, Lob
     float bounced = bounce_density<LAYERS>(lobes, lit.view, to_light, l, above, false);
     float weight = weighed(density, bounced);
     DirectProposal p;
-    p.unshadowed = reflected * given * (weight / (density * frame.exposure));
+    p.unshadowed = reflected * given * (weight / (density * frame.emission_exposure));
     p.to_light = to_light;
     // To just short of it, so the shadow ray doesn't find it.
     p.target = offset_ray(origin.x + to, facing > 0.0 ? front : -front);
@@ -2944,7 +2944,7 @@ bool scatter_path<S : IScene, let LAYERS : uint, let SIZED : bool>(S scene, uint
             ? hit_weight(hit, at, p.direction, p.last_at, p.last_normal, p.last_both,
                          p.last_density)
             : 1.0;
-        bring(p, p.throughput * given * (weight / frame.exposure));
+        bring(p, p.throughput * given * (weight / frame.emission_exposure));
     }
     // An unlit surface scatters nothing.
     if ((material.flags & UNLIT) != 0) {
@@ -3357,7 +3357,7 @@ Random probe_random(uint group_x, uint draw) {
 //   `glass_faces` before stepping through, matching `probe_visibility` without backface termination;
 //   double-sided thin glass shades both faces via `slab()`, and single-sided thin glass backfaces
 //   pass through. Opaque single-sided backfaces return `(0, 0, 0, -total_dist)`.
-// - Opaque hits evaluate direct light, physical emission (divided by `base_exposure`)
+// - Opaque hits evaluate direct light, emission (over `Frame::emission_exposure`)
 //   with balance-heuristic MIS against probe emitter NEE, and multi-bounce probe lookup.
 // - Round a lamp the ray goes on over the hit as a path does, up to `LAMP_BOUNCES` times, in place
 //   of that lookup. No probe stands inside a shade, and the light that bounces about in there is
@@ -3367,7 +3367,7 @@ Random probe_random(uint group_x, uint draw) {
 // before the shadow ray. With more held, a value still read wrong after a walk in 1 frame of
 // 329,000 on an M5 Max under KosmicKrisp (`Walked::walk`, docs/DEFECTS.md).
 float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
-                               bool bouncing, float base_exposure, uint group_x, uint ray) {
+                               bool bouncing, float emission_exposure, uint group_x, uint ray) {
     float3 throughput = float3(1.0);
     float3 light = float3(0.0);
     float3 start = origin;
@@ -3376,7 +3376,7 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
     uint bounces = 0;
     // Read from the frame whole, as model.slang's `shadow_main` says why.
     Material* materials = loadAligned<8>(push.frame).materials;
-    float inv_base_exposure = 1.0 / max(base_exposure, 1e-6);
+    float inv_emission_exposure = 1.0 / max(emission_exposure, 1e-6);
     for (uint passes = 0; passes <= PROBE_PASSES; passes++) {
         Hit hit = scene.nearest_face(materials, origin, direction);
         Random random = probe_random(group_x, ray + passes * PROBE_DRAWS);
@@ -3469,7 +3469,7 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
         bool goes_on = false;
 
         float3 given =
-            emitted_wide(material, color, at.uv, apart, at.emissive) * inv_base_exposure;
+            emitted_wide(material, color, at.uv, apart, at.emissive) * inv_emission_exposure;
         if (any(given > 0.0)) {
             float w_ray = 1.0;
             uint first = push.traced[hit.instance].emitters;
@@ -3581,9 +3581,11 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
 }
 
 // Omnidirectional emitter NEE sample for a probe at `probe_pos`, balance-MIS weighted against the
-// `RAYS` primary rays. `u` places it on the emitter picked.
-void probe_nee<S : IScene>(Frame frame, S scene, float3 probe_pos, float base_exposure, float2 u,
-                           inout Random random, out float3 out_dir, out float3 out_flux) {
+// `RAYS` primary rays. An emission of 1 shows as 1 at `emission_exposure`. `u` places it on the
+// emitter picked.
+void probe_nee<S : IScene>(Frame frame, S scene, float3 probe_pos, float emission_exposure,
+                           float2 u, inout Random random, out float3 out_dir,
+                           out float3 out_flux) {
     out_dir = float3(0.0);
     out_flux = float3(0.0);
     float chance;
@@ -3629,7 +3631,7 @@ void probe_nee<S : IScene>(Frame frame, S scene, float3 probe_pos, float base_ex
     // frames lost values after a walk (docs/DEFECTS.md).
     float apart = texels_apart(uv_area_of(corners.a, corners.b, corners.c), area, sqrt(dist2));
     float3 L_emit = emitted_wide(material, color, uv, apart, corners.emissive) * covered
-        / max(base_exposure, 1e-6);
+        / max(emission_exposure, 1e-6);
     if (!any(L_emit > 0.0)) {
         return;
     }
@@ -3679,8 +3681,8 @@ void probe_rays<S : IScene>(S scene, uint group_x, uint ray_idx) {
     uint place = probe_place(slot, probe_idx);
     uint turn = half_turn(probes.selected[pair_idx], half);
     float3 dir = ray_way(place, turn, ray_idx);
-    float4 found = probe_light(scene, origin, dir, update.bouncing != 0u, update.base_exposure,
-                               group_x, ray_idx);
+    float4 found = probe_light(scene, origin, dir, update.bouncing != 0u,
+                               update.emission_exposure, group_x, ray_idx);
     // Read anew after a walk, which may lose an address held: a write would then land anywhere.
     float4* found_at = loadAligned<8>(push.probes).rays;
     found_at[group_x * ALL_RAYS + ray_idx] = found;
@@ -3692,8 +3694,8 @@ void probe_rays<S : IScene>(S scene, uint group_x, uint ray_idx) {
         float4 way = ways[group_x * NEE_STRIDE + AIMED_WAYS + aimed];
         float4 lit = float4(0.0);
         if (way.w > 0.0) {
-            lit = probe_light(scene, origin, way.xyz, update.bouncing != 0u, update.base_exposure,
-                              group_x, RAYS + aimed);
+            lit = probe_light(scene, origin, way.xyz, update.bouncing != 0u,
+                              update.emission_exposure, group_x, RAYS + aimed);
         }
         found_at = loadAligned<8>(push.probes).rays;
         found_at[group_x * ALL_RAYS + RAYS + aimed] = lit;
@@ -3704,7 +3706,7 @@ void probe_rays<S : IScene>(S scene, uint group_x, uint ray_idx) {
         float3 nee_flux;
         float2 u = r2_point(~place, turn * NEE_RAYS + ray_idx);
         Random random = probe_random(group_x, ALL_RAYS + ray_idx);
-        probe_nee(loadAligned<8>(push.frame), scene, origin, update.base_exposure, u, random,
+        probe_nee(loadAligned<8>(push.frame), scene, origin, update.emission_exposure, u, random,
                   nee_dir, nee_flux);
         uint nee_base = group_x * NEE_STRIDE + ray_idx * 2u;
         float4* samples = loadAligned<8>(push.probes).nee;
@@ -4289,9 +4291,9 @@ bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay r
         }
 
         float3 emission = emitted_by(material, color, at.uv, diffs.duv_1, diffs.duv_2,
-                                     at.emissive);
+                                     at.emissive) / frame.emission_exposure;
         hit_radiance =
-            min(finite(max((direct + indirect) * frame.exposure + emission, 0.0)), BRIGHTEST);
+            min(finite(max((direct + indirect + emission) * frame.exposure, 0.0)), BRIGHTEST);
     }
 
     if (frame.fog.density > 0.0 || frame.aerial.luminance > 0.0) {

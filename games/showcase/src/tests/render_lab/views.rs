@@ -28,8 +28,8 @@ pub(super) fn shared() -> Vec<(&'static str, Model)> {
 /// Models, each by what it holds and what makes it.
 pub(super) type Models = &'static [(&'static str, fn() -> Model)];
 
-/// A view: its name in files, its exposure, which the scene's Environment has too, and its models,
-/// each named by what it holds.
+/// A view: its name in files, the exposure its models' emission shows as written at, which the
+/// scene's Environment has or gives the luminance for, and its models, each named by what it holds.
 pub(super) struct Shown {
     pub(super) stem: &'static str,
     pub(super) exposure: f64,

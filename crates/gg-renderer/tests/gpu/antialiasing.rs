@@ -2335,7 +2335,8 @@ fn disk(meshes: &mut Meshes, segments: u32) -> Mesh<[f32; 3]> {
 /// - 0.02, which only a display-encoded luma finds;
 /// - 1, which PBR Neutral's shoulder would darken;
 /// - 16 under PBR Neutral, which linear blending would brighten;
-/// - 2 under PBR Neutral graded by 0.5 after SMAA.
+/// - 2 under PBR Neutral graded by 0.5 after SMAA;
+/// - 4 under the photographic curve, which rolls off from 0.444.
 ///
 /// Below a render scale of 1, the upscale's filter blurs the edges. It leaves those of a disk of 16 as
 /// near their coverage as those of 0.25, where filtering plain light took them for white.
@@ -2442,6 +2443,7 @@ pub(crate) fn smaa_blends_by_how_much_of_each_pixel_the_edge_covers() {
         (1.0, Tonemapper::None, 1.0, [0.1, 0.11, 0.25]),
         (16.0, Tonemapper::PbrNeutral, 1.0, [0.12, 0.15, 0.3]),
         (2.0, Tonemapper::PbrNeutral, 0.5, [0.12, 0.15, 0.3]),
+        (4.0, Tonemapper::Photographic, 1.0, [0.1, 0.11, 0.25]),
     ];
     let [dim, bright] = [0.25, 16.0].map(|light| {
         let (_, [smaa, _], _) = distances(light, Tonemapper::PbrNeutral, 1.0, 0.75);

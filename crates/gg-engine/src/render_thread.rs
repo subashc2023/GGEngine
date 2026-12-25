@@ -57,6 +57,8 @@ pub(crate) struct Extracted {
     pub(crate) view_blur: f32,
     /// See [`RenderData::exposure`].
     pub(crate) exposure: f32,
+    /// See [`RenderData::emission_luminance`].
+    pub(crate) emission_luminance: Option<f32>,
     pub(crate) auto_exposure: Option<gg_renderer::AutoExposure>,
     /// An exposure value for the game's view's auto exposure to adapt anew from, a restored run's
     /// ([`Renderer::adapt_from`]), which the render thread takes.
@@ -271,6 +273,7 @@ impl Default for Extracted {
             display: gg_renderer::DisplayOutput::default(),
             view_blur: 0.0,
             exposure: 1.0,
+            emission_luminance: None,
             auto_exposure: None,
             adapt_from: None,
             from_viewport: false,
@@ -498,6 +501,7 @@ impl Render for Renderer {
             display: frame.display,
             view_blur: frame.view_blur,
             exposure: frame.exposure,
+            emission_luminance: frame.emission_luminance,
             auto_exposure: frame.auto_exposure,
             from_viewport: frame.from_viewport,
             time: frame.time,

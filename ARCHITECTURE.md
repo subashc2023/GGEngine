@@ -2933,8 +2933,13 @@ those after it. Sponza at 3840×2160 goes from 11.5 ms a frame to 0.2 on an M5 M
     saves about 0.05 ms at 3024×1890 on an M5 Max.
 - Lit shading takes light in physical units, scaled by the exposure (EV100).
   - The scaling keeps a sunny day's light within half floats.
-  - Emission, sprites, text and unlit materials draw their colors unchanged. So they show as
-    authored at any exposure, then tonemapped like the rest of the world.
+  - Emission is light too. An emission of 1 gives off the environment's `emission_luminance`, by
+    default what shows white at its `exposure`. So shading, reflections, bounce light and paths
+    traced take one light from an emitter, however the exposure adapts, and a scene can be
+    exposed anew without lighting it anew.
+  - Sprites, text and unlit materials draw their colors unchanged. So they show as authored at
+    any exposure, then tonemapped like the rest of the world. An unlit surface lights others as
+    an emission of its color would.
   - The canvas isn't tonemapped, so a game's UI shows its colors as authored under any
     environment. Its lit draws show their light clamped to 1.
 - Colors are linear. `math::srgb` and `math::hex`, and `.ui` files' `#rrggbb`, take a design's
@@ -4294,7 +4299,9 @@ a mode games ship with.
     there, so `gg run`'s restarts don't flash.
   - A tool's viewport adapts separately. So looking around a dark room changes neither the game's
     view nor its captures.
-  - The meter treats what isn't lit as lit ([DEFECTS.md](docs/DEFECTS.md)).
+  - The meter leaves out what isn't lit, and takes emission as the light it is.
+  - After a cut it takes each metering at once until bounced light settles, at most 64 frames.
+    Then it moves at its speeds.
 - The view mode shows a part of shading, or a graph image by its debug name, in place of the view's
   light ([`view_mode.rs`](crates/gg-renderer/src/view_mode.rs)). The tool API's viewport, captures
   and the editor's toolbar ask for it.

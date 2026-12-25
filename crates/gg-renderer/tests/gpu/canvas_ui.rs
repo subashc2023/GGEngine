@@ -1685,7 +1685,7 @@ pub(crate) fn the_canvas_matches_its_reference() {
 /// The canvas shows its colors as given under every tonemapper, over a view the tonemapper maps.
 ///
 /// White on the canvas shows as 255 and a 0.2 gray as 124, give or take the dither's step. The
-/// world's white under it maps as the tonemapper says: ACES shows it at about 206. Half a canvas's
+/// world's white under it maps as the tonemapper says: ACES shows it at about 226. Half a canvas's
 /// white lays half over the view. The frame's output and the view read back agree, though only the
 /// read back keeps the view's tonemapped image.
 pub(crate) fn the_canvas_shows_its_colors_under_any_tonemapper() {
@@ -1756,7 +1756,7 @@ pub(crate) fn the_canvas_shows_its_colors_under_any_tonemapper() {
             );
             if tonemapper == Tonemapper::Aces {
                 assert!(
-                    (200..=212).contains(&shown[0]),
+                    (220..=232).contains(&shown[0]),
                     "ACES maps the world's white to {shown:?}"
                 );
             }
