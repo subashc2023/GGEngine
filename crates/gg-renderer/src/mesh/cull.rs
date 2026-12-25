@@ -98,6 +98,23 @@ fn meshlet_words(placed: &PlacedMeshlets, count: u64, indexed: bool) -> u64 {
     MESHLET_DRAW + 2 * meshlet_room(placed, count, indexed)
 }
 
+/// The workgroups that share the meshlets of a block of `held` instances: about one for each two
+/// rounds of its largest level's, up to [`MOST_SHARES`].
+fn block_shares(placed: &PlacedMeshlets, held: u64) -> u64 {
+    (held * u64::from(placed.most) / (2 * BLOCK)).clamp(1, MOST_SHARES)
+}
+
+/// The [`block_shares`] of all blocks of a run of `count` instances.
+fn run_shares(placed: &PlacedMeshlets, count: u64) -> u64 {
+    let (whole, rest) = (count / BLOCK, count % BLOCK);
+    let last = if rest > 0 {
+        block_shares(placed, rest)
+    } else {
+        0
+    };
+    whole * block_shares(placed, BLOCK) + last
+}
+
 /// A run's culled index room per view: every triangle index of its largest level, per instance, up
 /// to [`MOST_MESHLET_INDICES`].
 fn meshlet_indices(placed: &PlacedMeshlets, count: u64) -> u64 {
@@ -225,6 +242,10 @@ const SCENE: u32 = u32::MAX;
 /// Instances per workgroup: `BLOCK` in `shaders/cull.slang`.
 const BLOCK: u64 = 64;
 
+/// The most workgroups that share a block's meshlets, by rounds of [`BLOCK`] in turn. So one dense
+/// mesh doesn't hold up the pass.
+const MOST_SHARES: u64 = 16;
+
 /// The most workgroups across a dispatch: Vulkan's least `maxComputeWorkGroupCount`.
 ///
 /// Past it, each workgroup takes blocks that many apart. See `MOST_GROUPS` in `shaders/cull.slang`.
@@ -351,6 +372,9 @@ pub(crate) struct Culling {
     meshlets: Option<ComputePipeline>,
     runs: Vec<GpuRun>,
     blocks: Vec<[u32; 2]>,
+    /// The meshlet culling's workgroups: a block of a run drawn by meshlets, then which share of
+    /// its rounds and, from bit 16, of how many ([`block_shares`]).
+    shares: Vec<[u32; 2]>,
     /// Gather copy descriptors: one per block for single/scene runs, or per member chunk for
     /// coalesced opaque groups.
     copies: Vec<GpuCopy>,
@@ -392,6 +416,8 @@ pub(crate) struct Culling {
     meshlet_budget: u64,
     /// Culled triangle indices per view that the frame planned for indexed meshlet draws.
     meshlet_index_budget: u64,
+    /// Workgroups' shares that the frame planned ([`Bounds::shares`]).
+    share_budget: u64,
     /// Whether this frame's meshlets draw indexed through vertex shaders rather than mesh shaders.
     indexed_meshlets: bool,
     /// Whether runs past [`MOST_CULLED`], then [`MOST_CULLED_BYTES`], were warned of.
@@ -405,6 +431,7 @@ impl Culling {
             meshlets: None,
             runs: Vec::new(),
             blocks: Vec::new(),
+            shares: Vec::new(),
             copies: Vec::new(),
             levels: Vec::new(),
             views: Vec::new(),
@@ -422,6 +449,7 @@ impl Culling {
             meshlets_pushed: None,
             meshlet_budget: 0,
             meshlet_index_budget: 0,
+            share_budget: 0,
             indexed_meshlets: false,
             capped: Default::default(),
         }
@@ -575,6 +603,8 @@ pub(crate) struct Bounds {
     /// Per view, [`meshlet_indices`] of each run drawn by indexed meshlets, up to
     /// [`MOST_MESHLET_INDICES`].
     meshlet_indices: u64,
+    /// [`run_shares`] of each run with meshlets.
+    shares: u64,
     /// Runs writing depth drawn by indices: those without meshlets or past the meshlet or index
     /// room.
     by_indices: u64,
@@ -614,6 +644,7 @@ impl Bounds {
         self.blocks += count.div_ceil(BLOCK);
         self.copies += copies;
         self.params_words += count * params_words;
+        self.shares += placed.map_or(0, |placed| run_shares(placed, count));
         match placed {
             Some(placed) if self.indexed_meshlets => {
                 let run_words = meshlet_words(placed, count, true);
@@ -646,15 +677,15 @@ impl Bounds {
     }
 
     /// What a frame's culling uploads to its arena, at most: each run and its levels, each
-    /// block, each gather copy, and `views` views.
+    /// block and workgroup's share, each gather copy, and `views` views.
     fn upload_bytes(&self, views: u64) -> u64 {
         let run = size_of::<GpuRun>() + MAX_LEVELS * size_of::<GpuLevel>();
-        // Five uploads, each from a multiple of 16. Each view's tiles follow the views.
+        // Six uploads, each from a multiple of 16. Each view's tiles follow the views.
         self.runs * run as u64
-            + self.blocks * size_of::<[u32; 2]>() as u64
+            + (self.blocks + self.shares) * size_of::<[u32; 2]>() as u64
             + self.copies * size_of::<GpuCopy>() as u64
             + views * (size_of::<GpuView>() + TILE_WORDS * 4) as u64
-            + 5 * 16
+            + 6 * 16
     }
 
     /// Per view: kept transforms, IDs and parameters.
@@ -1341,10 +1372,11 @@ struct MeshletPush {
     bounds: u64,
     commands: u64,
     indices: u64,
+    shares: u64,
     run_count: u32,
     block_count: u32,
     instances: u32,
-    unused: u32,
+    share_count: u32,
 }
 
 const _: () = {
@@ -1359,9 +1391,10 @@ const _: () = {
     assert!(offset_of!(MeshletPush, bounds) == 64);
     assert!(offset_of!(MeshletPush, commands) == 72);
     assert!(offset_of!(MeshletPush, indices) == 80);
-    assert!(offset_of!(MeshletPush, run_count) == 88);
-    assert!(offset_of!(MeshletPush, unused) == 100);
-    assert!(size_of::<MeshletPush>() == 104);
+    assert!(offset_of!(MeshletPush, shares) == 88);
+    assert!(offset_of!(MeshletPush, run_count) == 96);
+    assert!(offset_of!(MeshletPush, share_count) == 108);
+    assert!(size_of::<MeshletPush>() == 112);
     assert!(size_of::<MeshletPush>() <= 128);
 };
 
@@ -1701,6 +1734,7 @@ impl MeshPass {
         let culling = &mut self.culling;
         culling.runs.clear();
         culling.blocks.clear();
+        culling.shares.clear();
         culling.copies.clear();
         culling.levels.clear();
         culling.views.clear();
@@ -1711,6 +1745,7 @@ impl MeshPass {
         culling.meshlets_pushed = None;
         culling.meshlet_budget = plan.bounds.meshlet_words;
         culling.meshlet_index_budget = plan.bounds.meshlet_indices;
+        culling.share_budget = plan.bounds.shares;
         culling.indexed_meshlets = plan.bounds.indexed_meshlets;
         let mut totals = Totals::default();
         let (registered, warned) = ((&*self.meshes, &*self.shaders), &self.misfit_warned);
@@ -1894,6 +1929,10 @@ impl MeshPass {
             instances,
             params_words,
         };
+        let shares = match culling.shares.as_slice() {
+            [] => 0,
+            shares => address(bytemuck::cast_slice(shares))?,
+        };
         let base = culling
             .base
             .as_ref()
@@ -1936,10 +1975,11 @@ impl MeshPass {
                 bounds: self.meshlet_table.address(),
                 commands: 0,
                 indices: 0,
+                shares,
                 run_count: push.run_count,
                 block_count: push.block_count,
                 instances,
-                unused: 0,
+                share_count: culling.shares.len() as u32,
             };
             culling.meshlets_dispatch(&mut pass, plan, None, &meshlets, meshlet_views);
             culling.meshlets_pushed = Some(meshlets);
@@ -2300,7 +2340,7 @@ impl Culling {
             .meshlets
             .as_ref()
             .expect("cull meshlets pipeline prepared before frame");
-        let groups = u64::from(push.block_count).min(MOST_GROUPS) as u32;
+        let groups = u64::from(push.share_count).min(MOST_GROUPS) as u32;
         let [transforms, ..] = self.gathered(plan, pass);
         let push = MeshletPush {
             transforms,
@@ -2345,7 +2385,10 @@ impl Culling {
             u32::try_from(count).expect("a run's instances fit the 32-bit count Vulkan takes");
         // Drawn by meshlets where room was planned and not routed forward: its draw's start among
         // each view's meshlets, and its room.
-        let placed = (mesh.meshlets.as_ref()).filter(|_| shader.has_meshlets && !forward);
+        let placed = (mesh.meshlets.as_ref()).filter(|placed| {
+            let shares = self.shares.len() as u64 + run_shares(placed, u64::from(count));
+            shader.has_meshlets && !forward && shares <= self.share_budget
+        });
         let drawn = placed.and_then(|placed| {
             totals.take_meshlets(
                 placed,
@@ -2367,7 +2410,14 @@ impl Culling {
             meshlet_indices,
         } = *totals;
         for block in 0..block_count {
-            self.blocks.push([run_index, block * BLOCK as u32]);
+            let first = block * BLOCK as u32;
+            if let Some(placed) = placed {
+                let held = u64::from(count - first).min(BLOCK);
+                let (block, of) = (self.blocks.len() as u32, block_shares(placed, held) as u32);
+                self.shares
+                    .extend((0..of).map(|share| [block, share | of << 16]));
+            }
+            self.blocks.push([run_index, first]);
         }
         match source {
             Source::Frame { first: at, params } => {
@@ -2607,6 +2657,23 @@ mod tests {
             [Some((0, 6, 0, 0)), None, Some((first, 6, 0, 0)), None]
         );
         assert_eq!(u64::from(totals.meshlet_words), 2 * small_words);
+    }
+
+    /// A block's meshlets are shared among workgroups, one for each two rounds of 64 it may have,
+    /// up to [`MOST_SHARES`].
+    #[test]
+    fn a_dense_meshs_meshlets_are_shared_among_workgroups() {
+        let placed = |most| PlacedMeshlets {
+            first: 0,
+            levels: vec![[0, most]],
+            most,
+            most_indices: most * 3,
+        };
+        assert_eq!(run_shares(&placed(34), 1), 1);
+        assert_eq!(run_shares(&placed(1_000), 1), 7);
+        assert_eq!(run_shares(&placed(10_000), 1), MOST_SHARES);
+        // Two whole blocks of 256 meshlets each, and one of 40.
+        assert_eq!(run_shares(&placed(4), 2 * BLOCK + 10), 2 + 2 + 1);
     }
 
     /// Indexed meshlet runs check both meshlet-word room and culled index room per view.

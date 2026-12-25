@@ -1540,7 +1540,8 @@ pub(crate) fn meshlets_draw_as_their_indices_do(mesh_shaders: bool) {
     compare("meshlets", WIDTH, HEIGHT, &seen);
 
     // Double-sided opaque and masked meshlets beside a 200-instance (4-block) small-meshlet batch,
-    // exercising multi-block `offsets_main` scan and multi-instance `meshlets_main` packing.
+    // exercising multi-block `offsets_main` scan and multi-instance `meshlets_main` packing, with
+    // two workgroups sharing each full block's meshlets.
     let render_batch = |meshlets: bool, visibility_buffer: bool| {
         let settings = Settings {
             mesh_shaders: Some(mesh_shaders),
@@ -1550,16 +1551,12 @@ pub(crate) fn meshlets_draw_as_their_indices_do(mesh_shaders: bool) {
         let mut renderer = Renderer::headless_on(&harness::instance(), &settings, WIDTH, HEIGHT)
             .expect("mesh shaders already verified");
         let mut stores = Stores::default();
-        // Small 2-meshlet sphere (77 vertices, 120 triangles).
-        let (verts, idx) = sphere_of(0.18, 6, 10);
+        // Small 4-meshlet sphere (187 vertices, 320 triangles).
+        let (verts, idx) = sphere_of(0.18, 10, 16);
         let mut small = ModelMesh::pack("small ball", &verts, idx, Vec::new()).expect("a mesh");
         if meshlets {
             cut_meshlets(&mut small);
-            assert!(
-                (1..=2).contains(&small.meshlets.meshlets.len()),
-                "expected 1-2 meshlets, got {}",
-                small.meshlets.meshlets.len()
-            );
+            assert_eq!(small.meshlets.meshlets.len(), 4);
         }
         let small = stores
             .meshes

@@ -430,7 +430,8 @@ pub(crate) fn model_mesh(name: &str, primitive: &mut Primitive) -> Result<ModelM
 ///   from shared glTF accessors don't stretch the packing grid.
 /// - Its vertices are packed onto the grid ([`pack_levels`]).
 /// - Its triangles are optimized in place over the unpacked grid positions, with levels of detail
-///   among them ([`optimize::optimize`]). They keep their order where its material blends.
+///   among them ([`optimize::optimize`]). They keep their order where its material blends. Where it
+///   cuts out leaves, a coarser level's grow to cover what the finest's do.
 /// - Its levels are cut into meshlets ([`optimize::cut`]), except where it blends or is skinned.
 ///   What blends draws its triangles in order, through its indices. What's skinned does too,
 ///   because its joints would move it out of its meshlets' bounds.
@@ -440,7 +441,7 @@ pub(crate) fn pack(name: &str, primitive: &mut Primitive) -> Result<ModelMesh> {
     let blends = primitive.blends();
     trim(primitive);
     let mut mesh = pack_levels(name, primitive, Vec::new())?;
-    optimize::optimize(&mut mesh, blends);
+    optimize::optimize(&mut mesh, blends, primitive.masked());
     if !blends && mesh.skin.is_empty() {
         optimize::cut(&mut mesh);
     }

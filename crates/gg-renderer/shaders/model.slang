@@ -99,12 +99,6 @@ static const uint KEPT = 4;
 // Workgroups across a mesh shader's draw of meshlets: `ACROSS` in meshlets.slang.
 static const uint ACROSS = 32768;
 
-// Byte `byte` of the mesh's meshlets' triangles.
-uint triangle_byte(Header header, uint byte) {
-    uint word = ((uint*)push.vertices)[header.triangles + byte / 4];
-    return (word >> ((byte & 3) * 8)) & 0xFF;
-}
-
 // The mesh's index of vertex `local` of the draw's `kept`th meshlet, drawn indexed through vertex
 // shaders, and its instance's place among the draw's.
 uint2 meshlet_vertex(uint local, uint kept) {
@@ -156,9 +150,8 @@ void mesh_main(uint3 group: SV_GroupID, uint thread: SV_GroupIndex,
         vertices[thread] = placed(v, v.position, entry.x);
     }
     for (uint t = thread; t < triangle_count; t += MAX_VERTICES) {
-        uint byte = first_triangle + 3 * t;
-        triangles[t] = uint3(triangle_byte(header, byte), triangle_byte(header, byte + 1),
-                             triangle_byte(header, byte + 2));
+        uint word = ((uint*)push.vertices)[header.triangles + first_triangle + t];
+        triangles[t] = triangle_corners(word);
     }
 }
 
@@ -875,9 +868,8 @@ void mesh_visibility_main(uint3 group: SV_GroupID, uint thread: SV_GroupIndex,
         vertices[thread] = visible(unpacked(index), entry.x, 0);
     }
     for (uint t = thread; t < triangle_count; t += MAX_VERTICES) {
-        uint byte = first_triangle + 3 * t;
-        triangles[t] = uint3(triangle_byte(header, byte), triangle_byte(header, byte + 1),
-                             triangle_byte(header, byte + 2));
+        uint word = ((uint*)push.vertices)[header.triangles + first_triangle + t];
+        triangles[t] = triangle_corners(word);
         Primitive primitive;
         primitive.triangle = kept << 7 | t;
         primitives[t] = primitive;

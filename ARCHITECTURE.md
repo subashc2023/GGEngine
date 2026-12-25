@@ -769,8 +769,9 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
   - Colors are by vertex, with no UV maps or textures. A 3D ground too large for that takes its textures
     from a bake: a `gg.floor` seen straight down, whose colors, normals and surface a text glTF names.
     The showcase's desert does ([`ground.gltf`](games/showcase/models/world/ground.gltf)). A model's levels of detail come from the
-    engine's own simplifier, as a glTF model's do. A level's error counts how far colors and joints
-    stray, not places alone, so a belt stays sharp and a robe bends right from afar.
+    engine's own simplifier, as a glTF model's do. A level's error counts how far normals, texture
+    coordinates, colors and joints stray, not places alone. So a wall keeps its shading, a belt stays
+    sharp and a robe bends right from afar.
 - **Bones move along the model's axes, and limbs may reach.** A bone's `to` puts its end at a point,
   and it and its parent bend there. So a planted foot stays planted, which turns alone never manage.
   A mirrored clip makes a walk's second half from its first.
@@ -3219,12 +3220,18 @@ nothing.
   - A run from glTF optimizes each primitive, makes its levels of detail and cuts its meshlets as
     it adds the model, on the job system's threads. The cooker packs through the same code, so a
     run draws the same meshes from glTF as from its package.
+  - A coarser level of a masked mesh draws the leaves it keeps larger, to cover what the finest level's
+    do. A tree would thin at each level otherwise, because the simplifier can only drop cards apart.
   - Built-in shapes draw whole and forward. A frame of a few large triangles shades faster that
     way: the FPS demo's shapes took 0.6 ms more of a 3024×1890 frame through the visibility buffer
     on an M5 Max.
   - They draw through mesh shaders where the device has them. Otherwise culling writes kept
     meshlets' triangles into a transient index buffer drawn by `vkCmdDrawIndexedIndirect`, reusing
-    shaded vertices through first-vertex provoking for visibility IDs.
+    shaded vertices through first-vertex provoking for visibility IDs. Which vertices a triangle
+    reuses is worked out as its mesh uploads, so each thread writes a whole meshlet by itself.
+  - Up to 16 workgroups share the meshlets of a block of 64 instances, because the frame waits for
+    the last of them. When one workgroup took a whole dense mesh, a meshlet at a time, Bistro's
+    frame was 1.1 ms longer at 2268×1418 on an M5 Max.
   - The shadow cascades cull and draw by meshlets only through mesh shaders. Through vertex shaders,
     cascades draw by their levels' indices, which reuse shaded vertices without allocating extra
     index buffers across cascade views. Depth alone needs no meshlet IDs.
@@ -3798,8 +3805,10 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - Rays go on past what they pass behind.
   - Where no back face bounds the depth, as for open and double-sided meshes, a constant thickness
     stands in.
-  - The back faces cost another depth-only draw of what the view kept. A second depth layer, or rays
-    traced in the world, would show what's behind the first.
+  - The back faces cost another depth-only draw of what the view kept, 0.5 ms of Bistro's frame at
+    2268×1418 on an M5 Max. They save more where reflections are ray-traced: without them hits behind
+    a front are trusted less, so more rays go to the scene, and the frame takes 1.5 ms longer.
+  - A second depth layer, or rays traced in the world, would show what's behind the first.
 
 ### Reference path tracer
 

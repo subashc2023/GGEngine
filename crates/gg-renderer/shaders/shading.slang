@@ -85,6 +85,12 @@ struct Header {
 // `HEADER_VERTICES` in src/packed.rs.
 static const uint HEADER = 2;
 
+// Each corner's place among its meshlet's vertices, of a meshlet's triangle `word`:
+// `triangle_words` in src/packed.rs.
+uint3 triangle_corners(uint word) {
+    return uint3(word, word >> 6, word >> 12) & 0x3F;
+}
+
 struct Vertex {
     float3 position;
     float2 uv;

@@ -65,6 +65,11 @@ impl Primitive {
         matches!(self.material.alpha, AlphaMode::Blend)
     }
 
+    /// Whether its material cuts it out where its texture's alpha is low, as leaves are.
+    pub(crate) fn masked(&self) -> bool {
+        matches!(self.material.alpha, AlphaMode::Mask { .. })
+    }
+
     /// The bytes its vertices and indices take, as [`Memory`] counts them.
     pub(super) fn held(&self) -> usize {
         size_of_val(self.positions.as_slice())

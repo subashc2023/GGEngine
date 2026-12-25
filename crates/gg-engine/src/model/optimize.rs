@@ -7,16 +7,18 @@
 //! - Each level is then cut into meshlets, which views cull and draw apart. Runs from glTF and the
 //!   cooker do both alike, so a run draws the same mesh from either.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
-use gg_core::math::Vec3;
-use gg_renderer::{Lod, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Meshlet, Meshlets, ModelMesh};
+use gg_core::math::{Vec2, Vec3};
+use gg_renderer::{
+    Lod, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Meshlet, Meshlets, ModelMesh, PackedVertex,
+};
 use meshopt::{
     SimplifyOptions, VertexDataAdapter, VertexStream, build_meshlets, compute_meshlet_bounds,
     generate_vertex_remap_multi, optimize_overdraw_in_place_decoder,
     optimize_vertex_cache_in_place, optimize_vertex_fetch_remap, remap_index_buffer,
-    remap_vertex_buffer, simplify_decoder, simplify_with_attributes_and_locks_decoder,
-    typed_to_bytes,
+    remap_vertex_buffer, simplify_with_attributes_and_locks_decoder, typed_to_bytes,
 };
 
 /// The most levels a chain holds, level 0 among them: the renderer's
@@ -192,30 +194,49 @@ pub(super) fn shed(mut vertices: Vertices<'_>, indices: &mut Vec<u32>, error: f3
     dedup(vertices, indices);
 }
 
-/// How far a surface moving is as bad as its color going from none to whole, sRGB-encoded, as a share of
-/// the mesh's extent. A place that another joint moves is worse, as it goes elsewhere.
+/// What each trait's straying by 1 counts as, over a patch of the surface: a distance the patch moves,
+/// as a share of the patch's width. A draw picks a level whose error spans a pixel, so a patch 10 pixels
+/// wide may turn by 11 degrees and one of 2 by 60.
+///
+/// - Normals are unit vectors.
+/// - Texture coordinates are in the mesh's extents, as the texture lies on it. So a texture's slide
+///   counts whole over a patch a quarter as wide as the mesh.
+/// - Colors are sRGB-encoded, 0 to 1.
+/// - Joints are the points [`traits`] gives them. A place that another joint moves is worse than one
+///   of another color, as it goes elsewhere.
+const NORMAL_ERROR: f32 = 0.5;
+const UV_ERROR: f32 = 4.0;
 const COLOR_ERROR: f32 = 0.15;
 const JOINT_ERROR: f32 = 0.3;
 
-/// What each vertex of `mesh` keeps in a coarser level beside its place: its color, and a point of its
-/// joints' own, mixed by their weights, which is near another's where the same joints move both as much.
-/// Empty if all are alike.
-fn traits(mesh: &ModelMesh) -> Vec<[f32; 6]> {
+/// What each vertex of a mesh keeps in a coarser level beside its place: its normal, its texture
+/// coordinates, its color, and a point of its joints' own, mixed by their weights, which is near
+/// another's where the same joints move both as much.
+type Traits = [f32; 11];
+
+/// The traits of `mesh`'s vertices, which are at `positions`, and each one's weight: 0 for colors or
+/// joints that are all alike, which the simplifier then leaves out.
+fn traits(mesh: &ModelMesh, positions: &[[f32; 3]]) -> (Vec<Traits>, Traits) {
     // Far from the others' whatever its index.
     let own = |joint: u16| {
         let mixed = u32::from(joint).wrapping_add(1).wrapping_mul(0x9e37_79b1);
         [0, 10, 20].map(|bits| (mixed >> bits & 1023) as f32 / 1023.0)
     };
-    let traits: Vec<[f32; 6]> = (mesh.vertices.iter().enumerate())
-        .map(|(at, vertex)| {
-            let mut all = [0.0; 6];
-            for (kept, color) in all.iter_mut().zip(&vertex.color[..3]) {
+    let laid = texture_extents(mesh, positions);
+    let traits: Vec<Traits> = (mesh.vertices.iter().zip(mesh.normals()).enumerate())
+        .map(|(at, (vertex, normal))| {
+            let mut all = [0.0; 11];
+            all[..3].copy_from_slice(&normal.to_array());
+            for ((kept, uv), laid) in all[3..5].iter_mut().zip(vertex.uv).zip(laid.to_array()) {
+                *kept = f32::from(uv) * laid;
+            }
+            for (kept, color) in all[5..8].iter_mut().zip(&vertex.color[..3]) {
                 *kept = f32::from(*color) / 255.0;
             }
             if let Some(skin) = mesh.skin.get(at) {
                 for (joint, weight) in skin.joints.into_iter().zip(skin.weights) {
                     let share = f32::from(weight) / f32::from(u16::MAX);
-                    for (kept, own) in all[3..].iter_mut().zip(own(joint)) {
+                    for (kept, own) in all[8..].iter_mut().zip(own(joint)) {
                         *kept += own * share;
                     }
                 }
@@ -223,10 +244,154 @@ fn traits(mesh: &ModelMesh) -> Vec<[f32; 6]> {
             all
         })
         .collect();
-    match traits.windows(2).any(|pair| pair[0] != pair[1]) {
-        true => traits,
-        false => Vec::new(),
+    let weigh = |of: Range<usize>, weight: f32| {
+        let vary = traits
+            .windows(2)
+            .any(|pair| pair[0][of.clone()] != pair[1][of.clone()]);
+        if vary { weight } else { 0.0 }
+    };
+    let (n, t) = (NORMAL_ERROR, UV_ERROR);
+    let (c, j) = (weigh(5..8, COLOR_ERROR), weigh(8..11, JOINT_ERROR));
+    (traits, [n, n, n, t, t, c, c, c, j, j, j])
+}
+
+/// How far a step of `mesh`'s packed texture coordinates reaches along its surface on average, in the
+/// mesh's extents. 0 if its texture coordinates cover nothing.
+fn texture_extents(mesh: &ModelMesh, positions: &[[f32; 3]]) -> Vec2 {
+    let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    for &position in positions {
+        low = low.min(Vec3::from(position));
+        high = high.max(Vec3::from(position));
     }
+    let extent = (high - low).max_element();
+    let step = mesh.packing.uv_scale;
+    let (mut surface, mut texture) = (0.0, 0.0);
+    for corners in mesh.indices.as_chunks::<3>().0 {
+        let corners = corners.map(|corner| corner as usize);
+        let [a, b, c] = corners.map(|at| Vec3::from(positions[at]) / extent);
+        surface += (b - a).cross(c - a).length();
+        let [a, b, c] = corners.map(|at| Vec2::from(mesh.vertices[at].uv.map(f32::from)) * step);
+        texture += (b - a).perp_dot(c - a).abs();
+    }
+    let unit = (surface / texture).sqrt();
+    if unit.is_finite() {
+        step * unit
+    } else {
+        Vec2::ZERO
+    }
+}
+
+/// The share of level 0's surface under which a level's parts grow. One that keeps more draws as it is.
+const MIN_COVER: f32 = 0.96;
+
+/// Grows the parts that a cut-out mesh's coarser `lods` keep, until they cover what level 0's do.
+///
+/// A tree's leaves are cards apart, which the simplifier can only drop. So a level keeps fewer of them,
+/// and the tree would thin in the frame it takes the level.
+///
+/// - Each part grows about its own center, in vertices that only its level uses. It's kept in the
+///   mesh's box.
+/// - All grow by one distance, the least that covers as much. So a trunk among the leaves hardly
+///   changes, where growing by one ratio would move its ends by meters.
+/// - The level's error counts how far that moves a vertex.
+fn regrow(mesh: &mut ModelMesh, lods: &mut [Lod]) {
+    let part = parts(mesh);
+    // In the packing's steps.
+    let places: Vec<Vec3> = (mesh.vertices.iter())
+        .map(|vertex| Vec3::from_array(vertex.position.map(f32::from)))
+        .collect();
+    let span = |(low, high): (Vec3, Vec3), place: Vec3| (low.min(place), high.max(place));
+    let nothing = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    let (low, high) = places.iter().copied().fold(nothing, span);
+    // Each part's area among `indices`' triangles, and the box round them.
+    let kept = |indices: &[u32]| {
+        let mut kept = vec![(0.0_f32, nothing); places.len()];
+        for corners in indices.as_chunks::<3>().0 {
+            let [a, b, c] = corners.map(|corner| places[corner as usize]);
+            let (area, held) = &mut kept[part[corners[0] as usize] as usize];
+            *area += (b - a).cross(c - a).length();
+            *held = [a, b, c].into_iter().fold(*held, span);
+        }
+        kept
+    };
+    // From a part's center to its box's corner. A part that covers anything is wider than a step.
+    let reach = |(least, most): (Vec3, Vec3)| ((most - least) / 2.0).length().max(0.5);
+    let whole: f32 = (kept(&mesh.indices[range(&lods[0])]).iter())
+        .map(|(area, _)| area)
+        .sum();
+    let mut moved = 0.0_f32;
+    for lod in &mut lods[1..] {
+        let level = &mut mesh.indices[range(lod)];
+        let kept = kept(level);
+        // A part of area `a` that reaches `r` covers `a (1 + d / r)^2` once grown by `d`: these are the
+        // sums of `a`, `a / r` and `a / r^2`.
+        let [area, linear, square] = kept.iter().fold([0.0; 3], |sums, &(area, held)| {
+            let by = area / reach(held);
+            [sums[0] + area, sums[1] + by, sums[2] + by / reach(held)]
+        });
+        if area > 0.0 && area < MIN_COVER * whole {
+            let distance = ((linear * linear + square * (whole - area)).sqrt() - linear) / square;
+            let mut grown = vec![None; places.len()];
+            for index in level {
+                let at = *index as usize;
+                *index = *grown[at].get_or_insert_with(|| {
+                    let (_, held @ (least, most)) = kept[part[at] as usize];
+                    let center = (least + most) / 2.0;
+                    let room = (high - low).max(Vec3::ONE) / (most - least).max(Vec3::ONE);
+                    let growth = Vec3::splat(1.0 + distance / reach(held)).min(room);
+                    let half = (most - least) / 2.0 * growth;
+                    let shifted = center.min(high - half).max(low + half);
+                    let place = (shifted + (places[at] - center) * growth)
+                        .round()
+                        .clamp(low, high);
+                    moved = moved.max(place.distance(places[at]));
+                    mesh.vertices.push(PackedVertex {
+                        position: place.to_array().map(|c| c as u16),
+                        ..mesh.vertices[at]
+                    });
+                    mesh.vertices.len() as u32 - 1
+                });
+            }
+        }
+        lod.error = lod.error.max(moved * mesh.packing.step);
+    }
+    // A part in a corner of the box can reach past the sphere that held level 0. In f64, as the renderer
+    // measures it, because an enormous mesh's squares overflow an f32. The margin is for views' rounding.
+    let center = mesh.lods.center.as_dvec3();
+    let farthest = (mesh.positions().into_iter())
+        .map(|position| position.as_dvec3().distance(center))
+        .fold(0.0, f64::max);
+    let farthest = farthest * (1.0 + 4.0 * f64::from(f32::EPSILON));
+    mesh.lods.radius = mesh
+        .lods
+        .radius
+        .max(farthest.min(f64::from(f32::MAX)) as f32);
+}
+
+/// The part each of `mesh`'s vertices is in, as one of the part's vertices: triangles that share a
+/// place are of one part.
+fn parts(mesh: &ModelMesh) -> Vec<u32> {
+    fn root(part: &mut [u32], mut at: u32) -> u32 {
+        while part[at as usize] != at {
+            part[at as usize] = part[part[at as usize] as usize];
+            at = part[at as usize];
+        }
+        at
+    }
+    let mut first = HashMap::with_capacity(mesh.vertices.len());
+    let mut part: Vec<u32> = (0u32..)
+        .zip(&mesh.vertices)
+        .map(|(at, vertex)| *first.entry(vertex.position).or_insert(at))
+        .collect();
+    for corners in mesh.indices.as_chunks::<3>().0 {
+        let [a, b, c] = corners.map(|corner| root(&mut part, corner));
+        part[b as usize] = a;
+        let c = root(&mut part, c);
+        part[c as usize] = a;
+    }
+    (0..part.len() as u32)
+        .map(|at| root(&mut part, at))
+        .collect()
 }
 
 /// Optimizes a packed mesh's triangles in place, and builds its levels of detail, finest first.
@@ -239,15 +404,20 @@ fn traits(mesh: &ModelMesh) -> Vec<[f32; 6]> {
 ///   coincident seam vertices that differed by floating-point noise (such as `sin(2π)`) share one
 ///   exact position, so the simplifier keeps them welded as a seam instead of tearing them apart as
 ///   two open borders.
-/// - A level's error counts how far its vertices' colors stray too, and the joints that move them. So a
-///   stripe stays where it is, and cloth bends as the finest level's does.
+/// - A level's error counts how far its normals, texture coordinates, colors and joints stray too. So
+///   a wall isn't shaded by its bevel, a stripe stays where it is, and cloth bends as the finest
+///   level's does.
 /// - The chain ends at [`MAX_LEVELS`], or before a level that would shed less than [`MIN_SHED`].
 ///   No level is simplified toward fewer than [`MIN_TRIANGLES`], though the simplifier may land a
 ///   few short.
 ///
 /// Afterwards `mesh.indices` holds level 0's triangles, then each coarser level's, over the same
 /// vertices. Those are in order of first use from the coarsest level to the finest, so a coarser
-/// level reads a shorter range of them. Level 0 uses every vertex.
+/// level reads a shorter range of them. Level 0 uses every vertex, except those grown for a level.
+///
+/// `cut_out` is for a primitive whose material is masked, as leaves are. Its coarser levels' parts grow
+/// to cover what level 0's do ([`regrow`]), in vertices of their own. A skinned one's don't: its joints
+/// could move them out of its bounds.
 ///
 /// `keep_order` is for a primitive whose material blends, so its triangles cover each other in
 /// draw order. No level is then ordered for the vertex cache or overdraw. Level 0 keeps the input's
@@ -258,7 +428,7 @@ fn traits(mesh: &ModelMesh) -> Vec<[f32; 6]> {
 /// - `mesh.skin` is neither empty nor as long as `mesh.vertices`, or `mesh.indices` aren't whole
 ///   triangles within `mesh.vertices`.
 /// - All levels' indices pass what 32 bits count.
-pub(super) fn optimize(mesh: &mut ModelMesh, keep_order: bool) {
+pub(super) fn optimize(mesh: &mut ModelMesh, keep_order: bool, cut_out: bool) {
     let len = mesh.vertices.len();
     let skinned = !mesh.skin.is_empty();
     // meshoptimizer's release build has no assertions. It reads past the vertices for an index
@@ -293,8 +463,8 @@ pub(super) fn optimize(mesh: &mut ModelMesh, keep_order: bool) {
         optimize_overdraw_in_place_decoder(&mut mesh.indices, &positions, OVERDRAW_THRESHOLD);
     }
 
-    let traits = traits(mesh);
-    let weights = [[COLOR_ERROR; 3], [JOINT_ERROR; 3]];
+    let (traits, weights) = traits(mesh, &positions);
+    let unlocked = vec![false; count];
 
     let mut finer = new_lod(0, mesh.indices.len(), 0.0);
     let mut lods = vec![finer];
@@ -313,28 +483,18 @@ pub(super) fn optimize(mesh: &mut ModelMesh, keep_order: bool) {
         let mut step = 0.0;
         let target = (triangles / 2).max(MIN_TRIANGLES) * 3;
         let options = SimplifyOptions::ErrorAbsolute | SimplifyOptions::Sparse;
-        let mut level = match traits.is_empty() {
-            false => simplify_with_attributes_and_locks_decoder(
-                &mesh.indices[range(&finer)],
-                &positions,
-                traits.as_flattened(),
-                weights.as_flattened(),
-                size_of::<[f32; 6]>(),
-                &vec![false; count],
-                target,
-                f32::MAX,
-                options,
-                Some(&mut step),
-            ),
-            true => simplify_decoder(
-                &mesh.indices[range(&finer)],
-                &positions,
-                target,
-                f32::MAX,
-                options,
-                Some(&mut step),
-            ),
-        };
+        let mut level = simplify_with_attributes_and_locks_decoder(
+            &mesh.indices[range(&finer)],
+            &positions,
+            traits.as_flattened(),
+            &weights,
+            size_of::<Traits>(),
+            &unlocked,
+            target,
+            f32::MAX,
+            options,
+            Some(&mut step),
+        );
         let error = finer.error + step;
         let shed = triangles.saturating_sub(level.len() / 3) as f32;
         // No draw's size on screen is within an error that isn't finite, such as one from opposite
@@ -350,6 +510,11 @@ pub(super) fn optimize(mesh: &mut ModelMesh, keep_order: bool) {
         mesh.indices.extend(level);
     }
 
+    if cut_out && !skinned && lods.len() > 1 {
+        regrow(mesh, &mut lods);
+    }
+    let count = mesh.vertices.len();
+
     // Levels share vertices. The README orders each level only for the vertex cache, then runs one
     // vertex fetch pass over all their indices from the coarsest on. So a coarser level's vertices
     // are a short range at the start. GPUs that transform only a sequential range of vertices need
@@ -359,8 +524,9 @@ pub(super) fn optimize(mesh: &mut ModelMesh, keep_order: bool) {
         by_use.extend_from_slice(&mesh.indices[range(lod)]);
     }
     let remap = optimize_vertex_fetch_remap(&by_use, count);
-    // meshopt cuts the table to the vertices used. That's all of them, because level 0 uses each.
-    assert_eq!(remap.len(), count, "level 0 uses every vertex");
+    // meshopt cuts the table to the vertices used. That's all of them, because level 0 uses each but
+    // those grown for a level.
+    assert_eq!(remap.len(), count, "a level uses every vertex");
     mesh.indices = remap_index_buffer(Some(mesh.indices.as_slice()), count, &remap);
     mesh.vertices = remap_vertex_buffer(&mesh.vertices, count, &remap);
     if skinned {
@@ -425,6 +591,7 @@ pub(super) fn cut(mesh: &mut ModelMesh) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gg_core::math::libm;
 
     /// A primitive's vertices and indices, as `optimize` takes them.
     #[derive(Clone, PartialEq)]
@@ -491,7 +658,7 @@ mod tests {
 
         fn optimize_keeping(&mut self, keep_order: bool) -> ModelMesh {
             let mut packed = self.pack_raw().expect("packs");
-            optimize(&mut packed, keep_order);
+            optimize(&mut packed, keep_order, false);
             packed
         }
     }
@@ -728,7 +895,7 @@ mod tests {
                 };
                 packed.skin = within.iter().map(skin).collect();
             }
-            optimize(&mut packed, false);
+            optimize(&mut packed, false, false);
             let positions = packed.positions();
             let smeared = |lod: &Lod| {
                 let (mut all, mut mixed) = (0.0, 0.0);
@@ -756,6 +923,135 @@ mod tests {
                 "{by_joint}: {shares:?}"
             );
         }
+    }
+
+    /// A glass's lip doesn't shade its walls: while a level is fine enough to draw up close, hardly any
+    /// of it has a corner whose normal is over 20 degrees off its triangle's.
+    #[test]
+    fn a_glasss_lip_doesnt_shade_its_walls() {
+        // Up the outside, over a lip of 1.25 mm, and down the inside. Each row is a radius, a height and
+        // a normal.
+        let lip = (0..=6).map(|i| {
+            let (sin, cos) = libm::sincosf(std::f32::consts::PI * i as f32 / 6.0);
+            ([0.03725 + 0.00125 * cos, 0.09 + 0.00125 * sin], [cos, sin])
+        });
+        let mut rows = vec![([0.0385, 0.0], [1.0, 0.0])];
+        rows.extend(lip);
+        rows.push(([0.036, 0.0], [-1.0, 0.0]));
+        let sides = 48;
+        let (mut positions, mut normals, mut indices) = (vec![], vec![], vec![]);
+        for ([radius, height], [out, up]) in &rows {
+            for side in 0..sides {
+                let (sin, cos) = libm::sincosf(std::f32::consts::TAU * side as f32 / sides as f32);
+                positions.push([radius * cos, radius * sin, *height]);
+                normals.push([out * cos, out * sin, *up]);
+            }
+        }
+        for row in 0..rows.len() as u32 - 1 {
+            for side in 0..sides {
+                let (a, b) = (row * sides + side, row * sides + (side + 1) % sides);
+                indices.extend([a, b, a + sides, a + sides, b, b + sides]);
+            }
+        }
+        let count = positions.len();
+        let mut mesh = Mesh {
+            normals,
+            ..Mesh::facing(
+                positions,
+                vec![[0.0; 2]; count],
+                vec![[1.0; 4]; count],
+                indices,
+            )
+        };
+        let packed = mesh.optimize();
+        check("glass", &packed);
+        let (positions, normals) = (packed.positions(), packed.normals());
+        let strayed = |lod: &Lod| {
+            let (mut all, mut off) = (0.0, 0.0);
+            for corners in packed.indices[range(lod)].as_chunks::<3>().0 {
+                let corners = corners.map(|at| at as usize);
+                let [a, b, c] = corners.map(|at| positions[at]);
+                let facing = (b - a).cross(c - a);
+                let area = facing.length();
+                all += area;
+                if corners
+                    .iter()
+                    .any(|&at| facing.dot(normals[at]) < 0.94 * area)
+                {
+                    off += area;
+                }
+            }
+            off / all
+        };
+        let shares: Vec<f32> = packed.lods.levels.iter().take(3).map(strayed).collect();
+        assert_eq!(shares.len(), 3);
+        assert!(shares.iter().all(|&share| share < 0.08), "{shares:?}");
+    }
+
+    /// A tree's cards cover in each coarser level what they do in the finest, and stay in its box.
+    /// A level's error counts how far they grow. A trunk among them hardly grows, so it doesn't keep the
+    /// tree at its finest level.
+    #[test]
+    fn a_trees_leaves_cover_as_much_in_every_level() {
+        let mut random = 1_u32;
+        let mut next = || {
+            random = random.wrapping_mul(48_271) % 0x7fff_ffff;
+            random as f32 / 0x7fff_ffff as f32 - 0.5
+        };
+        let (mut positions, mut uvs, mut indices) = (vec![], vec![], vec![]);
+        for _ in 0..1000 {
+            let mut point = || Vec3::new(next(), next(), next());
+            let (center, along, up) = (point() * 4.0, point() * 0.3, point() * 0.3);
+            let first = positions.len() as u32;
+            for (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                positions.push((center + along * (2.0 * u - 1.0) + up * (2.0 * v - 1.0)).into());
+                uvs.push([u, v]);
+            }
+            indices.extend([0, 1, 2, 2, 1, 3].map(|corner| first + corner));
+        }
+        // The trunk, ten times as long as a card.
+        let first = positions.len() as u32;
+        for (x, z) in [(-0.1, -0.1), (0.1, -0.1), (0.1, 0.1), (-0.1, 0.1)] {
+            positions.extend([[x, -1.9, z], [x, 1.9, z]]);
+            uvs.extend([[0.0, 0.0], [0.0, 1.0]]);
+        }
+        for side in 0..4 {
+            let (a, b) = (2 * side, 2 * ((side + 1) % 4));
+            indices.extend([a, a + 1, b, b, a + 1, b + 1].map(|corner| first + corner));
+        }
+        let colors = vec![[1.0; 4]; positions.len()];
+        let mut packed = Mesh::facing(positions, uvs, colors, indices)
+            .pack_raw()
+            .expect("packs");
+        let around = packed.unskinned_box();
+        let mut thinned = packed.clone();
+        optimize(&mut thinned, false, false);
+        optimize(&mut packed, false, true);
+        cut(&mut packed);
+        packed
+            .check("tree")
+            .unwrap_or_else(|error| panic!("{error:#}"));
+        assert_eq!(packed.unskinned_box(), around);
+        let positions = packed.positions();
+        let area = |lod: &Lod| -> f32 {
+            (packed.indices[range(lod)].as_chunks::<3>().0.iter())
+                .map(|corners| corners.map(|at| positions[at as usize]))
+                .map(|[a, b, c]| (b - a).cross(c - a).length())
+                .sum()
+        };
+        let lods = &packed.lods.levels;
+        assert!(lods.len() > 4, "{lods:?}");
+        for lod in lods {
+            let covers = area(lod) / area(&lods[0]);
+            assert!((0.95..1.05).contains(&covers), "{covers}: {lod:?}");
+        }
+        for pair in lods.windows(2) {
+            assert!(pair[0].error < pair[1].error, "{lods:?}");
+        }
+        let (grown, thin) = (lods[1].error, thinned.lods.levels[1].error);
+        assert!(grown < 1.5 * thin, "{grown} against {thin}");
+        let far = |at: &Vec3| at.distance(packed.lods.center) <= packed.lods.radius;
+        assert!(positions.iter().all(far), "its sphere holds it");
     }
 
     /// A small grid's chain ends at the floor, before the cap.
@@ -1106,8 +1402,12 @@ mod tests {
             let mut mesh = grid(16);
             edit(&mut mesh);
             if let Ok(mut packed) = mesh.pack_raw() {
-                optimize(&mut packed, false);
+                let mut grown = packed.clone();
+                optimize(&mut packed, false, false);
                 check(name, &packed);
+                optimize(&mut grown, false, true);
+                let holds = |mesh: &ModelMesh| mesh.check(name).is_ok();
+                assert_eq!(holds(&grown), holds(&packed), "{name}, cut out");
             }
         }
     }

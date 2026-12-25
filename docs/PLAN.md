@@ -490,7 +490,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | `*IndirectCount` draws, one a pipeline, none recorded a run; visibility kept per slot and meshlet across frames | The render thread outlasts the GPU |
 | HDR from the OS: the peak's and the paper white's defaults from Wayland's color management, and HDR offered on Windows only with the display's HDR mode on (DEFECTS' Windows and the dock) | Someone can test on a Linux HDR display, or a player without HDR sees the setting |
 | Culling shadow casters by what's hidden, spots by their cones, blended draws, the canvas, layers' own meshes | A profile shows them |
-| Less work a frame: lights that changed, rows that left tables, culling in place, IDs only when picked, a one-pass depth pyramid | A profile shows it |
+| Less work a frame: lights that changed, rows that left tables, culling in place, IDs only when picked | A profile shows it |
 | The render scale in Luau | A script sets it |
 | Visibility buffer for skinned meshes and games' opaque shaders (and in the pyramid); shading by material | A profile shows the cost |
 | Several views (split screen, the editor's beside the game's), a camera's own aspect, glTF's `zfar` | A game or the editor draws several |
@@ -600,7 +600,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | IDs for shaders, scenes, sounds and music, for assets outside the root and through links | Each kind as something names it by ID |
 | A warning of a path whose case differs from its file's, and a check that a package holds every file code loads | A file fails from its package alone |
 | Loading assets that scene text names in a tick, for a lockstep joiner's API, and at a server's scene change (`net.no_scene_change`) | A game loads so |
-| Levels of detail: hysteresis, simplified by attributes, small parts pruned, shared borders locked | A pop, color shift or gap shows |
+| Levels of detail: hysteresis, small parts pruned, shared borders locked | A pop or gap shows |
 | Packages: meshes compressed, compression chosen per texture, one image compressed on several threads, bytes alike on every OS | Size, cook time, art or build caches need it |
 | Import settings in assets' ID files: a part a `.meta` file may add, which older files take the default of | An asset needs settings of its own |
 | Bakes: normal maps loaded linear or as BC5 | A sheet's memory or shading needs it |

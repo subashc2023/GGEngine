@@ -105,11 +105,6 @@ Placed placed(Header header, PackedVertex packed, float4x4 transform, float4x4 c
     return out;
 }
 
-// Byte `byte` of the meshlets' triangles, of the word that holds it.
-uint byte_of(uint word, uint byte) {
-    return (word >> ((byte & 3) * 8)) & 0xFF;
-}
-
 // What a pixel shows of its triangle. `was`: where the transform the frame before placed it.
 // `uv_across` and `uv_down`: the UVs' change a pixel across and down; `normal_across` and
 // `normal_down`, the unit normal's.
@@ -167,10 +162,8 @@ Shown shown_at(Shading shading, Material* materials, float4 eye, uint2 pixel, ui
     Header header = *(Header*)words;
     // What draws the meshlet: `GpuMeshlet` in src/packed.rs.
     uint first_vertex = words[header.meshlets + meshlet * 4];
-    uint byte = words[header.meshlets + meshlet * 4 + 2] + 3 * (seen.y & 0x7F);
-    uint3 local = uint3(byte_of(words[header.triangles + byte / 4], byte),
-                        byte_of(words[header.triangles + (byte + 1) / 4], byte + 1),
-                        byte_of(words[header.triangles + (byte + 2) / 4], byte + 2));
+    uint triangle = words[header.meshlets + meshlet * 4 + 2] + (seen.y & 0x7F);
+    uint3 local = triangle_corners(words[header.triangles + triangle]);
     uint first = header.meshlet_vertices + first_vertex;
     uint3 index = uint3(words[first + local.x], words[first + local.y], words[first + local.z]);
     float4x4 clip = shading.clip_from_world;
@@ -247,10 +240,8 @@ float3 moved_at(Shading shading, uint2 pixel, uint2 seen) {
     uint* words = bit_cast<uint*>(run.vertices);
     Header header = *(Header*)words;
     uint first_vertex = words[header.meshlets + meshlet * 4];
-    uint byte = words[header.meshlets + meshlet * 4 + 2] + 3 * (seen.y & 0x7F);
-    uint3 local = uint3(byte_of(words[header.triangles + byte / 4], byte),
-                        byte_of(words[header.triangles + (byte + 1) / 4], byte + 1),
-                        byte_of(words[header.triangles + (byte + 2) / 4], byte + 2));
+    uint triangle = words[header.meshlets + meshlet * 4 + 2] + (seen.y & 0x7F);
+    uint3 local = triangle_corners(words[header.triangles + triangle]);
     uint first = header.meshlet_vertices + first_vertex;
     uint3 index = uint3(words[first + local.x], words[first + local.y], words[first + local.z]);
     PackedVertex* vertices = (PackedVertex*)words;

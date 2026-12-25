@@ -10,7 +10,7 @@
 //! 1. A [`Header`], in two vertices' room: how its vertices unpack, and where its other parts are.
 //! 2. Its vertices.
 //! 3. If it has meshlets: each one's [`GpuMeshlet`], their vertices' indices among the mesh's, and
-//!    their triangles' bytes.
+//!    a word a triangle ([`triangle_words`]).
 //! 4. Or, if it's skinned: each vertex's [`SkinVertex`]. Skinning keeps a mesh from being cut into
 //!    meshlets.
 //!
@@ -178,7 +178,7 @@ const _: () = {
 struct GpuMeshlet {
     vertices: u32,
     vertex_count: u32,
-    /// In bytes from the start of the mesh's triangles.
+    /// In words from the start of the mesh's triangles.
     triangles: u32,
     triangle_count: u32,
 }
@@ -440,6 +440,13 @@ impl ModelMesh {
             .collect()
     }
 
+    /// Its vertices' unit normals, unpacked as the model shaders do.
+    pub fn normals(&self) -> Vec<Vec3> {
+        (self.vertices.iter())
+            .map(|vertex| unfolded(vertex.normal))
+            .collect()
+    }
+
     /// Checks that mesh `name`'s parts hold together.
     ///
     /// - Indices make whole triangles of its vertices.
@@ -593,32 +600,36 @@ impl ModelMesh {
         bytes.extend_from_slice(bytemuck::bytes_of(&header));
         bytes.extend_from_slice(bytemuck::cast_slice(&self.vertices));
         bytes.extend_from_slice(bytemuck::cast_slice(&self.skin));
+        let mut first = 0;
         for meshlet in meshlets {
             let gpu = GpuMeshlet {
                 vertices: meshlet.vertices,
                 vertex_count: meshlet.vertex_count,
-                triangles: meshlet.triangles,
+                triangles: first,
                 triangle_count: meshlet.triangle_count,
             };
+            first += meshlet.triangle_count;
             bytes.extend_from_slice(bytemuck::bytes_of(&gpu));
         }
         bytes.extend_from_slice(bytemuck::cast_slice(vertices));
-        bytes.extend_from_slice(triangles);
-        // Whole words, because shaders read words.
-        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        for meshlet in meshlets {
+            let corners = &triangles[meshlet.triangles as usize..];
+            let (corners, _) = corners.as_chunks();
+            for word in triangle_words(&corners[..meshlet.triangle_count as usize]) {
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+        }
         bytes
     }
 
     fn meshlets_bytes(&self) -> usize {
         let Meshlets {
-            meshlets,
-            vertices,
-            triangles,
-            ..
+            meshlets, vertices, ..
         } = &self.meshlets;
-        meshlets.len() * size_of::<GpuMeshlet>()
-            + size_of_val(vertices.as_slice())
-            + triangles.len().next_multiple_of(4)
+        let triangles: usize = (meshlets.iter())
+            .map(|meshlet| meshlet.triangle_count as usize)
+            .sum();
+        meshlets.len() * size_of::<GpuMeshlet>() + size_of_val(vertices.as_slice()) + triangles * 4
     }
 
     /// What culls each of its meshlets, in order.
@@ -633,6 +644,28 @@ impl ModelMesh {
             .collect()
     }
 }
+
+/// A meshlet's `triangles` as the GPU holds them, a word each: `triangle_corners` in
+/// `shaders/shading.slang`.
+///
+/// - From bit 0, six bits a corner: its place among the meshlet's vertices.
+/// - Then seven bits each for its second and third corners: the first triangle that starts with
+///   that corner's vertex, or 127 for none.
+///
+/// A meshlet drawn indexed through vertex shaders shades a vertex for each triangle that starts
+/// with it, which tells its pixels their triangle. Other corners reuse a vertex shaded so.
+fn triangle_words(triangles: &[[u8; 3]]) -> impl Iterator<Item = u32> {
+    let mut starts = [127; MAX_MESHLET_VERTICES as usize];
+    for (triangle, &[a, ..]) in triangles.iter().enumerate().rev() {
+        starts[usize::from(a)] = triangle as u32;
+    }
+    triangles.iter().map(move |corners| {
+        let [a, b, c] = corners.map(u32::from);
+        a | b << 6 | c << 12 | starts[b as usize] << 18 | starts[c as usize] << 25
+    })
+}
+
+const _: () = assert!(MAX_MESHLET_VERTICES <= 64 && MAX_MESHLET_TRIANGLES < 127);
 
 /// The sphere round finite `positions` as they unpack.
 ///
@@ -756,6 +789,16 @@ fn octahedral(v: Vec3) -> [i16; 2] {
         .map(|c| (c.clamp(-1.0, 1.0) * 32_767.0).round() as i16)
 }
 
+/// The vector [`PackedVertex`]'s two coordinates unfold to, like `model.slang` unfolds them.
+fn unfolded(packed: [i16; 2]) -> Vec3 {
+    let [x, y] = packed.map(|c| f32::from(c) / 32_767.0);
+    let mut v = Vec3::new(x, y, 1.0 - x.abs() - y.abs());
+    let t = (-v.z).max(0.0);
+    v.x += if v.x >= 0.0 { -t } else { t };
+    v.y += if v.y >= 0.0 { -t } else { t };
+    v.normalize()
+}
+
 /// `value`, 0 to 1, as an 8-bit fraction rounded to the nearest. 0 for NaN.
 fn unorm8(value: f32) -> u8 {
     if value.is_nan() {
@@ -778,16 +821,6 @@ mod tests {
             normal: Vec3::Z,
             tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
         }
-    }
-
-    /// The vector [`PackedVertex`]'s two coordinates unfold to, like `model.slang` unfolds them.
-    fn unfolded(packed: [i16; 2]) -> Vec3 {
-        let [x, y] = packed.map(|c| f32::from(c) / 32_767.0);
-        let mut v = Vec3::new(x, y, 1.0 - x.abs() - y.abs());
-        let t = (-v.z).max(0.0);
-        v.x += if v.x >= 0.0 { -t } else { t };
-        v.y += if v.y >= 0.0 { -t } else { t };
-        v.normalize()
     }
 
     /// Skinned weights add up to 1 within their rounding, at any total they had before.
@@ -1001,7 +1034,8 @@ mod tests {
     }
 
     /// A buffer holds its header, then its vertices, then its meshlets' parts where the header
-    /// says. Each part is a run of words.
+    /// says. Each part is a run of words. A triangle's word names the triangles that start with its
+    /// other corners' vertices.
     #[test]
     fn a_buffer_holds_its_header_then_its_vertices_then_its_meshlets() {
         let vertices: Vec<_> = (0..3).map(|i| vertex(Vec3::splat(i as f32))).collect();
@@ -1020,13 +1054,13 @@ mod tests {
                 vertices: 0,
                 vertex_count: 3,
                 triangles: 0,
-                triangle_count: 1,
+                triangle_count: 2,
                 center: Vec3::ONE,
                 radius: 2.0,
                 cone: [0, 0, 127, 127],
             }],
             vertices: vec![2, 1, 0],
-            triangles: vec![0, 1, 2],
+            triangles: vec![0, 1, 2, 1, 2, 0],
             levels: vec![[0, 1]],
         };
         assert!(mesh.check("one meshlet").is_ok());
@@ -1038,11 +1072,17 @@ mod tests {
         );
         assert_eq!(
             [word(&bytes, at), word(&bytes, at + 1), word(&bytes, at + 3)],
-            [0, 3, 1]
+            [0, 3, 2]
         );
         assert_eq!([word(&bytes, at + 4), word(&bytes, at + 6)], [2, 0]);
-        assert_eq!(word(&bytes, at + 7), 0x0002_0100);
-        assert_eq!(bytes.len(), (at + 8) * 4);
+        // Each triangle's corners, and which triangles start with its second and third.
+        let packed = |corners: [u32; 3], starts: [u32; 2]| {
+            let [a, b, c] = corners;
+            a | b << 6 | c << 12 | starts[0] << 18 | starts[1] << 25
+        };
+        assert_eq!(word(&bytes, at + 7), packed([0, 1, 2], [1, 127]));
+        assert_eq!(word(&bytes, at + 8), packed([1, 2, 0], [127, 0]));
+        assert_eq!(bytes.len(), (at + 9) * 4);
         let bounds = mesh.meshlet_bounds();
         assert_eq!(bounds[0].cone, 0x7f7f_0000);
     }
