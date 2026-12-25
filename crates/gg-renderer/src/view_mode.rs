@@ -49,9 +49,10 @@ pub enum ViewMode<'a> {
     ///   light what they face, and nothing is clamped or reweighted. `shaders/trace.slang` says
     ///   what it computes and leaves out.
     /// - `bounces` counts as Cycles' Max Bounces does: at 0, points are lit only straight from
-    ///   emitters, lights and the sky. Each more adds the light that bounced once more.
-    ///   [`TRACED_BOUNCES`](crate::TRACED_BOUNCES) loses a closed room of albedo 0.8 under 3% of its
-    ///   light.
+    ///   emitters, lights and the sky. Smooth glass passes light then without counting, so what's
+    ///   behind it is lit too, where Cycles shows it black. Each more adds the light that bounced
+    ///   once more. [`TRACED_BOUNCES`](crate::TRACED_BOUNCES) loses a closed room of albedo 0.8
+    ///   under 3% of its light.
     /// - Changing `bounces` starts tracing over; changing `samples` does not.
     /// - [`Renderer::path_traced`](crate::Renderer::path_traced) says how far it's got. Black,
     ///   warning `renderer.no_tracing` once, if the renderer traces nothing

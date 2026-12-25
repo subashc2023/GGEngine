@@ -7,8 +7,8 @@ use gg_core::math::{self, DVec3, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_gpu::harness;
 use gg_renderer::{
     AlphaMode, BounceLight, Channel, Draws, Map, Material, MeshDraw, Mipmaps, Projection,
-    RenderData, RenderLight, RenderLightKind, Renderer, Sampled, Settings, SkyImage, Texels,
-    Tracing, ViewMode, Viewpoint, Viewport, Volume, Wrap,
+    Reflections, RenderData, RenderLight, RenderLightKind, Renderer, Sampled, Settings, SkyImage,
+    Texels, Tracing, ViewMode, Viewpoint, Viewport, Volume, Wrap,
 };
 
 use crate::cycles::{Finish, draw_triangles, flat};
@@ -1512,7 +1512,9 @@ pub(crate) fn bounce_light_bright_specular_and_emissive_firefly_resistance() {
 /// Bounce light's probes see a lamp past its own bulb, as far as its size reaches.
 ///
 /// A lamp hangs in a closed room, in the open and then in a white cube its sphere holds. The floor
-/// gets as much bounce light either way. A lamp of no size in the cube lights none.
+/// gets as much bounce light either way. A lamp of no size in the cube lights none. In a white shade,
+/// open above and below, where no probe stands, the room gets as much of the light that paths find
+/// as in the open.
 pub(crate) fn bounce_light_of_a_lamp_passes_its_own_bulb() {
     const SIZE: [u32; 2] = [96, 72];
     let viewport = filling(SIZE);
@@ -1523,7 +1525,7 @@ pub(crate) fn bounce_light_of_a_lamp_passes_its_own_bulb() {
         0.05,
     );
     // Each in a renderer of its own, as probes keep light from frame to frame.
-    let run = |size: f32, bulb: bool| -> Option<f32> {
+    let run = |size: f32, bulb: bool, shade: bool| -> Option<(f32, f32)> {
         let mut renderer = bounce_renderer(SIZE[0], SIZE[1])?;
         let lamp = Vec3::new(0.0, 1.3, 0.0);
         let mut stores = Stores {
@@ -1561,24 +1563,64 @@ pub(crate) fn bounce_light_of_a_lamp_passes_its_own_bulb() {
             let corners = [lamp - 0.04, lamp + 0.04];
             push_box(&mut stores, &mut draws, None, "bulb", corners, &white);
         }
+        if shade {
+            let lining = Material {
+                base_color: Vec4::new(0.9, 0.9, 0.9, 1.0),
+                ..white
+            };
+            for (name, min, max) in [
+                ("shade's left", [-0.17, -0.25, -0.17], [-0.15, 0.25, 0.17]),
+                ("shade's right", [0.15, -0.25, -0.17], [0.17, 0.25, 0.17]),
+                ("shade's back", [-0.15, -0.25, -0.17], [0.15, 0.25, -0.15]),
+                ("shade's front", [-0.15, -0.25, 0.15], [0.15, 0.25, 0.17]),
+            ] {
+                let corners = [min, max].map(|corner| lamp + Vec3::from_array(corner));
+                push_box(&mut stores, &mut draws, None, name, corners, &lining);
+            }
+        }
+        let view = (viewport, viewpoint, &draws);
         let light = render_bounce_frames(
             &mut renderer,
             &mut stores,
-            (viewport, viewpoint, &draws),
+            view,
             BounceLight { spacing: 0.5 },
             Some(ViewMode::Shading(Channel::BounceLight)),
             1.0,
             40,
         );
         assert_all_finite(&light, "a lamp's bounce light");
+        let shown = mean_luminance(&light);
+        // Beside the paths', where they aren't shut in.
+        let mut of_paths = 0.0;
+        if !bulb {
+            let [all, straight] = [32, 0].map(|bounces| {
+                mean_luminance(&traced_light(
+                    &mut renderer,
+                    &mut stores,
+                    view,
+                    256,
+                    bounces,
+                ))
+            });
+            of_paths = shown / (all - straight);
+        }
         shut_down(renderer);
-        Some(light.iter().map(|pixel| pixel.y).sum::<f32>() / light.len() as f32)
+        Some((shown, of_paths))
     };
-    let Some(in_the_open) = run(0.08, false) else {
+    let Some((in_the_open, open_of_paths)) = run(0.08, false, false) else {
         return;
     };
-    let in_its_bulb = run(0.08, true).expect("a renderer");
-    let shut_in = run(0.0, true).expect("a renderer");
+    let (in_its_bulb, _) = run(0.08, true, false).expect("a renderer");
+    let (shut_in, _) = run(0.0, true, false).expect("a renderer");
+    let (_, shaded_of_paths) = run(0.08, false, true).expect("a renderer");
+    println!(
+        "of the paths' light: {open_of_paths:.3} in the open, {shaded_of_paths:.3} in a shade"
+    );
+    assert!(
+        (shaded_of_paths / open_of_paths - 1.0).abs() < 0.05,
+        "a lamp gives {shaded_of_paths:.3} of the paths' bounced light in a shade, and \
+         {open_of_paths:.3} in the open"
+    );
     println!("in the open {in_the_open}, in its bulb {in_its_bulb}, shut in {shut_in}");
     assert!(in_the_open > 0.1, "the lamp lights the room: {in_the_open}");
     let off = (in_its_bulb / in_the_open - 1.0).abs();
@@ -2715,6 +2757,169 @@ pub(crate) fn bounce_light_normal_mapped_wall_no_dark_bias_artifacts() {
          mean={bumped_lum:.4}"
     );
 
+    shut_down(renderer);
+}
+
+/// Walls that glow by a texture of fine bright spots light a floor evenly, as a glow of its mean
+/// would: a probe's ray finds what the patch it stands for gives off, not what one texel does.
+///
+/// So do walls that take it from the middle of a black atlas, as a lamp's panel does: none of the
+/// black round it dims them.
+pub(crate) fn bounce_light_of_a_finely_textured_glow_is_even() {
+    const SIZE: [u32; 2] = [64, 48];
+    const TEXELS: u32 = 256;
+    // Down at the floor alone.
+    let viewpoint = look_at(
+        Vec3::new(0.0, 1.6, 0.6),
+        Vec3::new(0.0, 0.0, -0.1),
+        45.0,
+        0.05,
+    );
+    let viewport = filling(SIZE);
+    for (what, margin) in [("whole", 0), ("in an atlas", 64)] {
+        let Some(mut renderer) = bounce_renderer(SIZE[0], SIZE[1]) else {
+            return;
+        };
+        let mut stores = Stores::default();
+        // One texel in 16 is white, and glows by 16.
+        let lit = margin..TEXELS - margin;
+        let texels: Vec<u8> = (0..TEXELS * TEXELS)
+            .flat_map(|i| {
+                let [x, y] = [i % TEXELS, i / TEXELS];
+                let spot = x.is_multiple_of(4) && y.is_multiple_of(4);
+                let level = if spot && lit.contains(&x) && lit.contains(&y) {
+                    255
+                } else {
+                    0
+                };
+                [level, level, level, 255]
+            })
+            .collect();
+        let spots = Texels::Color(Mipmaps::Averaged);
+        let spots = (stores.textures).add("spots", [TEXELS; 2], &texels, spots);
+        let spots = Sampled {
+            texture: spots.expect("spots"),
+            nearest: false,
+            wrap: Wrap::Repeat,
+        };
+        let gray = Material {
+            base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+            workflow: metallic(0.0, 1.0),
+            specular: 0.0,
+            ..Material::default()
+        };
+        let glowing = Material {
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            emissive: Vec3::splat(16.0),
+            emissive_texture: spots,
+            ..gray
+        };
+        let [from, to] = [lit.start, lit.end].map(|at| at as f32 / TEXELS as f32);
+        let uvs = [[from, to], [to, to], [to, from], [from, from]].map(Vec2::from_array);
+        let mut draws = Draws::default();
+        // A room of 3 by 2 by 3, 0.2 thick.
+        for (name, [low, high], material) in [
+            ("floor", [[-1.7, -0.2, -1.7], [1.7, 0.0, 1.7]], &gray),
+            ("ceiling", [[-1.7, 2.0, -1.7], [1.7, 2.2, 1.7]], &glowing),
+            ("left wall", [[-1.7, 0.0, -1.7], [-1.5, 2.0, 1.7]], &glowing),
+            ("right wall", [[1.5, 0.0, -1.7], [1.7, 2.0, 1.7]], &glowing),
+            ("back wall", [[-1.5, 0.0, -1.7], [1.5, 2.0, -1.5]], &glowing),
+            ("front wall", [[-1.5, 0.0, 1.5], [1.5, 2.0, 1.7]], &glowing),
+        ] {
+            let quads = box_quads(Vec3::from_array(low), Vec3::from_array(high));
+            let vertices = flat(quads.iter().map(|quad| (quad, &uvs)));
+            draw_triangles(&mut stores, &mut draws, name, &vertices, material);
+        }
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let light = render_bounce_frames(
+            &mut renderer,
+            &mut stores,
+            (viewport, viewpoint, &draws),
+            BounceLight { spacing: 0.5 },
+            Some(ViewMode::Shading(Channel::BounceLight)),
+            1.0,
+            24,
+        );
+        shut_down(renderer);
+        // The floor sees a glow of 1 wherever it looks, and is half white.
+        let mean = mean_luminance(&light);
+        let off = light.iter().map(|&at| luminance(at) / mean - 1.0);
+        let uneven = (off.map(|off| off * off).sum::<f32>() / light.len() as f32).sqrt();
+        println!("glow {what}: the floor shows {mean:.4} of 0.5, {uneven:.4} uneven");
+        assert!(
+            (mean / 0.5 - 1.0).abs() < 0.05 && uneven < 0.04,
+            "glow {what}: a floor under a glow of 1 shows {mean:.4} of 0.5, {uneven:.4} uneven"
+        );
+    }
+}
+
+/// A mirror shows a metal floor's reflection of a wall, not of the sky above the floor.
+///
+/// The floor, the open sky over it and a dark wall at its end are behind the camera, so only rays
+/// find them. Paths find the wall's 0.05 of the sky's light in it. By the sky that the floor's normal
+/// sees, it would show 0.50, and by what the probes see round its mirror way, 0.29.
+pub(crate) fn metal_in_a_mirror_reflects_what_stands_before_it() {
+    const SIZE: [u32; 2] = [96, 96];
+    let Some(mut renderer) = bounce_renderer(SIZE[0], SIZE[1]) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [16, 8], |_, y| [f32::from(y < 4); 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let metal = |color: f32, roughness: f32| Material {
+        base_color: Vec4::new(color, color, color, 1.0),
+        workflow: metallic(1.0, roughness),
+        ..Material::default()
+    };
+    let dark = Material {
+        base_color: Vec4::new(0.05, 0.05, 0.05, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        ..Material::default()
+    };
+    let mut draws = Draws::default();
+    for (name, min, max, material) in [
+        (
+            "mirror",
+            [-2.0, 0.0, -0.2],
+            [2.0, 2.5, 0.0],
+            metal(1.0, 0.0),
+        ),
+        ("floor", [-3.0, -0.2, 0.0], [3.0, 0.0, 3.0], metal(0.9, 0.3)),
+        ("wall", [-3.0, -0.2, 3.0], [3.0, 4.0, 3.2], dark),
+    ] {
+        let corners = [Vec3::from_array(min), Vec3::from_array(max)];
+        push_box(&mut stores, &mut draws, None, name, corners, &material);
+    }
+    let viewport = filling(SIZE);
+    // Where the mirror shows the floor 1.5 to 2.8 from it.
+    let shown = Vec3::new(0.0, 0.63, 0.0);
+    let viewpoint = look_at(Vec3::new(0.0, 1.0, 1.2), shown, 6.0, 0.05);
+    let view = (viewport, viewpoint, &draws);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    for _ in 0..60 {
+        let data = RenderData {
+            bounce_light: Some(BounceLight { spacing: 0.5 }),
+            reflections: Some(Reflections {
+                ray_traced: true,
+                ..Reflections::default()
+            }),
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    let raster = mean_luminance(&light_read(&renderer));
+    let traced = mean_luminance(&traced_light(&mut renderer, &mut stores, view, 256, 8));
+    println!("metal in a mirror: {raster:.3}, and paths' {traced:.3}");
+    assert!(
+        raster < traced + 0.3,
+        "metal in a mirror shows {raster:.3} of the sky, and paths {traced:.3}"
+    );
     shut_down(renderer);
 }
 

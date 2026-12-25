@@ -23,6 +23,8 @@
 //   and after each of the first `bounces` bounces; one bounce more finds only emission and the sky,
 //   weighed against it, through as many blends and smooth thin walls as it passes, as Cycles'
 //   `PATH_RAY_TERMINATE_AFTER_TRANSPARENT` takes it.
+//   - At 0, going through smooth glass doesn't count, as it does for Cycles. So what's behind a pane
+//     or in a bottle is lit too, as the raster's straight light has it.
 // - From the second bounce on, Russian roulette ends dim paths, as pbrt-v4's does: a path whose
 //   throughput's largest part is below 1 goes on with that chance, weighed by 1 over it. Else
 //   nothing ends a path sooner but its leaving the world or scattering nothing.
@@ -1094,6 +1096,8 @@ struct Found {
     float3 geometric;
     bool front;
     float area;
+    // The triangle's area in UV.
+    float uv_area;
     bool flat;
     float3 lifted;
     float3 lifted_far;
@@ -1132,6 +1136,13 @@ float3 lifted_by(Vertex a, Vertex b, Vertex c, float3 w, float3x3 linear, float3
     return n * h;
 }
 
+// The area in UV of the triangle of corners `a`, `b` and `c`.
+float uv_area_of(Vertex a, Vertex b, Vertex c) {
+    float2 ab = b.uv - a.uv;
+    float2 ac = c.uv - a.uv;
+    return 0.5 * abs(ab.x * ac.y - ab.y * ac.x);
+}
+
 Found found(Material* materials, Hit hit, float3 direction) {
     Corners corners = corners_of(hit.instance, hit.primitive);
     Vertex a = corners.a;
@@ -1158,6 +1169,7 @@ Found found(Material* materials, Hit hit, float3 direction) {
     out.geometric = normalize(crossed) * ta.side;
     out.front = dot(out.geometric, direction) < 0.0;
     out.area = 0.5 * length(crossed);
+    out.uv_area = uv_area_of(a, b, c);
     out.flat = all(a.normal == b.normal) && all(b.normal == c.normal);
     float3 toward = out.front ? out.geometric : -out.geometric;
     out.lifted = out.flat ? float3(0.0) : lifted_by(a, b, c, w, (float3x3)transform, toward);
@@ -1224,6 +1236,7 @@ Found found_with_diffs(Material* materials, Hit hit, float3 direction, float3 ra
     out.geometric = normalize(crossed) * ta.side;
     out.front = dot(out.geometric, direction) < 0.0;
     out.area = 0.5 * length(crossed);
+    out.uv_area = uv_area_of(a, b, c);
     out.flat = all(a.normal == b.normal) && all(b.normal == c.normal);
     float3 toward = out.front ? out.geometric : -out.geometric;
     out.lifted = out.flat ? float3(0.0) : lifted_by(a, b, c, w, (float3x3)transform, toward);
@@ -2837,7 +2850,8 @@ bool scatter_path<S : IScene, let LAYERS : uint, let SIZED : bool>(S scene, uint
         if (hit.found) {
             reach = distance(p.origin, found(frame.materials, hit, p.direction).world);
         }
-        if (p.bounce > 0 && (any(p.last_normal != 0.0) || push.trace->lights_as_cycles != 0)) {
+        // Turned by smooth glass, a path of 0 bounces meets them before its first bounce.
+        if (any(p.last_normal != 0.0) || (p.bounce > 0 && push.trace->lights_as_cycles != 0)) {
             meet(frame, p, reach);
         }
     }
@@ -3069,7 +3083,8 @@ bool scatter_path<S : IScene, let LAYERS : uint, let SIZED : bool>(S scene, uint
         }
         float3 scattered =
             through ? float3(0.0) : reflected_by<LAYERS>(lit, lobes, p.direction, l);
-        if (lobes.glass_chance > 0.0) {
+        // Below its normal only by going through: a clearcoat's way there comes from the near side.
+        if (lobes.glass_chance > 0.0 && (through || l.z > 0.0)) {
             float unused;
             scattered += glass_scattered(glass, v, l, unused);
         }
@@ -3089,7 +3104,11 @@ bool scatter_path<S : IScene, let LAYERS : uint, let SIZED : bool>(S scene, uint
             pop_volume(p.volumes);
         }
     }
-    p.bounce++;
+    // Without bounces, smooth glass is only passed. Returning from here instead, paths came out wrong
+    // in 1 frame of 13 on an M5 Max under KosmicKrisp.
+    uint free = bounces == 0 && delta && through && p.passes < MOST_PASSES ? 1u : 0u;
+    p.passes += free;
+    p.bounce += 1u - free;
     // Russian roulette, as pbrt-v4's `PathIntegrator` plays it: from the second bounce on, a
     // path whose throughput's largest part is below 1 goes on with that part's chance, and
     // what it brings is weighed by 1 over it. It ends dim paths, and leaves the mean as it was.
@@ -3208,6 +3227,44 @@ float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, float3 
     return estimate * through;
 }
 
+// How far apart in UV the texels are that a probe's ray, or the gather's, reads `far` from where it
+// left, on a triangle of `area` that takes `uv_area` of UV. The ray stands for a patch as wide as one
+// of `RAYS` rays' share of a sphere. One texel of level 0 would stand for all of that patch, so a
+// texture's contrast would show as noise.
+//
+// They are at most a 16th as far apart as a square of the triangle's UV area is wide. Past its edges
+// an atlas holds other things, which texels reach over. By a model, a glowing panel of two triangles
+// in a black atlas so gives 0.96 of its light, and a strip 40 times as long as wide 0.88. By texels of
+// half the triangle, they would give 0.6 and 0.2.
+float texels_apart(float uv_area, float area, float far) {
+    float wide = far * sqrt(4.0 * PI / float(RAYS));
+    return sqrt(uv_area) * min(wide / sqrt(area), 1.0 / 16.0);
+}
+
+// `material`'s map `which` at `uv`, by texels `apart` in UV (`texels_apart`).
+float4 sampled_wide(Material material, uint which, float2 uv, float apart) {
+    return sampled_by(material, which, uv, float2(apart, 0.0), float2(0.0, apart));
+}
+
+// `emitted`, by such texels.
+float3 emitted_wide(Material material, float4 color, float2 uv, float apart, float3 emissive) {
+    return emitted_by(material, color, uv, float2(apart, 0.0), float2(0.0, apart), emissive);
+}
+
+// The most a probe's ray goes on over what it finds round a lamp.
+static const uint LAMP_BOUNCES = 4;
+
+// Whether `world` is round a lamp, as a shade's inside is.
+bool beside_lamp(Frame frame, float3 world) {
+    for (uint i = 0; i < MOST_LIGHTS && i < frame.light_count; i++) {
+        float3 between = frame.lights[i].position - world;
+        if (frame.lights[i].kind != 0 && dot(between, between) < LAMP_ROUND * LAMP_ROUND) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Traces one bounce-light probe ray from `origin` along `direction`.
 // - Unoccluded sky misses return `(0, 0, 0, SKY_MISS)`; sky misses after glass attenuation return
 //   `SKY_MISS` with probability `saturate(luminance(throughput))` so tinted/partial glass preserves
@@ -3219,6 +3276,9 @@ float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, float3 
 //   pass through. Opaque single-sided backfaces return `(0, 0, 0, -total_dist)`.
 // - Opaque hits evaluate direct light, physical emission (divided by `base_exposure`)
 //   with balance-heuristic MIS against probe emitter NEE, and multi-bounce probe lookup.
+// - Round a lamp the ray goes on over the hit as a path does, up to `LAMP_BOUNCES` times, in place
+//   of that lookup. No probe stands inside a shade, and the light that bounces about in there is
+//   many times the room's, which probes would give.
 //
 // It holds little across a walk: it reads the frame after the hit, and the probes round the hit
 // before the shadow ray. With more held, a value still read wrong after a walk in 1 frame of
@@ -3230,6 +3290,7 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
     float3 start = origin;
     float first_dist = 0.0;
     bool hit_any = false;
+    uint bounces = 0;
     // Read from the frame whole, as model.slang's `shadow_main` says why.
     Material* materials = loadAligned<8>(push.frame).materials;
     float inv_base_exposure = 1.0 / max(base_exposure, 1e-6);
@@ -3238,6 +3299,19 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
         if (!hit.found) {
             if (!hit_any) {
                 return float4(0.0, 0.0, 0.0, SKY_MISS);
+            }
+            if (bounces > 0) {
+                Frame frame = loadAligned<8>(push.frame);
+                if (frame.specular_levels > 0u) {
+                    // Blurred as a mirror is, for the same reason.
+                    float level = PROBE_LEAST_ROUGHNESS * float(frame.specular_levels - 1);
+                    light += throughput * frame.sky_luminance
+                        * cubes[frame.specular]
+                              .SampleLevel(samplers[LINEAR_CLAMP],
+                                           sky_way(frame.sky_turn, direction), level)
+                              .rgb;
+                }
+                return float4(min(finite(max(light, 0.0)), BRIGHTEST), first_dist);
             }
             float sky_p = saturate(luminance(throughput));
             if (next(random) < sky_p) {
@@ -3251,6 +3325,7 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
         Found at = found(materials, hit, direction);
         Material material = at.material;
         float3 geometric = at.front ? at.geometric : -at.geometric;
+        float apart = texels_apart(at.uv_area, at.area, distance(start, at.world));
         bool is_glass = material.transmission > 0.0;
         bool is_solid = (material.flags & SOLID) != 0u;
         bool is_blended = (material.flags & BLENDED) != 0u;
@@ -3263,8 +3338,9 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
         }
         if (is_glass && !at.front) {
             if (is_solid) {
-                float4 exit_color = sampled_at(material, 0, at.uv) * material.base_color * at.color;
-                float4 exit_surface = sampled_at(material, 1, at.uv);
+                float4 exit_color =
+                    sampled_wide(material, 0, at.uv, apart) * material.base_color * at.color;
+                float4 exit_surface = sampled_wide(material, 1, at.uv, apart);
                 bool glossy = (material.flags & SPECULAR_GLOSSINESS) != 0u;
                 float exit_metallic = glossy ? 0.0 : saturate(material.metallic * exit_surface.b);
                 float3 exit_reflected;
@@ -3288,10 +3364,13 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
             }
         }
         if (!at.front && !is_two_sided && !is_glass && !is_blended) {
+            if (bounces > 0) {
+                return float4(min(finite(max(light, 0.0)), BRIGHTEST), first_dist);
+            }
             return float4(0.0, 0.0, 0.0, -distance(start, at.world));
         }
 
-        float4 color = sampled_at(material, 0, at.uv) * material.base_color * at.color;
+        float4 color = sampled_wide(material, 0, at.uv, apart) * material.base_color * at.color;
         if (is_blended && next(random) >= saturate(color.a)) {
             origin = offset_ray(at.world, -geometric);
             continue;
@@ -3300,16 +3379,17 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
             hit_any = true;
             first_dist = distance(start, at.world);
         }
-        float4 surface = sampled_at(material, 1, at.uv);
-        float2 mapped = sampled_at(material, 2, at.uv).xy * 2.0 - 1.0;
+        float4 surface = sampled_wide(material, 1, at.uv, apart);
         float3 passed = float3(0.0);
         float3 own = float3(0.0);
+        bool goes_on = false;
 
-        float3 given = emitted(material, color, at.uv, at.emissive) * inv_base_exposure;
+        float3 given =
+            emitted_wide(material, color, at.uv, apart, at.emissive) * inv_base_exposure;
         if (any(given > 0.0)) {
             float w_ray = 1.0;
             uint first = push.traced[hit.instance].emitters;
-            if (push.emitter_count > 0u && first != NO_EMITTERS) {
+            if (bounces == 0 && push.emitter_count > 0u && first != NO_EMITTERS) {
                 float3 to = at.world - start;
                 float dist2 = max(dot(to, to), 1e-6);
                 float emit_facing = abs(dot(at.geometric, direction));
@@ -3323,11 +3403,15 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
         }
 
         if ((material.flags & UNLIT) == 0u) {
-            float roughness = max(roughness_of(material, surface), PROBE_LEAST_ROUGHNESS);
+            // Wholly rough once the ray has gone on: a lamp's light off brass beside it, sent one way,
+            // is found by one ray in thousands.
+            float roughness = bounces > 0
+                ? 1.0 : max(roughness_of(material, surface), PROBE_LEAST_ROUGHNESS);
             float metallic;
+            // Bumps are finer than what a ray stands for, so no normal map is read.
             Surface lit = surface_of(material, at.world, -direction, geometric, at.normal,
-                                     at.tangent, at.front, color.rgb, surface, roughness, mapped,
-                                     push.coat, true, metallic);
+                                     at.tangent, at.front, color.rgb, surface, roughness,
+                                     float2(0.0), push.coat, true, metallic);
             if (at.flat) {
                 lit.vertex_normal = geometric;
             }
@@ -3350,7 +3434,12 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
                 from.lifted_far = at.lifted_far;
                 Frame frame = loadAligned<8>(push.frame);
                 float3 bounced = float3(0.0);
-                if (bouncing) {
+                goes_on = bouncing && bounces < LAMP_BOUNCES && !is_glass
+                    && beside_lamp(frame, at.world);
+                if (goes_on) {
+                    // As if all it reflects were diffuse.
+                    passed = lit.diffuse_color * diffuse_kept(lit) + reflectance;
+                } else if (bouncing) {
                     Ways ways;
                     ways.world = at.world;
                     ways.vertex_normal = lit.vertex_normal;
@@ -3389,7 +3478,12 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
         if (!any(throughput > 0.0)) {
             return float4(min(finite(max(light, 0.0)), BRIGHTEST), first_dist);
         }
-        origin = offset_ray(at.world, -geometric);
+        if (goes_on) {
+            bounces++;
+            float u = next(random);
+            direction = turned_from(geometric, sqrt(u), sqrt(1.0 - u), TAU * next(random));
+        }
+        origin = offset_ray(at.world, goes_on ? geometric : -geometric);
     }
     return float4(min(finite(max(light, 0.0)), BRIGHTEST), hit_any ? first_dist : distance(start, origin));
 }
@@ -3439,7 +3533,10 @@ void probe_nee<S : IScene>(Frame frame, S scene, float3 probe_pos, float base_ex
         return;
     }
     float covered = (material.flags & BLENDED) != 0u ? saturate(color.a) : 1.0;
-    float3 L_emit = emitted(material, color, uv, corners.emissive) * covered
+    // An unlit one gives off the color read above, of level 0. With that read by such texels too, more
+    // frames lost values after a walk (docs/DEFECTS.md).
+    float apart = texels_apart(uv_area_of(corners.a, corners.b, corners.c), area, sqrt(dist2));
+    float3 L_emit = emitted_wide(material, color, uv, apart, corners.emissive) * covered
         / max(base_exposure, 1e-6);
     if (!any(L_emit > 0.0)) {
         return;
@@ -4058,17 +4155,17 @@ bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay r
 
         // Indirect diffuse and specular at hit: bounce probes (if active) + sky irradiance and
         // prefiltered specular cube so reflected metals stay lit.
-        float3 geom_diff = float3(0.0);
-        float sky_vis = 1.0;
+        float3 hit_reflect = reflect(ray.direction, lit.normal);
+        float4 diffuse_probed = float4(0.0, 0.0, 0.0, 1.0);
+        float4 specular_probed = diffuse_probed;
         if (frame.probes.irradiance != 0u) {
             Ways ways;
             ways.world = at.world;
             ways.vertex_normal = lit.vertex_normal;
             ways.normal = lit.normal;
             ways.view = -ray.direction;
-            float4 probed = bounce_at(push.frame, ways);
-            geom_diff = probed.rgb;
-            sky_vis = probed.a;
+            bounce_diffuse_specular(push.frame, ways, hit_reflect, diffuse_probed,
+                                    specular_probed);
         }
         SamplerState clamp_ = samplers[LINEAR_CLAMP];
         float3 sky_diff = float3(0.0);
@@ -4078,19 +4175,22 @@ bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay r
                 .SampleLevel(clamp_, sky_way(frame.sky_turn, lit.normal), 0.0)
                 .rgb;
             sky_irr = max(sky_irr - hidden_sky(push.frame, lit.normal, lit.vertex_normal), 0.0);
-            sky_diff = sky_irr * sky_vis * frame.sky_luminance;
+            sky_diff = sky_irr * diffuse_probed.a * frame.sky_luminance;
 
-            float3 hit_reflect = reflect(ray.direction, lit.normal);
             float level = lit.roughness * float(frame.specular_levels - 1u);
             float3 prefiltered = cubes[frame.specular]
                 .SampleLevel(clamp_, sky_way(frame.sky_turn, hit_reflect), level)
                 .rgb;
-            sky_spec = prefiltered * sky_vis * frame.sky_luminance;
+            // Of what lies above the horizon, as `sky_light` takes it.
+            float above = max(0.5 * (1.0 + max(dot(lit.vertex_normal, hit_reflect), 0.0)), 0.25);
+            float share = saturate(specular_probed.a / above);
+            specular_probed.rgb *= saturate((1.0 - share) / max(1.0 - specular_probed.a, 1e-4));
+            sky_spec = prefiltered * share * frame.sky_luminance;
         }
         float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
         float3 hit_reflectance = specular_reflectance(push.frame, push.coat, lit, dielectric);
-        float3 indirect = (geom_diff + sky_diff) * lit.diffuse_color * diffuse_kept(lit)
-            + (sky_spec + geom_diff) * hit_reflectance;
+        float3 indirect = (diffuse_probed.rgb + sky_diff) * lit.diffuse_color * diffuse_kept(lit)
+            + (specular_probed.rgb + sky_spec) * hit_reflectance;
 
         float3 emission = emitted_by(material, color, at.uv, diffs.duv_1, diffs.duv_2,
                                      at.emissive);

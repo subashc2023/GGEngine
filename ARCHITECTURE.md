@@ -3666,6 +3666,9 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     the nearer. A lampshade's inside is a few square centimeters far brighter than its room, and gives
     the render lab's lamp room over half of its bounced light. Rays spread evenly find it by luck, and
     probes that did showed on walls as round patches.
+  - Within 35 cm of a lamp, a ray goes on over what it hits as a path does, four times at most, and
+    only then reads probes. No probe stands inside a shade, and light bounces about a white one's
+    inside several times before it leaves.
   - Those rays go by the lamps' places alone, not by what a probe's rays found before. Both kinds of
     ray would go on through sequences that depend on each other, which counted light 2% too bright a
     bounce, and a white room 10%.
@@ -3675,6 +3678,13 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     rays: the render lab's cloth settled 7% too bright, and took 2,000 frames to lose it.
   - What a ray finds sends on what it diffuses and what its metal or coat reflects, at a roughness of
     0.25 or more. A smoother lobe is found by too few rays.
+  - A ray reads textures by the patch it stands for, 0.44 times as wide as it is far, and no normal
+    map. One texel would stand for all of the patch, so a texture's contrast would show as noise.
+    Its texels are small beside its triangle, because texels that reach past a lamp's panel in an
+    atlas dim it by the black round it.
+  - A ray's end is lit by one light, picked by how much it lights that point, and shadowed by a ray.
+    Lamps' shadow maps would save up to 7% of a Bistro frame that traces the most rays. But they're
+    drawn over the frames after a cut, just when those rays are traced, and change with the view.
   - The sky's light at a point is its irradiance times the share that nothing hides, weighed by the
     sky's light each way. A court open to the zenith sees none of a bright horizon.
   - Probes stand 0.2 cells off walls. Light is read on surfaces only, and between a wall and its

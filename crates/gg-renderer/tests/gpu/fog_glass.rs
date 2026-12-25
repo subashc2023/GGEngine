@@ -1132,9 +1132,9 @@ pub(crate) fn path_traced_glass_passes_its_share_of_whats_behind() {
 /// Under the pane, where the sun comes through it, the floor shows the open floor's light times
 /// what the pane's slab lets through on each crossing (dielectric.slang's `slab`), at the sun's
 /// cosine and then the view's. Within 3% each channel: what the pane reflects between them adds
-/// about 1%. Shadow rays that the pane stops leave the floor under it black, and an opaque pane
-/// shows its own color. The pane is drawn twice in one place, and passes light once: an exact copy
-/// is traced once.
+/// about 1%. Paths of no bounces find it too, as the pane isn't one. Shadow rays that the pane stops
+/// leave the floor under it black, and an opaque pane shows its own color. The pane is drawn twice in
+/// one place, and passes light once: an exact copy is traced once.
 pub(crate) fn path_traced_sunlight_passes_through_glass() {
     const SIZE: u32 = 64;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
@@ -1181,19 +1181,24 @@ pub(crate) fn path_traced_sunlight_passes_through_glass() {
     let viewpoint = looking_down(Vec3::new(0.0, 5.0, 0.0), 6.0, 10.0);
     let viewport = filling([SIZE, SIZE]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
-    // Under the pane, x -0.9 to 0, where both the sun and the view come through it; and the open
-    // floor, x 1.7 to 2.6.
-    let [under, open] = [[27, 32], [55, 32]].map(|center| linear_mean(&frame, SIZE, center, 5));
+    renderer.read_light(true);
     let color = tint.as_dvec3();
     let passed =
         (slab_passes(f64::from(cosine), 1.5, color) * slab_passes(1.0, 1.5, color)).as_vec3();
-    let off = (under / open / passed - 1.0).abs().max_element();
-    assert!(
-        off < 0.03,
-        "under the pane, {under} against {open} open: {:.3} passed, not {passed}, {off:.3} off",
-        under / open
-    );
+    for bounces in [TRACED_BOUNCES, 0] {
+        let view = (viewport, viewpoint, &draws);
+        let light = traced_light(&mut renderer, &mut stores, view, 64, bounces);
+        // Under the pane, x -0.9 to 0, where both the sun and the view come through it; and the open
+        // floor, x 1.7 to 2.6.
+        let [under, open] = [[27, 32], [55, 32]].map(|center| light_mean(&light, SIZE, center, 5));
+        let off = (under / open / passed - 1.0).abs().max_element();
+        assert!(
+            off < 0.03,
+            "in {bounces} bounces, {under} under the pane against {open} open: {:.3} passed, not \
+             {passed}, {off:.3} off",
+            under / open
+        );
+    }
 }
 
 /// A cube of white rough glass vanishes in a uniform sky, and so does a rough pane of it: paths
@@ -3437,7 +3442,9 @@ pub(crate) fn rough_solid_glass_at_ior_one_vanishes_without_nan() {
 }
 
 /// Normal-mapped rough glass starts transmitted shadow rays from its far side (`l.z < 0`), so a
-/// front-side directional light behind the tilted shading normal cannot leak through the pane.
+/// front-side directional light behind the tilted shading normal cannot leak through the pane. Nor
+/// does it by a bounce off a clearcoat, whose normal is the vertices': the pane shows the clearcoat's
+/// light alone, as a black one does.
 pub(crate) fn normal_mapped_rough_glass_does_not_leak_front_light() {
     const SIZE: u32 = 32;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
@@ -3552,6 +3559,54 @@ pub(crate) fn normal_mapped_rough_glass_does_not_leak_front_light() {
         max_light < 0.01,
         "front light leaked through normal-mapped rough glass: max {max_light}"
     );
+
+    // A clearcoat's bounce finds a sunlit wall there. Behind the pane is a black one.
+    let square = model_square(&mut stores.meshes);
+    let [wall, back] = [0.8, 0.0].map(|color| {
+        let material = stores.materials.add(&Material {
+            base_color: Vec4::new(color, color, color, 1.0),
+            workflow: metallic(0.0, 1.0),
+            specular: 0.0,
+            ..Material::default()
+        });
+        MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+    });
+    let wall_at = Mat4::from_translation(Vec3::new(-2.5, 0.0, 2.5))
+        * Mat4::from_rotation_y(FRAC_PI_2)
+        * Mat4::from_scale(Vec3::new(5.0, 8.0, 1.0));
+    let back_at = Mat4::from_translation(Vec3::new(0.0, 0.0, -0.2))
+        * Mat4::from_scale(Vec3::new(4.4, 4.4, 1.0));
+    stores.lights = vec![RenderLight {
+        color: Vec3::splat(20.0),
+        ..sun(Vec3::new(-0.97, 0.0, 0.24), None)
+    }];
+    let coated = |transmission: f32| Material {
+        base_color: Vec4::new(transmission, transmission, transmission, 1.0),
+        workflow: metallic(0.0, 1.0),
+        transmission,
+        clearcoat: Some(Clearcoat {
+            roughness: 0.6,
+            ..Clearcoat::default()
+        }),
+        ..pane
+    };
+    let [glass, black] = [1.0, 0.0].map(|transmission| {
+        let mut draws = Draws::default();
+        let name = format!("coated pane {transmission}");
+        let pane = coated(transmission);
+        draw_triangles(&mut stores, &mut draws, &name, &vertices, &pane);
+        draws.push_draw(wall_at, &wall, 0);
+        draws.push_draw(back_at, &back, 0);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let view = (viewport, viewpoint, &draws);
+        let light = traced_light(&mut renderer, &mut stores, view, 256, 1);
+        light.iter().map(|pixel| pixel.y).sum::<f32>() / light.len() as f32
+    });
+    println!("under a clearcoat, front light shows {glass} on glass and {black} on black");
+    assert!(
+        black > 0.0 && (glass / black - 1.0).abs() < 0.05,
+        "under a clearcoat, front light shows {glass} on glass and {black} on black"
+    );
     shut_down(renderer);
 }
 
@@ -3658,7 +3713,7 @@ pub(crate) fn nested_solid_glass_preserves_outer_absorption_and_relative_ior() {
 /// The view looks straight into a glass cube that absorbs red, at a lamp's sphere 0.6 from its near
 /// face. A card of alpha 0 stands between the two. Paths pass it in two stretches, each dimmed by its
 /// own length, so it must change nothing: a lamp dimmed by the whole way and again by the first
-/// stretch loses half its red.
+/// stretch loses half its red. Paths of no bounces find the lamp, and it again in the far face.
 pub(crate) fn glass_dims_a_lamp_inside_it_once() {
     const SIZE: u32 = 32;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
@@ -3726,9 +3781,11 @@ pub(crate) fn glass_dims_a_lamp_inside_it_once() {
         light.iter().sum::<Vec3>() / light.len() as f32
     });
     println!("lamp in glass {alone}, behind a card {behind_card}");
-    // Through the near face, which reflects 0.04, then 0.6 of glass that takes 2 a unit of red.
+    // Through the near face, which reflects 0.04, then 0.6 of glass that takes 2 a unit of red; and
+    // off the far face, which reflects as much, after 2.6 of it.
     let radiance = 3.0 / (PI * radius * radius) * 0.96;
-    let expected = Vec3::new(math::libm::expf(-2.0 * 0.6), 1.0, 1.0) * radiance;
+    let red = |through: f32| Vec3::new(math::libm::expf(-2.0 * through), 1.0, 1.0);
+    let expected = (red(0.6) + red(2.6) * 0.04) * radiance;
     for (light, of) in [(alone, expected), (behind_card, expected)] {
         let off = (light / of - 1.0).abs().max_element();
         assert!(off < 0.01, "{light} against {of}");

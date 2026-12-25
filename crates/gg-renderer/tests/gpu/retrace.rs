@@ -234,7 +234,8 @@ fn scene(shown: &str, stores: &mut Stores) -> Draws {
         sun(Vec3::new(0.3, -1.0, 0.2), Some(3.0)),
         lamp(Vec3::new(0.6, 0.3, -0.4), 12.0),
         lamp(Vec3::new(-2.0, 1.0, 2.0), 8.0),
-        lamp(Vec3::new(2.0, -1.0, 2.0), 8.0),
+        // Beside a ball, where probes' rays go on over what they find.
+        lamp(Vec3::new(2.1, -0.9, 1.9), 8.0),
     ];
     // TAA turns the noise of the raster's sky light once a cut, so that repeats after 576 frames.
     let sky = |x, _| [0.2 + 0.05 * x as f32, 0.3, 0.5];

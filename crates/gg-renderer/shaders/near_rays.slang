@@ -3,10 +3,10 @@
 //
 // - A ray finds the lit surface it hits, or the sky. So its mean over the hemisphere is the light
 //   paths find, but for what's wrong with the light that bounces on at the hit.
-// - That light is the gather's own of the last frame where the view shows the hit (`shown_light`).
-//   Else it's the probes', where the ray went a cell of theirs or more. Nearer, as inside a shelf,
-//   probes see out over what hides the hit, so the ray goes on over it as a path does, up to
-//   `NEAR_BOUNCES` times.
+// - That light is the probes', where the ray went a cell of theirs or more. Nearer, as inside a shelf,
+//   probes see out over what hides the hit, and so they do round a lamp, as inside its shade. There
+//   it's the gather's own of the last frame where the view shows the hit (`shown_light`), and else the
+//   ray goes on over the hit as a path does, up to `NEAR_BOUNCES` times.
 // - It goes more often where a probe near it has found much light (`guided_way`), as at a lampshade's
 //   inside or a sunlit sill. Drawn by the cosine alone, few rays of a pixel's find those.
 // - It starts over the depth's own plane, not the interpolated or bumped normal's, so a coarse
@@ -347,16 +347,17 @@ float3 near_light<S : IScene>(NearRays rays, S scene, float3 origin, float3 way,
             went = first ? distance(start, at.world) : went;
             break;
         }
-        float4 color = sampled_at(material, 0, at.uv) * material.base_color * at.color;
+        float far = distance(start, at.world);
+        float apart = texels_apart(at.uv_area, at.area, far);
+        float4 color = sampled_wide(material, 0, at.uv, apart) * material.base_color * at.color;
         if (blended && next(random) >= saturate(color.a)) {
             origin = offset_ray(at.world, -geometric);
             continue;
         }
-        float far = distance(start, at.world);
         went = first ? far : went;
         first = false;
         float exposure = push.frame->exposure;
-        float3 given = emitted(material, color, at.uv, at.emissive);
+        float3 given = emitted_wide(material, color, at.uv, apart, at.emissive);
         if (bounce == 0u && any(given > 0.0)) {
             given *= found_share(hit, at, start, way);
         }
@@ -364,13 +365,13 @@ float3 near_light<S : IScene>(NearRays rays, S scene, float3 origin, float3 way,
         if ((material.flags & UNLIT) != 0u) {
             break;
         }
-        float4 surface = sampled_at(material, 1, at.uv);
-        float2 mapped = sampled_at(material, 2, at.uv).xy * 2.0 - 1.0;
+        float4 surface = sampled_wide(material, 1, at.uv, apart);
         float roughness = max(roughness_of(material, surface), NEAR_LEAST_ROUGHNESS);
         float metallic;
+        // Without its normal map, as a probe's ray does.
         Surface lit = surface_of(material, at.world, -way, geometric, at.normal, at.tangent,
-                                 at.front, color.rgb, surface, roughness, mapped, push.coat, true,
-                                 metallic);
+                                 at.front, color.rgb, surface, roughness, float2(0.0), push.coat,
+                                 true, metallic);
         if (at.flat) {
             lit.vertex_normal = geometric;
         }
@@ -399,7 +400,8 @@ float3 near_light<S : IScene>(NearRays rays, S scene, float3 origin, float3 way,
         from.lifted_far = at.lifted_far;
         light += throughput * exposure * near_direct(scene, lit, reflectance, from, random);
         float3 shown;
-        bool probed = far >= FAR_ENOUGH * probe_spacing(at.world);
+        bool probed = far >= FAR_ENOUGH * probe_spacing(at.world)
+            && !beside_lamp(loadAligned<8>(push.frame), at.world);
         if (!probed && shown_light(rays, at.world, geometric, shown)) {
             light += throughput * (diffuse + reflectance) * shown;
             break;

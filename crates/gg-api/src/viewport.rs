@@ -75,8 +75,9 @@ pub struct Capture {
     /// The most times a path bounces, from 0 to 64, in place of 16, for a `view_mode` of
     /// [`ViewMode::PathTraced`].
     ///
-    /// At 0, points are lit only straight from lights, emitters and the sky. Each more adds the
-    /// light that bounced once more. Refused with another `view_mode` or none.
+    /// At 0, points are lit only straight from lights, emitters and the sky, those behind smooth
+    /// glass too. Each more adds the light that bounced once more. Refused with another
+    /// `view_mode` or none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounces: Option<u32>,
 }
