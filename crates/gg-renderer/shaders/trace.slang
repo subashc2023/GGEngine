@@ -4080,13 +4080,14 @@ bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay r
             uint shadowing = frame.shadows.light;
             // The shadows' maps are placed for what the view shows, so a point behind the camera
             // can lie past them all, where `shadow_of` takes it as lit. The share the maps don't
-            // know is left to a ray, which passes glass, as the maps do.
+            // know is left to a ray, which passes glass, as the maps do. So is what's past the
+            // cascades: the map there is coarse, and holds only what the view reads.
             float3 to_light;
             float known;
             // Turns a penumbra's reads.
             float2 turn = noise_at(ray.pixel, max(frame.sky_noise, 1u) - 1u);
-            float3 sun_shadow = shadow_of<REFLECTED_PENUMBRA_READS>(push.frame, frame.lights, lit,
-                                                                    turn, to_light, known);
+            float3 sun_shadow = shadow_of<REFLECTED_PENUMBRA_READS, CASCADES>(
+                push.frame, frame.lights, lit, turn, to_light, known);
             float unknown = 1.0 - known;
             sun_shadow -= unknown;
             LampMaps lamps = lamp_maps(push.frame, frame.lamps);

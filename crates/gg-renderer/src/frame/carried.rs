@@ -368,8 +368,8 @@ impl Bound {
         let fog = after(sky_light, self.sky_light, sky::TARGETS);
         let bounce = after(fog, self.fog, fog::TARGETS);
         let shadows = after(bounce, self.bounce, bounce_light::TARGETS);
-        let moving_shadows = after(shadows, self.shadows, shadow::TARGETS);
-        let lamps = after(moving_shadows, self.moving_shadows, shadow::TARGETS);
+        let moving_shadows = after(shadows, self.shadows, shadow::MAPS);
+        let lamps = after(moving_shadows, self.moving_shadows, shadow::CASCADES);
         Firsts {
             taa,
             dof_coc,
@@ -585,10 +585,11 @@ impl Carried {
         let targets = targets.chain(joined(next, firsts.fog, fogged));
         let bounced = bound.bounce.then(|| bounce.targets());
         let targets = targets.chain(joined(next, firsts.bounce, bounced));
-        let [still, moving] = if bound.shadows {
-            shadows.targets(bound.moving_shadows)
+        let (still, moving) = if bound.shadows {
+            let (still, moving) = shadows.targets(bound.moving_shadows);
+            (Some(still), moving)
         } else {
-            [None, None]
+            (None, None)
         };
         let targets = targets.chain(joined(next, firsts.shadows, still));
         let targets = targets.chain(joined(next, firsts.moving_shadows, moving));

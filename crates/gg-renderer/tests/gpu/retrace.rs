@@ -36,9 +36,12 @@ const SIZE: u32 = 192;
 /// frame before got wrong.
 const RUN: usize = 8;
 
-/// Frames after which they repeat: TAA's 8 offsets, and the 64 turns of the noise of rays over
-/// lobes.
-const PERIOD: usize = 8 * RUN;
+/// Frames after which those that show `shown` repeat: TAA's 8 offsets, and the 64 turns of the
+/// noise of rays over lobes. Under TAA, which lobes take, the noise by which a pixel picks its shadow
+/// map turns only once a cut.
+fn period(shown: &str) -> usize {
+    RUN * if shown.contains("lobes") { 64 } else { 8 }
+}
 
 /// Down at the floor, which shows what's above and behind the view.
 const VIEW: Viewpoint = Viewpoint {
@@ -92,25 +95,26 @@ fn stay_the_same(shown: &str, frames: usize) {
     };
     // The lamps' shadows and the sky's light settle first.
     let mut light = Vec::new();
-    (0..2 * PERIOD).for_each(|_| trace(&mut light, false));
-    let mut periods = [(); 3].map(|()| vec![Vec::new(); PERIOD]);
+    let period = period(shown);
+    (0..2 * period).for_each(|_| trace(&mut light, false));
+    let mut periods = [(); 3].map(|()| vec![Vec::new(); period]);
     (periods.iter_mut().flatten()).for_each(|light| trace(light, false));
     let [first, second, third] = periods;
     let held: Vec<_> = (first.into_iter().zip(second).zip(third))
         .map(|((first, second), third)| if second == third { third } else { first })
         .collect();
     // Where the kernel doesn't run, or shows nothing, no frame could come out wrong.
-    (0..PERIOD).for_each(|_| trace(&mut light, true));
-    let shows = off(&light, &held[PERIOD - 1]);
+    (0..period).for_each(|_| trace(&mut light, true));
+    let shows = off(&light, &held[period - 1]);
     assert!(shows > 1000, "{shown}: it shows at only {shows} pixels");
     // Frames without bounce light forget how far its cascades reach, which a cut goes on from. So a
     // period with it comes before those that count.
-    (0..PERIOD).for_each(|_| trace(&mut light, false));
+    (0..period).for_each(|_| trace(&mut light, false));
     // A frame after a wrong one may only hold what that one got wrong.
     let (mut wrong, mut was_wrong) = (0, false);
     for frame in 0..frames {
         trace(&mut light, false);
-        let off = off(&light, &held[frame % PERIOD]);
+        let off = off(&light, &held[frame % period]);
         let is_wrong = off > 0;
         if is_wrong && !was_wrong {
             println!("  {shown}: frame {frame} is off at {off} pixels");

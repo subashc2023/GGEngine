@@ -127,7 +127,7 @@ fn meshlet_indices(placed: &PlacedMeshlets, count: u64) -> u64 {
 /// Runs past it draw by their levels' indices, without meshlet culling or a visibility buffer. It
 /// fits one run's largest draw: 32 MiB a view, 64 MiB for the game's view's two passes, and 32 MiB
 /// more for each view of a cascade or the fog's cover drawn through mesh shaders. A frame has up
-/// to nine of those: one for each cascade's still map it draws, one for what moves over each, and
+/// to ten of those: one for each still map it draws, one for what moves over each cascade's, and
 /// the cover's.
 ///
 /// Room is planned per meshlet of every instance. Without a ceiling, a few runs of many instances
@@ -144,12 +144,12 @@ const MOST_MESHLET_WORDS: u64 = MESHLET_DRAW + 2 * MOST_MESHLETS;
 /// culled.
 ///
 /// With [`MOST_CULLED_BYTES`], it keeps each of the culling's buffers within any device's limit
-/// in a frame of up to seven views: the game's view's two passes, a view for each cascade's still
-/// map or for what moves over it, and the fog's cover. "culled instances" then takes at most 540
-/// MiB, which the graph rounds to 1 GiB. "culled draws" takes at most 784 MiB, for runs of an
-/// instance each, which the graph rounds to 1 GiB too. A frame that draws a cascade's still map and
-/// what moves over it has up to eleven views, and past seven its buffers hold that much only below
-/// these limits.
+/// in a frame of up to eight views: the game's view's two passes, a view for each still map or for
+/// what moves over it, and the fog's cover. "culled instances" then takes at most 608 MiB, which
+/// the graph rounds to 1 GiB. "culled draws" takes at most 896 MiB, for runs of an instance each,
+/// which the graph rounds to 1 GiB too. A frame that draws a cascade's still map and what moves
+/// over it has up to twelve views, and past eight its buffers hold that much only below these
+/// limits.
 const MOST_CULLED: u64 = 1 << 19;
 
 /// The most bytes a view keeps of the instances a frame culls: their transforms, IDs and

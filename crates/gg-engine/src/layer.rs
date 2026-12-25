@@ -95,6 +95,7 @@ use crate::package::Files;
 use crate::perf::Perf;
 use crate::placed::Placements;
 use crate::reflect::{Reflect, Value};
+use crate::render_thread::LampsWait;
 use crate::scene_files::SceneFiles;
 #[cfg(feature = "dev")]
 use crate::scene_files::{self, SceneFile};
@@ -692,8 +693,9 @@ pub(crate) struct GpuPart {
     loader: Loader,
     /// What the renderer was streaming after the last frame it handed back.
     pub(crate) streamed: Streaming,
-    /// Whether bounce light was still settling in that frame.
+    /// Whether bounce light or lamps' shadows were still settling in that frame.
     pub(crate) light_settling: bool,
+    pub(crate) lamps_wait: LampsWait,
     /// The game's view's exposure value as its auto exposure adapted it, in the last frame the
     /// renderer handed back. A snapshot keeps it.
     pub(crate) adapted: Option<f32>,
@@ -716,6 +718,7 @@ impl Default for GpuPart {
             loader: Loader::inline(),
             streamed: Streaming::default(),
             light_settling: false,
+            lamps_wait: LampsWait::default(),
             adapted: None,
             adapt_from: None,
             fonts,

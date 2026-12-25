@@ -247,10 +247,11 @@ pub struct RenderLight {
     /// none.
     ///
     /// Only the frame's brightest such light casts them (the first, among equals). The shadows are
-    /// in cascades fitted to the view, fading out over the last tenth.
+    /// in cascades fitted to the view. Past them, to ten times as far, only what holds still casts,
+    /// and coarsely.
     ///
     /// A point or spot light casts them while what it lights is nearer than this to the view,
-    /// fading alike. Those that light the view most have maps, as many as fit
+    /// fading over the last tenth. Those that light the view most have maps, as many as fit
     /// ([`ShadowQuality`](crate::ShadowQuality)).
     pub shadow_distance: Option<f32>,
     /// Radius of the sphere a point or spot light shines from, in world units, or half the angle a

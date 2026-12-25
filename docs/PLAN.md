@@ -532,7 +532,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Bloom's radius and threshold, lens dirt and flares, `.cube` LUTs, curves, lens distortion, moving dither | A look needs them |
 | Depth of field: bokeh shapes, autofocus, a camera's sensor and focal length, a full-size pass for circles under a texel past 1,200 rows | A look or its cost needs it |
 | Motion blur: inner edges and tile neighbors as later filters do, a shutter in time, objects kept sharp | Edges look wrong, or high refresh rates |
-| Shadows from several suns; colored ones from lamps through glass; blended cascades, a setting for their count, contact shadows | A game needs them |
+| Shadows from several suns; colored ones from lamps through glass; a setting for the cascades' count, contact shadows | A game needs them |
 | A model's lights left out where a scene places it: the 16 Bistros shine 16 suns | A scene places a sun-holding model more than once |
 | Skies: clouds, night, space, sunlight dimmed at each point, haze on unlit draws; image skies turned, mipped, prefiltered over frames | A sky needs it |
 | Fog: local volumes, fog that drifts, a scattering scale per light, quality levels, orthographic views' volume, its passes on the compute queue; its cover kept between frames, or one per band of distance for long reaches; a floor on the sky's light it keeps from covered air | A game needs mist or shadowed lamps, cheaper fog, a reach past 500, or covered fog reads as black smoke |

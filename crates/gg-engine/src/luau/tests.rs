@@ -8722,6 +8722,39 @@ fn setting_an_optional_entity_field_to_gg_entity_clears_it() {
     );
 }
 
+/// A script gives a light a range as it spawns it, reads it, and sets it, nil for none. A range
+/// that isn't a number is refused.
+#[test]
+fn a_script_sets_a_lights_range() {
+    let mut world = World::default();
+    world.register::<crate::Light>().expect("registered");
+    let mut host = Host::new(None).expect("Luau starts");
+    let script = "local Light = gg.component(\"Light\")\n\
+                  local Torch = gg.declare(\"Torch\", {})\n\
+                  function Torch.tick(entity)\n\
+                      assert(entity[Light.range] == nil)\n\
+                      entity[Light.range] = 2.5\n\
+                      assert(entity[Light.range] == 2.5)\n\
+                      assert(not pcall(function() entity[Light.range] = \"far\" end))\n\
+                      local lit = gg.spawn({ Light = { kind = \"Point\", range = 6 } })\n\
+                      assert(lit[Light.range] == 6)\n\
+                      lit[Light.range] = nil\n\
+                      assert(lit[Light.range] == nil)\n\
+                  end\n\
+                  return Torch\n";
+    host.load(&mut world, "scripts/torch.luau", script.to_owned())
+        .expect("loads");
+    let torch = world.spawn((crate::Light::default(),));
+    world.add_default(torch, "Torch").expect("added");
+    let logged = crate::testing::logged();
+    let _ = logged.codes.try_iter().count();
+    host.run(&mut world);
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(codes.is_empty(), "no script.error: {codes:?}");
+    let light = world.get::<crate::Light>(torch).expect("lit");
+    assert_eq!(light.range, Some(2.5));
+}
+
 /// `gg.tile_seen` finds the raised terrace tile drawn at a world-space point, requires
 /// `read:TileWorld` for mods when a `TileWorld` exists, and pays for the generator's digest.
 #[test]

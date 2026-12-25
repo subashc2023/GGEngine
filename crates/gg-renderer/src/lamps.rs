@@ -7,9 +7,10 @@
 //!
 //! What a frame does:
 //!
-//! - **Ranks** the lights that cast by the light they send the view ([`Wanted::score`]). The
-//!   atlas's room is shared out by rank: each lamp's tiles are as fine as its reach is large on
-//!   screen, every lamp's coarser alike until all fit. Lamps past that shade unshadowed. A tile's
+//! - **Ranks** the lights that cast by the light they send the view ([`Wanted::score`]). Each
+//!   lamp's tiles are as fine as its reach is large on screen. Where the atlas can't hold them all,
+//!   those of lamps out of view get coarser first, then the rest, each as fine on screen as the
+//!   others ([`Lamps::side`]). Lamps past that shade unshadowed, the last ranked first. A tile's
 //!   size, and which lamps have tiles, hold against small changes, and a lamp that gains or loses
 //!   its shadow in view fades over [`FADE`] frames.
 //! - **Keeps** each tile while its lamp and what holds still over it hold still. The atlas of what
@@ -17,11 +18,11 @@
 //!   tile, at its place in a second atlas, which the view reads instead. A view that moves draws
 //!   only the lamps whose tiles take another size: the tiles' levels of detail are picked by their
 //!   own texels, and the shader's offset covers a receiver a pixel coarser.
-//! - **Draws** at most [`MOST_FACES`] tiles of what holds still, as many as a scratch map holds,
-//!   and copies them into the atlas. A lamp that moved has all its tiles drawn at once. Where they
-//!   don't all fit, lamps take turns, the more urgent more often ([`Why`]). A lamp shows its shadow
-//!   once all its tiles are drawn, and until its turn comes again, the shadow last drawn, from
-//!   where it was then ([`GpuFace::place`]). [`LampShadows::settling`] says whether some wait.
+//! - **Draws** at most [`MOST_FACES`] tiles of what holds still, or at a cut as many as a scratch
+//!   map holds, and copies them into the atlas. A lamp that moved has all its tiles drawn at once.
+//!   Where they don't all fit, lamps take turns, the more urgent more often ([`Why`]). A lamp shows
+//!   its shadow once all its tiles are drawn, and until its turn comes again, the shadow last drawn,
+//!   from where it was then ([`GpuFace::place`]). [`LampShadows::settling`] says whether some wait.
 //!
 //! Nothing inside a light's sphere shades it ([`RenderLight::size`](crate::RenderLight::size)): a
 //! caster wholly inside isn't drawn, and one partly inside is cut there (`lamp_main` in
@@ -51,14 +52,20 @@ pub(crate) const TARGETS: usize = 1;
 /// Texels a tile holds past each of its face's sides: the filter's 3, a spot's offset's 3, and two
 /// for a pixel of the view.
 const GUARD: f32 = 8.0;
-/// The least side of a tile, in texels: the atlas's grain.
-const CELL: u32 = 128;
+/// The atlas's grain, in texels, and the least side of a tile. `LAMP_CELL` in
+/// `shaders/mesh.slang`.
+const CELL: u32 = 64;
+/// The least side of a tile, in texels, where the atlas has room for all.
+const LEAST: f32 = 128.0;
 /// The cosine of the widest cone, from its axis to its edge, that one tile holds: 50 degrees.
 const WIDEST: f32 = 0.642_787_6;
 /// The most lamps with tiles.
 const MOST: usize = 256;
-/// The most tiles of what holds still that a frame draws.
-pub(crate) const MOST_FACES: usize = 48;
+/// The most tiles of what holds still that a frame draws. A cut draws all that a scratch map
+/// holds.
+const MOST_FACES: usize = 48;
+/// The steps in which tiles get coarser until all fit. At the last, every one has the least side.
+const COARSEST: u32 = 32;
 /// The frames a shadow takes to fade in or out.
 const FADE: f32 = 16.0;
 /// The most frames in a row without a lamp that casts that the atlases are kept for.
@@ -82,7 +89,7 @@ pub(crate) const NONE: u32 = u32::MAX;
 const CUBE: u32 = 1 << 31;
 
 impl ShadowQuality {
-    /// The atlas's texels a side: as many bytes as a cascade's four maps.
+    /// The atlas's texels a side: as many bytes as the cascades' four maps.
     fn lamp_atlas(self) -> u32 {
         match self {
             Self::Low => 2048,
@@ -282,7 +289,7 @@ struct Wanted {
     light: u32,
     /// Its light at the eye, by the square of its distance, less what it lights outside the view.
     score: f32,
-    /// The side its tiles would have if nothing limited them.
+    /// The side its tiles would have inside their guard, if nothing limited them.
     side: f32,
     /// How much of its shadow shows for its distance ([`RenderLight::shadow_distance`]).
     ///
@@ -416,20 +423,20 @@ pub struct LampShadows {
 
 /// Which cells of a square map tiles take: a bit each, a word a row.
 struct Cells {
-    rows: [u64; 64],
+    rows: [u128; 128],
     side: u32,
 }
 
 impl Cells {
     fn new(side: u32) -> Self {
         Self {
-            rows: [0; 64],
+            rows: [0; 128],
             side: side / CELL,
         }
     }
 
-    fn bits([across, _]: [u8; 2], cells: u32) -> u64 {
-        (u64::MAX >> (64 - cells)) << across
+    fn bits([across, _]: [u8; 2], cells: u32) -> u128 {
+        (u128::MAX >> (128 - cells)) << across
     }
 
     fn set(&mut self, at: [u8; 2], side: u32, taken: bool) {
@@ -441,12 +448,12 @@ impl Cells {
     }
 
     /// Takes a free tile of `side` texels, at a multiple of its side: from the map's start, or
-    /// from its end for the smallest, so that they leave the larger ones' room whole.
+    /// from its end for the smaller, so that they leave the larger ones' room whole.
     fn take(&mut self, side: u32) -> Option<[u8; 2]> {
         let cells = side / CELL;
         let places = self.side / cells;
         for i in 0..places * places {
-            let i = if cells == 1 {
+            let i = if cells <= 2 {
                 places * places - 1 - i
             } else {
                 i
@@ -501,8 +508,8 @@ pub(crate) struct Lamps {
     order: Vec<(f64, u32)>,
     jobs: Vec<Job>,
     pub(crate) work: Work,
-    /// How many times every tile's side is halved for all to fit.
-    halved: [u32; 2],
+    /// The steps by which tiles are coarser for all to fit ([`Lamps::side`]).
+    coarser: [u32; 2],
     /// The frames in a row that no lamp cast.
     idle: u32,
     /// Whether anything may have changed in the frame last submitted, and in the one last planned.
@@ -591,7 +598,7 @@ impl Lamps {
         std::mem::swap(&mut self.held, &mut self.planned);
         let [bare, planned] = &mut self.bare;
         std::mem::swap(bare, planned);
-        (self.halved[0], self.did[0]) = (self.halved[1], self.did[1]);
+        (self.coarser[0], self.did[0]) = (self.coarser[1], self.did[1]);
         self.sides[0] = self.sides[1];
         self.unsteady[0] = self.unsteady[1];
         self.frame = self.now;
@@ -664,8 +671,8 @@ impl Lamps {
         }
         self.find();
         self.stale(seen.origin, moved);
-        self.fit(seen.quality);
-        self.place(seen.quality);
+        self.fit(seen);
+        self.place(seen);
         self.draw(seen, moved, movers);
         self.show(lights, seen);
         true
@@ -812,63 +819,61 @@ impl Lamps {
         }
     }
 
-    /// Ranks `wanted` and sets which of them the atlas has room for, and how far their tiles are
-    /// halved for it.
-    fn fit(&mut self, quality: ShadowQuality) {
+    /// Ranks `wanted` and sets which of them the atlas has room for, and how much coarser their
+    /// tiles are for it.
+    fn fit(&mut self, seen: &Seen) {
         // A lamp with tiles keeps them against one a little brighter.
         let rank = |want: &Wanted| want.score * if want.held.is_some() { 1.25 } else { 1.0 };
         (self.wanted)
             .sort_unstable_by(|a, b| rank(b).total_cmp(&rank(a)).then(a.light.cmp(&b.light)));
+        let quality = seen.quality;
         let area = u64::from(quality.lamp_atlas() / CELL).pow(2);
         // Some room stays free, for tiles of a new size drawn while the old still show.
         let room = area - area / 16;
-        let cells = |want: &Wanted, halved: u32| {
-            let side = u64::from(self.side(want, halved, quality) / CELL);
+        let cells = |want: &Wanted, coarser: u32| {
+            let side = u64::from(self.side(want, coarser, quality) / CELL);
             side * side * want.shape.faces() as u64
         };
-        let all = |halved: u32| -> u64 {
-            (self
-                .wanted
-                .iter()
-                .take(MOST)
-                .map(|want| cells(want, halved)))
-            .sum()
-        };
-        let most = (quality.lamp_atlas() / 4 / CELL).trailing_zeros();
-        let mut halved = 0;
-        while halved < most && all(halved) > room {
-            halved += 1;
+        let ranked = &self.wanted[..self.wanted.len().min(MOST)];
+        let all = |coarser: u32| ranked.iter().map(|want| cells(want, coarser)).sum::<u64>();
+        let fresh = seen.cut || self.planned.is_empty();
+        let mut coarser = if fresh { 0 } else { self.coarser[0] };
+        while coarser < COARSEST && all(coarser) > room {
+            coarser += 1;
         }
         // Finer again only once that leaves room to spare.
-        if halved < self.halved[0] && all(halved) > room * 4 / 5 {
-            halved += 1;
+        while coarser > 0 && all(coarser - 1) <= room - room / 8 {
+            coarser -= 1;
         }
         let mut taken = 0;
         let fits = |want: &Wanted| {
-            taken += cells(want, halved);
+            taken += cells(want, coarser);
             taken <= room
         };
-        let fits = self
-            .wanted
-            .iter()
-            .take(MOST)
-            .map(fits)
-            .take_while(|&fits| fits)
-            .count();
-        self.halved[1] = halved;
+        let fits = ranked.iter().map(fits).take_while(|&fits| fits).count();
+        self.coarser[1] = coarser;
         for want in &mut self.wanted[fits..] {
             want.fits = false;
         }
     }
 
-    /// The side of `want`'s tiles, every lamp's `halved` that many times.
-    fn side(&self, want: &Wanted, halved: u32, quality: ShadowQuality) -> u32 {
+    /// The side of `want`'s tiles, `coarser` steps coarser than nothing limits them to.
+    ///
+    /// Each step takes a quarter of a halving off the tiles of lamps in view, all alike, so that
+    /// their texels stay as wide as each other on screen. It halves those of lamps out of view,
+    /// which so give way first.
+    fn side(&self, want: &Wanted, coarser: u32, quality: ShadowQuality) -> u32 {
+        if coarser == COARSEST {
+            return CELL;
+        }
         let most = quality.lamp_atlas() / if want.shape.faces() == 1 { 4 } else { 8 };
         let held = (want.next.or(want.held)).map(|held| &self.planned[held as usize]);
         // Half as fine while it moves, as every one of its tiles is drawn each frame.
         let moves = held.is_some_and(|held| held.moved != 0 && held.moved + STILL_AFTER > self.now);
         let moved = if moves { 0.5 } else { 1.0 };
-        let side = want.side.min(most as f32) * moved / (1_u32 << halved) as f32;
+        let halved = coarser as f32 * if want.seen { 0.25 } else { 1.0 };
+        let inside = (want.side * moved).max(LEAST - 2.0 * GUARD) * libm::exp2f(-halved);
+        let side = (inside + 2.0 * GUARD).min(most as f32 * moved);
         let now = held.map(|held| held.wish);
         if let Some(now) = now
             && now <= most
@@ -879,19 +884,29 @@ impl Lamps {
                 return now;
             }
         }
-        let power = libm::log2f(side.max(1.0)).round().clamp(0.0, 16.0) as u32;
+        let power = libm::log2f(side).round() as u32;
         (1_u32 << power).clamp(CELL, most)
     }
 
     /// Finds room in the atlas for the lamps that fit it and lack tiles, or tiles of their size.
-    fn place(&mut self, quality: ShadowQuality) {
+    fn place(&mut self, seen: &Seen) {
+        let quality = seen.quality;
+        // A cut that can't draw all its new lamps' tiles draws the least ones first, and finer ones
+        // in the frames after. So none shines through walls meanwhile.
+        let new = |want: &&Wanted| want.fits && want.held.is_none();
+        let sides = (self.wanted.iter().filter(new)).map(|want| {
+            let side = u64::from(self.side(want, self.coarser[1], quality) / CELL);
+            side * side * want.shape.faces() as u64
+        });
+        let scratch = u64::from(Self::scratch(quality)[0] / CELL).pow(2);
+        let crowded = seen.cut && sides.sum::<u64>() > scratch;
         let mut cells = None;
         for i in 0..self.wanted.len() {
             let want = self.wanted[i];
             if !want.fits {
                 continue;
             }
-            let side = self.side(&want, self.halved[1], quality);
+            let side = self.side(&want, self.coarser[1], quality);
             let [next, held] =
                 [want.next, want.held].map(|at| at.map(|at| self.planned[at as usize]));
             let has = held.map(|held| held.side);
@@ -921,7 +936,7 @@ impl Lamps {
                 }
             }
             let mut found = None;
-            let mut at_side = side;
+            let mut at_side = if crowded && has.is_none() { CELL } else { side };
             // Coarser ones, down to what it has, where the atlas is too broken up for `side`.
             while found.is_none() && at_side >= CELL && has != Some(at_side) {
                 found = cells.take_all(faces, at_side);
@@ -958,7 +973,7 @@ impl Lamps {
                     used: self.now,
                     moved,
                     // Its wait goes on.
-                    asked: next.map_or(0, |next| next.asked),
+                    asked: next.or(held).map_or(0, |held| held.asked),
                 });
             }
         }
@@ -1021,13 +1036,14 @@ impl Lamps {
         });
         let mut scratch = Cells::new(Self::scratch(seen.quality)[0]);
         let mut settling = false;
+        let most = if seen.cut { usize::MAX } else { MOST_FACES };
         let mut drawn = 0;
         for i in 0..self.jobs.len() {
             let job = self.jobs[i];
             let held = &mut self.planned[job.held as usize];
             let side = held.side;
             let count = job.faces.count_ones() as usize;
-            let left = MOST_FACES - drawn;
+            let left = most - drawn;
             if job.whole {
                 let Some(at) = (count <= left)
                     .then(|| scratch.take_all(count, side))

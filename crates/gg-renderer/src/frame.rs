@@ -22,7 +22,7 @@ use crate::mesh::{CullPlan, LodView};
 use crate::particles::ParticlePlan;
 use crate::passes::Passes;
 use crate::pick::Picks;
-use crate::shadow::{self, CASCADES, Cascades, Piece, Step, Tiles};
+use crate::shadow::{CASCADES, Cascades, MAPS, Piece, Step, Tiles};
 use crate::skin::SkinPlan;
 use crate::sky::{SkyLit, SkyPass, Source};
 use crate::tonemap::{self, Look};
@@ -694,14 +694,23 @@ struct Blended {
 /// each cascade's maps, before the view's pass samples them.
 struct ShadowPasses {
     cascades: Cascades,
-    /// The map of each cascade that the view reads: its still map, or its moving map where
-    /// something moves over it. They're the frame's targets.
-    maps: [ImageId; CASCADES],
-    draws: [ShadowDraw; CASCADES],
+    /// The map of each cascade that the view reads, its still map, or its moving map where
+    /// something moves over it, then the map past them. They're the frame's targets.
+    /// `None` for that one where the view ends within their reach.
+    maps: [Option<ImageId>; MAPS],
+    draws: [ShadowDraw; MAPS],
     moving: [Option<MovingDraw>; CASCADES],
     /// Each cascade's pass drawing what glass lets through, after its shadow map, and the map it
     /// draws, where glass casts ([`crate::shadow`]).
     passing: Option<[(PassId, ImageId); CASCADES]>,
+}
+
+impl ShadowPasses {
+    /// The maps as a pass that samples them takes them, by `sampled`'s indices. 0 for one the view
+    /// never reads.
+    fn sampled(&self, sampled: &dyn Fn(ImageId) -> u32) -> [u32; MAPS] {
+        self.maps.map(|map| map.map_or(0, sampled))
+    }
 }
 
 /// What a frame draws of its lamps' shadows ([`crate::lamps`]), before the view's passes sample
@@ -747,7 +756,7 @@ struct Lamped {
     scratch: [u32; 2],
 }
 
-/// What a frame draws of a cascade's still map, as its [`Redraw`](shadow::Redraw) says.
+/// What a frame draws of a cascade's still map, as its [`Redraw`](crate::shadow::Redraw) says.
 #[derive(Clone, Copy)]
 enum ShadowDraw {
     /// Nothing: the map holds all the view needs.
@@ -764,7 +773,7 @@ enum ShadowDraw {
     },
 }
 
-/// What a frame does with a cascade's moving map, as its [`Moving`](shadow::Moving) says.
+/// What a frame does with a cascade's moving map, as its [`Moving`](crate::shadow::Moving) says.
 #[derive(Clone, Copy)]
 struct MovingDraw {
     /// The copy of `copied` from the still map, if any.
@@ -780,7 +789,7 @@ struct MovingDraw {
 #[derive(Clone, Copy)]
 struct Shadowed {
     cascades: Cascades,
-    steps: [Step; CASCADES],
+    steps: [Step; MAPS],
     first: usize,
     moving_first: usize,
     /// Whether glass casts what it lets through.
@@ -1764,12 +1773,12 @@ impl Renderer {
                 // The kept maps and bounce light's probe atlases are targets, which the graph
                 // doesn't list.
                 if let (true, Some(shadowed)) = (data.list_images, &shadowed) {
-                    self.images
-                        .extend(shadow::NAMES.map(|name| crate::FrameImage {
-                            name,
-                            kind: gg_gpu::ImageKind::Depth,
-                            size: shadowed.cascades.map_size(),
-                        }));
+                    let names = shadowed.cascades.names().iter();
+                    self.images.extend(names.map(|&name| crate::FrameImage {
+                        name,
+                        kind: gg_gpu::ImageKind::Depth,
+                        size: shadowed.cascades.map_size(),
+                    }));
                 }
                 if data.list_images
                     && matches!(

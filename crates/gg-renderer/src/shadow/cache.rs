@@ -20,7 +20,7 @@
 //! - something that holds still over the tile comes or goes;
 //! - the box leaves the depths the map keeps.
 //!
-//! A map keeps the depths between two light-space Zs, set when it's drawn whole: [`FAR`] radii
+//! A map keeps the depths between two light-space Zs, set when all of it is drawn: [`FAR`] radii
 //! past its sphere's far side to [`NEAR`] past its near side. So the box moves along the light
 //! without a redraw.
 //!
@@ -30,7 +30,7 @@
 
 use gg_core::math::{Mat4, Vec4};
 
-use super::{CASCADES, Cascades, Place};
+use super::{CASCADES, Cascades, MAPS, Place};
 
 /// Tiles across and down a kept map: `TILES` in `shaders/culling.slang`.
 ///
@@ -52,6 +52,14 @@ const FAR: f32 = 2.0;
 /// cast from there, with their depth clamped, so more costs only depth precision: 24 bits over 10
 /// radii leave a 4,096-texel map 800 steps a texel.
 const NEAR: f32 = 6.0;
+
+/// The light-space Z at depth 0 and at depth 1 of a map drawn whole or afresh round `sphere`.
+pub(super) fn depths(sphere: Vec4) -> [f32; 2] {
+    [
+        sphere.z - (1.0 + FAR) * sphere.w,
+        sphere.z + (1.0 + NEAR) * sphere.w,
+    ]
+}
 
 /// The casters that changed since the frame the maps hold, and those that move, as world
 /// spheres: center and radius.
@@ -85,6 +93,12 @@ impl Step {
         still: Redraw::Fresh,
         moving: None,
     };
+
+    /// Leaves both maps as they are.
+    const HOLD: Self = Self {
+        still: Redraw::Hold,
+        moving: None,
+    };
 }
 
 /// What a frame does with a cascade's still map.
@@ -93,8 +107,9 @@ pub(crate) enum Redraw {
     /// Nothing: the map holds every tile the view needs.
     Hold,
     /// Clears the map and draws what casts inside the view's outline
-    /// ([`Cascades::casters`]), moving or still, with the box at the map's first texel. The map
-    /// holds nothing after: the frame drew it from something the frames before didn't.
+    /// ([`Cascades::casters`]), moving or still, with the box at the map's first texel. Past the
+    /// cascades, only what holds still, if the frame can tell. The map holds nothing after: the
+    /// frame drew it from something the frames before didn't.
     Fresh,
     /// Clears the map and draws what holds still over these tiles, all the view needs and those
     /// within a tile of them, with the box at the map's first texel.
@@ -132,7 +147,7 @@ struct Frame {
     light_from_world: Mat4,
     map_size: u32,
     least: f32,
-    maps: [Kept; CASCADES],
+    maps: [Kept; MAPS],
 }
 
 /// What a cascade's maps hold.
@@ -164,12 +179,15 @@ impl Cache {
     /// light, the maps' size or the least caster differs from the frame the maps hold. A cascade
     /// whose sphere's radius differs is drawn afresh too.
     ///
+    /// The map past the cascades has no moving map: what moves casts nothing there. Nor is it drawn
+    /// again for a new level of detail, which moves a surface by less than one of its texels.
+    ///
     /// The maps hold what this plans only once [`Cache::commit`] says the frame was submitted.
     pub(crate) fn plan(
         &mut self,
         cascades: &mut Cascades,
         moved: Option<Moved<'_>>,
-    ) -> [Step; CASCADES] {
+    ) -> [Step; MAPS] {
         let _zone = gg_core::zone!();
         let same = |kept: &&Frame| {
             kept.light_from_world == cascades.light_from_world
@@ -178,14 +196,20 @@ impl Cache {
         };
         let moved = moved.filter(|moved| !moved.every_level);
         let kept = self.kept.as_ref().filter(same).zip(moved);
-        let mut steps = [Step::FRESH; CASCADES];
-        let mut maps: [Kept; CASCADES] = std::array::from_fn(|i| Kept::fresh(cascades, i));
-        cascades.placed = [Place::FRESH; CASCADES];
+        let mut steps = [Step::FRESH; MAPS];
+        steps[cascades.maps..].fill(Step::HOLD);
+        let mut maps: [Kept; MAPS] = std::array::from_fn(|i| Kept::fresh(cascades, i));
+        cascades.placed = cascades.spheres.map(Place::first);
         if let Some((kept, moved)) = kept {
-            for i in 0..CASCADES {
-                let (still, map, place) =
-                    kept.maps[i].next(cascades, i, [moved.still, moved.levels]);
-                let (moving, map) = map.over(cascades, i, place, still, &moved);
+            for i in 0..cascades.maps {
+                let past = i >= CASCADES;
+                let levels = if past { &[] } else { moved.levels };
+                let (still, map, place) = kept.maps[i].next(cascades, i, [moved.still, levels]);
+                let (moving, map) = if past {
+                    (None, map)
+                } else {
+                    map.over(cascades, i, place, still, &moved)
+                };
                 steps[i] = Step { still, moving };
                 (maps[i], cascades.placed[i]) = (map, place);
             }
@@ -233,7 +257,8 @@ impl Kept {
         let sphere = cascades.spheres[i];
         let (size, at) = (i64::from(cascades.map_size), cascades.at[i]);
         if self.radius != sphere.w {
-            return (Redraw::Fresh, Self::fresh(cascades, i), Place::FRESH);
+            let place = Place::first(sphere);
+            return (Redraw::Fresh, Self::fresh(cascades, i), place);
         }
         let origin_of =
             |at: [i64; 2]| [0, 1].map(|axis| (at[axis] - self.base[axis]).rem_euclid(size) as u32);
@@ -277,7 +302,7 @@ impl Kept {
             |needed: &Tiles| -> Tiles { std::array::from_fn(|row| needed[row] & !held[row]) };
         let kept = Place {
             origin,
-            depth: Some(self.depth),
+            depth: self.depth,
         };
         if count(&missing(&cascades.needed(i, origin, 0))) == 0 {
             return (Redraw::Hold, Self { held, at, ..*self }, kept);
@@ -290,22 +315,15 @@ impl Kept {
         // Drawing most of what's needed into the scratch map and copying it costs more than
         // drawing all of it into the map.
         if 4 * count(&missing) >= 3 * count(&needed) {
-            let depth = [
-                sphere.z - (1.0 + FAR) * sphere.w,
-                sphere.z + (1.0 + NEAR) * sphere.w,
-            ];
+            let place = Place::first(sphere);
             let needed = cascades.needed(i, [0; 2], beside);
             let whole = Self {
                 radius: sphere.w,
                 held: needed,
                 at,
                 base: at,
-                depth,
+                depth: place.depth,
                 ..*self
-            };
-            let place = Place {
-                origin: [0; 2],
-                depth: Some(depth),
             };
             return (Redraw::Whole(needed), whole, place);
         }
@@ -333,13 +351,13 @@ impl Kept {
         );
         // The tiles of the still map that the moving map lacks: all it holds, or those this
         // frame draws. A map drawn whole is placed anew, so the moving map is too.
-        let (held, drawn) = match (still, place.depth) {
-            (Redraw::Fresh, _) | (_, None) => return none,
-            (Redraw::Whole(_), _) => (false, self.held),
-            (Redraw::Hold, _) => (self.moving, [0; TILES]),
-            (Redraw::Part(tiles), _) => (self.moving, tiles),
+        let (held, drawn) = match still {
+            Redraw::Fresh => return none,
+            Redraw::Whole(_) => (false, self.held),
+            Redraw::Hold => (self.moving, [0; TILES]),
+            Redraw::Part(tiles) => (self.moving, tiles),
         };
-        let far = place.depth.map_or(f32::NEG_INFINITY, |[far, _]| far);
+        let [far, _] = place.depth;
         // The tiles the still map holds that any of `spheres` casts over.
         let under = |spheres: &[Vec4]| -> Tiles {
             let mut tiles = [0; TILES];
@@ -668,7 +686,7 @@ mod tests {
             match redraw {
                 Redraw::Hold => {}
                 Redraw::Fresh => {
-                    assert_eq!(cascades.placed[i], Place::FRESH);
+                    assert_eq!(cascades.placed[i], Place::first(cascades.spheres[i]));
                     self.still.fill(None);
                     for at in texels() {
                         let [c, r] = at;
@@ -818,7 +836,7 @@ mod tests {
     /// of redraw ran.
     struct Kept {
         cache: Cache,
-        maps: [Map; CASCADES],
+        maps: [Map; MAPS],
         movers: Vec<Vec4>,
         counts: [u32; 4],
     }
@@ -842,7 +860,7 @@ mod tests {
             viewpoint: &Viewpoint,
             moved: Option<&[Vec4]>,
             what: &str,
-        ) -> [Redraw; CASCADES] {
+        ) -> [Redraw; MAPS] {
             let movers = self.movers.clone();
             (self.frame_moving(direction, viewpoint, moved, &movers, what)).map(|step| step.still)
         }
@@ -857,7 +875,7 @@ mod tests {
             still: Option<&[Vec4]>,
             movers: &[Vec4],
             what: &str,
-        ) -> [Step; CASCADES] {
+        ) -> [Step; MAPS] {
             let mut cascades = fitted(direction, viewpoint);
             // Where each that came, went or moved was, and where it is.
             let most = movers.len().max(self.movers.len());
@@ -876,7 +894,8 @@ mod tests {
                     }
                 }
                 map.movers.clear();
-                for &caster in movers {
+                // What moves casts nothing past the cascades.
+                for &caster in movers.iter().filter(|_| i < CASCADES) {
                     map.movers.extend(under(&cascades, i, caster));
                 }
             }
@@ -931,7 +950,7 @@ mod tests {
         let view = looking(Vec3::new(1.0, 2.0, 3.0), Quat::from_rotation_y(0.4));
         assert_eq!(
             kept.frame(SUN, &view, Some(&[]), "first"),
-            [Redraw::Fresh; 4]
+            [Redraw::Fresh; MAPS]
         );
         let second = kept.frame(SUN, &view, Some(&[]), "second");
         assert!(
@@ -943,7 +962,7 @@ mod tests {
         for frame in 0..3 {
             assert_eq!(
                 kept.frame(SUN, &view, Some(&[]), "still"),
-                [Redraw::Hold; 4],
+                [Redraw::Hold; MAPS],
                 "frame {frame}"
             );
         }
@@ -993,7 +1012,7 @@ mod tests {
         kept.frame(SUN, &view(0.0), Some(&[]), "second");
         // A sixteenth of the nearest cascade's tile a frame, over four of its tiles.
         let tile = fitted(SUN, &view(0.0)).texel(0) * (SIZE / TILES as u32) as f32;
-        let mut parts = [0; CASCADES];
+        let mut parts = [0; MAPS];
         for frame in 1..=64 {
             let x = frame as f32 * tile / 16.0;
             let redraws = kept.frame(SUN, &view(x), Some(&[]), &format!("frame {frame}"));
@@ -1019,14 +1038,16 @@ mod tests {
         kept.frame(SUN, &view(Vec3::ZERO), Some(&[]), "first");
         kept.frame(SUN, &view(Vec3::ZERO), Some(&[]), "second");
         let far = kept.frame(SUN, &view(Vec3::new(500.0, 0.0, 300.0)), Some(&[]), "far");
+        let (cascades, past) = far.split_at(CASCADES);
         assert!(
-            far.iter().all(|redraw| matches!(redraw, Redraw::Whole(_))),
+            (cascades.iter()).all(|redraw| matches!(redraw, Redraw::Whole(_)))
+                && matches!(past, [Redraw::Part(_)]),
             "{far:?}"
         );
         // Toward the light, a map's depths have room for it.
         let toward = Vec3::new(500.0, 0.0, 300.0) - SUN.normalize() * 6.0;
         let nearer = kept.frame(SUN, &view(toward), Some(&[]), "toward the light");
-        assert_eq!(nearer, [Redraw::Hold; 4]);
+        assert_eq!(nearer, [Redraw::Hold; MAPS]);
         // Away from it, the nearest sphere leaves its map's depths first.
         let away = Vec3::new(500.0, 0.0, 300.0) + SUN.normalize() * 12.0;
         let farther = kept.frame(SUN, &view(away), Some(&[]), "away from the light");
@@ -1060,7 +1081,7 @@ mod tests {
         );
         assert_eq!(
             kept.frame(SUN, &view, Some(&[]), "after"),
-            [Redraw::Hold; 4]
+            [Redraw::Hold; MAPS]
         );
         // Behind the view, outside its outline: the tiles go, and nothing is drawn for it.
         let behind = [Vec3::new(0.0, 0.0, 30.0).extend(0.6)];
@@ -1078,7 +1099,7 @@ mod tests {
         kept.frame(SUN, &view, Some(&[]), "second");
         // Ahead of the view, 20 away: in the far cascades' boxes.
         let at = |x: f32| Vec3::new(x, 0.0, -20.0).extend(0.6);
-        let over = |steps: [Step; CASCADES]| {
+        let over = |steps: [Step; MAPS]| {
             steps.map(|step| {
                 assert_eq!(step.still, Redraw::Hold, "{steps:?}");
                 let moving = step.moving?;
@@ -1113,7 +1134,7 @@ mod tests {
         assert!((1..=16).contains(&copied) && drawn == copied, "{second:?}");
         // Once they go, the view reads the still maps again.
         let gone = over(kept.frame_moving(SUN, &view, Some(&[]), &[], "gone"));
-        assert_eq!(gone, [None; CASCADES]);
+        assert_eq!(gone, [None; MAPS]);
     }
 
     /// What moves stays right over maps that follow a view moving and turning, where it crosses
@@ -1217,13 +1238,19 @@ mod tests {
         for frame in 0..3 {
             kept.frame(SUN, &view, Some(&[]), &format!("frame {frame}"));
         }
-        assert_eq!(kept.frame(SUN, &view, None, "anything"), [Redraw::Fresh; 4]);
+        assert_eq!(
+            kept.frame(SUN, &view, None, "anything"),
+            [Redraw::Fresh; MAPS]
+        );
         kept.frame(SUN, &view, Some(&[]), "after anything");
-        assert_eq!(kept.frame(SUN, &view, Some(&[]), "held"), [Redraw::Hold; 4]);
+        assert_eq!(
+            kept.frame(SUN, &view, Some(&[]), "held"),
+            [Redraw::Hold; MAPS]
+        );
         let turned = Vec3::new(0.31, -1.0, 0.2);
         assert_eq!(
             kept.frame(turned, &view, Some(&[]), "turned"),
-            [Redraw::Fresh; 4]
+            [Redraw::Fresh; MAPS]
         );
         // A view that zooms changes its spheres' radii.
         let zoomed = Viewpoint {
@@ -1236,7 +1263,7 @@ mod tests {
         kept.frame(turned, &view, Some(&[]), "after the turn");
         assert_eq!(
             kept.frame(turned, &zoomed, Some(&[]), "zoomed"),
-            [Redraw::Fresh; 4]
+            [Redraw::Fresh; MAPS]
         );
     }
 
@@ -1256,7 +1283,7 @@ mod tests {
         kept.cache.forget();
         assert_eq!(
             kept.frame(SUN, &view(0.5), Some(&[]), "forgotten"),
-            [Redraw::Fresh; 4]
+            [Redraw::Fresh; MAPS]
         );
     }
 }

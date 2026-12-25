@@ -571,9 +571,9 @@ enum Stage {
 /// Which casters a shadow map takes, as its pass draws them and its culling keeps them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Casting {
-    /// All: a map drawn afresh.
+    /// All: a cascade's map drawn afresh.
     All,
-    /// What holds still: a map kept of it.
+    /// What holds still: a map kept of it, and the map past the cascades drawn afresh.
     Still,
     /// What moves: a map with it drawn over what holds still.
     Moving,
@@ -961,7 +961,7 @@ pub(crate) struct FrameData {
     pub(crate) sky_noise: u32,
     /// Where each of `shadows`' cascades' boxes is in its map
     /// ([`Cascades::places`](crate::shadow::Cascades::places)).
-    pub(crate) shadow_places: [Vec4; crate::shadow::CASCADES],
+    pub(crate) shadow_places: [Vec4; crate::shadow::MAPS],
     /// The address of GGX's tables ([`CoatTables`](crate::ggx_coat::CoatTables)).
     pub(crate) coat: u64,
     /// The sky's cube, each level averaging the one before, as the view's shading samples it, and
@@ -1015,24 +1015,24 @@ const _: () = {
     assert!(offset_of!(FrameData, eye) == 40);
     assert!(offset_of!(FrameData, sky) == 56);
     assert!(offset_of!(FrameData, shadows) == 80);
-    assert!(offset_of!(FrameData, clusters) == 304);
-    assert!(offset_of!(FrameData, fog) == 416);
-    assert!(offset_of!(FrameData, aerial) == 576);
-    assert!(offset_of!(FrameData, reflections) == 648);
-    assert!(offset_of!(FrameData, shadow_places) == 672);
-    assert!(offset_of!(FrameData, coat) == 736);
-    assert!(offset_of!(FrameData, behind) == 752);
-    assert!(offset_of!(FrameData, split) == 864);
-    assert!(offset_of!(FrameData, probes) == 872);
-    assert!(offset_of!(FrameData, reflection_planes) == 1016);
-    assert!(offset_of!(FrameData, sky_turn) == 1040);
-    assert!(offset_of!(FrameData, camera_moved) == 1048);
-    assert!(offset_of!(FrameData, filter_tiles) == 1052);
-    assert!(offset_of!(FrameData, lamps) == 1056);
-    assert!(offset_of!(FrameData, lamp_maps) == 1064);
-    assert!(offset_of!(FrameData, glass) == 1080);
-    assert!(offset_of!(FrameData, drawn_scale) == 1096);
-    assert!(size_of::<FrameData>() == 1104);
+    assert!(offset_of!(FrameData, clusters) == 336);
+    assert!(offset_of!(FrameData, fog) == 448);
+    assert!(offset_of!(FrameData, aerial) == 608);
+    assert!(offset_of!(FrameData, reflections) == 680);
+    assert!(offset_of!(FrameData, shadow_places) == 704);
+    assert!(offset_of!(FrameData, coat) == 784);
+    assert!(offset_of!(FrameData, behind) == 800);
+    assert!(offset_of!(FrameData, split) == 912);
+    assert!(offset_of!(FrameData, probes) == 920);
+    assert!(offset_of!(FrameData, reflection_planes) == 1064);
+    assert!(offset_of!(FrameData, sky_turn) == 1088);
+    assert!(offset_of!(FrameData, camera_moved) == 1096);
+    assert!(offset_of!(FrameData, filter_tiles) == 1100);
+    assert!(offset_of!(FrameData, lamps) == 1104);
+    assert!(offset_of!(FrameData, lamp_maps) == 1112);
+    assert!(offset_of!(FrameData, glass) == 1128);
+    assert!(offset_of!(FrameData, drawn_scale) == 1144);
+    assert!(size_of::<FrameData>() == 1152);
 };
 
 #[cfg(test)]

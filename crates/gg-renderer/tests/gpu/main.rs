@@ -323,6 +323,7 @@ fn main() -> ExitCode {
         lamps::lamps_that_wait_their_turn_read_their_own_tiles,
         lamps::a_shadows_edge_crosses_a_lamps_faces_unbroken,
         lamps::a_lamps_shadow_falls_through_the_fog,
+        shadows::large_things_cast_past_the_shadows_reach,
         shadows::low_shadows_leave_out_what_is_too_small_to_show,
         shadows::kept_shadows_show_as_fresh_ones_while_the_view_moves,
         shadows::kept_shadows_follow_what_moves,

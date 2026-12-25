@@ -12,6 +12,15 @@
 //! shimmer. Casters between the light and a box's near plane still cast, with their depth clamped
 //! there.
 //!
+//! One more map takes over past the cascades, to [`PAST`] times as far, on texels as much wider. It
+//! holds only what holds still and is large enough for them, so far streets and hillsides are shaded
+//! at the cost of a map drawn once, and of its tiles as the view crosses them. It's fitted, kept and
+//! drawn as a cascade's map is. A view that ends within the cascades' reach neither draws nor reads
+//! it.
+//!
+//! Each map's slice starts a [`BORDER`] before the end of the one before, where both hold the view,
+//! and the shader takes a share of each (`shadowed` in `shaders/shading.slang`).
+//!
 //! A cascade's map holds a box a tile wider than its sphere, which starts on a tile's edge
 //! ([`TILES`]). So the map's box moves a whole tile at a time, once its sphere has moved a tile's
 //! width, and a kept map takes new texels only then.
@@ -53,32 +62,37 @@ pub(crate) use cache::{
 /// Cascades per light, each its own shadow map.
 pub(crate) const CASCADES: usize = 4;
 
+/// Shadow maps of what holds still per light: the cascades', nearest first, then the one past their
+/// reach. `MAPS` in `shaders/mesh.slang`.
+pub(crate) const MAPS: usize = CASCADES + 1;
+
 /// The most sides of the view's outline seen from the light. A hexahedron's outline has at most 6.
 pub(crate) const OUTLINE: usize = 6;
 
 /// How finely the light that casts shadows casts them.
 ///
-/// Most of shadows' cost is drawing what casts them, once for each of the four maps that it's in.
-/// So `Low` leaves out what's too small to see cast, and the maps' size matters mostly to their
-/// memory. Every quality reaches as far as the light says
+/// Most of shadows' cost is drawing what casts them, once for each of the five maps that it's in:
+/// four cascades', and one past their reach, of what holds still and is large. So `Low` leaves out
+/// what's too small to see cast, and the maps' size matters mostly to their memory. Every quality
+/// reaches as far as the light says
 /// ([`RenderLight::shadow_distance`](crate::RenderLight::shadow_distance)),
 /// because a camera far from what it shows would lose all its shadows with the reach.
 ///
-/// The memory given is the four maps of what holds still. Once something that casts moves, four
-/// more of that size hold them with it drawn over. A frame that draws part of a map takes a map's
+/// The memory given is the five maps of what holds still. Once something that casts moves, four
+/// more maps hold the cascades' with it drawn over. A frame that draws part of a map takes a map's
 /// worth more, for the scratch map it draws into.
 ///
-/// Point and spot lights that cast take as much again, for tiles of their own in one atlas, twice
+/// Point and spot lights that cast take four maps' worth, for tiles of their own in one atlas, twice
 /// that once something moves in their light, and a quarter more in frames that draw tiles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShadowQuality {
-    /// In maps of 1,024 texels a side, which take 16 MiB. What reaches fewer than 4 of a map's
+    /// In maps of 1,024 texels a side, which take 20 MiB. What reaches fewer than 4 of a map's
     /// texels from its middle casts no shadow there, such as a bottle far off.
     Low,
-    /// In maps of 2,048 texels a side, which take 64 MiB.
+    /// In maps of 2,048 texels a side, which take 80 MiB.
     #[default]
     High,
-    /// In maps of 4,096 texels a side, so edges are twice as sharp. They take 256 MiB.
+    /// In maps of 4,096 texels a side, so edges are twice as sharp. They take 320 MiB.
     VeryHigh,
 }
 
@@ -106,7 +120,8 @@ const LEAST: f32 = 4.0;
 
 /// How far a map's depths sit behind their casters, in multiples of the caster's depth slope per
 /// texel, as [`GraphicsDesc::depth_bias`] says. A texel of slope beyond the receivers' normal
-/// offset covers surfaces that curve between interpolated normals.
+/// offset covers surfaces that curve between interpolated normals. At a quarter of it, a floor under
+/// a wide spot shades itself.
 ///
 /// [`GraphicsDesc::depth_bias`]: gg_gpu::GraphicsDesc::depth_bias
 pub(crate) const DEPTH_BIAS: f32 = 1.0;
@@ -126,8 +141,18 @@ const MARGIN: f32 = 8.0;
 /// `shaders/shading.slang`, which has this too. A cascade's texels are 3% wider for it.
 const SOFT_MARGIN: f32 = 40.0;
 
-/// The share of their reach after which the shadows fade, so they end without an edge.
-const FADE_FROM: f32 = 0.9;
+/// The last share of each map's way ahead of the view, where its shadows give way to the next
+/// map's, or past the last to none. So a map holds that much before its slice too. Equals `BORDER`
+/// in `shaders/shading.slang`.
+const BORDER: f32 = 0.1;
+
+/// How many times as far as the cascades the map past them reaches. Its texels are then about 10
+/// times the last cascade's: 0.7 units, for a reach of 100 and a view of 36 degrees.
+const PAST: f32 = 10.0;
+
+/// The least radius of what casts past the cascades' reach, in that map's texels. The filter fades
+/// what's smaller to a smudge.
+const PAST_LEAST: f32 = 2.0;
 
 /// The brightest shadow caster among `lights`: its index, its unit direction and its shadow
 /// distance.
@@ -139,13 +164,14 @@ pub(crate) fn caster(lights: &[crate::RenderLight]) -> Option<(usize, Vec3, f32)
     crate::light::LightSummary::scan(lights).shadow_caster
 }
 
-/// The maps' names, nearest cascade first: what a frame's image list and captures call the map of
-/// each cascade that the view reads.
-pub(crate) const NAMES: [&str; CASCADES] = [
+/// The maps' names, nearest first: what a frame's image list and captures call each map that the
+/// view reads.
+pub(crate) const NAMES: [&str; MAPS] = [
     "shadow cascade 0",
     "shadow cascade 1",
     "shadow cascade 2",
     "shadow cascade 3",
+    "shadow past cascades",
 ];
 
 /// The moving maps' names in the GPU's memory, nearest cascade first.
@@ -167,28 +193,24 @@ pub(crate) const PASSING_NAMES: [&str; CASCADES] = [
     "shadow cascade 3 passing",
 ];
 
-/// The targets a frame binds for the still maps, and for the moving maps: one a cascade.
-pub(crate) const TARGETS: usize = CASCADES;
-
 /// A renderer's shadow maps, kept from frame to frame, and what they hold.
 #[derive(Default)]
 pub(crate) struct Maps {
-    /// The still maps, nearest cascade first. `None` until a frame casts shadows, and once let
-    /// go.
-    active: Option<[DepthImage; CASCADES]>,
+    /// The still maps, nearest first. `None` until a frame casts shadows, and once let go.
+    active: Option<[DepthImage; MAPS]>,
     /// Replacement still maps staged before `Frames::begin`.
-    staged: Option<[DepthImage; CASCADES]>,
+    staged: Option<[DepthImage; MAPS]>,
     /// The moving maps, likewise. `None` until a frame draws what moves over the still maps.
     moving: Option<[DepthImage; CASCADES]>,
     /// Replacement moving maps staged before `Frames::begin`.
     staged_moving: Option<[DepthImage; CASCADES]>,
     pub(crate) cache: Cache,
-    /// What the last frame submitted with shadows did with each cascade's maps.
-    drawn: Option<[Step; CASCADES]>,
+    /// What the last frame submitted with shadows did with each map.
+    drawn: Option<[Step; MAPS]>,
 }
 
-/// What a frame drew of a cascade's shadow map of what holds still, which a renderer keeps from
-/// frame to frame ([`Renderer::shadows_drawn`](crate::Renderer::shadows_drawn)).
+/// What a frame drew of a shadow map of what holds still, which a renderer keeps from frame to frame
+/// ([`Renderer::shadows_drawn`](crate::Renderer::shadows_drawn)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShadowDrawn {
     /// Nothing: the map held all the view's shadows are read from.
@@ -290,14 +312,14 @@ impl Maps {
 
     /// Notes that a frame that did `steps` with the maps was submitted: the maps hold what it
     /// planned.
-    pub(crate) fn commit(&mut self, steps: [Step; CASCADES]) {
+    pub(crate) fn commit(&mut self, steps: [Step; MAPS]) {
         self.cache.commit();
         self.drawn = Some(steps);
     }
 
-    /// What the last frame submitted with shadows drew of each still map, nearest cascade first.
-    /// `None` before any, and once the maps are let go.
-    pub(crate) fn drawn(&self) -> Option<[ShadowDrawn; CASCADES]> {
+    /// What the last frame submitted with shadows drew of each still map, nearest first. `None`
+    /// before any, and once the maps are let go.
+    pub(crate) fn drawn(&self) -> Option<[ShadowDrawn; MAPS]> {
         Some(self.drawn?.map(|step| match step.still {
             Redraw::Hold => ShadowDrawn::Held,
             Redraw::Fresh => ShadowDrawn::Afresh,
@@ -309,8 +331,9 @@ impl Maps {
     /// What that frame did with each moving map, nearest cascade first: `None` for a cascade whose
     /// shadows it read from its still map.
     pub(crate) fn moved(&self) -> Option<[Option<ShadowMoved>; CASCADES]> {
-        Some(self.drawn?.map(|step| {
-            let Moving { copied, drawn } = step.moving?;
+        let steps = self.drawn?;
+        Some(std::array::from_fn(|i| {
+            let Moving { copied, drawn } = steps[i].moving?;
             Some(ShadowMoved {
                 copied: count(&copied),
                 drawn: count(&drawn),
@@ -318,14 +341,16 @@ impl Maps {
         }))
     }
 
-    /// The still maps as a frame's targets, nearest cascade first, then the moving maps if
-    /// `moving`.
+    /// The still maps as a frame's targets, nearest first, then the moving maps if `moving`.
     ///
     /// # Panics
     ///
     /// - If no [`Maps::prepare`] made the still maps, or no [`Maps::prepare_moving`] the moving
     ///   maps asked for.
-    pub(crate) fn targets(&mut self, moving: bool) -> [Option<[Target<'_>; TARGETS]>; 2] {
+    pub(crate) fn targets(
+        &mut self,
+        moving: bool,
+    ) -> ([Target<'_>; MAPS], Option<[Target<'_>; CASCADES]>) {
         let images = self
             .staged
             .as_mut()
@@ -337,23 +362,25 @@ impl Maps {
                 .or(self.moving.as_mut())
                 .expect("a frame binding the moving shadow maps prepared them")
         });
-        [Some(images), moving].map(|maps| Some(maps?.each_mut().map(Target::Depth)))
+        (
+            images.each_mut().map(Target::Depth),
+            moving.map(|maps| maps.each_mut().map(Target::Depth)),
+        )
     }
 }
 
-/// Four maps named `names`, `size` texels each.
-fn made(
+/// A map of each of `names`, `size` texels each.
+fn made<const N: usize>(
     device: &Arc<Device>,
-    names: [&str; CASCADES],
+    names: [&str; N],
     size: [u32; 2],
-) -> Result<[DepthImage; CASCADES]> {
-    let [a, b, c, d] = names;
-    Ok([
-        DepthImage::new(device, a, size)?,
-        DepthImage::new(device, b, size)?,
-        DepthImage::new(device, c, size)?,
-        DepthImage::new(device, d, size)?,
-    ])
+) -> Result<[DepthImage; N]> {
+    let maps: Vec<_> = (names.into_iter())
+        .map(|name| DepthImage::new(device, name, size))
+        .collect::<Result<_>>()?;
+    Ok(maps
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("a map a name")))
 }
 
 /// A light's shadow cascades, fitted to the view.
@@ -363,29 +390,32 @@ pub(crate) struct Cascades {
     light: u32,
     /// Turns only with the light. Its -Z is the way the light shines.
     light_from_world: Mat4,
-    /// Each cascade's sphere, nearest first: its center in the light's space, X and Y in whole
-    /// texels, and its radius. The cascade shadows the points in the box round it, which spans a
-    /// tile fewer texels than its map ([`Cascades::span`]).
-    spheres: [Vec4; CASCADES],
+    /// How many of the [`MAPS`] the view reads: all, or only the cascades' where it ends within
+    /// their reach.
+    maps: usize,
+    /// Each map's sphere, nearest first: its center in the light's space, X and Y in whole
+    /// texels, and its radius. The map shadows the points in the box round it, which spans a
+    /// tile fewer texels than the map ([`Cascades::span`]).
+    spheres: [Vec4; MAPS],
     /// The first texel of the box each cascade's map holds, across and down, among the texels its
     /// sphere's center moves by. They tile the light's space's XY from its origin, across along X
     /// and down along -Y. The box starts a whole number of tiles in, at or before its sphere's
     /// first texel, so it holds the sphere.
-    at: [[i64; 2]; CASCADES],
+    at: [[i64; 2]; MAPS],
     /// The texel of each cascade's box whose first corner its sphere's center is at, across and
     /// down: half the sphere's span in, and less than a tile more.
-    middle: [[u32; 2]; CASCADES],
+    middle: [[u32; 2]; MAPS],
     /// Where each cascade's box is in its map, and what its depth runs between.
-    placed: [Place; CASCADES],
-    /// The sides of the outline of the view within the reach, in the light's space's XY: a point
-    /// is inside where its dot product with XY, plus Z, is at least 0. XY is a unit normal.
+    placed: [Place; MAPS],
+    /// The sides of the outline of the view within the cascades' reach, and of what it sees from
+    /// where they start to fade to the end of the map past them, in the light's space's XY: a
+    /// point is inside where its dot product with XY, plus Z, is at least 0. XY is a unit normal.
     /// [`Vec3::Z`] for a side it lacks.
-    outline: [Vec3; OUTLINE],
-    /// A point's distance ahead of the view: its dot product with XYZ, plus W.
+    outlines: [[Vec3; OUTLINE]; 2],
+    /// A point's distance past the view's near side: its dot product with XYZ, plus W.
     view_depth: Vec4,
-    /// Distances ahead of the view where the shadows start to fade, and end.
-    fade_from: f32,
-    reach: f32,
+    /// That distance where each map's slice ends. The last cascade's is the shadows' reach.
+    ends: [f32; MAPS],
     /// Each map's texels across and down.
     map_size: u32,
     /// The least radius of what casts, in texels.
@@ -401,17 +431,19 @@ struct Place {
     /// The map's texel holding the box's first, across and down. The box goes on from there, round
     /// the map's edges.
     origin: [u32; 2],
-    /// The light-space Z at depth 0 and at depth 1. `None` for the sphere's far and near sides.
-    depth: Option<[f32; 2]>,
+    /// The light-space Z at depth 0 and at depth 1.
+    depth: [f32; 2],
 }
 
 impl Place {
-    /// A box that fills its map from the map's first texel, between its sphere's sides: how a map
-    /// is drawn afresh.
-    const FRESH: Self = Self {
-        origin: [0; 2],
-        depth: None,
-    };
+    /// The box round `sphere`, which fills its map from the map's first texel, with the depths a
+    /// kept map holds: how a map is drawn afresh, or whole.
+    fn first(sphere: Vec4) -> Self {
+        Self {
+            origin: [0; 2],
+            depth: cache::depths(sphere),
+        }
+    }
 }
 
 impl Cascades {
@@ -421,7 +453,7 @@ impl Cascades {
     /// The light is [`LightSummary::shadow_caster`](crate::light::LightSummary::shadow_caster)'s,
     /// given as its index as shaders read the lights, its unit direction and its shadow distance,
     /// and `sized` whether it has a size. Each cascade's box fills its map from the map's first
-    /// texel, between its sphere's sides, until a [`Cache`] places it.
+    /// texel until a [`Cache`] places it.
     pub(crate) fn fit(
         caster: (u32, Vec3, f32),
         sized: bool,
@@ -463,7 +495,7 @@ impl Cascades {
         if !(aspect > 0.0 && diagonal.is_finite()) {
             return None;
         }
-        let (near, far, across, logarithmic) = match viewpoint.projection {
+        let (near, far, sees, across, logarithmic) = match viewpoint.projection {
             Projection::Perspective { fov, near } => {
                 if !(near > 0.0 && near.is_finite() && fov > 0.0 && fov < std::f32::consts::PI) {
                     return None;
@@ -472,7 +504,8 @@ impl Cascades {
                 if !(tan > 0.0 && tan.is_finite()) {
                     return None;
                 }
-                (near, distance, Across::Perspective(tan), LOGARITHMIC)
+                let sees = f32::INFINITY;
+                (near, distance, sees, Across::Perspective(tan), LOGARITHMIC)
             }
             Projection::Orthographic { height, near, far } => {
                 if !(near.is_finite() && far.is_finite()) {
@@ -487,6 +520,7 @@ impl Cascades {
                 (
                     near,
                     far.min(near + distance),
+                    far,
                     Across::Orthographic(half),
                     0.0,
                 )
@@ -496,29 +530,37 @@ impl Cascades {
             return None;
         }
         let splits = splits(near, far, logarithmic);
+        let past = sees.min(near + PAST * (far - near));
+        // What each map holds of the view's depth: its slice, and the end of the one before.
+        let slices: [[f32; 2]; MAPS] = std::array::from_fn(|i| {
+            let from = splits[i];
+            let to = match i {
+                CASCADES => past,
+                _ if i + 1 == CASCADES => far,
+                _ => splits[i + 1],
+            };
+            [from - if i == 0 { 0.0 } else { BORDER * (from - near) }, to]
+        });
         let forward = viewpoint.rotation * Vec3::NEG_Z;
         let (right, up) = (viewpoint.rotation * Vec3::X, viewpoint.rotation * Vec3::Y);
         let eye = viewpoint.position.as_vec3();
-        // The view's corners at its near side and at the reach, seen from the light.
-        let corners: [Vec2; 8] = std::array::from_fn(|i| {
-            let ahead = if i < 4 { near } else { far };
-            let high = across.off_axis(ahead) / diagonal;
-            let x = if i & 1 == 0 { -aspect } else { aspect };
-            let y = if i & 2 == 0 { -1.0 } else { 1.0 };
-            let corner = eye + forward * ahead + (right * x + up * y) * high;
-            light_from_world.transform_point3(corner).truncate()
-        });
-        if !corners.iter().all(|corner| corner.is_finite()) {
-            return None;
-        }
-        let mut spheres = [Vec4::ZERO; CASCADES];
-        let mut at = [[0; 2]; CASCADES];
-        let mut middle = [[0; 2]; CASCADES];
+        // The view's corners `from` and `to` ahead, seen from the light.
+        let corners = |[from, to]: [f32; 2]| -> Option<[Vec2; 8]> {
+            let corners = std::array::from_fn(|i| {
+                let ahead = if i < 4 { from } else { to };
+                let high = across.off_axis(ahead) / diagonal;
+                let x = if i & 1 == 0 { -aspect } else { aspect };
+                let y = if i & 2 == 0 { -1.0 } else { 1.0 };
+                let corner = eye + forward * ahead + (right * x + up * y) * high;
+                light_from_world.transform_point3(corner).truncate()
+            });
+            (corners.iter().all(|corner| corner.is_finite())).then_some(corners)
+        };
         let tile = i64::from(map_size / TILES as u32);
         let span = map_size - map_size / TILES as u32;
         let half = i64::from(span / 2);
-        for (i, out) in spheres.iter_mut().enumerate() {
-            let (from, to) = (splits[i], splits[i + 1]);
+        // A slice's sphere, the first texel of its box and the texel of its center there.
+        let fitted = |[from, to]: [f32; 2]| -> Option<(Vec4, [i64; 2], [u32; 2])> {
             let (center, radius) = across.sphere(from, to);
             // Grown so the slice keeps `margin` texels inside its sphere's sides.
             let radius = radius / (1.0 - 2.0 * margin / span as f32);
@@ -535,29 +577,47 @@ impl Cascades {
             {
                 return None;
             }
-            *out = sphere;
             // The sphere starts half its span before its center, and its rows run down from its
             // top. The box starts on the tile's edge at or before that.
             let first = [texels.x as i64 - half, -(texels.y as i64) - half];
-            at[i] = first.map(|first| first.div_euclid(tile) * tile);
-            middle[i] = [0, 1].map(|axis| (first[axis] - at[i][axis] + half) as u32);
+            let at = first.map(|first| first.div_euclid(tile) * tile);
+            let middle = [0, 1].map(|axis| (first[axis] - at[axis] + half) as u32);
+            Some((sphere, at, middle))
+        };
+        let within = outline(corners([near, far])?);
+        let mut boxes = [(Vec4::ZERO, [0; 2], [0; 2]); MAPS];
+        for (placed, &slice) in boxes.iter_mut().zip(&slices).take(CASCADES) {
+            *placed = fitted(slice)?;
         }
-        let view_depth = forward.extend(-forward.dot(eye));
-        let fade_from = far - (far - near) * (1.0 - FADE_FROM);
-        if !(view_depth.is_finite() && fade_from.is_finite() && light_from_world.is_finite()) {
+        // None past the cascades where the view ends within their reach, or as far as no map can.
+        let farther = (past > far && past.is_finite())
+            .then(|| {
+                Some((
+                    fitted(slices[CASCADES])?,
+                    outline(corners(slices[CASCADES])?),
+                ))
+            })
+            .flatten();
+        let (last, beyond) = farther.unwrap_or((boxes[CASCADES - 1], within));
+        boxes[CASCADES] = last;
+        let spheres = boxes.map(|(sphere, _, _)| sphere);
+        let view_depth = forward.extend(-forward.dot(eye) - near);
+        let maps = if farther.is_some() { MAPS } else { CASCADES };
+        let ends = std::array::from_fn(|i| slices[i.min(maps - 1)][1] - near);
+        if !(view_depth.is_finite() && light_from_world.is_finite()) {
             return None;
         }
         Some(Self {
             light,
             light_from_world,
+            maps,
             spheres,
-            at,
-            middle,
-            placed: [Place::FRESH; CASCADES],
-            outline: outline(corners),
+            at: boxes.map(|(_, at, _)| at),
+            middle: boxes.map(|(_, _, middle)| middle),
+            placed: spheres.map(Place::first),
+            outlines: [within, beyond],
             view_depth,
-            fade_from,
-            reach: far,
+            ends,
             map_size,
             least,
             margin,
@@ -569,9 +629,23 @@ impl Cascades {
         [self.map_size; 2]
     }
 
-    /// The least radius of what casts, in a map's texels: what's smaller is left out of it.
-    pub(crate) fn least(&self) -> f32 {
-        self.least
+    /// The names of the maps the view reads.
+    pub(crate) fn names(&self) -> &'static [&'static str] {
+        &NAMES[..self.maps]
+    }
+
+    /// The least radius of what casts in map `i`, in its texels: what's smaller is left out of it.
+    pub(crate) fn least(&self, i: usize) -> f32 {
+        if i < CASCADES {
+            self.least
+        } else {
+            self.least.max(PAST_LEAST)
+        }
+    }
+
+    /// The outline of what the view reads map `i` for ([`Cascades::outlines`]).
+    fn outline(&self, i: usize) -> &[Vec3; OUTLINE] {
+        &self.outlines[usize::from(i >= CASCADES)]
     }
 
     /// Texels across a cascade's sphere: a tile fewer than across its map. `SPAN` in
@@ -596,24 +670,17 @@ impl Cascades {
     ///
     /// It maps the box the cascade's map holds, seen from the light, onto clip space, whose first
     /// pixel is the box's first texel. Depth runs from 1 at the light's side to 0 at the far side,
-    /// like the renderer's cameras project: the sphere's sides, or those the cascade's map keeps
-    /// ([`Cache`]).
+    /// like the renderer's cameras project, between the depths the cascade's map keeps ([`Cache`]).
     pub(crate) fn clip_from_world(&self, i: usize) -> Mat4 {
         let sphere = self.spheres[i];
         let (center, size) = (sphere.truncate(), self.map_size as f32);
         // A light-space point `p` is `(p - center) / texel` texels from the sphere's center, to the
         // right and up. The center is at the box's texel `middle`, and clip space runs from -1 to
-        // 1 over the box's texels, its Y down. Between the sphere's sides, depth is half the
-        // point's radii toward the light, plus 1/2.
+        // 1 over the box's texels, its Y down.
         let scale = 2.0 / (size * self.texel(i));
         let [x, y] = self.middle[i].map(|middle| 2.0 * middle as f32 / size - 1.0);
-        let (depth, depth_at_origin) = match self.placed[i].depth {
-            None => (0.5 / sphere.w, 0.5 - 0.5 * center.z / sphere.w),
-            Some([far, near]) => {
-                let depth = 1.0 / (near - far);
-                (depth, -far * depth)
-            }
-        };
+        let [far, near] = self.placed[i].depth;
+        let depth = 1.0 / (near - far);
         let into_box = Mat4::from_cols(
             Vec4::new(scale, 0.0, 0.0, 0.0),
             Vec4::new(0.0, -scale, 0.0, 0.0),
@@ -621,7 +688,7 @@ impl Cascades {
             Vec4::new(
                 x - center.x * scale,
                 y + center.y * scale,
-                depth_at_origin,
+                -far * depth,
                 1.0,
             ),
         );
@@ -636,7 +703,7 @@ impl Cascades {
     pub(crate) fn casters(&self, i: usize) -> [Vec4; OUTLINE] {
         let grow = self.margin * self.texel(i);
         let (x, y) = (self.light_from_world.row(0), self.light_from_world.row(1));
-        self.outline.map(|side| {
+        self.outline(i).map(|side| {
             if side == Vec3::Z {
                 Vec4::W
             } else {
@@ -690,7 +757,7 @@ impl Cascades {
         let [y1, y0] = rows.map(|row| top - row as f32 * texel);
         let center = Vec2::new(x0 + x1, y0 + y1) / 2.0;
         let half = Vec2::new(x1 - x0, y1 - y0) / 2.0;
-        self.outline.iter().any(|side| {
+        self.outline(i).iter().any(|side| {
             let normal = side.truncate();
             normal.dot(center) + side.z + grow + normal.abs().dot(half) < 0.0
         })
@@ -742,24 +809,18 @@ impl Cascades {
     /// from the center, right and down, times half the sphere's share of the map, and they wrap
     /// round the map. A point `z` radii toward the light from the center is at depth `z` times Z,
     /// plus W.
-    pub(crate) fn places(&self) -> [Vec4; CASCADES] {
+    pub(crate) fn places(&self) -> [Vec4; MAPS] {
         let size = self.map_size as f32;
         std::array::from_fn(|i| {
             let Place { origin, depth } = self.placed[i];
             let (sphere, middle) = (self.spheres[i], self.middle[i]);
-            // How much depth a radius toward the light adds, and the depth at the box's center.
-            let (per_radius, at_center) = match depth {
-                None => (0.5, 0.5),
-                Some([far, near]) => {
-                    let depth = 1.0 / (near - far);
-                    (sphere.w * depth, (sphere.z - far) * depth)
-                }
-            };
+            let [far, near] = depth;
+            let depth = 1.0 / (near - far);
             Vec4::new(
                 (middle[0] + origin[0]) as f32 / size,
                 (middle[1] + origin[1]) as f32 / size,
-                per_radius,
-                at_center,
+                sphere.w * depth,
+                (sphere.z - far) * depth,
             )
         })
     }
@@ -795,10 +856,7 @@ impl Cascades {
         let (mut least, mut most) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
         for i in 0..CASCADES {
             let (corner, side) = (self.corner(i), size * self.texel(i));
-            let sphere = self.spheres[i];
-            let [far, near] = self.placed[i]
-                .depth
-                .unwrap_or([sphere.z - sphere.w, sphere.z + sphere.w]);
+            let [far, near] = self.placed[i].depth;
             least = least.min(Vec3::new(corner.x, corner.y - side, far));
             most = most.max(Vec3::new(corner.x + side, corner.y, near));
         }
@@ -821,11 +879,7 @@ impl Cascades {
 
     /// The shadows' GPU form, with the maps at slots `maps` of the bindless set, and the maps of
     /// what glass lets through at `passing`, if glass casts.
-    pub(crate) fn data(
-        &self,
-        maps: [u32; CASCADES],
-        passing: Option<[u32; CASCADES]>,
-    ) -> ShadowData {
+    pub(crate) fn data(&self, maps: [u32; MAPS], passing: Option<[u32; CASCADES]>) -> ShadowData {
         let size = self.map_size as f32;
         let at = |i: usize| self.middle[i].map(|middle| middle as f32 / size);
         let pair = |i: usize| {
@@ -834,17 +888,21 @@ impl Cascades {
         };
         ShadowData {
             light_from_world: self.light_from_world,
-            cascades: self
-                .spheres
-                .map(|sphere| sphere.truncate().extend(1.0 / sphere.w)),
-            maps,
+            cascades: std::array::from_fn(|i| {
+                if i < self.maps {
+                    let sphere = self.spheres[i];
+                    sphere.truncate().extend(1.0 / sphere.w)
+                } else {
+                    Vec4::new(f32::MAX, 0.0, 0.0, 1.0)
+                }
+            }),
             view_depth: self.view_depth,
+            passing_at: [pair(0), pair(2)],
+            maps,
             light: self.light,
-            fade_from: self.fade_from,
-            reach: self.reach,
+            ends: self.ends,
             map_size: size,
             passing: passing.unwrap_or([NO_PASSING; CASCADES]),
-            passing_at: [pair(0), pair(2)],
         }
     }
 }
@@ -950,34 +1008,36 @@ impl Across {
 pub(crate) struct ShadowData {
     light_from_world: Mat4,
     /// Each cascade's light-space center and 1 over its radius, nearest first. A point `p` is at
-    /// `(p - center) / radius` in its box, -1 to 1 each way.
-    cascades: [Vec4; CASCADES],
-    /// Each map's slot in the bindless set.
-    maps: [u32; CASCADES],
+    /// `(p - center) / radius` in its box, -1 to 1 each way. A map the view doesn't read is centered
+    /// as far off as floats go, so it holds no point.
+    cascades: [Vec4; MAPS],
     view_depth: Vec4,
+    /// The U and V of each of [`ShadowData::passing`]'s maps at its cascade's sphere's center: two
+    /// cascades to a vector. A map holds its cascade's box from its first texel.
+    passing_at: [Vec4; 2],
+    /// Each map's slot in the bindless set.
+    maps: [u32; MAPS],
     /// Like [`Cascades::light`]. `u32::MAX` for none.
     light: u32,
-    fade_from: f32,
-    reach: f32,
+    ends: [f32; MAPS],
     /// Each map's texels across and down.
     map_size: f32,
     /// Each cascade's map of what glass lets through, in the bindless set. [`NO_PASSING`] where
     /// glass doesn't cast.
     passing: [u32; CASCADES],
-    /// The U and V of each of those maps at its cascade's sphere's center: two cascades to a
-    /// vector. A map holds its cascade's box from its first texel.
-    passing_at: [Vec4; 2],
 }
 
 const _: () = {
-    assert!(size_of::<ShadowData>() == 224);
+    assert!(size_of::<ShadowData>() == 256);
     assert!(offset_of!(ShadowData, light_from_world) == 0);
     assert!(offset_of!(ShadowData, cascades) == 64);
-    assert!(offset_of!(ShadowData, maps) == 128);
     assert!(offset_of!(ShadowData, view_depth) == 144);
-    assert!(offset_of!(ShadowData, light) == 160);
-    assert!(offset_of!(ShadowData, passing) == 176);
-    assert!(offset_of!(ShadowData, passing_at) == 192);
+    assert!(offset_of!(ShadowData, passing_at) == 160);
+    assert!(offset_of!(ShadowData, maps) == 192);
+    assert!(offset_of!(ShadowData, light) == 212);
+    assert!(offset_of!(ShadowData, ends) == 216);
+    assert!(offset_of!(ShadowData, map_size) == 236);
+    assert!(offset_of!(ShadowData, passing) == 240);
 };
 
 /// [`ShadowData::passing`] where glass doesn't cast: `NO_PASSING` in `shaders/shading.slang`.
@@ -988,15 +1048,14 @@ impl Default for ShadowData {
     fn default() -> Self {
         Self {
             light_from_world: Mat4::IDENTITY,
-            cascades: [Vec4::ZERO; CASCADES],
-            maps: [0; CASCADES],
+            cascades: [Vec4::ZERO; MAPS],
             view_depth: Vec4::ZERO,
+            passing_at: [Vec4::ZERO; 2],
+            maps: [0; MAPS],
             light: u32::MAX,
-            fade_from: 0.0,
-            reach: 0.0,
+            ends: [0.0; MAPS],
             map_size: 0.0,
             passing: [NO_PASSING; CASCADES],
-            passing_at: [Vec4::ZERO; 2],
         }
     }
 }
@@ -1047,8 +1106,8 @@ mod tests {
             ShadowQuality::VeryHigh,
         ]
         .map(fit);
-        let reaches = [&low, &high, &highest].map(|cascades| cascades.reach);
-        assert_eq!(reaches, [80.0; 3]);
+        let reaches = [&low, &high, &highest].map(|cascades| cascades.ends[CASCADES - 1]);
+        assert_eq!(reaches, [80.0 - 0.1; 3]);
         let sizes = [&low, &high, &highest].map(|cascades| cascades.map_size());
         assert_eq!(sizes, [[1024; 2], [2048; 2], [4096; 2]]);
         let texel = |cascades: &Cascades, i: usize| cascades.texel(i);
@@ -1111,6 +1170,11 @@ mod tests {
         let aspect = 16.0 / 9.0;
         let tan = libm::tanf(FRAC_PI_3 / 2.0);
         let splits = splits(0.1, 80.0, LOGARITHMIC);
+        // Each from a tenth before the end of the one before, and one past them.
+        let slices: [[f32; 2]; MAPS] = std::array::from_fn(|i| {
+            let from = splits[i] - 0.1 * (splits[i] - 0.1);
+            [from, splits.get(i + 1).copied().unwrap_or(799.0)]
+        });
         let (size, tile) = (2048, 2048 / TILES as u32);
         let span = size - tile;
         let inside = 1.0 - 2.0 * (MARGIN - 0.5) / span as f32;
@@ -1156,10 +1220,10 @@ mod tests {
                     let at_center = clip.project_point3(center.truncate());
                     let [x, y] = middle.map(|middle| 2.0 * middle as f32 / size as f32 - 1.0);
                     assert!(
-                        at_center.abs_diff_eq(Vec3::new(x, y, 0.5), 1e-4),
+                        at_center.abs_diff_eq(Vec3::new(x, y, 0.3), 1e-4),
                         "{at_center}"
                     );
-                    for ahead in [splits[i], splits[i + 1]] {
+                    for ahead in slices[i] {
                         for [x, y] in [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]] {
                             let corner = Vec3::new(x * tan * aspect, y * tan, -1.0) * ahead;
                             let world = position + rotation * corner;
@@ -1213,7 +1277,8 @@ mod tests {
 
     /// Under a sun straight down, the far cascade's box reaches past the shadows' reach and behind
     /// the view, but its casters don't. At any light, every point the view sees within the reach is
-    /// inside each cascade's casters by `MARGIN` texels, except a little for rounding.
+    /// inside each cascade's casters by `MARGIN` texels, except a little for rounding. So is every
+    /// point it sees past there inside those of the map past them.
     #[test]
     fn cascades_cast_from_over_what_the_view_sees() {
         let rotation = Quat::from_rotation_y(0.6) * Quat::from_rotation_x(-0.2);
@@ -1248,10 +1313,15 @@ mod tests {
         ] {
             let lights = [sun(direction.normalize(), Some(50.0), 1.0)];
             let cascades = fitted(&lights, &view, aspect).expect("a light casts");
-            for i in 0..CASCADES {
+            for i in 0..MAPS {
                 let texel = cascades.texel(i);
                 let casters = cascades.casters(i);
-                for ahead in [0.1, 20.0, 50.0] {
+                let seen = if i < CASCADES {
+                    [0.1, 20.0, 50.0]
+                } else {
+                    [45.1, 200.0, 499.0]
+                };
+                for ahead in seen {
                     for [x, y] in [
                         [-1.0, -1.0],
                         [1.0, -1.0],
@@ -1270,7 +1340,8 @@ mod tests {
     }
 
     /// With perspective, shadows reach their distance in ever longer slices. Without, they reach as
-    /// far as the view sees if that's nearer, in even slices. They fade out over the last tenth.
+    /// far as the view sees if that's nearer, in even slices. The map past them reaches 10 times as
+    /// far, or as far as the view sees, and is there only if it sees past them.
     #[test]
     fn shadows_reach_their_distance_or_the_end_of_the_view() {
         let near = splits(0.1, 80.0, LOGARITHMIC);
@@ -1289,17 +1360,20 @@ mod tests {
         };
         let reach = |view| {
             let cascades = fitted(&lights, &view, 1.0).expect("a light casts");
-            (cascades.fade_from, cascades.reach)
+            (cascades.maps, [cascades.ends[3], cascades.ends[4]])
         };
-        for (view, expected) in [
-            (flat(21.0, 1.0), (19.0, 21.0)),
-            (flat(-10.0, 500.0), (80.0, 90.0)),
-            (looking(Vec3::ZERO, Quat::IDENTITY), (90.01, 100.0)),
+        for (view, maps, expected) in [
+            (flat(21.0, 1.0), CASCADES, [20.0, 20.0]),
+            (flat(-10.0, 500.0), MAPS, [100.0, 510.0]),
+            (looking(Vec3::ZERO, Quat::IDENTITY), MAPS, [99.9, 999.0]),
         ] {
-            let (fade_from, reach) = reach(view);
+            let (found, ends) = reach(view);
+            assert_eq!(found, maps, "{view:?}");
             assert!(
-                (fade_from - expected.0).abs() < 1e-4 && reach == expected.1,
-                "{view:?}: from {fade_from} to {reach}"
+                ends.iter()
+                    .zip(expected)
+                    .all(|(end, to)| (end - to).abs() < 1e-3),
+                "{view:?}: {ends:?}"
             );
         }
         assert_eq!(splits(-10.0, 30.0, 0.0), [-10.0, 0.0, 10.0, 20.0, 30.0]);
@@ -1310,13 +1384,12 @@ mod tests {
     #[test]
     fn degenerate_or_single_ulp_views_never_produce_non_finite_cascades() {
         let finite = |cascades: &Cascades| {
-            let data = cascades.data([0, 1, 2, 3], None);
+            let data = cascades.data([0, 1, 2, 3, 4], None);
             data.light_from_world.is_finite()
                 && data.cascades.iter().all(|c| c.is_finite())
                 && data.view_depth.is_finite()
-                && data.fade_from.is_finite()
-                && data.reach.is_finite()
-                && (0..CASCADES).all(|i| {
+                && data.ends.iter().all(|end| end.is_finite())
+                && (0..MAPS).all(|i| {
                     cascades.clip_from_world(i).is_finite()
                         && cascades.casters(i).iter().all(|plane| plane.is_finite())
                 })

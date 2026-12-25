@@ -309,6 +309,7 @@ fn hashed(component: &str, name: &str, ty: Field) -> u32 {
         Field::DVec3 => 12,
         Field::String => 13,
         Field::Enum => 14,
+        Field::MaybeF32 => 15,
     };
     let names = component.bytes().chain([0]).chain(name.bytes()).chain([0]);
     names.chain([held]).fold(0x811c_9dc5, |hash, byte| {
@@ -955,6 +956,11 @@ fn to_lua(lua: &Lua, field: &dyn Reflect, ty: Field) -> mlua::Result<Lua_> {
             let held = held.expect("an option of a vector");
             return Ok(held.map_or(Lua_::Nil, |v| Lua_::Vector(vector3_of(v))));
         }
+        Field::MaybeF32 => {
+            let held = any.downcast_ref::<Option<f32>>();
+            let held = held.expect("an option of a number");
+            return Ok(held.map_or(Lua_::Nil, |x| Lua_::Number(x.into())));
+        }
         Field::String => {
             let held = any.downcast_ref::<String>().expect("a string");
             super::charge(lua, super::hooks::making(held.len() as u64))?;
@@ -1016,6 +1022,19 @@ pub(super) fn set(
                 .expect("an option of a vector") = held;
             Ok(())
         }
+        Field::MaybeF32 => {
+            let checked = match value {
+                Lua_::Nil => None,
+                _ => Some(value_of(Field::F32, value)?),
+            };
+            let any: &mut dyn Any = world.field_to_set(entity, id, index, checked.as_ref())?;
+            *any.downcast_mut::<Option<f32>>()
+                .expect("an option of a number") = match checked {
+                Some(Value::F32(x)) => Some(x),
+                _ => None,
+            };
+            Ok(())
+        }
         _ => {
             let value = value_of(ty, value)?;
             let field = world.field_to_set(entity, id, index, Some(&value))?;
@@ -1042,9 +1061,10 @@ pub(super) fn value_of(ty: Field, value: &Lua_) -> Result<Value> {
     let vector = || vector_in(value);
     Ok(match ty {
         Field::MaybeEntity if value.is_nil() || is_no_entity(value) => Value::Option(None),
-        Field::MaybeVec3 if value.is_nil() => Value::Option(None),
+        Field::MaybeVec3 | Field::MaybeF32 if value.is_nil() => Value::Option(None),
         Field::MaybeEntity => Value::Option(Some(Box::new(Value::Entity(entity_in(value)?)))),
         Field::MaybeVec3 => Value::Option(Some(Box::new(Value::Vec3(vec3_of(vector()?))))),
+        Field::MaybeF32 => Value::Option(Some(Box::new(Value::F32(number()? as f32)))),
         Field::Bool => match *value {
             Lua_::Boolean(b) => Value::Bool(b),
             _ => return Err(wrong("a bool", value)),

@@ -748,7 +748,8 @@ pub(crate) fn take_back<R: Render>(
     }
     let answers = if rendered.is_some() {
         cx.gpu.streamed = render.frame().streaming;
-        cx.gpu.light_settling = render.frame().bounce_light_settling;
+        let lamps = cx.gpu.lamps_wait.settle(render.frame());
+        cx.gpu.light_settling = render.frame().bounce_light_settling || lamps;
         if let Some(started) = cx.take_loaded() {
             loaded(started, render.renderer().memory_budget());
         }

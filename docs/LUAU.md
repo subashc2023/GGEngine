@@ -177,7 +177,7 @@ local Critter = gg.declare("Critter", { speed = Tuning.speed })
 | entity | Light userdata of the entity's 64 bits. It is compared, and used as a table key, by those bits. `tostring` gives `entity <ID>`. Its metatable is frozen. `gg.entity` is "no entity". |
 | field handle | Light userdata, one per field, in a `gg.component` or `gg.declare` table. It is only a key of `entity[...]`. It is not an entity: `reflect.wrong_kind` where one is expected. |
 | number | Every number field, integers too, as an `f64`. An integer past 2^53 loses its low bits. |
-| boolean, nil | Bool fields. nil is an absent `Option<Entity>` or `Option<Vec3>` (a nav agent's destination). |
+| boolean, nil | Bool fields. nil is an absent `Option<Entity>`, `Option<Vec3>` (a nav agent's destination) or `Option<f32>` (a light's range). |
 | vector | Luau's native four-wide `vector`, made by `vector.create(x, y, z, w)`, w optional. A `Vec2` reads as `(x, y, 0, 0)` and writes from `x`, `y`. A `Vec3` reads as `(x, y, z, 0)`. A `Vec4` reads and writes whole. A `DVec3` position, such as a `Transform`'s `translation`, reads as a `Vec3`, each part rounded to the nearest `f32`. It writes from `x`, `y`, `z` as they are. So positions, the casts' included, step 2 mm at 16 km from the origin and 6 cm at 1,000 km. `vector.angle` is gone. |
 | quaternion | A vector `(x, y, z, w)`, as `gg.quat` makes. Identity is `(0, 0, 0, 1)`. |
 | string | A `String` field, such as a `Text`'s `text`, and a declared field whose default is a string. Reading one makes a Luau string. |

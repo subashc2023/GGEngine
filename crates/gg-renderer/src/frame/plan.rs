@@ -23,7 +23,7 @@ use crate::near::{self, NearPass};
 use crate::particles::{self, ParticlePass, ParticlePlan};
 use crate::passes::Passes;
 use crate::reflections::{GlassRays, MediumPlanInputs, ReflectionPass, RtPlanInputs};
-use crate::shadow::{self, CASCADES, Moving, Redraw, TILES};
+use crate::shadow::{self, CASCADES, MAPS, Moving, Redraw, TILES};
 use crate::skin::SkinPlan;
 use crate::smaa::SmaaPass;
 use crate::taa::TaaPass;
@@ -100,7 +100,7 @@ struct Reads<'r> {
     /// The particles' pool, unless the view shows a part of shading, which draws no particles.
     born: Option<&'r ParticlePlan>,
     clusters: Option<&'r ClusterPlan>,
-    maps: Option<[ImageId; CASCADES]>,
+    maps: [Option<ImageId>; MAPS],
     /// The cascades' maps of what glass lets through, where glass casts.
     passing: Option<[ImageId; CASCADES]>,
     tables: Option<&'r atmosphere::Plan>,
@@ -127,7 +127,7 @@ impl<'r> Reads<'r> {
                 .as_ref()
                 .filter(|_| !view_mode::shading(data.view_mode)),
             clusters: clusters.as_ref(),
-            maps: shadows.as_ref().map(|shadows| shadows.maps),
+            maps: (shadows.as_ref()).map_or([None; MAPS], |shadows| shadows.maps),
             passing: (shadows.as_ref())
                 .and_then(|shadows| shadows.passing)
                 .map(|passing| passing.map(|(_, image)| image)),
@@ -209,7 +209,7 @@ impl Planner<'_> {
                     canvas: None,
                     bloom: None,
                     ids: None,
-                    maps: None,
+                    maps: [None; MAPS],
                     probes: None,
                 },
             )
@@ -223,7 +223,7 @@ impl Planner<'_> {
                     canvas: None,
                     bloom: None,
                     ids: Some(ids),
-                    maps: None,
+                    maps: [None; MAPS],
                     probes: None,
                 },
             )
@@ -257,7 +257,7 @@ impl Planner<'_> {
                 canvas,
                 bloom: post.bloom.as_ref().and_then(bloom::Plan::late),
                 ids: Some(ids),
-                maps: before.shadows.as_ref().map(|shadows| shadows.maps),
+                maps: (before.shadows.as_ref()).map_or([None; MAPS], |shadows| shadows.maps),
                 probes: before.bounce.as_ref().map(bounce_light::Plan::images),
             };
             (
@@ -405,12 +405,14 @@ impl Planner<'_> {
                 label!("shadow cascade 1"),
                 label!("shadow cascade 2"),
                 label!("shadow cascade 3"),
+                label!("shadow past cascades"),
             ];
             let copies = [
                 label!("shadow cascade 0 tiles"),
                 label!("shadow cascade 1 tiles"),
                 label!("shadow cascade 2 tiles"),
                 label!("shadow cascade 3 tiles"),
+                label!("shadow past cascades tiles"),
             ];
             let moving_copies = [
                 label!("shadow cascade 0 still"),
@@ -425,18 +427,23 @@ impl Planner<'_> {
                 label!("shadow cascade 3 moving"),
             ];
             let size = shadowed.cascades.map_size();
-            let mut maps = std::array::from_fn(|i| graph.target(shadowed.first + i));
+            let read = shadowed.cascades.names().len();
+            let mut maps: [_; MAPS] =
+                std::array::from_fn(|i| (i < read).then(|| graph.target(shadowed.first + i)));
             let mut scratch = None;
             let draws = std::array::from_fn(|i| {
                 let drawing = |pass| culled(cull.as_ref(), skinned(skin, pass)).add();
+                let Some(map) = maps[i] else {
+                    return ShadowDraw::Held;
+                };
                 match shadowed.steps[i].still {
                     Redraw::Hold => ShadowDraw::Held,
                     Redraw::Fresh => ShadowDraw::Map {
-                        pass: drawing(graph.render(labels[i]).depth(maps[i])),
+                        pass: drawing(graph.render(labels[i]).depth(map)),
                         tiles: None,
                     },
                     Redraw::Whole(tiles) => ShadowDraw::Map {
-                        pass: drawing(graph.render(labels[i]).depth(maps[i])),
+                        pass: drawing(graph.render(labels[i]).depth(map)),
                         tiles: Some(tiles),
                     },
                     Redraw::Part(tiles) => {
@@ -447,7 +454,7 @@ impl Planner<'_> {
                         let (first, extent) = shadow::bounds(&tiles, origin, size[0]);
                         let pass = (graph.render(labels[i]).depth(scratch)).within(first, extent);
                         let pass = drawing(pass);
-                        let copy = graph.copy_depth(copies[i], scratch, maps[i]);
+                        let copy = graph.copy_depth(copies[i], scratch, map);
                         ShadowDraw::Part { pass, copy, tiles }
                     }
                 }
@@ -455,16 +462,17 @@ impl Planner<'_> {
             let moving = std::array::from_fn(|i| {
                 let Moving { copied, drawn } = shadowed.steps[i].moving?;
                 // The view reads the moving map in the still map's place.
-                let still = maps[i];
-                maps[i] = graph.target(shadowed.moving_first + i);
-                let copy = (copied != [0; TILES])
-                    .then(|| graph.copy_depth(moving_copies[i], still, maps[i]));
+                let still = maps[i]?;
+                let map = graph.target(shadowed.moving_first + i);
+                maps[i] = Some(map);
+                let copy =
+                    (copied != [0; TILES]).then(|| graph.copy_depth(moving_copies[i], still, map));
                 // A pass for each stretch of the map the tiles are in, over what the map holds
                 // there.
                 let mut passes = [None; 4];
                 let mut stretches = passes.iter_mut();
                 shadow::pieces(&drawn, shadowed.cascades.origin(i), size[0], |piece| {
-                    let pass = (graph.render(moving_labels[i]).keep_depth(maps[i]))
+                    let pass = (graph.render(moving_labels[i]).keep_depth(map))
                         .within(piece.first, piece.size);
                     let pass = culled(cull.as_ref(), skinned(skin, pass)).add();
                     *stretches.next().expect("a map has four stretches") = Some((pass, piece));
@@ -490,7 +498,7 @@ impl Planner<'_> {
                     let image = graph.hdr(shadow::PASSING_NAMES[i], size);
                     let pass = graph.render(labels[i]).clear(image, [0.0; 4]);
                     // Every cascade's, so the frame's data lists them all, as the view's does.
-                    let pass = maps.into_iter().fold(pass, RenderPass::sample);
+                    let pass = (maps.into_iter().flatten()).fold(pass, RenderPass::sample);
                     let pass = culled(cull.as_ref(), skinned(skin, pass)).add();
                     (pass, image)
                 })
@@ -892,7 +900,7 @@ pub(super) fn plan_kept(
         // The colors an earlier frame left bloomed before it blurred them.
         bloom: None,
         ids: Some(ids),
-        maps: None,
+        maps: [None; MAPS],
         probes: None,
     };
     KeptPasses {
@@ -1418,7 +1426,7 @@ struct Showing {
     /// The view's IDs at its own size, if drawn.
     ids: Option<ImageId>,
     /// The frame's shadow maps, which are targets: the graph finds none of them by name.
-    maps: Option<[ImageId; CASCADES]>,
+    maps: [Option<ImageId>; MAPS],
     /// Bounce light's probe atlases, which are targets: the graph finds none of them by name.
     probes: Option<[ImageId; bounce_light::TARGETS]>,
 }
@@ -1454,7 +1462,7 @@ fn plan_finish(
         (Some(name), _) => {
             // A kept shadow map shows as it's kept: its box from its place, round its edges.
             let map = shadow::NAMES.iter().position(|map| *map == name);
-            let map = map.and_then(|i| Some((showing.maps?[i], ImageKind::Depth)));
+            let map = map.and_then(|i| Some((showing.maps[i]?, ImageKind::Depth)));
             let probe = BOUNCE_IMAGES
                 .iter()
                 .position(|&(probe, ..)| probe == name)
@@ -1817,7 +1825,7 @@ mod tests {
                 canvas: None,
                 bloom: None,
                 ids: None,
-                maps: None,
+                maps: [None; MAPS],
                 probes: None,
             };
             plan_finish(&mut graph, &mut missing, showing, None, data, viewing)

@@ -24,7 +24,6 @@ function Shell.tick(entity, dt)
                 },
                 Circle = { color = vector.create(3, 1.4, 0.4, 0.9), thickness = 1, fade = 0.3 },
                 -- About 25 times the backdrop's base light under the blast, 1.3 units behind it.
-                -- Scripts can't set a range, so it reaches as far as its falloff goes.
                 Light = {
                     kind = "Point",
                     color = vector.create(1, 0.6, 0.25),

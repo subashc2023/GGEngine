@@ -14,10 +14,10 @@ use gg_core::math::Vec3;
 use gg_core::math::Vec4;
 use gg_gpu::harness;
 use gg_renderer::{
-    AlphaMode, AmbientOcclusion, Draws, Lod, Lods, Material, Mesh, MeshDraw, Meshes, Mipmaps,
-    ModelMesh, ModelVertex, PackedVertex, Projection, Reflections, RenderData, RenderLight,
-    Renderer, Sampler, Settings, ShadowDrawn, ShadowMoved, ShadowQuality, SkinVertex, SkyImage,
-    Sprite, Tonemapper, ViewMode, Viewpoint,
+    AlphaMode, AmbientOcclusion, Antialiasing, Draws, Lod, Lods, Material, Mesh, MeshDraw, Meshes,
+    Mipmaps, ModelMesh, ModelVertex, PackedVertex, Projection, Reflections, RenderData,
+    RenderLight, Renderer, Sampler, Settings, ShadowDrawn, ShadowMoved, ShadowQuality, SkinVertex,
+    SkyImage, Sprite, Tonemapper, ViewMode, Viewpoint,
 };
 
 use crate::support::*;
@@ -139,6 +139,108 @@ pub(crate) fn shadows_fall_where_their_casters_put_them() {
                      {expected:?}"
                 );
             }
+        }
+    }
+    shut_down(renderer);
+}
+
+/// Large things cast to ten times the shadows' reach. The floor beside a long wall is shaded to
+/// there, before the reach, across it and past it, and lit after, under TAA and without. The lit
+/// floor beside the shadow is as light as without shadows. So it is without perspective, where every
+/// cascade's box reaches past the shadows' reach.
+pub(crate) fn large_things_cast_past_the_shadows_reach() {
+    const SIZE: u32 = 256;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let white = stores.materials.add(&Material {
+        workflow: metallic(0.0, 1.0),
+        ..Material::default()
+    });
+    let face = MeshDraw::with_material(square, white, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(4000.0, Vec3::ZERO), &face, 0);
+    // 20 high along -Z, facing the light, which falls by 1 for each 1 along +X. In lengths of 10, so
+    // a map holds only those over the tiles it draws.
+    for length in 0..100 {
+        let wall = Mat4::from_scale_rotation_translation(
+            Vec3::new(10.0, 20.0, 1.0),
+            Quat::from_rotation_y(-FRAC_PI_2),
+            Vec3::new(0.0, 10.0, -10.0 * length as f32 - 5.0),
+        );
+        draws.push_draw(wall, &face, 0);
+    }
+    let seen = |down: f32, projection| Viewpoint {
+        position: DVec3::new(10.0, 12.0, 0.0),
+        rotation: Quat::from_rotation_x(-down),
+        projection,
+    };
+    let perspective = seen(
+        0.15,
+        Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    );
+    let orthographic = seen(
+        0.5,
+        Projection::Orthographic {
+            height: 100.0,
+            near: 0.1,
+            far: 600.0,
+        },
+    );
+    // The reach is 50 ahead of the view, whose floor there is 48 along it, and 51 without
+    // perspective.
+    let views: [(_, &[f32]); 2] = [
+        (
+            perspective,
+            &[
+                25.0, 42.0, 44.0, 46.0, 48.0, 50.0, 60.0, 120.0, 200.0, 380.0,
+            ],
+        ),
+        (
+            orthographic,
+            &[25.0, 44.0, 48.0, 52.0, 60.0, 70.0, 80.0, 90.0, 95.0, 110.0],
+        ),
+    ];
+    let viewport = filling([SIZE, SIZE]);
+    let each = views.into_iter().flat_map(|view| {
+        [Antialiasing::None, Antialiasing::Taa].map(|antialiasing| (view, antialiasing))
+    });
+    for ((viewpoint, floor), antialiasing) in each {
+        let [lit, shadowed] = [None, Some(50.0)].map(|reach| {
+            stores.lights = vec![sun(Vec3::new(1.0, -1.0, 0.0), reach)];
+            settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+            for _ in 0..8 {
+                let data = RenderData {
+                    antialiasing,
+                    ..stores.data(viewport, viewpoint, &draws)
+                };
+                render_without_ui(&mut renderer, data);
+            }
+            frame_pixels(&mut renderer)
+        });
+        let light = |frame: &[u8], x: f32, ahead: f32| {
+            pixel_at(
+                frame,
+                SIZE,
+                pixel_of(viewpoint, [SIZE; 2], Vec3::new(x, 0.0, -ahead)),
+            )[0]
+        };
+        let what = format!("{antialiasing:?}, {:?}", viewpoint.projection);
+        for &ahead in floor {
+            let shade = light(&shadowed, 10.0, ahead);
+            assert!(shade < 12, "{what}: {shade} in the shade at {ahead}");
+            let (open, bare) = (light(&shadowed, 28.0, ahead), light(&lit, 28.0, ahead));
+            assert!(
+                open.abs_diff(bare) <= 2 && bare > 100,
+                "{what}: {open} in the open at {ahead}, not {bare}"
+            );
+        }
+        if matches!(viewpoint.projection, Projection::Perspective { .. }) {
+            let past = light(&shadowed, 10.0, 540.0);
+            assert!(past > 100, "{what}: {past} past the farther reach");
         }
     }
     shut_down(renderer);
@@ -512,7 +614,7 @@ impl Plated {
 
 /// What the last frame did with each shadow map of what holds still, for a renderer that cast
 /// shadows in it.
-fn shadows_drawn(renderer: &Renderer) -> [ShadowDrawn; 4] {
+fn shadows_drawn(renderer: &Renderer) -> [ShadowDrawn; 5] {
     renderer.shadows_drawn().expect("the frame cast shadows")
 }
 
@@ -595,7 +697,7 @@ pub(crate) fn kept_shadows_show_as_fresh_ones_while_the_view_moves() {
             render_without_ui(&mut renderer, world.stores.data(viewport, start, &draws));
             still.push(frame_pixels(&mut renderer));
         }
-        assert_eq!(renderer.shadows_drawn(), Some([ShadowDrawn::Held; 4]));
+        assert_eq!(renderer.shadows_drawn(), Some([ShadowDrawn::Held; 5]));
         assert!(still[1] == still[2], "a held map shows as the frame before");
         let (mut parts, mut wholes, mut most) = (0, 0, 0);
         for step in 1..=40 {
@@ -640,7 +742,7 @@ pub(crate) fn kept_shadows_show_as_fresh_ones_while_the_view_moves() {
                 world.stores.data(viewport, creeping(frame), &draws),
             );
             let drawn = shadows_drawn(&renderer);
-            still += usize::from(drawn == [ShadowDrawn::Held; 4]);
+            still += usize::from(drawn == [ShadowDrawn::Held; 5]);
             for (cascade, drawn) in drawn.into_iter().enumerate() {
                 match drawn {
                     ShadowDrawn::Held => {}
@@ -691,7 +793,7 @@ pub(crate) fn kept_shadows_follow_what_moves() {
                 world.stores.data(viewport, viewpoint, &draws),
             );
         }
-        assert_eq!(renderer.shadows_drawn(), Some([ShadowDrawn::Held; 4]));
+        assert_eq!(renderer.shadows_drawn(), Some([ShadowDrawn::Held; 5]));
         assert_eq!(shadows_moved(&renderer), [None; 4]);
         let unmoved = frame_pixels(&mut renderer);
         // The plate ahead of the view, sliding, then gone, then back where it began.
@@ -751,7 +853,7 @@ pub(crate) fn kept_shadows_follow_what_moves() {
             );
             let drawn = shadows_drawn(&renderer);
             let moved = shadows_moved(&renderer);
-            let held = drawn == [ShadowDrawn::Held; 4];
+            let held = drawn == [ShadowDrawn::Held; 5];
             taken += usize::from(!held);
             assert!(
                 held || (in_scene && moved == [None; 4]),
@@ -919,7 +1021,7 @@ pub(crate) fn kept_shadows_follow_a_skin() {
         settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
         // A mesh is posed from the frame after it arrives, which draws the maps afresh again.
         render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
-        assert_eq!(shadows_drawn(&renderer), [ShadowDrawn::Afresh; 4]);
+        assert_eq!(shadows_drawn(&renderer), [ShadowDrawn::Afresh; 5]);
         let frame = frame_pixels(&mut renderer);
         shut_down(renderer);
         frame
@@ -931,7 +1033,7 @@ pub(crate) fn kept_shadows_follow_a_skin() {
     for _ in 0..3 {
         render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &straight));
     }
-    assert_eq!(renderer.shadows_drawn(), Some([ShadowDrawn::Held; 4]));
+    assert_eq!(renderer.shadows_drawn(), Some([ShadowDrawn::Held; 5]));
     // A skinned mesh moves whether or not it's posed anew, so its maps hold it apart.
     let over = shadows_moved(&renderer);
     assert!(over.iter().any(Option::is_some), "{over:?}");
@@ -946,7 +1048,7 @@ pub(crate) fn kept_shadows_follow_a_skin() {
         let (drawn, moved) = (shadows_drawn(&renderer), shadows_moved(&renderer));
         let tiles = moved.iter().flatten();
         assert!(
-            drawn == [ShadowDrawn::Held; 4]
+            drawn == [ShadowDrawn::Held; 5]
                 && tiles.clone().any(|&(_, drawn)| drawn > 0)
                 && tiles
                     .clone()
@@ -963,7 +1065,7 @@ pub(crate) fn kept_shadows_follow_a_skin() {
             &fresh(bend),
         );
         render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &bent));
-        assert_eq!(renderer.shadows_drawn(), Some([ShadowDrawn::Held; 4]));
+        assert_eq!(renderer.shadows_drawn(), Some([ShadowDrawn::Held; 5]));
         assert_eq!(shadows_moved(&renderer), over, "posed the same again");
     }
     shut_down(renderer);
@@ -972,7 +1074,8 @@ pub(crate) fn kept_shadows_follow_a_skin() {
 /// A frame whose light turns, whose maps change size, whose origin moves or that a mesh comes in
 /// draws every shadow map afresh, as does each frame while the mesh is on its way to the GPU. The
 /// frame after draws them whole to keep, and the next holds them. Each shows what a renderer that
-/// kept nothing shows.
+/// kept nothing shows. That holds for the penumbra of what stands far nearer the light than the
+/// view.
 pub(crate) fn kept_shadows_are_drawn_afresh_when_all_may_have_changed() {
     const SIZE: u32 = Plated::SIZE;
     let viewport = filling([SIZE, SIZE]);
@@ -989,7 +1092,7 @@ pub(crate) fn kept_shadows_are_drawn_afresh_when_all_may_have_changed() {
         &draws,
     );
     // The frame its assets arrived in drew the maps afresh.
-    assert_eq!(shadows_drawn(&renderer), [ShadowDrawn::Afresh; 4]);
+    assert_eq!(shadows_drawn(&renderer), [ShadowDrawn::Afresh; 5]);
     let first = frame_pixels(&mut renderer);
     let shaded = pixels_shaded(&first);
     assert!(shaded > 200, "{shaded} pixels of shadow");
@@ -1058,6 +1161,21 @@ pub(crate) fn kept_shadows_are_drawn_afresh_when_all_may_have_changed() {
         data.shadow_quality = ShadowQuality::VeryHigh;
         data.origin = by;
     });
+    // A plate 40 up the light's way, whose penumbra is as wide in maps drawn afresh as in kept ones.
+    let way = Vec3::new(0.5, -1.0, 0.35).normalize();
+    let high = facing_up(6.0, Vec3::new(-2.0, 0.0, 0.0) - way * 40.0);
+    (world.stores.scene).set(100, high, &world.plate, 101);
+    world.stores.lights = vec![RenderLight {
+        size: math::to_radians(1.0),
+        ..sun(way, Some(40.0))
+    }];
+    let high = afresh(&mut world, "a high plate under a wide light", &|data| {
+        data.origin = by;
+    });
+    assert!(
+        pixels_apart(&high, &turned) > 200,
+        "its shadow falls in view"
+    );
     shut_down(renderer);
 }
 
@@ -1105,7 +1223,7 @@ pub(crate) fn kept_shadows_are_drawn_each_frame_under_a_games_shader() {
         let (drawn, moved) = (shadows_drawn(&renderer), shadows_moved(&renderer));
         let tiles = moved.iter().flatten();
         assert!(
-            drawn == [ShadowDrawn::Held; 4]
+            drawn == [ShadowDrawn::Held; 5]
                 && tiles.clone().any(|&(_, drawn)| drawn > 0)
                 && tiles
                     .clone()
@@ -1120,7 +1238,7 @@ pub(crate) fn kept_shadows_are_drawn_each_frame_under_a_games_shader() {
         world.stores.data(viewport, viewpoint, &plates),
     );
     assert!(pixels_apart(&frame_pixels(&mut renderer), &shadowed) > 20);
-    assert_eq!(shadows_drawn(&renderer), [ShadowDrawn::Held; 4]);
+    assert_eq!(shadows_drawn(&renderer), [ShadowDrawn::Held; 5]);
     assert_eq!(shadows_moved(&renderer), [None; 4]);
     let fresh = Plated::fresh(true, &Plated::places(), viewpoint);
     let kept = frame_pixels(&mut renderer);
@@ -1158,7 +1276,7 @@ pub(crate) fn a_kept_shadow_map_shows_by_its_name() {
             "frame {frame} shows {cast} pixels of the map's depth"
         );
     }
-    assert_eq!(shadows_drawn(&renderer), [ShadowDrawn::Held; 4]);
+    assert_eq!(shadows_drawn(&renderer), [ShadowDrawn::Held; 5]);
     shut_down(renderer);
 }
 
@@ -1310,7 +1428,7 @@ pub(crate) fn multi_lod_spheres_cast_no_shadows_on_themselves() {
         };
         render_without_ui(&mut renderer, data);
     }
-    assert_eq!(shadows_drawn(&renderer), [ShadowDrawn::Held; 4]);
+    assert_eq!(shadows_drawn(&renderer), [ShadowDrawn::Held; 5]);
     // Back away smoothly under a still sun across the level 0 -> 1 boundary (z ~ 7.05) inside
     // Cascade 1, keeping the maps without drawing any afresh.
     for step in 1..=10 {
@@ -1342,7 +1460,7 @@ pub(crate) fn multi_lod_spheres_cast_no_shadows_on_themselves() {
         };
         render_without_ui(&mut renderer, data);
     }
-    assert_eq!(shadows_drawn(&renderer), [ShadowDrawn::Held; 4]);
+    assert_eq!(shadows_drawn(&renderer), [ShadowDrawn::Held; 5]);
     for frame in 0..2 {
         let data = RenderData {
             render_scale: 0.5,
@@ -1360,7 +1478,7 @@ pub(crate) fn multi_lod_spheres_cast_no_shadows_on_themselves() {
                 "halving render scale should redraw only the spheres' tiles: {drawn:?}"
             );
         } else {
-            assert_eq!(drawn, [ShadowDrawn::Held; 4]);
+            assert_eq!(drawn, [ShadowDrawn::Held; 5]);
         }
     }
     check_clean(

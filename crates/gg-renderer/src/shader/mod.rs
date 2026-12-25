@@ -392,10 +392,10 @@ impl Shaders {
     ///   uint specular; uint specular_levels; uint brdf; float sky_luminance; Shadows shadows;
     ///   Clusters clusters; uint ambient_occlusion; uint view_mode; Fog fog; Aerial aerial;
     ///   Reflected reflections; float mip_bias; float alpha; uint sky_noise; float4
-    ///   shadow_places[4]; float* coat; uint radiance; uint radiance_size; Behind behind; Split
+    ///   shadow_places[5]; float* coat; uint radiance; uint radiance_size; Behind behind; Split
     ///   split; Probes probes; ReflectionPlanes reflection_planes; float2 sky_turn; uint
     ///   camera_moved; uint filter_tiles; LampFace* lamps; uint2 lamp_maps; float lamp_size; float
-    ///   lamp_pixel; GlassFound glass; float drawn_scale; uint unused; }`, 1104 bytes. A shader may
+    ///   lamp_pixel; GlassFound glass; float drawn_scale; uint unused; }`, 1152 bytes. A shader may
     ///   instead declare a struct of only its first fields, because the engine adds fields at its
     ///   end. `shaders/mesh.slang` declares it and its structs, and says what each field holds and
     ///   when it's 0. Beyond that:
@@ -1689,7 +1689,7 @@ mod tests {
             refusal::<Vertex, Color>("push_extra.slang"),
             &[
                 "its push constants' view isn't a float2",
-                "its frame's data, Frame, take 1108 bytes, past the 1104 the engine's take",
+                "its frame's data, Frame, take 1156 bytes, past the 1152 the engine's take",
                 "it reads brightness from its push constants, past the 128 bytes",
             ],
         );

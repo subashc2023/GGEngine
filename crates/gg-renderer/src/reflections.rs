@@ -38,7 +38,7 @@ use crate::atmosphere::AerialData;
 use crate::bounce_light;
 use crate::fog::{Fog, FogData};
 use crate::mesh::FrameData;
-use crate::shadow::CASCADES;
+use crate::shadow::{CASCADES, MAPS};
 use crate::trace::{QUERIED, TraceData, TracePush, WALKED};
 use crate::traced::TracedScene;
 
@@ -768,7 +768,7 @@ pub(crate) struct RtPlanInputs {
     pub(crate) metal: bool,
     pub(crate) skin: Option<BufferId>,
     pub(crate) clusters: Option<BufferId>,
-    pub(crate) shadows: Option<[ImageId; CASCADES]>,
+    pub(crate) shadows: [Option<ImageId>; MAPS],
     pub(crate) lamps: [Option<ImageId>; 2],
     pub(crate) passing: Option<[ImageId; CASCADES]>,
     pub(crate) bounce: Option<[ImageId; bounce_light::TARGETS]>,

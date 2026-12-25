@@ -24,7 +24,7 @@ use super::connection::{
 };
 use super::files::{engine_named, prune};
 use super::parse::{Among, METHODS, MOST_STEPS, parse};
-use super::view::{CAPTURE_WAIT, LAMPS_WAIT, TRACE_WAIT};
+use super::view::{CAPTURE_WAIT, TRACE_WAIT};
 use super::world::{Subject, listed};
 use crate::api::Waiting;
 use crate::args::Net;
@@ -34,7 +34,7 @@ use crate::grant::Grant;
 use crate::grid::Plane;
 use crate::net::Lockstep;
 use crate::recording::Recorder;
-use crate::render_thread::{Extracted, Shot};
+use crate::render_thread::{Extracted, LAMPS_WAIT, Shot};
 use crate::scene_files::tests as scenes;
 use crate::{
     BoxCollider2D, EntityId, Event, Key, MouseButton, Name, PrefabRoot, Sprite, Tick, Transform,
@@ -5984,7 +5984,7 @@ fn a_capture_waits_for_lamps_shadows_from_the_loads_end() {
         api.frame_back(frame, &Context::seeded(23), &Stepper::default());
         frame.dev.capture
     };
-    frame.dev.lamps_settling = true;
+    frame.lamps_settling = true;
     ask(&mut api, &mut frame, 1);
     frame.loading = 1;
     assert!(
@@ -5993,10 +5993,10 @@ fn a_capture_waits_for_lamps_shadows_from_the_loads_end() {
     );
     frame.loading = 0;
     assert!((0..12).all(|_| back(&mut api, &mut frame)), "they settle");
-    frame.dev.lamps_settling = false;
+    frame.lamps_settling = false;
     assert!(!back(&mut api, &mut frame), "they settled");
     assert!(answers.recv_timeout(DEADLINE).is_ok());
-    frame.dev.lamps_settling = true;
+    frame.lamps_settling = true;
     ask(&mut api, &mut frame, 2);
     let waited = (0..2 * LAMPS_WAIT).position(|_| !back(&mut api, &mut frame));
     assert!(

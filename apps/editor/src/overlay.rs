@@ -79,6 +79,7 @@ const IMAGE_LABELS: &[(&str, &str)] = &[
     ("shadow cascade 1", "Shadow cascade 1"),
     ("shadow cascade 2", "Shadow cascade 2"),
     ("shadow cascade 3", "Shadow cascade 3"),
+    ("shadow past cascades", "Shadow past cascades"),
     ("view colors", "Before tonemapping"),
     ("view lit", "Lit mask"),
 ];

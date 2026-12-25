@@ -187,6 +187,9 @@ static const uint CLEARCOAT_NORMAL_MAPPED = 32;
 static const uint SOLID = 16;
 // `MARGIN` in src/shadow.rs: the texels inside its sphere's sides a cascade keeps its points to.
 static const float MARGIN = 8.0;
+// `BORDER` in src/shadow.rs: the last share of a map's way ahead of the view, and of its box, where
+// its shadows give way to the next map's.
+static const float BORDER = 0.1;
 // The share of its map's side that a cascade's sphere spans: a tile of the map's 32 less than all
 // of it, as `Cascades::span` in src/shadow.rs has it. The map's box is that tile wider, so it moves
 // a tile at a time.
@@ -424,21 +427,21 @@ float sun_penumbra<let READS : uint>(uint index, float size, float2 uv, float de
 }
 
 // How much of the light casting the frame's shadows reaches `world`, 0 to 1 a channel; `normal` is
-// before the normal map. The nearest cascade holding the offset point and the filter's texels
-// shadows it, and lets through what glass does there (`passed_through`). Past them all, or the
-// shadows' reach, it's lit, and more and more so toward the reach. `known`: the share of that the
-// maps tell, the rest taken as lit: 1, falling to 0 toward the reach, and 0 past it or them all.
+// before the normal map. The nearest of the first `COUNT` maps holding the point and the filter's
+// texels shadows it, and lets through what glass does there (`passed_through`). Past them all it's
+// lit. `known`: the share of that the maps tell, the rest taken as lit: 1, falling to 0 toward the
+// last one's end, and 0 past it or them all.
+// Along a map's far border, its shadows give way to the next one's. Under TAA each pixel takes one
+// of the two, a different one each frame, by a number that the reads don't use. Without, it reads
+// both.
 // A light of `size`, half the angle its disk spans, casts penumbrae, by `READS` reads turned by
 // `noise` (`sun_penumbra`). At a size of 0 the shadows are hard.
 // The shadows are read through `frame`, each field where it's used, as `lit` says why: passed
-// whole, their 240 bytes spilled from an M3's registers in the light loop.
-float3 shadowed<let READS : uint>(Frame* frame, float3 world, float3 normal, float3 to_light,
-                                  float size, float2 noise, out float known) {
-    known = 0.0;
+// whole, their 256 bytes spilled from an M3's registers in the light loop.
+float3 shadowed<let READS : uint, let COUNT : uint>(Frame* frame, float3 world, float3 normal,
+                                                   float3 to_light, float size, float2 noise,
+                                                   out float known) {
     float depth = dot(frame.shadows.view_depth.xyz, world) + frame.shadows.view_depth.w;
-    if (depth >= frame.shadows.reach) {
-        return float3(1.0);
-    }
     float3 light = mul(frame.shadows.light_from_world, float4(world, 1.0)).xyz;
     float3 off = mul((float3x3)frame.shadows.light_from_world, normal);
     float n_dot_l = dot(normal, to_light);
@@ -446,56 +449,81 @@ float3 shadowed<let READS : uint>(Frame* frame, float3 world, float3 normal, flo
     // Texels across a cascade's sphere.
     float span = frame.shadows.map_size * SPAN;
     float inside = 1.0 - 2.0 * (size > 0.0 ? SOFT_MARGIN : MARGIN) / span;
-    // The cascade is found first, so the filters are inlined once, not in each of four turns.
+    bool dithers = frame.sky_noise != 0;
+    // The difference spreads over TAA's 8 frames twice as evenly as the sum.
+    float picked = frac(noise.x - noise.y);
+    float3 sum = float3(0.0);
+    // The share of the light that no map has told of yet.
+    float left = 1.0;
     uint i = 0;
-    float3 n = float3(0.0);
-    float4 cascade = float4(0.0);
-    for (; i < CASCADES; i++) {
-        cascade = frame.shadows.cascades[i];
-        n = (light - cascade.xyz) * cascade.w;
-        if (max(max(abs(n.x), abs(n.y)), abs(n.z)) < inside) {
+    [loop]
+    while (left > 0.0) {
+        // The map is found first, so the filters are inlined once, not in each of its turns.
+        float3 n = float3(0.0);
+        float4 cascade = float4(0.0);
+        float share = 0.0;
+        for (; i < COUNT; i++) {
+            cascade = frame.shadows.cascades[i];
+            n = (light - cascade.xyz) * cascade.w;
+            float edge = max(max(abs(n.x), abs(n.y)), abs(n.z));
+            if (edge >= inside) {
+                continue;
+            }
+            float end = frame.shadows.ends[i];
+            share = (end - depth) / (BORDER * end);
+            // Its box reaches past its slice, and the next map holds what's past the box. But the
+            // cascades' tiles are drawn no farther than the last one's end, which the boxes of a
+            // view without perspective reach past.
+            if (i + 1 < CASCADES) {
+                float reach = frame.shadows.ends[CASCADES - 1];
+                share = max(share, min(inside - edge, 1.0 - depth / reach) / BORDER);
+            }
+            share = dithers ? (share > picked ? 1.0 : 0.0) : saturate(share);
+            if (share > 0.0) {
+                break;
+            }
+        }
+        if (i >= COUNT) {
             break;
         }
+        float texel = 2.0 / (cascade.w * span);
+        // The sphere's center's place in its map, which goes round its edges, and the depths the
+        // map keeps.
+        float4 placed = frame.shadow_places[i];
+        // The light's space's +Z is toward the light.
+        float3 moved = off * (NORMAL_OFFSET * sine) + float3(0.0, 0.0, LIGHT_OFFSET);
+        float3 m = (light + moved * texel - cascade.xyz) * cascade.w;
+        float2 offset = m.xy * float2(0.5, -0.5) * SPAN;
+        float map_depth = m.z * placed.z + placed.w;
+        float3 lit;
+        if (size > 0.0) {
+            // From the point itself, unmoved.
+            lit = float3(sun_penumbra<READS>(
+                frame.shadows.maps[i], frame.shadows.map_size,
+                n.xy * float2(0.5, -0.5) * SPAN + placed.xy, n.z * placed.z + placed.w, off,
+                texel, cascade.w * placed.z, tan(size), noise));
+        } else {
+            lit = float3(filtered(frame.shadows.maps[i], offset + placed.xy, map_depth,
+                                  frame.shadows.map_size));
+        }
+        uint passing = i < CASCADES ? frame.shadows.passing[i] : NO_PASSING;
+        if (passing != NO_PASSING) {
+            float4 pair = frame.shadows.passing_at[i / 2];
+            float2 at = (i & 1) == 0 ? pair.xy : pair.zw;
+            lit *= passed_through(passing, offset + at, map_depth, 0.5 * frame.shadows.map_size);
+        }
+        sum += left * share * lit;
+        left *= 1.0 - share;
+        i++;
     }
-    if (i == CASCADES) {
-        return float3(1.0);
-    }
-    float texel = 2.0 / (cascade.w * span);
-    // The sphere's center's place in its map, which goes round its edges, and the depths the map
-    // keeps.
-    float4 placed = frame.shadow_places[i];
-    // The light's space's +Z is toward the light.
-    float3 moved = off * (NORMAL_OFFSET * sine) + float3(0.0, 0.0, LIGHT_OFFSET);
-    float3 m = (light + moved * texel - cascade.xyz) * cascade.w;
-    float2 offset = m.xy * float2(0.5, -0.5) * SPAN;
-    float map_depth = m.z * placed.z + placed.w;
-    float3 lit;
-    if (size > 0.0) {
-        // From the point itself, unmoved.
-        lit = float3(sun_penumbra<READS>(
-            frame.shadows.maps[i], frame.shadows.map_size,
-            n.xy * float2(0.5, -0.5) * SPAN + placed.xy, n.z * placed.z + placed.w, off, texel,
-            cascade.w * placed.z, tan(size), noise));
-    } else {
-        lit = float3(filtered(frame.shadows.maps[i], offset + placed.xy, map_depth,
-                              frame.shadows.map_size));
-    }
-    uint passing = frame.shadows.passing[i];
-    if (passing != NO_PASSING) {
-        float4 pair = frame.shadows.passing_at[i / 2];
-        float2 at = (i & 1) == 0 ? pair.xy : pair.zw;
-        lit *= passed_through(passing, offset + at, map_depth, 0.5 * frame.shadows.map_size);
-    }
-    float fade_from = frame.shadows.fade_from;
-    float fade = saturate((depth - fade_from) / (frame.shadows.reach - fade_from));
-    known = 1.0 - fade;
-    return lerp(lit, float3(1.0), fade);
+    known = 1.0 - left;
+    return sum + left;
 }
 
 // `shadowed`'s, hard, for what the fog's volume blurs.
 float3 shadowed(Frame* frame, float3 world, float3 normal, float3 to_light) {
     float known;
-    return shadowed<1>(frame, world, normal, to_light, 0.0, float2(0.0), known);
+    return shadowed<1, MAPS>(frame, world, normal, to_light, 0.0, float2(0.0), known);
 }
 
 // Which of a cube's faces a point `off` from its middle is ahead of, as `Shape::axes` in
@@ -1749,8 +1777,9 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
 // where it lights the surface's back. Found once, before the lights' loops, so its filter's
 // unrolled cascades are inlined once, not in each loop. `to_light` is the unit way to the light, and
 // `known` is `shadowed`'s, 1 where no light needs it.
-float3 shadow_of<let READS : uint>(Frame* frame, Light* lights, Surface surface, float2 noise,
-                                   out float3 to_light, out float known) {
+float3 shadow_of<let READS : uint, let COUNT : uint>(Frame* frame, Light* lights, Surface surface,
+                                                    float2 noise, out float3 to_light,
+                                                    out float known) {
     to_light = float3(0.0);
     known = 1.0;
     uint shadowing = frame.shadows.light;
@@ -1762,14 +1791,14 @@ float3 shadow_of<let READS : uint>(Frame* frame, Light* lights, Surface surface,
     if (dot(surface.normal, to_light) <= -size) {
         return float3(1.0);
     }
-    return shadowed<READS>(frame, surface.world, surface.vertex_normal, to_light, size, noise,
-                           known);
+    return shadowed<READS, COUNT>(frame, surface.world, surface.vertex_normal, to_light, size,
+                                 noise, known);
 }
 
 float3 shadow_of(Frame* frame, Light* lights, Surface surface, float2 noise) {
     float3 to_light;
     float known;
-    return shadow_of<PENUMBRA_READS>(frame, lights, surface, noise, to_light, known);
+    return shadow_of<PENUMBRA_READS, MAPS>(frame, lights, surface, noise, to_light, known);
 }
 
 // The ambient light's share reaching `pixel`: the less of the view's ambient occlusion and the

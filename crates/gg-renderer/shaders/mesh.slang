@@ -95,7 +95,7 @@ struct LampFace {
 // `NEAR` in src/lamps.rs: a tile's depth is this over the distance along its axis.
 static const float LAMP_NEAR = 1.0 / 256.0;
 // `CELL` in src/lamps.rs: the atlas's texels a cell.
-static const float LAMP_CELL = 128.0;
+static const float LAMP_CELL = 64.0;
 
 // A model's material, as glTF's metallic-roughness materials describe them, or
 // KHR_materials_pbrSpecularGlossiness's.
@@ -154,34 +154,37 @@ struct Material {
 };
 
 static const uint CASCADES = 4;
+// The cascades' shadow maps, and the one past their reach: `MAPS` in src/shadow.rs.
+static const uint MAPS = CASCADES + 1;
 
-// A directional light's shadows, in cascades, each a shadow map, nearest the view first: boxes in
-// the light's space round spheres holding slices of the view's depth.
+// A directional light's shadows, in cascades, each a shadow map, nearest the view first, then in a
+// map past them: boxes in the light's space round spheres holding slices of the view's depth.
 struct Shadows {
     // From the world to the light's space, its -Z the way the light shines.
     float4x4 light_from_world;
     // Each cascade's sphere's center in the light's space and 1 over its radius: `p` there is at
     // `(p - center) / radius` in the box the cascade shadows, -1 to 1. X and Y, the Y negated,
     // take it across and down the map, and Z to its depth, each as `Frame::shadow_places` says.
-    float4 cascades[CASCADES];
-    // Each cascade's shadow map, in the bindless set, sampled by `COMPARISON_SAMPLER`.
-    uint maps[CASCADES];
-    // How far a point `p` is ahead of the view: `dot(view_depth.xyz, p) + view_depth.w`.
+    // The map past the cascades holds no point where the view ends within their reach.
+    float4 cascades[MAPS];
+    // How far a point `p` is past the view's near side: `dot(view_depth.xyz, p) + view_depth.w`.
     float4 view_depth;
+    // The U and V of each of `passing`'s maps at its cascade's sphere's center, two cascades to a
+    // vector: a point's are those plus its offset as `Frame::shadow_places` places it.
+    float4 passing_at[2];
+    // Each shadow map, in the bindless set, sampled by `COMPARISON_SAMPLER`.
+    uint maps[MAPS];
     // The light that casts them, by its index among the frame's, or 0xFFFFFFFF for none.
     uint light;
-    // How far ahead of the view they start to fade out, and how far they reach.
-    float fade_from;
-    float reach;
+    // How far past the view's near side each map's slice ends. The last cascade's is the light's
+    // reach.
+    float ends[MAPS];
     // The texels across and down each map.
     float map_size;
     // Each cascade's map of what glass lets through, half its shadow map's texels each way, in the
     // bindless set: model.slang's `passing_main` draws it, shading.slang's `passed_through` reads
     // it. `NO_PASSING` where glass doesn't cast.
     uint passing[CASCADES];
-    // The U and V of each of those maps at its cascade's sphere's center, two cascades to a
-    // vector: a point's are those plus its offset as `Frame::shadow_places` places it.
-    float4 passing_at[2];
 };
 
 // World-space light grid (`16 × 8 × 16 = 2048` cells, 4-word header) appended after the view
@@ -468,9 +471,8 @@ struct Frame {
     // the map's UV at the sphere's center. A point `(x, y)` radii right and up from the center is
     // at that plus `(x, -y) * 0.5 * SPAN`, where `SPAN` is the sphere's share of the map's side,
     // 31/32 (shading.slang). The sum goes round the map's edges, as `COMPARISON_SAMPLER` wraps.
-    // The depth of a point `z` radii toward the light from the center is `z * place.z + place.w`:
-    // 0.5 and 0.5 for a map drawn afresh, between its sphere's sides.
-    float4 shadow_places[CASCADES];
+    // The depth of a point `z` radii toward the light from the center is `z * place.z + place.w`.
+    float4 shadow_places[MAPS];
     // GGX's tables, by which lit shading scales GGX as Multiscatter GGX does and layers a
     // dielectric's specular over its diffuse: src/ggx_coat.rs's `GGX_E`, `GGX_E_AVG`, `GGX_COAT`
     // and `GGX_COAT_MEAN`, as ggx_albedo.slang and dielectric.slang read them.

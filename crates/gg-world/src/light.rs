@@ -107,15 +107,17 @@ pub struct Light {
     /// Opaque things between the light and a model shade the model, out to the shadow distance.
     ///
     /// Of directional lights, only a world's brightest casts them. Of point and spot lights, those
-    /// that light the view most do, about 40 at the lowest shadow quality and 160 at the next.
+    /// that light the view most do, about 160 at the lowest shadow quality and 256 at the rest.
     /// One that holds still costs little, as its shadow is kept, and one that moves is drawn anew
     /// each frame.
     #[reflect(default = true)]
     pub shadows: bool,
-    /// Shadow reach ahead of the camera in world units. Shadows fade over its last tenth.
+    /// Shadow reach ahead of the camera in world units.
     ///
     /// A directional light's are less sharp for a farther reach, because its shadow maps spread
-    /// wider. A point or spot light casts while anything it lights is this near the camera.
+    /// wider. Past it, to ten times as far, large things that hold still cast coarse ones. A point
+    /// or spot light casts while anything it lights is this near the camera, fading over the last
+    /// tenth.
     #[reflect(min = 0.0, default = 100.0)]
     pub shadow_distance: f32,
     /// Radius of the sphere a point or spot light shines from, in world units, like a lamp's bulb.

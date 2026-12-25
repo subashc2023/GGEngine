@@ -923,12 +923,13 @@ impl Renderer {
         self.adapting[0].adapt_from(adapted);
     }
 
-    /// What the last frame that cast shadows drew of each cascade's shadow map of what holds
-    /// still, nearest first. `None` before any, and once a frame renders the view without shadows.
+    /// What the last frame that cast shadows drew of each shadow map of what holds still: the
+    /// cascades', nearest first, then the one past their reach. `None` before any, and once a frame
+    /// renders the view without shadows.
     ///
     /// A renderer keeps the maps from frame to frame, and draws only the tiles of each that the
     /// view needs and the map doesn't hold.
-    pub fn shadows_drawn(&self) -> Option<[ShadowDrawn; 4]> {
+    pub fn shadows_drawn(&self) -> Option<[ShadowDrawn; 5]> {
         self.carried.shadows.drawn()
     }
 

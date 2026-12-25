@@ -22,7 +22,7 @@ use crate::mesh::{
 };
 use crate::particles::{Emitted, ParticleDraws};
 use crate::reflections::{ReflectionData, ReflectionPlanesData};
-use crate::shadow::{self, CASCADES, OUTLINE, ShadowData, TILES};
+use crate::shadow::{self, CASCADES, MAPS, OUTLINE, ShadowData, TILES};
 use crate::skin::SkinPlan;
 use crate::sky::{SkyData, SkyLit, Source};
 use crate::tonemap::Look;
@@ -49,6 +49,16 @@ struct Prepared {
     /// Its lamps' tiles' address, or 0 for none.
     lamp_faces: u64,
     clusters: ClusterData,
+}
+
+/// What a shadow map drawn afresh takes: all that casts, or past the cascades what holds still. A
+/// frame where anything may have changed can't tell what moves, and takes it there too.
+fn afresh(i: usize) -> Casting {
+    if i < CASCADES {
+        Casting::All
+    } else {
+        Casting::Still
+    }
 }
 
 /// What the view's draws leave the passes after them.
@@ -381,7 +391,7 @@ impl Recorder<'_> {
             mip_bias: 0.0,
             alpha: data.draws.kept_alpha(),
             sky_noise: 0,
-            shadow_places: [Vec4::ZERO; CASCADES],
+            shadow_places: [Vec4::ZERO; MAPS],
             coat: self.passes.meshes.coat_address(),
             radiance: 0,
             radiance_size: 0,
@@ -441,7 +451,7 @@ impl Recorder<'_> {
                 // The cascades' views, as the frame's plan counted them: of the still maps it
                 // draws, nearest first, then of what moves over the moving maps, then of the
                 // glass that casts in them all. Then the fog's cover's.
-                let mut cascades = [seen; 2 * CASCADES + 2];
+                let mut cascades = [seen; MAPS + CASCADES + 2];
                 let mut count = 0;
                 if let Some(shadows) = &before.shadows {
                     let fitted = &shadows.cascades;
@@ -451,7 +461,7 @@ impl Recorder<'_> {
                             size: fitted.map_size(),
                             clamped: true,
                             casters,
-                            least: fitted.least(),
+                            least: fitted.least(i),
                             tiles,
                             casting,
                         };
@@ -459,11 +469,12 @@ impl Recorder<'_> {
                     };
                     for (i, draw) in shadows.draws.iter().enumerate() {
                         // A map drawn afresh takes all that casts inside the view's outline. A
-                        // kept one takes what holds still over the tiles drawn.
+                        // kept one takes what holds still over the tiles drawn. Past the cascades,
+                        // what moves casts nothing.
                         match *draw {
                             ShadowDraw::Held => {}
                             ShadowDraw::Map { tiles: None, .. } => {
-                                view(i, fitted.casters(i), None, Casting::All);
+                                view(i, fitted.casters(i), None, afresh(i));
                             }
                             ShadowDraw::Map {
                                 tiles: Some(tiles), ..
@@ -614,7 +625,7 @@ impl Recorder<'_> {
             for (i, &draw) in shadows.draws.iter().enumerate() {
                 let (pass, copied, cast) = match draw {
                     ShadowDraw::Held => continue,
-                    ShadowDraw::Map { pass, tiles: None } => (pass, None, Casting::All),
+                    ShadowDraw::Map { pass, tiles: None } => (pass, None, afresh(i)),
                     ShadowDraw::Map { pass, .. } => (pass, None, Casting::Still),
                     ShadowDraw::Part { pass, copy, tiles } => {
                         (pass, Some((copy, tiles)), Casting::Still)
@@ -704,7 +715,7 @@ impl Recorder<'_> {
                         (frame.render(pass)).expect("the graph's own images are always there");
                     let sampled = |image| pass.sampled(image);
                     let passing_data = FrameData {
-                        shadows: shadows.cascades.data(shadows.maps.map(sampled), None),
+                        shadows: shadows.cascades.data(shadows.sampled(&sampled), None),
                         shadow_places: shadows.cascades.places(),
                         ..unbiased
                     };
@@ -849,10 +860,10 @@ impl Recorder<'_> {
             let lit = sky_data(viewing, sampled);
             let shadows = (before.shadows.as_ref()).map(|shadows| {
                 let passing = (shadows.passing).map(|passing| passing.map(|(_, map)| sampled(map)));
-                shadows.cascades.data(shadows.maps.map(sampled), passing)
+                shadows.cascades.data(shadows.sampled(sampled), passing)
             });
             let shadow_places = (before.shadows.as_ref())
-                .map_or([Vec4::ZERO; CASCADES], |shadows| shadows.cascades.places());
+                .map_or([Vec4::ZERO; MAPS], |shadows| shadows.cascades.places());
             let sky = lit.map(|sky| sky.data.luminance);
             let aerial = atmosphere
                 .as_ref()
@@ -983,10 +994,10 @@ impl Recorder<'_> {
             let lit = sky_data(viewing, sampled);
             let shadows = (before.shadows.as_ref()).map(|shadows| {
                 let passing = (shadows.passing).map(|passing| passing.map(|(_, map)| sampled(map)));
-                shadows.cascades.data(shadows.maps.map(sampled), passing)
+                shadows.cascades.data(shadows.sampled(sampled), passing)
             });
             let shadow_places = (before.shadows.as_ref())
-                .map_or([Vec4::ZERO; CASCADES], |shadows| shadows.cascades.places());
+                .map_or([Vec4::ZERO; MAPS], |shadows| shadows.cascades.places());
             let [radiance, radiance_size] = lit.map_or([0; 2], |sky| sky.radiance);
             let sky_lum = lit.map(|sky| sky.data.luminance);
             let aerial = atmosphere

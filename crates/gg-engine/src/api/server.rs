@@ -70,6 +70,7 @@ use crate::layer::Stack;
 use crate::luau::Debugger;
 use crate::main_loop::Stepper;
 use crate::net::Ticket;
+use crate::render_thread::LampsWait;
 use crate::restart::Restart;
 use crate::scene_files;
 use crate::snapshot::Run;
@@ -285,8 +286,7 @@ pub(crate) struct Api {
     pacer: Option<Pacer>,
     /// Whether an unpublished frame has been warned of since the view was asked for.
     view_warned: bool,
-    /// The frames in a row that lamps' shadows were still to be drawn, with nothing loading.
-    lamps_settling: u32,
+    lamps_wait: LampsWait,
     pngs: Sender<Writing>,
     /// Where snapshots without a path go, and how many have gone there. The count numbers their
     /// files.
@@ -513,7 +513,7 @@ impl Api {
             memory: None,
             pacer: None,
             view_warned: false,
-            lamps_settling: 0,
+            lamps_wait: LampsWait::default(),
             pngs,
             snapshots: crate::beside_exe("snapshots"),
             snapshotted: 0,

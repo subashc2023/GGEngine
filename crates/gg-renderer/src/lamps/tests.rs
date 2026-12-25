@@ -15,6 +15,16 @@ fn point(position: Vec3) -> RenderLight {
     }
 }
 
+/// `count` lamps along a street that the view looks down, a unit apart: the first behind the view.
+fn street(count: usize) -> Vec<RenderLight> {
+    (0..count)
+        .map(|i| {
+            let along = if i == 0 { 20.0 } else { -1.0 - i as f32 };
+            point(Vec3::new((i % 2) as f32 * 4.0 - 2.0, 1.0, along))
+        })
+        .collect()
+}
+
 fn seen(eye: Vec3, origin: DVec3) -> Seen {
     let viewpoint = Viewpoint {
         position: eye.as_dvec3(),
@@ -100,7 +110,7 @@ fn a_faces_shader_rows_are_its_clip_space() {
         );
         let read = GpuFace::new(&held, face, 1.0, origin);
         let tile = read.tile.to_le_bytes();
-        assert_eq!(tile, [4, 6, 2, 0], "its first cell, and its side in cells");
+        assert_eq!(tile, [4, 6, 4, 0], "its first cell, and its side in cells");
         for (x, y) in [(0.0, 0.0), (1.0, 1.0), (-1.0, 0.5)] {
             let p = place + (ahead + right * x + up * y) * 3.0;
             // As `in_tile` in `shaders/shading.slang` has it.
@@ -129,11 +139,11 @@ fn a_faces_shader_rows_are_its_clip_space() {
 fn tiles_take_cells_apart() {
     let mut cells = Cells::new(1024);
     let large = cells.take_all(3, 512).expect("room for three quarters");
-    assert_eq!(&large[..3], &[[0, 0], [4, 0], [0, 4]]);
+    assert_eq!(&large[..3], &[[0, 0], [8, 0], [0, 8]]);
     assert!(cells.take_all(2, 512).is_none());
     let small = cells.take_all(6, 128).expect("room beside");
-    assert!(small.iter().all(|at| at[0] >= 4 && at[1] >= 4), "{small:?}");
-    assert_eq!(cells.take(256), Some([4, 4]));
+    assert!(small.iter().all(|at| at[0] >= 8 && at[1] >= 8), "{small:?}");
+    assert_eq!(cells.take(256), Some([8, 8]));
 }
 
 /// A frame draws a new lamp's six tiles, and later ones none: not as the view moves, nor as the
@@ -229,6 +239,46 @@ fn many_lamps_are_drawn_over_several_frames() {
     assert_eq!(frame(&mut lamps, &lights, &view, &[]).drawn, 0);
 }
 
+/// A cut draws every new lamp's shadow at once, however many there are, coarse where a frame
+/// can't draw them all fine. Once nothing settles, nothing more is drawn.
+#[test]
+fn a_cut_shows_every_lamps_shadow_at_once() {
+    let mut lamps = Lamps::default();
+    let lights = street(96);
+    let mut view = seen(Vec3::ZERO, DVec3::ZERO);
+    view.cut = true;
+    let first = frame(&mut lamps, &lights, &view, &[]);
+    assert_eq!((first.casting, first.drawn), (96, 576));
+    assert!(lamps.held.iter().all(|held| held.shown && held.ramp == 1.0));
+    view.cut = false;
+    let frames = (0..40).position(|_| !frame(&mut lamps, &lights, &view, &[]).settling);
+    assert!(frames.is_some_and(|frames| frames < 24), "{frames:?}");
+    assert!(lamps.held.iter().any(|held| held.side >= 256));
+    assert_eq!(frame(&mut lamps, &lights, &view, &[]).drawn, 0);
+}
+
+/// Where the atlas can't hold every lamp's tiles as fine as they'd be, those near the view keep
+/// finer ones than those far away, and those out of view the least.
+#[test]
+fn near_lamps_have_finer_tiles_than_far_ones() {
+    let mut lamps = Lamps::default();
+    let lights = street(96);
+    let view = seen(Vec3::ZERO, DVec3::ZERO);
+    for _ in 0..60 {
+        frame(&mut lamps, &lights, &view, &[]);
+    }
+    let side = |light: usize| {
+        let held = lamps.held.iter().find(|held| held.light == light as u32);
+        held.expect("it casts").side
+    };
+    // The first is 2 units ahead, the last 95, and the one behind the view out of it.
+    let sides = [side(1), side(95), side(0)];
+    assert!(sides[0] >= 4 * sides[1] && sides[2] == CELL, "{sides:?}");
+    let cells = |held: &Held| (held.side / CELL).pow(2) * FACES as u32;
+    let taken = lamps.held.iter().map(cells).sum::<u32>();
+    assert!((2048..=3840).contains(&taken), "of 4,096 cells: {taken}");
+}
+
 /// Lamps that move each frame, more than a frame draws the tiles of, hold up no other: a caster
 /// that leaves takes its shadow with it, and a lamp that comes gains its own.
 #[test]
@@ -274,7 +324,7 @@ fn lamps_that_move_hold_up_no_others() {
 }
 
 /// Lamps that move from their first frame on all gain shadows, and each is drawn from a place it
-/// was at not long ago.
+/// was at not long ago. Eight right by the view are drawn in every frame, half as fine.
 #[test]
 fn lamps_that_always_moved_cast_in_turn() {
     let mut lamps = Lamps::default();
@@ -295,4 +345,11 @@ fn lamps_that_always_moved_cast_in_turn() {
         let behind = held.last.position.x - held.shape.position.x;
         assert!((0.0..1.3).contains(&behind), "{behind} units behind");
     }
+    let mut lamps = Lamps::default();
+    for step in 0..20 {
+        let near = |i| at(i, step).with_z(-2.0);
+        let lights: Vec<_> = (2..10).map(|i| point(near(i))).collect();
+        did = frame(&mut lamps, &lights, &view, &[]);
+    }
+    assert_eq!((did.casting, did.drawn), (8, 48));
 }

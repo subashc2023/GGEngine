@@ -38,10 +38,6 @@ use crate::{
 /// frame anyway, saying so.
 pub(super) const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 
-/// The most frames in a row that a `capture` waits for lamps' shadows, once nothing loads. Where
-/// many lamps move each frame, some always wait for their turn.
-pub(super) const LAMPS_WAIT: u32 = 240;
-
 /// The longest a `capture` of paths traced waits for every pixel's [`gg_api::PATH_SAMPLES`].
 ///
 /// It is under gg's 30 s for an answer. After this wait, the capture fails, saying how many samples
@@ -385,13 +381,7 @@ impl Api {
         // ignore both.
         let path_traced =
             ViewMode::traces(frame.dev.view_mode.as_ref()) || frame.dev.path_traced.is_some();
-        // What loads makes every lamp's tiles anew, so the lamps' wait counts from its end.
-        self.lamps_settling = if frame.dev.lamps_settling && !streaming {
-            self.lamps_settling.saturating_add(1)
-        } else {
-            0
-        };
-        let lamps_settling = (1..=LAMPS_WAIT).contains(&self.lamps_settling);
+        let lamps_settling = self.lamps_wait.settle(frame);
         let settling = (frame.bounce_light_settling || lamps_settling) && !path_traced;
         self.film_back(back.as_ref(), streaming, settling, frame.viewpoint);
         // What it read back is the view's light for captures of light, else the view.

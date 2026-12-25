@@ -530,10 +530,10 @@ pub(crate) fn lamps_keep_their_shadows_until_a_caster_moves() {
 /// Lamps past the atlas's room shade without shadows, the ones that light the view least. The rest
 /// keep theirs: a still view draws nothing.
 pub(crate) fn lamps_past_the_atlass_room_cast_no_shadows() {
-    let lamps: Vec<_> = (0..64)
+    let lamps: Vec<_> = (0..192)
         .map(|i| {
-            let at = Vec3::new((i % 8) as f32 - 3.5, 1.5, 2.0 - (i / 8) as f32 * 1.5);
-            point(at, if i < 8 { 8.0 } else { 0.5 }, 0.0)
+            let at = Vec3::new((i % 16) as f32 * 0.5 - 3.75, 1.5, 2.0 - (i / 16) as f32);
+            point(at, if i < 16 { 8.0 } else { 0.5 }, 0.0)
         })
         .collect();
     let mut world = Lit::new(&lamps, 4);
@@ -551,13 +551,13 @@ pub(crate) fn lamps_past_the_atlass_room_cast_no_shadows() {
     for _ in 0..80 {
         frame(&mut renderer);
     }
-    // 2,048 texels hold 256 tiles of 128, 240 with room to spare: 40 lamps'.
+    // 2,048 texels hold 1,024 tiles of 64, 960 with room to spare: 160 lamps'.
     let lamps = frame(&mut renderer);
     assert_eq!(
         lamps,
         LampShadows {
-            casting: 40,
-            wanted: 64,
+            casting: 160,
+            wanted: 192,
             drawn: 0,
             moving: 0,
             settling: false
@@ -759,7 +759,7 @@ pub(crate) fn a_shadows_edge_crosses_a_lamps_faces_unbroken() {
             far: 20.0,
         },
     };
-    // Its reach takes the coarsest tiles, 128 texels, where the offset is the longest.
+    // Its reach takes tiles of 128 texels, the coarsest where there's room, whose offset is long.
     let lamp = RenderLight {
         range: Some(5.0),
         ..point(Vec3::new(0.0, 3.0, 0.0), 40.0, 0.0)

@@ -2969,7 +2969,7 @@ nothing.
 | Skin | Moves skinned meshes' vertices by their joints | `skin` (`skinned vertices`) | `skin.rs` |
 | Particle births | Writes the frame's births into the particle pool | `particle pool growth`, `particles moved`, `particles` | `particles.rs` |
 | Cull | Gathers opaque instances, culls them for the view, each cascade and the fog's cover, picks levels, culls meshlets; on the compute queue | `cull gather`, `cull choose`, `cull offsets`, `cull write`, `cull meshlets` | `mesh/cull.rs` |
-| Shadows | Where something opaque draws: the depth of what holds still, into four cascades' kept maps, only the tiles a map lacks, drawn into their bounds of a scratch map and copied. Then what moves, over a copy of the tiles under it in a second map a cascade. Then, where glass casts, what it lets through, into a map of its own a cascade | `shadow cascade 0`–`3`, `shadow cascade 0 tiles`–`3 tiles`, `shadow cascade 0 still`–`3 still`, `shadow cascade 0 moving`–`3 moving`, `shadow cascade 0 passing`–`3 passing` (`shadow scratch`, `shadow cascade 0 passing`–`3 passing`) | `shadow.rs`, `shadow/cache.rs` |
+| Shadows | Where something opaque draws: the depth of what holds still, into four cascades' kept maps and one past them, only the tiles a map lacks, drawn into their bounds of a scratch map and copied. Then what moves, over a copy of the tiles under it in a second map a cascade. Then, where glass casts, what it lets through, into a map of its own a cascade | `shadow cascade 0`–`3`, `shadow past cascades`, each with ` tiles` for its copy, `shadow cascade 0 still`–`3 still`, `shadow cascade 0 moving`–`3 moving`, `shadow cascade 0 passing`–`3 passing` (`shadow scratch`, `shadow cascade 0 passing`–`3 passing`) | `shadow.rs`, `shadow/cache.rs` |
 | Light clusters | Bins lights into the view's 16×9×24 clusters; on the compute queue, beside the shadows | `light clusters` | `cluster.rs` |
 | Bounce light | Four toroidal cascades of 24×12×24 DDGI probes over the traced scene: clears or resets entering cells, schedules probes deterministically, picks ways round lamps, traces 64 primary, 16 aimed and 16 emitter-NEE rays, updates offsets and states, and integrates sqrt-encoded geometry irradiance, sky visibility and cell-normalized distance moments; reads opaque depth to track view focus | `bounce light clear`, `bounce light entering`, `bounce light schedule`, `bounce light ways`, `bounce light rays`, `bounce light states`, `bounce light irradiance`, `bounce light distances`, `bounce light focus` (`bounce light irradiance`, `bounce light distances`, `bounce light states`) | `bounce_light.rs`, `traced.rs` |
 | View, first pass | Draws what was unhidden last frame: into the visibility buffer, as depth only, or shaded | `view visibility`, `opaque depth` or `view` (`view visibility`, `view ids`, `view depth`, `view colors`, `view motion`) | `frame/plan.rs`, `frame/record.rs`, `mesh.rs` |
@@ -3495,6 +3495,13 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     0.5, under lamps of 5 and 30 cm. Half the squares are within 0.2%, and nine in ten within 1%.
 - One directional light casts shadows: the brightest one that casts. It uses four cascades, kept
   steady in the world as the view moves. Point and spot lights cast by maps of their own (below).
+  - Past the cascades, a fifth map shades to ten times their reach, a kilometer by default. Its
+    texels are as much wider: 0.7 units for a view of 36 degrees. It holds only what holds still and
+    reaches 2 of its texels from its middle, so it costs its memory and few draws. Reflections trace
+    a ray past the cascades instead.
+  - Where one map gives way to the next, their shadows blend over a tenth of the way. Under TAA each
+    pixel reads one of the two, a different one each frame, so the blend costs no read. Without, it
+    reads both there.
   - The player's shadow quality sets how fine their maps are. The lowest also leaves out casters
     too small to show, because drawing the casters is most of shadows' cost.
   - Each cascade's map of what holds still is kept from frame to frame, in 32 by 32 tiles
@@ -3514,7 +3521,7 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     - A skinned mesh's instances always move.
     - A frame's own draws hold still: each frame makes them anew. One that differs from the
       frame before is drawn into the still map again, where it was and where it is.
-    - The second maps are made once something moves, and take as much memory as the first.
+    - The second maps are made once something moves, and take as much memory as the cascades' first.
   - A map holds a box a tile wider than what its cascade shadows, and the box moves a tile at a
     time. So a view that moves draws a map once per tile's width it moves by, not every frame. The
     spare tile costs a cascade a thirty-second of its map's texels across.
@@ -3533,7 +3540,7 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     (`sun_penumbra` in [shading.slang](crates/gg-renderer/shaders/shading.slang)).
     - The reads reach 32 texels at most. So its cascades keep their points that much farther
       inside, which makes their texels 3% wider.
-    - A kept map holds depths up to 7 of its cascade's radii toward the light. A caster past them
+    - A map holds depths up to 7 of its cascade's radii toward the light. A caster past them
       casts as wide a penumbra as one there.
     - `a_suns_penumbrae_match_paths` holds them to the paths, and across cascades' borders.
   - Glass casts what it lets through, colored, into a map of its own a cascade, half the shadow
@@ -3557,13 +3564,19 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     across a cube's edges. The filter is the cascades'.
   - A tile's side follows how large its lamp's reach is on screen, from 128 texels to an eighth of
     the atlas's, or a spot's to a quarter. The atlas takes as much memory as the cascades' still
-    maps at each shadow quality. Where the lamps don't fit, all their tiles halve alike. Past that,
-    the lamps that send the view least light shade unshadowed. A lamp that gains or loses its
-    shadow in view fades over 16 frames.
+    maps at each shadow quality.
+    - Where the lamps don't fit, tiles get coarser, to 64 texels at the least. The lamps out of view
+      give way first. Those in view keep texels of like width on screen, so the near ones keep finer
+      tiles than the far ones. In Bistro, 1,417 rows high, the nearest five of its 96 lamps have 512
+      texels and the farthest 64.
+    - So 160 point lights cast at the least quality, and 256 lights at the rest. Past that, those
+      that send the view least light shade unshadowed. A lamp that gains or loses its shadow in view
+      fades over 16 frames.
   - A tile is drawn again only when its lamp moves by a millimeter or turns, something that holds
     still over it comes, goes or changes, or its size changes. So a scene and a view that hold
     still cost the lamps' lookups alone, and a view that moves draws a lamp's tiles anew each time
-    its reach on screen has grown or shrunk by about 1.7 times.
+    its reach on screen has grown or shrunk by about 1.7 times. Where the lamps don't all fit, it also
+    does as lamps come into view and leave it.
     - A texture's pixels or a material that change count only for the casters they cut out. A mesh,
       a texture or a shader that comes, as while a scene loads, counts for every tile.
     - A tile picks its casters' levels of detail by its own texels, not the view's. The shader's
@@ -3575,9 +3588,13 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - What moves is drawn over a copy of the tile, in a second atlas that the view reads there. Only
     the lamps whose light reaches the view take it.
   - A frame draws at most 48 tiles of what holds still, in a scratch map, and copies them. A lamp
-    shows its shadow once all its tiles are there. `gg capture` waits for them, up to 240 frames
-    from when nothing loads. A lamp that moves has all its tiles drawn at once, half as fine, so its
-    shadow never mixes two places.
+    shows its shadow once all its tiles are there. `gg capture` and `Context::light_settling` wait
+    for them, up to 240 frames from when nothing loads. A lamp that moves has all its tiles drawn at
+    once, half as fine, so its shadow never mixes two places.
+    - A cut draws as many as the scratch map holds, and each new lamp's coarsest first where they
+      don't all fit. So a view of up to 170 new point lights at the default quality, and 42 at the
+      least, opens with the shadows of all that has loaded. What comes to be drawn later casts once
+      the 48 tiles a frame have gone round.
     - Past 48, as with more than eight point lights that move, lamps take turns. A lamp's wait
       counts more the longer it is, and four times as much where the lamp or a caster moved, so
       none waits for good.

@@ -1230,6 +1230,8 @@ enum Field {
     MaybeEntity,
     /// A vector or nil, such as a [`NavAgent`](crate::NavAgent)'s destination.
     MaybeVec3,
+    /// A number or nil, such as a [`Light`](crate::Light)'s range.
+    MaybeF32,
     /// A `String`, as a Luau string.
     String,
     /// An enum whose variants have no fields, such as a body's kind, as its variant's name.
@@ -1253,6 +1255,7 @@ impl Field {
             Type::Entity => Self::Entity,
             Type::Option(inner) if **inner == Type::Entity => Self::MaybeEntity,
             Type::Option(inner) if **inner == Type::Vec3 => Self::MaybeVec3,
+            Type::Option(inner) if **inner == Type::F32 => Self::MaybeF32,
             _ => return None,
         })
     }
