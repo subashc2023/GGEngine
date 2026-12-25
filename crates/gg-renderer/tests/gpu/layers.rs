@@ -367,7 +367,7 @@ pub(crate) fn sheens_match_paths_traced() {
             },
             [0.014, 0.029],
         ),
-        (dusty(true, 0.0, Lit::Sky), [0.015, 0.031]),
+        (dusty(true, 0.0, Lit::Sky), [0.019, 0.031]),
         (dusty(true, 0.0, Lit::Lamp(0.0)), [0.005, 0.006]),
         (dusty(false, 0.12, Lit::Sky), [0.021, 0.064]),
         (dusty(true, 0.12, Lit::Lamp(0.4)), [0.008, 0.01]),

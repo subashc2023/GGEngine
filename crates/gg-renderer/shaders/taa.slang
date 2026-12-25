@@ -8,12 +8,16 @@
 //   aligned with their clip box.
 // - This frame's color weighs each sample by its distance from the shown pixel's center in shown
 //   pixels (`FALLOFF`). The weights' sum, up to 1, is the frame's confidence: how near a sample
-//   landed. The frame weighs its usual share times its confidence against the history's rest.
+//   landed. The frame weighs that against what the frames in the history weighed. The history's
+//   longest weighs what as many frames do at the view's size, by the mean confidence at the view's
+//   scale. So it's as many frames long at each scale, and moving views are as sharp.
 // - Without a history, this frame's colors are sampled by weighed 12-tap Catmull-Rom clamped to
 //   the 2 by 2 drawn pixels bracketing the shown sample, so a cut isn't blocky and doesn't ring or
 //   bleed HDR highlights.
+// - A pixel that flickers keeps a history of as many samples as at the view's size, which takes more
+//   frames: fewer strobe.
 // - A pixel that repeats settles on the offsets' mean weighed by each offset's confidence, and the
-//   flicker test's pull is scaled by this frame's, so far samples read as neither.
+//   flicker test's pull is weighed by this frame's, so far samples read as neither.
 // At the view's size, none of this runs: the resolve takes the arithmetic and loads it takes
 // without scaling.
 //
@@ -36,8 +40,10 @@
 // - This frame's color: the 3 by 3 pixels, weighed by distance from the pixel's center at this
 //   offset.
 // - A still pixel takes less of this frame (Karis), or it follows each offset and never settles.
-// - A short history gives each frame an equal share, so the first frames average fast. So does a
-//   pixel come to rest, beside what it kept as it moved: it settles in a cycle of the offsets.
+// - Each pixel's history says how much its frames weighed (the kept alpha past 1), and a short one
+//   gives each frame an equal share. So what a moving view uncovers averages as fast as a cut does.
+//   So does a pixel come to rest, beside what it kept as it moved: it settles in a cycle of the
+//   offsets.
 // - The history is scaled by the exposure's change.
 // - What blends marks the motion's W by how much it covers (mesh.slang's `MarkedTargets`). The
 //   history follows what's opaque behind it, which doesn't move with it. So a covered pixel takes
@@ -48,7 +54,9 @@
 //   `CURRENT_COVERED` down across Cycle 2 as `seen` offsets confirm within `TOLD`, then settle on
 //   their mean, while any change resets matched offsets to 0 and restores full `CURRENT_COVERED`.
 // - No history, off the frame before, behind its camera, or disoccluded against the previous
-//   frame's depth: this frame's color alone (or clamped 12-tap Catmull-Rom when scaled).
+//   frame's depth: this frame's color alone (or clamped 12-tap Catmull-Rom when scaled), as drawn
+//   only at a cut.
+// - What's kept is rounded to its half float up or down by noise.
 //
 // Still views: the clip throws out what's thinner than a pixel, or masked near its cutoff, at each
 // offset that misses it, so it flickers. So each pixel keeps the luminance each offset last drew
@@ -57,7 +65,8 @@
 // luminance settles on their mean, by a still pixel's share a frame (at once, hundreds of pixels
 // jumped together). Any other change breaks the match for two cycles, so it leaves no trail. FSR 2
 // skips the clip where luminance returns (`ffx_fsr2_accumulate.h`, `RectifyHistory`), Unreal's TSR
-// where it flickers within a bound; this asks for the same luminance at the same offset.
+// where it flickers within a bound; this asks for the same luminance at the same offset. It also
+// asks that the hue leans to the same side (`LEAN`), so what turns from red to blue doesn't match.
 //
 // Moving views: what's thinner than a pixel shows as dashes running along it, each clipped the
 // frame after. So each pixel also tries a luminance-only resolve, clamped to the 3 by 3 pixels,
@@ -94,9 +103,14 @@ static const uint GROUP = 16;
 // last 10's.
 static const float CURRENT_STILL = 0.04;
 static const float CURRENT_MOVED = 0.1;
-// This frame's share of the color of a pixel all 8 offsets repeat; its luminance settles by
-// `CURRENT_STILL`. A quarter of the still share's ripple, settling over a few hundred frames.
+// This frame's least share of the hue of a pixel all 8 offsets repeat, whose luminance settles by
+// `CURRENT_STILL`. Hue takes that share too, so it follows light that drifts, where the offsets'
+// draws and the pixels round it lie within `HUE_APART` of its luminance. Farther apart, each offset
+// draws another hue, which would ripple, so the share falls with the distance. It doesn't go by how
+// far this frame's hue is from the history's: a red line that one offset in 8 draws would weigh less
+// than what's beside it, and fade.
 static const float CURRENT_REPEATS = 0.01;
+static const float HUE_APART = 0.0625;
 // This frame's least share of a pixel wholly covered by what blends: its history halves each
 // frame. More keeps the offsets' shimmer.
 static const float CURRENT_COVERED = 0.5;
@@ -104,6 +118,13 @@ static const float CURRENT_COVERED = 0.5;
 // The falloff of a pixel's weight in this frame's color with its squared distance in pixels: a
 // Gaussian of deviation 0.35, about a pixel box's.
 static const float FALLOFF = 4.0;
+
+// The mean confidence of a frame in a view drawn below its size, over its drawn pixels a shown one:
+// the integral of `FALLOFF`'s Gaussian, pi / 4.
+static const float CONFIDENCE = 0.7853982;
+
+// What a history weighs that doesn't say: past any limit.
+static const float LONG = 1.0e4;
 
 // The neighborhood's deviations from its mean the history may stray, each way.
 static const float SPREAD = 1.25;
@@ -146,6 +167,16 @@ static const float2 OFFSET_TABLE[MAX_OFFSETS] = {
     float2(0.46875, -0.04320988),
     float2(-0.484375, 0.29012346),
 };
+
+// Which way a hue leans, in YCoCg's Co and Cg: above 0 to red, green and yellow, below it to blue,
+// magenta and cyan. YCoCg's luminance is the same for red as for blue, for green as for magenta and
+// for yellow as for cyan, so without it a pixel that turns from one to the other seems to repeat. Its
+// size is how much luminance such a turn counts as.
+static const float2 LEAN = float2(0.2, 0.1);
+
+// The bits of a pair of kept luminances that say their hues leaned above 0. Below 2, a half float
+// leaves them clear.
+static const uint LEANS = 0x40004000u;
 
 // Added to a kept luminance: the least normal half float, so black isn't 0, which marks none kept.
 static const float KEPT_BLACK = 1.0 / 16384.0;
@@ -203,6 +234,9 @@ static const float MATURE_BY = 1.6;
 // neighbors alone never activate `flickers` without a local reversal.
 static const float NEIGHBOR_PRIME_CAP = FLICKERS_FROM; // 0.35: never activates flickers alone
 static const float NEIGHBOR_BOOST = 0.25;
+// A history is short where it weighs less than this, in frames: the view uncovered the pixel
+// lately, or it just came to rest, or it follows a turning rim.
+static const float SHORT = 8.0;
 
 // How a pixel by a rounded surface's rim follows it:
 // - `RIM_REACH`: how far behind its nearest pixel a surface goes on, as a share of the depth.
@@ -227,10 +261,13 @@ static const float BENT_FARTHEST = 2.0;
 static const float RESTED = 1.0;
 
 struct Resolve {
-    // From this frame's clip space, offset, to the world, homogeneous.
-    float4x4 world_from_clip;
-    // From the world to the frame before's clip space, without its offset.
+    // From this frame's clip space to the frame before's, both without their offsets: what's still in
+    // the world. Not through the world, whose `f32`s far from its origin move what's still.
+    float4x4 previous_from_clip;
+    // From the world to the frame before's clip space, without its offset: for motions.
     float4x4 previous_clip_from_world;
+    // The world's homogeneous W of this frame's clip space, without its offset.
+    float4 weight_from_clip;
     // This frame's offset, in the drawn image's normalized coordinates.
     float2 jitter;
     // The frame before's offset, in the drawn image's normalized coordinates.
@@ -240,7 +277,7 @@ struct Resolve {
     // What the frame drew, in pixels: `size`, or less for a view drawn below its size.
     uint2 drawn_size;
     // Bindless textures: this frame's colors, depth, previous frame's depth (0 if none), motion,
-    // and what the frame before resolved.
+    // and what the frame before resolved (0 if none).
     uint colors;
     uint depth;
     uint prev_depth;
@@ -250,15 +287,15 @@ struct Resolve {
     // colors, if written apart.
     uint target;
     uint resolved;
-    // Frames in a row the history holds, 0 for none; whether the resolved colors are written apart.
-    uint held;
+    // Whether the resolved colors are written apart.
     uint writes_resolved;
     // What the history is multiplied by: this frame's exposure over the frame before's.
     float history_scale;
     // Bindless `rgba32ui` storage images, read and written in place: what each offset last drew of
     // each pixel, packed as 8 IEEE-FP16 values per image (2 per uint channel). Active count is
     // `offsets / 8` (1, 2, or 4). Each value is this frame's luminance as `weighed` has it, plus
-    // `KEPT_BLACK`; negative where it differed from a cycle before; 0 where none was kept.
+    // `KEPT_BLACK`; negative where it differed from a cycle before; 0 where none was kept. The top
+    // bit of its exponent, clear below 2, says that its hue leaned above 0 (`LEAN`).
     uint seen[4];
     // Which offset this frame draws at, from 0, and how many offsets the cycle holds (8, 16, 32).
     uint phase;
@@ -273,6 +310,8 @@ struct Resolve {
     uint flickers;
     // Frames in a row the camera has stood still, this one included; 0 as it moves.
     uint stopped;
+    // Which frame's noise rounds what's kept.
+    uint noise;
     uint _pad;
 };
 
@@ -326,6 +365,7 @@ float4 rescale_flicker(float4 left, float s) {
 }
 
 float2 unpack_seen(uint word) {
+    word &= ~LEANS;
     return float2(from_half(word & 0xFFFFu), from_half(word >> 16u));
 }
 
@@ -371,8 +411,8 @@ float3 clipped(float3 history, float3 least, float3 most, float3 rgb_least, floa
 }
 
 // `history`, of `size` texels, at `uv`: a Catmull-Rom filter of the 4 by 4 texels round it, less
-// the corners, in five bilinear samples.
-float3 catmull_rom(Texture2D history, float2 uv, float2 size) {
+// the corners, in five bilinear samples. Its alpha is the middle sample's.
+float4 catmull_rom(Texture2D history, float2 uv, float2 size) {
     SamplerState filter = samplers[LINEAR_CLAMP];
     float2 position = uv * size;
     float2 center = floor(position - 0.5) + 0.5;
@@ -387,25 +427,26 @@ float3 catmull_rom(Texture2D history, float2 uv, float2 size) {
     float2 at0 = (center - 1.0) / size;
     float2 at12 = (center + w2 / w12) / size;
     float2 at3 = (center + 2.0) / size;
+    float4 middle = history.SampleLevel(filter, at12, 0.0);
     float4 sum = float4(history.SampleLevel(filter, float2(at12.x, at0.y), 0.0).rgb, 1.0)
             * (w12.x * w0.y)
         + float4(history.SampleLevel(filter, float2(at0.x, at12.y), 0.0).rgb, 1.0) * (w0.x * w12.y)
-        + float4(history.SampleLevel(filter, at12, 0.0).rgb, 1.0) * (w12.x * w12.y)
+        + float4(middle.rgb, 1.0) * (w12.x * w12.y)
         + float4(history.SampleLevel(filter, float2(at3.x, at12.y), 0.0).rgb, 1.0) * (w3.x * w12.y)
         + float4(history.SampleLevel(filter, float2(at12.x, at3.y), 0.0).rgb, 1.0) * (w12.x * w3.y);
-    return max(sum.rgb / sum.w, 0.0);
+    return float4(max(sum.rgb / sum.w, 0.0), middle.a);
 }
 
 // A workgroup's pixels and a pixel round them: their colors as `weighed` has them, and depths. Each
 // is loaded once for the workgroup, not by each of up to 9 pixels: on an M3, that took a sixth off
 // the resolve, most of it the depths' loads. 16 by 16 pixels load a fifth fewer round them than 8
 // by 8 did. Scaled, 16 by 16 shown pixels lie over at most 17 drawn pixels each way, and the tile
-// holds those and one round them.
+// holds those and one round them. A pixel reads it once a neighbor, which took 5 to 10% off the
+// resolve on an M5 Max: the coverage rides with the color, and `depths` holds a pixel's 3 by 3.
 static const uint TILE = GROUP + 2;
 static const uint TILE_SCALED = GROUP + 3;
-groupshared float3 tile_colors[TILE_SCALED * TILE_SCALED];
+groupshared float4 tile_colors[TILE_SCALED * TILE_SCALED];
 groupshared float tile_depths[TILE_SCALED * TILE_SCALED];
-groupshared float tile_covered[TILE_SCALED * TILE_SCALED];
 
 // What the resolve takes of the 3 by 3 drawn pixels round a pixel: their weighed sum, sum of
 // squares, least and most; this frame's color, unnormalized, and its weights' sum; the nearest,
@@ -427,10 +468,10 @@ struct Neighborhood {
     float covered;
 };
 
-// Finds `n`'s rim among the 3 by 3 drawn pixels round `at`, tile pixel `t` of rows `side` long. The
+// Finds `n`'s rim among the 3 by 3 drawn pixels round `at`, whose depths are `depths`, by rows. The
 // nearest surface is what's within `RIM_REACH` of the nearest pixel, and nearer than halfway to the
 // `farthest`. Where it goes on through all of them, it has no rim there.
-void find_rim(inout Neighborhood n, uint t, uint side, int2 at, int2 last, float farthest) {
+void find_rim(inout Neighborhood n, float depths[9], int2 at, int2 last, float farthest) {
     float behind = max(0.5 * (n.nearest + farthest), n.nearest * (1.0 - RIM_REACH));
     n.rim = n.nearest;
     n.at_rim = n.near;
@@ -438,7 +479,7 @@ void find_rim(inout Neighborhood n, uint t, uint side, int2 at, int2 last, float
     for (int y = -1; y <= 1; y++) {
         [ForceUnroll]
         for (int x = -1; x <= 1; x++) {
-            float depth = tile_depths[uint(int(t) + y * int(side) + x)];
+            float depth = depths[(y + 1) * 3 + x + 1];
             if (depth > behind && depth < n.rim) {
                 n.rim = depth;
                 n.at_rim = clamp(at + int2(x, y), int2(0, 0), last);
@@ -450,11 +491,12 @@ void find_rim(inout Neighborhood n, uint t, uint side, int2 at, int2 last, float
     }
 }
 
-// The neighborhood of pixel `at`, the `local`th of its workgroup, drawn at its own size, each pixel
-// weighed by how far from `at`'s center the offset `drawn_off` drew it. `last` is the last pixel.
-// Reactive coverage only dilates from neighbors at or nearer than `min_cov_depth` (reversed-Z) so
-// far background glass cannot poison nearer opaque silhouettes.
-Neighborhood around(int2 at, uint3 local, int2 last, float2 drawn_off, float min_cov_depth) {
+// The neighborhood of pixel `at`, tile pixel `t`, drawn at its own size, each pixel weighed by how far
+// from `at`'s center the offset `drawn_off` drew it. `depths` are its pixels', by rows. `last` is the
+// last pixel. Reactive coverage only dilates from neighbors at or nearer than `min_cov_depth`
+// (reversed-Z) so far background glass cannot poison nearer opaque silhouettes.
+Neighborhood around(int2 at, uint t, float depths[9], int2 last, float2 drawn_off,
+                    float min_cov_depth) {
     Neighborhood n;
     n.current = float3(0.0);
     n.weights = 0.0;
@@ -473,8 +515,8 @@ Neighborhood around(int2 at, uint3 local, int2 last, float2 drawn_off, float min
         [ForceUnroll]
         for (int x = -1; x <= 1; x++) {
             int2 p = clamp(at + int2(x, y), int2(0, 0), last);
-            uint t = (local.y + 1 + y) * TILE + local.x + 1 + x;
-            float3 c = tile_colors[t];
+            float4 drawn = tile_colors[uint(int(t) + y * int(TILE) + x)];
+            float3 c = drawn.rgb;
             n.sum += c;
             n.squares += c * c;
             n.least = min(n.least, c);
@@ -486,28 +528,28 @@ Neighborhood around(int2 at, uint3 local, int2 last, float2 drawn_off, float min
             float weight = exp(-FALLOFF * dot(off, off));
             n.current += c * weight;
             n.weights += weight;
-            float depth = tile_depths[t];
+            float depth = depths[(y + 1) * 3 + x + 1];
             farthest = min(farthest, depth);
             if (depth > n.nearest) {
                 n.nearest = depth;
                 n.near = p;
             }
             if (depth >= min_cov_depth) {
-                n.covered = max(n.covered, tile_covered[t]);
+                n.covered = max(n.covered, drawn.a);
             }
         }
     }
-    find_rim(n, (local.y + 1) * TILE + local.x + 1, TILE, at, last, farthest);
+    find_rim(n, depths, at, last, farthest);
     return n;
 }
 
-// The neighborhood round drawn pixel `under`, which lies under a shown pixel whose center is `q` in
-// drawn pixels, of a view drawn below its size. The tile starts at drawn pixel `corner`.
+// The neighborhood round drawn pixel `under`, tile pixel `t`, which lies under a shown pixel whose
+// center is `q` in drawn pixels, of a view drawn below its size. `depths` are its pixels', by rows.
 // `per_drawn` is shown pixels per drawn pixel each way. This frame's color weighs each sample by
 // its distance from `q` in shown pixels. Reactive coverage only dilates from neighbors at or nearer
 // than `min_cov_depth` (reversed-Z).
-Neighborhood around_scaled(int2 under, int2 corner, float2 q, float2 per_drawn, int2 last,
-                           float2 drawn_off, float min_cov_depth) {
+Neighborhood around_scaled(int2 under, uint t, float depths[9], float2 q, float2 per_drawn,
+                           int2 last, float2 drawn_off, float min_cov_depth) {
     Neighborhood n;
     n.current = float3(0.0);
     n.weights = 0.0;
@@ -527,10 +569,8 @@ Neighborhood around_scaled(int2 under, int2 corner, float2 q, float2 per_drawn, 
         for (int x = -1; x <= 1; x++) {
             int2 i = under + int2(x, y);
             int2 p = clamp(i, int2(0, 0), last);
-            // The tile holds the clamped pixel there.
-            int2 in_tile = clamp(i - corner, int2(0, 0), int2(TILE_SCALED - 1, TILE_SCALED - 1));
-            uint t = uint(in_tile.y) * TILE_SCALED + uint(in_tile.x);
-            float3 c = tile_colors[t];
+            float4 drawn = tile_colors[uint(int(t) + y * int(TILE_SCALED) + x)];
+            float3 c = drawn.rgb;
             n.sum += c;
             n.squares += c * c;
             n.least = min(n.least, c);
@@ -543,19 +583,18 @@ Neighborhood around_scaled(int2 under, int2 corner, float2 q, float2 per_drawn, 
             float weight = exp(-FALLOFF * dot(shown, shown));
             n.current += c * weight;
             n.weights += weight;
-            float depth = tile_depths[t];
+            float depth = depths[(y + 1) * 3 + x + 1];
             farthest = min(farthest, depth);
             if (depth > n.nearest) {
                 n.nearest = depth;
                 n.near = p;
             }
             if (depth >= min_cov_depth) {
-                n.covered = max(n.covered, tile_covered[t]);
+                n.covered = max(n.covered, drawn.a);
             }
         }
     }
-    int2 middle = clamp(under - corner, int2(1, 1), int2(TILE_SCALED - 2, TILE_SCALED - 2));
-    find_rim(n, uint(middle.y) * TILE_SCALED + uint(middle.x), TILE_SCALED, under, last, farthest);
+    find_rim(n, depths, under, last, farthest);
     return n;
 }
 
@@ -567,37 +606,46 @@ float offset_confidence(float2 q, uint k, float2 per_drawn) {
     return exp(-FALLOFF * dot(shown, shown));
 }
 
-// This frame's share of a pixel scaled by `confidence`: a weighed mean in which this frame weighs
-// `share × confidence` and the history `1 - share`. All of it at a share of 1.
-float confident(float share, float confidence) {
-    float taken = share * confidence;
-    return taken / max(taken + 1.0 - share, 1.0e-30);
+// The history's weight at which a frame of the `usual` confidence takes `share`, below 1.
+float weight_at(float share, float usual) {
+    return (1.0 - share) / share * usual;
 }
 
 // The motion on screen of drawn pixel `at`, whose depth is `depth`, from the frame before to this one
 // without its offset, in normalized coordinates, and where it was then in clip space.
 float2 moved_on_screen(Resolve* resolve, int2 at, float depth, out float4 before) {
     // Homogeneous, at infinity for depth 0 under perspective.
-    float2 seen = (float2(at) + 0.5) / float2(resolve->drawn_size) * 2.0 - 1.0;
-    float4 world = mul(resolve->world_from_clip, float4(seen, depth, 1.0));
+    float2 seen = (float2(at) + 0.5) / float2(resolve->drawn_size) * 2.0 - 1.0 - resolve->jitter;
+    float4 clip = float4(seen, depth, 1.0);
     float3 moved = textures[resolve->motion].Load(int3(at, 0)).xyz;
-    before = mul(resolve->previous_clip_from_world, float4(world.xyz - moved * world.w, world.w));
-    return (seen - resolve->jitter) - before.xy / before.w;
+    before = mul(resolve->previous_from_clip, clip)
+        - mul(resolve->previous_clip_from_world,
+              float4(moved * dot(resolve->weight_from_clip, clip), 0.0));
+    return seen - before.xy / before.w;
+}
+
+// `light` rounded to a half float up or down by `pixel`'s noise in frame `frame`, as often as keeps
+// its mean. An image may round what's written toward 0, and a history gathers that: it settled 1%
+// too dark.
+float3 rounded(float3 light, uint2 pixel, uint frame) {
+    float2 at = float2(pixel) + 5.588238 * float(frame);
+    float u = frac(52.9829189 * frac(dot(at, float2(0.06711056, 0.00583715))));
+    float3 step = max(asfloat(asuint(light) & 0x7F800000u), 6.1035e-5) / 1024.0;
+    return min(floor(light / step + u) * step, BRIGHTEST);
 }
 
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadID) {
     // Read through, each field where it's used, as shading.slang's `lit` reads the frame. Loaded
-    // whole, its 240 bytes held registers through the resolve: 0.1 ms more at 3024×1890 on an M5
-    // Max. It holds no address, which AMD's driver miscompiles read through an address.
+    // whole, it held registers through the resolve: 0.1 ms more at 3024×1890 on an M5 Max. It holds
+    // no address, which AMD's driver miscompiles read through an address.
     Resolve* resolve = push.resolve;
     int2 at = int2(pixel.xy);
     // Whether the view was drawn below its size, the same for every thread.
     bool scaled = any(resolve->drawn_size != resolve->size);
     int2 last = int2(resolve->drawn_size) - 1;
     Texture2D colors = textures[resolve->colors];
-    Texture2D depths = textures[resolve->depth];
     Texture2D motions = textures[resolve->motion];
     // Drawn pixels per shown pixel, and shown per drawn, each way.
     float2 per_shown = float2(resolve->drawn_size) / float2(resolve->size);
@@ -609,9 +657,9 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     int2 corner = scaled ? int2(floor(float2(group) * per_shown)) - 1 : group - 1;
     for (uint i = local.y * GROUP + local.x; i < side * side; i += GROUP * GROUP) {
         int2 p = clamp(corner + int2(i % side, i / side), int2(0, 0), last);
-        tile_colors[i] = weighed(finite(colors.Load(int3(p, 0)).rgb));
-        tile_depths[i] = depths.Load(int3(p, 0)).r;
-        tile_covered[i] = saturate(motions.Load(int3(p, 0)).w);
+        tile_colors[i] = float4(weighed(finite(colors.Load(int3(p, 0)).rgb)),
+                                saturate(motions.Load(int3(p, 0)).w));
+        tile_depths[i] = textures[resolve->depth].Load(int3(p, 0)).r;
     }
     GroupMemoryBarrierWithGroupSync();
     if (pixel.x >= resolve->size.x || pixel.y >= resolve->size.y) {
@@ -628,11 +676,16 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     int2 center_tile = clamp(under - corner, int2(1, 1),
                              int2(int(side) - 2, int(side) - 2));
     uint tc = uint(center_tile.y) * side + uint(center_tile.x);
-    float d_c = tile_depths[tc];
-    float d_l = tile_depths[tc - 1u];
-    float d_r = tile_depths[tc + 1u];
-    float d_u = tile_depths[tc - side];
-    float d_d = tile_depths[tc + side];
+    float depths[9];
+    [ForceUnroll]
+    for (uint i = 0u; i < 9u; i++) {
+        depths[i] = tile_depths[tc + (i / 3u) * side + i % 3u - side - 1u];
+    }
+    float d_c = depths[4];
+    float d_l = depths[3];
+    float d_r = depths[5];
+    float d_u = depths[1];
+    float d_d = depths[7];
     float dz_x = min(abs(d_r - d_c), abs(d_c - d_l));
     float dz_y = min(abs(d_d - d_c), abs(d_c - d_u));
     float nb_depth_tol = max(0.015 * d_c, 1.0e-4) + 2.0 * (dz_x + dz_y);
@@ -643,13 +696,16 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     // fringe trails without letting far background glass poison nearer opaque silhouettes.
     float2 drawn_off = -resolve->jitter * float2(resolve->drawn_size) * 0.5;
     Neighborhood n;
-    // How near this frame's samples landed, 1 at the view's size.
+    // How near this frame's samples landed, and how near a frame's do on average: 1 at the view's
+    // size.
     float confidence = 1.0;
+    float usual = 1.0;
     if (scaled) {
-        n = around_scaled(under, corner, q, per_drawn, last, drawn_off, min_cov_depth);
+        n = around_scaled(under, tc, depths, q, per_drawn, last, drawn_off, min_cov_depth);
         confidence = min(n.weights, 1.0);
+        usual = CONFIDENCE * per_shown.x * per_shown.y;
     } else {
-        n = around(at, local, last, drawn_off, min_cov_depth);
+        n = around(at, tc, depths, last, drawn_off, min_cov_depth);
     }
     float covered = n.covered;
     float3 mean = n.sum / 9.0;
@@ -662,11 +718,14 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     float3 most = max(min(n.most, mean + SPREAD * deviation), current);
     float nearest = n.nearest;
     int2 near = n.near;
-    // Without a history, the pixel's own, as drawn (scaled cuts refine via Catmull-Rom below).
-    float3 resolved = weighed(finite(drawn.rgb));
-    // The history, where taken, this frame's share then, and whether the pixel stood still.
+    // A cut's first frame as drawn; what a view uncovers later, filtered, as the frames after it are
+    // (scaled, both refine via Catmull-Rom below).
+    float3 resolved = resolve->history == 0u ? weighed(finite(drawn.rgb)) : current;
+    // The history, where taken, and what it weighs beside this frame's confidence; this frame's
+    // share once the history is as long as it gets; and whether the pixel stood still.
     bool taken = false;
     float3 history = float3(0.0);
+    float weight = 0.0;
     float share = 1.0;
     bool still = false;
     float4 flicker = float4(current.x, 0.0, 0.0, 0.0);
@@ -676,7 +735,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     float ev2 = 0.0;
     float nb_swing = 0.0;
     float nb_tried = 0.0;
-    if (resolve->held != 0) {
+    if (resolve->history != 0u) {
         // The nearest pixel's motion, back to where the history is, at the view's size.
         float4 before;
         float2 motion = moved_on_screen(resolve, near, nearest, before);
@@ -714,14 +773,14 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                 disoccluded = d_min > expected_z + tol;
             }
             if (!disoccluded) {
-                float3 sampled = catmull_rom(textures[resolve->history], uv, size);
-                history = weighed(sampled * resolve->history_scale);
+                float4 sampled = catmull_rom(textures[resolve->history], uv, size);
+                history = weighed(sampled.rgb * resolve->history_scale);
                 if (!any(isnan(history))) {
                     float pixels = length(motion * size * 0.5);
                     taken = true;
                     still = max(pixels, bent) <= STILL;
-                    share = max(lerp(CURRENT_STILL, CURRENT_MOVED, saturate(pixels)),
-                                1.0 / (float(resolve->held) + 1.0));
+                    weight = sampled.a >= 1.0 ? sampled.a - 1.0 : LONG;
+                    share = lerp(CURRENT_STILL, CURRENT_MOVED, saturate(pixels));
                     share = max(share, min(bent * BENT_SHARE, BENT_MOST));
                     from = uv;
                     float4 left =
@@ -769,10 +828,11 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                     }
                 }
             }
-            // When immediate neighbors are still cold (e.g. across a multi-pixel disocclusion
-            // wake), reach 2-3 pixels along the same depth surface for strongly confirmed
-            // flickering neighbors (`ev >= FLICKERS_BY`).
-            if (nb_count < 2u && !scaled) {
+            // Where the view uncovered the pixel in the last few frames, its neighbors may be cold
+            // too, so it reaches 2-3 pixels along the same depth surface for strongly confirmed
+            // flickering ones (`ev >= FLICKERS_BY`). Looking round every calm pixel took a quarter
+            // of the resolve.
+            if (nb_count < 2u && !scaled && weight < SHORT) {
                 int2 view_max = int2(resolve->size) - 1;
                 int2 ext_dirs[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
                 [ForceUnroll]
@@ -831,15 +891,18 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     uint phase_ch = (phase >> 1u) & 3u;
     uint phase_hi = phase & 1u;
     float drew = max(current.x, 0.0) + KEPT_BLACK;
+    float lean = dot(LEAN, current.yz);
+    uint lean_bit = phase_hi == 0u ? 0x4000u : 0x40000000u;
     bool changed = false;
     float changed_delta = 0.0;
     float changed_tol = 0.0;
     // Whether every offset drew it as a cycle before, how many matched, how many drew it since it
-    // came to rest, and their mean.
+    // came to rest, their mean, and how far apart the least and most of them lie.
     bool repeats = false;
     uint matched = 0u;
     uint known = 0u;
     float mean_drawn = 0.0;
+    float apart_drawn = 0.0;
     if (still) {
         bool rescaled = resolve->history_scale != 1.0;
         // Evaluate this frame's phase slot first so any change negates other positive slots across
@@ -854,6 +917,9 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
         }
         float before = abs(phase_hi == 0u ? phase_pair.x : phase_pair.y);
         float delta = abs(before - drew);
+        if (((phase_word & lean_bit) != 0u) != (lean > 0.0)) {
+            delta = max(delta, abs(lean));
+        }
         float tol = TOLD * max(drew, 0.01);
         bool same = before != 0.0 && delta <= tol;
         changed = before != 0.0 && delta > tol;
@@ -864,6 +930,8 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
         // locked while real scene changes still break it immediately.
         float weighted_sum = 0.0;
         float weight_total = 0.0;
+        float least_drawn = drew;
+        float most_drawn = drew;
         for (uint img = 0u; img < seen_images; img++) {
             uint seen_slot = resolve->seen[img];
             uint4 raw = (img == phase_img) ? phase_raw : storage_u32[seen_slot][to];
@@ -873,6 +941,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
             for (uint ch = 0u; ch < 4u; ch++) {
                 uint word = ch == 0u ? raw.x : (ch == 1u ? raw.y : (ch == 2u ? raw.z : raw.w));
                 float2 pair = unpack_seen(word);
+                uint leans = word & LEANS;
                 if (rescaled) {
                     pair = relit_seen(pair, resolve->history_scale);
                 }
@@ -881,6 +950,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                 }
                 if (img == phase_img && ch == phase_ch) {
                     float now = same ? drew : -drew;
+                    leans = (leans & ~lean_bit) | (lean > 0.0 ? lean_bit : 0u);
                     if (phase_hi == 0u) {
                         pair.x = now;
                     } else {
@@ -888,7 +958,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                     }
                 }
                 if (rescaled || changed || (img == phase_img && ch == phase_ch)) {
-                    uint packed = pack_seen(pair);
+                    uint packed = pack_seen(pair) | leans;
                     if (ch == 0u) {
                         packed_out.x = packed;
                     } else if (ch == 1u) {
@@ -901,6 +971,8 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                 }
                 matched += uint(pair.x > 0.0) + uint(pair.y > 0.0);
                 known += uint(pair.x != 0.0) + uint(pair.y != 0.0);
+                least_drawn = min(least_drawn, min(abs(pair.x), abs(pair.y)));
+                most_drawn = max(most_drawn, max(abs(pair.x), abs(pair.y)));
                 if (scaled) {
                     // Only a pixel whose offsets are all known shows their mean.
                     if (known == base + 2u * ch + 2u) {
@@ -935,8 +1007,10 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
             mean_drawn = (weighted_sum - float(resolve->offsets) * KEPT_BLACK)
                 / float(resolve->offsets);
         }
+        apart_drawn = most_drawn - least_drawn;
     } else {
-        uint word_here = pack_seen(phase_hi == 0u ? float2(-drew, 0.0) : float2(0.0, -drew));
+        uint word_here = pack_seen(phase_hi == 0u ? float2(-drew, 0.0) : float2(0.0, -drew))
+            | (lean > 0.0 ? lean_bit : 0u);
         uint4 cleared = uint4(0u, 0u, 0u, 0u);
         uint4 drawn_here = uint4(
             phase_ch == 0u ? word_here : 0u,
@@ -966,10 +1040,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     }
     float tried = clamp(flicker.x, least.x, most.x);
     float push = tried - flicker.x;
-    float pull = TRIED * (current.x - tried);
-    if (scaled) {
-        pull *= confidence;
-    }
+    float pull = confidence / (confidence + weight_at(TRIED, usual)) * (current.x - tried);
     // How much of the push takes back what the frames' colors put in, which is flicker, and how
     // much doesn't, which is change; neither under `TOLD`. A still pixel that changed doesn't
     // flicker, whatever the clamp does.
@@ -1029,15 +1100,17 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
         share = max(share, steady / (float(known) + RESTED));
     }
     if (taken) {
+        // What flickers keeps as many samples as at the view's size, not as many frames.
+        float lasting = lerp(usual, 1.0, flickers);
+        weight = min(weight, weight_at(share, lasting));
         if (repeats) {
-            if (scaled) {
-                resolved = float3(lerp(history.x, mean_drawn, CURRENT_STILL),
-                                  lerp(history.yz, current.yz,
-                                       confident(CURRENT_REPEATS, confidence)));
-            } else {
-                resolved = float3(lerp(history.x, mean_drawn, CURRENT_STILL),
-                                  lerp(history.yz, current.yz, CURRENT_REPEATS));
-            }
+            float2 beside = n.most.yz - n.least.yz;
+            float apart = max(apart_drawn, max(beside.x, beside.y));
+            float following = clamp(CURRENT_STILL * HUE_APART * history.x / max(apart, 1.0e-6),
+                                    CURRENT_REPEATS, CURRENT_STILL);
+            float2 hue = lerp(history.yz, current.yz,
+                              confidence / (confidence + weight_at(following, usual)));
+            resolved = float3(lerp(history.x, mean_drawn, CURRENT_STILL), hue);
         } else {
             float3 kept = clipped(history, least, most, n.rgb_least, n.rgb_most);
             if (flickers > 0.0) {
@@ -1050,7 +1123,8 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                     .SampleLevel(samplers[LINEAR_CLAMP], from, 0.0).rgb;
                 float3 smooth = weighed(plain * resolve->history_scale);
                 float3 mixed = 0.5 * (history + smooth);
-                float past = abs(swing) / TRIED;
+                // What they drew: the swing, over the most of a frame that the test takes.
+                float past = abs(swing) * (1.0 + weight_at(TRIED, usual));
                 float wide_y = clamp(mixed.x, least.x - (swing > 0.0 ? past : 0.0),
                                      most.x + (swing < 0.0 ? past : 0.0));
                 float wide_cg =
@@ -1065,17 +1139,11 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
             float swing_rel =
                 saturate(abs(swing) / max(SWING_STRONG * (tried + KEPT_BLACK), 1.0e-4));
             float flicker_floor = lerp(CURRENT_FLICKERS, CURRENT_FLICKERS_MIN, swing_rel * mature);
-            float taking = lerp(share, min(share, flicker_floor), settled);
-            if (scaled) {
-                taking = confident(taking, confidence);
-            }
+            float taking = confidence / (confidence + weight);
+            float flickering = confidence / (confidence + weight_at(flicker_floor, lasting));
+            taking = lerp(taking, min(taking, flickering), settled);
             resolved = lerp(kept, current, taking);
         }
-    } else if (!scaled && covered == 0.0 && nb_count >= 2u && ev2 >= FLICKERS_BY) {
-        // Disoccluded pixel on a confirmed flickering surface: use this frame's 3x3 Gaussian
-        // filter (`current`, strictly inside `[least, most]`) rather than the raw aliased point
-        // sample so the new history starts near the surface's local mean.
-        resolved = current;
     } else if (scaled) {
         // Cut or disoccluded pixel under TAAU: filter the drawn colors in `weighed` space by the
         // 12-tap (4x4 less corners) Catmull-Rom kernel at the jittered sample position, clamped to
@@ -1117,7 +1185,10 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
         resolved = clamp(sum / total, least2, most2);
     }
     // Within a half float: unweighing a saturated color near the weighing's limit can pass it.
-    float4 color = float4(finite(unweighed(resolved)), drawn.a);
+    float3 light = rounded(finite(unweighed(resolved)), pixel.xy, resolve->noise);
+    // An opaque pixel keeps its history's weight in alpha, past 1. What shows the view takes no more
+    // than 1 of it. Blending over what's opaque can leave a few half floats' steps under 1.
+    float4 color = float4(light, drawn.a >= 0.99 ? 1.0 + weight + confidence : drawn.a);
     storage[resolve->target][to] = color;
     if (resolve->writes_resolved != 0) {
         storage[resolve->resolved][to] = color;

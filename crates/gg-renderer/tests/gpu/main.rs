@@ -407,6 +407,7 @@ fn main() -> ExitCode {
         antialiasing::antialiasing_steadies_colored_thin_slats_without_hue_flicker,
         antialiasing::antialiasing_clears_flicker_wake_quickly_behind_crossing_speck,
         antialiasing::smaa_smooths_edges_in_a_frame,
+        antialiasing::smaa_smooths_edges_over_a_texture,
         antialiasing::smaa_resolves_weak_crossings_and_tied_directions,
         antialiasing::smaa_keeps_other_channels_when_one_clips,
         antialiasing::smaa_does_not_flash_as_contrast_crosses_its_threshold,

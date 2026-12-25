@@ -135,9 +135,15 @@ float luma_at(Texture2D colors, int2 at, int2 last) {
     return perceptual(colors.Load(int3(clamp(at, int2(0, 0), last), 0)).rgb);
 }
 
-// How far each neighbor's luma lies from the closer side of the step.
-float2 deviation(float2 neighbors, float center, float2 other) {
-    return min(abs(neighbors - center), abs(neighbors - other));
+// How far the luma past a step's `near` side goes on the way the step goes from its `far` side.
+float2 run_on(float2 past, float2 near, float2 far) {
+    return max((past - near) * sign(near - far), 0.0);
+}
+
+// How far each neighbor's luma lies from the closer side of the step, where it's between them.
+float2 between(float2 neighbors, float center, float2 other) {
+    float2 off = min(abs(neighbors - center), abs(neighbors - other));
+    return select((neighbors - center) * (neighbors - other) < 0.0, off, float2(0.0));
 }
 
 [shader("compute")]
@@ -170,21 +176,24 @@ void edges_main(uint3 pixel: SV_DispatchThreadID) {
         edges *= step(strongest, LOCAL_CONTRAST_ADAPTATION * delta.xy);
         // A filtered edge can cross either threshold as the camera eases to a stop. Fade the
         // blend in above both. A hard step has two colors, even on a line just a pixel wide.
-        // Fade out where either side shows a third shade, as on an already filtered slope.
+        // Fade out on an already filtered slope: where the step runs on past either side, or
+        // shades between the two sides lie along the edge. Other shades are a surface's texture,
+        // which must not take the blend.
         float2 a = float2(left, top);
-        float2 before = float2(left_left, top_top);
-        float2 after = float2(right, bottom);
-        float2 slope = max(deviation(before, l, a), deviation(after, l, a));
+        float2 slope = max(run_on(float2(left_left, top_top), a, l),
+                           run_on(float2(right, bottom), l, a));
         // Check along the edge on both sides. The two searches must agree about a
         // weak crossing whichever side of the line the camera is moving toward.
         float diagonal = luma_at(colors, at + int2(-1, -1), last);
         float2 side = float2(luma_at(colors, at + int2(-1, 1), last),
                              luma_at(colors, at + int2(1, -1), last));
-        slope = max(slope, max(deviation(a.yx, l, a), deviation(after.yx, l, a)));
-        slope = max(slope, max(deviation(float2(diagonal), l, a), deviation(side, l, a)));
+        float2 beside = max(max(between(a.yx, l, a), between(float2(bottom, right), l, a)),
+                            max(between(float2(diagonal), l, a), between(side, l, a)));
+        float2 contrast = max(delta.xy, THRESHOLD);
         strength = smoothstep(THRESHOLD, 1.5 * THRESHOLD, delta.xy)
             * smoothstep(1.0 / LOCAL_CONTRAST_ADAPTATION, 0.8, delta.xy / strongest)
-            * (1.0 - smoothstep(0.0, 0.25, slope / max(delta.xy, THRESHOLD)));
+            * (1.0 - smoothstep(0.0, 0.25, slope / contrast))
+            * (1.0 - smoothstep(0.1, 0.35, beside / contrast));
     }
     storage[push.target][uint3(pixel.xy, 0)] = float4(edges, strength);
 }

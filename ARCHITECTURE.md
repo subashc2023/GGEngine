@@ -2843,10 +2843,15 @@ A render scale below 1 draws the view at that share of its pixels each way
 - Under TAA, the resolve upscales, like FSR 2: each shown pixel gathers the drawn samples that land
   near it over the offsets, and the history is the view's size. The passes after the resolve run at
   the view's size, reading depth and motion at the drawn size.
+  - The history is as many frames long at each scale, so a moving view at 0.75 is as sharp as at 1.
+    What flickers keeps as many samples instead, over more frames, so it strobes less.
+- Each pixel of TAA's history says how much its frames weighed, in alpha past 1. So what a moving
+  view uncovers averages its first frames in equal shares, as a cut's do.
 - TAA's history follows an edge by the motion of the surface's rim, not of the surface inside it,
   which turns under a view that circles it (`taa.slang`'s Rims).
 - Without TAA, the passes after the draws run at the drawn size. A pass then upscales the colors
-  to the view's size, by a Catmull-Rom filter clamped to the nearest texels. The tonemapping
+  to the view's size, by a Catmull-Rom filter clamped to the nearest texels. It filters light past
+  white rolled off toward twice white, so edges beside lamps stay smooth. The tonemapping
   sharpens them at half of RCAS's strength, within the range of the pixels beside each. Sharpening
   trades softness for flicker in motion, so it stops at half ([DEFECTS.md](docs/DEFECTS.md)'s
   Rendering).
@@ -2857,7 +2862,7 @@ A render scale below 1 draws the view at that share of its pixels each way
   view by pipelines of their own, which scale the derivatives instead.
 - The canvas, tonemap, outline, picks and captures keep the view's own pixels.
 - Retina screens make it worth having. At 3024×1890 on an M5 Max, a scale of 0.75 takes Bistro's
-  frames from 5.28 ms to 4.05, and the FPS demo's from 2.65 to 2.25. TAA's resolve, about 1 ms,
+  frames from 5.28 ms to 4.05, and the FPS demo's from 2.65 to 2.25. TAA's resolve, about 1.8 ms,
   stays at the view's size.
 
 Until the player sets a render scale, a run with menus renders at its display's own: 0.75 on a
@@ -2972,7 +2977,7 @@ nothing.
 | View, second pass | Draws what came into view | `view visibility second`, `opaque depth second` or `view second` | `frame/plan.rs`, `frame/record.rs` |
 | Early depth, normals | With a visibility buffer, the depth of what draws forward; normals for reflections, marked where the surface shows none | `opaque depth`, `view normals`, `opaque normals` | `frame/plan.rs`, `frame/record.rs`, `mesh/visibility.rs` |
 | Back faces | For reflections, the depth of the far sides of what the view's passes kept | `opaque back faces` (`opaque back depth`) | `frame/plan.rs`, `frame/record.rs`, `mesh/draw.rs` |
-| Ambient occlusion | XeGTAO from the depth, denoised, accumulated over frames; at half size past 1920×1080 pixels, upsampled by depth | `ambient occlusion prefilter`, `ambient occlusion`, `ambient occlusion denoise`, `ambient occlusion upsample` | `ao.rs` |
+| Ambient occlusion | XeGTAO from the depth, denoised, accumulated over frames; at half the drawn size where the view has more than 1920×1080 pixels, upsampled by depth | `ambient occlusion prefilter`, `ambient occlusion`, `ambient occlusion denoise`, `ambient occlusion upsample` | `ao.rs` |
 | Reflections | Mirror rays traced through a pyramid of the nearest front and farthest back depths; levels of the reflections and their surfaces, by which shading blurs them | `reflections depth`, `reflections`, `reflections blur` | `reflections.rs` |
 | Shading | Shades the visibility buffer, then draws the rest: sky, other opaque runs, what blends. Without a buffer, the forward `view` pass | `view shading`, `view rest`, `view` | `mesh/visibility.rs`, `mesh.rs` |
 | Distances | Where soft particles draw over something opaque: how far ahead along the view what's opaque is, from depth | `view distances` (`view distances`) | `particles.rs` |

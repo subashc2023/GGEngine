@@ -12,7 +12,8 @@
 //! test's state), the previous frame's depth at the drawn size, and 1, 2, or 4 packed `Rgba32ui`
 //! images at the view's size holding what each of the 8, 16, or 32 Halton offsets last drew:
 //!
-//! - the resolved colors (ping-pong);
+//! - the resolved colors (ping-pong), and in an opaque pixel's alpha, past 1, how much the frames in
+//!   it weighed. What shows the view takes no more than 1 of that;
 //! - the flicker test's state (ping-pong), which keeps the luminance of a pixel that flickers as
 //!   the view moves;
 //! - the previous frame's depth, for disocclusion rejection;
@@ -77,6 +78,9 @@ impl Antialiasing {
 /// Maximum Halton offsets the view cycles through: `MAX_OFFSETS` in `shaders/taa.slang`.
 pub(crate) const MAX_OFFSETS: usize = 32;
 
+/// How many frames' noise rounds the history, one after the other.
+const NOISES: u64 = 64;
+
 /// Maximum number of `seen` storage images (`MAX_OFFSETS / 8`, 8 half-floats each).
 const MAX_SEEN_IMAGES: usize = MAX_OFFSETS / 8;
 
@@ -139,12 +143,21 @@ pub(crate) fn normalized(offset: Vec2, size: [u32; 2]) -> Vec2 {
     offset * 2.0 / Vec2::new(width, height)
 }
 
+/// From the clip space of `clip_from_world` to that of `previous`, both without their offsets.
+///
+/// It is worked out in `f64`. Through the world in `f32`, a camera 300 units from the origin moves a
+/// still point 2 units ahead by 0.03 pixel, past the resolve's `STILL`.
+fn previous_from_clip(previous: Mat4, clip_from_world: Mat4) -> Mat4 {
+    (previous.as_dmat4() * clip_from_world.as_dmat4().inverse()).as_mat4()
+}
+
 /// `Resolve` in `shaders/taa.slang`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 struct Resolve {
-    world_from_clip: Mat4,
+    previous_from_clip: Mat4,
     previous_clip_from_world: Mat4,
+    weight_from_clip: Vec4,
     jitter: [f32; 2],
     prev_jitter: [f32; 2],
     size: [u32; 2],
@@ -156,7 +169,6 @@ struct Resolve {
     history: u32,
     target: u32,
     resolved: u32,
-    held: u32,
     writes_resolved: u32,
     history_scale: f32,
     seen: [u32; MAX_SEEN_IMAGES],
@@ -165,34 +177,36 @@ struct Resolve {
     flicker: u32,
     flickers: u32,
     stopped: u32,
+    noise: u32,
     _pad: u32,
 }
 
 const _: () = {
-    assert!(size_of::<Resolve>() == 240);
-    assert!(offset_of!(Resolve, world_from_clip) == 0);
+    assert!(size_of::<Resolve>() == 256);
+    assert!(offset_of!(Resolve, previous_from_clip) == 0);
     assert!(offset_of!(Resolve, previous_clip_from_world) == 64);
-    assert!(offset_of!(Resolve, jitter) == 128);
-    assert!(offset_of!(Resolve, prev_jitter) == 136);
-    assert!(offset_of!(Resolve, size) == 144);
-    assert!(offset_of!(Resolve, drawn_size) == 152);
-    assert!(offset_of!(Resolve, colors) == 160);
-    assert!(offset_of!(Resolve, depth) == 164);
-    assert!(offset_of!(Resolve, prev_depth) == 168);
-    assert!(offset_of!(Resolve, motion) == 172);
-    assert!(offset_of!(Resolve, history) == 176);
-    assert!(offset_of!(Resolve, target) == 180);
-    assert!(offset_of!(Resolve, resolved) == 184);
-    assert!(offset_of!(Resolve, held) == 188);
-    assert!(offset_of!(Resolve, writes_resolved) == 192);
-    assert!(offset_of!(Resolve, history_scale) == 196);
-    assert!(offset_of!(Resolve, seen) == 200);
-    assert!(offset_of!(Resolve, phase) == 216);
-    assert!(offset_of!(Resolve, offsets) == 220);
-    assert!(offset_of!(Resolve, flicker) == 224);
-    assert!(offset_of!(Resolve, flickers) == 228);
-    assert!(offset_of!(Resolve, stopped) == 232);
-    assert!(offset_of!(Resolve, _pad) == 236);
+    assert!(offset_of!(Resolve, weight_from_clip) == 128);
+    assert!(offset_of!(Resolve, jitter) == 144);
+    assert!(offset_of!(Resolve, prev_jitter) == 152);
+    assert!(offset_of!(Resolve, size) == 160);
+    assert!(offset_of!(Resolve, drawn_size) == 168);
+    assert!(offset_of!(Resolve, colors) == 176);
+    assert!(offset_of!(Resolve, depth) == 180);
+    assert!(offset_of!(Resolve, prev_depth) == 184);
+    assert!(offset_of!(Resolve, motion) == 188);
+    assert!(offset_of!(Resolve, history) == 192);
+    assert!(offset_of!(Resolve, target) == 196);
+    assert!(offset_of!(Resolve, resolved) == 200);
+    assert!(offset_of!(Resolve, writes_resolved) == 204);
+    assert!(offset_of!(Resolve, history_scale) == 208);
+    assert!(offset_of!(Resolve, seen) == 212);
+    assert!(offset_of!(Resolve, phase) == 228);
+    assert!(offset_of!(Resolve, offsets) == 232);
+    assert!(offset_of!(Resolve, flicker) == 236);
+    assert!(offset_of!(Resolve, flickers) == 240);
+    assert!(offset_of!(Resolve, stopped) == 244);
+    assert!(offset_of!(Resolve, noise) == 248);
+    assert!(offset_of!(Resolve, _pad) == 252);
 };
 
 /// `Push` in `shaders/taa.slang`.
@@ -211,8 +225,8 @@ const _: () = {
 /// The last resolving frame.
 ///
 /// It holds the sizes it drew and resolved at, the frame's unjittered world-to-clip matrix, its
-/// jitter in normalized coordinates, its exposure, how many frames in a row its resolve holds, its
-/// own included, and how many of the last of those the camera stood still for.
+/// jitter in normalized coordinates, its exposure, and for how many frames in a row, its own
+/// included, the camera has stood still.
 #[derive(Clone, Copy)]
 struct Resolved {
     frame: u64,
@@ -220,7 +234,6 @@ struct Resolved {
     clip_from_world: Mat4,
     jitter: [f32; 2],
     exposure: f32,
-    held: u32,
     stopped: u32,
 }
 
@@ -651,7 +664,6 @@ impl TaaPass {
         let previous = last.map_or(drawn.unjittered, |last| last.clip_from_world);
         // The history at this frame's exposure, because an adapting exposure changes it.
         let history_scale = last.map_or(1.0, |last| rescale(drawn.exposure, last.exposure));
-        let held = last.map_or(0, |last| last.held);
         let moved = self.camera_moved(drawn.unjittered);
         let stopped = last.filter(|_| !moved);
         let stopped = stopped.map_or(0, |last| last.stopped.saturating_add(1));
@@ -662,8 +674,9 @@ impl TaaPass {
             *slot = pass.storage(image, 0);
         }
         let resolve = Resolve {
-            world_from_clip: drawn.clip_from_world.inverse(),
+            previous_from_clip: previous_from_clip(previous, drawn.unjittered),
             previous_clip_from_world: previous,
+            weight_from_clip: drawn.unjittered.inverse().row(3),
             jitter: drawn.jitter.to_array(),
             prev_jitter: last.map_or([0.0; 2], |last| last.jitter),
             size: plan.size,
@@ -677,7 +690,6 @@ impl TaaPass {
             resolved: plan
                 .resolved
                 .map_or(0, |resolved| pass.storage(resolved, 0)),
-            held,
             writes_resolved: u32::from(plan.resolved.is_some()),
             history_scale,
             seen,
@@ -686,6 +698,7 @@ impl TaaPass {
             flicker: plan.flicker.map_or(0, |flicker| pass.sampled(flicker)),
             flickers: pass.storage(plan.flickers, 0),
             stopped,
+            noise: (self.resolved % NOISES) as u32,
             _pad: 0,
         };
         let push = ResolvePush {
@@ -708,7 +721,6 @@ impl TaaPass {
             clip_from_world: drawn.unjittered,
             jitter: drawn.jitter.to_array(),
             exposure: drawn.exposure,
-            held: held.saturating_add(1),
             stopped,
         });
         Ok(())
@@ -729,7 +741,10 @@ impl TaaPass {
 
 #[cfg(test)]
 mod tests {
+    use gg_core::math::{DVec3, DVec4, EulerRot, Quat};
+
     use super::*;
+    use crate::{Projection, Viewpoint};
 
     /// The offsets are the first eight Halton numbers of bases 2 and 3. They lie within half a
     /// pixel each way and average to the pixel's center.
@@ -801,6 +816,40 @@ mod tests {
                 "{k}: {shader} {frames}"
             );
         }
+    }
+
+    /// A still camera 900 units from the origin moves nothing on screen, however near, and a step of
+    /// it moves a point as the world's coordinates say.
+    #[test]
+    fn a_still_view_far_from_the_origin_stays_still() {
+        let clip_from_world = |across: f64| {
+            let viewpoint = Viewpoint {
+                position: DVec3::new(900.3 + across, 31.7, -900.9),
+                rotation: Quat::from_euler(EulerRot::YXZ, 0.7, -0.3, 0.0),
+                projection: Projection::Perspective {
+                    fov: 1.0,
+                    near: 0.05,
+                },
+            };
+            viewpoint.view_projection(1.6)
+        };
+        let now = clip_from_world(0.0);
+        for depth in [0.0, 0.001, 0.025, 0.5] {
+            let seen = Vec4::new(0.43, -0.71, depth, 1.0);
+            let still = previous_from_clip(now, now) * seen;
+            let moved = (still / still.w - seen).truncate().truncate();
+            // Pixels of a view 3024 wide.
+            assert!(
+                moved.abs().max_element() * 1512.0 < 0.001,
+                "{depth}: {moved}"
+            );
+        }
+        let stepped = clip_from_world(-0.25);
+        let point = now.as_dmat4().inverse() * DVec4::new(0.43, -0.71, 0.025, 1.0);
+        let truth = stepped.as_dmat4() * point;
+        let before = previous_from_clip(stepped, now) * Vec4::new(0.43, -0.71, 0.025, 1.0);
+        let off = (before / before.w).as_dvec4() - truth / truth.w;
+        assert!(off.truncate().abs().max_element() * 1512.0 < 0.001, "{off}");
     }
 
     /// A point moves by the offset in normalized coordinates at any depth, with perspective or

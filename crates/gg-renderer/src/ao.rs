@@ -2,13 +2,13 @@
 //!
 //! It counts the light that gets past what's near the point, and it's found from the view's depth.
 //! `shaders/ao.slang` computes XeGTAO's ground-truth ambient occlusion in compute passes, into an
-//! image of the view's size. The passes run after the opaque depth and before shading. A
-//! [`History`] averages the occlusion over frames, so its screen-space noise doesn't stay put as
-//! the view moves.
+//! image of the size the view is drawn at. The passes run after the opaque depth and before
+//! shading. A [`History`] averages the occlusion over frames, so its screen-space noise doesn't
+//! stay put as the view moves.
 //!
-//! A view of more than [`HALF_ABOVE`] pixels computes it at half its size across and down: see
-//! [`occlusion_size`]. A last pass then upsamples it to the view's size, weighting each
-//! neighbor by how near its depth is.
+//! A view of more than [`HALF_ABOVE`] pixels computes it at half that size across and down: see
+//! [`occlusion_size`]. A last pass then upsamples it, weighting each neighbor by how near its depth
+//! is.
 
 use std::mem::offset_of;
 use std::sync::Arc;
@@ -66,12 +66,14 @@ const CYCLES: u64 = 8;
 /// darkening of creases a few pixels across, but the shaded view there hardly shows that darkening.
 const HALF_ABOVE: u64 = 1920 * 1080;
 
-/// Returns the size a view of `size` computes its ambient occlusion at.
+/// Returns the size a `view` drawn at `size` computes its ambient occlusion at.
 ///
-/// The size is half, rounded up, if `half` says so. If `half` is `None`, the size is half when the
-/// view has more than [`HALF_ABOVE`] pixels. Otherwise it's the view's own size.
-pub(crate) fn occlusion_size(size: [u32; 2], half: Option<bool>) -> [u32; 2] {
-    let pixels = u64::from(size[0]) * u64::from(size[1]);
+/// The size is half of `size`, rounded up, if `half` says so. If `half` is `None`, it's half when the
+/// view has more than [`HALF_ABOVE`] pixels, however small it's drawn. By the drawn size, a Retina
+/// view's occlusion took twice the pixels at a render scale of 0.5 that it takes at 0.67. Otherwise
+/// it's `size`.
+pub(crate) fn occlusion_size(size: [u32; 2], view: [u32; 2], half: Option<bool>) -> [u32; 2] {
+    let pixels = u64::from(view[0]) * u64::from(view[1]);
     if half.unwrap_or(pixels > HALF_ABOVE) {
         size.map(|side| side.div_ceil(2))
     } else {
@@ -438,7 +440,7 @@ pub(crate) struct AoPass {
 /// It takes the nearer of `depths`. `history` is the image it accumulates against, with the matrix
 /// that drew that image.
 pub(crate) struct Plan {
-    /// The occlusion's size, and the view's.
+    /// The occlusion's size, and the size the view is drawn at.
     size: [u32; 2],
     view: [u32; 2],
     depths: [ImageId; 2],
@@ -498,10 +500,10 @@ impl AoPass {
 
     /// Declares frame `frame`'s ambient occlusion in `graph`.
     ///
-    /// - It computes at `size`, which is [`occlusion_size`] of `view`, the view's size.
+    /// - It computes at `size`, from [`occlusion_size`]. The view is drawn at `view`.
     /// - It reads `depths`, where the nearest is what's opaque, and `motions`, the world-space
     ///   motion pairing with `depths`, for per-pixel history reprojection in the last denoise.
-    /// - It writes an image of the view's size, which shading then samples.
+    /// - It writes an image of size `view`, which shading then samples.
     /// - It's denoised [`DENOISES`] times. The last denoise accumulates into whichever of a
     ///   [`History`]'s two images (targets `first` and `first + 1`) the frame before didn't. It
     ///   accumulates against the other, if `against` gives that frame's matrix
@@ -823,11 +825,16 @@ mod tests {
 
     #[test]
     fn views_past_1080p_occlude_at_half_size_rounded_up() {
-        assert_eq!(occlusion_size([1920, 1080], None), [1920, 1080]);
-        assert_eq!(occlusion_size([1920, 1081], None), [960, 541]);
-        assert_eq!(occlusion_size([3024, 1890], None), [1512, 945]);
-        assert_eq!(occlusion_size([3024, 1890], Some(false)), [3024, 1890]);
-        assert_eq!(occlusion_size([193, 1], Some(true)), [97, 1]);
+        let whole = |view, half| occlusion_size(view, view, half);
+        assert_eq!(whole([1920, 1080], None), [1920, 1080]);
+        assert_eq!(whole([1920, 1081], None), [960, 541]);
+        assert_eq!(whole([3024, 1890], None), [1512, 945]);
+        assert_eq!(whole([3024, 1890], Some(false)), [3024, 1890]);
+        assert_eq!(whole([193, 1], Some(true)), [97, 1]);
+        // Drawn below its size, by the size it shows at.
+        let retina = |size| occlusion_size(size, [3024, 1890], None);
+        assert_eq!(retina([1512, 945]), [756, 473]);
+        assert_eq!(occlusion_size([960, 540], [1920, 1080], None), [960, 540]);
     }
 
     #[test]

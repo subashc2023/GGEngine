@@ -689,6 +689,11 @@ const PLATE: [u8; 4] = [231, 231, 231, 255];
 /// The bars are a third of a pixel wide. Each of the 8 offsets draws them over pixels the others
 /// don't.
 fn thin_bars(stores: &mut Stores) -> Draws {
+    thin_bars_of(stores, Vec4::new(0.01, 0.01, 0.01, 1.0))
+}
+
+/// [`thin_bars`] of `color`.
+fn thin_bars_of(stores: &mut Stores, color: Vec4) -> Draws {
     let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let mut draws = Draws::default();
@@ -700,7 +705,7 @@ fn thin_bars(stores: &mut Stores) -> Draws {
             Quat::from_rotation_z(0.15 + 0.3 * i as f32),
             Vec3::new(-1.0 + 0.5 * i as f32, 0.0, 0.0),
         );
-        draws.push(square, flat, bar, Vec4::new(0.01, 0.01, 0.01, 1.0));
+        draws.push(square, flat, bar, color);
     }
     draws
 }
@@ -709,24 +714,53 @@ fn thin_bars(stores: &mut Stores) -> Draws {
 ///
 /// Clipping to the pixels round each pixel moved 24. Those pixels hold the bars only at some
 /// offsets.
+///
+/// Red bars move no more than 3, and show 1.17 times the red of a view of 8 times the pixels each
+/// way, averaged down, because the resolve weighs their dimmer light over the plate's. A share of
+/// each frame's hue that falls with how far it is from the history's showed 0.93 of it.
 pub(crate) fn antialiasing_steadies_what_is_thinner_than_a_pixel() {
-    steadies_what_is_thinner_than_a_pixel(1.0);
+    const BY: u32 = 8;
+    steadies_what_is_thinner_than_a_pixel(1.0, Vec4::new(0.01, 0.01, 0.01, 1.0), 2);
+    let red = Vec4::new(0.8, 0.02, 0.02, 1.0);
+    let (seen, size) = steadies_what_is_thinner_than_a_pixel(1.0, red, 3);
+    let mut renderer = renderer(size * BY, size * BY);
+    let mut stores = Stores::default();
+    let draws = thin_bars_of(&mut stores, red);
+    let (viewport, viewpoint) = (filling([size * BY; 2]), seeing_from(Vec3::ZERO));
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    let truth = averaged_down(&frame_pixels(&mut renderer), size * BY, BY);
+    shut_down(renderer);
+    let redness = |pixels: &[u8]| -> f32 {
+        let pixels = pixels.as_chunks::<4>().0.iter();
+        pixels.map(|p| decoded(p[0]) - decoded(p[2])).sum()
+    };
+    let (seen, truth) = (redness(&seen), redness(&truth));
+    assert!(
+        seen >= 1.05 * truth,
+        "thin red bars show {seen} more red than blue in all, of {truth}"
+    );
 }
 
 /// [`thin_bars`] still, drawn at half the view's size and upscaled by TAA: settled, no channel
 /// moves more than 2 levels over 16 frames. The bars are a sixth of a drawn pixel wide.
 pub(crate) fn antialiasing_upscaling_steadies_what_is_thinner_than_a_pixel() {
-    steadies_what_is_thinner_than_a_pixel(0.5);
+    steadies_what_is_thinner_than_a_pixel(0.5, Vec4::new(0.01, 0.01, 0.01, 1.0), 2);
 }
 
-/// [`antialiasing_steadies_what_is_thinner_than_a_pixel`]'s test, drawn at `render_scale`.
-fn steadies_what_is_thinner_than_a_pixel(render_scale: f32) {
+/// [`antialiasing_steadies_what_is_thinner_than_a_pixel`]'s steadiness, of bars of `color` drawn at
+/// `render_scale`: no channel moves more than `most` levels. Returns the last frame and its side.
+fn steadies_what_is_thinner_than_a_pixel(
+    render_scale: f32,
+    color: Vec4,
+    most: u8,
+) -> (Vec<u8>, u32) {
     const SIZE: u32 = 64;
     const SETTLE: usize = 160;
     const FRAMES: usize = 16;
     let mut renderer = renderer(SIZE, SIZE);
     let mut stores = Stores::default();
-    let draws = thin_bars(&mut stores);
+    let draws = thin_bars_of(&mut stores, color);
     let (viewport, viewpoint) = (filling([SIZE, SIZE]), seeing_from(Vec3::ZERO));
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     let mut drawn = Vec::new();
@@ -747,7 +781,7 @@ fn steadies_what_is_thinner_than_a_pixel(render_scale: f32) {
     for channel in (0..(SIZE * SIZE * 4) as usize).filter(|channel| channel % 4 != 3) {
         let values = drawn.iter().map(|frame| frame[channel]);
         let range = values.clone().max().unwrap_or(0) - values.min().unwrap_or(0);
-        if range > 2 {
+        if range > most {
             moving += 1;
         }
         if range > worst {
@@ -756,10 +790,11 @@ fn steadies_what_is_thinner_than_a_pixel(render_scale: f32) {
     }
     let at = [at as u32 % SIZE, at as u32 / SIZE];
     assert!(
-        worst <= 2,
+        worst <= most,
         "at {render_scale}, a pixel at {at:?} moves {worst} levels over {FRAMES} still frames, and \
-         {moving} channels more than 2"
+         {moving} channels more than {most}"
     );
+    (drawn.pop().expect("frames"), SIZE)
 }
 
 /// A cut's first frame under TAA resolves without the history of the view before it.
@@ -1669,54 +1704,68 @@ pub fn antialiasing_clears_flicker_wake_quickly_behind_crossing_speck() {
     );
 }
 
-/// A 4-pixel square blinking every 5 frames over a dark plate in a still view leaves no ghost.
+/// A 4-pixel square blinking every 5 frames over a plate in a still view leaves no ghost.
 ///
-/// Each last frame off shows the plate within a level. The square's edge looks like flicker. But
-/// the edge stood still and changed at an offset, which offsets alone don't do. Taking the edge for
-/// flicker kept 135.
+/// Each last frame off shows the plate within a level, at the view's size and drawn at 0.75 of it.
+///
+/// - A bright square over a dark plate: its edge looks like flicker. But the edge stood still and
+///   changed at an offset, which offsets alone don't do. Taking the edge for flicker kept 135.
+/// - A blue square over a red plate, and a magenta one over a green plate, as bright by YCoCg's
+///   luminance: only the hue changes. Judged by that luminance alone, the red plate stayed purple.
 pub(crate) fn antialiasing_keeps_no_ghost_of_what_blinks_in_a_still_view() {
     const SIZE: u32 = 64;
     const SHOWS: usize = 5;
-    /// The plate's 0.05, sRGB-encoded.
-    const DARK: u8 = 63;
-    let mut renderer = renderer(SIZE, SIZE);
-    let mut stores = Stores::default();
-    let flat = flat_shader(&mut stores.shaders);
-    let square = square(&mut stores.meshes);
-    let drawing = |frame: usize| {
-        let mut draws = Draws::default();
-        let behind =
-            Mat4::from_translation(Vec3::new(0.0, 0.0, -0.01)) * Mat4::from_scale(Vec3::splat(8.0));
-        draws.push(square, flat, behind, Vec4::new(0.05, 0.05, 0.05, 1.0));
-        if (frame / SHOWS).is_multiple_of(2) {
-            let lit = Mat4::from_scale(Vec3::splat(4.0 / pixels_a_unit(SIZE)));
-            draws.push(square, flat, lit, Vec4::new(0.8, 0.8, 0.8, 1.0));
-        }
-        draws
-    };
-    let (viewport, viewpoint) = (filling([SIZE, SIZE]), seeing_from(Vec3::ZERO));
-    let draws = drawing(0);
-    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    for frame in 0..160 {
-        let draws = drawing(frame);
-        let data = RenderData {
-            antialiasing: Antialiasing::Taa,
-            ..stores.data(viewport, viewpoint, &draws)
+    let gray = |light: f32| Vec4::new(light, light, light, 1.0);
+    let (red, blue) = (Vec4::new(0.8, 0.0, 0.0, 1.0), Vec4::new(0.0, 0.0, 0.8, 1.0));
+    let (green, magenta) = (Vec4::new(0.0, 0.8, 0.0, 1.0), Vec4::new(0.8, 0.0, 0.8, 1.0));
+    for (plate, blinking, render_scale) in [
+        (gray(0.05), gray(0.8), 1.0),
+        (green, magenta, 1.0),
+        (red, blue, 0.75),
+    ] {
+        let mut renderer = renderer(SIZE, SIZE);
+        let mut stores = Stores::default();
+        let flat = flat_shader(&mut stores.shaders);
+        let square = square(&mut stores.meshes);
+        let drawing = |frame: usize| {
+            let mut draws = Draws::default();
+            let behind = Mat4::from_translation(Vec3::new(0.0, 0.0, -0.01))
+                * Mat4::from_scale(Vec3::splat(8.0));
+            draws.push(square, flat, behind, plate);
+            if (frame / SHOWS).is_multiple_of(2) {
+                let lit = Mat4::from_scale(Vec3::splat(4.0 / pixels_a_unit(SIZE)));
+                draws.push(square, flat, lit, blinking);
+            }
+            draws
         };
-        render_without_ui(&mut renderer, data);
-        if frame < 100 || frame % (2 * SHOWS) != 2 * SHOWS - 1 {
-            continue;
+        let (viewport, viewpoint) = (filling([SIZE, SIZE]), seeing_from(Vec3::ZERO));
+        let draws = drawing(0);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let shown = plate.to_array().map(encoded);
+        for frame in 0..160 {
+            let draws = drawing(frame);
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                render_scale,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            if frame < 100 || frame % (2 * SHOWS) != 2 * SHOWS - 1 {
+                continue;
+            }
+            let pixels = frame_pixels(&mut renderer);
+            let middle = region(&pixels, SIZE, [SIZE / 2 - 1, SIZE / 2 - 1], [3, 3]);
+            let off = (middle.as_chunks::<4>().0.iter())
+                .flat_map(|pixel| (0..3).map(|i| pixel[i].abs_diff(shown[i])))
+                .max();
+            assert!(
+                off <= Some(1),
+                "at {render_scale}, frame {frame}, the last of 5 without the {blinking} square, is \
+                 {off:?} levels off the {plate} plate where its middle was"
+            );
         }
-        let pixels = frame_pixels(&mut renderer);
-        let middle = region(&pixels, SIZE, [SIZE / 2 - 1, SIZE / 2 - 1], [3, 3]);
-        let brightest = middle.as_chunks::<4>().0.iter().map(|pixel| pixel[1]).max();
-        assert!(
-            brightest <= Some(DARK + 1),
-            "frame {frame}, the last of 5 without the square, shows as bright as {brightest:?} \
-             where its middle was"
-        );
+        shut_down(renderer);
     }
-    shut_down(renderer);
 }
 
 /// [`edges_seen`] drawn at half the view's size and upscaled by TAA, against its reference of
@@ -2084,6 +2133,62 @@ pub(crate) fn smaa_smooths_edges_in_a_frame() {
     );
 }
 
+/// A flat square turned over a grainy wall, by SMAA, against the view 8 times larger averaged down.
+///
+/// The wall's grain, a texel a pixel, strays from its mean by up to a seventh of the square's step. It
+/// must not be taken for an edge that's filtered already: the square's edge comes at most two thirds
+/// as far from how much of each pixel it covers as without antialiasing.
+pub(crate) fn smaa_smooths_edges_over_a_texture() {
+    const SIZE: u32 = 96;
+    const LARGER: u32 = 8;
+    let render = |scale: u32, antialiasing| {
+        let size = SIZE * scale;
+        let mut renderer = renderer(size, size);
+        let mut stores = Stores::default();
+        let grain: Vec<u8> = (0..SIZE * SIZE)
+            .flat_map(|i| {
+                let mixed = (i ^ (i >> 13)).wrapping_mul(1_274_126_177);
+                let level = 30 + ((mixed ^ (mixed >> 16)) % 41) as u8;
+                [level, level, level, 255]
+            })
+            .collect();
+        let wall = (stores.textures)
+            .add("wall", [SIZE; 2], grain, Mipmaps::None)
+            .expect("a texture");
+        let mut draws = Draws::default();
+        let wall = Sprite {
+            texture: Some(wall),
+            sampler: Sampler::NearestClamp,
+            ..Sprite::default()
+        };
+        draws.push_sprite(Mat4::from_scale(Vec3::splat(2.0)), wall);
+        let square = Sprite {
+            color: Vec3::splat(decoded(190)).extend(1.0),
+            ..Sprite::default()
+        };
+        let turned = Mat4::from_rotation_z(0.35) * Mat4::from_scale(Vec3::splat(1.3));
+        draws.push_sprite(turned, square);
+        let (viewport, viewpoint) = (filling([size; 2]), Viewpoint::default());
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let data = RenderData {
+            antialiasing,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let pixels = frame_pixels(&mut renderer);
+        shut_down(renderer);
+        pixels
+    };
+    let truth = averaged_down(&render(LARGER, Antialiasing::None), SIZE * LARGER, LARGER);
+    let drawn = linear_distance(&render(1, Antialiasing::None), &truth);
+    let smaa = linear_distance(&render(1, Antialiasing::Smaa), &truth);
+    assert!(
+        smaa < 0.67 * drawn,
+        "the view antialiased by SMAA is {smaa} from the view averaged down, and the view \
+         without antialiasing {drawn}"
+    );
+}
+
 /// A moving texture can change an edge by one display level. Crossing the edge detector's
 /// threshold must not switch on a whole diagonal's blend in one frame.
 pub(crate) fn smaa_does_not_flash_as_contrast_crosses_its_threshold() {
@@ -2230,12 +2335,19 @@ fn disk(meshes: &mut Meshes, segments: u32) -> Mesh<[f32; 3]> {
 /// - 1, which PBR Neutral's shoulder would darken;
 /// - 16 under PBR Neutral, which linear blending would brighten;
 /// - 2 under PBR Neutral graded by 0.5 after SMAA.
+///
+/// Below a render scale of 1, the upscale's filter blurs the edges. It leaves those of a disk of 16 as
+/// near their coverage as those of 0.25, where filtering plain light took them for white.
 pub(crate) fn smaa_blends_by_how_much_of_each_pixel_the_edge_covers() {
     const SIZE: u32 = 96;
     const LARGER: u32 = 8;
     // Each frame's green in linear light, a frame per `antialiasing` from one renderer, because
     // SMAA keeps nothing between frames.
-    let render = |light: f32, tonemapper, slope: f32, scale: u32, antialiasing: &[Antialiasing]| {
+    let render = |light: f32,
+                  tonemapper,
+                  slope: f32,
+                  (scale, render_scale): (u32, f32),
+                  antialiasing: &[Antialiasing]| {
         let size = SIZE * scale;
         let mut renderer = renderer(size, size);
         let mut stores = Stores::default();
@@ -2252,6 +2364,7 @@ pub(crate) fn smaa_blends_by_how_much_of_each_pixel_the_edge_covers() {
                     clear_color: [0.0, 0.0, 0.0, 1.0],
                     tonemapper,
                     antialiasing,
+                    render_scale,
                     color_grading: ColorGrading {
                         slope: Vec3::splat(slope),
                         ..ColorGrading::IDENTITY
@@ -2273,16 +2386,16 @@ pub(crate) fn smaa_blends_by_how_much_of_each_pixel_the_edge_covers() {
     };
     // SMAA's and the unaliased frame's mean distance from coverage, per eighth from the right and
     // overall, over pixels 2% to 98% covered in the larger view; and SMAA's worst pixel.
-    let distances = |light: f32, tonemapper, slope: f32| {
+    let distances = |light: f32, tonemapper, slope: f32, render_scale: f32| {
         let modes = [Antialiasing::Smaa, Antialiasing::None];
         let [smaa, aliased] =
-            <[Vec<f32>; 2]>::try_from(render(light, tonemapper, slope, 1, &modes))
+            <[Vec<f32>; 2]>::try_from(render(light, tonemapper, slope, (1, render_scale), &modes))
                 .expect("a frame each");
         let [larger] = <[Vec<f32>; 1]>::try_from(render(
             light,
             tonemapper,
             slope,
-            LARGER,
+            (LARGER, 1.0),
             &[Antialiasing::None],
         ))
         .expect("a frame");
@@ -2329,8 +2442,16 @@ pub(crate) fn smaa_blends_by_how_much_of_each_pixel_the_edge_covers() {
         (16.0, Tonemapper::PbrNeutral, 1.0, [0.12, 0.15, 0.3]),
         (2.0, Tonemapper::PbrNeutral, 0.5, [0.12, 0.15, 0.3]),
     ];
+    let [dim, bright] = [0.25, 16.0].map(|light| {
+        let (_, [smaa, _], _) = distances(light, Tonemapper::PbrNeutral, 1.0, 0.75);
+        smaa
+    });
+    assert!(
+        bright < 1.2 * dim,
+        "upscaled, a disk of 16's edge shows its coverage {bright} off, and one of 0.25's {dim}"
+    );
     for (light, tonemapper, slope, [most, most_eighth, most_pixel]) in cases {
-        let (means, all, worst) = distances(light, tonemapper, slope);
+        let (means, all, worst) = distances(light, tonemapper, slope, 1.0);
         assert!(
             all[0] < most && all[1] > 0.2,
             "the disk of {light}'s edge shows its coverage {} off with SMAA, and {} off without \

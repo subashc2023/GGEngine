@@ -2825,7 +2825,8 @@ impl Renderer {
         // The occlusion is averaged over frames in a history of the occlusion's size. A frame
         // rendering the view without occlusion defers releasing the history. The average is against
         // what the frame before accumulated, if it did at this size and this frame keeps history.
-        let occlusion_size = ao::occlusion_size(rendered, self.half_size_occlusion);
+        let occlusion_size =
+            ao::occlusion_size(rendered, data.viewport.size, self.half_size_occlusion);
         if occluded.is_some() {
             self.carried.ao.prepare(&self.device, occlusion_size)?;
         } else if renders_view {

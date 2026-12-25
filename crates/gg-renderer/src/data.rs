@@ -576,7 +576,8 @@ pub struct Settings<'a> {
     /// Contacts darken and near surfaces color each other as paths traced show. It isn't on by
     /// default, because it takes Bistro's frames about half as long again (docs/PLAN.md).
     pub gathers_light: bool,
-    /// Compute ambient occlusion at half the view's size or at its own, to test or measure each.
+    /// Compute ambient occlusion at half the size the view is drawn at or at all of it, to test or
+    /// measure each.
     ///
     /// Without it, the view's size decides: half past 1920 by 1080 pixels, upsampled by depth.
     pub half_size_occlusion: Option<bool>,

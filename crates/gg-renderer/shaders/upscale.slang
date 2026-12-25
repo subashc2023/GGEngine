@@ -1,9 +1,10 @@
 // The view rendered below its size, upscaled to it before the canvas draws over it, where TAA
 // doesn't resolve it at its size. Under TAA, only the IDs are upscaled here (`ids_main`).
 //
-// - Colors: a Catmull-Rom filter of the 4 by 4 texels round each pixel, less the corners, in five
-//   bilinear samples (Jimenez, "Filmic SMAA", 2016), as TAA samples its history. It's clamped to
-//   the 2 by 2 nearest texels' least and most, so a bright edge leaves no dark ring.
+// - Colors: a Catmull-Rom filter of the 4 by 4 texels round each pixel, less the corners, in four
+//   loads and four bilinear samples (after Jimenez, "Filmic SMAA", 2016). It's clamped to the 2 by 2
+//   nearest texels' least and most, so a bright edge leaves no dark ring. Light past white is squeezed
+//   as it's filtered (`squeezed`), so an edge that SMAA smoothed beside a lamp stays smooth.
 // - Alpha: bilinear.
 // - IDs: the nearest texel's, as they don't blend.
 //
@@ -33,6 +34,19 @@ struct Targets {
     uint2 id : SV_Target1;
 };
 
+// `light` past 1, SDR's white, rolled off toward 2 by its brightest channel, so its hue holds;
+// `let_out` takes it back. Filtered as it is, a sliver of a lamp in a pixel shows as white as a whole
+// one. Rolled off toward 1, as a tonemapper shows it, edges beside a sky of 1.5 to 4 come out softer.
+float3 squeezed(float3 light) {
+    float peak = max(light.r, max(light.g, light.b));
+    return peak > 1.0 ? light * ((2.0 - 1.0 / peak) / peak) : light;
+}
+
+float3 let_out(float3 color) {
+    float peak = max(color.r, max(color.g, color.b));
+    return peak > 1.0 ? color / max((2.0 - peak) * peak, 1.0 / BRIGHTEST) : color;
+}
+
 // The rendered colors at the pixel round `position`.
 float4 upscaled(float2 position) {
     Texture2D colors = textures[push.colors];
@@ -53,26 +67,34 @@ float4 upscaled(float2 position) {
     float2 at0 = (center - 1.0) / texels;
     float2 at12 = (center + w2 / w12) / texels;
     float2 at3 = (center + 2.0) / texels;
-    float3 sum = finite(colors.SampleLevel(filter, float2(at12.x, at0.y), 0.0).rgb) * (w12.x * w0.y)
-        + finite(colors.SampleLevel(filter, float2(at0.x, at12.y), 0.0).rgb) * (w0.x * w12.y)
-        + finite(colors.SampleLevel(filter, at12, 0.0).rgb) * (w12.x * w12.y)
-        + finite(colors.SampleLevel(filter, float2(at3.x, at12.y), 0.0).rgb) * (w3.x * w12.y)
-        + finite(colors.SampleLevel(filter, float2(at12.x, at3.y), 0.0).rgb) * (w12.x * w3.y);
-    float weights = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
-    // The 2 by 2 texels round the pixel, whose centers `center` and `center + 1` are.
+    // The 2 by 2 texels round the pixel, whose centers `center` and `center + 1` are, one by one, so
+    // that none mixes before it's squeezed. Those round them weigh little, so they mix in pairs.
+    int2 first = int2(center - 0.5);
     int2 last = int2(push.rendered) - 1;
-    int2 first = clamp(int2(center - 0.5), int2(0, 0), last);
+    float2 near[2] = { w1, w2 };
+    float3 sum = float3(0.0);
     float3 least = float3(1.0e9);
     float3 most = float3(-1.0e9);
     for (int y = 0; y <= 1; y++) {
         for (int x = 0; x <= 1; x++) {
-            int2 texel = min(first + int2(x, y), last);
-            float3 c = finite(colors.Load(int3(texel, 0)).rgb);
+            int2 texel = clamp(first + int2(x, y), int2(0, 0), last);
+            float3 c = squeezed(finite(colors.Load(int3(texel, 0)).rgb));
+            sum += c * (near[x].x * near[y].y);
             least = min(least, c);
             most = max(most, c);
         }
     }
-    return float4(clamp(sum / weights, least, most), colors.SampleLevel(filter, uv, 0.0).a);
+    sum += squeezed(finite(colors.SampleLevel(filter, float2(at12.x, at0.y), 0.0).rgb))
+            * (w12.x * w0.y)
+        + squeezed(finite(colors.SampleLevel(filter, float2(at0.x, at12.y), 0.0).rgb))
+            * (w0.x * w12.y)
+        + squeezed(finite(colors.SampleLevel(filter, float2(at3.x, at12.y), 0.0).rgb))
+            * (w3.x * w12.y)
+        + squeezed(finite(colors.SampleLevel(filter, float2(at12.x, at3.y), 0.0).rgb))
+            * (w12.x * w3.y);
+    float weights = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+    float3 color = let_out(clamp(sum / weights, least, most));
+    return float4(finite(color), colors.SampleLevel(filter, uv, 0.0).a);
 }
 
 // The rendered IDs at the texel nearest `position`.
