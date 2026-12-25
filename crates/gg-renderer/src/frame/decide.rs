@@ -246,6 +246,7 @@ mod tests {
             viewpoint: Viewpoint::default(),
             origin: DVec3::ZERO,
             cut: false,
+            jumped: false,
             uploads,
             draws,
             canvas,

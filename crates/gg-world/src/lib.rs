@@ -85,6 +85,10 @@ mod sealed {
 pub trait WorldInternal: sealed::Sealed {
     /// Moves the change tick on.
     fn advance(&mut self);
+    /// How many times entities have jumped ([`World::reset_interpolation`]).
+    fn interpolation_resets(&self) -> u64;
+    /// Whether living `entity` or an ancestor jumped since the world counted `count` jumps.
+    fn jumped_since(&self, entity: Entity, count: u64) -> bool;
     /// Counts a tick begun, as each tick takes its input.
     fn begin_tick(&mut self);
     /// Turns the events sent since the last tick began into the ones scripts receive.

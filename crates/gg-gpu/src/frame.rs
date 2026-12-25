@@ -535,11 +535,14 @@ impl Frames {
     ///
     /// Targets:
     ///
-    /// - The first paces the frame: a swapchain waits until the display lets go of an image.
+    /// - The first paces the frame: a swapchain waits until the display lets go of an image, unless
+    ///   it keeps one already ([`await_next`](Self::await_next)).
     ///   Returns `None` if the first has nothing to render into, like a minimized window's
     ///   swapchain.
     /// - The others are rendered into only if their swapchains have an image free at once, so a
     ///   slower display doesn't slow the frame. An offscreen image is always rendered into.
+    /// - A later swapchain whose window isn't shown is left out ([`Swapchain::set_visible`]). On
+    ///   macOS, asking for an image can block for up to a second, whatever timeout it's given.
     /// - A later swapchain is left out with a warning, like one without an image free, if it's
     ///   lost for good ([`Swapchain::lost`]) or its acquire fails other than by device loss.
     /// - A swapchain whose surface was lost makes another for its window as it acquires.
@@ -764,6 +767,45 @@ impl Frames {
         }))
     }
 
+    /// Waits until the next frame can begin without a wait: until the GPU has finished the frame
+    /// that last used its resources, and the display has let go of an image of `swapchain`, which
+    /// the swapchain keeps for it.
+    ///
+    /// Returns when the GPU finished that frame, if this waited for it.
+    ///
+    /// A swapchain that keeps no image leaves the wait, or its failure, to the frame.
+    ///
+    /// # Errors
+    ///
+    /// - The wait for the GPU fails, such as with `gpu.hang` past its deadline, or with the
+    ///   device's loss.
+    /// - The wait for the display passes its deadline, or loses the device.
+    pub fn await_next(&mut self, swapchain: Option<&mut Swapchain>) -> Result<Option<Instant>> {
+        let _zone = gg_core::zone!();
+        let mut freed = None;
+        if self.failed {
+            return Ok(freed);
+        }
+        if let Some(previous) = self.submitted.checked_sub(FRAMES_IN_FLIGHT) {
+            // SAFETY: the timeline semaphore is live.
+            let finished =
+                unsafe { self.device.raw().get_semaphore_counter_value(self.timeline) }.map_err(
+                    vk_failed("vkGetSemaphoreCounterValue", "semaphore \"frame timeline\""),
+                )?;
+            if finished <= previous {
+                self.wait(previous + 1)?;
+                freed = Some(Instant::now());
+            }
+        }
+        match swapchain.map_or(Ok(()), Swapchain::acquire_ahead) {
+            Err(error) if matches!(failure(&error), Failure::Surface | Failure::Memory) => {
+                gg_core::log_debug!(error);
+                Ok(freed)
+            }
+            acquired => acquired.map(|()| freed),
+        }
+    }
+
     /// Leaves the frames as before a begin that recorded nothing: the last frame submitted is again
     /// the last begun, and what the begin let go of retires with it.
     ///
@@ -830,11 +872,15 @@ impl Frames {
     /// begins recording the commands. `images` stays empty if the first target has no image.
     fn start(&mut self, slot: usize, targets: &mut [Target<'_>]) -> Result<()> {
         for (i, target) in targets.iter_mut().enumerate() {
-            let acquired = self.slots[slot].acquired[i];
+            let acquired = &mut self.slots[slot].acquired[i];
             let image = match target {
                 // A lost swapchain is left out, like one without an image free, because it
                 // presents nothing again.
-                Target::Swapchain(swapchain) if i > 0 && swapchain.lost() => None,
+                Target::Swapchain(swapchain)
+                    if i > 0 && (swapchain.lost() || !swapchain.visible()) =>
+                {
+                    None
+                }
                 Target::Swapchain(swapchain) => {
                     // SAFETY: the semaphore is unsignaled with no wait pending. It's new, or the
                     // frame that last used this slot waited on it or left it unsignaled, and that

@@ -766,15 +766,15 @@ fn steadies_what_is_thinner_than_a_pixel(render_scale: f32) {
 ///
 /// Eight frames see a sphere and a turned square from the left, then one from the right. Cut to,
 /// the last frame matches one after a frame that didn't resolve, which takes no history, at the
-/// same offset. Not cut to, it blends in the view from the left. Seen from a tool's viewport,
-/// which cuts with every move, it keeps the history.
+/// same offset. So does one jumped to. Not cut to, it blends in the view from the left. Seen from a
+/// tool's viewport, which cuts with every move, it keeps the history.
 pub(crate) fn antialiasing_forgets_its_history_at_a_cut() {
     const SIZE: u32 = 64;
     const BEFORE: usize = 8;
     let (left, right) = (Vec3::new(-1.5, 0.3, 0.0), Vec3::new(1.5, -0.3, 0.0));
     // The last frame, cut to or not, after a frame without antialiasing or not, from the viewport
     // or not.
-    let seen = |cut: bool, skipped: bool, from_viewport: bool| {
+    let seen = |cut: bool, jumped: bool, skipped: bool, from_viewport: bool| {
         let mut renderer = renderer(SIZE, SIZE);
         let mut stores = Stores::default();
         let flat = flat_shader(&mut stores.shaders);
@@ -804,37 +804,42 @@ pub(crate) fn antialiasing_forgets_its_history_at_a_cut() {
             seeing_from(left),
             &draws,
         );
-        let mut frame = |renderer: &mut Renderer, from, antialiasing, cut| {
+        let mut frame = |renderer: &mut Renderer, from, antialiasing, [cut, jumped]: [bool; 2]| {
             let data = RenderData {
                 antialiasing,
                 cut,
+                jumped,
                 from_viewport,
                 ..stores.data(viewport, seeing_from(from), &draws)
             };
             render_without_ui(renderer, data);
         };
         for _ in 0..BEFORE {
-            frame(&mut renderer, left, Antialiasing::Taa, false);
+            frame(&mut renderer, left, Antialiasing::Taa, [false; 2]);
         }
         if skipped {
-            frame(&mut renderer, left, Antialiasing::None, false);
+            frame(&mut renderer, left, Antialiasing::None, [false; 2]);
         }
-        frame(&mut renderer, right, Antialiasing::Taa, cut);
+        frame(&mut renderer, right, Antialiasing::Taa, [cut, jumped]);
         let pixels = frame_pixels(&mut renderer);
         shut_down(renderer);
         pixels
     };
-    let without_history = seen(false, true, false);
+    let without_history = seen(false, false, true, false);
     assert!(
-        seen(true, false, false) == without_history,
+        seen(true, false, false, false) == without_history,
         "the cut's frame resolves against a history"
     );
     assert!(
-        seen(false, false, false) != without_history,
+        seen(false, true, false, false) == without_history,
+        "the jump's frame resolves against a history"
+    );
+    assert!(
+        seen(false, false, false, false) != without_history,
         "the frame without a cut takes no history, so the test tests nothing"
     );
     assert!(
-        seen(true, false, true) == seen(false, false, true),
+        seen(true, false, false, true) == seen(false, false, false, true),
         "the viewport's cut forgets the history"
     );
 }

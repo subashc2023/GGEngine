@@ -2,10 +2,11 @@
 //!
 //! ARCHITECTURE.md's Threads describes the design. The main thread hands the renderer over with a
 //! frame's render data once the frame's UI is drawn and tessellated. It takes the renderer back
-//! once the next frame's UI is, waiting if need be. While the renderer is back, the main thread
-//! tells it the windows' sizes, opens and closes their swapchains, and at the end drops it. The
-//! render thread rebuilds a swapchain whose window changed size as it acquires the next image.
-//! Only one thread at a time calls the renderer.
+//! once the next frame's UI is, waiting if need be. Where frames rest, it waits as each ends
+//! instead, before the next reads its input ([`Pace`](crate::pace::Pace)). While the renderer is
+//! back, the main thread tells it the windows' sizes, opens and closes their swapchains, and at the
+//! end drops it. The render thread rebuilds a swapchain whose window changed size as it acquires
+//! the next image. Only one thread at a time calls the renderer.
 
 use std::any::Any;
 use std::mem;
@@ -27,6 +28,7 @@ use gg_renderer::{
     Renderer, Streaming, Tonemapper, Uploads, Viewpoint, Viewport,
 };
 
+use crate::alarm::Alarm;
 use crate::codes;
 use crate::perf;
 #[cfg(feature = "dev")]
@@ -40,6 +42,10 @@ use crate::windows_wait::{Receiver, SyncSender, sync_channel as back_channel};
 /// Its draws, uploads and picks keep their memory from frame to frame. So do the answers to picks
 /// it brings back. Its UI is made anew each frame.
 pub(crate) struct Extracted {
+    /// Set where the main thread rests once it hands the frame over ([`Pace`](crate::pace::Pace)).
+    /// The render thread then keeps the renderer until the next frame can render without a wait,
+    /// and for this long after the GPU finishes the frame before this one.
+    pub(crate) rest: Option<Duration>,
     pub(crate) clear_color: [f32; 4],
     pub(crate) tonemapper: Tonemapper,
     pub(crate) antialiasing: Antialiasing,
@@ -81,6 +87,8 @@ pub(crate) struct Extracted {
     pub(crate) origin: DVec3,
     /// See [`RenderData::cut`].
     pub(crate) cut: bool,
+    /// See [`RenderData::jumped`].
+    pub(crate) jumped: bool,
     pub(crate) draws: Draws,
     /// What the layers drew on the canvas, in the view's pixels.
     pub(crate) canvas: Draws,
@@ -226,6 +234,7 @@ pub(crate) struct Shot {
 impl Default for Extracted {
     fn default() -> Self {
         Self {
+            rest: None,
             clear_color: [0.0; 4],
             tonemapper: Tonemapper::None,
             antialiasing: Antialiasing::None,
@@ -257,6 +266,7 @@ impl Default for Extracted {
             viewpoint: Viewpoint::default(),
             origin: DVec3::ZERO,
             cut: true,
+            jumped: false,
             draws: Draws::default(),
             canvas: Draws::default(),
             uploads: Uploads::default(),
@@ -330,7 +340,8 @@ pub(crate) struct Rendered {
     /// Time taken, waits included.
     pub(crate) render: Duration,
     /// Its waits ([`Renderer::waited`]) plus, for a view read back, the GPU wait and the wait for
-    /// the client to take the frame published before.
+    /// the client to take the frame published before. The rest before the next frame too
+    /// ([`Extracted::rest`]).
     pub(crate) wait: Duration,
     /// Of the rest of the time, the part spent copying the view into the published client's memory.
     pub(crate) publish: Duration,
@@ -350,6 +361,13 @@ pub(crate) trait Render: Send + 'static {
     /// It takes what it applies (uploads, texture changes) and replaces the frame's answers to
     /// picks.
     fn render(&mut self, frame: &mut Extracted) -> Rendered;
+
+    /// Waits until the next frame can render without a wait ([`Renderer::await_next`]).
+    ///
+    /// A test's stand-in waits for nothing.
+    fn await_next(&mut self) -> Result<Option<Instant>> {
+        Ok(None)
+    }
 
     /// The GPU's memory in use and its budget ([`Renderer::memory_budget`]).
     ///
@@ -440,6 +458,7 @@ impl Render for Renderer {
             viewpoint: frame.viewpoint,
             origin: frame.origin,
             cut: frame.cut,
+            jumped: frame.jumped,
             uploads: &mut frame.uploads,
             draws: &frame.draws,
             canvas: &frame.canvas,
@@ -520,6 +539,10 @@ impl Render for Renderer {
             stages: perf::stage_times(self.stage_times()),
             adapted: self.adapted(),
         }
+    }
+
+    fn await_next(&mut self) -> Result<Option<Instant>> {
+        Renderer::await_next(self)
     }
 
     fn memory_budget(&self) -> Option<MemoryBudget> {
@@ -628,6 +651,9 @@ impl Extracted {
 pub(crate) struct RenderThread<R: Render = Renderer> {
     /// The renderer and its last frame, while back.
     home: Option<Box<Trip<R>>>,
+    /// How the last frame rendered, once the renderer is back early ([`rest`](Self::rest)), until
+    /// it's taken.
+    early: Option<thread::Result<Rendered>>,
     /// Sends to the render thread, until the thread is to end.
     to: Option<mpsc::SyncSender<Box<Trip<R>>>>,
     from: Receiver<Box<Trip<R>>>,
@@ -666,6 +692,7 @@ impl<R: Render> RenderThread<R> {
                 frame: Extracted::default(),
                 rendered: None,
             })),
+            early: None,
             to: Some(to),
             from,
             thread: Some(thread),
@@ -736,9 +763,17 @@ impl<R: Render> RenderThread<R> {
     /// Returns how rendering went, or `None` if the renderer was back already. A panic while
     /// rendering resumes here, with the renderer back.
     pub(crate) fn take(&mut self) -> Option<Rendered> {
-        match self.back()? {
+        match self.early.take().or_else(|| self.back())? {
             Ok(rendered) => Some(rendered),
             Err(panic) => panic::resume_unwind(panic),
+        }
+    }
+
+    /// Waits until the renderer is back, and leaves how rendering went to the next
+    /// [`take`](Self::take).
+    pub(crate) fn rest(&mut self) {
+        if let Some(rendered) = self.back() {
+            self.early = Some(rendered);
         }
     }
 
@@ -818,10 +853,26 @@ impl<R: Render> Drop for RenderThread<R> {
     }
 }
 
+/// Waits until the next frame can render without a wait, and until `late` after the GPU let it.
+/// Counts the wait in `rendered`, whose frame fails if the wait does.
+fn rest<R: Render>(renderer: &mut R, alarm: &Alarm, late: Duration, rendered: &mut Rendered) {
+    let start = Instant::now();
+    match renderer.await_next() {
+        // Where the GPU was done already, it has nothing left to do, so the next frame is late as
+        // it is.
+        Ok(freed) => freed.map_or((), |freed| alarm.wait_until(freed + late)),
+        Err(error) => rendered.presented = Err(error),
+    }
+    let rested = start.elapsed();
+    rendered.render += rested;
+    rendered.wait += rested;
+}
+
 /// Runs the render thread: renders each frame handed to it and hands it back.
 ///
 /// It stops once nothing more can be sent.
 fn serve<R: Render>(handed: &mpsc::Receiver<Box<Trip<R>>>, back: &SyncSender<Box<Trip<R>>>) {
+    let alarm = Alarm::default();
     while let Ok(mut trip) = handed.recv() {
         let Trip {
             renderer,
@@ -835,6 +886,14 @@ fn serve<R: Render>(handed: &mpsc::Receiver<Box<Trip<R>>>, back: &SyncSender<Box
         if let Some(output) = &frame.dev.output {
             output.finish(&result);
         }
+        let result = result.and_then(|mut rendered| {
+            if let (Some(late), Ok(true)) = (frame.rest, &rendered.presented) {
+                panic::catch_unwind(AssertUnwindSafe(|| {
+                    rest(renderer, &alarm, late, &mut rendered);
+                }))?;
+            }
+            Ok(rendered)
+        });
         *rendered = Some(result);
         if let Err(mpsc::SendError(trip)) = back.send(trip) {
             // This happens only if the main thread let go without taking the renderer back. It
@@ -860,7 +919,7 @@ mod tests {
     use gg_renderer::MAX_PICKS;
 
     use super::*;
-    use crate::main_loop::{hand_off, take_back};
+    use crate::main_loop::{hand_off, rest, take_back};
     use crate::{Context, EntityId};
 
     // A failure of the renderer's own, as the tests' renderer stands in for one.
@@ -1156,6 +1215,51 @@ mod tests {
         hand_off(&mut render, &mut cx, view, FrameUi::default());
         assert!(cx.pick([50.0, 30.0]).is_some(), "the next frame's");
         take_back(&mut render, &mut cx, Duration::ZERO).expect("a frame");
+    }
+
+    /// A run whose threads' work is short beside its frames rests before each: the renderer is back
+    /// before the next frame reads its input. How the frame rendered still comes with the take.
+    #[test]
+    fn a_run_with_short_work_rests_before_each_frame() {
+        struct Slow(Fake);
+
+        impl Render for Slow {
+            fn render(&mut self, frame: &mut Extracted) -> Rendered {
+                self.0.render(frame)
+            }
+
+            fn await_next(&mut self) -> Result<Option<Instant>> {
+                thread::sleep(Duration::from_millis(20));
+                Ok(Some(Instant::now()))
+            }
+        }
+
+        let mut render = RenderThread::start(Slow(Fake::default())).unwrap();
+        let mut cx = Context::seeded(0);
+        cx.frame.pace.may_rest = true;
+        let view = Viewport {
+            origin: [0, 0],
+            size: [16, 16],
+        };
+        // Frames that a busy machine makes long put the rest off.
+        let mut rested = 0;
+        for _ in 0..5000 {
+            cx.frame.pace.starts(Duration::from_millis(20));
+            let presented = take_back(&mut render, &mut cx, Duration::ZERO);
+            assert!(matches!(presented, Ok(None | Some(true))), "{presented:?}");
+            hand_off(&mut render, &mut cx, view, FrameUi::default());
+            rest(&mut render, &mut cx);
+            if render.home.is_some() {
+                rested += 1;
+                let rendered = render.early.as_ref().expect("how it went is kept");
+                let rendered = rendered.as_ref().expect("no panic");
+                assert!(rendered.wait >= Duration::from_millis(20));
+            }
+            if rested == 4 {
+                return;
+            }
+        }
+        panic!("{rested} frames rested");
     }
 
     /// A run logs `engine.loaded` once: when a frame comes back after the layers attached and

@@ -242,7 +242,7 @@ fn scenes_asked_for_on_the_tick_thread_go_in_as_on_the_main_thread() {
         let mut hashes = Vec::new();
         for (number, scene) in (0..).zip(asked) {
             request(&mut app.stack, scene);
-            let ran = (app.stack).run_ticks(&mut cx, number, 1, true, Instant::now(), 0.0);
+            let ran = (app.stack).run_ticks(&mut cx, number, 1, true, None, Instant::now(), 0.0);
             assert_eq!(ran, Some((1, false)));
             hashes.push(cx.world().hash());
         }

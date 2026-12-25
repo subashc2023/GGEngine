@@ -13,7 +13,7 @@ use tracing::warn;
 
 #[cfg(feature = "dev")]
 use super::Outlining;
-use super::{Context, Pick, Seer};
+use super::{Context, LookMotion, Pick, Seer};
 #[cfg(doc)]
 use crate::audio::Place;
 use crate::camera;
@@ -138,8 +138,9 @@ impl Context {
 
     /// Marks the next frame's view as a cut: the camera jumped there, rather than moved.
     ///
-    /// Call it as a game teleports its camera or the [`set_viewpoint`](Self::set_viewpoint) it
-    /// sets. The frame then keeps nothing of the view before it, as
+    /// Call it as a layer jumps the [`set_viewpoint`](Self::set_viewpoint) it sets. A tick that
+    /// jumps the world's camera calls [`World::teleport`](crate::World::teleport) instead. The
+    /// frame then keeps nothing of the view before it, as
     /// [`RenderData::cut`](gg_renderer::RenderData::cut) says, so TAA shows no blur of the old
     /// view. Without it, a jump is drawn as a fast move.
     ///
@@ -744,6 +745,13 @@ impl Context {
         self.drawing.tick_started = self.world.change_tick();
     }
 
+    /// Has frames from now on draw their views turned by the motion the layers look by that the
+    /// world they draw lacks, `motion`, as [`camera::led`] says. `None` draws them as the ticks
+    /// turned them.
+    pub(crate) fn look_ahead(&mut self, motion: Option<LookMotion>) {
+        self.drawing.look_motion = motion;
+    }
+
     /// Draws the world's entities, after what the layers drew this frame.
     ///
     /// Each entity draws `alpha` of the way from where it was as the latest of the `ticks` ticks
@@ -760,6 +768,13 @@ impl Context {
         crate::sand::fill(&mut self.world);
         (self.drawing.scratch.sand).prepare(&self.world, &mut self.gpu.textures);
         self.drawing.past.resolve(&self.world);
+        if let Some(motion) = self.drawing.look_motion {
+            let mut led = mem::take(&mut self.drawing.led);
+            led.clear();
+            camera::led(&self.world, &self.drawing.past, alpha, motion, &mut led);
+            self.drawing.past.instead(&self.world, &led);
+            self.drawing.led = led;
+        }
         let held = self.world.component::<MeshDraw>();
         self.drawing.placed.place(&self.world, held);
         (self.drawing.placed).draw(
@@ -799,6 +814,13 @@ impl Context {
             (id, seen)
         };
         self.drawing.seen = self.drawing.seen.map(shaken);
+        let (serial, jumps) = mem::replace(
+            &mut self.drawing.jumps,
+            (world.serial(), world.interpolation_resets()),
+        );
+        self.drawing.jumped = serial == world.serial()
+            && (self.drawing.seen.and_then(|(id, _)| world.entity(id)))
+                .is_some_and(|camera| world.jumped_since(camera, jumps));
         // A camera's own environment, then the world's. A development viewport sees through no
         // camera, so it shows the game's view's.
         let camera = (self.drawing.seen).and_then(|(id, _)| world.entity(id));
@@ -1199,6 +1221,7 @@ impl Context {
         let camera_cut = mem::take(&mut self.view.camera_cut)
             && matches!(seer, Seer::Layer | Seer::Camera(_) | Seer::Default);
         frame.cut = camera_cut || self.view.seer != Some((seer, perspective));
+        frame.jumped = mem::take(&mut self.drawing.jumped) && matches!(seer, Seer::Camera(_));
         self.view.seer = Some((seer, perspective));
         (self.output.audio).hear_from(&frame.viewpoint, viewport.size, &self.world);
         frame.outline = outline.map(|(roots, color, width)| {

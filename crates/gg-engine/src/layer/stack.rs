@@ -19,7 +19,7 @@ use super::Ticker;
 use super::here::{Away, Here, Hop};
 use super::queued::PLAYER_INPUT;
 use super::tick_thread::TickThread;
-use super::{Asked, Commands, Context, Layer, Tick, Ticks};
+use super::{Asked, Commands, Context, Layer, LookMotion, Share, Tick, Ticks};
 #[cfg(feature = "dev")]
 use crate::DevUi;
 use crate::codes;
@@ -114,13 +114,20 @@ impl Ticking {
     /// returns `false` until the cells it brings in are prepared.
     ///
     /// The layers' commands came in as the batch was lent ([`Stack::run_ticks`]), and so did what
-    /// players did.
-    pub(crate) fn tick_away(&mut self, away: &mut Away, hop: &mut dyn Hop, tick: Tick) -> bool {
+    /// players did. The tick takes `part` of the frame's motion ([`Commands::share`]).
+    pub(crate) fn tick_away(
+        &mut self,
+        away: &mut Away,
+        hop: &mut dyn Hop,
+        tick: Tick,
+        part: f32,
+    ) -> bool {
         let _zone = gg_core::zone!();
         let here = &mut Here::Away(away, hop);
         if !here.cells_ready() {
             return false;
         }
+        share(&mut self.tickers, part);
         let Ticking {
             tickers,
             names,
@@ -135,6 +142,30 @@ impl Ticking {
         Stack::run(tickers, names, recorder, None, sync_test, here, tick);
         unstepped.look(here.world(), tick);
         true
+    }
+}
+
+impl Ticking {
+    /// Has `cx`'s frames draw views turned by the motion the layers look by that the world, as
+    /// these ticks have left it, lacks ([`Context::look_ahead`]).
+    ///
+    /// Not in a session, where the world's looks may be other players', nor where ticks don't
+    /// `share` motion, whose frames draw the world as they left it.
+    fn look_ahead(&mut self, cx: &mut Context, shares: bool) {
+        let looks = shares && self.net.is_none();
+        let queues = self
+            .tickers
+            .iter_mut()
+            .flatten()
+            .filter_map(Ticks::commands);
+        let motion = queues.fold(LookMotion::default(), |all, commands| {
+            let motion = commands.motion();
+            LookMotion {
+                ticked: all.ticked + motion.ticked,
+                waiting: all.waiting + motion.waiting,
+            }
+        });
+        cx.look_ahead(looks.then_some(motion));
     }
 }
 
@@ -372,7 +403,7 @@ impl Stack {
         let values = |queue: &mut dyn Commands| (0..queue.len()).map(|i| queue.value(i)).collect();
         let queues = self.ticking.tickers.iter_mut().map(|ticker| {
             let ticker = ticker.as_mut()?;
-            ticker.receive();
+            ticker.receive_whole();
             ticker.commands().filter(|queue| !queue.edits())
         });
         queues
@@ -549,9 +580,11 @@ impl Stack {
     /// The frame is `dt` after the last. Entities aren't drawn where the client's ticks left them
     /// ([`Client::interpolate`](crate::net::Client::interpolate)). Call before the world is drawn.
     pub(crate) fn interpolate(&mut self, cx: &mut Context, dt: Duration) {
-        if let Some(Session::Client(client)) = &mut self.ticking.net {
-            cx.drawing.past.instead(&cx.world, client.interpolate(dt));
-        }
+        let instead = match &mut self.ticking.net {
+            Some(Session::Client(client)) => client.interpolate(dt),
+            _ => &[],
+        };
+        cx.drawing.past.instead(&cx.world, instead);
     }
 
     /// Takes what the session sent since the last turn ([`Session::turn`]).
@@ -1377,6 +1410,7 @@ impl Stack {
         for ticker in self.ticking.tickers.iter_mut().flatten() {
             if let Some(queue) = ticker.commands() {
                 queue.receive();
+                queue.share(1.0);
                 queue.clear();
             }
         }
@@ -1532,8 +1566,8 @@ impl Stack {
     /// ([`run_ticks`](Self::run_ticks)).
     ///
     /// If `draws`, frames draw a copy of the world while ticks run, a frame behind them, and the
-    /// frame takes the ticks back as it ends ([`collect`](Self::collect)). Else each frame waits
-    /// for its ticks.
+    /// frame takes the ticks back as it ends ([`collect`](Self::collect)). Else, and while ticks
+    /// stay short, each frame waits for its ticks.
     ///
     /// Fails with `jobs.no_threads` if the thread can't start.
     pub(crate) fn tick_away(&mut self, draws: bool) -> Result<()> {
@@ -1579,40 +1613,78 @@ impl Stack {
     /// a session carries them, a session's asks are unsettled, a script may stop for the debugger,
     /// or a restart in place is due. Where frames draw while ticks run, this returns `None` for
     /// ticks still running, which the frame [collects](Self::collect) as it ends.
+    ///
+    /// The ticks share the motion the layers look by as `share` says, or the first takes it all.
+    /// The frame draws its views turned by what the world it draws lacks of it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a batch's ticks, each from its own owner"
+    )]
     pub(crate) fn run_ticks(
         &mut self,
         cx: &mut Context,
         first: u64,
         most: u64,
         between: bool,
+        share: Option<Share>,
         started: Instant,
         scale: f64,
     ) -> Option<(u64, bool)> {
+        // Every frame, so that each one's motion is told from the frames' before.
+        receive(&mut self.ticking.tickers);
         if most > 0
             && self.ticks_away(cx)
             && let Some(thread) = &mut self.thread
         {
-            // The layers' commands go with the batch, as they'd go to its first tick here.
-            receive(&mut self.ticking.tickers);
-            thread.launch(&mut self.ticking, cx, first, most, between, started, scale);
+            // Before the batch takes any: the frame draws the world before it.
+            self.ticking.look_ahead(cx, share.is_some());
+            let batch = (first, most, between, share);
+            thread.launch(&mut self.ticking, cx, batch, started, scale);
             if thread.draws() {
                 return None;
             }
             let done = thread.collect(&mut self.ticking, cx);
             cx.reclaim_evicted_cells();
+            self.ticking.look_ahead(cx, share.is_some());
             return Some(done);
         }
+        let done = self.run_here(cx, first, most, between, share, started, scale);
+        self.ticking.look_ahead(cx, share.is_some());
+        Some(done)
+    }
+
+    /// Has a frame of a held world, which runs no ticks, draw its views as the one before did.
+    pub(crate) fn hold_looks(&mut self, cx: &mut Context) {
+        self.ticking.look_ahead(cx, true);
+    }
+
+    /// Runs a frame's ticks on the main thread, as [`run_ticks`](Self::run_ticks) says.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a batch's ticks, each from its own owner"
+    )]
+    fn run_here(
+        &mut self,
+        cx: &mut Context,
+        first: u64,
+        most: u64,
+        between: bool,
+        share: Option<Share>,
+        started: Instant,
+        scale: f64,
+    ) -> (u64, bool) {
         let mut ran = 0;
         while ran < most {
             let tick = Tick {
                 number: first + ran,
             };
             if self.net_waits(tick.number) {
-                return Some((ran, true));
+                return (ran, true);
             }
             cx.capture(between);
-            if !self.tick(cx, tick) {
-                return Some((ran, true));
+            let part = share.map_or(1.0, |share| share.part(most - ran - 1));
+            if !self.tick_part(cx, tick, part) {
+                return (ran, true);
             }
             ran += 1;
             #[cfg(feature = "dev")]
@@ -1626,7 +1698,7 @@ impl Stack {
                 break;
             }
         }
-        Some((ran, false))
+        (ran, false)
     }
 
     /// Whether the next ticks can run on the tick thread, as [`run_ticks`](Self::run_ticks) says.
@@ -1641,14 +1713,22 @@ impl Stack {
             && !cx.script.hosts.armed()
     }
 
-    /// Runs a tick ([`run`](Self::run)), or returns `false` until the tick can run.
+    /// Runs a tick ([`run`](Self::run)) on all the layers pushed since the last, or returns `false`
+    /// until the tick can run, like [`tick_part`](Self::tick_part).
+    pub(crate) fn tick(&mut self, cx: &mut Context, tick: Tick) -> bool {
+        receive(&mut self.ticking.tickers);
+        self.tick_part(cx, tick, 1.0)
+    }
+
+    /// Runs a tick ([`run`](Self::run)) on the commands taken in and `part` of the frame's motion
+    /// ([`Commands::share`]), or returns `false` until the tick can run.
     ///
     /// The tick waits until the cells it brings in are prepared ([`Context::cells_ready`]) and
     /// the session is ready ([`Session::ready`]). A lockstep peer waits for the other's inputs (a
     /// rollback peer until near enough them). A client waits for the server's world, and while
     /// too far past its latest state. Then the queued commands go out as inputs
     /// ([`Session::start_tick`]).
-    pub(crate) fn tick(&mut self, cx: &mut Context, tick: Tick) -> bool {
+    fn tick_part(&mut self, cx: &mut Context, tick: Tick, part: f32) -> bool {
         let _zone = gg_core::zone!();
         if !cx.cells_ready() {
             return false;
@@ -1673,7 +1753,7 @@ impl Stack {
             ..
         } = self;
         let Some(net) = net.as_mut() else {
-            receive(tickers);
+            share(tickers, part);
             let here = &mut Here::Main(cx);
             let off = Self::run(tickers, names, recorder, None, sync_test, here, tick);
             self.part(cx, &off);
@@ -1700,7 +1780,7 @@ impl Stack {
                 *due_restart = Some(due);
                 return false;
             }
-            receive(tickers);
+            share(tickers, part);
             let mut player_input = mem::take(&mut cx.player.queued);
             let input_queue: (usize, &mut dyn Commands) = (tickers.len(), &mut player_input);
             let queues = tickers.iter_mut().enumerate();
@@ -2436,6 +2516,7 @@ fn patched(recorder: &mut Option<Recorder>, table: subsecond::JumpTable, ticks: 
 #[cfg(feature = "dev")]
 fn requeue(queue: &mut dyn Commands, commands: &[Value], layer: &str) {
     queue.receive();
+    queue.share(1.0);
     queue.clear();
     for command in commands {
         if let Err(error) = queue.push(command) {
@@ -2454,6 +2535,13 @@ fn requeue(queue: &mut dyn Commands, commands: &[Value], layer: &str) {
 fn receive(tickers: &mut [Option<Ticks>]) {
     for ticker in tickers.iter_mut().flatten() {
         ticker.receive();
+    }
+}
+
+/// Has each layer's queue give a tick `part` of the frame's motion ([`Commands::share`]).
+fn share(tickers: &mut [Option<Ticks>], part: f32) {
+    for commands in tickers.iter_mut().flatten().filter_map(Ticks::commands) {
+        commands.share(part);
     }
 }
 

@@ -812,7 +812,8 @@ impl Context {
     /// Presents at the display's refresh rate from the next frame, or as fast as frames render.
     ///
     /// A game's settings menu does this, beside [`set_max_fps`](Self::set_max_fps). Presenting at
-    /// the refresh rate neither tears nor judders. [`Window::refresh_rate`] says what the rate is.
+    /// the refresh rate never tears, and frames that render within a refresh don't judder.
+    /// [`Window::refresh_rate`] says what the rate is.
     /// Off, frames tear on drivers that have no way around it, and
     /// [`vsync_forced`](Self::vsync_forced) says where it can't be off.
     ///

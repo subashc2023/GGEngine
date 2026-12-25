@@ -398,6 +398,14 @@ pub struct RenderData<'a> {
     /// A frame [`from_viewport`](Self::from_viewport) keeps the first three histories, because a
     /// tool's look cuts with every move, and they follow a move.
     pub cut: bool,
+    /// Whether the view jumped to `viewpoint` within its place since the frame before, as a
+    /// teleport takes it, rather than moved there.
+    ///
+    /// The frame keeps nothing of the view before, as after a [`cut`](Self::cut), except bounce
+    /// light's probes. They're the world's rather than the view's, so those near the new viewpoint
+    /// go on, where a cut's all start over and take some 45 frames to settle. A view that jumps past
+    /// the probes about it starts them over too.
+    pub jumped: bool,
     /// The meshes, shaders and textures added, replaced or removed since a frame last took them.
     /// The frame takes them first.
     pub uploads: &'a mut Uploads,
@@ -448,8 +456,14 @@ pub struct RenderData<'a> {
 }
 
 impl RenderData<'_> {
-    /// Whether the frame keeps none of the view's histories, as [`cut`](Self::cut) says.
+    /// Whether the frame keeps none of the view's histories, as [`cut`](Self::cut) and
+    /// [`jumped`](Self::jumped) say.
     pub(crate) fn forgets_history(&self) -> bool {
+        (self.cut || self.jumped) && !self.from_viewport
+    }
+
+    /// Whether bounce light's probes start over too, as [`cut`](Self::cut) says.
+    pub(crate) fn forgets_probes(&self) -> bool {
         self.cut && !self.from_viewport
     }
 }

@@ -602,6 +602,29 @@ fn the_view_cuts_as_its_viewpoint_comes_from_elsewhere() {
     assert!(!cut(&mut cx), "the frame after the game's cut cuts");
 }
 
+/// The view jumps, and isn't cut, once a tick teleports the camera it sees through or what carries
+/// it: at the first frame to draw it there, and no other.
+#[test]
+fn the_view_jumps_with_its_camera() {
+    let mut cx = Context::seeded(1);
+    let camera = cx.world_mut().spawn(camera_at(0.0, true));
+    let other = cx.world_mut().spawn(camera_at(5.0, false));
+    let body = cx.world_mut().spawn(Transform::IDENTITY);
+    (cx.world_mut().set_parent(camera, Some(body))).expect("alive");
+    let seen = |cx: &mut Context| {
+        let frame = handed_off(cx);
+        (frame.cut, frame.jumped)
+    };
+    seen(&mut cx);
+    assert_eq!(seen(&mut cx), (false, false), "the camera still");
+    for (moved, jumps) in [(camera, true), (body, true), (other, false)] {
+        let to = Transform::from_xyz(9.0, 0.0, 0.0);
+        cx.world_mut().teleport(moved, to).expect("alive");
+        assert_eq!(seen(&mut cx), (false, jumps), "{moved} teleported");
+        assert_eq!(seen(&mut cx), (false, false), "the frame after");
+    }
+}
+
 /// The view is cut to the tool API's viewport when the viewport is set, its viewpoints change, or
 /// it's cleared.
 ///
@@ -5484,8 +5507,8 @@ fn drop_layers_drops_worlds_held_by_tick_thread_and_sync_test() {
         stack.attach(&mut cx).expect("attached");
 
         let mut stepper = crate::main_loop::Stepper::default();
-        let ran = stepper.step_batch(Tick::DT, |first, most| {
-            stack.run_ticks(&mut cx, first, most, false, Instant::now(), 0.0)
+        let ran = stepper.step_batch(Tick::DT, |first, most, _| {
+            stack.run_ticks(&mut cx, first, most, false, None, Instant::now(), 0.0)
         });
         if draws {
             assert_eq!(ran, 0);
@@ -5527,8 +5550,8 @@ fn drop_layers_drops_worlds_held_by_tick_thread_and_sync_test() {
         stack.push_layer(Noop);
         let mut cx = Context::seeded(2);
         stack.attach(&mut cx).expect("re-attached");
-        let ran = stepper.step_batch(Tick::DT, |first, most| {
-            stack.run_ticks(&mut cx, first, most, false, Instant::now(), 0.0)
+        let ran = stepper.step_batch(Tick::DT, |first, most, _| {
+            stack.run_ticks(&mut cx, first, most, false, None, Instant::now(), 0.0)
         });
         if draws {
             assert_eq!(ran, 0);
@@ -5763,7 +5786,7 @@ fn multi_tick_batch_drains_side_effects_across_step_rewind() {
     // Tick 0's side effects must still reach `cx` instead of being overwritten by `step_rewind`.
     {
         let (mut stack, mut cx, ui) = setup(1);
-        let ran = stack.run_ticks(&mut cx, 0, 2, false, Instant::now(), 0.0);
+        let ran = stack.run_ticks(&mut cx, 0, 2, false, None, Instant::now(), 0.0);
         assert_eq!(ran, Some((2, false)));
         assert_eq!(cx.volume(Bus::Sounds), 0.25, "audio kept");
         assert!(cx.unsaved(), "ask kept");
@@ -5780,7 +5803,7 @@ fn multi_tick_batch_drains_side_effects_across_step_rewind() {
     // must NOT replay them.
     {
         let (mut stack, mut cx, ui) = setup(2);
-        let ran = stack.run_ticks(&mut cx, 0, 2, false, Instant::now(), 0.0);
+        let ran = stack.run_ticks(&mut cx, 0, 2, false, None, Instant::now(), 0.0);
         assert_eq!(ran, Some((2, false)));
         // Reset main-thread state after batch 1 applied tick 0's effects.
         cx.set_volume(Bus::Sounds, 1.0, Duration::ZERO);
@@ -5789,7 +5812,7 @@ fn multi_tick_batch_drains_side_effects_across_step_rewind() {
         ui.focus(&mut cx, "a").expect("focused a");
         ui.draw(&mut cx);
 
-        let ran = stack.run_ticks(&mut cx, 2, 1, false, Instant::now(), 0.0);
+        let ran = stack.run_ticks(&mut cx, 2, 1, false, None, Instant::now(), 0.0);
         assert_eq!(ran, Some((1, false)));
         assert_eq!(cx.volume(Bus::Sounds), 1.0, "audio not replayed");
         assert!(!cx.unsaved(), "ask not replayed");

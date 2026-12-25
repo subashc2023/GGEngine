@@ -1625,7 +1625,7 @@ impl Renderer {
                 origin: data.origin,
                 eye: data.viewpoint.position,
                 width,
-                cut: data.forgets_history(),
+                cut: data.forgets_probes(),
                 has_sky: sky.is_some(),
             };
             pass.prepare_frame(
@@ -2594,14 +2594,20 @@ impl Renderer {
         // TAA's history, depth of field's CoC history, skinning's previous-frame poses,
         // reflections' kept colors and bounce light's probe history are of the view before the
         // cut. They're forgotten even if this frame doesn't render, so the next frame doesn't
-        // reuse them either.
+        // reuse them either. A jump keeps the probes, which move along with it.
         if data.forgets_history() {
             self.passes.taa.forget();
             self.passes.depth_of_field.forget();
             self.passes.skinning.forget();
             self.passes.lighting.forget();
             self.carried.reflections.cut();
-            self.carried.bounce.cut();
+            match data.forgets_probes() {
+                true => self.carried.bounce.cut(),
+                false => {
+                    let eye = data.viewpoint.position - data.origin;
+                    self.carried.bounce.jumped(eye);
+                }
+            }
         }
         RenderData {
             viewpoint: data.viewpoint.relative_to(data.origin),

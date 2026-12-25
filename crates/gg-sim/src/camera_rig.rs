@@ -19,6 +19,9 @@ use crate::{Component, Entity, Look, Tick, Transform, World, WorldPhysics};
 /// rotation when it looks at the target or turns with its look. Under a parent, it sets them in
 /// the parent's space.
 ///
+/// Where its target jumps ([`World::teleport`]), or it does, it goes straight to its place and jumps
+/// too, whatever its lag. So call that before the step.
+///
 /// - A side-scroller: `offset` (0, 0, 10) in the world's axes, not looking.
 /// - Behind a character: `offset` (0, 2, 6) turned with the target, looking at its head, pulled
 ///   in by walls.
@@ -180,11 +183,14 @@ pub fn step_cameras(world: &mut World) {
             moves.0.push(moved);
         }
     }
-    for &(entity, translation, rotation) in &moves.0 {
+    for &(entity, translation, rotation, jumps) in &moves.0 {
         let at = world.get_mut::<Transform>(entity).expect("a follower");
         at.translation = translation;
         if let Some(rotation) = rotation {
             at.rotation = rotation;
+        }
+        if jumps {
+            world.reset_interpolation(entity).expect("a follower");
         }
     }
     moves.0.clear();
@@ -195,13 +201,15 @@ pub fn step_cameras(world: &mut World) {
     }
 }
 
-/// The followers' new translations and rotations, kept between ticks so stepping allocates
-/// nothing. It's empty between ticks.
+/// The followers' new translations and rotations, and whether they jump there, kept between ticks
+/// so stepping allocates nothing. It's empty between ticks.
 ///
 /// It also marks a world whose rigs a layer has stepped, so the engine warns of rigs where none
 /// does ([`unstepped`]).
 #[derive(Clone, Default)]
-struct Moves(Vec<(Entity, DVec3, Option<Quat>)>);
+struct Moves(Vec<Moved>);
+
+type Moved = (Entity, DVec3, Option<Quat>, bool);
 
 /// A rig's component while `world` holds one and no layer has stepped its rigs, so the camera
 /// neither follows nor shakes; else `None`.
@@ -219,12 +227,7 @@ pub fn unstepped(world: &World) -> Option<&'static str> {
 }
 
 /// Where `follow` moves `entity`, now at `at`, in its parent's space: `None` without a target.
-fn followed(
-    world: &World,
-    entity: Entity,
-    follow: &CameraFollow,
-    at: &Transform,
-) -> Option<(Entity, DVec3, Option<Quat>)> {
+fn followed(world: &World, entity: Entity, follow: &CameraFollow, at: &Transform) -> Option<Moved> {
     let target = follow.target?;
     let placed = world.global_transform(target).ok()?;
     let origin = placed.matrix.translation;
@@ -242,7 +245,8 @@ fn followed(
     };
     // Closes 1 - e^(-dt / lag) of the way each tick, the same share at any distance.
     let lag = f64::from(follow.lag);
-    let close = match lag > 0.0 {
+    let jumps = world.jumped(target) || world.jumped(entity);
+    let close = match lag > 0.0 && !jumps {
         true => 1.0 - libm::exp(-Tick::DT.as_secs_f64() / lag),
         false => 1.0,
     };
@@ -269,9 +273,9 @@ fn followed(
         Some(parent) => {
             let local = parent.matrix.inverse().transform_point3(eye);
             let rotation = rotation.map(|rotation| parent.rotation.inverse() * rotation);
-            Some((entity, local, rotation))
+            Some((entity, local, rotation, jumps))
         }
-        None => Some((entity, eye, rotation)),
+        None => Some((entity, eye, rotation, jumps)),
     }
 }
 
@@ -306,6 +310,7 @@ mod tests {
     use std::f32::consts::FRAC_PI_2;
 
     use gg_core::math::Vec2;
+    use gg_world::WorldInternal;
 
     use super::*;
     use crate::{BodyType, BoxCollider3D, RigidBody3D};
@@ -367,6 +372,33 @@ mod tests {
         world.despawn(followed).expect("alive");
         step_cameras(&mut world);
         assert_eq!(at(&world, camera), seen);
+    }
+
+    /// A follower goes straight to its place, and jumps too, in the tick its target teleports in,
+    /// and eases there at any other.
+    #[test]
+    fn a_follower_jumps_with_its_target() {
+        let mut world = World::default();
+        let followed = target(&mut world, 0.0);
+        let camera = world.spawn((Transform::IDENTITY, CameraFollow::of(followed)));
+        let tick = |world: &mut World, x: f64, teleports: bool| {
+            world.begin_tick();
+            let to = Transform::from_translation(DVec3::new(x, 0.0, 0.0));
+            match teleports {
+                true => world.teleport(followed, to).expect("alive"),
+                false => *world.get_mut(followed).expect("alive") = to,
+            }
+            step_cameras(world);
+            let at = world.get::<Transform>(camera).expect("alive").translation;
+            (
+                at.distance(to.translation + OFFSET.as_dvec3()),
+                world.jumped(camera),
+            )
+        };
+        assert_eq!(tick(&mut world, 100.0, true), (0.0, true));
+        let (short, jumped) = tick(&mut world, 200.0, false);
+        assert!(short > 80.0 && !jumped, "{short} short of its place");
+        assert_eq!(tick(&mut world, 300.0, true), (0.0, true));
     }
 
     /// A follower that turns with its target's look sits at its offset as an eye, turned as the

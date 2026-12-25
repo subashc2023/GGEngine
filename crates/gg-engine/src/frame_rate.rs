@@ -5,7 +5,6 @@
 //! across runs, above the render scale of a game ([`game_scale`]).
 
 use std::num::NonZeroU32;
-use std::thread;
 use std::time::{Duration, Instant};
 
 #[cfg(feature = "dev")]
@@ -13,6 +12,7 @@ use egui::{Align, ComboBox, Layout};
 #[cfg(feature = "dev")]
 use serde::Deserialize;
 
+use crate::alarm::Alarm;
 #[cfg(feature = "dev")]
 use crate::{Context, DevUi, game_scale};
 
@@ -131,21 +131,25 @@ pub(crate) fn cap(
     Some(max.map_or(most, |max| max.min(most)))
 }
 
-/// Holds frames to [`Context::set_max_fps`]'s rate by sleeping before each, like Unreal and Godot
+/// Holds frames to [`Context::set_max_fps`]'s rate by sleeping between them, like Unreal and Godot
 /// do.
 ///
 /// Winit's `ControlFlow::WaitUntil` doesn't wake while the user moves or resizes the window on
-/// Windows. A sleep paces those frames too. Input arriving mid-sleep waits one period at most.
+/// Windows. A sleep paces those frames too. The sleep ends a frame, so the next takes the input that
+/// came during it.
 #[derive(Default)]
 pub(crate) struct Limiter {
     /// When the next frame is due, while capped.
     due: Option<Instant>,
+    /// Wakes on time, where an ordinary sleep's length would vary with the work before it: on an
+    /// M5 Max, 60 frames a second started 1.8 ms from even (rms), and 0.01 ms by this.
+    alarm: Alarm,
 }
 
 impl Limiter {
     /// Sleeps until the next frame is due under `max`, if capped. Returns the wait.
     pub(crate) fn wait(&mut self, max: Option<NonZeroU32>) -> Duration {
-        self.wait_with(max, Instant::now, thread::sleep)
+        self.wait_with(max, Instant::now, Alarm::wait_until)
     }
 
     /// Runs [`wait`](Self::wait) with `clock` and `sleep`, so tests drive time without waiting on
@@ -154,7 +158,7 @@ impl Limiter {
         &mut self,
         max: Option<NonZeroU32>,
         mut clock: impl FnMut() -> Instant,
-        mut sleep: impl FnMut(Duration),
+        mut sleep: impl FnMut(&Alarm, Instant),
     ) -> Duration {
         let Some(max) = max else {
             self.due = None;
@@ -163,7 +167,7 @@ impl Limiter {
         let now = clock();
         let due = self.due.unwrap_or(now);
         let (start, waited) = if due > now {
-            sleep(due - now);
+            sleep(&self.alarm, due);
             let start = clock();
             (start, start.saturating_duration_since(now))
         } else {
@@ -363,7 +367,8 @@ mod tests {
         let slept = Cell::new(Duration::ZERO);
         let oversleep = Cell::new(Duration::ZERO);
         let clock = || now.get();
-        let sleep = |duration| {
+        let sleep = |_: &Alarm, due: Instant| {
+            let duration = due - now.get();
             slept.set(slept.get() + duration);
             now.set(now.get() + duration + oversleep.get());
         };

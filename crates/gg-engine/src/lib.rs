@@ -148,6 +148,10 @@ pub mod api;
 mod args;
 #[cfg(feature = "dev")]
 mod asset_watch;
+// macOS's precise timers come from C functions. Calling them is unsafe code, allowed only in this
+// module.
+#[allow(unsafe_code)]
+mod alarm;
 mod assets;
 mod audio;
 // Asking the OS to keep the display on is unsafe, allowed only in this module.
@@ -244,6 +248,7 @@ mod mouse_look;
 mod mutation;
 mod net;
 mod opaque;
+mod pace;
 mod package;
 mod pads;
 // subsecond patches the game's code only through unsafe code, allowed only in this module.
@@ -446,8 +451,8 @@ pub use input_device::{InputDevice, PadKind};
 pub use inspector::Inspector;
 use layer::Stack;
 pub use layer::{
-    Commands, Context, Layer, Loading, Monitor, Pick, Queue, Queued, Ticker, Ticks, UiFolder,
-    Window, WindowMode,
+    Commands, Context, Layer, Loading, LookMotion, Monitor, Pick, Queue, Queued, Ticker, Ticks,
+    UiFolder, Window, WindowMode,
 };
 pub use light::{Light, LightKind};
 pub use look::{Look, LookTurns, turn_looks};

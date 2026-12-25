@@ -102,6 +102,7 @@ impl Inputs {
             viewpoint,
             origin,
             cut,
+            jumped,
             view_mode,
             pixels,
             // Compared apart.
@@ -120,6 +121,7 @@ impl Inputs {
         let drawn = view_blur > 0.0
             && !viewport.size.contains(&0)
             && !cut
+            && !jumped
             && view_mode.is_none()
             && pixels.is_none();
         drawn.then_some(Self {
@@ -262,6 +264,7 @@ mod tests {
             viewpoint: Viewpoint::default(),
             origin: DVec3::ZERO,
             cut: false,
+            jumped: false,
             uploads,
             draws,
             canvas,
@@ -459,12 +462,16 @@ mod tests {
                 "back from change {i}: {back:?}"
             );
         }
-        let never: [Change; 6] = [
+        let never: [Change; 7] = [
             |data| RenderData {
                 view_blur: 0.0,
                 ..data
             },
             |data| RenderData { cut: true, ..data },
+            |data| RenderData {
+                jumped: true,
+                ..data
+            },
             |data| RenderData {
                 time: f32::NAN,
                 ..data

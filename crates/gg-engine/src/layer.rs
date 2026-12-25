@@ -35,6 +35,7 @@ pub(crate) use stack::Offered;
 #[cfg(feature = "dev")]
 pub(crate) use stack::ROLLBACK_RESTART;
 pub(crate) use stack::Stack;
+pub(crate) use ticks::Share;
 pub use ticks::{Queue, Queued, Ticker, Ticks};
 #[cfg(feature = "dev")]
 pub(crate) use window::refresh_rate;
@@ -53,7 +54,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gg_core::Result;
-use gg_core::math::{DVec3, Vec4};
+use gg_core::math::{DVec3, Vec2, Vec4};
 #[cfg(doc)]
 use gg_renderer::MAX_PICKS;
 use gg_renderer::{
@@ -89,6 +90,7 @@ use crate::light;
 use crate::loader::Loader;
 use crate::net::{Build, Session, SessionStatus};
 use crate::opaque::OpaqueMeshes;
+use crate::pace::Pace;
 use crate::package::Files;
 use crate::perf::Perf;
 use crate::placed::Placements;
@@ -296,6 +298,17 @@ pub trait Commands {
     /// default does nothing, for a queue that only the engine fills.
     fn receive(&mut self) {}
 
+    /// Queues the tick's share of the motion the layer looks by ([`Queue::look`]): all that earlier
+    /// frames left, and `part`, from 0 to 1, of what's left of the latest frame's.
+    ///
+    /// The default does nothing, for a queue that takes no motion.
+    fn share(&mut self, _part: f32) {}
+
+    /// The motion the layer looks by that the latest tick took, and that no tick has yet.
+    fn motion(&self) -> LookMotion {
+        LookMotion::default()
+    }
+
     /// Empties the queue.
     fn clear(&mut self);
 }
@@ -322,6 +335,15 @@ impl<C: Reflect> Commands for Vec<C> {
     fn clear(&mut self) {
         Vec::clear(self);
     }
+}
+
+/// The mouse's motion a layer looks by, as [`Commands::motion`] gives it: right and down.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LookMotion {
+    /// What the latest tick took.
+    pub ticked: Vec2,
+    /// What no tick has taken yet.
+    pub waiting: Vec2,
 }
 
 /// A ticket [`Context::pick`] gives.
@@ -649,6 +671,8 @@ pub(crate) struct FramePart {
     picked: Vec<(Pick, Option<EntityId>)>,
     /// Measured by the main loop, shown by [`PerfPanel`](crate::PerfPanel).
     pub(crate) perf: Perf,
+    /// Told by the main loop how long each frame's parts take.
+    pub(crate) pace: Pace,
     /// Set once a layer has shown something that paused the frames, such as a file dialog.
     ///
     /// It stays set until the main loop takes it to restart its clock, so no frame counts the
@@ -712,6 +736,17 @@ pub(crate) struct DrawingPart {
     ///
     /// Entities whose transforms changed at or after it draw on their way between ticks.
     tick_started: u64,
+    /// The motion the layers look by, which the world as drawn lacks: its views draw turned by it
+    /// ([`camera::led`]). `None` where frames draw the world as its ticks left it, and in a session,
+    /// where the world's looks may be other players'.
+    look_motion: Option<LookMotion>,
+    /// What draws turned so, kept between frames for its memory.
+    led: Vec<(EntityId, crate::Transform)>,
+    /// The world last drawn, by serial, and how many entities had jumped in it by then
+    /// ([`World::reset_interpolation`]).
+    jumps: (u64, u64),
+    /// Whether the camera the view sees through, or what carries it, jumped since the last frame.
+    jumped: bool,
     /// What the renderer's scene holds of the world's batched meshes, and what's changed since a
     /// frame last took it.
     opaque: OpaqueMeshes,

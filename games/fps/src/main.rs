@@ -623,12 +623,8 @@ impl Layer for Game {
                 }
             });
         }
-        // Each tick turns the view once, by the motion since the tick before.
         if let Grab::Motion(by) = meant {
-            commands.with_pending(|pending| match pending.last_mut() {
-                Some(Command::Look { by: queued }) => *queued += by,
-                _ => pending.push(Command::Look { by }),
-            });
+            commands.look(by, |by| Command::Look { by });
         }
         ControlFlow::Continue(())
     }
@@ -813,15 +809,18 @@ mod tests {
         let _ = game.event(&mut cx, &click);
         game.update(&mut cx, std::time::Duration::from_millis(16));
         assert!(cx.cursor_grabbed());
-        assert_eq!(game.commands.with_pending(std::mem::take), []);
+        let mut queued = game.commands.queued();
+        let mut taken = || {
+            queued.receive();
+            queued.share(1.0);
+            queued.drain().collect::<Vec<_>>()
+        };
+        assert_eq!(taken(), []);
         let _ = game.event(&mut cx, &click);
         let _ = game.event(&mut cx, &motion);
         let _ = game.event(&mut cx, &motion);
         let by = Vec2::new(20.0, 0.0);
-        assert_eq!(
-            game.commands.with_pending(std::mem::take),
-            [Command::Fire, Command::Look { by }]
-        );
+        assert_eq!(taken(), [Command::Fire, Command::Look { by }]);
         key(&mut game, &mut cx, Key::Escape, true);
         game.update(&mut cx, std::time::Duration::from_millis(16));
         assert!(!cx.cursor_grabbed());

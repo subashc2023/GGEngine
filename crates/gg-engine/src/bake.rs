@@ -2071,6 +2071,7 @@ impl Drawing {
             viewpoint,
             origin: DVec3::ZERO,
             cut: true,
+            jumped: false,
             uploads,
             draws,
             canvas: &none,

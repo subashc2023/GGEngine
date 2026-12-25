@@ -120,6 +120,8 @@ declare gg: {
     add: (entity: Entity, component: string, fields: any?) -> (),
     --- Takes the component away from `entity`.
     remove: (entity: Entity, component: string) -> (),
+    --- Moves `entity` to `position` at once: it draws no way there, and its camera goes along.
+    teleport: (entity: Entity, position: vector) -> (),
     --- Whether `entity` is still in the world.
     alive: (entity: Entity?) -> boolean,
     --- The living entities with component type `component`, ordered by ID.

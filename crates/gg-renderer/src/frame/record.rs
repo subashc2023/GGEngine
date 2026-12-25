@@ -1571,7 +1571,8 @@ impl Recorder<'_> {
             self.passes.depth_of_field.record(frame, plan);
         }
         if let Some(plan) = &post.blur {
-            (self.passes.motion_blur).record(frame, plan, drawn, viewing.number, data.cut)?;
+            let cut = data.cut || data.jumped;
+            (self.passes.motion_blur).record(frame, plan, drawn, viewing.number, cut)?;
         }
         if let Some(plan) = &post.bloom {
             self.passes

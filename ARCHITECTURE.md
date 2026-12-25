@@ -2072,8 +2072,11 @@ Input enters the simulation only as commands.
   - So an agent learns a game's controls from the tool API, not from its code.
 - The tool API's `input` sets an action by name through a binding's events. The game hears what a
   player's keys or stick would send, nothing more.
-- Mouse look adds up the mouse's raw motion into a command of its own. Motion is a distance moved,
-  not a value like an action holds.
+- Mouse look adds up the mouse's raw motion into a command of its own (`Queue::look`). Motion is a
+  distance moved, not a value like an action holds.
+  - Frames and ticks beat, so a frame's motion is shared among ticks by the time each simulates. Were
+    the next tick to take it all, a view at 60 frames a second would nearly stop 4 times a second.
+  - A command pushed after motion comes after all of it, so a shot goes where the player looked.
 - Where the pointer points in the world is an action's value (`Binding::Pointer`), so scripts build
   and dig where a player points with no layer of the game's passing it.
   - The point depends on the peer's camera, so the engine reads it where input is read: as each
@@ -4226,18 +4229,26 @@ no matter what each draws or chooses.
     orbit.
   - The order is the tick's, so drawing never sorts again.
   - Drawing runs up to a tick behind the simulation, on top of the render thread's frame.
-  - Jumps call `World::reset_interpolation`.
+  - What jumps draws where it lands and writes no motion (`World::teleport`, or
+    `World::reset_interpolation` beside a move of the game's own).
   - Headless frames, a tick each, draw each tick as it ends.
 - **Viewpoints.** The viewpoint moves every frame, while the world changes only at ticks.
   - The viewpoint is the primary camera between ticks, or a layer's `Context::set_viewpoint`.
+  - A first-person view turns with the mouse at each frame. A frame draws it turned by the motion no
+    tick has taken yet (`camera::led`), so it's neither late nor uneven. A rig that a tick places from
+    a look, such as an orbit's, shows the motion of whole ticks, a tick late.
   - Camera rigs are components ([camera_rig.rs](crates/gg-sim/src/camera_rig.rs)).
-    `CameraFollow` moves its camera at ticks, so it interpolates with its target. `CameraShake`
+    `CameraFollow` moves its camera at ticks, so it interpolates with its target, and jumps when its
+    target does. `CameraShake`
     steps its trauma at ticks and moves only the drawn view, by noise of the world's time.
     `step_cameras` steps both in a layer's tick. A world holding rigs that no layer steps warns
     `camera.unstepped`, once.
   - A frame cuts when the viewpoint's source or projection kind changes, or a game calls
     `Context::cut_camera`. A cut frame keeps nothing of the view before: TAA, ambient occlusion,
-    the fog's volume and motion blur start over.
+    the fog's volume, motion blur and bounce light's probes start over.
+  - A camera that jumps in a tick, or is carried by what does, keeps only the probes. They're the
+    world's, and starting them over would flash at each respawn. Past the reach of all but the
+    coarsest cascade, they start over all the same.
   - A tool's viewport cuts with every move of its viewpoint, so TAA, ambient occlusion and the
     fog's volume keep their histories there. Their reprojections follow a move.
 - **Particles.** The world holds emitters, which its hash reads. Particles belong to the frames.
@@ -4385,6 +4396,9 @@ Ticks run on a thread of their own, `gg-tick`, while the main thread runs frames
     rows, drawing checks their entities because equal removal counts can hide different swaps.
   - Nothing changes the copy except the maps and grids drawing makes, which the next copy takes
     back. Tool requests and edits apply between batches, to the world.
+  - While batches stay under 1 ms, frames wait for theirs instead, so what ticks move shows a frame
+    sooner. Each change between the two shows a frame's motion twice over, or none. So waiting takes
+    about two seconds of short batches to begin, and eight batches over 2 ms to end.
 - A headless frame waits for its batch. So it draws the tick it ran, as a replay and a lockstep
   peer must.
 - A tick's steps that only the context does go to the main thread and back: a scene change, cells
@@ -4409,11 +4423,21 @@ Rendering runs on its own thread, `gg-render`, a frame behind.
 - The main thread hands the renderer over with each frame's render data and takes it back for the
   next ([render_thread.rs](crates/gg-engine/src/render_thread.rs)). So the main thread is at most a
   frame ahead, and the GPU works on up to two frames behind that.
+- Where both threads' work is short beside a frame, the main thread rests before it reads the next
+  frame's input ([pace.rs](crates/gg-engine/src/pace.rs)). Else a picture would show input four
+  frames old, because each frame waits in line behind three others.
+  - It waits until the renderer is back, the GPU has finished the frame before the one handed over,
+    and the display has let go of an image, which the swapchain keeps for the next frame.
+  - While the GPU still works then, it sleeps until the GPU has about as much left to do as the
+    threads need. So little waits for the GPU, which runs dry only where a frame is suddenly cheaper.
+  - Where the threads' work fills most of a frame, they work side by side, because taking turns
+    would lower the rate.
 - Windows and macOS give out a window's handle only on the window's own thread, and macOS closes a
   window there. So the main thread makes and drops the surfaces, and the render thread never holds
   a window's last reference.
-- A frame-rate cap (`Context::set_max_fps`) sleeps before each frame. The reason: Windows doesn't
-  run the event loop while a window is moved or resized.
+- A frame-rate cap (`Context::set_max_fps`) sleeps as each frame ends, before the OS gives the input
+  that came meanwhile. It sleeps in the frame because Windows doesn't run the event loop while a
+  window is moved or resized.
 - Images decode on their own threads, `gg-load`. So neither a layer's add nor a tick that names an
   asset waits for a decode.
 

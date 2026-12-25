@@ -57,7 +57,7 @@ Lifecycle, in order:
      loading a script that names them, else `script.bad`.
    - The chunk runs again where its changes are already made. So these fail in it with
      `script.loading`, refusing the script: `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`,
-     `gg.remove`, `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.rumble`,
+     `gg.remove`, `gg.teleport`, `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.rumble`,
      `gg.change_scene`, `gg.open_level` and the calls beside it, `gg.set_time_scale`,
      `gg.time_scale`, `gg.ui`'s and `gg.action`'s calls, `math.random`, `gg.clock`,
      `gg.set_clock`, `gg.strike`, the factory and colony calls that change the world, and field
@@ -246,6 +246,7 @@ Errors are the engine's, with its codes, naming the entity and the component:
 | `gg.despawn(entity)` | | Despawns it and its descendants. |
 | `gg.add(entity, component, fields?)` | | Gives it a component it doesn't have. If it has one already, `reflect.has_component`. `fields` is a table, or, for a tuple struct of one field, that field's value. |
 | `gg.remove(entity, component)` | | Takes the component away. If it has none, `reflect.missing_component`. |
+| `gg.teleport(entity, position)` | | Moves it to `position` at once, in its parent's space, as at a door or a respawn. Written to `Transform.translation`, a move draws on its way there for a tick, and a camera that follows it glides over. Teleported, it's drawn there with no blur, and a `CameraFollow` goes along. An entity without a `Transform` is `reflect.missing_component`. |
 | `gg.alive(entity)` | boolean | Whether the handle's entity is still in the world. False for `gg.entity` and nil. A handle to a despawned entity stays dead: a later entity in its slot is a different entity. |
 
 ```lua
@@ -1491,6 +1492,7 @@ What a mod's scripts need:
 | a `received` hook | `read` of the whole world, because events tell of every entity sent one, with values of any type; without it, the hook never runs |
 | `last.position` in a `removed` hook | `read:Transform`; without it, `last` has no `position` |
 | `gg.add`, `gg.remove` of `T` | `write:T` |
+| `gg.teleport` | `write:Transform` |
 | `gg.spawn` | `write` of some type, and of each type it gives; with no components, under a `parent`, or of a `prefab`, `write` of the whole world |
 | `gg.despawn` | `write` of the whole world |
 | `gg.send` | `write` of the whole world, because the game's scripts receive it |
@@ -1586,7 +1588,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.no_module` | `require` names a module not there, or by a path not starting `./` or `../` |
 | `script.module_cycle` | modules require each other |
 | `script.loading` | in a chunk, a call that changes the world (field writes included) or the scene, plays a sound or music, sets a volume, shakes a gamepad, sets or reads the time scale, sets or reads a UI, reads an action, draws a random number, saves, loads or quits, or reads or sets the clock |
-| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.rumble`, `gg.change_scene`, `gg.open_level`, `gg.unlock_level`, `gg.set_unsaved`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.paint_sand`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.tile_middle`, `gg.set_floor`, `gg.set_clock`, the [factory and colony calls](#factories-and-colonies); a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
+| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.teleport`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.rumble`, `gg.change_scene`, `gg.open_level`, `gg.unlock_level`, `gg.set_unsaved`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.paint_sand`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.tile_middle`, `gg.set_floor`, `gg.set_clock`, the [factory and colony calls](#factories-and-colonies); a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn`, or an unknown option or one of another kind of `gg.tween`, `gg.send`, `gg.play_sound`, `gg.post_job` or `gg.post_haul` |
 | `script.bad_saves` | warn: the saves' file can't be read, or doesn't read as saves |
 | `script.unsaved` | info, once a run and again after a restart in place: the scripts saved, but the run writes no saves file, because its world came from a lockstep host or a server |

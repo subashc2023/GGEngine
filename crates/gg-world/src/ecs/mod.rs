@@ -112,6 +112,7 @@ pub use scene::{
 use table::{AnyColumn, Components, Row};
 pub use table::{ComponentId, RUN, Table, marked_since};
 
+use crate::Transform;
 use crate::codes;
 use crate::reflect::Reflect;
 use crate::registry::Assets;
@@ -396,13 +397,15 @@ pub struct World {
     entity_ids: Vec<Option<EntityId>>,
     /// Each slot's entity's last [`reset_interpolation`](World::reset_interpolation), as the
     /// count of resets it made; 0 if none. It's beside `Meta` like the IDs, because only drawing
-    /// reads it. Neither it nor the count is hashed, saved or recorded.
+    /// and followers read it. Neither it nor the counts are hashed, saved or recorded.
     ///
     /// It reaches only as far as the last slot reset: a slot past it reads 0. So a world whose
     /// entities never jump keeps none.
     resets: Vec<u64>,
     /// How many interpolation resets there have been. It numbers each reset.
     reset_count: u64,
+    /// How many there had been as the latest tick began, so a tick's systems see only its own.
+    tick_resets: u64,
     /// Each living entity by ID, looked up and never iterated. Its hasher is keyed at random, so
     /// IDs from files can't be chosen to collide.
     by_id: HashMap<EntityId, Entity, Keyed>,
@@ -654,6 +657,7 @@ impl World {
             entity_ids: Vec::new(),
             resets: Vec::new(),
             reset_count: 0,
+            tick_resets: 0,
             by_id: HashMap::default(),
             id_room: 0,
             kept: HashMap::default(),
@@ -1144,9 +1148,14 @@ impl World {
     /// Draws `entity`'s own transform where this tick leaves it, until its next tick.
     ///
     /// The transform isn't interpolated from where the tick found it. This is for a move that
-    /// jumps, such as a teleport or a wrap. Call it before or after the move, within the tick. Its
-    /// descendants jump with it, and its ancestors still carry it on their way. Only drawing reads
-    /// it, so it changes no hash, scene, recording or drawing order.
+    /// jumps, such as a teleport or a wrap ([`teleport`](Self::teleport) does both). Call it before
+    /// or after the move, within the tick. Its descendants jump with it, and its ancestors still
+    /// carry it on their way.
+    ///
+    /// - Motion blur doesn't streak what jumped, and a view whose camera jumped starts sharp.
+    /// - A `CameraFollow` that jumped, or whose target did, goes straight to its place, if the tick
+    ///   steps cameras after.
+    /// - No hash, scene or recording holds it.
     ///
     /// Fails with `ecs.no_entity` if it isn't alive.
     pub fn reset_interpolation(&mut self, entity: Entity) -> Result<()> {
@@ -1158,6 +1167,47 @@ impl World {
         }
         self.resets[slot] = self.reset_count;
         Ok(())
+    }
+
+    /// Moves `entity` to `to` at once, in its parent's space, drawn there from this tick on
+    /// ([`reset_interpolation`](Self::reset_interpolation)).
+    ///
+    /// Fails, changing nothing, with:
+    ///
+    /// - `ecs.no_entity` if it isn't alive;
+    /// - `reflect.missing_component` if it has no [`Transform`].
+    pub fn teleport(&mut self, entity: Entity, to: Transform) -> Result<()> {
+        self.locate(entity)?;
+        let Some(at) = self.get_mut::<Transform>(entity) else {
+            return Err(Error::new(
+                codes::REFLECT_MISSING_COMPONENT,
+                format!("{entity} has no `Transform` to teleport by"),
+            ));
+        };
+        *at = to;
+        self.reset_interpolation(entity)
+    }
+
+    /// Whether `entity` or an ancestor jumped in the latest tick so far
+    /// ([`reset_interpolation`](Self::reset_interpolation)). False if it isn't alive.
+    pub fn jumped(&self, entity: Entity) -> bool {
+        self.carried_since(entity, self.tick_resets)
+    }
+
+    /// Whether living `entity` or an ancestor was reset after `count` resets.
+    fn carried_since(&self, entity: Entity, count: u64) -> bool {
+        // Most worlds never reset any.
+        if self.reset_count == count {
+            return false;
+        }
+        let mut up = self.contains(entity).then_some(entity);
+        while let Some(at) = up {
+            if self.reset_since(at, count) {
+                return true;
+            }
+            up = self.parent(at).ok().flatten();
+        }
+        false
     }
 
     /// Despawns every entity and lets go of what logs keep for undos (the slots and IDs of
@@ -1782,6 +1832,7 @@ impl World {
             entity_ids: vec![None; slots],
             resets: Vec::new(),
             reset_count: self.reset_count,
+            tick_resets: self.tick_resets,
             by_id: HashMap::default(),
             id_room: 0,
             kept: HashMap::default(),
@@ -2276,7 +2327,16 @@ impl crate::WorldInternal for World {
         self.change_tick.advance();
     }
 
+    fn interpolation_resets(&self) -> u64 {
+        self.reset_count
+    }
+
+    fn jumped_since(&self, entity: Entity, count: u64) -> bool {
+        self.carried_since(entity, count)
+    }
+
     fn begin_tick(&mut self) {
+        self.tick_resets = self.reset_count;
         self.ticks_begun += 1;
         if self.ticks_begun.is_multiple_of(TRIMMED) {
             if self.room_tables.is_empty() {
@@ -2861,6 +2921,32 @@ mod tests {
         let next = world.spawn(Index(4));
         assert_eq!(next.slot(), reset.slot(), "the slot freed");
         assert!(!world.reset_since(next, 0), "its last entity's reset");
+    }
+
+    /// A teleport moves an entity and jumps it with what it carries, until the next tick. An entity
+    /// without a transform, or gone, is refused.
+    #[test]
+    fn a_teleport_jumps_what_it_carries_for_its_tick() {
+        let mut world = World::seeded(1);
+        let [body, child, other] = [0; 3].map(|_| world.spawn(Transform::IDENTITY));
+        world.set_parent(child, Some(body)).expect("alive");
+        let to = Transform::from_xyz(3.0, 2.0, 1.0);
+        world.begin_tick();
+        world.teleport(body, to).expect("alive");
+        assert_eq!(world.get::<Transform>(body), Some(&to));
+        let jumped = |world: &World| [body, child, other].map(|entity| world.jumped(entity));
+        assert_eq!(jumped(&world), [true, true, false]);
+        world.begin_tick();
+        assert_eq!(jumped(&world), [false; 3], "a tick later");
+        assert!(world.jumped_since(child, 0));
+
+        let bare = world.spawn(Index(0));
+        let refused = world.teleport(bare, to).expect_err("no transform");
+        assert_eq!(refused.code(), "reflect.missing_component");
+        world.despawn(body).expect("alive");
+        let refused = world.teleport(body, to).expect_err("gone");
+        assert_eq!(refused.code(), "ecs.no_entity");
+        assert!(!world.jumped(body));
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Component)]

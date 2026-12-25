@@ -128,6 +128,7 @@ impl Ticker for Shared {
 fn run(play: &Mutex<Play>, world: &mut World, tick: Tick) {
     let mut play = play.lock().expect("no tick panicked holding it");
     play.commands.receive();
+    play.commands.share(1.0);
     play.tick(world, tick);
 }
 
@@ -144,6 +145,7 @@ fn queued(queue: &Queue<Command>) -> Vec<Command> {
 fn taken(queue: &Queue<Command>) -> Vec<Command> {
     let mut taken = queue.queued();
     taken.receive();
+    taken.share(1.0);
     taken.drain().collect()
 }
 

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 use appkit::{
-    hung_devices_leave_swapchains_and_surfaces_undestroyed,
+    frames_take_the_images_kept_for_them, hung_devices_leave_swapchains_and_surfaces_undestroyed,
     layers_take_their_windows_size_and_scale, surfaces_are_refused_off_the_main_thread,
     windows_free_their_views_and_layers,
 };
@@ -132,6 +132,7 @@ fn main() -> ExitCode {
     run!(
         tests,
         windows_free_their_views_and_layers,
+        frames_take_the_images_kept_for_them,
         hung_devices_leave_swapchains_and_surfaces_undestroyed,
         layers_take_their_windows_size_and_scale,
         surfaces_are_refused_off_the_main_thread,
@@ -6028,6 +6029,9 @@ mod appkit {
             let mut swapchains: Vec<Swapchain> = (surfaces.into_iter())
                 .map(|surface| Swapchain::new(&device, surface, 1, 1, true).expect("a swapchain"))
                 .collect();
+            for swapchain in &mut swapchains {
+                swapchain.set_visible(true);
+            }
             let mut frames = Frames::new(&device).expect("frames");
             let (graph, passes) = clearing(swapchains.len(), [0.0, 0.0, 0.0, 1.0]);
             let mut frame = frames
@@ -6051,6 +6055,55 @@ mod appkit {
             .map(|(before, what, _)| (before, what))
             .collect();
         assert!(leaked.is_empty(), "still held: {leaked:?}");
+        check(&validation);
+    }
+
+    /// A swapchain keeps an image for the next frame, which takes it without a wait. One kept goes
+    /// with a swapchain that's rebuilt or dropped before a frame takes it.
+    pub fn frames_take_the_images_kept_for_them() {
+        let validation = autoreleasepool(|_| {
+            let window = TestWindow::new([64.0, 32.0], Before::Backed);
+            window.show_view();
+            let instance = windowed_instance();
+            let surface = Surface::new(&instance, window.clone(), "window").expect("a surface");
+            let device = Device::new(
+                &instance,
+                GpuChoice::Best,
+                Some(&surface),
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("a GPU that supports Vulkan 1.4");
+            let mut swapchain = Swapchain::new(&device, surface, 64, 32, true).expect("made");
+            let mut frames = Frames::new(&device).expect("frames");
+            let (graph, passes) = clearing(1, [0.0, 0.0, 0.0, 1.0]);
+            for i in 0..24 {
+                let mut frame = frames
+                    .begin([Target::Swapchain(&mut swapchain)], &graph)
+                    .expect("a frame")
+                    .expect("an image to present");
+                frame.render(passes[0]).expect("the window's image");
+                frame.submit().expect("the frame's submission");
+                // Some frames find none kept, and asking again keeps the one there is.
+                for _ in 0..i % 3 {
+                    frames.await_next(Some(&mut swapchain)).expect("a wait");
+                }
+                match i {
+                    8 => {
+                        window.resize([80.0, 48.0]);
+                        swapchain.resize(80, 48);
+                    }
+                    11 => swapchain.set_vsync(false),
+                    14 => swapchain.set_vsync(true),
+                    _ => {}
+                }
+            }
+            frames.await_next(Some(&mut swapchain)).expect("a wait");
+            drop((frames, swapchain));
+            instance.validation()
+        });
         check(&validation);
     }
 

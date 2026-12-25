@@ -16,7 +16,7 @@ use crate::edits::{Done, Edit};
 use crate::happenings::WorldHappenings;
 use crate::player_input::WorldInputInternal;
 use crate::reflect::Reflect;
-use crate::{Component, WorldClock, WorldNavigation};
+use crate::{Component, Transform, WorldClock, WorldNavigation};
 
 /// A Rust component that scripts reach, with a field of each kind they do.
 #[derive(Clone, Component)]
@@ -5226,6 +5226,67 @@ fn a_script_sets_and_reads_the_time_scale_and_a_mod_sets_it_with_a_grant() {
     assert_eq!(world.time_scale(), 0.5);
 }
 
+/// A script teleports an entity: it jumps to its new place, turned and sized as it was. A refused
+/// call changes nothing. A mod needs `write:Transform`.
+#[test]
+fn a_script_teleports_an_entity_and_a_mod_needs_its_grant() {
+    use crate::grant::Grant;
+
+    let mut world = World::default();
+    let was = Transform::from_xyz(1.0, 2.0, 3.0).with_rotation(Quat::from_rotation_z(0.5));
+    let [placed, still, bare] = [world.spawn(was), world.spawn(was), world.spawn(())];
+    let run = |host: &mut Host, world: &mut World, text: &str| {
+        let globals = host.lua.globals();
+        for (name, entity) in [("placed", placed), ("still", still), ("bare", bare)] {
+            (globals.raw_set(name, handle(entity.to_bits()))).expect("a global");
+        }
+        called::<()>(host, world, text, ())
+    };
+    let mut host = Host::new(None).expect("Luau starts");
+    let there = "gg.teleport(placed, vector.create(7, 8, 9))";
+    run(&mut host, &mut world, there).expect("teleported");
+    let to = Transform {
+        translation: DVec3::new(7.0, 8.0, 9.0),
+        ..was
+    };
+    assert_eq!(world.get::<Transform>(placed), Some(&to));
+    for (text, code) in [
+        ("gg.teleport(still)", "script.bad_argument"),
+        (
+            "gg.teleport(vector.zero, vector.zero)",
+            "script.bad_argument",
+        ),
+        (
+            "gg.teleport(bare, vector.zero)",
+            "reflect.missing_component",
+        ),
+        ("gg.teleport(gg.entity, vector.zero)", "ecs.no_entity"),
+    ] {
+        let ran = run(&mut host, &mut world, text);
+        assert_eq!(code_of(&ran), Some(code), "{text}");
+    }
+    assert_eq!(world.get::<Transform>(still), Some(&was));
+    assert_eq!(
+        [placed, still].map(|entity| world.jumped(entity)),
+        [true, false]
+    );
+
+    for (grant, code) in [
+        (&[][..], Some("mod.ungranted")),
+        (&["write:Transform"], None),
+    ] {
+        let grant = Grant::parse(grant.iter().copied()).expect("a grant");
+        let held = Held::new("door".to_owned(), grant);
+        let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
+        let ran = run(&mut modded, &mut world, "gg.teleport(still, vector.zero)");
+        assert_eq!(code_of(&ran), code);
+    }
+    assert_eq!(
+        world.get::<Transform>(still).expect("alive").translation,
+        DVec3::ZERO
+    );
+}
+
 /// A script reads the world's clock and sets it on to the next morning; nil and false without a
 /// clock. A mod reads it with `read:Clock` and sets it with `write:Clock`.
 #[test]
@@ -5529,7 +5590,8 @@ fn a_script_takes_the_player_elsewhere() {
     }
 }
 
-/// A chunk neither saves, loads nor quits, nor plays music, sets a volume or shakes a gamepad.
+/// A chunk neither saves, loads nor quits, nor plays music, sets a volume, shakes a gamepad or
+/// teleports.
 #[test]
 fn a_chunk_neither_saves_loads_quits_nor_plays_music() {
     for (name, call) in [
@@ -5544,6 +5606,7 @@ fn a_chunk_neither_saves_loads_quits_nor_plays_music() {
         ("rumble", "gg.rumble(1, 1, 1)"),
         ("time-scale", "gg.set_time_scale(1)"),
         ("time-scale-read", "gg.time_scale()"),
+        ("teleport", "gg.teleport(gg.entity, vector.zero)"),
     ] {
         let text = format!("local C = gg.declare(\"C\", {{}})\n{call}\nreturn C\n");
         assert_eq!(refused(name, &text).code(), "script.loading", "{call}");

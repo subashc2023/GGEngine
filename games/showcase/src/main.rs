@@ -838,6 +838,8 @@ struct Play {
     rang: Vec<(Entity, Tone)>,
     drawn: Vec<(Entity, MeshDraw)>,
     tethered: Vec<(Entity, Transform)>,
+    /// The bodies a tick launches, and where from, likewise.
+    launched: Vec<(Entity, Transform)>,
     /// Each tick's scratch for the state labels, kept so ticks reuse its room.
     labeled: Vec<(Entity, Option<Entity>)>,
     label: String,
@@ -868,7 +870,7 @@ impl Ticker for Play {
         for themes in world.query_mut::<&mut Themes>() {
             themes.ticks = themes.ticks.saturating_add(1);
         }
-        Self::launch(world);
+        self.launch(world);
         systems::craft(world, tick, &self.data);
         systems::colony(world, tick, &self.data, &mut self.tiles);
         step_animation(world);
@@ -1165,6 +1167,7 @@ impl Layer for Showcase {
             rang: Vec::new(),
             drawn: Vec::new(),
             tethered: Vec::new(),
+            launched: Vec::new(),
             labeled: Vec::new(),
             label: String::new(),
             tiles: Vec::new(),
@@ -1294,12 +1297,8 @@ impl Layer for Showcase {
         let typing = shown::<Themes>(cx.world()).is_some()
             && (self.assets.as_ref())
                 .is_some_and(|assets| assets.themes.focused(cx).as_deref() == Some("name"));
-        // Each tick turns the looks once, by the motion since the tick before.
         if let Grab::Motion(by) = self.grab.event(cx, event) {
-            commands.with_pending(|pending| match pending.last_mut() {
-                Some(Command::Look { by: queued }) => *queued += by,
-                _ => pending.push(Command::Look { by }),
-            });
+            commands.look(by, |by| Command::Look { by });
         }
         match *event {
             Event::Key {

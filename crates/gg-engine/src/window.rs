@@ -1,7 +1,7 @@
 //! Windowed runs: the winit event loop hands the main window's events to the layers.
 //!
 //! The loop runs a frame whenever the window can show one. Each frame renders on the render thread
-//! while the next runs.
+//! while the next runs, or before the next starts where frames rest ([`Pace`](crate::pace::Pace)).
 
 use std::any::Any;
 use std::mem;
@@ -50,7 +50,9 @@ use crate::interrupt;
 use crate::layer::Stack;
 #[cfg(target_os = "macos")]
 use crate::mac_quit;
-use crate::main_loop::{Clock, Ran, Stepper, hand_off, run_frame, settings, start, take_back};
+use crate::main_loop::{
+    Clock, Ran, Stepper, hand_off, rest, run_frame, settings, start, take_back,
+};
 #[cfg(feature = "dev")]
 use crate::main_loop::{keeps_egui, load_vulkan, tessellate};
 use crate::pads::Gamepads;
@@ -438,7 +440,7 @@ impl Handler<'_> {
             self.args.paused,
             self.api.is_some(),
         )?;
-        // Frames draw while their ticks run, a frame behind them.
+        // Frames draw while their ticks run, a frame behind them, unless those are short.
         self.app.stack.tick_away(true)?;
         // Fullscreen before it shows, so it never shows windowed. On macOS once shown, because a
         // fullscreen window gets a space of its own, which the system moves it to.
@@ -474,6 +476,7 @@ impl Handler<'_> {
     fn start_context(&mut self) {
         let window = (self.window.clone()).expect("the context starts once the window opened");
         self.cx = Context::of_run(Some(crate::Window::new(window.clone())), self.app, true);
+        self.cx.frame.pace.may_rest = true;
         // Vsync and a cap: what the settings kept, else the app's default. Flags override them for
         // the run. A build without `dev` presents at the display's rate, so a menu doesn't render
         // thousands of frames a second.
@@ -645,13 +648,6 @@ impl Handler<'_> {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
-        // Waits before the frame starts. So the last frame counts the wait, and this frame takes
-        // the pad reads and tool requests that came meanwhile. Window events reach the layers
-        // after the frame.
-        let serves = self.api.is_some();
-        let max = frame_rate::cap(self.cx.max_fps(), serves, self.focused, self.covered);
-        let waited = self.limiter.wait(max);
-        self.cx.frame.perf.limited(waited);
         let _zone = gg_core::zone!();
         // Before the frame's ticks, which apply what the pads did.
         let Self {
@@ -887,6 +883,21 @@ impl Handler<'_> {
         if close {
             self.close(event_loop);
         }
+        if self.can_frame(event_loop) {
+            self.rest();
+        }
+    }
+
+    /// Waits until the next frame is to start. The frame that ends counts the wait, and the next
+    /// one takes the input that came meanwhile, which the event loop gives in between.
+    fn rest(&mut self) {
+        if let Some(render) = &mut self.render {
+            rest(render, &mut self.cx);
+        }
+        let serves = self.api.is_some();
+        let max = frame_rate::cap(self.cx.max_fps(), serves, self.focused, self.covered);
+        let waited = self.limiter.wait(max);
+        self.cx.frame.perf.limited(waited);
     }
 
     /// Opens the OS's window menu where the title bar was right-clicked, between frames.

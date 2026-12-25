@@ -379,13 +379,9 @@ impl Layer for Game {
                 _ => {}
             });
         }
-        // Each tick turns the rigs once, by the motion since the tick before.
         match meant {
             Grab::Released => commands.push(Command::Aim { on: false }),
-            Grab::Motion(by) => commands.with_pending(|pending| match pending.last_mut() {
-                Some(Command::Look { by: queued }) => *queued += by,
-                _ => pending.push(Command::Look { by }),
-            }),
+            Grab::Motion(by) => commands.look(by, |by| Command::Look { by }),
             _ => {}
         }
         ControlFlow::Continue(())

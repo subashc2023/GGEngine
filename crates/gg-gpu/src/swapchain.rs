@@ -64,6 +64,12 @@ pub struct Swapchain {
     /// If so, the next paced acquire waits and resets first. So no acquire signals the fence while
     /// it may be signaled.
     available_owed: bool,
+    /// The image acquired ahead of the frame that draws into it ([`Swapchain::acquire_ahead`]).
+    ahead: Option<u32>,
+    /// What the acquire of `ahead` signals. Unsignaled with nothing pending while there's no such
+    /// image, and null before the first. A frame that takes the image trades its own semaphore for
+    /// it.
+    ahead_acquired: vk::Semaphore,
     extent: vk::Extent2D,
     /// The window's size, as last told ([`Swapchain::resize`]).
     window_extent: vk::Extent2D,
@@ -193,6 +199,8 @@ impl Swapchain {
             present_modes,
             available,
             available_owed: false,
+            ahead: None,
+            ahead_acquired: vk::Semaphore::null(),
             extent: vk::Extent2D::default(),
             window_extent: vk::Extent2D { width, height },
             mismatched: false,
@@ -413,7 +421,9 @@ impl Swapchain {
     ///
     /// Paced acquires bound their display waits by a deadline only while the window is shown.
     /// Hidden, covered or minimized windows wait without a deadline so FIFO compositors do not
-    /// trigger false timeouts.
+    /// trigger false timeouts. A frame whose first target is another leaves a window not shown out
+    /// ([`Frames::begin`](crate::Frames::begin)). A new swapchain's window isn't shown until this
+    /// says so.
     pub fn set_visible(&mut self, visible: bool) {
         self.visible.store(visible, Ordering::Relaxed);
     }
@@ -446,12 +456,16 @@ impl Swapchain {
     /// waited on. A failed wait for the display only leaves the frame unpaced, and the next paced
     /// acquire waits first.
     ///
+    /// With `pace`, it gives the image acquired ahead, if there is one
+    /// ([`acquire_ahead`](Self::acquire_ahead)). `acquired` is then the semaphore that acquire
+    /// signals, and the swapchain keeps the one it was.
+    ///
     /// # Safety
     ///
     /// `acquired` must be unsignaled, with no wait on it pending.
     pub(crate) unsafe fn acquire(
         &mut self,
-        acquired: vk::Semaphore,
+        acquired: &mut vk::Semaphore,
         pace: bool,
         waited: &mut Duration,
     ) -> Result<Option<u32>> {
@@ -494,6 +508,36 @@ impl Swapchain {
             }
             return tried;
         }
+    }
+
+    /// Acquires the next image, waiting until the display lets go of one, and keeps it for the next
+    /// paced [`acquire`](Self::acquire). Does nothing if it keeps one already, or is lost.
+    ///
+    /// An image kept goes unpresented if the swapchain is rebuilt before a frame takes it.
+    ///
+    /// Fails as `acquire` does. Then, and where there's nothing to present to, it keeps none.
+    pub(crate) fn acquire_ahead(&mut self) -> Result<()> {
+        if self.ahead.is_some() || self.lost {
+            return Ok(());
+        }
+        if self.ahead_acquired == vk::Semaphore::null() {
+            let name = format!("{} swapchain image acquired ahead", self.surface.name());
+            // SAFETY: the device is live.
+            let made = unsafe {
+                (self.device.raw()).create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+            };
+            self.ahead_acquired = made.map_err(vk_failed(
+                "vkCreateSemaphore",
+                format_args!("semaphore {name:?}"),
+            ))?;
+            // SAFETY: the semaphore is live.
+            unsafe { self.device.set_name(self.ahead_acquired, &name) };
+        }
+        let mut acquired = self.ahead_acquired;
+        // SAFETY: with no image kept, the semaphore is unsignaled with nothing pending. It's new,
+        // or the one a frame traded, which that frame was given so.
+        self.ahead = unsafe { self.acquire(&mut acquired, true, &mut Duration::default()) }?;
+        Ok(())
     }
 
     /// Notes what `error` leaves the swapchain to do, as [`failure`] sorts it.
@@ -636,13 +680,18 @@ impl Swapchain {
     /// As for [`Swapchain::acquire`].
     unsafe fn try_acquire(
         &mut self,
-        acquired: vk::Semaphore,
+        acquired: &mut vk::Semaphore,
         pace: bool,
         waited: &mut Duration,
     ) -> Result<Option<u32>> {
         if !self.ready()? {
             return Ok(None);
         }
+        if pace && let Some(image) = self.ahead.take() {
+            std::mem::swap(acquired, &mut self.ahead_acquired);
+            return Ok(Some(image));
+        }
+        let acquired = *acquired;
         if pace && self.available_owed {
             // Nothing is acquired yet, so a failure here leaves nothing behind.
             self.wait_available()?;
@@ -1111,6 +1160,10 @@ impl Swapchain {
     /// Destroys the views, and destroys or retires the semaphores once every present is accounted
     /// for.
     ///
+    /// An image kept ahead goes with its swapchain, and the semaphore its acquire signaled too,
+    /// because no frame waits on it. An acquire whose wait failed may yet signal it, so it's then
+    /// left undestroyed.
+    ///
     /// A fenced present not done within a second leaves the semaphores undestroyed: a leak beats
     /// destroying a semaphore a present waits on. Semaphores whose last present had no fence retire
     /// to the device until later frames finish and the graphics queue idles.
@@ -1145,6 +1198,12 @@ impl Swapchain {
                 self.rendered.clear();
             }
             self.unfenced_presents.clear();
+            if self.ahead.take().is_some() {
+                let acquired = std::mem::take(&mut self.ahead_acquired);
+                if !self.available_owed {
+                    raw.destroy_semaphore(acquired, None);
+                }
+            }
         }
     }
 }
@@ -1183,6 +1242,9 @@ impl Drop for Swapchain {
         unsafe {
             self.destroy_views_and_semaphores();
             self.swapchain_fn().destroy_swapchain(self.raw, None);
+            self.device
+                .raw()
+                .destroy_semaphore(self.ahead_acquired, None);
             if fence_done {
                 self.device.raw().destroy_fence(self.available, None);
             }

@@ -1,5 +1,5 @@
-//! `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove` and `gg.alive` (docs/LUAU.md; see also
-//! [`Scripts`](super::Scripts)). Changes apply at once, like Rust code's calls do.
+//! `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove`, `gg.teleport` and `gg.alive` (docs/LUAU.md; see
+//! also [`Scripts`](super::Scripts)). Changes apply at once, like Rust code's calls do.
 //!
 //! A script's tick runs over a list of entities made as its pass starts, not over a query holding
 //! the world. So changes made as scripts run are safe. An entity that is despawned, or without the
@@ -33,7 +33,7 @@ use gg_core::{Error, Result};
 use gg_diag::About;
 use mlua::{LightUserData, Lua, Table, Value as Lua_};
 
-use super::fields::{bits, charge_map_refill, handle, named, text_in, value_of};
+use super::fields::{bits, charge_map_refill, handle, named, text_in, value_of, vec3_of};
 use super::{Field, Shared, fail, finding, hooks, room, shared, shown, ungranted};
 use crate::codes;
 use crate::ecs::{ComponentId, ENTITY_BYTES, Measured};
@@ -47,6 +47,7 @@ pub(super) fn register(lua: &Lua, gg: &Table) -> mlua::Result<()> {
     gg.raw_set("despawn", super::hooks::function(lua, despawn)?)?;
     gg.raw_set("add", super::hooks::function(lua, add)?)?;
     gg.raw_set("remove", super::hooks::function(lua, remove)?)?;
+    gg.raw_set("teleport", super::hooks::function(lua, teleport)?)?;
     gg.raw_set("alive", super::hooks::function(lua, alive)?)?;
     Ok(())
 }
@@ -403,6 +404,49 @@ fn remove(lua: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<()> {
                 world
                     .insert(entity, was)
                     .expect("a transform just taken away is put back");
+                return Err(error);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// `gg.teleport(entity, position)`, like [`World::teleport`], its rotation and scale as they were.
+///
+/// A mod needs `write` of `Transform`. Moving a navmesh volume can make room for a row of cells
+/// more, which counts once moved, and is undone past the world's room.
+fn teleport(_: &Lua, (entity, position): (Lua_, Lua_)) -> mlua::Result<()> {
+    shared(|shared| {
+        ticking(shared, "teleports entities")?;
+        let entity = entity_arg("`gg.teleport`'s entity", entity)?;
+        let Lua_::Vector(to) = position else {
+            return Err(argument("`gg.teleport`'s position", "a vector", &position));
+        };
+        writes(shared, "Transform", "moving an entity by its")?;
+        let mut world = shared.world.borrow_mut();
+        let id = world.component::<Transform>();
+        let tracked =
+            shared.held.is_some() && id.is_some_and(|id| room::tracks_extra(&world, entity, id));
+        let before = tracked.then(|| {
+            (
+                world.get(entity).copied(),
+                room::tree_extra_bytes(&world, entity),
+            )
+        });
+        let to = Value::DVec3(vec3_of(to).as_dvec3());
+        let moved = world
+            .set_field(entity, "Transform", "translation", &to)
+            .and_then(|_| world.reset_interpolation(entity));
+        moved.map_err(|error| {
+            let message = format!("can't teleport entity {}: {error:#}", named(&world, entity));
+            fail(error.code(), message)
+        })?;
+        if let Some((Some(was), before)) = before {
+            let more = room::tree_extra_bytes(&world, entity).saturating_sub(before);
+            if more > 0
+                && let Err(error) = room::added(shared, &world, |_, _| more)
+            {
+                *world.get_mut::<Transform>(entity).expect("just moved") = was;
                 return Err(error);
             }
         }

@@ -8,7 +8,8 @@
 //!
 //! The main thread either waits for each batch, or draws a copy of the world while the batch
 //! runs, a frame behind it ([`TickThread::start`]). Then it serves steps between the frame's
-//! stages, and takes the batch back as the frame ends.
+//! stages, and takes the batch back as the frame ends. It waits too while batches are short
+//! ([`Waits`]), because a frame then gains more by drawing its own ticks.
 //!
 //! Messages go through channels of one slot each, which allocate nothing per message. The batch
 //! goes in a box that comes back, and so do its lists, so steady batches allocate nothing.
@@ -17,7 +18,7 @@ use std::any::Any;
 use std::mem;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gg_core::Result;
 
@@ -27,7 +28,7 @@ use crate::jobs;
 
 use super::here::{self, Away, Here, Hop, Hopped, Step};
 use super::stack::Ticking;
-use super::{Context, Tick};
+use super::{Context, Share, Tick};
 
 /// The main thread's end of the tick thread. Dropped, it ends the thread.
 pub(crate) struct TickThread {
@@ -43,8 +44,46 @@ pub(crate) struct TickThread {
     /// The change tick the stand-in is a copy of the world as of, once it's one: what the next
     /// copy into it copies since ([`World::copy_to_draw`]).
     drawn: Option<u64>,
-    /// Whether frames draw a copy of the world while a batch runs.
+    /// Whether frames draw a copy of the world while a batch runs, where batches are long.
     draws: bool,
+    waits: Waits,
+}
+
+/// Whether frames that could draw while a batch runs wait for it instead, because batches are
+/// short.
+///
+/// Each change shows what moves a frame further on, or holds it for a frame. So the two are kept
+/// far apart.
+#[derive(Debug, Default)]
+struct Waits {
+    waits: bool,
+    /// How many batches more said to do the other thing than not, one that didn't counting for 16.
+    against: u32,
+}
+
+impl Waits {
+    /// Frames wait once this many batches took less than this.
+    const SHORT: (u32, Duration) = (128, Duration::from_millis(1));
+    /// Frames draw meanwhile once this many batches took more than this.
+    const LONG: (u32, Duration) = (8, Duration::from_millis(2));
+
+    /// Notes that a batch took `took`.
+    fn note(&mut self, took: Duration) {
+        let (against, enough) = match self.waits {
+            true => (took > Self::LONG.1, Self::LONG.0),
+            false => (took < Self::SHORT.1, Self::SHORT.0),
+        };
+        self.against = match against {
+            true => self.against + 1,
+            false => self.against.saturating_sub(16),
+        };
+        if self.against >= enough {
+            *self = Self {
+                waits: !self.waits,
+                against: 0,
+            };
+        }
+    }
 }
 
 /// A batch of ticks, with what they run on.
@@ -58,6 +97,8 @@ struct Batch {
     most: u64,
     /// Whether the ticks copy where entities are, for frames to draw between them.
     between: bool,
+    /// How the ticks share the motion the layers look by, or `None` if the first takes it all.
+    share: Option<Share>,
     /// When the frame started, and the world's time scale: the batch stops once its ticks have
     /// taken longer than they simulate, as [`Stepper::step`](crate::main_loop::Stepper::step)
     /// says.
@@ -69,6 +110,8 @@ struct Batch {
     ran: u64,
     /// Whether the tick after them waits for its cells.
     waiting: bool,
+    /// How long the batch ran.
+    took: Duration,
 }
 
 /// What the main thread sends the tick thread.
@@ -101,8 +144,8 @@ enum ToMain {
 impl TickThread {
     /// Starts the tick thread, which shares the run's watch ([`hang::share`]).
     ///
-    /// If `draws`, frames draw a copy of the world while a batch runs ([`launch`](Self::launch)).
-    /// Else the main thread waits for each batch.
+    /// If `draws`, frames draw a copy of the world while a batch runs ([`launch`](Self::launch)),
+    /// unless batches are short. Else the main thread waits for each batch.
     ///
     /// Fails with `jobs.no_threads` if the thread can't start.
     pub(crate) fn start(draws: bool) -> Result<Self> {
@@ -123,6 +166,7 @@ impl TickThread {
             stand_in: Some(World::default()),
             drawn: None,
             draws,
+            waits: Waits::default(),
         })
     }
 
@@ -141,9 +185,10 @@ impl TickThread {
         }
     }
 
-    /// Whether frames draw a copy of the world while a batch runs.
+    /// Whether frames draw a copy of the world while a batch runs. It changes only as a batch
+    /// comes back.
     pub(crate) fn draws(&self) -> bool {
-        self.draws
+        self.draws && !self.waits.waits
     }
 
     /// Whether a batch is away.
@@ -151,25 +196,20 @@ impl TickThread {
         self.batch.is_none()
     }
 
-    /// Has the tick thread run up to `most` ticks numbered from `first`, with `ticking` and
+    /// Has the tick thread run up to `most` ticks numbered from `first`, which share the motion the
+    /// layers look by as `share` says, with `ticking` and
     /// `cx`'s world, until [`collect`](Self::collect) takes them back.
     ///
     /// Each tick first copies where the world's entities are ([`Context::capture`]). The ticks
     /// stop once they've taken longer than they simulate, past `started` at time scale `scale`.
     ///
     /// Meanwhile `cx`'s world is a copy of the world to draw ([`World::copy_to_draw`]) if frames
-    /// draw while ticks run, and an empty world if not.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a batch's ticks, each from its own owner"
-    )]
+    /// draw while ticks run. If not, it's an empty world or an old copy, which nothing reads.
     pub(crate) fn launch(
         &mut self,
         ticking: &mut Ticking,
         cx: &mut Context,
-        first: u64,
-        most: u64,
-        between: bool,
+        (first, most, between, share): (u64, u64, bool, Option<Share>),
         started: Instant,
         scale: f64,
     ) {
@@ -177,7 +217,7 @@ impl TickThread {
         let mut batch = self.batch.take().expect("one batch is away at a time");
         mem::swap(&mut batch.ticking, ticking);
         let mut stand_in = self.stand_in.take().expect("the stand-in is back");
-        if self.draws {
+        if self.draws() {
             self.drawn = Some(crate::rewind::copy_without_ring(
                 &mut stand_in,
                 &mut cx.world,
@@ -188,6 +228,7 @@ impl TickThread {
         batch.first = first;
         batch.most = most;
         batch.between = between;
+        batch.share = share;
         batch.started = Some(started);
         batch.scale = scale;
         batch.dispatch = Some(tracing::dispatcher::get_default(Clone::clone));
@@ -242,6 +283,7 @@ impl TickThread {
         self.stand_in = Some(batch.away.give_back(cx));
         mem::swap(&mut batch.ticking, ticking);
         let done = (batch.ran, batch.waiting);
+        self.waits.note(batch.took);
         self.batch = Some(batch);
         done
     }
@@ -303,7 +345,9 @@ fn run(from_main: &Receiver<ToTick>, to_main: &SyncSender<ToMain>, watch: Option
         hop.aborted = false;
         let dispatch = batch.dispatch.take().expect("a batch says where to log");
         let ran = panic::catch_unwind(AssertUnwindSafe(|| {
+            let started = Instant::now();
             tracing::dispatcher::with_default(&dispatch, || batch.run(&mut hop));
+            batch.took = started.elapsed();
         }));
         drop(dispatch);
         let sent = match ran {
@@ -333,7 +377,9 @@ impl Batch {
                 number: self.first + self.ran,
             };
             Here::Away(&mut self.away, hop).capture(self.between);
-            if !self.ticking.tick_away(&mut self.away, hop, tick) {
+            let left = self.most - self.ran - 1;
+            let part = self.share.map_or(1.0, |share| share.part(left));
+            if !self.ticking.tick_away(&mut self.away, hop, tick, part) {
                 self.waiting = true;
                 return;
             }
@@ -404,6 +450,26 @@ mod tests {
 
     const DEADLINE: Duration = Duration::from_secs(5);
 
+    /// Frames wait for batches that stay short, but not for ones that are long now and then more
+    /// often than one in 17, and draw while they run again once they stay long.
+    #[test]
+    fn frames_wait_for_batches_only_while_they_stay_short() {
+        let [short, middling, long] = [100, 1500, 3000].map(Duration::from_micros);
+        let mut waits = Waits::default();
+        let mut run = |batches: u32, each: u32, took, else_took| {
+            for batch in 0..batches {
+                waits.note(if batch % each == 0 { took } else { else_took });
+            }
+            waits.waits
+        };
+        assert!(!run(2000, 8, long, short), "one in 8 is long");
+        assert!(run(300, 50, long, short), "one in 50 is long");
+        assert!(run(2000, 1, middling, middling), "none is long enough");
+        assert!(run(2000, 3, short, long), "one in 3 is short");
+        assert!(!run(8, 1, long, long));
+        assert!(!run(2000, 1, middling, middling), "none is short enough");
+    }
+
     /// Dropping a `TickThread` while a batch is blocked in a `Hop` (such as during a main-thread
     /// panic unwind) aborts the hop cleanly, skips remaining ticks, and waits for `gg-tick` to
     /// exit without deadlocking or double-panicking.
@@ -443,7 +509,7 @@ mod tests {
             let mut cx = Context::seeded(1);
             stack.attach(&mut cx).expect("attached");
             stack.tick_away(true).expect("tick thread started");
-            let ran_now = stack.run_ticks(&mut cx, 0, 2, false, Instant::now(), 1.0);
+            let ran_now = stack.run_ticks(&mut cx, 0, 2, false, None, Instant::now(), 1.0);
             assert!(ran_now.is_none(), "batch runs away");
             let panic = panic::catch_unwind(AssertUnwindSafe(move || {
                 let _held = stack;
@@ -482,7 +548,13 @@ mod tests {
                 folder: String::from("cells"),
                 size: 256.0,
             });
-            thread.launch(&mut ticking, &mut cx, 0, 2, false, Instant::now(), 1.0);
+            thread.launch(
+                &mut ticking,
+                &mut cx,
+                (0, 2, false, None),
+                Instant::now(),
+                1.0,
+            );
             // Pop `ToMain::Hop` as `TickThread::take` does before `here::run_step` runs, leaving
             // `gg-tick` blocked in `from_main.recv()` awaiting `Hopped`.
             let hop = thread.from_tick.recv().expect("hop received");
@@ -552,7 +624,7 @@ mod tests {
             let mut cx = Context::seeded(1);
             stack.attach(&mut cx).expect("attached");
             stack.tick_away(true).expect("tick thread started");
-            let ran_now = stack.run_ticks(&mut cx, 0, 1, false, Instant::now(), 1.0);
+            let ran_now = stack.run_ticks(&mut cx, 0, 1, false, None, Instant::now(), 1.0);
             assert!(ran_now.is_none(), "batch runs away");
             assert_eq!(started_rx.recv_timeout(DEADLINE), Ok(()));
             // Release the tick after drop begins waiting.
@@ -606,8 +678,8 @@ mod tests {
 
         let mut stepper = crate::main_loop::Stepper::default();
         let mut run_one = |stack: &mut Stack, cx: &mut Context| {
-            stepper.step_batch(Tick::DT, |first, most| {
-                stack.run_ticks(cx, first, most, false, Instant::now(), 1.0)
+            stepper.step_batch(Tick::DT, |first, most, _| {
+                stack.run_ticks(cx, first, most, false, None, Instant::now(), 1.0)
             });
             // While the batch runs away, `cx.world()` is the drawn stand-in, which holds no ring.
             assert_eq!(

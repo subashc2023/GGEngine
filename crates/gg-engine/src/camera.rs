@@ -4,8 +4,9 @@
 //! of the world's cameras the view uses. The camera controllers steer a layer's own viewpoint from
 //! the keyboard, mouse and gamepads: an orthographic one for 2D games, and a flying one for 3D.
 
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::fmt::Display;
+use std::iter;
 use std::mem;
 use std::ops::ControlFlow;
 use std::time::Duration;
@@ -16,13 +17,12 @@ use tracing::warn;
 
 use crate::codes;
 use crate::ecs::Writable;
-use crate::interpolation::DrawnTransforms;
-use crate::interpolation::Past;
+use crate::interpolation::{self, DrawnTransforms, Past};
 use crate::placed::Placements;
 use crate::reflect::Reflect;
 use crate::{
-    Actions, Binding, Component, Context, EntityId, Event, Key, MouseButton, Owner, Source, Stick,
-    Transform, Trigger, World,
+    Actions, Binding, CameraFollow, Component, Context, Entity, EntityId, Event, Key, Look,
+    LookMotion, LookTurns, MouseButton, Owner, Source, Stick, Transform, Trigger, World,
 };
 
 /// The game's view, while [`primary`](Self::primary) and no layer sets a viewpoint.
@@ -36,8 +36,9 @@ use crate::{
 /// don't count. Only drawing uses that position: no hash, scene or recording holds it, only the
 /// component.
 ///
-/// A camera teleported is drawn as a fast move, so TAA blurs the old view into the first frames.
-/// Call [`Context::cut_camera`] with the teleport to show the new view sharp at once.
+/// Move a camera to another place in a tick with [`World::teleport`], or what carries it, to show the
+/// new view sharp at once. Set by its transform, it's drawn as a fast move, so TAA blurs the old view
+/// into the first frames.
 ///
 /// An [`Environment`](crate::Environment) on its entity applies while the view sees through it,
 /// instead of the world's.
@@ -250,6 +251,80 @@ pub(crate) fn shaken(
             shake.shake(viewpoint, camera.get(), f64::from(seconds))
         }
         None => viewpoint,
+    }
+}
+
+/// Finds what draws turned by the mouse's `motion` in `world`, `alpha` on from `past`, and adds each
+/// to `led` with the transform it draws by.
+///
+/// A mouse turns a view as it moves, but the world turns only at ticks, which frames draw a tick or
+/// two later. So these draw turned by all the motion so far:
+///
+/// - an entity whose [`Look`] turns its whole rotation, with what it carries;
+/// - a first-person eye ([`CameraFollow::turn_with_look`]), and the body it follows, if that turns
+///   with its look.
+///
+/// An eye that a tick swings about its body draws between ticks, because turned alone it would look
+/// past the body. What turned a look otherwise, such as recoil or a script, does too.
+pub(crate) fn led(
+    world: &World,
+    past: &Past,
+    alpha: f32,
+    motion: LookMotion,
+    led: &mut Vec<(EntityId, Transform)>,
+) {
+    let mut lead = |entity: Entity, look: &Look, turned: fn(&Look) -> Quat| {
+        let Some(&to) = world.get::<Transform>(entity) else {
+            return;
+        };
+        let (table, row) = world.table_row(entity).expect("a row's entity is alive");
+        let from = (past.from(world, table as usize)).map_or(to, |from| from[row as usize]);
+        // The entity's own space is the look's but for its parent's turn.
+        let own = to.rotation * turned(look).inverse();
+        let mut at = interpolation::between(&from, &to, alpha);
+        let mut ahead = *look;
+        if from.rotation == to.rotation && motion.waiting == Vec2::ZERO {
+            return;
+        }
+        if from.rotation != to.rotation {
+            // Where the tick found the look, then what the motion made of it.
+            let was = own.inverse() * from.rotation;
+            let forward = was * Vec3::NEG_Z;
+            ahead.yaw = math::libm::atan2f(-forward.x, -forward.z);
+            ahead.pitch = math::libm::asinf(forward.y.clamp(-1.0, 1.0));
+            ahead.turn(motion.ticked);
+            // What else turned it draws between ticks, the shorter way round.
+            let other = (look.yaw - ahead.yaw + PI).rem_euclid(TAU) - PI;
+            ahead.yaw = look.yaw - (1.0 - alpha) * other;
+            ahead.pitch = look.pitch - (1.0 - alpha) * (look.pitch - ahead.pitch);
+        }
+        ahead.turn(motion.waiting);
+        at.rotation = (own * turned(&ahead)).normalize();
+        led.push((world.id(entity).expect("a row's entity is alive"), at));
+    };
+    for (entity, look) in world.query::<(Entity, &Look)>() {
+        if look.turns == LookTurns::All {
+            lead(entity, look, Look::rotation);
+        }
+    }
+    for (eye, follow) in world.query::<(Entity, &CameraFollow)>() {
+        let swings = follow.turn_with_target && follow.offset.with_y(0.0) != Vec3::ZERO;
+        let body = follow.target.filter(|_| follow.turn_with_look && !swings);
+        if let Some((body, look)) = body.and_then(|body| Some((body, world.get::<Look>(body)?))) {
+            // A body that carries its eye turns it by what the body turns by.
+            let up = |&at: &Entity| world.parent(at).ok().flatten();
+            let carried = iter::successors(up(&eye), up).any(|up| up == body);
+            match (carried, look.turns) {
+                (true, LookTurns::All) => {}
+                (true, LookTurns::Yaw) => {
+                    lead(eye, look, |look| Quat::from_rotation_x(look.pitch));
+                }
+                _ => lead(eye, look, Look::rotation),
+            }
+            if look.turns == LookTurns::Yaw {
+                lead(body, look, Look::heading);
+            }
+        }
     }
 }
 
@@ -891,6 +966,74 @@ mod tests {
         .expect("a camera")
         .1;
         assert_eq!(headless.position, carried(2.0).translation);
+    }
+
+    /// An eye looks by the mouse's motion no tick has taken, and its body turns by it, whether the
+    /// eye is the body's child or not. One whose offset swings about the body draws between ticks.
+    #[test]
+    fn a_first_person_eye_looks_ahead_of_its_ticks() {
+        let turns = [LookTurns::Nothing, LookTurns::Yaw, LookTurns::All];
+        let runs = turns
+            .map(|turns| [(turns, false), (turns, true)])
+            .into_iter();
+        for ((turns, carried), swings) in runs.flatten().flat_map(|run| [(run, false), (run, true)])
+        {
+            let what = format!("turns {turns:?}, carried: {carried}, swings: {swings}");
+            let mut world = World::seeded(1);
+            let look = Look {
+                turns,
+                ..Look::default()
+            };
+            let body = world.spawn((Transform::IDENTITY, look));
+            let follow = CameraFollow {
+                offset: Vec3::new(0.0, 0.7, if swings { 3.0 } else { 0.0 }),
+                turn_with_target: swings,
+                turn_with_look: true,
+                lag: 0.0,
+                ..CameraFollow::of(body)
+            };
+            let eye = camera_at(&mut world, 0.0, true);
+            world.insert(eye, follow).expect("alive");
+            if carried {
+                world.set_parent(eye, Some(body)).expect("alive");
+            }
+            let mut past = Past::default();
+            let ticked = Vec2::new(200.0, -80.0);
+            let mut tick = |world: &mut World| {
+                past.capture(world);
+                crate::turn_looks(world, ticked);
+                crate::step_cameras(world);
+            };
+            tick(&mut world);
+            tick(&mut world);
+            past.resolve(&world);
+            let waiting = Vec2::new(40.0, -60.0);
+            let mut turned = Vec::new();
+            led(
+                &world,
+                &past,
+                0.5,
+                LookMotion { ticked, waiting },
+                &mut turned,
+            );
+            past.instead(&world, &turned);
+            let mut ahead = *world.get::<Look>(body).expect("a look");
+            let mut halfway = ahead;
+            halfway.turn(-0.5 * ticked);
+            ahead.turn(waiting);
+            let placed = Placements::of(&world, &past, 0.5);
+            let (_, view) = seen(&world, &past, &placed, 0.5, None, &mut None).expect("a camera");
+            let way = view.rotation * Vec3::NEG_Z;
+            let off = |look: &Look| way.angle_between(look.rotation() * Vec3::NEG_Z);
+            // Swung about a body that turns whole, and carried by it, it's led with it.
+            let leads = !swings || (carried && turns == LookTurns::All);
+            assert_eq!(off(&ahead) < 1e-3, leads, "{} off: {what}", off(&ahead));
+            assert!(
+                leads || off(&halfway) < 0.02,
+                "{} off: {what}",
+                off(&halfway)
+            );
+        }
     }
 
     #[test]

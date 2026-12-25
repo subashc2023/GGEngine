@@ -82,7 +82,7 @@ impl Context {
         let mut input = std::mem::take(&mut self.player.queued);
         self.world_mut().take_player_input(&mut input);
         self.player.queued = input;
-        ticks.receive();
+        ticks.receive_whole();
         ticks.tick(self.world_mut(), tick);
         self.world_mut().apply_deferred();
         self.world_mut().clear_player_input();

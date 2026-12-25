@@ -268,8 +268,10 @@ fn finish(world: &mut World) {
     }
     *world.deferred() = later;
     world.apply_deferred();
-    let players = world.query_mut::<(&mut Player, &mut Transform, &mut CharacterController2D)>();
-    for (player, at, controller) in players {
+    let mut back = Vec::new();
+    let players =
+        world.query_mut::<(Entity, &mut Player, &Transform, &mut CharacterController2D)>();
+    for (entity, player, at, controller) in players {
         if coins > 0 {
             player.coins += coins;
             info!(coins = player.coins, "Coin collected");
@@ -289,10 +291,15 @@ fn finish(world: &mut World) {
             info!(x = at.translation.x, "Spiked");
         }
         if reached || spiked || fell {
-            at.translation.x = f64::from(player.checkpoint.x);
-            at.translation.y = f64::from(player.checkpoint.y);
+            let mut to = *at;
+            to.translation.x = f64::from(player.checkpoint.x);
+            to.translation.y = f64::from(player.checkpoint.y);
+            back.push((entity, to));
             controller.velocity = Vec2::ZERO;
         }
+    }
+    for (player, to) in back {
+        world.teleport(player, to).expect("a player");
     }
 }
 

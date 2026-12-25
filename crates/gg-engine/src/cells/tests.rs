@@ -1235,7 +1235,10 @@ fn cells_stream_on_the_tick_thread_as_on_the_main_thread() {
             queue_walk(&mut run, walk);
             loop {
                 let now = std::time::Instant::now();
-                match run.stack.run_ticks(&mut cx, number, 1, true, now, 0.0) {
+                match run
+                    .stack
+                    .run_ticks(&mut cx, number, 1, true, None, now, 0.0)
+                {
                     Some((1, false)) => break,
                     Some((0, true)) => wait_for_cells(started, number),
                     ran => panic!("one tick or a wait, not {ran:?}"),

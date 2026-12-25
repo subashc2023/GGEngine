@@ -109,7 +109,7 @@ mod vulkan;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gg_core::math::DVec3;
 use gg_core::{Error, Result};
@@ -525,6 +525,15 @@ impl Renderer {
         }
     }
 
+    /// Sets whether window `key`'s contents can be seen. One wholly covered gets no frames, because
+    /// taking an image for it can hold up every window's.
+    #[cfg(feature = "egui")]
+    pub fn set_window_visible(&mut self, key: u64, visible: bool) {
+        if let Some(i) = self.window_keys.iter().position(|&open| open == key) {
+            self.windows[i].set_visible(visible);
+        }
+    }
+
     /// Whether windows present at the display's refresh rate ([`Renderer::set_vsync`]).
     pub fn vsync(&self) -> bool {
         self.vsync
@@ -815,6 +824,21 @@ impl Renderer {
     /// the display to free an image. Zero if it rendered no frame.
     pub fn waited(&self) -> Duration {
         self.waited
+    }
+
+    /// Waits until the next frame can render without a wait: until the GPU has finished with what
+    /// the frame will use, and the main window's display has let go of an image for it.
+    ///
+    /// Returns when the GPU finished, if this waited for it.
+    ///
+    /// # Errors
+    ///
+    /// - The GPU or the display hangs past its deadline, or the device is lost.
+    pub fn await_next(&mut self) -> Result<Option<Instant>> {
+        self.frames.await_next(match &mut self.output {
+            Output::Window(swapchain) => Some(swapchain),
+            Output::Offscreen(..) => None,
+        })
     }
 
     /// What the GPU drew in the game's view two frames before the last [`Renderer::render`] that

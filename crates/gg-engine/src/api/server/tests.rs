@@ -8619,8 +8619,8 @@ fn a_sampled_hold_ends_inside_a_batch_and_releases_only_its_press() {
             reply(1, &to),
         );
         assert!(cx.raw_input().key_down(Key::Space));
-        stepper.step_batch(Duration::ZERO, |first, most| {
-            stack.run_ticks(&mut cx, first, most, false, Instant::now(), 0.0)
+        stepper.step_batch(Duration::ZERO, |first, most, share| {
+            stack.run_ticks(&mut cx, first, most, false, share, Instant::now(), 0.0)
         });
         stack.collect(&mut cx, &mut stepper);
         api.serve(&mut cx, &mut stack, &mut stepper);

@@ -1,5 +1,6 @@
 //! GPU tests for tonemapping, bloom, color grading, dithering, HDR, blur, exposure, DoF, motion blur, and lens effects.
 
+use std::cell::Cell;
 use std::f32::consts::FRAC_PI_2;
 use std::f32::consts::FRAC_PI_4;
 use std::f32::consts::PI;
@@ -4187,7 +4188,7 @@ pub(crate) fn depth_of_field_spreads_bright_points_into_even_discs() {
 ///
 /// - A moving plate blurs only at its side edges.
 /// - A turning camera blurs all but the plate's top edge.
-/// - A cut, like one from a tool's look, blurs only the plate's own motion.
+/// - A cut, like one from a tool's look, blurs only the plate's own motion. So does a jump.
 ///
 /// The canvas never blurs, and TAA and SMAA blur alike. The moving and turning frames are compared
 /// with their reference.
@@ -4233,7 +4234,8 @@ pub(crate) fn motion_blur_smears_what_moves_and_the_turning_camera() {
     stores.scene.set(0, at(0.0), &draw, 1);
     settle(&mut renderer, &mut stores, viewport, seen(0.0), &draws);
     let blur = MotionBlur { shutter: 0.5 };
-    // The last of 4 frames, cut to if `cut`.
+    // The last of 4 frames, cut to if `cut`, or jumped to if `leapt`.
+    let leapt = Cell::new(false);
     let mut render =
         |x: &dyn Fn(f32) -> f32, turn: &dyn Fn(f32) -> f32, motion_blur, antialiasing, cut| {
             let mut pixels = Vec::new();
@@ -4244,6 +4246,7 @@ pub(crate) fn motion_blur_smears_what_moves_and_the_turning_camera() {
                     antialiasing,
                     canvas: &canvas,
                     cut: cut && frame == 3,
+                    jumped: leapt.get() && frame == 3,
                     ..stores.data(viewport, seen(turn(frame as f32)), &draws)
                 };
                 render_without_ui(&mut renderer, data);
@@ -4267,6 +4270,9 @@ pub(crate) fn motion_blur_smears_what_moves_and_the_turning_camera() {
     // In a frame cut to, the turn is a jump and blurs nothing. The plate's own motion still blurs.
     let jumped = render(&still, &turning, Some(blur), none, true);
     let moved_jumped = render(&moving, &turning, Some(blur), none, true);
+    leapt.set(true);
+    let leapt_to = render(&still, &turning, Some(blur), none, false);
+    leapt.set(false);
     let moved_turned_sharp = render(&moving, &turning, None, none, false);
     let antialiased = render(&moving, &|_| 0.0, Some(blur), Antialiasing::Taa, false);
     let antialiased_sharp = render(&moving, &|_| 0.0, None, Antialiasing::Taa, false);
@@ -4276,6 +4282,10 @@ pub(crate) fn motion_blur_smears_what_moves_and_the_turning_camera() {
     assert!(
         jumped == turned_sharp,
         "a camera cut to blurs by its jump from the frame before"
+    );
+    assert!(
+        leapt_to == turned_sharp,
+        "a camera that jumped blurs by its jump from the frame before"
     );
     let pixel = |pixels: &[u8], [x, y]: [u32; 2]| pixel_at(pixels, WIDTH, [x, y]);
     let differs =

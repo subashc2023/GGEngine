@@ -63,6 +63,7 @@ impl World {
             entity_ids,
             resets,
             reset_count,
+            tick_resets,
             by_id,
             id_room,
             kept,
@@ -124,6 +125,7 @@ impl World {
             entity_ids: entity_ids.clone(),
             resets: resets.clone(),
             reset_count: *reset_count,
+            tick_resets: *tick_resets,
             // Cloned with its buckets, so it keeps its room.
             by_id: by_id.clone(),
             id_room: *id_room,
@@ -181,6 +183,7 @@ impl World {
             entity_ids,
             resets,
             reset_count,
+            tick_resets,
             by_id,
             id_room,
             kept,
@@ -400,6 +403,7 @@ impl World {
             },
         );
         self.reset_count = *reset_count;
+        self.tick_resets = *tick_resets;
         self.id_room = *id_room;
         self.stream = *stream;
         self.version = *version;

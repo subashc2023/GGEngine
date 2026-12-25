@@ -110,6 +110,8 @@ struct Child {
     presented: bool,
     /// The size taken while the renderer was away. The renderer is told it once back.
     resized: Option<PhysicalSize<u32>>,
+    /// Whether other windows cover it whole, where the OS says.
+    covered: bool,
 }
 
 struct Pass {
@@ -259,6 +261,7 @@ impl Viewports {
             } else if let Some(size) = resized {
                 renderer.resize_window(key(child.id), size.width, size.height);
             }
+            renderer.set_window_visible(key(child.id), !child.covered);
             true
         });
         // Tessellated now, because the main window's pass could grow the font atlas.
@@ -290,6 +293,7 @@ impl Viewports {
             // The windows render with the main window's frames.
             WindowEvent::RedrawRequested => return,
             WindowEvent::Resized(size) => child.resized = Some(*size),
+            WindowEvent::Occluded(covered) => child.covered = *covered,
             // The dock floats the window's group over the main window instead.
             WindowEvent::CloseRequested => child.info.events.push(ViewportEvent::Close),
             _ => {}
@@ -450,6 +454,7 @@ impl Child {
             builder: builder.clone(),
             presented: false,
             resized: None,
+            covered: false,
         })
     }
 }

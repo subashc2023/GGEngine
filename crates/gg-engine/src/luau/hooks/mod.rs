@@ -697,6 +697,7 @@ static CALLS: &[(&str, Pays)] = &[
         },
     ),
     ("remove", Pays::Texts(&[2])),
+    ("teleport", Pays::Nothing),
     ("alive", Pays::Nothing),
     ("each", Pays::Texts(&[1])),
     ("has", Pays::Texts(&[2])),

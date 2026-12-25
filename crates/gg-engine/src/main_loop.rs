@@ -27,7 +27,7 @@ use crate::frame_rate;
 use crate::frame_rate::Limiter;
 use crate::front_end::{self, Opens};
 use crate::interrupt;
-use crate::layer::{Context, Stack};
+use crate::layer::{Context, Share, Stack};
 use crate::memory;
 use crate::perf::{self, Perf, Summary};
 use crate::pipeline_cache;
@@ -92,6 +92,7 @@ pub(crate) fn run_headless(
     let mut render = RenderThread::start(renderer)?;
     // An embedded run is the game a tool shows, as the editor plays it, sounds included.
     let mut cx = Context::of_run(None, app, embedded);
+    cx.frame.pace.may_rest = !embedded && app.headless_step.is_none();
     cx.ui.front.opens = opens;
     if let Some(scale) = args.render_scale {
         cx.set_render_scale(scale);
@@ -171,6 +172,7 @@ pub(crate) fn run_headless(
                             Renderer::headless(load_vulkan(app, args), &settings, width, height)
                         })?;
                         cx = Context::of_run(None, app, embedded);
+                        cx.frame.pace.may_rest = !embedded && app.headless_step.is_none();
                         cx.ui.front.opens = app.opens(args, true);
                         if let Some(scale) = args.render_scale {
                             cx.set_render_scale(scale);
@@ -272,6 +274,7 @@ pub(crate) fn run_headless(
                 let handing = api::handing(&api).filter(|_| embedded);
                 hand_off(&mut render, &mut cx, view, ui);
                 handed += 1;
+                rest(&mut render, &mut cx);
                 match handing {
                     // A wait for the frame to be due, as under the frame rate limit.
                     Some(frame) => cx.frame.perf.limited(api::pace(&api, frame)),
@@ -553,6 +556,7 @@ pub(crate) fn run_frame(
 ) -> Option<Passed> {
     gg_core::profile::frame_mark();
     cx.frame.perf.start_frame(dt);
+    cx.frame.pace.starts(dt);
     let _zone = gg_core::zone!();
     let start = Instant::now();
     cx.dev.start_frame();
@@ -609,11 +613,14 @@ pub(crate) fn run_frame(
     // it go on doesn't catch up.
     let mut ran = 0;
     if !held || stepper.paused() || stepper.barrier.is_some() {
-        ran = stepper.step_batch(owed, |first, most| {
-            stack.run_ticks(cx, first, most, between, start, scale)
+        ran = stepper.step_batch(owed, |first, most, share| {
+            stack.run_ticks(cx, first, most, between, share, start, scale)
         });
     } else {
         stepper.owed = Duration::ZERO;
+        if between {
+            stack.hold_looks(cx);
+        }
     }
     #[cfg(feature = "dev")]
     {
@@ -622,6 +629,7 @@ pub(crate) fn run_frame(
     // In a world edited while no tick runs, cells come and go around the viewport's viewpoint.
     if stepper.stopped() {
         cx.stream_stopped();
+        cx.look_ahead(None);
     }
     // A script that stopped in a tick paused the frames while it waited.
     if cx.script.hosts.took_stop() {
@@ -732,7 +740,9 @@ pub(crate) fn take_back<R: Render>(
 ) -> Result<Option<bool>> {
     let start = Instant::now();
     let rendered = render.take();
-    (cx.frame.perf).rendered(tessellated, start.elapsed(), rendered.as_ref());
+    let waited = start.elapsed();
+    (cx.frame.perf).rendered(tessellated, waited, rendered.as_ref());
+    (cx.frame.pace).took_back(waited, rendered.as_ref());
     if let Some(rendered) = &rendered {
         cx.gpu.adapted = rendered.adapted;
     }
@@ -780,7 +790,19 @@ pub(crate) fn hand_off<R: Render>(
     render.hand(|frame| {
         cx.extract(frame, view);
         frame.ui = ui;
+        frame.rest = cx.frame.pace.hands();
     });
+}
+
+/// Rests before the next frame reads its input, where that shows newer input at the same rate
+/// ([`Pace`](crate::pace::Pace)). Call it once the main thread is done with the frame, before the
+/// OS gives the events that came meanwhile.
+pub(crate) fn rest<R: Render>(render: &mut RenderThread<R>, cx: &mut Context) {
+    if cx.frame.pace.ends() {
+        let start = Instant::now();
+        render.rest();
+        cx.frame.perf.rested(start.elapsed());
+    }
 }
 
 /// Measures frames: the time between them, and since the first.
@@ -838,6 +860,10 @@ const MOST_TICKS: u64 = 8;
 pub(crate) struct Stepper {
     /// The time not yet simulated: less than a tick, between frames.
     owed: Duration,
+    /// The frames in a row, to the latest, that took two ticks' time or more.
+    slow: u32,
+    /// Whether a frame's first tick takes all its motion, as slow frames' does.
+    whole: bool,
     /// The world's ticks run, which number the next. They go back when the tool API's `stop`
     /// brings back the world as edited.
     pub(crate) ticks: u64,
@@ -940,7 +966,7 @@ impl Stepper {
         mut tick: impl FnMut(Tick) -> bool,
         took: impl Fn() -> Duration,
     ) -> u64 {
-        self.step_batch(dt, |first, most| {
+        self.step_batch(dt, |first, most, _| {
             let mut ran = 0;
             while ran < most {
                 if !tick(Tick {
@@ -960,14 +986,15 @@ impl Stepper {
 
     /// Like [`step`](Self::step), with `batch` running the ticks.
     ///
-    /// `batch` gets the first tick's number and the most ticks to run. It returns how many ran,
-    /// and whether the tick after them waits. Or it returns `None` for ticks still running away
-    /// from the main thread: [`ran_away`](Self::ran_away) counts them once they're back, and this
-    /// returns 0 meanwhile.
+    /// `batch` gets the first tick's number, the most ticks to run, and how they share the motion
+    /// the layers look by. That's `None` where ticks don't go by the frame's time, so the first
+    /// takes all of it. It returns how many ran, and whether the tick after them waits. Or it
+    /// returns `None` for ticks still running away from the main thread:
+    /// [`ran_away`](Self::ran_away) counts them once they're back, and this returns 0 meanwhile.
     pub(crate) fn step_batch(
         &mut self,
         dt: Duration,
-        batch: impl FnOnce(u64, u64) -> Option<(u64, bool)>,
+        batch: impl FnOnce(u64, u64, Option<Share>) -> Option<(u64, bool)>,
     ) -> u64 {
         debug_assert!(self.away.is_none(), "one batch is away at a time");
         if self.stopped {
@@ -985,7 +1012,25 @@ impl Stepper {
             (owed / step) as u64
         };
         let room = (self.barrier).map_or(u64::MAX, |until| until.saturating_sub(self.ticked));
-        match batch(self.ticks, due.min(MOST_TICKS).min(room)) {
+        // Slow frames each run two ticks or more, and draw evenly however those share motion. So
+        // the first takes it all, and no motion is a tick later than it need be.
+        //
+        // Each change between the two draws a step uneven by up to a tick's motion. So it takes
+        // four slow frames in a row, and lasts until one well under two ticks' time. A frame just
+        // under it that runs one tick draws nearly all of that tick, so it's nearly even still.
+        self.slow = match dt >= Tick::DT * 2 {
+            true => self.slow.saturating_add(1),
+            false => 0,
+        };
+        self.whole = self.slow >= 4 || (self.whole && dt >= Tick::DT * 7 / 4);
+        // Up to a barrier too, the first tick takes all that the tool API's `input` gave.
+        let whole = self.whole || self.barrier.is_some();
+        let ticks = |time: Duration| time.as_secs_f64() / Tick::DT.as_secs_f64();
+        let share = (!self.paused && !self.lockstep).then(|| Share {
+            frame: if whole { 0.0 } else { ticks(dt) },
+            after: ticks(self.owed),
+        });
+        match batch(self.ticks, due.min(MOST_TICKS).min(room), share) {
             Some((ran, waiting)) => self.count(due, room, ran, waiting),
             None => {
                 self.away = Some((due, room));
@@ -1349,16 +1394,16 @@ pub(crate) mod tests {
     use std::iter;
     use std::rc::Rc;
 
-    use gg_core::math::{DVec3, Mat4, Quat, Vec3, Vec4};
+    use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
     use gg_renderer::Draws;
 
     use super::*;
     #[cfg(feature = "dev")]
     use crate::Inspector;
-    use crate::testing::Shared;
+    use crate::testing::{Shared, applying};
     use crate::{
-        Align, Camera, Entity, Layer, Projection, Sprite, Ticks, Transform, Viewpoint, World,
-        render_thread,
+        Align, Camera, Entity, Layer, Look, LookTurns, Projection, Queue, Sprite, Ticks, Transform,
+        Viewpoint, World, render_thread, turn_looks,
     };
 
     /// Notes its ticks, its updates and the scenes it's asked for.
@@ -2372,6 +2417,175 @@ pub(crate) mod tests {
         }
         for frame in 1..away.len() {
             assert_eq!(away[frame].0, waiting[frame - 1].0, "frame {frame}");
+        }
+    }
+
+    /// Where a run's ticks stay short, frames that could draw while they run come to wait for them,
+    /// and draw what frames waiting all along do.
+    #[test]
+    fn frames_wait_for_ticks_that_stay_short() {
+        let runs = [false, true].map(|away| {
+            let mut stack = Stack::default();
+            stack.push_layer(Slider::default());
+            let mut cx = Context::seeded(1);
+            stack.attach(&mut cx).expect("loaded");
+            if away {
+                stack.tick_away(true).expect("started");
+            }
+            (stack, cx, Stepper::default())
+        });
+        let [mut waiting, mut away] = runs;
+        let mut waited = 0;
+        // Some batches may be long on a busy machine.
+        for frame in 0..4000 {
+            let waits = !away.0.draws_behind(&away.1);
+            let [a, b] = [&mut waiting, &mut away].map(|(stack, cx, stepper)| {
+                let draws = drawn(stack, cx, Tick::DT / 4, stepper);
+                stack.collect(cx, stepper);
+                draws
+            });
+            if waits {
+                assert_eq!(a, b, "frame {frame}");
+                waited += 1;
+            }
+            if waited == 16 {
+                break;
+            }
+        }
+        assert_eq!(waited, 16);
+        for (mut stack, mut cx, _) in [waiting, away] {
+            stack.detach(&mut cx);
+        }
+    }
+
+    /// A camera the mouse turns, whose look turns also by `drift` a tick. A `rig` places its camera
+    /// from the look itself, as one on an orbit does.
+    struct Looker {
+        turns: Queue<Vec2>,
+        rig: bool,
+        drift: f32,
+    }
+
+    impl Layer for Looker {
+        fn attach(&mut self, cx: &mut Context) {
+            let camera = Camera {
+                projection: Viewpoint::default().projection,
+                primary: true,
+            };
+            let turns = match self.rig {
+                true => LookTurns::Nothing,
+                false => LookTurns::All,
+            };
+            let look = Look {
+                turns,
+                sensitivity: 1.0,
+                ..Look::default()
+            };
+            cx.world_mut().spawn((Transform::IDENTITY, camera, look));
+        }
+
+        fn ticks(&mut self) -> Option<Ticks> {
+            let drift = Vec2::new(self.drift, 0.0);
+            Some(applying(self.turns.queued(), move |world, _, turns| {
+                for by in turns.drain() {
+                    turn_looks(world, by);
+                }
+                turn_looks(world, drift);
+                for (look, at) in world.query_mut::<(&Look, &mut Transform)>() {
+                    at.rotation = look.rotation();
+                }
+            }))
+        }
+    }
+
+    /// What the mouse turns, turns as evenly as the mouse at any frame rate, though ticks don't come
+    /// evenly among frames, and stops where the mouse does. The rest of its turn draws between ticks.
+    ///
+    /// A first-person view shows all the motion up to its frame, and stays as the world is held. A
+    /// rig's comes with the ticks. Frames now over two ticks' time and now under it leave it nearly
+    /// even.
+    #[test]
+    fn a_view_turns_evenly_at_any_frame_rate() {
+        const SPEED: f64 = 1.5;
+        // Frames a second, and how much shorter each fifth frame is, in seconds.
+        let even = [20.0, 30.0, 45.0, 60.0, 75.0, 120.0, 144.0, 500.0].map(|fps| (fps, 0.0));
+        let frames = even.into_iter().chain([(29.5, 0.005)]);
+        let runs = [(false, 0.0), (true, 0.0), (false, 0.01), (true, 0.01)];
+        for ((rig, drift), away) in runs.into_iter().flat_map(|run| [(run, false), (run, true)]) {
+            for (fps, shorter) in frames.clone() {
+                let what = format!("{fps} fps, a rig: {rig}, drifting {drift}, away: {away}");
+                let turns = Queue::new();
+                let mut stack = Stack::default();
+                stack.push_layer(Looker {
+                    turns: turns.clone(),
+                    rig,
+                    drift,
+                });
+                let mut cx = Context::seeded(1);
+                stack.attach(&mut cx).expect("loaded");
+                if away {
+                    stack.tick_away(true).expect("started");
+                }
+                let mut stepper = Stepper::default();
+                let took = |frame: u32| match frame % 5 {
+                    4 => 1.0 / fps - shorter,
+                    _ => 1.0 / fps,
+                };
+                let mut seen = 0.0;
+                let mut turned = 0.0;
+                let mut frame = |motion: f64, dt: f64, held: bool| {
+                    let dt = Duration::from_secs_f64(dt);
+                    turned += motion;
+                    cx.hold_world(held);
+                    turns.look(Vec2::new(motion as f32, 0.0), |by| by);
+                    assert!(run_frame(&mut stack, &mut cx, dt, &mut stepper, None).is_none());
+                    stack.collect(&mut cx, &mut stepper);
+                    let mut frame = render_thread::Extracted::default();
+                    let view = Viewport {
+                        origin: [0, 0],
+                        size: [64, 32],
+                    };
+                    cx.extract(&mut frame, view);
+                    let forward = frame.viewpoint.rotation * Vec3::NEG_Z;
+                    // Right turns right, so the yaw falls as the motion adds up.
+                    let yaw = f64::from(-gg_core::math::libm::atan2f(-forward.x, -forward.z));
+                    let by = (yaw - seen).rem_euclid(std::f64::consts::TAU);
+                    seen = yaw;
+                    (by, (turned - yaw).rem_euclid(std::f64::consts::TAU))
+                };
+                // The first frames have no two ticks to draw between, or aren't slow for long.
+                let settled = (fps as u32 / 5).max(6);
+                for i in 0..fps as u32 {
+                    let (by, behind) = frame(SPEED * took(i), took(i), false);
+                    if i < settled {
+                        continue;
+                    }
+                    // A frame beside its ticks shows a rig as the frame before left it.
+                    let shows = if rig && away { i - 1 } else { i };
+                    let even = (SPEED + f64::from(drift) * 64.0) * took(shows);
+                    let near = if shorter > 0.0 { 0.2 } else { 0.01 };
+                    assert!((by - even).abs() < even * near, "{by}, not {even}: {what}");
+                    let shown = behind.min(std::f64::consts::TAU - behind);
+                    if !rig && drift == 0.0 {
+                        assert!(shown < 1e-4, "{shown} behind: {what}");
+                    }
+                }
+                if drift == 0.0 && !rig {
+                    let held = (0..3).map(|i| frame(0.0, took(i), true).1);
+                    let moved = held.map(|behind| behind.min(std::f64::consts::TAU - behind));
+                    assert!(
+                        moved.fold(0.0, f64::max) < 1e-4,
+                        "the view moves, held: {what}"
+                    );
+                }
+                if drift == 0.0 {
+                    let stopped = (0..10).map(|i| frame(0.0, took(i), false)).last();
+                    let behind = stopped.expect("ten frames").1;
+                    let shown = behind.min(std::f64::consts::TAU - behind);
+                    let late = if fps > 200.0 { 0.03 } else { 1e-4 };
+                    assert!(shown < late, "stopped {shown} short: {what}");
+                }
+            }
         }
     }
 

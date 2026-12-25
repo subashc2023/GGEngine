@@ -23,6 +23,7 @@ use gg_renderer::{
     Circle, Draws, KeptSprite, KeptSprites, MAX_KEPT_SPRITES, MeshDraw, Pose, Sampler, Shaders,
     Sprite, SpriteSlots,
 };
+use gg_world::WorldInternal;
 
 use self::chunks::{Chunks, Holds, Indexed, Kept, Quad, ROWS, Still};
 pub(crate) use self::colliders::draw_colliders;
@@ -118,6 +119,9 @@ pub(crate) struct Scratch {
     cut: Vec<(Mat4, Sprite, u64)>,
     /// What the last frame drew of each cut sprite, for its motion and TAA.
     cut_history: cut::History,
+    /// How many entities had jumped in the world as the frame before drew it
+    /// ([`World::reset_interpolation`]).
+    jumps: u64,
     /// The textures sand grids draw with.
     pub(crate) sand: SandTextures,
     /// Whether the world's texts don't draw
@@ -352,7 +356,16 @@ pub(crate) fn draw_world(
         scratch.draw(&drawn_transforms, columns, clock, draws, shaders, fonts);
         let befores = (scratch.cut_history).find(&scratch.cut, origin, world.serial());
         let cut = scratch.cut.drain(..).zip(befores.drain(..));
-        let cut = cut.map(|((at, sprite, id), before)| (at, sprite, id, before));
+        let jumps = mem::replace(&mut scratch.jumps, world.interpolation_resets());
+        // What jumped since the frame before writes no motion from there.
+        let jumped = |id| {
+            world.interpolation_resets() != jumps && {
+                let entity = EntityId::new(id).and_then(|id| world.entity(id));
+                entity.is_some_and(|entity| world.jumped_since(entity, jumps))
+            }
+        };
+        let cut =
+            cut.map(|((at, sprite, id), before)| (at, sprite, id, before.filter(|_| !jumped(id))));
         draws.extend_cut_sprites(shaders, cut);
         motor_juice::draw_afterimages(&drawn_transforms, draws);
     } else {
@@ -2719,7 +2732,6 @@ mod tests {
     use std::iter;
     use std::path::Path;
 
-    use gg_world::WorldInternal;
     use gg_world::sheet::{Described, SheetCells};
 
     use gg_core::math::{Quat, Vec2, Vec3, Vec4};
@@ -2787,6 +2799,7 @@ mod tests {
             squashes: _,
             cut,
             cut_history,
+            jumps: _,
             sand: _,
             chunks: _,
             lines: _,

@@ -9,6 +9,7 @@ use std::mem;
 
 use gg_core::math::DVec3;
 use gg_renderer::{MeshDraw, Scene, Shaders};
+use gg_world::WorldInternal;
 
 use crate::ecs::ComponentId;
 use crate::placed::Placements;
@@ -42,6 +43,9 @@ pub(crate) struct OpaqueMeshes {
     pass: u32,
     /// Whether a draw that doesn't check was warned of ([`checked`]). Only the first is.
     warned: bool,
+    /// How many entities had jumped in the world when last held, and when held before that
+    /// ([`World::reset_interpolation`]).
+    jumps: [u64; 2],
     /// What the draws held were checked by: the shaders handed out and the run's materials, as
     /// counted. Once either differs, every draw is checked again.
     checked_by: Option<(u32, u32)>,
@@ -81,6 +85,7 @@ impl OpaqueMeshes {
             _ => None,
         };
         self.seen = Some((serial, version, world.change_tick()));
+        self.jumps = [world.interpolation_resets(), self.jumps[0]];
         let pass = self.next_pass(world);
         let drawn = (skins, shaders);
         let checked_by = Some((shaders.count(), materials));
@@ -196,6 +201,9 @@ impl OpaqueMeshes {
         if self.at[slot] == NONE {
             self.at[slot] = self.holding.len() as u32;
             self.holding.push(slot as u32);
+        } else if world.jumped_since(entity, self.jumps[1]) {
+            // Emptied first, its slot forgets where it was, so it writes no motion.
+            scene.remove(slot as u32);
         }
         self.held[slot] = entity;
         let place = placed
@@ -445,6 +453,20 @@ mod tests {
         assert_eq!(held, only_e(&world, at(6.0).matrix_from(DVec3::ZERO)));
         let after = frame(&mut world, &mut state, (&past, 0.5, started), &mut held);
         assert_eq!(after, [0; 0]);
+
+        // Its slot empties as it teleports, and forgets where it was, so it writes no motion. So
+        // it does where its mesh changes in the same tick, as at a respawn.
+        world.teleport(e, at(9.0)).expect("alive");
+        world.insert(e, draw(true)).expect("alive");
+        let (placed, opaque, scene, shaders) = &mut state;
+        let meshes = world.component::<MeshDraw>();
+        placed.place(&world, meshes);
+        placed.draw(&world, still.0, still.1, still.2, meshes);
+        let drawn = (&Skins::default(), &*shaders, 1);
+        opaque.hold(&world, placed, drawn, scene, DVec3::ZERO);
+        let changes = scene.changes().flatten();
+        let sets: Vec<_> = changes.map(|(slot, set)| (slot, set.is_some())).collect();
+        assert_eq!(sets, [(slot(e), false), (slot(e), true)]);
     }
 
     /// A model's draw takes its entity's tint times its ancestors' tints, and its emissive plus theirs.

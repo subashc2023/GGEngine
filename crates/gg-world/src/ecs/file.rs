@@ -1213,6 +1213,7 @@ impl World {
             entity_ids: vec![None; slots],
             resets: Vec::new(),
             reset_count: 0,
+            tick_resets: 0,
             by_id: HashMap::default(),
             id_room: 0,
             kept: HashMap::default(),

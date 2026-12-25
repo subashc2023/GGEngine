@@ -72,7 +72,8 @@ pub(crate) struct Sample {
     pub(crate) update: u64,
     /// Layers' and egui's UI, with tessellation.
     pub(crate) ui: u64,
-    /// Waiting for the render thread to finish the frame before.
+    /// Waiting for the render thread to finish the frame before. Where frames rest before they
+    /// read their input ([`Pace`](crate::pace::Pace)), waiting for the next to be able to start.
     pub(crate) handoff: u64,
     /// Waiting for the next frame to be due under
     /// [`Context::set_max_fps`](crate::Context::set_max_fps), or for an embedded run's client to
@@ -219,6 +220,13 @@ impl Perf {
             sample.draws = rendered.drawn.draws as u64;
             sample.instances = rendered.drawn.instances as u64;
             sample.triangles = rendered.drawn.triangles as u64;
+        }
+    }
+
+    /// Adds `rest`, once the frame is handed over, to its waits for the render thread.
+    pub(crate) fn rested(&mut self, rest: Duration) {
+        if let Some(sample) = &mut self.pending {
+            sample.handoff += nanos(rest);
         }
     }
 
@@ -605,7 +613,7 @@ const PARTS: [Part; 5] = [
     },
     Part {
         name: "Handoff",
-        tip: "The main thread waiting for the render thread to finish the frame before",
+        tip: "The main thread waiting for the render thread, the GPU and the display",
         time: |s| s.handoff,
         light: egui::Color32::from_rgb(0xc3, 0xc2, 0xb7),
         dark: egui::Color32::from_rgb(0x38, 0x38, 0x35),

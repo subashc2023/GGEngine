@@ -198,7 +198,7 @@ thread_local! {
 /// return Spin
 /// ```
 ///
-/// `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove` and `gg.alive` change the world at once. This
+/// `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove` and `gg.teleport` change the world at once. This
 /// VM's scripts start on what these calls spawn or give an entity at the next tick. Another VM's
 /// scripts that run later in the tick, such as a mod's, start on it as it comes. A chunk calls none
 /// of these functions, nor `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`,

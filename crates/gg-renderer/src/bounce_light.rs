@@ -616,6 +616,19 @@ impl Focus {
         self.damped_dist = None;
     }
 
+    /// Takes the focus along as the view jumps to frame-space `eye`, dropping reads from before.
+    /// Returns how far it jumped.
+    ///
+    /// The view there likely looks about as far, and damping would leave the finest probes behind.
+    fn jumped(&mut self, eye: DVec3) -> DVec3 {
+        let by = eye - self.eyes[(self.last_seen % 4) as usize].1;
+        if let Some(point) = &mut self.point {
+            *point += by;
+        }
+        self.since = self.last_seen.saturating_add(1);
+        by
+    }
+
     /// Rebases frame-space focus point and saved eyes when the floating origin shifts by `by`.
     fn moved(&mut self, by: Vec3) {
         let shift = by.as_dvec3();
@@ -716,6 +729,26 @@ impl Images {
         self.cut_pending = true;
         self.last = None;
         self.focus.cut();
+    }
+
+    /// Moves the cascades along with the view as it jumps to frame-space `eye`. The probes that
+    /// stay among them go on.
+    ///
+    /// Past the reach of all but the coarsest cascade it's a cut. The coarsest's probes alone show
+    /// the new place dark for three frames, and a cut's settle sooner. So is a second jump with no
+    /// frame submitted since the first, such as in a covered window, which would move the focus by
+    /// the first's way twice.
+    pub(crate) fn jumped(&mut self, eye: DVec3) {
+        let again = self.focus.since > self.focus.last_seen;
+        let by = self.focus.jumped(eye);
+        let left = self.last.is_some_and(|last| {
+            let across =
+                IVec3::from_array(PROBES).as_dvec3() * f64::from(last.spacing(CASCADES - 2));
+            by.abs().cmpge(across).any()
+        });
+        if left || again {
+            self.cut();
+        }
     }
 
     /// Rebases frame-space focus coordinates when the floating origin shifts by `by`.
@@ -2321,6 +2354,38 @@ mod tests {
             vol = fit(0.01, Some(&vol));
         }
         assert_eq!(vol.grown, MIN_GROWN);
+    }
+
+    /// A jump takes the focus along at once and drops reads from before it. One that leaves all but
+    /// the coarsest cascade behind starts the probes over.
+    #[test]
+    fn a_jump_takes_the_focus_along() {
+        let seen = |number| Seen {
+            number,
+            origin: DVec3::ZERO,
+            eye: DVec3::new(10.0, 0.0, 0.0),
+            width: 1.0,
+            cut: false,
+            has_sky: true,
+        };
+        let light = BounceLight { spacing: 1.0 };
+        for (to, starts_over) in [(100.0, false), (110.0, true)] {
+            let mut images = Images::default();
+            images.focus.saw(seen(1), false);
+            images.focus.saw(seen(2), false);
+            images.focus.apply(1, [0.0, 0.0, -8.0, 32.0]);
+            let volume = Volume::fit(light, DVec3::ZERO, seen(2).eye, None, None, 1.0, None, 0);
+            assert_eq!(volume.spacing(2), 4.0, "24 probes across 96 units");
+            images.last = Some(volume);
+            images.jumped(DVec3::new(to, 0.0, 0.0));
+            assert_eq!(images.cut_pending, starts_over, "to {to}");
+            let point = (!starts_over).then_some(DVec3::new(to, 0.0, -8.0));
+            assert_eq!(images.focus.point, point, "to {to}");
+            images.focus.apply(2, [0.0, 0.0, -90.0, 32.0]);
+            assert_eq!(images.focus.point, point, "a read from before {to}");
+            images.jumped(DVec3::new(to + 1.0, 0.0, 0.0));
+            assert!(images.cut_pending, "again with no frame since {to}");
+        }
     }
 
     /// Pre-submit `prepare_frame` mutates nothing until `updated`, handles cuts across skipped

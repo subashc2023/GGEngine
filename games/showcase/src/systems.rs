@@ -145,18 +145,25 @@ impl Play {
     }
 
     /// Fires each of `world`'s launches' bodies whose time has come.
-    pub(crate) fn launch(world: &mut World) {
+    pub(crate) fn launch(&mut self, world: &mut World) {
         let dt = Tick::SECONDS;
-        let launches = world.query_mut::<(&mut Launch, &mut Transform, &mut RigidBody3D)>();
-        for (launch, transform, body) in launches {
+        let launches = world.query_mut::<(Entity, &mut Launch, &Transform, &mut RigidBody3D)>();
+        for (entity, launch, transform, body) in launches {
             launch.time += dt;
             if launch.time >= launch.every {
                 launch.time -= launch.every;
-                transform.translation = launch.from.as_dvec3();
-                transform.rotation = Quat::IDENTITY;
+                let start = Transform {
+                    translation: launch.from.as_dvec3(),
+                    rotation: Quat::IDENTITY,
+                    scale: transform.scale,
+                };
+                self.launched.push((entity, start));
                 body.velocity = launch.velocity;
                 body.angular_velocity = Vec3::ZERO;
             }
+        }
+        for (body, start) in self.launched.drain(..) {
+            world.teleport(body, start).expect("a body");
         }
     }
 

@@ -4,10 +4,11 @@ use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gg_core::Result;
+use gg_core::math::Vec2;
 #[cfg(feature = "dev")]
 use subsecond::HotFn;
 
-use super::Commands;
+use super::{Commands, LookMotion};
 #[cfg(doc)]
 use super::{Context, Layer};
 use crate::reflect::{Reflect, Value};
@@ -102,6 +103,15 @@ impl Ticks {
             commands.receive();
         }
     }
+
+    /// Takes in what the layer pushed since the last tick, with all the motion it looks by, for a
+    /// tick that isn't one of a frame's.
+    pub(crate) fn receive_whole(&mut self) {
+        if let Some(commands) = self.0.commands() {
+            commands.receive();
+            commands.share(1.0);
+        }
+    }
 }
 
 /// [`Ticks::each`]'s ticker.
@@ -139,34 +149,102 @@ impl<T: Ticker> Ticker for Hot<T> {
     }
 }
 
+/// How the ticks of a frame's batch share the motion the layers look by ([`Queue::look`]), in ticks'
+/// time.
+///
+/// Motion comes in with the frame that runs the ticks, as if evenly since the frame before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Share {
+    /// The time from the frame before to the frame. 0 has the first tick take all the motion.
+    pub(crate) frame: f64,
+    /// The time from the end of the batch's last tick to the frame.
+    pub(crate) after: f64,
+}
+
+impl Share {
+    /// The part of the frame's motion not yet taken that a tick takes, with `left` ticks of the
+    /// batch to come after it: that of the time up to its end.
+    pub(crate) fn part(self, left: u64) -> f32 {
+        let rest = left as f64 + self.after;
+        // The batch's first tick starts before the frame before, where earlier motion covers it.
+        let covered = self.frame.min(rest + 1.0);
+        match covered > 0.0 {
+            true => (1.0 - rest / covered).clamp(0.0, 1.0) as f32,
+            false => 1.0,
+        }
+    }
+}
+
 /// Commands a layer queues for its ticks.
 ///
 /// The layer pushes them in its frames, in `update` and `event`, while ticks run on their own
 /// thread. Its ticker holds the queue's [`Queued`] end, and each tick applies what was pushed
 /// before it started. A clone pushes to the same queue.
 pub struct Queue<C> {
-    pushed: Arc<Mutex<Vec<C>>>,
+    pushed: Arc<Mutex<Pushed<C>>>,
+}
+
+/// What a layer pushed since its ticker last took it in.
+struct Pushed<C> {
+    commands: Vec<C>,
+    /// The motion looked by since the last command, and what makes a command of it.
+    motion: Vec2,
+    look: Option<fn(Vec2) -> C>,
+    /// The motion that `commands` hold.
+    held: Vec2,
 }
 
 impl<C> Queue<C> {
     /// An empty queue.
     pub fn new() -> Self {
         Self {
-            pushed: Arc::new(Mutex::new(Vec::new())),
+            pushed: Arc::new(Mutex::new(Pushed {
+                commands: Vec::new(),
+                motion: Vec2::ZERO,
+                look: None,
+                held: Vec2::ZERO,
+            })),
         }
     }
 
     /// Queues `command` for the next tick to start.
+    ///
+    /// All the motion looked by before it ([`look`](Self::look)) goes in that tick too, ahead of
+    /// it. So a shot goes where the player was looking as they fired.
     pub fn push(&self, command: C) {
-        lock(&self.pushed).push(command);
+        let mut pushed = lock(&self.pushed);
+        let motion = mem::take(&mut pushed.motion);
+        if let Some(look) = pushed.look.filter(|_| motion != Vec2::ZERO) {
+            pushed.held += motion;
+            pushed.commands.push(look(motion));
+        }
+        pushed.commands.push(command);
     }
 
-    /// Runs `edit` on the commands pushed since a tick last took them in.
+    /// Queues the mouse's motion `by` ([`Grab::Motion`](crate::Grab::Motion)) as commands `look`
+    /// makes, for ticks to turn the world's looks by ([`turn_looks`](crate::turn_looks)).
     ///
-    /// A layer merges a command into the one before it this way, such as the mouse's motion into
-    /// the turn already queued, so each tick turns once by the motion since the tick before.
+    /// Frames and ticks come at different rates, so the engine gives each tick the motion of the
+    /// time it simulates. The view then turns evenly, up to a tick later than if the next tick took
+    /// all of it. A frame draws a [`Look`](crate::Look) that turns its entity whole, or a
+    /// first-person eye ([`CameraFollow::turn_with_look`](crate::CameraFollow::turn_with_look)),
+    /// turned by the motion no tick has taken yet, so it isn't late at all. An eye whose offset
+    /// swings about its target ([`turn_with_target`](crate::CameraFollow::turn_with_target)) waits
+    /// for the ticks. So have each tick turn the looks by every such command, or don't queue the
+    /// motion.
+    pub fn look(&self, by: Vec2, look: fn(Vec2) -> C) {
+        let mut pushed = lock(&self.pushed);
+        pushed.motion += by;
+        pushed.look = Some(look);
+    }
+
+    /// Runs `edit` on the commands pushed since a frame last took them in for its ticks.
+    ///
+    /// A layer merges a command into the one before it this way, or finds whether it pushed one
+    /// already. Where frames come faster than ticks, a tick may yet have commands of earlier
+    /// frames to apply, which aren't among them. Nor is motion looked by since the last command.
     pub fn with_pending<R>(&self, edit: impl FnOnce(&mut Vec<C>) -> R) -> R {
-        edit(&mut lock(&self.pushed))
+        edit(&mut lock(&self.pushed).commands)
     }
 
     /// The queue's end for the layer's ticker, which applies what's pushed.
@@ -174,6 +252,11 @@ impl<C> Queue<C> {
         Queued {
             pushed: Arc::clone(&self.pushed),
             taken: Vec::new(),
+            look: None,
+            earlier: Vec2::ZERO,
+            now: Vec2::ZERO,
+            held: Vec2::ZERO,
+            ticked: Vec2::ZERO,
         }
     }
 }
@@ -198,8 +281,26 @@ impl<C> Clone for Queue<C> {
 /// ([`Commands::receive`]). The tick then drains them. A recording, a replay and a session's peers
 /// read and fill them as they would a `Vec`'s.
 pub struct Queued<C> {
-    pushed: Arc<Mutex<Vec<C>>>,
+    pushed: Arc<Mutex<Pushed<C>>>,
     taken: Vec<C>,
+    look: Option<fn(Vec2) -> C>,
+    /// The motion no tick has: what frames before the latest left, and the latest's.
+    earlier: Vec2,
+    now: Vec2,
+    /// The motion that `taken` holds.
+    held: Vec2,
+    /// The motion the latest tick took.
+    ticked: Vec2,
+}
+
+impl<C> Queued<C> {
+    /// Queues a command of the motion `by`, if there's any.
+    fn turn(&mut self, by: Vec2) {
+        if let Some(look) = self.look.filter(|_| by != Vec2::ZERO) {
+            self.held += by;
+            self.taken.push(look(by));
+        }
+    }
 }
 
 impl<C> Queued<C> {
@@ -246,11 +347,35 @@ impl<C: Reflect + Send> Commands for Queued<C> {
     /// Takes in what the layer pushed since, after what the tick already has. Swapping the two
     /// lists keeps both memories, so a steady stream allocates nothing.
     fn receive(&mut self) {
-        let mut pushed = lock(&self.pushed);
+        let shared = Arc::clone(&self.pushed);
+        let mut pushed = lock(&shared);
+        self.look = pushed.look.or(self.look);
+        self.earlier += mem::replace(&mut self.now, mem::take(&mut pushed.motion));
+        if !pushed.commands.is_empty() {
+            // The commands came after the motion that earlier frames left.
+            let earlier = mem::take(&mut self.earlier);
+            self.turn(earlier);
+        }
+        self.held += mem::take(&mut pushed.held);
         if self.taken.is_empty() {
-            mem::swap(&mut self.taken, &mut *pushed);
+            mem::swap(&mut self.taken, &mut pushed.commands);
         } else {
-            self.taken.append(&mut pushed);
+            self.taken.append(&mut pushed.commands);
+        }
+    }
+
+    fn share(&mut self, part: f32) {
+        let now = self.now * part;
+        self.now -= now;
+        let earlier = mem::take(&mut self.earlier);
+        self.turn(earlier + now);
+        self.ticked = mem::take(&mut self.held);
+    }
+
+    fn motion(&self) -> LookMotion {
+        LookMotion {
+            ticked: self.ticked,
+            waiting: self.earlier + self.now,
         }
     }
 
@@ -263,6 +388,62 @@ impl<C: Reflect + Send> Commands for Queued<C> {
 
 /// Locks `pushed`. Pushing, swapping and appending leave a `Vec` whole even as they panic, so a
 /// poisoned lock is taken as it is.
-fn lock<C>(pushed: &Mutex<Vec<C>>) -> MutexGuard<'_, Vec<C>> {
+fn lock<C>(pushed: &Mutex<Pushed<C>>) -> MutexGuard<'_, Pushed<C>> {
     pushed.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, Reflect)]
+    enum Does {
+        Look(Vec2),
+        Fire,
+    }
+
+    /// Each tick takes its share of the motion, and a command all the motion before it, in order.
+    /// None is lost.
+    #[test]
+    fn ticks_share_the_motion_and_commands_follow_all_before_them() {
+        let queue = Queue::new();
+        let mut queued = queue.queued();
+        let look = |x: f32| queue.look(Vec2::new(x, 0.0), Does::Look);
+        let looks = |x: f32| Does::Look(Vec2::new(x, 0.0));
+        let tick = |queued: &mut Queued<Does>, part| {
+            queued.share(part);
+            queued.drain().collect::<Vec<_>>()
+        };
+        // Two and a half ticks in a frame.
+        let share = Share {
+            frame: 2.5,
+            after: 0.5,
+        };
+        look(3.0);
+        look(2.0);
+        queued.receive();
+        assert_eq!(tick(&mut queued, share.part(1)), [looks(2.0)]);
+        assert_eq!(tick(&mut queued, share.part(0)), [looks(2.0)]);
+        assert_eq!(queued.motion().waiting.x, 1.0);
+        // A frame of half a tick that ends on one: the motion left, then this frame's.
+        look(4.0);
+        queued.receive();
+        let ends = Share {
+            frame: 0.5,
+            after: 0.0,
+        };
+        assert_eq!(tick(&mut queued, ends.part(0)), [looks(5.0)]);
+        assert_eq!(tick(&mut queued, 1.0), []);
+        // A shot between two motions, in a frame whose tick takes half of the second.
+        look(1.0);
+        queued.receive();
+        look(2.0);
+        queue.push(Does::Fire);
+        look(6.0);
+        queued.receive();
+        let shot = [looks(1.0), looks(2.0), Does::Fire, looks(3.0)];
+        assert_eq!(tick(&mut queued, 0.5), shot);
+        let motion = queued.motion();
+        assert_eq!((motion.ticked.x, motion.waiting.x), (6.0, 3.0));
+    }
 }

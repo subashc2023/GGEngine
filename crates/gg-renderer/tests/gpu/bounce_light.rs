@@ -2166,6 +2166,9 @@ pub(crate) fn bounce_light_follows_a_light_that_turns_on() {
 /// cells, then holds for 30 frames in `Channel::BounceLight`. Without `probe_maturity`, newly
 /// entered probes show their `age = 1..=6` single-pass emitter noise (p99 ~14.6 queried, ~17.9
 /// walked); with maturity fade-in, consecutive held frames stay below 8 sRGB levels at p99.
+///
+/// Then the view jumps back within the probes, which keep their light: a cut's first frame is 96%
+/// off it.
 pub(crate) fn bounce_light_scrolled_in_probes_fade_in() {
     const SIZE: [u32; 2] = [128, 96];
     let Some(mut renderer) = bounce_renderer(SIZE[0], SIZE[1]) else {
@@ -2272,6 +2275,30 @@ pub(crate) fn bounce_light_scrolled_in_probes_fade_in() {
         worst_held_p99 <= 8.0,
         "scrolled-in probes popped between consecutive held frames: worst p99={worst_held_p99:.2} \
          sRGB levels (max={worst_held_max:.2})"
+    );
+    // Back 5 units at once, to where the slide's tenth frame saw from.
+    let data = RenderData {
+        clear_color: [0.0, 0.0, 0.0, 1.0],
+        bounce_light: Some(light),
+        view_mode: bounce,
+        jumped: true,
+        ..stores.data(viewport, viewpoint(-5.0), &draws)
+    };
+    render_without_ui(&mut renderer, data);
+    let (jumped, before) = (light_read(&renderer), &frames[9]);
+    let apart = jumped
+        .iter()
+        .zip(before)
+        .map(|(a, b)| (luminance(*a) - luminance(*b)).abs());
+    let off = apart.sum::<f32>() / before.iter().copied().map(luminance).sum::<f32>();
+    println!(
+        "scrolled_in: the first frame after a jump is {:.1}% off",
+        100.0 * off
+    );
+    assert!(
+        off < 0.2,
+        "the first frame after a jump is {:.0}% off its light, so its probes started over",
+        100.0 * off
     );
     shut_down(renderer);
 }
