@@ -2894,16 +2894,16 @@ pub(crate) fn antialiasing_steadies_glossy_thin_edges_under_a_non_uniform_sky() 
     }
 }
 
-/// Still bounce-lit thin bars hold within 2 sRGB levels over 16 TAA frames, 340 frames after DDGI
-/// settles. Until some 310 after, an update moves a few pixels by up to 6 levels now and then.
+/// Still bounce-lit thin bars hold within 2 sRGB levels over 16 TAA frames, 160 frames after DDGI
+/// settles. For some 90 after, an update moves a few pixels further now and then.
 ///
 /// The back wall and thin bars face perpendicular to the directional light so all their light
-/// arrives through DDGI probes. Freezing settled static probes keeps bounce-lit surfaces within
-/// TAA's `TOLD` (2%) window.
+/// arrives through DDGI probes. Those still update, but an update weighs too little by then to move a
+/// surface out of TAA's `TOLD` (2%) window.
 pub(crate) fn antialiasing_steadies_bounce_lit_thin_bars() {
     const SIZE: u32 = 64;
     const MAX_BOUNCE_SETTLE: usize = 120;
-    const SETTLE_TAA: usize = 340;
+    const SETTLE_TAA: usize = 160;
     const FRAMES: usize = 16;
     let opts = Settings {
         tracing: Tracing::Best,

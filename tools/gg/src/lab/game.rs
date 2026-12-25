@@ -30,7 +30,8 @@ const LOAD: Duration = Duration::from_secs(300);
 /// The engine says so once bounce light's probes have (`Captured::streaming` is false), but what
 /// averages over frames, such as antialiasing, ambient occlusion, reflections and the probes'
 /// own slow end, goes on. So the scores are of what a view shows a few seconds in: after 1,500
-/// frames, the median error of the lab's window room and room of emitters is 0.02 less.
+/// frames, the median error of the lab's window room is 0.01 less, and its room of emitters' is the
+/// same.
 pub(super) const SETTLE: u64 = 128;
 
 /// The ticks a scene runs before its capture: a second, so what falls has landed.

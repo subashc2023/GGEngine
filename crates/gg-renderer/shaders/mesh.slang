@@ -391,7 +391,7 @@ struct Probes {
     uint irradiance;
     uint distances;
     uint states;
-    // Bit 0: has_sky. Bit 1: mature_only (hide warming probes in view shading after initial settle).
+    // Bit 0: has_sky. Bit 1: mature_only (hide warming probes in view shading once a reset's are warm).
     uint flags;
 };
 

@@ -610,6 +610,11 @@ impl Images {
         self.resolved = None;
     }
 
+    /// Has the next frame's rays average on from none, as when the light of this one's was wrong.
+    pub(crate) fn forget_average(&mut self) {
+        self.resolved = None;
+    }
+
     /// Whether its images are for rays spread over their lobes, if it has any.
     pub(crate) fn spreads(&self) -> Option<bool> {
         self.active.as_ref().map(|images| images.len() == LOBED)

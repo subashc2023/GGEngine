@@ -472,8 +472,8 @@ pub(crate) fn bounce_light_cornell_box_color_bleed_and_energy() {
 
 /// The light gathered by the view's own rays is within 8% of the paths' on each of the box's
 /// surfaces, where the probes' alone is within 20%. [`GATHERS`] frames after the probes settle, it's
-/// 4.1% off at worst on an M5 Max. As they settle, 31 frames in, it's 8.7% off, as the first rays
-/// found probes that were still dark.
+/// 3.6% off at worst on an M5 Max. As they settle it's further off, because the first rays found probes
+/// that were still dark.
 pub(crate) fn gathered_bounce_light_in_the_cornell_box_matches_paths() {
     cornell_box_bleeds(true);
 }

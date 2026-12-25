@@ -3632,9 +3632,10 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - Those rays go by the lamps' places alone, not by what a probe's rays found before. Both kinds of
     ray would go on through sequences that depend on each other, which counted light 2% too bright a
     bounce, and a white room 10%.
-  - Light bounces on by the probes a ray's hit reads. Four updates step past what they find, as the
-    Chebyshev iteration does. So a white room, whose light bounces ten times, is right to a tenth
-    once 10 updates have warmed its probes. Replacing what's held would leave a third of it unfound.
+  - Light bounces on by the probes a ray's hit reads. A probe's second to fifth updates step 1.35 times
+    as far as the light they find, which has yet to bounce on. Longer steps, as the Chebyshev
+    iteration's, find light sooner where no ray is noisy. But they magnify the noise of an update's
+    rays: the render lab's cloth settled 7% too bright, and took 2,000 frames to lose it.
   - What a ray finds sends on what it diffuses and what its metal or coat reflects, at a roughness of
     0.25 or more. A smoother lobe is found by too few rays.
   - The sky's light at a point is its irradiance times the share that nothing hides, weighed by the
@@ -3647,8 +3648,17 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     lamp's cord, so one that turned off again would go on and off for good, and its light never settle.
   - A cut starts every probe over, and until they have settled the view shows light that flashes and
     mottles. So a frame updates up to a cascade's probes until then, seven to twelve times as many,
-    which takes about 30 frames. A fade that hides the cut lasts until `Context::light_settling` is
+    which takes about 45 frames. A fade that hides the cut lasts until `Context::light_settling` is
     false. The showcase fades between views so ([fade.rs](games/showcase/src/fade.rs)).
+  - A view that turns or walks on from its cut keeps bringing in probes, so its light never counts as
+    settled. The reset ends all the same, after as many updates as it can need, and by then what the
+    view shows is about as right as a still one. So a fade needs a limit in frames too.
+  - Ten updates warm a probe and leave its light uneven by several percent, so each has 22 more at a
+    raised budget. The first six, in which light moves most, come before the light counts as settled.
+    The rest take three times the base budget: some 170 frames in a room, or half that with ray queries.
+  - Reflections found while probes start over aren't averaged on. They're mostly of a sky that nothing
+    hides. A mean that held them would keep itself wrong, because the view it's drawn into is what the
+    next frame's rays find: Bistro's lamp posts and cobbles shone for three seconds.
   - When the lights change, each active probe looks once whether its light is what it held. Those a
     fifth off warm anew, in step, because a lamp's light has to bounce between all a room's probes.
     A room follows a lamp in about 30 frames.

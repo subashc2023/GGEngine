@@ -1,6 +1,6 @@
 //! The fade that hides a change of view while its light settles.
 //!
-//! A cut starts the light that surfaces bounce from nothing, and it takes some 30 frames to settle.
+//! A cut starts the light that surfaces bounce from nothing, and it takes some 45 frames to settle.
 //! So a pick of such a view darkens the picture, changes the view in the dark, and brings the picture
 //! back once the light has settled. Runs for tools change views at once, so what they capture right
 //! after a pick isn't dark.
@@ -19,9 +19,13 @@ const RETURNS: f32 = 0.3;
 /// after it draws.
 const LEAST: u32 = 8;
 
-/// The longest that the picture stays dark, in seconds, as where a lamp that flickers never lets the
-/// light settle.
-const LONGEST: f32 = 1.5;
+/// The most: what a cut's light takes to settle, and some more. Where the view turns meanwhile, or a
+/// lamp flickers, light never counts as settled, though by then it's about as right.
+const MOST: u32 = 64;
+
+/// The longest that the picture stays dark where frames are few, in seconds of which a frame takes
+/// [`HITCH`] at most. So below 20 frames a second it's some 50 frames, in which a cut's light settles.
+const LONGEST: f32 = 2.5;
 
 /// The most of [`LONGEST`] that a frame takes, in seconds. A view's first frame can take a second, and
 /// its light settles by frames.
@@ -126,7 +130,8 @@ impl Fade {
                 // The change waits for a tick, which at a high frame rate is many frames away.
                 *frames += u32::from(shown == Some(*order));
                 *waited += dt.min(HITCH);
-                if (*frames >= LEAST && !settling) || *waited >= LONGEST {
+                let settled = *frames >= LEAST && !settling;
+                if settled || *frames >= MOST || *waited >= LONGEST {
                     self.step = Step::Shows;
                 }
             }
@@ -245,23 +250,21 @@ mod tests {
     /// doesn't show light that hasn't settled.
     #[test]
     fn light_that_never_settles_shows_in_the_end() {
-        let mut fade = toward(3);
-        while fade.go_on(Some(1), true, FRAME).is_none() {}
-        let dark = |fade: &mut Fade| {
-            let mut seconds = 0.0;
+        // The frames that stay dark, `first` seconds the first and `rest` each other.
+        let dark = |first: f32, rest: f32| {
+            let mut fade = toward(3);
+            while fade.go_on(Some(1), true, rest).is_none() {}
+            fade.go_on(Some(3), true, first);
+            let mut frames = 1;
             while fade.toward().is_some() {
-                fade.go_on(Some(3), true, FRAME);
-                seconds += FRAME;
+                fade.go_on(Some(3), true, rest);
+                frames += 1;
             }
-            seconds
+            frames
         };
-        let seconds = dark(&mut fade);
-        assert!((LONGEST - seconds).abs() < 0.05, "dark for {seconds} s");
-
-        let mut fade = toward(3);
-        while fade.go_on(Some(1), true, FRAME).is_none() {}
-        fade.go_on(Some(3), true, 1.2);
-        let seconds = dark(&mut fade);
-        assert!(seconds > 1.4, "dark for {seconds} s after a long frame");
+        assert_eq!([dark(FRAME, FRAME), dark(1.2, FRAME)], [MOST; 2]);
+        // At 10 frames a second, whose time counts as 20's.
+        let few = dark(1.2, 0.1);
+        assert!((49..=51).contains(&few), "{few} frames");
     }
 }

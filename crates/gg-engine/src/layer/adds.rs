@@ -492,8 +492,10 @@ impl Context {
 
     /// Whether bounce light was still settling in the last frame the renderer handed back.
     ///
-    /// It settles anew after a cut, a load or a change of the lights. After a cut that takes some 30
+    /// It settles anew after a cut, a load or a change of the lights. After a cut that takes some 45
     /// frames, in which rooms flash and mottle, so a fade that hides one lasts until this is false.
+    /// Where the view turns or walks on, it can stay true for as long, though light is about as right
+    /// after those frames. So end such a fade after some 64 all the same.
     /// It's a few frames late, as frames render behind the game. False without
     /// [bounce light](crate::Environment::bounce_light), and in a test's or replay's context.
     pub fn light_settling(&self) -> bool {

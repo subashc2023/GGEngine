@@ -2192,6 +2192,13 @@ impl Renderer {
                 eye,
                 self.exposed,
             );
+            // What surfaces reflect while probes start over is mostly a sky that nothing hides. A mean
+            // that holds it takes seconds to lose it, since the view it's drawn into is what the next
+            // frame's rays find.
+            if bounce_lit && (planned_bounce_state.as_ref()).is_some_and(|state| state.resetting())
+            {
+                self.carried.reflections.forget_average();
+            }
         }
         if accumulates {
             (self.carried.ao).accumulated(drawing, rendered, view_projection, unjittered);

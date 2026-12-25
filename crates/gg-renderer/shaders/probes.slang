@@ -43,32 +43,33 @@ static const float LEAST_MOVE = 0.05;
 // The updates in which a probe takes its place, so that settled ones never jitter
 // on rotated rays (backface inside-geometry culling remains active at all ages).
 static const float RELOCATE_MAX_AGE = 4.0;
-// How far updates 2 to 5 of a probe step from what it held toward the light they find: the Chebyshev
-// iteration's steps, the inverses of its polynomial's roots on [1 - 0.7, 1 + 0.35].
+// How far updates 2 to `STEPPED` of a probe step from what it held toward the light they find. They step
+// past it, because that light has yet to bounce on.
 //
 // - Light bounces on by a share from 0.7 of itself, where white surfaces surround it, to -0.35, where
-//   it goes back and forth between a floor and a ceiling. Whatever its share between, four steps
-//   leave 3% of it to find, and 10% at 0.75, where replacing what was held leaves 0.75^4, 32%.
-// - In this order the light hardly overshoots on its way, which would flash after a cut, and the
-//   longest step's noise is smoothed by the next, whose rays find the light of many probes.
-static const float4 BOUNCE_STEPS = float4(0.975, 1.603, 2.942, 0.763);
-// The last of them.
+//   it goes back and forth between a floor and a ceiling. Under a step of 1.48, 2 / (1 + 0.35), each
+//   brings all of it nearer, in whatever order probes take them.
+// - At 0.7, four steps leave 9% of the light to find, where steps of 1 leave 17%.
+// - Longer steps magnify the noise of an update's rays. The Chebyshev iteration's, up to 2.9, would
+//   leave 2% to find if there were none. But the lab's cloth settled 7% too bright by them, and took
+//   2,000 frames to lose it.
+static const float STEP = 1.35;
 static const float STEPPED = 5.0;
-// The updates that what a probe holds once warm counts for. Its light shows by then, so an update
-// moves it by a sixteenth at most.
-static const float WARM_COUNTS = 16.0;
-// How steeply an update then outweighs those before it: update `n` weighs as n^(NEWER - 1). So the
-// mean forgets what it held before its neighbors' light had all arrived, and still converges.
-static const float NEWER = 2.5;
+// How steeply an update after those outweighs the ones before it: the `n`th weighs as n^(NEWER - 1).
+// So the mean forgets what the probe held before its neighbors' light had all arrived, and still
+// converges. At 2.5 it would forget a little sooner, but a still view flickers for longer.
+static const float NEWER = 2.0;
+// The most of what a warm probe holds that an update replaces. Its light shows by then, and flickers by
+// what one update's few rays find.
+static const float WARM_STEP = 1.0 / 12.0;
 
 // What update `age` takes of a probe's running mean of bounced light.
 float bounced_share(float age) {
     if (age <= STEPPED) {
-        return age < 2.0 ? 1.0 : BOUNCE_STEPS[uint(age + 0.5) - 2u];
+        return age < 2.0 ? 1.0 : STEP;
     }
-    // The rest of the warm ones weigh the same as the last step.
-    return age <= WARM_AGE ? 1.0 / (age - STEPPED + 1.0)
-                           : 1.0 / (WARM_COUNTS + (age - WARM_AGE) / NEWER);
+    float share = NEWER / (age - STEPPED + NEWER);
+    return age <= WARM_AGE ? share : min(share, WARM_STEP);
 }
 
 // While the lights or the meshes change (`ProbeUpdate::relit`), the share a probe's light must be off by for

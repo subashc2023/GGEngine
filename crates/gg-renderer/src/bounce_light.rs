@@ -116,13 +116,27 @@ const LAMPS_ROUND: u32 = 4;
 const QUERIED_PAIRS: u32 = 512;
 const WALKED_PAIRS: u32 = 256;
 
-/// How many times the base budget a frame updates while probes that came in warm, and while they look
-/// for light that changed. A walk through Sponza at 4.8 units a second needs it all: a tenth of the
-/// view's bounce light is at least 12% off with it, and 29% with twice the base budget.
+/// How many times the base budget a frame updates while probes that came in warm, while they look for
+/// light that changed, and for most of [`REFINES`]. A walk through Sponza at 4.8 units a second needs it
+/// all: a tenth of the view's bounce light is at least 12% off with it, and 29% with twice the base
+/// budget.
 const BURST_MULTIPLIER: u32 = 3;
-/// How many times the base budget a frame updates from a reset of every probe until they're warm. The
-/// view shows no light worth keeping till then, so what matters is how few frames that takes: about 30.
+/// How many times the base budget a frame updates from a reset of every probe until they've settled:
+/// they're warm, and have had [`UNSEEN_REFINES`]. The view shows no light worth keeping till then, so
+/// what matters is how few frames that takes: about 45.
 const RESET_MULTIPLIER: u32 = 12;
+/// The updates probes have past a reset's warming at a raised budget. The 10 that warm them leave their
+/// light uneven by several percent, and these take that to about 2%.
+const REFINES: f32 = 22.0;
+/// How many of those come before the probes count as settled, which is when a fade over the cut lifts.
+/// Light moves most in these. With 12, a view hardly moves less once it shows, and is dark for longer.
+const UNSEEN_REFINES: f32 = 6.0;
+/// The pairs that frames' budgets add up to by which every probe has entered after a reset: some enter
+/// twice, and others scroll in meanwhile.
+const SWEEP_PAIRS: u32 = 3 * TOTAL_PAIRS;
+/// The pairs they add up to by which a reset's probes are warm, however many are on: past the sweep, the
+/// 9 updates that take one from its first to `WARM_AGE` (`shaders/bounce.slang`).
+const RESET_PAIRS: u32 = SWEEP_PAIRS + 9 * TOTAL_PAIRS;
 /// The most pairs a frame updates: a cascade's.
 const MOST_PAIRS: u32 = PAIRS;
 /// The frames a raised budget lasts at least, after a cut, a finished load or an octave step.
@@ -134,12 +148,12 @@ const BURST_FRAMES: u32 = 6;
 const FEW_PAIRS: u32 = TOTAL_PAIRS / 256;
 
 /// The most updates a probe's running mean holds, while nothing changes: `MOST_HISTORY` in
-/// `shaders/bounce.slang`. Its newest update then weighs 0.9% of it.
+/// `shaders/bounce.slang`. Its newest update then weighs 0.8% of it.
 const MOST_HISTORY: u32 = 256;
 
 /// The most updates a probe's running mean holds in a world that changes, so that each new one
 /// weighs 2.5% (`NEWER` in `shaders/probes.slang`) and light that's gone fades in about 40.
-const LIVE_HISTORY: u32 = 70;
+const LIVE_HISTORY: u32 = 83;
 
 /// Rounds in which probes look for new light after the lights or the meshes change: the first finds
 /// the lights' own, and the others what bounces of it.
@@ -180,8 +194,8 @@ const CONTROL_RAW_ENTERING_INDEX: usize = 3;
 
 /// `ProbesData::flags` bit 0: scene has a sky (`PROBE_FLAG_HAS_SKY` in `shaders/bounce.slang`).
 const PROBES_FLAG_HAS_SKY: u32 = 1;
-/// `ProbesData::flags` bit 1: initial full-reset settle has finished, so view shading hides newly
-/// scrolled probes until their warming passes average out (`PROBE_FLAG_MATURE_ONLY` in
+/// `ProbesData::flags` bit 1: the probes that a full reset started over are warm, so view shading hides
+/// newly scrolled ones until their warming passes average out (`PROBE_FLAG_MATURE_ONLY` in
 /// `shaders/bounce.slang`).
 const PROBES_FLAG_MATURE_ONLY: u32 = 2;
 
@@ -754,6 +768,8 @@ pub(crate) struct FrameState {
     seen: Seen,
     first: usize,
     max_pairs: u32,
+    /// Whether every probe started over in this frame, or did lately and they still warm.
+    resetting: bool,
     needs_clear: bool,
     cascade_mask: u32,
     resets_all: bool,
@@ -770,6 +786,12 @@ pub(crate) struct FrameState {
 }
 
 impl FrameState {
+    /// Whether the frame shows probes that all started over lately and still warm: a sky's light where
+    /// none may reach, and noise.
+    pub(crate) fn resetting(&self) -> bool {
+        self.resetting
+    }
+
     /// Cascade 0 probe spacing for this frame, used to cap ambient occlusion radius.
     pub(crate) fn cascade0_spacing(&self) -> f32 {
         self.volume.spacing(0)
@@ -785,10 +807,20 @@ struct SchedulerState {
     recheck_phase: u32,
     burst_frames: u32,
     unsettled_entering: u32,
+    /// What's left of [`RESET_PAIRS`] while a reset's probes enter and warm, or 0. It ends sooner once a
+    /// frame's control says that they're warm. But where the view moves, those that scroll in never let
+    /// it.
+    warming: u32,
+    /// The updates that each probe has yet to take of [`REFINES`] and of [`UNSEEN_REFINES`].
+    refines: f32,
+    unseen_refines: f32,
+    /// Whether a reset's probes still enter, so none bounce light. It ends as `warming` does: by a
+    /// frame's control, or after [`SWEEP_PAIRS`] in a view that turns too fast for one to say so.
     initial_sweep_pending: bool,
-    initial_settle_pending: bool,
     active_probes: u32,
+    /// The first frame whose control counts every pair that entered, and the last that reset all.
     control_since: u64,
+    reset_since: u64,
     active: bool,
     partial: bool,
     /// Whether the load has finished since the frame was prepared, so the next frame resets every
@@ -813,6 +845,14 @@ fn stride(active_probes: u32, pair_budget: u32) -> u32 {
     stride
 }
 
+/// How many updates each of `active_probes` takes in a frame of `pair_budget` pairs, 1 at most. It
+/// shares them with an eighth of those turned off, which are looked at again (`schedule_main`).
+fn updates(active_probes: u32, pair_budget: u32) -> f32 {
+    let active_pairs = active_probes.div_ceil(2).min(TOTAL_PAIRS);
+    let pairs = active_pairs + (TOTAL_PAIRS - active_pairs) / 8;
+    (pair_budget as f32 / pairs as f32).min(1.0)
+}
+
 impl SchedulerState {
     fn new(base_pairs: u32) -> Self {
         Self {
@@ -822,10 +862,13 @@ impl SchedulerState {
             recheck_phase: 0,
             burst_frames: 0,
             unsettled_entering: 0,
+            warming: 0,
+            refines: 0.0,
+            unseen_refines: 0.0,
             initial_sweep_pending: false,
-            initial_settle_pending: false,
             active_probes: TOTAL_PAIRS * 2,
             control_since: 0,
+            reset_since: 0,
             active: false,
             partial: false,
             reset_due: false,
@@ -910,14 +953,15 @@ impl SchedulerState {
         } else {
             self.burst_frames
         };
-        let resetting = needs_clear || resets_all || self.initial_settle_pending;
-        let times = if resetting {
+        let resetting = needs_clear || resets_all || self.warming > 0;
+        let refining = resetting || self.refines > 0.0;
+        let times = if resetting || self.unseen_refines > 0.0 {
             RESET_MULTIPLIER
         } else {
             BURST_MULTIPLIER
         };
         let max_pairs = (self.base_pairs * times).min(MOST_PAIRS);
-        let pair_budget = if active_burst > 0 || self.unsettled_entering > 0 {
+        let pair_budget = if active_burst > 0 || self.unsettled_entering > 0 || refining {
             max_pairs
         } else {
             self.base_pairs
@@ -937,8 +981,8 @@ impl SchedulerState {
         let next_recheck_phase = (recheck_phase + 1) & 7;
 
         let mut probes = volume.data(seen.origin, [0; TARGETS], seen.has_sky);
-        // Hide newly scrolled probes from view shading once initial full-reset settling has
-        // finished; cold starts and cuts show probes from age 1 so there is no blackout gap.
+        // Hide newly scrolled probes from view shading once those a full reset started over are warm.
+        // Cold starts and cuts show probes from age 1, so there's no blackout gap.
         if !resetting {
             probes.flags |= PROBES_FLAG_MATURE_ONLY;
         }
@@ -965,7 +1009,8 @@ impl SchedulerState {
             emitter_count: 0,
             history: LIVE_HISTORY,
             relit: 0,
-            steady_budget: self.base_pairs,
+            // What probes that warm leave of a reset's budget refines the warm ones.
+            steady_budget: if refining { max_pairs } else { self.base_pairs },
         };
 
         FrameState {
@@ -973,6 +1018,7 @@ impl SchedulerState {
             seen,
             first,
             max_pairs,
+            resetting,
             needs_clear,
             cascade_mask,
             resets_all,
@@ -1002,6 +1048,13 @@ impl SchedulerState {
         self.burst_frames = state.next_burst_frames;
         self.active = true;
         self.partial = partial_after;
+        let was_warming = self.warming > 0;
+        self.warming = self.warming.saturating_sub(state.update.pair_budget);
+        self.initial_sweep_pending &= self.warming > RESET_PAIRS - SWEEP_PAIRS;
+        let taken = updates(self.active_probes, state.update.pair_budget);
+        for left in [&mut self.refines, &mut self.unseen_refines] {
+            *left = (*left - taken).max(0.0);
+        }
         if state.resets_all || state.cascade_mask != 0 {
             self.control_since = state.seen.number;
             if state.resets_all || state.octave_stepped {
@@ -1009,10 +1062,12 @@ impl SchedulerState {
             }
             if state.resets_all {
                 self.active_probes = TOTAL_PAIRS * 2;
+                self.reset_since = state.seen.number;
             }
             if state.resets_all || state.needs_clear {
                 self.initial_sweep_pending = true;
-                self.initial_settle_pending = true;
+                self.warming = RESET_PAIRS;
+                (self.refines, self.unseen_refines) = (0.0, 0.0);
             }
         }
         images.last = Some(state.volume);
@@ -1028,17 +1083,22 @@ impl SchedulerState {
         if let Some((frame, words)) = readbacks.focus {
             images.focus.apply(frame, words);
         }
-        if let Some((frame, words)) = readbacks.control
-            && frame >= self.control_since
-        {
-            self.unsettled_entering = words[CONTROL_ENTERING_INDEX];
-            self.active_probes = words[CONTROL_ACTIVE_INDEX];
-            if words[CONTROL_ENTERING_INDEX] <= FEW_PAIRS {
-                self.initial_settle_pending = false;
+        if let Some((frame, words)) = readbacks.control {
+            if frame >= self.reset_since {
+                self.active_probes = words[CONTROL_ACTIVE_INDEX];
             }
-            if words[CONTROL_RAW_ENTERING_INDEX] == 0 {
-                self.initial_sweep_pending = false;
+            if frame >= self.control_since {
+                self.unsettled_entering = words[CONTROL_ENTERING_INDEX];
+                if words[CONTROL_ENTERING_INDEX] <= FEW_PAIRS {
+                    self.warming = 0;
+                }
+                if words[CONTROL_RAW_ENTERING_INDEX] == 0 {
+                    self.initial_sweep_pending = false;
+                }
             }
+        }
+        if was_warming && self.warming == 0 {
+            (self.refines, self.unseen_refines) = (REFINES, UNSEEN_REFINES);
         }
     }
 
@@ -1051,6 +1111,7 @@ impl SchedulerState {
             && (self.partial
                 || self.reset_due
                 || self.unsettled_entering > FEW_PAIRS
+                || self.unseen_refines > 0.0
                 || self.burst_frames > 0)
     }
 }
@@ -1390,8 +1451,9 @@ impl StaticTracker {
         let found = tracker.relit_done;
         let relit = match tracker.relit_rounds {
             0 => 0,
-            // What came while all probes warm after a cut is looked for once they have.
-            _ if scene.starting => 0,
+            // What comes while meshes load, or while all probes warm after a cut, is looked for once
+            // that's over. Till then, those that scroll in enter and warm.
+            _ if scene.partial || scene.starting => 0,
             _ if tracker.relit_finds => {
                 tracker.relit_done += pair_budget;
                 if tracker.relit_rebuilt {
@@ -1540,8 +1602,11 @@ impl BounceLightPass {
         streaming_empty_after: bool,
         readbacks: Readbacks,
     ) {
+        let mut state = *state;
         let frozen = if let Some(pending) = self.pending_static.take() {
             self.static_tracker = pending.tracker;
+            // A reset goes on for as long as nothing traces its probes.
+            state.update.pair_budget = pending.pair_budget;
             pending.frozen
         } else {
             false
@@ -1550,7 +1615,7 @@ impl BounceLightPass {
             (self.state.cursor, self.state.seed, self.state.recheck_phase);
         self.state.updated(
             images,
-            state,
+            &state,
             partial_after,
             streaming_empty_after,
             readbacks,
@@ -1755,9 +1820,9 @@ impl BounceLightPass {
             eligible: static_eligible,
             partial: traced.is_partial(),
             reset: state.resets_all || state.needs_clear,
-            starting: state.resets_all || state.needs_clear || self.state.initial_settle_pending,
+            starting: state.resetting,
         };
-        let pending = self.static_tracker.evaluate(signature, scene, pairs);
+        let mut pending = self.static_tracker.evaluate(signature, scene, pairs);
         base_update.history = pending.history;
         base_update.relit = pending.relit;
         if pending.relit != 0 {
@@ -1767,13 +1832,14 @@ impl BounceLightPass {
         if pending.relit == RELIT_FIND || pending.relit == RELIT_REBUILT {
             base_update.cursor = pending.found;
         }
-        self.pending_static = Some(pending);
         // Skip probe ray tracing and integration when frozen on static scenes or when TLAS
         // creation/rebuild deferred on OOM (`tree_address() == 0`), avoiding bogus or stale hits.
         if pending.frozen || missing_tlas {
             base_update.pair_budget = 0;
         }
         let pair_budget = base_update.pair_budget;
+        pending.pair_budget = pair_budget;
+        self.pending_static = Some(pending);
 
         // 1. Optional clear of newly allocated probe atlases.
         if let Some(clear_pass) = plan.clear {
@@ -2345,7 +2411,7 @@ mod tests {
         assert_eq!(state_5.cascade_mask, 0);
         sched.updated(&mut images, &state_5, false, true, Readbacks::default());
 
-        // Drain remaining burst frames and verify control readback clears `settling()`.
+        // Drain the burst's frames. The control read back then says that the probes are warm.
         let mut frame_num = 7;
         while sched.burst_frames > 0 {
             let st = sched.prepare_frame(&images, light, seen(frame_num, false), 1, false, true);
@@ -2365,13 +2431,38 @@ mod tests {
         assert_eq!(settle_state.probes.flags & PROBES_FLAG_MATURE_ONLY, 0);
         let settled_readback = Readbacks {
             focus: None,
-            control: Some((frame_num - 2, [512, 0, 100, 0])),
+            control: Some((frame_num - 2, [512, 0, 1000, 0])),
         };
+        assert!(settle_state.resetting());
+        assert_eq!(settle_state.update.steady_budget, MOST_PAIRS);
         sched.updated(&mut images, &settle_state, false, true, settled_readback);
-        assert!(!sched.settling());
-        let steady_state =
-            sched.prepare_frame(&images, light, seen(frame_num + 1, false), 1, false, true);
-        assert_eq!(steady_state.update.pair_budget, QUERIED_PAIRS);
+
+        // Warm probes go on at a raised budget until each has had its updates. They count as settled
+        // from the first of those that the view shows, which come at the lower budget.
+        let mut refined = [0.0; 2];
+        let steady_state = loop {
+            let settling = sched.settling();
+            let state =
+                sched.prepare_frame(&images, light, seen(frame_num + 1, false), 1, false, true);
+            assert!(!state.resetting());
+            assert_eq!(state.update.steady_budget, state.update.pair_budget);
+            if state.update.pair_budget == QUERIED_PAIRS {
+                assert!(!settling);
+                break state;
+            }
+            let budget = if settling {
+                MOST_PAIRS
+            } else {
+                QUERIED_PAIRS * BURST_MULTIPLIER
+            };
+            assert_eq!(state.update.pair_budget, budget);
+            refined[usize::from(!settling)] += updates(1000, budget);
+            sched.updated(&mut images, &state, false, true, Readbacks::default());
+            frame_num += 1;
+        };
+        assert_eq!(refined[0], UNSEEN_REFINES);
+        let all = refined[0] + refined[1];
+        assert!((REFINES..REFINES + 1.0).contains(&all), "{all} updates");
         assert_eq!(steady_state.update.bouncing, 1);
         assert_ne!(steady_state.probes.flags & PROBES_FLAG_MATURE_ONLY, 0);
 
@@ -2389,6 +2480,8 @@ mod tests {
         }
         images.focus.damped_dist = None;
 
+        // A cut starts them over, so nothing's left to refine till they're warm again.
+        (sched.refines, sched.unseen_refines) = (1.0, 1.0);
         // A cut latched via `Images::cut()` survives a skipped frame even if next frame has `cut: false`.
         // The octave survives it too, until the view's focus is read back.
         images.grown = -1;
@@ -2405,6 +2498,91 @@ mod tests {
         sched.updated(&mut images, &after_skip, false, true, Readbacks::default());
         assert!(!images.cut_pending);
         assert!(sched.settling());
+        assert_eq!((sched.refines, sched.unseen_refines), (0.0, 0.0));
+    }
+
+    /// A walk or a fast turn right after a cut ends the cut's reset, though probes scroll in all along.
+    /// So its probes bounce light and warm, settled ones don't go on taking the reset's budget, and what
+    /// the view averages can go on.
+    #[test]
+    fn a_view_that_moves_after_a_cut_ends_its_reset() {
+        // The cells the view crosses in a frame. At half a cell, a scroll follows each before what it
+        // brought in is read back as entered.
+        for (cells, most_apart) in [(0.08, 15), (0.5, 2)] {
+            let mut sched = SchedulerState::new(WALKED_PAIRS);
+            let mut images = Images::default();
+            let light = BounceLight { spacing: 1.0 };
+            let (mut resetting, mut raised, mut bounceless) = (0, 0, 0);
+            let mut scrolls = vec![1];
+            for number in 1..=600 {
+                let seen = Seen {
+                    number,
+                    origin: DVec3::ZERO,
+                    eye: DVec3::X * (cells * number as f64),
+                    width: 1.0,
+                    cut: number == 1,
+                    has_sky: true,
+                };
+                let state = sched.prepare_frame(&images, light, seen, 1, false, true);
+                resetting += u32::from(state.resetting());
+                raised += u32::from(state.update.steady_budget > WALKED_PAIRS);
+                bounceless += u32::from(state.update.bouncing == 0);
+                if state.cascade_mask != 0 {
+                    scrolls.push(number);
+                }
+                // Of a room's 9,000 probes on, those of a plane that scrolled in still warm, and in the
+                // frame that brought them they enter.
+                let control = number.checked_sub(2).map(|frame| {
+                    let enters = scrolls.contains(&frame) || frame < 6;
+                    (frame, [768, 288, 9000, if enters { 144 } else { 0 }])
+                });
+                let readbacks = Readbacks {
+                    focus: None,
+                    control,
+                };
+                sched.updated(&mut images, &state, false, true, readbacks);
+            }
+            let apart = scrolls.windows(2).skip(1).map(|two| two[1] - two[0]).max();
+            assert!(
+                apart.is_some_and(|apart| apart <= most_apart),
+                "{apart:?} frames"
+            );
+            let budget = WALKED_PAIRS * RESET_MULTIPLIER;
+            assert!(
+                bounceless <= SWEEP_PAIRS.div_ceil(budget) + 1,
+                "{bounceless} frames"
+            );
+            assert_eq!(resetting, RESET_PAIRS.div_ceil(budget) + 1);
+            assert!(raised < 250, "{raised} frames of a raised budget");
+        }
+    }
+
+    /// Frames that trace no probes, as where memory for the traced scene ran out, don't count toward a
+    /// reset's end.
+    #[test]
+    fn a_reset_waits_for_frames_that_trace() {
+        let mut sched = SchedulerState::new(QUERIED_PAIRS);
+        let mut images = Images::default();
+        let light = BounceLight { spacing: 1.0 };
+        let mut resetting = 0;
+        for number in 1..=200 {
+            let seen = Seen {
+                number,
+                origin: DVec3::ZERO,
+                eye: DVec3::ZERO,
+                width: 1.0,
+                cut: number == 1,
+                has_sky: true,
+            };
+            let mut state = sched.prepare_frame(&images, light, seen, 1, false, true);
+            if number <= 100 {
+                assert!(state.resetting() && state.update.bouncing == 0);
+                state.update.pair_budget = 0;
+            }
+            resetting += u32::from(state.resetting());
+            sched.updated(&mut images, &state, false, true, Readbacks::default());
+        }
+        assert_eq!(resetting, 100 + RESET_PAIRS.div_ceil(MOST_PAIRS));
     }
 
     /// Probes that settled round a scene still loading settle again once it has loaded.
@@ -2583,8 +2761,8 @@ mod tests {
         }
         assert_eq!((slow.relit_rounds, slow.relit_finds), (RELIT_ROUNDS, false));
 
-        // Where meshes load, or aren't all traced yet, probes turned off look too: at once, or once
-        // those that a cut reset are warm. The reset itself forgets what came before it.
+        // Where meshes load, probes turned off look too: once all of them are traced, and those that a
+        // cut reset are warm. The reset itself forgets what came before it.
         let scene = |partial, reset, starting| Scene {
             eligible: false,
             partial,
@@ -2594,7 +2772,7 @@ mod tests {
         for (partial, meshes) in [(false, 2), (true, 1)] {
             let sig = sig(42, meshes, 1);
             let pending = tracker.evaluate(sig, scene(partial, false, false), PAIRS);
-            assert_eq!(pending.relit, RELIT_REBUILT);
+            assert_eq!(pending.relit, if partial { 0 } else { RELIT_REBUILT });
             let waiting = tracker.evaluate(sig, scene(partial, false, true), PAIRS);
             assert_eq!(waiting.relit, 0);
             let after = |reset| {

@@ -80,7 +80,7 @@ float front_hemisphere_weight(float3 dir_world, float3 vertex_normal) {
 }
 
 // The updates a probe takes to warm, with priority: 1 finds the lights' own light, 2 to 5 the light
-// that bounces on (probes.slang's `BOUNCE_STEPS`), and the rest average.
+// that bounces on (probes.slang's `STEP`), and the rest average.
 static const float WARM_AGE = 10.0;
 // Last age left out of view shading: through it, one noisy update decides a probe's light and would
 // show as a splotch.
@@ -107,7 +107,7 @@ float3 decode_irradiance(float3 encoded_rgb) {
     return min(s * s, BRIGHTEST);
 }
 
-// `Probes::flags` bit 0: scene has a sky; bit 1: initial settle finished, hide warming probes.
+// `Probes::flags` bit 0: scene has a sky; bit 1: a full reset's probes are warm, hide others that warm.
 static const uint PROBE_FLAG_HAS_SKY = 1u;
 static const uint PROBE_FLAG_MATURE_ONLY = 2u;
 // Bit 2: `Frame::ambient_occlusion` is near_light.slang's image, what's opaque's light from all
