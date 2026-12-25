@@ -1194,7 +1194,7 @@ fn plan_draws(
         // The back faces are drawn whenever the view traces reflections.
         let reflections = back.map(|(_, back)| {
             let prev_fog = traced
-                .filter(|(_, prev)| prev.fog_volumed)
+                .filter(|(_, prev)| prev.is_some_and(|prev| prev.fog_volumed))
                 .and(viewing.fog_volume)
                 .map(|volumed| {
                     let (sums, far_sky) = volumed.prev_targets();
@@ -1211,6 +1211,7 @@ fn plan_draws(
             ReflectionPass::plan(
                 graph,
                 reflections_first,
+                traced.is_some_and(|(_, kept)| kept.is_some()),
                 depths,
                 back,
                 found,

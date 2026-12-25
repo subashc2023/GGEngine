@@ -29,15 +29,6 @@ pub(super) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/glass
 /// Pixels across and down per workgroup: `GROUP` in `shaders/glass_rays.slang`.
 const GROUP: u32 = 8;
 
-/// How far the rays reach, in world units: as far as there's anything.
-///
-/// A window mirrors what's across the street, mostly past [`Reflections::distance`]. That spares an
-/// opaque surface's rays only the shading of what they hit, since each walks the whole scene to
-/// find it. Glass that let such a hit go would show the sky in its place.
-///
-/// [`Reflections::distance`]: super::Reflections::distance
-const REACH: f32 = 1.0e30;
-
 /// `ALL_PIXELS` in `shaders/glass_rays.slang`.
 const ALL_PIXELS: u32 = 2;
 
@@ -230,7 +221,7 @@ impl ReflectionPass {
             view_add: view_add.to_array(),
             depth_mul,
             depth_add,
-            distance: REACH,
+            _pad0: 0.0,
             // A mirror's ray a pixel, whatever antialiasing the opaque ones spread under.
             lobes: 0,
             size: rays.size,
@@ -240,7 +231,7 @@ impl ReflectionPass {
             _pad1: [0; 2],
         };
         let lit: FrameData = (scene.frame_data)(&|image| pass.sampled(image));
-        let data = TraceData::scene(traced.data());
+        let data = TraceData::scene(traced.data(&pass));
         let push = TracePush {
             trace: pass.upload(bytemuck::bytes_of(&data))?.address(),
             frame: pass.upload(bytemuck::bytes_of(&lit))?.address(),

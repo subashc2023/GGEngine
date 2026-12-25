@@ -34,9 +34,9 @@
 // shaders drew depth alone. Elsewhere, as under a game's shader, they come from the depth: a
 // curved mesh's flat facets, whose rays step at their edges.
 //
-// Those passes mark the surfaces that show no reflection (`UNREFLECTING`): too rough, or unlit. The
-// trace casts no ray from them, and leaves them out of the surfaces' image, so the blur of what's
-// round them leaves them out too. Rays still hit them.
+// Those passes mark the surfaces that show no reflection (`UNREFLECTING`): too rough, unlit, or
+// dielectrics whose specular is off. The trace casts no ray from them, and leaves them out of the
+// surfaces' image, so the blur of what's round them leaves them out too. Rays still hit them.
 //
 // The pyramid is a pointer the push constants hold, indexed, and each entry point reads through
 // functions of its own, as pyramid.slang says why. `Push` and `Trace` match `Push` and `Trace` in
@@ -69,8 +69,9 @@ struct Trace {
     float depth_add;
     // In pixels.
     uint2 size;
-    // The colors the frame before kept, how far ahead of it they were in alpha, a bindless texture;
-    // the storage slots of the first level of the reflections and of their surfaces.
+    // The colors the frame before kept, how far ahead of it they were in alpha, a bindless texture,
+    // or 0 for none, and then no ray looks for its hit in the view; the storage slots of the first
+    // level of the reflections and of their surfaces.
     uint colors;
     uint target;
     uint surfaces;
@@ -575,7 +576,7 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
         float3 origin = screen(trace, center);
         float3 way = screen(trace, center + ray * reach) - origin;
         float t = 0.0;
-        bool found = due && away > 0.0 && march(trace, origin, way, t);
+        bool found = due && away > 0.0 && trace.colors != 0 && march(trace, origin, way, t);
         float3 stopped = origin + clamp(t, 0.0, 1.0) * way;
         float3 reached = position(trace, stopped.xy / size, view_depth(trace, stopped.z));
         float3 color = float3(0.0);
@@ -685,8 +686,9 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
                 float2 border = smoothstep(float2(0.0), margin, uv)
                     * (1.0 - smoothstep(1.0 - margin, float2(1.0), uv));
                 float traveled = length(reached - center);
-                float far =
-                    saturate((trace.distance - traveled) / (trace.distance * DISTANCE_FADE));
+                // Rays through the scene reach any distance, so what's far doesn't fade for them.
+                float far = rt_enabled ? 1.0
+                    : saturate((trace.distance - traveled) / (trace.distance * DISTANCE_FADE));
                 // What the frame before kept where the hit showed then, at this frame's exposure;
                 // faded smoothly toward that view's edges too, and nothing where it was out of
                 // view or hidden. Subtract per-pixel world motion at the hit so moving reflectors

@@ -3804,8 +3804,12 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     surface as its rays went, and nearer behind one that bulges. Where the surface there was another,
     they're found where the surface was.
   - A lobe shows things near and far at once, and one place of the last frame holds the light of one.
-    So as the view steps, the history shortens by how fast their images part, to 4 frames at a walk.
-    Where a ray round the pixel lately hit what moves, it's 2.
+    So as the view steps, the history shortens by how fast their images part beside how wide the lobe
+    blurs them: at a walk, to about 3 frames at roughness 0.2 and 8 at 0.45. Where a ray round the
+    pixel lately hit what moves, it's 2.
+  - A pixel the last frame didn't show, as after a cut, takes how far its reflection is from 5 rays
+    round it, not from its own, which may wait for a later frame. Taken as at the surface, it had
+    neighbors within 1.5 pixels alone, and the fourth frame after a cut was half as grainy again.
   - Changes in place are found by the light. A mean of the last 4 frames or so holds the long one,
     and this frame's holds each of its channels, within the spread the rays show. No clamp to
     neighbors' colors does, because it would darken a small bright light's reflection.
@@ -3826,6 +3830,9 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   roughness. Nothing would average a lobe's noise away, as with the sky's light. So a rough floor
   shows a blurred mirror: evenly wide, at the contact and at a glance.
 - Ray-traced reflections send screen-space misses through the shared [traced scene](#reference-path-tracer).
+  - Their rays reach any distance. `Reflections::distance` bounds the rays through the view alone.
+  - They need nothing of the frame before. So the first frame after a cut, and each frame of a
+    resize, traces all its rays through the scene, because the view has no colors yet to find.
   - What a ray finds is shaded before a ray toward the sun leaves it, and the sun's light waits for
     that ray. So a walk holds its ray and none of the point, as the paths' do.
   - On macOS, `GG_METAL_REFLECTIONS=1` opts into Metal intersections for the first ray on Apple
@@ -3836,9 +3843,9 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - The render thread waits for each API to finish with the batch before the other uses it.
     The option keeps the walked hierarchies and adds Metal acceleration structures. A mesh keeps
     its source until its first Metal build takes the original index order.
-- A model surface too rough to show a reflection traces no ray. The pass that finds the normals
-  reads its roughness and marks it. Sponza at 3840×2160 goes from 15 ms a frame to 10.5 on an M5
-  Max.
+- A model surface too rough to show a reflection, or a dielectric whose specular is off, traces no
+  ray. The pass that finds the normals marks it. Sponza at 3840×2160 goes from 15 ms a frame to 10.5
+  on an M5 Max.
 - A ray hits between the depth and the nearest back faces behind it.
   - So closed meshes' hidden sides reflect, in their fronts' colors.
   - Rays go on past what they pass behind.

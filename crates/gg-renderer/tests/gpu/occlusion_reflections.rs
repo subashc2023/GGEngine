@@ -3106,11 +3106,13 @@ fn unit_box(meshes: &mut Meshes) -> Mesh<PackedVertex> {
 /// bright red wall positioned overhead (`y = 4`, behind the camera at `y = 2`) covering only the
 /// left half (`x <= -0.5`). Under `ray_traced: false`, SSR rejects backward rays and shows sky on
 /// both sides. Under `ray_traced: true`, the left side mirrors the red wall while sky-facing
-/// pixels on the right stay identical to SSR-only.
+/// pixels on the right stay identical to SSR-only. The first frame after a cut mirrors it too, and
+/// so does the first at a new size, though the frame before left no colors for the screen's rays.
 pub(crate) fn rt_reflections_show_geometry_behind_the_camera() {
     const WIDTH: u32 = 192;
     const HEIGHT: u32 = 128;
     const SIZE: [u32; 2] = [WIDTH, HEIGHT];
+    const RESIZED: [u32; 2] = [WIDTH - 32, HEIGHT];
     let Some(mut renderer) = tracing_renderer(WIDTH, HEIGHT) else {
         return;
     };
@@ -3194,6 +3196,19 @@ pub(crate) fn rt_reflections_show_geometry_behind_the_camera() {
         render_without_ui(&mut renderer, data);
     }
     let rt = frame_pixels(&mut renderer);
+    let data = RenderData {
+        reflections: rt_settings,
+        cut: true,
+        ..stores.data(viewport, viewpoint, &draws)
+    };
+    render_without_ui(&mut renderer, data);
+    let cut = frame_pixels(&mut renderer);
+    let data = RenderData {
+        reflections: rt_settings,
+        ..stores.data(filling(RESIZED), viewpoint, &draws)
+    };
+    render_without_ui(&mut renderer, data);
+    let resized = frame_pixels(&mut renderer);
 
     // Move the red wall to the right behind glass and a hole in a green mask. All three
     // instances share the floor's triangles. Only their transforms and materials differ.
@@ -3244,6 +3259,17 @@ pub(crate) fn rt_reflections_show_geometry_behind_the_camera() {
     assert!(
         rt_left[0] > rt_left[1] + 80 && rt_left[0] > rt_left[2] + 80,
         "RT reflections should mirror the bright red behind-camera wall, got {rt_left:?}"
+    );
+    assert_eq!(
+        pixel_at(&cut, WIDTH, left_px),
+        pixel_at(&rt, WIDTH, left_px),
+        "the frame after a cut should mirror the wall as the one before did"
+    );
+    let resized_px = pixel_of(viewpoint, RESIZED, Vec3::new(-0.8, 0.0, 0.0));
+    assert_eq!(
+        pixel_at(&resized, WIDTH, resized_px),
+        pixel_at(&rt, WIDTH, left_px),
+        "the first frame at a new size should mirror the wall as the one before did"
     );
     assert!(
         ssr_right
@@ -3399,12 +3425,11 @@ fn push_room(draws: &mut Draws, floor: &MeshDraw, wall: &MeshDraw, far: f32) {
     }
 }
 
-/// What a ray hits past its reach doesn't count as open sky.
+/// Rays traced through the scene show what's past the reach of the screen's.
 ///
-/// A mirror floor meets a wall under a bright sky, with ambient occlusion on. The floor's rays reach
-/// 0.1, short of the wall, so tracing them changes nothing from the screen's rays alone: the wall
-/// still hides part of the sky. Open sky would lift the occlusion.
-pub(crate) fn rt_reflections_past_their_reach_stay_occluded() {
+/// A mirror floor meets a black wall under a bright sky. The screen's rays reach 0.1, short of the
+/// wall, so without the scene's the floor by it shows the sky.
+pub(crate) fn rt_reflections_show_whats_past_the_screens_reach() {
     const SIZE: u32 = 128;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
         return;
@@ -3451,10 +3476,6 @@ pub(crate) fn rt_reflections_past_their_reach_stay_occluded() {
         // Several frames, for walked hierarchies to finish uploading.
         for _ in 0..8 {
             let data = RenderData {
-                ambient_occlusion: Some(AmbientOcclusion {
-                    radius: 1.5,
-                    strength: 1.5,
-                }),
                 reflections: Some(Reflections {
                     ray_traced,
                     distance: 0.1,
@@ -3468,12 +3489,8 @@ pub(crate) fn rt_reflections_past_their_reach_stay_occluded() {
     });
     shut_down(renderer);
     assert!(
-        screen < 0.8,
-        "the wall should hide some of the sky from the floor by it, which shows {screen}"
-    );
-    assert!(
-        (traced - screen).abs() < 0.02,
-        "rays that reach nothing should change nothing: {traced} traced, {screen} without"
+        screen > 0.8 && traced < 0.02,
+        "the floor should show the sky, {screen}, then the wall, {traced}"
     );
 }
 
@@ -4880,6 +4897,8 @@ enum Moves {
     Jump,
     /// The first block took its color 40 frames ago, and was as gray as the wall.
     Color,
+    /// Nothing, but the view was first drawn 4 frames ago, as after a cut.
+    Cut,
 }
 
 /// [`Glossy`]'s blocks, from corner to corner: the white or red one, then the black.
@@ -5079,6 +5098,7 @@ fn against_paths(trial: Trial) -> Option<Strays> {
         Moves::Nothing => 200,
         Moves::Camera | Moves::Block => 100,
         Moves::Jump | Moves::Color => JUMPS[0] + JUMPS[1],
+        Moves::Cut => 4,
     };
     let [width, height] = trial.size;
     let mut renderer = tracing_renderer(width, height)?;
@@ -5090,7 +5110,7 @@ fn against_paths(trial: Trial) -> Option<Strays> {
         // Up to where it stops, the last frame's place.
         let gone = (frame as f32 - (frames - 1) as f32) * STEP;
         match trial.moves {
-            Moves::Nothing => (0.0, 0.0),
+            Moves::Nothing | Moves::Cut => (0.0, 0.0),
             Moves::Camera => (gone, 0.0),
             Moves::Block => (0.0, gone),
             Moves::Jump if frame < JUMPS[0] => (JUMP, 0.0),
@@ -5385,9 +5405,9 @@ pub(crate) fn rough_reflections_match_paths_traced() {
 ///
 /// [`Glossy`]'s camera or first block steps about 1.3 pixels a frame, and the light of the last frame
 /// is held to the paths' of that moment. Or the view jumped or the block turned red 40 frames ago,
-/// as bright as it was. A history held whole left 5 to 6% of the light off as the view or the block
-/// moved, and one held by its brightness alone, 6% after the block's color changed. Without one, the
-/// grain is 3 times as much.
+/// as bright as it was, or the view was first drawn 4 frames ago. A history held whole left 5 to 6%
+/// of the light off as the view or the block moved, and one held by its brightness alone, 6% after
+/// the block's color changed. Without one, the grain is 3 times as much.
 pub(crate) fn rough_reflections_follow_what_moves() {
     let trial = |moves, roughness, red| Trial {
         moves,
@@ -5413,5 +5433,6 @@ pub(crate) fn rough_reflections_follow_what_moves() {
         ),
         (trial(Moves::Jump, 0.3, true), bounds(0.028, 0.13, 0.0075)),
         (trial(Moves::Color, 0.3, true), bounds(0.038, 0.25, 0.0075)),
+        (trial(Moves::Cut, 0.3, false), bounds(0.02, 0.07, 0.012)),
     ]);
 }

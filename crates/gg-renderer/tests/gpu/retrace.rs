@@ -34,10 +34,10 @@ const SIZE: u32 = 192;
 
 /// How many frames a run takes. A cut starts it: probes settle anew, and no history holds what a
 /// frame before got wrong.
-const RUN: usize = 9;
+const RUN: usize = 8;
 
 /// Frames after which they repeat: TAA's 8 offsets, and the 64 turns of the noise of rays over
-/// lobes, which a cut's frame, tracing none, doesn't turn.
+/// lobes.
 const PERIOD: usize = 8 * RUN;
 
 /// Down at the floor, which shows what's above and behind the view.
@@ -144,7 +144,8 @@ fn trace(
     let paths = shown.starts_with("paths");
     for _ in 0..100 {
         let mut data = stores.data(filling([SIZE; 2]), VIEW, draws);
-        data.cut = frame.is_multiple_of(RUN);
+        // After a cut, a bare frame would trace no ray, which would leave the noise a turn behind.
+        data.cut = frame.is_multiple_of(RUN) && !bare;
         if paths && !bare {
             // Paths start over as their bounces change.
             data.view_mode = Some(ViewMode::PathTraced {

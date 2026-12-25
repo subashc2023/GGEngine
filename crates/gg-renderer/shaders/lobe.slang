@@ -45,14 +45,18 @@ bool one_in_4(uint2 pixel) {
     return all((pixel & 1u) == 1u);
 }
 
+// How much of what `lobe` reflects from the mirror's way it shows.
+float lobe_shown(Lobe lobe) {
+    float c = 1.0 - lobe.v.z;
+    return lobe.reflectance + (1.0 - lobe.reflectance) * c * c * c * c * c;
+}
+
 // Every how many frames a pixel of `lobe` and `roughness` traces its ray: 1, 2 or 4.
 uint ray_every(Lobe lobe, float roughness) {
     if (roughness < ALWAYS_BELOW) {
         return 1u;
     }
-    float c = 1.0 - lobe.v.z;
-    float shown = lobe.reflectance + (1.0 - lobe.reflectance) * c * c * c * c * c;
-    return shown < FAINT ? 4u : 2u;
+    return lobe_shown(lobe) < FAINT ? 4u : 2u;
 }
 
 // Whether frame `frame` is one in which `pixel` traces, `every` how many: in turn over a square of

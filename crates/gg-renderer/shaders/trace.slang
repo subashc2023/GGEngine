@@ -3818,8 +3818,8 @@ struct RtReflectionData {
     // 84..88: view-space depth offset (`Unprojection::depth_add`):
     // `z = min(depth_mul / (depth_add + depth), FARTHEST)`.
     float depth_add;
-    // 88..92: maximum reflection ray reach in world units (`Reflections::distance`).
-    float distance;
+    // 88..92: padding.
+    float _pad0;
     // 92..96: not 0 where each ray is a way over its surface's lobe (`Trace::noise` in
     // reflections.slang): `surfaces` holds lobe.slang's surfaces, and `push.tree` each pixel's ray.
     uint lobes;
@@ -3909,9 +3909,8 @@ struct ReflectedRay {
     float3 throughput;
     // How far its first hit is: below 0 before one.
     float first;
-    // Whether it left the scene, or found nothing more within its reach.
+    // Whether it left the scene.
     bool escaped;
-    bool past_reach;
 };
 
 // Takes `ray`, pixel `idx`'s, to what it finds next, and adds the light there. False once the ray
@@ -3961,10 +3960,6 @@ bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay r
     Found at = found_with_diffs(frame.materials, hit, ray.direction, from.start, from.away,
                                 spread_angle, diffs);
     float hit_dist = distance(from.start, at.world);
-    if (hit_dist >= rt.distance) {
-        ray.past_reach = true;
-        return false;
-    }
     Material material = at.material;
     float3 geometric = at.front ? at.geometric : -at.geometric;
     bool is_two_sided = (push.traced[hit.instance].flags & TRACED_BOTH_FACES) != 0u;
@@ -4232,13 +4227,13 @@ void reflect_end(ReflectedRay ray) {
     uint2* rays = (uint2*)push.tree;
     uint at = ray.pixel.y * rt.size.x + ray.pixel.x;
     bool hit_any = ray.first >= 0.0;
-    // What's left of the ray goes to the sky where it escaped, or past its reach. Where it ran out
-    // of passes, or was too dim to follow, nothing says it found the sky, so the light it found
-    // stands in for the rest.
+    // What's left of the ray goes to the sky where it escaped. Where it ran out of passes, or was
+    // too dim to follow, nothing says it found the sky, so the light it found stands in for the
+    // rest.
     float left = saturate(luminance(ray.throughput));
     float covered = 1.0 - left;
     float sky_escape = ray.escaped ? left : 0.0;
-    float filled = ray.escaped || ray.past_reach ? covered : 1.0;
+    float filled = ray.escaped ? covered : 1.0;
     if (rt.lobes != 0u) {
         // A ray that escaped finds the sky, or nothing under none, so it's known whole. The sky's
         // texels span the way's share of its lobe, as shading.slang's `sky_tap` reads them.
@@ -4258,19 +4253,15 @@ void reflect_end(ReflectedRay ray) {
                           .rgb;
             }
             known = 1.0;
-        } else if (!ray.escaped && !ray.past_reach) {
+        } else if (!ray.escaped) {
             ray.light /= max(covered, 1.0e-4);
         }
-        float reached = hit_any
-            ? saturate((rt.distance - ray.first) / max(rt.distance * 0.25, 1.0e-4)) : 1.0;
-        // What fades toward the reach leaves the rest to the sky as shading takes it.
-        float trusted = known * (hit_any && !ray.escaped ? reached : 1.0);
         float4 seen = storage[rt.reflected][to];
         float rest = saturate(1.0 - seen.a);
-        if (trusted > 0.0) {
-            float3 light = min(finite(ray.light), BRIGHTEST) * (trusted / known);
+        if (known > 0.0) {
+            float3 light = min(finite(ray.light), BRIGHTEST);
             storage[rt.reflected][to] = float4(min(seen.rgb + rest * light, BRIGHTEST),
-                                               saturate(seen.a + rest * trusted));
+                                               saturate(seen.a + rest * known));
         }
         // Where it's mostly what this ray found, how far that was.
         if (rest > 0.5) {
@@ -4287,19 +4278,10 @@ void reflect_end(ReflectedRay ray) {
         return;
     }
 
-    float rt_trust =
-        saturate((rt.distance - ray.first) / max(rt.distance * 0.25, 1.0e-4)) * filled;
-    if (!(rt_trust > 0.0)) {
-        if (sky_escape > 1.0e-4) {
-            storage[rt.surfaces][to] =
-                float4(from.view_normal * (1.0 + sky_escape), from.surface.w);
-        }
-        return;
-    }
     float per_unit = float(rt.size.y) / max(abs(rt.view_mul.y), 1.0e-4);
     float rt_spread = min(ray.first / max(from.away + ray.first, 1.0e-4), 1.0) * per_unit;
     float4 old_ref = storage[rt.reflected][to];
-    float fill = saturate(1.0 - old_ref.a) * rt_trust;
+    float fill = saturate(1.0 - old_ref.a) * filled;
     float3 rt_color = reflection_compressed(min(finite(ray.light / covered), BRIGHTEST));
     storage[rt.reflected][to] =
         float4(min(finite(old_ref.rgb + fill * rt_color), BRIGHTEST), saturate(old_ref.a + fill));
@@ -4314,8 +4296,7 @@ void reflect_end(ReflectedRay ray) {
 // that escaped to the sky (`sky_escape` in `[0, 1]`) in `surfaces.xyz` length (`1 + sky_escape`),
 // so `shading.slang` lifts GTAO and coarse probe specular occlusion on mirror pixels whose traced
 // ray verified an unobstructed sky path while `sky_lobe` still shades the sky without
-// double-counting. Only a ray that leaves the scene escapes: one that finds something past its
-// reach leaves the sky's light occluded, as the screen's rays that find nothing do.
+// double-counting.
 [ForceInline]
 void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
 #if defined(METAL_INTERSECTIONS)
@@ -4333,7 +4314,6 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
 #if defined(METAL_INTERSECTIONS)
     if (generate) {
         float4* batch = (float4*)push.emitters;
-        // A hit beyond the reflection's reach still occludes the sky.
         batch[1u + 2u * idx] = float4(from.start, FARTHEST);
         batch[2u + 2u * idx] = float4(from.way, 0.0);
         return;
@@ -4347,7 +4327,6 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
     ray.throughput = float3(1.0);
     ray.first = -1.0;
     ray.escaped = false;
-    ray.past_reach = false;
     for (uint pass = 0u; pass <= RT_REFLECTION_PASSES; pass++) {
         ShadowRay shadow = no_shadow_ray();
         bool goes_on = reflect_step(scene, idx, pass, ray, shadow);

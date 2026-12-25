@@ -80,8 +80,8 @@ fn padded(size: [u32; 2]) -> [u32; 2] {
 /// leaves the sky's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reflections {
-    /// How far a ray reaches, in world units, fading over its last quarter. Glass's own rays, with
-    /// [`ray_traced`](Self::ray_traced), reach any distance.
+    /// How far a ray reaches through the view, in world units, fading over its last quarter. Rays
+    /// traced through the scene (`ray_traced`) reach any distance, and none fades.
     ///
     /// 100 by default. If it isn't positive and finite, nothing reflects, and none of it runs.
     pub distance: f32,
@@ -191,7 +191,7 @@ struct RtReflectionData {
     view_add: [f32; 2],
     depth_mul: f32,
     depth_add: f32,
-    distance: f32,
+    _pad0: f32,
     lobes: u32,
     size: [u32; 2],
     depths: [u32; 2],
@@ -207,7 +207,6 @@ const _: () = {
     assert!(offset_of!(RtReflectionData, view_add) == 72);
     assert!(offset_of!(RtReflectionData, depth_mul) == 80);
     assert!(offset_of!(RtReflectionData, depth_add) == 84);
-    assert!(offset_of!(RtReflectionData, distance) == 88);
     assert!(offset_of!(RtReflectionData, lobes) == 92);
     assert!(offset_of!(RtReflectionData, size) == 96);
     assert!(offset_of!(RtReflectionData, depths) == 104);
@@ -503,7 +502,7 @@ pub(crate) struct KeptMedium {
 /// It holds the frame's number, the view's size, its world-to-clip matrix without antialiasing's
 /// offset (as resolved), its exposure scale, and the medium state needed to invert frame `N-1`'s
 /// fog and aerial haze before re-applying frame `N`'s along each reflection ray.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Kept {
     frame: u64,
     size: [u32; 2],
@@ -927,7 +926,7 @@ pub(crate) struct Keep {
 /// - `clip_from_view` is a perspective, with antialiasing's offset.
 /// - `unjittered` is this frame's world-to-clip matrix without antialiasing's offset.
 /// - `kept` holds the kept colors' clip space, exposure and medium state from
-///   [`Images::traced_against`].
+///   [`Images::traced_against`]. Without them, no ray looks for its hit in the view.
 /// - `kept_scale` rescales the kept colors to this frame's exposure (its exposure over theirs).
 /// - `curr_fog` is this frame's analytic height fog (`sums == 0`).
 /// - `rays` says whether the trace writes each ray's outcome in place of what it found, for
@@ -938,7 +937,7 @@ pub(crate) struct Seen {
     pub(crate) unjittered: Mat4,
     pub(crate) camera: Vec3,
     pub(crate) exposure: f32,
-    pub(crate) kept: Kept,
+    pub(crate) kept: Option<Kept>,
     pub(crate) kept_scale: f32,
     pub(crate) curr_fog: FogData,
     pub(crate) curr_aerial_luminance: f32,
@@ -1029,8 +1028,8 @@ impl ReflectionPass {
     /// - optional `rt` graph dependencies for the ray-traced reflection fallback passes.
     ///
     /// They trace against the colors the frame before kept in the [`Images`]' first, at target
-    /// `first`, into those after it, in the order [`MIRRORED`] or, with `lobes`, [`LOBED`] says. The
-    /// passes:
+    /// `first`, if it did (`kept_any`), into those after it, in the order [`MIRRORED`] or, with
+    /// `lobes`, [`LOBED`] says. The passes:
     ///
     /// - the depth pyramid's levels, in a buffer of the graph's;
     /// - the trace, into each ray's light, its surface and its plane;
@@ -1043,6 +1042,7 @@ impl ReflectionPass {
     pub(crate) fn plan(
         graph: &mut Graph,
         first: usize,
+        kept_any: bool,
         depths: [ImageId; 2],
         back: ImageId,
         normals: [Option<ImageId>; 2],
@@ -1099,11 +1099,11 @@ impl ReflectionPass {
         });
         let trace = (graph.compute(label!("reflections")))
             .read_buffer(pyramid)
-            .sample(kept)
             .sample(back);
         let sampled = distinct
             .iter()
             .copied()
+            .chain(kept_any.then_some(kept))
             .chain(normals.into_iter().flatten())
             .chain(distinct_motions.into_iter().flatten())
             .chain(medium.prev_fog.into_iter().flat_map(|(s, f)| [s, f]))
@@ -1326,7 +1326,7 @@ impl ReflectionPass {
         let normals =
             (plan.normals).map(|normals| normals.map_or(0, |normals| pass.sampled(normals)));
         let motions = (plan.motions).map(|motion| motion.map_or(0, |motion| pass.sampled(motion)));
-        let prev = seen.kept;
+        let prev = seen.kept.unwrap_or_default();
         let prev_fog_pair = plan
             .prev_fog
             .map(|(sums, far_sky)| (pass.sampled(sums), pass.sampled(far_sky)));
@@ -1401,7 +1401,7 @@ impl ReflectionPass {
             depth_mul,
             depth_add,
             size: plan.size,
-            colors: pass.sampled(plan.kept),
+            colors: seen.kept.map_or(0, |_| pass.sampled(plan.kept)),
             target: pass.storage(plan.reflected, 0),
             surfaces: pass.storage(plan.surfaces, 0),
             levels: count as u32,
@@ -1496,7 +1496,7 @@ impl ReflectionPass {
                         view_add: view_add.to_array(),
                         depth_mul,
                         depth_add,
-                        distance: seen.settings.distance,
+                        _pad0: 0.0,
                         lobes: u32::from(matches!(plan.after, After::Resolve { .. })),
                         size: plan.size,
                         depths: plan.depths.map(|depth| pass.sampled(depth)),

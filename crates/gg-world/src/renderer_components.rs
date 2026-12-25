@@ -1463,7 +1463,8 @@ impl Reflect for Reflections {
                     "distance",
                     None,
                     base.distance,
-                    "How far a ray reaches, in the world's units, fading over its last quarter.",
+                    "How far a ray reaches through the view, in the world's units, fading over its \
+                     last quarter. Rays traced through the scene reach any distance.",
                 ),
                 field(
                     "thickness",

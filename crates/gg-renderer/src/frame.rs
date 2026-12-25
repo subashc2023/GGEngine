@@ -890,7 +890,8 @@ struct Viewing<'a> {
     occluded_against: Option<Mat4>,
     occlusion_size: [u32; 2],
     reflected: Option<Reflections>,
-    traced: Option<(Reflections, reflections::Kept)>,
+    /// The reflections the frame traces, and the colors the frame before kept for them, if it did.
+    traced: Option<(Reflections, Option<reflections::Kept>)>,
     /// How reflections' rays spread over their lobes, under antialiasing over frames.
     lobes: Option<reflections::Lobes>,
     /// Whether SSR misses fall back to ray-traced reflections through `Before::traced`.
@@ -962,7 +963,7 @@ struct Effects {
     occlusion_size: [u32; 2],
     occluded_against: Option<Mat4>,
     reflected: Option<Reflections>,
-    traced: Option<(Reflections, reflections::Kept)>,
+    traced: Option<(Reflections, Option<reflections::Kept>)>,
     /// Whether SSR misses fall back to ray-traced reflections this frame.
     rt_reflections: bool,
     /// Whether the view fogs through a volume ([`fog::volumed`]).
@@ -2207,7 +2208,8 @@ impl Renderer {
                 sky_rotation: sky.map_or(0.0, |(source, _)| source.turn()),
             };
             (self.carried.reflections).kept(drawing, rendered, unjittered, self.exposed, medium);
-        } else if data.view_mode.is_some() && effects.traced.is_some() {
+        } else if data.view_mode.is_some() && effects.traced.is_some_and(|(_, kept)| kept.is_some())
+        {
             self.carried.reflections.carry(drawing);
         }
         if bound.reflections > 0
@@ -2854,19 +2856,24 @@ impl Renderer {
         }
         // Reflections trace against the colors the frame before kept, if it kept them at this
         // size and this frame keeps its history. They also take how that frame drew the colors.
+        // Rays through the scene need none, as in the frame after a cut or at a new size.
+        let kept =
+            self.carried
+                .reflections
+                .traced_against(number, rendered, data.forgets_history());
         // Where the picture is dark, they wait for what they'd find: their mean is forgotten while
         // probes start over, and in Bistro they take over half of a frame that nobody sees.
         let unlit = self.view_hidden
             && (self.bounce_settling || had_uploads || !self.passes.meshes.streaming().is_empty());
-        let traced = (reflected.filter(|_| !unlit)).zip(self.carried.reflections.traced_against(
-            number,
-            rendered,
-            data.forgets_history(),
-        ));
         let rays_shown = matches!(
             data.view_mode,
             Some(ViewMode::Shading(Channel::ReflectionRays))
         );
+        let scene = self.passes.traced.is_some() && !rays_shown;
+        let traced = reflected
+            .filter(|_| !unlit)
+            .filter(|reflections| kept.is_some() || (reflections.ray_traced && scene))
+            .map(|reflections| (reflections, kept));
         if traced.is_some_and(|(s, _)| s.ray_traced)
             && self.passes.traced.is_none()
             && !self.warned_no_rt
@@ -2878,9 +2885,7 @@ impl Renderer {
             );
             self.warned_no_rt = true;
         }
-        let rt_reflections = traced.is_some_and(|(s, _)| s.ray_traced)
-            && self.passes.traced.is_some()
-            && !rays_shown;
+        let rt_reflections = traced.is_some_and(|(s, _)| s.ray_traced) && scene;
         // Within its reach, fog under a perspective is lit in a volume of froxels, in images kept
         // at the froxels' size.
         let volumed = renders_view && fog::volumed(data.fog, perspective);

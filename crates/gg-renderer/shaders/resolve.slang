@@ -25,8 +25,8 @@
 // The history is long only while it's right:
 //
 // - A lobe shows things at many distances, whose images part as the view steps, and one place of
-//   the last frame holds the light of one. So the faster they part, the fewer frames it holds, and
-//   fewest where rays lately hit what moves.
+//   the last frame holds the light of one. So the faster they part, beside how wide the lobe blurs
+//   them, the fewer frames it holds, and fewest where rays lately hit what moves.
 // - Changes in place are found by the light. The history is held to a mean of the last `FAST` or
 //   so, and each of its channels to this frame's, give or take the deviations the rays' own spread
 //   says such means stray by. What's past that is dropped, and counts as far fewer frames.
@@ -110,8 +110,9 @@ static const float RADIUS_LEAST = 1.5;
 static const float RADIUS_MOST = 0.02;
 // As shading.slang's: a reflection's blur in pixels, per pixel its lobe spreads and unit of alpha.
 static const float BLUR_PER_ALPHA = 1.093;
-// The most a neighbor's ray weighs, over what a ray of the pixel's own lobe may.
-static const float WEIGHT_MOST = 4.0;
+// The most a neighbor's ray weighs, over what the lobe shows of what's its mirror's way, about what
+// a ray of the pixel's own weighs: 4 for a metal.
+static const float WEIGHT_MOST = 4.0 / 0.75;
 // The widest lobe, in pixels of blur, that antialiasing averages; the frames it holds where nothing
 // moves, a round of antialiasing's offsets; and the most its light may stray from frame to frame,
 // as luminance over white squared.
@@ -120,10 +121,15 @@ static const float THIN_HELD = 8.0;
 static const float THIN_STRAYS = 1.0;
 // The most frames a history holds.
 static const float HELD_MOST = 128.0;
-// How far the images of what's near and far may part over the frames held, as a share of the view's
-// height; and the frames held however fast they do.
-static const float HELD_APART = 0.026;
-static const float HELD_LEAST = 4.0;
+// The frames held as the view moves: this times the lobe's blur over how far the images of what's
+// near and far part a frame, to the power of 2/3; and the fewest. What H frames hold lags by H
+// steps, and strays by chance as 1 / sqrt(H): their squares' sum is least at that power. This fits
+// floors of roughness 0.1 to 0.45 to the paths as the view moves, at 3 speeds.
+static const float HELD_PER_BLUR = 1.3;
+static const float HELD_LEAST = 2.0;
+// The most those images may part a frame for a lobe under `THIN` to hold any, as a share of the
+// view's height.
+static const float THIN_APART = 0.0002;
 // The frames the short mean holds, as a share of each new one, and the variance left in it then.
 static const float FAST = 1.0 / 4.0;
 static const float FAST_VARIANCE = FAST / (2.0 - FAST);
@@ -194,6 +200,8 @@ struct Here {
     float ahead;
     Lobe lobe;
     float roughness;
+    // `lobe_shown` of its lobe.
+    float shown;
 };
 
 // Adds pixel `pixel`'s ray to `sums`, as `here`'s lobe takes it.
@@ -232,7 +240,7 @@ void take_ray(Resolve resolve, Here here, int2 pixel, bool own, inout Sums sums)
     }
     weight = lobe_reflects(here.lobe, way) / density;
     if (!own) {
-        weight = min(weight, WEIGHT_MOST);
+        weight = min(weight, WEIGHT_MOST * here.shown);
     }
     if (!(weight > 0.0)) {
         return;
@@ -261,24 +269,29 @@ struct Past {
     float moving;
 };
 
-// Adds the last frame's texel `texel` to `past` by `weight`, if its surface is the one at `at`
-// then, from this frame's eye, of normal `n`.
-void take_past(Resolve resolve, int2 texel, float weight, float3 at, float ahead, float3 n,
-               float roughness, inout Past past) {
-    if (any(texel < 0) || any(texel >= int2(resolve.size)) || weight <= 0.0) {
-        return;
+// Whether the last frame's texel `texel` showed the surface at `at` then, from this frame's eye, of
+// normal `n`: not where it's outside the view.
+bool showed(Resolve resolve, int2 texel, float3 at, float ahead, float3 n, float roughness) {
+    if (any(texel < 0) || any(texel >= int2(resolve.size))) {
+        return false;
     }
     float4 surface = textures[resolve.previous_surfaces].Load(int3(texel, 0));
     if (surface.z < 1.0) {
-        return;
+        return false;
     }
     float2 uv = (float2(texel) + 0.5) / float2(resolve.size);
     float3 there = resolve.previous_eye
         + (resolve.previous_across.xyz * uv.x + resolve.previous_down.xyz * uv.y
            + resolve.previous_corner.xyz) * abs(surface.w);
-    if (abs(dot(there - at, n)) > PLANE_SLACK * ahead
-        || dot(lobe_from_octahedral(surface.xy), n) < ALIKE
-        || abs(lobe_surface(surface.z).x - roughness) > 0.1) {
+    return abs(dot(there - at, n)) <= PLANE_SLACK * ahead
+        && dot(lobe_from_octahedral(surface.xy), n) >= ALIKE
+        && abs(lobe_surface(surface.z).x - roughness) <= 0.1;
+}
+
+// Adds the last frame's texel `texel` to `past` by `weight`, if it `showed` this surface.
+void take_past(Resolve resolve, int2 texel, float weight, float3 at, float ahead, float3 n,
+               float roughness, inout Past past) {
+    if (weight <= 0.0 || !showed(resolve, texel, at, ahead, n, roughness)) {
         return;
     }
     past.light += weight * textures[resolve.previous_light].Load(int3(texel, 0));
@@ -326,6 +339,29 @@ bool shown_then(Resolve resolve, uint2 pixel, float3 now, float3 then, out float
     float2 moved = there.xy / there.w - here.xy / here.w;
     texel = float2(pixel) + moved * 0.5 * float2(resolve.size);
     return there.w > 0.0;
+}
+
+// How far what's reflected round `pixel` is, as `parallax_of` has it from `ahead`: the mean of 5
+// rays there, as the pixel's own may wait for a later frame. 0 where none went.
+float parallax_round(Resolve resolve, int2 pixel, float ahead, uint every, bool in_4) {
+    static const int2 ROUND[5] = { int2(0, 0), int2(-3, -1), int2(1, -3), int2(3, 1), int2(-1, 3) };
+    float sum = 0.0;
+    float count = 0.0;
+    for (uint i = 0; i < 5; i++) {
+        int2 near = pixel + ROUND[i];
+        near = in_4 ? near | 1 : ray_near(near, resolve.noise - 1u, every);
+        if (any(near < 0) || any(near >= int2(resolve.size))) {
+            continue;
+        }
+        float went;
+        float density;
+        ray_unpacked(push.found[uint(near.y) * resolve.size.x + uint(near.x)], went, density);
+        if (density > 0.0) {
+            sum += parallax_of(went, ahead);
+            count += 1.0;
+        }
+    }
+    return count > 0.0 ? sum / count : 0.0;
 }
 
 // How the surface at a pixel curves: how far its normal turns a pixel across the screen and down
@@ -432,6 +468,7 @@ void resolve_main(uint3 thread: SV_DispatchThreadID) {
     float3 n = lobe_from_octahedral(surface.xy);
     float3 view = -normalize(here.at);
     here.lobe = lobe_of(n, view, traits.x, traits.y);
+    here.shown = lobe_shown(here.lobe);
 
     float3 moved = motion_at(resolve, int2(pixel));
     bool remembers = resolve.previous_corner.w != 0.0;
@@ -439,26 +476,30 @@ void resolve_main(uint3 thread: SV_DispatchThreadID) {
     Past past = { float4(0.0), float4(0.0), 0.0, 0.0 };
     remembers = shown_then(resolve, pixel, here.at, here.at - moved, surface_texel) && remembers;
 
-    // How far the reflection is: as the history had it where the surface was, or this ray's.
+    // Its own ray's density, 0 for none.
     float went;
     float density;
     ray_unpacked(push.found[pixel.y * resolve.size.x + pixel.x], went, density);
-    float parallax = parallax_of(went, here.ahead);
+    // How far the reflection is: as the history had it where the surface was, or as this frame's
+    // rays have it where the last didn't show the surface. Another's history says nothing of it,
+    // nor of the frames it holds.
+    float parallax;
     bool settled = false;
     float frames = 1.0;
     float lately = 0.0;
     // The square of how far this ray's light strays from the last frames', and theirs did.
     float strays = 0.0;
-    if (remembers) {
-        float4 kept = textures[resolve.previous_kept]
-            .Load(int3(clamp(int2(surface_texel + 0.5), int2(0), int2(resolve.size) - 1), 0));
-        if (kept.x > 0.0) {
-            parallax = without_motion(kept.z);
-        }
+    uint every = in_4 ? 1u : ray_every(here.lobe, here.roughness);
+    int2 then = in_4 ? int2(floor(surface_texel)) | 1 : int2(floor(surface_texel + 0.5));
+    if (remembers && showed(resolve, then, here.at - moved, here.ahead, n, here.roughness)) {
+        float4 kept = textures[resolve.previous_kept].Load(int3(then, 0));
+        parallax = without_motion(kept.z);
         frames = kept.x + 1.0;
         lately = kept.w * resolve.scale;
         strays = kept.y * resolve.scale * resolve.scale;
         settled = kept.x >= YOUNG && kept.y <= GRAINY * GRAINY * kept.w * kept.w;
+    } else {
+        parallax = parallax_round(resolve, int2(pixel), here.ahead, every, in_4);
     }
 
     // This frame's rays round it.
@@ -488,7 +529,6 @@ void resolve_main(uint3 thread: SV_DispatchThreadID) {
     // Another turn than the rays', of the same noise.
     uint noise = ray_noise(here.roughness, resolve.noise - 1u);
     float2 turned = noise_at(pixel + uint2(17, 43), noise);
-    uint every = in_4 ? 1u : ray_every(here.lobe, here.roughness);
     bool thin = every == 1u && density > 0.0 && max(blurs.x, blurs.y) < THIN
         && strays < THIN_STRAYS;
     uint count = thin ? 0u : settled ? NEIGHBORS : NEIGHBORS_UNSETTLED;
@@ -575,10 +615,16 @@ void resolve_main(uint3 thread: SV_DispatchThreadID) {
             float few = min(held, 1.0 / FAST - 1.0);
             fast = lerp(fast, now_lit, 1.0 / (few + 1.0));
             moving = max(moving, floor(past.moving * MOVING_FADES * MOVING_STEPS) / MOVING_STEPS);
-            float most_held = clamp(HELD_APART / max(apart, 1.0e-6), HELD_LEAST, HELD_MOST);
+            // Of a flat mirror's image, as a curve narrows the blur and the step alike. At a
+            // contact it would be none, so it's a thin lobe's at least.
+            float blur = max(BLUR_PER_ALPHA * here.lobe.alpha * span * here.lobe.v.z, THIN);
+            // Less a still view's rounding.
+            float step = max(apart * float(resolve.size.y) - 0.01, 1.0e-4);
+            float most_held =
+                clamp(HELD_PER_BLUR * pow(blur / step, 2.0 / 3.0), HELD_LEAST, HELD_MOST);
             most_held = lerp(most_held, HELD_MOVING, saturate(2.0 * moving));
             if (thin) {
-                most_held = most_held < HELD_MOST ? 0.0 : THIN_HELD - 1.0;
+                most_held = apart > THIN_APART || moving > 0.0 ? 0.0 : THIN_HELD - 1.0;
             }
             held = min(held, most_held);
             // Up as fast as the short mean, so that a rare bright ray that moves it widens its

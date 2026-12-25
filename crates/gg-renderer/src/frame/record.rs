@@ -961,7 +961,7 @@ impl Recorder<'_> {
             camera: data.viewpoint.position.as_vec3(),
             exposure,
             kept,
-            kept_scale: exposure::rescale(exposure, kept.exposure),
+            kept_scale: kept.map_or(1.0, |kept| exposure::rescale(exposure, kept.exposure)),
             curr_fog,
             curr_aerial_luminance,
             held_irradiance,

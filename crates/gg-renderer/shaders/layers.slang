@@ -121,7 +121,7 @@ bool clearcoat_traced(Material material, LayerMaps maps, float4 surface, float m
     if (!(maps.clearcoat > 0.0) || over >= most) {
         return false;
     }
-    if (below >= most) {
+    if (below >= most || matte(material, surface)) {
         return true;
     }
     // A mirror's rays without lobes find what both reflect.

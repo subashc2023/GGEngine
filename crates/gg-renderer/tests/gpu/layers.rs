@@ -41,8 +41,9 @@ struct Ball {
     coat: f32,
     /// Its sheen's color and roughness, black for none.
     sheen: (Vec3, f32),
-    /// Its dielectric's specular color.
+    /// Its dielectric's specular color, and its specular factor.
     specular: Vec3,
+    factor: f32,
     lit: Lit,
     taa: bool,
     /// The paint is bumpy, by its normals, under a smooth clearcoat, as flakes are.
@@ -63,6 +64,7 @@ impl Default for Ball {
             coat: 0.0,
             sheen: (Vec3::ZERO, 0.0),
             specular: Vec3::ONE,
+            factor: 1.0,
             lit: Lit::Lamp(0.0),
             taa: true,
             bumps: false,
@@ -94,6 +96,7 @@ impl Ball {
                 Vec4::new(0.55, 0.04, 0.03, 1.0)
             },
             workflow: metallic(f32::from(u8::from(self.metal)), self.roughness),
+            specular: self.factor,
             specular_color: self.specular,
             normal_texture: bumps,
             emissive: Vec3::splat(self.glow),
@@ -239,10 +242,10 @@ fn hold(balls: &[(Ball, [f32; 2])]) {
 /// not. The clearcoat's roughness and the paint's part, so their reflections share the pixels.
 ///
 /// Then without TAA, whose sky is the split sum, under a lamp of a size, with a bumpy paint below a
-/// smooth clearcoat, with one that blends, and with one that gives off light; a few by meshlets. A
-/// point's highlight on
-/// the smoother clearcoat isn't held: the raster widens it where the ball's normal turns across a
-/// pixel.
+/// smooth clearcoat, with one that blends, and with one that gives off light; a few by meshlets. And
+/// over paint whose specular is off, where the clearcoat's rays have every pixel. A point's
+/// highlight on the smoother clearcoat isn't held: the raster widens it where the ball's normal
+/// turns across a pixel.
 pub(crate) fn clearcoats_match_paths_traced() {
     let ball = |metal, coat, lit| Ball {
         metal,
@@ -298,6 +301,14 @@ pub(crate) fn clearcoats_match_paths_traced() {
                 ..ball(false, 0.3, Lit::Lamp(0.0))
             },
             [0.004, 0.005],
+        ),
+        (
+            Ball {
+                roughness: 0.15,
+                factor: 0.0,
+                ..ball(false, 0.3, Lit::Block)
+            },
+            [0.02, 0.034],
         ),
     ]);
 }

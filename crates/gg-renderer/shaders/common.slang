@@ -14,8 +14,8 @@ static const float BRIGHTEST = 65504.0;
 static const float FARTHEST = 1.0e30;
 
 // The alpha beside a normal for the reflections' trace, where the surface shows no reflection: it's
-// unlit, or rougher than reflections reach. It's 1 where the surface may show one, and 0 where
-// there's no normal.
+// unlit, a dielectric whose specular is off, or rougher than reflections reach. It's 1 where the
+// surface may show one, and 0 where there's no normal.
 static const float UNREFLECTING = 0.5;
 
 // Sampler indices in the bindless set: `Sampler::LinearClamp`, `Sampler::LinearRepeat`,

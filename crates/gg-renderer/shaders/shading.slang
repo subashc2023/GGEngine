@@ -1810,18 +1810,25 @@ float through_alpha(float alpha, float ior) {
 }
 
 // How much `material` reflects head-on where its metallic-roughness map holds `surface`, as the
-// reflections' trace takes it: a metal's as `METAL_REFLECTANCE`, whose Fresnel hardly changes over a
-// lobe.
+// reflections' trace takes it: the most of `specular_color`'s channels, but a metal's as
+// `METAL_REFLECTANCE`, whose Fresnel hardly changes over a lobe.
 static const float METAL_REFLECTANCE = 0.75;
 float head_on_reflectance(Material material, float4 surface) {
-    float3 specular = material.specular;
-    float reflectance = max(specular.r, max(specular.g, specular.b));
-    if ((material.flags & SPECULAR_GLOSSINESS) == 0) {
-        float root = (material.ior - 1.0) / (material.ior + 1.0);
-        float metallic = saturate(material.metallic * surface.b);
-        reflectance = lerp(root * root, METAL_REFLECTANCE, metallic);
+    if ((material.flags & SPECULAR_GLOSSINESS) != 0) {
+        float3 specular = material.specular * surface.rgb;
+        return max(specular.r, max(specular.g, specular.b));
     }
-    return reflectance;
+    float root = (material.ior - 1.0) / (material.ior + 1.0);
+    float3 color = material.specular;
+    float dielectric =
+        root * root * material.specular_factor * max(color.r, max(color.g, color.b));
+    return lerp(dielectric, METAL_REFLECTANCE, saturate(material.metallic * surface.b));
+}
+
+// Whether `material` reflects nothing at any angle where its metallic-roughness map holds
+// `surface`: a dielectric whose specular is off.
+bool matte(Material material, float4 surface) {
+    return material.specular_factor <= 0.0 && material.metallic * surface.b <= 0.0;
 }
 
 // The alpha beside the normal of `material`, where its metallic-roughness map holds `surface`, for
@@ -1830,8 +1837,7 @@ float head_on_reflectance(Material material, float4 surface) {
 // only widens the roughness tested here, so `reflection` shows nothing of what's marked.
 float normal_alpha(Material material, float4 surface, float most) {
     float roughness = roughness_of(material, surface);
-    bool reflects = roughness < most && (material.flags & UNLIT) == 0;
-    if (!reflects) {
+    if (roughness >= most || matte(material, surface) || (material.flags & UNLIT) != 0) {
         return UNREFLECTING;
     }
     return lobe_alpha(roughness, head_on_reflectance(material, surface));
