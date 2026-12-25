@@ -1704,7 +1704,7 @@ mod tests {
             fog_volume: None,
             fog_first: 0,
             bounce: None,
-            bounce_ao_spacing: None,
+            bounce_ao_corners: None,
             visibility_buffer: false,
             glassy: false,
             bends: false,

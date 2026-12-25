@@ -364,12 +364,19 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Reviews left**: lights of a size in the raster, clearcoats and sheens in the raster, and the light
   gathered at close range had no second reader, or one that didn't finish.
 - **Light gathered at close range, on by default**: `Settings::gathers_light` holds the render lab's
-  views to the paths, but takes Bistro's frames 1.4 to 1.5 times as long at 3024×1890 on an M5 Max,
-  and its noise fails five tests of still and scrolling views without antialiasing.
-  - Its rays go by the light probes found, which clears its clouding. Sparks are left where a lamp's
-    fittings show from above, and dark dashes along the edges where walls meet.
-  - On an M5 Max its kernel loses a value in about 1 frame of 460, and it misjudges how open a glossy
-    surface near something is (both in [DEFECTS.md](DEFECTS.md)).
+  views to the paths, but takes Bistro's frames 1.3 to 1.4 times as long at 3024×1890 on an M5 Max,
+  and its noise fails four tests of still views.
+  - Its rays go by the light probes found, which clears its clouding and sparks.
+  - In Bistro at 3024×1890 it adds 23 ms to a frame of 86: its rays 20, its blurs and means 3. Of the
+    rays' time, lighting what they hit takes about 4 ms and going on past near hits 3, or 9 together. So
+    fewer lights a hit, or no bounces under a pixel's width, save a part of those. Taking the color the
+    view showed where a hit is on screen makes the frame 5 ms slower: other rays of a SIMD group light
+    theirs all the same.
+  - Its blur leaves a contact's foot too bright: under the lamp room's vase, 2.5 times what unblurred
+    rays find. Blurs narrowed further brought specks back along the edges where walls meet.
+  - Its light still lags in two places. The faint part of a moved thing's shadow, under 40% of the light,
+    stays for seconds. A corner that probes don't see into starts from their light as a turning view
+    uncovers it: 22% too bright by the lamp room's dresser, and 3% 16 frames after the view stops.
   - Trace a cell far only, and past it take the probes' light by direction: an octahedral image of
     each probe's radiance and share of sky, beside its irradiance. Most rays then light no hit.
   - Light near hits only, and draw only emitters within a cell.

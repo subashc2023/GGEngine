@@ -3715,13 +3715,32 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - A ray's way is one of twelve, picked by how much light a probe near the point found that way
     ([bounce.slang](crates/gg-renderer/shaders/bounce.slang)'s guides), and nine of them are drawn by
     the cosine, three round lamps. The ray counts by how likely it was picked, so the mean stays right.
+    - The probe is one that's on and before the surface. Beside a wall half of those near the point are
+      in the wall. A ray picked without a probe finds a lamp's inside once in 10,000, which showed as
+      sparks.
+    - The twelve stand in a lattice round the pixel's noise, so neighbors pick from other ways and
+      don't miss a bright spot together.
   - What a ray lights where it ends has a roughness of 0.6 at least. A lamp's glare off its own brass
     is found by few of a thousand rays, and showed as sparks.
   - The lights at a hit are shadowed by rays. The shadow maps keep only the tiles the view reads, so
     a hit off the view reads lit.
-  - Rays average over frames, then over neighbors on their plane, less where something is near. While
-    the probes find changed light, the mean holds 3 rays. A longer one would keep old light bouncing
-    between what the view shows.
+  - Rays average over frames, 64 at most, then over neighbors on their plane. A point that comes into
+    view starts from the probes' light, which its first 16 rays outweigh by the square of their count.
+  - While the view moves, each frame reads a pixel's mean from between texels, which wears creases away.
+    So it's read by Catmull and Rom's weights, which blur less than linear ones, and holds 12 rays at
+    most.
+  - Where light changes, and only there, a pixel forgets what it held. So a walk or one flickering lamp
+    costs the rest of the view none of its rays.
+    - Each pixel keeps the light of its last 4 rays apart. The blurs carry how far that is off the mean,
+      and how far the rays' spread alone would put it off. Past three times that, the pixel goes on from
+      its last rays. A clamp to the last rays' own spread would darken light that few rays find: by 10 to
+      13% in a model.
+    - Points that probes light which warm to a changed lamp hold 3 rays.
+    - After every probe starts over, so does every pixel. A longer mean would keep the light they showed
+      bouncing between what the view shows.
+  - The more rays a pixel holds, the less far its blur reaches past what they found near it: a fifth of
+    that distance at 64 rays. So a vase's shadow on a table sharpens as the view holds still, and a
+    wall far from all else stays smooth. The history keeps the mean of 1 over those distances.
   - Each pixel keeps the way its light came by too. So bumps lean toward it, and rough surfaces
     reflect it.
   - `gathered_bounce_light_in_the_cornell_box_matches_paths` holds it to the paths.

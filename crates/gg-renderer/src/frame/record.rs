@@ -926,25 +926,17 @@ impl Recorder<'_> {
             };
             (shared, lit)
         };
-        let occlusion_seen = occluded.map(|mut settings| {
-            let bounce_spacing = bounce_lit
-                .then(|| {
-                    before
-                        .bounce
-                        .as_ref()
-                        .map(crate::bounce_light::Plan::cascade0_spacing)
-                })
-                .flatten()
-                .or(viewing.bounce_ao_spacing);
-            if let Some(spacing) = bounce_spacing {
-                settings.radius = settings
-                    .radius
-                    .min(crate::bounce_light::OCCLUSION_CELLS * spacing);
-            }
+        let occlusion_seen = occluded.map(|settings| {
+            let cells = (before.bounce.as_ref().filter(|_| bounce_lit))
+                .map(|plan| plan.state().corners())
+                .or(viewing.bounce_ao_corners)
+                .unwrap_or_default();
             ao::Seen {
                 clip_from_view,
+                offset: jitter,
                 world_from_view,
                 settings,
+                cells,
                 noise: occlusion_noise,
             }
         });
@@ -1032,6 +1024,7 @@ impl Recorder<'_> {
             world_from_view,
             unjittered,
             most: near.most,
+            relit: near.relit,
             gathered: near.gathered,
             scale: exposure::rescale(exposure, near.exposure),
         });

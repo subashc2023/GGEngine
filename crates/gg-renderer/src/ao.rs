@@ -14,11 +14,14 @@ use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
-use gg_core::math::{Mat4, Vec2, Vec3};
+use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 use gg_core::{Result, label};
 use gg_gpu::{
-    BufferId, ComputePipeline, Device, Frame, Graph, ImageId, PassId, StorageImage, Target,
+    BufferId, ComputePipeline, Device, Frame, Graph, ImageId, PassId, StorageFormat, StorageImage,
+    Target,
 };
+
+use crate::bounce_light::{CASCADES, OCCLUSION_CELLS, PROBES};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ao.spv"));
 
@@ -187,7 +190,8 @@ const _: () = {
     assert!(size_of::<Push>() <= 128);
 };
 
-/// `Accumulation` in `shaders/ao.slang`, field for field, for the last denoise.
+/// `Accumulation` in `shaders/ao.slang`, field for field: for the last denoise, but for how far
+/// occluders reach.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 struct Accumulation {
@@ -197,7 +201,11 @@ struct Accumulation {
     accumulated: u32,
     taken: u32,
     motions: [u32; 2],
-    unused: [u32; 3],
+    unused: u32,
+    offset: [f32; 2],
+    world_from_ahead: Mat4,
+    cells: [Vec4; CASCADES],
+    reaches: [f32; CASCADES],
 }
 
 const _: () = {
@@ -207,8 +215,13 @@ const _: () = {
     assert!(offset_of!(Accumulation, accumulated) == 132);
     assert!(offset_of!(Accumulation, taken) == 136);
     assert!(offset_of!(Accumulation, motions) == 140);
-    assert!(offset_of!(Accumulation, unused) == 148);
-    assert!(size_of::<Accumulation>() == 160);
+    assert!(offset_of!(Accumulation, offset) == 152);
+    assert!(offset_of!(Accumulation, world_from_ahead) == 160);
+    assert!(offset_of!(Accumulation, cells) == 224);
+    assert!(offset_of!(Accumulation, reaches) == 288);
+    assert!(size_of::<Accumulation>() == 304);
+    // `LAST_PROBES` there.
+    assert!(PROBES[0] == 24 && PROBES[1] == 12 && PROBES[2] == 24);
 };
 
 /// Maps the occlusion's view space to where an earlier frame saw each point.
@@ -232,9 +245,9 @@ pub(crate) const TARGETS: usize = 2;
 ///
 /// It's apart from [`AoPass`] because a frame takes its images as targets while recording.
 ///
-/// `N` images, as [`near`](crate::near) keeps four.
+/// `N` images, as [`near`](crate::near) keeps six.
 pub(crate) struct History<const N: usize = TARGETS> {
-    names: [&'static str; N],
+    names: [(&'static str, StorageFormat); N],
     active: Option<[StorageImage; N]>,
     staged: Option<[StorageImage; N]>,
     last: Option<Accumulated>,
@@ -251,24 +264,26 @@ pub(crate) struct History<const N: usize = TARGETS> {
 }
 
 /// The last frame that accumulated: its number, the view's size (not the occlusion's), and its
-/// world-to-clip matrices with antialiasing's offset (the history's) and without.
+/// world-to-clip matrix without antialiasing's offset.
 #[derive(Clone, Copy)]
 struct Accumulated {
     frame: u64,
     size: [u32; 2],
-    clip_from_world: Mat4,
     unjittered: Mat4,
 }
 
 impl Default for History {
     fn default() -> Self {
-        Self::named(["ambient occlusion history 0", "ambient occlusion history 1"])
+        Self::named(
+            ["ambient occlusion history 0", "ambient occlusion history 1"]
+                .map(|name| (name, StorageFormat::Rgba16f)),
+        )
     }
 }
 
 impl<const N: usize> History<N> {
-    /// An empty one, its images to be named `names`.
-    pub(crate) fn named(names: [&'static str; N]) -> Self {
+    /// An empty one, its images to have these names and formats.
+    pub(crate) fn named(names: [(&'static str, StorageFormat); N]) -> Self {
         Self {
             names,
             active: None,
@@ -289,9 +304,7 @@ impl<const N: usize> History<N> {
     /// What was at `p` is at `p - by`: see [`RenderData::origin`](crate::RenderData::origin).
     pub(crate) fn moved(&mut self, by: Vec3) {
         if let Some(last) = &mut self.last {
-            let along = Mat4::from_translation(by);
-            last.clip_from_world *= along;
-            last.unjittered *= along;
+            last.unjittered *= Mat4::from_translation(by);
         }
     }
 
@@ -303,8 +316,8 @@ impl<const N: usize> History<N> {
             return Ok(());
         }
         let mut images = Vec::with_capacity(N);
-        for name in self.names {
-            images.push(StorageImage::new(device, size, 1, false, name)?);
+        for (name, format) in self.names {
+            images.push(StorageImage::with_format(device, size, 1, format, name)?);
         }
         self.staged = images.try_into().ok();
         Ok(())
@@ -332,8 +345,8 @@ impl<const N: usize> History<N> {
         self.last = None;
     }
 
-    /// Returns the world-to-clip matrix, with antialiasing's offset, that frame `frame` accumulates
-    /// against.
+    /// Returns the world-to-clip matrix, without antialiasing's offset, that frame `frame`
+    /// accumulates against.
     ///
     /// It's the last accumulating frame's matrix, if that frame was the one before, it was at
     /// `size`, the view isn't `cut`, and no fresh replacement images are staged.
@@ -342,13 +355,7 @@ impl<const N: usize> History<N> {
             .filter(|last| {
                 !cut && self.staged.is_none() && last.frame + 1 == frame && last.size == size
             })
-            .map(|last| last.clip_from_world)
-    }
-
-    /// [`against`](Self::against)'s matrix without antialiasing's offset.
-    pub(crate) fn against_unjittered(&self, frame: u64, size: [u32; 2], cut: bool) -> Option<Mat4> {
-        let last = self.last?;
-        self.against(frame, size, cut).map(|_| last.unjittered)
+            .map(|last| last.unjittered)
     }
 
     /// Whether `unjittered` (world to clip, without antialiasing's offset) sees from elsewhere than
@@ -370,21 +377,14 @@ impl<const N: usize> History<N> {
     /// Notes that submitted frame `frame` accumulated at `size`, for the next frame to accumulate
     /// against.
     ///
-    /// The frame was drawn by `clip_from_world` (with antialiasing's offset) and `unjittered`
-    /// (without).
-    pub(crate) fn accumulated(
-        &mut self,
-        frame: u64,
-        size: [u32; 2],
-        clip_from_world: Mat4,
-        unjittered: Mat4,
-    ) {
+    /// The frame was drawn by `unjittered`, from the world to clip space, but for antialiasing's
+    /// offset.
+    pub(crate) fn accumulated(&mut self, frame: u64, size: [u32; 2], unjittered: Mat4) {
         self.moving += u64::from(self.sees_elsewhere(unjittered));
         self.accumulated += 1;
         self.last = Some(Accumulated {
             frame,
             size,
-            clip_from_world,
             unjittered,
         });
     }
@@ -471,12 +471,16 @@ impl Plan {
 
 /// How a frame draws the view, for its ambient occlusion.
 ///
-/// `clip_from_view` is a perspective, with antialiasing's offset. `noise` comes from
-/// [`History::noise`].
+/// `clip_from_view` is a perspective, with antialiasing's `offset`, which is in normalized
+/// coordinates. `noise` comes from [`History::noise`].
 pub(crate) struct Seen {
     pub(crate) clip_from_view: Mat4,
+    pub(crate) offset: Vec2,
     pub(crate) world_from_view: Mat4,
     pub(crate) settings: AmbientOcclusion,
+    /// Where the first probe of each of bounce light's cascades is, and how far apart they are: 0 for
+    /// none. What's farther than [`OCCLUSION_CELLS`] of them hides no light twice.
+    pub(crate) cells: [Vec4; CASCADES],
     pub(crate) noise: u32,
 }
 
@@ -619,8 +623,26 @@ impl AoPass {
             unused: 0,
             accumulation: 0,
         };
+        let ahead = Mat4::from_scale(Vec3::new(1.0, 1.0, -1.0));
+        let reaching = Accumulation {
+            previous_clip_from_view: Mat4::IDENTITY,
+            previous_clip_from_world: Mat4::IDENTITY,
+            history: 0,
+            accumulated: 0,
+            taken: 0,
+            motions: [0; 2],
+            unused: 0,
+            offset: [0.0; 2],
+            world_from_ahead: seen.world_from_view * ahead,
+            cells: seen.cells,
+            reaches: (seen.cells).map(|cell| seen.settings.radius.min(OCCLUSION_CELLS * cell.w)),
+        };
         let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));
         let mut pass = frame.compute(plan.prefilter);
+        let base = Push {
+            accumulation: pass.upload(bytemuck::bytes_of(&reaching))?.address(),
+            ..base
+        };
         let push = Push {
             levels: pass.address(plan.levels),
             depths: plan.depths.map(|depth| pass.sampled(depth)),
@@ -662,7 +684,9 @@ impl AoPass {
                     accumulated: pass.storage(plan.accumulated, 0),
                     taken: u32::from(previous.is_some()),
                     motions,
-                    unused: [0; 3],
+                    offset: (seen.offset * Vec2::from(plan.view.map(|side| side as f32 / 2.0)))
+                        .to_array(),
+                    ..reaching
                 };
                 Push {
                     levels: pass.address(plan.levels),
@@ -727,16 +751,12 @@ mod tests {
             },
         };
         let unjittered = viewpoint.view_projection(1.5);
-        let jittered = jitter(Vec2::new(0.001, -0.002)) * unjittered;
         let mut history = History::default();
-        history.accumulated(7, [64, 32], jittered, unjittered);
+        history.accumulated(7, [64, 32], unjittered);
         let by = Vec3::new(1024.0, 0.0, -2048.0);
         history.moved(by);
         let moved = history.against(8, [64, 32], false).expect("accumulated");
         let p = Vec3::new(0.3, 1.2, -3.0);
-        let (was, is) = (jittered.project_point3(p), moved.project_point3(p - by));
-        assert!(is.abs_diff_eq(was, 1e-4), "{is}, not {was}");
-        let moved = history.last.expect("accumulated").unjittered;
         let (was, is) = (unjittered.project_point3(p), moved.project_point3(p - by));
         assert!(is.abs_diff_eq(was, 1e-4), "{is}, not {was}");
     }
@@ -825,8 +845,9 @@ mod tests {
         }
     }
 
-    /// Points reproject from a jittered projection's pixels, offset as it was, to a view that has
-    /// moved and turned since. Clip W is the distance ahead of that view.
+    /// Points reproject from a projection's pixels to a view that has moved and turned since. Clip W is
+    /// the distance ahead of that view. Of a view that hasn't, antialiasing's offset takes them back
+    /// to the pixels that show them.
     #[test]
     fn points_reproject_to_where_the_frame_before_saw_them() {
         let view_from_world = |viewpoint: &Viewpoint| {
@@ -847,7 +868,9 @@ mod tests {
             ..now
         };
         let world_from_view = Mat4::from_rotation_translation(now.rotation, now.position.as_vec3());
-        let previous = jitter(Vec2::new(-0.0008, 0.0011)) * before.view_projection(16.0 / 9.0);
+        let previous = before.view_projection(16.0 / 9.0);
+        let offset = Vec2::new(-0.0008, 0.0011);
+        let still = now.view_projection(16.0 / 9.0);
         let reprojected = reprojection(previous, world_from_view);
         for world in [
             Vec3::new(3.0, 1.0, -6.0),
@@ -869,6 +892,12 @@ mod tests {
                 "{} {ahead}",
                 clip.w
             );
+            let shown = (jitter(offset) * still).project_point3(world);
+            let held = (reprojection(still, world_from_view) * point.extend(1.0)).project();
+            assert!(
+                (held.truncate() + offset).abs_diff_eq(shown.truncate(), 1.0e-4),
+                "{held} {shown}"
+            );
         }
     }
 
@@ -881,7 +910,7 @@ mod tests {
         let mut taken = Vec::new();
         let mut take = |history: &mut History, frame: u64, seen: Mat4| {
             taken.push(history.noise(seen));
-            history.accumulated(frame, size, seen, seen);
+            history.accumulated(frame, size, seen);
         };
         for frame in 1..=24 {
             take(&mut history, frame, at(0.0));
@@ -917,7 +946,7 @@ mod tests {
         let mut history = History::default();
         let drawn = Mat4::from_translation(Vec3::X);
         assert_eq!(history.against(1, [64, 32], false), None);
-        history.accumulated(7, [64, 32], drawn, Mat4::IDENTITY);
+        history.accumulated(7, [64, 32], drawn);
         assert_eq!(history.against(8, [64, 32], false), Some(drawn));
         assert_eq!(history.against(9, [64, 32], false), None);
         assert_eq!(history.against(8, [64, 30], false), None);

@@ -1,7 +1,8 @@
 // The view's ambient occlusion from its depth, which darkens the sky's light: ground-truth ambient
 // occlusion (Jimenez, Wu, Pesce and Jarabo, "Practical Real-Time Strategies for Accurate Indirect
 // Occlusion", 2016) as Intel's XeGTAO computes it, under the MIT license. Functions follow
-// XeGTAO's, with its defaults and high quality, 3 slices of 3 steps each way:
+// XeGTAO's, with its defaults and high quality, 3 slices of 3 steps each way, or of up to 5 where
+// occluders reach farther (`reach_at`):
 // https://github.com/GameTechDev/XeGTAO/blob/master/Source/Rendering/Shaders/XeGTAO.hlsli
 //
 // Passes, a pixel a thread: `prefilter_main`, view-space depth's levels; `occlusion_main`, horizons
@@ -29,12 +30,12 @@
 [[vk::binding(2, 0)]] [format("r32f")] RWTexture2DArray<float> scalars[];
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> storage[];
 
-// What the last denoise accumulates by.
+// What the last denoise accumulates by, and how far occluders reach.
 struct Accumulation {
-    // From view space to the frame before's clip space, offset as it was.
+    // From view space to the frame before's clip space, without antialiasing's offset.
     float4x4 previous_clip_from_view;
-    // From world space to the frame before's clip space, offset as it was, for per-pixel world
-    // motion reprojection.
+    // From world space to the frame before's clip space, without the offset either, for per-pixel
+    // world motion reprojection.
     float4x4 previous_clip_from_world;
     // What the frame before accumulated, a bindless texture, if `taken` isn't 0; what this frame
     // accumulates, a storage image. Per pixel: the occlusion; its point's depth, up to a half
@@ -45,7 +46,15 @@ struct Accumulation {
     // Bindless textures, or 0 for none: world-space motion of what drew each of `Push`'s two
     // depths.
     uint motions[2];
-    uint unused[3];
+    uint unused;
+    // Antialiasing's offset of this frame, in pixels of the view.
+    float2 offset;
+    // From view space to the world.
+    float4x4 world_from_ahead;
+    // For each of bounce light's cascades, finest first: where its first probe is and how far apart
+    // they are, 0 for none; and how far occluders reach from a point its probes light.
+    float4 cells[4];
+    float reaches[4];
 };
 
 struct Push {
@@ -71,7 +80,8 @@ struct Push {
     // The view's ambient occlusion, a bindless storage image. At half size, only the upsample
     // writes it.
     uint target;
-    // How far occluders reach, in world units, and the power the visibility is raised to.
+    // How far occluders reach, in world units, where no probe lights (`reach_at`), and the power the
+    // visibility is raised to.
     float radius;
     float power;
     // Which of 64 frames' noise to take.
@@ -92,6 +102,8 @@ struct Push {
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
+// The last probe of a cascade of bounce light each way: 1 less than `PROBES` in src/bounce_light.rs.
+static const float3 LAST_PROBES = float3(23.0, 11.0, 23.0);
 // Pixels across and down a workgroup of the occlusion or a denoise: `GROUP` in src/ao.rs. The
 // prefilter's threads take 2 by 2 pixels each.
 static const uint GROUP = 8;
@@ -166,11 +178,29 @@ void write_level(uint level, uint2 at, float depth) {
     }
 }
 
+// How far occluders reach from the point at `uv`, `depth` ahead. Bounce light's probes find what hides
+// light farther off than about half their cell, which grows with the cascade: so occluders reach that
+// far, and none hides light twice or never. Between cascades it changes as their light does.
+float reach_at(float2 uv, float depth) {
+    float3 world = mul(push.accumulation->world_from_ahead, float4(position(uv, depth), 1.0)).xyz;
+    float reach = push.radius;
+    for (int c = 3; c >= 0; c--) {
+        float4 cell = push.accumulation->cells[c];
+        if (cell.w > 0.0) {
+            float3 local = (world - cell.xyz) / cell.w;
+            float3 from_edges = min(local, LAST_PROBES - local);
+            float inside = smoothstep(0.0, 1.0, min(min(from_edges.x, from_edges.y), from_edges.z));
+            reach = lerp(reach, push.accumulation->reaches[c], inside);
+        }
+    }
+    return reach;
+}
+
 // XeGTAO_DepthMIPFilter: the mean of four depths weighted toward the farthest, so a coarser level
-// keeps to what's behind a thin occluder.
-float filtered(float d0, float d1, float d2, float d3) {
+// keeps to what's behind a thin occluder. `reach` is how far occluders reach there.
+float filtered(float d0, float d1, float d2, float d3, float reach) {
     float farthest = max(max(d0, d1), max(d2, d3));
-    float effect = 0.75 * push.radius * RADIUS_MULTIPLIER;
+    float effect = 0.75 * reach * RADIUS_MULTIPLIER;
     float falloff_range = FALLOFF_RANGE * effect;
     float falloff_from = effect * (1.0 - FALLOFF_RANGE);
     float falloff_mul = -1.0 / falloff_range;
@@ -197,7 +227,8 @@ void prefilter_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThre
     write_level(0, pixel + uint2(1, 0), d1);
     write_level(0, pixel + uint2(0, 1), d2);
     write_level(0, pixel + uint2(1, 1), d3);
-    float second = filtered(d0, d1, d2, d3);
+    float reach = reach_at(uv_of(pixel), d0);
+    float second = filtered(d0, d1, d2, d3, reach);
     write_level(1, base, second);
     scratch[local.y][local.x] = second;
     GroupMemoryBarrierWithGroupSync();
@@ -207,7 +238,7 @@ void prefilter_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThre
         if (local.x % every == 0 && local.y % every == 0) {
             float coarser = filtered(scratch[local.y][local.x], scratch[local.y][local.x + apart],
                                      scratch[local.y + apart][local.x],
-                                     scratch[local.y + apart][local.x + apart]);
+                                     scratch[local.y + apart][local.x + apart], reach);
             write_level(level, base / every, coarser);
             scratch[local.y][local.x] = coarser;
         }
@@ -325,7 +356,7 @@ void occlusion_main(uint3 thread: SV_DispatchThreadID) {
     z *= 0.99999;
     float3 center = position(uv, z);
     float3 view = normalize(-center);
-    float effect = push.radius * RADIUS_MULTIPLIER;
+    float effect = reach_at(uv, z) * RADIUS_MULTIPLIER;
     float falloff_range = FALLOFF_RANGE * effect;
     float falloff_from = effect * (1.0 - FALLOFF_RANGE);
     float falloff_mul = -1.0 / falloff_range;
@@ -337,6 +368,12 @@ void occlusion_main(uint3 thread: SV_DispatchThreadID) {
     // Fading out where the radius spans few pixels.
     float visibility = saturate((10.0 - screen_radius) / 100.0) * 0.5;
     float least = PIXEL_TOO_CLOSE / screen_radius;
+    // A step more for each time the reach is doubled from the finest probes', so that the first steps
+    // still find what's near.
+    uint steps = STEPS;
+    if (push.accumulation->cells[0].w > 0.0) {
+        steps += uint(clamp(round(log2(effect / (RADIUS_MULTIPLIER * push.accumulation->reaches[0]))), 0.0, 2.0));
+    }
     for (uint slice = 0; slice < SLICES; slice++) {
         // Lines 5 to 15 of the paper's Algorithm 1: the slice's way across the view, and the
         // normal projected into its plane, at angle `n` from the way to the view.
@@ -357,10 +394,10 @@ void occlusion_main(uint3 thread: SV_DispatchThreadID) {
         float low1 = cos(n - HALF_PI);
         float horizon0 = low0;
         float horizon1 = low1;
-        for (uint step = 0; step < STEPS; step++) {
+        for (uint step = 0; step < steps; step++) {
             // The R1 sequence along the steps.
-            float step_noise = frac(noise.y + float(slice + step * STEPS) * 0.6180339887498948482);
-            float s = pow((float(step) + step_noise) / float(STEPS), SAMPLE_DISTRIBUTION_POWER);
+            float step_noise = frac(noise.y + float(slice + step * steps) * 0.6180339887498948482);
+            float s = pow((float(step) + step_noise) / float(steps), SAMPLE_DISTRIBUTION_POWER);
             s += least;
             float2 offset = s * omega;
             float level = clamp(log2(length(offset)) - MIP_SAMPLING_OFFSET, 0.0,
@@ -519,8 +556,12 @@ void denoise_last_main(uint3 thread: SV_DispatchThreadID) {
             float down = min(abs(depth_at(at + int2(0, 1)) - z), abs(z - depth_at(at + int2(0, -1))));
             float slack = DEPTH_SLACK * clip.w + across + down;
             // Each history texel holds the occlusion's pixel that takes its depth there, as `uv_of`.
-            float2 texel = ((clip.xy / clip.w * 0.5 + 0.5) * float2(push.view) - 0.5)
-                / float(push.step);
+            // It's as far from this one's as the point moved over the view, so a still view's
+            // pixels keep to their own texels. Offsets would blur the history again each frame.
+            float2 texel = ((clip.xy / clip.w * 0.5 + 0.5) * float2(push.view) - 0.5
+                            + accumulation.offset) / float(push.step);
+            float2 nearest = round(texel);
+            texel = all(abs(texel - nearest) < 0.01) ? nearest : texel;
             float2 floored = floor(texel);
             float2 f = texel - floored;
             float2 g = 1.0 - f;
@@ -532,6 +573,14 @@ void denoise_last_main(uint3 thread: SV_DispatchThreadID) {
             take(accumulation.history, corner + int2(1, 0), f.x * g.y, clip.w, slack, sum, held_sum, weights);
             take(accumulation.history, corner + int2(0, 1), g.x * f.y, clip.w, slack, sum, held_sum, weights);
             take(accumulation.history, corner + int2(1, 1), f.x * f.y, clip.w, slack, sum, held_sum, weights);
+            if (!(weights > 0.0)) {
+                // Along an edge the offsets show one surface, then the other: a neighbor held this.
+                int2 middle = int2(nearest);
+                take(accumulation.history, middle - int2(1, 0), 1.0, clip.w, slack, sum, held_sum, weights);
+                take(accumulation.history, middle + int2(1, 0), 1.0, clip.w, slack, sum, held_sum, weights);
+                take(accumulation.history, middle - int2(0, 1), 1.0, clip.w, slack, sum, held_sum, weights);
+                take(accumulation.history, middle + int2(0, 1), 1.0, clip.w, slack, sum, held_sum, weights);
+            }
             if (weights > 0.0) {
                 // Within the range of the terms round the pixel, which this frame's denoised
                 // occlusion averages, widened by `HISTORY_MARGIN`.

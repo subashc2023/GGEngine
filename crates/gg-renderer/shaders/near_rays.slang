@@ -52,18 +52,21 @@ struct NearRays {
 
 // What a pixel's rays found: their light over π, exposed; `way`, the mean of the ways it came, each
 // weighed by its luminance, over that of `light`; how far the ray went, 0 where the pixel's ray
-// waits for another frame; the plane it left, by its unit normal in the world; and how far ahead of
-// the view that is, 0 where nothing is.
+// waits for another frame; what the ray counts for, `guided_way`'s `over`; the plane it left, by its
+// unit normal in the world; and how far ahead of the view that is, 0 where nothing is.
 struct NearRay {
     float3 light;
     float3 way;
     float went;
+    float over;
     float3 normal;
     float ahead;
 };
 
 // The words a pixel's ray takes: `RAY` in src/near.rs.
 static const uint NEAR_RAY = 5u;
+// What a ray's `over` is kept in steps of, in a byte: it's under 5.
+static const float OVER_STEPS = 51.0;
 
 uint near_normal_packed(float3 normal) {
     int2 octahedral = int2(round(clamp(lobe_octahedral(normal), -1.0, 1.0) * 32767.0));
@@ -94,8 +97,9 @@ NearRay near_ray(uint* found, uint index) {
     ray.went = bw.y;
     ray.normal = near_normal(words[2]);
     ray.ahead = asfloat(words[3]);
-    uint3 steps = uint3(words[4], words[4] >> 10u, words[4] >> 20u) & 0x3FFu;
-    ray.way = (float3(steps) - 511.0) / 511.0;
+    uint3 steps = uint3(words[4], words[4] >> 8u, words[4] >> 16u) & 0xFFu;
+    ray.way = (float3(steps) - 127.0) / 127.0;
+    ray.over = float(words[4] >> 24u) / OVER_STEPS;
     return ray;
 }
 
@@ -169,7 +173,9 @@ float guide_light(Texture2D guides, uint2 origin, float3 way) {
 // A way over `normal` at `world`, picked from `GUIDE_PICKS`, most drawn by the cosine and the rest
 // round the lamps, by how much light one of the probes round the point found that way; and in `over`,
 // what its light counts for, so that the mean is what the cosine's ways give (Talbot et al.,
-// "Importance Resampling for Global Illumination", 2005). `first` is the first of them.
+// "Importance Resampling for Global Illumination", 2005). `first` is the first of them, and the rest
+// stand round it in a lattice. By steps of `noise_at`'s own sequence, the pixels beside this one
+// would pick from the same ways, find or miss a bright spot together, and blur into patches.
 float3 guided_way(float3 world, float3 normal, float2 first, inout Random random, out float over) {
     over = 1.0;
     Probes probes = push.frame->probes;
@@ -186,13 +192,27 @@ float3 guided_way(float3 world, float3 normal, float2 first, inout Random random
     if (c == PROBE_CASCADES) {
         return plain;
     }
-    // One of the eight round the point, by how near it is.
+    // One of the eight round the point, by how near it is, of those before the surface that are on.
+    // Beside a wall half of them are in it or past it: they're off, or saw another room.
     float3 base = floor(local);
-    float3 u = float3(next(random), next(random), next(random));
-    uint3 at = uint3(base) + uint3(u < local - base);
-    uint index = probe_index((probes.wraps[c].xyz + at) % PROBES);
+    float3 part = local - base;
     uint slot = probes.wraps[c].w;
-    if (!(textures[probes.states].Load(int3(int2(probe_texel(slot, index)), 0)).w >= 1.0)) {
+    uint index = 0u;
+    float near = 0.0;
+    for (uint k = 0u; k < 8u; k++) {
+        uint3 step = uint3(k & 1u, (k >> 1u) & 1u, k >> 2u);
+        uint there = probe_index((probes.wraps[c].xyz + uint3(base) + step) % PROBES);
+        float4 state = textures[probes.states].Load(int3(int2(probe_texel(slot, there)), 0));
+        float3 to_probe = probes.corners[c].xyz - world
+            + (base + float3(step) + state.xyz) * probes.corners[c].w;
+        if (state.w >= 1.0 && dot(to_probe, normal) > 0.0) {
+            float3 along = select(step != 0u, part, 1.0 - part);
+            float weight = along.x * along.y * along.z;
+            near += weight;
+            index = next(random) * near < weight ? there : index;
+        }
+    }
+    if (!(near > 0.0)) {
         return plain;
     }
     Texture2D guides = textures[probes.irradiance];
@@ -204,7 +224,7 @@ float3 guided_way(float3 world, float3 normal, float2 first, inout Random random
     float mean = 0.0;
     uint round = 0u;
     for (uint i = 0u; i < GUIDE_PICKS; i++) {
-        float2 v = frac(first + float(i) * float2(0.7548776662, 0.5698402910));
+        float2 v = frac(first + float2(float(i), float(5u * i % GUIDE_PICKS)) / float(GUIDE_PICKS));
         float3 way;
         if (i < GUIDE_PICKS - LAMP_PICKS || !round_lamp(lamps, float3(v, next(random)), way)) {
             way = near_way_by(normal, v);
@@ -465,6 +485,8 @@ void near_pixel<S : IScene>(S scene, uint2 thread) {
                      went);
     light = min(finite(max(light, 0.0)), BRIGHTEST);
     float3 ways = way * luminance(light);
+    // One word across the walks below.
+    uint far = halves(clamp(went, 1.0e-3, BRIGHTEST), over);
     if (push.emitter_count > 0u) {
         // An emitter drawn by its light, which a ray in thousands would find.
         float3 toward;
@@ -485,9 +507,11 @@ void near_pixel<S : IScene>(S scene, uint2 thread) {
     }
     out = again.found + (pixel.y * again.size.x + pixel.x) * NEAR_RAY;
     out[0] = halves(light.r, light.g);
-    out[1] = halves(light.b, clamp(went, 1.0e-3, BRIGHTEST));
-    uint3 steps = uint3(round(clamp(ways, -1.0, 1.0) * 511.0 + 511.0));
-    out[4] = steps.x | (steps.y << 10u) | (steps.z << 20u);
+    float2 kept = from_halves(far);
+    out[1] = halves(light.b, kept.x);
+    uint3 steps = uint3(round(clamp(ways, -1.0, 1.0) * 127.0 + 127.0));
+    out[4] = steps.x | (steps.y << 8u) | (steps.z << 16u)
+        | (uint(round(min(kept.y * OVER_STEPS, 255.0))) << 24u);
 }
 
 [shader("compute")]

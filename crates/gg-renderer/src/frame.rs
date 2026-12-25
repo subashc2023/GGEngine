@@ -869,8 +869,9 @@ struct Viewing<'a> {
     fog_first: usize,
     /// Prepared bounce light state for this frame, if active.
     bounce: Option<bounce_light::FrameState>,
-    /// Cascade 0 probe spacing retained for AO radius capping on non-bounce shading channels.
-    bounce_ao_spacing: Option<f32>,
+    /// The last [`bounce_light::ProbesData::corners`], by which occlusion reaches on non-bounce shading
+    /// channels.
+    bounce_ao_corners: Option<[Vec4; bounce_light::CASCADES]>,
     visibility_buffer: bool,
     /// Whether the view draws glass, before which its pass splits to copy what's behind it
     /// ([`crate::behind`]): what glass reflects, and what glass that bends light lets through.
@@ -969,8 +970,8 @@ struct Effects {
     /// Whether the view retains bounce light probe atlases and AO capping (including on non-bounce
     /// shading channels).
     bounce_retained: bool,
-    /// Cascade 0 spacing retained for AO radius capping when `bounce_retained` is true.
-    bounce_ao_spacing: Option<f32>,
+    /// [`Viewing::bounce_ao_corners`], when `bounce_retained` is true.
+    bounce_ao_corners: Option<[Vec4; bounce_light::CASCADES]>,
     /// The bounce light the view dispatches this frame, if any.
     bounced: Option<BounceLight>,
 }
@@ -1705,7 +1706,7 @@ impl Renderer {
             }),
             fog_first: firsts.fog,
             bounce: bounce_input,
-            bounce_ao_spacing: effects.bounce_ao_spacing,
+            bounce_ao_corners: effects.bounce_ao_corners,
             visibility_buffer: self.visibility_buffer,
             glassy,
             bends,
@@ -2230,15 +2231,15 @@ impl Renderer {
             }
         }
         if accumulates {
-            (self.carried.ao).accumulated(drawing, rendered, view_projection, unjittered);
+            (self.carried.ao).accumulated(drawing, rendered, unjittered);
         }
         if gathers {
             let near = &mut self.carried.near;
-            (near.history).accumulated(drawing, rendered, view_projection, unjittered);
+            (near.history).accumulated(drawing, rendered, unjittered);
             near.exposure = exposure;
-            let changing =
-                (self.passes.bounce_light.as_ref()).is_some_and(BounceLightPass::finds_change);
-            near.steady = if changing {
+            let started_over =
+                (self.passes.bounce_light.as_ref()).is_some_and(BounceLightPass::starts_over);
+            near.steady = if started_over {
                 0
             } else {
                 near.steady.saturating_add(1)
@@ -2762,7 +2763,7 @@ impl Renderer {
                 rt_reflections: false,
                 volumed: false,
                 bounce_retained: false,
-                bounce_ao_spacing: None,
+                bounce_ao_corners: None,
                 bounced: None,
             });
         }
@@ -2795,24 +2796,19 @@ impl Renderer {
             releases.bounce = true;
             releases.bounce_inactive = true;
         }
-        let bounce_ao_spacing = bounce_retained
-            .then(|| {
-                self.carried
-                    .bounce
-                    .last_cascade0_spacing()
-                    .or_else(|| data.bounce_light.map(|light| light.spacing))
-            })
+        let bounce_ao_corners = bounce_retained
+            .then(|| self.carried.bounce.last_corners(data.origin))
             .flatten();
         // Ambient occlusion darkens only light from all around: a sky's, or bounce light's. It
         // needs a perspective, because it reads the perspective's depth.
         // Where bounce light's rays run, a ray a pixel gathers the light in the occlusion's place.
         let near = (self.gathers_light && bounced.is_some() && perspective).then(|| {
             let kept = &mut self.carried.near;
-            let against =
-                (kept.history).against_unjittered(number, rendered, data.forgets_history());
+            let against = (kept.history).against(number, rendered, data.forgets_history());
             near::Gathers {
                 against,
                 most: kept.most(),
+                relit: (self.passes.bounce_light.as_ref()).is_some_and(BounceLightPass::relights),
                 gathered: kept.gathered(against.is_none()),
                 exposure: kept.exposure,
             }
@@ -2902,7 +2898,7 @@ impl Renderer {
             rt_reflections,
             volumed,
             bounce_retained,
-            bounce_ao_spacing,
+            bounce_ao_corners,
             bounced,
         })
     }

@@ -84,7 +84,7 @@ impl BounceLight {
 pub(crate) const PROBES: [i32; 3] = [24, 12, 24];
 pub(crate) const CASCADES: usize = 4;
 
-/// The most of ambient occlusion's radius with bounce light, in cells of its finest cascade.
+/// The most of ambient occlusion's radius with bounce light, in cells of the cascade that lights a point.
 ///
 /// Probes stand 0.2 cells off walls, and find what hides light from farther off than half a cell.
 pub(crate) const OCCLUSION_CELLS: f32 = 0.5;
@@ -772,9 +772,9 @@ impl Images {
         self.grown = 0;
     }
 
-    /// Returns cascade 0 probe spacing from the last committed volume, if any.
-    pub(crate) fn last_cascade0_spacing(&self) -> Option<f32> {
-        self.last.map(|volume| volume.spacing(0))
+    /// Returns the last committed volume's [`ProbesData::corners`] from `origin`, if any.
+    pub(crate) fn last_corners(&self, origin: DVec3) -> Option<[Vec4; CASCADES]> {
+        (self.last).map(|volume| volume.data(origin, [0; TARGETS], false).corners)
     }
 
     /// Returns the probe images as frame targets.
@@ -826,9 +826,9 @@ impl FrameState {
         self.resetting
     }
 
-    /// Cascade 0 probe spacing for this frame, used to cap ambient occlusion radius.
-    pub(crate) fn cascade0_spacing(&self) -> f32 {
-        self.volume.spacing(0)
+    /// The frame's [`ProbesData::corners`], by which ambient occlusion reaches.
+    pub(crate) fn corners(&self) -> [Vec4; CASCADES] {
+        self.probes.corners
     }
 }
 
@@ -1194,11 +1194,6 @@ impl Plan {
     /// Prepared frame state to pass into [`BounceLightPass::updated`] after submit succeeds.
     pub(crate) fn state(&self) -> &FrameState {
         &self.state
-    }
-
-    /// Cascade 0 probe spacing for this frame, used to cap ambient occlusion radius.
-    pub(crate) fn cascade0_spacing(&self) -> f32 {
-        self.state.cascade0_spacing()
     }
 
     /// GPU probe data for shading passes, reading bindless slots through `sampled`.
@@ -1673,9 +1668,14 @@ impl BounceLightPass {
         self.pending_static = None;
     }
 
-    /// Whether bounce light's probes find light that changed, or are still settling.
-    pub(crate) fn finds_change(&self) -> bool {
-        self.state.settling() || self.static_tracker.relit_rounds > 0
+    /// Whether every probe started over lately, and their light still moves.
+    pub(crate) fn starts_over(&self) -> bool {
+        self.state.warming > 0 || self.state.unseen_refines > 0.0
+    }
+
+    /// Whether probes look for light that changed, and warm anew where it did.
+    pub(crate) fn relights(&self) -> bool {
+        self.static_tracker.relit_rounds > 0
     }
 
     /// Whether bounce light's probes are still settling.
@@ -2437,7 +2437,7 @@ mod tests {
         assert!(!images.needs_clear);
         assert!(!images.initial_load_complete);
         assert!(sched.settling());
-        assert_eq!(state_a.cascade0_spacing(), 1.0);
+        assert_eq!(state_a.corners()[0].w, 1.0);
 
         // Frame 2: stationary camera while still loading -> `entering_main` skipped (`cascade_mask == 0`).
         let state_2 = sched.prepare_frame(&images, light, seen(2, false), 1, true, false);

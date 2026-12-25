@@ -14,7 +14,9 @@ use std::sync::Arc;
 use bytemuck::NoUninit;
 use gg_core::math::{Mat4, Vec3};
 use gg_core::{Result, label};
-use gg_gpu::{BufferId, ComputePass, ComputePipeline, Device, Frame, Graph, ImageId, PassId};
+use gg_gpu::{
+    BufferId, ComputePass, ComputePipeline, Device, Frame, Graph, ImageId, PassId, StorageFormat,
+};
 
 use crate::ao::{History, Unprojection};
 use crate::reflections::{RtPlanInputs, RtRecordInputs};
@@ -29,9 +31,9 @@ const GROUP: u32 = 8;
 const BLURS: usize = 4;
 
 /// Bytes a pixel of the gather takes: its ray, `NEAR_RAY` words in `shaders/near_rays.slang`, and
-/// its average.
+/// its average, `HELD` words in `shaders/near_light.slang`.
 const RAY: u64 = 20;
-const HELD: u64 = 16;
+const HELD: u64 = 20;
 
 /// The most pixels a view can have and still gather a ray for each: past it, one for 2 by 2.
 const HALF_ABOVE: u64 = 1920 * 1080;
@@ -42,21 +44,28 @@ const EVERY: u32 = 2;
 /// The most rays a pixel's light is the mean of.
 const MOST_RAYS: u32 = 64;
 
-/// The most while bounce light's probes find changed light.
+/// The most while bounce light's probes start over: `CHANGING` in `shaders/near_light.slang`.
 const CHANGING_RAYS: u32 = 3;
 
 /// How near something hides a point from the sky's reflection, in world units.
 const OPEN_RADIUS: f32 = 0.5;
 
 /// Frame targets the gather's [`History`] takes, from [`NearPass::plan`]'s `first`.
-pub(crate) const TARGETS: usize = 4;
+pub(crate) const TARGETS: usize = 10;
 
-/// The names of what it keeps: the light and its ways, each for the frame before and this one.
-pub(crate) const KEPT: [&str; TARGETS] = [
-    "near light kept 0",
-    "near light kept 1",
-    "near light ways 0",
-    "near light ways 1",
+/// What it keeps: the light, its ways, how near what its rays found is, the light of its last few rays,
+/// and how surely what it holds is gone, each for the frame before and this one.
+const KEPT: [(&str, StorageFormat); TARGETS] = [
+    ("near light kept 0", StorageFormat::Rgba16f),
+    ("near light kept 1", StorageFormat::Rgba16f),
+    ("near light ways 0", StorageFormat::Rgba16f),
+    ("near light ways 1", StorageFormat::Rgba16f),
+    ("near light nearness 0", StorageFormat::R32f),
+    ("near light nearness 1", StorageFormat::R32f),
+    ("near light lately 0", StorageFormat::Rgba16f),
+    ("near light lately 1", StorageFormat::Rgba16f),
+    ("near light gone 0", StorageFormat::R32f),
+    ("near light gone 1", StorageFormat::R32f),
 ];
 
 /// The size a view of `size` gathers its light at.
@@ -123,6 +132,14 @@ struct Near {
     noise: u32,
     most: f32,
     starts: u32,
+    previous_nearness: u32,
+    kept_nearness: u32,
+    previous_lately: u32,
+    kept_lately: u32,
+    previous_gone: u32,
+    kept_gone: u32,
+    relit: u32,
+    unused: u32,
     frame: u64,
 }
 
@@ -130,7 +147,9 @@ const _: () = {
     assert!(offset_of!(Near, view_mul) == 192);
     assert!(offset_of!(Near, size) == 216);
     assert!(offset_of!(Near, target) == 272);
-    assert!(offset_of!(Near, frame) == 304);
+    assert!(offset_of!(Near, previous_nearness) == 304);
+    assert!(offset_of!(Near, previous_lately) == 312);
+    assert!(offset_of!(Near, frame) == 336);
 };
 
 /// `NearPush` in `shaders/near_light.slang`, field for field.
@@ -142,7 +161,7 @@ struct Push {
     from: u64,
     to: u64,
     apart: u32,
-    unused: u32,
+    last: u32,
 }
 
 /// Gathers the view's light: a pass of rays, one that averages them over frames, [`BLURS`] over
@@ -166,8 +185,8 @@ pub(crate) struct Plan {
     emitter_tree: BufferId,
     /// The averages, which the blurs read and write by turns.
     held: [BufferId; 2],
-    kept: [ImageId; 2],
-    previous: [ImageId; 2],
+    kept: [ImageId; 5],
+    previous: [ImageId; 5],
     against: Option<Mat4>,
     image: ImageId,
     points: PassId,
@@ -210,6 +229,8 @@ pub(crate) struct Seen {
     pub(crate) unjittered: Mat4,
     /// The most rays a pixel's light is the mean of.
     pub(crate) most: u32,
+    /// Whether bounce light's probes look for light that changed, and warm where it did.
+    pub(crate) relit: bool,
     /// Frames gathered before this one.
     pub(crate) gathered: u64,
     /// What light the frame before kept is multiplied by, for this one's exposure.
@@ -233,7 +254,7 @@ impl NearPass {
     pub(crate) fn upload_bytes() -> u64 {
         let aligned = |bytes: usize| (bytes as u64).next_multiple_of(16);
         aligned(size_of::<Rays>())
-            + 3 * aligned(size_of::<Near>())
+            + 4 * aligned(size_of::<Near>())
             + aligned(size_of::<TraceData>())
             + 2 * aligned(size_of::<crate::mesh::FrameData>())
     }
@@ -264,8 +285,8 @@ impl NearPass {
         ];
         let image = graph.hdr("near light", view);
         let (into, from) = ((frame % 2) as usize, ((frame + 1) % 2) as usize);
-        let kept = [graph.target(first + into), graph.target(first + 2 + into)];
-        let previous = [graph.target(first + from), graph.target(first + 2 + from)];
+        let [kept, previous] =
+            [into, from].map(|turn| [0, 2, 4, 6, 8].map(|kind| graph.target(first + kind + turn)));
         let depths_read = || distinct(depths.map(Some));
         let points = depths_read()
             .fold(
@@ -275,7 +296,7 @@ impl NearPass {
             .write_buffer(found)
             .add();
         let rays = scene.read(graph.compute(label!("near light rays")));
-        let rays = (against.iter().flat_map(|_| previous))
+        let rays = (against.iter().flat_map(|_| [previous[0], previous[1]]))
             .fold(rays, ComputePass::sample)
             .read_buffer(emitter_tree)
             .write_buffer(found)
@@ -291,13 +312,16 @@ impl NearPass {
             .write_buffer(held[0])
             .overwrite(kept[0])
             .overwrite(kept[1])
+            .overwrite(kept[2])
+            .overwrite(kept[3])
             .add();
         let blurs = std::array::from_fn(|i| {
-            (graph.compute(label!("near light blur")))
+            let pass = (graph.compute(label!("near light blur")))
                 .read_buffer(found)
                 .read_buffer(held[i % 2])
-                .write_buffer(held[(i + 1) % 2])
-                .add()
+                .write_buffer(held[(i + 1) % 2]);
+            let last = (i + 1 == BLURS).then_some(kept[4]);
+            last.into_iter().fold(pass, ComputePass::overwrite).add()
         });
         let pass = (graph.compute(label!("near light")))
             .read_buffer(found)
@@ -375,6 +399,14 @@ impl NearPass {
             noise,
             most: seen.most as f32,
             starts: u32::from(seen.most > CHANGING_RAYS),
+            previous_nearness: 0,
+            kept_nearness: 0,
+            previous_lately: 0,
+            kept_lately: 0,
+            previous_gone: 0,
+            kept_gone: 0,
+            relit: u32::from(seen.relit),
+            unused: 0,
             frame: 0,
         };
         let push = Push {
@@ -383,7 +415,7 @@ impl NearPass {
             from: 0,
             to: 0,
             apart: 0,
-            unused: 0,
+            last: 0,
         };
         pass.set_pipeline(&self.points);
         pass.push_constants(bytemuck::bytes_of(&push));
@@ -407,8 +439,7 @@ impl NearPass {
                 pad: 0,
                 taken: u32::from(plan.against.is_some()),
                 found: pass.address(plan.found),
-                previous: plan
-                    .previous
+                previous: [plan.previous[0], plan.previous[1]]
                     .map(|image| plan.against.map_or(0, |_| pass.sampled(image))),
                 previous_clip_from_world: plan.against.unwrap_or(Mat4::IDENTITY),
                 scale: seen.scale,
@@ -439,13 +470,28 @@ impl NearPass {
         let pair = |images: [Option<ImageId>; 2], pass: &gg_gpu::Compute<'_, '_>| {
             images.map(|image| image.map_or(0, |image| pass.sampled(image)))
         };
+        let [
+            light,
+            ways,
+            previous_nearness,
+            previous_lately,
+            previous_gone,
+        ] = plan
+            .previous
+            .map(|image| plan.against.map_or(0, |_| pass.sampled(image)));
+        let previous = [light, ways];
+        let [light, ways, kept_nearness, kept_lately] =
+            [0, 1, 2, 3].map(|kind| pass.storage(plan.kept[kind], 0));
         let near = Near {
             depths: plan.depths.map(|depth| pass.sampled(depth)),
             motions: pair(plan.motions, &pass),
-            previous: plan
-                .previous
-                .map(|image| plan.against.map_or(0, |_| pass.sampled(image))),
-            kept: plan.kept.map(|image| pass.storage(image, 0)),
+            previous,
+            kept: [light, ways],
+            previous_nearness,
+            kept_nearness,
+            previous_lately,
+            kept_lately,
+            previous_gone,
             frame: pass
                 .upload(bytemuck::bytes_of(&(scene.frame_data)(&|image| {
                     pass.sampled(image)
@@ -464,7 +510,17 @@ impl NearPass {
         drop(pass);
         for (i, &blur) in plan.blurs.iter().enumerate() {
             let mut pass = frame.compute(blur);
+            let last = i + 1 == BLURS;
+            let near = if last {
+                let kept_gone = pass.storage(plan.kept[4], 0);
+                pass.upload(bytemuck::bytes_of(&Near { kept_gone, ..near }))?
+                    .address()
+            } else {
+                push.near
+            };
             let push = Push {
+                near,
+                last: u32::from(last),
                 from: pass.address(plan.held[i % 2]),
                 to: pass.address(plan.held[(i + 1) % 2]),
                 apart: 1 << i,
@@ -497,7 +553,7 @@ impl NearPass {
 pub(crate) struct Kept {
     pub(crate) history: History<TARGETS>,
     pub(crate) exposure: f32,
-    /// Frames in a row in which bounce light's probes looked for no changed light.
+    /// Frames in a row in which bounce light's probes didn't start over.
     pub(crate) steady: u32,
     /// The frames the history had counted as it last began anew.
     began: u64,
@@ -514,9 +570,9 @@ impl Kept {
         count - self.began
     }
 
-    /// The most rays a pixel's light is the mean of: those since the light last
-    /// changed, and [`CHANGING_RAYS`] more. So its mean forgets what it held before, whose light would else go on bouncing
-    /// between what the view shows.
+    /// The most rays a pixel's light is the mean of: those since the probes last started over, and
+    /// [`CHANGING_RAYS`] more. So its mean forgets the light they showed as they warmed, which would else
+    /// go on bouncing between what the view shows. Where only some light changes, the shader tells.
     pub(crate) fn most(&self) -> u32 {
         (CHANGING_RAYS + self.steady / (EVERY * EVERY)).min(MOST_RAYS)
     }
@@ -545,4 +601,6 @@ pub(crate) struct Gathers {
     pub(crate) exposure: f32,
     /// [`Kept::most`].
     pub(crate) most: u32,
+    /// [`Seen::relit`].
+    pub(crate) relit: bool,
 }

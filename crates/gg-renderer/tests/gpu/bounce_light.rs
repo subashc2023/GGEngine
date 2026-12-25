@@ -482,6 +482,29 @@ pub(crate) fn gathered_bounce_light_in_the_cornell_box_matches_paths() {
 /// behind what it found before: a pixel's 5 rays.
 const GATHERS: u32 = 20;
 
+/// Holds the box until its pixels' means are long, then turns its lamps down to a fifth: 80 frames
+/// on, the light gathered is a fifth of what it was. Their means alone would leave 0.7 of it. Gives the
+/// lamps as they were, and leaves them down.
+fn follows_dimmed_lamps(
+    renderer: &mut Renderer,
+    stores: &mut Stores,
+    view: (Viewport, Viewpoint, &Draws),
+    light: BounceLight,
+) -> Vec<RenderLight> {
+    let shows = Some(ViewMode::Shading(Channel::BounceLight));
+    let held = render_bounce_frames(renderer, stores, view, light, shows, 1.0, 120);
+    let lights = stores.lights.clone();
+    for light in &mut stores.lights {
+        light.color *= 0.2;
+    }
+    let dimmed = render_bounce_frames(renderer, stores, view, light, shows, 1.0, 80);
+    let sum = |light: &[Vec3]| luminance(light.iter().copied().sum());
+    let left = sum(&dimmed) / sum(&held);
+    println!("  a fifth of the lamps' light leaves {left:.3} of the light gathered");
+    assert!((left - 0.2).abs() < 0.03, "{left:.3} of the light is left");
+    lights
+}
+
 fn cornell_box_bleeds(gathers: bool) {
     let scene = SimpleBox::read(include_str!("../references/cornell_box_lights.txt"));
     let [width, height] = scene.size;
@@ -692,6 +715,8 @@ fn cornell_box_bleeds(gathers: bool) {
         "peeking BaseColor/Occlusion channels must retain warm probes without triggering re-settling"
     );
 
+    let lights = gathers.then(|| follows_dimmed_lamps(&mut renderer, &mut stores, view, light));
+
     // Verify `ViewMode::PathTraced` with `bounce_light: Some(...)` clears `bounce_light_settling()`
     // even when probes were actively settling on the preceding frame.
     render_without_ui(
@@ -724,6 +749,10 @@ fn cornell_box_bleeds(gathers: bool) {
         !renderer.bounce_light_settling(),
         "ViewMode::PathTraced with bounce_light: Some(...) must report bounce_light_settling() == false"
     );
+
+    if let Some(lights) = lights {
+        stores.lights = lights;
+    }
 
     // Compare bounce light energy per surface against path-traced indirect light (paths(8) - paths(0)).
     let inside = parts_inside(&mut renderer, &mut stores, (viewport, viewpoint, &parts));
