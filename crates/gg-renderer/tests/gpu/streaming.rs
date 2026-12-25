@@ -2054,6 +2054,7 @@ pub(crate) fn a_world_draws_again_after_a_skipped_frame_grew_its_particle_pool()
         texture: None,
         cells: [1, 1],
         additive: false,
+        lit: false,
         stretch: 0.0,
         softness: 0.0,
     };

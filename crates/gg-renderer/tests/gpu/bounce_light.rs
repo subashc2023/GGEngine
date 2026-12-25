@@ -1,14 +1,15 @@
 //! GPU regression tests for rebuilt DDGI bounce lighting.
 
-use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::{FRAC_PI_2, PI, SQRT_2};
 use std::sync::atomic::Ordering;
 
 use gg_core::math::{self, DVec3, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_gpu::harness;
 use gg_renderer::{
-    AlphaMode, BounceLight, Channel, Draws, Map, Material, MeshDraw, Mipmaps, Projection,
-    Reflections, RenderData, RenderLight, RenderLightKind, Renderer, Sampled, Settings, SkyImage,
-    Texels, Tracing, ViewMode, Viewpoint, Viewport, Volume, Wrap,
+    AlphaMode, Births, BounceLight, Bursts, Channel, Draws, Emission, EmitterShape, Fog, Map,
+    Material, MeshDraw, Mipmaps, Particles, Projection, Reflections, RenderData, RenderLight,
+    RenderLightKind, Renderer, Sampled, Settings, SkyImage, Texels, Tracing, ViewMode, Viewpoint,
+    Viewport, Volume, Wrap,
 };
 
 use crate::cycles::{Finish, draw_triangles, flat};
@@ -2134,7 +2135,8 @@ pub(crate) fn bounce_light_fills_a_sunlit_room_as_paths_do() {
 }
 
 /// Verifies that a court open to the zenith takes the light of the sky it sees, not a share of the
-/// whole sky's: under a bright horizon that its walls hide, its floor and walls match paths.
+/// whole sky's: under a bright horizon that its walls hide, its floor and walls match paths, and the
+/// fog between them shows what its open top sends.
 pub(crate) fn bounce_light_takes_the_sky_a_court_sees() {
     const SIZE: u32 = 96;
     let Some(mut renderer) = bounce_renderer(SIZE, SIZE) else {
@@ -2188,6 +2190,425 @@ pub(crate) fn bounce_light_takes_the_sky_a_court_sees() {
     assert!(
         (share - 1.0).abs() < 0.12,
         "a court takes {share:.3} of the light paths find in it"
+    );
+    // The air between its walls scatters toward the eye what comes through its open top: the sum of
+    // the phase function over it, seen from the eye. Fog this dense shows its light there alone.
+    let g = 0.6;
+    let fog = Fog {
+        density: 8.0,
+        falloff: 0.0,
+        anisotropy: g,
+        ..Fog::default()
+    };
+    let eye = Vec3::new(0.0, 2.5, 0.0);
+    for (name, toward) in [
+        ("along the ground", Vec3::NEG_Z),
+        ("up", Vec3::new(0.0, 0.9, -0.43589)),
+        ("down", Vec3::new(0.0, -0.5, -0.86603)),
+    ] {
+        let viewpoint = look_at(eye, eye + toward, 5.0, 0.05);
+        let view = (viewport, viewpoint, &draws);
+        let shown = fogged_light(&mut renderer, &mut stores, view, fog, None, 60);
+        const ACROSS: usize = 64;
+        let side = 4.0 / ACROSS as f32;
+        let mut expected = 0.0;
+        for i in 0..ACROSS * ACROSS {
+            let [x, z] = [i % ACROSS, i / ACROSS].map(|i| (i as f32 + 0.5) * side - 2.0);
+            let to = Vec3::new(x, 6.0, z) - eye;
+            let away = to.length();
+            let spread = 1.0 + g * g - 2.0 * g * toward.dot(to) / away;
+            let phase = (1.0 - g * g) / (4.0 * PI * spread * spread.sqrt());
+            expected += phase * side * side * to.y / (away * away * away);
+        }
+        let shown = mean_luminance(&shown);
+        println!("fog_in_a_court {name}: {shown:.4}, expected {expected:.4}");
+        assert!(
+            (expected / 1.6..expected * 1.6).contains(&shown),
+            "fog in a court shows {shown:.4} {name}, not {expected:.4}"
+        );
+    }
+    shut_down(renderer);
+}
+
+/// The light of `frames` frames of `view` in `fog` with bounce light and `reflections`.
+fn fogged_light(
+    renderer: &mut Renderer,
+    stores: &mut Stores,
+    view: (Viewport, Viewpoint, &Draws),
+    fog: Fog,
+    reflections: Option<Reflections>,
+    frames: u32,
+) -> Vec<Vec3> {
+    let (viewport, viewpoint, draws) = view;
+    renderer.read_light(true);
+    for _ in 0..frames {
+        let data = RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            bounce_light: Some(BounceLight { spacing: 1.0 }),
+            fog: Some(fog),
+            reflections,
+            ..stores.data(viewport, viewpoint, draws)
+        };
+        render_without_ui(renderer, data);
+    }
+    light_read(renderer)
+}
+
+/// Verifies that fog in a closed room takes its light from the room alone, however bright it is
+/// outside.
+///
+/// - Under a sky of 3, where the walls emit 1 and the floor is a mirror, fog doesn't show: it takes
+///   light from behind it and puts the same light back, seen straight and in the mirror. It would
+///   show dark if the walls' light missed it, and bright if the sky lit what it or the mirror's rays
+///   cross.
+/// - Where the walls are black, so is the fog: none of the air that a sun lights behind the wall
+///   ahead, 0.2 thick, shines through. The view is narrow, so that the few froxels across it all end
+///   as far away as the wall.
+pub(crate) fn bounce_light_hides_fog_in_a_room_as_bright_all_round() {
+    const SIZE: [u32; 2] = [96, 64];
+    let Some(mut renderer) = bounce_renderer(SIZE[0], SIZE[1]) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let texture = sky_texture(&mut stores.textures, [8, 4], |_, _| [1.0; 3]);
+    let mut sun = sun(Vec3::new(0.3, -1.0, 0.8), Some(60.0));
+    sun.color = Vec3::splat(100.0);
+    let mirror = Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(1.0, 0.0),
+        ..Material::default()
+    };
+    // What the walls emit, the sky, the sun, half the room's width, its height, the view, and the
+    // least and most the fog shows.
+    let low = look_at(
+        Vec3::new(0.3, 1.7, 1.5),
+        Vec3::new(-0.2, 0.4, -10.0),
+        70.0,
+        0.05,
+    );
+    let high = look_at(
+        Vec3::new(0.0, 6.0, -1.0),
+        Vec3::new(0.0, 6.0, -10.0),
+        12.0,
+        0.05,
+    );
+    for (emits, sky, lights, x, y, viewpoint, least, most) in [
+        (1.0, 3.0, vec![], 4.0, 4.0, low, 0.85, 1.15),
+        (0.0, 0.0, vec![sun], 12.0, 12.0, high, 0.0, 0.01),
+    ] {
+        stores.sky = Some(SkyImage {
+            texture,
+            luminance: sky,
+            rotation: 0.0,
+        });
+        stores.lights = lights;
+        let wall = Material {
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            workflow: metallic(0.0, 1.0),
+            specular: 0.0,
+            emissive: Vec3::splat(emits),
+            ..Material::default()
+        };
+        let mut draws = Draws::default();
+        let out = 0.2;
+        for (name, min, max, material) in [
+            (
+                "floor",
+                [-x - out, -out, -10.2],
+                [x + out, 0.0, 2.2],
+                &mirror,
+            ),
+            ("roof", [-x - out, y, -10.2], [x + out, y + out, 2.2], &wall),
+            ("back", [-x - out, 0.0, -10.2], [x + out, y, -10.0], &wall),
+            ("front", [-x - out, 0.0, 2.0], [x + out, y, 2.2], &wall),
+            ("left", [-x - out, 0.0, -10.0], [-x, y, 2.0], &wall),
+            ("right", [x, 0.0, -10.0], [x + out, y, 2.0], &wall),
+        ] {
+            let bounds = [Vec3::from_array(min), Vec3::from_array(max)];
+            push_box(&mut stores, &mut draws, None, name, bounds, material);
+        }
+        let viewport = filling(SIZE);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let view = (viewport, viewpoint, &draws);
+        let light = BounceLight { spacing: 1.0 };
+        let frames = MAX_SETTLE_FRAMES;
+        settle_bounce(&mut renderer, &mut stores, view, light, None, frames);
+        let fog = Fog {
+            density: 0.15,
+            falloff: 0.0,
+            ..Fog::default()
+        };
+        let reflections = Some(Reflections {
+            ray_traced: false,
+            ..Reflections::default()
+        });
+        let shown = fogged_light(&mut renderer, &mut stores, view, fog, reflections, 24);
+        let (dark, bright) = (shown.iter().map(|light| luminance(*light)))
+            .fold((f32::MAX, 0.0_f32), |(dark, bright), light| {
+                (dark.min(light), bright.max(light))
+            });
+        println!("fog_in_a_closed_room of {emits}: {dark:.4} to {bright:.4}");
+        assert!(
+            dark >= least && bright <= most,
+            "a room of {emits} all round shows {dark:.4} to {bright:.4} in fog"
+        );
+    }
+    shut_down(renderer);
+}
+
+/// Verifies that a lit particle shows its color times the mean light that reaches it from all around,
+/// exposed, by what the same particles show unlit, which is their color.
+///
+/// - Under a black slab, a sun that shines straight down lights only the puff that isn't under it, by
+///   its illuminance over 4π. A lamp lights the one two units off, and not the ones past its range.
+/// - A lamp inside a puff, wherever it stands, lights it by at most its mean over a ball as large.
+/// - Without lights or a sky they show their color, as unlit.
+/// - In a closed room whose walls emit 1, under a sky of 3, they show their color, as unlit: bounce
+///   light's probes bring them the walls' light, and none of the sky's.
+pub(crate) fn lit_particles_show_the_light_that_reaches_them() {
+    const SIZE: [u32; 2] = [96, 64];
+    const EXPOSURE: f32 = 0.5;
+    let Some(mut renderer) = bounce_renderer(SIZE[0], SIZE[1]) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let viewport = filling(SIZE);
+    let viewpoint = look_at(
+        Vec3::new(0.0, 2.0, 1.5),
+        Vec3::new(0.0, 2.0, -10.0),
+        38.0,
+        0.05,
+    );
+    let places = [-1.8, 0.6, 2.0].map(|x| Vec3::new(x, 2.0, -4.0));
+    // Black boxes that emit `emits`, and a puff of `color` at each place, born as each frame draws.
+    let drawn =
+        |stores: &mut Stores, boxes: &[([f32; 3], [f32; 3])], emits: f32, color: f32, lit| {
+            let wall = Material {
+                base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+                workflow: metallic(0.0, 1.0),
+                specular: 0.0,
+                emissive: Vec3::splat(emits),
+                ..Material::default()
+            };
+            let mut draws = Draws::default();
+            for &(min, max) in boxes {
+                let bounds = [Vec3::from_array(min), Vec3::from_array(max)];
+                push_box(stores, &mut draws, None, "wall", bounds, &wall);
+            }
+            for (id, &place) in (1..).zip(&places) {
+                let at = Mat4::from_translation(place);
+                draws.push_particles(Particles {
+                    id,
+                    fresh: true,
+                    most: 1,
+                    now: 1.0,
+                    tick: 1.0 / 64.0,
+                    births: Births {
+                        count: 1,
+                        ..Births::none(at)
+                    },
+                    bursts: Bursts::none(at),
+                    emission: Emission {
+                        shape: EmitterShape::Point,
+                        speed: [0.0; 2],
+                        lifetime: [10.0; 2],
+                        spin: [0.0; 2],
+                        acceleration: Vec3::ZERO,
+                        drag: 0.0,
+                        size: [0.4; 2],
+                        color: [Vec3::splat(color).extend(1.0); 2],
+                        texture: None,
+                        cells: [1, 1],
+                        additive: false,
+                        lit,
+                        stretch: 0.0,
+                        softness: 0.0,
+                    },
+                });
+            }
+            draws
+        };
+
+    let slab = [([0.0, 4.0, -12.0], [12.0, 4.2, 4.0])];
+    let mut above = sun(Vec3::NEG_Y, Some(60.0));
+    above.color = Vec3::new(20.0, 10.0, 5.0);
+    let lamp = RenderLight {
+        kind: RenderLightKind::Point,
+        position: places[2] + 2.0 * Vec3::X,
+        color: Vec3::new(16.0, 32.0, 64.0),
+        range: Some(3.0),
+        shadow_distance: None,
+        ..above
+    };
+    stores.lights = vec![above, lamp];
+    renderer.read_light(true);
+    let shown = |renderer: &mut Renderer, stores: &mut Stores, draws: &Draws| {
+        let data = RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            exposure: EXPOSURE,
+            ..stores.data(viewport, viewpoint, draws)
+        };
+        render_without_ui(renderer, data);
+        light_read(renderer)
+    };
+    // Each puff is in a third of the view, on black.
+    let puff = |light: &[Vec3], i: usize| -> Vec3 {
+        let (across, third) = (SIZE[0] as usize, SIZE[0] as usize / 3);
+        (light.iter().enumerate())
+            .filter(|(at, _)| (at % across) / third == i)
+            .map(|(_, light)| *light)
+            .sum()
+    };
+    let [unlit, lit] = [false, true].map(|lit| {
+        let draws = drawn(&mut stores, &slab, 0.0, 1.0, lit);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        shown(&mut renderer, &mut stores, &draws)
+    });
+    // The lamp's light eases to 0 at its range, by the fourth power of the share of the way there.
+    let at_two = lamp.color * ((1.0 - 16.0 / 81.0) / 4.0);
+    for (i, light) in [above.color, Vec3::ZERO, at_two].into_iter().enumerate() {
+        let expected = light * (EXPOSURE / (4.0 * PI));
+        let color = puff(&unlit, i);
+        assert!(color.min_element() > 5.0, "puff {i} unlit: {color}");
+        let shown = puff(&lit, i) / color;
+        println!("lit_particles: puff {i} shows {shown:.4}, of {expected:.4}");
+        assert!(
+            (shown - expected).abs().max_element() <= 0.04 * expected.max_element() + 0.001,
+            "puff {i} shows {shown} of the {expected} that reaches it"
+        );
+    }
+
+    // The points a puff is lit at are 0.1 of its middle across and up, turned some way: over a
+    // quarter turn, a lamp comes to within 0.014 of one.
+    let draws = drawn(&mut stores, &slab, 0.0, 1.0, true);
+    let brightest = (0..8_u8)
+        .map(|step| {
+            let (y, x) = math::libm::sincosf(f32::from(step) * PI / 16.0);
+            let position = places[2] + 0.1 * SQRT_2 * Vec3::new(x, y, 0.0);
+            stores.lights = vec![RenderLight { position, ..lamp }];
+            let lit = shown(&mut renderer, &mut stores, &draws);
+            (puff(&lit, 2) / puff(&unlit, 2)).x
+        })
+        .fold(0.0, f32::max);
+    // Light by the inverse square is 3 / r² in the mean over a ball of radius r round the lamp.
+    let mean = lamp.color.x * (3.0 / (0.2 * 0.2)) * EXPOSURE / (4.0 * PI);
+    println!("lit_particles: a lamp inside shows {brightest:.1}, of at most {mean:.1}");
+    assert!(
+        (0.1 * mean..=mean).contains(&brightest),
+        "a lamp inside a puff lights it {brightest}, of at most {mean}"
+    );
+
+    stores.lights = vec![];
+    let lit = shown(&mut renderer, &mut stores, &draws);
+    let most = (unlit.iter().zip(&lit))
+        .map(|(unlit, lit)| (*lit - *unlit).abs().max_element())
+        .fold(0.0, f32::max);
+    assert!(most <= 0.001, "without lights, {most} off its color");
+
+    let texture = sky_texture(&mut stores.textures, [8, 4], |_, _| [1.0; 3]);
+    stores.sky = Some(SkyImage {
+        texture,
+        luminance: 3.0,
+        rotation: 0.0,
+    });
+    stores.lights = vec![];
+    let room = [
+        ([-4.2, -0.2, -10.2], [4.2, 0.0, 2.2]),
+        ([-4.2, 4.0, -10.2], [4.2, 4.2, 2.2]),
+        ([-4.2, 0.0, -10.2], [4.2, 4.0, -10.0]),
+        ([-4.2, 0.0, 2.0], [4.2, 4.0, 2.2]),
+        ([-4.2, 0.0, -10.0], [-4.0, 4.0, 2.0]),
+        ([4.0, 0.0, -10.0], [4.2, 4.0, 2.0]),
+    ];
+    // What emits and what's unlit show as they are, whatever the exposure.
+    let [unlit, lit] = [(EXPOSURE * 0.5, false), (0.5, true)].map(|(color, lit)| {
+        let draws = drawn(&mut stores, &room, EXPOSURE, color, lit);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let (_, light) = settle_bounce_at(
+            &mut renderer,
+            &mut stores,
+            (viewport, viewpoint, &draws),
+            DVec3::ZERO,
+            BounceLight { spacing: 1.0 },
+            None,
+            EXPOSURE,
+            MAX_SETTLE_FRAMES,
+        );
+        light
+    });
+    let darkest = (unlit.iter()).fold(f32::MAX, |least, light| least.min(light.x));
+    let most = (unlit.iter().zip(&lit))
+        .map(|(unlit, lit)| (*lit - *unlit).abs().max_element())
+        .fold(0.0, f32::max);
+    println!("lit_particles: in a room of {EXPOSURE}, at least {darkest:.4}, off by {most:.4}");
+    assert!(
+        darkest < 0.6 * EXPOSURE,
+        "the puffs hide the walls: {darkest}"
+    );
+    assert!(most <= 0.1 * EXPOSURE, "a room lights them {most} off");
+    shut_down(renderer);
+}
+
+/// Verifies that fog shows its own light as soon as what hid it leaves, not the light where that stood,
+/// which would trail behind whatever moves.
+///
+/// A panel under a roof fills the view, in the roof's shade, and hides air that the sun lights past the
+/// roof. In the first frame without it, the view is as bright as many frames later.
+pub(crate) fn bounce_light_fogs_at_once_what_something_hid() {
+    const SIZE: [u32; 2] = [96, 64];
+    let Some(mut renderer) = bounce_renderer(SIZE[0], SIZE[1]) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let mut sun = sun(Vec3::new(0.02, -1.0, 0.01), Some(60.0));
+    sun.color = Vec3::splat(8.0);
+    stores.lights = vec![sun];
+    // Black, so nothing bounces.
+    let black = Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        ..Material::default()
+    };
+    let [mut open, mut hidden] = [Draws::default(), Draws::default()];
+    for (name, min, max, stays) in [
+        ("floor", [-20.0, -0.2, -25.0], [20.0, 0.0, 3.0], true),
+        ("back", [-20.0, 0.0, -25.0], [20.0, 12.0, -24.8], true),
+        ("roof", [-6.0, 4.0, -4.0], [6.0, 4.2, 3.0], true),
+        ("panel", [-3.0, 0.0, -2.2], [3.0, 4.0, -2.0], false),
+    ] {
+        let bounds = [Vec3::from_array(min), Vec3::from_array(max)];
+        push_box(&mut stores, &mut hidden, None, name, bounds, &black);
+        if stays {
+            push_box(&mut stores, &mut open, None, name, bounds, &black);
+        }
+    }
+    let viewport = filling(SIZE);
+    let viewpoint = look_at(
+        Vec3::new(0.0, 2.0, 0.0),
+        Vec3::new(0.0, 2.0, -10.0),
+        40.0,
+        0.05,
+    );
+    for draws in [&open, &hidden] {
+        settle(&mut renderer, &mut stores, viewport, viewpoint, draws);
+    }
+    let fog = Fog {
+        density: 0.1,
+        falloff: 0.0,
+        luminance: 0.0,
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let [behind, first, later] = [(&hidden, 24), (&open, 1), (&open, 40)].map(|(draws, frames)| {
+        let view = (viewport, viewpoint, draws);
+        let shown = fogged_light(&mut renderer, &mut stores, view, fog, None, frames);
+        mean_luminance(&shown)
+    });
+    println!("fog_something_hid: {behind:.4}, then {first:.4} at once and {later:.4} later");
+    assert!(
+        behind < 0.1 * later && (first / later - 1.0).abs() < 0.1,
+        "fog shows {first:.4} once a panel that showed {behind:.4} leaves, and {later:.4} later"
     );
     shut_down(renderer);
 }

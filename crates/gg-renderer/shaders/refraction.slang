@@ -1,6 +1,6 @@
 // How glass finds what it reflects, and glass that bends light what shows through it, in the pass
 // that draws glass (model.slang's GLASS), from the view as drawn before it (`Frame::behind`,
-// behind.slang). Included where used, after shading.slang, never compiled alone.
+// behind.slang). Included where used, after shading.slang and air.slang, never compiled alone.
 //
 // A point's reflection takes the mirror's way off its shading normal, and steps through the view's
 // depth as a way past the glass does (`found_shown`). Where it finds nothing, the point takes what
@@ -214,10 +214,7 @@ float3 sky_toward(Frame* frame, float3 point, float3 normal, float3 way, float r
 float3 fogged_sky(Frame* frame, float3 point, float3 normal, float3 way, float roughness) {
     float3 sky = sky_toward(frame, point, normal, way, roughness);
     if (frame.view_mode == VIEW_MODE_LIGHT && frame.fog.density > 0.0) {
-        Fog sky_fog_params = fog_from(frame.fog, frame.camera, point);
-        float4 sky_fog = fog_along_analytic(sky_fog_params, frame.irradiance,
-                                            frame.specular_levels, frame.sky_turn, point, way, 0.0,
-                                            true);
+        float4 sky_fog = fog_off_view(frame, point, way, 0.0, true);
         sky = fogged(sky_fog, float4(sky, 1.0)).rgb;
     }
     return sky;
@@ -370,17 +367,14 @@ float4 found_shown_ray(Frame* frame, float4x4 clip_from_world, float2 view, floa
             float3 col = lobe_colors(frame, view, landed.xy, variance);
             if (has_medium) {
                 // `frame.behind.colors` already carries eye -> hit fog and aerial haze; strip them
-                // and apply origin -> hit aerial haze and analytic height fog.
+                // and apply origin -> hit aerial haze and height fog.
                 float4 hit_fog = fog_at(*frame, hit);
                 float4 hit_haze = aerial_at(frame.aerial, frame.camera, frame.exposure, hit);
                 float3 raw = unhazed(hit_haze, unfogged(hit_fog, col));
                 float4 seg_haze = aerial_between(frame.aerial, frame.exposure, origin, hit);
                 float3 seg_col = raw * seg_haze.a + seg_haze.rgb;
                 float3 seg_way = d > 1.0e-5 ? (hit - origin) / d : way;
-                Fog seg_fog_params = fog_from(frame.fog, frame.camera, origin);
-                float4 seg_fog = fog_along_analytic(seg_fog_params, frame.irradiance,
-                                                    frame.specular_levels, frame.sky_turn, origin,
-                                                    seg_way, d, false);
+                float4 seg_fog = fog_off_view(frame, origin, seg_way, d, false);
                 col = fogged(seg_fog, float4(seg_col, 1.0)).rgb;
             }
             return float4(col, trust);

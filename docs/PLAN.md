@@ -535,7 +535,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Shadows from several suns; colored ones from lamps through glass; a setting for the cascades' count, contact shadows | A game needs them |
 | A model's lights left out where a scene places it: the 16 Bistros shine 16 suns | A scene places a sun-holding model more than once |
 | Skies: clouds, night, space, sunlight dimmed at each point, haze on unlit draws; image skies turned, mipped, prefiltered over frames | A sky needs it |
-| Fog: local volumes, fog that drifts, a scattering scale per light, quality levels, orthographic views' volume, its passes on the compute queue; its cover kept between frames, or one per band of distance for long reaches; a floor on the sky's light it keeps from covered air | A game needs mist or shadowed lamps, cheaper fog, a reach past 500, or covered fog reads as black smoke |
+| Fog: local volumes, fog that drifts, a scattering scale per light, quality levels, orthographic views' volume, its passes on the compute queue; its cover kept between frames, or one per band of distance for long reaches | A game needs mist or shadowed lamps, cheaper fog, or a reach past 500 |
 | AO: bent normals, normal maps' horizons, ortho views, quality settings, a visibility bitmask, ray traced | A look, projection or device needs it |
 | Reflections: probes, rays over the lobes without TAA, half the pixels traced, ortho views | Interiors without ray tracing, players on SMAA, slow devices |
 | HD-2D: sprites in reflections, which needs their normals written; billboards casting turned to the sun, not the view, whose side light now thins their shadows; sprite shadows' and tilt-shift's frame times measured | A scene's water should mirror its sprites, a side sun looks wrong, or a profile asks |
@@ -544,7 +544,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Particles sorted back to front by view depth (now by age); what blends taken by depth of field, AO, reflections, shadows | A game blends in 3D |
 | Isometric views: props wider than a tile sorted by their footprints or per pixel; flat decals sorted by more than their origin; lit tile maps | A game's props overlap wrongly, or its floor should take light |
 | The clustered light loop walked uniformly across a wave (`WaveActiveBitOr`): 13% slower on an M5 Max, and the model modules' vertex and mesh entry points refuse subgroup ops. It needs fragment and compute shading in modules of their own | A profile on AMD or NVIDIA shows light divergence |
-| Particles: lit, colliding, forced, ribbons, curves over life, drawn by layers or on the canvas, playing while stopped, faded near the camera, soft against what blends | A game's effect needs it |
+| Particles: colliding, forced, ribbons, curves over life, drawn by layers or on the canvas, playing while stopped, faded near the camera, soft against what blends | A game's effect needs it |
 | Particle pools that shrink, and bursts faster than a lifetime | A game's peak or burst rate needs it |
 | Detail that falls to fit the GPU: a frame's caps sized by its memory budget, the farthest draws dropped first, and textures streamed without their largest mips. The caps are now the same on every GPU, and a world past its memory ends a shipped game | A game's world nears the memory of a GPU it targets |
 | Upscalers behind the render scale: DLSS, FSR, XeSS | A game's frame needs one |

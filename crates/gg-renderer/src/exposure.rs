@@ -72,7 +72,7 @@ pub(crate) fn rescale(now: f32, then: f32) -> f32 {
 /// meter of ISO 100 and K = 12.5 calls for an exposure value of log2(luminance × 100 / 12.5). The
 /// exposure moves toward that, less the compensation and kept between `min` and `max`, at its own
 /// speeds up and down. Unlit things (sprites, text, unlit or emissive-dominated materials,
-/// particles, clear color) show their colors at any exposure and are excluded from metering.
+/// unlit particles, clear color) show their colors at any exposure and are excluded from metering.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AutoExposure {
     /// The lowest EV100 it adapts to. What calls for lower shows darker. 0 by default, about a

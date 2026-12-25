@@ -587,7 +587,8 @@ impl Reflect for Fog {
                     amount,
                     base.volume.to_value(),
                     "How far from the eye, in units, it takes the sun's shadows, lit in froxels, \
-                     and the sky lights only air that sees the sky; past it every point is lit \
+                     and the light from all around that reaches the air: bounce light's, or \
+                     without it the sky's where the air sees it. Past it every point is lit \
                      alike. 0 for nowhere, which costs nothing.",
                 ),
             ];

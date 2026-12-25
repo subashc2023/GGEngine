@@ -1106,6 +1106,7 @@ pub(crate) fn particles_match_their_reference() {
         texture: None,
         cells: [1, 1],
         additive: false,
+        lit: false,
         stretch: 0.0,
         softness: 0.0,
     };
@@ -1134,6 +1135,7 @@ pub(crate) fn particles_match_their_reference() {
             Vec4::new(1.5, 0.2, 0.05, 0.0),
         ],
         additive: true,
+        lit: false,
         ..disc
     };
     let sparks = Emission {
@@ -1145,6 +1147,7 @@ pub(crate) fn particles_match_their_reference() {
         texture: Some(Texture::WHITE),
         cells: [2, 1],
         additive: true,
+        lit: false,
         ..disc
     };
     let drawn =
@@ -1252,6 +1255,7 @@ pub(crate) fn particles_stretch_along_their_motion() {
         texture: None,
         cells: [1, 1],
         additive: false,
+        lit: false,
         stretch: 0.0,
         softness: 0.0,
     };
@@ -1409,6 +1413,7 @@ pub(crate) fn particles_fade_where_they_meet_what_is_opaque() {
         texture: None,
         cells: [1, 1],
         additive: true,
+        lit: false,
         stretch: 0.0,
         softness: SOFTNESS,
     };

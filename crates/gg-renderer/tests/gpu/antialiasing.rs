@@ -401,6 +401,7 @@ pub(crate) fn a_far_scene_draws_as_at_the_origin_through_its_origins_move() {
         texture: None,
         cells: [1, 1],
         additive: true,
+        lit: false,
         stretch: 0.0,
         softness: 0.0,
     };

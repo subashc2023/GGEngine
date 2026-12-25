@@ -1164,6 +1164,7 @@ pub(crate) fn a_part_of_shading_shows_no_particles_and_unlit_draws_as_unlit_mate
         texture: Some(Texture::WHITE),
         cells: [1, 1],
         additive: true,
+        lit: false,
         stretch: 0.0,
         softness: 0.0,
     };

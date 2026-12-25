@@ -179,6 +179,7 @@
                     1,
                 ],
                 blend: Additive,
+                lit: false,
             ),
             Transform: (
                 translation: (3.0, 1.9, 4.5),
@@ -225,6 +226,7 @@
                     1,
                 ],
                 blend: Additive,
+                lit: false,
             ),
             Transform: (
                 translation: (-0.6, 1.5, 17.5),

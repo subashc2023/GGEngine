@@ -25,6 +25,7 @@ use tracing::warn;
 use crate::{DrawCounts, Draws, Texture, codes};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/particles.spv"));
+static LIT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/particles_lit.spv"));
 static EMIT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/emit.spv"));
 static DISTANCES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/view_distances.spv"));
 
@@ -119,6 +120,15 @@ pub struct Emission {
     pub cells: [u32; 2],
     /// Adds light to what's behind, rather than blending by alpha.
     pub additive: bool,
+    /// Whether the frame's light falls on it, as on smoke, dust and spray: `color` is then the
+    /// share of the light it scatters. Unlit, it shows `color` as light, whatever the exposure.
+    ///
+    /// - It scatters light alike every way, as a small puff does. So a color of 1 shows the mean
+    ///   of what reaches it from all around: in a room that is evenly 1, it doesn't show.
+    /// - It takes the sky, bounce light's probes, the lights and their shadows, at points halfway
+    ///   from its middle to its corners. It casts no shadow, and shades no other particle.
+    /// - In a frame without lights, a sky or bounce light, it shows as unlit, as models do.
+    pub lit: bool,
     /// Seconds of motion a particle's length spans, along its velocity as seen: 0 or less for
     /// none.
     ///
@@ -257,6 +267,7 @@ struct Ring {
 /// - `dropped`: the oldest births not written.
 /// - `burst_skip`: how many more of the first burst it skips.
 /// - `drawn_from`: the oldest slot once written, drawn first.
+/// - `lit`: whether its particles draw lit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Planned {
     index: usize,
@@ -268,6 +279,7 @@ struct Planned {
     bursts: u32,
     burst_skip: u32,
     drawn_from: u32,
+    lit: bool,
 }
 
 impl Planned {
@@ -736,6 +748,7 @@ impl Rings {
             bursts,
             burst_skip: u32::try_from(burst_skip).unwrap_or(u32::MAX),
             drawn_from,
+            lit: drawn.emission.lit,
         })
     }
 
@@ -1186,9 +1199,37 @@ pub(crate) struct Emitted {
     emitters: u64,
 }
 
+/// Which of the particles' pipelines a frame lacks.
+#[derive(Clone, Copy)]
+pub(crate) struct Missing {
+    core: bool,
+    lit: bool,
+}
+
+impl Missing {
+    pub(crate) const CORE: Self = Self {
+        core: true,
+        lit: false,
+    };
+    pub(crate) const LIT: Self = Self {
+        core: false,
+        lit: true,
+    };
+
+    pub(crate) fn any(self) -> bool {
+        self.core || self.lit
+    }
+}
+
+/// What [`ParticlePass::make`] made of what was missing.
+pub(crate) struct Made {
+    core: Option<ParticleCore>,
+    lit: Option<Pipeline>,
+}
+
 /// Core particle pipelines (emission, pool growth, origin shift, draw), built lazily on the first
 /// frame with particle emitters.
-pub(crate) struct ParticleCore {
+struct ParticleCore {
     emit: ComputePipeline,
     grow: ComputePipeline,
     moved: ComputePipeline,
@@ -1200,6 +1241,8 @@ pub(crate) struct ParticleCore {
 /// Once they've grown, a frame allocates nothing.
 pub(crate) struct ParticlePass {
     core: Option<ParticleCore>,
+    /// Draws lit particles. Built for the first frame that draws any.
+    lit: Option<Pipeline>,
     distances: Option<ComputePipeline>,
     rings: Rings,
     emitters: Vec<GpuEmitter>,
@@ -1216,6 +1259,7 @@ impl ParticlePass {
     pub(crate) fn new() -> Self {
         Self {
             core: None,
+            lit: None,
             distances: None,
             rings: Rings::default(),
             emitters: Vec::new(),
@@ -1225,35 +1269,47 @@ impl ParticlePass {
         }
     }
 
-    pub(crate) fn has_core(&self) -> bool {
-        self.core.is_some()
+    /// The pipelines that a frame drawing `draws`' particles needs and nothing has made yet.
+    pub(crate) fn missing(&self, draws: &Draws) -> Missing {
+        Missing {
+            core: self.core.is_none(),
+            lit: self.lit.is_none() && draws.particles.iter().any(|drawn| drawn.emission.lit),
+        }
     }
 
     pub(crate) fn has_distances(&self) -> bool {
         self.distances.is_some()
     }
 
-    pub(crate) fn make_core(device: &Arc<Device>) -> Result<ParticleCore> {
-        let draw = Pipeline::graphics(
-            device,
-            &GraphicsDesc {
-                ids_write: true,
-                // Premultiplied alpha: writing alpha 0 adds light. Particles test depth, but write
-                // neither depth nor motion.
-                ..GraphicsDesc::new(
-                    "particles",
-                    SPIRV,
-                    c"fragment_main",
-                    Format::HDR.with_ids().with_motion().with_lit().with_depth(),
-                    Blend::PremultipliedAlpha,
-                )
-            },
-        )?;
-        Ok(ParticleCore {
-            emit: ComputePipeline::new(device, "particle emission", EMIT, c"emit_main")?,
-            grow: ComputePipeline::new(device, "particle pool growth", EMIT, c"grow_main")?,
-            moved: ComputePipeline::new(device, "particle pool moved", EMIT, c"moved_main")?,
-            draw,
+    pub(crate) fn make(device: &Arc<Device>, missing: Missing) -> Result<Made> {
+        let draw = |name, spirv| {
+            Pipeline::graphics(
+                device,
+                &GraphicsDesc {
+                    ids_write: true,
+                    // Premultiplied alpha: writing alpha 0 adds light. Particles test depth, but
+                    // write neither depth nor motion.
+                    ..GraphicsDesc::new(
+                        name,
+                        spirv,
+                        c"fragment_main",
+                        Format::HDR.with_ids().with_motion().with_lit().with_depth(),
+                        Blend::PremultipliedAlpha,
+                    )
+                },
+            )
+        };
+        let core = || {
+            Ok(ParticleCore {
+                emit: ComputePipeline::new(device, "particle emission", EMIT, c"emit_main")?,
+                grow: ComputePipeline::new(device, "particle pool growth", EMIT, c"grow_main")?,
+                moved: ComputePipeline::new(device, "particle pool moved", EMIT, c"moved_main")?,
+                draw: draw("particles", SPIRV)?,
+            })
+        };
+        Ok(Made {
+            core: missing.core.then(core).transpose()?,
+            lit: (missing.lit.then(|| draw("lit particles", LIT))).transpose()?,
         })
     }
 
@@ -1261,8 +1317,10 @@ impl ParticlePass {
         ComputePipeline::new(device, "view distances", DISTANCES, c"distances_main")
     }
 
-    pub(crate) fn install_core(&mut self, core: ParticleCore) {
-        self.core = Some(core);
+    pub(crate) fn install(&mut self, made: Made) {
+        let Made { core, lit } = made;
+        self.core = core.or(self.core.take());
+        self.lit = lit.or(self.lit.take());
     }
 
     pub(crate) fn install_distances(&mut self, distances: ComputePipeline) {
@@ -1481,6 +1539,7 @@ impl ParticlePass {
             .expect("particle core pipelines prepared before frame");
         ParticleDraws {
             pipeline: &core.draw,
+            lit: self.lit.as_ref(),
             planned: &self.rings.planned,
             emitted,
             right,
@@ -1494,6 +1553,8 @@ impl ParticlePass {
 #[derive(Clone, Copy)]
 pub(crate) struct ParticleDraws<'a> {
     pipeline: &'a Pipeline,
+    /// The lit particles'.
+    lit: Option<&'a Pipeline>,
     planned: &'a [Planned],
     emitted: Emitted,
     right: Vec3,
@@ -1524,8 +1585,14 @@ impl ParticleDraws<'_> {
         let Ok(at) = (self.planned).binary_search_by_key(&index, |planned| planned.index) else {
             return DrawCounts::default();
         };
-        let slots = self.planned[at].block.slots();
-        pass.set_pipeline(self.pipeline);
+        let Planned { block, lit, .. } = self.planned[at];
+        let slots = block.slots();
+        pass.set_pipeline(if lit {
+            self.lit
+                .expect("lit particles' pipeline prepared before frame")
+        } else {
+            self.pipeline
+        });
         pass.set_faces(Faces::Both);
         let push = DrawPush {
             clip_from_world,
@@ -1579,6 +1646,7 @@ mod tests {
                 texture: None,
                 cells: [1, 1],
                 additive: false,
+                lit: false,
                 stretch: 0.0,
                 softness: 0.0,
             },

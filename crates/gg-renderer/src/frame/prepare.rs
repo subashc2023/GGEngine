@@ -384,7 +384,9 @@ impl Preparer<'_> {
                                 need.set(Need::EMITTERS);
                             }
                         }
-                        if full.before.particles.is_some() && !self.passes.particles.has_core() {
+                        if full.before.particles.is_some()
+                            && self.passes.particles.missing(data.draws).any()
+                        {
                             need.set(Need::PARTICLES);
                         }
                         if full.before.clusters.is_some() && !self.passes.lighting.has_pipeline() {
@@ -730,9 +732,10 @@ impl Preparer<'_> {
             let skinning = need
                 .has(Need::SKINNING)
                 .then(|| parallel::make(scope, || Skinning::make_pipeline(device)));
-            let particles = need
-                .has(Need::PARTICLES)
-                .then(|| parallel::make(scope, || ParticlePass::make_core(device)));
+            let particles = need.has(Need::PARTICLES).then(|| {
+                let missing = passes.particles.missing(data.draws);
+                parallel::make(scope, move || ParticlePass::make(device, missing))
+            });
             let particle_distances = need
                 .has(Need::PARTICLE_DISTANCES)
                 .then(|| parallel::make(scope, || ParticlePass::make_distances(device)));
@@ -947,8 +950,8 @@ impl Preparer<'_> {
         if let Some(p) = built.skinning {
             self.passes.skinning.install_pipeline(p);
         }
-        if let Some(c) = built.particles {
-            self.passes.particles.install_core(c);
+        if let Some(made) = built.particles {
+            self.passes.particles.install(made);
         }
         if let Some(p) = built.particle_distances {
             self.passes.particles.install_distances(p);
@@ -1175,7 +1178,7 @@ struct BuiltPipelines {
     fog_volume: Option<crate::fog::FogVolume>,
     lighting: Option<gg_gpu::ComputePipeline>,
     skinning: Option<gg_gpu::ComputePipeline>,
-    particles: Option<crate::particles::ParticleCore>,
+    particles: Option<crate::particles::Made>,
     particle_distances: Option<gg_gpu::ComputePipeline>,
     dof_coc: Option<gg_gpu::ComputePipeline>,
     dof_blur: Option<crate::depth_of_field::DofPipelines>,

@@ -268,8 +268,8 @@ struct Fog {
     // The share of the light reaching it that it scatters toward the eye, exposed: its color
     // times the exposure. The volume's lamps are lit by it.
     float3 scattered;
-    // The temporally blended sky-visibility share at the volume's far slice, a bindless 2D
-    // `Texture2D` read past `reach`, or 0 for open sky (1.0).
+    // The light from all around at the volume's far slice over the open sky's, blended over
+    // frames: a bindless 2D `Texture2D` read past `reach`, or 0 for open sky (1.0).
     uint far_sky;
 };
 

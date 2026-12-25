@@ -106,6 +106,13 @@ pub struct ParticleEmitter {
     pub cells: [u32; 2],
     /// Whether particles go over what's behind them by their alpha, or add their light.
     pub blend: ParticleBlend,
+    /// Whether the scene's light falls on them, as on smoke, dust and spray. Off, they show their
+    /// color in any light, as fire and sparks do.
+    ///
+    /// A lit particle's color is the share of light it scatters, alike every way: near 1 for steam,
+    /// about 0.3 for sooty smoke. The sky, bounce light and lights reach it past what shadows them.
+    /// It casts no shadow. In a world with no light, it shows its color.
+    pub lit: bool,
 }
 
 /// The default emitter's lifetimes, speeds, sizes, colors and cells, and the fields' defaults.
@@ -137,6 +144,7 @@ impl Default for ParticleEmitter {
             texture: None,
             cells: CELLS,
             blend: ParticleBlend::Alpha,
+            lit: false,
         }
     }
 }

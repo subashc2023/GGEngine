@@ -46,6 +46,8 @@ mod glass;
 pub(crate) use glass::GlassRays;
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/reflections.spv"));
+/// `trace_main` with LIGHTS_AIR.
+static IN_AIR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/reflections_in_air.spv"));
 static RESOLVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/resolve.spv"));
 
 /// Pixels across and down per workgroup: `GROUP` in `shaders/reflections.slang`.
@@ -321,11 +323,12 @@ struct Push {
     dispatch_args: u64,
     medium: u64,
     found: u64,
+    frame: u64,
 }
 
 const _: () = {
     assert!(size_of::<Push>() <= 128);
-    assert!(size_of::<Push>() == 112);
+    assert!(size_of::<Push>() == 120);
     assert!(offset_of!(Push, pyramid) == 0);
     assert!(offset_of!(Push, trace) == 8);
     assert!(offset_of!(Push, depths) == 16);
@@ -338,6 +341,7 @@ const _: () = {
     assert!(offset_of!(Push, dispatch_args) == 88);
     assert!(offset_of!(Push, medium) == 96);
     assert!(offset_of!(Push, found) == 104);
+    assert!(offset_of!(Push, frame) == 112);
 };
 
 /// `Resolve` in `shaders/resolve.slang`, field for field.
@@ -759,6 +763,8 @@ pub(crate) struct MediumPlanInputs {
     pub(crate) prev_fog: Option<(ImageId, ImageId)>,
     pub(crate) sky_irradiance: Option<ImageId>,
     pub(crate) aerial: Option<ImageId>,
+    /// What lights the air that rays cross, where the fog has a volume and no rays are traced.
+    pub(crate) air: Option<RtPlanInputs>,
 }
 
 /// Graph resources read by `rt_reflections_main` when ray-traced reflection fallback is planned.
@@ -795,6 +801,13 @@ impl RtPlanInputs {
 /// Callback building [`FrameData`] for ray-traced reflection shading from a bindless lookup.
 pub(crate) type RtFrameDataFn<'a> = dyn Fn(&dyn Fn(ImageId) -> u32) -> FrameData + 'a;
 
+/// Runtime inputs for recording the screen's reflections in fog that has a volume.
+pub(crate) struct AirRecordInputs<'a> {
+    /// `ReflectionPass::make_in_air`'s.
+    pub(crate) trace: &'a ComputePipeline,
+    pub(crate) frame_data: &'a RtFrameDataFn<'a>,
+}
+
 /// Runtime inputs for recording the ray-traced reflection fallback pass.
 pub(crate) struct RtRecordInputs<'a> {
     pub(crate) traced: &'a TracedScene,
@@ -821,6 +834,8 @@ pub(crate) struct Plan {
     prev_fog: Option<(ImageId, ImageId)>,
     sky_irradiance: Option<ImageId>,
     aerial: Option<ImageId>,
+    /// Whether the rays cross fog that has a volume, whose light they read from the frame.
+    in_air: bool,
     pyramid: BufferId,
     levels: [Option<PassId>; MOST_LEVELS],
     kept: ImageId,
@@ -928,7 +943,7 @@ pub(crate) struct Keep {
 /// - `kept` holds the kept colors' clip space, exposure and medium state from
 ///   [`Images::traced_against`]. Without them, no ray looks for its hit in the view.
 /// - `kept_scale` rescales the kept colors to this frame's exposure (its exposure over theirs).
-/// - `curr_fog` is this frame's analytic height fog (`sums == 0`).
+/// - `curr_fog` is this frame's height fog as rays off the view take it (`sums == 0`).
 /// - `rays` says whether the trace writes each ray's outcome in place of what it found, for
 ///   [`crate::Channel::ReflectionRays`].
 pub(crate) struct Seen {
@@ -993,6 +1008,11 @@ impl ReflectionPass {
             #[cfg(target_os = "macos")]
             generate,
         })
+    }
+
+    /// The screen's trace for fog that has a volume, which lights the air that rays cross.
+    pub(crate) fn make_in_air(device: &Arc<Device>) -> Result<ComputePipeline> {
+        ComputePipeline::new(device, "reflections in air", IN_AIR, c"trace_main")
     }
 
     pub(crate) fn install_rt(&mut self, rt: RtPipelines) {
@@ -1106,10 +1126,17 @@ impl ReflectionPass {
             .chain(kept_any.then_some(kept))
             .chain(normals.into_iter().flatten())
             .chain(distinct_motions.into_iter().flatten())
-            .chain(medium.prev_fog.into_iter().flat_map(|(s, f)| [s, f]))
-            .chain(medium.sky_irradiance)
-            .chain(medium.aerial);
+            .chain(medium.prev_fog.into_iter().flat_map(|(s, f)| [s, f]));
+        // What lights the air holds the sky's irradiance and the aerial perspective too.
+        let sampled = sampled.chain(
+            (medium.sky_irradiance.into_iter().chain(medium.aerial))
+                .filter(|_| medium.air.is_none()),
+        );
         let trace = sampled.fold(trace, ComputePass::sample);
+        let trace = match &medium.air {
+            Some(air) => air.read(trace),
+            None => trace,
+        };
         let trace = match rt_buffers {
             Some((_, missed_pixels, dispatch_args)) => trace
                 .write_buffer(missed_pixels)
@@ -1227,6 +1254,7 @@ impl ReflectionPass {
             prev_fog: medium.prev_fog,
             sky_irradiance: medium.sky_irradiance,
             aerial: medium.aerial,
+            in_air: medium.air.is_some(),
             pyramid,
             levels,
             kept,
@@ -1273,6 +1301,7 @@ impl ReflectionPass {
         frame: &mut Frame<'_>,
         plan: &Plan,
         seen: &Seen,
+        air: Option<&AirRecordInputs<'_>>,
         rt: Option<&RtRecordInputs<'_>>,
     ) -> Result<()> {
         let (count, starts, _) = pyramid(plan.size);
@@ -1362,6 +1391,13 @@ impl ReflectionPass {
             || seen.curr_fog != FogData::default()
             || prev_aerial_luminance > 0.0
             || seen.curr_aerial_luminance > 0.0;
+        let (tracing, lit) = match air.filter(|_| plan.in_air) {
+            Some(air) => {
+                let data = (air.frame_data)(&|image| pass.sampled(image));
+                (air.trace, pass.upload(bytemuck::bytes_of(&data))?.address())
+            }
+            None => (&self.trace, 0),
+        };
         let medium_addr = if has_medium {
             let medium = MediumTrace {
                 world_from_ahead,
@@ -1442,9 +1478,10 @@ impl ReflectionPass {
                 After::Blurs { .. } => 0,
                 After::Resolve { found, .. } => pass.address(*found),
             },
+            frame: lit,
             ..Push::default()
         };
-        pass.set_pipeline(&self.trace);
+        pass.set_pipeline(tracing);
         pass.push_constants(bytemuck::bytes_of(&push));
         // Over the levels' padding too, because the trace clears it.
         let [width, height] = match &plan.after {

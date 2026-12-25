@@ -1576,6 +1576,7 @@
                     1,
                 ],
                 blend: Alpha,
+                lit: false,
             ),
             Transform: (
                 translation: (-0.92, 4.15, 2.5),
@@ -2049,6 +2050,7 @@
                     1,
                 ],
                 blend: Alpha,
+                lit: false,
             ),
             Transform: (
                 translation: (-6.75, -2.09, 2.5),

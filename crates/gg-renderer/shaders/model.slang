@@ -30,9 +30,13 @@
 // Kept meshlets also draw into the visibility buffer, which visibility.slang shades: each fragment
 // writes its draw, meshlet, triangle and ID, cut out as `fragment_main` cuts it.
 
+#if defined(GLASS)
+#define LIGHTS_AIR
+#endif
 #include "shading.slang"
 #include "fog.slang"
 #if defined(GLASS)
+#include "air.slang"
 #include "refraction.slang"
 #endif
 

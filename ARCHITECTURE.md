@@ -2981,7 +2981,7 @@ nothing.
 | Reflections | Mirror rays traced through a pyramid of the nearest front and farthest back depths; levels of the reflections and their surfaces, by which shading blurs them | `reflections depth`, `reflections`, `reflections blur` | `reflections.rs` |
 | Shading | Shades the visibility buffer, then draws the rest: sky, other opaque runs, what blends. Without a buffer, the forward `view` pass | `view shading`, `view rest`, `view` | `mesh/visibility.rs`, `mesh.rs` |
 | Distances | Where soft particles draw over something opaque: how far ahead along the view what's opaque is, from depth | `view distances` (`view distances`) | `particles.rs` |
-| Fog | Under a perspective: after the shadows, draws what covers the fog from above; lights a volume of froxels within its reach, blended into the last frame's, and sums it front to back. Fogs what's opaque from depth | `fog cover` (`fog cover`), `fog volume light`, `fog volume sums`, `fog` | `fog.rs`, `fog/cover.rs` |
+| Fog | Under a perspective: finds the light bounce light's probes bring to the air, or without them draws what covers the fog from above, after the shadows; lights a volume of froxels within its reach, blended into the last frame's, and sums it front to back. Fogs what's opaque from depth | `fog cover` (`fog cover`), `fog volume air`, `fog volume light`, `fog volume sums`, `fog` | `fog.rs`, `fog/cover.rs` |
 | What blends, apart | Under fog or soft particles, or where what blends splits at glass: what blends, fogging itself, soft particles fading by the distances. Before it where it splits, the depth of the nearest glass; after the rest, what blends behind that glass | `glass depth` (`glass depth`), `view blended` | `frame/plan.rs`, `frame/record.rs`, `behind.rs` |
 | Glass | Where the view draws glass: the back faces of solids' glass that bends light, and what such glass past them takes of the light; a copy of the view's colors (and 6 mip levels only when any glass draw is rough) and depth; where the frame traces reflections, the nearest glass's normals and depth, and mirror rays from its pixels; then glass, and what blends in front of it | `glass back faces` (`glass back depth`, `glass back normals`), `glass beyond` (`glass beyond`), `behind glass`, `behind glass level`, `glass front` (`glass front normals`, `glass front depth`), `glass rays reset`, `glass rays`, `glass rays dispatch`, `glass reflections` (`glass reflections`), `view glass` (`behind glass`, optional `behind glass 1`–`6`, `behind glass depth`) | `behind.rs`, `reflections/glass.rs`, `frame/plan.rs`, `frame/record.rs` |
 | Antialiasing | TAA's resolve, at the view's size; or SMAA | `taa resolve` (`view resolved`); `smaa edges`, `smaa weights`, `smaa blend` (`view antialiased`) | `taa.rs`, `smaa.rs` |
@@ -3664,16 +3664,33 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     form goes on past them.
   - Froxels, not a march per pixel: what blends reads the same volume, and the cost is per froxel.
     So a shaft narrower than a froxel blurs.
-  - Within the volume, the sky lights only air that sees the sky. A cover, the depth of what's
-    opaque drawn straight down round the eye each frame, gives each froxel's point the share of
-    the sky above its horizon, by solid angle: none under a roof. So shafts show in daylight fog
-    indoors.
-    - A height map, not distance fields or bounce probes, because fog runs independently of bounce
-      light. It can't see under overhangs: air there sees no sky past the overhang's side.
-    - Views without bounce light keep the whole sky's light on surfaces, so covered rooms don't go
-      black. Views with bounce light (`Environment::bounce_light`) replace flat sky diffuse and
-      specular with probe-weighted geometry bounce and sky visibility (`bounce_light.rs`,
-      `shaders/bounce.slang`), and cap AO's radius to half of cascade 0's spacing.
+  - Within the volume, the light from all around is what bounce light's probes find in the air: the
+    sky's in the shares they see of it, and what surfaces send. So shafts show in daylight fog
+    indoors, and a covered hall's fog glows as dimly as its walls.
+    - Fog takes it as irradiance from ahead of the eye's way and from behind it, in the shares that
+      match its phase function's slope. An average over all ways would light a street's fog by the
+      sky overhead, which fog that scatters forward sends down, not along the street.
+    - It's found in cells of 2 froxels each way, because probes stand far apart.
+    - No froxel is lit farther than its column shows, so what's lit behind a thin wall doesn't
+      shine through. Once what hid a froxel leaves, it starts over, so nothing trails behind it.
+  - Without bounce light, a cover hides the sky from the air: the depth of what's opaque drawn
+    straight down round the eye each frame. Each froxel's point takes the share of the sky above its
+    horizon, weighed by the phase function: none under a roof. A height map can't see under
+    overhangs, so air there sees no sky past the overhang's side.
+  - Rays off the view, the screen's reflections' and glass's, cross fog that the volume doesn't hold.
+    All of such a way is lit as the air halfway through its fog is: from all around by the probes,
+    and by the sun where its shadows let it (`shaders/air.slang`). The froxels hold light scattered
+    toward the eye, not along the ray.
+  - Lit particles (`ParticleEmitter::lit`) take the air's light too: from all around by the probes,
+    and from every light past its shadows. They scatter it alike every way, so they need no normal.
+    - Each looks it up at four points, in its vertex shader: 1.4 ms for 100,000 in view on an M5
+      Max, and nothing for those off it. A volume that they shared with the fog would hold the light
+      that the fog's phase function sends the eye, not the mean, and leak through walls as thick as
+      its cells.
+  - Views without bounce light keep the whole sky's light on surfaces, so covered rooms don't go
+    black. Views with bounce light (`Environment::bounce_light`) replace flat sky diffuse and
+    specular with probe-weighted geometry bounce and sky visibility (`bounce_light.rs`,
+    `shaders/bounce.slang`), and cap AO's radius to half of cascade 0's spacing.
 - Bounce light's probes hold the light of paths, as far apart as they stand. The GPU tests hold them
   to paths traced in the Cornell boxes, a sunlit room and a court.
   - A probe's light is the mean of its updates, each of 64 rays that go on through one

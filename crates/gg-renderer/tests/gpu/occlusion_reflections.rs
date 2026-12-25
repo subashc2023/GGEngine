@@ -4139,7 +4139,7 @@ pub fn rt_reflections_mirror_floor_has_no_ao_contact_halo() {
 /// wall, with a narrow foreground occluder blocking direct view at `x = 0` so SSR handles the open
 /// region while RT handles the occluded region. Asserts SSR (both analytic and volumetric fog) is
 /// single-fogged (not double-fogged) and matches RT. Part 2 repeats the SSR-vs-RT check over a
-/// 12 km distant wall under a hazy `Atmosphere`.
+/// 12 km distant wall under a hazy `Atmosphere`, and that volumetric fog too thin to see leaves both.
 pub fn reflections_in_fog_are_not_double_fogged_and_match_rt() {
     const WIDTH: u32 = 128;
     const HEIGHT: u32 = 96;
@@ -4404,15 +4404,36 @@ pub fn reflections_in_fog_are_not_double_fogged_and_match_rt() {
             max_roughness: 0.6,
             ray_traced: true,
         });
-        for _ in 0..6 {
-            let data = RenderData {
-                exposure: 1.0e-5,
-                reflections: far_rt,
-                ..stores.data(viewport, viewpoint, &draws)
-            };
-            render_without_ui(&mut renderer, data);
-        }
-        let hdr = light_read(&renderer);
+        let mut lit = |reflections, fog: Option<Fog>| {
+            for _ in 0..6 {
+                let data = RenderData {
+                    exposure: 1.0e-5,
+                    reflections,
+                    fog,
+                    ..stores.data(viewport, viewpoint, &draws)
+                };
+                render_without_ui(&mut renderer, data);
+            }
+            light_read(&renderer)
+        };
+        // Fog too thin to see, whose volume lights the air that the screen's rays cross, changes
+        // nothing.
+        let far_ssr = far_rt.map(|rt| Reflections {
+            ray_traced: false,
+            ..rt
+        });
+        let thin = Fog {
+            density: 1.0e-9,
+            falloff: 0.0,
+            ..Fog::default()
+        };
+        let [clear, thin] = [None, Some(thin)]
+            .map(|fog| luminance(light_mean(&lit(far_ssr, fog), WIDTH, px_open, 1)));
+        assert!(
+            (clear - thin).abs() < 0.05 * clear,
+            "a reflection shows {thin:.4} in fog too thin to see, not {clear:.4}"
+        );
+        let hdr = lit(far_rt, None);
         let ssr_open = light_mean(&hdr, WIDTH, px_open, 1);
         let rt_occ = light_mean(&hdr, WIDTH, px_occ, 1);
         assert!(

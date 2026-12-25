@@ -81,6 +81,13 @@ static const float EDGE_FADE_CELLS = 1.0;
 static const float WRAP_KNEE = 0.20;
 
 float front_hemisphere_weight(float3 dir_world, float3 vertex_normal) {
+#if defined(LIGHTS_AIR)
+    // Air has no surface: probes all round it count. Only shaders that light air ask, since the
+    // least change to one that walks hierarchies can lose KosmicKrisp a value (docs/DEFECTS.md).
+    if (all(vertex_normal == float3(0.0))) {
+        return 1.0;
+    }
+#endif
     return smoothstep(0.0, WRAP_KNEE, dot(dir_world, vertex_normal)) + 0.0001;
 }
 
@@ -518,7 +525,8 @@ bool round_lamp(Lamps lamps, float3 u, out float3 way) {
 // Geometric and shading inputs for sampling bounce light at a surface point.
 struct Ways {
     float3 world;
-    // Geometric/interpolated normal: drives NORMAL_BIAS and backface wrap weight.
+    // Geometric/interpolated normal: drives NORMAL_BIAS and backface wrap weight. 0 in air, in
+    // shaders that define LIGHTS_AIR.
     float3 vertex_normal;
     // Shaded normal (or reflection direction): drives octahedral irradiance lookup only.
     float3 normal;

@@ -81,7 +81,7 @@ const COMPUTE: [(&str, &[&str]); 33] = [
         &["clear_main", "histogram_main", "average_main"],
     ),
     ("fogging", &["fog_main"]),
-    ("fog_volume", &["light_main", "sum_main"]),
+    ("fog_volume", &["air_main", "light_main", "sum_main"]),
     ("gather", &["gather_main"]),
     ("glass_rays", &["glass_rays_main"]),
     ("lens", &["lens_main"]),
@@ -341,6 +341,17 @@ fn main() {
             &["WALKED_PROBES", "METAL_INTERSECTIONS"],
         );
     }
+    // The screen's reflections in fog that has a volume, apart: what lights the air is much code for
+    // views that have none.
+    let tracing = &[("trace_main", "compute")];
+    jobs.add_defined(
+        "reflections",
+        "reflections_in_air",
+        tracing,
+        &["LIGHTS_AIR"],
+    );
+    // Lit particles, apart for the same reason.
+    jobs.add_defined("particles", "particles_lit", drawing, &["LIGHTS_AIR"]);
     // The path tracer by itself, for its digest: `trace` and `trace_walked` hold the raster's rays
     // too, whose edits change nothing paths find.
     let paths: Vec<_> = (walked.iter())

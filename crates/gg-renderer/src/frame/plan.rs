@@ -141,7 +141,7 @@ impl<'r> Reads<'r> {
     /// What the draws light by: the sky's light as its prefiltering frame left it, the
     /// atmosphere's tables, the shadows, with what glass lets through, the lamps' shadows, and
     /// bounce light's probes.
-    fn lit(self) -> impl Iterator<Item = ImageId> + 'r {
+    fn lit(self) -> impl Iterator<Item = ImageId> + Clone + 'r {
         let tables = self.tables.into_iter().flat_map(atmosphere::Plan::sampled);
         (self.sky.into_iter().flat_map(sky::Plan::sampled))
             .chain(tables)
@@ -1172,7 +1172,7 @@ fn plan_draws(
         };
         let sky_irradiance = viewing.plan.as_ref().map(|plan| plan.sampled()[1]);
         let aerial = viewing.tables.as_ref().map(atmosphere::Plan::aerial);
-        let rays_read = (rt_reflections || near.is_some()).then(|| RtPlanInputs {
+        let read = RtPlanInputs {
             #[cfg(target_os = "macos")]
             metal: viewing.metal,
             skin: reads.skin.map(SkinPlan::buffer),
@@ -1183,7 +1183,8 @@ fn plan_draws(
             lamps: reads.lamps,
             sky: reads.sky.map(sky::Plan::sampled),
             aerial,
-        });
+        };
+        let rays_read = (rt_reflections || near.is_some()).then_some(read);
         let scene = rays_read.as_ref().zip(emitter_tree);
         let gathered = (near.zip(scene)).map(|(near, (scene, emitter_tree))| {
             let inputs = near::Inputs {
@@ -1213,6 +1214,7 @@ fn plan_draws(
                 prev_fog,
                 sky_irradiance,
                 aerial,
+                air: (viewing.fog_volume.filter(|_| !rt_reflections)).map(|_| read),
             };
             let rt_inputs = rays_read.filter(|_| rt_reflections);
             graph.stage("reflections");

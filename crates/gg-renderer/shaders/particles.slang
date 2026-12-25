@@ -15,9 +15,20 @@
 // A soft one, in a pass with the view's distances (view_distances.slang), fades out in front of
 // what's opaque behind it. It shows by smoothstep of the gap along the view, over its softness:
 // linear would show a faint line at each end of the fade.
+//
+// A lit one shows its color times the light that reaches it, as air.slang finds it. It scatters
+// light alike every way, as a puff of smoke does, so it has no normal, and the vertex shader finds
+// its light, once a corner. This compiles twice. Lit ones draw by the one with LIGHTS_AIR, so the
+// shader of the others stays small.
 
+#if defined(LIGHTS_AIR)
+#include "shading.slang"
+#include "fog.slang"
+#include "air.slang"
+#else
 #include "mesh.slang"
 #include "fog.slang"
+#endif
 #include "particle.slang"
 
 [[vk::binding(0, 0)]] Texture2D<float> floats[];
@@ -61,6 +72,10 @@ struct Varyings {
     nointerpolation float ahead;
     // Over how far it fades in front of what's opaque: 0 for not at all, as without distances.
     nointerpolation float softness;
+#if defined(LIGHTS_AIR)
+    // The light it shows of a color of 1, exposed.
+    float3 light;
+#endif
 };
 
 // The quad's corners in index order, counterclockwise from its bottom left.
@@ -70,6 +85,38 @@ static const float2 CORNERS[4] = {
     float2(0.5, 0.5),
     float2(-0.5, 0.5),
 };
+
+#if defined(LIGHTS_AIR)
+// Whether a particle at `position`, whose corners are within `reach` of it, is past a side of the
+// view. Its quad faces the view, so its corners are all as far ahead.
+bool off_view(float3 position, float reach) {
+    float4 middle = mul(push.clip_from_world, float4(position, 1.0));
+    float2 right = mul(push.clip_from_world, float4(push.right, 0.0)).xy;
+    float2 up = mul(push.clip_from_world, float4(push.up, 0.0)).xy;
+    return any(abs(middle.xy) - reach * (abs(right) + abs(up)) > middle.w);
+}
+
+// Whether nothing lights the frame, so what's lit shows its color unlit, as shading.slang's `lit`
+// has it.
+bool unlit_frame(Frame* frame) {
+    return frame.light_count == 0 && frame.specular_levels == 0 && frame.probes.irradiance == 0;
+}
+
+// The light that a particle `size` across of color 1 scatters toward the eye at `world`, exposed:
+// the mean of what reaches it from every way.
+float3 light_at(Frame* frame, float3 world, float size) {
+    if (unlit_frame(frame)) {
+        return float3(1.0);
+    }
+    float3 way = view_ray(*frame, world).way;
+    // A lamp in the middle of a ball of radius r lights it by 3 / r^2 in the mean, a third as far
+    // off squared. At a point, a puff that a lamp passes through would flash.
+    float nearest2 = size * size / 12.0;
+    float3 light = air_light_all_around(frame, world, -way)
+        + lamps<true>(frame, world, way, 0.0, nearest2);
+    return min(light * frame.exposure, BRIGHTEST);
+}
+#endif
 
 [shader("vertex")]
 Varyings vertex_main(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID) {
@@ -94,6 +141,9 @@ Varyings vertex_main(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanIns
     out.boxed = look.boxed;
     out.ahead = 0.0;
     out.softness = 0.0;
+#if defined(LIGHTS_AIR)
+    out.light = float3(0.0);
+#endif
     // Not born yet, or dead: every corner at one point past the far plane, drawing nothing.
     if (!(age >= 0.0 && age < lifetime)) {
         out.position = float4(0.0, 0.0, -1.0, 1.0);
@@ -123,11 +173,24 @@ Varyings vertex_main(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanIns
     float2 seen = float2(dot(now, push.right), dot(now, push.up));
     float streak = look.stretch * length(seen);
     float2 placed;
+#if defined(LIGHTS_AIR)
+    // What no pixel shows isn't lit: off the view, no cluster says which lights reach it, and it
+    // would take them all.
+    if (off_view(position, 0.75 * size + max(streak, 0.0))) {
+        out.position = float4(0.0, 0.0, -1.0, 1.0);
+        return out;
+    }
+    // The quad's middle, from the particle.
+    float2 middle = float2(0.0);
+#endif
     // False for no stretch, one that isn't a number, and a particle at rest as seen.
     if (streak > 0.0) {
         float2 along = seen / length(seen);
         float2 across = float2(-along.y, along.x);
         placed = along * (corner.x * (size + streak) - streak * 0.5) + across * corner.y * size;
+#if defined(LIGHTS_AIR)
+        middle = along * (streak * -0.5);
+#endif
     } else {
         float turn = particle.angle + spin * age;
         placed = float2(cos(turn) * corner.x - sin(turn) * corner.y,
@@ -137,6 +200,13 @@ Varyings vertex_main(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanIns
     out.position = mul(push.clip_from_world, float4(world, 1.0));
     Frame frame = *push.frame;
     out.fog = fog_at(frame, world);
+#if defined(LIGHTS_AIR)
+    // Halfway from the middle to the corner. A pixel of a puff shows light from all through its
+    // depth there, which changes less over the puff than the light at its face does. And corners
+    // reach into the ground and walls it stands by.
+    float2 lit = 0.5 * (middle + placed);
+    out.light = light_at(push.frame, position + push.right * lit.x + push.up * lit.y, size);
+#endif
     // Up across right is the way the view looks.
     out.ahead = dot(world - frame.camera, cross(push.up, push.right));
     out.softness = push.distances != 0 ? look.softness : 0.0;
@@ -193,6 +263,9 @@ Drawn fragment_main(Varyings input) {
         alpha *= smoothstep(0.0, input.softness, behind - input.ahead);
     }
     float3 premultiplied = max(color.rgb, float3(0.0)) * alpha;
+#if defined(LIGHTS_AIR)
+    premultiplied *= input.light;
+#endif
     // What adds or covers next to nothing changes no pixel, but its ID would hide what's behind it
     // from picks. It writes no depth, so it keeps early depth testing.
     float shown = input.additive != 0 ? max(premultiplied.r, max(premultiplied.g, premultiplied.b))
@@ -201,13 +274,18 @@ Drawn fragment_main(Varyings input) {
         discard;
     }
     Drawn out;
-    // Unlit, but fogged: one far off in fog fades into it as what's behind does, and one that adds
-    // its light adds less.
+    // Fogged, even unlit: one far off in fog fades into it as what's behind does, and one that
+    // adds its light adds less.
     float4 color_out = float4(premultiplied, input.additive != 0 ? 0.0 : alpha);
     out.color = fogged_premultiplied(input.fog, color_out);
     out.id = input.id;
     out.motion = float4(0.0, 0.0, 0.0, saturate(shown));
+#if defined(LIGHTS_AIR)
+    float v = unlit_frame(push.frame) ? 0.0 : out.color.a;
+    out.lit = float4(v, v, v, out.color.a);
+#else
     out.lit = float4(0.0, 0.0, 0.0, out.color.a);
+#endif
     return out;
 }
 

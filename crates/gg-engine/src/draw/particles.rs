@@ -23,6 +23,7 @@ fn emission(emitter: &ParticleEmitter) -> Emission {
         texture: emitter.texture,
         cells: emitter.cells,
         additive: emitter.blend == ParticleBlend::Additive,
+        lit: emitter.lit,
         stretch: emitter.stretch,
         softness: emitter.softness,
     }

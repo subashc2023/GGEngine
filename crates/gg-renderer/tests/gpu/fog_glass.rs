@@ -945,6 +945,7 @@ pub(crate) fn what_blends_splits_at_the_rasters_nearest_glass() {
             texture: Some(Texture::WHITE),
             cells: [1, 1],
             additive: false,
+            lit: false,
             stretch: 0.0,
             softness: 0.0,
         };
@@ -2241,6 +2242,7 @@ pub(crate) fn fog_dims_and_lights_as_its_integral_says() {
                 texture: Some(Texture::WHITE),
                 cells: [1, 1],
                 additive: false,
+                lit: false,
                 stretch: 0.0,
                 softness: 0.0,
             };
@@ -2596,6 +2598,7 @@ impl FoggedScene {
             texture: None,
             cells: [1, 1],
             additive: false,
+            lit: false,
             stretch: 0.0,
             softness: 0.0,
         };

@@ -26,7 +26,7 @@ use crate::fog::FogPass;
 use crate::lens::LensPass;
 use crate::mesh::{MeshPass, likely_variants, make_variant};
 use crate::motion_blur::MotionBlurPass;
-use crate::particles::ParticlePass;
+use crate::particles::{Missing, ParticlePass};
 use crate::shader::{self, Added};
 use crate::skin::Skinning;
 use crate::view_blur::ViewBlurPass;
@@ -151,7 +151,7 @@ fn make(device: &Arc<Device>, shaders: Vec<Arc<Added>>, drawing: Drawing, stop: 
             each(&|| make_variant(device, shader, variant).map(drop));
         }
     }
-    each(&|| ParticlePass::make_core(device).map(drop));
+    each(&|| ParticlePass::make(device, Missing::CORE).map(drop));
     each(&|| ParticlePass::make_distances(device).map(drop));
     each(&|| ViewBlurPass::new(device).map(drop));
     if glass {
@@ -162,6 +162,7 @@ fn make(device: &Arc<Device>, shaders: Vec<Arc<Added>>, drawing: Drawing, stop: 
         each(&|| MeshPass::make_layered(device).map(drop));
     }
     if models {
+        each(&|| ParticlePass::make(device, Missing::LIT).map(drop));
         each(&|| Lighting::make_pipeline(device).map(drop));
         each(&|| Skinning::make_pipeline(device).map(drop));
         each(&|| BloomPass::new(device).map(drop));

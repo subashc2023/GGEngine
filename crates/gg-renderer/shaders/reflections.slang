@@ -41,11 +41,20 @@
 // The pyramid is a pointer the push constants hold, indexed, and each entry point reads through
 // functions of its own, as pyramid.slang says why. `Push` and `Trace` match `Push` and `Trace` in
 // src/reflections.rs field for field.
+//
+// `trace_main` compiles twice. The one with LIGHTS_AIR runs where the fog has a volume, and lights
+// the air that rays cross as the volume does.
 
+#if defined(LIGHTS_AIR)
+#include "shading.slang"
+#include "fog.slang"
+#include "air.slang"
+#else
 #include "mesh.slang"
 #include "fog.slang"
 #include "aerial.slang"
 #include "lobe.slang"
+#endif
 
 [[vk::binding(0, 0)]] Texture2D<float> depths[];
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> storage[];
@@ -108,7 +117,7 @@ struct Trace {
 };
 
 // Medium parameters for un-fogging / un-hazing kept frame N-1 colors and re-applying frame N
-// aerial haze and analytic height fog along each SSR ray (`MediumTrace` in src/reflections.rs).
+// aerial haze and height fog along each SSR ray (`MediumTrace` in src/reflections.rs).
 struct MediumTrace {
     float4x4 world_from_ahead;
     Fog prev_fog;
@@ -165,6 +174,10 @@ struct ReflectionPush {
     MediumTrace* medium;
     // Each pixel's ray where `Trace::noise` asks, as `ray_packed` has it, row by row.
     uint2* found;
+#if defined(LIGHTS_AIR)
+    // The frame, for the light that reaches the air rays cross.
+    Frame* frame;
+#endif
 };
 [[vk::push_constant]] ConstantBuffer<ReflectionPush> push;
 
@@ -178,7 +191,7 @@ static const uint MOST_STEPS = 1024;
 // The largest float short of infinity, FidelityFX's FFX_SSSR_FLOAT_MAX.
 static const float FLOAT_MAX = 3.402823466e38;
 // How far past a texel's edge a ray steps into the next, in pixels, as FidelityFX's `uv_offset`.
-static const float NUDGE = 0.005;
+static const float STEP_PAST = 0.005;
 // The share of the view's height over which hits fade toward its edges, as FidelityFX's; and of a
 // ray's reach over which they fade toward its end.
 static const float EDGE_FADE = 0.05;
@@ -358,7 +371,8 @@ bool march(Trace trace, float3 origin, float3 way, out float t) {
                             way.z != 0.0 ? 1.0 / way.z : FLOAT_MAX);
     // The side of each texel it leaves by, and its step past that side, each way.
     float2 side = float2(way.x < 0.0 ? 0.0 : 1.0, way.y < 0.0 ? 0.0 : 1.0);
-    float2 nudge = float2(way.x < 0.0 ? -NUDGE : NUDGE, way.y < 0.0 ? -NUDGE : NUDGE);
+    float2 nudge = float2(way.x < 0.0 ? -STEP_PAST : STEP_PAST,
+                          way.y < 0.0 ? -STEP_PAST : STEP_PAST);
     // Out of its own pixel first, which it would otherwise find itself in.
     float2 leaving = (floor(origin.xy) + side + nudge - origin.xy) * inverse.xy;
     t = min(leaving.x, leaving.y);
@@ -730,11 +744,16 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
                         float refl_dist = length(refl_delta);
                         float3 refl_way =
                             refl_dist > 1.0e-5 ? refl_delta / refl_dist : float3(0.0, 1.0, 0.0);
+#if defined(LIGHTS_AIR)
+                        float4 refl_fog =
+                            fog_off_view(push.frame, refl_world, refl_way, refl_dist, false);
+#else
                         Fog refl_fog_params =
                             fog_from(medium.curr_fog, medium.curr_camera, refl_world);
                         float4 refl_fog = fog_along_analytic(
                             refl_fog_params, medium.irradiance, medium.curr_specular_levels,
                             medium.curr_sky_turn, refl_world, refl_way, refl_dist, false);
+#endif
                         color = fogged(refl_fog, float4(hazed_refl, 1.0)).rgb;
                         if (rt_enabled) {
                             trust *= smoothstep(0.05, 0.20, prev_fog_val.a * prev_haze.a);

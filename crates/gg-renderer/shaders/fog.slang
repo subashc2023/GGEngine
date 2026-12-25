@@ -21,8 +21,10 @@
 //
 // Within the fog's volume (`sums` not 0), the way to a point is read from the sums that
 // fog_volume.slang adds up front to back, where the sun's light is shadowed instead of scaled, and
-// the sky's reaches only air that sees the sky. Past the volume's reach, the closed form goes on
-// from its far side, carrying the final slice's temporally blended sky share (`far_sky`).
+// the light from all around is what reaches the air. Past the volume's reach, the closed form goes
+// on from its far side, carrying the final slice's temporally blended share of it (`far_sky`).
+//
+// air.slang's `fog_off_view` lights the ways of rays off the view as the volume lights the air.
 //
 // What's let through is `least` or more, the opacity's cap, over the whole way.
 

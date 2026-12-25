@@ -959,7 +959,13 @@ impl Recorder<'_> {
                 None => (None, 0, false),
             },
         };
-        let curr_fog = FogData::new(data.fog, curr_sky_luminance, fog_sun, exposure, None);
+        // The fog as rays off the view take it, which read no sums, but light the air as the volume
+        // does as far as it reaches. Traced rays don't, nor do the screen's beside them, so that
+        // both show the same fog.
+        let volume = viewing.fog_volume.filter(|_| !viewing.rt_reflections);
+        let volume = volume.map(|_| unjittered);
+        let fogged = |sky| FogData::new(data.fog, sky, fog_sun, exposure, volume);
+        let curr_fog = fogged(curr_sky_luminance);
         let curr_aerial_luminance = atmosphere
             .as_ref()
             .filter(|_| tables.is_some())
@@ -1019,7 +1025,7 @@ impl Recorder<'_> {
                 shadows: shadows.unwrap_or_default(),
                 shadow_places,
                 clusters,
-                fog: FogData::new(data.fog, sky_lum, fog_sun, exposure, None),
+                fog: fogged(sky_lum),
                 aerial: aerial.unwrap_or_default(),
                 probes: bounce_lit
                     .then_some(before.bounce.as_ref())
@@ -1049,6 +1055,10 @@ impl Recorder<'_> {
                 coat: meshes.coat_address(),
                 frame_data: &rt_frame_data,
             });
+        let in_air = (self.passes.fog.reflections()).map(|trace| reflections::AirRecordInputs {
+            trace,
+            frame_data: &rt_frame_data,
+        });
         // Records the occlusion and reflections `early` has, as the frame's next passes.
         let (ao_pass, reflection_pass) =
             (self.passes.ao.as_ref(), self.passes.reflections.as_ref());
@@ -1067,7 +1077,7 @@ impl Recorder<'_> {
             if let (Some(plan), Some(seen)) = (&early.reflections, &reflections_seen) {
                 reflection_pass
                     .expect("reflection pass prepared before frame")
-                    .record(frame, plan, seen, rt_record.as_ref())?;
+                    .record(frame, plan, seen, in_air.as_ref(), rt_record.as_ref())?;
             }
             Ok::<_, Error>(())
         };

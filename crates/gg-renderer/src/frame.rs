@@ -1708,11 +1708,15 @@ impl Renderer {
             fogged: full_raster && data.fog.is_some_and(|fog| fog.shows()),
             fog_volume: effects.volumed.then(|| {
                 let reach = data.fog.map_or(0.0, |fog| fog.volume);
-                // Only what casts shadows covers the fog.
-                let cover = (self.passes.meshes.casts(data.draws))
+                // Bounce light says how much of the sky the air sees, unless no light may reach its
+                // probes. Else only what casts shadows covers the fog.
+                let probed = bounce_input.is_some();
+                let known = probed && (sky.is_some() || has_shining_lights);
+                let cover = (!known && self.passes.meshes.casts(data.draws))
                     .then(|| fog::Cover::fit(data.viewpoint.position, data.origin, reach));
+                let air = fog::Air { probed, cover };
                 let forgets = data.forgets_history();
-                (self.carried.fog).volumed(firsts.fog, drawing, rendered, reach, forgets, cover)
+                (self.carried.fog).volumed(firsts.fog, drawing, rendered, reach, forgets, air)
             }),
             fog_first: firsts.fog,
             bounce: bounce_input,
