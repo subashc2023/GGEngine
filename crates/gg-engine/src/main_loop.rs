@@ -67,8 +67,8 @@ pub(crate) fn run_headless(
     let real_time = embedded || args.real_time || matches!(args.net, Some(Net::Connect(_)));
     let [mut width, mut height] = args.size.unwrap_or([1280, 720]);
     // An embedded run keeps the pipeline cache's file, because a tool rebuilds and restarts the
-    // run at each change it can neither patch in nor restart in place. A restart in place hands
-    // the cache on in memory. Other runs keep none (`pipeline_cache`).
+    // run at each change it can neither patch in nor restart in place. Other runs keep none
+    // (`pipeline_cache`).
     let pipelines = embedded
         .then(|| {
             pipeline_cache::path(app.name, std::env::consts::OS, |name| {
@@ -158,11 +158,11 @@ pub(crate) fn run_headless(
                     let restored = restart.build(app, ticks, teardown_ms).and_then(|restored| {
                         let started = Instant::now();
                         render.renew(|old| {
-                            // The old renderer's cache holds the file's pipelines and this run's.
-                            // Without it, the file starts the new cache. Either way the new
-                            // renderer's pipelines save to the file at exit.
-                            let cache = (old.pipeline_cache().ok().flatten())
-                                .or_else(|| pipelines.as_deref().map(pipeline_cache::load));
+                            // The old renderer's pipelines reach the new one through the file.
+                            let cache = pipelines.as_deref().map(|path| {
+                                pipeline_cache::save(path, &old);
+                                pipeline_cache::load(path)
+                            });
                             drop(old);
                             let settings = Settings {
                                 pipeline_cache: cache.as_deref(),

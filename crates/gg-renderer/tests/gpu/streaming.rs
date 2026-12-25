@@ -966,6 +966,33 @@ pub(crate) fn a_reserved_written_texture_shows_its_stand_in_until_its_first_writ
     shut_down(renderer);
 }
 
+/// The view's sky streams before a texture that queued ahead of it, because the sky lights the view.
+pub(super) fn a_sky_streams_before_what_queued_ahead_of_it() {
+    const SIDE: u32 = 16;
+    let mut renderer = renderer_within(SIDE, SIDE, None, SMALL_BUDGET);
+    let mut stores = Stores::default();
+    // 16 frames' budget.
+    (stores.textures)
+        .add("large", [512, 512], vec![255; 512 * 512 * 4], Mipmaps::None)
+        .expect("a texture");
+    let texture = sky_texture(&mut stores.textures, [16, 8], |_, _| [1.0; 3]);
+    stores.sky = Some(SkyImage {
+        texture,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let draws = Draws::default();
+    let left = (0..200).find_map(|_| {
+        let data = stores.data(filling([SIDE, SIDE]), Viewpoint::default(), &draws);
+        render_without_ui(&mut renderer, data);
+        let pixel = pixel_at(&frame_pixels(&mut renderer), SIDE, [SIDE / 2; 2]);
+        (!close(pixel, CLEARED)).then(|| renderer.streaming())
+    });
+    shut_down(renderer);
+    let left = left.expect("the sky shows");
+    assert_eq!(left.assets, 1, "the sky shows first: {left:?}");
+}
+
 /// Removed assets draw nothing or their stand-in.
 ///
 /// - A removed texture shows its stand-in. A removed mesh or shader draws nothing and counts no

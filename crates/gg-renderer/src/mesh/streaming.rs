@@ -290,6 +290,11 @@ impl MaterialTable {
             .unwrap_or(0)
     }
 
+    /// How many materials it was ever given, removed ones too.
+    pub(super) fn given(&self) -> usize {
+        self.handle_to_row.len()
+    }
+
     /// Each live material's handle and entry.
     pub(super) fn entries(&self) -> impl Iterator<Item = (u32, &model::Entry)> + '_ {
         let rows = self.handle_to_row.iter().zip(0..);
@@ -1247,7 +1252,8 @@ impl MeshPass {
     ///
     /// - It writes materials and the scene's changes to their tables, and GGX's tables in the first
     ///   frame.
-    /// - Assets queue in order. Each frame copies parts, within the frame's budget.
+    /// - Assets queue in order, except that the texture of `sky` goes first. Each frame copies parts,
+    ///   within the frame's budget.
     /// - An asset's buffers or image are made in its turn if memory has room ([`waits`]). On
     ///   mid-frame out-of-memory creating buffers, images, or staging buffers, streaming pauses
     ///   for the frame with `renderer.streaming_paused` and keeps stand-ins until memory frees.
@@ -1265,6 +1271,7 @@ impl MeshPass {
         uploads: &mut Uploads,
         draws: &Draws,
         canvas: &Draws,
+        sky: Option<crate::Texture>,
     ) -> Result<()> {
         let _zone = gg_core::zone!();
         let finished = frame.finished();
@@ -1318,6 +1325,15 @@ impl MeshPass {
         let drawn_max = drawn_kept_sprite_max(draws, canvas, false);
         self.kept_sprites.write(&self.device, frame, drawn_max)?;
         let queued = self.streaming.len();
+        // A view is lit by its sky, and before the sky shows, by lights that it may replace with a sun
+        // far dimmer than they are.
+        if let Some(sky) = sky
+            && let Some(at @ 1..) =
+                (self.streaming.iter()).position(|item| item.is(Kind::Texture, sky.index))
+            && let Some(item) = self.streaming.remove(at)
+        {
+            self.streaming.push_front(item);
+        }
         self.stream(frame)?;
         // What's drawable leaves the queue.
         self.uploaded = changes || self.streaming.len() < queued;
@@ -1862,7 +1878,7 @@ impl MeshPass {
             return Ok(());
         }
         let _zone = gg_core::zone!();
-        let budget = budget_behind(frame.uploads_behind(), self.budget);
+        let budget = budget_behind(frame.uploads_behind(), self.streamed_budget);
         let mut copying = self.streaming.iter().any(Item::made);
         let mut spent = 0;
         let mut i = 0;
@@ -2132,6 +2148,39 @@ impl MeshPass {
         let slot = self.textures.get(texture.index as usize)?;
         let size = slot.texture.as_ref()?.size();
         (size != [0, 0]).then_some((size, slot.shown, slot.sun))
+    }
+
+    /// Whether what streams may change what casts a shadow this frame, by more than the textures that
+    /// [`casters_read`](Self::casters_read) notes.
+    ///
+    /// A mesh may. So may any texture while GPU memory may lack room for the queue, because one that
+    /// waits lets those after it go first.
+    pub(crate) fn casters_stream(&self) -> bool {
+        if self.streaming.is_empty() {
+            return false;
+        }
+        let MemoryBudget { usage, budget, .. } = self.device.memory_budget();
+        let mesh = |item: &Item| matches!(item.asset, Asset::Mesh { .. });
+        exceeds(usage, budget, self.streaming().bytes) || self.streaming.iter().any(mesh)
+    }
+
+    /// How many of the queue's first assets hold all that can come this frame, while memory has room
+    /// for the queue: those the frame's budget reaches, and those copied whole that wait for the
+    /// transfer queue, which a sky may have gone ahead of.
+    pub(super) fn arriving(&self) -> usize {
+        let mut before = 0;
+        let reached = self.streaming.iter().take_while(|item| {
+            let reached = before < self.streamed_budget;
+            before += item.total - self.copied(item);
+            reached
+        });
+        let copied = (self.streaming.iter()).rposition(|item| self.copied(item) == item.total);
+        reached.count().max(copied.map_or(0, |at| at + 1))
+    }
+
+    /// Whether texture `index` is among the queue's first `arriving` assets.
+    pub(super) fn arrives(&self, index: u32, arriving: usize) -> bool {
+        (self.streaming.iter().take(arriving)).any(|item| item.is(Kind::Texture, index))
     }
 
     /// How many bytes of `item` are copied.

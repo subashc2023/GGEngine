@@ -332,6 +332,38 @@ fn fog_that_isnt_finite_is_left_out_of_the_frame_with_a_warning() {
     assert_eq!(warnings(), ["fog.not_finite"], "anew after good fog");
 }
 
+/// Bounce light or ray-traced reflections in an app that doesn't ship them warn once.
+#[cfg(feature = "dev")]
+#[test]
+fn light_that_wont_ship_warns() {
+    use gg_renderer::{BounceLight, Reflections};
+
+    let logged = crate::testing::logged();
+    let warnings = |app: crate::App, environment: Environment| {
+        let mut cx = Context::of_run(None, &app, false);
+        cx.world_mut().spawn(environment);
+        handed_off(&mut cx);
+        handed_off(&mut cx);
+        logged.codes.try_iter().collect::<Vec<_>>()
+    };
+    let bounces = Environment {
+        bounce_light: Some(BounceLight::default()),
+        ..Environment::default()
+    };
+    let reflects = |ray_traced| Environment {
+        reflections: Some(Reflections {
+            ray_traced,
+            ..Reflections::default()
+        }),
+        ..Environment::default()
+    };
+    let app = || crate::App::new("untraced");
+    assert_eq!(warnings(app(), bounces), ["engine.untraced"]);
+    assert_eq!(warnings(app(), reflects(true)), ["engine.untraced"]);
+    assert!(warnings(app(), reflects(false)).is_empty());
+    assert!(warnings(app().bounce_light(), bounces).is_empty());
+}
+
 /// The frame draws without an image sky whose luminance or rotation set from code isn't finite,
 /// because that sky would show and light black. It warns once (`sky.not_finite`) for as long as
 /// the sky lasts.
@@ -4454,6 +4486,16 @@ fn an_outline_covers_the_entity_and_every_entity_under_it() {
     cx.world_mut().despawn(grandchild).expect("alive");
     assert_eq!(outline(&mut cx, &mut frame, gone), Vec::<u64>::new());
     assert!(frame.outline.is_some());
+}
+
+/// A picture that a layer makes black hides that frame's view.
+#[test]
+fn a_black_picture_hides_the_view() {
+    let mut cx = Context::seeded(1);
+    for (dark, hidden) in [(0.99, false), (1.0, true), (0.0, false)] {
+        cx.darken(dark);
+        assert_eq!(handed_off(&mut cx).hidden, hidden, "{dark} dark");
+    }
 }
 
 #[test]

@@ -14,7 +14,7 @@ use ctt::{
     AlphaMode, ColorSpace, Container, ConvertSettings, Format, FormatDesc, ImageRef,
     PipelineOutput, Quality, SurfaceRef, TargetFormat, TextureKind,
 };
-use gg_engine::cook::{Compressed, mip_sizes};
+use gg_engine::cook::{Compressed, Texels, find_sky_sun, mip_sizes, with_sky_sun};
 use gg_engine::{Error, Result};
 
 use crate::codes;
@@ -142,6 +142,16 @@ pub(crate) fn compress(
     }
 }
 
+/// Sky `name`'s `pixels`, rows of `size` texels of RGBA in 16-bit floats, compressed as BC6H, with
+/// its sun as they hold it, for a run to light by as development's do.
+///
+/// Fails as [`compress`] does.
+pub(crate) fn sky(name: &str, size: [u32; 2], pixels: &[u8]) -> Result<Vec<u8>> {
+    let sun = find_sky_sun(size, pixels, Texels::Hdr);
+    let compressed = compress(name, size, pixels, false, Compressed::Bc6h)?;
+    Ok(with_sky_sun(&compressed, sun))
+}
+
 /// Texture `name`'s `pixels`, rows of `size` RGBA8 texels, kept exact in KTX2: one level of
 /// RGBA8 (UNORM when `unorm`, else sRGB), supercompressed by zstd.
 ///
@@ -265,7 +275,7 @@ pub(crate) fn keep(
 
 #[cfg(test)]
 mod tests {
-    use gg_engine::cook::{Format as ImageFormat, decode_ktx2};
+    use gg_engine::cook::{Format as ImageFormat, decode_ktx2, sky_sun};
     use gg_engine::math::to_half;
 
     use super::*;
@@ -420,6 +430,34 @@ mod tests {
                 assert!(near, "{got:?}, not {expected:?}");
             }
         }
+    }
+
+    /// A sky's file keeps the sun of its floats, whose color its blocks lose.
+    #[test]
+    fn a_skys_sun_keeps_its_color() {
+        let size = [64, 32];
+        // A sun of a few texels in a blue sky, whitest at its middle and redder round it.
+        let texel = |i: usize| {
+            let (x, y) = ((i % 64) as f32 - 21.3, (i / 64) as f32 - 9.6);
+            let near = 1.0 / (1.0 + x * x + y * y);
+            let near = near * near * near * near * near * near;
+            [
+                0.2 + 3e4 * near,
+                0.4 + 2.9e4 * near,
+                1.0 + 2.6e4 * near * near,
+                1.0,
+            ]
+        };
+        let pixels: Vec<u8> = (0..64 * 32)
+            .flat_map(texel)
+            .flat_map(|value| to_half(value).to_ne_bytes())
+            .collect();
+        let found = find_sky_sun(size, &pixels, Texels::Hdr);
+        assert!(found.is_some());
+        let file = sky("sky", size, &pixels).expect("compressed");
+        assert_eq!(sky_sun(&file), Some(found));
+        let blocks = decode_ktx2(&file).expect("KTX2 a run reads").pixels;
+        assert_ne!(find_sky_sun(size, &blocks, Texels::Bc6h), found);
     }
 
     /// A full chain compresses to KTX2 a run reads back, and to the same bytes every time.

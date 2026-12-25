@@ -27,6 +27,7 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 
 use self::hdr::{Hdr, is_hdr};
 use self::ktx2::Ktx2;
+pub use self::ktx2::{sun as sky_sun, with_sun as with_sky_sun};
 use crate::codes;
 use crate::package::{Files, Kind};
 

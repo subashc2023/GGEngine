@@ -3601,16 +3601,17 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     Frames that render a view without a sky release the sky's cube and filtered light.
   - A sky and its sun are one.
   - The atmosphere is made from the brightest shining directional light.
-  - An image's sun is found across workgroups (`sun_scan_main`, then `sun_reduce_main`) by its
-    contrast with the sky around it. It lights as a directional light in place of the frame's, and
-    shadows as far as the brightest directional light would. Its angle is that of an even disk
-    whose light is spread as wide as the image's.
+  - An image's sun is found by its contrast with the sky around it. It lights as a directional
+    light in place of the frame's, and shadows as far as the brightest directional light would. Its
+    angle is that of an even disk whose light is spread as wide as the image's.
   - Swapping an image, or turning it about up, relights the world with no light to aim.
   - Either sky's light leaves its sun out, except to the path tracer, which takes an image's sun
     from the image ([Reference path tracer](#reference-path-tracer)).
-- An image's sun is found on the GPU and read back. So it lights from the fourth frame showing the
-  image. Until then the directional lights do.
-  - Finding the sun on the CPU would need the image's texels there, and BC6H decoded.
+- An image's sun is found on the CPU, by the thread that decodes the image. So it lights from the
+  first frame showing the image. Until then the directional lights do.
+  - The cooker finds it in the image's floats and keeps it in the texture's file. A block of BC6H
+    holds a line or two of color, so its few brightest texels take one hue: found in blocks, the
+    showcase's sky's sun is 12% short of blue against red, or 400 K warmer.
 - The atmosphere is Hillaire's.
   - Its shaders work in kilometers above the ground, not in radii, at which f32s are half a meter
     apart. So every GPU finds the same values near the ground.
@@ -3668,7 +3669,10 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - A cut starts every probe over, and until they have settled the view shows light that flashes and
     mottles. So a frame updates up to a cascade's probes until then, seven to twelve times as many,
     which takes about 45 frames. A fade that hides the cut lasts until `Context::light_settling` is
-    false. The showcase fades between views so ([fade.rs](games/showcase/src/fade.rs)).
+    false. The front end keeps a change of scene dark so, and the showcase fades between views so
+    ([fade.rs](games/showcase/src/fade.rs)).
+  - A cut to a scene that still loads starts them over again once all of it is there, images that
+    threads still decode too. They would find its walls and colors by slower rounds otherwise.
   - A view that turns or walks on from its cut keeps bringing in probes, so its light never counts as
     settled. The reset ends all the same, after as many updates as it can need, and by then what the
     view shows is about as right as a still one. So a fade needs a limit in frames too.
@@ -3827,7 +3831,8 @@ a mode games ship with.
 - Builds with `dev`, and shipped apps that opt in with `App::bounce_light()`, open tracing
   (`Settings::bounce_light`) so bounce light can run. Shipped apps that don't opt in hold no
   tracing memory; asking for `path_traced` shows black and warns, and asking for bounce light warns
-  `renderer.no_bounce_light`.
+  `renderer.no_bounce_light`. Development runs of such an app warn `engine.untraced` where a scene
+  asks for bounce light or ray-traced reflections, as they trace both.
   - A device with ray queries takes about 10 MiB more of the GPU's memory.
   - Without them, each unskinned model mesh keeps its positions and level 0's indices on the CPU
     until its hierarchy is built and uploaded.
@@ -4197,7 +4202,12 @@ a mode games ship with.
 - A model's lamps take the radius of their bulbs as the model is read, from its triangles alone
   ([`lamps.rs`](crates/gg-engine/src/gltf/lamps.rs)). glTF's lights are points, and in Bistro 72 of
   96 sit inside a closed bulb, which shuts them in. A cooked model holds the radii.
-- Meshes and textures stream within 16 MiB a frame, so no frame waits for copies.
+- Meshes and textures stream within 16 MiB for each sixtieth of a second since the last frame, at most
+  64 MiB, so no frame waits for copies and a scene of slow frames loads as fast as another.
+  - Under a black picture (`Context::darken`), a frame takes 128 MiB, because nobody sees how long it
+    takes. It traces no reflections until all is there and bounce light has settled.
+  - The view's sky goes first. An image sky with a sun lights in place of the scene's directional
+    lights, and Bistro's own is 75 times as bright as its sky's.
   - They stream through a transfer queue where there is one.
   - A transfer queue of granularity (0, 0, 0) copies only whole images, not streamed rows. Uploads
     then use free host image copies or the graphics queue instead of taking the compute queue's
@@ -4460,6 +4470,16 @@ Pipelines are made on their own threads, `gg-pipelines`, which start and end wit
   shaders rebuild only their already-built variants and keep old pipelines on error.
 - Drivers compile shaders as pipelines are made, and Metal compiles each anew the first time an app
   starts. Skipping unused passes and variants cuts cold-start compile work and driver memory.
+- `gg-ahead` makes what play could need next, so the first sprite or glass of a run doesn't freeze
+  it. It starts once 30 frames in a row have loaded nothing, and again after a level brings more.
+  - It makes them through the pipeline cache and drops them. A frame that needs one has it from the
+    cache, and the driver holds only what draws.
+  - They're the variants the view would draw by of the engine's flat shaders, of each shader the
+    game added, and of the model shaders that a loaded material takes. Passes that those or an
+    environment switch on follow. In a scene of the showcase's, they take the driver 2 s and add
+    55 MB to the cache; with every model shader, they'd take 10 s and add 115 MB.
+  - It rests as long as each took, so frames keep the driver's compiler half the time.
+  - Runs without a pipeline cache, as headless ones, make nothing ahead: nothing would hold it.
 - Pipelines don't use the job system's threads: gg-renderer doesn't own them, and a tick may hold
   them.
 

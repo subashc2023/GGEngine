@@ -4,8 +4,9 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use gg_core::math::{DVec3, Mat3, Mat4, Quat, Vec3, Vec4};
 use gg_renderer::{
-    AlphaMode, Draws, Fog, LampShadows, Material, MaterialId, MeshDraw, Projection, RenderData,
-    RenderLight, RenderLightKind, Renderer, Sampled, ShadowQuality, ViewMode, Viewpoint, Viewport,
+    AlphaMode, Draws, Fog, LampShadows, Material, MaterialId, MeshDraw, Mipmaps, Projection,
+    RenderData, RenderLight, RenderLightKind, Renderer, Sampled, ShadowQuality, ViewMode,
+    Viewpoint, Viewport,
 };
 
 use crate::support::*;
@@ -566,8 +567,8 @@ pub(crate) fn lamps_past_the_atlass_room_cast_no_shadows() {
 }
 
 /// A plate cut out by its texture casts what the texture leaves of it. Pixels written there draw
-/// the tiles it's over anew, and nothing else does: not another texture's pixels, nor a material
-/// that cuts nothing.
+/// the tiles it's over anew, as does an image that streams there, and nothing else does: not another
+/// texture's pixels, one that streams, nor a material that cuts nothing.
 pub(crate) fn a_lamps_tiles_follow_the_pixels_that_cut_a_caster() {
     const SIZE: u32 = 128;
     // As the scene's own instance, and among the frame's draws.
@@ -584,15 +585,16 @@ pub(crate) fn a_lamps_tiles_follow_the_pixels_that_cut_a_caster() {
         });
         // The plate's material is among others, as shaders find it by another number.
         let white = matte(&mut stores, Vec3::splat(0.8));
-        let holed = stores.materials.add(&Material {
+        let holes = |texture| Material {
             alpha: AlphaMode::Mask { cutoff: 0.5 },
             base_color_texture: Sampled {
-                texture: cut,
+                texture,
                 nearest: true,
-                ..Sampled::of(cut)
+                ..Sampled::of(texture)
             },
             ..Material::default()
-        });
+        };
+        let holed = stores.materials.add(&holes(cut));
         matte(&mut stores, Vec3::X);
         let (materials, shaders) = (&stores.materials, &mut stores.shaders);
         let floor = MeshDraw::with_material(square, white, materials, shaders);
@@ -623,12 +625,12 @@ pub(crate) fn a_lamps_tiles_follow_the_pixels_that_cut_a_caster() {
         };
         let [left, right] = light(&mut renderer);
         assert!(left < 0.01 && right > 0.1, "kept {kept}: {left}, {right}");
-        let mut frame = |stores: &mut Stores| {
-            render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
-            (renderer.lamp_shadows(), light(&mut renderer))
+        let frame = |renderer: &mut Renderer, stores: &mut Stores| {
+            render_without_ui(renderer, stores.data(viewport, viewpoint, &draws));
+            (renderer.lamp_shadows(), light(renderer))
         };
         stores.textures.write(other, [0, 0], [8, 1], &sides(0));
-        let (lamps, _) = frame(&mut stores);
+        let (lamps, _) = frame(&mut renderer, &mut stores);
         assert_eq!((lamps.casting, lamps.drawn), (1, 0), "another's pixels");
         let gray = Material {
             base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
@@ -636,14 +638,44 @@ pub(crate) fn a_lamps_tiles_follow_the_pixels_that_cut_a_caster() {
             ..Material::default()
         };
         stores.materials.replace(white, &gray);
-        let (lamps, _) = frame(&mut stores);
+        let (lamps, _) = frame(&mut renderer, &mut stores);
         assert_eq!((lamps.casting, lamps.drawn), (1, 0), "an opaque material");
         stores.textures.write(cut, [0, 0], [8, 1], &sides(0));
-        let (lamps, [left, right]) = frame(&mut stores);
+        let (lamps, [left, right]) = frame(&mut renderer, &mut stores);
         // The plate is under the lamp, so it's over none of the face that looks up.
         assert!((1..6).contains(&lamps.drawn), "kept {kept}: {lamps:?}");
         assert!(right < 0.01 && left > 0.05, "kept {kept}: {left}, {right}");
-        assert_eq!(frame(&mut stores).0.drawn, 0, "once");
+        assert_eq!(frame(&mut renderer, &mut stores).0.drawn, 0, "once");
+        // An image that streams changes what it cuts out in the frame it comes. What streams before it
+        // changes nothing.
+        let streamed = (stores.textures)
+            .add("streamed", [8, 1], sides(0), Mipmaps::None)
+            .expect("a texture");
+        stores.materials.replace(holed, &holes(streamed));
+        settle_lamps(&mut renderer, &mut stores, viewpoint, &draws, SIZE);
+        renderer.set_upload_budget(SMALL_BUDGET);
+        // 16 frames' budget.
+        (stores.textures)
+            .add("large", [512, 512], vec![255; 1 << 20], Mipmaps::None)
+            .expect("a texture");
+        (stores.textures)
+            .replace("streamed", streamed, [8, 1], sides(255), Mipmaps::None)
+            .expect("a texture");
+        // The frame they're queued in, and the one after, look at every caster.
+        frame(&mut renderer, &mut stores);
+        frame(&mut renderer, &mut stores);
+        let mut still = 0;
+        let (lamps, [left, right]) = (0..200)
+            .find_map(|_| {
+                let (lamps, light) = frame(&mut renderer, &mut stores);
+                still += u32::from(lamps.drawn == 0);
+                renderer.streaming().is_empty().then_some((lamps, light))
+            })
+            .expect("the images come");
+        assert!(still > 8, "{still} frames that streamed drew no tile");
+        assert!((1..6).contains(&lamps.drawn), "kept {kept}: {lamps:?}");
+        assert!(left < 0.01 && right > 0.05, "kept {kept}: {left}, {right}");
+        assert_eq!(frame(&mut renderer, &mut stores).0.drawn, 0, "once");
         shut_down(renderer);
     }
 }

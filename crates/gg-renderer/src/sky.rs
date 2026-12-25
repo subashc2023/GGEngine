@@ -100,7 +100,7 @@ pub(crate) fn turn_vec(rotation: f32) -> [f32; 2] {
     }
 }
 
-/// An image sky's sun detected on the CPU at texture load.
+/// An image sky's sun, detected on the CPU at texture load, or by the cooker.
 ///
 /// Carried alongside HDR and BC6H textures so the sky's sun lights on its first showing frame and
 /// prefiltering clamps the sun out of the sky cube without GPU scan or readback passes.
@@ -120,6 +120,46 @@ pub struct SkySunData {
 }
 
 impl SkySunData {
+    /// How many bytes [`to_bytes`](Self::to_bytes) gives.
+    pub const BYTES: usize = 44;
+
+    /// The sun as a cooked sky's file keeps it: its floats in their order, little-endian.
+    pub fn to_bytes(&self) -> [u8; Self::BYTES] {
+        let ([a, b, c], [d, e, f], [r, g, l]) =
+            (self.peak.into(), self.way.into(), self.color.into());
+        let floats: [f32; 11] = [a, b, c, self.median, d, e, f, r, g, l, self.size];
+        let mut bytes = [0; Self::BYTES];
+        for (bytes, float) in bytes.as_chunks_mut().0.iter_mut().zip(floats) {
+            *bytes = float.to_le_bytes();
+        }
+        bytes
+    }
+
+    /// The sun [`to_bytes`](Self::to_bytes) gave `bytes` of. `None` for bytes no search gives, as a
+    /// file from elsewhere may hold.
+    pub fn from_bytes(bytes: &[u8; Self::BYTES]) -> Option<Self> {
+        let mut floats = [0.0; 11];
+        for (float, bytes) in floats.iter_mut().zip(bytes.as_chunks().0) {
+            *float = f32::from_le_bytes(*bytes);
+        }
+        let [a, b, c, median, d, e, f, r, g, l, size] = floats;
+        let sun = Self {
+            peak: Vec3::new(a, b, c),
+            median,
+            way: Vec3::new(d, e, f),
+            color: Vec3::new(r, g, l),
+            size,
+        };
+        let sound = sun.peak.is_normalized()
+            && sun.way.is_normalized()
+            && (0.0..=BRIGHTEST).contains(&median)
+            && sun.color.is_finite()
+            && sun.color.cmpge(Vec3::ZERO).all()
+            && sun.color.max_element() > 0.0
+            && (0.0..=SUN_REACH).contains(&size);
+        sound.then_some(sun)
+    }
+
     /// The sun as a [`Found`] light, unturned.
     pub(crate) fn found(self) -> Found {
         Found {
@@ -556,9 +596,10 @@ pub(crate) fn light_agrees_with_sun(lights: &LightSummary, sun: Found, luminance
 
 /// Logs an image sky's sun under a sky whose texel of 1 stands for `luminance`.
 ///
-/// Always logs `renderer.sky_sun` once per showing with the sun's illuminance, elevation and angle, or
-/// that the sky has none. Warns `renderer.sky_sun_replaces` only when shining directional lights
-/// disagree with the detected sun or extra directional lights are present.
+/// Always logs `renderer.sky_sun` once per showing with the sun's illuminance, its color over its
+/// greatest channel, its elevation and its angle, or that the sky has none. Warns
+/// `renderer.sky_sun_replaces` only when shining directional lights disagree with the detected sun
+/// or extra directional lights are present.
 pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &LightSummary) {
     let Some(sun) = sun else {
         info!(
@@ -570,10 +611,12 @@ pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &LightSummary) 
     };
     let sky_lux = sun.color.dot(LUMINANCE) * luminance;
     let elevation = to_degrees(libm::asinf(sun.way.y.clamp(-1.0, 1.0)));
+    let [red, green, blue] = (sun.color / sun.color.max_element()).to_array();
     info!(
         code = codes::RENDERER_SKY_SUN.as_str(),
         found = true,
         lux = sky_lux,
+        color = %format_args!("{red:.3} {green:.3} {blue:.3}"),
         elevation,
         angle = to_degrees(2.0 * sun.size),
         "the image sky's sun lights as a light"

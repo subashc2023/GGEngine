@@ -296,10 +296,10 @@ impl Casters {
 }
 
 impl MeshPass {
-    /// Notes the materials that `uploads` change, and those whose base color's pixels they write:
-    /// what a cut-out shadow reads.
+    /// Notes the materials that `uploads` change, and those whose base color's pixels they write or
+    /// the frame may have streamed: what a cut-out shadow reads.
     pub(crate) fn casters_read(&mut self, uploads: &Uploads) {
-        let read = &mut self.casters.read;
+        let mut read = std::mem::take(&mut self.casters.read);
         let before = read.len();
         read.extend(uploads.materials.iter().map(|change| match change {
             model::Change::Set(handle, _) | model::Change::Removed(handle) => *handle,
@@ -308,17 +308,19 @@ impl MeshPass {
             let mut writes = uploads.writes.iter();
             writes.any(|write| !write.data && write.index == texture)
         };
-        if uploads.writes.iter().any(|write| !write.data) {
+        let arriving = self.arriving();
+        if arriving > 0 || uploads.writes.iter().any(|write| !write.data) {
             let materials = self.materials.entries();
-            read.extend(
-                materials
-                    .filter_map(|(handle, entry)| written(entry.color_texture()).then_some(handle)),
-            );
+            read.extend(materials.filter_map(|(handle, entry)| {
+                let texture = entry.color_texture();
+                (written(texture) || self.arrives(texture, arriving)).then_some(handle)
+            }));
         }
         if read.len() > before {
             read.sort_unstable();
             read.dedup();
         }
+        self.casters.read = read;
     }
 
     /// What casts and changed since the frame whose shadows the maps keep, and what moves, for a

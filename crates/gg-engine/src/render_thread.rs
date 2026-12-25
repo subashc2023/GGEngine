@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 use gg_core::math::{DVec3, Vec4};
 use gg_core::{Error, Result};
 use gg_renderer::{
-    Antialiasing, DrawCounts, Draws, MemoryBudget, Outline, PixelPick, Pixels, RenderData,
-    Renderer, Streaming, Tonemapper, Uploads, Viewpoint, Viewport,
+    Antialiasing, DEFAULT_UPLOAD_BUDGET, DrawCounts, Draws, MemoryBudget, Outline, PixelPick,
+    Pixels, RenderData, Renderer, Streaming, Tonemapper, Uploads, Viewpoint, Viewport,
 };
 
 use crate::alarm::Alarm;
@@ -82,6 +82,11 @@ pub(crate) struct Extracted {
     /// The simulation's time in seconds as drawn.
     pub(crate) time: f32,
     pub(crate) viewport: Viewport,
+    /// Whether nobody sees the view, because the canvas over it is black
+    /// ([`Context::darken`](crate::Context::darken)).
+    pub(crate) hidden: bool,
+    /// When a frame last rendered.
+    pub(crate) rendered_at: Option<Instant>,
     pub(crate) viewpoint: Viewpoint,
     /// See [`RenderData::origin`].
     pub(crate) origin: DVec3,
@@ -118,6 +123,8 @@ pub(crate) struct Extracted {
     /// Textures whose images were being decoded at handoff, whose stand-ins the frame shows, and
     /// glyphs the frame's texts waited for, which it leaves out.
     pub(crate) loading: u32,
+    /// Whether some of `loading` are such textures.
+    pub(crate) decoding: bool,
     /// What the renderer was still streaming to the GPU after the frame ([`Renderer::streaming`]).
     /// Empty once everything added before is drawable.
     pub(crate) streaming: Streaming,
@@ -263,6 +270,8 @@ impl Default for Extracted {
                 origin: [0, 0],
                 size: [0, 0],
             },
+            hidden: false,
+            rendered_at: None,
             viewpoint: Viewpoint::default(),
             origin: DVec3::ZERO,
             cut: true,
@@ -280,6 +289,7 @@ impl Default for Extracted {
             pixels_new: false,
             pixels_placed: None,
             loading: 0,
+            decoding: false,
             streaming: Streaming::default(),
             bounce_light_settling: false,
             #[cfg(feature = "dev")]
@@ -354,6 +364,24 @@ pub(crate) struct Rendered {
     pub(crate) adapted: Option<f32>,
 }
 
+/// The most bytes of meshes and textures that a frame nobody sees copies to the GPU.
+const HIDDEN_UPLOADS: u64 = 128 << 20;
+
+/// The most sixtieths of a second that a frame seen copies for.
+const MOST_SIXTIETHS: f64 = 4.0;
+
+/// The most bytes of meshes and textures that a frame copies to the GPU, `since` the last one began.
+///
+/// One that's seen takes [`DEFAULT_UPLOAD_BUDGET`] for each sixtieth of a second, so a scene whose
+/// frames are slow loads as fast as another.
+fn upload_budget(hidden: bool, since: Option<Duration>) -> u64 {
+    if hidden {
+        return HIDDEN_UPLOADS;
+    }
+    let sixtieths = since.map_or(1.0, |since| since.as_secs_f64() * 60.0);
+    (DEFAULT_UPLOAD_BUDGET as f64 * sixtieths.clamp(1.0, MOST_SIXTIETHS)) as u64
+}
+
 /// What renders frames on the render thread: the renderer, or a test's stand-in.
 pub(crate) trait Render: Send + 'static {
     /// Renders `frame`.
@@ -415,6 +443,15 @@ impl Render for Renderer {
             .map(crate::api::ViewMode::renderer);
         #[cfg(not(feature = "dev"))]
         let view_mode = None;
+        // A tool that reads the view's light, or how it's made, sees under the canvas.
+        #[cfg(feature = "dev")]
+        let hidden = frame.hidden && !read_light && view_mode.is_none();
+        #[cfg(not(feature = "dev"))]
+        let hidden = frame.hidden;
+        self.hide_view(hidden);
+        self.expect_assets(frame.decoding);
+        let last = frame.rendered_at.replace(start);
+        self.set_upload_budget(upload_budget(hidden, last.map(|last| start - last)));
         #[cfg(feature = "dev")]
         let list_images = frame.dev.list_images;
         #[cfg(not(feature = "dev"))]
@@ -932,6 +969,17 @@ mod tests {
     ///
     /// Past it, the test fails rather than hangs.
     const DEADLINE: Duration = Duration::from_secs(10);
+
+    /// A frame that's seen copies as much as the time since the last one gives it, up to a bound. One
+    /// that isn't copies more, however quick it is.
+    #[test]
+    fn uploads_go_by_time_while_the_view_is_seen() {
+        let mib = |hidden, ms| upload_budget(hidden, Some(Duration::from_millis(ms))) >> 20;
+        let seen = [0, 8, 50, 1000].map(|ms| mib(false, ms));
+        assert_eq!(seen, [16, 16, 48, 64]);
+        assert_eq!(upload_budget(false, None), DEFAULT_UPLOAD_BUDGET);
+        assert_eq!(mib(true, 8), 128);
+    }
 
     /// A renderer stand-in that renders nothing.
     ///

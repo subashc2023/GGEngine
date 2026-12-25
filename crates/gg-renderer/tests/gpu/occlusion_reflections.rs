@@ -2267,7 +2267,8 @@ pub(crate) fn specular_occlusion_dims_the_skys_reflection_by_the_way_to_the_eye(
 /// A smooth metal floor mirrors a red sphere under a blue sky, then the scene cuts (`cut = true`)
 /// to an identical view with a green sphere. The cut frame reflects no stale red color from before
 /// the cut and renders identically to without reflections; the next frame traces fresh reflections
-/// of the green sphere.
+/// of the green sphere. A hidden view traces none either while a texture streams, and does once it's
+/// there.
 pub(crate) fn reflections_forget_kept_colors_at_a_cut() {
     const WIDTH: u32 = 192;
     const HEIGHT: u32 = 128;
@@ -2365,6 +2366,32 @@ pub(crate) fn reflections_forget_kept_colors_at_a_cut() {
     assert!(
         g > r + 40 && g > b + 40,
         "after the cut, the mirrored sphere shows [{r}, {g}, {b}], not green"
+    );
+    renderer.hide_view(true);
+    renderer.set_upload_budget(SMALL_BUDGET);
+    // Four frames' budget.
+    (stores.textures)
+        .add("large", [256, 256], vec![255; 1 << 18], Mipmaps::None)
+        .expect("a texture");
+    let mut hidden = (0..12).map(|_| {
+        let data = RenderData {
+            reflections: on,
+            ..stores.data(viewport, viewpoint, &green_draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let loads = !renderer.streaming().is_empty();
+        (loads, frame_pixels(&mut renderer))
+    });
+    let (loads, frame) = hidden.next().expect("a frame");
+    assert!(
+        loads && frame == without_green,
+        "a hidden view traces none while a texture streams"
+    );
+    let (loads, frame) = hidden.last().expect("a frame");
+    let [r, g, b, _] = pixel_at(&frame, WIDTH, mirrored).map(i32::from);
+    assert!(
+        !loads && g > r + 40 && g > b + 40,
+        "once it's there, the mirrored sphere shows [{r}, {g}, {b}], not green"
     );
     shut_down(renderer);
 }

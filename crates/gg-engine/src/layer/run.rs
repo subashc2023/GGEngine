@@ -80,6 +80,7 @@ impl Context {
         cx.session.own = app.own_sessions.clone();
         #[cfg(feature = "dev")]
         {
+            cx.dev.untraced = !app.bounce_light;
             cx.dev.embeds_game = app.embeds_game;
             cx.dev.window_size = app.window_size;
         }

@@ -2081,7 +2081,8 @@ pub(crate) fn bounce_light_takes_the_sky_a_court_sees() {
     shut_down(renderer);
 }
 
-/// Verifies that a room follows a lamp that turns on: within 5% of its settled light in `FRAMES`.
+/// Verifies that a room follows a lamp that turns on: within 5% of its settled light in `FRAMES`. It
+/// starts over once first, when the last image that was still being decoded has come.
 pub(crate) fn bounce_light_follows_a_light_that_turns_on() {
     const SIZE: u32 = 96;
     const FRAMES: u32 = 60;
@@ -2116,6 +2117,14 @@ pub(crate) fn bounce_light_follows_a_light_that_turns_on() {
     let light = BounceLight { spacing: 1.0 };
     let channel = Some(ViewMode::Shading(Channel::BounceLight));
     let most = MAX_SETTLE_FRAMES;
+    renderer.expect_assets(true);
+    settle_bounce(&mut renderer, &mut stores, view, light, channel, most);
+    renderer.expect_assets(false);
+    render_bounce_frames(&mut renderer, &mut stores, view, light, channel, 1.0, 1);
+    assert!(
+        renderer.bounce_light_settling(),
+        "light starts over once all has come"
+    );
     let (_, dark) = settle_bounce(&mut renderer, &mut stores, view, light, channel, most);
 
     stores.lights.push(RenderLight {

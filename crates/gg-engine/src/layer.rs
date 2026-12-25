@@ -645,6 +645,8 @@ pub(crate) struct FramePart {
     outline_root: Vec<EntityId>,
     /// Scratch for walking the outlined subtrees, so frames don't allocate.
     outline_walk: Vec<Entity>,
+    /// Whether a layer made all that was drawn so far black this frame, so nobody sees the view.
+    dark: bool,
     /// The pixels the view shows in place of what's drawn, in three fields.
     ///
     /// - `shown`: their size, while the view shows any.
@@ -976,6 +978,9 @@ pub(crate) struct Dev {
     ///
     /// The tool API's `status` reports it, for an editor to frame the game as its window shows it.
     pub(crate) window_size: [u32; 2],
+    /// Whether the app doesn't call [`App::bounce_light`](crate::App::bounce_light), until a frame
+    /// that needs it has warned.
+    pub(crate) untraced: bool,
     /// Whether the app shows a game it embeds ([`App::embeds_game`](crate::App::embeds_game)).
     ///
     /// The next two fields hold the cap and the render scale the settings set on that game.
@@ -1021,6 +1026,7 @@ impl Dev {
             authored: crate::edits::Authored::default(),
             game_perf: None,
             window_size: [1280, 720],
+            untraced: false,
             embeds_game: false,
             game_max_fps: None,
             game_render_scale: None,

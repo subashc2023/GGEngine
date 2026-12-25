@@ -622,7 +622,7 @@ impl Pipeline {
         })?[0];
         // SAFETY: the pipeline is live.
         unsafe { device.set_name(raw, desc.name) };
-        made_log(desc.name, feedback);
+        made_note(device, desc.name, feedback);
         Ok(Self {
             device: device.clone(),
             raw,
@@ -704,7 +704,7 @@ impl ComputePipeline {
         })?[0];
         // SAFETY: the pipeline is live.
         unsafe { device.set_name(raw, name) };
-        made_log(name, feedback);
+        made_note(device, name, feedback);
         Ok(Self {
             device: device.clone(),
             raw,
@@ -753,15 +753,20 @@ fn shader_module(device: &Device, name: &str, spirv: &[u8]) -> Result<vk::Shader
 }
 
 /// Logs that pipeline `name` was made: the driver's time, and whether the pipeline cache held it.
-fn made_log(name: &str, feedback: vk::PipelineCreationFeedback) {
+/// Tells `device` if it didn't.
+fn made_note(device: &Device, name: &str, feedback: vk::PipelineCreationFeedback) {
     let flags = feedback.flags;
+    let cache_hit =
+        flags.contains(vk::PipelineCreationFeedbackFlags::APPLICATION_PIPELINE_CACHE_HIT);
+    if !cache_hit {
+        device.pipeline_cache_missed();
+    }
     debug!(
         pipeline = name,
         us = flags
             .contains(vk::PipelineCreationFeedbackFlags::VALID)
             .then_some(feedback.duration / 1000),
-        cache_hit =
-            flags.contains(vk::PipelineCreationFeedbackFlags::APPLICATION_PIPELINE_CACHE_HIT),
+        cache_hit,
         "Pipeline made"
     );
 }

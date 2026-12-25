@@ -51,7 +51,9 @@
 //! `--windowed` runs the app in a window, for hand checks of frames the mouse moves and clicks
 //! over: `cargo test -p gg-engine --test frames -- --windowed`. Run it without `dev`, because its
 //! watcher of the assets' files allocates. Run it with no gamepad connected, because gilrs
-//! allocates. Its UIs are silent ([`QUIET`]), because kira allocates as a sound starts.
+//! allocates. Its UIs are silent ([`QUIET`]), because kira allocates as a sound starts. Run it twice
+//! after shaders change: the first run's thread that makes pipelines ahead allocates while frames
+//! are counted, and later runs find them in the pipeline cache.
 
 // Unsafe code is for the allocator that counts, in `common`, and for setting the environment. See
 // the SAFETY comments.

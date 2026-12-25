@@ -10,14 +10,15 @@
 //!          each; and where the sections that follow the index are
 //! index    24 bytes a level, the largest level first: its offset from the file's start, its length
 //!          there, and its length decompressed
-//! sections the format described for other tools, and keys with values: never read
+//! sections the format described for other tools, never read; and keys with values, of which only a
+//!          sky's sun is read ([`with_sun`])
 //! data     the levels'
 //! ```
 //!
 //! A file can be a stranger's. So every length is checked against the texture's size, and every
 //! place against the file, before anything is allocated for pixels.
 
-use gg_renderer::mip_sizes;
+use gg_renderer::{SkySunData, mip_sizes};
 
 use super::{Compressed, Format, Image, blocks, check_size, texels};
 
@@ -28,6 +29,72 @@ const LEVEL: usize = 24;
 /// Vulkan's numbers for UNORM and sRGB-encoded RGBA8.
 const RGBA8_UNORM: u32 = 37;
 const RGBA8_SRGB: u32 = 43;
+
+/// The key of a sky's sun. Keys come in their order, and it's before ctt's own.
+const SUN: &[u8] = b"GGsun\0";
+/// Where the header says where the format's description starts and how long it is, then the same of
+/// the keys.
+const DESCRIPTION: usize = 48;
+const KEYS: usize = 56;
+
+/// The `u32` at `at` in `file`'s header.
+fn number(file: &[u8; HEADER], at: usize) -> u32 {
+    u32::from_le_bytes(file[at..at + 4].try_into().expect("4 bytes"))
+}
+
+/// `file`, a sky's KTX2 as `tools/cook` compresses it, with `sun` for [`sun`] to read: the sun of
+/// the sky's texels before they were compressed.
+///
+/// A BC6H block's texels lie on a line or two of color, so its few brightest take one hue, and the
+/// sun is those texels: found in blocks, the showcase's sky's comes out 12% short of blue.
+///
+/// # Panics
+///
+/// - If `file` isn't KTX2.
+pub fn with_sun(file: &[u8], sun: Option<SkySunData>) -> Vec<u8> {
+    let header = file.first_chunk::<HEADER>().expect("a KTX2's header");
+    let value = sun.map(|sun| sun.to_bytes());
+    let value = value.as_ref().map_or(&[][..], |value| value);
+    let mut entry = ((SUN.len() + value.len()) as u32).to_le_bytes().to_vec();
+    entry.extend([SUN, value].concat());
+    entry.resize(entry.len().next_multiple_of(4), 0);
+    let keys = match number(header, KEYS) {
+        0 => number(header, DESCRIPTION) + number(header, DESCRIPTION + 4),
+        keys => keys,
+    };
+    let (before, after) = file.split_at(keys as usize);
+    let mut kept = [before, &entry, after].concat();
+    let length = number(header, KEYS + 4) + entry.len() as u32;
+    kept[KEYS..KEYS + 4].copy_from_slice(&keys.to_le_bytes());
+    kept[KEYS + 4..KEYS + 8].copy_from_slice(&length.to_le_bytes());
+    // The levels' data moved. Supercompressed, as the cooker's is, it needs no alignment.
+    let levels = number(header, 40) as usize;
+    let (index, _) = kept[HEADER..].as_chunks_mut::<LEVEL>();
+    for level in &mut index[..levels] {
+        let (offset, _) = level.split_first_chunk_mut::<8>().expect("an offset");
+        *offset = (u64::from_le_bytes(*offset) + entry.len() as u64).to_le_bytes();
+    }
+    kept
+}
+
+/// The sun [`with_sun`] put in a sky's `file`: `Some(None)` where the sky has none, and `None` where
+/// the file doesn't say, or says what no sky's is.
+pub fn sun(file: &[u8]) -> Option<Option<SkySunData>> {
+    let header = file.first_chunk::<HEADER>()?;
+    let mut keys =
+        (file.get(number(header, KEYS) as usize..)?).get(..number(header, KEYS + 4) as usize)?;
+    while let Some((length, rest)) = keys.split_first_chunk::<4>() {
+        let length = u32::from_le_bytes(*length) as usize;
+        if let Some(value) = rest.get(..length)?.strip_prefix(SUN) {
+            return match value {
+                [] => Some(None),
+                value => SkySunData::from_bytes(value.try_into().ok()?).map(Some),
+            };
+        }
+        keys = rest.get(length.next_multiple_of(4)..)?;
+    }
+    None
+}
 
 impl Compressed {
     const ALL: [Self; 4] = [Self::Bc7Srgb, Self::Bc7Unorm, Self::Bc5, Self::Bc6h];
@@ -177,9 +244,13 @@ impl<'a> Ktx2<'a> {
 
 #[cfg(test)]
 mod tests {
+    use gg_core::math::to_half;
+    use gg_renderer::{SkySunData, Texels, find_sky_sun};
+
     use super::super::tests::{damage, ktx2};
     use super::super::{decode_ktx2, read_ktx2};
     use super::*;
+    use super::{sun, with_sun};
 
     const BC7: u32 = 146;
 
@@ -254,6 +325,43 @@ mod tests {
             let problem = decode_ktx2(&file).expect_err(named);
             assert!(problem.contains(named), "{named}: {problem}");
         }
+    }
+
+    /// A sky's file keeps the sun put in it, or that it has none, and its blocks. A file that
+    /// doesn't say, or says what no sky's sun is, gives none to light by.
+    #[test]
+    fn a_skys_file_keeps_its_sun() {
+        let blocks: Vec<u8> = (0..16).collect();
+        // One bright texel in a dim sky.
+        let size = [64, 32];
+        let floats: Vec<u8> = (0..64 * 32)
+            .map(|texel| if texel == 660 { 1e4 } else { 0.1 })
+            .flat_map(|bright: f32| [bright, 0.9 * bright, 0.7 * bright, 1.0])
+            .flat_map(|channel| to_half(channel).to_ne_bytes())
+            .collect();
+        let found = find_sky_sun(size, &floats, Texels::Hdr).expect("a sun");
+        for zstd in [false, true] {
+            let bare = ktx2(
+                Compressed::Bc6h.vulkan(),
+                [4, 4],
+                std::slice::from_ref(&blocks),
+                zstd,
+            );
+            assert_eq!(sun(&bare), None);
+            for kept in [None, Some(found)] {
+                let file = with_sun(&bare, kept);
+                assert_eq!(sun(&file), Some(kept));
+                assert_eq!(decode_ktx2(&file).expect("a sky").pixels, blocks);
+                // As ctt's file has, this one has a key already.
+                assert_eq!(sun(&with_sun(&file, None)), Some(None));
+                damage(&file, |damaged| {
+                    let _ = sun(damaged);
+                });
+            }
+        }
+        let mut dark = found.to_bytes();
+        dark[28..40].fill(0);
+        assert_eq!(SkySunData::from_bytes(&dark), None);
     }
 
     /// A file cut short is refused. One with a byte changed is refused, or reads to as many bytes

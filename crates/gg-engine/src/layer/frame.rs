@@ -397,12 +397,16 @@ impl Context {
     /// Darkens all that's drawn so far this frame, from 0 for not at all to 1 for black, as evenly as
     /// it's seen. What the canvas takes afterwards isn't darkened.
     ///
+    /// A black picture loads faster: its frames copy more to the GPU, and trace no reflections until
+    /// all is there and bounce light has settled.
+    ///
     /// Alphas blend in linear light, where half as much light looks three quarters as bright. So the
     /// light left is squared, or the dark would come all at the end.
     pub fn darken(&mut self, dark: f32) {
         if dark <= 0.0 {
             return;
         }
+        self.frame.dark |= dark >= 1.0;
         let light = 1.0 - dark.min(1.0);
         let size = self.view().map_or([1, 1], |view| view.size);
         let wide = size[0] as f32 / size[1].max(1) as f32 * CANVAS_HEIGHT;
@@ -1173,12 +1177,31 @@ impl Context {
         self.view.fog_warned &= broken.is_some();
         frame.fog = fog.filter(|_| broken.is_none());
         frame.reflections = self.drawing.environment.and_then(|seen| seen.reflections);
+        #[cfg(feature = "dev")]
+        if self.dev.untraced {
+            let bounces = (frame.bounce_light).is_some_and(|light| light.spacing > 0.0);
+            let traces = frame
+                .reflections
+                .is_some_and(|reflections| reflections.ray_traced);
+            if bounces || traces {
+                self.dev.untraced = false;
+                warn!(
+                    code = codes::ENGINE_UNTRACED.as_str(),
+                    bounce_light = bounces,
+                    ray_traced_reflections = traces,
+                    "the world's environment asks for light that only development builds of this \
+                     app trace: shipped, it has no bounce light and reflects only what's on \
+                     screen; call `App::bounce_light` in its `main` to ship both"
+                );
+            }
+        }
         frame.atmosphere = self.drawing.environment.and_then(|seen| seen.atmosphere());
         frame.depth_of_field = (self.drawing.environment).and_then(|seen| seen.depth_of_field);
         frame.motion_blur = self.drawing.environment.and_then(|seen| seen.motion_blur);
         frame.lens = (self.drawing.environment).map_or(Lens::NONE, |seen| seen.lens);
         frame.time = self.drawing.time;
         frame.viewport = viewport;
+        frame.hidden = mem::take(&mut self.frame.dark);
         let prev_area = self.view.area;
         self.view.area = (viewport.size[0] > 0 && viewport.size[1] > 0).then_some(viewport);
         let (viewpoint, outline) = (self.view.viewpoint.take(), self.frame.outline.take());
@@ -1332,7 +1355,9 @@ impl Context {
         self.ui.uis.handed_off();
         self.gpu.loader.take(&mut self.gpu.textures);
         let glyphs = self.gpu.fonts.place(&mut self.gpu.textures);
-        frame.loading = self.gpu.loader.pending() + glyphs;
+        let decoding = self.gpu.loader.pending();
+        frame.loading = decoding + glyphs;
+        frame.decoding = decoding > 0;
         (frame.uploads).take(
             &mut self.gpu.meshes,
             &mut self.gpu.shaders,

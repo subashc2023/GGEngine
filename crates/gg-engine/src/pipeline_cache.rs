@@ -17,9 +17,13 @@ use tracing::{debug, warn};
 use crate::codes;
 use crate::dirs::{self, Kind};
 
-/// The most a cache file may hold, because it's read whole before the renderer checks it. The
-/// limit is far above the size where the cache, which keeps every pipeline, would need pruning.
-const MAX_FILE: u64 = 1 << 30;
+/// The most a cache file may hold.
+///
+/// A cache keeps every pipeline it's given, those of shaders since changed too, and drivers have no
+/// way to prune one. So a run starts over where the file holds more: it makes its pipelines again
+/// and saves only those. A scene of the showcase's takes 40 MB on an M5 Max, and what's made ahead
+/// of play 70 MB more.
+const MAX_FILE: u64 = 256 << 20;
 
 /// App `app`'s cache file, in [`dirs::dir`]'s cache directory. `os` is [`std::env::consts::OS`];
 /// `var` reads the environment. `None` without the variables.
@@ -29,14 +33,17 @@ pub(crate) fn path(app: &str, os: &str, var: impl Fn(&str) -> Option<OsString>) 
 
 /// The file's bytes, which the renderer checks before any driver sees them.
 ///
-/// Empty if there's no file yet. Empty with an `engine.pipeline_cache` warning if the file can't
-/// be read, isn't a regular file or exceeds [`MAX_FILE`].
+/// Empty if there's no file yet, or it exceeds [`MAX_FILE`]. Empty with an `engine.pipeline_cache`
+/// warning if the file can't be read or isn't a regular file.
 pub(crate) fn load(path: &Path) -> Vec<u8> {
     let _zone = gg_core::zone!();
     // One byte past the limit, so a longer file shows.
     let problem = match dirs::read_file(path, MAX_FILE + 1) {
         Ok(data) if data.len() as u64 <= MAX_FILE => return data,
-        Ok(_) => format!("it holds more than {} MiB", MAX_FILE >> 20),
+        Ok(_) => {
+            debug!(path = %path.display(), "Pipeline cache starts over: the file grew too large");
+            return Vec::new();
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
         Err(error) => error.to_string(),
     };
@@ -50,9 +57,13 @@ pub(crate) fn load(path: &Path) -> Vec<u8> {
 }
 
 /// Saves `renderer`'s pipeline cache to `path` with [`dirs::write`], so a crash mid-write leaves
-/// the last file whole. A failure warns. A renderer without a cache saves nothing.
+/// the last file whole. A failure warns. A renderer whose cache holds only what it [`load`]ed, as
+/// most runs' do, or that has none, saves nothing.
 pub(crate) fn save(path: &Path, renderer: &Renderer) {
     let _zone = gg_core::zone!();
+    if !renderer.pipeline_cache_grew() {
+        return;
+    }
     let saved = renderer.pipeline_cache().and_then(|data| {
         let Some(data) = data else {
             return Ok(());

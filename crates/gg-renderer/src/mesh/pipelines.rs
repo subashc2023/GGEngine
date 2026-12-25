@@ -11,6 +11,7 @@ use gg_gpu::{Blend, Device, Format, GraphicsDesc, Pipeline};
 
 use super::cull::CullPlan;
 use super::{Casting, GpuShader, Held, MeshPass, Part, Way, scene};
+use crate::ahead::Drawing;
 use crate::parallel::{self, Making};
 use crate::{Draws, Shaders, Uploads, shader, shadow};
 
@@ -730,7 +731,7 @@ impl Early {
 
 /// Builds a [`GpuShader`] from its source metadata and optional pre-built pipelines.
 fn make_gpu_shader(
-    added: Box<shader::Added>,
+    added: Arc<shader::Added>,
     device: &Device,
     built: VariantMask,
     pipelines: [Option<Pipeline>; Variant::COUNT],
@@ -775,6 +776,66 @@ fn make_gpu_shader(
         discards,
         layered,
     }
+}
+
+/// The variants a view drawn as `drawing` says could draw `added` by, whatever meshes come.
+pub(crate) fn likely_variants(
+    added: &Arc<shader::Added>,
+    device: &Device,
+    drawing: Drawing,
+) -> VariantMask {
+    let unmade = [const { None }; Variant::COUNT];
+    let shader = make_gpu_shader(added.clone(), device, VariantMask::EMPTY, unmade);
+    let Drawing {
+        biased,
+        visibility: beside_visibility,
+        early: draws_early,
+        depth_shared,
+    } = drawing;
+    let depth_prepassed = depth_shared[usize::from(!shader.has_normals)];
+    let shaded = Way::Shaded {
+        beside_visibility,
+        depth_prepassed,
+        part: Part::Whole,
+    };
+    // By its indices, which a mesh whose meshlets are still to come draws by too.
+    let ways = [
+        shaded,
+        Way::Canvas,
+        Way::Shadows(Casting::All),
+        Way::GlassDepth,
+        Way::GlassBacks,
+        Way::Passing(0),
+    ];
+    // What reflections and ambient occlusion draw first.
+    let early = [
+        Way::Depth { beside_visibility },
+        Way::Normals { beside_visibility },
+        Way::Motion { beside_visibility },
+        Way::BackFaces,
+    ];
+    let early = early.into_iter().filter(|_| draws_early);
+    let mut mask = VariantMask::EMPTY;
+    for way in ways.into_iter().chain(early) {
+        let through = shader.through_variant(way, false, biased);
+        let whole = shader.variant_for(way, false, biased, depth_prepassed);
+        for variant in [through, whole].into_iter().flatten() {
+            mask.insert(variant);
+        }
+    }
+    if shader.has_meshlets {
+        let way = if beside_visibility {
+            Way::Visibility
+        } else {
+            shaded
+        };
+        let whole = shader.variant_for(way, true, biased, depth_prepassed);
+        let shadow = device.mesh_shaders().then_some(Variant::MeshletShadow);
+        for variant in [whole, shadow].into_iter().flatten() {
+            mask.insert(variant);
+        }
+    }
+    mask.intersection(available_mask(added, device))
 }
 
 /// Which mesh passes are active in a planned frame, used to gather missing shader [`Variant`]s.
@@ -870,7 +931,7 @@ impl MeshPass {
                 .early
                 .take(&added)
                 .unwrap_or((VariantMask::EMPTY, [const { None }; Variant::COUNT]));
-            let gpu_shader = make_gpu_shader(added, &self.device, built, pipelines);
+            let gpu_shader = make_gpu_shader(added.into(), &self.device, built, pipelines);
             self.shaders.push(Some(gpu_shader));
             self.changes = self.changes.wrapping_add(1);
             return;
@@ -916,7 +977,7 @@ impl MeshPass {
         });
         match built {
             Ok(pipelines) => {
-                let updated = make_gpu_shader(added, &self.device, rebuild, pipelines);
+                let updated = make_gpu_shader(added.into(), &self.device, rebuild, pipelines);
                 self.shaders[index] = Some(updated);
                 self.changes = self.changes.wrapping_add(1);
             }
@@ -1189,6 +1250,24 @@ impl MeshPass {
             }
         }
         has_meshlet_runs
+    }
+
+    /// How many shaders and how many materials it was ever given, removed ones too.
+    pub(crate) fn shaders_and_materials_given(&self) -> [usize; 2] {
+        [self.shaders.len(), self.materials.given()]
+    }
+
+    /// The shaders it holds that a draw could take: a game's and the engine's flat ones, and the
+    /// engine's model shaders that a material it holds draws by.
+    ///
+    /// A game's first model brings all the model shaders, of which some compile for seconds.
+    pub(crate) fn shaders_in_use(&self) -> Vec<Arc<shader::Added>> {
+        let takes = |added: &shader::Added| {
+            let mut materials = self.materials.entries();
+            !added.model || materials.any(|(_, material)| material.takes(added))
+        };
+        let held = self.shaders.iter().flatten().map(|shader| &shader.source);
+        held.filter(|added| takes(added)).cloned().collect()
     }
 
     /// Borrows shader `index`'s retained [`shader::Added`] source for building a variant on a

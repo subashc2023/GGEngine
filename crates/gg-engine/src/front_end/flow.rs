@@ -5,10 +5,10 @@
 //! chose.
 //!
 //! A change of scene is never seen. The picture goes dark, the game is asked for the scene
-//! ([`Event::OpenScene`](crate::Event::OpenScene)), and the picture comes back once the scene is in
-//! and what it needs has loaded. [`Cover`] says what goes dark: everything, or only the world
-//! behind the menus. Threads read the scene's models before the game is asked, so the menus never
-//! wait for them.
+//! ([`Event::OpenScene`](crate::Event::OpenScene)), and the picture comes back once the scene is in,
+//! what it needs has loaded and its bounce light has settled. [`Cover`] says what goes dark:
+//! everything, or only the world behind the menus. Threads read the scene's models before the game is
+//! asked, so the menus never wait for them.
 
 use std::time::Duration;
 
@@ -62,8 +62,13 @@ fn times(cover: Cover) -> (f32, f32) {
 /// How long the picture takes to fade as the run ends, in seconds. The sound fades with it.
 pub(super) const LEAVING: f32 = 0.5;
 
-/// The frames a new scene draws in the dark, so temporal effects have settled when it's seen.
+/// The frames a new scene draws in the dark at least once all of it has loaded, so temporal effects
+/// have settled when it's seen. How its bounce light is comes back in fewer.
 const SETTLING: u32 = 8;
+
+/// The most, for bounce light that never counts as settled, as where a lamp flickers. A load's takes
+/// some 55.
+const LONGEST_SETTLING: u32 = 64;
 
 /// The longest a scene's loading keeps the picture dark, in seconds. What's left streams in view.
 const LONGEST_LOAD: f32 = 10.0;
@@ -92,8 +97,13 @@ enum Step {
         refused: u64,
         waited: f32,
     },
-    /// In, and loading: the frames drawn and the time since.
-    Loading { frames: u32, waited: f32 },
+    /// In, and loading: the frames drawn and the time since, and the frames drawn since all of it had
+    /// loaded.
+    Loading {
+        frames: u32,
+        loaded: u32,
+        waited: f32,
+    },
 }
 
 /// What happened in a frame that the screens answer to.
@@ -232,6 +242,7 @@ impl Flow {
                     to: stage,
                     step: Step::Loading {
                         frames: 0,
+                        loaded: 0,
                         waited: 0.0,
                     },
                 });
@@ -317,6 +328,7 @@ impl Flow {
                     cx.set_unsaved(false);
                     travel.step = Step::Loading {
                         frames: 0,
+                        loaded: 0,
                         waited: 0.0,
                     };
                     return None;
@@ -337,11 +349,21 @@ impl Flow {
                 }
                 Some(Happened::Failed(scene))
             }
-            Step::Loading { frames, waited } => {
+            Step::Loading {
+                frames,
+                loaded,
+                waited,
+            } => {
                 *frames += 1;
                 *waited += dt;
-                let loaded = cx.loading().is_empty() && *frames >= SETTLING;
-                if !loaded && *waited < LONGEST_LOAD {
+                *loaded = if cx.loading().is_empty() {
+                    *loaded + 1
+                } else {
+                    0
+                };
+                let settled =
+                    *loaded >= SETTLING && (!cx.light_settling() || *loaded >= LONGEST_SETTLING);
+                if !settled && *waited < LONGEST_LOAD {
                     return None;
                 }
                 let scene = self.travel.take()?.scene?;
@@ -589,7 +611,30 @@ mod tests {
             assert_eq!(game.flow.holds(), held);
         }
         assert!(game.flow.holds());
+        // Counted from when all of it is there, not from when the scene changed.
         game.cx.gpu.streamed.assets = 0;
-        assert!(game.frame().is_some() && !game.flow.holds());
+        let shows = |game: &mut Game| (1..200).find(|_| game.frame().is_some());
+        assert_eq!(shows(&mut game), Some(SETTLING));
+        assert!(!game.flow.holds());
+    }
+
+    /// The picture comes back once the bounce light has settled round all that loaded, or after
+    /// [`LONGEST_SETTLING`] frames if it never does.
+    #[test]
+    fn a_scene_shows_once_its_light_has_settled() {
+        let shows = |settles: u32| {
+            let mut game = Game::new(Opens::InPlay);
+            game.flow.travel("scenes/a.ron", Cover::All, Stage::Play);
+            game.cx.gpu.light_settling = true;
+            game.cx.gpu.streamed.assets = 1;
+            assert_eq!(game.until(2.0), None);
+            game.cx.gpu.streamed.assets = 0;
+            (1..200).find(|&frame| {
+                game.cx.gpu.light_settling = frame < settles;
+                game.frame().is_some()
+            })
+        };
+        assert_eq!(shows(45), Some(45));
+        assert_eq!(shows(200), Some(LONGEST_SETTLING));
     }
 }

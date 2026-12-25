@@ -679,7 +679,8 @@ pub(crate) struct Images {
     needs_clear: bool,
     /// Latched on [`Images::cut`] so a skipped frame right after a cut never drops the reset.
     cut_pending: bool,
-    /// Latched true once initial scene streaming and BVH building finish; never resets mid-play.
+    /// Latched true once initial scene streaming and BVH building finish. Only a cut to a view whose
+    /// scene still loads resets it, because all it lights by is new.
     initial_load_complete: bool,
     /// Damped view focus tracked in frame space.
     focus: Focus,
@@ -919,9 +920,11 @@ impl SchedulerState {
         streaming_empty: bool,
     ) -> FrameState {
         let needs_clear = images.needs_clear || images.staged.is_some();
-        let load_just_completed = !images.initial_load_complete && !partial && streaming_empty;
-        let next_initial_load_complete = images.initial_load_complete || load_just_completed;
         let is_cut = seen.cut || images.cut_pending;
+        let loaded = !partial && streaming_empty;
+        let initial_load_complete = images.initial_load_complete && (loaded || !is_cut);
+        let load_just_completed = !initial_load_complete && loaded;
+        let next_initial_load_complete = initial_load_complete || load_just_completed;
         let last = images.last.filter(|last| {
             !is_cut && !load_just_completed && !needs_clear && last.spacing == light.spacing
         });
@@ -1110,7 +1113,8 @@ impl SchedulerState {
         let after_is_ready = !partial_after && streaming_empty_after;
         let load_completed =
             after_is_ready && (state.needs_clear || state.next_initial_load_complete);
-        images.initial_load_complete = images.initial_load_complete || load_completed;
+        images.initial_load_complete =
+            (images.initial_load_complete && state.next_initial_load_complete) || load_completed;
         self.reset_due = after_is_ready && !images.initial_load_complete;
         images.focus.saw(state.seen, state.resets_all);
         if let Some((frame, words)) = readbacks.focus {
@@ -1523,83 +1527,85 @@ impl StaticTracker {
 
 /// Updates bounce light's irradiance and distance probe atlases each frame.
 pub(crate) struct BounceLightPass {
-    clear: ComputePipeline,
-    entering: ComputePipeline,
-    schedule: ComputePipeline,
-    ways: ComputePipeline,
-    rays: ComputePipeline,
-    states: ComputePipeline,
-    irradiance: ComputePipeline,
-    distances: ComputePipeline,
-    focus_clear: ComputePipeline,
-    focus_find: ComputePipeline,
-    focus_band: ComputePipeline,
+    /// `None` until the first frame that bounces light, which plans by the rest, makes them.
+    pipelines: Option<Pipelines>,
     state: SchedulerState,
     static_tracker: StaticTracker,
     pending_static: Option<PendingStatic>,
     draw_scratch: Vec<u8>,
 }
 
+/// The pipelines of probe management, focus binning and ray tracing.
+struct Pipelines {
+    rays: ComputePipeline,
+    probes: ProbePipelines,
+}
+
+/// Those that trace no rays, which are quick to make.
+pub(crate) struct ProbePipelines {
+    clear: ComputePipeline,
+    entering: ComputePipeline,
+    schedule: ComputePipeline,
+    ways: ComputePipeline,
+    states: ComputePipeline,
+    irradiance: ComputePipeline,
+    distances: ComputePipeline,
+    focus_clear: ComputePipeline,
+    focus_find: ComputePipeline,
+    focus_band: ComputePipeline,
+}
+
 impl BounceLightPass {
-    /// Creates pipelines for probe management, focus binning, and ray tracing on `device`.
-    pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
-        let (ray_spirv, base_pairs) = if device.ray_query() {
-            (QUERIED, QUERIED_PAIRS)
+    /// A pass for `device`, without its pipelines.
+    pub(crate) fn new(device: &Device) -> Self {
+        let base_pairs = if device.ray_query() {
+            QUERIED_PAIRS
         } else {
-            (WALKED, WALKED_PAIRS)
+            WALKED_PAIRS
         };
-        Ok(Self {
-            clear: ComputePipeline::new(device, "bounce light clear", SPIRV, c"clear_main")?,
-            entering: ComputePipeline::new(
-                device,
-                "bounce light entering",
-                SPIRV,
-                c"entering_main",
-            )?,
-            schedule: ComputePipeline::new(
-                device,
-                "bounce light schedule",
-                SPIRV,
-                c"schedule_main",
-            )?,
-            ways: ComputePipeline::new(device, "bounce light ways", SPIRV, c"ways_main")?,
-            rays: ComputePipeline::new(device, "bounce light rays", ray_spirv, c"probes_main")?,
-            states: ComputePipeline::new(device, "bounce light states", SPIRV, c"states_main")?,
-            irradiance: ComputePipeline::new(
-                device,
-                "bounce light irradiance",
-                SPIRV,
-                c"irradiance_main",
-            )?,
-            distances: ComputePipeline::new(
-                device,
-                "bounce light distances",
-                SPIRV,
-                c"distances_main",
-            )?,
-            focus_clear: ComputePipeline::new(
-                device,
-                "bounce light focus clear",
-                FOCUS_SPIRV,
-                c"clear_main",
-            )?,
-            focus_find: ComputePipeline::new(
-                device,
-                "bounce light focus",
-                FOCUS_SPIRV,
-                c"focus_main",
-            )?,
-            focus_band: ComputePipeline::new(
-                device,
-                "bounce light focus band",
-                FOCUS_SPIRV,
-                c"band_main",
-            )?,
+        Self {
+            pipelines: None,
             state: SchedulerState::new(base_pairs),
             static_tracker: StaticTracker::default(),
             pending_static: None,
             draw_scratch: Vec::new(),
+        }
+    }
+
+    pub(crate) fn has_pipelines(&self) -> bool {
+        self.pipelines.is_some()
+    }
+
+    /// Makes the pipeline that traces the probes' rays.
+    pub(crate) fn make_rays(device: &Arc<Device>) -> Result<ComputePipeline> {
+        let spirv = if device.ray_query() { QUERIED } else { WALKED };
+        ComputePipeline::new(device, "bounce light rays", spirv, c"probes_main")
+    }
+
+    /// Makes the other pipelines.
+    pub(crate) fn make_probes(device: &Arc<Device>) -> Result<ProbePipelines> {
+        let probes = |name, entry| ComputePipeline::new(device, name, SPIRV, entry);
+        let focus = |name, entry| ComputePipeline::new(device, name, FOCUS_SPIRV, entry);
+        Ok(ProbePipelines {
+            clear: probes("bounce light clear", c"clear_main")?,
+            entering: probes("bounce light entering", c"entering_main")?,
+            schedule: probes("bounce light schedule", c"schedule_main")?,
+            ways: probes("bounce light ways", c"ways_main")?,
+            states: probes("bounce light states", c"states_main")?,
+            irradiance: probes("bounce light irradiance", c"irradiance_main")?,
+            distances: probes("bounce light distances", c"distances_main")?,
+            focus_clear: focus("bounce light focus clear", c"clear_main")?,
+            focus_find: focus("bounce light focus", c"focus_main")?,
+            focus_band: focus("bounce light focus band", c"band_main")?,
         })
+    }
+
+    pub(crate) fn install_pipelines(&mut self, rays: ComputePipeline, probes: ProbePipelines) {
+        self.pipelines = Some(Pipelines { rays, probes });
+    }
+
+    fn pipelines(&self) -> &Pipelines {
+        (self.pipelines.as_ref()).expect("made before a frame that bounces light is recorded")
     }
 
     /// Upper-bounds frame-arena bytes uploaded by [`record_before`](Self::record_before).
@@ -1873,6 +1879,7 @@ impl BounceLightPass {
         let pair_budget = base_update.pair_budget;
         pending.pair_budget = pair_budget;
         self.pending_static = Some(pending);
+        let pipelines = self.pipelines();
 
         // 1. Optional clear of newly allocated probe atlases.
         if let Some(clear_pass) = plan.clear {
@@ -1886,7 +1893,7 @@ impl BounceLightPass {
                 cascade_mask: state.cascade_mask,
                 ..ProbesPush::default()
             };
-            pass.set_pipeline(&self.clear);
+            pass.set_pipeline(&pipelines.probes.clear);
             pass.push_constants(bytemuck::bytes_of(&push));
             let groups = [0, 1].map(|a| SIZES[0][a].max(SIZES[1][a]).div_ceil(CLEAR_GROUP));
             pass.dispatch([groups[0], groups[1], 1]);
@@ -1902,7 +1909,7 @@ impl BounceLightPass {
                 cascade_mask: state.cascade_mask,
                 ..ProbesPush::default()
             };
-            pass.set_pipeline(&self.entering);
+            pass.set_pipeline(&pipelines.probes.entering);
             pass.push_constants(bytemuck::bytes_of(&push));
             let groups = (PROBES_PER_CASCADE * CASCADES as u32).div_ceil(ENTERING_GROUP);
             pass.dispatch([groups, 1, 1]);
@@ -1920,7 +1927,7 @@ impl BounceLightPass {
                 cascade_mask: state.cascade_mask,
                 ..ProbesPush::default()
             };
-            pass.set_pipeline(&self.schedule);
+            pass.set_pipeline(&pipelines.probes.schedule);
             pass.push_constants(bytemuck::bytes_of(&push));
             pass.dispatch([1, 1, 1]);
         }
@@ -1942,7 +1949,7 @@ impl BounceLightPass {
                     frame: pass.upload(bytemuck::bytes_of(&shared))?.address(),
                     ..ProbesPush::default()
                 };
-                pass.set_pipeline(&self.ways);
+                pass.set_pipeline(&pipelines.probes.ways);
                 pass.push_constants(bytemuck::bytes_of(&push));
                 pass.dispatch([pair_budget * 2, 1, 1]);
             }
@@ -1979,7 +1986,7 @@ impl BounceLightPass {
                     pass_param: 0,
                     probes: pass.upload(bytemuck::bytes_of(&probes_push))?.address(),
                 };
-                pass.set_pipeline(&self.rays);
+                pass.set_pipeline(&pipelines.rays);
                 pass.push_constants(bytemuck::bytes_of(&push));
                 pass.dispatch([pair_budget * 2, 1, 1]);
             }
@@ -2001,7 +2008,7 @@ impl BounceLightPass {
                     _pad: 0,
                     frame: 0,
                 };
-                pass.set_pipeline(&self.states);
+                pass.set_pipeline(&pipelines.probes.states);
                 pass.push_constants(bytemuck::bytes_of(&push));
                 pass.dispatch([pair_budget, 1, 1]);
             }
@@ -2034,7 +2041,7 @@ impl BounceLightPass {
                     _pad: 0,
                     frame: shared,
                 };
-                pass.set_pipeline(&self.irradiance);
+                pass.set_pipeline(&pipelines.probes.irradiance);
                 pass.push_constants(bytemuck::bytes_of(&push));
                 pass.dispatch([pair_budget * 2, 1, 1]);
             }
@@ -2056,7 +2063,7 @@ impl BounceLightPass {
                     _pad: 0,
                     frame: 0,
                 };
-                pass.set_pipeline(&self.distances);
+                pass.set_pipeline(&pipelines.probes.distances);
                 pass.push_constants(bytemuck::bytes_of(&push));
                 pass.dispatch([pair_budget, 1, 1]);
             }
@@ -2102,6 +2109,7 @@ impl BounceLightPass {
         eye: Vec3,
     ) -> Result<()> {
         let _zone = gg_core::zone!("bounce light focus");
+        let pipelines = &self.pipelines().probes;
         let push = |pass: &Compute<'_, '_>, depth, focus| FocusPush {
             world_from_clip,
             eye: eye.to_array(),
@@ -2112,20 +2120,20 @@ impl BounceLightPass {
             unused: [0; 2],
         };
         let mut pass = frame.compute(plan.clear);
-        pass.set_pipeline(&self.focus_clear);
+        pass.set_pipeline(&pipelines.focus_clear);
         pass.push_constants(bytemuck::bytes_of(&push(&pass, 0, 0)));
         pass.dispatch([1, 1, 1]);
         drop(pass);
         let mut pass = frame.compute(plan.find);
         let depth = pass.sampled(plan.depth);
-        pass.set_pipeline(&self.focus_find);
+        pass.set_pipeline(&pipelines.focus_find);
         pass.push_constants(bytemuck::bytes_of(&push(&pass, depth, 0)));
         let [across, down] = plan.size.map(|side| side.div_ceil(STRIDE * GROUP));
         pass.dispatch([across, down, 1]);
         drop(pass);
         let mut pass = frame.compute(plan.band);
         let focus = pass.address(plan.focus);
-        pass.set_pipeline(&self.focus_band);
+        pass.set_pipeline(&pipelines.focus_band);
         pass.push_constants(bytemuck::bytes_of(&push(&pass, 0, focus)));
         pass.dispatch([1, 1, 1]);
         drop(pass);
@@ -2692,6 +2700,50 @@ mod tests {
         sched.updated(&mut images, &resets, false, true, settled(last));
         assert!(sched.settling());
         assert!(images.initial_load_complete && !sched.reset_due);
+    }
+
+    /// A cut to a view whose scene still loads starts its probes over twice: at the cut, and once all
+    /// of the scene is there. A cut within a scene that's there starts them over once.
+    #[test]
+    fn a_cut_to_a_scene_that_loads_resets_again_once_its_in() {
+        let mut sched = SchedulerState::new(WALKED_PAIRS);
+        let mut images = Images::default();
+        let light = BounceLight { spacing: 1.0 };
+        // Each frame's number, whether it cuts, and whether anything streams.
+        let mut resets = |frames: &[(u64, bool, bool)]| {
+            let reset = |&(number, cut, streams): &(u64, bool, bool)| {
+                let seen = Seen {
+                    number,
+                    origin: DVec3::ZERO,
+                    eye: DVec3::ZERO,
+                    width: 1.0,
+                    cut,
+                    has_sky: false,
+                };
+                let state = sched.prepare_frame(&images, light, seen, 1, false, !streams);
+                sched.updated(&mut images, &state, false, !streams, Readbacks::default());
+                (state.resets_all, sched.settling())
+            };
+            frames.iter().map(reset).collect::<Vec<_>>()
+        };
+        let (again, goes_on) = ((true, true), (false, true));
+        assert_eq!(
+            resets(&[(1, true, false), (2, false, false)]),
+            [again, goes_on]
+        );
+        assert_eq!(
+            resets(&[(3, true, false), (4, false, false)]),
+            [again, goes_on]
+        );
+        // What streams in play resets nothing.
+        assert_eq!(resets(&[(5, false, true), (6, false, false)]), [goes_on; 2]);
+        let loads = [
+            (7, true, true),
+            (8, false, true),
+            (9, false, false),
+            (10, false, false),
+        ];
+        assert_eq!(resets(&loads), [again, goes_on, again, goes_on]);
     }
 
     /// A lamp whose shadow's tiles come a frame late gives off what it did. Other lamps, or the same

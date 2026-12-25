@@ -513,7 +513,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Games' shaders: the view's size without parameters, GPU-table parameters past 64 bytes, data textures, wave ops, a fog module | A shader needs one |
 | Save, hash and edit `MeshDraw` by asset name with typed shader parameters | A game builds draws from data or needs to remap texture parameters on restart |
 | Hot reload of the engine's own shaders | Work on them wants it |
-| `VK_KHR_pipeline_binary` (ash 0.38 lacks it); the pipeline cache saved as it fills, and pruned | ash gains it, crash restarts slow, or it grows |
+| `VK_KHR_pipeline_binary` (ash 0.38 lacks it); the pipeline cache saved as it fills, and pruned, where past 256 MiB it starts over | ash gains it, crash restarts slow, or starting over shows |
 | Requiring Slang 2026.11 (SDK 1.4.363), dropping `decorate_non_uniform`; dev builds run away from their build's slangc | When required, or builds move |
 | Layers' textures: mips, anisotropy, spaced sheets, one cell tiled, made from pixels, resized live; sprites snapped to the texel grid | A game's 2D art needs it |
 | Tile maps: layers, sloped or one-way tiles, chunks drawn from a cache | A script digs or builds rooms, or a map's tiles cost a frame |
@@ -587,7 +587,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Deferred | Add when |
 |---|---|
 | Loading off the main thread: assets' files, sounds' decoding one at a time, music's reads, meshes' vertices; models over 8 GiB | A game's reads hitch |
-| Streaming small mips first, a game's own upload budget (16 MiB a frame), a staging ring, copies started before submit | Pop-in shows, or a profile |
+| Streaming small mips first, a game's own upload budget (16 MiB a sixtieth of a second, 128 MiB a frame in the dark), a staging ring, copies started before submit | Pop-in shows, or a profile |
 | `Gait`: clips for a wall slide and a ladder, a 3D world's billboards, half the rows of a sheet mirrored from the other half | A platformer climbs, an HD-2D game walks, or sheets grow large |
 | Bodies: marks in clips for a blow landing or a footfall, a walk's upper body posed for what's held, faces that blink and speak, a clip's `speed` read by a 3D game | A game times hits or steps by them, or its characters talk close up |
 | Sets of pieces as 3D tiles: `add_model` takes one, its pieces placed by a tile map | A 3D game's ground is built of tiles |

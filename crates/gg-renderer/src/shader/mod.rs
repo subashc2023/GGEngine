@@ -15,7 +15,7 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Instant, SystemTime};
 
 use bytemuck::NoUninit;
@@ -224,6 +224,24 @@ pub(crate) struct Meshlets {
     pub(crate) normals: Vec<u8>,
     pub(crate) vertices_normals: Vec<u8>,
     pub(crate) lamp: Vec<u8>,
+}
+
+/// The engine's shaders that draw no models, as a [`Shaders`] gives them, except the grid, which is
+/// a tool's.
+pub(crate) fn flat() -> Vec<Arc<Added>> {
+    // It gives the sprite shader first, unasked.
+    let mut shaders = Shaders::default();
+    for name in LAZY[MODELS..].iter().filter(|&&name| name != "grid") {
+        shaders.add_engine(name);
+    }
+    let added = shaders
+        .changes
+        .into_iter()
+        .filter_map(|change| match change {
+            Change::Added(added) => Some(added.into()),
+            Change::Removed(_) => None,
+        });
+    added.collect()
 }
 
 /// A shader's modules, as [`Added`] keeps them, and whether they scale ([`Added::scales`]).

@@ -33,8 +33,9 @@ use crate::view::{OutlinePlan, View};
 use crate::{
     AmbientOcclusion, Antialiasing, Channel, ColorGrading, DrawCounts, Fog, Hdr, ImagePlacement,
     OFFSCREEN, Output, Pixels, Projection, Reflections, RenderData, RenderLight, Renderer,
-    ViewMode, Viewpoint, Viewport, ao, atmosphere, behind, bloom, codes, depth_of_field, exposure,
-    fog, lamps, lens, mesh, motion_blur, near, reflections, sky, smaa, taa, view_blur, view_mode,
+    ViewMode, Viewpoint, Viewport, ahead, ao, atmosphere, behind, bloom, codes, depth_of_field,
+    exposure, fog, lamps, lens, mesh, motion_blur, near, reflections, sky, smaa, taa, view_blur,
+    view_mode,
 };
 
 mod carried;
@@ -1261,9 +1262,9 @@ impl Renderer {
         let number = self.frames.submitted() + 1;
         let drawing = number - self.kept_view.shown();
         // Whether a caster may change this frame by more than the scene's changes tell: the
-        // uploads bring something, or an asset is still on its way to the GPU.
+        // uploads bring something, or a mesh is still on its way to the GPU.
         let casters_unsteady =
-            data.uploads.changes_casters() || !self.passes.meshes.streaming().is_empty();
+            data.uploads.changes_casters() || self.passes.meshes.casters_stream();
         self.passes.meshes.casters_read(data.uploads);
         let had_uploads = !data.uploads.is_empty();
         let had_uploads_assets = data.uploads.uploads_assets();
@@ -1609,8 +1610,9 @@ impl Renderer {
             .traced
             .as_ref()
             .is_some_and(TracedScene::is_partial);
-        let streaming_empty_before =
-            !had_uploads_assets && self.passes.meshes.streaming().is_empty();
+        let streaming_empty_before = !had_uploads_assets
+            && !self.assets_expected
+            && self.passes.meshes.streaming().is_empty();
         let bounce_input = effects.bounced.map(|light| {
             let pass = (self.passes.bounce_light.as_ref()).expect("made as the frame decided it");
             // Only perspective frames take bounce light.
@@ -1877,6 +1879,19 @@ impl Renderer {
             ),
             _ => (false, None),
         };
+        let (early, depth_shared) = match &planned {
+            ViewPlan::View(ViewPasses {
+                raster: ViewRaster::Full(full),
+                ..
+            }) => {
+                let early = full.drawn.opaque.early().is_some();
+                let first = matches!(full.drawn.opaque, Opaque::DepthFirst { .. });
+                let apart =
+                    (full.before.cull.as_ref()).is_some_and(CullPlan::by_indices_without_normals);
+                (early, [first || early && !apart, first])
+            }
+            _ => (false, [false; 2]),
+        };
         let traces_paths = decided.path_traced == Some(true);
         if (traces_paths || has_before_traced)
             && let Some(traced) = &mut self.passes.traced
@@ -1952,9 +1967,13 @@ impl Renderer {
         let exposure = adapting.step(data.auto_exposure, data.exposure, number, data.time);
         self.exposed = exposure;
         debug_assert_eq!(number, frame.number(), "the frame begun is the one planned");
-        self.passes
-            .meshes
-            .upload(&mut frame, data.uploads, data.draws, data.canvas)?;
+        self.passes.meshes.upload(
+            &mut frame,
+            data.uploads,
+            data.draws,
+            data.canvas,
+            data.sky.map(|sky| sky.texture),
+        )?;
         let has_bounce_plan = planned_bounce_state.is_some();
         let skin_buffer = match &planned {
             ViewPlan::View(view) => view.skin.as_ref().map(SkinPlan::buffer),
@@ -2047,7 +2066,8 @@ impl Renderer {
             .traced
             .as_ref()
             .is_some_and(TracedScene::is_partial);
-        let streaming_empty_after = self.passes.meshes.streaming().is_empty();
+        let streaming_empty_after =
+            !self.assets_expected && self.passes.meshes.streaming().is_empty();
         self.passes.ui.write_textures(&mut frame)?;
         if let Some(smaa) = &mut self.passes.smaa {
             smaa.write_textures(&mut frame)?;
@@ -2251,6 +2271,17 @@ impl Renderer {
             // An emissive-only scene has `emitter_count() == 0` until its traced hierarchy builds;
             // keep reporting settling while building or streaming so callers don't read unlit frames.
             self.bounce_settling = has_bounce_plan && (partial_after || !streaming_empty_after);
+        }
+        if full_raster {
+            let scale = upscale::texture_scale(rendered, size, antialiased);
+            let drawing = ahead::Drawing {
+                biased: self.device.ignores_anisotropic_bias() && scale != 1.0,
+                visibility: self.visibility_buffer,
+                early,
+                depth_shared,
+            };
+            let loads = had_uploads_assets || !streaming_empty_after || self.bounce_settling;
+            (self.ahead).drew(&self.device, &self.passes.meshes, drawing, loads);
         }
         self.waited = self.frames.waited();
         Ok(WorldAttempt::Done(true))
@@ -2473,7 +2504,7 @@ impl Renderer {
         releases: &mut DeferredReleases,
     ) -> Result<Ready> {
         let renders_view = decided.shows == Shows::View;
-        self.modes(decided)?;
+        self.modes(decided);
         // A frame rendering the view without antialiasing schedules TAA's release in `releases`.
         // History staged afresh suppresses history reading via `taa_fresh` without clearing
         // `TaaPass::last` until `Frames::begin` succeeds.
@@ -2660,11 +2691,11 @@ impl Renderer {
         Ok(shown)
     }
 
-    /// Updates view-mode warnings and ensures emitter-tree pipelines before path tracing plans.
+    /// Updates view-mode warnings before path tracing plans.
     ///
     /// A view that shows paths traced, of a renderer that traces nothing, shows black, warned of
     /// once while frames ask.
-    fn modes(&mut self, decided: &Decided<'_>) -> Result<()> {
+    fn modes(&mut self, decided: &Decided<'_>) {
         if decided.image_shown.is_none() {
             self.missing = None;
         }
@@ -2681,12 +2712,6 @@ impl Renderer {
         } else {
             self.untraced_warned = false;
         }
-        if path_traced == Some(true)
-            && let Some(traced) = &mut self.passes.traced
-        {
-            traced.ensure_emitter_pipelines()?;
-        }
-        Ok(())
     }
 
     /// The view's bounce light, ambient occlusion and reflections, staging resized images and
@@ -2761,13 +2786,10 @@ impl Renderer {
         if bounced.is_some() {
             self.carried.bounce.prepare(&self.device)?;
             if self.passes.bounce_light.is_none() {
-                self.passes.bounce_light = Some(BounceLightPass::new(&self.device)?);
+                self.passes.bounce_light = Some(BounceLightPass::new(&self.device));
             }
             if self.passes.traced.is_none() {
                 self.passes.traced = Some(TracedScene::new(&self.device)?);
-            }
-            if let Some(traced) = &mut self.passes.traced {
-                traced.ensure_emitter_pipelines()?;
             }
         } else if renders_view && !bounce_retained {
             releases.bounce = true;
@@ -2835,7 +2857,11 @@ impl Renderer {
         }
         // Reflections trace against the colors the frame before kept, if it kept them at this
         // size and this frame keeps its history. They also take how that frame drew the colors.
-        let traced = reflected.zip(self.carried.reflections.traced_against(
+        // Where the picture is dark, they wait for what they'd find: their mean is forgotten while
+        // probes start over, and in Bistro they take over half of a frame that nobody sees.
+        let unlit = self.view_hidden
+            && (self.bounce_settling || had_uploads || !self.passes.meshes.streaming().is_empty());
+        let traced = (reflected.filter(|_| !unlit)).zip(self.carried.reflections.traced_against(
             number,
             rendered,
             data.forgets_history(),

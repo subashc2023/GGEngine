@@ -34,7 +34,7 @@ impl Identity {
 
 const MAGIC: [u8; 4] = *b"GGPC";
 /// The header's layout. Data saved with another layout isn't read.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 /// The build's pointer width. It is in the header because a 32-bit and a 64-bit driver of one
 /// version can share a UUID.
 const POINTER_WIDTH: u32 = usize::BITS;
@@ -66,7 +66,7 @@ pub(crate) fn seal(identity: &Identity, payload: &[u8]) -> Vec<u8> {
     data.extend_from_slice(&identity.uuid);
     data.extend_from_slice(&POINTER_WIDTH.to_le_bytes());
     data.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-    data.extend_from_slice(&fnv1a(payload).to_le_bytes());
+    data.extend_from_slice(&hash(payload).to_le_bytes());
     data.extend_from_slice(payload);
     data
 }
@@ -99,17 +99,35 @@ pub(crate) fn open<'a>(identity: &Identity, data: &'a [u8]) -> Result<&'a [u8], 
     if long(40) != payload.len() as u64 {
         return Err(Refusal::Damaged("its length isn't the one saved"));
     }
-    if long(48) != fnv1a(payload) {
+    if long(48) != hash(payload) {
         return Err(Refusal::Damaged("its bytes changed after it was saved"));
     }
     Ok(payload)
 }
 
-/// 64-bit FNV-1a. It shows damage, not tampering, because the file is the user's own.
-fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
+/// A 64-bit hash that no change to one word of `bytes` leaves the same. It shows damage, not
+/// tampering, because the file is the user's own.
+///
+/// It reads eight bytes at a time into lanes that go on side by side. A byte at a time, the file is
+/// hashed for longer than the driver takes to read it. Development builds don't optimize this
+/// crate, so the loop is a plain one: there it takes half the time of one by iterators.
+fn hash(bytes: &[u8]) -> u64 {
+    // An odd factor and a turn undo nothing, so each step keeps apart what comes in different.
+    let step = |hash: u64, word: u64| {
+        (hash ^ word)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .rotate_left(29)
+    };
+    let (words, rest) = bytes.as_chunks::<8>();
+    let mut lanes = [1, 2, 3, 4];
+    let mut at = 0;
+    while at < words.len() {
+        lanes[at & 3] = step(lanes[at & 3], u64::from_le_bytes(words[at]));
+        at += 1;
+    }
+    let hash = lanes.into_iter().fold(bytes.len() as u64, step);
+    rest.iter()
+        .fold(hash, |hash, &byte| step(hash, byte.into()))
 }
 
 #[cfg(test)]
@@ -136,7 +154,9 @@ mod tests {
 
     #[test]
     fn data_another_device_saved_or_that_changed_is_refused() {
-        let data = seal(&GPU, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        // Two words to each lane, and some bytes past the last.
+        let payload: [u8; 67] = std::array::from_fn(|at| at as u8);
+        let data = seal(&GPU, &payload);
         let refusal = |identity: &Identity, data: &[u8]| open(identity, data).err();
         let foreign = |refusal: Option<Refusal>| matches!(refusal, Some(Refusal::Foreign(_)));
         let damaged = |refusal: Option<Refusal>| matches!(refusal, Some(Refusal::Damaged(_)));

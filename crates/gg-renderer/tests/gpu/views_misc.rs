@@ -8,6 +8,7 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use gg_core::math;
 use gg_core::math::DVec3;
@@ -20,10 +21,10 @@ use gg_gpu::harness;
 use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, AutoExposure, Births, Blend, Bursts, Circle,
     DrawCounts, Draws, EguiFrame, Emission, EmitterShape, Fog, Grid, GridLines, Line, Lod, Lods,
-    Material, MeshDraw, Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, Particles, PixelPick,
-    Pixels, Projection, Reflections, RenderData, RenderLight, Renderer, Sampled, Sampler, Settings,
-    Shaders, SkinVertex, SkyImage, Sprite, Texture, ViewCallback, ViewMode, Viewpoint, Viewport,
-    Wrap, codes,
+    Material, MeshDraw, Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, Panel, Particles,
+    PixelPick, Pixels, Projection, Reflections, RenderData, RenderLight, Renderer, Sampled,
+    Sampler, Settings, Shaders, SkinVertex, SkyImage, Sprite, Texture, ViewCallback, ViewMode,
+    Viewpoint, Viewport, Wrap, codes,
 };
 
 use crate::support::*;
@@ -2801,8 +2802,101 @@ pub(crate) fn pipelines_go_through_the_cache() {
     }
     let mut second = cached(&filled);
     assert_eq!(frame(&mut second), pixels);
+    if !second.gpu_name().contains("llvmpipe") {
+        assert!(
+            first.pipeline_cache_grew(),
+            "the triangle's pipeline is new"
+        );
+        assert!(!second.pipeline_cache_grew(), "the cache held every one");
+    }
     shut_down(first);
     shut_down(second);
+}
+
+/// Once frames load nothing, pipelines are made ahead of what play shows next. So the first sprite,
+/// circle, line and panel of a run add nothing to the pipeline cache, in the world or on the canvas,
+/// nor does the first cut-out sprite to stand by a model under ambient occlusion.
+///
+/// lavapipe's cache holds nothing, as [`pipelines_go_through_the_cache`] says.
+pub(crate) fn what_shows_next_has_its_pipelines_made() {
+    const SIZE: u32 = 16;
+    let settings = Settings {
+        pipeline_cache: Some(&[]),
+        ..settings(None)
+    };
+    let mut renderer = Renderer::headless(vulkan(), &settings, SIZE, SIZE).expect("a renderer");
+    if renderer.gpu_name().contains("llvmpipe") {
+        shut_down(renderer);
+        return;
+    }
+    let mut stores = Stores::default();
+    stores.sky = Some(SkyImage {
+        texture: sky_texture(&mut stores.textures, [64, 32], |_, _| [0.5; 3]),
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    stores.ambient_occlusion = Some(AmbientOcclusion::default());
+    let cut = CUT_MESHLETS.swap(true, Ordering::Relaxed);
+    let ball = sphere(&mut stores.meshes, 1.0, 24, 48);
+    CUT_MESHLETS.store(cut, Ordering::Relaxed);
+    let gray = stores.materials.add(&Material::default());
+    let ball = MeshDraw::with_material(ball, gray, &stores.materials, &mut stores.shaders);
+    let mut balls = Draws::default();
+    balls.push_draw(Mat4::IDENTITY, &ball, 0);
+    let view = filling([SIZE, SIZE]);
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 4.0),
+        rotation: Quat::IDENTITY,
+        projection: Projection::Perspective {
+            fov: 1.0,
+            near: 0.1,
+        },
+    };
+    settle(&mut renderer, &mut stores, view, viewpoint, &balls);
+    let started = Instant::now();
+    let mut frames = 0;
+    while frames < 40 || renderer.makes_ahead() {
+        render_without_ui(&mut renderer, stores.data(view, viewpoint, &balls));
+        frames += 1;
+        assert!(started.elapsed() < Duration::from_secs(60), "still making");
+    }
+    let held = |renderer: &Renderer| {
+        let data = renderer.pipeline_cache().expect("the cache's data");
+        data.expect("a cache").len()
+    };
+    let ahead = held(&renderer);
+
+    let shaders = &mut stores.shaders;
+    let mut flat = || {
+        let mut draws = Draws::default();
+        draws.push_sprite(Mat4::IDENTITY, Sprite::default());
+        draws.push_circle(shaders, Mat4::IDENTITY, Circle::default());
+        draws.push_panel(shaders, Mat4::IDENTITY, &Panel::default());
+        draws
+    };
+    let (mut draws, canvas) = (flat(), flat());
+    let line = Line {
+        from: Vec3::ZERO,
+        to: Vec3::X,
+        color: Vec4::ONE,
+        width: 2.0,
+    };
+    draws.push_line(shaders, Mat4::IDENTITY, line, 0);
+    draws.push_draw(Mat4::IDENTITY, &ball, 0);
+    let standing = Sprite {
+        cutoff: Some(0.5),
+        ..Sprite::default()
+    };
+    for cut in [None, Some((Mat4::IDENTITY, standing, 1, None))] {
+        draws.extend_cut_sprites(&mut stores.shaders, cut.into_iter());
+        let data = RenderData {
+            canvas: &canvas,
+            ..stores.data(view, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        assert_eq!(held(&renderer), ahead, "a pipeline wasn't made ahead");
+    }
+    shut_down(renderer);
 }
 
 /// Engine shaders whose pipelines the renderer makes at its start draw as those a frame makes.

@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 
 use gg_core::{Error, Result};
 pub use gg_renderer::{
-    Map, Mipmaps, ModelMesh, Texels, add_levels, add_map_mipmaps, mip_sizes, widen_by_normals,
+    Map, Mipmaps, ModelMesh, Texels, add_levels, add_map_mipmaps, find_sky_sun, mip_sizes,
+    widen_by_normals,
 };
 
 pub use crate::ecs::SceneName;
@@ -23,7 +24,7 @@ pub use crate::bake::{
 };
 use crate::game_ui;
 pub use crate::gltf::{Imported, Primitive};
-pub use crate::image::{Compressed, Format, Image, decode_ktx2};
+pub use crate::image::{Compressed, Format, Image, decode_ktx2, sky_sun, with_sky_sun};
 pub use crate::jobs::in_order;
 pub use crate::modeler::{Modeled, Noticed};
 use crate::package::Files;

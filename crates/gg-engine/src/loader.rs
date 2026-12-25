@@ -367,6 +367,14 @@ fn decode(job: Job) -> Done {
     #[cfg(feature = "dev")]
     let sha256 = source_sha256(&path, &image);
     let mut leveled = None;
+    // The cooker found a cooked sky's before it compressed the texels.
+    let cooked_sun = match image.format {
+        Format::Ktx2 {
+            compressed: Compressed::Bc6h,
+            ..
+        } => image::sky_sun(&image.pixels),
+        _ => None,
+    };
     let mut sun = None;
     let pixels = image::decode_texture(&name, &path, image).map(|image| {
         let mut pixels = image.pixels;
@@ -386,7 +394,7 @@ fn decode(job: Job) -> Done {
             _ => None,
         };
         if let Some(texels) = sun_texels {
-            sun = find_sky_sun(image.size, &pixels, texels);
+            sun = cooked_sun.unwrap_or_else(|| find_sky_sun(image.size, &pixels, texels));
         }
         pixels
     });

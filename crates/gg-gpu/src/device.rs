@@ -201,6 +201,8 @@ pub struct Device {
     /// The cache pipelines are made through, once [`Device::load_pipeline_cache`] has made it.
     /// Destroyed by hand, before the device is.
     pipeline_cache: OnceLock<vk::PipelineCache>,
+    /// Whether a pipeline was made that the cache didn't hold.
+    pipeline_cache_missed: AtomicBool,
     /// Dropped by hand, before the device is destroyed.
     allocator: ManuallyDrop<Allocator>,
     /// Destroyed by hand, before the device is.
@@ -638,6 +640,7 @@ impl Device {
             identity: chosen.identity,
             ignores_anisotropic_bias: chosen.ignores_anisotropic_bias(),
             pipeline_cache: OnceLock::new(),
+            pipeline_cache_missed: AtomicBool::new(false),
             allocator: ManuallyDrop::new(allocator),
             bindless,
             stand_in: None,
@@ -910,6 +913,22 @@ impl Device {
             format_args!("device {:?}'s pipeline cache", self.name),
         ))?;
         Ok(Some(pipeline_cache::seal(&self.identity, &payload)))
+    }
+
+    /// Whether the device makes pipelines through a cache ([`Device::load_pipeline_cache`]).
+    pub fn has_pipeline_cache(&self) -> bool {
+        self.pipeline_cache.get().is_some()
+    }
+
+    /// Whether the device's pipeline cache may hold more than was loaded into it: a pipeline was
+    /// made that the driver doesn't say it held. `false` if the device has no cache.
+    pub fn pipeline_cache_grew(&self) -> bool {
+        self.has_pipeline_cache() && self.pipeline_cache_missed.load(Ordering::Relaxed)
+    }
+
+    /// Notes that a pipeline was made that the driver doesn't say the cache held.
+    pub(crate) fn pipeline_cache_missed(&self) {
+        self.pipeline_cache_missed.store(true, Ordering::Relaxed);
     }
 
     /// The pipeline cache pipelines are made through, or null until one is loaded.

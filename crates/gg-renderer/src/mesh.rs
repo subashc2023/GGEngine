@@ -37,7 +37,7 @@ pub(crate) use cull::{GATHER_SPIRV, PYRAMID_SPIRV};
 pub(crate) use draw::{Casting, FrameData, LodView, Part, Push, Runs, Uploaded, Way, draws_bytes};
 pub(crate) use lamp_casters::LampCasters;
 use pipelines::Early;
-pub(crate) use pipelines::{Variant, VariantMask, VariantRequest, make_variant};
+pub(crate) use pipelines::{Variant, VariantMask, VariantRequest, likely_variants, make_variant};
 pub(crate) use registry::{Change, Positions, bad_mesh, check, check_lods};
 pub use registry::{Lod, Lods, MAX_LEVELS, Mesh, MeshDraw, Meshes};
 pub(crate) use scene::Change as SceneChange;
@@ -283,6 +283,9 @@ pub(crate) struct MeshPass {
     /// The most bytes a frame copies ([`Settings::upload_budget`](crate::Settings::upload_budget)),
     /// except for the smallest whole part.
     budget: u64,
+    /// The same of what streams alone
+    /// ([`Renderer::set_upload_budget`](crate::Renderer::set_upload_budget)).
+    streamed_budget: u64,
     /// Culls the frame's opaque runs, and keeps what it culled.
     culling: cull::Culling,
     /// The scene's instances, as the GPU keeps them.
@@ -409,8 +412,9 @@ fn drawable<'a>(
 }
 
 pub(super) struct GpuShader {
-    /// Retained shader source and modules for lazy per-variant compilation.
-    source: Box<shader::Added>,
+    /// Retained shader source and modules for lazy per-variant compilation, shared with the thread
+    /// that makes pipelines ahead ([`crate::ahead`]).
+    source: Arc<shader::Added>,
     /// Variants whose pipelines have been compiled into `pipelines`.
     built: VariantMask,
     /// Compiled pipelines indexed by [`Variant`] discriminant.
@@ -698,6 +702,7 @@ impl MeshPass {
             materials: MaterialTable::default(),
             coat: CoatTables::new(device)?,
             budget,
+            streamed_budget: budget,
             culling: cull::Culling::new(),
             shading: None,
             normals: None,
@@ -841,9 +846,14 @@ impl MeshPass {
         self.scene_changes
     }
 
-    /// The per-frame byte budget for streaming buffers and textures to the GPU.
+    /// The per-frame byte budget for streaming buffers and textures to the GPU, as set for the run.
     pub(crate) fn upload_budget(&self) -> u64 {
         self.budget
+    }
+
+    /// Has frames stream at most `bytes` each of meshes and textures from now on.
+    pub(crate) fn set_streamed_budget(&mut self, bytes: u64) {
+        self.streamed_budget = bytes;
     }
 
     /// What the path tracer reads of drawable model mesh `index`.

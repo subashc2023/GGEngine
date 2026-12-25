@@ -606,17 +606,17 @@ impl Handler<'_> {
         let ticks = self.stepper.ticks;
         let teardown = Instant::now();
         Restart::tear_down(&mut self.app.stack, &mut self.cx);
-        // The old renderer's cache holds the file's pipelines and this run's. Without it, the file
-        // starts the new cache. Either way the new renderer's pipelines save to the file at exit.
+        // The old renderer's pipelines reach the new one through the file.
         let mut publish = None;
         self.visible = None;
-        let cache = (self.render.take())
-            .and_then(|render| {
-                let (renderer, kept) = stop_for_restart(render);
-                publish = kept;
-                renderer.pipeline_cache().ok().flatten()
-            })
-            .or_else(|| self.pipelines.as_deref().map(pipeline_cache::load));
+        if let Some(render) = self.render.take() {
+            let (renderer, kept) = stop_for_restart(render);
+            publish = kept;
+            if let Some(path) = &self.pipelines {
+                pipeline_cache::save(path, &renderer);
+            }
+        }
+        let cache = self.pipelines.as_deref().map(pipeline_cache::load);
         let window = (self.window.clone()).expect("a run restarts once its window opened");
         self.dev.egui = egui_context();
         self.dev.egui_runs = true;

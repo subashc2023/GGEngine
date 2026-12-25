@@ -314,6 +314,8 @@ gg_diag::codes! {
     ENGINE_TOO_MUCH_TEXT = "engine.too_much_text";
     /// A model's glTF uses what the engine doesn't draw.
     ENGINE_UNSUPPORTED_MODEL = "engine.unsupported_model";
+    /// The world asks for bounce light or traced reflections, which the app's shipped build lacks.
+    ENGINE_UNTRACED = "engine.untraced";
     /// Hangs can't be watched for, so a hung run stays hung.
     ENGINE_UNWATCHED = "engine.unwatched";
     /// Vulkan validation reported problems, so the run fails.

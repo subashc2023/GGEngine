@@ -39,6 +39,7 @@
     allow(clippy::let_underscore_must_use, reason = "tests discard freely")
 )]
 
+mod ahead;
 mod ao;
 mod atmosphere;
 mod behind;
@@ -185,6 +186,7 @@ pub use view_mode::{Channel, FrameImage, TRACER, ViewMode};
 pub use viewpoint::{Projection, Viewpoint};
 pub use vulkan::Vulkan;
 
+use ahead::Ahead;
 use exposure::Adapting;
 use frame::Carried;
 use kept_view::KeptView;
@@ -227,6 +229,10 @@ pub struct Renderer {
     /// Whether the last frame took bounce light whose probes settle still
     /// ([`Renderer::bounce_light_settling`]).
     bounce_settling: bool,
+    /// Whether nobody sees the view ([`Renderer::hide_view`]).
+    view_hidden: bool,
+    /// Whether more is to stream than the queue holds ([`Renderer::expect_assets`]).
+    assets_expected: bool,
     /// What [`Renderer::images`] gives.
     images: Vec<FrameImage>,
     /// Tracks which image sky showing has reported its sun.
@@ -288,6 +294,8 @@ pub struct Renderer {
     /// What lit shading multiplied light by in the last frame, 0 before the first.
     exposed: f32,
     kept_view: KeptView,
+    /// Makes pipelines that frames may need later.
+    ahead: Ahead,
 }
 
 enum Output {
@@ -430,6 +438,8 @@ impl Renderer {
             unbounced_warned: false,
             warned_no_rt: false,
             bounce_settling: false,
+            view_hidden: false,
+            assets_expected: false,
             images: Vec::new(),
             sky_sun: SkySun::default(),
             carried: Box::default(),
@@ -460,6 +470,7 @@ impl Renderer {
             adapting: [Adapting::default(), Adapting::default()],
             exposed: 0.0,
             kept_view: KeptView::default(),
+            ahead: Ahead::default(),
         })
     }
 
@@ -537,6 +548,28 @@ impl Renderer {
     /// Whether windows present at the display's refresh rate ([`Renderer::set_vsync`]).
     pub fn vsync(&self) -> bool {
         self.vsync
+    }
+
+    /// Has later frames stream at most `bytes` each of meshes and textures, in place of
+    /// [`Settings::upload_budget`].
+    pub fn set_upload_budget(&mut self, bytes: u64) {
+        self.passes.meshes.set_streamed_budget(bytes);
+    }
+
+    /// Says whether nobody sees the view of later frames, as under a picture darkened for a scene to
+    /// load.
+    ///
+    /// Such frames trace no reflections while anything streams or bounce light settles.
+    pub fn hide_view(&mut self, hidden: bool) {
+        self.view_hidden = hidden;
+    }
+
+    /// Says whether textures or meshes that later frames show are still to come, in no frame's uploads
+    /// yet, as while threads decode images.
+    ///
+    /// After a cut, bounce light starts over once all has streamed, so it waits for these too.
+    pub fn expect_assets(&mut self, expected: bool) {
+        self.assets_expected = expected;
     }
 
     /// Sets whether every window presents at the display's refresh rate, from the next frame.
@@ -668,7 +701,8 @@ impl Renderer {
     /// Streaming:
     ///
     /// - The frame streams the queued meshes and textures to the GPU in order, within
-    ///   [`Settings::upload_budget`]. `data.uploads`' assets queue after those from before.
+    ///   [`Settings::upload_budget`] or [`Renderer::set_upload_budget`]. `data.uploads`' assets queue
+    ///   after those from before. The texture of `data.sky` goes before them all.
     /// - Each asset draws from the first frame it's all there on. Until then a mesh draws nothing,
     ///   and a texture samples as a white pixel, or zeros if its texels are data (text then draws
     ///   nothing). An asset replaced draws as before until its replacement is there.
@@ -1028,6 +1062,18 @@ impl Renderer {
             return Ok(None);
         }
         self.device.pipeline_cache()
+    }
+
+    /// Whether pipelines are being made ahead of the frames that need them, for GPU tests.
+    #[doc(hidden)]
+    pub fn makes_ahead(&self) -> bool {
+        self.ahead.makes()
+    }
+
+    /// Whether the pipeline cache may hold more than [`Settings::pipeline_cache`] gave it, so that
+    /// saving it keeps something.
+    pub fn pipeline_cache_grew(&self) -> bool {
+        self.device.pipeline_cache_grew()
     }
 
     /// Copies the last frame rendered offscreen to the CPU: tightly packed rows of sRGB-encoded

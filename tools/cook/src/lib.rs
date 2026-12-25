@@ -571,13 +571,7 @@ fn make(found: &Found, take: Take, exact: bool, root: &Path, theme: Option<&str>
                 // UNORM; baked `.sheet` colors as mipmapped BC7 sRGB; plain textures as 1-level
                 // BC7 sRGB (or uncompressed RGBA8 where kept `exact`).
                 if image.format == cook::Format::Rgba16f {
-                    return texture::compress(
-                        path,
-                        image.size,
-                        &image.pixels,
-                        false,
-                        Compressed::Bc6h,
-                    );
+                    return texture::sky(path, image.size, &image.pixels);
                 }
                 if let Some(map) = cook::sheet_map_kind(file) {
                     if exact {

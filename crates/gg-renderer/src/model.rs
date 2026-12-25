@@ -10,8 +10,9 @@ use std::mem::offset_of;
 use bytemuck::NoUninit;
 use gg_core::Error;
 use gg_core::math::{Vec2, Vec3, Vec4, libm};
-use gg_gpu::{Sampler, Wrap};
+use gg_gpu::{Blend, Sampler, Wrap};
 
+use crate::shader::Added;
 use crate::{Mesh, MeshDraw, PackedVertex, Shaders, Texture, codes};
 
 /// The model shaders, compiled by the build.
@@ -755,6 +756,19 @@ impl Entry {
         }
     }
 
+    /// Whether its draws take model shader `added`, as [`MeshDraw::with_material`] picks one.
+    pub(crate) fn takes(&self, added: &Added) -> bool {
+        if self.transmission > 0.0 {
+            let bends = self.flags & SOLID != 0 || self.is_rough_glass();
+            return added.passing.is_some() && added.backs.is_some() == bends;
+        }
+        let blends = self.flags & BLENDED != 0;
+        added.passing.is_none()
+            && added.layered == self.is_layered()
+            && (added.blend != Blend::Opaque) == blends
+            && added.shadow.is_some() == (self.cutoff > 0.0)
+    }
+
     pub(crate) fn new(material: &Material) -> Self {
         let cutoff = match material.alpha {
             AlphaMode::Mask { cutoff } => cutoff,
@@ -1444,6 +1458,64 @@ mod tests {
             ..Sampled::WHITE
         };
         assert_eq!(filtered.sampler(), Wrap::Mirror.anisotropic());
+    }
+
+    /// Of the model shaders, a material's entry takes the one its draws take.
+    #[test]
+    fn a_materials_entry_takes_its_draws_shader() {
+        let alphas = [
+            AlphaMode::Opaque,
+            AlphaMode::Mask { cutoff: 0.5 },
+            AlphaMode::Blend,
+        ];
+        let smooth = Workflow::MetallicRoughness {
+            metallic: 0.0,
+            roughness: 0.0,
+        };
+        let pane = Material {
+            transmission: 1.0,
+            workflow: smooth,
+            ..Material::default()
+        };
+        let looks = [
+            Material::default(),
+            Material {
+                clearcoat: Some(Clearcoat::default()),
+                ..Material::default()
+            },
+            pane,
+            Material {
+                volume: Some(Volume {
+                    attenuation_color: Vec3::ONE,
+                    attenuation_distance: 1.0,
+                }),
+                ..pane
+            },
+            Material {
+                unlit: true,
+                ..pane
+            },
+        ];
+        let mut shaders = Shaders::default();
+        shaders.add_model_shaders();
+        let mut meshes = crate::Meshes::default();
+        let packed = crate::ModelMesh::pack("a", &[corner(); 3], vec![0, 1, 2], Vec::new());
+        let mesh = (meshes.add_model("a", &packed.expect("a mesh"))).expect("a mesh");
+        for (look, alpha) in (looks.into_iter()).flat_map(|look| alphas.map(|alpha| (look, alpha)))
+        {
+            let material = Material { alpha, ..look };
+            let mut materials = Materials::default();
+            let id = materials.add(&material);
+            let drawn = MeshDraw::with_material(mesh, id, &materials, &mut shaders).shader;
+            let entry = Entry::new(&material);
+            let taken = shaders.changes.iter().filter_map(|change| match change {
+                crate::shader::Change::Added(added) if added.model && entry.takes(added) => {
+                    Some(added.index)
+                }
+                _ => None,
+            });
+            assert_eq!(taken.collect::<Vec<_>>(), [drawn], "{material:?}");
+        }
     }
 
     #[test]

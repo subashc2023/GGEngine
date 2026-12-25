@@ -396,7 +396,7 @@ const _: () = {
 
 /// The 10 compute pipelines building and refitting the multi-workgroup emitter light tree
 /// (`shaders/trace.slang`).
-struct EmitterPipelines {
+pub(crate) struct EmitterPipelines {
     centroids: ComputePipeline,
     morton: ComputePipeline,
     radix_hist: ComputePipeline,
@@ -2632,14 +2632,18 @@ impl TracedScene {
         })
     }
 
-    /// Lazily builds the 10 emitter-tree compute pipelines once for this device's tracing mode.
-    pub(crate) fn ensure_emitter_pipelines(&mut self) -> Result<()> {
-        if self.emitter_pipelines.is_some() {
-            return Ok(());
-        }
-        let spirv = if self.uses_queries() { QUERIED } else { WALKED };
-        self.emitter_pipelines = Some(EmitterPipelines::new(&self.device, spirv)?);
-        Ok(())
+    /// Whether the emitter tree's pipelines are made.
+    pub(crate) fn has_emitter_pipelines(&self) -> bool {
+        self.emitter_pipelines.is_some()
+    }
+
+    /// Makes the 10 emitter-tree compute pipelines for `device`'s tracing mode.
+    pub(crate) fn make_emitter_pipelines(device: &Arc<Device>) -> Result<EmitterPipelines> {
+        EmitterPipelines::new(device, if device.ray_query() { QUERIED } else { WALKED })
+    }
+
+    pub(crate) fn install_emitter_pipelines(&mut self, pipelines: EmitterPipelines) {
+        self.emitter_pipelines = Some(pipelines);
     }
 
     /// Marks the traced scene stale so the next gather re-scans retained instances.
@@ -3144,6 +3148,7 @@ impl TracedScene {
     ///
     /// - If `plan.opacity` is planned on a device without micromaps.
     /// - If `plan.accel_build` is planned on a device without ray queries.
+    /// - If `plan.emitters` is planned and the emitter tree's pipelines aren't installed.
     pub(crate) fn record(
         &mut self,
         frame: &mut Frame<'_>,
@@ -3156,9 +3161,6 @@ impl TracedScene {
         let _zone = gg_core::zone!("traced record");
         let build = self.emitter_building;
         let reduce = self.emitter_building || self.emitter_refitting;
-        if plan.emitters.is_some() && reduce {
-            self.ensure_emitter_pipelines()?;
-        }
         if let Some((baking, opacity)) = plan.opacity {
             let Scene::Queried(Queried {
                 micromaps: Some(micromaps),
@@ -3210,14 +3212,14 @@ impl TracedScene {
         let g = sort_groups(self.emitter_picked);
         let elem = self.emitter_picked.div_ceil(BUILDING).clamp(1, MOST_GROUPS);
         let tree_buf = emitters.tree;
-        let pipelines = self.emitter_pipelines.as_ref();
+        let pipelines = (self.emitter_pipelines.as_ref()).expect("made before the frame began");
         let mut run_emitter = |pass_id: PassId,
                                active: bool,
-                               pipeline: Option<&ComputePipeline>,
+                               pipeline: &ComputePipeline,
                                groups: u32,
                                pass_param: u32| {
             let mut pass = frame.compute(pass_id);
-            if active && let Some(pipeline) = pipeline {
+            if active {
                 push.tree = pass.address(tree_buf);
                 push.pass_param = pass_param;
                 pass.set_pipeline(pipeline);
@@ -3225,69 +3227,33 @@ impl TracedScene {
                 pass.dispatch([groups, 1, 1]);
             }
         };
-        run_emitter(
-            emitters.centroids,
-            build,
-            pipelines.map(|p| &p.centroids),
-            g,
-            0,
-        );
-        run_emitter(emitters.morton, build, pipelines.map(|p| &p.morton), g, 0);
+        run_emitter(emitters.centroids, build, &pipelines.centroids, g, 0);
+        run_emitter(emitters.morton, build, &pipelines.morton, g, 0);
         for p in 0..4 {
             let shift = (p as u32) * 8;
             if p > 0 {
                 run_emitter(
                     emitters.radix_hist[p - 1],
                     build,
-                    pipelines.map(|p| &p.radix_hist),
+                    &pipelines.radix_hist,
                     g,
                     shift,
                 );
             }
-            run_emitter(
-                emitters.radix_scan[p],
-                build,
-                pipelines.map(|p| &p.radix_scan),
-                1,
-                0,
-            );
+            run_emitter(emitters.radix_scan[p], build, &pipelines.radix_scan, 1, 0);
             run_emitter(
                 emitters.radix_scatter[p],
                 build,
-                pipelines.map(|p| &p.radix_scatter),
+                &pipelines.radix_scatter,
                 g,
                 shift,
             );
         }
-        run_emitter(
-            emitters.topology,
-            build,
-            pipelines.map(|p| &p.topology),
-            elem,
-            elem,
-        );
-        run_emitter(
-            emitters.partition,
-            build,
-            pipelines.map(|p| &p.partition),
-            elem,
-            elem,
-        );
-        run_emitter(
-            emitters.leaves,
-            reduce,
-            pipelines.map(|p| &p.leaves),
-            elem,
-            elem,
-        );
-        run_emitter(
-            emitters.subtrees,
-            reduce,
-            pipelines.map(|p| &p.subtrees),
-            g,
-            g,
-        );
-        run_emitter(emitters.trunk, reduce, pipelines.map(|p| &p.trunk), 1, 0);
+        run_emitter(emitters.topology, build, &pipelines.topology, elem, elem);
+        run_emitter(emitters.partition, build, &pipelines.partition, elem, elem);
+        run_emitter(emitters.leaves, reduce, &pipelines.leaves, elem, elem);
+        run_emitter(emitters.subtrees, reduce, &pipelines.subtrees, g, g);
+        run_emitter(emitters.trunk, reduce, &pipelines.trunk, 1, 0);
         Ok(())
     }
 

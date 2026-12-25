@@ -13,6 +13,7 @@ use crate::ao::AoPass;
 use crate::atmosphere::AtmospherePass;
 use crate::behind::BehindPass;
 use crate::bloom::BloomPass;
+use crate::bounce_light::{BounceLightPass, ProbePipelines};
 use crate::cluster::Lighting;
 use crate::depth_of_field::DepthOfFieldPass;
 use crate::egui_frame::EguiFrame;
@@ -33,6 +34,7 @@ use crate::sky::SkyPass;
 use crate::smaa::SmaaPass;
 use crate::taa::TaaPass;
 use crate::trace::TracePass;
+use crate::traced::{EmitterPipelines, TracedScene};
 use crate::upscale::{self, UpscalePass};
 use crate::view::OutlinePass;
 use crate::view_blur::ViewBlurPass;
@@ -41,49 +43,37 @@ use crate::{AmbientOcclusion, Channel, Projection, Reflections, RenderData, View
 
 /// Bitset of lazy passes and internal pass pipelines missing before a frame.
 #[derive(Clone, Copy, Default)]
-struct Need(u32);
+struct Need(u64);
+
+/// Declares [`Need`]'s bits by their order, so that no two passes share one.
+macro_rules! bits {
+    ($($name:ident)*) => {
+        #[expect(non_camel_case_types, clippy::upper_case_acronyms, reason = "named as bits are")]
+        enum Bit {
+            $($name),*
+        }
+
+        impl Need {
+            $(const $name: u64 = 1 << Bit::$name as u64;)*
+        }
+    };
+}
+
+bits! {
+    BLOOM VIEW_BLUR UPSCALE SKY ATMOSPHERE AO REFLECTIONS REFLECTIONS_RT BEHIND EXPOSURE LENS
+    OUTLINE SMAA VIEW_MODE TRACE TAA FOG FOG_VOLUME LIGHTING SKINNING PARTICLES
+    PARTICLE_DISTANCES DOF_COC DOF_BLUR MOTION_BLUR CULL_BASE CULL_MESHLETS VIEW_SHADING NEAR
+    VIEW_NORMALS VIEW_MOTION BEHIND_DOWN VIEW_LAYERS BOUNCE_LIGHT EMITTERS
+}
 
 impl Need {
     const EMPTY: Self = Self(0);
-    const BLOOM: u32 = 1 << 0;
-    const VIEW_BLUR: u32 = 1 << 1;
-    const UPSCALE: u32 = 1 << 2;
-    const SKY: u32 = 1 << 3;
-    const ATMOSPHERE: u32 = 1 << 4;
-    const AO: u32 = 1 << 5;
-    const REFLECTIONS: u32 = 1 << 6;
-    const REFLECTIONS_RT: u32 = 1 << 7;
-    const BEHIND: u32 = 1 << 8;
-    const EXPOSURE: u32 = 1 << 9;
-    const LENS: u32 = 1 << 10;
-    const OUTLINE: u32 = 1 << 11;
-    const SMAA: u32 = 1 << 12;
-    const VIEW_MODE: u32 = 1 << 13;
-    const TRACE: u32 = 1 << 14;
-    const TAA: u32 = 1 << 15;
-    const FOG: u32 = 1 << 16;
-    const FOG_VOLUME: u32 = 1 << 17;
-    const LIGHTING: u32 = 1 << 18;
-    const SKINNING: u32 = 1 << 19;
-    const PARTICLES: u32 = 1 << 20;
-    const PARTICLE_DISTANCES: u32 = 1 << 21;
-    const DOF_COC: u32 = 1 << 22;
-    const DOF_BLUR: u32 = 1 << 23;
-    const MOTION_BLUR: u32 = 1 << 24;
-    const CULL_BASE: u32 = 1 << 25;
-    const CULL_MESHLETS: u32 = 1 << 26;
-    const VIEW_SHADING: u32 = 1 << 27;
-    const NEAR: u32 = 1 << 31;
-    const VIEW_NORMALS: u32 = 1 << 28;
-    const VIEW_MOTION: u32 = 1 << 29;
-    const BEHIND_DOWN: u32 = 1 << 30;
-    const VIEW_LAYERS: u32 = 1 << 31;
 
-    fn set(&mut self, bit: u32) {
+    fn set(&mut self, bit: u64) {
         self.0 |= bit;
     }
 
-    fn has(self, bit: u32) -> bool {
+    fn has(self, bit: u64) -> bool {
         (self.0 & bit) != 0
     }
 
@@ -175,6 +165,9 @@ impl Preparer<'_> {
             need.set(Need::SKY);
         }
 
+        let has_emitters =
+            (self.passes.traced.as_ref()).is_some_and(TracedScene::has_emitter_pipelines);
+
         // Finish passes and target-format pipelines.
         if let Some(finish) = finish {
             if finish.view_mode.is_some() && self.passes.view_mode.is_none() {
@@ -182,6 +175,9 @@ impl Preparer<'_> {
             }
             if finish.trace.is_some() && self.passes.trace.is_none() {
                 need.set(Need::TRACE);
+            }
+            if finish.trace.is_some() && !has_emitters {
+                need.set(Need::EMITTERS);
             }
             if finish.kept.is_none() && !self.passes.tonemap.has(output_format) {
                 tonemap_formats.push_unique(output_format);
@@ -376,6 +372,16 @@ impl Preparer<'_> {
                             }
                             if cull.by_meshlets() && !self.passes.meshes.has_cull_meshlets() {
                                 need.set(Need::CULL_MESHLETS);
+                            }
+                        }
+                        if full.before.bounce.is_some() {
+                            if !(self.passes.bounce_light.as_ref())
+                                .is_some_and(BounceLightPass::has_pipelines)
+                            {
+                                need.set(Need::BOUNCE_LIGHT);
+                            }
+                            if !has_emitters {
+                                need.set(Need::EMITTERS);
                             }
                         }
                         if full.before.particles.is_some() && !self.passes.particles.has_core() {
@@ -662,6 +668,16 @@ impl Preparer<'_> {
             let near = need
                 .has(Need::NEAR)
                 .then(|| parallel::make(scope, || NearPass::new(device, uses_queries)));
+            // The rays' takes longer than the others together.
+            let bounce_light = need.has(Need::BOUNCE_LIGHT).then(|| {
+                (
+                    parallel::make(scope, || BounceLightPass::make_rays(device)),
+                    parallel::make(scope, || BounceLightPass::make_probes(device)),
+                )
+            });
+            let emitters = need
+                .has(Need::EMITTERS)
+                .then(|| parallel::make(scope, || TracedScene::make_emitter_pipelines(device)));
             let reflections = need
                 .has(Need::REFLECTIONS)
                 .then(|| parallel::make(scope, || ReflectionPass::new(device)));
@@ -807,6 +823,11 @@ impl Preparer<'_> {
                 atmosphere: atmosphere.map(Making::made).transpose()?,
                 ao: ao.map(Making::made).transpose()?,
                 near: near.map(Making::made).transpose()?,
+                bounce_light: match bounce_light {
+                    Some((rays, probes)) => Some((rays.made()?, probes.made()?)),
+                    None => None,
+                },
+                emitters: emitters.map(Making::made).transpose()?,
                 reflections: reflections.map(Making::made).transpose()?,
                 reflections_rt: reflections_rt.map(Making::made).transpose()?,
                 behind: behind.map(Making::made).transpose()?,
@@ -862,6 +883,16 @@ impl Preparer<'_> {
         }
         if let Some(pass) = built.near {
             self.passes.near = Some(pass);
+        }
+        if let Some((rays, probes)) = built.bounce_light {
+            (self.passes.bounce_light.as_mut())
+                .expect("made as the frame decided it")
+                .install_pipelines(rays, probes);
+        }
+        if let Some(pipelines) = built.emitters {
+            (self.passes.traced.as_mut())
+                .expect("made as the frame decided it")
+                .install_emitter_pipelines(pipelines);
         }
         if let Some(pass) = built.reflections {
             self.passes.reflections = Some(pass);
@@ -1127,6 +1158,8 @@ struct BuiltPipelines {
     atmosphere: Option<AtmospherePass>,
     ao: Option<AoPass>,
     near: Option<NearPass>,
+    bounce_light: Option<(gg_gpu::ComputePipeline, ProbePipelines)>,
+    emitters: Option<EmitterPipelines>,
     reflections: Option<ReflectionPass>,
     reflections_rt: Option<crate::reflections::RtPipelines>,
     behind: Option<BehindPass>,

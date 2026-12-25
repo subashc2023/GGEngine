@@ -667,7 +667,7 @@ pub struct App {
     own_sessions: layer::OwnSessions,
     /// Set by [`embeds_game`](Self::embeds_game).
     embeds_game: bool,
-    /// Whether frames may take bounce light in builds without `dev`
+    /// Whether frames may trace bounce light and reflections in builds without `dev`
     /// ([`bounce_light`](Self::bounce_light)).
     bounce_light: bool,
     /// The function that builds the app, called again by a restart in place ([`hot`](Self::hot)).
@@ -769,11 +769,13 @@ impl App {
         self
     }
 
-    /// Enables bounce light for scenes that ask for it ([`Environment::bounce_light`]).
+    /// Enables bounce light and ray-traced reflections for scenes that ask for them
+    /// ([`Environment::bounce_light`], [`Reflections::ray_traced`]).
     ///
-    /// Off by default in builds without `dev`, so 2D games and tools without bounce light pay no
+    /// Off by default in builds without `dev`, so 2D games and tools without either pay no
     /// ray-query or BVH memory overhead. Development builds always keep tracing ready so scenes
-    /// can toggle bounce light live.
+    /// can toggle them live. There, a scene that asks for either in an app that doesn't call this
+    /// warns once (`engine.untraced`), because its shipped build has neither.
     #[must_use]
     pub fn bounce_light(mut self) -> Self {
         self.bounce_light = true;
