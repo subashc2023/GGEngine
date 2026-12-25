@@ -81,7 +81,9 @@ impl Writable for Camera {}
 /// - The view draws without antialiasing, whose sub-pixel jitter blurs texels' edges, unless a
 ///   layer sets one ([`Context::set_antialiasing`]).
 /// - An [`Environment`](crate::Environment)'s bloom softens every pixel: set it to 0.
-/// - A render scale below 1 renders fewer pixels than the view shows, so texels blur.
+/// - A render scale below 1 renders fewer pixels than the view shows, so texels blur. So on a
+///   high-density display it renders at 1, not 0.75, unless the player, the game or a flag sets a
+///   scale ([`PlayerSettings::render_scale`](crate::PlayerSettings::render_scale)).
 ///
 /// It changes nothing for a perspective camera, a camera the view doesn't see through, or
 /// `texels_per_unit` of 0 or less.

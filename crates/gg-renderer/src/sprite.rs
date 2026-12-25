@@ -244,9 +244,9 @@ impl Sprite {
     /// Its parameters, its colors times a light that blends smoothly between `corners`' values:
     /// linear RGB at its bottom left, bottom right, top right and top left, each 0 to 1.
     ///
-    /// A sprite without maps carries each corner's light in their places, each channel's square
-    /// root in 5 or 6 bits, so dark light keeps its steps small. A lit sprite with maps has no
-    /// room: its color takes the corners' mean.
+    /// A sprite without maps carries each corner's light in their places and past its sampler's
+    /// bits. Each channel's square root takes 7 bits, so dark light keeps its steps small, and gray
+    /// light stays gray. A lit sprite with maps has no room: its color takes the corners' mean.
     pub(crate) fn params_in(&self, corners: [Vec3; 4]) -> Params {
         let mapped = self.normal_map.is_some() || self.surface_map.is_some();
         // The same light at every corner needs no blend, and the color holds it exactly.
@@ -257,20 +257,24 @@ impl Sprite {
             return Sprite { color, ..*self }.params();
         }
         let packed = corners.map(|light| {
-            let root = light.clamp(Vec3::ZERO, Vec3::ONE).to_array().map(f32::sqrt);
-            let [r, g, b] = [(root[0], 31.0), (root[1], 63.0), (root[2], 31.0)]
-                .map(|(x, most)| (x * most).round() as u32);
-            r << 11 | g << 5 | b
+            let light = light.clamp(Vec3::ZERO, Vec3::ONE).to_array();
+            let [r, g, b] = light.map(|channel| (channel.sqrt() * 127.0).round() as u32);
+            r << 14 | g << 7 | b
         });
+        // Two corners' low 16 bits fill a map's place, and the sampler's word holds the other 5 of
+        // each.
+        let low = |[a, b]: [u32; 2]| Texture {
+            index: a & 0xffff | b << 16,
+        };
+        let [a, b, c, d] = packed;
+        let high = packed.iter().rev().fold(0, |high, of| high << 5 | of >> 16);
+        let params = self.params();
         Params {
-            normal_map: Texture {
-                index: packed[0] | packed[1] << 16,
-            },
-            surface_map: Texture {
-                index: packed[2] | packed[3] << 16,
-            },
-            flags: CORNER_LIGHT | self.params().flags & !(NORMAL_MAPPED | SURFACE_MAPPED),
-            ..self.params()
+            sampler: params.sampler | high << SAMPLER_BITS,
+            normal_map: low([a, b]),
+            surface_map: low([c, d]),
+            flags: CORNER_LIGHT | params.flags & !(NORMAL_MAPPED | SURFACE_MAPPED),
+            ..params
         }
     }
 }
@@ -320,6 +324,8 @@ pub(crate) struct Params {
     color: [f32; 4],
     rect: [Vec2; 2],
     texture: Texture,
+    /// The [sampler](Sampler::index) in its low [`SAMPLER_BITS`], and past them a part of a
+    /// [`CORNER_LIGHT`] sprite's light.
     sampler: u32,
     normal_map: Texture,
     surface_map: Texture,
@@ -389,6 +395,8 @@ const SURFACE_MAPPED: u32 = 4;
 /// `Params::flags`: the places of the maps it hasn't hold its corners' light
 /// ([`Sprite::params_in`]).
 const CORNER_LIGHT: u32 = 8;
+/// The bits of [`Params::sampler`] that hold the sampler: `sampler_of` in `shaders/sprite.slang`.
+const SAMPLER_BITS: u32 = 12;
 /// `Params::flags`: the sprite is cut out below its cutoff, in the flags' high 16 bits.
 const CUT_OUT: u32 = 16;
 /// `Params::flags`: the sprite's origin snaps to its texels.
@@ -430,7 +438,8 @@ pub(crate) fn link_tiles(transforms: &[Mat4], params: &mut [u8]) {
             || at.y_axis != first.y_axis
             || at.w_axis.z != first.w_axis.z
             || bits & (CUT_OUT | SNAP) != 0
-            || u32::from_ne_bytes(sprites[i][SAMPLER]) != Sampler::LinearClamp.index()
+            || u32::from_ne_bytes(sprites[i][SAMPLER]) & ((1 << SAMPLER_BITS) - 1)
+                != Sampler::LinearClamp.index()
         {
             continue;
         }
@@ -498,6 +507,8 @@ mod tests {
         assert_eq!(params.flags, LIT | CORNER_LIGHT);
         assert_eq!(params.normal_map.index, 0xffff_0000);
         assert_eq!(params.surface_map.index, 0x0000_ffff);
+        let sampler = lit.sampler.index();
+        assert_eq!(params.sampler, sampler | 0x3ff << (SAMPLER_BITS + 5));
         assert_eq!(params.color, lit.color.to_array());
         let mapped = Sprite {
             normal_map: Some(Texture::WHITE),

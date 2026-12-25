@@ -31,8 +31,8 @@ const VOLUME_FADE: Duration = Duration::from_millis(60);
 const KEPT_AFTER: f32 = 0.4;
 
 /// The render scale of a high-density display ([`dense`](crate::front_end::dense)), where the
-/// player set none. At 2 physical pixels per logical pixel, 0.75 still draws 1.5. ARCHITECTURE.md's
-/// The view says what it saves.
+/// player set none and the view isn't pixel art's. At 2 physical pixels per logical pixel, 0.75
+/// still draws 1.5. ARCHITECTURE.md's The view says what it saves.
 const DENSE_SCALE: f32 = 0.75;
 
 /// How the view antialiases, where the game has it antialias at all.
@@ -131,7 +131,8 @@ pub struct PlayerSettings {
     /// The share of the view's pixels rendered across and down ([`Context::set_render_scale`]), as
     /// the player set it. `None` until they set one: the run then renders at its display's own
     /// scale, 0.75 on a high-density display and 1 elsewhere. A high-density display has 2 or more
-    /// physical pixels per logical pixel, as a Retina display has. A scale that the first run
+    /// physical pixels per logical pixel, as a Retina display has. A camera's
+    /// [`PixelArt`](crate::PixelArt) renders at 1 there too. A scale that the first run
     /// picked for the machine caps it ([`picked_render_scale`](Self::picked_render_scale)).
     pub render_scale: Option<f32>,
     pub antialiasing: AntialiasingChoice,
@@ -568,8 +569,9 @@ impl Context {
         self.set_pointer(pointer);
     }
 
-    /// Renders at the scale of the display that the window is on now, where the player set none
-    /// ([`PlayerSettings::render_scale`]). A scale that a flag or the game set for the run holds.
+    /// Renders at the scale of the display that the window is on now, and of what the view shows,
+    /// where the player set none ([`PlayerSettings::render_scale`]). A scale that a flag or the
+    /// game set for the run holds.
     pub(crate) fn follow_display(&mut self) {
         let Some(applied) = self.ui.front.scale else {
             return;

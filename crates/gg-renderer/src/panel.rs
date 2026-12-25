@@ -19,9 +19,9 @@ pub(crate) static CANVAS_SPIRV: &[u8] =
 /// highlights and glows.
 ///
 /// It draws like a [`Circle`](crate::Circle): blended by straight alpha over what's drawn before
-/// it, its edges smoothed over a pixel at any size. Its lengths are in its own units, which the
-/// draw's transform takes to the world's or the canvas's. `Panel::default()` is a white unit
-/// square.
+/// it, its edges smoothed over a pixel at any size. Narrower than a pixel, it draws a pixel wide
+/// and fainter by as much. Its lengths are in its own units, which the draw's transform takes to
+/// the world's or the canvas's. `Panel::default()` is a white unit square.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Panel {
     /// Across, then up. One unit each by default.

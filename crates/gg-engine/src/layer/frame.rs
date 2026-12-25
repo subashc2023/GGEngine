@@ -77,6 +77,15 @@ impl Context {
         self.view.render_scale
     }
 
+    /// Whether the last frame saw through a camera's [`PixelArt`](crate::PixelArt), which fits it
+    /// to the view's pixels.
+    pub(crate) fn sees_pixel_art(&self) -> bool {
+        let Some((Seer::Camera(camera), false)) = self.view.seer else {
+            return false;
+        };
+        camera::pixel_art(&self.world, camera).is_some_and(|art| art.texels_per_unit > 0.0)
+    }
+
     /// Renders the game's view at `scale` of its pixels across and down from this frame on.
     ///
     /// `scale` is from [`MIN_RENDER_SCALE`] to 1, and the render is upscaled to the view's size,

@@ -1003,6 +1003,10 @@ pub(crate) struct FrameData {
     /// What glass finds past what `behind` holds ([`GlassData`](crate::behind::GlassData)). None
     /// except in the pass drawing glass.
     pub(crate) glass: crate::behind::GlassData,
+    /// The pixels drawn per pixel the view shows, each way
+    /// ([`mip_scale`](crate::upscale::mip_scale)). 1 on the canvas.
+    pub(crate) drawn_scale: f32,
+    pub(crate) unused: u32,
 }
 
 const _: () = {
@@ -1027,7 +1031,8 @@ const _: () = {
     assert!(offset_of!(FrameData, lamps) == 1056);
     assert!(offset_of!(FrameData, lamp_maps) == 1064);
     assert!(offset_of!(FrameData, glass) == 1080);
-    assert!(size_of::<FrameData>() == 1096);
+    assert!(offset_of!(FrameData, drawn_scale) == 1096);
+    assert!(size_of::<FrameData>() == 1104);
 };
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ use bytemuck::NoUninit;
 use gg_core::math::{Vec2, Vec4};
 
 use crate::Texture;
+use crate::light::LUMINANCE;
 
 /// `shaders/text.slang`, compiled by the build.
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/text.spv"));
@@ -32,6 +33,9 @@ pub(crate) static CANVAS_SPIRV: &[u8] =
 /// smaller than its field aliases. It blends by straight alpha over what's drawn before it. It
 /// tests depth without writing it. Where it's fully transparent it draws nothing, so picks there
 /// find what's behind it.
+///
+/// Its edge pixels cover less where its color is light, and more where it's dark. Blending light
+/// would otherwise make light text on dark look up to twice as heavy as dark text on light.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glyph {
     /// Linear RGBA, alpha not premultiplied.
@@ -51,10 +55,27 @@ pub struct Glyph {
     /// How far its edge fades to each side, in the field's texels. 0 is crisp.
     pub softness: f32,
     /// `Some` leaves the glyph itself out, so only what `grow` adds shows: an outline, to draw
-    /// under the same glyph in the alpha given.
+    /// under the same glyph in the color given.
     ///
     /// The two then meet with no gap and no overlap, so they fade together as one.
-    pub under: Option<f32>,
+    pub under: Option<Vec4>,
+}
+
+/// How much of the way a glyph's coverage bends to what blending encoded colors would show, for
+/// white and for black: 0.8 of `c * (1 - c)`, about an exponent of 1.8.
+///
+/// By the encoded ink of a stem of Inter, white on black is then 1.27 times as heavy as black on
+/// white at 12 pixels an em and 1.11 at 28, from 2 and 1.35. The rest of the way would thin white
+/// text over what isn't black, down to 0.8 of its weight over middle gray.
+const BEND: f32 = 0.8;
+
+/// How far the coverage `c` of a glyph of `color` bends: by this times `c * (1 - c)`. Up for dark
+/// text, which most often lies on something light, and down for light.
+fn bend(color: Vec4) -> f32 {
+    let luminance = color.truncate().dot(LUMINANCE);
+    // About how light the eye finds it, 0 to 1.
+    let lightness = luminance.clamp(0.0, 1.0).sqrt();
+    BEND * (1.0 - 2.0 * lightness)
 }
 
 impl Glyph {
@@ -66,7 +87,8 @@ impl Glyph {
             range: self.range,
             grow: self.grow,
             softness: self.softness,
-            under: self.under.unwrap_or(-1.0),
+            under: self.under.map_or(-1.0, |over| over.w),
+            bend: bend(self.under.unwrap_or(self.color)),
         }
     }
 }
@@ -83,10 +105,12 @@ pub(crate) struct Params {
     softness: f32,
     /// Below 0 for none.
     under: f32,
+    /// [`bend`] of the glyph drawn over it, or its own.
+    bend: f32,
 }
 
 const _: () = {
-    assert!(size_of::<Params>() == 52);
+    assert!(size_of::<Params>() == 56);
     assert!(offset_of!(Params, color) == 0);
     assert!(offset_of!(Params, rect) == 16);
     assert!(offset_of!(Params, field) == 32);
@@ -94,4 +118,5 @@ const _: () = {
     assert!(offset_of!(Params, grow) == 40);
     assert!(offset_of!(Params, softness) == 44);
     assert!(offset_of!(Params, under) == 48);
+    assert!(offset_of!(Params, bend) == 52);
 };

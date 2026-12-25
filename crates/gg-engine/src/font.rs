@@ -130,7 +130,7 @@ struct Coat {
     /// [`Glyph`]'s.
     grow: f32,
     softness: f32,
-    under: Option<f32>,
+    under: Option<Vec4>,
 }
 
 impl TextEffects {
@@ -157,7 +157,7 @@ impl TextEffects {
         let outline = (outline > 0.0 && self.outline_color.w > 0.0).then_some(Coat {
             color: self.outline_color,
             grow: outline,
-            under: Some(color.w),
+            under: Some(color),
             ..own
         });
         shadow.into_iter().chain(outline).chain([own])

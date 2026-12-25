@@ -157,7 +157,7 @@ impl Fonts {
                     range: RANGE as f32,
                     grow: coat.grow,
                     softness: coat.softness,
-                    under: coat.under.map(|over| over * alpha),
+                    under: (coat.under).map(|over| over.with_w(over.w * alpha)),
                 };
                 glyphs.push((transform * quad, glyph, id));
             }

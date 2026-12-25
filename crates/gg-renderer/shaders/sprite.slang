@@ -17,11 +17,10 @@
 // linear-filtered sprites, normal-map samples average over the pixel's 4 corners and fold their
 // normal spread into roughness (Toksvig / vMF) so sub-texel bevels stay steady as the view moves.
 //
-// A sprite of `CORNER_LIGHT`, which has no maps, holds its corners' light in their places, as
-// src/sprite.rs's `params_in` packs it: RGB 5, 6 and 5 bits of each channel's square root, bottom
-// left and bottom right in `normal_map`'s low and high halves, top right and top left in
-// `surface_map`'s. Its color is times that light, blended bilinearly across the quad, so tiles lit
-// at their corners meet without edges.
+// A sprite of `CORNER_LIGHT`, which has no maps, holds its corners' light in their places and in
+// `sampler`'s spare bits, as src/sprite.rs's `params_in` packs it: 7 bits of each channel's square
+// root, alike for all three, so gray light stays gray. Its color is times that light, blended
+// bilinearly across the quad, so tiles lit at their corners meet without edges.
 //
 // A sprite with a cutoff (`CUT_OUT`, its cutoff in its flags' high 16 bits) discards where its
 // alpha is below the cutoff and draws the rest at alpha 1. Drawn by this shader, it still blends
@@ -53,6 +52,7 @@ struct Sprite {
     float2 top_left;
     float2 bottom_right;
     uint texture;
+    // `sampler_of` reads it: past its low 12 bits is a sprite of `CORNER_LIGHT`'s light.
     uint sampler;
     uint normal_map;
     uint surface_map;
@@ -85,6 +85,11 @@ static const uint TILE = 128;
 // The alpha below which `sprite` is cut out.
 float cutoff_of(Sprite sprite) {
     return float(sprite.flags >> 16) / 65535.0;
+}
+
+// The index of `sprite`'s sampler.
+uint sampler_of(Sprite sprite) {
+    return sprite.sampler & 0xfff;
 }
 
 #if defined(KEPT)
@@ -234,18 +239,19 @@ struct Varyings {
 #endif
 };
 
-// A corner's light, packed as `params_in` packs it.
-float3 corner_light(uint packed) {
-    float3 root = float3((packed >> 11) & 31, (packed >> 5) & 63, packed & 31) / float3(31, 63, 31);
+// The light at `sprite`'s corner `i`, from bottom left counterclockwise, as `params_in` packs it:
+// the low 16 bits of its 21 in half of a map's place, the rest in `sampler`.
+float3 corner_light(Sprite sprite, uint i) {
+    uint low = (i < 2 ? sprite.normal_map : sprite.surface_map) >> (16 * (i & 1));
+    uint packed = (low & 0xffff) | ((sprite.sampler >> (12 + 5 * i)) & 31) << 16;
+    float3 root = float3(packed >> 14, (packed >> 7) & 127, packed & 127) / 127.0;
     return root * root;
 }
 
 // `sprite`'s light at `quad`, blended between its corners'.
 float3 cornered(Sprite sprite, float2 quad) {
-    float3 bottom = lerp(corner_light(sprite.normal_map & 0xffff),
-                         corner_light(sprite.normal_map >> 16), quad.x);
-    float3 top = lerp(corner_light(sprite.surface_map >> 16),
-                      corner_light(sprite.surface_map & 0xffff), quad.x);
+    float3 bottom = lerp(corner_light(sprite, 0), corner_light(sprite, 1), quad.x);
+    float3 top = lerp(corner_light(sprite, 3), corner_light(sprite, 2), quad.x);
     return lerp(top, bottom, quad.y);
 }
 
@@ -393,13 +399,40 @@ float sprite_lod(float2 top_left, float2 bottom_right, float2 size, float2 acros
     return sub_rect ? min(lod, 1.0) : lod;
 }
 
+// How far each of four taps goes along a pixel's `step` in a texture of `size` texels, for the taps
+// to cover the pixel at mip 1: none where it spans two texels or fewer, which one tap covers.
+float2 tap_reach(float2 step, float2 size) {
+    float texels = max(length(step * size), 1e-6);
+    return step * clamp(0.5 - 1.0 / texels, 0.0, 0.25);
+}
+
+// The mean of four taps about `uv`, each `across` and `down` off it to one side or the other, in
+// `inside`. Premultiplied where `by_alpha`, like the sheet's mipmaps.
+float4 four_taps(Texture2D texture, SamplerState sampler, float2 uv, float4 inside, float2 across,
+                 float2 down, float lod, bool by_alpha) {
+    float4 sum = 0.0;
+    [ForceUnroll]
+    for (uint i = 0; i < 4; ++i) {
+        float2 tap = uv + ((i & 1) != 0 ? across : -across) + ((i & 2) != 0 ? down : -down);
+        float4 c = texture.SampleLevel(sampler, clamp(tap, inside.xy, inside.zw), lod);
+        sum += by_alpha ? float4(c.rgb * c.a, c.a) : c;
+    }
+    return by_alpha ? float4(sum.rgb / max(sum.a, 1e-8), sum.a * 0.25) : sum * 0.25;
+}
+
 // Samples `texture` at `c.uv` with the linear sampler matching `sampler_index`'s wrap mode
 // (`sampler_index & ~1u`: Linear/Nearest pairs in gg-gpu's bindless.rs). On magnified nearest
 // silhouette edges (`0 < alpha < 1`), re-blends the 4 bracketing mip-0 texels in premultiplied
-// alpha so transparent neighbors never bleed dark or garbage RGB into the rim.
+// alpha so transparent neighbors never bleed dark or garbage RGB into the rim. Held to mip 1 by
+// `sprite_lod`, a pixel of `across` by `down` that spans more than two texels takes four taps
+// within its cell, or it would skip texels and sparkle as it moves.
 float4 sample_sprite(Texture2D texture, uint sampler_index, SharpCoord c, float4 inside,
-                     float2 size, float lod) {
+                     float2 size, float lod, float2 across, float2 down) {
     SamplerState linear_sampler = samplers[NonUniformResourceIndex(sampler_index & ~1u)];
+    if (lod == 1.0) {
+        return four_taps(texture, linear_sampler, c.uv, inside, tap_reach(across, size),
+                         tap_reach(down, size), lod, true);
+    }
     float4 color = texture.SampleLevel(linear_sampler, c.uv, lod);
     if (c.magnified && color.a > 0.0 && color.a < 1.0) {
         SamplerState nearest_sampler = samplers[NonUniformResourceIndex(sampler_index)];
@@ -434,15 +467,8 @@ float4 tile_sample(Texture2D sheet, float2 uv, float4 inside, float2 radius, flo
     if (all(radius == 0.0)) {
         return sheet.SampleLevel(linear, clamp(uv, inside.xy, inside.zw), lod);
     }
-    float4 sum = 0.0;
-    [ForceUnroll]
-    for (uint i = 0; i < 4; ++i) {
-        float2 direction = float2((i & 1) != 0 ? 1.0 : -1.0, (i & 2) != 0 ? 1.0 : -1.0);
-        float2 tap = uv + radius * direction;
-        float4 c = sheet.SampleLevel(linear, clamp(tap, inside.xy, inside.zw), lod);
-        sum += float4(c.rgb * c.a, c.a);
-    }
-    return float4(sum.rgb / max(sum.a, 1e-8), sum.a * 0.25);
+    return four_taps(sheet, linear, uv, inside, float2(radius.x, 0.0), float2(0.0, radius.y), lod,
+                     true);
 }
 
 // Only opaque samples of the same sheet join. The sprite covering the pixel center keeps its ID.
@@ -530,8 +556,9 @@ SampledSprite sample_main(Sprite sprite, Varyings input) {
     s.across = ddx(input.uv) * exp2(bias);
     s.down = ddy(input.uv) * exp2(bias);
     s.lod = sprite_lod(sprite.top_left, sprite.bottom_right, input.tex_size, s.across, s.down);
-    s.coord = sharp_coord(input.uv, input.inside, input.tex_size, sprite.sampler);
-    s.texel = sample_sprite(texture, sprite.sampler, s.coord, input.inside, input.tex_size, s.lod);
+    s.coord = sharp_coord(input.uv, input.inside, input.tex_size, sampler_of(sprite));
+    s.texel = sample_sprite(texture, sampler_of(sprite), s.coord, input.inside, input.tex_size,
+                            s.lod, s.across, s.down);
     return s;
 }
 
@@ -553,8 +580,8 @@ float changed(Sprite sprite, Varyings input, SharpCoord before_c, float4 shown, 
     Texture2D texture = textures[NonUniformResourceIndex(texture_slot(sprite.before_texture))];
     float before_lod = sprite_lod(sprite.before_top_left, sprite.before_bottom_right,
                                   input.before_tex_size, across, down);
-    float4 was = sample_sprite(texture, sprite.sampler, before_c, input.before_inside,
-                               input.before_tex_size, before_lod)
+    float4 was = sample_sprite(texture, sampler_of(sprite), before_c, input.before_inside,
+                               input.before_tex_size, before_lod, across, down)
         * sprite.color;
     bool same = was.a >= cutoff_of(sprite) && all(abs(was.rgb - shown.rgb) <= 1.0 / 1024.0);
     return same ? 0.0 : 1.0;
@@ -596,7 +623,8 @@ MarkedTargets shown(Varyings input) {
 #if defined(CUT)
     // Before any branch or discard, so `before_uv`'s derivatives hold across 2x2 quads.
     SharpCoord before_c =
-        sharp_coord(input.before_uv, input.before_inside, input.before_tex_size, sprite.sampler);
+        sharp_coord(input.before_uv, input.before_inside, input.before_tex_size,
+                    sampler_of(sprite));
 #endif
     SampledSprite base = sample_main(sprite, input);
     SharpCoord c = base.coord;
@@ -660,7 +688,7 @@ MarkedTargets shown(Varyings input) {
     // silhouette rim so transparent (0, 0, 0, 0) neighbors never bend normals or roughness.
     bool rim = c.magnified && raw_alpha < 1.0;
     SamplerState map_sampler =
-        samplers[NonUniformResourceIndex(rim ? sprite.sampler : (sprite.sampler & ~1u))];
+        samplers[NonUniformResourceIndex(rim ? sampler_of(sprite) : (sampler_of(sprite) & ~1u))];
     float2 map_uv = rim ? clamp(input.uv, input.inside.xy, input.inside.zw) : c.uv;
     float2 mapped = float2(0.0);
     float normal_spread = 0.0;
@@ -695,7 +723,12 @@ MarkedTargets shown(Varyings input) {
     float4 surface = float4(1.0, 1.0, 0.0, 1.0);
     if ((sprite.flags & SURFACE_MAP) != 0) {
         Texture2D surfaces = textures[NonUniformResourceIndex(texture_slot(sprite.surface_map))];
-        surface.rgb = surfaces.SampleLevel(map_sampler, map_uv, lod).rgb;
+        // Over the same texels as its color.
+        surface.rgb = lod == 1.0
+            ? four_taps(surfaces, map_sampler, map_uv, input.inside,
+                        tap_reach(across, input.tex_size), tap_reach(down, input.tex_size), lod,
+                        false).rgb
+            : surfaces.SampleLevel(map_sampler, map_uv, lod).rgb;
     }
     // Loaded whole for its addresses, as model.slang's fragments load it.
     Frame whole = loadAligned<8>(push.frame);

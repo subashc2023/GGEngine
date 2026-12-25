@@ -2862,7 +2862,8 @@ A render scale below 1 draws the view at that share of its pixels each way
 
 Until the player sets a render scale, a run with menus renders at its display's own: 0.75 on a
 high-density display, and 1 elsewhere. Such a display has 2 or more physical pixels per logical
-pixel, as a Retina screen has.
+pixel, as a Retina screen has. A camera's `PixelArt` renders at 1 there too, because its texels are
+whole pixels of the view.
 
 - The run follows the display that its window is on, as the window moves between displays.
 - The graphics presets leave the render scale alone. Past the lowest preset, a first run's tuning
@@ -3314,7 +3315,8 @@ nothing.
     round it.
   - Each tile draws lit at its corners, each corner the mean of the four tiles round it, blended
     across the tile. So light falls off smoothly, without blocks. The sprite shader takes the
-    corners in the texture slots an unlit sprite leaves unused, so the sprite stays 64 bytes.
+    corners, 7 bits a channel, in the texture slots an unlit sprite leaves unused and its sampler's
+    spare bits, so the sprite grows no larger. Gray light stays gray.
   - A glowing tile (`Tile::glow`) draws its colors times its glow, unlit, with white corners so it
     blooms past every light; its `TileLight` shine lights surrounding tiles.
   - Sprites on the map take the light where they stand. A lit sprite takes the corners' mean as its
@@ -3348,6 +3350,9 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
 - **Text in the world takes `TextEffects`**, as the canvas's does: an outline, a shadow and tracking,
   in a component beside its `Text`. So a name reads over a scene without a box. A `Tint` fades them
   with the letters. Glyphs' fields reach 6 texels of an em's 48, so an outline is up to about 0.11.
+- **Light and dark text look alike heavy.** Colors blend as light, which makes white on black look up
+  to twice as heavy as black on white. So a glyph's edges cover less the lighter its color is, and
+  more the darker ([text.rs](crates/gg-renderer/src/text.rs)).
 - **Pages hold the glyphs.** A page is a texture of data 1,024 texels square, shared by every
   font.
   - A run reserves 16 pages' texture slots as it starts, so no other texture's index depends on
@@ -4172,7 +4177,7 @@ a mode games ship with.
     behind. So a moving or animating sprite leaves no trail, and shimmers a little.
   - The IDs are jittered too, so a pick at an edge can move a pixel.
 - [`PixelArt`](crates/gg-engine/src/camera.rs) on a 2D camera shows each texel a whole number of
-  pixels, from a camera on the pixel grid, without antialiasing.
+  pixels, from a camera on the pixel grid, without antialiasing. A Retina screen draws them all.
 - The exposure adapts on the CPU, from a meter read back two frames later, by the simulation's time.
   - So the same frames show the same exposure, and a paused game's exposure holds.
   - A snapshot keeps the game's view's adapted exposure. A run restored from it adapts anew from

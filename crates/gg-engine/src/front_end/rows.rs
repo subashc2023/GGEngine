@@ -288,7 +288,8 @@ pub(super) struct Screens {
     pub(super) light: DisplayLight,
     /// Whether frames wait for the display whatever's asked ([`Context::vsync_forced`]).
     pub(super) vsync_forced: bool,
-    /// Whether the window's display is dense ([`DENSE`]).
+    /// Whether the window's display is dense ([`DENSE`]), so that the view renders fewer pixels
+    /// than it shows until the player sets a scale. Not where it shows pixel art ([`dense`]).
     pub(super) dense: bool,
     /// The output devices, as the sound's thread last listed them.
     pub(super) speakers: Vec<Speaker>,
@@ -302,7 +303,13 @@ const DENSE: f64 = 2.0;
 
 /// Whether `cx`'s window is on a dense display, as [`Screens::dense`] says, without asking the
 /// system for the rest. Not in a run without a window.
+///
+/// Nor while the view sees through a camera's [`PixelArt`](crate::PixelArt). Its texels are whole
+/// pixels of the view, so fewer pixels would blur their edges and have them shimmer as it moves.
 pub(crate) fn dense(cx: &Context) -> bool {
+    if cx.sees_pixel_art() {
+        return false;
+    }
     #[cfg(test)]
     if let Some(window) = &cx.ui.front.window {
         return window.dense;
@@ -1396,6 +1403,7 @@ mod tests {
     use crate::dirs::tests::Scratch;
     use crate::front_end::Opens;
     use crate::front_end::testing::screens;
+    use crate::render_thread::Extracted;
 
     const FULL: WindowMode = WindowMode::Fullscreen { monitor: Some(0) };
 
@@ -1747,6 +1755,51 @@ mod tests {
         cx.keep_settled(0.0, true);
         assert_eq!(moves(&mut cx, true), 0.6);
         assert_eq!(run(false).render_scale(), 0.6);
+    }
+
+    /// Pixel art renders every pixel of a dense display until the player sets a scale, and the
+    /// settings say so. A scene without it goes back to the display's scale.
+    #[test]
+    fn pixel_art_renders_whole_on_a_dense_display() {
+        let mut cx = Context::seeded(1);
+        cx.ui.front.window = Some(Screens {
+            dense: true,
+            ..Screens::default()
+        });
+        cx.read_settings();
+        assert_eq!(cx.render_scale(), 0.75);
+        let camera = crate::Camera {
+            projection: crate::Projection::Orthographic {
+                height: 1.0,
+                near: -1.0,
+                far: 1.0,
+            },
+            primary: true,
+        };
+        let art = crate::PixelArt::default();
+        let seen = (cx.world_mut()).spawn((crate::Transform::IDENTITY, camera, art));
+        let scale = |cx: &mut Context| {
+            cx.draw_world(1.0, 0.0, 0);
+            let viewport = gg_renderer::Viewport {
+                origin: [0; 2],
+                size: [64, 32],
+            };
+            cx.extract(&mut Extracted::default(), viewport);
+            cx.follow_display();
+            cx.render_scale()
+        };
+        assert_eq!(scale(&mut cx), 1.0);
+        assert!(!dense(&cx), "the settings' own row says 100%");
+        let mut settings = cx.player_settings().clone();
+        settings.render_scale = Some(0.6);
+        cx.set_player_settings(settings.clone());
+        assert_eq!(scale(&mut cx), 0.6, "the player's");
+        settings.render_scale = None;
+        cx.set_player_settings(settings);
+        assert_eq!(scale(&mut cx), 1.0);
+        let removed = cx.world_mut().remove::<crate::PixelArt>(seen);
+        assert!(removed.is_ok());
+        assert_eq!(scale(&mut cx), 0.75);
     }
 
     /// A first run on a machine too slow for the lowest preset takes the render scale down, from

@@ -121,8 +121,14 @@ fn misses(contours: &[Vec<Curve>], units: f64, cell: &Cell, pixels: u32) -> Vec<
         let at = Vec2::new((pixel % width) as f32, (pixel / width) as f32);
         // Coverage's rows go up from `from`, as a cell's do.
         let uv = ((from + at + 0.5) / per_em - low) / (high - low);
-        let inside = (median(sample(cell, uv)) - 0.5) * range;
-        let drawn = (inside + 0.5).clamp(0.0, 1.0);
+        let step = 0.25 / per_em / (high - low);
+        let covered =
+            |uv: Vec2, range: f32| ((median(sample(cell, uv)) - 0.5) * range + 0.5).clamp(0.0, 1.0);
+        // The shader's four taps, each smoothed over its quarter of the pixel. It takes one where
+        // that's as good.
+        let taps = [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]];
+        let taps = taps.map(|way| covered(uv + Vec2::from(way) * step, 2.0 * range));
+        let drawn = taps.iter().sum::<f32>() / 4.0;
         (real > 0.0 || drawn > 0.0).then_some((drawn - real).abs())
     });
     misses.collect()
@@ -175,7 +181,7 @@ fn the_engines_glyphs_draw_as_their_outlines_cover() {
             bake::cell(&outline).expect("its cell is made"),
         ));
     }
-    for (pixels, mean, over_half) in [(12, 0.032, 0.0), (48, 0.0085, 0.0), (96, 0.006, 2e-5)] {
+    for (pixels, mean, over_half) in [(12, 0.0075, 0.0), (48, 0.004, 0.0), (96, 0.0035, 2e-5)] {
         let misses: Vec<f32> = (glyphs.iter())
             .flat_map(|(contours, units, cell)| misses(contours, *units, cell, pixels))
             .collect();
@@ -841,7 +847,7 @@ fn effects_draw_under_the_whole_text_and_fade_by_line() {
         let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
         assert!(near(shadow[i].1.color.w, 0.8 * fade) && near(outline[i].1.color.w, fade));
         let under = outline[i].1.under.expect("left out under its letter");
-        assert!(near(under, own[i].1.color.w), "the letter's own alpha");
+        assert_eq!(under, own[i].1.color, "the letter's own color, faded alike");
         assert!(near(shadow[i].1.grow, 0.05 * EM as f32), "from the outline");
         assert_eq!((own[i].1.grow, own[i].1.under), (0.0, None));
     }

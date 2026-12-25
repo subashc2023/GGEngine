@@ -1,7 +1,8 @@
 // Panels: rounded rectangles on the engine's quad, shaded between their corners' colors, with a
 // border, soft edges, a mask, a band of light across them and a reveal from the left, drawn by
 // their alpha. An instance per panel, with its own transform, ID and parameters; fully transparent
-// fragments write no ID, so picks find what's behind. Edges are smoothed over a pixel at any size.
+// fragments write no ID, so picks find what's behind. Edges are smoothed over a pixel at any size,
+// and the quad goes a pixel past them. Narrower than a pixel draws a pixel wide, as much fainter.
 // Fogged at its corners, as fog.slang says. `Panel` matches `Params` in src/panel.rs byte for byte.
 
 #include "common.slang"
@@ -38,12 +39,19 @@ static const float LEAN = 0.35;
 // The reveal's soft edge, in shares of the panel's width.
 static const float REVEAL_EDGE = 0.18;
 
+// The faintest it draws: a ten thousandth of a pixel wide.
+static const float NOTHING = 1e-4;
+
 struct Varyings {
     float4 position : SV_Position;
     // The fog at its corners, from fog.slang's `fog_at`.
     float4 fog;
-    // On the quad, (0, 0) top left to (1, 1) bottom right.
-    float2 uv;
+    // From its middle, across and up, in the panel's units.
+    float2 local;
+    // The size it draws at, a pixel each way at least, and how much fainter it draws for that, 0 to
+    // 1.
+    nointerpolation float2 size;
+    nointerpolation float fainter;
     nointerpolation uint instance;
     nointerpolation uint2 id;
 };
@@ -52,35 +60,52 @@ struct Varyings {
 Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID) {
     Corner corner = push.vertices[index];
     Panel panel = push.params[instance];
-    float3 at = float3(corner.position.xy * panel.size, 0.0);
-    float4 world = mul(push.transforms[instance], float4(at, 1.0));
+    float4x4 placed = mul(push.clip_from_world, push.transforms[instance]);
+    float4 middle = mul(placed, float4(0.0, 0.0, 0.0, 1.0));
+    float4 x = mul(placed, float4(panel.size.x, 0.0, 0.0, 0.0));
+    float4 y = mul(placed, float4(0.0, panel.size.y, 0.0, 0.0));
+    // How many times its own size it draws, alike at every corner.
+    float2 sides = float2(length(shown_along(middle, x, push.view)),
+                          length(shown_along(middle, y, push.view)));
+    float2 larger = max(min(1.0 / max(sides, 1e-9), room_to_grow(middle, float2(x.w, y.w))), 1.0);
+    float4 at = middle + corner.position.x * x + corner.position.y * y;
+    float2 past = pixel_past(shown_along(at, x, push.view), shown_along(at, y, push.view));
     Varyings out;
+    out.fainter = 1.0 / (larger.x * larger.y);
+    out.size = panel.size * larger;
+    out.local = sign(corner.position.xy) * (0.5 * larger + past) * panel.size;
+    float4 world = mul(push.transforms[instance], float4(out.local, 0.0, 1.0));
     out.position = mul(push.clip_from_world, world);
     Frame frame = *push.frame;
     out.fog = fog_at(frame, world.xyz);
-    out.uv = corner.uv;
     out.instance = instance;
     out.id = push.ids[instance];
+    if (out.fainter < NOTHING) {
+        out.position = float4(2.0, 2.0, 2.0, 1.0);
+    }
     return out;
 }
 
 MarkedTargets shown(Varyings input) {
     Panel* panel = push.params + input.instance;
-    float2 uv = input.uv;
-    float covered = 1.0;
+    float2 local = input.local;
+    // On the panel, (0, 0) top left to (1, 1) bottom right.
+    float2 uv = local / input.size * float2(1.0, -1.0) + 0.5;
+    float covered = input.fainter;
     // Before any branch, as they're the change across neighboring fragments.
     float2 uv_dx = ddx(uv), uv_dy = ddy(uv);
+    // The pixel past the panel shades as its edge does.
+    uv = saturate(uv);
     if (panel->mask != WHITE) {
         Texture2D mask = textures[NonUniformResourceIndex(texture_slot(panel->mask))];
         // A mask still on its way has a pixel of white standing in, which would show the whole
         // panel.
         uint2 texels;
         mask.GetDimensions(texels.x, texels.y);
-        covered = all(texels == 1) ? 0.0
-                                   : mask.SampleGrad(samplers[LINEAR_CLAMP], uv, uv_dx, uv_dy).a;
+        covered *= all(texels == 1) ? 0.0
+                                    : mask.SampleGrad(samplers[LINEAR_CLAMP], uv, uv_dx, uv_dy).a;
     }
-    float2 half_size = panel->size * 0.5;
-    float2 local = (uv - 0.5) * panel->size;
+    float2 half_size = input.size * 0.5;
     // How far in from the rounded edge, in the panel's units: Inigo Quilez's rounded box, negated.
     float radius = min(panel->radius, min(half_size.x, half_size.y));
     float2 corner = abs(local) - half_size + radius;

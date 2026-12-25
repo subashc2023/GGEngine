@@ -1,5 +1,6 @@
 //! GPU tests for UI, sprites, circles, panels, text, canvas, outlines, grids, lines, and batches.
 
+use std::f32::consts::FRAC_PI_2;
 use std::f32::consts::FRAC_PI_6;
 use std::f32::consts::PI;
 
@@ -678,9 +679,10 @@ pub(crate) fn glowing_tile_edges_fade_without_flashing() {
     );
 }
 
-/// At half scale a drawn pixel spans one whole stripe pair. A one-texel pan must
-/// preserve their mean. The red cell beside them on the sheet must never enter the filter.
-pub(crate) fn minified_tiles_filter_the_drawn_pixel_inside_each_cell() {
+/// A drawn pixel spans one whole stripe pair: a tile's at half scale, and a sprite's at half size.
+/// A one-texel pan must preserve their mean. The red cell beside them on the sheet must never enter
+/// the filter.
+pub(crate) fn minified_cells_filter_the_drawn_pixel_inside_each() {
     let mut renderer = renderer(64, 64);
     let mut stores = Stores::default();
     let row: Vec<u8> = (0..136)
@@ -709,31 +711,42 @@ pub(crate) fn minified_tiles_filter_the_drawn_pixel_inside_each_cell() {
         slots.set(0, Mat4::IDENTITY, &Sprite::default(), 1);
         slots.set(1, Mat4::IDENTITY, &sprite, 2);
     });
+    let mut halved = Draws::default();
+    let half = Mat4::from_scale(Vec3::new(0.5, 0.5, 1.0));
+    halved.extend_sprites(std::iter::once((half, sprite, 2)));
     let viewport = filling([64; 2]);
-    settle(
-        &mut renderer,
-        &mut stores,
-        viewport,
-        Viewpoint::default(),
-        &draws,
-    );
-    for x in [0.0, 1.0 / 64.0, 1.0 / 32.0] {
-        let viewpoint = Viewpoint {
-            position: DVec3::new(x, 0.0, 0.0),
-            ..Viewpoint::default()
-        };
-        let data = RenderData {
-            render_scale: 0.5,
-            clear_color: [0.0, 0.0, 0.0, 1.0],
-            ..stores.data(viewport, viewpoint, &draws)
-        };
-        render_without_ui(&mut renderer, data);
-        let frame = frame_pixels(&mut renderer);
-        for x in 14..52 {
-            let [r, g, b, _] = pixel_at(&frame, 64, [x, 32]);
-            assert_eq!([r, g], [g, b], "red from the next cell at {x}");
-            if (22..42).contains(&x) {
-                assert!(r.abs_diff(188) <= 3, "stripes averaged to {r} at {x}");
+    for (draws, render_scale, texel, inner) in [
+        (&draws, 0.5, 1.0 / 64.0, 22..42),
+        (&halved, 1.0, 1.0 / 128.0, 26..38),
+    ] {
+        settle(
+            &mut renderer,
+            &mut stores,
+            viewport,
+            Viewpoint::default(),
+            draws,
+        );
+        for pan in [0.0, 1.0, 2.0] {
+            let viewpoint = Viewpoint {
+                position: DVec3::new(pan * texel, 0.0, 0.0),
+                ..Viewpoint::default()
+            };
+            let data = RenderData {
+                render_scale,
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                ..stores.data(viewport, viewpoint, draws)
+            };
+            render_without_ui(&mut renderer, data);
+            let frame = frame_pixels(&mut renderer);
+            for x in 14..52 {
+                let [r, g, b, _] = pixel_at(&frame, 64, [x, 32]);
+                assert_eq!([r, g], [g, b], "red from the next cell at {x}");
+                if inner.contains(&x) {
+                    assert!(
+                        r.abs_diff(188) <= 3,
+                        "at scale {render_scale}, stripes averaged to {r} at {x}"
+                    );
+                }
             }
         }
     }
@@ -904,6 +917,7 @@ pub(crate) fn cut_sprites_write_depth_and_cut_out() {
 ///
 /// - Two white squares side by side, sharing the light along their shared edge, show no seam.
 /// - A square lit alike at every corner shows that light, to within its packing.
+/// - Gray light stays gray.
 /// - A [lit](Sprite::lit) sprite without maps blends its corners' light too. One with a map takes
 ///   their mean, which `sprite.rs`'s own test checks.
 pub(crate) fn sprites_lit_at_their_corners_blend_smoothly() {
@@ -980,13 +994,18 @@ pub(crate) fn sprites_lit_at_their_corners_blend_smoothly() {
     let expected = encoded(0.25);
     let within = even[..3]
         .iter()
-        .all(|&channel| channel.abs_diff(expected) <= 6);
+        .all(|&channel| channel.abs_diff(expected) <= 2);
     assert!(within, "a quarter's light: {even:?} against {expected}");
     // From x 1.75 to 3.25, dark to bright.
     let lit = [2.0, 2.5, 3.0].map(|x| at(x, -1.0)[0]);
     let half = encoded(0.5);
-    assert!(lit[1].abs_diff(half) <= 6, "{lit:?} against {half}");
+    assert!(lit[1].abs_diff(half) <= 2, "{lit:?} against {half}");
     assert!(lit[0] + 40 < lit[1] && lit[1] + 20 < lit[2], "{lit:?}");
+    for column in 116..144 {
+        let [r, g, b, _] = pixel_at(&pixels, WIDTH, [column, 60]);
+        let cast = r.abs_diff(g).max(g.abs_diff(b));
+        assert!(cast <= 1, "gray light shows {:?} at {column}", [r, g, b]);
+    }
     check(renderer, "corner_lit_sprites", WIDTH, HEIGHT);
 }
 
@@ -1061,6 +1080,145 @@ pub(crate) fn circles_match_their_reference() {
         &draws,
     );
     check(renderer, "circles", WIDTH, HEIGHT);
+}
+
+/// Small shapes shine alike wherever they fall between pixels, and by their area however small.
+///
+/// White on black, at 16 places a quarter of a pixel apart: discs 3 and 0.8 pixels across, a ring a
+/// tenth of a pixel thick, a disc seen 85 degrees from facing the view, and a panel 2.6 pixels
+/// across, square on and turned. A quad cut off at its shape's edge draws the first a fifth short
+/// in its worst place here.
+///
+/// Then, from an eye looking level, a ring round its feet, whose middle shows no size, and a disc 10
+/// m ahead just under the eye, which mustn't stretch across the view for being drawn a pixel thick.
+pub(crate) fn small_shapes_keep_their_light_as_they_move() {
+    const CELL: u32 = 12;
+    const PLACES: u32 = 16;
+    const SHAPES: usize = 6;
+    const SIZE: [u32; 2] = [CELL * PLACES, CELL * SHAPES as u32];
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    // A pixel a unit, from the bottom left.
+    let viewpoint = Viewpoint {
+        position: DVec3::new(f64::from(SIZE[0]) / 2.0, f64::from(SIZE[1]) / 2.0, 0.0),
+        projection: Projection::Orthographic {
+            height: SIZE[1] as f32,
+            near: -10.0,
+            far: 10.0,
+        },
+        ..Viewpoint::default()
+    };
+    let ring = Circle {
+        thickness: 0.1 / 3.0,
+        ..Circle::default()
+    };
+    let panel = Panel::plain(Vec2::splat(2.6), Vec4::ONE);
+    let tilt = math::to_radians(85.0);
+    // Each with its area in pixels, and how much of that its light may be off by.
+    let shapes: [(Mat4, Option<Circle>, f32, f32); SHAPES] = [
+        (
+            Mat4::from_scale(Vec3::splat(3.0)),
+            Some(Circle::default()),
+            PI * 2.25,
+            0.08,
+        ),
+        (
+            Mat4::from_scale(Vec3::splat(0.8)),
+            Some(Circle::default()),
+            PI * 0.16,
+            0.3,
+        ),
+        (
+            Mat4::from_scale(Vec3::splat(6.0)),
+            Some(ring),
+            PI * 0.6,
+            0.16,
+        ),
+        (
+            Mat4::from_rotation_x(tilt) * Mat4::from_scale(Vec3::splat(6.0)),
+            Some(Circle::default()),
+            PI * 9.0 * math::libm::cosf(tilt),
+            0.3,
+        ),
+        (Mat4::IDENTITY, None, 6.76, 0.12),
+        (Mat4::from_rotation_z(0.5), None, 6.76, 0.14),
+    ];
+    let mut draws = Draws::default();
+    for (row, (shape, circle, ..)) in shapes.iter().enumerate() {
+        for i in 0..PLACES {
+            let middle = CELL as f32 / 2.0;
+            let x = (i * CELL) as f32 + middle + (i % 4) as f32 / 4.0;
+            let y = (row as u32 * CELL) as f32 + middle + (i / 4) as f32 / 4.0;
+            let at = Mat4::from_translation(Vec3::new(x, y, 0.0)) * *shape;
+            match circle {
+                Some(circle) => draws.push_circle(&mut stores.shaders, at, *circle),
+                None => draws.push_panel(&mut stores.shaders, at, &panel),
+            }
+        }
+    }
+    let viewport = filling(SIZE);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let data = RenderData {
+        clear_color: [0.0, 0.0, 0.0, 1.0],
+        ..stores.data(viewport, viewpoint, &draws)
+    };
+    render_without_ui(&mut renderer, data);
+    let frame = frame_pixels(&mut renderer);
+    let shown = std::array::from_fn::<[f32; 2], SHAPES, _>(|row| {
+        let light = (0..PLACES).map(|i| {
+            let top = SIZE[1] - (row as u32 + 1) * CELL;
+            let pixels = (0..CELL * CELL).map(|p| [i * CELL + p % CELL, top + p / CELL]);
+            let light = pixels.map(|at| decoded(pixel_at(&frame, SIZE[0], at)[0]));
+            light.sum::<f32>() / shapes[row].2
+        });
+        light.fold([f32::MAX, 0.0], |[least, most], light| {
+            [least.min(light), most.max(light)]
+        })
+    });
+    for ([least, most], (.., off)) in shown.into_iter().zip(shapes) {
+        assert!(
+            least >= 1.0 - off && most <= 1.0 + off,
+            "the least and most of its light each shape shows: {shown:?}"
+        );
+    }
+    let level = Viewpoint {
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+        ..Viewpoint::default()
+    };
+    let lying = |down: f32, ahead: f32, across: f32| {
+        Mat4::from_translation(Vec3::new(0.0, -down, -ahead))
+            * Mat4::from_rotation_x(-FRAC_PI_2)
+            * Mat4::from_scale(Vec3::splat(across))
+    };
+    let round = Circle {
+        thickness: 0.1,
+        ..Circle::default()
+    };
+    draws.clear();
+    draws.push_circle(&mut stores.shaders, lying(1.7, 0.0, 10.0), round);
+    draws.push_circle(
+        &mut stores.shaders,
+        lying(0.05, 10.0, 6.0),
+        Circle::default(),
+    );
+    let data = RenderData {
+        clear_color: [0.0, 0.0, 0.0, 1.0],
+        ..stores.data(viewport, level, &draws)
+    };
+    render_without_ui(&mut renderer, data);
+    let frame = frame_pixels(&mut renderer);
+    let light = |rows: std::ops::Range<u32>| {
+        let pixels = rows.flat_map(|y| (0..SIZE[0]).map(move |x| [x, y]));
+        let light = pixels.map(|at| decoded(pixel_at(&frame, SIZE[0], at)[0]));
+        light.sum::<f32>()
+    };
+    let (disc, ring) = (light(0..45), light(45..SIZE[1]));
+    assert!(disc < 30.0, "a disc of 6 pixels' light shows {disc}");
+    assert!((ring / 453.6 - 1.0).abs() < 0.03, "the ring shows {ring}");
+    shut_down(renderer);
 }
 
 /// Panels against their reference.
@@ -1243,6 +1401,8 @@ fn glyph_of(field: Texture, cell: f32, color: Vec4) -> Glyph {
 /// - Rings are 8 to 120 pixels across, from a quarter of a pixel a texel to nearly four. Each is
 ///   smoothed over a pixel.
 /// - Squares keep square corners: one plain, one turned, one half transparent and one small.
+/// - A black ring on white is about as heavy to the eye as a white one on black. Blending light
+///   makes the white one 1.27 times as heavy, and thinner strokes more.
 ///
 /// Drawing the whole quad would change hundreds of pixels.
 pub(crate) fn text_matches_its_reference() {
@@ -1275,6 +1435,12 @@ pub(crate) fn text_matches_its_reference() {
         ..Sprite::default()
     };
     draws.push_sprite(place([1.25, -1.25], 1.0, 0.0), orange);
+    draws.push_sprite(place([3.4, 1.3], 1.0, 0.0), Sprite::default());
+    let black = Sprite {
+        color: Vec4::W,
+        ..Sprite::default()
+    };
+    draws.push_sprite(place([3.4, 0.3], 1.0, 0.0), black);
     let white = [1.0; 4];
     let rings = [
         (-3.4, 0.2),
@@ -1301,6 +1467,11 @@ pub(crate) fn text_matches_its_reference() {
                 glyph(1.0, [0.6, 0.2, 0.9, 0.5]),
             ),
             (place([3.0, -1.0], 0.6, 0.0), glyph(1.0, white)),
+            (
+                place([3.4, 1.3], 0.4, 0.0),
+                glyph(0.0, [0.0, 0.0, 0.0, 1.0]),
+            ),
+            (place([3.4, 0.3], 0.4, 0.0), glyph(0.0, white)),
         ]
         .map(|(at, glyph)| (at, glyph, 0)),
     );
@@ -1316,6 +1487,18 @@ pub(crate) fn text_matches_its_reference() {
         filling([WIDTH, HEIGHT]),
         viewpoint,
         &draws,
+    );
+    let frame = frame_pixels(&mut renderer);
+    // How far the levels about a ring's middle are from `ground`, in whole steps from it.
+    let ink = |middle: [u32; 2], ground: u8| {
+        let pixels = (0..400).map(|p| [middle[0] - 10 + p % 20, middle[1] - 10 + p / 20]);
+        let steps = pixels.map(|at| pixel_at(&frame, WIDTH, at)[0].abs_diff(ground));
+        steps.map(f32::from).sum::<f32>() / 255.0
+    };
+    let (dark, light) = (ink([296, 28], 255), ink([296, 68], 0));
+    assert!(
+        (0.95..1.15).contains(&(light / dark)),
+        "white on black shows {light} pixels, black on white {dark}"
     );
     check(renderer, "text", WIDTH, HEIGHT);
 }
@@ -1364,7 +1547,7 @@ pub(crate) fn text_effects_match_their_reference() {
     let plain = |cell, color| glyph_of(field, cell, color);
     let outline = |cell, grow, color: Vec4, under| Glyph {
         grow,
-        under: Some(under),
+        under: Some(Vec4::ONE.with_w(under)),
         ..glyph_of(field, cell, color)
     };
     let soft = |cell, grow, softness, color| Glyph {
@@ -1921,6 +2104,40 @@ pub(crate) fn lines_match_their_reference() {
         &draws,
     );
     check(renderer, "lines", WIDTH, HEIGHT);
+}
+
+/// A line shows as wide as asked at any render scale: 6 pixels of the view, though the view draws
+/// fewer.
+pub(crate) fn lines_keep_their_width_at_any_render_scale() {
+    const SIDE: u32 = 64;
+    let mut renderer = renderer(SIDE, SIDE);
+    let mut stores = Stores::default();
+    let line = Line {
+        from: Vec3::new(-2.0, 0.0, 0.0),
+        to: Vec3::new(2.0, 0.0, 0.0),
+        color: Vec4::ONE,
+        width: 6.0,
+    };
+    let mut draws = Draws::default();
+    draws.push_line(&mut stores.shaders, Mat4::IDENTITY, line, 0);
+    let (viewport, viewpoint) = (filling([SIDE; 2]), Viewpoint::default());
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    for render_scale in [1.0, 0.75, 0.5] {
+        let data = RenderData {
+            render_scale,
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let frame = frame_pixels(&mut renderer);
+        let column = (0..SIDE).map(|y| decoded(pixel_at(&frame, SIDE, [SIDE / 2, y])[0]));
+        let wide = column.sum::<f32>();
+        assert!(
+            (wide - 6.0).abs() < 0.5,
+            "at a scale of {render_scale} it shows {wide} pixels wide"
+        );
+    }
+    shut_down(renderer);
 }
 
 /// A line lying on a face that slopes across it shows its whole width.

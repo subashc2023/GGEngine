@@ -397,6 +397,8 @@ impl Recorder<'_> {
             lamp_size: 0.0,
             lamp_pixel: 0.0,
             glass: GlassData::default(),
+            drawn_scale: 1.0,
+            unused: 0,
         }
     }
 
@@ -526,6 +528,7 @@ impl Recorder<'_> {
                 viewing.view_size,
                 viewing.antialiased,
             )),
+            drawn_scale: upscale::mip_scale(viewing.size, viewing.view_size),
             ..self.frame_data(data, exposure, lights, gpu_lights.len() as u32)
         };
         // The part of the frame's data that the casters, the visibility buffer's draws and the
@@ -1488,6 +1491,7 @@ impl Recorder<'_> {
             && frame_data.reflection_planes == ReflectionPlanesData::default()
             && frame_data.view_mode == 0
             && frame_data.mip_bias == 0.0
+            && frame_data.drawn_scale == 1.0
         {
             shared
         } else {
@@ -1500,6 +1504,7 @@ impl Recorder<'_> {
                 reflection_planes: ReflectionPlanesData::default(),
                 view_mode: 0,
                 mip_bias: 0.0,
+                drawn_scale: 1.0,
                 ..frame_data
             };
             frame.upload(bytemuck::bytes_of(&unoccluded))?.address()

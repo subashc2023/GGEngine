@@ -501,6 +501,9 @@ struct Frame {
     // World units a pixel of the view spans, per unit of distance under perspective.
     float lamp_pixel;
     GlassFound glass;
+    // The pixels drawn per pixel the view shows, each way: its render scale. 1 on the canvas.
+    float drawn_scale;
+    uint unused;
 };
 
 // What the view shows in place of its light, `Frame::view_mode`, numbered as `Channel` in
@@ -570,6 +573,37 @@ struct Push<V, P> {
     // engine has none, reading the instance's own.
     uint previous;
 };
+
+// How far a point `at` moves across a view of `view` pixels for each unit it goes along `way`, in
+// pixels. Both are in clip space.
+float2 shown_along(float4 at, float4 way, float2 view) {
+    // Held off the camera's own plane, where it would move without end, or not at all.
+    float w = abs(at.w) < 1e-3 ? 1e-3 : at.w;
+    return (way.xy * w - at.xy * way.w) * (0.5 * view / (w * w));
+}
+
+// How many times its own size a flat shape can draw, to show at least a pixel wide, before it comes
+// near enough the camera for perspective to stretch it across the view. 1 or less for one that
+// comes that near by itself: how wide its middle shows says little of the rest.
+//
+// `middle` is its middle in clip space, and `deeper` how much farther from the camera each of its
+// axes ends than it starts.
+float room_to_grow(float4 middle, float2 deeper) {
+    return middle.w / max(length(deeper), 1e-9);
+}
+
+// How far along each of a quad's axes the side it crosses has to move to end up a pixel further
+// out, in shares of the axis, where the view shows the axes as `across` and `up`, in pixels. A
+// shader that smooths its shape's edge over a pixel draws its quad that much past the shape, or the
+// quad cuts off the edge's outer half.
+//
+// Seen nearly edge on, the axes run along each other, and a side moves out ever less by its axis.
+// The sine of their angle is held, so the quad stays within 8 pixels of the shape.
+float2 pixel_past(float2 across, float2 up) {
+    float2 lengths = max(float2(length(across), length(up)), 1e-9);
+    float sine = abs(across.x * up.y - across.y * up.x) / (lengths.x * lengths.y);
+    return 1.0 / (lengths * max(sine, 0.125));
+}
 
 // The color, and the instance's ID, which picks read back.
 struct Targets {

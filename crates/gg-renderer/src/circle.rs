@@ -16,8 +16,10 @@ pub(crate) static CANVAS_SPIRV: &[u8] =
 ///
 /// It draws like a sprite. The draw's transform places, sizes and turns it; an uneven scale
 /// draws an ellipse. It blends by straight alpha over what's drawn before it, testing depth without
-/// writing it. Its edges are smoothed over a pixel at any size. Where it's fully transparent it
-/// draws nothing, so picks there find what's behind it. `Circle::default()` is a white disc.
+/// writing it. Its edges are smoothed over a pixel at any size. Less than a pixel across, it draws
+/// a pixel across and fainter by its area, so it neither flickers nor leaves a speck. Where it's
+/// fully transparent it draws nothing, so picks there find what's behind it. `Circle::default()` is
+/// a white disc.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Circle {
     /// Linear RGBA, alpha not premultiplied. White by default.

@@ -1,10 +1,10 @@
 // Lines between two points in a draw's space, on the engine's quad, which the vertex stage lays
-// along the line as the view shows it, `width` view pixels wide at any distance. Ends are squared
-// off half a width past the points, so a rectangle's sides meet. Edges are smoothed over a pixel;
-// thinner than a pixel draws a pixel wide, as much fainter. Cut at the near plane, as what's
-// behind the camera would show mirrored. Brought nearer the camera by its width, so faces it lies
-// on don't hide it (`nearer`). An instance per line, with its own transform, ID and
-// parameters, drawn by its alpha. `Line` matches `Params` in src/line.rs byte for byte.
+// along the line as the view shows it, `width` view pixels wide at any distance and render scale.
+// Ends are squared off half a width past the points, so a rectangle's sides meet. Edges are
+// smoothed over a drawn pixel; thinner than one draws one wide, as much fainter. Cut at the near
+// plane, as what's behind the camera would show mirrored. Brought nearer the camera by its width,
+// so faces it lies on don't hide it (`nearer`). An instance per line, with its own transform, ID
+// and parameters, drawn by its alpha. `Line` matches `Params` in src/line.rs byte for byte.
 
 #include "mesh.slang"
 
@@ -13,16 +13,21 @@ struct Line {
     float3 to;
     // Linear RGBA, alpha not multiplied in.
     float4 color;
-    // In the view's pixels.
+    // In the pixels the view shows.
     float width;
 };
 
 [[vk::push_constant]] ConstantBuffer<Push<Corner, Line>> push;
 
+// `line`'s width in the pixels drawn, fewer than the view shows below a render scale of 1.
+float drawn_width(Line line) {
+    return line.width * push.frame.drawn_scale;
+}
+
 struct Varyings {
     float4 position : SV_Position;
-    // From the line's middle as the view shows it, in pixels: along it, first point toward second,
-    // then across.
+    // From the line's middle as the view shows it, in drawn pixels: along it, first point toward
+    // second, then across.
     noperspective float2 at;
     // From its middle, along and across, in pixels, to where it covers half a pixel.
     nointerpolation float2 reach;
@@ -89,7 +94,7 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     // Seen end on it has no direction: any gives a square as wide as it.
     float2 forward = span > 1e-6 ? along / span : float2(1.0, 0.0);
     float2 sideways = float2(-forward.y, forward.x);
-    float half_width = 0.5 * max(line.width, 1.0);
+    float half_width = 0.5 * max(drawn_width(line), 1.0);
     out.reach = float2(0.5 * span + half_width, half_width);
     // Which end of the quad, the first point's or the second's, and which side.
     float way = corner.position.x < 0.0 ? -1.0 : 1.0;
@@ -110,7 +115,7 @@ MarkedTargets fragment_main(Varyings input) {
     // Coverage along and across: all within the reach less half a pixel, none past it plus half.
     float2 covered = saturate(input.reach + 0.5 - abs(input.at));
     float4 color = line.color;
-    color.a *= covered.x * covered.y * saturate(line.width);
+    color.a *= covered.x * covered.y * saturate(drawn_width(line));
     // Its ID would hide what's behind from picks.
     if (color.a == 0.0 || split_away(push.frame.split, input.position)) {
         discard;
