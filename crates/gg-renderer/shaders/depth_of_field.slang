@@ -75,6 +75,8 @@ struct CocResolve {
     float add;
     float mul;
     float largest;
+    // The size that the frame before drew at.
+    uint2 previous_drawn_size;
 };
 
 struct Push {
@@ -232,12 +234,14 @@ void coc_resolve_main(uint3 thread: SV_DispatchThreadID) {
                 if (u.prev_depth != 0u) {
                     Texture2D prev_depths = textures[u.prev_depth];
                     float expected_z = before.z / before.w;
-                    float2 prev_q = uv * drawn_size + u.prev_jitter * drawn_size * 0.5;
+                    float2 prev_size = float2(u.previous_drawn_size);
+                    int2 prev_last = int2(u.previous_drawn_size) - 1;
+                    float2 prev_q = uv * prev_size + u.prev_jitter * prev_size * 0.5;
                     int2 p0 = int2(floor(prev_q - 0.5));
-                    float d00 = prev_depths.Load(int3(clamp(p0, int2(0, 0), last), 0)).r;
-                    float d10 = prev_depths.Load(int3(clamp(p0 + int2(1, 0), int2(0, 0), last), 0)).r;
-                    float d01 = prev_depths.Load(int3(clamp(p0 + int2(0, 1), int2(0, 0), last), 0)).r;
-                    float d11 = prev_depths.Load(int3(clamp(p0 + int2(1, 1), int2(0, 0), last), 0)).r;
+                    float d00 = prev_depths.Load(int3(clamp(p0, int2(0, 0), prev_last), 0)).r;
+                    float d10 = prev_depths.Load(int3(clamp(p0 + int2(1, 0), int2(0, 0), prev_last), 0)).r;
+                    float d01 = prev_depths.Load(int3(clamp(p0 + int2(0, 1), int2(0, 0), prev_last), 0)).r;
+                    float d11 = prev_depths.Load(int3(clamp(p0 + int2(1, 1), int2(0, 0), prev_last), 0)).r;
                     float d_min = min(min(d00, d10), min(d01, d11));
                     float dz_x = min(abs(d_r - d_c), abs(d_c - d_l));
                     float dz_y = min(abs(d_d - d_c), abs(d_c - d_u));

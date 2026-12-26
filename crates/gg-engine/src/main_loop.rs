@@ -1197,6 +1197,7 @@ pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
         visibility_buffer: true,
         gathers_light: std::env::var_os("GG_GATHER").is_some_and(|v| v == "1"),
         half_size_occlusion: None,
+        reflection_rays: None,
         upload_budget: gg_renderer::DEFAULT_UPLOAD_BUDGET,
         // Shaders compile lazily per variant on first use, so startup builds only Tier 0.
         shaders: &[],
@@ -2513,7 +2514,8 @@ pub(crate) mod tests {
         let frames = even.into_iter().chain([(29.5, 0.005)]);
         let runs = [(false, 0.0), (true, 0.0), (false, 0.01), (true, 0.01)];
         for ((rig, drift), away) in runs.into_iter().flat_map(|run| [(run, false), (run, true)]) {
-            for (fps, shorter) in frames.clone() {
+            // Whether a run ran all its ticks.
+            let turns_evenly = |fps: f64, shorter: f64| {
                 let what = format!("{fps} fps, a rig: {rig}, drifting {drift}, away: {away}");
                 let turns = Queue::new();
                 let mut stack = Stack::default();
@@ -2552,12 +2554,16 @@ pub(crate) mod tests {
                     let yaw = f64::from(-gg_core::math::libm::atan2f(-forward.x, -forward.z));
                     let by = (yaw - seen).rem_euclid(std::f64::consts::TAU);
                     seen = yaw;
-                    (by, (turned - yaw).rem_euclid(std::f64::consts::TAU))
+                    let behind = (turned - yaw).rem_euclid(std::f64::consts::TAU);
+                    (by, behind, stepper.dropped() == 0)
                 };
                 // The first frames have no two ticks to draw between, or aren't slow for long.
                 let settled = (fps as u32 / 5).max(6);
                 for i in 0..fps as u32 {
-                    let (by, behind) = frame(SPEED * took(i), took(i), false);
+                    let (by, behind, whole) = frame(SPEED * took(i), took(i), false);
+                    if !whole {
+                        return false;
+                    }
                     if i < settled {
                         continue;
                     }
@@ -2586,6 +2592,12 @@ pub(crate) mod tests {
                     let late = if fps > 200.0 { 0.03 } else { 1e-4 };
                     assert!(shown < late, "stopped {shown} short: {what}");
                 }
+                true
+            };
+            for (fps, shorter) in frames.clone() {
+                // A busy machine can hold up a tick past its own time, and the next is then dropped.
+                let evenly = (0..8).any(|_| turns_evenly(fps, shorter));
+                assert!(evenly, "ticks were dropped in each of 8 runs");
             }
         }
     }

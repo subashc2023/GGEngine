@@ -9,8 +9,7 @@ use super::screen::{Go, Here, Page, Screen};
 use crate::game_ui::{UiEvent, UiValue, number_of};
 
 /// What the panel says of the preset, which nobody has chosen yet.
-const PICKED: &str =
-    "Sets every graphics option except render resolution. Recommended for your hardware.";
+const PICKED: &str = "Sets every graphics option except resolution. Recommended for your hardware.";
 
 #[derive(Default)]
 pub(super) struct First {

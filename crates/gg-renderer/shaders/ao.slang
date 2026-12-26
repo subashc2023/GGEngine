@@ -57,7 +57,9 @@ struct Accumulation {
     // Bindless textures, or 0 for none: world-space motion of what drew each of `Push`'s two
     // depths.
     uint motions[2];
-    uint unused;
+    // The view's size as the frame that this one goes on from drew it, the pixels across in the low 16
+    // bits.
+    uint previous_view;
     // Antialiasing's offset of this frame, in pixels of the view.
     float2 offset;
     // From view space to the world.
@@ -255,7 +257,7 @@ float light_before(Accumulation accumulation, uint2 pixel, float z) {
         return -1.0;
     }
     int2 at = int2(round(texel));
-    int2 last = int2(push.size) - 1;
+    int2 last = int2((view_before() - 1.0) / float(push.step));
     if (any(at < 0) || any(at > last)) {
         return -1.0;
     }
@@ -730,6 +732,12 @@ void denoise_main(uint3 thread: SV_DispatchThreadID) {
     push.denoised[pixel.y * push.size.x + pixel.x] = packed(term, center >> 16);
 }
 
+// The view's size as the frame that `Accumulation` goes on from drew it.
+float2 view_before() {
+    uint before = push.accumulation->previous_view;
+    return float2(before & 0xFFFFu, before >> 16);
+}
+
 // Where the frame before showed the point the occlusion's `pixel` shows `z` ahead, if anywhere: `ahead`,
 // how far ahead of that view, and `texel` of its occlusion.
 bool seen_before(Accumulation accumulation, uint2 pixel, float z, out float ahead, out float2 texel) {
@@ -761,7 +769,7 @@ bool seen_before(Accumulation accumulation, uint2 pixel, float z, out float ahea
     // Each history texel holds the occlusion's pixel that takes its depth there, as `uv_of`.
     // It's as far from this one's as the point moved over the view, so a still view's
     // pixels keep to their own texels. Offsets would blur the history again each frame.
-    texel = ((clip.xy / clip.w * 0.5 + 0.5) * float2(push.view) - 0.5 + accumulation.offset)
+    texel = ((clip.xy / clip.w * 0.5 + 0.5) * view_before() - 0.5 + accumulation.offset)
         / float(push.step);
     return true;
 }
@@ -770,7 +778,7 @@ bool seen_before(Accumulation accumulation, uint2 pixel, float z, out float ahea
 // `weights`, if it's in the view and its depth is within `slack` of `depth`.
 void take(uint history, int2 texel, float weight, float depth, float slack,
           inout float sum, inout float held, inout float weights) {
-    if (any(texel < 0) || any(texel >= int2(push.size))) {
+    if (any(texel < 0) || any(float2(texel) * float(push.step) >= view_before())) {
         return;
     }
     float4 kept = textures[history].Load(int3(texel, 0));

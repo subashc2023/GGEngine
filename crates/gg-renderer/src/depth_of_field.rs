@@ -275,6 +275,7 @@ struct CocResolve {
     add: f32,
     mul: f32,
     largest: f32,
+    previous_drawn_size: [u32; 2],
 }
 
 const _: () = {
@@ -294,7 +295,8 @@ const _: () = {
     assert!(offset_of!(CocResolve, add) == 188);
     assert!(offset_of!(CocResolve, mul) == 192);
     assert!(offset_of!(CocResolve, largest) == 196);
-    assert!(size_of::<CocResolve>() == 200);
+    assert!(offset_of!(CocResolve, previous_drawn_size) == 200);
+    assert!(size_of::<CocResolve>() == 208);
 };
 
 /// `Push` in `shaders/depth_of_field.slang`, field for field.
@@ -374,14 +376,16 @@ pub(crate) struct DepthOfFieldPass {
 
 /// A frame's temporal circle-of-confusion resolve in its graph.
 ///
-/// `history` and `prev_depth` are the frame before's, present when the previous frame resolved at
-/// matching drawn and view sizes.
+/// `history` and `prev_depth` are the frame before's, present when the previous frame resolved at the
+/// view's size.
 pub(crate) struct CocPlan {
     pass: PassId,
     frame: u64,
     circle: Circle,
     drawn_size: [u32; 2],
     size: [u32; 2],
+    /// How many offsets the frames cycle through ([`taa::offsets_for`]).
+    offsets: usize,
     depth: ImageId,
     motion: ImageId,
     prev_depth: Option<ImageId>,
@@ -502,6 +506,7 @@ impl DepthOfFieldPass {
         circle: Circle,
         drawn_size: [u32; 2],
         size: [u32; 2],
+        offsets: usize,
         depth: ImageId,
         motion: ImageId,
         prev_depth: Option<ImageId>,
@@ -514,14 +519,13 @@ impl DepthOfFieldPass {
         let images = [graph.target(first), graph.target(first + 1)];
         let (into, against) = ((frame % 2) as usize, ((frame + 1) % 2) as usize);
         let target = images[into];
-        let sizes = [drawn_size, size];
         let circle_bits = [
             circle.add.to_bits(),
             circle.mul.to_bits(),
             circle.largest.to_bits(),
         ];
         let taken = (!fresh).then_some(self.last).flatten().filter(|last| {
-            last.frame + 1 == frame && last.sizes == sizes && last.circle_bits == circle_bits
+            last.frame + 1 == frame && last.sizes[1] == size && last.circle_bits == circle_bits
         });
         let history = taken.map(|_| images[against]);
         let prev_depth = taken.and(prev_depth);
@@ -539,6 +543,7 @@ impl DepthOfFieldPass {
             circle,
             drawn_size,
             size,
+            offsets,
             depth,
             motion,
             prev_depth,
@@ -559,7 +564,6 @@ impl DepthOfFieldPass {
         let last = self.last.filter(|_| plan.history.is_some());
         let previous = last.map_or(drawn.unjittered, |last| last.clip_from_world);
         let held = last.map_or(0, |last| last.held);
-        let offsets = taa::offsets_for(plan.drawn_size, plan.size) as u32;
         let resolve = CocResolve {
             world_from_clip: drawn.clip_from_world.inverse(),
             previous_clip_from_world: previous,
@@ -573,10 +577,11 @@ impl DepthOfFieldPass {
             history: plan.history.map_or(0, |history| pass.sampled(history)),
             target: pass.storage(plan.target, 0),
             held,
-            offsets,
+            offsets: plan.offsets as u32,
             add: plan.circle.add,
             mul: plan.circle.mul,
             largest: plan.circle.largest,
+            previous_drawn_size: last.map_or(plan.drawn_size, |last| last.sizes[0]),
         };
         let push = DepthOfFieldPush {
             size: [0; 2],

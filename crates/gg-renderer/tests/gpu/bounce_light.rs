@@ -503,6 +503,14 @@ fn follows_dimmed_lamps(
     let left = sum(&dimmed) / sum(&held);
     println!("  a fifth of the lamps' light leaves {left:.3} of the light gathered");
     assert!((left - 0.2).abs() < 0.03, "{left:.3} of the light is left");
+    // In a view of another size, it starts over.
+    let (viewport, viewpoint, draws) = view;
+    let smaller = Viewport {
+        size: viewport.size.map(|side| side / 2),
+        ..viewport
+    };
+    let view = (smaller, viewpoint, draws);
+    render_bounce_frames(renderer, stores, view, light, shows, 1.0, 1);
     lights
 }
 

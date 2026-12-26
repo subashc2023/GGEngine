@@ -312,7 +312,11 @@ struct Resolve {
     uint stopped;
     // Which frame's noise rounds what's kept.
     uint noise;
-    uint _pad;
+    // Frames since the view was last drawn at another size, 0 in the first at this one, and the size
+    // that the frame before drew at.
+    uint resized;
+    uint2 previous_drawn_size;
+    uint2 _pad;
 };
 
 struct Push {
@@ -761,13 +765,15 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
             if (resolve->prev_depth != 0u) {
                 Texture2D prev_depths = textures[resolve->prev_depth];
                 float expected_z = before.z / before.w;
-                float2 prev_drawn_off = -resolve->prev_jitter * float2(resolve->drawn_size) * 0.5;
-                float2 prev_q = uv * float2(resolve->drawn_size) - prev_drawn_off;
+                float2 prev_size = float2(resolve->previous_drawn_size);
+                int2 prev_last = int2(resolve->previous_drawn_size) - 1;
+                float2 prev_drawn_off = -resolve->prev_jitter * prev_size * 0.5;
+                float2 prev_q = uv * prev_size - prev_drawn_off;
                 int2 p0 = int2(floor(prev_q - 0.5));
-                float d00 = prev_depths.Load(int3(clamp(p0, int2(0, 0), last), 0)).r;
-                float d10 = prev_depths.Load(int3(clamp(p0 + int2(1, 0), int2(0, 0), last), 0)).r;
-                float d01 = prev_depths.Load(int3(clamp(p0 + int2(0, 1), int2(0, 0), last), 0)).r;
-                float d11 = prev_depths.Load(int3(clamp(p0 + int2(1, 1), int2(0, 0), last), 0)).r;
+                float d00 = prev_depths.Load(int3(clamp(p0, int2(0, 0), prev_last), 0)).r;
+                float d10 = prev_depths.Load(int3(clamp(p0 + int2(1, 0), int2(0, 0), prev_last), 0)).r;
+                float d01 = prev_depths.Load(int3(clamp(p0 + int2(0, 1), int2(0, 0), prev_last), 0)).r;
+                float d11 = prev_depths.Load(int3(clamp(p0 + int2(1, 1), int2(0, 0), prev_last), 0)).r;
                 float d_min = min(min(d00, d10), min(d01, d11));
                 float tol = max(0.05 * expected_z, 1.0e-3) + 2.0 * (dz_x + dz_y);
                 disoccluded = d_min > expected_z + tol;
@@ -884,6 +890,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     // `seen_images` is 1, 2, or 4 for 8, 16, or 32 offsets. A still pixel reads all active images
     // and writes only the image holding this offset (or all images when exposure changed); a moving
     // or disoccluded pixel reads none and clears all active images while storing `-drew` at `phase`.
+    // So does each pixel of a view that's drawn at another size, whose offsets draw other points.
     uint3 to = uint3(pixel.xy, 0);
     uint seen_images = resolve->offsets / 8u;
     uint phase = resolve->phase;
@@ -903,7 +910,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     uint known = 0u;
     float mean_drawn = 0.0;
     float apart_drawn = 0.0;
-    if (still) {
+    if (still && resolve->resized != 0u) {
         bool rescaled = resolve->history_scale != 1.0;
         // Evaluate this frame's phase slot first so any change negates other positive slots across
         // all `seen_images` in the same pass, preserving their magnitudes while resetting `matched`
@@ -1092,10 +1099,11 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     storage[resolve->flickers][to] = float4(tried + pull, unsettled, swing, evidence);
     // How far the pixel is taken to flicker, from 0 to 1.
     float flickers = saturate((evidence - FLICKERS_FROM) / (FLICKERS_BY - FLICKERS_FROM));
-    if (still && known < resolve->offsets) {
+    if (still && known < resolve->offsets && resolve->resized >= resolve->offsets) {
         // A pixel come to rest takes an equal share of each frame of its first cycle since, which
         // the offsets it knows count. One with evidence of flicker holds its mean already, and the
-        // clip would strobe what a large share put in.
+        // clip would strobe what a large share put in. One that knows few because the view's drawn
+        // size changed holds a mean too.
         float steady = 1.0 - saturate(evidence / FLICKERS_FROM);
         share = max(share, steady / (float(known) + RESTED));
     }

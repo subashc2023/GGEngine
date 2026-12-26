@@ -3,6 +3,7 @@
 use std::mem;
 use std::num::NonZeroU64;
 use std::path::Path;
+use std::time::Duration;
 
 use gg_core::math::DVec3;
 
@@ -253,11 +254,20 @@ pub struct RenderData<'a> {
     ///
     /// - The view's draws render at the scaled size.
     /// - [`Antialiasing::Taa`] resolves them at the view's size, so the passes after it run there.
-    ///   Its history starts afresh as the scale changes.
+    ///   Its history starts afresh as the scale changes, but not as `frame_time` draws fewer.
     /// - Otherwise the passes after the draws run at the scaled size, then the colors are upscaled
     ///   to the view's.
     /// - The canvas, the outline, picks and the view read back keep the view's own pixels.
     pub render_scale: f32,
+    /// The time that the view's frames keep to under [`Antialiasing::Taa`], by drawing it smaller than
+    /// `render_scale` while the GPU takes longer. `None` draws it at `render_scale` whatever it takes.
+    ///
+    /// - The scale falls to two thirds of `render_scale` at the least, and no lower than 0.5. A frame
+    ///   that takes too long there takes as long as it takes.
+    /// - It follows the GPU's times of the frames before ([`Renderer::gpu_time`](crate::Renderer::gpu_time)),
+    ///   so the same view may be drawn at another scale on another run.
+    /// - What the view keeps over frames, such as its antialiasing's history, outlives a change.
+    pub frame_time: Option<Duration>,
     /// What lit shading multiplies light by, unless `auto_exposure` adapts it.
     ///
     /// Light in physical units, such as lux and candela, times this is what the tonemapper maps.
@@ -603,6 +613,12 @@ pub struct Settings<'a> {
     ///
     /// Without it, the view's size decides: half past 1920 by 1080 pixels, upsampled by depth.
     pub half_size_occlusion: Option<bool>,
+    /// About how many rays a frame's reflections may trace through the scene under TAA, to test or
+    /// measure each.
+    ///
+    /// Past it, surfaces trace theirs less often, by their neighbors' and the frames before. Without
+    /// it, the GPU decides: more where it has ray queries.
+    pub reflection_rays: Option<u32>,
     /// The most bytes a frame copies to the GPU while streaming: [`DEFAULT_UPLOAD_BUDGET`] unless a
     /// test or measurement wants another.
     ///

@@ -89,7 +89,13 @@ impl Tab {
             Self::Graphics => &[
                 (
                     "Quality",
-                    &[S::Preset, S::RenderScale, S::Antialiasing, S::Shadows],
+                    &[
+                        S::Preset,
+                        S::RenderScale,
+                        S::DynamicResolution,
+                        S::Antialiasing,
+                        S::Shadows,
+                    ],
                 ),
                 (
                     "Lighting",
@@ -234,6 +240,7 @@ pub(super) enum Setting {
     Gpu,
     Preset,
     RenderScale,
+    DynamicResolution,
     Antialiasing,
     Shadows,
     GlobalIllumination,
@@ -545,6 +552,7 @@ macro_rules! flag {
             Setting::Launcher => Some(&$($mut)? $settings.launcher),
             Setting::Hdr => Some(&$($mut)? $settings.hdr),
             Setting::ShowFps => Some(&$($mut)? $settings.show_fps),
+            Setting::DynamicResolution => Some(&$($mut)? $settings.dynamic_resolution),
             Setting::GlobalIllumination => Some(&$($mut)? $settings.global_illumination),
             Setting::AmbientOcclusion => Some(&$($mut)? $settings.ambient_occlusion),
             Setting::Reflections => Some(&$($mut)? $settings.reflections),
@@ -724,6 +732,7 @@ impl Setting {
             Self::Gpu => "gpu",
             Self::Preset => "preset",
             Self::RenderScale => "render_scale",
+            Self::DynamicResolution => "dynamic_resolution",
             Self::Antialiasing => "antialiasing",
             Self::Shadows => "shadows",
             Self::GlobalIllumination => "global_illumination",
@@ -781,6 +790,7 @@ impl Setting {
             Self::Gpu => "GPU",
             Self::Preset => "Quality preset",
             Self::RenderScale => "Render resolution",
+            Self::DynamicResolution => "Dynamic resolution",
             Self::Antialiasing => "Anti-aliasing",
             Self::Shadows => "Shadow quality",
             Self::GlobalIllumination => "Global illumination",
@@ -831,8 +841,9 @@ impl Setting {
             Self::Brightness => "Adjust until the logo is barely visible.",
             Self::ShowFps => "Shows the frame rate in the top-right corner.",
             Self::Gpu => "Selects the graphics card the game renders on.",
-            Self::Preset => "Sets every graphics option except render resolution.",
+            Self::Preset => "Sets every graphics option except resolution.",
             Self::RenderScale => "Scales the 3D resolution. Lower values improve performance.",
+            Self::DynamicResolution => "Lowers render resolution in heavy scenes to hold 60 FPS.",
             Self::Antialiasing => "Smooths jagged edges. TAA is smoothest; SMAA is sharpest.",
             Self::Shadows => "Sets shadow detail. Ultra uses 256 MB of video memory.",
             Self::GlobalIllumination => "Lets light bounce off surfaces into shade. Off is faster.",
@@ -877,6 +888,11 @@ impl Setting {
             Self::PaperWhite => screens.hdr && settings.hdr,
             Self::Peak => screens.hdr && settings.hdr && screens.peak.is_none(),
             Self::Launcher => screens.launcher,
+            // Only temporal antialiasing hides a change of scale ([`RenderData::frame_time`]).
+            Self::DynamicResolution => matches!(
+                settings.antialiasing,
+                AntialiasingChoice::Game | AntialiasingChoice::Temporal
+            ),
             _ => true,
         }
     }
@@ -1438,7 +1454,7 @@ mod tests {
             let value = written(setting, &settings, &windowed);
             assert!(!value.is_empty(), "{setting:?} shows no value");
         }
-        assert_eq!(labels.len(), 46);
+        assert_eq!(labels.len(), 47);
         // Without a window there's none to change, nor HDR.
         let none = Screens::default();
         let hidden = all().filter(|setting| !setting.shows(&settings, &none));

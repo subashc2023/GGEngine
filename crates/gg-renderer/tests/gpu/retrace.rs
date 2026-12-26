@@ -33,8 +33,8 @@ const SHOWN: [&str; 12] = [
 /// The pixels a side of the view.
 const SIZE: u32 = 192;
 
-/// How many frames a run takes. A cut starts it: probes settle anew, and no history holds what a
-/// frame before got wrong.
+/// How many frames a run takes. A cut starts it, in a frame without bounce light: so no history holds what
+/// a frame before got wrong, and probes, which a cut keeps, start over in the next.
 const RUN: usize = 8;
 
 /// Frames after which those that show `shown` repeat: TAA's 8 offsets, and the 64 turns of the
@@ -114,8 +114,7 @@ fn stay_the_same(shown: &str, frames: usize, tracing: Tracing) {
     (0..period).for_each(|_| trace(&mut light, true));
     let shows = off(&light, &held[period - 1]);
     assert!(shows > 1000, "{shown}: it shows at only {shows} pixels");
-    // Frames without bounce light forget how far its cascades reach, which a cut goes on from. So a
-    // period with it comes before those that count.
+    // So that the frames that count follow a period like those held.
     (0..period).for_each(|_| trace(&mut light, false));
     // A frame after a wrong one may only hold what that one got wrong.
     let (mut wrong, mut was_wrong) = (0, false);
@@ -157,6 +156,7 @@ fn trace(
         let mut data = stores.data(filling([SIZE; 2]), VIEW, draws);
         // After a cut, a bare frame would trace no ray, which would leave the noise a turn behind.
         data.cut = frame.is_multiple_of(RUN) && !bare;
+        let bounce_light = (!data.cut).then_some(BounceLight { spacing: 0.5 });
         if paths && !bare {
             // Paths start over as their bounces change.
             data.view_mode = Some(ViewMode::PathTraced {
@@ -164,10 +164,10 @@ fn trace(
                 bounces: 3 + frame as u32 % 2,
             });
         } else if shown == "probes" {
-            data.bounce_light = (!bare).then_some(BounceLight { spacing: 0.5 });
+            data.bounce_light = bounce_light.filter(|_| !bare);
             data.view_mode = Some(ViewMode::Shading(Channel::BounceLight));
         } else if shown == "close-range light" {
-            data.bounce_light = (!bare).then_some(BounceLight { spacing: 0.5 });
+            data.bounce_light = bounce_light.filter(|_| !bare);
         } else if !paths {
             data.reflections = Some(Reflections {
                 ray_traced: !bare,
@@ -176,7 +176,7 @@ fn trace(
             if shown.contains("lobes") {
                 data.antialiasing = Antialiasing::Taa;
                 // Without a sky, nothing reflects but under bounce light.
-                data.bounce_light = Some(BounceLight { spacing: 0.5 });
+                data.bounce_light = bounce_light;
             }
         }
         render_without_ui(renderer, data);

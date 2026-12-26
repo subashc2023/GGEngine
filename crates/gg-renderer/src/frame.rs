@@ -1,6 +1,6 @@
 //! A frame: which passes it runs, planned into its render graph, and their recording.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4, libm};
 use gg_core::{Error, Result};
@@ -300,6 +300,13 @@ fn skipped(
     let _zone = gg_core::zone!("skipped frame's pause");
     std::thread::sleep(SKIPPED_PAUSE);
     Ok(false)
+}
+
+/// Whether a frame of `data` draws the view smaller to keep to its time
+/// ([`RenderData::frame_time`]): where temporal antialiasing resolves the view's light, which hides a
+/// change of scale.
+fn keeps_to_time(data: &RenderData<'_>) -> bool {
+    data.antialiasing == Antialiasing::Taa && data.view_mode.is_none() && data.pixels.is_none()
 }
 
 /// Maps the canvas's space ([`RenderData::canvas`]) of a view `size` pixels across and down to
@@ -819,8 +826,11 @@ struct Tonemapped {
 /// [`Effects`] or the renderer.
 #[derive(Clone, Copy)]
 struct Viewing<'a> {
-    /// What the view's draws render at: `view_size` by the render scale.
+    /// What the view's draws render at: `view_size` by the render scale, or less to keep to the
+    /// frame's time.
     size: [u32; 2],
+    /// The most `size` may be, as big as what's kept of it over frames.
+    most: [u32; 2],
     /// The view's own size, which the canvas, outline and picks take.
     view_size: [u32; 2],
     /// What the passes after antialiasing run at: `view_size` where TAA resolves, which upscales,
@@ -1185,6 +1195,7 @@ struct FrameInputs<'a> {
     settled: bool,
     unjittered: Mat4,
     has_view: bool,
+    most: [u32; 2],
     rendered: [u32; 2],
     spatial: bool,
 }
@@ -1312,9 +1323,8 @@ impl Renderer {
             || !data.uploads.is_empty()
             || !self.passes.meshes.streaming().is_empty();
         // A blurred view isn't kept while bounce light settles.
-        let settled = self
-            .kept_view
-            .settled(&data, changed || self.bounce_settling);
+        let drawn_at = self.dynamic_scale.last(data.render_scale.min(1.0));
+        let settled = (self.kept_view).settled(&data, drawn_at, changed || self.bounce_settling);
         self.capped.warn(data.draws, data.canvas);
         // Every frame, rendered or not, so a viewpoint that can't project always panics. A view
         // without an area draws nothing, so its aspect ratio doesn't matter.
@@ -1325,7 +1335,25 @@ impl Renderer {
         // size under TAA is upscaled by the resolve; otherwise by the upscale pass, which the kept
         // view's frame drew last. The data's antialiasing decides that, because a frame showing
         // the kept view decides none.
-        let rendered = upscale::rendered(data.viewport.size, data.render_scale);
+        let most = upscale::rendered(data.viewport.size, data.render_scale);
+        let rendered = match data.frame_time.filter(|_| has_view && keeps_to_time(&data)) {
+            Some(time) => {
+                let scale = data.render_scale.min(1.0);
+                // A view that's kept, or that nobody sees, says nothing of what one costs to draw.
+                let scale = if settled || self.view_hidden {
+                    self.dynamic_scale.last(scale)
+                } else {
+                    let (gpu, now) = (self.frames.gpu_time(), Instant::now());
+                    self.dynamic_scale.next(number, scale, time, gpu, now)
+                };
+                gg_core::plot!("render scale", f64::from(scale));
+                upscale::rendered(data.viewport.size, scale)
+            }
+            None => {
+                self.dynamic_scale.forget();
+                most
+            }
+        };
         let spatial = rendered != data.viewport.size && data.antialiasing != Antialiasing::Taa;
         let has_fallback_ui =
             (has_view && !data.canvas.is_empty()) || ui.is_some() || !windows.is_empty();
@@ -1347,6 +1375,7 @@ impl Renderer {
                 settled,
                 unjittered,
                 has_view,
+                most,
                 rendered,
                 spatial,
             };
@@ -1411,6 +1440,7 @@ impl Renderer {
             settled,
             unjittered,
             has_view,
+            most,
             rendered,
             spatial,
         } = *inputs;
@@ -1448,10 +1478,10 @@ impl Renderer {
         let decided = decide(data, facts);
         let path_traced = decided.path_traced.is_some();
         // Path tracing skips upscaling; IDs-only raster renders directly at the view's size.
-        let rendered = if path_traced {
-            data.viewport.size
+        let [most, rendered] = if path_traced {
+            [data.viewport.size; 2]
         } else {
-            rendered
+            [most, rendered]
         };
         let renders_view = decided.shows == Shows::View;
         let shows_kept = decided.shows == Shows::Kept;
@@ -1471,6 +1501,7 @@ impl Renderer {
             &altitude,
             light_summary,
             unjittered,
+            most,
             rendered,
             drawing,
             had_uploads,
@@ -1689,6 +1720,7 @@ impl Renderer {
                 .rough_glass(data.draws, &data.uploads.materials);
         let viewing = Viewing {
             size: rendered,
+            most,
             view_size: size,
             post_size: if antialiased { size } else { rendered },
             upscaled: decided.upscaled,
@@ -1735,7 +1767,7 @@ impl Renderer {
                     .then(|| fog::Cover::fit(data.viewpoint.position, data.origin, reach));
                 let air = fog::Air { probed, cover };
                 let forgets = data.forgets_history();
-                (self.carried.fog).volumed(firsts.fog, drawing, rendered, reach, forgets, air)
+                (self.carried.fog).volumed(firsts.fog, drawing, most, reach, forgets, air)
             }),
             fog_first: firsts.fog,
             bounce: bounce_input,
@@ -1950,6 +1982,7 @@ impl Renderer {
         // The noise the occlusion uses, from the history. It's read before the frame takes the
         // history's images.
         let occlusion_noise = self.carried.ao.noise(unjittered);
+        let occlusion_before = self.carried.ao.drawn_before(rendered);
         let pending_pixels = self.carried.pending_pixels.take();
         let targets = self.carried.targets(bound, &mut self.output, others);
         let mut frame = {
@@ -2119,8 +2152,8 @@ impl Renderer {
         )?;
         // Whether the frame keeps the view's colors for the next frame's reflections, and whether
         // it accumulates its ambient occlusion for the next frame. Both are noted once it's
-        // submitted.
-        let (keeps, accumulates, gathers) = match &planned {
+        // submitted, as is whether it leaves the pace of the next frame's reflection rays.
+        let (keeps, accumulates, gathers, paces) = match &planned {
             ViewPlan::View(view) => match &view.raster {
                 ViewRaster::Full(full) => (
                     full.post.keep.is_some(),
@@ -2128,13 +2161,16 @@ impl Renderer {
                         .and_then(|early| early.ao.as_ref())
                         .map(|plan| plan.found(full.drawn.light.as_ref().map(|_| unjittered))),
                     (full.drawn.opaque.early()).is_some_and(|early| early.near.is_some()),
+                    (full.drawn.opaque.early())
+                        .and_then(|early| early.reflections.as_ref())
+                        .is_some_and(reflections::Plan::has_rt),
                 ),
-                ViewRaster::None | ViewRaster::IdsOnly(_) => (false, None, false),
+                ViewRaster::None | ViewRaster::IdsOnly(_) => (false, None, false, false),
             },
             ViewPlan::Kept(_)
             | ViewPlan::CanvasOnly(_)
             | ViewPlan::Pixels(_)
-            | ViewPlan::Nothing => (false, None, false),
+            | ViewPlan::Nothing => (false, None, false, false),
         };
         let recorder = Recorder {
             passes: &mut self.passes,
@@ -2154,6 +2190,7 @@ impl Renderer {
                     exposure,
                     air,
                     occlusion_noise,
+                    occlusion_before,
                     bounce_lit,
                 };
                 let (counts, culled) = recorder.record_view(&mut frame, view, &inputs, grading)?;
@@ -2257,10 +2294,12 @@ impl Renderer {
             let eye = data.viewpoint.position.as_vec3();
             (self.carried.reflections).resolved(
                 drawing,
+                rendered,
                 view_projection,
                 unjittered,
                 eye,
                 self.exposed,
+                paces,
             );
             // What surfaces reflect while probes start over is mostly a sky that nothing hides. A mean
             // that holds it takes seconds to lose it, since the view it's drawn into is what the next
@@ -2289,7 +2328,7 @@ impl Renderer {
         if effects.volumed {
             let reach = data.fog.map_or(0.0, |fog| fog.volume);
             let eye = data.viewpoint.position.as_vec3();
-            (self.carried.fog).lit(drawing, rendered, reach, unjittered, eye, exposure);
+            (self.carried.fog).lit(drawing, most, reach, unjittered, eye, exposure);
         }
         if let (true, Some(plan_state), Some(pass)) = (
             bounce_lit,
@@ -2540,6 +2579,7 @@ impl Renderer {
         altitude: &Viewpoint,
         light_summary: &LightSummary,
         unjittered: Mat4,
+        most: [u32; 2],
         rendered: [u32; 2],
         drawing: u64,
         had_uploads: bool,
@@ -2551,14 +2591,12 @@ impl Renderer {
         // History staged afresh suppresses history reading via `taa_fresh` without clearing
         // `TaaPass::last` until `Frames::begin` succeeds.
         let (jitter, view_projection, taa_fresh) = if decided.antialiasing == Antialiasing::Taa {
-            let fresh = self
-                .carried
-                .taa
-                .prepare(&self.device, rendered, data.viewport.size)?;
+            let offsets = taa::offsets_for(rendered, most, data.viewport.size);
+            let fresh =
+                (self.carried.taa).prepare(&self.device, most, data.viewport.size, offsets)?;
             if fresh {
                 releases.taa_forget = true;
             }
-            let offsets = taa::offsets_for(rendered, data.viewport.size);
             let jitter = taa::normalized(self.passes.taa.offset(offsets), rendered);
             (jitter, taa::jitter(jitter) * unjittered, fresh)
         } else {
@@ -2619,6 +2657,7 @@ impl Renderer {
             data,
             decided,
             sky.is_some(),
+            most,
             rendered,
             drawing,
             had_uploads,
@@ -2768,6 +2807,7 @@ impl Renderer {
         data: &RenderData<'_>,
         decided: &Decided<'_>,
         skied: bool,
+        most: [u32; 2],
         rendered: [u32; 2],
         number: u64,
         had_uploads: bool,
@@ -2839,9 +2879,17 @@ impl Renderer {
         // Ambient occlusion darkens only light from all around: a sky's, or bounce light's. It
         // needs a perspective, because it reads the perspective's depth.
         // Where bounce light's rays run, a ray a pixel gathers the light in the occlusion's place.
-        let near = (self.gathers_light && bounced.is_some() && perspective).then(|| {
+        let gathers = self.gathers_light && bounced.is_some() && perspective;
+        if gathers {
+            // Images of another size start it over, so they're staged before its history is asked for.
+            let size = near::gather_size(rendered);
+            (self.carried.near.history).prepare(&self.device, size)?;
+        } else if renders_view {
+            releases.near = true;
+        }
+        let near = gathers.then(|| {
             let kept = &mut self.carried.near;
-            let against = (kept.history).against(number, rendered, data.forgets_history());
+            let against = (kept.history).against(number, data.forgets_history());
             near::Gathers {
                 against,
                 most: kept.most(),
@@ -2850,29 +2898,24 @@ impl Renderer {
                 exposure: kept.exposure,
             }
         });
-        if near.is_some() {
-            let size = near::gather_size(rendered);
-            (self.carried.near.history).prepare(&self.device, size)?;
-        } else if renders_view {
-            releases.near = true;
-        }
         let occluded = (data.ambient_occlusion)
             .filter(|_| near.is_none())
             .filter(|occlusion| occlusion.darkens() && (skied || bounce_retained) && perspective);
-        // The occlusion is averaged over frames in a history of the occlusion's size. A frame
+        // The occlusion is averaged over frames in a history of the occlusion's size at most. A frame
         // rendering the view without occlusion defers releasing the history. The average is against
-        // what the frame before accumulated, if it did at this size and this frame keeps history.
+        // what the frame before accumulated, if it did and this frame keeps history.
         let occlusion_size =
-            ao::occlusion_size(rendered, data.viewport.size, self.half_size_occlusion);
+            |drawn| ao::occlusion_size(drawn, data.viewport.size, self.half_size_occlusion);
         if occluded.is_some() {
-            self.carried.ao.prepare(&self.device, occlusion_size)?;
+            (self.carried.ao).prepare(&self.device, occlusion_size(most))?;
         } else if renders_view {
             releases.ao = true;
         }
-        let occluded_against = (self.carried.ao).against(number, rendered, data.forgets_history());
+        let occlusion_size = occlusion_size(rendered);
+        let occluded_against = (self.carried.ao).against(number, data.forgets_history());
         // Under a perspective, reflections trace through its depth against the colors the frame
         // before kept, whenever a sky or bounce light supplies indirect specular. Each reflecting
-        // frame keeps its colors for the next, in images of the view's size.
+        // frame keeps its colors for the next, in images of the most the view is drawn at.
         let reflected = (data.reflections).filter(|reflections| {
             reflections.reflects() && (skied || bounce_retained) && perspective
         });
@@ -2883,19 +2926,18 @@ impl Renderer {
                 Some(spreads) if data.view_mode.is_some() => spreads,
                 _ => data.antialiasing == Antialiasing::Taa,
             };
+            let budget = (self.reflection_rays)
+                .unwrap_or_else(|| reflections::ray_budget(self.device.ray_query()));
             self.carried
                 .reflections
-                .prepare(&self.device, rendered, lobes)?;
+                .prepare(&self.device, most, lobes, budget)?;
         } else if renders_view {
             releases.reflections = true;
         }
-        // Reflections trace against the colors the frame before kept, if it kept them at this
-        // size and this frame keeps its history. They also take how that frame drew the colors.
-        // Rays through the scene need none, as in the frame after a cut or at a new size.
-        let kept =
-            self.carried
-                .reflections
-                .traced_against(number, rendered, data.forgets_history());
+        // Reflections trace against the colors the frame before kept, if it kept them and this frame
+        // keeps its history. They also take how that frame drew the colors. Rays through the scene
+        // need none, as in the frame after a cut or at another most size.
+        let kept = (self.carried.reflections).traced_against(number, data.forgets_history());
         // Where the picture is dark, they wait for what they'd find: their mean is forgotten while
         // probes start over, and in Bistro they take over half of a frame that nobody sees.
         let unlit = self.view_hidden
@@ -2925,7 +2967,7 @@ impl Renderer {
         // at the froxels' size.
         let volumed = renders_view && fog::volumed(data.fog, perspective);
         if volumed {
-            self.carried.fog.prepare(&self.device, rendered)?;
+            self.carried.fog.prepare(&self.device, most)?;
         } else if renders_view {
             releases.fog = true;
         }

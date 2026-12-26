@@ -403,6 +403,7 @@ fn main() -> ExitCode {
         antialiasing::antialiasing_upscaling_leaves_no_trail,
         antialiasing::antialiasing_upscaling_keeps_its_history_at_the_views_size,
         antialiasing::antialiasing_upscaling_makes_no_upscaled_colors,
+        antialiasing::a_view_drawn_smaller_to_keep_to_its_time_keeps_its_history,
         antialiasing::reflections_mirror_the_whole_view_under_antialiasing_upscaling,
         antialiasing::depth_of_field_blurs_alike_under_antialiasing_upscaling,
         antialiasing::motion_blur_smears_alike_under_antialiasing_upscaling,

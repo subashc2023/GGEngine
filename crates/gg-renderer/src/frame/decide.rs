@@ -221,6 +221,7 @@ mod tests {
             display: DisplayOutput::default(),
             antialiasing: Antialiasing::Taa,
             render_scale: 1.0,
+            frame_time: None,
             exposure: 1.0,
             emission_luminance: None,
             auto_exposure: None,

@@ -209,7 +209,7 @@ struct Accumulation {
     accumulated: u32,
     taken: u32,
     motions: [u32; 2],
-    unused: u32,
+    previous_view: u32,
     offset: [f32; 2],
     world_from_ahead: Mat4,
     cells: [Vec4; CASCADES],
@@ -228,6 +228,7 @@ const _: () = {
     assert!(offset_of!(Accumulation, accumulated) == 132);
     assert!(offset_of!(Accumulation, taken) == 136);
     assert!(offset_of!(Accumulation, motions) == 140);
+    assert!(offset_of!(Accumulation, previous_view) == 148);
     assert!(offset_of!(Accumulation, offset) == 152);
     assert!(offset_of!(Accumulation, world_from_ahead) == 160);
     assert!(offset_of!(Accumulation, cells) == 224);
@@ -247,13 +248,20 @@ fn reprojection(previous_clip_from_world: Mat4, world_from_view: Mat4) -> Mat4 {
     previous_clip_from_world * world_from_view * Mat4::from_scale(Vec3::new(1.0, 1.0, -1.0))
 }
 
+/// A size as [`Accumulation::previous_view`] holds it.
+fn packed_size([across, down]: [u32; 2]) -> u32 {
+    across | down << 16
+}
+
 /// Frame targets a [`History`] takes, from [`AoPass::plan`]'s `first`.
 pub(crate) const TARGETS: usize = 3;
 
 /// The ambient occlusion's history, kept from frame to frame.
 ///
-/// - It holds two images of the occlusion's size ([`occlusion_size`]), and the light the view showed.
-///   They're remade when that size changes, and dropped by a frame without ambient occlusion.
+/// - It holds two images of the most that the occlusion's size may be ([`occlusion_size`]), and one of the
+///   light the view showed. They're remade when that size changes, and dropped by a frame without
+///   ambient occlusion. A view drawn smaller takes their first rows and columns, so what they hold
+///   outlives a change of its size.
 /// - Each frame accumulates into the image the last frame didn't, against the other.
 /// - It keeps how the last accumulating frame drew the view, forgotten with the images.
 /// - It keeps which frames' noise frames take.
@@ -364,14 +372,17 @@ impl<const N: usize> History<N> {
     /// Returns the world-to-clip matrix, without antialiasing's offset, that frame `frame`
     /// accumulates against.
     ///
-    /// It's the last accumulating frame's matrix, if that frame was the one before, it was at
-    /// `size`, the view isn't `cut`, and no fresh replacement images are staged.
-    pub(crate) fn against(&self, frame: u64, size: [u32; 2], cut: bool) -> Option<Mat4> {
+    /// It's the last accumulating frame's matrix, if that frame was the one before, the view isn't
+    /// `cut`, and no fresh replacement images are staged.
+    pub(crate) fn against(&self, frame: u64, cut: bool) -> Option<Mat4> {
         (self.last)
-            .filter(|last| {
-                !cut && self.staged.is_none() && last.frame + 1 == frame && last.size == size
-            })
+            .filter(|last| !cut && self.staged.is_none() && last.frame + 1 == frame)
             .map(|last| last.unjittered)
+    }
+
+    /// The view's size as the last accumulating frame drew it, or `size` before any.
+    pub(crate) fn drawn_before(&self, size: [u32; 2]) -> [u32; 2] {
+        self.last.map_or(size, |last| last.size)
     }
 
     /// Whether `unjittered` (world to clip, without antialiasing's offset) sees from elsewhere than
@@ -481,7 +492,7 @@ struct LitPlan {
     lights: BufferId,
     /// The [`History`]'s image of that light, and [`Lit::kept`], where the history goes on.
     shown: ImageId,
-    kept: Option<Mat4>,
+    kept: Option<Showed>,
 }
 
 /// A frame's pass that keeps the light its view shows.
@@ -498,15 +509,24 @@ pub(crate) struct LightPlan {
 pub(crate) struct Found {
     /// Whether under bounce light.
     pub(crate) lit: bool,
-    /// The matrix, world to clip without antialiasing's offset, of the view whose light is kept, if any.
-    pub(crate) light: Option<Mat4>,
+    /// The view whose light is kept, if any.
+    pub(crate) light: Option<Showed>,
+}
+
+/// How a view was drawn whose light is kept.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Showed {
+    /// Its matrix, world to clip, without antialiasing's offset.
+    pub(crate) unjittered: Mat4,
+    /// The size it was drawn at.
+    pub(crate) size: [u32; 2],
 }
 
 impl Found {
     /// Moves what it keeps as [`History::moved`] does.
     pub(crate) fn moved(&mut self, by: Vec3) {
         if let Some(light) = &mut self.light {
-            *light *= Mat4::from_translation(by);
+            light.unjittered *= Mat4::from_translation(by);
         }
     }
 }
@@ -515,7 +535,7 @@ impl Found {
 /// [`Found::light`] of the frame before.
 pub(crate) struct Lit<I> {
     pub(crate) images: I,
-    pub(crate) kept: Option<Mat4>,
+    pub(crate) kept: Option<Showed>,
 }
 
 impl Plan {
@@ -527,6 +547,10 @@ impl Plan {
     /// How it's found. `showed`: the matrix of the frame's view, if the frame keeps the light it shows. A
     /// frame that doesn't, as it shows a channel, leaves the light it read for the next.
     pub(crate) fn found(&self, showed: Option<Mat4>) -> Found {
+        let showed = showed.map(|unjittered| Showed {
+            unjittered,
+            size: self.view,
+        });
         Found {
             lit: self.lit.is_some(),
             light: showed.or(self.lit.as_ref().and_then(|lit| lit.kept)),
@@ -556,6 +580,8 @@ pub(crate) struct Seen<'a> {
     /// none. Occluders reach [`OCCLUSION_CELLS`] of them at most.
     pub(crate) cells: [Vec4; CASCADES],
     pub(crate) noise: u32,
+    /// [`History::drawn_before`].
+    pub(crate) before: [u32; 2],
     /// The frame's data, given the slots of what [`Lit`] reads, if its probes light the view.
     pub(crate) probed: Option<&'a FrameOf<'a>>,
 }
@@ -791,7 +817,7 @@ impl AoPass {
             accumulated: 0,
             taken: u32::from(previous.is_some()),
             motions: [0; 2],
-            unused: 0,
+            previous_view: packed_size(seen.before),
             offset: (seen.offset * Vec2::from(plan.view.map(|side| side as f32 / 2.0))).to_array(),
             world_from_ahead: seen.world_from_view * ahead,
             cells: seen.cells,
@@ -808,9 +834,11 @@ impl AoPass {
             // While frames show a channel, the light is of a view before the history's.
             Some((lit, _)) => Accumulation {
                 previous_clip_from_view: (lit.kept).map_or(Mat4::IDENTITY, |showed| {
-                    reprojection(showed, seen.world_from_view)
+                    reprojection(showed.unjittered, seen.world_from_view)
                 }),
-                previous_clip_from_world: lit.kept.unwrap_or(Mat4::IDENTITY),
+                previous_clip_from_world: (lit.kept)
+                    .map_or(Mat4::IDENTITY, |showed| showed.unjittered),
+                previous_view: packed_size(lit.kept.map_or(seen.before, |showed| showed.size)),
                 lights: pass.address(lit.lights),
                 shown: lit.kept.map_or(0, |_| pass.sampled(lit.shown)),
                 kept: u32::from(lit.kept.is_some()),
@@ -937,7 +965,7 @@ mod tests {
         history.accumulated(7, [64, 32], unjittered);
         let by = Vec3::new(1024.0, 0.0, -2048.0);
         history.moved(by);
-        let moved = history.against(8, [64, 32], false).expect("accumulated");
+        let moved = history.against(8, false).expect("accumulated");
         let p = Vec3::new(0.3, 1.2, -3.0);
         let (was, is) = (unjittered.project_point3(p), moved.project_point3(p - by));
         assert!(is.abs_diff_eq(was, 1e-4), "{is}, not {was}");
@@ -1127,16 +1155,17 @@ mod tests {
         assert!(taken.iter().all(|&noise| noise < 64));
     }
 
-    /// A history isn't taken after a skipped frame, a resize, or a cut.
+    /// A history isn't taken after a skipped frame or a cut. It says the size it was drawn at.
     #[test]
     fn a_history_is_taken_only_from_the_frame_before() {
         let mut history = History::default();
         let drawn = Mat4::from_translation(Vec3::X);
-        assert_eq!(history.against(1, [64, 32], false), None);
+        assert_eq!(history.against(1, false), None);
+        assert_eq!(history.drawn_before([80, 40]), [80, 40]);
         history.accumulated(7, [64, 32], drawn);
-        assert_eq!(history.against(8, [64, 32], false), Some(drawn));
-        assert_eq!(history.against(9, [64, 32], false), None);
-        assert_eq!(history.against(8, [64, 30], false), None);
-        assert_eq!(history.against(8, [64, 32], true), None);
+        assert_eq!(history.against(8, false), Some(drawn));
+        assert_eq!(history.drawn_before([80, 40]), [64, 32]);
+        assert_eq!(history.against(9, false), None);
+        assert_eq!(history.against(8, true), None);
     }
 }

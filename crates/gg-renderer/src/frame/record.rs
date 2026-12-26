@@ -130,6 +130,8 @@ pub(super) struct ViewInputs<'a, 'd> {
     pub(super) exposure: f32,
     pub(super) air: Option<u64>,
     pub(super) occlusion_noise: u32,
+    /// [`ao::Seen::before`].
+    pub(super) occlusion_before: [u32; 2],
     /// Whether bounce light has at least one light source (sky, lights, or emitters) this frame.
     pub(super) bounce_lit: bool,
 }
@@ -816,6 +818,7 @@ impl Recorder<'_> {
             exposure,
             air,
             occlusion_noise,
+            occlusion_before,
             bounce_lit,
         } = *inputs;
         let Viewing {
@@ -885,7 +888,7 @@ impl Recorder<'_> {
                 radiance,
                 radiance_size,
                 sky_noise: if viewing.antialiased {
-                    let offsets = taa::offsets_for(viewing.size, viewing.view_size);
+                    let offsets = taa::offsets_for(viewing.size, viewing.most, viewing.view_size);
                     self.passes.taa.sky_noise(offsets, viewing.unjittered)
                 } else {
                     0
@@ -965,6 +968,7 @@ impl Recorder<'_> {
                 settings,
                 cells,
                 noise: occlusion_noise,
+                before: occlusion_before,
                 probed: bounce_lit.then_some(&probed_data as &ao::FrameOf<'_>),
             }
         });
@@ -992,6 +996,7 @@ impl Recorder<'_> {
             clip_from_view,
             world_from_view,
             unjittered,
+            offset: jitter,
             camera: data.viewpoint.position.as_vec3(),
             exposure,
             kept,

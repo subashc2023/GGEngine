@@ -133,7 +133,7 @@ fn every_setting_has_its_row() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 46);
+    assert_eq!(seen, 47);
     for (name, kind) in [
         ("row:own0", Kind::Toggle),
         ("row:own1", Kind::Stepper),
@@ -236,6 +236,7 @@ fn acted_on(bench: &mut Bench, setting: Setting) -> String {
         | Setting::ColorFilter => format!("{:?}", cx.display_output()),
         // What's over play reads it as it draws.
         Setting::ShowFps => cx.player_settings().show_fps.to_string(),
+        Setting::DynamicResolution => format!("{:?}", cx.dynamic_frame_time()),
         Setting::Preset
         | Setting::RenderScale
         | Setting::Antialiasing

@@ -31,13 +31,13 @@ use crate::{
 /// occlusion settles sooner. So do the exposure and an image sky's sun, read back two frames later.
 const SETTLED: u32 = 128;
 
-/// As [`SETTLED`], of a view drawn at `render_scale` of its size.
+/// As [`SETTLED`], of a view drawn at `scale` of its size.
 ///
 /// Below 1, antialiasing takes a drawn pixel's light by how near it lands to the shown pixel, so a
 /// shown pixel takes the scale squared as much a frame. At half, reflections went on brightening by
 /// up to 7 levels past 128 frames.
-fn settled_after(render_scale: f32) -> u32 {
-    let scale = render_scale.clamp(0.25, 1.0);
+fn settled_after(scale: f32) -> u32 {
+    let scale = scale.clamp(0.25, 1.0);
     (SETTLED as f32 / (scale * scale)).ceil() as u32
 }
 
@@ -107,6 +107,8 @@ impl Inputs {
             jumped,
             view_mode,
             pixels,
+            // It changes the scale that the view is drawn at, which its blur hides.
+            frame_time: _,
             // Compared apart.
             lights: _,
             draws: _,
@@ -171,10 +173,11 @@ pub(crate) struct KeptView {
 impl KeptView {
     /// Takes what the next frame's view is drawn from: `data`, relative to its origin. `changed`
     /// says whether the frame's uploads change anything, or earlier ones are still on their way.
+    /// `scale` is what the last frame drew the view at, below `data`'s where frames keep to a time.
     ///
     /// Returns whether the view has settled: the last [`settled_after`] frames that drew it drew it
     /// from the same.
-    pub(crate) fn settled(&mut self, data: &RenderData<'_>, changed: bool) -> bool {
+    pub(crate) fn settled(&mut self, data: &RenderData<'_>, scale: f32, changed: bool) -> bool {
         let inputs = Inputs::of(data).filter(|_| !changed);
         if inputs.is_none() || inputs != self.inputs {
             *self = Self {
@@ -186,7 +189,7 @@ impl KeptView {
         }
         let (lights, draws) = self.copies.get_or_insert_default();
         if lights == data.lights && draws.same(data.draws) {
-            return self.drawn >= settled_after(data.render_scale);
+            return self.drawn >= settled_after(scale);
         }
         lights.clear();
         lights.extend_from_slice(data.lights);
@@ -242,6 +245,7 @@ mod tests {
             display: DisplayOutput::default(),
             antialiasing: Antialiasing::Taa,
             render_scale: 1.0,
+            frame_time: None,
             exposure: 1.0,
             emission_luminance: None,
             auto_exposure: None,
@@ -300,7 +304,7 @@ mod tests {
         let mut settle = |kept: &mut KeptView, change: Change| {
             for drawn in 0..SETTLED * 5 {
                 let data = change(frame(&mut uploads, &draws, &canvas));
-                if kept.settled(&data, false) {
+                if kept.settled(&data, data.render_scale, false) {
                     return Some(drawn);
                 }
                 kept.drew();
@@ -520,15 +524,15 @@ mod tests {
         fn settle(kept: &mut KeptView, draws: &Draws, none: &Draws) {
             let mut uploads = Uploads::default();
             for _ in 0..=SETTLED {
-                kept.settled(&frame(&mut uploads, draws, none), false);
+                kept.settled(&frame(&mut uploads, draws, none), 1.0, false);
                 kept.drew();
             }
-            assert!(kept.settled(&frame(&mut uploads, draws, none), false));
+            assert!(kept.settled(&frame(&mut uploads, draws, none), 1.0, false));
         }
         settle(&mut kept, &still, &none);
-        assert!(!kept.settled(&frame(&mut uploads, &still, &none), true));
+        assert!(!kept.settled(&frame(&mut uploads, &still, &none), 1.0, true));
         settle(&mut kept, &still, &none);
-        assert!(!kept.settled(&frame(&mut uploads, &moved, &none), false));
+        assert!(!kept.settled(&frame(&mut uploads, &moved, &none), 1.0, false));
 
         let emitting = |births| {
             let at = Mat4::IDENTITY;
@@ -567,7 +571,7 @@ mod tests {
         let bearing = emitting(1);
         let mut uploads = Uploads::default();
         for _ in 0..SETTLED * 2 {
-            assert!(!kept.settled(&frame(&mut uploads, &bearing, &none), false));
+            assert!(!kept.settled(&frame(&mut uploads, &bearing, &none), 1.0, false));
             kept.drew();
         }
     }

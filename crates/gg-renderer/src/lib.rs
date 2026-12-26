@@ -55,6 +55,7 @@ mod data;
 mod depth_of_field;
 mod display;
 mod draws;
+mod dynamic_scale;
 // Without `egui`, `none.rs` holds a UI's pass that draws none.
 #[cfg(feature = "egui")]
 mod egui_frame;
@@ -187,6 +188,7 @@ pub use viewpoint::{Projection, Viewpoint};
 pub use vulkan::Vulkan;
 
 use ahead::Ahead;
+use dynamic_scale::DynamicScale;
 use exposure::Adapting;
 use frame::Carried;
 use kept_view::KeptView;
@@ -270,6 +272,8 @@ pub struct Renderer {
     gathers_light: bool,
     /// From [`Settings::half_size_occlusion`].
     half_size_occlusion: Option<bool>,
+    /// From [`Settings::reflection_rays`].
+    reflection_rays: Option<u32>,
     /// From [`Settings::capture`].
     capture: Option<NonZeroU64>,
     /// Set once rendering fails. A failure can leave the GPU's copies of meshes and textures
@@ -294,6 +298,7 @@ pub struct Renderer {
     /// What lit shading multiplied light by in the last frame, 0 before the first.
     exposed: f32,
     kept_view: KeptView,
+    dynamic_scale: DynamicScale,
     /// Makes pipelines that frames may need later.
     ahead: Ahead,
 }
@@ -459,6 +464,7 @@ impl Renderer {
             visibility_buffer: settings.visibility_buffer,
             gathers_light: settings.gathers_light,
             half_size_occlusion: settings.half_size_occlusion,
+            reflection_rays: settings.reflection_rays,
             capture: settings.capture,
             failed: false,
             most_skipped: settings.most_skipped,
@@ -470,6 +476,7 @@ impl Renderer {
             adapting: [Adapting::default(), Adapting::default()],
             exposed: 0.0,
             kept_view: KeptView::default(),
+            dynamic_scale: DynamicScale::default(),
             ahead: Ahead::default(),
         })
     }

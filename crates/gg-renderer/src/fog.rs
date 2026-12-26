@@ -427,6 +427,8 @@ pub(crate) struct Air {
 pub(crate) struct Volumed {
     /// Its first target.
     first: usize,
+    /// Across, down and deep.
+    froxels: [u32; 3],
     /// Which of its two light images the frame lights.
     turn: usize,
     /// The last frame's world-to-clip matrix without antialiasing's offset, its eye and its
@@ -455,7 +457,7 @@ impl Volumed {
 }
 
 impl Volume {
-    /// Stages new images for a view drawn at `size` if none exist or their size differs, keeping
+    /// Stages new images for a view drawn at `size` at most if none exist or their size differs, keeping
     /// `active` and `last` intact until `Frames::begin` succeeds.
     pub(crate) fn prepare(&mut self, device: &Arc<Device>, size: [u32; 2]) -> Result<()> {
         self.staged = None;
@@ -508,8 +510,8 @@ impl Volume {
         }
     }
 
-    /// What frame `frame`, drawn at `size` and reaching `reach`, takes of the volume, whose first
-    /// target is `first`, lit from all around as `air` says.
+    /// What frame `frame`, drawn at `size` at most and reaching `reach`, takes of the volume, whose
+    /// first target is `first`, lit from all around as `air` says.
     ///
     /// It blends into the light of the frame before, if that lit the volume at this size and
     /// reach, and the view isn't `cut`.
@@ -522,7 +524,8 @@ impl Volume {
         cut: bool,
         air: Air,
     ) -> Volumed {
-        let [across, down, _] = froxels(size);
+        let froxels = froxels(size);
+        let [across, down, _] = froxels;
         let history = (self.last)
             .filter(|last| {
                 !cut && self.staged.is_none()
@@ -535,6 +538,7 @@ impl Volume {
         let jitter = Vec3::new(halton(index, 2), halton(index, 3), halton(index, 5));
         Volumed {
             first,
+            froxels,
             turn: (self.lit % 2) as usize,
             history,
             jitter,
@@ -543,7 +547,7 @@ impl Volume {
         }
     }
 
-    /// Notes that submitted frame `frame` lit the volume, drawn at `size` and reaching `reach`, by
+    /// Notes that submitted frame `frame` lit the volume, drawn at `size` at most and reaching `reach`, by
     /// `clip_from_world` without antialiasing's offset, from `eye`, at `exposure`.
     pub(crate) fn lit(
         &mut self,
@@ -581,7 +585,8 @@ impl Volume {
     }
 }
 
-/// The volume's froxels across, down and deep for a view drawn at `size`.
+/// The volume's froxels across, down and deep for a view drawn at `size` at most: as many while its
+/// frames keep to their time, so the volume keeps its light.
 fn froxels(size: [u32; 2]) -> [u32; 3] {
     let step = FROXEL.max(size[0].max(size[1]).div_ceil(MOST_FROXELS));
     let [across, down] = size.map(|side| side.div_ceil(step).clamp(1, MOST_FROXELS));
@@ -627,7 +632,6 @@ struct VolumePlan {
     far_sky_last: Option<ImageId>,
     /// What covers the fog, as [`Volumed::cover`] fits it, if something may.
     cover: Option<ImageId>,
-    froxels: [u32; 3],
     volumed: Volumed,
 }
 
@@ -751,7 +755,6 @@ impl FogPass {
                 far_sky,
                 far_sky_last,
                 cover,
-                froxels: froxels(size),
                 volumed,
             }
         });
@@ -792,7 +795,7 @@ impl FogPass {
                 .volume
                 .as_ref()
                 .expect("fog volume pipelines prepared before frame");
-            let [across, down, deep] = volume.froxels;
+            let [across, down, deep] = volume.volumed.froxels;
             let Volumed {
                 history,
                 jitter,

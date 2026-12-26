@@ -26,7 +26,7 @@ use crate::reflections::{GlassRays, MediumPlanInputs, ReflectionPass, RtPlanInpu
 use crate::shadow::{self, CASCADES, MAPS, Moving, Redraw, TILES};
 use crate::skin::SkinPlan;
 use crate::smaa::SmaaPass;
-use crate::taa::TaaPass;
+use crate::taa::{TaaPass, offsets_for};
 use crate::tonemap::Look;
 use crate::trace::TracePass;
 use crate::traced::{TracedPlan, plan_traced};
@@ -602,6 +602,7 @@ impl Planner<'_> {
         let images = &mut *self.images;
         let Viewing {
             size,
+            most,
             view_size,
             post_size,
             upscaled,
@@ -644,6 +645,7 @@ impl Planner<'_> {
         // offers only what a show finds.
         let unlisted_from = data.list_images.then(|| graph.images().count());
         graph.stage("antialiasing");
+        let offsets = offsets_for(size, most, view_size);
         let taa = antialiased.then(|| {
             let drawn = [hdr, depth, motion];
             taa_pass.plan(
@@ -652,6 +654,7 @@ impl Planner<'_> {
                 number,
                 size,
                 view_size,
+                offsets,
                 drawn,
                 routing.taa_apart,
                 taa_fresh,
@@ -669,6 +672,7 @@ impl Planner<'_> {
                     circle,
                     size,
                     view_size,
+                    offsets,
                     depth,
                     motion,
                     taa_plan.prev_depth(),
@@ -1661,6 +1665,7 @@ mod tests {
             display: DisplayOutput::default(),
             antialiasing: Antialiasing::Taa,
             render_scale: 1.0,
+            frame_time: None,
             exposure: 1.0,
             emission_luminance: None,
             auto_exposure: None,
@@ -1707,6 +1712,7 @@ mod tests {
     ) -> Viewing<'a> {
         Viewing {
             size: SIZE,
+            most: SIZE,
             view_size: SIZE,
             post_size: SIZE,
             upscaled: false,

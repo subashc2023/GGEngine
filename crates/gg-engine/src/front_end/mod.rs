@@ -99,6 +99,10 @@ pub(crate) struct Front {
     /// then ([`Context::follow_display`](crate::Context::follow_display)). `None` until they're
     /// applied.
     pub(crate) scale: Option<f32>,
+    /// Whether the run renders at that scale because the settings set it last, not a flag or the game.
+    pub(crate) scales: bool,
+    /// Whether a first run's graphics are being timed, at the render scale as it's set.
+    pub(crate) tuning: bool,
     /// How many seconds until the settings are kept, if they changed since.
     pub(crate) unkept: Option<f32>,
     progress: Progress,

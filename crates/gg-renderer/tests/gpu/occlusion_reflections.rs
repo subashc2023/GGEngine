@@ -4887,6 +4887,8 @@ struct Trial {
     /// The share of `size` that's drawn.
     scale: f32,
     ray_traced: bool,
+    /// About how many rays a frame traces through the scene, or as many as the GPU's may be.
+    rays: Option<u32>,
 }
 
 impl Default for Trial {
@@ -4902,6 +4904,7 @@ impl Default for Trial {
             size: [320, 200],
             scale: 1.0,
             ray_traced: true,
+            rays: None,
         }
     }
 }
@@ -4914,6 +4917,8 @@ enum Moves {
     Camera,
     /// The first block does.
     Block,
+    /// The first block does, and only the floor that it uncovered in its last 30 steps counts.
+    Behind,
     /// The camera jumped aside 40 frames ago, without a cut.
     Jump,
     /// The first block took its color 40 frames ago, and was as gray as the wall.
@@ -5060,9 +5065,9 @@ impl Glossy {
         }
     }
 
-    /// Whether what's glossy shows at the middle of pixel `[x, y]` from the viewpoint at 0: of a
-    /// ball, its middle 85 in 100, whose outline antialiasing mixes.
-    fn shows(&self, [x, y]: [u32; 2]) -> bool {
+    /// Whether what's glossy shows at the middle of pixel `[x, y]` from the viewpoint at 0, the first
+    /// block `slid` across: of a ball, its middle 85 in 100, whose outline antialiasing mixes.
+    fn shows(&self, [x, y]: [u32; 2], slid: f32) -> bool {
         let viewpoint = Self::viewpoint(0.0);
         let [width, height] = self.trial.size.map(|side| side as f32);
         let up = math::libm::tanf(PI / 6.0);
@@ -5076,7 +5081,9 @@ impl Glossy {
             return (to - way * to.dot(way)).length() < 0.85 * self.trial.ball;
         }
         let far = -eye.y / way.y;
-        let hidden = BLOCKS.iter().any(|&[low, high]| {
+        let [first, black] = BLOCKS;
+        let blocks = [first.map(|corner| corner + Vec3::X * slid), black];
+        let hidden = blocks.iter().any(|&[low, high]| {
             let (a, b) = ((low - eye) / way, (high - eye) / way);
             let (near, past) = (a.min(b).max_element(), a.max(b).min_element());
             near < past && near > 0.0 && near < far
@@ -5117,12 +5124,12 @@ fn against_paths(trial: Trial) -> Option<Strays> {
     const JUMPS: [u32; 2] = [60, 40];
     let frames = match trial.moves {
         Moves::Nothing => 200,
-        Moves::Camera | Moves::Block => 100,
+        Moves::Camera | Moves::Block | Moves::Behind => 100,
         Moves::Jump | Moves::Color => JUMPS[0] + JUMPS[1],
         Moves::Cut => 4,
     };
     let [width, height] = trial.size;
-    let mut renderer = tracing_renderer(width, height)?;
+    let mut renderer = renderer_tracing(width, height, trial.rays)?;
     renderer.read_light(true);
     let mut stores = Stores::default();
     let glossy = Glossy::new(&mut stores, trial);
@@ -5133,7 +5140,7 @@ fn against_paths(trial: Trial) -> Option<Strays> {
         match trial.moves {
             Moves::Nothing | Moves::Cut => (0.0, 0.0),
             Moves::Camera => (gone, 0.0),
-            Moves::Block => (0.0, gone),
+            Moves::Block | Moves::Behind => (0.0, gone),
             Moves::Jump if frame < JUMPS[0] => (JUMP, 0.0),
             Moves::Jump | Moves::Color => (0.0, 0.0),
         }
@@ -5177,8 +5184,9 @@ fn against_paths(trial: Trial) -> Option<Strays> {
         .find(|paths| paths.iter().all(|light| light.max_element() < brightest))
         .expect("a reference with no broken pixel");
     shut_down(renderer);
+    let uncovered = |pixel| (1..=30).any(|steps| !glossy.shows(pixel, -(steps as f32) * STEP));
     let strays = Strays::of(&shown, &paths, trial.size, SQUARE, |pixel| {
-        glossy.shows(pixel)
+        glossy.shows(pixel, 0.0) && (trial.moves != Moves::Behind || uncovered(pixel))
     });
     let dump = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
     for (what, light) in [("raster", &shown[1]), ("paths", &paths)] {
@@ -5429,6 +5437,12 @@ pub(crate) fn rough_reflections_match_paths_traced() {
 /// as bright as it was, or the view was first drawn 4 frames ago. A history held whole left 5 to 6%
 /// of the light off as the view or the block moved, and one held by its brightness alone, 6% after
 /// the block's color changed. Without one, the grain is 3 times as much.
+///
+/// The floor that the block uncovered counts by itself too. While its rays took the wall's colors
+/// from beside where the block had stood, with the block's mixed in, it was 15% too bright.
+///
+/// A view of more pixels spreads each lobe over more, whose rays are then due as seldom as every 8th
+/// frame. And a budget too small for a sharp floor's rays has each pixel take its neighbors'.
 pub(crate) fn rough_reflections_follow_what_moves() {
     let trial = |moves, roughness, red| Trial {
         moves,
@@ -5446,6 +5460,16 @@ pub(crate) fn rough_reflections_follow_what_moves() {
     };
     hold(&[
         (trial(Moves::Block, 0.3, false), bounds(0.035, 0.14, 0.007)),
+        (
+            Trial {
+                size: [640, 400],
+                ..trial(Moves::Behind, 0.15, false)
+            },
+            Bounds {
+                worst: 0.05,
+                ..bounds(0.01, 0.03, 0.005)
+            },
+        ),
         (trial(Moves::Camera, 0.3, false), bounds(0.015, 0.08, 0.005)),
         (trial(Moves::Camera, 0.1, false), bounds(0.012, 0.07, 0.006)),
         (
@@ -5455,5 +5479,19 @@ pub(crate) fn rough_reflections_follow_what_moves() {
         (trial(Moves::Jump, 0.3, true), bounds(0.028, 0.13, 0.0075)),
         (trial(Moves::Color, 0.3, true), bounds(0.038, 0.25, 0.0075)),
         (trial(Moves::Cut, 0.3, false), bounds(0.02, 0.07, 0.012)),
+        (
+            Trial {
+                size: [1280, 800],
+                ..trial(Moves::Camera, 0.3, false)
+            },
+            bounds(0.015, 0.06, 0.006),
+        ),
+        (
+            Trial {
+                rays: Some(2_000),
+                ..trial(Moves::Camera, 0.1, false)
+            },
+            bounds(0.025, 0.13, 0.012),
+        ),
     ]);
 }

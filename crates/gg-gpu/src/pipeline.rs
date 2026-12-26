@@ -753,12 +753,12 @@ fn shader_module(device: &Device, name: &str, spirv: &[u8]) -> Result<vk::Shader
 }
 
 /// Logs that pipeline `name` was made: the driver's time, and whether the pipeline cache held it.
-/// Tells `device` if it didn't.
+/// Tells `device` if it didn't, unless it was made before there was a cache, as Metal's trial is.
 fn made_note(device: &Device, name: &str, feedback: vk::PipelineCreationFeedback) {
     let flags = feedback.flags;
     let cache_hit =
         flags.contains(vk::PipelineCreationFeedbackFlags::APPLICATION_PIPELINE_CACHE_HIT);
-    if !cache_hit {
+    if !cache_hit && device.has_pipeline_cache() {
         device.pipeline_cache_missed();
     }
     debug!(

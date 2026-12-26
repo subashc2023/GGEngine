@@ -35,6 +35,9 @@ const KEPT_AFTER: f32 = 0.4;
 /// still draws 1.5. ARCHITECTURE.md's The view says what it saves.
 const DENSE_SCALE: f32 = 0.75;
 
+/// The frame rate that a view renders smaller to hold ([`PlayerSettings::dynamic_resolution`]).
+const DYNAMIC_FPS: u32 = 60;
+
 /// How the view antialiases, where the game has it antialias at all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AntialiasingChoice {
@@ -135,6 +138,10 @@ pub struct PlayerSettings {
     /// [`PixelArt`](crate::PixelArt) renders at 1 there too. A scale that the first run
     /// picked for the machine caps it ([`picked_render_scale`](Self::picked_render_scale)).
     pub render_scale: Option<f32>,
+    /// Renders a view with temporal antialiasing below `render_scale` while the GPU takes too long over
+    /// it for 60 frames a second, or for `max_fps` where that's less. At the least, two thirds of it.
+    /// A scale that a flag or [`Context::set_render_scale`] sets isn't lowered.
+    pub dynamic_resolution: bool,
     pub antialiasing: AntialiasingChoice,
     pub shadows: ShadowChoice,
     /// Whether each of the scenes' effects shows. Off leaves it out wherever a scene has it.
@@ -227,6 +234,7 @@ impl Default for PlayerSettings {
             show_fps: false,
             gpu: None,
             render_scale: None,
+            dynamic_resolution: true,
             antialiasing: AntialiasingChoice::Game,
             shadows: ShadowChoice::VeryHigh,
             bloom: true,
@@ -560,13 +568,17 @@ impl Context {
             self.set_max_fps(max_fps);
         }
         if let Some(scale) = scale {
-            self.ui.front.scale = Some(scale);
-            self.set_render_scale(scale);
+            self.scale_by_settings(scale);
         }
         self.follow_speakers();
         self.apply_volumes();
         self.apply_output();
         self.set_pointer(pointer);
+    }
+
+    fn scale_by_settings(&mut self, scale: f32) {
+        self.set_render_scale(scale);
+        (self.ui.front.scale, self.ui.front.scales) = (Some(scale), true);
     }
 
     /// Renders at the scale of the display that the window is on now, and of what the view shows,
@@ -579,9 +591,23 @@ impl Context {
         let dense = crate::front_end::dense(self);
         let scale = self.ui.front.settings.render_scale_on(dense);
         if scale != applied && self.render_scale() == applied {
-            self.ui.front.scale = Some(scale);
-            self.set_render_scale(scale);
+            self.scale_by_settings(scale);
         }
+    }
+
+    /// The time that the game's view keeps to by rendering smaller
+    /// ([`PlayerSettings::dynamic_resolution`]).
+    ///
+    /// `None` where the settings don't set the render scale, as in a tool's run and under
+    /// `--render-scale`; as a first run times its graphics; and through a camera's
+    /// [`PixelArt`](crate::PixelArt), whose texels are whole pixels.
+    pub(crate) fn dynamic_frame_time(&self) -> Option<Duration> {
+        let front = &self.ui.front;
+        let rate = self
+            .max_fps()
+            .map_or(DYNAMIC_FPS, |most| most.get().min(DYNAMIC_FPS));
+        let holds = front.settings.dynamic_resolution && front.scales && !front.tuning;
+        (holds && !self.sees_pixel_art()).then(|| Duration::from_secs_f64(f64::from(rate).recip()))
     }
 
     fn apply_output(&mut self) {
@@ -686,7 +712,8 @@ mod tests {
         assert_eq!(applied(&next), set);
     }
 
-    /// What a flag set for the run holds until the player changes that very setting.
+    /// What a flag set for the run holds until the player changes that very setting. Dynamic resolution
+    /// lowers the settings' scale alone, to hold 60 frames a second or the player's cap.
     #[test]
     fn another_settings_change_leaves_what_a_flag_set() {
         let mut cx = Context::seeded(1);
@@ -699,12 +726,26 @@ mod tests {
             (cx.render_scale(), cx.max_fps()),
             (0.5, NonZeroU32::new(30))
         );
+        assert_eq!(
+            cx.dynamic_frame_time(),
+            None,
+            "a flag's scale isn't lowered"
+        );
         settings.render_scale = Some(0.75);
-        cx.set_player_settings(settings);
+        cx.set_player_settings(settings.clone());
         assert_eq!(
             (cx.render_scale(), cx.max_fps()),
             (0.75, NonZeroU32::new(30))
         );
+        let holds = |rate: f64| Some(Duration::from_secs_f64(rate.recip()));
+        assert_eq!(cx.dynamic_frame_time(), holds(30.0));
+        // A higher cap, or none, asks no more than 60 of the resolution.
+        settings.max_fps = NonZeroU32::new(144);
+        cx.set_player_settings(settings.clone());
+        assert_eq!(cx.dynamic_frame_time(), holds(60.0));
+        settings.dynamic_resolution = false;
+        cx.set_player_settings(settings);
+        assert_eq!(cx.dynamic_frame_time(), None);
     }
 
     /// A run with its menus open keeps a change once it's been left alone, and at once as it ends.

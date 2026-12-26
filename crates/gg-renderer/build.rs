@@ -123,6 +123,7 @@ const COMPUTE: [(&str, &[&str]); 34] = [
         &[
             "depth_main",
             "reduce_main",
+            "deal_main",
             "trace_main",
             "prepare_dispatch_main",
             "blur_main",

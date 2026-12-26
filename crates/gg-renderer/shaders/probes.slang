@@ -4,7 +4,7 @@
 // the primary and emitter NEE rays between `schedule_main` and `states_main`.
 //
 // Pass order each frame, `seen_main` in the frame before:
-// 1. `clear_main` (first frame / full reset): zeroes irradiance, distances and states atlases.
+// 1. `clear_main` (first frame / full reset): zeroes irradiance, distances, states and sky shares atlases.
 // 2. `entering_main` (when `cascade_mask != 0`): resets newly wrapped or reset cells in states.
 // 3. `schedule_main` (1 workgroup, deterministic): fills `selected` with the pairs due, those that enter
 //    first, then those that warm and those that the view reads (`Due`), and counts them in `control`.

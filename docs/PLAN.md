@@ -359,7 +359,6 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Bistro back at 60 frames a second without reflections**: with them left out, a settled view at
   3024×1890 on an M5 Max takes 24.9 ms, where it took 16.6 before lamps cast shadows, lights had
   sizes and bounce light matched the paths. At the default render scale of 0.75 it takes 19.0 ms.
-  With traced reflections it takes about 50 there.
   - The 19.0 ms are shading 6.9, probes' updates 4.3, antialiasing 2.6, glass 2.6, and culling,
     visibility, shadow maps, occlusion's 0.9 and what comes after 2.6.
   - About 10 ms doesn't shrink with the render scale: probes' updates, antialiasing's 3, glass's 1
@@ -367,7 +366,12 @@ Each phase's milestones, and what each deferred, are in git history.
   - Of shading and glass, all lights take about 5.5 ms, 3.6 of it their shadows
     ([DEFECTS.md](DEFECTS.md) has a fix). The sky's and bounce light take about 4, 1.4 of it the
     look-ups in probes. Those at half the view's size would save under 0.5 ms, by estimate.
-  - For some seconds after a scene opens, probes take about 6 ms more.
+  - With traced reflections, it takes 38 ms at a render scale of 0.75, 15 of them reflections: their
+    rays 8, and the mean over each lobe 5. Dynamic resolution draws it at 0.5, in 25 ms: reflections
+    8.5, probes 4.4, shading 3.9 and glass 3.
+    - Leaving lobes from roughness 0.5 up to the probes' light would save 4.6 ms, but light is then 4
+      to 7% farther from the paths' in Bistro, Sponza and the lab's glossy hall. It waits for probes
+      that keep their light, or their share of the sky, by direction.
 - **Probes that find at once what begins to glow**: no look starts when a material starts or stops
   glowing or a shutter closes by its transform. Each probe finds it by its own rays, so a shuttered
   sun is two thirds gone in 200 frames, where a lamp that's switched takes 15. A look by new rays, begun
@@ -382,6 +386,8 @@ Each phase's milestones, and what each deferred, are in git history.
   views to the paths, but takes Bistro's frames 1.3 to 1.4 times as long at 3024×1890 on an M5 Max,
   and its noise fails four tests of still views.
   - Its rays go by the light probes found, which clears its clouding and sparks.
+  - What it holds over frames starts over as dynamic resolution changes the drawn size. Its images need
+    to be as big as the most the view is drawn at, as occlusion's are.
   - In Bistro at 3024×1890 it adds 23 ms to a frame of 86: its rays 20, its blurs and means 3. Of the
     rays' time, lighting what they hit takes about 4 ms and going on past near hits 3, or 9 together. So
     fewer lights a hit, or no bounces under a pixel's width, save a part of those. Taking the color the
@@ -556,7 +562,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Skies: clouds, night, space, sunlight dimmed at each point, haze on unlit draws; image skies turned, mipped, prefiltered over frames | A sky needs it |
 | Fog: local volumes, fog that drifts, a scattering scale per light, quality levels, orthographic views' volume, its passes on the compute queue; its cover kept between frames, or one per band of distance for long reaches | A game needs mist or shadowed lamps, cheaper fog, or a reach past 500 |
 | AO: bent normals, normal maps' horizons, ortho views, quality settings, a visibility bitmask, ray traced | A look, projection or device needs it |
-| Reflections: probes, rays over the lobes without TAA, half the pixels traced, ortho views | Interiors without ray tracing, players on SMAA, slow devices |
+| Reflections: probes, rays over the lobes without TAA, ortho views | Interiors without ray tracing, players on SMAA, slow devices |
 | HD-2D: sprites in reflections, which needs their normals written; billboards casting turned to the sun, not the view, whose side light now thins their shadows; sprite shadows' and tilt-shift's frame times measured | A scene's water should mirror its sprites, a side sun looks wrong, or a profile asks |
 | The tile grid drawn in 3D at scale: machines, belts and items as instanced models, culled by chunk, measured first at 100,000 machines; walls cut away near the cursor | A 3D flagship begins |
 | Drawing at scale: culling for tilted and perspective views; children, parallax, motor-juiced rows and tables with other drawn kinds indexed; textures, lights and tile maps on the map, and picks on it; the index's scan of moving rows (0.8 ms at a million) and `Placements` visiting every row | A game draws a large world at an angle, a large world's drawn rows aren't plain sprites, or a profile asks |

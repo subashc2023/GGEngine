@@ -106,6 +106,7 @@ impl Context {
             "a render scale is from {MIN_RENDER_SCALE} to 1, not {scale}"
         );
         self.view.render_scale = scale;
+        self.ui.front.scales = false;
     }
 
     /// The view pixels per world unit below which root sprites draw as a map: see
@@ -1142,6 +1143,7 @@ impl Context {
             (self.drawing.environment).map_or(Antialiasing::None, |seen| seen.antialiasing)
         });
         frame.render_scale = self.view.render_scale;
+        frame.frame_time = self.dynamic_frame_time();
         self.view.display.extract(frame);
         frame.exposure = self.drawing.environment.unwrap_or_default().light_scale();
         frame.emission_luminance =
@@ -1281,6 +1283,7 @@ impl Context {
                 .filter(|_| !self.dev.viewport.bare)
             {
                 frame.render_scale = scale;
+                frame.frame_time = None;
             }
             self.dev.viewport.leave_out(frame);
             if !bare {

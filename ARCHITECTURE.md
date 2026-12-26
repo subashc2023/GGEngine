@@ -2861,9 +2861,28 @@ A render scale below 1 draws the view at that share of its pixels each way
   Apple's GPUs ignore a level's bias under anisotropic samplers, so there models draw a scaled
   view by pipelines of their own, which scale the derivatives instead.
 - The canvas, tonemap, outline, picks and captures keep the view's own pixels.
-- Retina screens make it worth having. At 3024×1890 on an M5 Max, a scale of 0.75 takes Bistro's
-  frames from 5.28 ms to 4.05, and the FPS demo's from 2.65 to 2.25. TAA's resolve, about 1.8 ms,
-  stays at the view's size.
+- Retina screens make it worth having. At 3024×1890 on an M5 Max, a settled Bistro with traced
+  reflections takes 61 ms at a scale of 1, 38 at 0.75 and 25 at 0.5. Its probes, 4.3 ms, and TAA's
+  resolve and what follows, 3.4, take as long at each.
+
+A view may be held to a time by drawing it smaller while the GPU takes longer
+(`RenderData::frame_time`, [`dynamic_scale.rs`](crates/gg-renderer/src/dynamic_scale.rs)).
+
+- The scale goes by the GPU's time of the last 15 frames, in steps of 0.05, down to two thirds of the
+  view's own scale and no lower than 0.5. It falls within a second, once frames both take the GPU
+  too long and come late on average. It rises a step at a time, or as far as is sure to fit.
+  - Up to three quarters of a frame's time doesn't go with its pixels. So a step up is tried where it
+    may not fit, and one that didn't doubles the wait for the next, up to a minute's.
+- A change of scale doesn't show. What passes keep over frames is in images of the most that the view is
+  drawn at, from their first texel on, and each frame says at what size it drew. So antialiasing,
+  occlusion, reflections and the fog's volume go on from what the last size held.
+  - From 0.75 to 0.5, Bistro's still view changes by 0.5 levels of 255 in the first frame, where a scale
+    set anew, which starts them over, changes it by 7.3. Walking, no frame stands out from the motion.
+  - The offsets antialiasing cycles through stay 16 at any such scale, so a slow frame makes no images
+    for more: 183 MB on a Retina screen. A moving view's pixels are a tenth noisier at 0.5 than by 32.
+- Only TAA hides a change, so a view without it is drawn at its own scale.
+- Tried and dropped: at the least scale, half the reflections' rays too. It saved 3 of Bistro's 25 ms,
+  and its light in squares of 8 pixels strayed a quarter more as the view walks.
 
 Until the player sets a render scale, a run with menus renders at its display's own: 0.75 on a
 high-density display, and 1 elsewhere. Such a display has 2 or more physical pixels per logical
@@ -2871,6 +2890,9 @@ pixel, as a Retina screen has. A camera's `PixelArt` renders at 1 there too, bec
 whole pixels of the view.
 
 - The run follows the display that its window is on, as the window moves between displays.
+- Dynamic resolution, on unless the player turns it off, holds the view to 60 frames a second, or to
+  the player's cap where that's less. Bistro on a Retina screen goes from 26 frames a second to 40. A
+  scale from a flag or a game, a first run being timed, and pixel art are drawn as they're set.
 - The graphics presets leave the render scale alone. Past the lowest preset, a first run's tuning
   takes it down, no lower than 0.5, and the display's own scale stays under that. The scale's Reset
   goes back to the display's own.
@@ -3706,7 +3728,7 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - Views without bounce light keep the whole sky's light on surfaces, so covered rooms don't go
     black. Views with bounce light (`Environment::bounce_light`) replace flat sky diffuse and
     specular with probe-weighted geometry bounce and sky visibility (`bounce_light.rs`,
-    `shaders/bounce.slang`), and cap AO's radius to half of cascade 0's spacing.
+    `shaders/bounce.slang`), and cap AO's radius at a cell of the cascade that lights the point.
 - Bounce light's probes hold the light of paths, as far apart as they stand. The GPU tests hold them
   to paths traced in the Cornell boxes, a sunlit room and a court.
   - A probe's light is the mean of its updates, each of 64 rays that go on through one
@@ -3780,7 +3802,7 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     that was there before has its light in the first frame.
     - It's the same scene if seven eighths of what came is what went: the same meshes and materials at the
       same places. What has changed of its lights since is looked for as between cuts.
-    - A scene's probes take 58 MB. Up to 12 are put by, in a 32nd of the memory that the driver gives the
+    - A scene's probes take 61 MB. Up to 12 are put by, in a 32nd of the memory that the driver gives the
       process, and none past three quarters of it. They go once any mesh does, as with a change of scene
       file, or once a frame finds no room.
   - A cut to a scene that still loads starts them over again once all of it is there, images that
@@ -3906,14 +3928,29 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
 - Under TAA, a reflection is the light over each pixel's own GGX lobe, as paths traced find it
   ([resolve.slang](crates/gg-renderer/shaders/resolve.slang)). So it sharpens where what it shows
   touches the floor, and stretches at a glance.
-  - Each pixel traces a ray off a normal visible from the view, turned by the frame's noise. Below
-    roughness 0.2 it does each frame, and above every second, or every fourth where the surface
-    shows less than a quarter of what it reflects.
+  - Each pixel's ray leaves off a normal visible from the view, turned by the frame's noise. Rays are
+    dealt by need, one from every frame to every 16th:
+    - A surface that the last frame didn't show goes by its material. Below roughness 0.2 it traces
+      each frame, and above every second, or every fourth where it shows less than a quarter of what
+      it reflects.
+    - One that it showed waits for longer where its lobe spans many pixels, as long as those still
+      trace 3 times the rays that it takes from them. So each pixel averages as many rays as ever,
+      and a contact, whose reflection is sharp, keeps its own. Two pixels beside each other take
+      more of the same rays, so a glossy floor's light strays by up to a quarter more as the view
+      moves.
+    - Where 1 pixel in 4 or fewer is due, they take their noise by their places among each other,
+      not by their own. By their own, their ways clumped, and floors showed blotches.
+    - Past a budget of rays through the scene (`Settings::reflection_rays`), all wait for longer
+      alike. The pace comes from the last frame's count, so no frame waits for its own.
+    - The rays due are listed first and marched together. A SIMD group of neighbors takes as long
+      for one ray as for 32.
   - A ray that escapes a ray-traced scene takes the sky its way. So what hides the sky from a lobe
     hides that part of it alone.
   - A ray that hits beside an outline on screen is traced through the scene, because the kept colors
-    mix both its sides. So is what a highlight adds past 1.5 times white: the kept colors hold it
-    where the view sees it, not where the ray does.
+    mix both its sides. So is one that hits within a pixel of where something nearer stood in the last
+    frame: from there, floors took the light of what had just slid off them.
+  - What a highlight adds past 1.5 times white is traced too: the kept colors hold it where the view
+    sees it, not where the ray does.
   - Without ray tracing, a ray that meets its own surface within 2 pixels is left out, and its
     neighbors stand for it. Taken as the sky's, it drew a light line at every contact.
   - Each pixel then takes its neighbors' hits as its own, weighed by what its lobe reflects from
@@ -3946,11 +3983,15 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - The lobes are right at any roughness, so they fade into the sky's light over the last tenth
     below `max_roughness`. Blurred mirrors fade over the last quarter.
   - `rough_reflections_match_paths_traced` holds floors and balls of roughness 0.045 to 0.5 to the
-    paths, and `rough_reflections_follow_what_moves` a view and a block that move, and a block that
-    changes color.
+    paths, and `rough_reflections_follow_what_moves` a view and a block that move, the floor that the
+    block uncovers, and a block that changes color.
   - Shading reads one texel in place of the blurs' levels, and takes no taps of the sky where the
-    rays found it. So Bistro's and Sponza's frames take 0.77 and 0.85 times what mirrors' rays and
-    their blurs took. A ray a pixel each frame took 1.30 and 1.04 times.
+    rays found it.
+  - Bistro at 3024×1890 and a render scale of 0.75 traces 0.31 million rays through the scene a
+    frame, and takes 40 ms on an M5 Max, 16 of them reflections. Rays dealt by material alone were
+    0.66 million, and took it 53.
+  - Lobes average at the drawn size. Four pixels sharing a quarter of the rays each saved 1 of those
+    ms, and strayed a third more.
 - Without TAA, each pixel traces its mirror's ray, and shading blurs what the rays found by
   roughness. Nothing would average a lobe's noise away, as with the sky's light. So a rough floor
   shows a blurred mirror: evenly wide, at the contact and at a glance.

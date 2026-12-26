@@ -51,6 +51,8 @@ pub(crate) struct Extracted {
     pub(crate) antialiasing: Antialiasing,
     /// See [`RenderData::render_scale`].
     pub(crate) render_scale: f32,
+    /// See [`RenderData::frame_time`].
+    pub(crate) frame_time: Option<Duration>,
     /// See [`RenderData::display`].
     pub(crate) display: gg_renderer::DisplayOutput,
     /// See [`RenderData::view_blur`].
@@ -270,6 +272,7 @@ impl Default for Extracted {
             tonemapper: Tonemapper::None,
             antialiasing: Antialiasing::None,
             render_scale: 1.0,
+            frame_time: None,
             display: gg_renderer::DisplayOutput::default(),
             view_blur: 0.0,
             exposure: 1.0,
@@ -498,6 +501,7 @@ impl Render for Renderer {
             tonemapper: frame.tonemapper,
             antialiasing: frame.antialiasing,
             render_scale: frame.render_scale,
+            frame_time: frame.frame_time,
             display: frame.display,
             view_blur: frame.view_blur,
             exposure: frame.exposure,

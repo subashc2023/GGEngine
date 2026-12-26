@@ -91,11 +91,13 @@ const FIXED_TARGETS: usize = 5;
 /// Halton offset cycle length for a view drawn at `drawn_size` and resolved at `view_size`.
 ///
 /// Uses 8 offsets at native resolution, 16 at moderate upscaling, and 32 when the drawn area is at
-/// most 3/8 of the view's area.
-pub(crate) fn offsets_for(drawn_size: [u32; 2], view_size: [u32; 2]) -> usize {
+/// most 3/8 of the view's area. The area counts as `most` drawn, the size the view is drawn at where
+/// its frames keep to their time. A slow view then makes no images for 16 offsets more, 183 MB of a
+/// Retina screen's.
+pub(crate) fn offsets_for(drawn_size: [u32; 2], most: [u32; 2], view_size: [u32; 2]) -> usize {
     if drawn_size == view_size {
         8
-    } else if u64::from(drawn_size[0]) * u64::from(drawn_size[1]) * 8
+    } else if u64::from(most[0]) * u64::from(most[1]) * 8
         <= u64::from(view_size[0]) * u64::from(view_size[1]) * 3
     {
         32
@@ -178,11 +180,13 @@ struct Resolve {
     flickers: u32,
     stopped: u32,
     noise: u32,
-    _pad: u32,
+    resized: u32,
+    previous_drawn_size: [u32; 2],
+    _pad: [u32; 2],
 }
 
 const _: () = {
-    assert!(size_of::<Resolve>() == 256);
+    assert!(size_of::<Resolve>() == 272);
     assert!(offset_of!(Resolve, previous_from_clip) == 0);
     assert!(offset_of!(Resolve, previous_clip_from_world) == 64);
     assert!(offset_of!(Resolve, weight_from_clip) == 128);
@@ -206,7 +210,8 @@ const _: () = {
     assert!(offset_of!(Resolve, flickers) == 240);
     assert!(offset_of!(Resolve, stopped) == 244);
     assert!(offset_of!(Resolve, noise) == 248);
-    assert!(offset_of!(Resolve, _pad) == 252);
+    assert!(offset_of!(Resolve, resized) == 252);
+    assert!(offset_of!(Resolve, previous_drawn_size) == 256);
 };
 
 /// `Push` in `shaders/taa.slang`.
@@ -225,8 +230,8 @@ const _: () = {
 /// The last resolving frame.
 ///
 /// It holds the sizes it drew and resolved at, the frame's unjittered world-to-clip matrix, its
-/// jitter in normalized coordinates, its exposure, and for how many frames in a row, its own
-/// included, the camera has stood still.
+/// jitter in normalized coordinates, its exposure, for how many frames in a row, its own included, the
+/// camera has stood still, and how many frames have drawn at its size since one didn't.
 #[derive(Clone, Copy)]
 struct Resolved {
     frame: u64,
@@ -235,6 +240,7 @@ struct Resolved {
     jitter: [f32; 2],
     exposure: f32,
     stopped: u32,
+    resized: u32,
 }
 
 /// The resolve, the count of resolving frames, and the last resolving frame.
@@ -251,10 +257,10 @@ pub(crate) struct TaaPass {
 struct HistoryImages {
     /// Resolved colors (`0`, `1`) and flicker test state (`2`, `3`) at `view_size`.
     ping_pong: [StorageImage; 4],
-    /// Previous frame's drawn depth, at `drawn_size`.
+    /// Previous frame's drawn depth, from its first texel on, at the most the view is drawn at.
     prev_depth: DepthImage,
     /// Packed IEEE-FP16 luminance per Halton phase (8 phases per `Rgba32ui` image), at `view_size`.
-    /// Length is `offsets_for(drawn_size, view_size) / 8`: `1`, `2`, or `4`.
+    /// Length is the most of `offsets_for(..) / 8` since the images were made: `1`, `2`, or `4`.
     seen: Vec<StorageImage>,
 }
 
@@ -271,8 +277,8 @@ enum StagedHistory {
 
 /// The images the view resolves into and against.
 ///
-/// They are made again transactionally into `staged` as the view's size, drawn size, or offset
-/// tier changes, keeping `active` intact until `Frames::begin` succeeds so skipped frames never
+/// They are made again transactionally into `staged` as the view's size, the most it's drawn at, or
+/// offset tier changes, keeping `active` intact until `Frames::begin` succeeds so skipped frames never
 /// destroy committed history.
 #[derive(Default)]
 pub(crate) struct History {
@@ -281,25 +287,28 @@ pub(crate) struct History {
 }
 
 impl History {
-    /// Ensures images match `drawn_size`, `view_size`, and their offset tier, allocating any
-    /// replacements into `staged` without disturbing `active`.
+    /// Ensures images match `drawn_size`, the most the view is drawn at, and `view_size`, and hold what
+    /// `offsets` drew, allocating any replacements into `staged` without disturbing `active`.
     ///
-    /// Returns whether any image was staged (`fresh = true`), in which case the caller plans
-    /// [`TaaPass::plan`] with `fresh = true` so the frame resolves without old history while
-    /// keeping `TaaPass::last` intact if the frame skips.
+    /// Returns whether any image with history was staged (`fresh = true`), in which case the caller
+    /// plans [`TaaPass::plan`] with `fresh = true` so the frame resolves without old history while
+    /// keeping `TaaPass::last` intact if the frame skips. More offsets alone stage only `seen`, which
+    /// the first frame at another drawn size clears.
     pub(crate) fn prepare(
         &mut self,
         device: &Arc<Device>,
         drawn_size: [u32; 2],
         view_size: [u32; 2],
+        offsets: usize,
     ) -> Result<bool> {
         self.staged = None;
-        let seen_count = offsets_for(drawn_size, view_size) / 8;
+        let seen_count = offsets / 8;
         if let Some(images) = &self.active
             && images.ping_pong[0].size() == view_size
         {
             let depth_changed = images.prev_depth.size() != drawn_size;
-            let seen_changed = images.seen.len() != seen_count;
+            let seen_changed =
+                images.seen.len() < seen_count || depth_changed && images.seen.len() != seen_count;
             if !depth_changed && !seen_changed {
                 return Ok(false);
             }
@@ -324,7 +333,7 @@ impl History {
                 None
             };
             self.staged = Some(StagedHistory::Partial { prev_depth, seen });
-            return Ok(true);
+            return Ok(depth_changed);
         }
         let image = |name| StorageImage::new(device, view_size, 1, false, name);
         let ping_pong = [
@@ -451,6 +460,8 @@ pub(crate) struct Plan {
     /// What the frame drew at. `size` is the view's, which it resolves at.
     drawn_size: [u32; 2],
     size: [u32; 2],
+    /// [`offsets_for`] them.
+    offsets: usize,
     drawn: [ImageId; 3],
     target: ImageId,
     history: Option<ImageId>,
@@ -468,7 +479,7 @@ impl Plan {
         self.resolved.unwrap_or(self.target)
     }
 
-    /// The previous frame's drawn depth, if TAA has valid history at matching drawn and view sizes.
+    /// The previous frame's drawn depth, if TAA has valid history at the view's size.
     pub(crate) fn prev_depth(&self) -> Option<ImageId> {
         self.prev_depth
     }
@@ -561,15 +572,14 @@ impl TaaPass {
     }
 
     /// Declares in `graph` the resolve of frame `frame`'s `drawn` colors, depth and motion,
-    /// `drawn_size` pixels, into the view's `size`. Frames that showed a kept view don't count in
-    /// `frame`.
+    /// `drawn_size` pixels at one of `offsets`, into the view's `size`. Frames that showed a kept view
+    /// don't count in `frame`.
     ///
     /// A [`History`]'s targets start at `first`: resolved colors (2), flicker test (2), previous
-    /// drawn depth (1), then `offsets_for(drawn_size, size) / 8` packed `seen` images (`1`, `2`, or
-    /// `4`).
+    /// drawn depth (1), then `offsets / 8` packed `seen` images (`1`, `2`, or `4`).
     ///
     /// - Colors and flicker test: into the one the frame before didn't write. Against the other if
-    ///   that frame drew and resolved at these sizes.
+    ///   that frame resolved at this size.
     /// - Previous depth: sampled only when history is taken; the caller later declares
     ///   [`plan_keep_depth`](Self::plan_keep_depth) once all passes sampling it are planned.
     /// - Offsets' draws: in place across the active `seen` images.
@@ -585,6 +595,7 @@ impl TaaPass {
         frame: u64,
         drawn_size: [u32; 2],
         size: [u32; 2],
+        offsets: usize,
         drawn: [ImageId; 3],
         apart: bool,
         fresh: bool,
@@ -592,18 +603,17 @@ impl TaaPass {
         let images = [graph.target(first), graph.target(first + 1)];
         let states = [graph.target(first + 2), graph.target(first + 3)];
         let prev_depth_target = graph.target(first + 4);
-        let seen_count = offsets_for(drawn_size, size) / 8;
+        let seen_count = offsets / 8;
         let mut seen = [None; MAX_SEEN_IMAGES];
         for (i, slot) in seen.iter_mut().take(seen_count).enumerate() {
             *slot = Some(graph.target(first + FIXED_TARGETS + i));
         }
         let (into, against) = ((frame % 2) as usize, ((frame + 1) % 2) as usize);
         let (target, flickers) = (images[into], states[into]);
-        let sizes = [drawn_size, size];
         let taken = (!fresh)
             .then_some(self.last)
             .flatten()
-            .filter(|last| last.frame + 1 == frame && last.sizes == sizes);
+            .filter(|last| last.frame + 1 == frame && last.sizes[1] == size);
         let history = taken.map(|_| images[against]);
         let flicker = taken.map(|_| states[against]);
         let prev_depth = taken.map(|_| prev_depth_target);
@@ -629,6 +639,7 @@ impl TaaPass {
             frame,
             drawn_size,
             size,
+            offsets,
             drawn,
             target,
             history,
@@ -665,9 +676,15 @@ impl TaaPass {
         // The history at this frame's exposure, because an adapting exposure changes it.
         let history_scale = last.map_or(1.0, |last| rescale(drawn.exposure, last.exposure));
         let moved = self.camera_moved(drawn.unjittered);
-        let stopped = last.filter(|_| !moved);
+        let previous_drawn_size = last.map_or(plan.drawn_size, |last| last.sizes[0]);
+        let resized = match last {
+            Some(_) if previous_drawn_size != plan.drawn_size => 0,
+            Some(last) => last.resized.saturating_add(1),
+            None => u32::MAX,
+        };
+        let stopped = last.filter(|_| !moved && resized != 0);
         let stopped = stopped.map_or(0, |last| last.stopped.saturating_add(1));
-        let offsets = offsets_for(plan.drawn_size, plan.size);
+        let offsets = plan.offsets;
         let [colors, depth, motion] = plan.drawn.map(|image| pass.sampled(image));
         let mut seen = [0u32; MAX_SEEN_IMAGES];
         for (slot, image) in seen.iter_mut().zip(plan.seen.into_iter().flatten()) {
@@ -699,7 +716,9 @@ impl TaaPass {
             flickers: pass.storage(plan.flickers, 0),
             stopped,
             noise: (self.resolved % NOISES) as u32,
-            _pad: 0,
+            resized,
+            previous_drawn_size,
+            _pad: [0; 2],
         };
         let push = ResolvePush {
             resolve: pass.upload(bytemuck::bytes_of(&resolve))?.address(),
@@ -722,6 +741,7 @@ impl TaaPass {
             jitter: drawn.jitter.to_array(),
             exposure: drawn.exposure,
             stopped,
+            resized,
         });
         Ok(())
     }
@@ -767,12 +787,16 @@ mod tests {
     /// extends the 8-entry cycle identically while staying centered and distinct.
     #[test]
     fn offsets_for_scales_and_thirty_two_entry_cycle() {
-        assert_eq!(offsets_for([1920, 1080], [1920, 1080]), 8);
-        assert_eq!(offsets_for([1440, 810], [1920, 1080]), 16);
-        assert_eq!(offsets_for([1200, 675], [1920, 1080]), 16);
-        assert_eq!(offsets_for([3, 1], [8, 1]), 32);
-        assert_eq!(offsets_for([960, 540], [1920, 1080]), 32);
-        assert_eq!(offsets_for([480, 270], [1920, 1080]), 32);
+        let drawn = |size, view| offsets_for(size, size, view);
+        assert_eq!(drawn([1920, 1080], [1920, 1080]), 8);
+        assert_eq!(drawn([1440, 810], [1920, 1080]), 16);
+        assert_eq!(drawn([1200, 675], [1920, 1080]), 16);
+        assert_eq!(drawn([3, 1], [8, 1]), 32);
+        assert_eq!(drawn([960, 540], [1920, 1080]), 32);
+        assert_eq!(drawn([480, 270], [1920, 1080]), 32);
+        // A view drawn smaller to keep to its time takes no more offsets than at its most.
+        let held = |most| offsets_for([960, 540], most, [1920, 1080]);
+        assert_eq!([held([1440, 810]), held([1920, 1080])], [16, 16]);
 
         let offsets: Vec<Vec2> = (0..MAX_OFFSETS as u64)
             .map(|i| offset(i, MAX_OFFSETS))

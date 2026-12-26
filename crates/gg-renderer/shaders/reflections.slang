@@ -8,9 +8,11 @@
 //   each level's sides half the last's, rounded up, so texel `c` of level `n` covers pixels
 //   `c * 2^n` to `(c + 1) * 2^n`. A pixel's back is its back faces' depth where that bounds what
 //   shows there, a closed mesh's far side; else its front moved `thickness` farther.
-// - `trace_main`: each pixel's ray through the pyramid. Under temporal antialiasing it's a way over
-//   the surface's GGX lobe (lobe.slang), which resolve.slang averages: no blurs run, and what it
-//   found is kept linear. Else it's the mirror's, into the first level of the reflections and of
+// - `deal_main`, under temporal antialiasing: each pixel's surface, and the pixels whose rays are due
+//   in this frame, each a way over its surface's GGX lobe (lobe.slang).
+// - `trace_main`: each pixel's ray through the pyramid. Under temporal antialiasing it's of those
+//   due alone, which resolve.slang averages: no blurs run, and what it found is kept linear. Else
+//   it's the mirror's, into the first level of the reflections and of
 //   their surfaces, which shading tells apart by. Their images are the view's
 //   padded to whole texels of their last level, so each level's texel `c` covers pixels `c * 2^n`
 //   to `(c + 1) * 2^n`, where shading samples it.
@@ -114,6 +116,22 @@ struct Trace {
     // 1 more than which of 64 frames' noise turns the rays over their lobes, for resolve.slang to
     // average; 0 for mirrors' rays, which the blurs widen.
     uint noise;
+    // `deal_main`'s: to the clip space of the last frame that averaged its rays, without its offset;
+    // that frame's surfaces and what it kept, bindless textures, or 0 for none; and this frame's
+    // offset, in pixels.
+    float4x4 averaged_clip_from_view;
+    uint averaged_surfaces;
+    uint averaged_kept;
+    float2 offset;
+    // There too, how much slower than each pixel's rate rays are dealt, in powers of 2: a bindless
+    // texture of one texel, or 0 for none.
+    uint paced;
+    uint unused;
+    // The size that the last frame was drawn at, which `size` may not be, and the size of the images
+    // that hold what it kept, from their first texel on.
+    uint2 kept_size;
+    uint2 kept_room;
+    uint2 unused_too;
 };
 
 // Medium parameters for un-fogging / un-hazing kept frame N-1 colors and re-applying frame N
@@ -147,11 +165,12 @@ struct ReflectionPush {
     uint2 depths;
     // What's written, in texels.
     uint2 size;
-    // What's read, in texels.
+    // What's read, in texels. Or in `prepare_dispatch_main`, the rays that a frame may trace through
+    // the scene, 0 for any, and not 0 if a frame before wrote the pace at `target`.
     uint2 source_size;
     // What's read: the pyramid level's start; the reflections' level's storage slot; the view's
-    // colors, a bindless texture; or in `depth_main`, non-zero when ray-traced fallback resets
-    // `dispatch_args`.
+    // colors, a bindless texture; or in `depth_main`, what it empties: bit 0 `dispatch_args`, bit 1
+    // `due`.
     uint source;
     // What's written: the pyramid level's start, or a storage slot.
     uint target;
@@ -174,6 +193,9 @@ struct ReflectionPush {
     MediumTrace* medium;
     // Each pixel's ray where `Trace::noise` asks, as `ray_packed` has it, row by row.
     uint2* found;
+    // There too, the rays due: indirect dispatch arguments for `trace_main`, their count, and their
+    // pixels, packed as `missed_pixels` are.
+    uint* due;
 #if defined(LIGHTS_AIR)
     // The frame, for the light that reaches the air rays cross.
     Frame* frame;
@@ -201,6 +223,10 @@ static const float DISTANCE_FADE = 0.25;
 static const float SAME_SURFACE = 1.0e-4;
 // How many pixels past a closed mesh's outline a ray that came in there takes its colors.
 static const uint INSET = 2;
+// How far, as a share of its depth, a surface of the last averaged frame may be from a point, and how
+// unlike in roughness, and still be the point's: as resolve.slang takes its history's roughness.
+static const float SAME_DEPTH = 0.02;
+static const float SAME_ROUGHNESS = 0.1;
 // How much nearer than a point, as a share of its depth, the kept colors may be and still show it:
 // as taa.slang takes its history's.
 static const float KEPT_SLACK = 0.05;
@@ -214,17 +240,22 @@ float closed_back(int2 pixel, float front) {
 }
 
 // The first level's texel `at`: the nearer of the view's two depths, and its back. Where nothing
-// opaque is, the back is above every depth, so it bounds no coarser texel. When `push.source` is
-// non-zero, thread `(0, 0)` also resets `dispatch_args` for ray-traced fallback compaction.
+// opaque is, the back is above every depth, so it bounds no coarser texel. By `push.source`, thread
+// `(0, 0)` also empties the lists that later passes fill.
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void depth_main(uint3 thread: SV_DispatchThreadID) {
     uint2 at = thread.xy;
-    if (all(at == uint2(0, 0)) && push.source != 0u) {
-        push.dispatch_args[0] = 0u;
-        push.dispatch_args[1] = 1u;
-        push.dispatch_args[2] = 1u;
-        push.dispatch_args[3] = 0u;
+    if (all(at == uint2(0, 0))) {
+        if ((push.source & 1u) != 0u) {
+            push.dispatch_args[0] = 0u;
+            push.dispatch_args[1] = 1u;
+            push.dispatch_args[2] = 1u;
+            push.dispatch_args[3] = 0u;
+        }
+        if ((push.source & 2u) != 0u) {
+            push.due[3] = 0u;
+        }
     }
     if (at.x >= push.size.x || at.y >= push.size.y) {
         return;
@@ -455,17 +486,49 @@ bool march(Trace trace, float3 origin, float3 way, out float t) {
     return true;
 }
 
+// Where the view's `uv` is in the kept colors' image, `within` texels from the last that the frame
+// before kept there at least: 0.5 for a sample, and 1 for a gather, take nothing past it.
+float2 kept_at(Trace trace, float2 uv, float within) {
+    float2 size = float2(trace.kept_size);
+    float2 room = float2(trace.kept_room);
+    return min(uv * (size / room), (size - within) / room);
+}
+
 // Whether something nearer hid what was `depth` ahead of the kept colors' view at `uv`: whether
 // the 4 texels round it all show what's nearer, as taa.slang's history is told. Antialiasing drew
 // the kept depths up to half a pixel off, so they may miss a point by as much as they span. What's
 // farther isn't told: a mesh thinner than a pixel is in one frame's depth and not the next's.
 bool was_hidden(Trace trace, float2 uv, float depth) {
-    float4 shown = textures[trace.colors].GatherAlpha(samplers[LINEAR_CLAMP], uv);
+    float4 shown =
+        textures[trace.colors].GatherAlpha(samplers[LINEAR_CLAMP], kept_at(trace, uv, 1.0));
     float nearest = min(min(shown.x, shown.y), min(shown.z, shown.w));
     float farthest = max(max(shown.x, shown.y), max(shown.z, shown.w));
     // As far as the alpha holds.
     depth = min(depth, BRIGHTEST);
     return farthest < depth - KEPT_SLACK * depth - (farthest - nearest);
+}
+
+// Whether the kept colors show what was `depth` ahead at `uv` with nothing nearer within about a
+// pixel, whose color antialiasing would have mixed in. Else `uv` moves up to a pixel away from what's
+// nearer, or `hidden` says that it's on every side.
+bool kept_alone(Trace trace, inout float2 uv, float depth, out bool hidden) {
+    // As far as the alpha holds.
+    depth = min(depth, BRIGHTEST) * (1.0 - KEPT_SLACK);
+    float2 away = float2(0.0);
+    float count = 0.0;
+    [unroll]
+    for (uint i = 0; i < 4; i++) {
+        float2 corner = float2(i & 1u, i >> 1u) * 2.0 - 1.0;
+        float4 shown = textures[trace.colors].GatherAlpha(
+            samplers[LINEAR_CLAMP], kept_at(trace, uv + corner / float2(trace.kept_size), 1.0));
+        if (min(min(shown.x, shown.y), min(shown.z, shown.w)) >= depth) {
+            away += corner;
+            count += 1.0;
+        }
+    }
+    hidden = count == 0.0;
+    uv += away / (max(count, 1.0) * float2(trace.kept_size));
+    return count == 4.0;
 }
 
 // Whether every component of `v` is a finite number, told by its bits, as `finite` tells NaN.
@@ -491,15 +554,127 @@ static const float MOVING_LEAST = 1.0e-4;
 // The least roughness of a lobe, `LEAST_ROUGHNESS` in shading.slang.
 static const float LEAST_LOBE = 0.045;
 
-// Workgroup counters for compacting SSR-missed pixels into `push.missed_pixels` without subgroup
-// operations.
+// Workgroup counters for compacting pixels into a list without subgroup operations.
 groupshared uint wg_miss_count;
 groupshared uint wg_miss_base;
+
+// The slot that `thread` of the workgroup takes in the list that `counts[3]` counts, if it `wants`
+// one. Each thread of the group calls it, outside any branch, as it waits for them all.
+uint compacted(bool wants, uint thread, uint* counts) {
+    if (thread == 0u) {
+        wg_miss_count = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint slot = 0u;
+    if (wants) {
+        InterlockedAdd(wg_miss_count, 1u, slot);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (thread == 0u && wg_miss_count > 0u) {
+        InterlockedAdd(counts[3], wg_miss_count, wg_miss_base);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    return wg_miss_base + slot;
+}
 
 // Threads per workgroup and max X workgroups for `rt_reflections_main`'s 2D indirect dispatch
 // (matching `RT_REFLECTION_GROUP` and `RT_REFLECTION_MAX_GROUPS_X` in `trace.slang`).
 static const uint RT_GROUP = 64u;
 static const uint RT_MAX_GROUPS_X = 4096u;
+
+// Every how many frames the last averaged frame found that a ray is due where this one shows the
+// point `center` of `pixel`, of `roughness`; 1 where that frame didn't show it.
+uint asked_every(Trace trace, uint2 pixel, float3 center, float roughness) {
+    if (trace.averaged_kept == 0u) {
+        return 1u;
+    }
+    float3 before =
+        center - mul((float3x3)trace.view_from_world, motion_at(trace, int2(pixel)));
+    float4 then = mul(trace.averaged_clip_from_view, float4(before, 1.0));
+    float2 at = (then.xy / then.w * 0.5 + 0.5) * float2(trace.kept_size) + trace.offset;
+    if (!(then.w > 0.0 && all(at >= 0.0) && all(at < float2(trace.kept_size)))) {
+        return 1u;
+    }
+    int3 texel = int3(int2(at), 0);
+    float4 surface = textures[trace.averaged_surfaces].Load(texel);
+    bool same = surface.z >= 1.0 && abs(abs(surface.w) - then.w) <= SAME_DEPTH * then.w
+        && abs(lobe_surface(surface.z).x - roughness) <= SAME_ROUGHNESS;
+    return same ? held_every(textures[trace.averaged_kept].Load(texel).x) : 1u;
+}
+
+// Under temporal antialiasing, each pixel's surface, and its way over the lobe there and a place in
+// `due` if its ray is due. Marching those alone takes half as long as marching each group's pixels
+// together, where few are due.
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void deal_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID) {
+    Trace trace = *push.trace;
+    uint2 pixel = thread.xy;
+    float2 size = float2(trace.size);
+    bool due = false;
+    if (all(pixel < trace.size)) {
+        uint3 to = uint3(pixel, 0);
+        float z = nearest_at(trace, 0, int2(pixel));
+        float3 center = position(trace, (float2(pixel) + 0.5) / size, view_depth(trace, z));
+        bool reflects = false;
+        float roughness;
+        float reflectance;
+        bool in_4;
+        float3 normal = float3(0.0);
+        if (z > 0.0) {
+            normal = surface_normal(trace, int2(pixel), center, z, reflects, roughness,
+                                    reflectance, in_4);
+        }
+        float4 surface = float4(0.0);
+        uint2 ray = uint2(0u);
+        // Nothing where nothing opaque that reflects is, or its normal isn't finite, as with sky on
+        // both sides.
+        if (reflects && all_finite(normal)) {
+            // A normal of the depth's alone tells no roughness, so its lobe is the narrowest.
+            Lobe lobe =
+                lobe_of(normal, -normalize(center), max(roughness, LEAST_LOBE), reflectance);
+            uint every = 1u;
+            if (!in_4) {
+                every = max(ray_every(lobe, roughness),
+                            asked_every(trace, pixel, center, roughness));
+                float pace = trace.paced != 0u ? textures[trace.paced].Load(int3(0)).x : 0.0;
+                if (pace > 0.0) {
+                    // Between powers of 2, by chance.
+                    float chance = noise_at(pixel + uint2(41, 7), trace.noise - 1u).x;
+                    every = min(every << uint(pace + chance), SLOWEST);
+                }
+            }
+            surface = float4(lobe_octahedral(mul(float4(normal, 0.0), trace.view_from_world).xyz),
+                             lobe_alpha(max(roughness, LEAST_LOBE), reflectance),
+                             min(center.z, BRIGHTEST) * (in_4 ? -1.0 : 1.0));
+            ray = uint2(every, 0u);
+            // The channels that show rays show each pixel's.
+            bool whole = (trace.rt_flags & 4u) != 0u;
+            if (whole || ray_due(pixel, trace.noise - 1u, every)) {
+                float density;
+                float2 u = noise_at(ray_cell(pixel, whole ? 1u : every),
+                                    ray_noise(roughness, trace.noise - 1u));
+                float3 way = lobe_way(lobe, u, density);
+                ray = uint2(0u);
+                if (density > 0.0) {
+                    due = true;
+                    ray = ray_packed(mul(float4(way, 0.0), trace.view_from_world).xyz, RAY_ESCAPED,
+                                     density, false);
+                }
+            }
+        }
+        storage[trace.surfaces][to] = surface;
+        // What's read only by its ray, unless a channel shows it.
+        if ((trace.rt_flags & 4u) != 0u) {
+            storage[trace.target][to] = float4(0.0);
+        }
+        push.found[pixel.y * trace.size.x + pixel.x] = ray;
+    }
+    uint slot = compacted(due, local.y * GROUP + local.x, push.due);
+    if (due) {
+        push.due[4u + slot] = pixel.x | (pixel.y << 16u);
+    }
+}
 
 // Each pixel's mirror ray, into the reflections' first level: the colors found, compressed
 // (`reflection_compressed`), times their trust, and that trust; 0 where nothing was found, or
@@ -517,25 +692,37 @@ static const uint RT_MAX_GROUPS_X = 4096u;
 // workgroup compaction barriers (no early returns) to append low-trust pixels to `missed_pixels`.
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
-void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID) {
+void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID,
+                uint3 group: SV_GroupID) {
     // Loaded whole, as the model shaders load the frame's data.
     Trace trace = *push.trace;
     uint2 pixel = thread.xy;
-    uint3 to = uint3(pixel, 0);
     bool in_bounds = all(pixel < trace.size);
+    bool lobes = trace.noise != 0u;
+    if (lobes) {
+        uint i = (group.y * RT_MAX_GROUPS_X + group.x) * RT_GROUP + local.y * GROUP + local.x;
+        in_bounds = i < push.due[3];
+        uint packed = in_bounds ? push.due[4u + i] : 0u;
+        pixel = uint2(packed & 0xFFFFu, packed >> 16u);
+    }
+    uint3 to = uint3(pixel, 0);
     bool rt_enabled = (trace.rt_flags & 1u) != 0u;
     bool has_medium = (trace.rt_flags & 2u) != 0u;
     float2 size = float2(trace.size);
     float3 center = float3(0.0);
     bool reflects = false;
     float roughness = 1.0;
-    float reflectance = 0.04;
-    bool in_4 = false;
     float3 normal = float3(0.0);
     if (in_bounds) {
         float z = nearest_at(trace, 0, int2(pixel));
         center = position(trace, (float2(pixel) + 0.5) / size, view_depth(trace, z));
-        if (z > 0.0) {
+        if (lobes) {
+            // A ray due is one of a surface that reflects.
+            reflects = true;
+            roughness = lobe_surface(storage[trace.surfaces][to].z).x;
+        } else if (z > 0.0) {
+            float reflectance;
+            bool in_4;
             normal = surface_normal(trace, int2(pixel), center, z, reflects, roughness,
                                     reflectance, in_4);
         }
@@ -544,18 +731,9 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
     // (as with sky on both sides).
     bool valid = in_bounds && reflects && all_finite(normal);
     float trust = 0.0;
-    bool lobes = trace.noise != 0u;
-    // Whether the pixel's ray waits for a later frame.
-    bool waits = false;
     uint found_at = pixel.y * trace.size.x + pixel.x;
     if (!valid) {
-        if (lobes) {
-            if (in_bounds) {
-                storage[trace.target][to] = float4(0.0);
-                storage[trace.surfaces][to] = float4(0.0);
-                push.found[found_at] = uint2(0u);
-            }
-        } else {
+        if (!lobes) {
             storage[trace.target][to] = float4(0.0);
             storage[trace.surfaces][to] = float4(0.0);
             storage_rg32f[trace.planes][to] = float2(0.0, 0.0);
@@ -563,20 +741,13 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
     } else {
         float3 view = normalize(center);
         float3 ray = reflect(view, normal);
+        float3 world_ray = float3(0.0);
         // How likely the ray was, by solid angle: a way over the surface's lobe, where one's drawn.
         float density = 1.0;
-        bool due = true;
         if (lobes) {
-            // A normal of the depth's alone tells no roughness, so its lobe is the narrowest.
-            Lobe lobe = lobe_of(normal, -view, max(roughness, LEAST_LOBE), reflectance);
-            ray = lobe_way(lobe, noise_at(pixel, ray_noise(roughness, trace.noise - 1u)), density);
-            if (!(density > 0.0)) {
-                ray = reflect(view, normal);
-            }
-            // The channels that show rays show each pixel's.
-            bool whole = (trace.rt_flags & 4u) != 0u;
-            due = whole || in_4
-                || ray_due(pixel, trace.noise - 1u, ray_every(lobe, roughness));
+            float went;
+            world_ray = ray_unpacked(push.found[found_at], went, density);
+            ray = mul(trace.view_from_world, float4(world_ray, 0.0)).xyz;
         }
         // Rays back toward the view find what's behind it, which it doesn't show: faded out from
         // across the view to halfway toward it.
@@ -590,7 +761,7 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
         float3 origin = screen(trace, center);
         float3 way = screen(trace, center + ray * reach) - origin;
         float t = 0.0;
-        bool found = due && away > 0.0 && trace.colors != 0 && march(trace, origin, way, t);
+        bool found = away > 0.0 && trace.colors != 0 && march(trace, origin, way, t);
         float3 stopped = origin + clamp(t, 0.0, 1.0) * way;
         float3 reached = position(trace, stopped.xy / size, view_depth(trace, stopped.z));
         float3 color = float3(0.0);
@@ -614,13 +785,13 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
         // them: a small bright lamp's outline darker than its share, and what's behind it brighter.
         // A lobe's rays that hit there are traced through the scene instead, where they can be.
         bool mixed = false;
-        if (found && apart && (closed || (lobes && rt_enabled))) {
+        bool at_outline = false;
+        if (found && apart && (closed || lobes)) {
             // Only inset when `hit` sits on a closed mesh's silhouette outline (any 3x3 neighbor
             // across a depth discontinuity), where TAA and bilinear sampling mix foreground and
             // background colors. Interior front faces keep secant-refined `stopped.xy` so curved
             // reflections stay free of concentric rings.
             float2 last = bounds_at(trace, 0, hit);
-            bool at_outline = false;
             [unroll]
             for (int dy = -1; dy <= 1; dy++) {
                 [unroll]
@@ -635,7 +806,7 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
                 }
             }
             mixed = lobes && rt_enabled && at_outline;
-            if (at_outline && !mixed) {
+            if (closed && at_outline && !mixed) {
                 // A pixel a step. Apart, the ray moved 2 pixels at least, so its whole way spans 2
                 // or more.
                 float3 per_pixel = way / max(abs(way.x), abs(way.y));
@@ -669,13 +840,17 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
                 : left ? float3(0.0, 0.0, 1.0)
                 : float3(1.0);
         }
-        if (found && apart && surface > 0.0) {
-            float3 seen = position(trace, from / size, view_depth(trace, surface));
-            float3 world_moved = motion_at(trace, hit);
+        float3 world_moved = float3(0.0);
+        // Within two pixels too, as at a mover's foot: the floor there kept its light for a second.
+        if (found && surface > 0.0) {
+            world_moved = motion_at(trace, hit);
             if (lobes) {
                 float3 about = world_moved - motion_at(trace, int2(pixel));
                 moves = length(about) > MOVING_LEAST * center.z;
             }
+        }
+        if (found && apart && surface > 0.0) {
+            float3 seen = position(trace, from / size, view_depth(trace, surface));
             bool hit_reflects;
             float hit_roughness;
             float hit_reflectance;
@@ -711,14 +886,24 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
                 float4 then = mul(trace.previous_clip_from_view, float4(seen_prev, 1.0));
                 float2 kept = then.xy / then.w * 0.5 + 0.5;
                 // A perspective's W is how far ahead.
-                if (then.w > 0.0 && all(kept >= 0.0) && all(kept <= 1.0)
-                    && !was_hidden(trace, kept, then.w)) {
+                bool shows = then.w > 0.0 && all(kept >= 0.0) && all(kept <= 1.0);
+                // Without rays through the scene, an outline that still stands there keeps its mixed
+                // colors: over a lobe's rays, what one side gains is what the other loses.
+                if (shows && lobes && (rt_enabled || !at_outline)) {
+                    bool hidden;
+                    bool alone = kept_alone(trace, kept, then.w, hidden);
+                    shows = rt_enabled ? alone : !hidden;
+                } else if (shows) {
+                    shows = !was_hidden(trace, kept, then.w);
+                }
+                if (shows) {
                     float2 prev_border = smoothstep(float2(0.0), margin, kept)
                         * (1.0 - smoothstep(1.0 - margin, float2(1.0), kept));
                     float2 edge = min(border, prev_border);
                     trust = behind * behind * edge.x * edge.y * far * away;
                     SamplerState clamp_ = samplers[LINEAR_CLAMP];
-                    float3 found = textures[trace.colors].SampleLevel(clamp_, kept, 0.0).rgb;
+                    float3 found = textures[trace.colors]
+                        .SampleLevel(clamp_, kept_at(trace, kept, 0.5), 0.0).rgb;
                     if (has_medium) {
                         MediumTrace medium = *push.medium;
                         float3 refl_world = mul(medium.world_from_ahead, float4(center, 1.0)).xyz;
@@ -784,17 +969,10 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
             // Linear, so what resolve.slang averages keeps its mean.
             storage[trace.target][to] = trace.rays != 0 ? float4(stored_as(outcome), 1.0)
                                                         : float4(color * trust, trust);
-            float3 world_normal = mul(float4(normal, 0.0), trace.view_from_world).xyz;
-            storage[trace.surfaces][to] =
-                float4(lobe_octahedral(world_normal),
-                       lobe_alpha(max(roughness, LEAST_LOBE), reflectance),
-                       min(center.z, BRIGHTEST) * (in_4 ? -1.0 : 1.0));
-            float3 world_ray = mul(float4(ray, 0.0), trace.view_from_world).xyz;
-            waits = !due;
             // One that hit too near to tell from its own surface says nothing of the sky, so where
             // none is traced through the scene, those round it stand for it.
             bool blind = found && !apart && !rt_enabled;
-            push.found[found_at] = due && density > 0.0 && !blind
+            push.found[found_at] = !blind
                 ? ray_packed(world_ray, trust > 0.0 ? distance : RAY_ESCAPED, density, moves)
                 : uint2(0u);
         } else {
@@ -807,23 +985,10 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
         }
     }
     if (rt_enabled) {
-        bool need_rt = valid && !waits && roughness < trace.rt_max_roughness && trust < 0.99;
-        uint local_idx = local.y * GROUP + local.x;
-        if (local_idx == 0u) {
-            wg_miss_count = 0u;
-        }
-        GroupMemoryBarrierWithGroupSync();
-        uint local_slot = 0u;
+        bool need_rt = valid && roughness < trace.rt_max_roughness && trust < 0.99;
+        uint slot = compacted(need_rt, local.y * GROUP + local.x, push.dispatch_args);
         if (need_rt) {
-            InterlockedAdd(wg_miss_count, 1u, local_slot);
-        }
-        GroupMemoryBarrierWithGroupSync();
-        if (local_idx == 0u && wg_miss_count > 0u) {
-            InterlockedAdd(push.dispatch_args[3], wg_miss_count, wg_miss_base);
-        }
-        GroupMemoryBarrierWithGroupSync();
-        if (need_rt) {
-            push.missed_pixels[wg_miss_base + local_slot] = pixel.x | (pixel.y << 16u);
+            push.missed_pixels[slot] = pixel.x | (pixel.y << 16u);
         }
     }
 }
@@ -839,6 +1004,13 @@ void prepare_dispatch_main() {
     push.dispatch_args[0] = min(groups, RT_MAX_GROUPS_X);
     push.dispatch_args[1] = groups > 0u ? (groups + RT_MAX_GROUPS_X - 1u) / RT_MAX_GROUPS_X : 1u;
     push.dispatch_args[2] = 1u;
+    // The next frame's pace, for as many rays as the budget: twice as many now are dealt half as
+    // often then. So no frame's rays wait to be counted first.
+    if (push.source_size.x != 0u) {
+        float pace = push.source_size.y != 0u ? storage[push.target][uint3(0, 0, 0)].x : 0.0;
+        pace += log2(max(float(count), 1.0) / float(push.source_size.x));
+        storage[push.target][uint3(0, 0, 0)] = float4(clamp(pace, 0.0, log2(float(SLOWEST))));
+    }
 }
 
 // Storage slot `slot`'s texel at `at`, of the level read; nothing past its sides.
@@ -891,7 +1063,7 @@ void blur_main(uint3 thread: SV_DispatchThreadID) {
 
 // The view's colors, as the frame drew and resolved them, kept for the next frame's rays: each
 // texel as is, or sampled at its center where TAA resolved them at another size. In alpha, how far
-// ahead what's drawn there is, by which `was_hidden` tells whose colors they are.
+// ahead what's drawn there is, by which `was_hidden` and `kept_alone` tell whose colors they are.
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void keep_main(uint3 thread: SV_DispatchThreadID) {

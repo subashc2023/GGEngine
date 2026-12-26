@@ -4,6 +4,7 @@ use std::f32::consts::FRAC_PI_2;
 use std::f32::consts::FRAC_PI_4;
 use std::f32::consts::PI;
 use std::f32::consts::SQRT_2;
+use std::time::Duration;
 
 use gg_core::math;
 use gg_core::math::DVec3;
@@ -1870,6 +1871,80 @@ pub(crate) fn antialiasing_upscaling_makes_no_upscaled_colors() {
     let (colors, ids) = listed(Antialiasing::None);
     assert_eq!(colors, Some([SIZE; 2]), "the spatial upscale's colors");
     assert_eq!(ids, Some([SIZE; 2]), "the spatial upscale's IDs");
+    shut_down(renderer);
+}
+
+/// A view whose frames take the GPU longer than they may is drawn at two thirds of its scale, and what
+/// it holds over frames goes on. No square of pixels changes half as much as where the scale is set
+/// anew, which starts the reflections', the occlusion's and TAA's histories over. So it is from the
+/// view's own size too, where TAA takes more offsets as it's drawn smaller. The view is back at its
+/// scale once its frames have time.
+pub(crate) fn a_view_drawn_smaller_to_keep_to_its_time_keeps_its_history() {
+    const WIDTH: u32 = 96;
+    const HEIGHT: u32 = 64;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let scene = reflection_scene(&mut stores, [0.05, 0.2, 0.4], None);
+    let viewport = filling([WIDTH, HEIGHT]);
+    let (viewpoint, draws) = (scene.viewpoint, &scene.draws);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, draws);
+    // The size a frame draws at, and the mean light of each 7 by 7 pixels.
+    let mut frame = |render_scale, frame_time| {
+        let data = RenderData {
+            reflections: Some(Reflections::default()),
+            ambient_occlusion: Some(AmbientOcclusion::default()),
+            antialiasing: Antialiasing::Taa,
+            render_scale,
+            frame_time,
+            list_images: true,
+            ..stores.data(viewport, viewpoint, draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let pixels = frame_pixels(&mut renderer);
+        let depth = renderer
+            .images()
+            .iter()
+            .find(|image| image.name == "view depth");
+        let squares = (0..HEIGHT / 8).flat_map(|y| (0..WIDTH / 8).map(move |x| [x, y]));
+        let light: Vec<Vec3> = squares
+            .map(|at| linear_mean(&pixels, WIDTH, at.map(|side| 8 * side + 4), 3))
+            .collect();
+        (depth.expect("the view's depth").size, light)
+    };
+    let short = Some(Duration::from_nanos(1));
+    // How far a square changes from a frame to the next at most, from `scale` to two thirds of it.
+    let mut changes = |scale: f32, render_scale, frame_time| {
+        for _ in 0..32 {
+            frame(scale, None);
+        }
+        let (mut size, mut last) = frame(scale, None);
+        let sized = |scale: f32| [WIDTH, HEIGHT].map(|side| (side as f32 * scale).round() as u32);
+        assert_eq!(size, sized(scale));
+        let mut most = 0.0_f32;
+        for _ in 0..24 {
+            let (drawn, light) = frame(render_scale, frame_time);
+            let moved = (light.iter().zip(&last)).map(|(now, then)| (now - then).abs());
+            most = moved.fold(most, |most, moved| most.max(moved.max_element()));
+            (size, last) = (drawn, light);
+        }
+        assert_eq!(size, sized(scale / 1.5));
+        most
+    };
+    let anew = changes(0.75, 0.5, None);
+    for scale in [1.0, 0.75] {
+        let held = changes(scale, scale, short);
+        assert!(
+            held < 0.5 * anew,
+            "from {scale}, a square changes by {held} as the view is drawn smaller, and by {anew} as \
+             it starts over"
+        );
+    }
+    // The view is still drawn at two thirds of 0.75. Then its frames may take as long as they do.
+    assert_eq!(frame(0.75, short).0, [48, 32]);
+    for _ in 0..70 {
+        frame(0.75, Some(Duration::from_secs(1)));
+    }
+    assert_eq!(frame(0.75, Some(Duration::from_secs(1))).0, [72, 48]);
     shut_down(renderer);
 }
 

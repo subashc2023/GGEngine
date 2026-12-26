@@ -54,6 +54,7 @@ pub(crate) fn settings(uploads: Option<UploadPath>) -> Settings<'static> {
         visibility_buffer: true,
         gathers_light: false,
         half_size_occlusion: None,
+        reflection_rays: None,
         upload_budget: DEFAULT_UPLOAD_BUDGET,
         shaders: &[],
         pipeline_cache: None,
@@ -164,6 +165,7 @@ impl Stores {
             display: DisplayOutput::default(),
             antialiasing: Antialiasing::None,
             render_scale: 1.0,
+            frame_time: None,
             exposure: 1.0,
             emission_luminance: None,
             auto_exposure: None,
@@ -559,6 +561,12 @@ pub(crate) static WALKED: AtomicBool = AtomicBool::new(false);
 ///
 /// Returns `None` for ray queries on a GPU without them, after marking the test ignored.
 pub(crate) fn tracing_renderer(width: u32, height: u32) -> Option<Renderer> {
+    renderer_tracing(width, height, None)
+}
+
+/// [`tracing_renderer`], whose reflections trace about `rays` rays a frame through the scene, if
+/// given.
+pub(crate) fn renderer_tracing(width: u32, height: u32, rays: Option<u32>) -> Option<Renderer> {
     let tracing = if WALKED.load(Ordering::Relaxed) {
         Tracing::Walked
     } else {
@@ -566,6 +574,7 @@ pub(crate) fn tracing_renderer(width: u32, height: u32) -> Option<Renderer> {
     };
     let settings = Settings {
         tracing,
+        reflection_rays: rays,
         ..settings(None)
     };
     match Renderer::headless_on(&harness::instance(), &settings, width, height) {

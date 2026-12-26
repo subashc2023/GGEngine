@@ -1002,6 +1002,7 @@ impl Shell {
     /// Times a first run's graphics, and takes them a preset down if the machine can't run them.
     /// Past the lowest, it takes the render scale down, where the run renders at the settings'.
     fn tune(&mut self, cx: &mut Context) {
+        cx.ui.front.tuning = self.tune.is_some();
         let Some(tune) = &mut self.tune else {
             return;
         };

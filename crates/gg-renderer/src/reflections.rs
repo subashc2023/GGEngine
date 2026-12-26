@@ -24,7 +24,7 @@
 use std::mem::offset_of;
 use std::sync::Arc;
 
-use bytemuck::NoUninit;
+use bytemuck::{NoUninit, Zeroable};
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 use gg_core::{Result, label};
 use gg_gpu::{
@@ -219,7 +219,7 @@ const _: () = {
 
 /// `Trace` in `shaders/reflections.slang`, field for field.
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, NoUninit, Zeroable)]
 struct Trace {
     previous_clip_from_view: Mat4,
     view_from_world: Mat4,
@@ -243,10 +243,19 @@ struct Trace {
     rt_flags: u32,
     rt_max_roughness: f32,
     noise: u32,
+    averaged_clip_from_view: Mat4,
+    averaged_surfaces: u32,
+    averaged_kept: u32,
+    offset: [f32; 2],
+    paced: u32,
+    unused: u32,
+    kept_size: [u32; 2],
+    kept_room: [u32; 2],
+    unused_too: [u32; 2],
 }
 
 const _: () = {
-    assert!(size_of::<Trace>() == 272);
+    assert!(size_of::<Trace>() == 384);
     assert!(offset_of!(Trace, previous_clip_from_view) == 0);
     assert!(offset_of!(Trace, view_from_world) == 64);
     assert!(offset_of!(Trace, view_mul) == 128);
@@ -260,6 +269,12 @@ const _: () = {
     assert!(offset_of!(Trace, rt_flags) == 260);
     assert!(offset_of!(Trace, rt_max_roughness) == 264);
     assert!(offset_of!(Trace, noise) == 268);
+    assert!(offset_of!(Trace, averaged_clip_from_view) == 272);
+    assert!(offset_of!(Trace, averaged_surfaces) == 336);
+    assert!(offset_of!(Trace, offset) == 344);
+    assert!(offset_of!(Trace, paced) == 352);
+    assert!(offset_of!(Trace, kept_size) == 360);
+    assert!(offset_of!(Trace, kept_room) == 368);
 };
 
 /// `MediumTrace` in `shaders/reflections.slang`, field for field (528 bytes).
@@ -323,12 +338,12 @@ struct Push {
     dispatch_args: u64,
     medium: u64,
     found: u64,
+    due: u64,
     frame: u64,
 }
 
 const _: () = {
-    assert!(size_of::<Push>() <= 128);
-    assert!(size_of::<Push>() == 120);
+    assert!(size_of::<Push>() == 128);
     assert!(offset_of!(Push, pyramid) == 0);
     assert!(offset_of!(Push, trace) == 8);
     assert!(offset_of!(Push, depths) == 16);
@@ -341,7 +356,8 @@ const _: () = {
     assert!(offset_of!(Push, dispatch_args) == 88);
     assert!(offset_of!(Push, medium) == 96);
     assert!(offset_of!(Push, found) == 104);
-    assert!(offset_of!(Push, frame) == 112);
+    assert!(offset_of!(Push, due) == 112);
+    assert!(offset_of!(Push, frame) == 120);
 };
 
 /// `Resolve` in `shaders/resolve.slang`, field for field.
@@ -368,7 +384,8 @@ struct Resolve {
     motions: [u32; 2],
     depths: [u32; 2],
     per_unit: f32,
-    unused: [u32; 3],
+    unused: u32,
+    previous_size: [u32; 2],
 }
 
 const _: () = {
@@ -380,6 +397,7 @@ const _: () = {
     assert!(offset_of!(Resolve, noise) == 284);
     assert!(offset_of!(Resolve, motions) == 288);
     assert!(offset_of!(Resolve, per_unit) == 304);
+    assert!(offset_of!(Resolve, previous_size) == 312);
     assert!(size_of::<Resolve>() == 320);
 };
 
@@ -439,8 +457,22 @@ const MIRRORED: usize = 4;
 
 /// Images of an [`Images`] whose rays spread over their lobes, in order: the kept colors; each ray's
 /// light; then pairs that frames take by turns, each reading what the last wrote: the surfaces,
-/// what `resolve_main` averaged, and what it keeps of it.
-const LOBED: usize = 8;
+/// what `resolve_main` averaged, and what it keeps of it; and last, of one texel, the pace rays are
+/// dealt at.
+const LOBED: usize = 9;
+
+/// About how many rays a frame's reflections trace through the scene at most, through ray queries, and
+/// through walked hierarchies or a Mac's hardware. The showcase's views trace up to 0.6 million at 2268x1418, and a view of
+/// nothing but wet floor would trace a ray a pixel. On an M5 Max a million take 3 to 26 ms, by what
+/// they meet.
+const QUERIED_RAYS: u32 = 6_000_000;
+const WALKED_RAYS: u32 = 1_500_000;
+
+/// The rays a frame's reflections may trace through the scene, unless
+/// [`Settings::reflection_rays`](crate::Settings::reflection_rays) says.
+pub(crate) fn ray_budget(queried: bool) -> u32 {
+    if queried { QUERIED_RAYS } else { WALKED_RAYS }
+}
 
 /// The reflections' images, kept from frame to frame.
 ///
@@ -452,9 +484,10 @@ const LOBED: usize = 8;
 /// Under temporal antialiasing, rays spread over their lobes, and [`LOBED`] images take the place of
 /// the levels.
 ///
-/// They are remade when the view's size changes or its antialiasing does, and dropped by a frame
-/// without reflections. Either forgets how the last frame drew the kept colors. They are apart from [`ReflectionPass`]
-/// because a frame takes them as targets while recording.
+/// They are remade when the most pixels the view may be drawn at changes or its antialiasing does, and
+/// dropped by a frame without reflections. Either forgets how the last frame drew the kept colors. A
+/// view drawn smaller takes their first rows and columns, so what they hold outlives a change of its
+/// size. They are apart from [`ReflectionPass`] because a frame takes them as targets while recording.
 #[derive(Default)]
 pub(crate) struct Images {
     active: Option<Vec<StorageImage>>,
@@ -463,12 +496,18 @@ pub(crate) struct Images {
     resolved: Option<Resolved>,
     /// Frames that averaged their rays, which turns their noise.
     resolves: u64,
+    /// Whether the last frame that averaged its rays wrote the pace that they're dealt at.
+    paced: bool,
+    /// About how many rays a frame may trace through the scene, by that pace.
+    budget: u32,
 }
 
 /// The last frame that averaged its rays over its lobes: the next averages on from it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Resolved {
     frame: u64,
+    /// The size the view was drawn at.
+    size: [u32; 2],
     /// World to clip, without antialiasing's offset.
     unjittered: Mat4,
     /// [`ways`] as the frame drew, with the offset.
@@ -486,6 +525,10 @@ pub(crate) struct Lobes {
     noise: u32,
     /// What it averages on from.
     last: Option<Resolved>,
+    /// Whether the frame before left the pace that rays are dealt at.
+    paced: bool,
+    /// About how many rays it may trace through the scene.
+    budget: u32,
 }
 
 /// Medium state of a frame that kept the view's colors, passed to [`Images::kept`].
@@ -503,13 +546,14 @@ pub(crate) struct KeptMedium {
 
 /// The last frame that kept the view's colors.
 ///
-/// It holds the frame's number, the view's size, its world-to-clip matrix without antialiasing's
-/// offset (as resolved), its exposure scale, and the medium state needed to invert frame `N-1`'s
-/// fog and aerial haze before re-applying frame `N`'s along each reflection ray.
+/// It holds the frame's number, the view's size, that of the image with its colors, its world-to-clip
+/// matrix without antialiasing's offset (as resolved), its exposure scale, and the medium state needed
+/// to invert frame `N-1`'s fog and aerial haze before re-applying frame `N`'s along each reflection ray.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Kept {
     frame: u64,
     size: [u32; 2],
+    room: [u32; 2],
     pub(crate) clip_from_world: Mat4,
     pub(crate) camera: Vec3,
     pub(crate) exposure: f32,
@@ -541,14 +585,19 @@ impl Images {
         }
     }
 
-    /// Stages new images at `size` if none exist, their size differs or their rays spread otherwise
-    /// than `lobes` says, keeping `active` and `last` intact until `Frames::begin` succeeds.
+    /// Stages new images at `size`, the most the view is drawn at, if none exist, their size differs or
+    /// their rays spread otherwise than `lobes` says, keeping `active` and `last` intact until
+    /// `Frames::begin` succeeds. Those spread over their lobes trace about `budget` rays a frame through
+    /// the scene.
     pub(crate) fn prepare(
         &mut self,
         device: &Arc<Device>,
         size: [u32; 2],
         lobes: bool,
+        budget: u32,
     ) -> Result<()> {
+        // The shader takes 0 for no budget.
+        self.budget = budget.max(1);
         self.staged = None;
         let count = if lobes { LOBED } else { MIRRORED };
         if (self.active.as_ref())
@@ -568,6 +617,7 @@ impl Images {
                 named("reflections, odd frames")?,
                 named("reflections history, even frames")?,
                 named("reflections history, odd frames")?,
+                StorageImage::new(device, [1, 1], 1, false, "reflections pace")?,
             ]);
             return Ok(());
         }
@@ -591,6 +641,7 @@ impl Images {
             self.active = Some(staged);
             self.last = None;
             self.resolved = None;
+            self.paced = false;
         }
     }
 
@@ -608,6 +659,7 @@ impl Images {
         self.staged = None;
         self.last = None;
         self.resolved = None;
+        self.paced = false;
     }
 
     /// Forgets the kept colors, keeping the images allocated.
@@ -636,24 +688,35 @@ impl Images {
             frame,
             noise: 1 + (self.resolves % 64) as u32,
             last: (self.resolved).filter(|last| self.staged.is_none() && last.frame + 1 == frame),
+            paced: self.paced && self.staged.is_none(),
+            budget: self.budget,
         })
     }
 
     /// Notes that submitted frame `frame` averaged its rays, for the next to average on from.
     ///
-    /// It was drawn from `eye` at `exposure` by `clip_from_world` (with antialiasing's offset) and
-    /// `unjittered` (without).
+    /// It was drawn at `size` from `eye` at `exposure` by `clip_from_world` (with antialiasing's offset)
+    /// and `unjittered` (without). `paced`: whether rays went through the scene too, so it wrote the pace.
+    /// A pace that nothing goes on counting for would slow the view's own rays for good.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "how the frame was drawn, each apart"
+    )]
     pub(crate) fn resolved(
         &mut self,
         frame: u64,
+        size: [u32; 2],
         clip_from_world: Mat4,
         unjittered: Mat4,
         eye: Vec3,
         exposure: f32,
+        paced: bool,
     ) {
         self.resolves += 1;
+        self.paced = paced;
         self.resolved = Some(Resolved {
             frame,
+            size,
             unjittered,
             ways: ways(clip_from_world, eye),
             eye,
@@ -669,12 +732,10 @@ impl Images {
             .map_or(0, Vec::len)
     }
 
-    /// What frame `frame` traces against, if the frame before kept colors at `size`, the view
-    /// isn't `cut`, and no fresh replacement images are staged.
-    pub(crate) fn traced_against(&self, frame: u64, size: [u32; 2], cut: bool) -> Option<Kept> {
-        (self.last).filter(|last| {
-            !cut && self.staged.is_none() && last.frame + 1 == frame && last.size == size
-        })
+    /// What frame `frame` traces against, if the frame before kept colors, the view isn't `cut`, and
+    /// no fresh replacement images are staged.
+    pub(crate) fn traced_against(&self, frame: u64, cut: bool) -> Option<Kept> {
+        (self.last).filter(|last| !cut && self.staged.is_none() && last.frame + 1 == frame)
     }
 
     /// Notes that submitted frame `frame` kept the view's colors at `size`, for the next frame's
@@ -693,6 +754,7 @@ impl Images {
         self.last = Some(Kept {
             frame,
             size,
+            room: (self.active.as_ref()).map_or(size, |images| images[0].size()),
             clip_from_world,
             camera: medium.camera,
             exposure,
@@ -736,11 +798,12 @@ impl Images {
 
 /// Traces the view's reflections and keeps its colors.
 ///
-/// Its pipelines are the depth pyramid (first level and the rest), trace, indirect dispatch
+/// Its pipelines are the depth pyramid (first level and the rest), deal, trace, indirect dispatch
 /// preparation, optional ray-traced fallback (built lazily on first active frame), blur, and keep.
 pub(crate) struct ReflectionPass {
     depth: ComputePipeline,
     reduce: ComputePipeline,
+    deal: ComputePipeline,
     trace: ComputePipeline,
     prepare_dispatch: ComputePipeline,
     rt: Option<RtPipelines>,
@@ -811,6 +874,17 @@ pub(crate) struct RtRecordInputs<'a> {
     pub(crate) frame_data: &'a RtFrameDataFn<'a>,
 }
 
+/// The passes that deal out a frame's rays over their lobes, inside [`Plan`].
+struct Deal {
+    pass: PassId,
+    /// Sizes the trace's dispatch.
+    dispatch: PassId,
+    /// The rays due, as `Push::due` in `shaders/reflections.slang` says.
+    due: BufferId,
+    /// The image of the pace they're dealt at.
+    pace: ImageId,
+}
+
 /// Ray-traced reflection fallback buffers and passes inside [`Plan`].
 struct RtPlan {
     missed_pixels: BufferId,
@@ -836,6 +910,7 @@ pub(crate) struct Plan {
     kept: ImageId,
     reflected: ImageId,
     surfaces: ImageId,
+    deal: Option<Deal>,
     trace: PassId,
     rt: Option<RtPlan>,
     after: After,
@@ -934,7 +1009,8 @@ pub(crate) struct Keep {
 /// How a frame draws the view, for its reflections.
 ///
 /// - `clip_from_view` is a perspective, with antialiasing's offset.
-/// - `unjittered` is this frame's world-to-clip matrix without antialiasing's offset.
+/// - `unjittered` is this frame's world-to-clip matrix without antialiasing's `offset`, which is in
+///   normalized coordinates.
 /// - `kept` holds the kept colors' clip space, exposure and medium state from
 ///   [`Images::traced_against`]. Without them, no ray looks for its hit in the view.
 /// - `kept_scale` rescales the kept colors to this frame's exposure (its exposure over theirs).
@@ -945,6 +1021,7 @@ pub(crate) struct Seen {
     pub(crate) clip_from_view: Mat4,
     pub(crate) world_from_view: Mat4,
     pub(crate) unjittered: Mat4,
+    pub(crate) offset: Vec2,
     pub(crate) camera: Vec3,
     pub(crate) exposure: f32,
     pub(crate) kept: Option<Kept>,
@@ -968,6 +1045,7 @@ impl ReflectionPass {
         Ok(Self {
             depth: pipeline("reflections depth", c"depth_main")?,
             reduce: pipeline("reflections depth levels", c"reduce_main")?,
+            deal: pipeline("reflections deal", c"deal_main")?,
             trace: pipeline("reflections", c"trace_main")?,
             prepare_dispatch: pipeline("reflections dispatch", c"prepare_dispatch_main")?,
             rt: None,
@@ -999,9 +1077,9 @@ impl ReflectionPass {
         self.rt = Some(rt);
     }
 
-    /// Upper-bounds the frame-arena bytes uploaded to average rays over their lobes.
+    /// Upper-bounds the frame-arena bytes uploaded to deal out rays over their lobes and average them.
     pub(crate) fn resolve_upload_bytes() -> u64 {
-        (size_of::<Resolve>() as u64).next_multiple_of(16)
+        ((size_of::<Resolve>() + size_of::<Trace>()) as u64).next_multiple_of(16)
     }
 
     /// Upper-bounds extra frame-arena bytes uploaded by [`record`](Self::record) when ray-traced
@@ -1032,6 +1110,7 @@ impl ReflectionPass {
     /// `lobes`, [`LOBED`] says. The passes:
     ///
     /// - the depth pyramid's levels, in a buffer of the graph's;
+    /// - with `lobes`, each pixel's surface and the rays due, for the trace;
     /// - the trace, into each ray's light, its surface and its plane;
     /// - optional dispatch preparation and ray-traced fallback over SSR misses;
     /// - the blurs of the levels after, or with `lobes`, the mean over each lobe.
@@ -1066,6 +1145,10 @@ impl ReflectionPass {
             let dispatch_args = graph.buffer("reflections dispatch", 16);
             (inputs, missed_pixels, dispatch_args)
         });
+        let due = lobes.map(|_| {
+            let pixels = u64::from(size[0]) * u64::from(size[1]);
+            graph.buffer("reflections due", 16 + pixels * 4)
+        });
         let mut levels = [None; MOST_LEVELS];
         for (i, level) in levels.iter_mut().take(count).enumerate() {
             let pass = graph.compute(label!("reflections depth"));
@@ -1073,10 +1156,8 @@ impl ReflectionPass {
                 0 => {
                     let pass = (distinct.iter().chain([&back]))
                         .fold(pass, |pass, &depth| pass.sample(depth));
-                    match rt_buffers {
-                        Some((_, _, dispatch_args)) => pass.write_buffer(dispatch_args),
-                        None => pass,
-                    }
+                    let counted = rt_buffers.map(|(_, _, dispatch_args)| dispatch_args);
+                    (counted.into_iter().chain(due)).fold(pass, ComputePass::write_buffer)
                 }
                 _ => pass,
             };
@@ -1097,9 +1178,41 @@ impl ReflectionPass {
             let pixels = u64::from(size[0]) * u64::from(size[1]);
             graph.buffer("reflections rays", pixels * 8)
         });
+        let averaged =
+            (lobes.and_then(|lobes| lobes.last)).map(|_| [planes, graph.target(first + 7 - turn)]);
+        let pace = lobes.map(|_| graph.target(first + 8));
+        let deal = found.zip(due).zip(pace).map(|((found, due), pace)| {
+            let pass = (graph.compute(label!("reflections deal")))
+                .read_buffer(pyramid)
+                .write_buffer(found)
+                .write_buffer(due);
+            let sampled = (distinct.iter().copied())
+                .chain(normals.into_iter().flatten())
+                .chain(distinct_motions.into_iter().flatten())
+                .chain(averaged.into_iter().flatten())
+                .chain(lobes.and_then(|lobes| lobes.paced.then_some(pace)));
+            let pass = sampled
+                .fold(pass, ComputePass::sample)
+                .overwrite(reflected)
+                .overwrite(surfaces)
+                .add();
+            let dispatch = (graph.compute(label!("reflections due")))
+                .write_buffer(due)
+                .add();
+            Deal {
+                pass,
+                dispatch,
+                due,
+                pace,
+            }
+        });
         let trace = (graph.compute(label!("reflections")))
             .read_buffer(pyramid)
             .sample(back);
+        let trace = match due {
+            Some(due) => trace.indirect(due),
+            None => trace,
+        };
         let sampled = distinct
             .iter()
             .copied()
@@ -1123,17 +1236,18 @@ impl ReflectionPass {
                 .write_buffer(dispatch_args),
             None => trace,
         };
-        let trace = trace.overwrite(reflected).overwrite(surfaces);
         let trace = match found {
-            Some(found) => trace.write_buffer(found),
-            None => trace.overwrite(planes),
+            Some(found) => (trace.write(reflected).write(surfaces)).write_buffer(found),
+            None => (trace.overwrite(reflected).overwrite(surfaces)).overwrite(planes),
         };
         let trace = trace.add();
         let rt = rt_buffers.map(|(inputs, missed_pixels, dispatch_args)| {
-            let prepare_dispatch = graph
-                .compute(label!("reflections dispatch"))
-                .write_buffer(dispatch_args)
-                .add();
+            let pass = (graph.compute(label!("reflections dispatch"))).write_buffer(dispatch_args);
+            let prepare_dispatch = match pace {
+                Some(pace) => pass.write(pace),
+                None => pass,
+            }
+            .add();
             let mut rt_pass = graph
                 .compute(label!("reflections rt"))
                 .indirect(dispatch_args)
@@ -1227,6 +1341,7 @@ impl ReflectionPass {
             kept,
             reflected,
             surfaces,
+            deal,
             trace,
             rt,
             after,
@@ -1287,7 +1402,8 @@ impl ReflectionPass {
                     pyramid: pass.address(plan.pyramid),
                     depths: plan.depths.map(|depth| pass.sampled(depth)),
                     size,
-                    source: u32::from(plan.rt.is_some()),
+                    source: u32::from(plan.rt.is_some()) | u32::from(plan.deal.is_some()) << 1,
+                    due: (plan.deal.as_ref()).map_or(0, |deal| pass.address(deal.due)),
                     back: pass.sampled(plan.back),
                     depth_mul,
                     depth_add,
@@ -1318,6 +1434,9 @@ impl ReflectionPass {
         // The shader's view space has Z ahead. The world's views look down -Z.
         let ahead = Mat4::from_scale(Vec3::new(1.0, 1.0, -1.0));
         let world_from_ahead = seen.world_from_view * ahead;
+        if let Some(deal) = &plan.deal {
+            self.deal(frame, plan, deal, seen)?;
+        }
         let mut pass = frame.compute(plan.trace);
         let normals =
             (plan.normals).map(|normals| normals.map_or(0, |normals| pass.sampled(normals)));
@@ -1425,6 +1544,10 @@ impl ReflectionPass {
                 After::Blurs { .. } => 0,
                 After::Resolve { lobes, .. } => lobes.noise,
             },
+            kept_size: prev.size,
+            kept_room: prev.room,
+            // The rest is `deal_main`'s.
+            ..Trace::zeroed()
         };
         let push = Push {
             pyramid: pass.address(plan.pyramid),
@@ -1445,17 +1568,18 @@ impl ReflectionPass {
                 After::Blurs { .. } => 0,
                 After::Resolve { found, .. } => pass.address(*found),
             },
+            due: (plan.deal.as_ref()).map_or(0, |deal| pass.address(deal.due)),
             frame: lit,
             ..Push::default()
         };
         pass.set_pipeline(tracing);
         pass.push_constants(bytemuck::bytes_of(&push));
         // Over the levels' padding too, because the trace clears it.
-        let [width, height] = match &plan.after {
-            After::Blurs { .. } => padded(plan.size),
-            After::Resolve { .. } => plan.size,
-        };
-        pass.dispatch(dispatch([width, height]));
+        let [width, height] = padded(plan.size);
+        match &plan.deal {
+            Some(deal) => pass.dispatch_indirect(deal.due, 0),
+            None => pass.dispatch(dispatch([width, height])),
+        }
         drop(pass);
         if let Some(rt_plan) = &plan.rt {
             let rt_inputs =
@@ -1465,6 +1589,11 @@ impl ReflectionPass {
                 let push = Push {
                     size: plan.size,
                     dispatch_args: pass.address(rt_plan.dispatch_args),
+                    source_size: match &plan.after {
+                        After::Resolve { lobes, .. } => [lobes.budget, u32::from(lobes.paced)],
+                        After::Blurs { .. } => [0; 2],
+                    },
+                    target: (plan.deal.as_ref()).map_or(0, |deal| pass.storage(deal.pace, 0)),
                     ..Push::default()
                 };
                 pass.set_pipeline(&self.prepare_dispatch);
@@ -1544,6 +1673,80 @@ impl ReflectionPass {
         Ok(())
     }
 
+    /// Records the pass that finds each pixel's surface and deals out the rays over their lobes, and
+    /// the one that sizes their dispatch.
+    fn deal(&self, frame: &mut Frame<'_>, plan: &Plan, deal: &Deal, seen: &Seen) -> Result<()> {
+        let After::Resolve {
+            lobes,
+            found,
+            previous: [surfaces, _, kept],
+            ..
+        } = &plan.after
+        else {
+            return Ok(());
+        };
+        let Unprojection {
+            view_mul,
+            view_add,
+            depth_mul,
+            depth_add,
+        } = Unprojection::new(seen.clip_from_view);
+        let (levels, starts, _) = pyramid(plan.size);
+        let ahead = Mat4::from_scale(Vec3::new(1.0, 1.0, -1.0));
+        let mut pass = frame.compute(deal.pass);
+        let sampled = |image: Option<ImageId>| image.map_or(0, |image| pass.sampled(image));
+        let last = |image: ImageId| sampled(lobes.last.map(|_| image));
+        let trace = Trace {
+            view_from_world: ahead * seen.world_from_view.inverse(),
+            view_mul: view_mul.to_array(),
+            view_add: view_add.to_array(),
+            depth_mul,
+            depth_add,
+            size: plan.size,
+            target: pass.storage(plan.reflected, 0),
+            surfaces: pass.storage(plan.surfaces, 0),
+            levels: levels as u32,
+            starts,
+            normals: plan.normals.map(sampled),
+            motions: plan.motions.map(sampled),
+            rt_flags: u32::from(seen.whole) << 2,
+            noise: lobes.noise,
+            averaged_clip_from_view: lobes.last.map_or(Mat4::IDENTITY, |last| {
+                last.unjittered * seen.world_from_view * ahead
+            }),
+            averaged_surfaces: last(*surfaces),
+            averaged_kept: last(*kept),
+            offset: (0.5 * seen.offset * Vec2::from(plan.size.map(|side| side as f32))).to_array(),
+            paced: sampled(lobes.paced.then_some(deal.pace)),
+            kept_size: lobes.last.map_or(plan.size, |last| last.size),
+            ..Trace::zeroed()
+        };
+        let push = Push {
+            pyramid: pass.address(plan.pyramid),
+            trace: pass.upload(bytemuck::bytes_of(&trace))?.address(),
+            depths: plan.depths.map(|depth| pass.sampled(depth)),
+            size: plan.size,
+            found: pass.address(*found),
+            due: pass.address(deal.due),
+            ..Push::default()
+        };
+        pass.set_pipeline(&self.deal);
+        pass.push_constants(bytemuck::bytes_of(&push));
+        let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));
+        pass.dispatch([across, down, 1]);
+        drop(pass);
+        let mut pass = frame.compute(deal.dispatch);
+        let push = Push {
+            size: plan.size,
+            dispatch_args: pass.address(deal.due),
+            ..Push::default()
+        };
+        pass.set_pipeline(&self.prepare_dispatch);
+        pass.push_constants(bytemuck::bytes_of(&push));
+        pass.dispatch([1, 1, 1]);
+        Ok(())
+    }
+
     /// Records the mean over each lobe of `plan`'s rays, if they spread over them.
     ///
     /// Once submitted, the frame notes it with [`Images::resolved`].
@@ -1570,6 +1773,7 @@ impl ReflectionPass {
         let here = Mat4::from_translation(seen.camera);
         let last = lobes.last.unwrap_or(Resolved {
             frame: 0,
+            size: plan.size,
             unjittered: seen.unjittered,
             ways: [Vec3::ZERO; 3],
             eye: seen.camera,
@@ -1608,7 +1812,8 @@ impl ReflectionPass {
             motions: (plan.motions).map(|motion| motion.map_or(0, |motion| pass.sampled(motion))),
             depths: plan.depths.map(|depth| pass.sampled(depth)),
             per_unit: plan.size[1] as f32 / view_mul.y.abs(),
-            unused: [0; 3],
+            unused: 0,
+            previous_size: last.size,
         };
         let push = ResolvePush {
             resolve: pass.upload(bytemuck::bytes_of(&resolve))?.address(),
@@ -1679,7 +1884,7 @@ mod tests {
         images.kept(7, [64, 32], clip_from_world, 0.5, medium);
         let by = Vec3::new(1024.0, 50.0, -2048.0);
         images.moved(by);
-        let moved = images.traced_against(8, [64, 32], false).expect("kept");
+        let moved = images.traced_against(8, false).expect("kept");
         assert_eq!(moved.exposure, 0.5);
         assert_eq!(moved.camera, viewpoint.position.as_vec3() - by);
         assert_eq!(moved.fog.expect("fog").height, 12.5 - by.y);
@@ -1718,8 +1923,7 @@ mod tests {
         assert_eq!(padded([4, 16]), [64, 64]);
     }
 
-    /// Kept colors are traced against only at the same size, with the exposure they were kept at,
-    /// and never across a cut.
+    /// Kept colors are traced against with the exposure they were kept at, and never across a cut.
     ///
     /// They aren't once a cut forgets them or the images go, like for a frame without reflections
     /// or a resize, even if the next frame number comes. Images made again hold nothing.
@@ -1731,23 +1935,22 @@ mod tests {
             fog_volumed: true,
             ..KeptMedium::default()
         };
-        assert_eq!(images.traced_against(1, [8, 4], false), None);
+        assert_eq!(images.traced_against(1, false), None);
         images.kept(5, [8, 4], drawn, 0.25, medium);
-        let kept = images.traced_against(6, [8, 4], false).expect("kept");
+        let kept = images.traced_against(6, false).expect("kept");
         assert_eq!((kept.clip_from_world, kept.exposure), (drawn, 0.25));
         assert!(kept.fog_volumed);
-        assert_eq!(images.traced_against(6, [8, 4], true), None);
-        assert_eq!(images.traced_against(7, [8, 4], false), None);
-        assert_eq!(images.traced_against(5, [8, 4], false), None);
-        assert_eq!(images.traced_against(6, [8, 5], false), None);
+        assert_eq!(images.traced_against(6, true), None);
+        assert_eq!(images.traced_against(7, false), None);
+        assert_eq!(images.traced_against(5, false), None);
         images.carry(6);
-        let carried = images.traced_against(7, [8, 4], false).expect("carried");
+        let carried = images.traced_against(7, false).expect("carried");
         assert!(!carried.fog_volumed);
         images.cut();
-        assert_eq!(images.traced_against(7, [8, 4], false), None);
+        assert_eq!(images.traced_against(7, false), None);
         images.kept(5, [8, 4], drawn, 0.25, medium);
         images.forget();
-        assert_eq!(images.traced_against(6, [8, 4], false), None);
+        assert_eq!(images.traced_against(6, false), None);
     }
 
     #[test]

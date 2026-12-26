@@ -114,7 +114,7 @@ const NEE_RAYS: u32 = 16;
 const AIMED_RAYS: u32 = 16;
 const LAMPS_ROUND: u32 = 4;
 
-/// Base pairs updated per frame through ray queries and walked hierarchies.
+/// Base pairs updated per frame through ray queries, and through walked hierarchies or a Mac's hardware.
 const QUERIED_PAIRS: u32 = 512;
 const WALKED_PAIRS: u32 = 256;
 
@@ -735,8 +735,9 @@ const PLACES_SHARE: u64 = 32;
 
 /// How many scenes' probes may be put by in what `memory` leaves: none past three quarters of it.
 pub(crate) fn most_places(memory: MemoryBudget) -> usize {
-    let texels = SIZES.iter().map(|[x, y]| u64::from(x * y));
-    let bytes = texels.sum::<u64>() * 8;
+    // All but the shares of the sky hold halves.
+    let [halves @ .., bytes] = SIZES.map(|[x, y]| u64::from(x * y));
+    let bytes = halves.iter().sum::<u64>() * 8 + bytes * 4;
     if memory.usage + bytes > memory.budget / 4 * 3 {
         return 0;
     }
@@ -1612,6 +1613,8 @@ struct StaticTracker {
     /// Whether the round has begun again for a lamp that was switched. It does once, so that it ends where
     /// one is switched in every frame.
     relit_again: bool,
+    /// Whether a lamp was switched while the round couldn't begin again, so it does as soon as it can.
+    relit_switched: bool,
     /// How many rounds have ended since they began to look.
     ///
     /// Past [`RELIT_ROUNDS`] of them, settled probes take new rays in every other frame that others warm in,
@@ -1691,7 +1694,7 @@ impl StaticTracker {
         };
         if scene.reset {
             (tracker.relit_rounds, tracker.relit_anew) = (0, 0);
-            tracker.relit_rebuilt_next = false;
+            (tracker.relit_rebuilt_next, tracker.relit_switched) = (false, false);
             tracker.relit_lasts = 0;
         }
         let done = match tracker.relit_finds {
@@ -1719,7 +1722,8 @@ impl StaticTracker {
         }
         // What changed as every probe starts over is nothing they held.
         let last = last.filter(|_| !scene.reset);
-        let relit = last.is_some_and(|last| !last.lit_as(&signature));
+        let late = std::mem::take(&mut tracker.relit_switched);
+        let relit = late || last.is_some_and(|last| !last.lit_as(&signature));
         // What a wall that has loaded hides, probes go on holding, as light through it.
         let built =
             scene.partial || scene.disturbed || last.is_some_and(|last| !last.built_as(&signature));
@@ -1735,13 +1739,14 @@ impl StaticTracker {
                 false => tracker.relit_done == 0 && !scene.partial,
             };
             // Those looked at before a lamp was switched would wait for the next round.
-            let again = scene.switched && ongoing && !tracker.relit_again;
+            let again = (scene.switched || late) && ongoing && !tracker.relit_again;
             if ongoing && waits {
                 tracker.relit_rebuilt_next |= built;
+                tracker.relit_switched = again;
             } else if built || !ongoing || again {
                 tracker.relit_again = again;
                 tracker.relit_finds = true;
-                tracker.relit_rebuilt = built;
+                tracker.relit_rebuilt = built || tracker.relit_rebuilt_next;
                 tracker.relit_rebuilt_next = false;
                 (tracker.relit_done, tracker.relit_looked) = (0, 0);
             }
@@ -3463,6 +3468,17 @@ mod tests {
         let looks = looks.collect::<Vec<_>>();
         assert_eq!(looks[..3], [(true, 0), (true, 0), (true, 1)]);
         assert!(looks[3..].iter().all(|&(looks, _)| !looks), "{looks:?}");
+        // In the frame that ends the look, it begins again in the next.
+        let mut ends = tracker;
+        let looks = [0, 1, 2, 2, 2, 2].into_iter().enumerate();
+        let looks = looks.map(|(frame, changes)| {
+            let scene = if frame == 2 { switches } else { still };
+            let pending = ends.evaluate(sig(50 + changes, 1, 1), scene, PAIRS);
+            ends = pending.tracker;
+            pending.relit & RELIT_LOOKS != 0
+        });
+        let looks = looks.collect::<Vec<_>>();
+        assert_eq!(looks, [true, true, false, true, true, false]);
         // So they do under a lamp that blinks, though it's still for some rounds between.
         let mut blinks = tracker;
         let blinking = (0..600).map(|frame| 42 + frame / 30 % 2);

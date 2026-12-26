@@ -22,11 +22,14 @@ static const float MIRROR_ALPHA = 1.0e-4;
 // How far a ray that left the scene went, as resolve.slang takes it: past everything.
 static const float RAY_ESCAPED = 65504.0;
 
-// Below this roughness each pixel traces its own ray every frame, as a narrow lobe takes little
-// from its neighbors' hits. Above it, every other frame, or every fourth where the surface shows
-// less than `FAINT` of what it reflects, whose grain is as faint.
+// A pixel that the last frame didn't show traces its own ray every frame below this roughness, as a
+// narrow lobe takes little from its neighbors' hits. Above it, every other frame, or every fourth
+// where the surface shows less than `FAINT` of what it reflects, whose grain is as faint. One that
+// it did show traces as often, or as seldom as resolve.slang found that its neighbors' rays let it.
 static const float ALWAYS_BELOW = 0.2;
 static const float FAINT = 0.25;
+// The most frames a pixel's ray waits.
+static const uint SLOWEST = 16;
 
 // Which of the 64 frames' noise turns a surface of `roughness`'s rays in frame `frame`. Below
 // `NARROW`, 8 of them in turn, as antialiasing's offsets come round: a lobe a pixel or so wide
@@ -51,7 +54,8 @@ float lobe_shown(Lobe lobe) {
     return lobe.reflectance + (1.0 - lobe.reflectance) * c * c * c * c * c;
 }
 
-// Every how many frames a pixel of `lobe` and `roughness` traces its ray: 1, 2 or 4.
+// Every how many frames a pixel of `lobe` and `roughness` traces its ray, going by them alone: 1, 2
+// or 4.
 uint ray_every(Lobe lobe, float roughness) {
     if (roughness < ALWAYS_BELOW) {
         return 1u;
@@ -59,24 +63,56 @@ uint ray_every(Lobe lobe, float roughness) {
     return lobe_shown(lobe) < FAINT ? 4u : 2u;
 }
 
-// Whether frame `frame` is one in which `pixel` traces, `every` how many: in turn over a square of
-// 2 by 2, across it first, so that a pixel tracing every fourth frame does where every other would.
+// Whether frame `frame` is one in which `pixel` traces, `every` how many, a power of 2 up to
+// `SLOWEST`: in turn over a square of 2 by 2, across it first, and past that over the 2 by 2 such
+// squares of one of 4 by 4, another each frame. So a pixel tracing seldom does where every one that
+// traces more often would.
 bool ray_due(uint2 pixel, uint frame, uint every) {
-    uint turn = ((pixel.x + pixel.y) & 1u) + 2u * (pixel.y & 1u);
-    return ((turn + frame) & (every - 1u)) == 0u;
+    uint2 low = pixel & 1u;
+    uint2 high = (pixel >> 1u) & 1u;
+    uint turn = (low.x ^ low.y) + 2u * low.y + frame;
+    uint far = (high.x ^ high.y) + 2u * high.y + frame + frame / 4u;
+    return (turn & (every - 1u) & 3u) == 0u && (far & ((every - 1u) >> 2u)) == 0u;
 }
 
-// `pixel`, or the nearest beside it whose ray is due, as `ray_due` says.
+// The place that `pixel`'s noise goes by: where it is among the pixels that `ray_due` has trace in one
+// frame at that rate. Those beside each other then take ways far apart, as every pixel's neighbors
+// do. By their pixels, 1 in 16's rays clump, and squares of 8 pixels stray by 1.6 times as much.
+// 1 in 2's gain nothing by it, and find a small bright lamp less often together, which dims it.
+uint2 ray_cell(uint2 pixel, uint every) {
+    return uint2(pixel.x >> (uint(every > 2u) + uint(every > 4u)),
+                 pixel.y >> (uint(every > 2u) + uint(every > 8u)));
+}
+
+// `pixel`, or one beside it in its square whose ray is due, as `ray_due` says.
 int2 ray_near(int2 pixel, uint frame, uint every) {
-    if (every == 1u || ray_due(uint2(pixel), frame, every)) {
-        return pixel;
+    uint2 low = uint2(pixel) & 1u;
+    uint2 high = (uint2(pixel) >> 1u) & 1u;
+    uint turn = 0u - frame;
+    uint far = 0u - (frame + frame / 4u);
+    if (every > 1u) {
+        low.y = every > 2u ? (turn >> 1u) & 1u : low.y;
+        low.x = (turn & 1u) ^ low.y;
     }
-    int2 beside = pixel ^ int2(1, 0);
-    if (ray_due(uint2(beside), frame, every)) {
-        return beside;
+    if (every > 4u) {
+        high.y = every > 8u ? (far >> 1u) & 1u : high.y;
+        high.x = (far & 1u) ^ high.y;
     }
-    int2 under = pixel ^ int2(0, 1);
-    return ray_due(uint2(under), frame, every) ? under : pixel ^ int2(1, 1);
+    return (pixel & ~3) | int2(low + 2u * high);
+}
+
+// The `frames` a history holds, 1 to 128, and how seldom its pixel's next ray is due, every 2 to the
+// power of `step` frames, in one number: a half float holds the frames to 2%.
+float held_packed(float frames, uint step) {
+    return 8.0 * float(step) + log2(max(frames, 1.0));
+}
+
+float held_frames(float packed) {
+    return exp2(packed - 8.0 * floor(packed / 8.0));
+}
+
+uint held_every(float packed) {
+    return 1u << uint(packed / 8.0);
 }
 
 // The alpha a normals' image holds where a surface may show a reflection: 1 more than its
