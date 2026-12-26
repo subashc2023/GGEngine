@@ -65,6 +65,8 @@ pub unsafe fn begin(name: &str, dir: &Path) -> PathBuf {
     // SAFETY: the caller guarantees that no other thread exists yet to read the environment.
     unsafe {
         std::env::set_var("VK_LOADER_LAYERS_DISABLE", "~implicit~");
+        // As games run.
+        crate::quicken_loads();
         if std::env::var_os("RUST_LOG").is_none() {
             std::env::set_var("RUST_LOG", "warn,gg_gpu::vulkan::general=error");
         }

@@ -513,7 +513,7 @@ impl Pixels<'_> {
 
 /// How a renderer's rays find what they hit, for views that show [`ViewMode::PathTraced`].
 ///
-/// Both ways find the same triangles, so a view shows the same light by either.
+/// Each way finds the same triangles, so a view shows the same light by any.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tracing {
     /// It traces nothing, so such a view shows black, warning `renderer.no_tracing`.
@@ -522,16 +522,17 @@ pub enum Tracing {
     /// that keeps what bounce light traces does ([`Settings::bounce_light`]):
     ///
     /// - A device with ray queries takes about 10 MiB more of the GPU's memory.
-    /// - Without them, each unskinned model mesh's positions and level 0's indices stay on the CPU
-    ///   until it's first traced.
+    /// - Without them, each model mesh's positions and level 0's indices stay on the CPU until it's
+    ///   first traced.
     Off,
-    /// Through ray queries where the GPU has them, and else as [`Walked`](Self::Walked).
+    /// By the GPU's hardware where it has any, and else as [`Walked`](Self::Walked).
     Best,
-    /// Through ray queries, to test them. A GPU without them keeps the renderer from starting
+    /// By the GPU's hardware, to test it: ray queries, or on a Mac, Metal's rays
+    /// ([`gg_gpu::MetalRays`]). A GPU without either keeps the renderer from starting
     /// (`gpu.no_ray_query`).
     Queried,
     /// Through hierarchies of boxes the renderer builds on the CPU and walks in its shader, to
-    /// test them: the way of a GPU without ray queries, as macOS's are.
+    /// test them: the way of a GPU without hardware for rays, as Macs' before the M3 are.
     Walked,
 }
 
@@ -575,7 +576,7 @@ pub struct Settings<'a> {
     /// Off (`false`) by default so games without bounce light pay no ray-query or BVH source
     /// overhead. When enabled, the renderer keeps what rays trace through, as one that traces
     /// paths does ([`Tracing`]): the device opens with ray queries where the GPU has them, about
-    /// 10 MiB more of its memory, and without them each unskinned model mesh keeps its positions
+    /// 10 MiB more of its memory, and without them each model mesh keeps its positions
     /// and level 0's indices on the CPU until it's first traced. Under [`Tracing::Walked`] or
     /// [`Tracing::Queried`], rays find hits as it says.
     pub bounce_light: bool,

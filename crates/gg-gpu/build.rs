@@ -1,5 +1,5 @@
 //! Compiles VMA from the sources vendored in `vendor/`. VMA's Rust declarations are generated once
-//! and checked in: see `src/vma/bindings.rs`. On macOS it also builds the Metal intersector.
+//! and checked in: see `src/vma/bindings.rs`. On macOS it also builds what has shaders trace by Metal's rays.
 
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {

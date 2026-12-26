@@ -3524,11 +3524,19 @@ pub(crate) fn many_emitters_build_deterministically_and_refit() {
     shut_down(renderer);
 }
 
-/// Skinned meshes build and refit dynamic BLASes under ray queries so traced geometry follows
-/// animated joint poses across frames.
+/// Rays find a skinned mesh as its joints pose it, frame by frame, through ray queries.
 pub(crate) fn path_traced_skinned_mesh_follows_animated_pose() {
+    follows_animated_pose(Tracing::Queried);
+}
+
+/// As [`path_traced_skinned_mesh_follows_animated_pose`], through walked hierarchies.
+pub(crate) fn walked_skinned_mesh_follows_animated_pose() {
+    follows_animated_pose(Tracing::Walked);
+}
+
+fn follows_animated_pose(tracing: Tracing) {
     const SIZE: u32 = 64;
-    let Some(mut renderer) = bounce_renderer_with(SIZE, SIZE, Tracing::Queried, true) else {
+    let Some(mut renderer) = bounce_renderer_with(SIZE, SIZE, tracing, true) else {
         return;
     };
     let mut stores = Stores::default();
@@ -3613,7 +3621,7 @@ pub(crate) fn path_traced_skinned_mesh_follows_animated_pose() {
     let left_bent = pixel_at(&bent_frame, SIZE, [20, 20]);
     assert!(
         left_bent[0] > 180 && top_bent[0] < 10,
-        "bent skinned pose did not update dynamic BLAS: top={top_bent:?}, left={left_bent:?}"
+        "rays miss the bent skinned pose: top={top_bent:?}, left={left_bent:?}"
     );
     // Probes, close-range light and reflections trace it too. Each of their passes checks that it
     // declared the skinned vertices, whose reads validation doesn't see.
@@ -3654,6 +3662,9 @@ pub(crate) fn tlas_oom_after_scene_change_pauses_tracing_and_recovers() {
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
         return;
     };
+    if !renderer.queries_rays() {
+        return harness::skip("what Metal's rays hit isn't in memory the renderer limits");
+    }
     let mut stores = Stores {
         lights: vec![RenderLight {
             color: Vec3::splat(PI),

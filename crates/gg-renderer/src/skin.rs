@@ -9,6 +9,9 @@
 //! by its indices, outside the visibility buffer. When the previous consecutive frame skinned the
 //! same mesh with the same source buffer and joint count, the pass also packs each vertex's
 //! previous-frame local position after its vertices so draws compute per-vertex limb motion.
+//!
+//! Where rays walk hierarchies, passes after it fit each skinned mesh's hierarchy round its moved
+//! vertices (`shaders/pose.slang`), in the same buffer.
 
 use std::collections::HashMap;
 use std::mem::offset_of;
@@ -27,8 +30,10 @@ use crate::mesh::MeshPass;
 use crate::{Draws, PackedVertex};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/skin.spv"));
+static POSE_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pose.spv"));
 
-/// Threads per workgroup of `shaders/skin.slang`, a vertex each.
+/// Threads per workgroup of `shaders/skin.slang`, a vertex each, and of `shaders/pose.slang`, a
+/// triangle or a node each.
 const GROUP: u32 = 64;
 
 /// The most workgroups across a dispatch on every device. A mesh of more vertices moves in several
@@ -50,6 +55,10 @@ const ALIGN: u64 = 16;
 /// previous-frame local positions are written, so a world's skins could otherwise take the buffer
 /// past the device's limit. The skins past it draw as bound.
 const MOST_SKINNED: u64 = 512 << 20;
+
+/// The most bytes of posed hierarchies a frame makes, some 13 million triangles'. Rays miss the
+/// skins past it.
+const MOST_POSED: u64 = 512 << 20;
 
 /// `SkinPush` in `shaders/skin.slang`.
 #[repr(C)]
@@ -78,6 +87,80 @@ const _: () = {
     assert!(offset_of!(SkinPush, has_prev) == 44);
 };
 
+/// `PosePush` in `shaders/pose.slang`.
+#[repr(C)]
+#[derive(Clone, Copy, NoUninit)]
+struct PosePush {
+    nodes: u64,
+    triangles: u64,
+    indices: u64,
+    vertices: u64,
+    posed_nodes: u64,
+    posed_triangles: u64,
+    first: u32,
+    count: u32,
+}
+
+const _: () = {
+    assert!(size_of::<PosePush>() == 56);
+    assert!(offset_of!(PosePush, posed_nodes) == 32);
+    assert!(offset_of!(PosePush, first) == 48);
+};
+
+/// A skinned mesh's hierarchy over it as bound, on the GPU, which frames pose: addresses, and where
+/// each level of its nodes starts, then where the last ends (`gg_bvh::Mesh::by_level`).
+pub(crate) struct Bound<'a> {
+    pub(crate) nodes: u64,
+    pub(crate) triangles: u64,
+    /// The mesh's level 0's indices.
+    pub(crate) indices: u64,
+    pub(crate) levels: &'a [u32],
+    pub(crate) triangle_count: u32,
+}
+
+/// The most levels of a mesh's hierarchy.
+const LEVELS: usize = gg_bvh::MESH_DEPTH as usize;
+
+/// A hierarchy the frame poses: a [`Bound`], and where its nodes start in the frame's buffer. Its
+/// triangles follow them.
+#[derive(Clone, Copy)]
+struct Posing {
+    nodes: u64,
+    triangles: u64,
+    indices: u64,
+    starts: [u32; LEVELS + 1],
+    levels: usize,
+    triangle_count: u32,
+    offset: u64,
+}
+
+impl Posing {
+    fn new(bound: &Bound<'_>, offset: u64) -> Self {
+        let mut starts = [0; LEVELS + 1];
+        starts[..bound.levels.len()].copy_from_slice(bound.levels);
+        Self {
+            nodes: bound.nodes,
+            triangles: bound.triangles,
+            indices: bound.indices,
+            starts,
+            levels: bound.levels.len() - 1,
+            triangle_count: bound.triangle_count,
+            offset,
+        }
+    }
+
+    /// Where its triangles start in the frame's buffer.
+    fn triangles_offset(&self) -> u64 {
+        self.offset + u64::from(self.starts[self.levels]) * size_of::<[u32; 16]>() as u64
+    }
+
+    /// Where its part of the frame's buffer ends.
+    fn end(&self) -> u64 {
+        let triangles = u64::from(self.triangle_count) * size_of::<[u32; 6]>() as u64;
+        (self.triangles_offset() + triangles).next_multiple_of(ALIGN)
+    }
+}
+
 /// A mesh's skinning pose kept from the previous submitted frame.
 struct PrevSkin {
     mesh: u32,
@@ -103,7 +186,8 @@ struct PrevMut<'a> {
 }
 
 /// A mesh the frame moves: its handle, buffer, vertex count, its joints' place among the frame's,
-/// its previous-frame joints' place if matched, and its part's start in the frame's buffer.
+/// its previous-frame joints' place if matched, its part's start in the frame's buffer, and its
+/// hierarchy if rays walk it.
 struct Planned {
     mesh: u32,
     source: u64,
@@ -111,29 +195,33 @@ struct Planned {
     joints: (u32, u32),
     prev_joints: Option<(u32, u32)>,
     offset: u64,
+    posing: Option<Posing>,
 }
 
-/// What the frame's skin pass moves: its buffer and its pass.
+/// What the frame's skin pass moves: its buffer and its pass, then the passes that pose the
+/// hierarchies: their triangles', and their nodes' by level.
 pub(crate) struct SkinPlan {
     pub(crate) buffer: BufferId,
     pass: PassId,
+    poses: [Option<PassId>; LEVELS + 1],
 }
 
 impl SkinPlan {
     /// The graph buffer holding this frame's skinned vertices, each mesh at its planned byte
-    /// offset.
+    /// offset, and after them the hierarchies posed round them.
     pub(crate) fn buffer(&self) -> BufferId {
         self.buffer
     }
 }
 
-/// The pipeline, the frame's plan and previous-frame poses, kept across frames so they allocate
+/// The pipelines, the frame's plan and previous-frame poses, kept across frames so they allocate
 /// nothing once grown.
 pub(crate) struct Skinning {
-    pipeline: Option<ComputePipeline>,
+    pipelines: Option<SkinPipelines>,
     planned: Vec<Planned>,
-    /// Whether skins past [`MOST_SKINNED`] were warned of.
+    /// Whether skins past [`MOST_SKINNED`] were warned of, and hierarchies past [`MOST_POSED`].
     capped: AtomicBool,
+    capped_poses: AtomicBool,
     prev_frame: Option<u64>,
     prev_skins: Vec<PrevSkin>,
     prev_index: HashMap<u32, u32>,
@@ -141,12 +229,20 @@ pub(crate) struct Skinning {
     uses_prev: bool,
 }
 
+/// Skinning's pipelines: vertices', and hierarchies' triangles' and nodes'.
+pub(crate) struct SkinPipelines {
+    vertices: ComputePipeline,
+    triangles: ComputePipeline,
+    nodes: ComputePipeline,
+}
+
 impl Skinning {
     pub(crate) fn new() -> Self {
         Self {
-            pipeline: None,
+            pipelines: None,
             planned: Vec::new(),
             capped: AtomicBool::new(false),
+            capped_poses: AtomicBool::new(false),
             prev_frame: None,
             prev_skins: Vec::new(),
             prev_index: HashMap::new(),
@@ -156,30 +252,39 @@ impl Skinning {
     }
 
     pub(crate) fn has_pipeline(&self) -> bool {
-        self.pipeline.is_some()
+        self.pipelines.is_some()
     }
 
-    pub(crate) fn make_pipeline(device: &Arc<Device>) -> Result<ComputePipeline> {
-        ComputePipeline::new(device, "skin", SPIRV, c"skin_main")
+    pub(crate) fn make_pipeline(device: &Arc<Device>) -> Result<SkinPipelines> {
+        let pose = |name, entry| ComputePipeline::new(device, name, POSE_SPIRV, entry);
+        Ok(SkinPipelines {
+            vertices: ComputePipeline::new(device, "skin", SPIRV, c"skin_main")?,
+            triangles: pose("pose triangles", c"pose_triangles_main")?,
+            nodes: pose("pose nodes", c"pose_nodes_main")?,
+        })
     }
 
-    pub(crate) fn install_pipeline(&mut self, pipeline: ComputePipeline) {
-        self.pipeline = Some(pipeline);
+    pub(crate) fn install_pipeline(&mut self, pipelines: SkinPipelines) {
+        self.pipelines = Some(pipelines);
     }
 
     /// Declares in `graph` the buffer and pass that move `draws`' skins of `meshes`' skinned,
     /// drawable meshes, in order, if any.
     ///
+    /// `bound` gives the hierarchy that rays walk of a mesh whose vertices are at an address, if
+    /// they do. It's posed in the same buffer, so what reads a frame's skins waits for it too.
+    ///
     /// The pass runs on the graphics queue before the passes that draw. Skins move while their
     /// vertices fit within [`MOST_SKINNED`]. From the first that doesn't fit on, skins draw as
     /// bound, warned of once a run (`renderer.too_many_draws`). Previous-frame pose history is
     /// read-only here and updated only by [`Self::commit`] after submission.
-    pub(crate) fn plan(
+    pub(crate) fn plan<'m>(
         &mut self,
         graph: &mut Graph,
         draws: &Draws,
         meshes: &MeshPass,
         frame: u64,
+        bound: impl Fn(u32, u64) -> Option<Bound<'m>>,
     ) -> Option<SkinPlan> {
         let prev = PrevRef {
             frame: self.prev_frame,
@@ -200,9 +305,36 @@ impl Skinning {
         if self.planned.is_empty() {
             return None;
         }
-        let buffer = graph.buffer("skinned vertices", bytes);
+        let (mut end, mut asked, mut levels) = (bytes, bytes, None);
+        for planned in &mut self.planned {
+            let Some(bound) = bound(planned.mesh, planned.source) else {
+                continue;
+            };
+            let posing = Posing::new(&bound, end);
+            asked += posing.end() - end;
+            if asked - bytes > MOST_POSED {
+                continue;
+            }
+            end = posing.end();
+            levels = levels.max(Some(posing.levels));
+            planned.posing = Some(posing);
+        }
+        if asked > end {
+            let past = "rays miss the skins past it";
+            let most = (MOST_POSED, asked - bytes);
+            too_many(&self.capped_poses, "bytes of posed hierarchies", most, past);
+        }
+        let buffer = graph.buffer("skinned vertices", end);
         let pass = graph.compute(label!("skin")).write_buffer(buffer).add();
-        Some(SkinPlan { buffer, pass })
+        let mut poses = [None; LEVELS + 1];
+        for pose in poses.iter_mut().take(levels.map_or(0, |levels| levels + 1)) {
+            *pose = Some(graph.compute(label!("pose")).write_buffer(buffer).add());
+        }
+        Some(SkinPlan {
+            buffer,
+            pass,
+            poses,
+        })
     }
 
     /// Bytes of previous-frame joint matrices uploaded by [`Self::record`] for the current plan.
@@ -244,6 +376,14 @@ impl Skinning {
         find_planned(&self.planned, mesh)
     }
 
+    /// Where the hierarchy the frame poses of `mesh` starts in its buffer: its nodes, then its
+    /// triangles.
+    pub(crate) fn posed(&self, mesh: u32) -> Option<[u64; 2]> {
+        let planned = self.planned.iter().rev().find(|entry| entry.mesh == mesh)?;
+        let posing = planned.posing.as_ref()?;
+        Some([posing.offset, posing.triangles_offset()])
+    }
+
     /// Records `plan`'s pass as the frame's next, moving each planned mesh by its joints' matrices
     /// in `draws`.
     ///
@@ -269,11 +409,11 @@ impl Skinning {
             0
         };
         let matrix_bytes = size_of::<Mat4>() as u64;
-        let pipeline = self
-            .pipeline
+        let pipelines = self
+            .pipelines
             .as_ref()
-            .expect("skin pipeline prepared before frame");
-        pass.set_pipeline(pipeline);
+            .expect("skin pipelines prepared before frame");
+        pass.set_pipeline(&pipelines.vertices);
         for planned in &self.planned {
             let (first_joint, joint_count) = planned.joints;
             let (prev_joints_addr, has_prev) = match planned.prev_joints {
@@ -299,6 +439,43 @@ impl Skinning {
             }
         }
         drop(pass);
+        for (step, &pose) in plan.poses.iter().flatten().enumerate() {
+            let mut pass = frame.compute(pose);
+            pass.set_pipeline(match step {
+                0 => &pipelines.triangles,
+                _ => &pipelines.nodes,
+            });
+            for planned in &self.planned {
+                let Some(posing) = &planned.posing else {
+                    continue;
+                };
+                // The triangles, then each level of the nodes, from the deepest up.
+                let (mut first, end) = match step {
+                    0 => (0, posing.triangle_count),
+                    _ if step <= posing.levels => {
+                        let level = posing.levels - step;
+                        (posing.starts[level], posing.starts[level + 1])
+                    }
+                    _ => continue,
+                };
+                while first < end {
+                    let count = (end - first).min(MOST_GROUPS * GROUP);
+                    let push = PosePush {
+                        nodes: posing.nodes,
+                        triangles: posing.triangles,
+                        indices: posing.indices,
+                        vertices: base + planned.offset,
+                        posed_nodes: base + posing.offset,
+                        posed_triangles: base + posing.triangles_offset(),
+                        first,
+                        count,
+                    };
+                    pass.push_constants(bytemuck::bytes_of(&push));
+                    pass.dispatch([count.div_ceil(GROUP), 1, 1]);
+                    first += count;
+                }
+            }
+        }
         meshes.set_skinned(
             (self.planned.iter()).map(|planned| (planned.mesh, base + planned.offset)),
         );
@@ -365,6 +542,7 @@ fn plan_skins(
             joints: (at(joints.start), joint_count),
             prev_joints,
             offset,
+            posing: None,
         });
     }
     (bytes, asked, uses_prev)

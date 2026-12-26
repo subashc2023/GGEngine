@@ -140,7 +140,7 @@ units.
 
 ## Tracing frames again
 
-After changing a shader that walks hierarchies (`trace.slang` and what it includes), or merging such
+After changing a shader that traces rays (`trace.slang` and what it includes), or merging such
 changes, trace the same frames again on a Mac. KosmicKrisp can lose a value a kernel holds across a
 walk ([DEFECTS.md](../../docs/DEFECTS.md)), and each change moves how often.
 
@@ -150,18 +150,17 @@ GG_RETRACE=30000 cargo test -p gg-renderer --test gpu -- "the_same: reflections"
 ```
 
 - It draws `GG_RETRACE` frames by each of the paths' kernels, by bounce light's probes, by the light
-  gathered at close range, and by traced reflections with and without lobes and lamps' shadows.
+  gathered at close range, and by traced reflections with and without lobes and lamps' shadows. Each
+  traces by the GPU's hardware, as players' do, and then walking hierarchies.
 - A frame that differs by a bit fails it, and it prints the kernel, the frame and how many pixels. A
   kernel that shows nothing fails it too.
 - 3,000 frames take a kernel about 50 seconds on an M5 Max whose GPU other programs share. Without
   `GG_RETRACE`, the test is skipped.
 - 3,000 frames find a fault of 1 frame in 1,000 19 times in 20.
-- Reflections over lobes still fail in about 1 frame of 24,000. Where only they fail, and once, trace
-  them again before blaming a change.
+- Every kernel but fog's has traced 3,000 frames with none wrong. Reflections over lobes used to fail
+  in about 1 frame of 24,000: where only they fail, and once, trace them again before blaming a change.
 - Paths in fog fail in about 1 frame of 1,000, at a pixel or three. Small edits to them, such as an axis
   for a lamp's inside, took that to 1 in 4.
-- The light gathered at close range fails in about 1 frame of 460. Compare its rate with that of a
-  build from before the change.
 - Where a kernel fails, have its walks hold less, as [trace.slang](shaders/trace.slang)'s header says.
 
 ## Profiling with Tracy

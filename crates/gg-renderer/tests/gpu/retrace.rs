@@ -1,15 +1,15 @@
-//! Kernels that walk hierarchies, held to themselves: a frame traced again shows what it showed.
+//! Kernels that trace rays, held to themselves: a frame traced again shows what it showed.
 //!
-//! On an M5 Max under KosmicKrisp, such a kernel can read a wrong value after a walk, in one frame
-//! of thousands (docs/DEFECTS.md). `GG_RETRACE` gives how many frames each kernel traces, and
-//! without it they're skipped.
+//! On an M5 Max under KosmicKrisp, one that walks hierarchies can read a wrong value after a walk,
+//! in one frame of thousands (docs/DEFECTS.md). `GG_RETRACE` gives how many frames each kernel
+//! traces, and without it they're skipped.
 
-use gg_core::math::{DVec3, Mat4, Quat, Vec3};
+use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_gpu::harness::{self, Tests};
 use gg_renderer::{
-    Antialiasing, BounceLight, Channel, Clearcoat, Draws, Fog, Material, MeshDraw, Projection,
-    Reflections, RenderLight, RenderLightKind, Renderer, Settings, Sheen, SkyImage, Tracing,
-    Translucency, ViewMode, Viewpoint, Volume,
+    Antialiasing, BounceLight, Channel, Clearcoat, Draws, Fog, Material, MeshDraw, ModelMesh,
+    ModelVertex, Projection, Reflections, RenderLight, RenderLightKind, Renderer, Settings, Sheen,
+    SkinVertex, SkyImage, Tracing, Translucency, ViewMode, Viewpoint, Volume,
 };
 
 use crate::support::*;
@@ -54,7 +54,7 @@ const VIEW: Viewpoint = Viewpoint {
     },
 };
 
-/// Runs a test for each of [`SHOWN`].
+/// Runs a test for each of [`SHOWN`], each way of tracing.
 pub(crate) fn run(tests: &mut Tests) {
     const NAME: &str = "frames_traced_again_stay_the_same";
     let Some(frames) = std::env::var_os("GG_RETRACE") else {
@@ -62,18 +62,24 @@ pub(crate) fn run(tests: &mut Tests) {
     };
     let frames = (frames.to_str().and_then(|frames| frames.parse().ok()))
         .expect("GG_RETRACE is a count of frames");
-    for shown in SHOWN {
-        tests.run(&format!("{NAME}: {shown}"), || {
-            stay_the_same(shown, frames);
-        });
+    // As the GPU traces best, which on a Mac is by its hardware, then walking hierarchies.
+    for (tracing, how) in [
+        (Tracing::Best, ""),
+        (Tracing::Walked, " walking hierarchies"),
+    ] {
+        for shown in SHOWN {
+            tests.run(&format!("{NAME}: {shown}{how}"), || {
+                stay_the_same(shown, frames, tracing);
+            });
+        }
     }
 }
 
 /// Holds `frames` frames, bit by bit, to three periods traced before them: to what two of the three
 /// show, as one may be wrong itself.
-fn stay_the_same(shown: &str, frames: usize) {
+fn stay_the_same(shown: &str, frames: usize, tracing: Tracing) {
     let settings = Settings {
-        tracing: Tracing::Walked,
+        tracing,
         bounce_light: true,
         gathers_light: shown == "close-range light",
         watched: true,
@@ -183,7 +189,8 @@ fn trace(
 
 /// A glossy floor and balls, some of glass, some that glow and some that let light through, between
 /// walls: most of it beside and behind the view, past the sun's shadow maps. Half its ceiling is
-/// open.
+/// open. A posed panel stands among the balls, which a Mac's rays walk besides what its hardware
+/// finds.
 fn scene(shown: &str, stores: &mut Stores) -> Draws {
     let lobes = shown.contains("lobes");
     let of = |color: Vec3, metal: f32, roughness: f32| Material {
@@ -229,6 +236,27 @@ fn scene(shown: &str, stores: &mut Stores) -> Draws {
         let at = Mat4::from_translation(round + Vec3::Y * (i as f32 * 0.6 - 3.5));
         draws.push_draw(at, [&paint, &paint, &glass, &glow][i % 4], 0);
     }
+    let corner = |x: f32, y: f32| ModelVertex {
+        position: Vec3::new(x, y, 0.0),
+        uv: Vec2::ZERO,
+        color: Vec4::ONE,
+        normal: Vec3::Z,
+        tangent: Vec4::X,
+    };
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| corner(x, y));
+    let skin = vec![SkinVertex::new([0; 4], [1.0, 0.0, 0.0, 0.0]); 4];
+    let indices = vec![0, 1, 2, 0, 2, 3];
+    let reach = [Vec3::splat(-3.0), Vec3::splat(3.0)];
+    let panel = ModelMesh::pack_skinned("panel", &corners, indices, Vec::new(), skin, reach);
+    let panel = (stores.meshes).add_model("panel", &panel.expect("a mesh"));
+    let panel = panel.expect("a mesh");
+    let both = stores.materials.add(&Material {
+        double_sided: true,
+        ..of(Vec3::new(0.2, 0.3, 0.8), 0.0, 0.6)
+    });
+    let posed = MeshDraw::with_material(panel, both, &stores.materials, &mut stores.shaders);
+    draws.push_draw(Mat4::from_translation(Vec3::new(0.0, -1.5, 0.0)), &posed, 0);
+    draws.skin(panel, [Mat4::from_rotation_y(0.7)]);
     let shadowing = !shown.starts_with("reflections") || shown.contains("lamps");
     let lamp = |position: Vec3, candela: f32| RenderLight {
         kind: RenderLightKind::Point,

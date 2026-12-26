@@ -29,6 +29,8 @@ mod device;
 #[allow(unsafe_code)]
 mod display_light;
 #[allow(unsafe_code)]
+mod driver;
+#[allow(unsafe_code)]
 mod frame;
 // Public only for the GPU tests' mains, gg-gpu's and gg-renderer's. A feature would have to be on
 // for gg-gpu's own tests, and Cargo does that only by skipping the tests while it's off.
@@ -44,7 +46,7 @@ mod loader;
 #[allow(unsafe_code)]
 mod metal;
 #[cfg(target_os = "macos")]
-pub use metal::Metal;
+pub use metal::{MetalInstance, MetalRays};
 #[allow(unsafe_code)]
 mod pipeline;
 mod pipeline_cache;
@@ -76,6 +78,7 @@ pub use capture::Capture;
 pub use color_space::{ColorSpace, HdrLight};
 pub use device::{Device, GpuChoice, MemoryBudget, SHADER_CAPABILITIES, UploadPath};
 pub use display_light::DisplayLight;
+pub use driver::quicken_loads;
 pub use frame::{
     Arenas, BUFFER_SHRINK_WINDOW, BufferId, Build, BuildPass, Compute, ComputePass, CopyRegion,
     Frame, Frames, Graph, ImageId, ImageKind, ImageRead, Indices, MAX_BUFFER_READ,

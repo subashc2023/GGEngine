@@ -21,7 +21,7 @@
 //!   light lights shade from all around in place of the sky's.
 //! - Opaque and masked meshes by their meshlets, shaded from a visibility buffer.
 //! - Paths traced through the view's models in place of the view's light, as Cycles renders it:
-//!   through ray queries, or the renderer's own hierarchies on a GPU without them.
+//!   through ray queries, by a Mac's own hardware, or through the renderer's own hierarchies.
 //! - Height fog, and a game's UI in the view's space.
 //! - With the `egui` feature, egui's UI over the view and in windows of its own.
 //!
@@ -141,7 +141,7 @@ pub use fog::Fog;
 pub use gg_gpu::codes as gpu_codes;
 pub use gg_gpu::{
     Arenas, Blend, DisplayLight, GpuChoice, ImageKind, ImageRead, MAX_TEXTURE_SIZE, MemoryBudget,
-    Sampler, UploadPath, Validation, Window, Wrap, mip_sizes,
+    Sampler, UploadPath, Validation, Window, Wrap, mip_sizes, quicken_loads,
 };
 pub use grid::{Grid, GridLines};
 pub use kept_sprites::{KeptSprite, KeptSprites, MAX_KEPT_SPRITES, Pose};
@@ -744,7 +744,7 @@ impl Renderer {
     ///   and `data.canvas`, and [`MAX_JOINTS`] joints.
     /// - 2^21 scene slots ([`Scene::set`]).
     /// - 2^19 culled instances, and 68 MiB of their transforms, IDs and parameters a view.
-    /// - 512 MiB of skinned vertices.
+    /// - 512 MiB of skinned vertices, and as much of their hierarchies where rays walk.
     /// - 4,096 lights. Past it, the frame keeps the shadows' caster, then directional lights, then
     ///   those nearest the view.
     ///
@@ -1016,6 +1016,12 @@ impl Renderer {
     #[doc(hidden)]
     pub fn limit_buffers(&self, bytes: u64) {
         gg_gpu::harness::limit_buffers(&self.device, bytes);
+    }
+
+    /// Whether rays are traced through ray queries, not by walks or Metal's rays. For the GPU tests.
+    #[doc(hidden)]
+    pub fn queries_rays(&self) -> bool {
+        self.device.ray_query()
     }
 
     /// Has the device's later buffers, and memory for a frame's images, fail for want of memory

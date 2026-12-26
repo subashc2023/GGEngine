@@ -2968,10 +2968,10 @@ nothing.
 
 | Pass | What it does | Labels (images) | Code |
 |---|---|---|---|
-| Writes and uploads | Before any pass: the material table, the scene's changed records, streamed meshes and textures. For tracing paths and bounce light: static BLASes and compaction queries, instances, or without ray queries the meshes' and instances' 4-wide hierarchies | `build BLAS`, `build accel` | `frame.rs`, `traced.rs`, `trace.rs`, gg-gpu `frame/upload.rs`, `frame/builds.rs` |
+| Writes and uploads | Before any pass: the material table, the scene's changed records, streamed meshes and textures. For tracing paths and bounce light: static BLASes and compaction queries, instances, or without ray queries the meshes' and instances' 4-wide hierarchies or Metal's structures | `build BLAS`, `build accel` | `frame.rs`, `traced.rs`, `trace.rs`, gg-gpu `frame/upload.rs`, `frame/builds.rs` |
 | Atmosphere | Its tables, each as what it's made from changes: the air, then the sun and the viewer's height, then the view's way | `atmosphere transmittance`, `… multiple scattering`, `… sky view`, `… aerial perspective` | `atmosphere.rs` |
 | Sky light | Finds an image sky's sun and reads it back. Only as the sky changes, prefilters it into diffuse and specular cubes; makes the split sum's table once | `sky sun`, `read sky sun`, `sky cube`, `sky levels`, `sky light`, `split sum` | `sky.rs` |
-| Skin | Moves skinned meshes' vertices by their joints | `skin` (`skinned vertices`) | `skin.rs` |
+| Skin | Moves skinned meshes' vertices by their joints, then where rays walk hierarchies, fits those meshes' round them, a level a pass | `skin`, `pose` (`skinned vertices`) | `skin.rs` |
 | Particle births | Writes the frame's births into the particle pool | `particle pool growth`, `particles moved`, `particles` | `particles.rs` |
 | Cull | Gathers opaque instances, culls them for the view, each cascade and the fog's cover, picks levels, culls meshlets; on the compute queue | `cull gather`, `cull choose`, `cull offsets`, `cull write`, `cull meshlets` | `mesh/cull.rs` |
 | Shadows | Where something opaque draws: the depth of what holds still, into four cascades' kept maps and one past them, only the tiles a map lacks, drawn into their bounds of a scratch map and copied. Then what moves, over a copy of the tiles under it in a second map a cascade. Then, where glass casts, what it lets through, into a map of its own a cascade | `shadow cascade 0`–`3`, `shadow past cascades`, each with ` tiles` for its copy, `shadow cascade 0 still`–`3 still`, `shadow cascade 0 moving`–`3 moving`, `shadow cascade 0 passing`–`3 passing` (`shadow scratch`, `shadow cascade 0 passing`–`3 passing`) | `shadow.rs`, `shadow/cache.rs` |
@@ -3900,14 +3900,6 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     resize, traces all its rays through the scene, because the view has no colors yet to find.
   - What a ray finds is shaded before a ray toward the sun leaves it, and the sun's light waits for
     that ray. So a walk holds its ray and none of the point, as the paths' do.
-  - On macOS, `GG_METAL_REFLECTIONS=1` opts into Metal intersections for the first ray on Apple
-    GPU family 9 or newer when Vulkan lacks ray queries and can export a Metal heap.
-  - Vulkan generates rays into the heap. Metal returns triangle IDs and barycentric weights in
-    place. Vulkan shades hits and walks the hierarchy for mask holes and continuations through glass
-    or blends.
-  - The render thread waits for each API to finish with the batch before the other uses it.
-    The option keeps the walked hierarchies and adds Metal acceleration structures. A mesh keeps
-    its source until its first Metal build takes the original index order.
 - A model surface too rough to show a reflection, or a dielectric whose specular is off, traces no
   ray. The pass that finds the normals marks it. Sponza at 3840×2160 goes from 15 ms a frame to 10.5
   on an M5 Max.
@@ -3929,12 +3921,32 @@ in [`traced.rs`](crates/gg-renderer/src/traced.rs)) with bounce light. The GPU t
 Cycles pixel by pixel, and tests and agents check the raster's light against it by numbers. It's not
 a mode games ship with.
 
-- Its rays find what they hit in a compute pass, one of two ways.
+- Its rays find what they hit in a compute pass, one of three ways.
   - Through ray queries, on a device that has them. The TLAS is reached by address, like buffers
     are, so nothing is bound. That needs `shaderInt64`.
+  - By a Mac's own hardware, on Apple GPU family 9 or newer (M3 on), where no driver has ray queries
+    ([`metal.rs`](crates/gg-gpu/src/metal.rs)).
+    - KosmicKrisp writes each shader anew in Metal's language and has Metal compile that. A shader
+      marks each step of a ray with a volatile load or store of an address that is no memory's. The
+      engine stands between the driver and Metal's compiler, by the Objective-C runtime, and writes
+      each marked step as a step of Metal's `intersection_query`.
+    - So every kernel traces where it did, in Vulkan's command buffers, and nothing crosses between
+      two APIs in a frame. Handing reflections' first rays to Metal and back, with two waits on the
+      CPU, took only 6 ms off Bistro's 83 at full scale.
+    - Alone in a kernel on an M5 Max, Bistro's 1.6 million reflection rays take 1.5 ms, masks' tests
+      included, where KosmicKrisp's walk takes 11.2. In frames at 3024×1890 and a scale of 0.75,
+      Bistro's traced reflections take 18 ms, not 27, its probes 2, not 4.4, and all of it 37 ms of
+      the GPU, not 50. Half of what's left of the reflections is the light of what rays hit.
+    - Metal builds what rays hit on a queue of its own. A frame waits for that on the GPU, so
+      instances that move hold up no thread. Only new meshes are waited for, to copy each into half
+      the memory.
+    - A device tries it as it opens, on a shader of three marks. A driver that writes its shaders
+      otherwise leaves rays to walks, with a warning (`gpu.metal`).
+    - Skinned meshes are walked, as Metal could take a pose only between two of Vulkan's
+      submissions. So a ray also walks the hierarchies of what a frame poses, if anything is posed.
   - Else by walking 4-wide hierarchies of boxes (`Node4`) in the shader, which
     [gg-bvh](crates/gg-bvh/src/lib.rs) builds on the CPU with SAH leaf early-out and height-safe
-    collapse. No macOS driver has ray queries.
+    collapse.
     - A mesh's hierarchy is over its triangles, with up to eight per leaf. The scene's is over
       parts of its instances' meshes: where instances' boxes overlap, as a building's meshes by
       material do, it opens an instance into subtrees of its mesh, so a ray enters only those near
@@ -3944,26 +3956,37 @@ a mode games ship with.
     - A walk is one loop over both 4-wide hierarchies, sorting hit children front-to-back and
       skipping stacked nodes past `reach` on pop. A GPU's threads run in step, so a loop of a mesh
       inside a loop of the scene cost every thread its neighbors' meshes: scattered rays took 5
-      times as long as neighbors'.
-  - Both find the same triangles, front faces and masks, and shadow rays pass the same glass and
-    blends, so both show the same light. The GPU tests hold both to the same numbers and
-    references.
+      times as long as neighbors'. So a walk goes through three boxes at most before it tests
+      the triangles it came to, and sorts by choices, not branches. Alone in a kernel, Bistro's
+      reflection rays then took 22% less time, and Sponza's 12%.
+    - Nodes of eight boxes took such a kernel a tenth to a third longer. Threads that took another
+      ray as they finished one took as long on Bistro's reflections and a tenth longer on Sponza's,
+      but a fifth less on probes' rays.
+  - All find the same triangles, front faces and masks, and shadow rays pass the same glass and
+    blends, so all show the same light. The GPU tests hold each to the same numbers and references: a
+    Mac's hardware stands in for ray queries there.
 - Builds with `dev`, and shipped apps that opt in with `App::bounce_light()`, open tracing
   (`Settings::bounce_light`) so bounce light can run. Shipped apps that don't opt in hold no
   tracing memory; asking for `path_traced` shows black and warns, and asking for bounce light warns
   `renderer.no_bounce_light`. Development runs of such an app warn `engine.untraced` where a scene
   asks for bounce light or ray-traced reflections, as they trace both.
   - A device with ray queries takes about 10 MiB more of the GPU's memory.
-  - Without them, each unskinned model mesh keeps its positions and level 0's indices on the CPU
-    until its hierarchy is built and uploaded.
+  - Without them, each model mesh keeps its positions and level 0's indices on the CPU until Metal
+    takes them, or its hierarchy is built and uploaded.
   - Probe atlases (~54 MiB) allocate lazily only when a frame renders with bounce light active.
 - Each model mesh's level 0 has a BLAS, which reads its packed vertices in place, as counts.
-  Without ray queries, it has a 4-wide hierarchy over the same triangles in the same counts.
+  Without ray queries, it has a structure of Metal's or a 4-wide hierarchy over the same triangles
+  in the same counts.
   - Each instance's transform unpacks them.
   - Static and micromap BLASes compact asynchronously after a two-frame-delayed size query without
     restarting accumulation.
-  - Skinned meshes trace through ray queries by building and refitting a `DynamicBlas` directly
-    over `"skinned vertices"`; walked hierarchies stay scoped to unskinned meshes.
+  - Skinned meshes trace as they're posed, through ray queries by building and refitting a
+    `DynamicBlas` directly over `"skinned vertices"`.
+  - Where rays walk, a skinned mesh's hierarchy is built once, over the mesh as bound. Each frame
+    that traces moves a copy's triangles and fits its boxes round them, from the deepest level up
+    ([`pose.slang`](crates/gg-renderer/shaders/pose.slang)). The copy is in the same buffer as the
+    skinned vertices, so every pass that reads those waits for it. A scene's hierarchy knows only
+    the mesh's grid, which holds every pose, so a pose rebuilds nothing on the CPU.
   - During animation or instance moves, the TLAS and skinned dynamic BLASes refit in place and
     rebuild once motion settles (or after a refit cap) without restarting settled samples.
     Characters that keep moving take turns to rebuild, each every 17 frames, and a frame's builds of
@@ -4245,8 +4268,8 @@ a mode games ship with.
     measured: one at least, and 4 at most as tracing starts over. So cheap paths aren't held to
     the frame rate, and dear ones don't hold the frames up.
   - The image is the same however frames share the paths.
-- It sees models (including skinned meshes under ray queries) and height fog, without an atmosphere's
-  haze or games' own shaders. Walked hierarchies trace unskinned models only.
+- It sees models, skinned meshes as they're posed, and height fog, without an atmosphere's haze or
+  games' own shaders.
 - Height fog scatters paths on their way. The foggy box holds it to Cycles within 0.3%, and an integral
   holds how it thins with height.
   - Where a path scatters is drawn by the light that the fog takes out, in closed form, because the
@@ -4679,8 +4702,11 @@ A watchdog's thread, `gg-hang`, ends a run whose main thread hangs with a strang
 - **macOS: KosmicKrisp,** LunarG's Vulkan 1.4 driver on Metal, for Apple Silicon and macOS 26 or
   later.
   - Not MoltenVK, which Khronos deprecated.
-  - KosmicKrisp has no mesh shaders or Vulkan ray queries. The optional Metal intersector
-    in `gg-gpu` accelerates [reflection rays](#light) alongside Vulkan.
+  - KosmicKrisp has no mesh shaders or ray queries. `gg-gpu` has its shaders
+    [trace by the GPU's hardware](#reference-path-tracer) all the same.
+  - A run has KosmicKrisp leave out its way round one fault of Metal's, which slows every load
+    from a buffer ([`driver.rs`](crates/gg-gpu/src/driver.rs)). The few kernels that read back what
+    their own dispatch wrote do so by volatile loads and stores.
   - macOS has no Vulkan loader. So a shipped game is a bundle holding the SDK's loader and
     KosmicKrisp ([Builds](#builds)).
   - The bundle is signed ad hoc, because Apple Silicon runs nothing unsigned.
@@ -4715,7 +4741,7 @@ The engine vendors Luau's C++, luau0-src, in
 | Area | Choice |
 |---|---|
 | Game code | Rust; Luau through `mlua`, in every build, for mods and quick scripts |
-| GPU API | Vulkan through `ash`, with an optional Metal intersection pass on macOS |
+| GPU API | Vulkan through `ash`; on macOS, Metal's rays inside Vulkan's shaders |
 | GPU memory | VMA, through our own binding: budgets, aliasing, pools and defragmentation |
 | A game's UI | Our own, `gg-ui`, drawn on the canvas |
 | Text | Shaped by `harfrust`, ordered by our own `gg-bidi`, drawn from distance fields by our own `gg-msdf`; Inter, then Noto Sans Arabic and Hebrew |
@@ -4723,7 +4749,7 @@ The engine vendors Luau's C++, luau0-src, in
 | Project state | RON in a canonical form, and UIs and themes in `gg-ui`'s language ([Project state](#project-state)) |
 | ECS, navigation | Our own ([ECS](#ecs), [Navigation](#navigation)) |
 | Agent access | MCP and a command-line tool, both clients of the [tool API](#agents-and-tools) |
-| Shaders | Slang compiled to SPIR-V by the Vulkan SDK's `slangc`. Metal compiles its intersection kernel from MSL |
+| Shaders | Slang compiled to SPIR-V by the Vulkan SDK's `slangc` |
 | Assets | A package of our own format, read at offsets; glTF 2.0, KTX2 and Radiance HDR in, through our own readers |
 | Networking | Our own, over std's TCP and UDP sockets, sealed by Noise's `NXpsk0` through `snow` |
 

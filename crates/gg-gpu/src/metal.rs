@@ -1,52 +1,50 @@
-//! An optional Metal intersector for Vulkan devices without ray queries.
+//! Rays by a Mac's own hardware, inside Vulkan's shaders, where the driver has no ray queries.
 //!
-//! The exported heap selects the Metal device. No system default device or CPU copy of the
-//! ray batch is involved. Only the two graphics batches around the intersector exchange ownership.
+//! KosmicKrisp turns each shader into Metal's language and has Metal compile that. A shader that
+//! traces marks each step of a ray with a volatile load or store of an address that is no memory's.
+//! metal.mm stands between the driver and Metal's compiler, and writes each marked step as Metal's
+//! own: beginning an `intersection_query`, asking for its next candidate, and so on. So a ray is
+//! traced where a shader needs it, in Vulkan's own command buffers, and shades its hit there.
+//!
+//! - Metal builds what rays hit on a queue of its own. A residency set of the driver's own queue
+//!   keeps it where shaders reach it.
+//! - A device traces so only once a small shader's marks were seen and rewritten ([`rewrites`]). A
+//!   driver that writes or compiles its shaders otherwise walks hierarchies instead.
 
-use std::ffi::{CStr, c_void};
+use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ash::vk;
 use gg_core::{Error, Result};
-use tracing::{info, warn};
+use tracing::warn;
 
 use crate::device::Retired;
-use crate::{Device, codes, loader, vk_failed, wait::Watch};
-
-// ash 0.38 predates VK_EXT_external_memory_metal. See vulkan_metal.h and vulkan_core.h.
-pub(crate) const EXTENSION: &CStr = c"VK_EXT_external_memory_metal";
-const HEAP: vk::ExternalMemoryHandleTypeFlags =
-    vk::ExternalMemoryHandleTypeFlags::from_raw(0x40000);
-const USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(
-    vk::BufferUsageFlags::STORAGE_BUFFER.as_raw()
-        | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS.as_raw(),
-);
-
-#[repr(C)]
-struct MetalHandleInfo {
-    kind: vk::StructureType,
-    next: *const c_void,
-    memory: vk::DeviceMemory,
-    handle_type: vk::ExternalMemoryHandleTypeFlags,
-}
-
-type GetMetalHandle =
-    unsafe extern "system" fn(vk::Device, *const MetalHandleInfo, *mut *mut c_void) -> vk::Result;
+use crate::{ComputePipeline, Device, Frame, codes, vk_failed};
 
 #[repr(C)]
 struct Placement {
-    geometry: usize,
+    triangles: usize,
     columns: [[f32; 3]; 4],
+    flags: u32,
+    id: u32,
 }
+
+/// An instance's options in Metal: rays test what they find of it, or don't, and find its back
+/// faces too.
+const DISABLE_CULLING: u32 = 1 << 0;
+const OPAQUE: u32 = 1 << 2;
+const NON_OPAQUE: u32 = 1 << 3;
 
 type Handle = *mut c_void;
 
 unsafe extern "C" {
-    fn gg_metal_retain(handle: Handle);
+    fn gg_metal_rewritten() -> u32;
     fn gg_metal_drop(handle: Handle);
-    fn gg_metal_buffer(heap: Handle, bytes: usize) -> Handle;
-    fn gg_metal_open(buffer: Handle) -> Handle;
+    fn gg_metal_watch() -> bool;
+    fn gg_metal_open() -> Handle;
     fn gg_metal_triangles(
         tracer: Handle,
         xyz: *const [u16; 3],
@@ -54,50 +52,46 @@ unsafe extern "C" {
         indices: *const u32,
         count: usize,
     ) -> Handle;
-    fn gg_metal_instances(
+    fn gg_metal_instances(tracer: Handle, most: usize) -> Handle;
+    fn gg_metal_id(instances: Handle) -> u64;
+    fn gg_metal_settle(tracer: Handle);
+    fn gg_metal_build_triangles(
         tracer: Handle,
         placements: *const Placement,
         count: usize,
-        work: *mut Handle,
-    ) -> Handle;
-    fn gg_metal_trace(scene: Handle, buffer: Handle) -> Handle;
-    fn gg_metal_wait(work: Handle, ns: i64) -> i32;
+        built: unsafe extern "C" fn(*const c_void, bool),
+        context: *const c_void,
+    ) -> i32;
+    fn gg_metal_build(
+        tracer: Handle,
+        instances: Handle,
+        placements: *const Placement,
+        count: usize,
+        built: unsafe extern "C" fn(*const c_void, bool),
+        context: *const c_void,
+    ) -> bool;
+}
+
+fn failed(what: &str) -> Error {
+    Error::new(codes::GPU_METAL, format!("Metal can't {what}"))
 }
 
 /// One retained object from metal.mm. The caller of each function fixes the handle's type.
-struct Object(NonNull<c_void>);
+pub(crate) struct Object(NonNull<c_void>);
 
-// SAFETY: Metal objects can be used and released on any thread. Only Metal::build mutates
-// triangle descriptors, under an exclusive borrow. Shared instance structures are immutable.
+// SAFETY: Metal objects can be used and released on any thread. Only `MetalRays::build` changes
+// them, under an exclusive borrow.
 unsafe impl Send for Object {}
-// SAFETY: shared references only submit to a thread-safe queue or read immutable handles.
+// SAFETY: shared references only read immutable handles.
 unsafe impl Sync for Object {}
 
 impl Object {
-    fn new(raw: Handle, what: &'static str) -> Result<Self> {
-        NonNull::new(raw)
-            .map(Self)
-            .ok_or_else(|| Error::new(codes::GPU_METAL, what))
+    fn new(raw: Handle, what: &str) -> Result<Self> {
+        NonNull::new(raw).map(Self).ok_or_else(|| failed(what))
     }
 
     fn raw(&self) -> Handle {
         self.0.as_ptr()
-    }
-
-    fn wait(self, device: &Device, what: &'static str) -> Result<()> {
-        let mut status = 0;
-        device.wait(Watch::WORK, "Metal completion", what, |ns| {
-            // SAFETY: only a live GGSubmission takes this wait, once up to completion.
-            status = unsafe { gg_metal_wait(self.raw(), ns as i64) };
-            Ok(status != 0)
-        })?;
-        if status < 0 {
-            return Err(Error::new(
-                codes::GPU_METAL,
-                format!("Metal failed to {what}"),
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -108,321 +102,439 @@ impl Drop for Object {
     }
 }
 
-/// Indexed triangle structures and the current instance structure on the Vulkan GPU.
-pub struct Metal {
-    device: Arc<Device>,
-    tracer: Object,
-    geometry: Vec<Option<Object>>,
-    placements: Vec<Placement>,
-    instances: Option<Object>,
-}
+/// Metal beside a device: the queue that builds what rays hit, and what keeps that where the
+/// driver's shaders reach it.
+pub(crate) struct Tracer(Object);
 
-impl Metal {
-    /// Opens the intersector only when requested by GG_METAL_REFLECTIONS on a compatible device.
-    pub fn open(device: &Arc<Device>) -> Option<Self> {
-        if !device.metal_memory {
-            return None;
-        }
-        let _zone = gg_core::zone!("open Metal intersector");
-        let tracer = Packets::new(device, 256).and_then(|probe| {
-            // SAFETY: the exported buffer is live. The queue retains its device.
-            Object::new(
-                unsafe { gg_metal_open(probe.metal.raw()) },
-                "Metal ray tracing unavailable",
-            )
-        });
-        match tracer {
-            Ok(tracer) => {
-                info!(gpu = device.name(), "Metal ray intersections enabled");
-                Some(Self {
-                    device: device.clone(),
-                    tracer,
-                    geometry: Vec::new(),
-                    placements: Vec::new(),
-                    instances: None,
-                })
-            }
-            Err(error) => {
-                warn!(code = codes::GPU_METAL.as_str(), %error, gpu = device.name(),
-                    "Metal unavailable, walking hierarchies");
-                None
-            }
+impl Tracer {
+    /// Has the driver's shaders trace rays, and opens Metal beside the device that `create` makes,
+    /// where the GPU has hardware for rays and the driver makes its queues as KosmicKrisp does.
+    pub(crate) fn beside<T>(create: impl FnOnce() -> T) -> (T, Option<Self>) {
+        // SAFETY: the calls bracket the device's making, on one thread.
+        unsafe {
+            let watches = gg_metal_watch();
+            let made = create();
+            let raw = if watches {
+                gg_metal_open()
+            } else {
+                ptr::null_mut()
+            };
+            (made, NonNull::new(raw).map(|raw| Self(Object(raw))))
         }
     }
+}
 
-    /// Stages indexed triangles in counts, keeping primitive IDs in input order.
+/// An object of Metal's that frames trace. It goes once no frame may use it.
+struct Structure {
+    object: ManuallyDrop<Object>,
+    device: Arc<Device>,
+}
+
+impl Structure {
+    fn new(device: &Arc<Device>, object: Object) -> Self {
+        Self {
+            object: ManuallyDrop::new(object),
+            device: device.clone(),
+        }
+    }
+}
+
+impl Drop for Structure {
+    fn drop(&mut self) {
+        // SAFETY: the drop runs once, and nothing uses the object after it.
+        let object = unsafe { ManuallyDrop::take(&mut self.object) };
+        self.device.retire(Retired::MetalStructure(object));
+    }
+}
+
+/// An instance that Metal's rays find.
+#[derive(Clone, Copy, Debug)]
+pub struct MetalInstance {
+    /// What shaders know a hit's instance by.
+    pub id: u32,
+    /// Its triangles, by their index in [`MetalRays::triangles`].
+    pub triangles: u32,
+    /// From its triangles' space to the world: a 3x4's columns.
+    pub columns: [[f32; 3]; 4],
+    /// Whether rays find its back faces too, though they cull others'.
+    pub both_faces: bool,
+    /// Whether shaders test each hit on it, rather than take the hits as found.
+    pub tested: bool,
+}
+
+/// What a build's end tells: that a timeline has come to `value`, for what waits for it.
+struct Build {
+    signal: vk::PFN_vkSignalSemaphore,
+    device: vk::Device,
+    timeline: vk::Semaphore,
+    value: u64,
+    failed: Arc<AtomicBool>,
+}
+
+impl Build {
+    fn new(timeline: &Timeline, failed: &Arc<AtomicBool>) -> Box<Self> {
+        let raw = timeline.device.raw();
+        Box::new(Self {
+            signal: raw.fp_v1_2().signal_semaphore,
+            device: raw.handle(),
+            timeline: timeline.raw,
+            value: 0,
+            failed: failed.clone(),
+        })
+    }
+
+    /// Itself as [`built`] takes it, to signal `value`.
+    fn at(&mut self, value: u64) -> *const c_void {
+        self.value = value;
+        (&raw const *self).cast()
+    }
+}
+
+/// # Safety
+///
+/// - `context` is a [`Build`] that lives, unchanged, until the timeline comes to its value and the
+///   tracer settles, and so do its timeline and device.
+unsafe extern "C" fn built(context: *const c_void, well: bool) {
+    // SAFETY: the caller keeps it.
+    let build = unsafe { &*context.cast::<Build>() };
+    if !well {
+        build.failed.store(true, Ordering::Relaxed);
+    }
+    let info = vk::SemaphoreSignalInfo::default()
+        .semaphore(build.timeline)
+        .value(build.value);
+    // SAFETY: the timeline is live, and its values are signaled in order, as Metal's queue runs its
+    // builds in order.
+    let signaled = unsafe { (build.signal)(build.device, &info) };
+    if signaled != vk::Result::SUCCESS {
+        build.failed.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The instances as one frame, or those after it, find them.
+struct Instances {
+    structure: Structure,
+    build: Box<Build>,
+    /// How many it has room for.
+    most: usize,
+    /// The last frame that may use it, once others are built in its place.
+    used: u64,
+}
+
+/// What Metal's rays hit: triangles by index, and instances of them.
+pub struct MetalRays {
+    device: Arc<Device>,
+    triangles: Vec<Option<Structure>>,
+    placements: Vec<Placement>,
+    /// A few, so that a frame builds its own while the GPU still traces the last one's.
+    instances: Vec<Instances>,
+    /// The instances last built, among `instances`.
+    current: Option<usize>,
+    /// The last build of triangles.
+    build: Box<Build>,
+    /// What each build signals as it ends, the last value a build signals, and whether one failed.
+    timeline: Timeline,
+    value: u64,
+    failed: Arc<AtomicBool>,
+}
+
+impl MetalRays {
+    /// Nothing yet, for a device whose shaders trace by Metal's rays.
     ///
     /// # Errors
     ///
-    /// - The indices are invalid or Metal can't allocate the inputs.
+    /// - The device gives no timeline.
+    ///
+    /// # Panics
+    ///
+    /// If they don't ([`Device::metal_rays`]).
+    pub fn new(device: &Arc<Device>) -> Result<Self> {
+        assert!(device.metal_rays(), "a device without Metal's rays");
+        let (timeline, failed) = (Timeline::new(device)?, Arc::default());
+        Ok(Self {
+            device: device.clone(),
+            triangles: Vec::new(),
+            placements: Vec::new(),
+            instances: Vec::new(),
+            current: None,
+            build: Build::new(&timeline, &failed),
+            timeline,
+            value: 0,
+            failed,
+        })
+    }
+
+    fn tracer(&self) -> Handle {
+        let tracer = self.device.metal.as_ref();
+        tracer.expect("opened with the device").0.raw()
+    }
+
+    /// Takes the triangles that `indices` make of `xyz`, as `index`, to be built with the next
+    /// instances. Hits number them in order.
+    ///
+    /// # Errors
+    ///
+    /// - The indices are invalid, or Metal gives no memory.
     pub fn triangles(&mut self, index: u32, xyz: &[[u16; 3]], indices: &[u32]) -> Result<()> {
         let _zone = gg_core::zone!("stage Metal triangles");
         if indices.is_empty()
             || !indices.len().is_multiple_of(3)
             || indices.iter().any(|&i| i as usize >= xyz.len())
         {
-            return Err(Error::new(
-                codes::GPU_METAL,
-                "invalid Metal triangle indices",
-            ));
+            return Err(Error::new(codes::GPU_METAL, "invalid triangles for rays"));
         }
-        // SAFETY: both slices cover the specified counts and are copied before return.
+        // SAFETY: both slices cover the counts given and are copied before the call returns.
         let raw = unsafe {
             gg_metal_triangles(
-                self.tracer.raw(),
+                self.tracer(),
                 xyz.as_ptr(),
                 xyz.len(),
                 indices.as_ptr(),
                 indices.len(),
             )
         };
-        let geometry = Object::new(raw, "can't stage Metal triangles")?;
+        let object = Object::new(raw, "take triangles")?;
         let at = index as usize;
-        if at >= self.geometry.len() {
-            self.geometry.resize_with(at + 1, || None);
+        if at >= self.triangles.len() {
+            self.triangles.resize_with(at + 1, || None);
         }
-        self.geometry[at] = Some(geometry);
+        self.triangles[at] = Some(Structure::new(&self.device, object));
         Ok(())
     }
 
-    /// Releases a triangle structure. Already built instance structures retain their children.
+    /// Forgets the triangles `index`. Frames that hit them keep them until they finish.
     pub fn remove(&mut self, index: u32) {
-        if let Some(slot) = self.geometry.get_mut(index as usize) {
+        if let Some(slot) = self.triangles.get_mut(index as usize) {
             *slot = None;
         }
     }
 
-    /// Builds instances in hit order, each from a triangle index and four transform columns.
+    /// Builds `instances` for `frame` and those after it, and with them the triangles that no build
+    /// has built yet. The GPU builds them beside the frame before, and `frame` waits for that there.
     ///
     /// # Errors
     ///
-    /// - An index has no triangles, or the GPU can't build the structures.
-    pub fn build(&mut self, instances: impl Iterator<Item = (u32, [[f32; 3]; 4])>) -> Result<()> {
+    /// - An instance has no triangles, or Metal gives no memory.
+    /// - The GPU couldn't build what an earlier call asked for.
+    pub fn build(
+        &mut self,
+        frame: &mut Frame<'_>,
+        instances: impl Iterator<Item = MetalInstance>,
+    ) -> Result<()> {
         let _zone = gg_core::zone!("build Metal instances");
-        self.instances = None;
+        if let Some(at) = self.current.take() {
+            self.instances[at].used = frame.number();
+        }
+        if self.failed.swap(false, Ordering::Relaxed) {
+            return Err(failed("build what rays hit"));
+        }
         self.placements.clear();
-        for (index, columns) in instances {
-            let Some(Some(geometry)) = self.geometry.get(index as usize) else {
-                return Err(Error::new(codes::GPU_METAL, "missing Metal triangles"));
+        for instance in instances {
+            let slot = self.triangles.get(instance.triangles as usize);
+            let Some(Some(triangles)) = slot else {
+                return Err(Error::new(codes::GPU_METAL, "an instance has no triangles"));
             };
+            let raw = triangles.object.raw();
+            let culling = if instance.both_faces {
+                DISABLE_CULLING
+            } else {
+                0
+            };
+            let opacity = if instance.tested { NON_OPAQUE } else { OPAQUE };
             self.placements.push(Placement {
-                geometry: geometry.raw().expose_provenance(),
-                columns,
+                triangles: raw.expose_provenance(),
+                columns: instance.columns,
+                flags: culling | opacity,
+                id: instance.id,
             });
         }
         if self.placements.is_empty() {
             return Ok(());
         }
-        let mut work = ptr::null_mut();
-        // SAFETY: every placement references a live triangle object in geometry. The call copies
-        // the placements and retains all children. Only this build can change the descriptors.
-        let raw = unsafe {
-            gg_metal_instances(
-                self.tracer.raw(),
+        self.build_triangles()?;
+        let at = self.free(frame.finished(), self.placements.len())?;
+        let tracer = self.tracer();
+        let instances = &mut self.instances[at];
+        // SAFETY: each placement's triangles are live. The instances have room for them all, and no
+        // frame still uses them, so neither does a build. The call copies the placements. Dropping
+        // `self` waits until each build has called `built`.
+        let builds = unsafe {
+            gg_metal_build(
+                tracer,
+                instances.structure.object.raw(),
                 self.placements.as_ptr(),
                 self.placements.len(),
-                &mut work,
+                built,
+                instances.build.at(self.value + 1),
             )
         };
-        let built = Object::new(raw, "can't encode Metal acceleration structures")?;
-        Object::new(work, "can't submit Metal acceleration structures")?
-            .wait(&self.device, "build Metal acceleration structures")?;
-        self.instances = Some(built);
+        if !builds {
+            return Err(failed("make room for what rays hit"));
+        }
+        self.value += 1;
+        frame.wait_for(self.timeline.raw, self.value);
+        self.current = Some(at);
         Ok(())
     }
 
-    /// Discards an obsolete instance structure while keeping the triangles.
-    pub fn invalidate(&mut self) {
-        self.instances = None;
+    /// Whether the GPU couldn't build what the last [`build`](Self::build) asked for. The next call
+    /// then fails, and the one after it builds anew.
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
     }
 
-    /// Whether a batch can intersect the last successful build.
-    pub fn ready(&self) -> bool {
-        self.instances.is_some()
-    }
-
-    pub(crate) fn job(&self, device: &Device, batch: usize) -> Option<Job> {
-        device.check_made("Metal instances", self.device.raw().handle());
-        let instances = self.instances.as_ref()?;
-        // SAFETY: retain the immutable instance structure for this submission. It in turn
-        // retains the queue, pipeline and all child structures.
-        unsafe { gg_metal_retain(instances.raw()) };
-        Some(Job {
-            instances: Object(instances.0),
-            batch,
-        })
-    }
-}
-
-pub(crate) struct Job {
-    instances: Object,
-    pub(crate) batch: usize,
-}
-
-impl Job {
-    pub(crate) fn trace(&self, packets: &Packets) -> Result<()> {
-        let _zone = gg_core::zone!("Metal intersections");
-        tracing::debug!(bytes = packets.bytes, "Intersecting rays in Metal");
-        // SAFETY: the Vulkan release has completed. Both objects belong to this device and
-        // remain live until the command buffer finishes, before the Vulkan acquire.
-        let raw = unsafe { gg_metal_trace(self.instances.raw(), packets.metal.raw()) };
-        Object::new(raw, "can't encode Metal intersections")?
-            .wait(&packets.buffer.device, "intersect rays")
-    }
-}
-
-struct Export {
-    device: Arc<Device>,
-    buffer: vk::Buffer,
-    memory: vk::DeviceMemory,
-}
-
-impl Drop for Export {
-    fn drop(&mut self) {
-        self.device
-            .retire(Retired::External(self.buffer, self.memory));
-    }
-}
-
-pub(crate) struct Packets {
-    metal: Object,
-    buffer: Export,
-    pub(crate) address: u64,
-    pub(crate) bytes: u64,
-}
-
-impl Packets {
-    pub(crate) fn new(device: &Arc<Device>, bytes: u64) -> Result<Self> {
-        let _zone = gg_core::zone!("export Metal ray buffer");
-        let raw = device.raw();
-        let instance = device.instance().raw();
-        let query = vk::PhysicalDeviceExternalBufferInfo::default()
-            .usage(USAGE)
-            .handle_type(HEAP);
-        let mut props = vk::ExternalBufferProperties::default();
-        // SAFETY: the physical device belongs to this instance. Metal memory was enabled.
-        unsafe {
-            instance.get_physical_device_external_buffer_properties(
-                device.physical(),
-                &query,
-                &mut props,
+    /// Builds the placements' triangles that aren't built yet, and waits, to know how small their
+    /// copies can be: half as large, in Bistro.
+    fn build_triangles(&mut self) -> Result<()> {
+        // SAFETY: as for the instances' build. The last build of triangles was waited for.
+        let builds = unsafe {
+            gg_metal_build_triangles(
+                self.tracer(),
+                self.placements.as_ptr(),
+                self.placements.len(),
+                built,
+                self.build.at(self.value + 1),
             )
         };
-        let features = props.external_memory_properties.external_memory_features;
-        if !features.contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE)
-            || features.contains(vk::ExternalMemoryFeatureFlags::DEDICATED_ONLY)
-            || bytes > device.buffer_limit()
-        {
-            return Err(Error::new(
-                codes::GPU_METAL,
-                "can't export a Metal heap for rays",
-            ));
+        match builds {
+            0 => return Ok(()),
+            1 => self.value += 1,
+            _ => return Err(failed("make room for triangles")),
         }
-        // SAFETY: the live device enabled VK_EXT_external_memory_metal.
-        let get = loader::walking(|| unsafe {
-            instance.get_device_proc_addr(raw.handle(), c"vkGetMemoryMetalHandleEXT".as_ptr())
-        })
-        .ok_or_else(|| Error::new(codes::GPU_METAL, "no vkGetMemoryMetalHandleEXT"))?;
-        // SAFETY: GetMetalHandle matches PFN_vkGetMemoryMetalHandleEXT.
-        let get: GetMetalHandle = unsafe { std::mem::transmute(get) };
-        let mut external = vk::ExternalMemoryBufferCreateInfo::default().handle_types(HEAP);
-        let info = vk::BufferCreateInfo::default()
-            .size(bytes)
-            .usage(USAGE)
-            .push_next(&mut external);
-        // SAFETY: the flags and handle type are the ones just queried.
-        let buffer = unsafe { raw.create_buffer(&info, None) }
-            .map_err(vk_failed("vkCreateBuffer", "Metal rays"))?;
-        let mut allocation = Export {
-            device: device.clone(),
-            buffer,
-            memory: vk::DeviceMemory::null(),
-        };
-        // SAFETY: the buffer is live and the physical device belongs to this instance.
-        let (requirements, memory) = unsafe {
-            device.set_name(buffer, "Metal rays");
-            (
-                raw.get_buffer_memory_requirements(buffer),
-                instance.get_physical_device_memory_properties(device.physical()),
-            )
-        };
-        let index = memory
-            .memory_types_as_slice()
-            .iter()
-            .enumerate()
-            .find(|(i, ty)| {
-                requirements.memory_type_bits & (1 << i) != 0
-                    && ty
-                        .property_flags
-                        .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
-            })
-            .ok_or_else(|| Error::new(codes::GPU_METAL, "no device memory for Metal rays"))?
-            .0;
-        let mut export = vk::ExportMemoryAllocateInfo::default().handle_types(HEAP);
-        let mut flags =
-            vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-        let info = vk::MemoryAllocateInfo::default()
-            .allocation_size(requirements.size)
-            .memory_type_index(index as u32)
-            .push_next(&mut export)
-            .push_next(&mut flags);
-        // SAFETY: size and memory type satisfy the buffer requirements and offset zero is aligned.
-        let address = unsafe {
-            allocation.memory = raw
-                .allocate_memory(&info, None)
-                .map_err(vk_failed("vkAllocateMemory", "Metal heap"))?;
-            device.set_name(allocation.memory, "Metal heap");
-            raw.bind_buffer_memory(buffer, allocation.memory, 0)
-                .map_err(vk_failed("vkBindBufferMemory", "Metal rays"))?;
-            raw.get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer))
-        };
-        let handle = MetalHandleInfo {
-            kind: vk::StructureType::from_raw(1_000_602_002),
-            next: ptr::null(),
-            memory: allocation.memory,
-            handle_type: HEAP,
-        };
-        let mut heap = ptr::null_mut();
-        // SAFETY: the allocation was exported for this handle type. Vulkan lends the heap
-        // until the allocation goes. The Metal buffer drops first.
-        unsafe { get(raw.handle(), &handle, &mut heap) }
-            .result()
-            .map_err(vk_failed("vkGetMemoryMetalHandleEXT", "Metal heap"))?;
-        // SAFETY: the heap is live and the Metal placement matches the Vulkan binding.
-        let metal = Object::new(
-            unsafe { gg_metal_buffer(heap, bytes as usize) },
-            "can't bind Metal rays",
-        )?;
-        Ok(Self {
-            metal,
-            buffer: allocation,
-            address,
-            bytes,
-        })
+        self.wait()?;
+        if self.failed.swap(false, Ordering::Relaxed) {
+            return Err(failed("build triangles"));
+        }
+        Ok(())
     }
 
-    pub(crate) fn transfer(&self, commands: vk::CommandBuffer, release: bool) {
-        let device = &self.buffer.device;
-        let compute = vk::PipelineStageFlags2::COMPUTE_SHADER;
-        let barrier = vk::BufferMemoryBarrier2::default()
-            .buffer(self.buffer.buffer)
-            .size(vk::WHOLE_SIZE);
-        let barrier = if release {
-            barrier
-                .src_stage_mask(compute)
-                .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
-                .src_queue_family_index(device.graphics_family())
-                .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-        } else {
-            barrier
-                .dst_stage_mask(compute)
-                .dst_access_mask(vk::AccessFlags2::SHADER_READ)
-                .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-                .dst_queue_family_index(device.graphics_family())
-        };
-        let barriers = [barrier];
-        let info = vk::DependencyInfo::default().buffer_memory_barriers(&barriers);
-        // SAFETY: both command buffers record outside rendering on the graphics family.
-        unsafe { device.raw().cmd_pipeline_barrier2(commands, &info) };
+    /// Waits for the builds so far.
+    fn wait(&self) -> Result<()> {
+        let what = "what Metal's rays hit to be built";
+        (self.device).wait_semaphores(&[self.timeline.raw], &[self.value], what)
     }
+
+    /// Instances that no frame past `finished` uses, with room for `count`, made if need be.
+    fn free(&mut self, finished: u64, count: usize) -> Result<usize> {
+        let most = count.next_power_of_two().max(64);
+        let free = |held: &Instances| held.used <= finished;
+        let fits = |held: &Instances| free(held) && (most..=4 * most).contains(&held.most);
+        if let Some(at) = self.instances.iter().position(fits) {
+            return Ok(at);
+        }
+        // SAFETY: the tracer is live.
+        let raw = unsafe { gg_metal_instances(self.tracer(), most) };
+        let made = Instances {
+            structure: Structure::new(&self.device, Object::new(raw, "make room for instances")?),
+            build: Build::new(&self.timeline, &self.failed),
+            most,
+            used: 0,
+        };
+        if let Some(at) = self.instances.iter().position(free) {
+            self.instances[at] = made;
+            return Ok(at);
+        }
+        self.instances.push(made);
+        Ok(self.instances.len() - 1)
+    }
+
+    /// The resource ID that shaders reach the instances last built by, or 0 without any.
+    pub fn id(&self) -> u64 {
+        // SAFETY: the instances are live.
+        (self.current).map_or(0, |at| unsafe {
+            gg_metal_id(self.instances[at].structure.object.raw())
+        })
+    }
+}
+
+impl Drop for MetalRays {
+    fn drop(&mut self) {
+        if self.wait().is_ok() {
+            // Each build has signaled, so its call is ending, if it hasn't ended.
+            // SAFETY: the tracer is live. What the builds call with goes after this.
+            unsafe { gg_metal_settle(self.tracer()) };
+        } else {
+            // A build that hung may still call with these, on a device that is then left whole.
+            let mut build = Build::new(&self.timeline, &self.failed);
+            std::mem::swap(&mut build, &mut self.build);
+            std::mem::forget((build, std::mem::take(&mut self.instances)));
+        }
+    }
+}
+
+/// A timeline that a host's thread signals.
+struct Timeline {
+    device: Arc<Device>,
+    raw: vk::Semaphore,
+}
+
+impl Timeline {
+    fn new(device: &Arc<Device>) -> Result<Self> {
+        let mut timeline =
+            vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
+        let info = vk::SemaphoreCreateInfo::default().push_next(&mut timeline);
+        // SAFETY: the device is live.
+        let raw = unsafe { device.raw().create_semaphore(&info, None) }
+            .map_err(vk_failed("vkCreateSemaphore", "Metal's builds"))?;
+        // SAFETY: the semaphore is live.
+        unsafe { device.set_name(raw, "Metal's builds") };
+        Ok(Self {
+            device: device.clone(),
+            raw,
+        })
+    }
+}
+
+impl Drop for Timeline {
+    fn drop(&mut self) {
+        self.device.retire(Retired::Semaphore(self.raw));
+    }
+}
+
+/// A compute shader, `main`, that begins a ray, asks for its next candidate and commits it, as
+/// SPIR-V:
+///
+/// ```text
+/// *(uint*)0x6767000000000024 = 36;                               // volatile, as each access is
+/// *(uint*)0x676700000000003c = *(uint*)0x6767000000000028;
+/// ```
+#[rustfmt::skip]
+const TRIAL: [u32; 108] = [
+    0x7230203, 0x10600, 0x70000, 0x13, 0, 0x20011, 1, 0x20011,
+    0x14e3, 0x3000e, 0x14e4, 1, 0x5000f, 5, 1, 0x6e69616d,
+    0, 0x60010, 1, 0x11, 1, 1, 1, 0x20013,
+    2, 0x30021, 3, 2, 0x40015, 4, 0x20, 0,
+    0x40017, 5, 4, 2, 0x40020, 6, 0x14e5, 4,
+    0x4002b, 4, 7, 0x67670000, 0x4002b, 4, 8, 0x24,
+    0x4002b, 4, 9, 0x28, 0x4002b, 4, 0xa, 0x3c,
+    0x5002c, 5, 0xb, 0xa, 7, 0x5002c, 5, 0xc,
+    8, 7, 0x5002c, 5, 0xd, 9, 7, 0x50036,
+    2, 1, 0, 3, 0x200f8, 0xe, 0x4007c, 6,
+    0xf, 0xc, 0x5003e, 0xf, 8, 3, 4, 0x4007c,
+    6, 0x10, 0xd, 0x6003d, 4, 0x11, 0x10, 3,
+    4, 0x4007c, 6, 0x12, 0xb, 0x5003e, 0x12, 0x11,
+    3, 4, 0x100fd, 0x10038,
+];
+
+/// Whether the driver's shaders on `device` trace by Metal's rays: a small one's marks are seen and
+/// rewritten as it compiles.
+pub(crate) fn rewrites(device: &Arc<Device>) -> bool {
+    if device.metal.is_none() {
+        return false;
+    }
+    let _zone = gg_core::zone!("try Metal's rays");
+    // SAFETY: it reads a count.
+    let before = unsafe { gg_metal_rewritten() };
+    let spirv: Vec<u8> = TRIAL.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let tried = ComputePipeline::new(device, "Metal's rays, tried", &spirv, c"main");
+    // SAFETY: as above.
+    let after = unsafe { gg_metal_rewritten() };
+    let error = match tried {
+        Ok(_) if after != before => return true,
+        Ok(_) => failed("find a ray's marks in the driver's shaders"),
+        Err(error) => error,
+    };
+    warn!(code = codes::GPU_METAL.as_str(), %error, gpu = device.name(),
+        "The GPU's hardware for rays goes unused, so rays walk hierarchies");
+    false
 }

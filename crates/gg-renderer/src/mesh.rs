@@ -342,7 +342,7 @@ pub(crate) struct MeshPass {
     /// Whether mid-frame streaming already warned `renderer.streaming_paused` during this OOM
     /// episode; reset once any queued asset becomes drawable.
     streaming_paused_warned: bool,
-    /// Whether unskinned model meshes keep what the path tracer builds their hierarchies from.
+    /// Whether model meshes keep what the path tracer builds their hierarchies from.
     keeps_sources: bool,
 }
 
@@ -680,7 +680,7 @@ impl MeshPass {
     /// A pass copying at most `budget` bytes a frame, with the pipelines of `shaders` made
     /// ([`Settings::shaders`](crate::Settings::shaders)).
     ///
-    /// With `keeps_sources`, each unskinned model mesh keeps its [`Source`] from when it streams
+    /// With `keeps_sources`, each model mesh keeps its [`Source`] from when it streams
     /// until [`drop_traced_source`](Self::drop_traced_source): for a renderer that traces paths
     /// without ray queries.
     pub(crate) fn new(
@@ -888,10 +888,10 @@ impl MeshPass {
         })
     }
 
-    /// Borrows drawable mesh `index`'s hierarchy source if it is unskinned and still retained.
+    /// Borrows drawable mesh `index`'s hierarchy source if it is still retained.
     pub(crate) fn traced_source(&self, index: u32) -> Option<&Source> {
         let mesh = self.meshes.get(index as usize)?.ready()?;
-        mesh.skinned.is_none().then_some(mesh.source.as_deref()?)
+        mesh.source.as_deref()
     }
 
     /// Releases drawable mesh `index`'s hierarchy source once its hierarchy is built and copied.

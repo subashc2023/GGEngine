@@ -31,8 +31,11 @@ use candidate::{Candidate, pick, ranked};
 /// be running on the GPU.
 pub(crate) enum Retired {
     Buffer(vk::Buffer, Allocation),
+    /// A structure that Metal's rays trace.
     #[cfg(target_os = "macos")]
-    External(vk::Buffer, vk::DeviceMemory),
+    MetalStructure(crate::metal::Object),
+    #[cfg(target_os = "macos")]
+    Semaphore(vk::Semaphore),
     Image(vk::Image, vk::ImageView, Allocation),
     /// An image with a slot in the bindless sets.
     Texture(vk::Image, vk::ImageView, Allocation, u32),
@@ -262,7 +265,9 @@ pub struct Device {
     /// The acceleration structures' functions, for a device that traces rays.
     acceleration_structure_fn: Option<khr::acceleration_structure::Device>,
     #[cfg(target_os = "macos")]
-    pub(crate) metal_memory: bool,
+    pub(crate) metal: Option<crate::metal::Tracer>,
+    /// Whether shaders trace by Metal's rays ([`Device::metal_rays`]).
+    metal_rays: AtomicBool,
     /// `minAccelerationStructureScratchOffsetAlignment`, for a device that traces rays; else 0.
     scratch_alignment: u64,
     /// The opacity micromaps' functions, for a device whose BLASes take them, and the most
@@ -370,7 +375,10 @@ impl Device {
         let chosen = pick(&candidates, gpu)?;
         let uploads = chosen.upload_path(uploads)?;
         let mesh_shaders = chosen.mesh_shaders(mesh_shaders)?;
-        let ray_query = chosen.ray_query(ray_query)?;
+        // A Mac's hardware for rays may do in their place, which the device's making shows.
+        let wanted_rays = ray_query;
+        let asks_metal = cfg!(target_os = "macos") && !chosen.ray_query;
+        let ray_query = chosen.ray_query(ray_query.filter(|_| !asks_metal))?;
         let micromaps = chosen.micromaps(micromaps, ray_query)?;
         let physical = chosen.physical;
         let graphics = chosen
@@ -397,14 +405,6 @@ impl Device {
             .collect();
         let calibrated = chosen.calibrated.filter(|_| gg_core::profile::ENABLED);
         let mut extensions = Vec::new();
-        #[cfg(target_os = "macos")]
-        let metal_memory = !ray_query
-            && chosen.metal_memory
-            && std::env::var_os("GG_METAL_REFLECTIONS").is_some_and(|v| v == "1");
-        #[cfg(target_os = "macos")]
-        if metal_memory {
-            extensions.push(crate::metal::EXTENSION.as_ptr());
-        }
         if let Some(calibrated) = calibrated {
             extensions.push(calibrated.as_ptr());
         }
@@ -510,16 +510,26 @@ impl Device {
         if micromaps {
             create_info = create_info.push_next(&mut micromap);
         }
-        // SAFETY: the physical device came from this instance. Every Vulkan 1.4 device has these
-        // features, except some that `Candidate::new` checked: the bindless ones, BC texture
-        // compression, depth clamp, host image copy, mesh and geometry shaders, ray queries,
-        // acceleration structures, micromaps and 64-bit integers in shaders. Vulkan 1.4 requires
-        // sampler anisotropy, independent blending, dynamic indexing of storage images and indirect
-        // draws' first instance, and the extensions their features (vk.xml's feature requirements).
-        // The create info's pointers outlive the call.
-        let made = loader::changing(|| unsafe {
-            instance.raw().create_device(physical, &create_info, None)
-        });
+        let create = || {
+            // SAFETY: the physical device came from this instance. Every Vulkan 1.4 device has
+            // these features, except some that `Candidate::new` checked: the bindless ones, BC
+            // texture compression, depth clamp, host image copy, mesh and geometry shaders, ray
+            // queries, acceleration structures, micromaps and 64-bit integers in shaders. Vulkan
+            // 1.4 requires sampler anisotropy, independent blending, dynamic indexing of storage
+            // images and indirect draws' first instance, and the extensions their features
+            // (vk.xml's feature requirements). The create info's pointers outlive the call.
+            loader::changing(|| unsafe {
+                instance.raw().create_device(physical, &create_info, None)
+            })
+        };
+        #[cfg(target_os = "macos")]
+        let (made, metal) = if asks_metal && wanted_rays != Some(false) {
+            crate::metal::Tracer::beside(create)
+        } else {
+            (create(), None)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let made = create();
         let raw = made.map_err(vk_failed(
             "vkCreateDevice",
             format_args!("device {:?}, uploading by {uploads}", chosen.name),
@@ -612,7 +622,8 @@ impl Device {
             mesh_shader_fn: mesh_shaders
                 .then(|| loader::walking(|| ext::mesh_shader::Device::new(instance.raw(), &raw))),
             #[cfg(target_os = "macos")]
-            metal_memory,
+            metal,
+            metal_rays: AtomicBool::new(false),
             acceleration_structure_fn: ray_query.then(|| {
                 loader::walking(|| khr::acceleration_structure::Device::new(instance.raw(), &raw))
             }),
@@ -667,6 +678,13 @@ impl Device {
         // On failure, the device's drop destroys what was made.
         device.make_idle_timelines()?;
         device.place_stand_in()?;
+        let device = Arc::new(device);
+        #[cfg(target_os = "macos")]
+        (device.metal_rays).store(crate::metal::rewrites(&device), Ordering::Relaxed);
+        if !device.metal_rays() {
+            // Fails if hardware for rays was asked for, and there's none.
+            chosen.ray_query(wanted_rays)?;
+        }
         info!(
             name = chosen.name,
             kind = chosen.kind(),
@@ -677,13 +695,14 @@ impl Device {
             compute_queue = compute.is_some(),
             mesh_shaders,
             ray_query,
+            metal_rays = device.metal_rays(),
             micromaps,
             memory_budget = chosen.memory_budget,
             present_fences = present_fences.is_some(),
             "GPU selected"
         );
         debug!(graphics, transfer, compute, "Queue families");
-        Ok(Arc::new(device))
+        Ok(device)
     }
 
     /// The GPU's name, such as `NVIDIA GeForce RTX 4090`. The device has it as its debug name.
@@ -729,6 +748,12 @@ impl Device {
     /// [`Blas`](crate::Blas) and [`Tlas`](crate::Tlas) need it.
     pub fn ray_query(&self) -> bool {
         self.acceleration_structure_fn.is_some()
+    }
+
+    /// Whether compute shaders without ray queries trace rays by a Mac's own hardware, in shaders
+    /// that mark a ray's steps (`METAL_RAYS` in gg-renderer's `shaders/trace.slang`).
+    pub fn metal_rays(&self) -> bool {
+        self.metal_rays.load(Ordering::Relaxed)
     }
 
     /// The acceleration structures' functions.
@@ -1426,10 +1451,9 @@ impl Device {
                     self.allocator.destroy_buffer(buffer, allocation);
                 }
                 #[cfg(target_os = "macos")]
-                Retired::External(buffer, memory) => {
-                    self.raw.destroy_buffer(buffer, None);
-                    self.raw.free_memory(memory, None);
-                }
+                Retired::MetalStructure(object) => drop(object),
+                #[cfg(target_os = "macos")]
+                Retired::Semaphore(semaphore) => self.raw.destroy_semaphore(semaphore, None),
                 Retired::Image(image, view, allocation) => {
                     self.raw.destroy_image_view(view, None);
                     self.allocator.destroy_image(image, allocation);
@@ -1726,19 +1750,6 @@ impl Device {
         let work = format_args!("{work} on device {:?}'s transfer queue", self.name);
         // SAFETY: the caller guarantees the submissions.
         unsafe { self.submit_to(queue, submits, work) }.map(drop)
-    }
-
-    /// Submits through the release to Metal and waits only for that graphics submission.
-    ///
-    /// # Safety
-    ///
-    /// As for [`Device::submit`].
-    #[cfg(target_os = "macos")]
-    pub(crate) unsafe fn release_to_metal(&self, submits: &[vk::SubmitInfo2<'_>]) -> Result<()> {
-        let _zone = gg_core::zone!("release rays to Metal");
-        // SAFETY: the caller meets the same requirements as for a normal graphics submission.
-        let value = unsafe { self.submit_to(&self.graphics, submits, "rays for Metal") }?;
-        self.wait_semaphores(&[self.graphics.idle], &[value], "rays for Metal")
     }
 
     /// Submits `submits` to `queue`, then a signal of the queue's idle timeline after them.

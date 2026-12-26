@@ -34,7 +34,7 @@ const SHADERS: [&str; 19] = [
 ];
 
 /// Shaders that compute, with their entry points.
-const COMPUTE: [(&str, &[&str]); 33] = [
+const COMPUTE: [(&str, &[&str]); 34] = [
     (
         "ao",
         &[
@@ -129,6 +129,7 @@ const COMPUTE: [(&str, &[&str]); 33] = [
     ("view_blur", &["first_main", "last_main"]),
     ("view_distances", &["distances_main"]),
     ("view_mode", &["view_mode_main"]),
+    ("pose", &["pose_triangles_main", "pose_nodes_main"]),
     ("skin", &["skin_main"]),
     ("smaa", &["edges_main", "weights_main", "blend_main"]),
     ("taa", &["resolve_main"]),
@@ -330,16 +331,10 @@ fn main() {
         ("sky_main", "compute"),
     ];
     jobs.add_defined("trace", "trace_walked", walked, &["WALKED_PROBES"]);
+    // The same by a Mac's hardware (gg-gpu's metal.rs).
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        jobs.add_defined(
-            "trace",
-            "trace_metal",
-            &[
-                ("rt_generate_main", "compute"),
-                ("rt_reflections_main", "compute"),
-            ],
-            &["WALKED_PROBES", "METAL_INTERSECTIONS"],
-        );
+        let defines = &["WALKED_PROBES", "METAL_RAYS"];
+        jobs.add_defined("trace", "trace_metal", walked, defines);
     }
     // Paths in fog, apart, by the entries that trace all else that a frame may have.
     let queried = &[("trace_cloth_main", "compute")];
@@ -347,6 +342,10 @@ fn main() {
     let walked = &[("walk_cloth_main", "compute")];
     let air = &["WALKED_PROBES", "IN_AIR"];
     jobs.add_defined("trace", "trace_in_air_walked", walked, air);
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let defines = &["WALKED_PROBES", "IN_AIR", "METAL_RAYS"];
+        jobs.add_defined("trace", "trace_in_air_metal", walked, defines);
+    }
     // The screen's reflections in fog that has a volume, apart: what lights the air is much code for
     // views that have none.
     let tracing = &[("trace_main", "compute")];

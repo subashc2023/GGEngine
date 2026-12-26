@@ -206,6 +206,33 @@ fn unpacked_slot(node: &[u32; 16], slot: usize) -> ([u16; 3], [u16; 3], u32) {
 }
 
 impl Mesh {
+    /// Puts each level's nodes before the next's, the root's first, and gives where each level
+    /// starts, then where the last ends.
+    ///
+    /// A pass over a level, from the last up, can then fit the boxes round triangles that moved.
+    pub fn by_level(&mut self) -> Vec<u32> {
+        let mut nodes = Vec::with_capacity(self.nodes.len());
+        nodes.push(self.nodes[0]);
+        let mut starts = vec![0];
+        let mut next = 0;
+        while next < nodes.len() {
+            let end = nodes.len();
+            starts.push(end as u32);
+            for at in next..end {
+                for slot in 12..16 {
+                    let link = nodes[at][slot];
+                    if link & LEAF == 0 {
+                        nodes[at][slot] = nodes.len() as u32;
+                        nodes.push(self.nodes[link as usize]);
+                    }
+                }
+            }
+            next = end;
+        }
+        self.nodes = nodes;
+        starts
+    }
+
     /// The hierarchy's top: up to `parts` subtrees that together hold every triangle.
     ///
     /// It opens the node with the largest box first, until there are `parts` or only leaves.
@@ -290,6 +317,18 @@ impl Mesh {
 }
 
 impl Top {
+    /// A whole mesh as one part, in a box of all its counts: for a mesh whose triangles move.
+    pub fn whole() -> Self {
+        let nodes = vec![TopNode {
+            least: [0; 3],
+            most: [u16::MAX; 3],
+            link: 0,
+            children: 0,
+            child_count: 0,
+        }];
+        Self { nodes }
+    }
+
     /// Whether the mesh's box is finite in the world, as floats, for an instance that
     /// `world_from_counts` places. [`scene`] takes no other instance.
     pub fn finite(&self, world_from_counts: &DMat4) -> bool {

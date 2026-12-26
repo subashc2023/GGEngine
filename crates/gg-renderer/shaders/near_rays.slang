@@ -529,7 +529,7 @@ void near_pixel<S : IScene>(S scene, uint2 thread) {
 [numthreads(8, 8, 1)]
 void near_main(uint3 thread: SV_DispatchThreadID) {
 #if defined(PROBES_USE_WALKED)
-    Rewalked<true> scene;
+    Rewalked scene;
 #else
     Queried scene;
     scene.address = push.trace->scene;

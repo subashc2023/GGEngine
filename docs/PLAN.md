@@ -344,6 +344,9 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Leaves that pass light** (2026-12-25). Materials let diffuse light through as
   KHR_materials_diffuse_transmission has it, in paths held to Cycles and in the raster, so the lab's
   leaves glow with the sun behind them.
+- **Rays by a Mac's own hardware** (2026-12-25). From the M3 on, every kernel that traces does so by
+  the GPU's ray tracing units, inside Vulkan's shaders, so Bistro's frames take 26% less of an M5
+  Max.
 - **The render lab** (2026-12-23). `gg render-lab` scores the raster's light against the path
   tracer's in the views of real scenes, shows where it's off, and holds a change to a baseline. It
   scores views as they move and settle too, and times frames against another build (2026-12-25).
@@ -504,6 +507,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Culling shadow casters by what's hidden, spots by their cones, blended draws, the canvas, layers' own meshes | A profile shows them |
 | Less work a frame: lights that changed, rows that left tables, culling in place, IDs only when picked | A profile shows it |
 | The render scale in Luau | A script sets it |
+| One hierarchy in the world over what never moves, for rays that walk. In a kernel alone it took a third off Bistro's and Sponza's walks, for 294 MB of floats in Bistro beside today's 64 | A Mac before the M3 has to run a game's rays well |
 | Visibility buffer for skinned meshes and games' opaque shaders (and in the pyramid); shading by material | A profile shows the cost |
 | Several views (split screen, the editor's beside the game's), a camera's own aspect, glTF's `zfar` | A game or the editor draws several |
 | Picks: the world point under the cursor, more than 64 a frame, answers a frame sooner | Placing at the cursor, many touches, or hover latency |

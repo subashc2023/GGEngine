@@ -1438,8 +1438,8 @@ macro_rules! game {
 /// Runs `app` until its window closes or `--frames` runs out, or replays a recording
 /// (`--replay`). Parses the flags every app shares (`--help`) and starts logging.
 ///
-/// Call `run` before spawning any background threads: on macOS, an app bundle sets
-/// `VK_LOADER_SEARCH_ONLY_IN_BUNDLE` in the process environment as the run starts.
+/// Call `run` before spawning any background threads: on macOS, a run sets variables of the Vulkan
+/// loader's and the driver's in the process environment as it starts.
 ///
 /// A windowed run of a build without `dev` has no console. So a run that ends in an error or a
 /// panic shows a message box naming the error's code and the log's path.
@@ -1501,6 +1501,7 @@ fn run_args(
 ) -> ExitCode {
     // Before any thread starts.
     bundle::search_only_in_bundle();
+    bundle::quicken_loads();
     let args = match args::parse(args) {
         Ok(Some(args)) => args,
         Ok(None) => {

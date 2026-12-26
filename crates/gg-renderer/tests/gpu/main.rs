@@ -193,6 +193,7 @@ fn main() -> ExitCode {
         path_tracing::unified_nee_matches_lights_emitters_and_sky_together,
         path_tracing::many_emitters_build_deterministically_and_refit,
         path_tracing::path_traced_skinned_mesh_follows_animated_pose,
+        path_tracing::walked_skinned_mesh_follows_animated_pose,
         path_tracing::path_traced_light_is_even_where_a_normal_map_turns_from_the_view,
         path_tracing::metal_turned_from_the_view_reflects_no_sky,
         path_tracing::the_rasters_sky_light_on_bumps_matches_paths_traced,

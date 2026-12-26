@@ -137,6 +137,23 @@ fn a_mesh_holds_each_triangle_once_within_its_boxes() {
         let depth = walked(&mesh, &positions, &indices, 0, 0, whole, &mut found);
         assert!(depth <= MESH_DEPTH, "{count} triangles: depth {depth}");
         assert!(found.iter().all(|&times| times == 1), "{count} triangles");
+        // By level, it's the same tree, and a node's children are all in the next level.
+        let mut leveled = mesh.clone();
+        let starts = leveled.by_level();
+        assert_eq!(leveled.nodes.len(), mesh.nodes.len());
+        assert_eq!(starts.last(), Some(&(mesh.nodes.len() as u32)));
+        found.fill(0);
+        let same = walked(&leveled, &positions, &indices, 0, 0, whole, &mut found);
+        assert_eq!(same, depth);
+        assert!(found.iter().all(|&times| times == 1), "{count} triangles");
+        for level in starts.windows(2) {
+            for node in &leveled.nodes[level[0] as usize..level[1] as usize] {
+                for &link in node[12..].iter().filter(|&link| link & LEAF == 0) {
+                    let next = starts.iter().filter(|&&start| start <= link).count() - 1;
+                    assert_eq!(starts[next - 1], level[0], "{count} triangles");
+                }
+            }
+        }
     }
 }
 

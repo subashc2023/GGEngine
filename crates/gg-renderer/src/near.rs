@@ -20,7 +20,7 @@ use gg_gpu::{
 
 use crate::ao::{History, Unprojection};
 use crate::reflections::{RtPlanInputs, RtRecordInputs};
-use crate::trace::{QUERIED, TraceData, TracePush, WALKED};
+use crate::trace::{TraceData, TracePush, spirv};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/near_light.spv"));
 
@@ -238,11 +238,10 @@ pub(crate) struct Seen {
 }
 
 impl NearPass {
-    pub(crate) fn new(device: &Arc<Device>, uses_queries: bool) -> Result<Self> {
-        let traced = if uses_queries { QUERIED } else { WALKED };
+    pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
         let pipeline = |name, entry| ComputePipeline::new(device, name, SPIRV, entry);
         Ok(Self {
-            rays: ComputePipeline::new(device, "near light rays", traced, c"near_main")?,
+            rays: ComputePipeline::new(device, "near light rays", spirv(device), c"near_main")?,
             points: pipeline("near light points", c"points_main")?,
             accumulate: pipeline("near light accumulate", c"accumulate_main")?,
             blur: pipeline("near light blur", c"blur_main")?,

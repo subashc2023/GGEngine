@@ -81,7 +81,8 @@
 //
 // Rays find what they hit through ray queries (`trace_main`), or, on a GPU without them, by walking
 // the hierarchies of boxes src/trace.rs builds with gg-bvh (`walk_main`): one over the scene's
-// instances, and one over each mesh's triangles. Both find the same triangles, front faces and
+// instances, and one over each mesh's triangles. On a Mac whose GPU traces by hardware, the entries
+// that walk ask Metal instead (`METAL_RAYS`). Each finds the same triangles, front faces and
 // masks, and shadow rays pass the same glass and blends. A frame with a clearcoat, with a light of
 // a size, with both, or with a sheen or something translucent traces by an entry of its own
 // (`trace_coated_main` and the rest).
@@ -113,6 +114,40 @@
 #include "equirect.slang"
 
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> storage[];
+
+// What memory holds at `at` now, and `x` put there now, for a kernel that reads what it or its
+// workgroup wrote in the same dispatch. Without them, Metal on macOS 26 may miss the write
+// (`quicken_loads` in gg-gpu).
+uint reread(uint* at) {
+    return spirv_asm { result:$$uint = OpLoad $at Volatile|Aligned 4; };
+}
+uint4 reread(uint4* at) {
+    return spirv_asm { result:$$uint4 = OpLoad $at Volatile|Aligned 16; };
+}
+void rewrite(uint* at, uint x) {
+    spirv_asm { OpStore $at $x Volatile|Aligned 4; };
+}
+void rewrite(uint4* at, uint4 x) {
+    spirv_asm { OpStore $at $x Volatile|Aligned 16; };
+}
+
+// `reread` and `rewrite` of an emitters' tree's node, whose parts fill three `uint4`s.
+EmitterNode reread_node(EmitterNode* at) {
+    uint4 words[3] = { reread((uint4*)at), reread((uint4*)at + 1), reread((uint4*)at + 2) };
+    EmitterNode node;
+    node.lo = asfloat(words[0].xyz);
+    node.power = asfloat(words[0].w);
+    node.hi = asfloat(words[1].xyz);
+    node.packed = words[1].w;
+    node.axis = asfloat(words[2].xyz);
+    node.spread = asfloat(words[2].w);
+    return node;
+}
+void rewrite_node(EmitterNode* at, EmitterNode node) {
+    rewrite((uint4*)at, uint4(asuint(node.lo), asuint(node.power)));
+    rewrite((uint4*)at + 1, uint4(asuint(node.hi), node.packed));
+    rewrite((uint4*)at + 2, uint4(asuint(node.axis), asuint(node.spread)));
+}
 
 // What hits on an instance read, by its custom index.
 struct Traced {
@@ -186,6 +221,9 @@ struct Trace {
     // layer sheens and coats as Cycles does (`cycles_layer_albedo`); 0 to layer them as
     // cloth.slang, clearcoat.slang and dielectric.slang do.
     uint2 cycles_layers;
+    // The resource ID of the instances Metal built, as two words that start at a multiple of 8
+    // bytes (`metal_begin`), or 0 without any. `scene` is then what a frame poses.
+    uint2 metal;
     // 1 to light what's inside a light's sphere, and show spheres past smooth thin glass, as Cycles
     // does (`shone_from`, `meet`).
     uint lights_as_cycles;
@@ -195,8 +233,7 @@ struct Trace {
 // (`emitters_*_main`) all but `trace`, `sums` and `sky`, and only the materials of `frame`; the
 // sky's (`sky_weights_main`, `sky_main`) `frame`'s sky and `sky`; ray-traced reflections'
 // (`rt_reflections_main`) `trace`, `frame`, `traced`, `coat`, missed pixels at `sums`, indirect
-// dispatch count at `sky[3]`, and `RtReflectionData` at `probes`. A nonzero `pass_param`
-// selects Metal's shared ray batch at `emitters`.
+// dispatch count at `sky[3]`, and `RtReflectionData` at `probes`.
 struct TracePush {
     Trace* trace;
     Frame* frame;
@@ -632,19 +669,16 @@ static const uint EMPTY = 0xFFFFFFFFu;
 // The links a walk keeps at most: up to 3 per 4-wide level across gg-bvh's `SCENE_DEPTH` (12)
 // and `MESH_DEPTH` (16).
 static const uint MOST_LINKS = 84;
-// The most steps a walk takes: boxes gone into and links popped. A ray in Bistro takes 640 at most.
+// How many boxes a walk goes down through at most before its threads test the triangles they came to.
+// A GPU's threads run in step, so without a limit each waits for the one with the most boxes to go.
+static const uint BOXES = 3;
+// The most turns a walk takes, of up to `BOXES` boxes and a leaf each. A ray in Bistro goes through
+// 640 boxes and leaves at most.
 //
 // KosmicKrisp can lose a value a walk holds (docs/DEFECTS.md), and a link or a count lost can send
 // the walk round for good. The GPU then never finishes, and macOS, which draws its windows by it,
 // restarts. So a walk past this ends with what it found.
-//
-// Paths' and reflections' walks go without (`Walked`'s `LIMITED`): their kernels lose no value in
-// 10,000 frames or more, and with a limit, paths over coats lit by lights of a size lost one in 1 frame
-// of 11, and each kernel of reflections in 1 of 25.
-static const uint MOST_STEPS = 16384;
-// A step in the count of links a walk keeps, and that count's bits.
-static const uint STEP = 256;
-static const uint KEPT = STEP - 1;
+static const uint MOST_TURNS = 8192;
 // A part's first word: its instance's index, and above it, that rays find the instance's back
 // faces too, and that they test what they find of it (`covers` and `passed`).
 static const uint INSTANCE = 0x3FFFFFFFu;
@@ -713,12 +747,24 @@ float started(float3 o, float3 d) {
     return max(max(off.x, off.y), off.z) <= 65536.0 ? 0.0 : dot(MIDDLE - o, d) / dot(d, d);
 }
 
+// Puts two links and how far off their boxes are in the order of those distances. By choices, not a
+// branch, which threads in step would each wait out.
+void in_order(inout float first, inout uint first_link, inout float last, inout uint last_link) {
+    bool swapped = first > last;
+    float nearer = select(swapped, last, first);
+    last = select(swapped, first, last);
+    first = nearer;
+    uint nearer_link = select(swapped, last_link, first_link);
+    last_link = select(swapped, first_link, last_link);
+    first_link = nearer_link;
+}
+
 // The scene as `walk_main` finds it, as gg-bvh's `Scene` is: the nodes of its hierarchy, the
 // parts its leaves hold, its instances and how many there are, and its counts in the world.
 //
 // A part is a subtree of an instance's mesh's hierarchy: its two words are its instance's index
 // with `BOTH_FACES` and `TESTED`, and the subtree's root's link.
-struct Walked<let LIMITED : bool> : IScene {
+struct Walked : IScene {
     Node4* nodes;
     uint2* parts;
     Instance* instances;
@@ -727,7 +773,9 @@ struct Walked<let LIMITED : bool> : IScene {
     float3 rows[3];
 
     // What `direction` finds from `origin` before `reach`: front faces, or a double-sided
-    // material's back faces (`FACES` tests all faces).
+    // material's back faces (`FACES` tests all faces). `hit` is what another way found at `reach`,
+    // if anything, and it's returned where the walk finds nothing nearer. A walk holds one hit
+    // however it starts, as KosmicKrisp loses values the more a walk holds.
     //
     // - `NEAREST` / `FACES`: the nearest hit, where a tested instance's material covers. Each hit
     //   shortens `reach`, and stacked nodes whose entry distance exceeds `reach` are skipped on
@@ -738,14 +786,14 @@ struct Walked<let LIMITED : bool> : IScene {
     //   ends once it's 0, and finds no hit.
     //
     // A walk descends both 4-wide hierarchies in one loop, nearer children first, pushing farther
-    // hits onto the stack. Boxes have an inner loop of their own, and then comes a leaf.
+    // hits onto the stack. Boxes have an inner loop of their own, of `BOXES` at most, and then comes
+    // a leaf, if the walk is at one.
     //
     // The last pop ends the walk before it turns the ray back to the scene's counts, so it sets no
     // variable on the way out. Set there, `inv.y` was read now and then in place of a value the
     // shader computed after the walk, on an M5 Max under KosmicKrisp (docs/DEFECTS.md).
     Hit walk<let MODE : uint>(Material* materials, float3 origin, float3 direction, float reach,
-                              inout float3 through) {
-        Hit hit = {};
+                              Hit hit, inout float3 through) {
         if (count == 0) {
             return hit;
         }
@@ -756,12 +804,11 @@ struct Walked<let LIMITED : bool> : IScene {
         float3 scene_inverse = inverse_of(scene_d);
         float scene_start = started(scene_o, scene_d);
         float3 scene_from = scene_o + scene_d * scene_start;
-        // Written before it's read: a link is kept before `kept` counts it. Where `LIMITED`, it counts
-        // the walk's steps too, above `KEPT`'s bits: a count of their own would be one more value held. `enters` is guarded by
+        // Written before it's read: a link is kept before `kept` counts it. `enters` is guarded by
         // `MODE == NEAREST || MODE == FACES` so NIR dead-eliminates it from `THROUGH` and
         // `PROBE_THROUGH`.
-        uint links[MOST_LINKS];
-        float enters[MOST_LINKS];
+        uint links[MOST_LINKS + 3];
+        float enters[MOST_LINKS + 3];
         uint kept = 0;
         uint link = 0u;
         // The ray where the walk is, in the scene's counts or a mesh's: from `o`, t counted from
@@ -781,17 +828,10 @@ struct Walked<let LIMITED : bool> : IScene {
         float3 basis_x = float3(1.0, 0.0, 0.0);
         float3 basis_y = float3(0.0, 1.0, 0.0);
         float3 basis_z = float3(0.0, 0.0, 1.0);
-        for (;;) {
-            // Down the 4-wide boxes to a leaf, or until no link is left.
+        for (uint turn = 0u; turn < MOST_TURNS; turn++) {
+            // Down the 4-wide boxes to a leaf, by a few of them, or until no link is left.
             bool left = false;
-            while ((link & LEAF) == 0u) {
-                if (LIMITED) {
-                    if (kept >= MOST_STEPS * STEP) {
-                        left = true;
-                        break;
-                    }
-                    kept += STEP;
-                }
+            for (uint box = 0u; box < BOXES && (link & LEAF) == 0u; box++) {
                 Node4 n = at[link];
                 float tmin_ray = -start;
                 float tmax_ray = reach - start;
@@ -820,22 +860,22 @@ struct Walked<let LIMITED : bool> : IScene {
                 uint mask = (h0 ? 1u : 0u) | (h1 ? 2u : 0u) | (h2 ? 4u : 0u) | (h3 ? 8u : 0u);
                 if (mask == 0u) {
                     for (;;) {
-                        if (LIMITED ? (kept & KEPT) == 0u || kept >= MOST_STEPS * STEP : kept == 0u) {
+                        if (kept == 0u) {
                             left = true;
                             break;
                         }
-                        if (in_mesh && (LIMITED ? kept & KEPT : kept) == floor_kept) {
+                        if (in_mesh && kept == floor_kept) {
                             in_mesh = false;
                             at = nodes;
                             o = scene_from;
                             inv = scene_inverse;
                             start = scene_start;
                         }
-                        kept = LIMITED ? kept + STEP - 1u : kept - 1u;
-                        if ((MODE == NEAREST || MODE == FACES) && enters[LIMITED ? kept & KEPT : kept] > reach) {
+                        kept = min(kept, MOST_LINKS) - 1u;
+                        if ((MODE == NEAREST || MODE == FACES) && enters[kept] > reach) {
                             continue;
                         }
-                        link = links[LIMITED ? kept & KEPT : kept];
+                        link = links[kept];
                         break;
                     }
                     if (left) {
@@ -857,37 +897,31 @@ struct Walked<let LIMITED : bool> : IScene {
                     uint l2 = h2 ? n.links.z : EMPTY;
                     uint l3 = h3 ? n.links.w : EMPTY;
                     // 5-comparator sorting network on finite entry distances (misses sort last).
-                    if (k0 > k1) { float tk = k0; k0 = k1; k1 = tk; uint tl = l0; l0 = l1; l1 = tl; }
-                    if (k2 > k3) { float tk = k2; k2 = k3; k3 = tk; uint tl = l2; l2 = l3; l3 = tl; }
-                    if (k0 > k2) { float tk = k0; k0 = k2; k2 = tk; uint tl = l0; l0 = l2; l2 = tl; }
-                    if (k1 > k3) { float tk = k1; k1 = k3; k3 = tk; uint tl = l1; l1 = l3; l3 = tl; }
-                    if (k1 > k2) { float tk = k1; k1 = k2; k2 = tk; uint tl = l1; l1 = l2; l2 = tl; }
-                    if (l3 != EMPTY && (LIMITED ? kept & KEPT : kept) < MOST_LINKS) {
-                        links[LIMITED ? kept & KEPT : kept] = l3;
+                    in_order(k0, l0, k1, l1);
+                    in_order(k2, l2, k3, l3);
+                    in_order(k0, l0, k2, l2);
+                    in_order(k1, l1, k3, l3);
+                    in_order(k1, l1, k2, l2);
+                    // Each is written, and a miss isn't counted, so the next goes over it: threads
+                    // in step would each wait out a branch.
+                    kept = min(kept, MOST_LINKS);
+                    uint3 later = uint3(l3, l2, l1);
+                    float3 later_enters = float3(k3, k2, k1);
+                    for (uint i = 0u; i < 3u; i++) {
+                        links[kept] = later[i];
                         if (MODE == NEAREST || MODE == FACES) {
-                            enters[LIMITED ? kept & KEPT : kept] = k3;
+                            enters[kept] = later_enters[i];
                         }
-                        kept++;
-                    }
-                    if (l2 != EMPTY && (LIMITED ? kept & KEPT : kept) < MOST_LINKS) {
-                        links[LIMITED ? kept & KEPT : kept] = l2;
-                        if (MODE == NEAREST || MODE == FACES) {
-                            enters[LIMITED ? kept & KEPT : kept] = k2;
-                        }
-                        kept++;
-                    }
-                    if ((LIMITED ? kept & KEPT : kept) < MOST_LINKS) {
-                        links[LIMITED ? kept & KEPT : kept] = l1;
-                        if (MODE == NEAREST || MODE == FACES) {
-                            enters[LIMITED ? kept & KEPT : kept] = k1;
-                        }
-                        kept++;
+                        kept += later[i] != EMPTY ? 1u : 0u;
                     }
                     link = l0;
                 }
             }
             if (left) {
                 break;
+            }
+            if ((link & LEAF) == 0u) {
+                continue;
             }
             if (!in_mesh) {
                 // A part: the walk goes on in its mesh's counts, from its subtree's root.
@@ -944,7 +978,7 @@ struct Walked<let LIMITED : bool> : IScene {
                     }
                 }
                 in_mesh = true;
-                floor_kept = LIMITED ? kept & KEPT : kept;
+                floor_kept = kept;
                 link = part.y;
                 continue;
             }
@@ -1001,22 +1035,22 @@ struct Walked<let LIMITED : bool> : IScene {
                 hit.weights = weights;
             }
             for (;;) {
-                if (LIMITED ? (kept & KEPT) == 0u || kept >= MOST_STEPS * STEP : kept == 0u) {
+                if (kept == 0u) {
                     left = true;
                     break;
                 }
-                if (in_mesh && (LIMITED ? kept & KEPT : kept) == floor_kept) {
+                if (in_mesh && kept == floor_kept) {
                     in_mesh = false;
                     at = nodes;
                     o = scene_from;
                     inv = scene_inverse;
                     start = scene_start;
                 }
-                kept = LIMITED ? kept + STEP - 1u : kept - 1u;
-                if ((MODE == NEAREST || MODE == FACES) && enters[LIMITED ? kept & KEPT : kept] > reach) {
+                kept = min(kept, MOST_LINKS) - 1u;
+                if ((MODE == NEAREST || MODE == FACES) && enters[kept] > reach) {
                     continue;
                 }
-                link = links[LIMITED ? kept & KEPT : kept];
+                link = links[kept];
                 break;
             }
             if (left) {
@@ -1028,7 +1062,8 @@ struct Walked<let LIMITED : bool> : IScene {
 
     Hit nearest(Material* materials, float3 origin, float3 direction) {
         float3 unused = float3(1.0);
-        Hit hit = walk<NEAREST>(materials, origin, direction, FARTHEST, unused);
+        Hit hit = {};
+        hit = walk<NEAREST>(materials, origin, direction, FARTHEST, hit, unused);
         if (hit.found) {
             hit.object_to_world = world_from_unorm_of(push.traced[hit.instance]);
         }
@@ -1037,7 +1072,8 @@ struct Walked<let LIMITED : bool> : IScene {
 
     Hit nearest_face(Material* materials, float3 origin, float3 direction) {
         float3 unused = float3(1.0);
-        Hit hit = walk<FACES>(materials, origin, direction, FARTHEST, unused);
+        Hit hit = {};
+        hit = walk<FACES>(materials, origin, direction, FARTHEST, hit, unused);
         if (hit.found) {
             hit.object_to_world = world_from_unorm_of(push.traced[hit.instance]);
         }
@@ -1046,20 +1082,22 @@ struct Walked<let LIMITED : bool> : IScene {
 
     float3 visibility(Material* materials, float3 origin, float3 direction, float reach) {
         float3 through = float3(1.0);
-        walk<THROUGH>(materials, origin, direction, reach, through);
+        Hit none = {};
+        walk<THROUGH>(materials, origin, direction, reach, none, through);
         return through;
     }
 
     float3 probe_visibility(Material* materials, float3 origin, float3 direction, float reach) {
         float3 through = float3(1.0);
-        walk<PROBE_THROUGH>(materials, origin, direction, reach, through);
+        Hit none = {};
+        walk<PROBE_THROUGH>(materials, origin, direction, reach, none, through);
         return through;
     }
 };
 
 // The scene `trace` has a walk find.
-Walked<LIMITED> walked_scene<let LIMITED : bool>(Trace trace) {
-    Walked<LIMITED> scene;
+Walked walked_scene(Trace trace) {
+    Walked scene;
     scene.nodes = bit_cast<Node4*>(trace.scene);
     scene.parts = bit_cast<uint2*>(trace.parts);
     scene.instances = bit_cast<Instance*>(trace.instances);
@@ -1069,25 +1107,154 @@ Walked<LIMITED> walked_scene<let LIMITED : bool>(Trace trace) {
     return scene;
 }
 
-// The scene as `walk_main`, `probes_main` and `rt_reflections_main` walk it, the probes' `LIMITED`: read anew by each walk,
-// so that nothing of it is held from one to the next (`PathState`, `probe_light`, `ReflectedRay`).
-struct Rewalked<let LIMITED : bool> : IScene {
+#if defined(METAL_RAYS)
+// The first of the marks that stand for a ray's steps, a word each: gg-gpu's metal.mm writes each
+// load and store of one as Metal's own step as the driver compiles the shader. No memory is there,
+// and a mark has to be known as the shader compiles, so no loop counts through them.
+static const uint2 METAL_MARKS = uint2(0u, 0x67670000u);
+
+uint metal_read(uint mark) {
+    return reread(bit_cast<uint*>(METAL_MARKS + uint2(4u * mark, 0u)));
+}
+void metal_write(uint mark, uint x) {
+    rewrite(bit_cast<uint*>(METAL_MARKS + uint2(4u * mark, 0u)), x);
+}
+
+// Begins a ray through the instances Metal built (`Trace::metal`), whose candidates are the
+// triangles found on tested instances. `culling` passes back faces of what isn't double-sided, and
+// `first` ends the ray at any hit.
+void metal_begin(float3 origin, float3 direction, float reach, bool culling, bool first) {
+    uint2 scene = bit_cast<uint2>(&push.trace->metal);
+    metal_write(0, scene.x);
+    metal_write(1, scene.y);
+    metal_write(2, asuint(origin.x));
+    metal_write(3, asuint(origin.y));
+    metal_write(4, asuint(origin.z));
+    metal_write(5, asuint(direction.x));
+    metal_write(6, asuint(direction.y));
+    metal_write(7, asuint(direction.z));
+    metal_write(8, asuint(reach));
+    metal_write(9, (culling ? 1u : 0u) | (first ? 2u : 0u));
+}
+// Goes on to the next candidate, false once there is none.
+bool metal_next() {
+    return metal_read(10) != 0u;
+}
+// The candidate, as an instance, a triangle and its weights, and taking it as the nearest hit.
+Hit metal_candidate() {
+    Hit hit = {};
+    hit.instance = metal_read(11);
+    hit.primitive = metal_read(12);
+    hit.weights = float2(asfloat(metal_read(13)), asfloat(metal_read(14)));
+    return hit;
+}
+void metal_commit() {
+    metal_write(15, 1u);
+}
+// The nearest hit once no candidate is left, and how far it is.
+Hit metal_hit(out float away) {
+    Hit hit = {};
+    hit.found = metal_read(16) != 0u;
+    away = FARTHEST;
+    if (hit.found) {
+        hit.instance = metal_read(17);
+        hit.primitive = metal_read(18);
+        hit.weights = float2(asfloat(metal_read(19)), asfloat(metal_read(20)));
+        away = asfloat(metal_read(21));
+    }
+    return hit;
+}
+
+// The scene as `walk_main` and the others find it on a Mac whose GPU traces rays by hardware: the
+// instances Metal built. Poses move skinned meshes' triangles, so rays walk those, nothing else.
+struct Rewalked : IScene {
+    Hit nearest_of<let MODE : uint>(Material* materials, float3 origin, float3 direction) {
+        Hit hit = {};
+        float away = FARTHEST;
+        if (any(push.trace->metal != 0u)) {
+            metal_begin(origin, direction, FARTHEST, MODE == NEAREST, false);
+            while (metal_next()) {
+                Hit met = metal_candidate();
+                if (covers(materials, met.instance, met.primitive, met.weights)) {
+                    metal_commit();
+                }
+            }
+            hit = metal_hit(away);
+        }
+        if (push.trace->instance_count != 0u) {
+            float3 unused = float3(1.0);
+            hit = walked_scene(*push.trace).walk<MODE>(materials, origin, direction, away, hit,
+                                                       unused);
+        }
+        if (hit.found) {
+            hit.object_to_world = world_from_unorm_of(push.traced[hit.instance]);
+        }
+        return hit;
+    }
+
+    float3 through<let MODE : uint>(Material* materials, float3 origin, float3 direction,
+                                    float reach) {
+        float3 left = float3(1.0);
+        if (any(push.trace->metal != 0u)) {
+            metal_begin(origin, direction, reach, true, true);
+            while (metal_next()) {
+                Hit met = metal_candidate();
+                left *= passed(materials, met.instance, met.primitive, met.weights,
+                               world_from_unorm_of(push.traced[met.instance]), direction,
+                               MODE == PROBE_THROUGH);
+                // Nothing passes: taken, it ends the ray as an untested triangle does.
+                if (!any(left > 0.0)) {
+                    metal_commit();
+                }
+            }
+            if (metal_read(16) != 0u) {
+                return float3(0.0);
+            }
+        }
+        if (push.trace->instance_count != 0u) {
+            Hit none = {};
+            walked_scene(*push.trace).walk<MODE>(materials, origin, direction, reach, none, left);
+        }
+        return left;
+    }
+
     Hit nearest(Material* materials, float3 origin, float3 direction) {
-        return walked_scene<LIMITED>(*push.trace).nearest(materials, origin, direction);
+        return nearest_of<NEAREST>(materials, origin, direction);
     }
 
     Hit nearest_face(Material* materials, float3 origin, float3 direction) {
-        return walked_scene<LIMITED>(*push.trace).nearest_face(materials, origin, direction);
+        return nearest_of<FACES>(materials, origin, direction);
     }
 
     float3 visibility(Material* materials, float3 origin, float3 direction, float reach) {
-        return walked_scene<LIMITED>(*push.trace).visibility(materials, origin, direction, reach);
+        return through<THROUGH>(materials, origin, direction, reach);
     }
 
     float3 probe_visibility(Material* materials, float3 origin, float3 direction, float reach) {
-        return walked_scene<LIMITED>(*push.trace).probe_visibility(materials, origin, direction, reach);
+        return through<PROBE_THROUGH>(materials, origin, direction, reach);
     }
 };
+#else
+// The scene as `walk_main`, `probes_main` and `rt_reflections_main` walk it: read anew by each walk,
+// so that nothing of it is held from one to the next (`PathState`, `probe_light`, `ReflectedRay`).
+struct Rewalked : IScene {
+    Hit nearest(Material* materials, float3 origin, float3 direction) {
+        return walked_scene(*push.trace).nearest(materials, origin, direction);
+    }
+
+    Hit nearest_face(Material* materials, float3 origin, float3 direction) {
+        return walked_scene(*push.trace).nearest_face(materials, origin, direction);
+    }
+
+    float3 visibility(Material* materials, float3 origin, float3 direction, float reach) {
+        return walked_scene(*push.trace).visibility(materials, origin, direction, reach);
+    }
+
+    float3 probe_visibility(Material* materials, float3 origin, float3 direction, float reach) {
+        return walked_scene(*push.trace).probe_visibility(materials, origin, direction, reach);
+    }
+};
+#endif
 
 // What a hit found of its mesh, in the world: its material, the point, its interpolated normal and
 // tangent as shading takes them, its UV, its vertices' color times its tint, its emissive, the
@@ -2785,7 +2952,8 @@ struct PathState {
 
 // Adds `light`, which path `p` brings its pixel.
 void bring(PathState p, float3 light) {
-    push.sums[p.block].rgb += light;
+    uint4* sum = (uint4*)(push.sums + p.block);
+    rewrite(sum, asuint(asfloat(reread(sum)) + float4(light, 0.0)));
 }
 
 // Initializes camera ray `sample_index` for `pixel` with box-filter jittering.
@@ -3925,8 +4093,8 @@ void traced<S : IScene, let LAYERS : uint, let SIZED : bool>(Trace trace, S scen
     Frame frame = loadAligned<8>(push.frame);
     uint base = (pixel.y * trace.size.x + pixel.x) * 2u;
     if (trace.taken == 0) {
-        push.sums[base] = float4(0.0);
-        push.sums[base + 1u] = float4(0.0);
+        rewrite((uint4*)(push.sums + base), uint4(0u));
+        rewrite((uint4*)(push.sums + base + 1u), uint4(0u));
     }
     for (uint s = 0; s < trace.samples; s++) {
         uint n = trace.taken + s;
@@ -3934,13 +4102,15 @@ void traced<S : IScene, let LAYERS : uint, let SIZED : bool>(Trace trace, S scen
         while (step_path<S, LAYERS, SIZED>(scene, trace.bounces, p)) {
         }
         if (((n + 1u) & (SUM_BLOCK - 1u)) == 0u) {
-            push.sums[base + 1u] = push.sums[base + 1u] + push.sums[base];
-            push.sums[base] = float4(0.0);
+            uint4* sums = (uint4*)(push.sums + base);
+            rewrite(sums + 1, asuint(asfloat(reread(sums + 1)) + asfloat(reread(sums))));
+            rewrite(sums, uint4(0u));
         }
     }
     uint total = trace.taken + trace.samples;
     float3 mean = total > 0u
-        ? (push.sums[base + 1u].rgb + push.sums[base].rgb) / float(total)
+        ? (asfloat(reread((uint4*)(push.sums + base + 1u)).rgb)
+           + asfloat(reread((uint4*)(push.sums + base)).rgb)) / float(total)
         : float3(0.0);
     float exposure = LAYERS > 1 ? loadAligned<8>(push.frame).exposure : frame.exposure;
     float3 shown = min(mean * exposure, BRIGHTEST);
@@ -3960,8 +4130,8 @@ void trace_main(uint3 pixel: SV_DispatchThreadID) {
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void walk_main(uint3 pixel: SV_DispatchThreadID) {
-    Rewalked<false> scene;
-    traced<Rewalked<false>, 0, false>(*push.trace, scene, pixel.xy);
+    Rewalked scene;
+    traced<Rewalked, 0, false>(*push.trace, scene, pixel.xy);
 }
 
 // `trace_main` and `walk_main` where a material has a clearcoat or coats are layered as Cycles does
@@ -3981,8 +4151,8 @@ void trace_coated_main(uint3 pixel: SV_DispatchThreadID) {
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void walk_coated_main(uint3 pixel: SV_DispatchThreadID) {
-    Rewalked<false> scene;
-    traced<Rewalked<false>, 1, false>(*push.trace, scene, pixel.xy);
+    Rewalked scene;
+    traced<Rewalked, 1, false>(*push.trace, scene, pixel.xy);
 }
 
 [shader("compute")]
@@ -3997,8 +4167,8 @@ void trace_sized_main(uint3 pixel: SV_DispatchThreadID) {
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void walk_sized_main(uint3 pixel: SV_DispatchThreadID) {
-    Rewalked<false> scene;
-    traced<Rewalked<false>, 0, true>(*push.trace, scene, pixel.xy);
+    Rewalked scene;
+    traced<Rewalked, 0, true>(*push.trace, scene, pixel.xy);
 }
 
 [shader("compute")]
@@ -4013,8 +4183,8 @@ void trace_coated_sized_main(uint3 pixel: SV_DispatchThreadID) {
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void walk_coated_sized_main(uint3 pixel: SV_DispatchThreadID) {
-    Rewalked<false> scene;
-    traced<Rewalked<false>, 1, true>(*push.trace, scene, pixel.xy);
+    Rewalked scene;
+    traced<Rewalked, 1, true>(*push.trace, scene, pixel.xy);
 }
 
 [shader("compute")]
@@ -4029,12 +4199,12 @@ void trace_cloth_main(uint3 pixel: SV_DispatchThreadID) {
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void walk_cloth_main(uint3 pixel: SV_DispatchThreadID) {
-    Rewalked<false> scene;
-    traced<Rewalked<false>, 2, true>(*push.trace, scene, pixel.xy);
+    Rewalked scene;
+    traced<Rewalked, 2, true>(*push.trace, scene, pixel.xy);
 }
 
 void probes_walk(uint3 group, uint3 local) {
-    Rewalked<true> scene;
+    Rewalked scene;
     probe_rays(scene, group.x, local.x);
 }
 
@@ -4187,39 +4357,11 @@ struct ReflectedRay {
     bool escaped;
 };
 
-// Takes `ray`, pixel `idx`'s, to what it finds next, and adds the light there. False once the ray
+// Takes `ray` to what it finds next, and adds the light there. False once the ray
 // ends. Where the shadows' maps don't reach, the light casting them is left in `shadow`, which the
 // caller traces once all that shades the point is let go.
-bool reflect_step<S : IScene>(S scene, uint idx, uint pass, inout ReflectedRay ray,
-                              inout ShadowRay shadow) {
-    Hit hit = {};
-#if defined(METAL_INTERSECTIONS)
-    // Metal returns the nearest triangle on either side. Walk again only for a rejected
-    // candidate (including a hole in a mask) or a continuation through glass or a blend.
-    bool walk = true;
-    if (pass == 0u && push.pass_param != 0u) {
-        uint4 result = ((uint4*)push.emitters)[1u + 2u * idx];
-        if (result.x == 0xFFFFFFFFu) {
-            ray.escaped = true;
-            return false;
-        }
-        if (result.x < push.trace->instance_count) {
-            if (covers(loadAligned<8>(push.frame).materials, result.x, result.y,
-                       asfloat(result.zw))) {
-                hit.found = true;
-                hit.instance = result.x;
-                hit.primitive = result.y;
-                hit.weights = asfloat(result.zw);
-                hit.object_to_world = world_from_unorm_of(push.traced[result.x]);
-                walk = false;
-            }
-        }
-    }
-    if (walk)
-#endif
-    {
-        hit = scene.nearest_face(loadAligned<8>(push.frame).materials, ray.origin, ray.direction);
-    }
+bool reflect_step<S : IScene>(S scene, inout ReflectedRay ray, inout ShadowRay shadow) {
+    Hit hit = scene.nearest_face(loadAligned<8>(push.frame).materials, ray.origin, ray.direction);
     if (!hit.found) {
         ray.escaped = true;
         return false;
@@ -4582,27 +4724,13 @@ void reflect_end(ReflectedRay ray) {
 // ray verified an unobstructed sky path while `sky_lobe` still shades the sky without
 // double-counting.
 [ForceInline]
-void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
-#if defined(METAL_INTERSECTIONS)
-    // The first uint4 holds dispatch arguments. A zero reach marks a rejected ray.
-    if (generate) {
-        ((float4*)push.emitters)[1u + 2u * idx] = float4(0.0);
-    }
-#endif
+void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
     uint packed = ((uint*)push.sums)[idx];
     uint2 pixel = uint2(packed & 0xFFFFu, packed >> 16u);
     ReflectedFrom from;
     if (!reflected_from(loadAligned<8>((RtReflectionData*)push.probes), pixel, from)) {
         return;
     }
-#if defined(METAL_INTERSECTIONS)
-    if (generate) {
-        float4* batch = (float4*)push.emitters;
-        batch[1u + 2u * idx] = float4(from.start, FARTHEST);
-        batch[2u + 2u * idx] = float4(from.way, 0.0);
-        return;
-    }
-#endif
     ReflectedRay ray;
     ray.pixel = pixel;
     ray.origin = from.start;
@@ -4613,7 +4741,7 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
     ray.escaped = false;
     for (uint pass = 0u; pass <= RT_REFLECTION_PASSES; pass++) {
         ShadowRay shadow = no_shadow_ray();
-        bool goes_on = reflect_step(scene, idx, pass, ray, shadow);
+        bool goes_on = reflect_step(scene, ray, shadow);
         if (any(shadow.light > 0.0)) {
             ray.light += shadow.light
                 * scene.probe_visibility(loadAligned<8>(push.frame).materials, shadow.from,
@@ -4626,35 +4754,22 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
     reflect_end(ray);
 }
 
-[ForceInline]
-void rt_reflections(uint3 group, uint3 local, bool generate) {
+[shader("compute")]
+[numthreads(RT_REFLECTION_GROUP, 1, 1)]
+void rt_reflections_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
     uint idx = (group.y * RT_REFLECTION_MAX_GROUPS_X + group.x) * RT_REFLECTION_GROUP + local.x;
     uint count = push.sky[3];
     if (idx >= count) {
         return;
     }
 #if defined(PROBES_USE_WALKED)
-    Rewalked<false> scene;
+    Rewalked scene;
 #else
     Queried scene;
     scene.address = push.trace->scene;
 #endif
-    rt_reflect_pixel(scene, idx, generate);
+    rt_reflect_pixel(scene, idx);
 }
-
-[shader("compute")]
-[numthreads(RT_REFLECTION_GROUP, 1, 1)]
-void rt_reflections_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
-    rt_reflections(group, local, false);
-}
-
-#if defined(METAL_INTERSECTIONS)
-[shader("compute")]
-[numthreads(RT_REFLECTION_GROUP, 1, 1)]
-void rt_generate_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
-    rt_reflections(group, local, true);
-}
-#endif
 
 // Emitter `emitter`'s corners, `transform` taking them to the world, and their places there, a row
 // each.
@@ -4848,7 +4963,7 @@ void emitters_radix_scan_main(uint3 thread: SV_GroupThreadID) {
     for (uint g = 0u; g < groups; g++) {
         uint idx = g * BUILDING + t;
         uint c = tree.scratch[idx];
-        tree.scratch[idx] = sum;
+        rewrite(tree.scratch + idx, sum);
         sum += c;
     }
     scan_totals[t] = sum;
@@ -4867,7 +4982,8 @@ void emitters_radix_scan_main(uint3 thread: SV_GroupThreadID) {
         bucket_base = scan_totals[t - 1u];
     }
     for (uint g = 0u; g < groups; g++) {
-        tree.scratch[g * BUILDING + t] += bucket_base;
+        uint* base = tree.scratch + g * BUILDING + t;
+        rewrite(base, reread(base) + bucket_base);
     }
 }
 
@@ -5153,11 +5269,12 @@ void emitters_subtrees_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThrea
             for (uint i = t; i < q_len; i += BUILDING) {
                 uint local = ping ? sub_q_b[i] : sub_q_a[i];
                 uint k = base + local;
-                EmitterNode node = tree.nodes[k];
+                EmitterNode node = reread_node(tree.nodes + k);
                 uint2 children = children_of(node, count);
-                EmitterNode bounds = joined(tree.nodes[children.x], tree.nodes[children.y]);
+                EmitterNode bounds = joined(reread_node(tree.nodes + children.x),
+                                            reread_node(tree.nodes + children.y));
                 bounds.packed |= node.packed & ~TWO_SIDED;
-                tree.nodes[k] = bounds;
+                rewrite_node(tree.nodes + k, bounds);
                 if (k != r) {
                     uint p_local = tree.parents[k] - base;
                     uint prev;
@@ -5213,11 +5330,11 @@ void emitters_trunk_main(uint3 thread: SV_GroupThreadID) {
         if ((packed & RIGHT_LEAF) == 0u && tree.sub_size[split + 1u] > SUBTREE_CAP) {
             pending++;
         }
-        tree.ready[k] = pending;
+        rewrite(tree.ready + k, pending);
         if (pending == 0u) {
             uint slot;
             InterlockedAdd(trunk_next_len, 1u, slot);
-            queue_a[slot] = k;
+            rewrite(queue_a + slot, k);
         }
     }
     AllMemoryBarrierWithGroupSync();
@@ -5230,12 +5347,13 @@ void emitters_trunk_main(uint3 thread: SV_GroupThreadID) {
         }
         GroupMemoryBarrierWithGroupSync();
         for (uint i = t; i < q_len; i += BUILDING) {
-            uint k = ping ? queue_b[i] : queue_a[i];
-            EmitterNode node = tree.nodes[k];
+            uint k = reread((ping ? queue_b : queue_a) + i);
+            EmitterNode node = reread_node(tree.nodes + k);
             uint2 children = children_of(node, count);
-            EmitterNode bounds = joined(tree.nodes[children.x], tree.nodes[children.y]);
+            EmitterNode bounds = joined(reread_node(tree.nodes + children.x),
+                                        reread_node(tree.nodes + children.y));
             bounds.packed |= node.packed & ~TWO_SIDED;
-            tree.nodes[k] = bounds;
+            rewrite_node(tree.nodes + k, bounds);
             if (k != 0u) {
                 uint p = tree.parents[k];
                 uint prev;
@@ -5243,11 +5361,7 @@ void emitters_trunk_main(uint3 thread: SV_GroupThreadID) {
                 if (prev == 1u) {
                     uint slot;
                     InterlockedAdd(trunk_next_len, 1u, slot);
-                    if (ping) {
-                        queue_a[slot] = p;
-                    } else {
-                        queue_b[slot] = p;
-                    }
+                    rewrite((ping ? queue_a : queue_b) + slot, p);
                 }
             }
         }
@@ -5351,7 +5465,7 @@ void sky_main(uint3 thread: SV_GroupThreadID) {
     uint counts = 0;
     for (uint i = first; i < last; i++) {
         uint share = uint(asfloat(push.sky[3 + i]) * scale + 0.5);
-        push.sky[3 + i] = share;
+        rewrite(push.sky + 3 + i, share);
         counts += share;
     }
     // The runs' counts scanned by Hillis and Steele's doubling: each the counts of its run and
@@ -5367,8 +5481,8 @@ void sky_main(uint3 thread: SV_GroupThreadID) {
     // Each thread turns the counts it wrote alone into sums.
     uint sum = t > 0 ? run_counts[t - 1] : 0;
     for (uint i = first; i < last; i++) {
-        sum += push.sky[3 + i];
-        push.sky[3 + i] = sum;
+        sum += reread(push.sky + 3 + i);
+        rewrite(push.sky + 3 + i, sum);
     }
     if (t == 0) {
         push.sky[0] = draws ? grid.x : 0;

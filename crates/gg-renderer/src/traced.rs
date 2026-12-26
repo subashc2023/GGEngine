@@ -2,14 +2,18 @@
 //!
 //! The path tracer and bounce light's probes find their hits through [`TracedScene`].
 //!
-//! Rays find what they hit one of two ways ([`Tracing`]), by the device:
+//! Rays find what they hit one of three ways ([`Tracing`]), by the device:
 //!
-//! | | Ray queries | Without them |
+//! | | Ray queries | Walks, without them |
 //! |---|---|---|
-//! | A model mesh's level 0 | A BLAS, reading its packed vertices in place (compacted after two frames); skinned meshes use a [`DynamicBlas`] over the frame's skinned vertices | A 4-wide hierarchy of boxes (`Node4`) gg-bvh builds over unskinned triangles, from its [`Source`], with the triangles' corners in its leaves' order |
+//! | A model mesh's level 0 | A BLAS, reading its packed vertices in place (compacted after two frames); skinned meshes use a [`DynamicBlas`] over the frame's skinned vertices | A 4-wide hierarchy of boxes (`Node4`) gg-bvh builds over its triangles, from its [`Source`], with their corners in its leaves' order; each frame poses a skinned mesh's in a copy |
 //! | The instances | A TLAS (refit while topology holds, rebuilt when settled) | [`Instance`]s, and gg-bvh's [`Scene`](gg_bvh::Scene): a 4-wide hierarchy over the instances' parts |
 //!
-//! Either way:
+//! On a Mac whose GPU traces by hardware, shaders find all but skinned meshes in Metal's structures
+//! instead ([`gg_gpu::MetalRays`]), built from the same [`Source`]s, and walk skinned meshes'
+//! hierarchies.
+//!
+//! Each way:
 //!
 //! - The first frame that traces a mesh builds its BLAS or hierarchy: the raster's own triangles
 //!   up close. It is kept until the mesh goes or its buffers change.
@@ -58,8 +62,8 @@ use tracing::{debug, warn};
 
 use crate::mesh::{MeshPass, StagedTable, TracedInstance, TracedMesh};
 use crate::packed::HEADER_VERTICES;
-use crate::skin::Skinning;
-use crate::trace::{QUERIED, TracePush, WALKED};
+use crate::skin::{Bound, Skinning};
+use crate::trace::{TracePush, spirv};
 use crate::{Draws, PackedVertex, codes, halves};
 
 static OPACITY_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/opacity.spv"));
@@ -365,6 +369,8 @@ impl Instance {
     /// Used when its material masks or lets light through. Matches `TESTED` in
     /// `shaders/trace.slang`.
     const TESTED: u32 = 2;
+    /// Of a part's first word, its instance's index: `INSTANCE` in `shaders/trace.slang`.
+    const ROW: u32 = 0x3FFF_FFFF;
 }
 
 /// `OpacityPush` in `shaders/opacity.slang`, field for field, then to its alignment.
@@ -690,9 +696,9 @@ enum TlasAction {
 
 /// A model mesh's level 0 as its hierarchy is built from.
 ///
-/// Where the renderer traces without ray queries, the mesh pass keeps one for each unskinned model
-/// mesh until its hierarchy is copied and any requested Metal build has its inputs.
-/// It holds 6 bytes a vertex and 12 a triangle.
+/// Where the renderer traces without ray queries, the mesh pass keeps one for each model mesh until
+/// Metal takes its triangles, or its hierarchy is copied. It holds 6 bytes a vertex and 12 a
+/// triangle.
 pub(crate) struct Source {
     /// Each vertex's position, in counts.
     positions: Vec<[u16; 3]>,
@@ -749,25 +755,41 @@ struct Hierarchy {
     triangles: GpuBuffer,
     /// What frames have yet to copy into them.
     copying: Option<gg_bvh::Mesh>,
+    /// Whether shaders may read both buffers.
+    copied: bool,
     /// Whether the CPU [`Source`] in [`MeshPass`] has already been released.
     source_dropped: bool,
+    /// Where each level of a skinned mesh's nodes starts, and where the last ends; else empty.
+    levels: Vec<u32>,
     /// What a scene opens its instances by.
     top: Top,
 }
 
 impl Hierarchy {
-    /// Allocates GPU buffers for `mesh`, built from vertices at `built_from`.
-    fn from_mesh(device: &Arc<Device>, built_from: u64, mesh: gg_bvh::Mesh) -> Result<Self> {
+    /// Allocates GPU buffers for `mesh`, built from vertices at `built_from`. Of a `skinned` mesh,
+    /// a scene knows only that its triangles stay on its grid.
+    fn from_mesh(
+        device: &Arc<Device>,
+        built_from: u64,
+        mut mesh: gg_bvh::Mesh,
+        skinned: bool,
+    ) -> Result<Self> {
         let nodes = size_of_val(mesh.nodes.as_slice()) as u64;
         let triangles = size_of_val(mesh.triangles.as_slice()) as u64;
-        let top = mesh.top(TOP_PARTS);
+        let (top, levels) = if skinned {
+            (Top::whole(), mesh.by_level())
+        } else {
+            (mesh.top(TOP_PARTS), Vec::new())
+        };
         Ok(Self {
             built_from,
             nodes: GpuBuffer::new(device, nodes, "traced mesh's nodes")?,
             triangles: GpuBuffer::new(device, triangles, "traced mesh's triangles")?,
             top,
             copying: Some(mesh),
+            copied: false,
             source_dropped: false,
+            levels,
         })
     }
 
@@ -817,7 +839,9 @@ impl Hierarchy {
             }
             self.copying = None;
         }
-        Ok(frame.finish_buffer(&mut self.nodes)? && frame.finish_buffer(&mut self.triangles)?)
+        self.copied =
+            frame.finish_buffer(&mut self.nodes)? && frame.finish_buffer(&mut self.triangles)?;
+        Ok(self.copied)
     }
 }
 
@@ -1479,7 +1503,30 @@ impl Queried {
     }
 }
 
-/// What rays find hits in by walking 4-wide hierarchies.
+/// What a Mac's hardware finds hits in ([`Device::metal_rays`]): each mesh that no pose moves.
+#[cfg(target_os = "macos")]
+struct Metal {
+    rays: gg_gpu::MetalRays,
+    /// By mesh handle, the address of the vertices whose triangles it took.
+    meshes: Vec<Option<u64>>,
+    /// Whether the last build failed, so that rays find nothing until one doesn't.
+    failed: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl Metal {
+    /// Notes that a build failed by `error`, warning of the first in a row.
+    fn fails(&mut self, error: &Error) {
+        if !self.failed {
+            warn!(code = error.code().as_str(), %error,
+                "What rays hit can't be built, so rays miss it until it can");
+        }
+        self.failed = true;
+    }
+}
+
+/// What rays find hits in without ray queries: 4-wide hierarchies that shaders walk, and on some
+/// Macs, structures of Metal's for all but skinned meshes.
 struct Walked {
     /// By mesh handle.
     hierarchies: Vec<Option<Hierarchy>>,
@@ -1495,6 +1542,11 @@ struct Walked {
     instance_table: StagedTable,
     node_table: StagedTable,
     part_table: StagedTable,
+    /// The rows of `placed` that rays walk: all of them, or skinned meshes' where the rest are
+    /// Metal's.
+    rows: Vec<u32>,
+    #[cfg(target_os = "macos")]
+    metal: Option<Metal>,
     /// Scratch list of unique unbuilt meshes `(mesh_index, vertices_address)` for the frame.
     to_build: Vec<(u32, u64)>,
     /// Per-mesh deduplication bitmap for `to_build`, reused across frames.
@@ -1502,13 +1554,14 @@ struct Walked {
 }
 
 impl Walked {
-    /// Gathers candidate walked unskinned instances, hit rows, geometry keys, and emitters.
+    /// Gathers candidate walked instances, hit rows, geometry keys, and emitters.
     ///
     /// Builds missing mesh hierarchies within [`BUILD_TIME`] (in parallel when more than one mesh
     /// needs building), streams them within the upload budget, and releases each mesh's [`Source`]
-    /// only after its hierarchy is created and fully uploaded. Skinned meshes are skipped so
-    /// walked tracing stays scoped to unskinned meshes. Returns whether any instance was omitted
-    /// while waiting for its hierarchy.
+    /// only after its hierarchy is created and fully uploaded. A mesh that `skinning` moves is found
+    /// by the hierarchy the frame poses in `skin_buffer`, from the frame after it's uploaded.
+    /// `posed` gets the joints of those meshes. Returns whether any instance was omitted while waiting
+    /// for its hierarchy.
     #[expect(
         clippy::too_many_arguments,
         reason = "gather writes into caller-owned reusable scratch vectors"
@@ -1518,45 +1571,47 @@ impl Walked {
         device: &Arc<Device>,
         frame: &mut Frame<'_>,
         meshes: &mut MeshPass,
+        skinning: &Skinning,
+        skin_buffer: Option<BufferId>,
+        draws: &Draws,
         found: &[TracedInstance],
         traced: &mut Vec<Traced>,
         geometry: &mut Vec<GeometryKey>,
         emitters: &mut Vec<[u32; 2]>,
+        posed: &mut Vec<Mat4>,
         warned: &mut bool,
-        #[cfg(target_os = "macos")] mut metal: Option<&mut gg_gpu::Metal>,
     ) -> Result<bool> {
         let _zone = gg_core::zone!("traced walked gather");
         #[cfg(target_os = "macos")]
-        let keep_source = metal.is_some();
+        let left = self.take_triangles(meshes, found, warned);
         #[cfg(not(target_os = "macos"))]
-        let keep_source = false;
-        // A mesh gone, skinned, or streamed anew has another hierarchy built when next traced.
+        let left = false;
+        // A mesh gone or streamed anew has another hierarchy built when next traced.
         for (index, held) in self.hierarchies.iter_mut().enumerate() {
             let address = meshes
                 .traced_mesh(index as u32)
-                .filter(|mesh| !mesh.skinned)
                 .map(|mesh| mesh.vertices.address());
             if held
                 .as_ref()
                 .is_some_and(|built| Some(built.built_from) != address)
             {
                 *held = None;
-                #[cfg(target_os = "macos")]
-                if let Some(metal) = &mut metal {
-                    metal.remove(index as u32);
-                }
             }
         }
-        // Collect unique unbuilt unskinned meshes that still have their CPU source.
+        // Collect unique unbuilt meshes that still have their CPU source.
         self.to_build.clear();
         for found in found {
             let Some(mesh) = meshes.traced_mesh(found.mesh) else {
                 continue;
             };
-            if mesh.skinned || mesh.triangles == 0 || mesh.positions.count == 0 {
+            if mesh.triangles == 0 || mesh.positions.count == 0 {
                 continue;
             }
             let index = found.mesh as usize;
+            #[cfg(target_os = "macos")]
+            if self.metal.is_some() && !mesh.skinned {
+                continue;
+            }
             if self.hierarchies.len() <= index {
                 self.hierarchies.resize_with(index + 1, || None);
             }
@@ -1578,23 +1633,63 @@ impl Walked {
 
         self.next.clear();
         self.placed.clear();
+        self.rows.clear();
+        let skin_base = skin_buffer.map(|buffer| frame.address(buffer));
         let throttled = frame.uploads_behind() >= MAX_UPLOADS_BEHIND;
         let budget = if throttled { 0 } else { meshes.upload_budget() };
         let mut spent = 0u64;
-        let mut waiting = false;
+        let mut waiting = left;
         let mut upload_paused = false;
         for found in found {
             let Some(mesh) = meshes.traced_mesh(found.mesh) else {
                 continue;
             };
-            if mesh.skinned || mesh.triangles == 0 || mesh.positions.count == 0 {
+            if mesh.triangles == 0 || mesh.positions.count == 0 {
                 continue;
             }
             let positions = mesh.positions;
             let triangles = mesh.triangles;
+            let vertices = mesh.vertices.address();
+            // A skinned mesh that no joints move is found as bound.
+            let skin = (skin_base.filter(|_| mesh.skinned))
+                .and_then(|base| Some((base, skinning.planned_skin(found.mesh)?)));
             // Constructed before mutable borrow of `meshes` below.
-            let hits = Traced::new(found, &mesh);
+            let mut hits = Traced::new(found, &mesh);
             let index = found.mesh as usize;
+            // In doubles: the inverse of a float's transform far from the origin loses the
+            // counts' last places.
+            let world_from_counts = found.transform.as_dmat4()
+                * DMat4::from_translation(positions.offset.as_dvec3())
+                * DMat4::from_scale(DVec3::splat(f64::from(positions.step)));
+            let counts_from_world = world_from_counts.inverse();
+            let faces = if found.both_faces {
+                Instance::BOTH_FACES
+            } else {
+                0
+            };
+            let tested = if found.tested { Instance::TESTED } else { 0 };
+            #[cfg(target_os = "macos")]
+            if let Some(metal) = &self.metal
+                && !mesh.skinned
+            {
+                if metal.meshes.get(index).copied().flatten() != Some(vertices) {
+                    waiting = true;
+                    continue;
+                }
+                if !counts_from_world.is_finite() {
+                    continue;
+                }
+                self.placed
+                    .push((found.mesh, faces | tested, world_from_counts));
+                self.next.push(Instance::zeroed());
+                geometry.push(GeometryKey::new(found, vertices, false));
+                let row = traced.len() as u32;
+                traced.push(Traced {
+                    emitters: emitting(found, row, triangles, emitters),
+                    ..hits
+                });
+                continue;
+            }
             let Some(hierarchy) = self.hierarchies.get_mut(index).and_then(Option::as_mut) else {
                 // Deferred by `BUILD_TIME`, OOM, or source unavailable; keep waiting if source exists.
                 if meshes.traced_source(found.mesh).is_some() {
@@ -1602,6 +1697,7 @@ impl Walked {
                 }
                 continue;
             };
+            let was_copied = hierarchy.copied;
             let ready = if upload_paused && hierarchy.copying.is_some() {
                 false
             } else {
@@ -1624,33 +1720,37 @@ impl Walked {
                 waiting = true;
                 continue;
             }
-            // Metal also needs the original index order, which the walked hierarchy rearranges.
-            if !hierarchy.source_dropped && !keep_source {
+            if !hierarchy.source_dropped {
                 meshes.drop_traced_source(found.mesh);
                 hierarchy.source_dropped = true;
             }
-            // In doubles: the inverse of a float's transform far from the origin loses the
-            // counts' last places.
-            let world_from_counts = found.transform.as_dmat4()
-                * DMat4::from_translation(positions.offset.as_dvec3())
-                * DMat4::from_scale(DVec3::splat(f64::from(positions.step)));
-            let counts_from_world = world_from_counts.inverse();
             if !(counts_from_world.is_finite() && hierarchy.top.finite(&world_from_counts)) {
                 continue;
             }
-            let faces = if found.both_faces {
-                Instance::BOTH_FACES
-            } else {
-                0
-            };
-            let tested = if found.tested { Instance::TESTED } else { 0 };
-            let nodes_address = hierarchy.nodes.address();
+            let mut nodes_address = hierarchy.nodes.address();
+            let mut triangles_address = hierarchy.triangles.address();
+            if let Some((base, (source, offset, count, joints))) = skin {
+                let posing = skinning
+                    .posed(found.mesh)
+                    .filter(|_| source == vertices && count == positions.count);
+                let Some([nodes, triangles]) = posing else {
+                    // Copied since the frame was planned, or replaced. Else it's past the most a
+                    // frame poses, and waits for nothing.
+                    waiting |= !was_copied || source != vertices;
+                    continue;
+                };
+                posed.extend_from_slice(&draws.joints[joints]);
+                hits.vertices = halves(base + offset);
+                nodes_address = base + nodes;
+                triangles_address = base + triangles;
+            }
+            self.rows.push(self.placed.len() as u32);
             self.placed
                 .push((found.mesh, faces | tested, world_from_counts));
             self.next.push(Instance {
                 counts_from_world: rows(counts_from_world.as_mat4()),
                 nodes: halves(nodes_address),
-                triangles: halves(hierarchy.triangles.address()),
+                triangles: halves(triangles_address),
             });
             geometry.push(GeometryKey::new(found, nodes_address, false));
             let row = traced.len() as u32;
@@ -1662,27 +1762,55 @@ impl Walked {
         Ok(waiting)
     }
 
+    /// Has Metal take the triangles of `found`'s meshes that it has yet to, for [`BUILD_TIME`] at
+    /// most, and releases each one's [`Source`]. Returns whether any is left.
     #[cfg(target_os = "macos")]
-    fn build_metal(&mut self, metal: &mut gg_gpu::Metal, meshes: &mut MeshPass) -> Result<()> {
-        let _zone = gg_core::zone!("prepare Metal triangles");
-        for &(index, _, _) in &self.placed {
-            let hierarchy = self.hierarchies[index as usize]
-                .as_mut()
-                .expect("placed with hierarchy");
-            if !hierarchy.source_dropped {
-                let source = meshes
-                    .traced_source(index)
-                    .expect("held until Metal upload");
-                metal.triangles(index, &source.positions, &source.indices)?;
-                meshes.drop_traced_source(index);
-                hierarchy.source_dropped = true;
+    fn take_triangles(
+        &mut self,
+        meshes: &mut MeshPass,
+        found: &[TracedInstance],
+        warned: &mut bool,
+    ) -> bool {
+        let Some(metal) = &mut self.metal else {
+            return false;
+        };
+        for (index, held) in metal.meshes.iter_mut().enumerate() {
+            let address = (meshes.traced_mesh(index as u32)).map(|mesh| mesh.vertices.address());
+            if held.is_some() && *held != address {
+                *held = None;
+                metal.rays.remove(index as u32);
             }
         }
-        // Metal transforms counts with four packed columns. Instance IDs index Traced directly.
-        metal.build(self.placed.iter().map(|&(index, _, transform)| {
-            let columns = transform.as_mat4().to_cols_array_2d();
-            (index, columns.map(|[x, y, z, _]| [x, y, z]))
-        }))
+        let began = Instant::now();
+        for found in found {
+            let index = found.mesh as usize;
+            if metal.meshes.len() <= index {
+                metal.meshes.resize(index + 1, None);
+            }
+            let Some(mesh) = meshes.traced_mesh(found.mesh) else {
+                continue;
+            };
+            let empty = mesh.triangles == 0 || mesh.positions.count == 0;
+            if metal.meshes[index].is_some() || mesh.skinned || empty {
+                continue;
+            }
+            let address = mesh.vertices.address();
+            let Some(source) = meshes.traced_source(found.mesh) else {
+                continue;
+            };
+            if began.elapsed() >= BUILD_TIME {
+                return true;
+            }
+            let taken = (metal.rays).triangles(found.mesh, &source.positions, &source.indices);
+            if let Err(error) = taken {
+                warn_streaming_paused(warned, "triangles for Metal's rays", &error);
+                return true;
+            }
+            *warned = false;
+            metal.meshes[index] = Some(address);
+            meshes.drop_traced_source(found.mesh);
+        }
+        false
     }
 
     /// Builds hierarchies listed in `to_build` within [`BUILD_TIME`], deferring on GPU OOM so
@@ -1702,7 +1830,8 @@ impl Walked {
                 let (mesh_index, vertices) = self.to_build[0];
                 if let Some(source) = meshes.traced_source(mesh_index) {
                     let mesh = build_mesh(mesh_index, source);
-                    match Hierarchy::from_mesh(device, vertices, mesh) {
+                    let skinned = meshes.skinned_mesh(mesh_index).is_some();
+                    match Hierarchy::from_mesh(device, vertices, mesh, skinned) {
                         Ok(hierarchy) => {
                             *warned = false;
                             self.hierarchies[mesh_index as usize] = Some(hierarchy);
@@ -1733,7 +1862,8 @@ impl Walked {
                             break;
                         }
                         let mesh = build_mesh(mesh_index, source);
-                        match Hierarchy::from_mesh(device, vertices, mesh) {
+                        let skinned = meshes.skinned_mesh(mesh_index).is_some();
+                        match Hierarchy::from_mesh(device, vertices, mesh, skinned) {
                             Ok(hierarchy) => {
                                 *warned = false;
                                 self.hierarchies[mesh_index as usize] = Some(hierarchy);
@@ -1787,7 +1917,8 @@ impl Walked {
                 built.sort_unstable_by_key(|&(slot, _)| slot);
                 for (slot, mesh) in built {
                     let (mesh_index, vertices, _) = items[slot];
-                    match Hierarchy::from_mesh(device, vertices, mesh) {
+                    let skinned = meshes.skinned_mesh(mesh_index).is_some();
+                    match Hierarchy::from_mesh(device, vertices, mesh, skinned) {
                         Ok(hierarchy) => {
                             *warned = false;
                             self.hierarchies[mesh_index as usize] = Some(hierarchy);
@@ -1805,6 +1936,10 @@ impl Walked {
     }
 
     fn needs_initial_write(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if (self.metal.as_ref()).is_some_and(|metal| metal.failed || metal.rays.failed()) {
+            return true;
+        }
         !self.instance_table.is_active()
             || !self.node_table.is_active()
             || !self.part_table.is_active()
@@ -1827,9 +1962,9 @@ impl Walked {
     /// Once the scene has held as many instances, `gg_bvh::scene` allocates nothing.
     fn write(&mut self, device: &Arc<Device>, frame: &mut Frame<'_>) -> Result<()> {
         let _zone = gg_core::zone!("traced walked write");
-        let (hierarchies, placed) = (&self.hierarchies, &self.placed);
+        let (hierarchies, placed, rows) = (&self.hierarchies, &self.placed, &self.rows);
         let placed_at = |index: usize| {
-            let (mesh, bits, world_from_counts) = placed[index];
+            let (mesh, bits, world_from_counts) = placed[rows[index] as usize];
             let hierarchy = hierarchies[mesh as usize].as_ref();
             Placed {
                 top: &hierarchy.expect("gathered with its hierarchy").top,
@@ -1837,8 +1972,36 @@ impl Walked {
                 bits,
             }
         };
-        let count = placed.len();
+        let count = rows.len();
         gg_bvh::scene(count, placed_at, most_parts(count), &mut self.scene);
+        for [instance, _] in &mut self.scene.parts {
+            let row = rows[(*instance & Instance::ROW) as usize];
+            *instance = *instance & !Instance::ROW | row;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(metal) = &mut self.metal {
+            use gg_gpu::MetalInstance;
+            let walks = |row: &(usize, &(u32, u32, DMat4))| rows.binary_search(&(row.0 as u32));
+            let built = placed.iter().enumerate().filter(|row| walks(row).is_err());
+            let built = metal.rays.build(
+                frame,
+                built.map(|(row, &(triangles, bits, transform))| MetalInstance {
+                    id: row as u32,
+                    triangles,
+                    columns: transform
+                        .as_mat4()
+                        .to_cols_array_2d()
+                        .map(|[x, y, z, _]| [x, y, z]),
+                    both_faces: bits & Instance::BOTH_FACES != 0,
+                    tested: bits & Instance::TESTED != 0,
+                }),
+            );
+            match built {
+                Ok(()) => metal.failed = false,
+                Err(error) if error.code() == gg_gpu::codes::GPU_HANG => return Err(error),
+                Err(error) => metal.fails(&error),
+            }
+        }
         let table = &mut self.instance_table;
         write_table(device, frame, table, &self.next, "traced instances")?;
         let table = &mut self.node_table;
@@ -1865,17 +2028,23 @@ impl Walked {
         std::mem::swap(&mut self.instances, &mut self.next);
     }
 
-    /// Returns whether any unskinned drawable model mesh in `meshes` or `draws` still needs BVH
-    /// streaming.
+    /// Returns whether any drawable model mesh in `meshes` or `draws` still needs BVH streaming.
     fn needs_streaming(&self, meshes: &MeshPass, draws: &Draws) -> bool {
         let missing_or_copying = |mesh: u32| {
             let Some(traced) = meshes.traced_mesh(mesh) else {
                 return false;
             };
-            if traced.skinned || traced.triangles == 0 || traced.positions.count == 0 {
+            if traced.triangles == 0 || traced.positions.count == 0 {
                 return false;
             }
             let address = traced.vertices.address();
+            #[cfg(target_os = "macos")]
+            if let Some(metal) = &self.metal
+                && !traced.skinned
+            {
+                let taken = metal.meshes.get(mesh as usize).copied().flatten();
+                return taken != Some(address) && meshes.traced_source(mesh).is_some();
+            }
             match self.hierarchies.get(mesh as usize).and_then(Option::as_ref) {
                 Some(h) if h.built_from == address => h.copying.is_some(),
                 _ => meshes.traced_source(mesh).is_some(),
@@ -2293,8 +2462,8 @@ fn write_table<T: Pod>(
 
 /// What rays find hits in, by whether the device has ray queries.
 enum Scene {
-    Queried(Queried),
-    Walked(Walked),
+    Queried(Box<Queried>),
+    Walked(Box<Walked>),
 }
 
 impl Scene {
@@ -2430,6 +2599,8 @@ pub(crate) struct SceneData {
     /// From the world to the walked scene's counts: `rows * (world - center) + MIDDLE`.
     pub(crate) center: [f32; 3],
     pub(crate) rows: [[f32; 3]; 3],
+    /// The instances Metal built, by their resource ID as two words; else 0.
+    pub(crate) metal: [u32; 2],
 }
 
 /// Tracks what the last committed gather read, skipping still frames cleanly.
@@ -2473,8 +2644,6 @@ impl Since {
 pub(crate) struct TracedScene {
     device: Arc<Device>,
     scene: Scene,
-    #[cfg(target_os = "macos")]
-    metal: Option<gg_gpu::Metal>,
     emitter_pipelines: Option<EmitterPipelines>,
     since: Since,
     /// Cached deduplicated retained-scene model instances and their [`Bits`], re-scanned only when
@@ -2503,6 +2672,9 @@ pub(crate) struct TracedScene {
     emitter_table: StagedTable,
     /// The frame's skinned vertices, if the hit table points into them: its rays' passes read them.
     skin: Option<BufferId>,
+    /// The joints of the skinned meshes that the last gather found rays to walk, and the next's.
+    joints: Vec<Mat4>,
+    next_joints: Vec<Mat4>,
     /// Emitter tree capacity planned for the next frame, at least one, power of two.
     emitter_room: u32,
     /// Emitters picked from the tree in the current frame (0 while tree room is too small).
@@ -2520,46 +2692,12 @@ pub(crate) struct TracedScene {
 }
 
 impl TracedScene {
-    #[cfg(target_os = "macos")]
-    pub(crate) fn metal(&self) -> Option<&gg_gpu::Metal> {
-        self.metal.as_ref()
-    }
-
-    /// Builds Metal geometry only for a view tracing reflection misses. A change during path
-    /// tracing or probe updates still invalidates the last instance structure.
-    #[cfg(target_os = "macos")]
-    pub(crate) fn prepare_metal(
-        &mut self,
-        meshes: &mut MeshPass,
-        changed: bool,
-        active: bool,
-    ) -> Result<()> {
-        let (Some(metal), Scene::Walked(walked)) = (&mut self.metal, &mut self.scene) else {
-            return Ok(());
-        };
-        if changed {
-            metal.invalidate();
-        }
-        if !active || metal.ready() || walked.placed.is_empty() {
-            return Ok(());
-        }
-        if let Err(error) = walked.build_metal(metal, meshes) {
-            if error.code() == gg_gpu::codes::GPU_HANG {
-                return Err(error);
-            }
-            warn!(code = error.code().as_str(), %error, instances = walked.placed.len(),
-                "Can't build Metal instances, walking hierarchies");
-            self.metal = None;
-        }
-        Ok(())
-    }
-
     /// Creates a traced scene using ray queries when supported, or walked BVH hierarchies.
     ///
     /// Walked mode requires [`MeshPass`] to retain mesh [`Source`]s (`keeps_sources = true`).
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
         let scene = if device.ray_query() {
-            Scene::Queried(Queried {
+            Scene::Queried(Box::new(Queried {
                 tlas: Tlas::new(device, "traced instances")?,
                 blases: Vec::new(),
                 tested: Vec::new(),
@@ -2585,9 +2723,9 @@ impl TracedScene {
                 staged_joints: Vec::new(),
                 unskinned_meshes: Vec::new(),
                 has_active_skinned: false,
-            })
+            }))
         } else {
-            Scene::Walked(Walked {
+            Scene::Walked(Box::new(Walked {
                 hierarchies: Vec::new(),
                 instances: Vec::new(),
                 next: Vec::new(),
@@ -2596,15 +2734,23 @@ impl TracedScene {
                 instance_table: StagedTable::new(64, size_of::<Instance>()),
                 node_table: StagedTable::new(256, size_of::<[u32; 16]>()),
                 part_table: StagedTable::new(128, size_of::<[u32; 2]>()),
+                rows: Vec::new(),
+                #[cfg(target_os = "macos")]
+                metal: (device.metal_rays())
+                    .then(|| gg_gpu::MetalRays::new(device))
+                    .transpose()?
+                    .map(|rays| Metal {
+                        rays,
+                        meshes: Vec::new(),
+                        failed: false,
+                    }),
                 to_build: Vec::new(),
                 queued_build: Vec::new(),
-            })
+            }))
         };
         Ok(Self {
             device: device.clone(),
             scene,
-            #[cfg(target_os = "macos")]
-            metal: gg_gpu::Metal::open(device),
             emitter_pipelines: None,
             since: Since::default(),
             scene_found: Vec::new(),
@@ -2622,6 +2768,8 @@ impl TracedScene {
             next_emitters: Vec::new(),
             emitter_table: StagedTable::new(64, size_of::<[u32; 2]>()),
             skin: None,
+            joints: Vec::new(),
+            next_joints: Vec::new(),
             emitter_room: 1,
             emitter_picked: 0,
             emitter_building: false,
@@ -2639,7 +2787,7 @@ impl TracedScene {
 
     /// Makes the 10 emitter-tree compute pipelines for `device`'s tracing mode.
     pub(crate) fn make_emitter_pipelines(device: &Arc<Device>) -> Result<EmitterPipelines> {
-        EmitterPipelines::new(device, if device.ray_query() { QUERIED } else { WALKED })
+        EmitterPipelines::new(device, spirv(device))
     }
 
     pub(crate) fn install_emitter_pipelines(&mut self, pipelines: EmitterPipelines) {
@@ -2657,13 +2805,17 @@ impl TracedScene {
         }
     }
 
+    /// The micromaps' bakes, on a device with micromaps.
+    fn micromaps(&self) -> Option<&Micromaps> {
+        match &self.scene {
+            Scene::Queried(queried) => queried.micromaps.as_ref(),
+            Scene::Walked(_) => None,
+        }
+    }
+
     /// Returns opacity bytes planned to bake in the next frame, or 0 for none.
     pub(crate) fn baking(&self) -> u64 {
-        let Scene::Queried(Queried {
-            micromaps: Some(micromaps),
-            ..
-        }) = &self.scene
-        else {
+        let Some(micromaps) = self.micromaps() else {
             return 0;
         };
         (micromaps.planned.last()).map_or(0, |bake| {
@@ -2679,6 +2831,30 @@ impl TracedScene {
     /// Returns how many emitters shaders pick from the tree in the frame being recorded.
     pub(crate) fn picked_emitters(&self) -> u32 {
         self.emitter_picked
+    }
+
+    /// The hierarchy that rays walk of skinned `mesh`, over its vertices at `source` as bound, for
+    /// the frame to pose. None through ray queries, or until it's built and copied.
+    pub(crate) fn bound<'a>(
+        &'a self,
+        meshes: &MeshPass,
+        mesh: u32,
+        source: u64,
+    ) -> Option<Bound<'a>> {
+        let Scene::Walked(walked) = &self.scene else {
+            return None;
+        };
+        let hierarchy = walked.hierarchies.get(mesh as usize)?.as_ref()?;
+        let traced = meshes.traced_mesh(mesh)?;
+        (hierarchy.copied && hierarchy.built_from == source && !hierarchy.levels.is_empty()).then(
+            || Bound {
+                nodes: hierarchy.nodes.address(),
+                triangles: hierarchy.triangles.address(),
+                indices: traced.indices.address() + u64::from(traced.first_index) * 4,
+                levels: &hierarchy.levels,
+                triangle_count: traced.triangles,
+            },
+        )
     }
 
     /// Pre-allocates all 5 traced tables before `Frames::begin` so out-of-memory errors route
@@ -2845,6 +3021,7 @@ impl TracedScene {
             pending_tlas = queried.tlas_action != TlasAction::None;
         }
         let has_skins = !draws.skins.is_empty()
+            || !self.joints.is_empty()
             || matches!(&self.scene, Scene::Queried(q) if q.has_active_skinned);
         let (micromaps_active, force_tlas_build) = match &self.scene {
             Scene::Queried(q) => (q.micromaps_active(counts[0], bakes), q.force_tlas_build),
@@ -2949,27 +3126,30 @@ impl TracedScene {
                 )
             }
             Scene::Walked(walked) => {
+                self.next_joints.clear();
                 let waiting = walked.gather(
                     device,
                     frame,
                     meshes,
+                    skinning,
+                    skin_buffer,
+                    draws,
                     found,
                     traced,
                     geometry,
                     emitters,
+                    &mut self.next_joints,
                     warned,
-                    #[cfg(target_os = "macos")]
-                    self.metal.as_mut(),
                 )?;
-                (waiting, false, false, false)
+                let moved = bytemuck::cast_slice::<Mat4, u32>(&self.next_joints)
+                    != bytemuck::cast_slice::<Mat4, u32>(&self.joints);
+                (waiting, moved, false, !self.next_joints.is_empty())
             }
         };
         let was_gpu_dirty = self.gpu_dirty;
         let needs_initial = self.scene.needs_initial_write();
-        let geometry_changed = was_gpu_dirty
-            || self.next_geometry != self.geometry
-            || skinned_pose_changed
-            || needs_initial;
+        let placed_changed = was_gpu_dirty || self.next_geometry != self.geometry || needs_initial;
+        let geometry_changed = placed_changed || skinned_pose_changed;
         let table_changed = was_gpu_dirty
             || bytemuck::cast_slice::<Traced, u8>(&self.next_traced)
                 != bytemuck::cast_slice::<Traced, u8>(&self.traced)
@@ -3021,8 +3201,9 @@ impl TracedScene {
         // A smaller buffer needs the same rows at a new address. The scene is still the same
         // for accumulated paths, the emitter tree and Metal's instances.
         let write_hits = table_changed || self.traced_table.has_staged();
+        // A pose moves only what the frame's own passes write.
         let write_walked =
-            geometry_changed || matches!(&self.scene, Scene::Walked(w) if w.has_staged_tables());
+            placed_changed || matches!(&self.scene, Scene::Walked(w) if w.has_staged_tables());
         let write_emitters = emitters_changed || self.emitter_table.has_staged();
         if write_hits || write_walked || write_emitters || write_queried_table {
             self.gpu_dirty = true;
@@ -3037,6 +3218,7 @@ impl TracedScene {
         self.gpu_dirty = false;
         // Atomic commit: every fallible GPU call succeeded.
         self.skin = skin_buffer.filter(|_| has_active_skinned);
+        std::mem::swap(&mut self.joints, &mut self.next_joints);
         if table_changed {
             std::mem::swap(&mut self.traced, &mut self.next_traced);
         }
@@ -3162,13 +3344,8 @@ impl TracedScene {
         let build = self.emitter_building;
         let reduce = self.emitter_building || self.emitter_refitting;
         if let Some((baking, opacity)) = plan.opacity {
-            let Scene::Queried(Queried {
-                micromaps: Some(micromaps),
-                ..
-            }) = &self.scene
-            else {
-                panic!("only a device with micromaps bakes");
-            };
+            let micromaps = self.micromaps();
+            let micromaps = micromaps.expect("only a device with micromaps bakes");
             bake_opacity(micromaps, frame, meshes, baking, opacity, partial);
         }
         if let Some(accel_build) = plan.accel_build {
@@ -3305,12 +3482,27 @@ impl TracedScene {
             Scene::Walked(walked) => Some(WalkedParts {
                 nodes: table_address(&walked.node_table),
                 instances: table_address(&walked.instance_table),
-                instance_count: walked.instances.len() as u32,
+                instance_count: if walked.scene.parts.is_empty() {
+                    0
+                } else {
+                    walked.instances.len() as u32
+                },
                 parts: table_address(&walked.part_table),
                 center: walked.scene.center,
                 rows: walked.scene.rows,
             }),
         }
+    }
+
+    /// The resource ID of the instances Metal built, or 0 without any.
+    fn metal_id(&self) -> u64 {
+        #[cfg(target_os = "macos")]
+        if let Scene::Walked(walked) = &self.scene
+            && let Some(metal) = &walked.metal
+        {
+            return metal.rays.id();
+        }
+        0
     }
 
     /// Returns shader-ready scene lookup fields for the last committed gather, for `pass` to trace.
@@ -3331,6 +3523,7 @@ impl TracedScene {
                 parts: halves(walked.parts),
                 center: walked.center,
                 rows: walked.rows,
+                metal: bytemuck::cast(self.metal_id()),
             }
         } else {
             SceneData {

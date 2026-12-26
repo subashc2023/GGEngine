@@ -36,11 +36,38 @@ use crate::traced::{Gathered, SceneData, TracedPlan, TracedScene, plan_traced};
 
 pub(crate) static QUERIED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace.spv"));
 pub(crate) static WALKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace_walked.spv"));
-/// The same two, of paths in fog alone.
+#[cfg(target_os = "macos")]
+static METAL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace_metal.spv"));
+/// The same three, of paths in fog alone.
 pub(crate) static QUERIED_IN_AIR: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/trace_in_air.spv"));
 pub(crate) static WALKED_IN_AIR: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/trace_in_air_walked.spv"));
+#[cfg(target_os = "macos")]
+static METAL_IN_AIR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace_in_air_metal.spv"));
+
+/// The rays' shaders as `device` traces: through ray queries, by a Mac's hardware or by walks. The
+/// last two have the same entry points.
+pub(crate) fn spirv(device: &Device) -> &'static [u8] {
+    #[cfg(target_os = "macos")]
+    if device.metal_rays() {
+        return METAL;
+    }
+    if device.ray_query() { QUERIED } else { WALKED }
+}
+
+/// Those of paths in fog, likewise.
+fn spirv_in_air(device: &Device) -> &'static [u8] {
+    #[cfg(target_os = "macos")]
+    if device.metal_rays() {
+        return METAL_IN_AIR;
+    }
+    if device.ray_query() {
+        QUERIED_IN_AIR
+    } else {
+        WALKED_IN_AIR
+    }
+}
 
 /// The bounces a view of [`ViewMode::PathTraced`](crate::ViewMode::PathTraced) takes unless told
 /// otherwise: what's left past them is the light of 17 bounces and more.
@@ -174,9 +201,10 @@ pub(crate) struct TraceData {
     glass_as_cycles: u32,
     sky_turn: [f32; 2],
     cycles_layers: [u32; 2],
+    metal: [u32; 2],
     lights_as_cycles: u32,
     /// To a multiple of `world_from_clip`'s alignment.
-    unused: u32,
+    unused: [u32; 3],
 }
 
 impl TraceData {
@@ -198,14 +226,15 @@ impl TraceData {
             glass_as_cycles: 0,
             sky_turn: [1.0, 0.0],
             cycles_layers: [0; 2],
+            metal: found.metal,
             lights_as_cycles: 0,
-            unused: 0,
+            unused: [0; 3],
         }
     }
 }
 
 const _: () = {
-    assert!(size_of::<TraceData>() == 192);
+    assert!(size_of::<TraceData>() == 208);
     assert!(offset_of!(TraceData, world_from_clip) == 0);
     assert!(offset_of!(TraceData, scene) == 64);
     assert!(offset_of!(TraceData, instances) == 72);
@@ -217,7 +246,8 @@ const _: () = {
     assert!(offset_of!(TraceData, glass_as_cycles) == 164);
     assert!(offset_of!(TraceData, sky_turn) == 168);
     assert!(offset_of!(TraceData, cycles_layers) == 176);
-    assert!(offset_of!(TraceData, lights_as_cycles) == 184);
+    assert!(offset_of!(TraceData, metal) == 184);
+    assert!(offset_of!(TraceData, lights_as_cycles) == 192);
 };
 
 /// `TracePush` in `shaders/trace.slang`, field for field.
@@ -360,11 +390,11 @@ const IN_AIR: usize = KERNELS.len() - 1;
 /// Makes the pipeline of `KERNELS[kernel]`.
 fn kernel(device: &Arc<Device>, uses_queries: bool, kernel: usize) -> Result<ComputePipeline> {
     let (name, queried, walked) = KERNELS[kernel];
-    let (spirv, entry) = match (uses_queries, kernel == IN_AIR) {
-        (true, false) => (QUERIED, queried),
-        (true, true) => (QUERIED_IN_AIR, queried),
-        (false, false) => (WALKED, walked),
-        (false, true) => (WALKED_IN_AIR, walked),
+    let entry = if uses_queries { queried } else { walked };
+    let spirv = if kernel == IN_AIR {
+        spirv_in_air(device)
+    } else {
+        spirv(device)
     };
     ComputePipeline::new(device, name, spirv, entry)
 }
@@ -407,7 +437,7 @@ pub(crate) struct TracePass {
 impl TracePass {
     /// Creates path-tracing pipelines for ray queries (`uses_queries`) or walked hierarchies.
     pub(crate) fn new(device: &Arc<Device>, uses_queries: bool) -> Result<Self> {
-        let spirv = if uses_queries { QUERIED } else { WALKED };
+        let spirv = spirv(device);
         Ok(Self {
             device: Arc::clone(device),
             uses_queries,
@@ -689,8 +719,9 @@ impl TracePass {
             glass_as_cycles: u32::from(self.glass_as_cycles),
             sky_turn: [libm::cosf(self.turn), libm::sinf(self.turn)],
             cycles_layers: bytemuck::cast(self.cycles_layers),
+            metal: found.metal,
             lights_as_cycles: u32::from(self.lights_as_cycles),
-            unused: 0,
+            unused: [0; 3],
         };
         push.trace = pass.upload(bytemuck::bytes_of(&trace))?.address();
         push.frame = pass.upload(bytemuck::bytes_of(&shared))?.address();

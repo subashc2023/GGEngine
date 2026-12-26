@@ -146,8 +146,6 @@ pub struct Frames {
     /// How far the timelines are planned and waited for, as the last frame begun left them.
     timelines: Timelines,
     plan: Plan,
-    #[cfg(target_os = "macos")]
-    packets: Option<crate::metal::Packets>,
     batch_commands: Vec<vk::CommandBuffer>,
     /// Whether the frame being recorded has written a buffer outside its passes, in its first
     /// batch. A compute-queue batch then waits for that batch.
@@ -424,8 +422,6 @@ impl Frames {
             queue_timelines: [vk::Semaphore::null(); 2],
             timelines: Timelines::default(),
             plan: Plan::default(),
-            #[cfg(target_os = "macos")]
-            packets: None,
             batch_commands: Vec::new(),
             buffers_written: false,
             written: Written::default(),
@@ -720,10 +716,6 @@ impl Frames {
         let computes = self.device.compute_family().is_some();
         let crossing = |buffer| transients.crossing(BufferId(buffer as u32));
         self.plan.make(graph, computes, crossing, self.timelines);
-        #[cfg(target_os = "macos")]
-        if graph.after_metal.is_none() {
-            self.packets = None;
-        }
         self.images.clear();
         if let Err(error) = self.start(slot, &mut list) {
             // A swapchain image acquired before the failure goes unpresented, and its semaphore
@@ -755,8 +747,6 @@ impl Frames {
             next: 0,
             slot,
             submitted: false,
-            #[cfg(target_os = "macos")]
-            intersection: None,
             transfers: None,
             commands: vk::CommandBuffer::null(),
             queue: Queue::Graphics,
@@ -764,6 +754,8 @@ impl Frames {
             pass_begun: false,
             built: false,
             needs_query_barrier: false,
+            #[cfg(target_os = "macos")]
+            awaited: None,
         }))
     }
 
@@ -1743,8 +1735,6 @@ pub struct Frame<'a> {
     next: usize,
     slot: usize,
     submitted: bool,
-    #[cfg(target_os = "macos")]
-    intersection: Option<crate::metal::Job>,
     /// The command buffer the frame's transfer-queue copies record into, among
     /// `Frames::transfers`, once begun.
     transfers: Option<usize>,
@@ -1767,9 +1757,18 @@ pub struct Frame<'a> {
     /// Whether acceleration structures written before passes need a barrier before a compaction
     /// query reads them.
     needs_query_barrier: bool,
+    /// A timeline and its value that the GPU waits for before the frame ([`Frame::wait_for`]).
+    #[cfg(target_os = "macos")]
+    awaited: Option<(vk::Semaphore, u64)>,
 }
 
 impl<'a> Frame<'a> {
+    /// Has the GPU wait to run the frame until `timeline` comes to `value`.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn wait_for(&mut self, timeline: vk::Semaphore, value: u64) {
+        self.awaited = Some((timeline, value));
+    }
+
     /// The frame's number: frames count from 1, as [`Frames::submitted`] counts them.
     pub fn number(&self) -> u64 {
         self.frames.submitted + 1
@@ -2440,72 +2439,6 @@ impl<'a> Frame<'a> {
         self.buffer_parts(buffer).0
     }
 
-    /// Reserves a shared dispatch header and two float4s per ray for Metal.
-    ///
-    /// # Panics
-    ///
-    /// - Called inside a pass or outside the planned ray generation batch.
-    #[cfg(target_os = "macos")]
-    pub fn metal_rays(&mut self, count: u64) -> Option<u64> {
-        self.outside_pass();
-        let after = self
-            .graph
-            .after_metal
-            .expect("a planned Metal intersection");
-        assert!(self.next > 0 && self.next < after && self.queue == Queue::Graphics);
-        if !self.frames.device.metal_memory {
-            return None;
-        }
-        let bytes = count.checked_mul(32)?.checked_add(16)?;
-        let held = &mut self.frames.packets;
-        if held.as_ref().is_none_or(|buffer| buffer.bytes < bytes) {
-            match crate::metal::Packets::new(&self.frames.device, bytes) {
-                Ok(buffer) => *held = Some(buffer),
-                Err(error) => {
-                    tracing::warn!(code = codes::GPU_METAL.as_str(), %error, bytes,
-                        "Can't share rays with Metal, walking hierarchies");
-                    return None;
-                }
-            }
-        }
-        // Finish reading the last frame's hits before overwriting them with new rays.
-        let compute = vk::PipelineStageFlags2::COMPUTE_SHADER;
-        let barriers = [vk::MemoryBarrier2::default()
-            .src_stage_mask(compute)
-            .dst_stage_mask(compute)];
-        let info = vk::DependencyInfo::default().memory_barriers(&barriers);
-        // SAFETY: generation follows the previous graphics pass, outside rendering.
-        unsafe {
-            self.frames
-                .device
-                .raw()
-                .cmd_pipeline_barrier2(self.commands, &info)
-        };
-        held.as_ref().map(|buffer| buffer.address)
-    }
-
-    /// Hands generated rays to Metal between graphics batches. Each hit replaces its ray's origin.
-    ///
-    /// # Panics
-    ///
-    /// - Called outside the planned boundary, without rays or instances, or with another device.
-    #[cfg(target_os = "macos")]
-    pub fn intersect_metal(&mut self, metal: &crate::Metal) {
-        self.outside_pass();
-        assert_eq!(self.graph.after_metal, Some(self.next));
-        assert!(self.next > 0 && self.intersection.is_none() && self.queue == Queue::Graphics);
-        let packets = self.frames.packets.as_ref().expect("shared ray buffer");
-        let before = self.frames.plan.of_pass[self.next - 1];
-        let after = self.frames.plan.of_pass[self.next];
-        self.intersection = Some(
-            metal
-                .job(&self.frames.device, before)
-                .expect("built Metal instances"),
-        );
-        packets.transfer(self.commands, true);
-        packets.transfer(self.frames.batch_commands[after], false);
-    }
-
     /// Whether the frame's `buffer` holds zeros rather than what the last frame left.
     ///
     /// Ask before the first pass that uses it. Frames make a buffer anew as [`Graph::buffer`] says,
@@ -2785,6 +2718,13 @@ impl<'a> Frame<'a> {
                 let wait = vk::SemaphoreSubmitInfo::default().semaphore(*transfer_timeline);
                 scratch.waits.push(wait.value(transfer).stage_mask(all));
             }
+            #[cfg(target_os = "macos")]
+            if i == 0
+                && let Some((timeline, value)) = self.awaited
+            {
+                let wait = vk::SemaphoreSubmitInfo::default().semaphore(timeline);
+                scratch.waits.push(wait.value(value).stage_mask(all));
+            }
             if i == 0 {
                 for (&semaphore, (target, image)) in
                     acquired.iter().zip(self.targets.iter().zip(images.iter()))
@@ -2851,8 +2791,6 @@ impl<'a> Frame<'a> {
             timelines,
             plan,
             marks,
-            #[cfg(target_os = "macos")]
-            packets,
             ..
         } = &mut *self.frames;
         // Submits runs of one queue's batches. Each run goes after the other queue's batches it
@@ -2893,10 +2831,6 @@ impl<'a> Frame<'a> {
                         );
                         done[own] = plan.batches[i].value;
                         at = i + 1;
-                        #[cfg(target_os = "macos")]
-                        if self.intersection.as_ref().is_some_and(|job| job.batch == i) {
-                            break;
-                        }
                     }
                     next[own] = at;
                     !submits.is_empty()
@@ -2905,16 +2839,6 @@ impl<'a> Frame<'a> {
             left -= submits.len();
             let _zone = gg_core::zone!("submit");
             let work = format_args!("frame {frame}{}", Marks::progress(marks.as_ref()));
-            #[cfg(target_os = "macos")]
-            if let Some(job) = &self.intersection
-                && queue == Queue::Graphics
-                && next[queue.index()] == job.batch + 1
-            {
-                // SAFETY: as below. Submission stops at the release, before any consumer of hits.
-                sent = unsafe { device.release_to_metal(&submits) }
-                    .and_then(|()| job.trace(packets.as_ref().expect("shared ray buffer")));
-                continue;
-            }
             // SAFETY: what the submissions use lives until the frame's timeline reaches `frame`,
             // and that follows every batch. The slot and its arena are reused only after waiting
             // for the timeline. Resources retire until then.

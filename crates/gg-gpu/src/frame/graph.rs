@@ -68,8 +68,6 @@ pub struct Graph {
     pub(crate) held: Option<ImageId>,
     /// The stage the next pass is in ([`Graph::stage`]).
     stage: &'static str,
-    #[cfg(target_os = "macos")]
-    pub(crate) after_metal: Option<usize>,
 }
 
 /// A buffer of a graph's own: its debug name and its bytes.
@@ -491,26 +489,12 @@ impl Graph {
         self.written.clear();
         self.held = None;
         self.stage = "";
-        #[cfg(target_os = "macos")]
-        {
-            self.after_metal = None;
-        }
     }
 
     /// Puts the passes added from here on in the frame's stage `name`, whose GPU time
     /// [`Frames::stage_times`](crate::Frames::stage_times) gives.
     pub fn stage(&mut self, name: &'static str) {
         self.stage = name;
-    }
-
-    /// Starts a graphics batch after the frame's optional Metal intersection.
-    ///
-    /// # Panics
-    ///
-    /// - The graph already has an intersection.
-    #[cfg(target_os = "macos")]
-    pub fn metal_intersection(&mut self) {
-        assert!(self.after_metal.replace(self.passes.len()).is_none());
     }
 
     /// The frame's `target`th target, as [`Frames::begin`](crate::Frames::begin) takes them. It's

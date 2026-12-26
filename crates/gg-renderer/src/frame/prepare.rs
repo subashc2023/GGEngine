@@ -29,7 +29,7 @@ use crate::particles::ParticlePass;
 use crate::passes::Passes;
 use crate::reflections::ReflectionPass;
 use crate::shadow::TILES;
-use crate::skin::Skinning;
+use crate::skin::{SkinPipelines, Skinning};
 use crate::sky::SkyPass;
 use crate::smaa::SmaaPass;
 use crate::taa::TaaPass;
@@ -669,7 +669,7 @@ impl Preparer<'_> {
                 .then(|| parallel::make(scope, || AoPass::new(device)));
             let near = need
                 .has(Need::NEAR)
-                .then(|| parallel::make(scope, || NearPass::new(device, uses_queries)));
+                .then(|| parallel::make(scope, || NearPass::new(device)));
             // The rays' takes longer than the others together.
             let bounce_light = need.has(Need::BOUNCE_LIGHT).then(|| {
                 (
@@ -683,16 +683,9 @@ impl Preparer<'_> {
             let reflections = need
                 .has(Need::REFLECTIONS)
                 .then(|| parallel::make(scope, || ReflectionPass::new(device)));
-            let reflections_rt = need.has(Need::REFLECTIONS_RT).then(|| {
-                parallel::make(scope, || {
-                    ReflectionPass::make_rt(
-                        device,
-                        uses_queries,
-                        #[cfg(target_os = "macos")]
-                        viewing.metal,
-                    )
-                })
-            });
+            let reflections_rt = need
+                .has(Need::REFLECTIONS_RT)
+                .then(|| parallel::make(scope, || ReflectionPass::make_rt(device)));
             let behind = need
                 .has(Need::BEHIND)
                 .then(|| parallel::make(scope, || BehindPass::new(device)));
@@ -1177,7 +1170,7 @@ struct BuiltPipelines {
     fog: Option<gg_gpu::ComputePipeline>,
     fog_volume: Option<crate::fog::FogVolume>,
     lighting: Option<gg_gpu::ComputePipeline>,
-    skinning: Option<gg_gpu::ComputePipeline>,
+    skinning: Option<SkinPipelines>,
     particles: Option<crate::particles::Made>,
     particle_distances: Option<gg_gpu::ComputePipeline>,
     dof_coc: Option<gg_gpu::ComputePipeline>,

@@ -1,14 +1,26 @@
-//! A macOS app bundle's Vulkan loader searches only the bundle, however the bundle starts.
+//! What a run sets in its environment before any thread starts, for Vulkan on macOS.
 //!
-//! `gg ship`'s Info.plist sets `VK_LOADER_SEARCH_ONLY_IN_BUNDLE` through `LSEnvironment`, which
-//! Launch Services applies only to Finder and `open` launches. A bundle's executable run from a
-//! terminal, a script or a launcher would otherwise find the system's drivers and implicit layers
-//! too, such as MoltenVK from the SDK, and run unlike the same bundle opened from Finder.
+//! - An app bundle's Vulkan loader searches only the bundle, however the bundle starts. `gg ship`'s
+//!   Info.plist sets `VK_LOADER_SEARCH_ONLY_IN_BUNDLE` through `LSEnvironment`, which Launch Services
+//!   applies only to Finder and `open` launches. A bundle's executable run from a terminal, a script
+//!   or a launcher would otherwise find the system's drivers and implicit layers too, such as
+//!   MoltenVK from the SDK, and run unlike the same bundle opened from Finder.
+//! - KosmicKrisp loads from buffers as fast as Metal does ([`gg_renderer::quicken_loads`]).
 
 use std::path::Path;
 
 /// The loader's variable that keeps its search to the bundle.
 const VARIABLE: &str = "VK_LOADER_SEARCH_ONLY_IN_BUNDLE";
+
+/// Has the driver load from buffers quickly ([`gg_renderer::quicken_loads`]).
+///
+/// Call it first thing in [`crate::run`] and [`crate::run_args`], before any background thread has
+/// started.
+pub(crate) fn quicken_loads() {
+    // SAFETY: `crate::run` and `crate::run_args` require the caller not to have spawned background
+    // threads yet, and this runs before the engine starts any thread of its own.
+    unsafe { gg_renderer::quicken_loads() };
+}
 
 /// Sets [`VARIABLE`] to 1 if the executable is in an app bundle and the variable is unset.
 ///

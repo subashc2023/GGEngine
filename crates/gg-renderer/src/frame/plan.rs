@@ -191,11 +191,18 @@ impl Planner<'_> {
     ) -> ViewPasses {
         let _zone = gg_core::zone!();
         self.graph.stage("culling");
+        let rays =
+            viewing.path_traced == Some(true) || viewing.bounce.is_some() || viewing.rt_reflections;
+        let (traced, meshes) = (
+            self.passes.traced.as_ref().filter(|_| rays),
+            &self.passes.meshes,
+        );
         let skin = (self.passes.skinning).plan(
             self.graph,
             data.draws,
-            &self.passes.meshes,
+            meshes,
             viewing.number,
+            |mesh, source| traced?.bound(meshes, mesh, source),
         );
         let (raster, shown) = if viewing.raster_skipped {
             if data.list_images {
@@ -1173,8 +1180,6 @@ fn plan_draws(
         let sky_irradiance = viewing.plan.as_ref().map(|plan| plan.sampled()[1]);
         let aerial = viewing.tables.as_ref().map(atmosphere::Plan::aerial);
         let read = RtPlanInputs {
-            #[cfg(target_os = "macos")]
-            metal: viewing.metal,
             skin: reads.skin.map(SkinPlan::buffer),
             clusters: reads.clusters.map(|clusters| clusters.buffer),
             shadows: reads.maps,
@@ -1698,8 +1703,6 @@ mod tests {
             image_shown: None,
             path_traced: None,
             uses_queries: false,
-            #[cfg(target_os = "macos")]
-            metal: false,
             raster_skipped: false,
             ids_only: false,
             emitter_room: 1,

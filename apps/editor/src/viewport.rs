@@ -304,7 +304,6 @@ mod tests {
             revision,
             run: 1,
             seen: None,
-            tracer: None,
         }
     }
 

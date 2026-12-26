@@ -487,12 +487,11 @@ pub enum ViewMode {
     ///
     /// It's light as it travels, as Cycles renders it, read as [`ViewMode::DirectLight`]: emitters
     /// light what they face, and nothing is clamped. It leaves out an atmosphere's haze and games'
-    /// own shaders (and skinned meshes without ray queries). The view keeps growing less noisy frame
-    /// by frame until something it reads changes. A capture waits until every pixel has taken at
-    /// least [`PATH_SAMPLES`] paths, at most 25 s. After that, it fails with `api.path_traced`,
-    /// saying how many each took. [`Capture::paths`] asks for more or fewer, however long they
-    /// take. A GPU without ray queries, as macOS's are, traces the same
-    /// light several times slower.
+    /// own shaders. The view keeps growing less noisy frame by frame until something it reads
+    /// changes. A capture waits until every pixel has taken at least [`PATH_SAMPLES`] paths, at
+    /// most 25 s. After that, it fails with `api.path_traced`, saying how many each took.
+    /// [`Capture::paths`] asks for more or fewer, however long they take. A GPU without hardware
+    /// for rays, as Macs' before the M3 are, traces the same light several times slower.
     PathTraced,
     /// An image the frame makes, by debug name, read by its kind:
     ///

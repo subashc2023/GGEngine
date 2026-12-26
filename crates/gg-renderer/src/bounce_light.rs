@@ -42,7 +42,7 @@ use gg_gpu::{
 use crate::light::GpuLight;
 use crate::mesh::{FrameData, MeshPass};
 use crate::sky::Source;
-use crate::trace::{QUERIED, TraceData, TracePush, WALKED};
+use crate::trace::{TraceData, TracePush, spirv};
 use crate::traced::TracedScene;
 use crate::{Atmosphere, Draws};
 
@@ -53,8 +53,8 @@ static FOCUS_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/focus.spv"
 ///
 /// Each probe holds the light reaching it from every way, from rays traced a few frames apart.
 /// Lit shading takes it in place of the sky's light, diffused and reflected, so what's covered
-/// loses the sky it can't see and gains the light round it. Only models bounce light or cover:
-/// not sprites or games' shaders (skinned meshes are traced under ray queries, not walked BVHs).
+/// loses the sky it can't see and gains the light round it. Only models bounce light or cover, as
+/// they're posed: not sprites or games' shaders.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BounceLight {
     /// World units between neighboring probes nearest what the view shows.
@@ -1660,8 +1660,7 @@ impl BounceLightPass {
 
     /// Makes the pipeline that traces the probes' rays.
     pub(crate) fn make_rays(device: &Arc<Device>) -> Result<ComputePipeline> {
-        let spirv = if device.ray_query() { QUERIED } else { WALKED };
-        ComputePipeline::new(device, "bounce light rays", spirv, c"probes_main")
+        ComputePipeline::new(device, "bounce light rays", spirv(device), c"probes_main")
     }
 
     /// Makes the other pipelines.

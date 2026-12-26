@@ -1,64 +1,273 @@
-// Metal sees only indexed triangles, instances and a batch of rays. Vulkan owns the shared heap.
+// Metal's side of metal.rs: the driver's shaders rewritten to trace rays, and what they hit.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <objc/runtime.h>
 
-@interface GGIntersector : NSObject
+#include <atomic>
+#include <string>
+
+// The first of the marks, the addresses that stand for the steps of a ray, a word each. They match
+// `metal_begin` and the functions after it in gg-renderer's shaders/trace.slang: words 0 to 8 are
+// written with a ray, 9 begins it, 15 commits its candidate, and the rest are read.
+static const uint64_t MARKS = 0x6767000000000000ull;
+static const uint64_t BEGIN = 9, COMMIT = 15;
+
+static const char *read_of(uint64_t mark) {
+    switch (mark) {
+    case 10: return "uint(gg_query.next())";
+    case 11: return "gg_query.get_candidate_user_instance_id()";
+    case 12: return "gg_query.get_candidate_primitive_id()";
+    case 13: return "gg_query.get_candidate_triangle_barycentric_coord().x";
+    case 14: return "gg_query.get_candidate_triangle_barycentric_coord().y";
+    case 16: return "uint(gg_query.get_committed_intersection_type() == "
+                    "metal::raytracing::intersection_type::triangle)";
+    case 17: return "gg_query.get_committed_user_instance_id()";
+    case 18: return "gg_query.get_committed_primitive_id()";
+    case 19: return "gg_query.get_committed_triangle_barycentric_coord().x";
+    case 20: return "gg_query.get_committed_triangle_barycentric_coord().y";
+    case 21: return "gg_query.get_committed_distance()";
+    default: return nullptr;
+    }
+}
+
+// Placed before a kernel that traces. A ray's words are the address of the scene's resource ID, its
+// origin, its direction and its reach.
+static const char *PRELUDE = R"metal(
+#include <metal_raytracing>
+struct GGScene { metal::raytracing::instance_acceleration_structure at; };
+using GGQuery = metal::raytracing::intersection_query<metal::raytracing::triangle_data,
+                                                      metal::raytracing::instancing>;
+static inline void gg_begin(thread GGQuery &query, thread const uint *words, uint flags) {
+    metal::raytracing::ray ray(
+        float3(as_type<float>(words[2]), as_type<float>(words[3]), as_type<float>(words[4])),
+        float3(as_type<float>(words[5]), as_type<float>(words[6]), as_type<float>(words[7])),
+        0.0f, as_type<float>(words[8]));
+    metal::raytracing::intersection_params params;
+    params.assume_geometry_type(metal::raytracing::geometry_type::triangle);
+    // A front face winds counterclockwise in the engine's right-handed space, clockwise in Metal's.
+    params.set_triangle_front_facing_winding(metal::winding::clockwise);
+    if ((flags & 1u) != 0u)
+        params.set_triangle_cull_mode(metal::raytracing::triangle_cull_mode::back);
+    params.accept_any_intersection((flags & 2u) != 0u);
+    device const GGScene *scene = (device const GGScene *)as_type<ulong>(uint2(words[0], words[1]));
+    query.reset(ray, scene->at, params);
+}
+)metal";
+
+// `source` with each load and store of a mark as the step it stands for: empty where one isn't
+// written as this driver writes them, and `source` itself without any.
+//
+// A load is `*(volatile device T*)(ulong(Nu))`, and a store `(*(volatile device T*)ulong(Nu)) =
+// VALUE;`, where the shader's compiler knew N, and `coherent` may stand for `volatile`.
+static std::string traced(const std::string &source) {
+    static const std::string ADDRESS = "ulong(", POINTER = " device ";
+    std::string out;
+    size_t from = 0;
+    for (size_t at = 0; (at = source.find(ADDRESS, at)) != std::string::npos; at += ADDRESS.size()) {
+        char *end = nullptr;
+        uint64_t mark = strtoull(source.c_str() + at + ADDRESS.size(), &end, 10);
+        if (mark < MARKS || mark >= MARKS + 4096) continue;
+        mark = (mark - MARKS) / 4;
+        size_t after = end - source.c_str();
+        bool load = source[at - 1] == '(';
+        size_t star = at - load - 2, space = source.rfind(POINTER, star);
+        if (space == std::string::npos || source.compare(star, 2, "*)")) return {};
+        size_t type = space + POINTER.size(), access = source.rfind("*(", space);
+        if (access == std::string::npos || access < from) return {};
+        if (load) {
+            const char *read = read_of(mark);
+            if (!read || source.compare(after, 3, "u))")) return {};
+            out.append(source, from, access - from);
+            out += "as_type<" + source.substr(type, star - type) + ">(" + read + ")";
+            from = after + 3;
+        } else {
+            size_t stop = source.find(";\n", after);
+            if (stop == std::string::npos || source.compare(after, 6, "u)) = ")
+                || source[access - 1] != '(' || (mark > BEGIN && mark != COMMIT))
+                return {};
+            std::string value = "as_type<uint>(" + source.substr(after + 6, stop - after - 6) + ")";
+            out.append(source, from, access - 1 - from);
+            if (mark == COMMIT) out += "gg_query.commit_triangle_intersection()";
+            else if (mark == BEGIN) out += "gg_begin(gg_query, gg_words, " + value + ")";
+            else out += "gg_words[" + std::to_string(mark) + "] = " + value;
+            from = stop;
+        }
+    }
+    if (!from) return source;
+    out.append(source, from);
+    size_t kernel = out.find("kernel void "), body = out.find("\n{\n", kernel);
+    if (body == std::string::npos) return {};
+    out.insert(body + 3, "    GGQuery gg_query;\n    uint gg_words[9];\n");
+    return out.insert(kernel, PRELUDE);
+}
+
+// What this calls of Metal 4, as SDKs before macOS 26's, which CI builds with, have none of it.
+@protocol GGLibraryDescriptor <NSObject, NSCopying>
+@property(copy) NSString *source;
+@end
+@protocol GGDriverQueue <NSObject>
+@property(readonly) id<MTLDevice> device;
+- (void)addResidencySet:(id<MTLResidencySet>)set;
+- (void)removeResidencySet:(id<MTLResidencySet>)set;
+@end
+@protocol GGMetal4 <NSObject>
+- (id)newCompilerWithDescriptor:(id)descriptor error:(NSError **)error;
+- (id)newLibraryWithDescriptor:(id<GGLibraryDescriptor>)descriptor error:(NSError **)error;
+- (id<GGDriverQueue>)newMTL4CommandQueue;
+@end
+
+typedef id<MTLLibrary> (*NewLibrary)(id, SEL, id<GGLibraryDescriptor>, NSError **);
+typedef id<GGDriverQueue> (*NewQueue)(id, SEL);
+static NewLibrary new_library;
+static NewQueue new_queue;
+static std::atomic<uint32_t> rewritten;
+// In a thread's dictionary, the queues the driver has made on it since `gg_metal_watch`, while a
+// device opens.
+static NSString *const WATCHED = @"gg-gpu's watched queues";
+
+static id<MTLLibrary> new_traced_library(id compiler, SEL name, id<GGLibraryDescriptor> desc,
+                                         NSError **error) {
+    @autoreleasepool {
+        if (desc.source) {
+            std::string source = desc.source.UTF8String, rays = traced(source);
+            // What can't be rewritten can't run, as the marks aren't memory.
+            if (rays.empty()) {
+                desc = [desc copyWithZone:nil];
+                desc.source = @"#error a ray's marks aren't written as Metal's rays replace them";
+            } else if (rays != source) {
+                desc = [desc copyWithZone:nil];
+                desc.source = @(rays.c_str());
+                rewritten++;
+            }
+        }
+    }
+    return new_library(compiler, name, desc, error);
+}
+
+static id<GGDriverQueue> new_watched_queue(id gpu, SEL name) {
+    id<GGDriverQueue> queue = new_queue(gpu, name);
+    if (queue) [NSThread.currentThread.threadDictionary[WATCHED] addObject:queue];
+    return queue;
+}
+
+extern "C" uint32_t gg_metal_rewritten() { return rewritten; }
+
+// Has the driver's shaders trace rays from here on, and watches for the queues it makes on this
+// thread until `gg_metal_open`. False where the GPU has no hardware for rays, or this Metal is older
+// than the driver needs.
+extern "C" bool gg_metal_watch() {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            // A Mac whose GPU is Apple's has no other.
+            id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
+            if (![gpu supportsFamily:MTLGPUFamilyApple9] || !gpu.supportsRaytracing) return false;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{
+                // The driver's compilers and its device are of these objects' classes, which Metal
+                // keeps to itself.
+                id described = [NSClassFromString(@"MTL4CompilerDescriptor") new];
+                id compiler = [(id<GGMetal4>)gpu newCompilerWithDescriptor:described error:nil];
+                Method library = class_getInstanceMethod(
+                    object_getClass(compiler), @selector(newLibraryWithDescriptor:error:));
+                Method queue =
+                    class_getInstanceMethod(object_getClass(gpu), @selector(newMTL4CommandQueue));
+                if (!library || !queue) return;
+                new_library = (NewLibrary)method_getImplementation(library);
+                new_queue = (NewQueue)method_getImplementation(queue);
+                method_setImplementation(library, (IMP)new_traced_library);
+                method_setImplementation(queue, (IMP)new_watched_queue);
+            });
+            if (!new_queue) return false;
+            NSThread.currentThread.threadDictionary[WATCHED] = [NSMutableArray array];
+            return true;
+        }
+        return false;
+    }
+}
+
+API_AVAILABLE(macos(26.0))
+@interface GGTracer : NSObject
+// The driver's queues, which keep `held` where shaders reach it.
+@property(strong) NSArray<id<GGDriverQueue>> *driver;
+@property(strong) id<MTLResidencySet> held;
 @property(strong) id<MTLCommandQueue> queue;
-@property(strong) id<MTLComputePipelineState> pipeline;
+// The builds whose end is still to be told.
+@property(strong) dispatch_group_t builds;
 @end
-@implementation GGIntersector
+@implementation GGTracer
+- (void)dealloc {
+    for (id<GGDriverQueue> queue in self.driver) [queue removeResidencySet:self.held];
+}
 @end
 
-@interface GGTriangles : NSObject
+// Opens Metal beside the device whose queues were watched for. Null without any.
+extern "C" void *gg_metal_open() {
+    @autoreleasepool {
+        NSMutableDictionary *thread = NSThread.currentThread.threadDictionary;
+        NSArray<id<GGDriverQueue>> *driver = thread[WATCHED];
+        [thread removeObjectForKey:WATCHED];
+        if (@available(macOS 26.0, *)) {
+            if (!driver.count) return nullptr;
+            GGTracer *tracer = [GGTracer new];
+            id<MTLDevice> gpu = driver[0].device;
+            auto desc = [MTLResidencySetDescriptor new];
+            desc.label = @"What rays hit";
+            tracer.held = [gpu newResidencySetWithDescriptor:desc error:nil];
+            tracer.queue = [gpu newCommandQueue];
+            tracer.queue.label = @"Ray structures";
+            tracer.builds = dispatch_group_create();
+            if (!tracer.held || !tracer.queue) return nullptr;
+            tracer.driver = driver;
+            for (id<GGDriverQueue> queue in driver) [queue addResidencySet:tracer.held];
+            return (__bridge_retained void *)tracer;
+        }
+        return nullptr;
+    }
+}
+
+// A structure of Metal's: it's held where shaders reach it until it goes.
+@interface GGStructure : NSObject
+@property(strong) id<MTLResidencySet> held;
+@property(strong, nonatomic) id<MTLAccelerationStructure> built;
+@end
+@implementation GGStructure
+- (bool)make:(NSUInteger)bytes on:(id<MTLResidencySet>)held as:(NSString *)label {
+    _built = [held.device newAccelerationStructureWithSize:bytes];
+    if (!_built) return false;
+    _built.label = label;
+    self.held = held;
+    @synchronized(held) {
+        [held addAllocation:_built];
+    }
+    return true;
+}
+- (void)dealloc {
+    if (!_built) return;
+    @synchronized(_held) {
+        [_held removeAllocation:_built];
+        [_held commit];
+    }
+}
+@end
+
+@interface GGTriangles : GGStructure
+// What they're built from, until they are.
 @property(strong) MTLPrimitiveAccelerationStructureDescriptor *pending;
-@property(strong) id<MTLAccelerationStructure> blas;
+// As first built, and where the GPU writes how small a copy can be, until `built` is that copy.
+@property(strong) id<MTLAccelerationStructure> loose;
+@property(strong) id<MTLBuffer> least;
+// Their place among the structures that a build of instances reads.
 @property NSUInteger index;
 @end
 @implementation GGTriangles
 @end
 
-@interface GGInstances : NSObject
-@property(strong) GGIntersector *tracer;
-// children retains the objects whose addresses useResources reads in one call per batch.
-@property(strong) NSArray<id<MTLAccelerationStructure>> *children;
-@property(strong) NSData *resources;
-@property(strong) id<MTLAccelerationStructure> tlas;
+@interface GGInstances : GGStructure
+@property(strong) MTLInstanceAccelerationStructureDescriptor *desc;
+@property(strong) id<MTLBuffer> scratch;
 @end
 @implementation GGInstances
 @end
-
-// A timed wait lets Rust apply the same watchdog as on Vulkan submissions.
-@interface GGSubmission : NSObject
-@property(strong) id<MTLCommandBuffer> commands;
-@property(strong) dispatch_semaphore_t done;
-@end
-@implementation GGSubmission
-@end
-
-static void *submit(id<MTLCommandBuffer> commands) {
-    GGSubmission *work = [GGSubmission new];
-    dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    if (!commands || !work || !done) return nullptr;
-    work.commands = commands;
-    work.done = done;
-    [commands addCompletedHandler:^(id<MTLCommandBuffer>) {
-        dispatch_semaphore_signal(done);
-    }];
-    [commands commit];
-    return (__bridge_retained void *)work;
-}
-
-extern "C" int gg_metal_wait(void *handle, int64_t ns) {
-    @autoreleasepool {
-        GGSubmission *work = (__bridge GGSubmission *)handle;
-        if (dispatch_semaphore_wait(work.done, dispatch_time(DISPATCH_TIME_NOW, ns))) return 0;
-        return work.commands.status == MTLCommandBufferStatusCompleted ? 1 : -1;
-    }
-}
-
-extern "C" void gg_metal_retain(void *handle) {
-    CFRetain(handle);
-}
 
 extern "C" void gg_metal_drop(void *handle) {
     @autoreleasepool {
@@ -66,212 +275,221 @@ extern "C" void gg_metal_drop(void *handle) {
     }
 }
 
-extern "C" void *gg_metal_buffer(void *handle, size_t bytes) {
-    @autoreleasepool {
-        id<MTLHeap> heap = (__bridge id<MTLHeap>)handle;
-        if (heap.type != MTLHeapTypePlacement || heap.size < bytes) return nullptr;
-        auto options = heap.resourceOptions;
-        auto size = [heap.device heapBufferSizeAndAlignWithLength:bytes options:options];
-        if (size.size > heap.size) return nullptr;
-        id<MTLBuffer> buffer = [heap newBufferWithLength:bytes options:options offset:0];
-        buffer.label = @"Shared rays and hits";
-        return (__bridge_retained void *)buffer;
-    }
-}
-
-extern "C" void *gg_metal_open(void *handle) {
-    @autoreleasepool {
-        id<MTLDevice> gpu = ((__bridge id<MTLBuffer>)handle).device;
-        if (![gpu supportsFamily:MTLGPUFamilyApple9] || !gpu.supportsRaytracing) return nullptr;
-        GGIntersector *tracer = [GGIntersector new];
-        tracer.queue = [gpu newCommandQueue];
-        tracer.queue.label = @"Ray intersections";
-        // The first uint4 holds dispatch dimensions and count. Each pair of float4s after it
-        // holds one ray. Replace its origin with instance, primitive and two barycentric weights.
-        NSString *source = @R"metal(
-#include <metal_stdlib>
-#include <metal_raytracing>
-using namespace metal;
-using namespace raytracing;
-
-kernel void nearest(device uint4 *batch [[buffer(0)]],
-                    instance_acceleration_structure scene [[buffer(1)]],
-                    uint2 pos [[thread_position_in_grid]]) {
-    uint i = pos.x + pos.y * (4096u * 64u);
-    if (i >= batch[0].w) return;
-    device uint4 *slot = batch + 1 + i * 2;
-    float4 from = as_type<float4>(slot[0]);
-    if (from.w == 0.0f) {
-        slot[0] = uint4(0xfffffffeu);
-        return;
-    }
-    ray r;
-    r.origin = from.xyz;
-    r.direction = as_type<float4>(slot[1]).xyz;
-    r.min_distance = 0.0f;
-    r.max_distance = from.w;
-    intersector<triangle_data, instancing> tracer;
-    tracer.assume_geometry_type(geometry_type::triangle);
-    tracer.force_opacity(forced_opacity::opaque);
-    auto hit = tracer.intersect(r, scene);
-    if (hit.type == intersection_type::none) {
-        slot[0] = uint4(0xffffffffu);
-    } else if (hit.distance > 0.0f) {
-        slot[0] = uint4(hit.instance_id, hit.primitive_id,
-                        as_type<uint2>(hit.triangle_barycentric_coord));
-    } else {
-        slot[0] = uint4(0xfffffffeu);
-    }
-}
-)metal";
-        id<MTLLibrary> library = [gpu newLibraryWithSource:source options:nil error:nil];
-        id<MTLFunction> kernel = [library newFunctionWithName:@"nearest"];
-        if (!kernel || !tracer.queue) return nullptr;
-        tracer.pipeline = [gpu newComputePipelineStateWithFunction:kernel error:nil];
-        if (!tracer.pipeline) return nullptr;
-        return (__bridge_retained void *)tracer;
-    }
-}
-
-// Keep the original index order so primitive IDs address Vulkan's shading data directly.
+// Keeps the index order, so primitive IDs address Vulkan's shading data directly.
 extern "C" void *gg_metal_triangles(void *handle, const uint16_t *xyz, size_t vertices,
                                     const uint32_t *indices, size_t count) {
     @autoreleasepool {
-        id<MTLDevice> gpu = ((__bridge GGIntersector *)handle).queue.device;
-        auto geometry = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
-        auto options = MTLResourceStorageModeShared;
-        if (vertices > gpu.maxBufferLength / 12 || count > gpu.maxBufferLength / 4) return nullptr;
-        geometry.vertexBuffer = [gpu newBufferWithLength:vertices * 12 options:options];
-        geometry.indexBuffer = [gpu newBufferWithBytes:indices length:count * 4 options:options];
-        if (!geometry.vertexBuffer || !geometry.indexBuffer) return nullptr;
-        geometry.vertexBuffer.label = @"Ray positions";
-        geometry.indexBuffer.label = @"Ray indices";
-        float *out = (float *)geometry.vertexBuffer.contents;
-        for (size_t i = 0; i < vertices * 3; ++i) out[i] = xyz[i];
-        geometry.vertexFormat = MTLAttributeFormatFloat3;
-        geometry.vertexStride = 12;
-        geometry.indexType = MTLIndexTypeUInt32;
-        geometry.triangleCount = count / 3;
-        geometry.opaque = YES;
-        GGTriangles *triangles = [GGTriangles new];
-        triangles.pending = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
-        triangles.pending.geometryDescriptors = @[geometry];
-        if (!triangles.pending) return nullptr;
-        return (__bridge_retained void *)triangles;
+        if (@available(macOS 26.0, *)) {
+            id<MTLDevice> gpu = ((__bridge GGTracer *)handle).queue.device;
+            auto geometry = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
+            auto options = MTLResourceStorageModeShared;
+            if (vertices > gpu.maxBufferLength / 12 || count > gpu.maxBufferLength / 4)
+                return nullptr;
+            geometry.vertexBuffer = [gpu newBufferWithLength:vertices * 12 options:options];
+            geometry.indexBuffer = [gpu newBufferWithBytes:indices length:count * 4 options:options];
+            if (!geometry.vertexBuffer || !geometry.indexBuffer) return nullptr;
+            geometry.vertexBuffer.label = @"Ray positions";
+            geometry.indexBuffer.label = @"Ray indices";
+            float *out = (float *)geometry.vertexBuffer.contents;
+            for (size_t i = 0; i < vertices * 3; ++i) out[i] = xyz[i];
+            geometry.vertexFormat = MTLAttributeFormatFloat3;
+            geometry.vertexStride = 12;
+            geometry.indexType = MTLIndexTypeUInt32;
+            geometry.triangleCount = count / 3;
+            // Each triangle a ray tests is met once, as light passing glass and blends needs.
+            geometry.allowDuplicateIntersectionFunctionInvocation = NO;
+            GGTriangles *triangles = [GGTriangles new];
+            triangles.pending = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
+            triangles.pending.geometryDescriptors = @[ geometry ];
+            return (__bridge_retained void *)triangles;
+        }
+        return nullptr;
     }
 }
 
-static id<MTLAccelerationStructure> build(id<MTLAccelerationStructureCommandEncoder> encoder,
-                                          MTLAccelerationStructureDescriptor *desc, NSString *label) {
-    if (!encoder || !desc) return nil;
-    id<MTLDevice> gpu = encoder.device;
-    auto sizes = [gpu accelerationStructureSizesWithDescriptor:desc];
-    auto result = [gpu newAccelerationStructureWithSize:sizes.accelerationStructureSize];
-    auto scratch = [gpu newBufferWithLength:sizes.buildScratchBufferSize
-                                    options:MTLResourceStorageModePrivate];
-    if (!result || !scratch) return nil;
-    result.label = label;
-    scratch.label = @"Ray build scratch";
-    [encoder buildAccelerationStructure:result
-                             descriptor:desc
-                          scratchBuffer:scratch
-                    scratchBufferOffset:0];
-    return result;
+using Row = MTLAccelerationStructureUserIDInstanceDescriptor;
+
+// A structure of up to `most` instances.
+extern "C" void *gg_metal_instances(void *handle, size_t most) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            GGTracer *tracer = (__bridge GGTracer *)handle;
+            id<MTLDevice> gpu = tracer.queue.device;
+            GGInstances *instances = [GGInstances new];
+            auto desc = [MTLInstanceAccelerationStructureDescriptor descriptor];
+            desc.instanceCount = most;
+            desc.instanceDescriptorType = MTLAccelerationStructureInstanceDescriptorTypeUserID;
+            desc.instanceDescriptorStride = sizeof(Row);
+            desc.instanceDescriptorBuffer =
+                [gpu newBufferWithLength:most * sizeof(Row) options:MTLResourceStorageModeShared];
+            auto sizes = [gpu accelerationStructureSizesWithDescriptor:desc];
+            instances.desc = desc;
+            instances.scratch = [gpu newBufferWithLength:sizes.buildScratchBufferSize
+                                                 options:MTLResourceStorageModePrivate];
+            if (!desc.instanceDescriptorBuffer || !instances.scratch
+                || ![instances make:sizes.accelerationStructureSize
+                                 on:tracer.held
+                                 as:@"Ray instances"])
+                return nullptr;
+            desc.instanceDescriptorBuffer.label = @"Ray instances' rows";
+            instances.scratch.label = @"Ray instances' scratch";
+            return (__bridge_retained void *)instances;
+        }
+        return nullptr;
+    }
+}
+
+// The resource ID that shaders reach `handle`'s instances by.
+extern "C" uint64_t gg_metal_id(void *handle) {
+    return ((__bridge GGInstances *)handle).built.gpuResourceID._impl;
 }
 
 struct Placement {
     uintptr_t triangles;
     float columns[4][3];
+    uint32_t flags;
+    uint32_t id;
 };
 
-// All newly streamed BLASes share one submission. Its second encoder builds the TLAS.
-extern "C" void *gg_metal_instances(void *handle, const Placement *placements, size_t count, void **work) {
+// Waits until each build has told its end.
+extern "C" void gg_metal_settle(void *handle) {
+    if (@available(macOS 26.0, *))
+        dispatch_group_wait(((__bridge GGTracer *)handle).builds, DISPATCH_TIME_FOREVER);
+}
+
+// What a build calls with `context` and whether it went well once the GPU is done, on a thread of
+// Metal's.
+typedef void (*Built)(const void *context, bool well);
+
+static void submit(GGTracer *tracer, id<MTLCommandBuffer> commands, Built built,
+                   const void *context) API_AVAILABLE(macos(26.0)) {
+    dispatch_group_t builds = tracer.builds;
+    dispatch_group_enter(builds);
+    [commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
+      built(context, done.status == MTLCommandBufferStatusCompleted);
+      dispatch_group_leave(builds);
+    }];
+    [commands commit];
+}
+
+// Submits builds of the triangles that `placements` place and aren't built yet, and calls `built`.
+// 0 with no call where all are built, and -1 with none where Metal gives no memory.
+extern "C" int gg_metal_build_triangles(void *handle, const Placement *placements, size_t count,
+                                        Built built, const void *context) {
     @autoreleasepool {
-        GGIntersector *tracer = (__bridge GGIntersector *)handle;
-        id<MTLDevice> gpu = tracer.queue.device;
-        auto desc = [MTLInstanceAccelerationStructureDescriptor descriptor];
-        desc.instanceCount = count;
-        using Row = MTLAccelerationStructureInstanceDescriptor;
-        if (count > gpu.maxBufferLength / sizeof(Row)) return nullptr;
-        desc.instanceDescriptorBuffer = [gpu newBufferWithLength:count * sizeof(Row)
-                                                         options:MTLResourceStorageModeShared];
-        if (!desc.instanceDescriptorBuffer) return nullptr;
-        desc.instanceDescriptorBuffer.label = @"Ray instances";
-        auto rows = (Row *)desc.instanceDescriptorBuffer.contents;
-        id<MTLCommandBuffer> commands = [tracer.queue commandBuffer];
-        commands.label = @"Build ray structures";
-        id<MTLAccelerationStructureCommandEncoder> encoder = nil;
-        NSMutableArray *children = [NSMutableArray array];
-        if (!commands || !children) return nullptr;
-        for (size_t i = 0; i < count; ++i) {
-            GGTriangles *geometry = (__bridge GGTriangles *)(void *)placements[i].triangles;
-            if (!geometry.blas) {
+        if (@available(macOS 26.0, *)) {
+            GGTracer *tracer = (__bridge GGTracer *)handle;
+            id<MTLDevice> gpu = tracer.queue.device;
+            id<MTLCommandBuffer> commands = nil;
+            id<MTLAccelerationStructureCommandEncoder> encoder = nil;
+            NSMutableArray<GGTriangles *> *begun = [NSMutableArray array];
+            for (size_t i = 0; i < count; ++i) {
+                GGTriangles *triangles = (__bridge GGTriangles *)(void *)placements[i].triangles;
+                if (triangles.built || triangles.loose) continue;
                 if (!encoder) {
+                    commands = [tracer.queue commandBuffer];
+                    commands.label = @"Build ray triangles";
                     encoder = [commands accelerationStructureCommandEncoder];
                     encoder.label = @"Build ray triangles";
                 }
-                geometry.blas = build(encoder, geometry.pending, @"Ray triangles");
-                geometry.pending = nil;
-                if (!geometry.blas) {
+                auto sizes = [gpu accelerationStructureSizesWithDescriptor:triangles.pending];
+                id<MTLBuffer> scratch = [gpu newBufferWithLength:sizes.buildScratchBufferSize
+                                                         options:MTLResourceStorageModePrivate];
+                auto loose =
+                    [gpu newAccelerationStructureWithSize:sizes.accelerationStructureSize];
+                triangles.least = [gpu newBufferWithLength:4 options:MTLResourceStorageModeShared];
+                if (!scratch || !loose || !triangles.least) {
+                    // Nothing is submitted, so none of them is built.
                     [encoder endEncoding];
-                    return nullptr;
+                    for (GGTriangles *others in begun) others.loose = nil;
+                    return -1;
                 }
+                loose.label = @"Ray triangles, loose";
+                [encoder buildAccelerationStructure:loose
+                                         descriptor:triangles.pending
+                                      scratchBuffer:scratch
+                                scratchBufferOffset:0];
+                [encoder writeCompactedAccelerationStructureSize:loose
+                                                        toBuffer:triangles.least
+                                                          offset:0];
+                triangles.loose = loose;
+                [begun addObject:triangles];
             }
-            if (geometry.index >= children.count || children[geometry.index] != geometry.blas) {
-                geometry.index = children.count;
-                [children addObject:geometry.blas];
-            }
-            Row row{};
-            row.mask = 0xff;
-            row.options = MTLAccelerationStructureInstanceOptionOpaque;
-            row.accelerationStructureIndex = geometry.index;
-            for (int c = 0; c < 4; ++c)
-                for (int r = 0; r < 3; ++r)
-                    row.transformationMatrix.columns[c].elements[r] = placements[i].columns[c][r];
-            rows[i] = row;
-        }
-        [encoder endEncoding];
-        desc.instancedAccelerationStructures = children;
-        encoder = [commands accelerationStructureCommandEncoder];
-        encoder.label = @"Build ray instances";
-        GGInstances *instances = [GGInstances new];
-        instances.tracer = tracer;
-        instances.children = children;
-        auto resources = [NSMutableData dataWithLength:children.count * sizeof(id)];
-        if (!resources) {
+            if (!encoder) return 0;
             [encoder endEncoding];
-            return nullptr;
+            submit(tracer, commands, built, context);
+            return 1;
         }
-        [children getObjects:(__unsafe_unretained id *)resources.mutableBytes
-                       range:NSMakeRange(0, children.count)];
-        instances.resources = resources;
-        instances.tlas = build(encoder, desc, @"Ray instances");
-        [encoder endEncoding];
-        if (!instances.tlas) return nullptr;
-        *work = submit(commands);
-        if (!*work) return nullptr;
-        return (__bridge_retained void *)instances;
+        return -1;
     }
 }
 
-extern "C" void *gg_metal_trace(void *handle, void *rays) {
+// Submits copies of the triangles just built, as small as can be, then a build of `slot`'s
+// instances of `placements`, and calls `built`. False with no call where Metal gives no memory.
+extern "C" bool gg_metal_build(void *handle, void *slot, const Placement *placements, size_t count,
+                               Built built, const void *context) {
     @autoreleasepool {
-        GGInstances *scene = (__bridge GGInstances *)handle;
-        id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)rays;
-        id<MTLCommandBuffer> commands = [scene.tracer.queue commandBuffer];
-        commands.label = @"Intersect rays";
-        id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
-        if (!encoder) return nullptr;
-        encoder.label = @"Intersect rays";
-        [encoder setComputePipelineState:scene.tracer.pipeline];
-        [encoder setBuffer:buffer offset:0 atIndex:0];
-        [encoder setAccelerationStructure:scene.tlas atBufferIndex:1];
-        [encoder useResources:(const __unsafe_unretained id<MTLResource> *)scene.resources.bytes
-                        count:scene.children.count
-                        usage:MTLResourceUsageRead];
-        [encoder dispatchThreadgroupsWithIndirectBuffer:buffer indirectBufferOffset:0
-                                threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
-        [encoder endEncoding];
-        return submit(commands);
+        if (@available(macOS 26.0, *)) {
+            GGTracer *tracer = (__bridge GGTracer *)handle;
+            GGInstances *instances = (__bridge GGInstances *)slot;
+            id<MTLCommandBuffer> commands = [tracer.queue commandBuffer];
+            commands.label = @"Build ray instances";
+            id<MTLAccelerationStructureCommandEncoder> encoder = nil;
+            NSMutableArray *children = [NSMutableArray array];
+            Row *rows = (Row *)instances.desc.instanceDescriptorBuffer.contents;
+            for (size_t i = 0; i < count; ++i) {
+                GGTriangles *triangles = (__bridge GGTriangles *)(void *)placements[i].triangles;
+                if (triangles.loose) {
+                    if (!encoder) {
+                        encoder = [commands accelerationStructureCommandEncoder];
+                        encoder.label = @"Copy ray triangles";
+                    }
+                    if (![triangles make:*(const uint32_t *)triangles.least.contents
+                                      on:tracer.held
+                                      as:@"Ray triangles"]) {
+                        // Those copied before it are copied all the same.
+                        [encoder endEncoding];
+                        [commands commit];
+                        return false;
+                    }
+                    [encoder copyAndCompactAccelerationStructure:triangles.loose
+                                         toAccelerationStructure:triangles.built];
+                    triangles.loose = nil;
+                    triangles.least = nil;
+                    triangles.pending = nil;
+                }
+                NSUInteger index = triangles.index;
+                if (index >= children.count || children[index] != triangles.built) {
+                    triangles.index = index = children.count;
+                    [children addObject:triangles.built];
+                }
+                Row row{};
+                row.mask = 0xff;
+                row.options = placements[i].flags;
+                row.userID = placements[i].id;
+                row.accelerationStructureIndex = uint32_t(index);
+                for (int c = 0; c < 4; ++c)
+                    for (int r = 0; r < 3; ++r)
+                        row.transformationMatrix.columns[c].elements[r] =
+                            placements[i].columns[c][r];
+                rows[i] = row;
+            }
+            [encoder endEncoding];
+            instances.desc.instanceCount = count;
+            instances.desc.instancedAccelerationStructures = children;
+            encoder = [commands accelerationStructureCommandEncoder];
+            encoder.label = @"Build ray instances";
+            [encoder buildAccelerationStructure:instances.built
+                                     descriptor:instances.desc
+                                  scratchBuffer:instances.scratch
+                            scratchBufferOffset:0];
+            [encoder endEncoding];
+            @synchronized(tracer.held) {
+                [tracer.held commit];
+            }
+            submit(tracer, commands, built, context);
+            return true;
+        }
+        return false;
     }
 }
