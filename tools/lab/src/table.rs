@@ -4,152 +4,308 @@
 //! ```text
 //! # A comment, to the end of its line.
 //! scenes sponza bistro
-//! light typical   p75   p90  dark bright color  flip noise patches flicker crawl  view
-//! 0.950   0.120 0.210 0.440 0.800  0.990 0.004 0.061 0.003   0.052   0.001 0.080  sponza/Height fog
+//!   light    mean ... flicker  view
+//!  0.9500  0.1200 ...       -  sponza/Height fog
 //! ```
+//!
+//! - The line of names says what each number is, and `-` stands for a score a view doesn't have.
+//! - The scores of the view as it's played come in a second table, with names of its own.
+//! - A name that isn't one of [`COLUMNS`] is read past, and a column no line names has no numbers:
+//!   so a file outlives a score that comes or goes.
 
 use std::fmt::Write as _;
 
-use crate::Scores;
+use gg_core::math::libm;
+
+use crate::surface::{Blocks, Kind};
+use crate::{Image, Scores, Surfaces, flip, score, sparks};
+
+/// A score, as a column of the file and the page.
+#[derive(Clone, Copy, Debug)]
+pub struct Column {
+    pub name: &'static str,
+    /// Whether it's a ratio, which is right at 1, rather than an error, which is right at 0.
+    pub ratio: bool,
+    /// How much worse than the baseline it may be before it's worse. None isn't held.
+    held: Option<Margin>,
+}
+
+/// The most a score may worsen: `least`, a `share` of what it was off by, and, if it's `noisy`,
+/// what the references' noise may add.
+#[derive(Clone, Copy, Debug)]
+struct Margin {
+    least: f32,
+    share: f32,
+    noisy: bool,
+}
+
+const fn column(name: &'static str, held: Option<Margin>) -> Column {
+    let ratio = false;
+    Column { name, ratio, held }
+}
+
+const fn ratio(name: &'static str, least: f32, share: f32) -> Column {
+    Column {
+        ratio: true,
+        ..column(name, margin(least, share))
+    }
+}
+
+const fn margin(least: f32, share: f32) -> Option<Margin> {
+    let noisy = false;
+    Some(Margin {
+        least,
+        share,
+        noisy,
+    })
+}
+
+const fn noisy(least: f32, share: f32) -> Option<Margin> {
+    let noisy = true;
+    Some(Margin {
+        least,
+        share,
+        noisy,
+    })
+}
+
+/// The scores, in a line's order: a part of a view's light has the first [`SCORES`], and a view as it's
+/// played those from [`STILL`] on.
+///
+/// - `t.` and `e.` are of textured surfaces and of edges ([`Kind`]), and the plain names beside them of
+///   smooth surfaces.
+/// - `s.` is of the view at a player's render scale, `m.` of it as it moves, `h.` of it held still after,
+///   and `l.` of it in a live world ([`played`](crate::played)).
+/// - The margins are at least ten times what two runs of one build differ by: at most 0.0001, but 0.02
+///   for `sparks`. Those of flicker, `flash` and crawl are wider, because these move with the frames
+///   a run happens to capture. So do a moving view's scores, `m.` and `h.`, by up to 7%, and their
+///   margins are at least twice that.
+pub const COLUMNS: [Column; 35] = [
+    ratio("light", 0.005, 0.0),
+    column("mean", noisy(0.002, 0.02)),
+    column("typical", None),
+    column("p90", noisy(0.005, 0.03)),
+    column("past10", None),
+    column("past25", margin(0.003, 0.03)),
+    ratio("dark", 0.01, 0.05),
+    ratio("bright", 0.005, 0.0),
+    column("color", margin(0.0005, 0.04)),
+    column("flip", margin(0.001, 0.03)),
+    column("noise", None),
+    column("sparks", margin(0.3, 0.15)),
+    column("grain", margin(0.002, 0.1)),
+    column("patches", margin(0.003, 0.05)),
+    column("patches99", margin(0.01, 0.1)),
+    column("t.patches", margin(0.003, 0.05)),
+    column("flicker", margin(0.002, 0.25)),
+    column("t.flicker", margin(0.002, 0.25)),
+    column("e.flicker", margin(0.002, 0.25)),
+    column("flash", margin(0.01, 0.5)),
+    column("crawl", margin(0.01, 0.2)),
+    column("t.crawl", margin(0.01, 0.2)),
+    column("e.crawl", margin(0.01, 0.2)),
+    column("shows", margin(0.05, 0.1)),
+    column("drift", margin(0.003, 0.1)),
+    column("settles", margin(0.5, 0.15)),
+    column("s.flip", margin(0.001, 0.03)),
+    column("m.p90", margin(0.005, 0.1)),
+    column("m.flip", margin(0.002, 0.05)),
+    ratio("m.detail", 0.05, 0.1),
+    column("h.p90", margin(0.005, 0.15)),
+    ratio("h.detail", 0.02, 0.05),
+    column("l.mean", noisy(0.002, 0.02)),
+    column("l.patches", margin(0.003, 0.05)),
+    column("l.flicker", margin(0.002, 0.25)),
+];
+
+/// How many of [`COLUMNS`] are [`Scores`]' own.
+pub const SCORES: usize = 9;
+
+/// How many of [`COLUMNS`] are of the view standing still. The rest are of it as it's played.
+pub const STILL: usize = 23;
+
+impl Column {
+    /// How far `number` is from right: twice as much counts like half as much.
+    pub fn off(&self, number: f32) -> f32 {
+        match self.ratio {
+            true => libm::logf(number.max(f32::MIN_POSITIVE)).abs(),
+            false => number,
+        }
+    }
+}
+
+impl Scores {
+    /// Its numbers, in [`COLUMNS`]' order.
+    pub fn numbers(&self) -> [f32; SCORES] {
+        let Self {
+            light,
+            mean,
+            typical,
+            p90,
+            past10,
+            past25,
+            dark,
+            bright,
+            color,
+        } = *self;
+        [
+            light, mean, typical, p90, past10, past25, dark, bright, color,
+        ]
+    }
+}
 
 /// A view's scores, as a line of the file holds them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     /// The scene and the view, as `sponza/Height fog`.
     pub view: String,
-    pub scores: Scores,
-    /// The mean FLIP of the two pictures as shown.
-    pub flip: f32,
-    /// What [`noise`](crate::score::noise) the reference had.
-    pub noise: f32,
-    /// How uneven its light is on [`Smooth`](crate::Smooth) surfaces.
-    pub patches: f32,
-    /// How much they [change](crate::Smooth::change) from one frame to the next, and over many, as
-    /// the view stands still.
-    pub flicker: f32,
-    pub crawl: f32,
+    /// In [`COLUMNS`]' order.
+    pub numbers: [Option<f32>; COLUMNS.len()],
 }
 
-/// The scores of a part of a view's light.
+/// A view as both renderers draw it, which a [`Row`] scores.
+#[derive(Clone, Copy, Debug)]
+pub struct Pair<'a> {
+    pub realtime: &'a Image,
+    pub traced: &'a Image,
+    /// The two as a display shows them, in that order.
+    pub shown: [&'a Image; 2],
+    pub surfaces: &'a Surfaces,
+    /// Frames in a row as realtime stands still.
+    pub film: &'a [Blocks],
+    /// Two of it standing still, some seconds apart.
+    pub far: &'a [Blocks; 2],
+    /// What [`noise`](score::noise) the traced light has.
+    pub noise: f32,
+}
+
+impl Row {
+    /// Scores `pair`, the view `view`'s, or says why it can't be compared: a size differs, no light
+    /// was traced or nothing is drawn.
+    pub fn of(view: String, pair: &Pair<'_>) -> Result<Self, String> {
+        let &Pair {
+            realtime,
+            traced,
+            shown,
+            surfaces,
+            film,
+            far,
+            noise,
+        } = pair;
+        let scores = score::score(realtime, traced, surfaces)?;
+        let [smooth, textured] =
+            [Kind::Smooth, Kind::Textured].map(|kind| surfaces.patches(kind, realtime, traced));
+        let (smooth, textured) = (smooth?, textured?);
+        let (mut flicker, mut crawl, mut flash) = ([None; 3], [None; 3], None);
+        for (at, kind) in [Kind::Smooth, Kind::Textured, Kind::Edge]
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(change) = surfaces.change(kind, film)? {
+                flicker[at] = Some(change.mean);
+                flash = Some(change.worst.max(flash.unwrap_or_default()));
+            }
+            crawl[at] = surfaces.change(kind, far)?.map(|change| change.worst);
+        }
+        let rest = [
+            Some(flip::mean(shown[1], shown[0], surfaces)?),
+            Some(noise),
+            Some(sparks::sparks(realtime, traced, surfaces)?),
+            surfaces.grain(realtime)?,
+            smooth.map(|[most, _]| most),
+            smooth.map(|[_, worst]| worst),
+            textured.map(|[most, _]| most),
+            flicker[0],
+            flicker[1],
+            flicker[2],
+            flash,
+            crawl[0],
+            crawl[1],
+            crawl[2],
+        ];
+        Ok(Self::new(view, &scores, rest))
+    }
+
+    /// `view`'s, of its light's `scores` and the `rest` of what [`COLUMNS`] has of it standing still.
+    pub(crate) fn new(view: String, scores: &Scores, rest: [Option<f32>; STILL - SCORES]) -> Self {
+        let mut numbers = [None; COLUMNS.len()];
+        numbers[..SCORES].copy_from_slice(&scores.numbers().map(Some));
+        numbers[SCORES..STILL].copy_from_slice(&rest);
+        Self { view, numbers }
+    }
+
+    /// Gives it the score `name`.
+    ///
+    /// # Panics
+    ///
+    /// - [`COLUMNS`] has no `name`.
+    pub fn set(&mut self, name: &str, number: Option<f32>) {
+        let at = COLUMNS.iter().position(|column| column.name == name);
+        self.numbers[at.expect("a column of the file")] = number;
+    }
+
+    /// The score `name`, one of [`COLUMNS`]', if the view has it.
+    pub fn number(&self, name: &str) -> Option<f32> {
+        let at = COLUMNS.iter().position(|column| column.name == name)?;
+        self.numbers[at]
+    }
+}
+
+/// The scores of a part of a view's light, or of a thing it shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     pub name: String,
     pub scores: Scores,
 }
 
-/// The numbers' names, in a line's order: a part has the first seven, its [`Scores`]'.
-pub const COLUMNS: [&str; 12] = [
-    "light", "typical", "p75", "p90", "dark", "bright", "color", "flip", "noise", "patches",
-    "flicker", "crawl",
-];
-
-impl Part {
-    /// Its numbers, in [`COLUMNS`]' order.
-    pub fn numbers(&self) -> [f32; 7] {
-        let Scores {
-            light,
-            typical,
-            p75,
-            p90,
-            dark,
-            bright,
-            color,
-        } = self.scores;
-        [light, typical, p75, p90, dark, bright, color]
-    }
+/// The lab's one number: the mean of the views' `mean`. None for no views, or for one without it.
+pub fn lab(rows: &[Row]) -> Option<f32> {
+    let means = rows.iter().map(|row| row.number("mean"));
+    let sum: f32 = means.sum::<Option<f32>>()?;
+    (!rows.is_empty()).then(|| sum / rows.len() as f32)
 }
 
-impl Row {
-    /// Its numbers, in [`COLUMNS`]' order.
-    pub fn numbers(&self) -> [f32; 12] {
-        let part = Part {
-            name: String::new(),
-            scores: self.scores,
-        };
-        let [light, typical, p75, p90, dark, bright, color] = part.numbers();
-        [
-            light,
-            typical,
-            p75,
-            p90,
-            dark,
-            bright,
-            color,
-            self.flip,
-            self.noise,
-            self.patches,
-            self.flicker,
-            self.crawl,
-        ]
-    }
-
-    fn of(numbers: [f32; 12], view: String) -> Self {
-        let [
-            light,
-            typical,
-            p75,
-            p90,
-            dark,
-            bright,
-            color,
-            flip,
-            noise,
-            patches,
-            flicker,
-            crawl,
-        ] = numbers;
-        Self {
-            view,
-            scores: Scores {
-                light,
-                typical,
-                p75,
-                p90,
-                dark,
-                bright,
-                color,
-            },
-            flip,
-            noise,
-            patches,
-            flicker,
-            crawl,
-        }
-    }
-}
-
-/// The lab's one number: the mean of the views' `typical`; 0 for none.
-pub fn lab(rows: &[Row]) -> f32 {
-    let sum: f32 = rows.iter().map(|row| row.scores.typical).sum();
-    sum / rows.len().max(1) as f32
-}
-
-/// `rows` as lines of the file, their names over them.
+/// `rows` as lines of the file, their names over them: those of the view standing still, then those of
+/// it as it's played, if any was.
 pub fn lines(rows: &[Row]) -> String {
-    let rows = rows.iter().map(|row| (row.numbers(), row.view.as_str()));
-    aligned(COLUMNS, "view", rows)
+    let still = rows.iter().map(|row| (&row.numbers[..STILL], &*row.view));
+    let still = aligned(&COLUMNS[..STILL], "view", still);
+    let played = rows.iter().map(|row| (&row.numbers[STILL..], &*row.view));
+    let played: Vec<_> = played
+        .filter(|(numbers, _)| numbers.iter().any(Option::is_some))
+        .collect();
+    match played.is_empty() {
+        true => still,
+        false => still + "\n" + &aligned(&COLUMNS[STILL..], "view", played.into_iter()),
+    }
 }
 
 /// `parts` as lines, their names over them.
 pub fn part_lines(parts: &[Part]) -> String {
-    let columns = std::array::from_fn(|at| COLUMNS[at]);
-    let parts = parts.iter().map(|part| (part.numbers(), &*part.name));
-    aligned::<7>(columns, "part", parts)
+    let parts = parts
+        .iter()
+        .map(|part| (part.scores.numbers().map(Some), &*part.name));
+    aligned(&COLUMNS[..SCORES], "part", parts)
 }
 
-fn aligned<'a, const N: usize>(
-    columns: [&str; N],
+fn aligned<'a>(
+    columns: &[Column],
     named: &str,
-    rows: impl Iterator<Item = ([f32; N], &'a str)>,
+    rows: impl Iterator<Item = (impl AsRef<[Option<f32>]>, &'a str)>,
 ) -> String {
     let mut text = String::new();
-    for name in columns {
+    for name in columns.iter().map(|column| column.name) {
         write!(text, "{name:>7} ").expect("a String takes it");
     }
     writeln!(text, " {named}").expect("a String takes it");
     for (numbers, name) in rows {
-        for number in numbers {
-            write!(text, "{number:>7.4} ").expect("a String takes it");
+        for (number, column) in numbers.as_ref().iter().zip(columns) {
+            let width = column.name.len().max(7);
+            match number {
+                Some(number) => write!(text, "{number:>width$.4} "),
+                None => write!(text, "{:>width$} ", "-"),
+            }
+            .expect("a String takes it");
         }
         writeln!(text, " {name}").expect("a String takes it");
     }
@@ -175,31 +331,57 @@ pub fn write(head: &str, table: &Table) -> String {
 pub fn read(text: &str) -> Result<Table, (usize, String)> {
     let mut scenes = Vec::new();
     let mut rows: Vec<Row> = Vec::new();
+    // Each number's name, and its place in `COLUMNS`.
+    let mut named: Vec<(&str, Option<usize>)> = Vec::new();
     for (at, line) in (1..).zip(text.lines()) {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(COLUMNS[0]) {
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some(named) = line.strip_prefix("scenes ") {
-            scenes.extend(named.split_whitespace().map(str::to_owned));
+        if let Some(names) = line.strip_prefix("scenes ") {
+            scenes.extend(names.split_whitespace().map(str::to_owned));
             continue;
+        }
+        let first = line.split_whitespace().next();
+        if [0, STILL].map(|at| Some(COLUMNS[at].name)).contains(&first) {
+            let names = line.split_whitespace().filter(|&name| name != "view");
+            let place = |name| COLUMNS.iter().position(|column| column.name == name);
+            named = names.map(|name| (name, place(name))).collect();
+            continue;
+        }
+        if named.is_empty() {
+            return Err((at, "no line before it names its numbers".to_owned()));
         }
         let mut rest = line;
-        let mut numbers = [0.0; COLUMNS.len()];
-        for (number, name) in numbers.iter_mut().zip(COLUMNS) {
+        let mut numbers = [None; COLUMNS.len()];
+        for &(name, place) in &named {
             let (word, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-            *number = (word.parse().ok())
-                .filter(|number: &f32| number.is_finite())
-                .ok_or_else(|| (at, format!("its `{name}` reads `{word}`, not a number")))?;
+            let number = (word.parse().ok()).filter(|number: &f32| number.is_finite());
+            if number.is_none() && word != "-" {
+                return Err((at, format!("its `{name}` reads `{word}`, not a number")));
+            }
+            if let Some(place) = place {
+                numbers[place] = number;
+            }
             rest = after.trim_start();
         }
         if rest.is_empty() {
             return Err((at, "it names no view after its numbers".to_owned()));
         }
-        if rows.iter().any(|row| row.view == rest) {
-            return Err((at, format!("it gives {rest}'s scores again")));
+        // A view has a line in each table.
+        let Some(row) = rows.iter_mut().find(|row| row.view == rest) else {
+            rows.push(Row {
+                view: rest.to_owned(),
+                numbers,
+            });
+            continue;
+        };
+        for (held, number) in row.numbers.iter_mut().zip(numbers) {
+            if held.is_some() && number.is_some() {
+                return Err((at, format!("it gives {rest}'s scores again")));
+            }
+            *held = held.or(number);
         }
-        rows.push(Row::of(numbers, rest.to_owned()));
     }
     Ok(Table { scenes, rows })
 }
@@ -217,96 +399,63 @@ pub fn merged(kept: Vec<Row>, new: &[Row]) -> Vec<Row> {
     rows
 }
 
-/// How much worse than the baseline a score may be before it's worse: some ten times what two runs
-/// of one build differ by.
-const MARGIN_LIGHT: f32 = 0.005;
-/// And a share of what there was. When a scene's textures come, by how busy the CPU is, moves what
-/// its light has settled to as it's captured: Bistro's `typical` by 2.5% and its `p90` by 4.5%.
-const MARGIN_TYPICAL: [f32; 2] = [0.003, 0.03];
-const MARGIN_P90: [f32; 2] = [0.01, 0.05];
-/// About the least an eye finds, and a share of what there was. Which frames a run captures moves
-/// patches by up to a tenth, flicker that comes in bursts by half, and crawl by a fifth.
-const MARGIN_PATCHES: [f32; 2] = [0.005, 0.1];
-const MARGIN_FLICKER: [f32; 2] = [0.005, 0.5];
-const MARGIN_CRAWL: [f32; 2] = [0.01, 0.2];
-
-/// How `new` is worse than `kept`, a sentence a score, or none.
+/// How `new` is worse than `kept`, a sentence a score that's held, or none.
 ///
-/// - `light` is farther from 1, or `typical` or `p90` larger, by more than their margins and what
-///   the references' noise may add.
-/// - `patches`, `flicker` or `crawl` is larger by more than its margin.
+/// A score is worse once it's farther from right by more than its margin. One the baseline doesn't
+/// have holds nothing, and one that `new` lost is worse.
 pub fn worse(kept: &Row, new: &Row) -> Vec<String> {
-    let off = |light: f32| (light - 1.0).abs();
-    let noise = (kept.noise * kept.noise + new.noise * new.noise).sqrt();
+    let noise = [kept, new].map(|row| row.number("noise").unwrap_or_default());
+    let noise = libm::hypotf(noise[0], noise[1]);
     // Noise is apart from the error it adds to, so their squares add: it hides a small error, and
-    // shows little beside a large one. A view's total has next to none.
-    let noisy = |error: f32| (error * error + noise * noise).sqrt() - error;
-    let scores = |row: &Row| {
-        let Scores {
-            light,
-            typical,
-            p90,
-            ..
-        } = row.scores;
-        [light, typical, p90, row.patches, row.flicker, row.crawl]
-    };
-    let [was, is] = [kept, new].map(scores);
-    let by = |at: usize| match at {
-        0 => off(is[0]) - off(was[0]),
-        _ => is[at] - was[at],
-    };
-    let shared = |[least, share]: [f32; 2], was: f32| least + share * was;
-    let margins = [
-        MARGIN_LIGHT,
-        shared(MARGIN_TYPICAL, was[1]) + noisy(was[1]),
-        shared(MARGIN_P90, was[2]) + noisy(was[2]),
-        shared(MARGIN_PATCHES, was[3]),
-        shared(MARGIN_FLICKER, was[4]),
-        shared(MARGIN_CRAWL, was[5]),
-    ];
-    let names = ["light", "typical", "p90", "patches", "flicker", "crawl"];
-    (names.into_iter().enumerate())
-        .filter(|&(at, _)| by(at) > margins[at])
-        .map(|(at, name)| {
-            let (was, is, margin) = (was[at], is[at], margins[at]);
-            let view = &new.view;
-            format!("{view}: {name} went from {was:.4} to {is:.4}, past the margin of {margin:.4}")
-        })
-        .collect()
+    // shows little beside a large one.
+    let noise = |error: f32| libm::hypotf(error, noise) - error;
+    let view = &new.view;
+    let mut worse = Vec::new();
+    for ((column, was), is) in COLUMNS.iter().zip(kept.numbers).zip(new.numbers) {
+        let (Some(margin), Some(was)) = (column.held, was) else {
+            continue;
+        };
+        let name = column.name;
+        let Some(is) = is else {
+            worse.push(format!("{view}: {name} was {was:.4}, and has no score now"));
+            continue;
+        };
+        let (was_off, is_off) = (column.off(was), column.off(is));
+        let noise = if margin.noisy { noise(was_off) } else { 0.0 };
+        let margin = margin.least + margin.share * was_off + noise;
+        if is_off - was_off > margin {
+            worse.push(format!(
+                "{view}: {name} went from {was:.4} to {is:.4}, past the margin of {margin:.4}"
+            ));
+        }
+    }
+    worse
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn row(view: &str, light: f32, typical: f32, p90: f32) -> Row {
+    /// A row of `view` whose scores are right but for those `named`.
+    fn row(view: &str, named: &[(&str, f32)]) -> Row {
+        let mut numbers = COLUMNS.map(|column| Some(if column.ratio { 1.0 } else { 0.0 }));
+        for &(name, number) in named {
+            let at = COLUMNS.iter().position(|column| column.name == name);
+            numbers[at.expect("a column")] = Some(number);
+        }
         Row {
             view: view.to_owned(),
-            scores: Scores {
-                light,
-                typical,
-                p75: 0.25,
-                p90,
-                dark: 0.5,
-                bright: 1.25,
-                color: 0.0025,
-            },
-            flip: 0.125,
-            noise: 0.002,
-            patches: 0.0625,
-            flicker: 0.0005,
-            crawl: 0.1,
+            numbers,
         }
     }
 
     #[test]
     fn rows_read_back_as_written() {
+        let mut lacking = row("bistro", &[("light", 1.5), ("p90", 12.5)]);
+        lacking.numbers[STILL - 1..].fill(None);
         let table = Table {
             scenes: ["sponza", "bistro"].map(str::to_owned).to_vec(),
-            rows: vec![
-                row("sponza/Height fog", 0.75, 0.125, 0.5),
-                row("bistro", 1.5, 0.25, 12.5),
-            ],
+            rows: vec![row("sponza/Height fog", &[("mean", 0.125)]), lacking],
         };
         let text = write("Two lines\nof notes.", &table);
         assert!(text.starts_with("# Two lines\n# of notes.\nscenes sponza bistro\n"));
@@ -314,20 +463,30 @@ mod tests {
         assert_eq!(read(""), Ok(Table::default()));
     }
 
+    /// A file of other scores gives those that are still scored, and holds nothing else.
+    #[test]
+    fn a_file_outlives_its_columns() {
+        let table = read("light p75 mean  view\n0.5 0.25 0.125  a/b c\n").expect("a table");
+        let [kept] = &table.rows[..] else {
+            panic!("one row: {table:?}");
+        };
+        assert_eq!(kept.view, "a/b c");
+        assert_eq!(kept.number("mean"), Some(0.125));
+        assert_eq!(kept.number("p90"), None);
+        let worst = [("light", 0.5), ("mean", 0.125), ("p90", 9.0)];
+        assert_eq!(worse(kept, &row("a/b c", &worst)), [""; 0]);
+    }
+
     #[test]
     fn lines_that_do_not_read_are_named() {
-        let good = lines(&[row("a/b", 1.0, 0.0, 0.0)]);
+        let good = lines(&[row("a/b", &[])]);
         for (text, line, says) in [
-            (
-                "# Hi\n1 2 x 4 5 6 7 8 9 10 11 12 a/b",
-                2,
-                "its `p75` reads `x`",
-            ),
-            ("1 2 3", 1, "its `p90` reads ``"),
-            ("1 2 3 4 5 6 7 8 9 a/b", 1, "its `patches` reads `a/b`"),
-            ("1 2 3 4 5 6 7 8 9 10 11 12", 1, "names no view"),
-            ("1 2 3 4 5 6 7 8 inf a", 1, "its `noise`"),
-            (&good.repeat(2), 4, "a/b's scores again"),
+            ("# Hi\nlight mean  view\n1 x a/b", 3, "its `mean` reads `x`"),
+            ("light mean  view\n1", 2, "its `mean` reads ``"),
+            ("light mean  view\n1 2", 2, "names no view"),
+            ("light mean  view\n1 inf a", 2, "its `mean`"),
+            ("1 2 a", 1, "names its numbers"),
+            (&good.repeat(2), 7, "a/b's scores again"),
         ] {
             let (at, why) = read(text).expect_err("a broken file");
             assert!(at == line && why.contains(says), "{at}: {why}");
@@ -338,68 +497,44 @@ mod tests {
     /// all.
     #[test]
     fn new_scores_replace_their_own_views() {
-        let kept = vec![row("a", 1.0, 0.1, 0.2), row("b", 1.0, 0.2, 0.2)];
-        let new = [row("b", 1.0, 0.4, 0.2), row("c", 1.0, 0.7, 0.2)];
+        let kept = vec![row("a", &[("mean", 0.1)]), row("b", &[("mean", 0.2)])];
+        let new = [row("b", &[("mean", 0.4)]), row("c", &[("mean", 0.7)])];
         let rows = merged(kept, &new);
         let views: Vec<_> = rows.iter().map(|row| row.view.as_str()).collect();
         assert_eq!(views, ["a", "b", "c"]);
-        assert!((lab(&rows) - 0.4).abs() < 1e-6);
-        assert!(lab(&[]).abs() < f32::EPSILON);
+        assert!((lab(&rows).expect("a number") - 0.4).abs() < 1e-6);
+        assert_eq!(lab(&[]), None);
     }
 
+    /// Each score that's held fails past its margin and not within it, on either side of 1 for a
+    /// ratio, and one that's gone fails.
     #[test]
-    fn worse_is_past_the_margin_and_the_noise() {
-        let kept = row("a", 0.9, 0.1, 0.3);
+    fn worse_is_past_the_margin() {
+        let kept = row("a", &[("light", 0.9), ("mean", 0.1)]);
         assert_eq!(worse(&kept, &kept), [""; 0]);
-        // Within the margins, or better.
-        assert_eq!(worse(&kept, &row("a", 0.896, 0.102, 0.309)), [""; 0]);
-        assert_eq!(worse(&kept, &row("a", 1.05, 0.01, 0.1)), [""; 0]);
-        let told = worse(&kept, &row("a", 1.12, 0.12, 0.4));
-        assert_eq!(told.len(), 3, "{told:?}");
-        assert!(told[1].contains("a: typical went from 0.1000 to 0.1200"));
+        let within = [("light", 0.897), ("mean", 0.103)];
+        assert_eq!(worse(&kept, &row("a", &within)), [""; 0]);
+        assert_eq!(worse(&kept, &row("a", &[("light", 1.1)])), [""; 0]);
+        let told = worse(&kept, &row("a", &[("light", 1.12), ("mean", 0.107)]));
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert!(told[1].contains("a: mean went from 0.1000 to 0.1070"));
 
-        // Noise of 0.03 in both hides 0.02 on a small error, and not on a large one.
-        let noisy = |typical| Row {
-            noise: 0.03,
-            ..row("a", 1.0, typical, 0.3)
-        };
+        for (at, column) in COLUMNS.iter().enumerate() {
+            let kept = row("a", &[]);
+            let mut new = kept.clone();
+            new.numbers[at] = Some(if column.ratio { 0.5 } else { 30.0 });
+            let told = worse(&kept, &new);
+            assert_eq!(told.len(), usize::from(column.held.is_some()), "{told:?}");
+            new.numbers[at] = None;
+            assert_eq!(worse(&kept, &new).len(), told.len(), "{}", column.name);
+        }
+    }
+
+    /// Noise of 0.03 in both hides 0.02 on a small error, and not on a large one.
+    #[test]
+    fn noise_hides_small_errors() {
+        let noisy = |mean| row("a", &[("noise", 0.03), ("mean", mean)]);
         assert_eq!(worse(&noisy(0.01), &noisy(0.03)), [""; 0]);
         assert_eq!(worse(&noisy(0.3), &noisy(0.32)).len(), 1);
-    }
-
-    /// Seven runs of one build scored Bistro so, by when its textures came.
-    #[test]
-    fn what_runs_of_one_build_differ_by_is_no_worse() {
-        let kept = row("bistro", 1.0763, 0.2425, 0.7847);
-        assert_eq!(
-            worse(&kept, &row("bistro", 1.0794, 0.2485, 0.8202)),
-            [""; 0]
-        );
-        assert_eq!(
-            worse(&kept, &row("bistro", 1.0763, 0.2555, 0.8402)).len(),
-            2
-        );
-    }
-
-    /// Patches, flicker and crawl have margins that grow with what there was.
-    #[test]
-    fn smooth_surfaces_get_no_worse() {
-        let of = |patches, flicker, crawl| Row {
-            patches,
-            flicker,
-            crawl,
-            ..row("a", 1.0, 0.1, 0.3)
-        };
-        let kept = of(0.05, 0.001, 0.1);
-        assert_eq!(worse(&kept, &of(0.059, 0.006, 0.125)), [""; 0]);
-        assert_eq!(worse(&kept, &of(0.01, 0.0, 0.0)), [""; 0]);
-        let told = worse(&kept, &of(0.061, 0.007, 0.135));
-        assert_eq!(told.len(), 3, "{told:?}");
-        for (told, name) in told.iter().zip(["patches", "flicker", "crawl"]) {
-            assert!(told.starts_with(&format!("a: {name} went from")), "{told}");
-        }
-        let bursts = |flicker| of(0.05, flicker, 0.1);
-        assert_eq!(worse(&bursts(0.02), &bursts(0.034)), [""; 0]);
-        assert_eq!(worse(&bursts(0.02), &bursts(0.036)).len(), 1);
     }
 }

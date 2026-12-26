@@ -3,7 +3,9 @@
 //! `gg render-lab` captures both as linear light and asks here. This crate owns:
 //!
 //! - the [scores](mod@score) of a view, over blocks of pixels in linear light;
-//! - those of its [smooth] surfaces: patches, flicker and crawl;
+//! - what its [surfaces](surface) are, and their scores: patches, flicker and crawl;
+//! - its [sparks], the lone bright pixels that blocks hide;
+//! - the scores of a view as it's [played]: cut to, moving, and in a world that moves;
 //! - [FLIP](flip), the difference a person would see between the two as shown;
 //! - how the engine [shows](show) light, the map of where realtime is off, and their PNGs;
 //! - the [file](table) of a lab's scenes, and of the scores a change is held to;
@@ -13,14 +15,16 @@
 
 pub mod flip;
 pub mod page;
+pub mod played;
 pub mod score;
 pub mod show;
-pub mod smooth;
+pub mod sparks;
+pub mod surface;
 pub mod table;
 
 pub use gg_api::pfm::Image;
-pub use score::{Scores, score, score_part};
-pub use smooth::Smooth;
+pub use score::{Scores, score, score_part, score_things};
+pub use surface::Surfaces;
 
 /// Reads a PFM file's bytes, or says what's wrong with it.
 pub fn read(bytes: &[u8]) -> Result<Image, String> {

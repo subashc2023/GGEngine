@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use gg_core::math::linear_to_srgb;
 
 use crate::show::{STOPS, map_color};
-use crate::table::{COLUMNS, Part, Row, lab};
+use crate::table::{COLUMNS, Column, Part, Row, SCORES, STILL, lab};
 
 /// What a page shows.
 #[derive(Clone, Debug, Default)]
@@ -22,12 +22,19 @@ pub struct Page {
 pub struct View {
     pub row: Row,
     pub parts: Vec<Part>,
+    /// The scores of each thing it shows, in the order the page has them.
+    pub things: Vec<Part>,
     /// Its realtime light, its traced light and the map of where they differ.
     pub pictures: [String; 3],
+    /// As it moves, and as it's held still at the same place, if it was moved.
+    pub moved: Option<[String; 2]>,
+    /// Whether it's drawn without the fog it has in play.
+    pub fogged: bool,
 }
 
 /// The names over each view's pictures.
 const PICTURES: [&str; 3] = ["Realtime", "Path traced", "Too bright or too dark"];
+const MOVED: [&str; 2] = ["Moving", "Held still there"];
 
 const STYLE: &str = "\
 :root { color-scheme: light dark; --edge: #8884; --good: #187a3a; --bad: #b3261e; }
@@ -53,29 +60,46 @@ pub fn html(page: &Page) -> String {
         "<!doctype html>\n<html lang=\"en\"><meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width\">\n<title>Render lab</title>\n\
          <style>\n{STYLE}</style>\n<h1>Render lab: {:.4}</h1>\n\
-         <p>The mean of the views' typical errors: how far realtime's light is from the path \
-         tracer's in a view's median block of 8 by 8 pixels.</p>\n",
-        lab(&rows)
+         <p>The mean of the views' mean errors: about the share that realtime's light is off by from \
+         the path tracer's, in blocks of 8 by 8 pixels that show a surface.</p>\n",
+        lab(&rows).unwrap_or_default()
     );
     for note in &page.notes {
         writeln!(out, "<p>{}</p>", escaped(note)).expect("a String takes it");
     }
-    let scored = rows.iter().map(|row| {
-        let was = page.baseline.iter().find(|kept| kept.view == row.view);
-        (row.view.as_str(), row.numbers(), was.map(Row::numbers))
-    });
-    table(&mut out, "View", scored);
+    let scored = |columns: std::ops::Range<usize>| {
+        let baseline = &page.baseline;
+        rows.iter().map(move |row| {
+            let was = baseline.iter().find(|kept| kept.view == row.view);
+            let was = was.map(|was| &was.numbers[columns.clone()]);
+            (row.view.as_str(), &row.numbers[columns.clone()], was)
+        })
+    };
+    table(&mut out, "View", &COLUMNS[..STILL], scored(0..STILL));
     out.push_str(
-        "<p>Light, dark and bright are realtime's total over the traced one, of the whole view and \
-         of its darkest and brightest quarters: 1 is right. The rest are errors: 0 is right. \
-         Patches, flicker and crawl are of smooth surfaces alone, such as walls: how uneven \
-         realtime's light is where the traced light is even, and how much what's shown changes \
-         from one frame to the next and over many, as the view stands still.",
+        "<p>Light, dark and bright are realtime's total over the traced one, of all that shows a \
+         surface and of its darkest and brightest quarters: 1 is right. The rest are errors: 0 is \
+         right. Past10 and past25 are the shares of blocks off by over a tenth and a quarter. Sparks \
+         are lone bright pixels, in 10,000, and grain is how much pixels differ on smooth surfaces. \
+         Patches are how unevenly realtime's light is off. Flicker, flash and crawl are how much \
+         what's shown changes from one frame to the next, at worst, and over many, as the view stands \
+         still. A plain name is of smooth surfaces such as walls, t. of textured ones and e. of \
+         edges; a dash stands for a view without them.",
     );
     if !page.baseline.is_empty() {
         out.push_str(" Under each is its change from the baseline.");
     }
     out.push_str("</p>\n");
+    let played =
+        scored(STILL..COLUMNS.len()).filter(|(_, numbers, _)| numbers.iter().any(Option::is_some));
+    table(&mut out, "As played", &COLUMNS[STILL..], played);
+    out.push_str(
+        "<p>Shows is the seconds from a cut until the engine calls the light settled, at 60 frames a \
+         second, drift how far the light then is from where it ends, and settles the seconds until it \
+         stays near there. s.flip is of the view at a render scale of 0.75. The next three hold its \
+         last moving frame to the same place held still, and h. 32 frames after it stopped: detail is \
+         how sharp it is, 1 being as sharp. l. is of a world where something always moves.</p>\n",
+    );
     for view in &page.views {
         let name = escaped(&view.row.view);
         writeln!(
@@ -83,7 +107,9 @@ pub fn html(page: &Page) -> String {
             "<h2 id=\"{name}\">{name}</h2>\n<div class=\"pictures\">"
         )
         .expect("a String takes it");
-        for (title, file) in PICTURES.iter().zip(&view.pictures) {
+        let moved = view.moved.iter().flatten();
+        let pictures = PICTURES.iter().zip(&view.pictures);
+        for (title, file) in pictures.chain(MOVED.iter().zip(moved)) {
             let file = escaped(file);
             writeln!(
                 out,
@@ -93,14 +119,18 @@ pub fn html(page: &Page) -> String {
             .expect("a String takes it");
         }
         out.push_str("</div>\n");
+        if view.fogged {
+            out.push_str("<p>Drawn without the fog of play, which the paths leave out.</p>\n");
+        }
         legend(&mut out);
-        if !view.parts.is_empty() {
-            let parts = view.parts.iter();
-            table(
-                &mut out,
-                "Part",
-                parts.map(|part| (&*part.name, part.numbers(), None)),
-            );
+        for (first, parts) in [("Part", &view.parts), ("Thing", &view.things)] {
+            if parts.is_empty() {
+                continue;
+            }
+            let parts = parts
+                .iter()
+                .map(|part| (&*part.name, part.scores.numbers().map(Some), None));
+            table(&mut out, first, &COLUMNS[..SCORES], parts);
         }
     }
     out.push_str("</html>\n");
@@ -108,26 +138,29 @@ pub fn html(page: &Page) -> String {
 }
 
 /// A table of `rows`, `first` over their names: each a name, its numbers, and what they were, whose
-/// changes go under them.
-fn table<'a, const N: usize>(
+/// changes go under them. The numbers are of `columns`.
+fn table<'a, N: AsRef<[Option<f32>]>>(
     out: &mut String,
     first: &str,
-    rows: impl Iterator<Item = (&'a str, [f32; N], Option<[f32; N]>)>,
+    columns: &[Column],
+    rows: impl Iterator<Item = (&'a str, N, Option<N>)>,
 ) {
     write!(out, "<div class=\"table\"><table>\n<tr><th>{first}</th>").expect("a String takes it");
-    for name in &COLUMNS[..N] {
-        write!(out, "<th>{name}</th>").expect("a String takes it");
+    for column in columns {
+        write!(out, "<th>{}</th>", column.name).expect("a String takes it");
     }
     out.push_str("</tr>\n");
     for (named, numbers, was) in rows {
         write!(out, "<tr><td>{}</td>", escaped(named)).expect("a String takes it");
-        for (at, (number, name)) in numbers.into_iter().zip(COLUMNS).enumerate() {
-            write!(out, "<td>{number:.4}").expect("a String takes it");
-            if let Some(was) = was.map(|was| was[at]) {
+        for (at, (&number, column)) in numbers.as_ref().iter().zip(columns).enumerate() {
+            match number {
+                Some(number) => write!(out, "<td>{number:.4}"),
+                None => write!(out, "<td>-"),
+            }
+            .expect("a String takes it");
+            if let Some((number, was)) = number.zip(was.as_ref().and_then(|was| was.as_ref()[at])) {
                 // How far each is from right.
-                let ratio = matches!(name, "light" | "dark" | "bright");
-                let off = |of: f32| if ratio { (of - 1.0).abs() } else { of };
-                let by = off(number) - off(was);
+                let by = column.off(number) - column.off(was);
                 // A change that doesn't show in the four digits is none.
                 let class = match by {
                     _ if by.abs() < 0.000_05 => "same",
@@ -181,18 +214,17 @@ mod tests {
     /// takes nothing from elsewhere.
     #[test]
     fn a_page_shows_its_views_against_the_baseline() {
-        let row = |typical, light| Row {
-            view: "a/<b>".to_owned(),
-            scores: Scores {
-                light,
-                typical,
-                ..Scores::default()
-            },
-            flip: 0.0,
-            noise: 0.0,
-            patches: 0.0625,
-            flicker: 0.0,
-            crawl: 0.0,
+        let scores = |mean, light| Scores {
+            light,
+            mean,
+            ..Scores::default()
+        };
+        let row = |mean, light| {
+            let mut rest = [None; STILL - SCORES];
+            rest[0] = Some(0.0625);
+            let mut row = Row::new("a/<b>".to_owned(), &scores(mean, light), rest);
+            row.set("m.detail", Some(light));
+            row
         };
         let page = html(&Page {
             notes: vec!["At 1280x720 & more.".to_owned()],
@@ -200,9 +232,15 @@ mod tests {
                 row: row(0.25, 0.9),
                 parts: vec![Part {
                     name: "bounced".to_owned(),
-                    scores: row(0.5, 1.0).scores,
+                    scores: scores(0.5, 1.0),
+                }],
+                things: vec![Part {
+                    name: "Vase".to_owned(),
+                    scores: scores(0.75, 1.0),
                 }],
                 pictures: ["r.png", "t.png", "m.png"].map(str::to_owned),
+                moved: Some(["w.png", "h.png"].map(str::to_owned)),
+                fogged: true,
             }],
             baseline: vec![row(0.125, 0.8)],
         });
@@ -213,9 +251,15 @@ mod tests {
             "0.2500<small class=\"worse\">+0.1250</small>",
             "0.9000<small class=\"better\">+0.1000</small>",
             "src=\"m.png\"",
-            "<th>patches</th><th>flicker</th><th>crawl</th></tr>",
+            "<figcaption>Moving</figcaption><a href=\"w.png\">",
+            "<th>As played</th><th>shows</th>",
+            "without the fog of play",
+            "<th>t.crawl</th><th>e.crawl</th></tr>",
+            "<td>-</td></tr>",
             "<td>0.0625<small",
             "<td>bounced</td>",
+            "<th>Thing</th>",
+            "<td>Vase</td><td>1.0000</td><td>0.7500</td>",
         ] {
             assert!(page.contains(part), "no {part} in {page}");
         }

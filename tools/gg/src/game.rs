@@ -221,6 +221,23 @@ fn protocol_drift(session: &Session) -> Option<String> {
     ))
 }
 
+/// Connects to the running game that `exe` is, of `pick`'s process, by the session file it keeps
+/// beside itself. So a build of another checkout is found too.
+///
+/// Fails with `gg.no_game` if none runs, or like [`answering`].
+pub(crate) fn connect_beside(exe: &Path, pick: &Pick) -> Result<Client, Failure> {
+    let folder = Session::dir(exe.parent().unwrap_or(Path::new("")));
+    let sessions = Session::list(&folder).into_iter();
+    let picked = sessions.filter(|(_, session)| pick.pid.is_none_or(|pid| session.pid == pid));
+    let mut running = answering(picked, &pick.client, pick.grant.as_deref())?;
+    let Some((_, mut client)) = running.pop() else {
+        let message = format!("no game `{}` is running", exe.display());
+        return Err(Failure::new(codes::GG_NO_GAME, message));
+    };
+    client.set_timeout(Some(pick.timeout))?;
+    Ok(client)
+}
+
 /// Connects to the running game `pick` picks.
 ///
 /// Fails with:

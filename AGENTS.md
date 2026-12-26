@@ -12,7 +12,7 @@ adding or removing a dependency.
 
 ```text
 crates/
-  gg-core/        math, logging, profiling, errors, base64
+  gg-core/        math, logging, profiling, errors, base64, turns on a Mac's GPU
   gg-diag/        diagnostics' codes, declared in each crate's codes.rs, and what one is about
   gg-gpu/         Vulkan through ash, and the render graph: the only crate that touches Vulkan
   gg-renderer/    passes and materials; gets plain render data, never the scene
@@ -183,8 +183,8 @@ cargo test --workspace
 ```
 
 `cargo gg gates` runs all seven in about a third of the time. It runs the test binaries at once,
-beside the docs' build, where `cargo test` runs them one at a time. It prints a line per gate and
-test binary, then the verdict.
+beside the docs' build, where `cargo test` runs them one at a time. On a Mac, those that draw take
+turns on the GPU. It prints a line per gate and test binary, then the verdict.
 
 The `tracy` gate checks gg-core's `profile` module, gg-gpu's `ENABLED` checks, and `sandbox` for
 `zone!` and `plot!` call sites across the engine.

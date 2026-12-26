@@ -44,6 +44,15 @@ pub(super) fn scale(exposure: f64) -> f64 {
     1.0 / (1.2 * libm::exp2(exposure))
 }
 
+/// Views of a place of [`VIEWS`], up close, where a wall's grain and patches show most.
+pub(super) const CLOSE: [Shown; 2] = [LAMP_ROOM, LAMP_ROOM];
+
+const LAMP_ROOM: Shown = Shown {
+    stem: "lamp_room",
+    exposure: 4.0,
+    models: lamps::MODELS,
+};
+
 pub(super) const VIEWS: [Shown; 12] = [
     Shown {
         stem: "courtyard",
@@ -55,11 +64,7 @@ pub(super) const VIEWS: [Shown; 12] = [
         exposure: 10.0,
         models: window::MODELS,
     },
-    Shown {
-        stem: "lamp_room",
-        exposure: 4.0,
-        models: lamps::MODELS,
-    },
+    LAMP_ROOM,
     Shown {
         stem: "street",
         exposure: NIGHT,

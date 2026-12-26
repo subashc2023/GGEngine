@@ -5,7 +5,7 @@ use gg_core::math::{Mat3, Vec3, libm, linear_to_srgb, srgb_to_linear};
 
 use crate::Image;
 use crate::each_row;
-use crate::score::finite;
+use crate::score::{LUMA, finite};
 
 /// How light past what a display gives shows, as the engine's `Tonemapper` names them.
 ///
@@ -65,6 +65,28 @@ fn pbr_neutral(mut color: Vec3) -> Vec3 {
     color *= rolled / peak;
     let white = 1.0 - 1.0 / (0.15 * (peak - rolled) + 1.0);
     color.lerp(Vec3::splat(rolled), white)
+}
+
+/// What light that shows `traced` is multiplied by for the engine's `AutoExposure` to have settled on
+/// it, `compensation` stops brighter than it meters, or 1 for a black picture.
+///
+/// It meters as `shaders/exposure.slang` does: the mean of the pixels' log2 luminance between two
+/// `percentiles`, as shares of the pixels that aren't black, shown as a reflected-light meter calls
+/// for (`light_scale` in `exposure.rs`). Its least and most exposure aren't known here.
+pub fn adapted(traced: &Image, percentiles: [f32; 2], compensation: f32) -> f32 {
+    /// The stops from the light metered to the exposure value it calls for.
+    const METER: f32 = 3.0;
+    let lit = traced.pixels.iter().map(|&light| finite(light).dot(LUMA));
+    let mut stops: Vec<f32> = lit.filter(|&lit| lit > 0.0).map(libm::log2f).collect();
+    if stops.is_empty() {
+        return 1.0;
+    }
+    stops.sort_by(f32::total_cmp);
+    let [low, high] = percentiles.map(|share| (share * stops.len() as f32) as usize);
+    let low = low.min(stops.len() - 1);
+    let metered = &stops[low..high.clamp(low + 1, stops.len())];
+    let mean = metered.iter().sum::<f32>() / metered.len() as f32;
+    libm::exp2f(compensation - METER - mean) / 1.2
 }
 
 /// A matrix by its rows, as the shader writes it.
@@ -191,7 +213,8 @@ pub const STOPS: f32 = 2.0;
 /// Where `realtime` is too bright, in red, and too dark, in blue, against `traced`: the brighter,
 /// the farther off, by the log of their ratio, up to [`STOPS`]. Black where they agree.
 ///
-/// Each has 1% of the view's mean traced light added, as [`score`](crate::score()) counts errors.
+/// Each has 1% of the picture's mean traced light added, its sky's too, where
+/// [`score`](crate::score()) takes the surfaces' mean.
 /// The images are of one size.
 pub fn map(realtime: &Image, traced: &Image) -> Image {
     let luma = |light: [f32; 3]| finite(light).dot(Vec3::new(0.2126, 0.7152, 0.0722));
@@ -287,6 +310,30 @@ mod tests {
 
     fn near(a: Vec3, b: Vec3) {
         assert!(a.distance(b) < 2e-3, "{a} isn't {b}");
+    }
+
+    /// Gray light of any exposure adapts to an eighth of what saturates, over 1.2 for the headroom,
+    /// and twice as bright a stop up. What's past the percentiles and black pixels don't count.
+    #[test]
+    fn a_picture_adapts_as_the_engine_meters() {
+        let of = |pixels: &[f32], compensation| {
+            let traced = Image {
+                size: [pixels.len() as u32, 1],
+                pixels: pixels.iter().map(|&of| [of; 3]).collect(),
+            };
+            adapted(&traced, [0.1, 0.9], compensation)
+        };
+        let near = |a: f32, b: f32| assert!((a / b - 1.0).abs() < 1e-4, "{a} isn't {b}");
+        for light in [0.01, 1.0, 300.0] {
+            near(of(&[light], 0.0) * light, 1.0 / 9.6);
+            near(of(&[light], 1.0) * light, 2.0 / 9.6);
+        }
+        let mut mixed = [1.0; 12];
+        (mixed[0], mixed[1], mixed[2], mixed[11]) = (0.0, 0.0, 1e-6, 1e6);
+        mixed[7] = 4.0;
+        mixed[8] = 0.25;
+        near(of(&mixed, 0.0), 1.0 / 9.6);
+        near(of(&[0.0; 4], 0.0), 1.0);
     }
 
     /// Each tonemapper at places its curve is known: PBR Neutral keeps colors below its knee less

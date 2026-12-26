@@ -16,9 +16,9 @@ use std::f32::consts::PI;
 
 use gg_core::math::{Vec2, Vec3, libm};
 
-use crate::Image;
 use crate::each_row;
 use crate::score::xyz;
+use crate::{Image, Surfaces};
 
 /// The pixels a degree of sight covers: a display 0.7 m wide of 3,840 pixels, from 0.7 m.
 pub const PIXELS_PER_DEGREE: f32 = 67.020_64;
@@ -41,13 +41,20 @@ const SENSITIVITIES: [[[f32; 2]; 2]; 3] = [
     [[34.1, 0.04], [13.5, 0.025]],
 ];
 
-/// The mean of [`map`] over the pixels.
+/// The mean of [`map`] over the pixels that show `surfaces`.
 ///
-/// Fails as it does.
-pub fn mean(reference: &Image, test: &Image) -> Result<f32, String> {
+/// Fails as it does, and if none does.
+pub fn mean(reference: &Image, test: &Image, surfaces: &Surfaces) -> Result<f32, String> {
     let map = map(reference, test)?;
-    let sum: f64 = map.iter().map(|&of| f64::from(of)).sum();
-    Ok((sum / map.len() as f64) as f32)
+    surfaces.fits(test.size)?;
+    let drawn = (map.iter().enumerate()).filter(|&(at, _)| surfaces.draws(at));
+    let (sum, count) = drawn.fold((0.0, 0_usize), |(sum, count), (_, &of)| {
+        (sum + f64::from(of), count + 1)
+    });
+    match count {
+        0 => Err("nothing is drawn".to_owned()),
+        _ => Ok((sum / count as f64) as f32),
+    }
 }
 
 /// Each pixel's FLIP between `reference` and `test`, top row first, or that their sizes differ.
@@ -284,6 +291,16 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The mean over all of two pictures.
+    fn mean(reference: &Image, test: &Image) -> Result<f32, String> {
+        let white = Image {
+            size: reference.size,
+            pixels: vec![[1.0; 3]; reference.pixels.len()],
+        };
+        let all = Surfaces::of(&white, &white, &white)?;
+        super::mean(reference, test, &all)
+    }
 
     fn image(size: [u32; 2], light: impl Fn(u32, u32) -> [f32; 3]) -> Image {
         let [width, height] = size;

@@ -458,6 +458,69 @@
                 caption: "Bottles, a tumbler and a pane on a sill, lit from behind.",
             ),
         ),
+        "5c1e0d94a7b3f268": (
+            Camera: (
+                projection: Perspective(
+                    fov: 1.0471976,
+                    near: 0.05,
+                ),
+                primary: false,
+            ),
+            Environment: (
+                exposure: 4.0,
+                emission_luminance: None,
+                auto_exposure: None,
+                tonemapper: Agx,
+                antialiasing: Taa,
+                sky: ClearColor,
+                sky_luminance: 20000.0,
+                sky_rotation: 0.0,
+                bloom: 0.04,
+                color_grading: (
+                    temperature: 0.0,
+                    tint: 0.0,
+                    contrast: 1.0,
+                    saturation: 1.0,
+                    slope: (1.0, 1.0, 1.0),
+                    offset: (0.0, 0.0, 0.0),
+                    power: (1.0, 1.0, 1.0),
+                ),
+                ambient_occlusion: Some((
+                    radius: 0.5,
+                    strength: 1.0,
+                )),
+                bounce_light: Some((
+                    spacing: 0.5,
+                )),
+                fog: None,
+                reflections: Some((
+                    distance: 32.0,
+                    thickness: 0.25,
+                    max_roughness: 0.65,
+                    ray_traced: true,
+                )),
+                depth_of_field: None,
+                motion_blur: None,
+                lens: (
+                    vignette: 0.0,
+                    chromatic_aberration: 0.0,
+                    grain: 0.0,
+                ),
+            ),
+            Name: ("Lamplit wall"),
+            Scenery: (
+                prefab: Some("597036c97b869c98"),
+            ),
+            Transform: (
+                translation: (-1.5, 1.25, -0.75),
+                rotation: (-0.073811315, 0.49092323, 0.041791257, 0.8670639),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 13,
+                caption: "A wall an arm's length away, in the light of a lamp.",
+            ),
+        ),
         "63887b3be70a5654": (
             Camera: (
                 projection: Perspective(
@@ -519,6 +582,69 @@
             View: (
                 order: 6,
                 caption: "Gold, copper, steel and aluminum, from polished to rough.",
+            ),
+        ),
+        "9f27c6e1503ab84d": (
+            Camera: (
+                projection: Perspective(
+                    fov: 1.0471976,
+                    near: 0.05,
+                ),
+                primary: false,
+            ),
+            Environment: (
+                exposure: 4.0,
+                emission_luminance: None,
+                auto_exposure: None,
+                tonemapper: Agx,
+                antialiasing: Taa,
+                sky: ClearColor,
+                sky_luminance: 20000.0,
+                sky_rotation: 0.0,
+                bloom: 0.04,
+                color_grading: (
+                    temperature: 0.0,
+                    tint: 0.0,
+                    contrast: 1.0,
+                    saturation: 1.0,
+                    slope: (1.0, 1.0, 1.0),
+                    offset: (0.0, 0.0, 0.0),
+                    power: (1.0, 1.0, 1.0),
+                ),
+                ambient_occlusion: Some((
+                    radius: 0.5,
+                    strength: 1.0,
+                )),
+                bounce_light: Some((
+                    spacing: 0.5,
+                )),
+                fog: None,
+                reflections: Some((
+                    distance: 32.0,
+                    thickness: 0.25,
+                    max_roughness: 0.65,
+                    ray_traced: true,
+                )),
+                depth_of_field: None,
+                motion_blur: None,
+                lens: (
+                    vignette: 0.0,
+                    chromatic_aberration: 0.0,
+                    grain: 0.0,
+                ),
+            ),
+            Name: ("Lamplit chest"),
+            Scenery: (
+                prefab: Some("597036c97b869c98"),
+            ),
+            Transform: (
+                translation: (1.55, 1.12, 0.15),
+                rotation: (-0.20953766, -0.3564382, -0.08236472, 0.90678656),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 14,
+                caption: "A chest of drawers close by, under its lamp.",
             ),
         ),
         "b12b217e837d6ca8": (

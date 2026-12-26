@@ -156,6 +156,8 @@ fn a_sounds_thumbnail_is_its_spectrogram() {
 #[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
 fn a_skinned_model_draws_at_rest() {
     let fox = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/models/fox/Fox.gltf");
+    // Alone among this binary's tests, it draws, so `gg gates` leaves the turn to it.
+    let _turn = gg_core::gpu_turn::GpuTurn::take(|| {}).expect("the GPU's turn");
     let mut thumbnails = Thumbnails::in_dir(None);
     let drawn = thumbnails.of(&fox, 64).expect("drawn").expect("a model's");
     assert_eq!(drawn.size, [64, 64]);

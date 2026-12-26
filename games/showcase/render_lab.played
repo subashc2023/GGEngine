@@ -1,0 +1,11 @@
+# How the render lab plays some of its views, besides scoring each as it stands still: a line each, how
+# and the view's name. `cargo gg help render-lab` says what each way finds.
+walk bistro
+turn sponza/Walk
+turn render_lab/Glossy hall
+walk render_lab/Foliage
+live render_lab/Window room
+live render_lab/Lamp room
+time bistro
+time sponza/Walk
+time render_lab/Lamp room

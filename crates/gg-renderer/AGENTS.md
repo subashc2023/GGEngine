@@ -82,33 +82,48 @@ cargo gg render-lab --check                     # every view, held to the baseli
 cargo gg render-lab --scene sponza --view Walk  # one view, while working on it
 cargo gg render-lab --view Walk --parts         # which part of its light is off
 cargo gg render-lab --update                    # the change is kept: its scores are the baseline
+cargo gg render-lab --time --check              # are frames as quick as the build kept?
+cargo gg render-lab --time --update             # keep this build to time the next ones against
 ```
 
-- `typical` is the number to lower: the median block's error. The lab's number is its mean over the
-  views. `cargo gg help render-lab` says what each score and part is.
-- A median block can't see cloudy walls or flicker. Hold `patches`, `flicker` and `crawl` down too:
-  they're of smooth surfaces, where an eye finds a few percent of either.
+- `mean` is the number to lower: the mean error of the blocks that show a surface. The lab's number is
+  its mean over the views. `cargo gg help render-lab` says what each score and part is.
+- A mean can't see cloudy walls, flicker or sparks. Hold `patches`, `flicker`, `flash`, `crawl`,
+  `grain` and `sparks` down too: on a wall, an eye finds a few percent of any.
+- The second table is of what players have and a still view hides: light settling after a cut, the view
+  at a render scale of 0.75 as it moves, and light in a world that moves. The showcase's
+  `render_lab.played` says which views move and how. Its page shows the last moving frame beside the
+  same view held still.
+- `shows` alone is no gain: light that shows sooner and then drifts is worse to look at. Read it with
+  `drift` and `settles`.
+- Time a change to the frame with `--time`, which the scores say nothing of. It takes turns with another
+  build, because a time drifts by a tenth as the machine warms. The build kept is this machine's own,
+  so keep one before a change, or name another checkout's with `--against`.
+- `-` says that a view has no such surface, not that it's right. Sponza and Bistro have no smooth
+  walls, so read their `t.` and `e.` scores.
+- FLIP hides what's shown black. A view that adapts is scored at the exposure it adapts to, and a dark
+  view of a fixed exposure as it is.
 - Open the page it writes, `target/render-lab/index.html`. The map shows where the raster is too
   bright, in red, and too dark, in blue. A score can improve as a part gets worse.
 - Don't chase a difference below `noise`, which is the reference's own.
-- Two runs of one build differ by at most 0.0002 in `typical`, 0.0004 in `p90` and 0.0007 in
-  `light`, on one machine. `--check` allows 0.003, 0.01 and 0.005, and what noise may add.
-- `patches`, `flicker` and `crawl` move with the frames a run happens to capture. So `--check`
-  allows more where there was more: 0.005 and a tenth of `patches`, 0.005 and half of `flicker`, and
-  0.01 and a fifth of `crawl`.
+- `--check` allows each score the margin that `COLUMNS` in [table.rs](../../tools/lab/src/table.rs)
+  gives it, at least ten times what two runs of one build differ by, or twice as a view moves.
+- On a Mac, one view draws at a time, because its GPU has gone down under several processes. The lab,
+  the GPU tests and `cargo gg gates` wait for each other's turns ([gpu_turn.rs](../gg-core/src/gpu_turn.rs)),
+  and the lab ends its game at the GPU's first stall. A game run by hand takes no turn.
 - Each view has a run of its own, because a view's bounce light settles within a few percent by
   what its run drew before. So a view scores the same alone as with the rest.
 - Commit the showcase's `render_lab.scores` with the change that moves it. `--scene` and `--view`
   with `--update` rewrite only their own lines.
-- With its references kept, the lab takes under a minute for Sponza's three views and Bistro's on
-  an M5 Max. A view's reference takes 3 to 10 minutes to trace there, once. It's traced again after a
-  change to the tracer, the scene or its files, not after one to the raster. `--references DIR`
-  shares another checkout's.
+- With its references kept, the lab takes 13 to 25 s a view on an M5 Max, 85 for Bistro, and about 6
+  minutes for all of them. A view's reference takes 3 to 10 minutes to trace there, once. It's
+  traced again after a change to the tracer, or to what the view itself shows or its files, not
+  after one to the raster or to another view. `--references DIR` shares another checkout's.
 - A digest can't see every cause. After changing how the engine reads models or images, or skies
   before the tracer samples them, pass `--fresh`.
 - `sponza` and `bistro` need `cargo gg --project games/showcase fetch`. Without their models, the
-  lab skips them and says so. `--check` fails for any other scene or view of the baseline's that's
-  gone. After renaming or removing a view, `--update` drops its old scores.
+  lab skips them and says so, and `--check` fails unless `--scene` names others. After renaming or
+  removing a view, `--update` drops its old scores.
 
 To compare light by other means, `gg capture light.pfm` writes the view's as 32-bit floats, times the
 exposure. `--view-mode path_traced --paths 4096 --timeout 600` writes the tracer's in the same

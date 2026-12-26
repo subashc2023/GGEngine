@@ -3501,7 +3501,7 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
             }
             if (material.translucency > 0.0) {
                 let_through(lit, material, metallic,
-                            translucency_at(material, at.uv, float2(0.0), float2(0.0)));
+                            translucency_at(material, at.uv, float2(apart, 0.0), float2(0.0, apart)));
             }
             if (is_glass) {
                 float3 reflected;
@@ -3572,8 +3572,10 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
         }
         if (goes_on) {
             bounces++;
-            float u = next(random);
-            direction = turned_from(geometric, sqrt(u), sqrt(1.0 - u), TAU * next(random));
+            // Seeded anew, so that nothing random is held across the shadows' walks.
+            Random turned = probe_random(group_x, ray + (PROBE_PASSES + 1 + passes) * PROBE_DRAWS);
+            float u = next(turned);
+            direction = turned_from(geometric, sqrt(u), sqrt(1.0 - u), TAU * next(turned));
         }
         origin = offset_ray(at.world, goes_on ? geometric : -geometric);
     }

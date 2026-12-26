@@ -6,7 +6,8 @@
 //! whose names contain a non-flag argument, like libtest picks them, or all of them without one.
 //! `--shard <index>/<count>` runs one slice of those matched tests. Tests may share an
 //! [`instance`]. `GG_SKIP_GPU_TESTS` makes every picked test ignored, as CI's runners without a GPU
-//! set it.
+//! set it. On a Mac, the first test picked waits for other processes' [turns](gg_core::gpu_turn) on
+//! the GPU.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -15,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+
+use gg_core::gpu_turn::GpuTurn;
 
 use crate::wait::Watch;
 use crate::{Device, Frames, Instance, InstanceDesc, Validation};
@@ -113,6 +116,10 @@ pub struct Tests {
     passed: usize,
     failed: usize,
     ignored: usize,
+    /// Whether the GPU's turn is still to be taken, by the first test picked.
+    waits: bool,
+    /// Held from then until the run ends.
+    turn: Option<GpuTurn>,
 }
 
 impl Tests {
@@ -130,7 +137,19 @@ impl Tests {
         if tests.skip {
             println!("GPU tests skipped: GG_SKIP_GPU_TESTS is set");
         }
+        tests.waits = !tests.skip;
         tests
+    }
+
+    /// Waits for the GPU's turn, unless the run has it.
+    ///
+    /// Not before a test is picked: a run for a crate's other tests picks none of these, and would
+    /// wait minutes for nothing.
+    fn take_turn(&mut self) {
+        if std::mem::take(&mut self.waits) {
+            let turn = GpuTurn::take(|| println!("waiting for another process's turn on the GPU"));
+            self.turn = Some(turn.expect("the GPU's turn"));
+        }
     }
 
     /// Whether picked tests are ignored instead of run, as `GG_SKIP_GPU_TESTS` asks.
@@ -187,6 +206,8 @@ impl Tests {
             passed: 0,
             failed: 0,
             ignored: 0,
+            waits: false,
+            turn: None,
         }
     }
 
@@ -199,9 +220,17 @@ impl Tests {
     ///
     /// Returns `true` if there are no filters or any filter is a substring of a name in `names`,
     /// using the same rule as [`Tests::run`]. Callers can check this before building shared setup
-    /// for a group of tests.
-    pub fn matches_any(&self, names: &[&str]) -> bool {
-        self.filters.is_empty() || names.iter().any(|name| self.matches(name))
+    /// for a group of tests, so `true` comes once the run has the GPU's turn.
+    ///
+    /// # Panics
+    ///
+    /// - If the GPU's turn can't be taken.
+    pub fn matches_any(&mut self, names: &[&str]) -> bool {
+        let any = self.filters.is_empty() || names.iter().any(|name| self.matches(name));
+        if any {
+            self.take_turn();
+        }
+        any
     }
 
     fn pick(&mut self, name: &str) -> bool {
@@ -230,6 +259,10 @@ impl Tests {
     /// A failing test stops there and the log shows its panic, but later tests still run. A test
     /// also fails if validation reports anything through the shared [`instance`] while it runs. A
     /// test that calls [`skip`] and finishes cleanly counts as ignored.
+    ///
+    /// # Panics
+    ///
+    /// - If the GPU's turn can't be taken.
     pub fn run(&mut self, name: &str, test: impl FnOnce()) {
         if !self.pick(name) {
             return;
@@ -239,6 +272,7 @@ impl Tests {
             println!("test {name} ... ignored");
             return;
         }
+        self.take_turn();
         if let Some(validation) = shared_validation() {
             validation.reset();
         }
@@ -267,10 +301,12 @@ impl Tests {
     /// Fails the run if any test failed, or if validation reported anything as the instance was
     /// destroyed.
     pub fn finish(self) -> ExitCode {
+        // The turn is held until the instance is gone.
         let Self {
             passed,
             failed,
             ignored,
+            turn: _turn,
             ..
         } = self;
         let shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -539,7 +575,7 @@ mod tests {
 
     #[test]
     fn matches_any_follows_filters_without_advancing_shards() {
-        let unfiltered = Tests::from_iter(std::iter::empty::<&str>());
+        let mut unfiltered = Tests::from_iter(std::iter::empty::<&str>());
         assert!(unfiltered.matches_any(&["lit_spheres", "picks_answer"]));
         assert!(unfiltered.matches_any(&[]));
 

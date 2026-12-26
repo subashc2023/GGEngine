@@ -158,8 +158,9 @@ Each phase's milestones, and what each deferred, are in git history.
 - **The Cornell boxes in the showcase**: one scene with a view of each box the paths are held to,
   for the editor's Render; a view swaps its box in as a prefab, its model written from the test's
   file (2026-12-15)
-- **The render lab**: `render_lab.ron`, 12 views of hard cases of photoreal rendering, from a
-  courtyard to skin and glass, their models made in code by the showcase's tests (2026-12-23)
+- **The render lab**: `render_lab.ron`, 14 views of hard cases of photoreal rendering, from a
+  courtyard to skin and glass, two of them up close, their models made in code by the showcase's
+  tests (2026-12-23)
 - **Dielectrics as a coat over their base**: the Principled BSDF's specular, held to Cycles in a box
   of black plastic, over a Lambertian base, the light between them summed in closed form and held
   to Heitz et al.'s walk on the coat's microsurface, simulated in f64 (2026-12-15)
@@ -344,7 +345,8 @@ Each phase's milestones, and what each deferred, are in git history.
   KHR_materials_diffuse_transmission has it, in paths held to Cycles and in the raster, so the lab's
   leaves glow with the sun behind them.
 - **The render lab** (2026-12-23). `gg render-lab` scores the raster's light against the path
-  tracer's in the views of real scenes, shows where it's off, and holds a change to a baseline.
+  tracer's in the views of real scenes, shows where it's off, and holds a change to a baseline. It
+  scores views as they move and settle too, and times frames against another build (2026-12-25).
 - **Lights with a size in the raster** (2026-12-24). Lamps' spheres and the sun's disk cast penumbrae
   that widen with distance and make highlights as wide as they are, held to paths traced. An image
   sky's sun takes its angle from the image.

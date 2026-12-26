@@ -38,7 +38,7 @@ use crate::Command;
 use crate::components::{Scenery, View};
 use crate::systems::apply;
 use glb::{Glass, Model, Texture};
-use views::{NIGHT, VIEWS};
+use views::{CLOSE, NIGHT, VIEWS};
 
 /// The render lab's files are what its code makes, byte for byte: each texture, then each model at
 /// the exposure of the view it glows in. `GG_UPDATE_REFERENCES=1` writes them again.
@@ -141,12 +141,12 @@ fn the_render_labs_views_show_what_its_code_makes() {
     loads.unwrap_or_else(|error| panic!("{}: {error:#}", scene.display()));
     assert_eq!(
         cx.world().query::<&View>().count(),
-        VIEWS.len(),
+        VIEWS.len() + CLOSE.len(),
         "a view each"
     );
     // Where each place's prefab loads alone.
     let (mut alone, _showcase) = loaded();
-    for (order, shown) in (1..).zip(&VIEWS) {
+    for (order, shown) in (1..).zip(VIEWS.iter().chain(&CLOSE)) {
         let stem = shown.stem;
         apply(cx.world_mut(), &Command::View { order });
         let world = cx.world();

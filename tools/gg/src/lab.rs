@@ -1,8 +1,10 @@
 //! `gg render-lab`: how far the realtime raster is from the path tracer, in numbers and pictures.
 //!
 //! - It runs the release build of the game that keeps a [`BASELINE`], headless and paused
-//!   ([`game`]), and captures each view's light twice: as the raster draws it once settled, and as
-//!   paths traced find it. Between the two it films the view standing still.
+//!   ([`game`]), and captures each view's light twice: as the raster draws it 8 s after a cut to it,
+//!   and as paths traced find it. Between the two it films the view standing still.
+//! - Some views it plays too: at a player's render scale, moving, or in a world that moves
+//!   ([`played`]). Others it times against another build ([`timed`]).
 //! - Traced light is slow and changes seldom, so it's kept by what it depends on ([`mod@key`]).
 //! - gg-lab scores the pairs, holds the scores to the file in the repository, and writes the page.
 
@@ -16,10 +18,12 @@ use std::time::{Duration, Instant};
 
 use gg_api::Failure;
 use gg_api::fetch::Fetch;
+use gg_core::gpu_turn;
+use gg_lab::played::settling;
 use gg_lab::show::{self, Tonemapper};
-use gg_lab::smooth::Blocks;
+use gg_lab::surface::Blocks;
 use gg_lab::table::{self, Part, Row, Table};
-use gg_lab::{Image, Smooth, flip, page, score};
+use gg_lab::{Image, Surfaces, page, score_things};
 use serde_json::{Value, json};
 
 use crate::cli::{Parsed, bad};
@@ -28,10 +32,13 @@ use crate::{build, codes};
 
 mod game;
 mod key;
+mod played;
+mod timed;
 mod traced;
 
-use game::{Game, TICKS, View};
+use game::{Exposure, Game, SCORED, TICKS, View};
 use key::{Assets, Digests, key};
+use played::{PLAYED, Played, Stood};
 
 /// The view's size, and the paths a pixel of its reference, unless others are asked for. The
 /// baseline's are of this size.
@@ -71,8 +78,16 @@ const FILMED: u32 = 17;
 /// The frames a view stands still for its crawl: some 5 s of them, as long as an eye rests on it.
 const STILL: u64 = 300;
 
+/// The frames after a cut at which a view's light is captured besides, to tell when it has settled: 2 s
+/// in, and 32 s in, by when it hardly moves.
+const EARLY: u64 = 120;
+const SETTLED: u64 = 1_920;
+
 /// How many views draw at once, each in a run of its own.
-const AT_ONCE: usize = 3;
+const AT_ONCE: usize = if gpu_turn::ONE_AT_A_TIME { 1 } else { 3 };
+
+/// How many of the things a view shows are named beside its scores, those with the largest `mean`.
+const WORST: usize = 4;
 
 /// Changes as what a key names, or how a reference is captured, does.
 const VERSION: &str = "1";
@@ -91,6 +106,9 @@ pub(crate) struct Asked {
     game: Option<PathBuf>,
     fresh: bool,
     parts: bool,
+    /// Whether to time views rather than score them, against this build's executable or, for none, the
+    /// one kept.
+    timed: Option<Option<PathBuf>>,
     held: Held,
     /// The game, if it's asked for in a project.
     project: Option<PathBuf>,
@@ -159,6 +177,19 @@ pub(crate) fn parse(parsed: &mut Parsed) -> Result<Asked, Failure> {
         (false, true) => Held::Updated,
         (false, false) => Held::Shown,
     };
+    let (fresh, parts) = (parsed.switch("--fresh"), parsed.switch("--parts"));
+    let against = absolute(parsed.value("--against"))?;
+    let timed = match (parsed.switch("--time"), against) {
+        (true, against) => Some(against),
+        (false, None) => None,
+        (false, Some(_)) => return Err(bad("`--against` goes with `--time`".to_owned())),
+    };
+    if timed.is_some() && (fresh || parts || size != SIZE || paths != PATHS) {
+        return Err(bad(
+            "`--time` scores nothing, so it takes no `--fresh`, `--parts`, `--paths` or `--size`"
+                .to_owned(),
+        ));
+    }
     if held != Held::Shown && size != SIZE {
         return Err(bad(
             "the baseline is of views of 1280x720, so `--check` and `--update` take no other \
@@ -173,8 +204,9 @@ pub(crate) fn parse(parsed: &mut Parsed) -> Result<Asked, Failure> {
         paths,
         references: absolute(parsed.value("--references"))?,
         game: absolute(parsed.value("--game"))?,
-        fresh: parsed.switch("--fresh"),
-        parts: parsed.switch("--parts"),
+        fresh,
+        parts,
+        timed,
         held,
         project: parsed.scope()?.map(|scope| scope.dir().to_owned()),
     })
@@ -210,6 +242,8 @@ struct Lab<'a> {
     exe: PathBuf,
     /// How gg reaches the game, but for its process.
     pick: Pick,
+    /// Which views are played, and how.
+    played: Played,
     /// Held while paths trace, which take the whole GPU.
     tracing: Mutex<()>,
 }
@@ -218,9 +252,10 @@ struct Lab<'a> {
 ///
 /// # Errors
 ///
-/// - `gg.render_lab`: no game keeps a lab, no view is there to score, or the game or a file fails.
-/// - `gg.render_lab_worse`: `--check` finds a view worse than the baseline, or a scene or view of
-///   its gone.
+/// - `gg.render_lab`: no game keeps a lab, no view is there to score, `--check` can't draw a scene
+///   of the baseline's, or the game, the GPU or a file fails.
+/// - `gg.render_lab_worse`: `--check` finds a view worse than the baseline, a view of its gone, or
+///   with `--time` a slower one.
 /// - Those of building the game and of its tool API.
 pub(crate) fn lab(asked: &Asked) -> Result<(), Failure> {
     let metadata = build::metadata(false, asked.project.as_deref())?;
@@ -248,24 +283,32 @@ pub(crate) fn lab(asked: &Asked) -> Result<(), Failure> {
         true => Fetch::read(&project)?,
         false => Fetch(Vec::new()),
     };
-    let mut skipped = Vec::new();
     let mut there = Vec::new();
-    // The scenes not drawn, and those of them that the game doesn't have.
-    let (mut undrawn, mut gone) = (Vec::new(), Vec::new());
+    // The scenes not drawn, and why.
+    let mut undrawn = Vec::new();
     for scene in scenes {
         let path = project.join("scenes").join(format!("{scene}.ron"));
         match missing(&path, &fetched, &project) {
             None => there.push((scene.as_str(), path)),
             Some(why) if named => return Err(failed(format!("{scene}: {why}"))),
-            Some(why) => {
-                skipped.push(format!("{scene}: skipped, because {why}"));
-                undrawn.push(scene.as_str());
-                if !path.is_file() {
-                    gone.push(scene.as_str());
-                }
-            }
+            Some(why) => undrawn.push((scene.as_str(), why)),
         }
     }
+    // What isn't drawn can't be held to its scores. One view asked for by its name says nothing of
+    // the other scenes.
+    if asked.held == Held::Checked && asked.view.is_none() && !undrawn.is_empty() {
+        let why = undrawn.iter().map(|(scene, why)| format!("{scene}: {why}"));
+        let why: Vec<String> = why.collect();
+        return Err(failed(format!(
+            "`--check` can't draw every scene of the baseline's, and `--scene` names those to check \
+             alone. {}",
+            why.join("; ")
+        )));
+    }
+    let skipped = undrawn
+        .iter()
+        .map(|(scene, why)| format!("{scene}: skipped, because {why}"));
+    let skipped: Vec<String> = skipped.collect();
     for line in &skipped {
         told(line);
     }
@@ -286,6 +329,13 @@ pub(crate) fn lab(asked: &Asked) -> Result<(), Failure> {
         project: None,
     };
     crate::ops::remove_if_present(&out.join("game.log"));
+    let played_path = project.join(PLAYED);
+    let played = match played_path.is_file() {
+        true => filed(fs::read_to_string(&played_path), "read", &played_path)?,
+        false => String::new(),
+    };
+    let played = Played::read(&played)
+        .map_err(|(line, why)| failed(format!("{}:{line}: {why}", played_path.display())))?;
     let lab = Lab {
         asked,
         project,
@@ -293,8 +343,12 @@ pub(crate) fn lab(asked: &Asked) -> Result<(), Failure> {
         references,
         exe,
         pick,
+        played,
         tracing: Mutex::new(()),
     };
+    if let Some(against) = &asked.timed {
+        return lab.time(&there, against.as_deref());
+    }
     let views = lab.views(&there)?;
     if views.is_empty() {
         let of = asked.view.as_deref();
@@ -327,20 +381,43 @@ pub(crate) fn lab(asked: &Asked) -> Result<(), Failure> {
             table::part_lines(&view.parts)
         );
     }
-    text += &format!("\nlab {:.4}", table::lab(&rows));
+    text += "\n";
+    for view in &shown.views {
+        // What to look at first.
+        let worst = view.things.iter().take(WORST).map(|thing| {
+            let Part { name, scores } = thing;
+            format!("{name} {:.4}", scores.mean)
+        });
+        let worst: Vec<String> = worst.collect();
+        text += &format!("worst in {}: {}\n", view.row.view, worst.join(", "));
+    }
+    let fogged = shown.views.iter().filter(|view| view.fogged);
+    let fogged: Vec<&str> = fogged.map(|view| view.row.view.as_str()).collect();
+    if !fogged.is_empty() {
+        text += &format!("without the fog of play: {}\n", fogged.join(", "));
+    }
+    text += &format!("\nlab {:.4}", table::lab(&rows).unwrap_or_default());
     let kept: Vec<Row> = (shown.baseline.iter())
         .filter(|kept| rows.iter().any(|row| row.view == kept.view))
         .cloned()
         .collect();
-    if kept.len() == rows.len() {
-        text += &format!(", {:.4} in the baseline", table::lab(&kept));
+    if kept.len() == rows.len()
+        && let Some(kept) = table::lab(&kept)
+    {
+        text += &format!(", {kept:.4} in the baseline");
     }
     text += &format!("\npage {}", page.display());
     print(&text)?;
+    let undrawn: Vec<&str> = undrawn.iter().map(|&(scene, _)| scene).collect();
     let lost = lost(asked, &baseline.rows, &rows, &undrawn);
     match asked.held {
         Held::Shown => Ok(()),
         Held::Updated => {
+            // A baseline that takes a loss says which.
+            let worse = worse(&baseline.rows, &rows);
+            if !worse.is_empty() {
+                print(&format!("the baseline takes a loss:\n{}", worse.join("\n")))?;
+            }
             let mut kept = baseline.rows.clone();
             kept.retain(|row| !lost.contains(&row.view.as_str()));
             let updated = Table {
@@ -350,13 +427,7 @@ pub(crate) fn lab(asked: &Asked) -> Result<(), Failure> {
             let text = table::write(BASELINE_HEAD, &updated);
             filed(fs::write(&baseline_path, text), "write", &baseline_path)
         }
-        Held::Checked => {
-            // One view asked for by its name says nothing of the other scenes.
-            if asked.view.is_some() {
-                gone.clear();
-            }
-            checked(&baseline.rows, &rows, &gone, &lost)
-        }
+        Held::Checked => checked(&baseline.rows, &rows, &lost),
     }
 }
 
@@ -375,10 +446,21 @@ fn lost<'a>(asked: &Asked, baseline: &'a [Row], rows: &[Row], undrawn: &[&str]) 
         .collect()
 }
 
-/// The frames of `size` to film: [`FILMED`], or as many as one call holds.
-fn filmed(size: [u32; 2]) -> u32 {
+/// The frames of `size` to film: `most`, or as many as one call holds.
+fn filmed(size: [u32; 2], most: u32) -> u32 {
     let bytes = 4 * size.map(u64::from).iter().product::<u64>();
-    FILMED.min((gg_api::MOST_FRAMES_BYTES / bytes.max(1)) as u32)
+    most.min((gg_api::MOST_FRAMES_BYTES / bytes.max(1)) as u32)
+}
+
+/// What `traced` light is multiplied by to be shown as a view of `exposure` shows it.
+fn brighter(exposure: Exposure, traced: &Image) -> f32 {
+    match exposure {
+        Exposure::Fixed => 1.0,
+        Exposure::Adapts {
+            compensation,
+            percentiles,
+        } => show::adapted(traced, percentiles, compensation),
+    }
 }
 
 /// Prints `text` on stdout.
@@ -386,22 +468,25 @@ fn print(text: &str) -> Result<(), Failure> {
     writeln!(std::io::stdout(), "{text}").map_err(|error| failed(format!("can't print: {error}")))
 }
 
-/// Fails with `gg.render_lab_worse` if any of `rows` is worse than `baseline`'s of its view, or if
-/// scenes are `gone` or views `lost`, because a view that isn't drawn can't be held to anything.
-fn checked(baseline: &[Row], rows: &[Row], gone: &[&str], lost: &[&str]) -> Result<(), Failure> {
-    let gone = gone.iter().map(|scene| {
-        format!("{scene}: `{BASELINE}` names the scene, and the game has none of its name")
-    });
-    let lost = lost.iter().map(|view| {
-        format!("{view}: the baseline has its scores, and the lab's scenes no such view")
-    });
-    let mut worse: Vec<String> = gone.chain(lost).collect();
+/// How `rows` are worse than `baseline`'s of their views, a sentence each.
+fn worse(baseline: &[Row], rows: &[Row]) -> Vec<String> {
+    let mut worse = Vec::new();
     for row in rows {
         match baseline.iter().find(|kept| kept.view == row.view) {
             Some(kept) => worse.extend(table::worse(kept, row)),
             None => told(&format!("{}: the baseline has no scores of it", row.view)),
         }
     }
+    worse
+}
+
+/// Fails with `gg.render_lab_worse` if any of `rows` is worse than `baseline`'s of its view, or if
+/// views are `lost`, because a view that isn't drawn can't be held to anything.
+fn checked(baseline: &[Row], rows: &[Row], lost: &[&str]) -> Result<(), Failure> {
+    let lost = lost.iter().map(|view| {
+        format!("{view}: the baseline has its scores, and the lab's scenes no such view")
+    });
+    let worse: Vec<String> = lost.chain(worse(baseline, rows)).collect();
     if worse.is_empty() {
         return Ok(());
     }
@@ -492,34 +577,48 @@ impl Lab<'_> {
         Ok(views)
     }
 
+    /// The views asked for of `scenes`, each a name and its file: each view's name, its scene's file and
+    /// itself.
+    fn named<'a>(
+        &self,
+        scenes: &'a [(&str, PathBuf)],
+    ) -> Result<Vec<(String, &'a Path, View)>, Failure> {
+        let (mut there, mut asked) = (Vec::new(), Vec::new());
+        for (scene, path) in scenes {
+            for view in self.views_of(path)? {
+                let named = view.named.as_ref().map(|(name, _)| name.as_str());
+                let name = match named {
+                    Some(named) => format!("{scene}/{named}"),
+                    None => (*scene).to_owned(),
+                };
+                there.push(name.clone());
+                let shown = named.unwrap_or(scene);
+                let wanted = self.asked.view.as_deref();
+                if wanted.is_none_or(|wanted| wanted.eq_ignore_ascii_case(shown)) {
+                    asked.push((name, path.as_path(), view));
+                }
+            }
+        }
+        match self.played.gone(&there) {
+            Some(gone) => Err(failed(format!(
+                "{} plays {gone}, and its scene has no such view",
+                self.project.join(PLAYED).display()
+            ))),
+            None => Ok(asked),
+        }
+    }
+
     /// Scores each view asked for of `scenes`, each a name and its file, [`AT_ONCE`] at a time.
     fn views(&self, scenes: &[(&str, PathBuf)]) -> Result<Vec<page::View>, Failure> {
         let assets = Assets::read(&self.project);
         let digests_file = self.out.join("digests");
         let mut digests = Digests::read(digests_file.clone());
         let mut asked = Vec::new();
-        for (scene, path) in scenes {
-            let mut digest = None;
-            for view in self.views_of(path)? {
-                let named = view.named.as_ref().map(|(name, _)| name.as_str());
-                let shown = named.unwrap_or(scene);
-                let wanted = self.asked.view.as_deref();
-                if wanted.is_some_and(|wanted| !wanted.eq_ignore_ascii_case(shown)) {
-                    continue;
-                }
-                let name = match named {
-                    Some(named) => format!("{scene}/{named}"),
-                    None => (*scene).to_owned(),
-                };
-                let digest = match &digest {
-                    Some(digest) => String::clone(digest),
-                    None => {
-                        let of = filed(digests.scene(&assets, path), "read the files of", path)?;
-                        digest.insert(of).clone()
-                    }
-                };
-                asked.push((name, path, digest, view));
-            }
+        for (name, path, view) in self.named(scenes)? {
+            let named = view.named.as_ref().map(|(name, _)| name.as_str());
+            let digest = digests.scene(&assets, path, named);
+            let digest = filed(digest, "read the files of", path)?;
+            asked.push((name, path, digest, view));
         }
         filed(digests.write(), "write", &digests_file)?;
 
@@ -561,36 +660,73 @@ impl Lab<'_> {
         game.viewport(json!({"skip": SKIPPED}))?;
         game.open(path)?;
         game.show(view)?;
-        game.settle()?;
+        // Its first light comes as meshes and textures load, so the clock starts at a cut once they have.
+        game.lit()?;
+        let cut = game.cut()?;
+        game.lit()?;
+        let shows = game.frames()? - cut;
+        let mut course = vec![(shows, Blocks::of(&self.light(game, json!({}))?))];
+        if shows < EARLY {
+            game.reach(cut + EARLY)?;
+            course.push((EARLY, Blocks::of(&self.light(game, json!({}))?)));
+        }
+        game.reach(cut + SCORED)?;
         let mut realtime = self.light(game, json!({}))?;
+        // A capture of light that settles later than its frame is of when it did.
+        course.push((SCORED.max(shows), Blocks::of(&realtime)));
         let drew = started.elapsed();
-        let tonemapper = Tonemapper::named(&view.tonemapper).ok_or_else(|| {
-            let named = &view.tonemapper;
+        let tonemapper = Tonemapper::named(&view.look.tonemapper).ok_or_else(|| {
+            let named = &view.look.tonemapper;
             failed(format!("{name}: the lab knows no tonemapper `{named}`"))
         })?;
         let still = self.still(game, &realtime, tonemapper)?;
-        if view.sky == "ClearColor" {
-            gg_lab::blackened(&mut realtime, &self.surfaces(game)?);
+        game.reach(cut + SETTLED)?;
+        let last = SETTLED.max(shows);
+        course.push((last, Blocks::of(&self.light(game, json!({}))?)));
+        // The parts of the light come last: a frame that shows a part leaves out passes that average
+        // over frames, which then start over.
+        let (surfaces, shown) = self.showing(game)?;
+        if view.look.sky == "ClearColor" {
+            gg_lab::blackened(&mut realtime, &shown);
         }
+        let things = self.things(game, &surfaces)?;
         let stood = started.elapsed() - drew;
-        let seen = game.viewport(json!({}))?.seen;
-        let seen = serde_json::to_string(&seen).unwrap_or_default();
+        let viewpoint = game.seen()?;
+        let seen = serde_json::to_string(&viewpoint).unwrap_or_default();
         let subject = Subject {
             name: &name,
             digest,
             seen: &seen,
             tracer: &tracer,
         };
-        let (traced, noise) = self.reference(game, &subject)?;
+        let (traced, noise) = self.reference(game, &subject, &surfaces)?;
         let parts = match self.asked.parts {
-            true => self.parts(game, &subject, view, &traced)?,
+            true => self.parts(game, &subject, view, &traced, &surfaces)?,
             false => Vec::new(),
         };
+        let brighter = brighter(view.look.exposure, &traced);
+        let plays = Instant::now();
+        let mut found = self.play(
+            game,
+            Stood {
+                name: &name,
+                seen: viewpoint,
+                surfaces: &surfaces,
+                traced: &traced,
+                brighter,
+                tonemapper,
+            },
+        )?;
+        let settled = settling(&surfaces, &course);
+        found
+            .scores
+            .extend(settled.map_err(|why| failed(format!("{name}: {why}")))?);
 
         told(&format!(
-            "{name}: drawn in {:.1} s and stood still for {:.1}, of {:.1}",
+            "{name}: drawn in {:.1} s, stood still for {:.1} and played for {:.1}, of {:.1}",
             drew.as_secs_f32(),
             stood.as_secs_f32(),
+            plays.elapsed().as_secs_f32(),
             started.elapsed().as_secs_f32()
         ));
         Ok(Pair {
@@ -598,17 +734,41 @@ impl Lab<'_> {
             realtime,
             traced,
             noise,
+            surfaces,
             still,
             parts,
+            things,
+            found,
             tonemapper,
+            brighter,
+            fogged: view.look.fog,
         })
     }
 
-    /// What the view's smooth surfaces do as it stands still, `realtime` being its light just
-    /// captured.
-    ///
-    /// The frames in a row come first, and the parts of the light last: a frame that shows a part
-    /// leaves out passes that average over frames, which then start over.
+    /// What the view shows, each thing by its name and its blocks, the largest first.
+    fn things(
+        &self,
+        game: &mut Game,
+        surfaces: &Surfaces,
+    ) -> Result<Vec<(String, Vec<usize>)>, Failure> {
+        let path = self.out.join(format!("ids-{}.png", game.pid()));
+        game.capture(&path, json!({"view_mode": {"image": "view ids"}}))?;
+        let ids = filed(fs::read(&path), "read", &path)?;
+        crate::ops::remove_if_present(&path);
+        let ids = show::read_png(&ids).map_err(failed)?;
+        let mut things = Vec::new();
+        for blocks in surfaces.things(&ids).map_err(failed)? {
+            // One in the midst of its blocks says where to look, because things share names.
+            let [x, y] = surfaces.middle(blocks[blocks.len() / 2]);
+            if let Some(name) = game.shown_at([x, y])? {
+                things.push((format!("{name} at {x},{y}"), blocks));
+            }
+        }
+        Ok(things)
+    }
+
+    /// What the view shows as it stands still, `realtime` being its light just captured: the frames
+    /// in a row first, so that they follow it.
     fn still(
         &self,
         game: &mut Game,
@@ -616,10 +776,19 @@ impl Lab<'_> {
         tonemapper: Tonemapper,
     ) -> Result<Still, Failure> {
         let first = game.frames()?;
+        let film = self.film(game, realtime.size)?;
+        game.reach(first + STILL)?;
+        let later = self.light(game, json!({}))?;
+        let far = [realtime, &later].map(|light| Blocks::of(&show::shown(light, tonemapper)));
+        Ok(Still { film, far })
+    }
+
+    /// The next [`FILMED`] frames in a row of a view of `size`.
+    fn film(&self, game: &mut Game, size: [u32; 2]) -> Result<Vec<Blocks>, Failure> {
         let folder = self.out.join(format!("frames-{}", game.pid()));
         filed(fs::create_dir_all(&folder), "make", &folder)?;
         let film = game
-            .film(&folder, filmed(realtime.size))
+            .film(&folder, filmed(size, FILMED), &[])
             .and_then(|frames| {
                 let read = |path: PathBuf| {
                     let file = filed(fs::read(&path), "read", &path)?;
@@ -633,19 +802,15 @@ impl Lab<'_> {
         let removed = filed(fs::remove_dir_all(&folder), "remove", &folder);
         let film = film?;
         removed?;
-        game.reach(first + STILL)?;
-        let later = self.light(game, json!({}))?;
-        let [color, normal, direct] = ["base_color", "normal", "direct_light"]
-            .map(|mode| self.light(game, json!({ "view_mode": mode })));
+        Ok(film)
+    }
 
-        let smooth = Smooth::of(&color?, &normal?).map_err(failed)?;
-        let far = [realtime, &later].map(|light| Blocks::of(&show::shown(light, tonemapper)));
-        Ok(Still {
-            flicker: smooth.change(&film).map_err(failed)?,
-            crawl: smooth.change(&far).map_err(failed)?,
-            smooth,
-            direct: direct?,
-        })
+    /// What the view shows, and what [`surfaces`](Self::surfaces) answers of it.
+    fn showing(&self, game: &mut Game) -> Result<(Surfaces, [Image; 2]), Failure> {
+        let shown = self.surfaces(game)?;
+        let normal = self.light(game, json!({"view_mode": "normal"}))?;
+        let surfaces = Surfaces::of(&shown[0], &normal, &shown[1]).map_err(failed)?;
+        Ok((surfaces, shown))
     }
 
     /// What the view draws surfaces in: images black where it shows none, as where it shows its clear
@@ -668,13 +833,12 @@ impl Lab<'_> {
     }
 }
 
-/// What a view's smooth surfaces do as it stands still.
+/// What a view shows as it stands still.
 struct Still {
-    smooth: Smooth,
-    /// The part of its light straight from its lights.
-    direct: Image,
-    flicker: f32,
-    crawl: f32,
+    /// Frames in a row.
+    film: Vec<Blocks>,
+    /// The picture scored, and the one [`STILL`] frames later.
+    far: [Blocks; 2],
 }
 
 /// A view's light, realtime and traced.
@@ -684,57 +848,84 @@ struct Pair {
     traced: Image,
     /// The score of the traced light's noise.
     noise: f32,
+    surfaces: Surfaces,
     still: Still,
     parts: Vec<Part>,
+    /// What it shows, by name, and each one's blocks.
+    things: Vec<(String, Vec<usize>)>,
+    /// How its light settled, and what playing it found.
+    found: played::Found,
     tonemapper: Tonemapper,
+    /// What its light is multiplied by to be shown.
+    brighter: f32,
+    fogged: bool,
 }
 
 impl Pair {
-    /// Scores the two and writes their pictures in `out`.
+    /// Scores the two and writes their pictures in `out`, exposed as play shows them.
     fn scored(self, out: &Path) -> Result<page::View, Failure> {
         let Self {
             name,
             realtime,
             traced,
             noise,
+            surfaces,
             still,
             parts,
+            things,
+            found,
             tonemapper,
+            brighter,
+            fogged,
         } = self;
         let compared = |why: String| failed(format!("{name}: {why}"));
-        let scores = score(&realtime, &traced).map_err(compared)?;
-        let patches = still.smooth.patches(&realtime, &traced, &still.direct);
-        let patches = patches.map_err(compared)?;
-        let shown = [&realtime, &traced].map(|light| show::shown(light, tonemapper));
-        let flip = flip::mean(&shown[1], &shown[0]).map_err(compared)?;
+        let shown = [&realtime, &traced].map(|light| {
+            let light = gg_lab::mixed(&[(brighter, light)]);
+            show::shown(&light, tonemapper)
+        });
+        let pair = table::Pair {
+            realtime: &realtime,
+            traced: &traced,
+            shown: [&shown[0], &shown[1]],
+            surfaces: &surfaces,
+            film: &still.film,
+            far: &still.far,
+            noise,
+        };
+        let mut row = Row::of(name.clone(), &pair).map_err(compared)?;
+        for &(score, number) in &found.scores {
+            row.set(score, number);
+        }
+        let (names, blocks): (Vec<_>, Vec<_>) = things.into_iter().unzip();
+        let scores = score_things(&realtime, &traced, &surfaces, &blocks).map_err(compared)?;
+        let mut things: Vec<Part> = (names.into_iter().zip(scores))
+            .map(|(name, scores)| Part { name, scores })
+            .collect();
+        things.sort_by(|a, b| b.scores.mean.total_cmp(&a.scores.mean));
         let map = show::map(&realtime, &traced);
         let slug = slug(&name);
-        let mut pictures = [const { String::new() }; 3];
-        for ((kind, picture), file) in [
-            ("realtime", &shown[0]),
-            ("traced", &shown[1]),
-            ("map", &map),
-        ]
-        .into_iter()
-        .zip(&mut pictures)
-        {
-            *file = format!("{slug}-{kind}.png");
-            let path = out.join(&*file);
+        let written = |kind: &str, picture: &Image| {
+            let file = format!("{slug}-{kind}.png");
+            let path = out.join(&file);
             let png = show::png(picture).map_err(compared)?;
             filed(fs::write(&path, png), "write", &path)?;
-        }
+            Ok::<_, Failure>(file)
+        };
+        let moved = match &found.moved {
+            Some([moving, held]) => Some([written("moving", moving)?, written("held", held)?]),
+            None => None,
+        };
         Ok(page::View {
-            row: Row {
-                view: name,
-                scores,
-                flip,
-                noise,
-                patches,
-                flicker: still.flicker,
-                crawl: still.crawl,
-            },
+            pictures: [
+                written("realtime", &shown[0])?,
+                written("traced", &shown[1])?,
+                written("map", &map)?,
+            ],
+            row,
             parts,
-            pictures,
+            things,
+            moved,
+            fogged,
         })
     }
 }
@@ -777,8 +968,8 @@ mod tests {
     /// The largest view asked for still has changes to score, in no more than a call holds.
     #[test]
     fn large_views_are_filmed_for_fewer_frames() {
-        assert_eq!(filmed(SIZE), FILMED);
-        let most = filmed([MOST_SIDE; 2]);
+        assert_eq!(filmed(SIZE, FILMED), FILMED);
+        let most = filmed([MOST_SIDE; 2], FILMED);
         assert!((2..FILMED).contains(&most), "{most}");
         let bytes = u64::from(most) * u64::from(MOST_SIDE).pow(2) * 4;
         assert!(bytes <= gg_api::MOST_FRAMES_BYTES);
@@ -790,6 +981,7 @@ mod tests {
         assert_eq!(all.size, SIZE);
         assert_eq!((all.paths, all.held), (PATHS, Held::Shown));
         assert!(all.scenes.is_empty() && all.view.is_none() && !all.parts && !all.fresh);
+        assert_eq!(all.timed, None);
 
         let some = asked(&[
             "--scene",
@@ -809,6 +1001,15 @@ mod tests {
         assert_eq!((some.paths, some.held), (64, Held::Updated));
         assert!(some.parts);
 
+        let timed = asked(&["--time", "--against", "other", "--check"]).expect("a build");
+        let other = std::path::absolute("other").expect("a path");
+        assert_eq!(timed.timed, Some(Some(other)));
+        assert_eq!(timed.held, Held::Checked);
+        assert_eq!(
+            asked(&["--time"]).expect("the kept build").timed,
+            Some(None)
+        );
+
         for (args, says) in [
             (&["--scene", "../sponza"][..], "not `../sponza`"),
             (&["--size", "1280"], "as `1280x720`"),
@@ -816,6 +1017,8 @@ mod tests {
             (&["--paths", "1"], "from 2"),
             (&["--check", "--update"], "don't go together"),
             (&["--check", "--size", "640x360"], "no other `--size`"),
+            (&["--against", "other"], "goes with `--time`"),
+            (&["--time", "--parts"], "scores nothing"),
         ] {
             let refused = asked(args).expect_err("refused");
             assert!(refused.contains(says), "{refused}");
@@ -853,27 +1056,13 @@ mod tests {
         fs::remove_dir_all(&root).expect("removed");
     }
 
-    /// `--check` fails for a view or scene gone, which it can't hold to its scores, and `--update`
-    /// drops such a view's. A run narrowed to others, or without a scene's models, says nothing of
-    /// them.
+    /// `--check` fails for a view gone, which it can't hold to its scores, and `--update` drops such
+    /// a view's. A run narrowed to others, or without a scene's models, says nothing of them.
     #[test]
-    fn views_and_scenes_gone_from_the_lab_fail_its_check() {
+    fn views_gone_from_the_lab_fail_its_check() {
         let row = |view: &str| Row {
             view: view.to_owned(),
-            scores: gg_lab::Scores {
-                light: 1.0,
-                typical: 0.1,
-                p75: 0.2,
-                p90: 0.3,
-                dark: 1.0,
-                bright: 1.0,
-                color: 0.0,
-            },
-            flip: 0.0,
-            noise: 0.0,
-            patches: 0.0,
-            flicker: 0.0,
-            crawl: 0.0,
+            numbers: [Some(1.0); table::COLUMNS.len()],
         };
         let baseline = ["hall/Day", "hall/Night", "yard"].map(row);
         let drawn = ["hall/Day", "hall/Dusk"].map(row);
@@ -886,20 +1075,10 @@ mod tests {
         assert_eq!(lost(&["--scene", "hall"], &[]), ["hall/Night"]);
         assert_eq!(lost(&["--view", "Day"], &[]), [""; 0]);
 
-        let check = |gone: &[&str], lost: &[&str]| {
-            let checked = checked(&baseline, &drawn, gone, lost);
-            checked.map_err(|failure| (failure.code, failure.message))
-        };
-        assert_eq!(check(&[], &[]), Ok(()));
-        let worse = codes::GG_RENDER_LAB_WORSE.as_str();
-        for (gone, lost, named) in [
-            (&["cave"][..], &[][..], "cave: "),
-            (&[], &["hall/Night"], "hall/Night: "),
-        ] {
-            let (code, message) = check(gone, lost).expect_err("something is gone");
-            assert_eq!(code, worse);
-            assert!(message.starts_with(named), "{message}");
-        }
+        assert!(checked(&baseline, &drawn, &[]).is_ok());
+        let gone = checked(&baseline, &drawn, &["hall/Night"]).expect_err("a view is gone");
+        assert_eq!(gone.code, codes::GG_RENDER_LAB_WORSE.as_str());
+        assert!(gone.message.starts_with("hall/Night: "), "{}", gone.message);
     }
 
     /// A scene whose fetched files aren't here says which, and one that needs none is drawn.

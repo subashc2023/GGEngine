@@ -6,7 +6,7 @@ use std::sync::PoisonError;
 
 use gg_api::Failure;
 use gg_lab::table::Part;
-use gg_lab::{Image, mixed, score, score_part};
+use gg_lab::{Image, Surfaces, mixed, score, score_part};
 use serde_json::{Value, json};
 
 use super::game::{Game, TICKS, View};
@@ -51,6 +51,7 @@ impl Lab<'_> {
         &self,
         game: &mut Game,
         subject: &Subject<'_>,
+        surfaces: &Surfaces,
     ) -> Result<(Image, f32), Failure> {
         // Between captures, the viewport goes on showing paths traced, so the second capture goes
         // on from the first.
@@ -67,8 +68,15 @@ impl Lab<'_> {
             if taken(&half) >= taken(&whole) {
                 return Ok(0.0);
             }
-            score::noise(&read_light(path)?, taken(&whole), &first?, taken(&half))
-                .map_err(|why| failed(format!("{}: {why}", subject.name)))
+            let (whole_paths, half_paths) = (taken(&whole), taken(&half));
+            score::noise(
+                &read_light(path)?,
+                whole_paths,
+                &first?,
+                half_paths,
+                surfaces,
+            )
+            .map_err(|why| failed(format!("{}: {why}", subject.name)))
         };
         self.kept(game, subject, Of::Whole, trace)
     }
@@ -174,6 +182,7 @@ impl Lab<'_> {
         subject: &Subject<'_>,
         view: &View,
         whole: &Image,
+        surfaces: &Surfaces,
     ) -> Result<Vec<Part>, Failure> {
         let without = |more: &[&str]| {
             let skip = [&SKIPPED[..], more].concat();
@@ -200,17 +209,17 @@ impl Lab<'_> {
         game.viewport(without(&["bounce_light", "reflections", "sky"]))?;
         // An image's sun takes the place of the scene's own, which would light the scene here.
         let mut by_lights = None;
-        if !game.with("Light")?.is_empty() && view.sky != "Image" {
+        if !game.with("Light")?.is_empty() && view.look.sky != "Image" {
             game.settle()?;
             by_lights = Some((self.light(game, json!({}))?, straight(game, Of::Lights)?));
         }
         game.viewport(without(&["bounce_light", "lights", "reflections", "sky"]))?;
         game.settle()?;
         let mut given_off = self.light(game, json!({}))?;
-        let surfaces = self.surfaces(game)?;
-        gg_lab::blackened(&mut given_off, &surfaces);
-        if view.sky == "ClearColor" {
-            gg_lab::blackened(&mut drawn, &surfaces);
+        let covered = self.surfaces(game)?;
+        gg_lab::blackened(&mut given_off, &covered);
+        if view.look.sky == "ClearColor" {
+            gg_lab::blackened(&mut drawn, &covered);
         }
         let traced_emitters = straight(game, Of::Emitters)?;
 
@@ -229,7 +238,7 @@ impl Lab<'_> {
             ),
         ];
         if let Some((mut drawn, traced)) = by_lights {
-            gg_lab::blackened(&mut drawn, &surfaces);
+            gg_lab::blackened(&mut drawn, &covered);
             pairs.push((
                 "lights",
                 mixed(&[(1.0, &drawn), (-1.0, &given_off)]),
@@ -238,7 +247,7 @@ impl Lab<'_> {
         }
         let scored = pairs.into_iter().filter_map(|(name, ours, theirs)| {
             // A part no light is in has no scores.
-            let scores = score_part(&ours, &theirs, whole).ok()?;
+            let scores = score_part(&ours, &theirs, whole, surfaces).ok()?;
             Some(Part {
                 name: name.to_owned(),
                 scores,

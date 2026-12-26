@@ -377,7 +377,7 @@ float3 near_light<S : IScene>(NearRays rays, S scene, float3 origin, float3 way,
         }
         if (material.translucency > 0.0) {
             let_through(lit, material, metallic,
-                        translucency_at(material, at.uv, float2(0.0), float2(0.0)));
+                        translucency_at(material, at.uv, float2(apart, 0.0), float2(0.0, apart)));
         }
         if (glass) {
             float3 reflected;

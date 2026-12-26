@@ -346,8 +346,8 @@
 //!
 //! # Render lab
 //!
-//! `render_lab.ron` has a view for each of 12 hard cases of photoreal rendering, for the realtime
-//! raster to be compared with paths traced (`gg capture --view-mode path_traced`).
+//! `render_lab.ron` has a view for each of 12 hard cases of photoreal rendering, and two up close, for
+//! the realtime raster to be compared with paths traced (`gg render-lab`).
 //!
 //! - Each view's place is a prefab, its [`Scenery`], `scenery/render_lab_*.prefab`, in meters,
 //!   candela and lux. Its exposure is fixed, and it has bounce light, ambient occlusion and
@@ -380,6 +380,8 @@
 //! - Glass: bottles, a carafe, a tumbler and a leaning pane, solids that absorb, in a window.
 //! - Emitters: a room lit by a panel, a strip and a globe that glow, and no light. The raster lights
 //!   nothing by emission directly, so only bounce light shows any of it there.
+//! - Lamplit wall and Lamplit chest: the lamp room from a meter away, where grain, sparks and patches
+//!   show most.
 //!
 //! # Sponza and Bistro
 //!

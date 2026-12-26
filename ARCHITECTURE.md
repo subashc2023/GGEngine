@@ -4253,10 +4253,24 @@ a mode games ship with.
     view's scores, which `--check` holds a change to. The showcase keeps the engine's.
   - Captures to a `.pfm` give it both renderers' light unrounded, in the same units, before what
     a camera adds. Scores are of linear light in blocks of 8 by 8 pixels, so a pixel's noise and
-    edges don't count as light. FLIP scores the two as a person sees them.
-  - Smooth surfaces, by the view's normals and base colors, have scores of their own: patches that
-    the traced light doesn't have, and what changes over the next frames as the view stands still.
-    Those frames come after the capture the other scores read.
+    edges don't count as light. FLIP scores the two as a person sees them, at the exposure a view
+    adapts to.
+  - Only blocks that show a surface count, because both renderers take the sky from one image. The
+    lab's number is a mean of errors, not a median, which would land on what's easy to get right.
+  - Smooth surfaces, textured ones and edges, told apart by the view's normals and base colors, have
+    scores of their own: how unevenly the light is off, and what changes over the next frames as the
+    view stands still. Those frames come after the capture the other scores read. A view without a
+    kind of surface has no score of it, which isn't a perfect one.
+  - A view's light is scored 480 frames after a cut to it, not once the engine says that it has
+    settled, so a change to what the engine says moves no score but its own. How long light takes to
+    settle, and how far it still drifts as it first shows, are scores too.
+  - `render_lab.played`, beside the scores, says which views are played, and how: they walk or turn at
+    a player's render scale, or something they don't see keeps moving. A moving view is held to its
+    own picture from the same place, held still, not to the paths, so its scores are what moving costs.
+  - `--time` holds frames' time to another build's by turns, at a player's size. No file holds a time,
+    because one machine's drifts by a tenth as it warms, more than most changes cost.
+  - On a Mac, views draw one at a time, in turn with other processes' GPU tests (`gg_core::gpu_turn`),
+    because its GPU has gone down under several processes at once.
   - Traced light is kept by a digest of what it depends on. The tracer's part is
     `gg_renderer::TRACER`, a digest of its shaders as compiled apart from the raster's rays, and
     of the code that feeds them. So a change to the raster alone keeps the references.

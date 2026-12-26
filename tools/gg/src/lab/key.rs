@@ -3,8 +3,8 @@
 //! - The tracer, by the digest the game gives (`ViewportState::tracer`), and with it how many
 //!   times paths bounce when all of a view's light is asked for.
 //! - The scene's text, without its environments' settings that only the raster reads
-//!   ([`RASTER_ONLY`]), so tuning those keeps the references, or that are unset, so one the engine
-//!   adds does too.
+//!   ([`RASTER_ONLY`]) or that are unset, and without its other views. So tuning those, a setting that
+//!   the engine adds, or another view keeps the references.
 //! - Every file the scene leads to, by asset ID or by path: prefabs, models, their buffers and
 //!   textures, scripts, and each one's ID file.
 //! - The view, by its name and by the viewpoint the game drew from.
@@ -78,6 +78,30 @@ fn traced_text(text: &str) -> String {
     out + rest
 }
 
+/// `text`, a scene's, without the entities of its views but `view`'s: what they hold, their cameras
+/// and what they put in the world, isn't there while another shows.
+fn of_view(text: &str, view: &str) -> String {
+    const START: &str = "entities: {";
+    let Some(at) = text.find(START) else {
+        return text.to_owned();
+    };
+    let (before, after) = text.split_at(at + START.len());
+    let (mut entities, after) = after.split_at(value_end(after, '}'));
+    let named = format!("Name: (\"{view}\")");
+    let mut out = before.to_owned();
+    while !entities.is_empty() {
+        let end = value_end(entities, ',');
+        // With its comma.
+        let (entity, more) = entities.split_at((end + 1).min(entities.len()));
+        let is_view = entity.split_whitespace().any(|word| word == "View:");
+        if !is_view || entity.contains(&named) {
+            out.push_str(entity);
+        }
+        entities = more;
+    }
+    out + after
+}
+
 /// Where `ends` comes in `text` outside every bracket opened and every string begun there, or a
 /// bracket closes that wasn't opened there; else `text`'s length.
 fn value_end(text: &str, ends: char) -> usize {
@@ -130,8 +154,8 @@ impl Assets {
         }
     }
 
-    /// Every file `scene` leads to, itself and ID files among them.
-    pub(super) fn reached(&self, scene: &Path) -> BTreeSet<PathBuf> {
+    /// Every file `scene` leads to by its `text`, itself and ID files among them.
+    fn reached(&self, scene: &Path, text: &str) -> BTreeSet<PathBuf> {
         let mut reached = BTreeSet::new();
         let mut waiting = vec![scene.to_owned()];
         while let Some(path) = waiting.pop() {
@@ -145,7 +169,11 @@ impl Assets {
             if !extension.is_some_and(|extension| NAMING.contains(&extension)) {
                 continue;
             }
-            let Some(text) = naming_text(&path) else {
+            let text = match path == scene {
+                true => Some(text.to_owned()),
+                false => naming_text(&path),
+            };
+            let Some(text) = text else {
                 continue;
             };
             let beside = path.parent().unwrap_or(&self.root);
@@ -205,15 +233,24 @@ impl Digests {
         }
     }
 
-    /// A digest of `scene`'s text as paths read it, and of every other file it leads to, by their
-    /// paths from `assets`' root.
-    pub(super) fn scene(&mut self, assets: &Assets, scene: &Path) -> std::io::Result<String> {
+    /// A digest of `scene`'s text as paths read it while its `view` shows, or its one view, and of
+    /// every other file that leads to, by their paths from `assets`' root.
+    pub(super) fn scene(
+        &mut self,
+        assets: &Assets,
+        scene: &Path,
+        view: Option<&str>,
+    ) -> std::io::Result<String> {
+        let shown = fs::read_to_string(scene)?;
+        let shown = view.map_or_else(|| shown.clone(), |view| of_view(&shown, view));
         let mut text = String::new();
-        for path in assets.reached(scene) {
+        for path in assets.reached(scene, &shown) {
             let named = path.strip_prefix(&assets.root).unwrap_or(&path);
             let holds_environments = (path.extension())
                 .is_some_and(|extension| extension == "ron" || extension == "prefab");
-            let digest = if holds_environments {
+            let digest = if path == scene {
+                gg_sha256::sha256(traced_text(&shown).as_bytes())
+            } else if holds_environments {
                 gg_sha256::sha256(traced_text(&fs::read_to_string(&path)?).as_bytes())
             } else {
                 self.of(&path)?
@@ -298,6 +335,32 @@ mod tests {
         assert_eq!(traced_text("no environments"), "no environments");
     }
 
+    /// A view's digest is of its own entity and of what no view holds. So another view's changes,
+    /// one added and the files that only they lead to keep its reference.
+    #[test]
+    fn other_views_keep_a_views_references() {
+        let view = |name: &str, holds: &str| {
+            format!(
+                "\"{name}1\": (\n    Name: (\"{name}\"),\n    Scenery: (\"{holds}\"),\n    View: \
+                 (\n        order: 1,\n    ),\n),"
+            )
+        };
+        let scene = |views: &str| {
+            format!("(entities: {{\n\"0\": (Name: (\"View: {{\"), Light: (1)),\n{views}\n}})")
+        };
+        let [a, b] = [view("a", "a.prefab"), view("b", "b.prefab")];
+        let kept = of_view(&scene(&(a.clone() + &b)), "a");
+        assert!(kept.contains("a.prefab") && kept.contains("Light: (1)") && kept.ends_with("})"));
+        assert!(!kept.contains("b.prefab"));
+        let more = scene(&(a.clone() + &view("b", "other.prefab") + &view("c", "c.prefab")));
+        assert_eq!(of_view(&more, "a"), kept);
+        assert_ne!(
+            of_view(&scene(&(view("a", "other.prefab") + &b)), "a"),
+            kept
+        );
+        assert_eq!(of_view("(resources: {})", "a"), "(resources: {})");
+    }
+
     /// A scene's digest follows its files by ID and by path, a model's texture among them, and
     /// changes with each, but not with a file nothing names.
     #[test]
@@ -317,9 +380,10 @@ mod tests {
             let assets = Assets::read(&root);
             let mut digests = Digests::read(root.join(kept));
             let scene = root.join("scenes/a.ron");
-            let digest = digests.scene(&assets, &scene).expect("a digest");
+            let digest = digests.scene(&assets, &scene, None).expect("a digest");
             digests.write().expect("kept");
-            (digest, assets.reached(&scene).len())
+            let text = fs::read_to_string(&scene).expect("the scene");
+            (digest, assets.reached(&scene, &text).len())
         };
         let (first, reached) = digest("digests");
         assert_eq!(reached, 4);

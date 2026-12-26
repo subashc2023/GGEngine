@@ -317,8 +317,9 @@ Runs the gates AGENTS.md lists, in the engine's workspace: fmt and the four clip
 another, cargo's output on stderr; then builds every test binary and runs them across the CPU's
 cores, sharding gg-renderer's GPU tests four ways, while the docs build and the doc-tests run. Then
 it runs the tests that wait on the clock alone: gg-engine's `net::` tests and client-driven runs,
-and the editor's thumbnail test. Gives the same verdicts as the seven commands in about a third of
-the time (`gg.gates` outside the engine's workspace).
+and the editor's thumbnail test. On a Mac, whose GPU can go down under several processes, those that
+draw take turns, with other runs' too. Gives the same verdicts as the seven commands in about a
+third of the time (`gg.gates` outside the engine's workspace).
   --tests     Build and run the test binaries and doc-tests alone
   --hardware  Run only Vulkan device checks and the engine's headless frame allocation test.
               Checks uploads, compute, HDR, asset reload, picking, meshlets, tracing, lighting
@@ -339,26 +340,33 @@ verdict in latest.json. All gates ignore GG_UPDATE_REFERENCES. Use cargo test to
             Help {
                 name: "render-lab",
                 usage: "render-lab [--scene <NAME>]... [--view <NAME>] [--parts] [--check | --update]
-                [--paths <N>] [--size <W>x<H>] [--references <DIR>] [--fresh] [--game <EXE>]",
+                [--paths <N>] [--size <W>x<H>] [--references <DIR>] [--fresh] [--game <EXE>]
+       render-lab --time [--against <EXE>] [--scene <NAME>]... [--view <NAME>] [--check | --update]",
                 summary: "Score how far the realtime raster is from the path tracer, view by view",
                 details: "\
 Runs the game that keeps a `render_lab.scores` beside its manifest, the showcase in the engine's
 workspace, which names the lab's scenes and holds their baseline. Builds its release build, runs it
 headless and paused, and captures each view's light twice, unrounded and before anything a camera
-adds: as the raster draws it, once settled, and as paths traced find it. Between the two, the view
-stands still for 300 frames, some 5 s, for `flicker` and `crawl`. Prints a table and writes a page
-of the pictures, index.html in the target directory's `render-lab` (`gg.render_lab` if it can't; the
-game's output is in game.log there).
+adds: as the raster draws it 480 frames after a cut, 8 s of them at 60 a second, and as paths traced
+find it. Between the two, the view stands still until 1,920 frames after the cut, for `flicker`,
+`crawl` and `settles`. Then it plays the views that `render_lab.played` names. Prints tables and writes
+a page of the pictures, index.html in the target directory's `render-lab` (`gg.render_lab` if it
+can't; the game's output is in game.log there).
+
+Draws three views at once, and one on a Mac, whose GPU can go down under several: there it waits for
+other processes' GPU tests and labs, and they for it. Kills its games and fails at the first
+`gpu.slow_wait`, `gpu.hang` or `gpu.device_lost` in game.log (`gg.render_lab`).
 
 A scene's views are its entities with a `View`, whose `order` keys 1 to 9, 0 and then V pick, as in
 the showcase. A scene without any is one view.
 
 Traced light is kept, and traced again only once what it depends on changes: the tracer, the scene
 and the files it leads to, the viewpoint, the size or the paths. Settings of a scene's `Environment`
-that only the raster reads change none.
+that only the raster reads change none, nor do the scene's other views.
 
   --scene NAME      Score this scene of the game's, not the lab's own. Repeat it, or separate names
-                    with commas. The lab's scenes whose fetched models aren't here are skipped
+                    with commas. The lab's scenes whose fetched models aren't here are skipped,
+                    but by --check
   --view NAME       Score only the views of this name
   --paths N         Trace N paths a pixel (4096)
   --size WxH        Draw at this size (1280x720), which the baseline's scores are of
@@ -366,36 +374,78 @@ that only the raster reads change none.
   --fresh           Trace again what's kept, as after a change the digest of the tracer can't see: to
                     how the engine reads models or images
   --game EXE        Run this executable of the game rather than build it
-  --check           Fail if a view's `light`, `typical`, `p90`, `patches`, `flicker` or `crawl` is
-                    worse than the baseline by more than a margin and the noise, or if a scene or
-                    view of the baseline's is gone (`gg.render_lab_worse`, naming them). --view
-                    looks for no other views
-  --update          Write these views' scores into the baseline, and drop those of views gone
+  --check           Fail if a score is worse than the baseline by more than a margin, or a view of the
+                    baseline's is gone (`gg.render_lab_worse`, naming them), or if a scene of its
+                    can't be drawn here (`gg.render_lab`). `typical`, `past10` and `noise` are for
+                    reading alone. --view looks for no other views
+  --update          Write these views' scores into the baseline, and drop those of views gone. Prints
+                    each score that --check would have failed
   --parts           Score parts of the light too, below
+  --time            Time views' frames against another build's rather than score them, below
+  --against EXE     With --time, that build's executable, not the one kept
 
-The scores are of linear light, in blocks of 8 by 8 pixels. A block's error is
-|realtime - traced| / (traced + 1% of the view's mean traced), by luminance.
+The scores are of linear light, in blocks of 8 by 8 pixels, and only of blocks that show a surface:
+both renderers take the sky from one image. A block's error is |ln(realtime / traced)| by luminance,
+with 1% of those blocks' mean traced light added to both: about the share it's off by.
   light    Realtime's total over the traced total: 1 is right, as for `dark` and `bright`
-  typical  The median block's error. The lab's number is its mean over the views
-  p75 p90  The error that 75% and 90% of the blocks are within
+  mean     The mean of the blocks' errors. The lab's number is its mean over the views
+  typical  The median block's error
+  p90      The error that 90% of the blocks are within
+  past10   The share of the blocks whose error is over 0.1, and past25 over 0.25
   dark     The total ratio over the quarter of the blocks with the least traced light
   bright   The same over the quarter with the most
-  color    The median distance between blocks' chromaticities, in CIE u'v': 0.004 is just seen
-  flip     The two as shown, by the scene's tonemapper: NVIDIA's LDR FLIP, the mean over pixels
-  noise    What the traced light's own noise adds to `typical`: a difference below it says nothing
+  color    The distance between blocks' chromaticities, in CIE u'v', that 90% are within: 0.004 is
+           just seen
+  flip     The two as shown, by the scene's tonemapper, and at the exposure it adapts to if it does:
+           NVIDIA's LDR FLIP, the mean over pixels
+  noise    What the traced light's own noise adds to `mean`: a difference below it says nothing
+  sparks   Pixels over 3 times as bright as the median of the 5 by 5 round them, where the traced
+           light has none: how many in 10,000
 
-`typical` can't see patches on a wall, and one still picture can't show flicker. Three more scores
-are of smooth surfaces alone: blocks whose surroundings, 40 by 40 pixels, are one flat, evenly
-colored surface. Each is a share of the light there, and 0 in a view with next to no such surface.
-  patches  How uneven realtime's light is, in patches 30 to 150 pixels across, where the traced light
-           is even: 90% of the blocks are within it. Light straight from the lights is left out, so
-           a lamp's edge is no patch, and so is light that realtime lacks. An eye finds 0.01 to 0.02
-  flicker  How much what's shown changes from one frame to the next as the view stands still, over 16
-           frames: 95% of the blocks' changes are within it. An eye finds about 0.005
+The rest are of one kind of surface each. A plain name is of smooth ones: blocks whose surroundings,
+40 by 40 pixels, are flat and evenly colored, as a wall. `t.` is of textured, bumpy and curved ones
+and `e.` of edges, where a surface ends or turns a corner. `-` stands for a view with next to none.
+  grain    How much pixels differ within a block: the median
+  patches  How unevenly realtime's light is off, in patches 30 to 600 pixels across: 90% of the blocks
+           are within it, and patches99 99%. An eye finds 0.01 to 0.02 on a smooth surface
+  flicker  How much what's shown changes from one frame to the next as the view stands still, as 95%
+           of the blocks are within: the mean over 16 pairs of frames. An eye finds about 0.005
+  flash    The same for the worst of the pairs, on whichever kind of surface it's worst
   crawl    The same from the picture scored to the one 300 frames later
 
-The tracer leaves out fog, so the raster's is off. It leaves out an atmosphere's haze over distance
-too, which the raster can't: under `Atmosphere`, far things are off by it.
+The second table is of the view as it's played. The first three are of every view:
+  shows    The seconds from a cut until the engine says that the light has settled, when a fade over
+           the cut lifts, at 60 frames a second
+  drift    How far 90% of the blocks then are, at most, from where they end, 1,920 frames after the cut
+  settles  The seconds until 90% of the blocks stay within 0.02 of there
+The rest are of the views that `render_lab.played`, beside the scores, has a line for: `walk VIEW` or
+`turn VIEW`, and `live VIEW`. A view that walks or turns does it for 64 frames, by 2.3 cm or half a
+degree each, at a render scale of 0.75, as a high-density display's player starts with. Its picture is
+then held to its own from where it stops, held still for 480 frames: 0 is right, and 1 for `detail`.
+A `p90` of 0.01 to 0.03 is no cost of moving, because a view that stands still has as much there.
+  s.flip   `flip` at that scale, standing still, against the paths
+  m.p90    `p90` of the last moving frame
+  m.flip   `flip` of it
+  m.detail How much its pixels differ from those beside them, over how much they do held still
+  h.p90    `p90` 32 frames after it stopped, and h.detail its `detail`
+A `live` view is of a world where something it doesn't see always moves, 2,500 frames after a cut, so
+light that averages over frames holds no more than it does in play:
+  l.mean   `mean`, and l.patches and l.flicker those of its smooth surfaces
+
+Under the table, `worst in VIEW` names the four things the view shows whose light is farthest off, by
+model and material, with a pixel of each and its own `mean`. The page has every thing that covers a
+hundredth of what's drawn.
+
+`--time` draws the views that `render_lab.played` has a `time VIEW` for at 3024x1890, a render scale of
+0.75 and every pass on, in this build and in another, two turns each, because a warm machine slows
+both. Prints the milliseconds a frame. A build of another checkout draws that checkout's scenes.
+`--update` keeps this build as the one to time against, in the target directory. `--check` fails if a
+view's frames take over 4% longer in each turn than in the mean of the other's
+(`gg.render_lab_worse`). Close what else uses the GPU.
+
+The tracer leaves out fog, so the raster's is off, and `without the fog of play` names the views that
+have some. It leaves out an atmosphere's haze over distance too, which the raster can't: under
+`Atmosphere`, far things are off by it.
 
 `--parts` compares the same light in both, without the raster's reflections, whose light its bounce
 light's probes then give. Light that doesn't bounce is traced by a quarter of the paths:
@@ -1729,6 +1779,9 @@ mod tests {
         mod world {
             include!("../../../crates/gg-world/src/codes.rs");
         }
+        mod gpu {
+            include!("../../../crates/gg-gpu/src/codes.rs");
+        }
         // Filenames and a field path that look like codes.
         const EXAMPLES: &[&str] = &[
             "about.toml",
@@ -1738,6 +1791,7 @@ mod tests {
             "env.sh",
             "fetch.ron",
             "project.ron",
+            "render_lab.played",
             "render_lab.scores",
             "translation.x",
         ];
@@ -1752,6 +1806,7 @@ mod tests {
             gg_core::codes::ALL,
             gg_ui::codes::ALL,
             engine::ALL,
+            gpu::ALL,
             world::ALL,
         ];
         let declared = |name: &str| {

@@ -5,6 +5,7 @@
 //!   binaries across the CPU's cores, heaviest first, sharding gg-renderer's GPU tests four ways,
 //!   while the docs build and the doc-tests run.
 //! - Tests that wait on the clock run alone once the pool and doc-tests end ([`ALONE`]).
+//! - On a Mac, binaries that draw take [turns](gg_core::gpu_turn) on the GPU ([`DRAWING`]).
 //! - `--tests` skips fmt, clippy and `cargo doc`; `--locked` passes `--locked` to cargo.
 //! - `--hardware` runs only the device checks, in sequence. Only `--windowed` opens a window.
 //! - Each run has its own logs. A failing binary's failures also go to stderr because CI's
@@ -20,6 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use gg_api::Failure;
+use gg_core::gpu_turn::GpuTurn;
 use serde_json::{Value, json};
 
 use crate::build::{cargo, metadata};
@@ -77,6 +79,17 @@ const ALONE: &[Alone] = &[
         name: "gg-relay lib",
         tests: None,
     },
+];
+
+/// The test binaries that draw, less those that take the GPU's turn themselves: gg-gpu's and
+/// gg-renderer's `gpu`, and gg-engine's lib, for its one test that draws.
+const DRAWING: &[&str] = &[
+    "cook test bake",
+    "cook test kinds",
+    "editor bin gg-editor thumbnail",
+    "gg-engine test embedded",
+    "gg-engine test frames",
+    "gg-engine test runs",
 ];
 
 /// A test binary, or some of its tests, that runs alone.
@@ -508,7 +521,7 @@ fn build(root: &Path, locked: bool, cpus: usize) -> Result<Option<Plan>, Failure
     let stdout = child.stdout.take().expect("piped");
     let lines = BufReader::new(stdout).lines().map_while(Result::ok);
     let messages = lines.filter_map(|line| serde_json::from_str::<Value>(&line).ok());
-    let skip_gpu = !std::env::var_os("GG_SKIP_GPU_TESTS").is_none_or(|value| value.is_empty());
+    let skip_gpu = skips_gpu();
     let lp_threads_set = std::env::var_os("LP_NUM_THREADS").is_some();
     let plan = schedule(messages, skip_gpu, lp_threads_set, cpus);
     let status = child
@@ -524,6 +537,21 @@ fn build(root: &Path, locked: bool, cpus: usize) -> Result<Option<Plan>, Failure
         })
     );
     Ok(status.success().then_some(plan))
+}
+
+/// Whether the GPU tests are skipped, as `GG_SKIP_GPU_TESTS` asks.
+fn skips_gpu() -> bool {
+    std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty())
+}
+
+/// The GPU's turn, for the test binary `name`.
+///
+/// # Errors
+///
+/// - `gg.gates`: it can't be taken.
+fn turn(name: &str) -> Result<GpuTurn, Failure> {
+    GpuTurn::take(|| eprintln!("{name} waits for its turn on the GPU"))
+        .map_err(|error| failed(format!("can't take the GPU's turn: {error}")))
 }
 
 /// Plans cargo's compiler-artifact `messages` into the parallel pool (heaviest first) and the runs
@@ -705,13 +733,15 @@ fn library_path(root: &Path, target: &Path) -> Result<(&'static str, OsString), 
 ///
 /// # Errors
 ///
-/// - `gg.gates`: its log can't be made, or it can't start.
+/// - `gg.gates`: its log can't be made, it can't start, or the GPU's turn can't be taken.
 fn run(
     binary: &Binary,
     logs: &Path,
     (name, path): &(&str, OsString),
     counts: &Mutex<Counts>,
 ) -> Result<bool, Failure> {
+    let draws = DRAWING.contains(&binary.name.as_str()) && !skips_gpu();
+    let _turn = draws.then(|| turn(&binary.name)).transpose()?;
     let started = Instant::now();
     let log = logs.join(format!("{}.log", binary.name.replace(' ', ".")));
     let file =
@@ -872,6 +902,10 @@ fn cargo_tests(
     if hardware {
         command.env("GG_SKIP_GPU_TESTS", "");
     }
+    let _turn = match suite {
+        Suite::Frames | Suite::Windowed => Some(turn(name)?),
+        Suite::Docs | Suite::Gpu | Suite::Renderer => None,
+    };
     let status = command
         .args(cargo_args(args, locked))
         .args(suite.filters())
