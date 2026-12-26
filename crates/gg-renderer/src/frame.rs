@@ -2929,9 +2929,12 @@ impl Renderer {
         // Under a perspective, reflections trace through its depth against the colors the frame
         // before kept, wherever something lights the view: unlit, a surface reflects nothing. Each
         // reflecting frame keeps its colors for the next, in images of the most the view is drawn at.
+        // A frame that shows a kept view leaves them be, for the view to go on from: it isn't
+        // antialiased, so images made for it would hold no lobes.
         let lit = skied || bounce_retained || !data.lights.is_empty();
-        let reflected =
-            (data.reflections).filter(|reflections| reflections.reflects() && lit && perspective);
+        let reflected = (data.reflections)
+            .filter(|_| renders_view)
+            .filter(|reflections| reflections.reflects() && lit && perspective);
         if reflected.is_some() {
             // Antialiasing's frames average each lobe's rays. A frame that shows a part of its
             // shading or an image instead, unantialiased, goes on as the frame before did.

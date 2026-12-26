@@ -1781,7 +1781,7 @@ struct Held {
     ball: MeshDraw,
     /// What every frame picks.
     picks: &'static [PixelPick],
-    /// Whether frames meter their view for auto exposure. [`Held::stream`] turns it off.
+    /// Whether frames meter their view for auto exposure, and reflect. [`Held::stream`] turns it off.
     metering: bool,
 }
 
@@ -1928,7 +1928,7 @@ impl Held {
                 ..AutoExposure::default()
             }),
             ambient_occlusion: Some(AmbientOcclusion::default()),
-            reflections: Some(Reflections::default()),
+            reflections: self.metering.then(Reflections::default),
             motion_blur: Some(MotionBlur::default()),
             bloom: 0.1,
             time,
@@ -1946,13 +1946,14 @@ impl Held {
         self.render_over(frame, None, &[]);
     }
 
-    /// Renders `frame` until everything is drawable, in a multiple of 8 frames, without metering.
+    /// Renders `frame` until everything is drawable, in a multiple of 8 frames, without metering or
+    /// reflections.
     ///
     /// Frames before that draw no world, and how many they are depends on when the assets stream
     /// in, which differs between worlds and runs. A world that metered them would start its
     /// exposure from a different mean, and its cycles of 8 frames, the antialiasing's offsets and
-    /// the occlusion's noise, would start at a different frame. So the worlds of a test stream
-    /// first, and then meter and cycle alike.
+    /// the occlusion's noise, would start at a different frame, as would the 64 of the reflections'
+    /// rays. So the worlds of a test stream first, and then meter and cycle alike.
     fn stream(&mut self, frame: HeldFrame) {
         self.metering = false;
         for drawn in 1..=200 {
