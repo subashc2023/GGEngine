@@ -103,6 +103,8 @@ Each request sends the whole conversation again, so what you read first costs th
 - Look an item up with `cargo gg api NAME...` before you search or read source, and ask for several
   at once. `cargo gg api WORDS` searches names, then docs. Then read source by range, from the line
   it gives.
+- Find who calls a Rust, Luau, or Slang function, or what it calls, with repograph's `code_graph`
+  tool, or `repograph callers NAME` in a shell, instead of `grep`.
 - Send a question that spans many files to a subagent, and keep its answer instead of the files.
 - Give a subagent one job that fits in about 200K tokens. Split a larger job, or start a fresh
   agent from the last one's report.
