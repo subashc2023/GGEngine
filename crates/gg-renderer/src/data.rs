@@ -608,7 +608,7 @@ pub struct Settings<'a> {
     /// in place of the probes' light and ambient occlusion on what's opaque.
     ///
     /// Contacts darken and near surfaces color each other as paths traced show. It isn't on by
-    /// default, because it takes Bistro's frames about half as long again (docs/PLAN.md).
+    /// default, because it takes Bistro's frames 1.3 times as long (docs/PLAN.md).
     pub gathers_light: bool,
     /// Compute ambient occlusion at half the size the view is drawn at or at all of it, to test or
     /// measure each.

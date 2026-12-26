@@ -2865,8 +2865,8 @@ A render scale below 1 draws the view at that share of its pixels each way
   view by pipelines of their own, which scale the derivatives instead.
 - The canvas, tonemap, outline, picks and captures keep the view's own pixels.
 - Retina screens make it worth having. At 3024×1890 on an M5 Max, a settled Bistro with traced
-  reflections takes 42 ms at a scale of 1, 28 at 0.75 and 18 at 0.5. Its probes, 2 ms, and TAA's
-  resolve and what follows, 3.4, take as long at each.
+  reflections takes 36 ms at a scale of 1, 24 at 0.75 and 16 at 0.5. About 10 ms doesn't go with the
+  scale: its probes take 2 ms at each, and TAA's resolve and what follows 2.7 at 1 and 3.5 at 0.5.
 
 A view may be held to a time by drawing it smaller while the GPU takes longer
 (`RenderData::frame_time`, [`dynamic_scale.rs`](crates/gg-renderer/src/dynamic_scale.rs)).
@@ -2876,9 +2876,10 @@ A view may be held to a time by drawing it smaller while the GPU takes longer
   too long and come late on average. It rises a step at a time, or as far as is sure to fit.
   - Up to three quarters of a frame's time doesn't go with its pixels. So a step up is tried where it
     may not fit, and one that didn't doubles the wait for the next, up to a minute's.
-  - Frames that start bounce light's probes over, about 50 after a cut, and the 48 after them count only
-    past one and a half times their time. They update up to 12 times as many probes as the view then
-    needs, which a smaller scale would answer too late.
+  - Some frames count only past one and a half times their time, because a smaller scale would answer
+    them too late. About 50 after a cut start bounce light's probes over, updating up to 12 times as many
+    as the view then needs, and the 48 after those bring in more. About 50 after a lamp or a door
+    changes update 3 times as many.
 - A change of scale doesn't show. What passes keep over frames is in images of the most that the view is
   drawn at, from their first texel on, and each frame says at what size it drew. So antialiasing,
   occlusion, reflections and the fog's volume go on from what the last size held.
@@ -2898,7 +2899,7 @@ whole pixels of the view.
 - The run follows the display that its window is on, as the window moves between displays.
 - Dynamic resolution, on unless the player turns it off, holds the view to 60 frames a second, or to
   the player's cap or, under V-Sync, the display's rate where that's less. Bistro on a Retina screen
-  goes from 35 frames a second to 53. A scale from a flag or a game, a first run being timed, and
+  goes from 41 frames a second to 60. A scale from a flag or a game, a first run being timed, and
   pixel art are drawn as they're set.
 - The graphics presets leave the render scale alone. Past the lowest preset, a first run's tuning
   takes it down, no lower than 0.5, and the display's own scale stays under that. The scale's Reset
@@ -4036,7 +4037,7 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     block uncovers, and a block that changes color.
   - Shading reads one texel in place of the blurs' levels, and takes no taps of the sky where the
     rays found it.
-  - Bistro at 3024×1890 and a render scale of 0.75 takes 24.5 ms on an M5 Max, 6 of them reflections.
+  - Bistro at 3024×1890 and a render scale of 0.75 takes 24 ms on an M5 Max, 6 of them reflections.
     With rays up to a roughness of 0.65 it takes 28, 9.6 of them reflections: the march through the
     view 1, the rays through the scene 4.1, and the mean over each lobe 3.8. It then traces 0.31 million
     rays through the scene a frame, where rays dealt by material alone were 0.66 million.

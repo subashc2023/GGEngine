@@ -1654,6 +1654,8 @@ struct StaticTracker {
     relit_sun: [u32; 3],
     /// Rounds for which they still do so at the burst's budget.
     relit_burst: u32,
+    /// Whether that's for a lamp or for what stirred, which soon ends. Meshes may load for good.
+    relit_brief: bool,
 }
 
 /// What probes that look for walls look for.
@@ -1827,6 +1829,7 @@ impl StaticTracker {
             };
             if bursts {
                 tracker.relit_burst = RELIT_ROUNDS;
+                tracker.relit_brief = built != Rebuilt::Loaded;
             }
         }
         let pair_budget = match tracker.relit_burst {
@@ -2027,6 +2030,7 @@ impl BounceLightPass {
             false
         };
         let resets = state.update.pair_budget > self.state.base_pairs * BURST_MULTIPLIER;
+        let looks = self.static_tracker.relit_burst > 0 && self.static_tracker.relit_brief;
         let prev_seed = self.state.seed;
         self.state.updated(
             images,
@@ -2040,6 +2044,8 @@ impl BounceLightPass {
         }
         if resets {
             self.bursts = state.seen.number + LAST_FRAMES;
+        } else if looks {
+            self.bursts = self.bursts.max(state.seen.number + 1);
         }
     }
 
@@ -2052,7 +2058,8 @@ impl BounceLightPass {
     }
 
     /// Whether the frame before frame `number` updated the many probes that one does after a reset or a
-    /// cut ([`RESET_MULTIPLIER`]), or soon followed one, so that its time says little of those after.
+    /// cut ([`RESET_MULTIPLIER`]), soon followed one, or looked for what a lamp or a door changed. Its
+    /// time then says little of those after.
     pub(crate) fn bursts(&self, number: u64) -> bool {
         number <= self.bursts
     }
@@ -3659,6 +3666,7 @@ mod tests {
             let pending = door.evaluate(sig(42, 1, 2 + frame / 30), scene, PAIRS);
             door = pending.tracker;
             assert!(pending.relit == 0 || pending.pair_budget == PAIRS.burst);
+            assert!(pending.relit == 0 || door.relit_brief);
             pending.relit
         });
         let looks = looks.collect::<Vec<_>>();
@@ -3733,6 +3741,7 @@ mod tests {
             for frame in 0..2 * (TOTAL_PAIRS.div_ceil(PAIRS.burst) + RELIT_LEAST) {
                 let sig = sig(42, 2 + u64::from(frame / every), 1);
                 looks.push(step(&mut streams, false, sig).relit);
+                assert!(!streams.relit_brief);
             }
             looks.dedup_by_key(|look| *look & (RELIT_LOOKS | RELIT_REBUILT));
             let look = [FOLLOW | RELIT_REBUILT, RELIT_WARMS | RELIT_FOLLOWS];

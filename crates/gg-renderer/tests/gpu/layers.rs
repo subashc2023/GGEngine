@@ -473,6 +473,7 @@ pub(crate) fn sheens_match_paths_traced() {
             },
             [0.014, 0.029],
         ),
+        // Rough metal under a sky is up to 1.6% too bright, as `TAA_SKY_LIGHT_ERROR` says.
         (dusty(true, 0.0, Lit::Sky), [0.019, 0.031]),
         (dusty(true, 0.0, Lit::Lamp(0.0)), [0.005, 0.006]),
         (dusty(false, 0.12, Lit::Sky), [0.021, 0.064]),

@@ -845,7 +845,7 @@ impl Setting {
             Self::RenderScale => "Scales the 3D resolution. Lower values improve performance.",
             Self::DynamicResolution => "Lowers render resolution in heavy scenes to hold 60 FPS.",
             Self::Antialiasing => "Smooths jagged edges. TAA is smoothest; SMAA is sharpest.",
-            Self::Shadows => "Sets shadow detail. Ultra uses 256 MB of video memory.",
+            Self::Shadows => "Sets shadow detail. Ultra uses 320 MB of video memory.",
             Self::GlobalIllumination => "Lets light bounce off surfaces into shade. Off is faster.",
             Self::AmbientOcclusion => "Adds soft shadows where surfaces meet.",
             Self::Reflections => "Adds reflections to shiny surfaces. High performance cost.",

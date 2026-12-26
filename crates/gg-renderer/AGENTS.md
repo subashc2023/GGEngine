@@ -157,10 +157,11 @@ GG_RETRACE=30000 cargo test -p gg-renderer --test gpu -- "the_same: reflections"
 - 3,000 frames take a kernel about 50 seconds on an M5 Max whose GPU other programs share. Without
   `GG_RETRACE`, the test is skipped.
 - 3,000 frames find a fault of 1 frame in 1,000 19 times in 20.
-- Every kernel but fog's has traced 3,000 frames with none wrong. Reflections over lobes used to fail
-  in about 1 frame of 24,000: where only they fail, and once, trace them again before blaming a change.
-- Paths in fog fail in about 1 frame of 1,000, at a pixel or three. Small edits to them, such as an axis
-  for a lamp's inside, took that to 1 in 4.
+- Every kernel has traced 3,000 frames with none wrong, by hardware and walked. Reflections over lobes
+  used to fail in about 1 frame of 24,000: where only they fail, and once, trace them again before
+  blaming a change.
+- Paths in fog used to fail in about 1 frame of 1,000, at a pixel or three. Small edits to them, such as
+  an axis for a lamp's inside, took that to 1 in 4.
 - Where a kernel fails, have its walks hold less, as [trace.slang](shaders/trace.slang)'s header says.
 
 ## Profiling with Tracy

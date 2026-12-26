@@ -353,35 +353,38 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Lights with a size in the raster** (2026-12-24). Lamps' spheres and the sun's disk cast penumbrae
   that widen with distance and make highlights as wide as they are, held to paths traced. An image
   sky's sun takes its angle from the image.
+- **Dynamic resolution** (2026-12-25). A view under TAA draws smaller, down to two thirds of its scale,
+  to hold 60 frames a second, and a player can turn it off.
+- **Light in the air** (2026-12-25). Bounced light reaches fog, particles can be lit, and paths trace fog,
+  held to Cycles. A photographic tonemapper suits worlds lit like real places.
+- **Bounced light that keeps up** (2026-12-26). It settles within seconds of a cut to another scene, and
+  follows doors, screens and swapped materials within about one.
 
 ## Open
 
-- **Bistro back at 60 frames a second without reflections**: with them left out, a settled view at
-  3024×1890 on an M5 Max takes 24.9 ms, where it took 16.6 before lamps cast shadows, lights had
-  sizes and bounce light matched the paths. At the default render scale of 0.75 it takes 19.0 ms.
-  - The 19.0 ms are shading 6.9, probes' updates 4.3, antialiasing 2.6, glass 2.6, and culling,
-    visibility, shadow maps, occlusion's 0.9 and what comes after 2.6.
-  - About 10 ms doesn't shrink with the render scale: probes' updates, antialiasing's 3, glass's 1
-    and 1.6 of the rest. So 0.5 still takes 14 ms.
+- **Bistro at 60 frames a second at a render scale of 0.75**: a settled view at 3024×1890 on an M5 Max
+  takes 24 ms there, a Retina screen's default. So dynamic resolution draws it at 0.5, in 16.4 ms.
+  Without reflections it takes 16.6 ms at 0.75, and 23 at 1.
+  - The 24 ms are shading 6.6, reflections 5.9, fog and glass 3.9, antialiasing 2.3, probes' updates 2,
+    occlusion 1.5, and culling, visibility, shadow maps and what comes after 1.8.
+  - About 10 ms doesn't shrink with the render scale.
   - Of shading and glass, all lights take about 5.5 ms, 3.6 of it their shadows
     ([DEFECTS.md](DEFECTS.md) has a fix). The sky's and bounce light take about 4, 1.4 of it the
     look-ups in probes. Those at half the view's size would save under 0.5 ms, by estimate.
-  - With traced reflections, it takes 24.5 ms at a render scale of 0.75, 6 of them reflections. Dynamic
-    resolution draws it at 0.5, in 16.4 ms: reflections 3.3, shading 3.1 and probes 1.9.
-    - Its rays end at a roughness of 0.5. At 0.4 they would save another 1 ms, for light 1.5% farther
-      from the paths'.
+  - Reflections' rays end at a roughness of 0.5. At 0.4 they would save another 1 ms, for light 1.5%
+    farther from the paths'.
 - **Skin in the paths**: a random walk below the surface, held to Cycles in a box, is the branch
   `night/tracer`'s last commit. On KosmicKrisp its kernel loses writes in 1 or 2 of 3,000 images, and
   its docs and views are left. The raster's follows it.
 - **Reviews left**: lights of a size in the raster, clearcoats and sheens in the raster, and the light
   gathered at close range had no second reader, or one that didn't finish.
 - **Light gathered at close range, on by default**: `Settings::gathers_light` holds the render lab's
-  views to the paths, but takes Bistro's frames 1.2 to 1.3 times as long at 3024×1890 on an M5 Max,
+  views to the paths, but takes Bistro's frames 1.3 times as long at 3024×1890 on an M5 Max,
   and its noise fails four tests of still views.
   - Its rays go by the light probes found, which clears its clouding and sparks.
   - What it holds over frames starts over as dynamic resolution changes the drawn size. Its images need
     to be as big as the most the view is drawn at, as occlusion's are.
-  - In Bistro at 3024×1890 it adds 13 ms to a frame of 43, and 7 to one of 29 at a render scale of 0.75.
+  - In Bistro at 3024×1890 it adds 12 ms to a frame of 35, and 7 to one of 24 at a render scale of 0.75.
     Its rays and the light of what they hit take 12 and 7, and its blurs and means 2 and 1. Occlusion
     and shading then take 3 and 2 less. When rays were walked, lighting what they hit took a fifth of
     their time and going on past near hits a seventh, or nearly half together. So fewer lights a hit,
