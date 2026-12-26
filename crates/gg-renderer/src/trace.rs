@@ -303,7 +303,7 @@ pub(crate) struct Seen<'a> {
     pub(crate) exposure: f32,
     /// The exposure an emission of 1 shows as 1 at.
     pub(crate) emission_exposure: f32,
-    /// As [`MeshPass::uploaded`] says.
+    /// As [`MeshPass::surfaces_uploaded`] says.
     pub(crate) uploaded: bool,
     /// The paths a pixel takes in all: `Some(n)` stops at `n.max(1)`; `None` accumulates without a
     /// cap (up to `u32::MAX`).

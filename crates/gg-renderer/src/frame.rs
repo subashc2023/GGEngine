@@ -1301,6 +1301,7 @@ impl Renderer {
                 return skipped(&mut self.frames, skips, most, number, error);
             }
         };
+        self.carried.bounce.stirred(self.passes.meshes.stirred());
         if self.passes.meshes.scene_replaced() {
             self.carried.bounce.elsewhere();
             if let (Some(stood), Some(pass)) = (stood, &mut self.passes.bounce_light) {
@@ -1311,8 +1312,6 @@ impl Renderer {
                 let images = &mut self.carried.bounce;
                 pass.changes_scene(images, meshes, (&stood, &stands), view, most);
             }
-        } else if self.passes.meshes.scene_disturbed() {
-            self.carried.bounce.disturbed();
         }
         self.passes
             .meshes
@@ -2117,7 +2116,7 @@ impl Renderer {
                 turn: sky.map_or(0.0, |(source, _)| source.turn()),
                 exposure,
                 emission_exposure: data.emission_exposure(),
-                uploaded: self.passes.meshes.uploaded(),
+                uploaded: self.passes.meshes.surfaces_uploaded(),
                 samples: decided.samples,
                 bounces: decided.bounces,
                 glass_as_cycles: self.glass_as_cycles,
@@ -2132,7 +2131,7 @@ impl Renderer {
         } else if let (true, Some(traced), Some(gathered)) =
             (has_bounce_plan, &mut self.passes.traced, gathered)
         {
-            let uploaded = self.passes.meshes.uploaded();
+            let uploaded = self.passes.meshes.surfaces_uploaded();
             let new_tree = bounce_traced.is_some_and(|plan| plan.has_new_tree(&frame));
             traced.prepare_emitters(number, gathered, uploaded, new_tree);
         }
@@ -2712,6 +2711,9 @@ impl Renderer {
             self.carried.reflections.moved(moved);
             self.carried.fog.moved(moved);
             self.carried.bounce.moved(moved);
+            if let Some(pass) = &mut self.passes.bounce_light {
+                pass.moved(moved);
+            }
             self.passes.motion_blur.moved(moved);
         }
         // TAA's history, depth of field's CoC history, skinning's previous-frame poses,

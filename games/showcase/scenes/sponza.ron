@@ -303,11 +303,11 @@
                     height: 0.0,
                     start: 0.0,
                     opacity: 1.0,
-                    color: (0.38, 0.38, 0.38),
+                    color: (0.9, 0.9, 0.9),
                     luminance: 10000.0,
                     sun: 0.4,
                     anisotropy: 0.65,
-                    volume: 0.0,
+                    volume: 64.0,
                 )),
                 reflections: Some((
                     distance: 100.0,

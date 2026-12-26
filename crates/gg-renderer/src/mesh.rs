@@ -328,12 +328,20 @@ pub(crate) struct MeshPass {
     /// How often a material in use, or a texture that a material samples, changed
     /// ([`surface_changes`](Self::surface_changes)).
     surface_changes: u64,
+    /// How often frames wrote into a texture that a material samples
+    /// ([`surface_writes`](Self::surface_writes)).
+    surface_writes: u64,
     /// How many frames' shaders, scene updates, or origin moves changed what's drawn
     /// ([`scene_changes`](Self::scene_changes)).
     scene_changes: u64,
+    /// How far across what came, went, left rest or came to it in the last frame is
+    /// ([`stirred`](Self::stirred)).
+    stirred: f32,
     /// The regions of a written texture's writes this frame, kept so writes allocate nothing once
     /// grown.
     regions: Vec<([u32; 2], [u32; 2])>,
+    /// Whether the last frame's uploads wrote into a texture that a material samples.
+    surfaces_written: bool,
     /// Scratch buffer for remapping model draw material handles to table rows before uploading
     /// per-frame `Draws::params`.
     pub(super) params_scratch: Vec<u8>,
@@ -728,8 +736,11 @@ impl MeshPass {
             mesh_changes: 0,
             meshes_gone: 0,
             surface_changes: 0,
+            surface_writes: 0,
             scene_changes: 0,
+            stirred: 0.0,
             regions: Vec::new(),
+            surfaces_written: false,
             params_scratch: Vec::new(),
             removed_materials: Vec::new(),
             misfit_warned: AtomicBool::new(false),
@@ -835,6 +846,12 @@ impl MeshPass {
         self.uploaded
     }
 
+    /// Whether they changed what surfaces give off or send on: as [`uploaded`](Self::uploaded) says, or by
+    /// writing into a texture that a material samples.
+    pub(crate) fn surfaces_uploaded(&self) -> bool {
+        self.uploaded || self.surfaces_written
+    }
+
     /// Whether any material has a clearcoat, which paths traced then trace.
     pub(crate) fn has_clearcoats(&self) -> bool {
         self.materials.entries.iter().any(model::Entry::is_coated)
@@ -862,9 +879,15 @@ impl MeshPass {
     }
 
     /// How often what surfaces are made of changed: a material in use, or a texture that a material
-    /// samples. Pages of glyphs, maps and other textures that only sprites show don't count.
+    /// samples. Pages of glyphs, maps and other textures that only sprites show don't count. Nor does a
+    /// write into one that frames wrote into lately, such as a screen that plays.
     pub(crate) fn surface_changes(&self) -> u64 {
         self.surface_changes
+    }
+
+    /// How often frames wrote into a texture that a material samples.
+    pub(crate) fn surface_writes(&self) -> u64 {
+        self.surface_writes
     }
 
     /// How many frames' shaders, scene updates, or origin moves have changed what's drawn.
@@ -882,9 +905,11 @@ impl MeshPass {
         self.scene.replaced()
     }
 
-    /// Whether they brought or took an instance, or changed one that held still.
-    pub(crate) fn scene_disturbed(&self) -> bool {
-        self.scene.disturbed()
+    /// The greatest radius, in world units, of the traced instances that they brought or took, or that
+    /// left where they held still or came to rest, times [`Moved::One::stirs`](scene::Moved::One::stirs). 0
+    /// for none. What goes on moving isn't among them.
+    pub(crate) fn stirred(&self) -> f32 {
+        self.stirred
     }
 
     /// A fingerprint of each of the scene's traced instances, in order: its mesh, shader, place and

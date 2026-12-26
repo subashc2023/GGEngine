@@ -211,6 +211,7 @@ impl Casters {
             shader,
             transform,
             still,
+            ..
         } = moved
         else {
             self.scene_all = true;

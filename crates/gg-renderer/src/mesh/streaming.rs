@@ -10,7 +10,7 @@ use gg_gpu::{Device, Frame, GpuBuffer, MemoryBudget, Texture as GpuTexture, Text
 use tracing::{debug, warn};
 
 use super::registry::{MeshletParts, Positions};
-use super::{Change, GpuMesh, Held, Lods, MeshPass, StagedTable};
+use super::{Change, GpuMesh, Held, Lods, MeshPass, STILL_AFTER, StagedTable};
 use crate::packed::MeshletBounds;
 use crate::sky::SkySunData;
 use crate::texture::{self, Map, Texels};
@@ -25,6 +25,7 @@ use crate::{Draws, Streaming, Uploads, codes, model};
 /// - Whether removed. A removed handle shows its kind's stand-in for good, because stale handles
 ///   may sample it.
 /// - How many times its pixels have changed: each image it switched to, and each frame's writes.
+/// - The frame that last wrote into it, or 0.
 /// - A written texture's size and format, until its first write gives it an image
 ///   ([`Textures::reserve_written`](crate::Textures::reserve_written)).
 pub(super) struct TextureSlot {
@@ -32,6 +33,7 @@ pub(super) struct TextureSlot {
     kind: texture::Kind,
     removed: bool,
     shown: u64,
+    written: u64,
     sun: Option<SkySunData>,
     unmade: Option<([u32; 2], TextureFormat)>,
 }
@@ -1285,6 +1287,7 @@ impl MeshPass {
         let frame_number = frame.number();
         self.apply_cpu_uploads(uploads, frame_number, finished);
         let changes = std::mem::take(&mut self.cpu_uploaded) || !uploads.textures.is_empty();
+        self.surfaces_written = false;
         self.stand_ins.write(frame)?;
         let mut done = 0;
         let mut texture_error = None;
@@ -1641,6 +1644,14 @@ impl MeshPass {
                             let pixels = &uploads.write_bytes[start..start + len];
                             frame.write_texture_regions(texture, &self.regions, pixels)?;
                             slot.shown += 1;
+                            let last = std::mem::replace(&mut slot.written, frame.number());
+                            let mut materials = self.materials.entries();
+                            if !is_data_run && materials.any(|(_, entry)| entry.samples(index)) {
+                                self.surfaces_written = true;
+                                self.surface_writes += 1;
+                                let still = frame.number() - last >= STILL_AFTER;
+                                self.surface_changes += u64::from(still);
+                            }
                         }
                     }
                 } else {
@@ -1751,6 +1762,7 @@ impl MeshPass {
                     kind,
                     removed: false,
                     shown: 0,
+                    written: 0,
                     sun: None,
                     unmade: written.map(|size| (size, format.format())),
                 });
@@ -1852,6 +1864,7 @@ impl MeshPass {
                     kind,
                     removed: false,
                     shown: 1,
+                    written: 0,
                     sun: added.sun,
                     unmade: None,
                 });

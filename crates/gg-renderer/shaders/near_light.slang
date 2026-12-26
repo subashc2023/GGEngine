@@ -254,7 +254,7 @@ float relit_at(Near near, float3 world, float3 normal) {
             float4 state =
                 textures[probes.states].Load(int3(int2(probe_texel(probes.wraps[c].w, there)), 0));
             float3 to_probe = corner.xyz - world + (base + float3(step) + state.xyz) * corner.w;
-            if (state.w >= 1.0 && dot(to_probe, normal) > 0.0) {
+            if (state.w > 0.0 && dot(to_probe, normal) > 0.0) {
                 float3 along = select(step != 0u, part, 1.0 - part);
                 float weight = along.x * along.y * along.z;
                 on += weight;

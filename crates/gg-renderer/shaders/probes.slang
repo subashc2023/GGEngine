@@ -13,7 +13,7 @@
 // 5. `states_main` (runs BEFORE irradiance & distances): stabilizes probe offsets and open-air
 //    hysteresis, writes updated states, and packs `(active, reset_age, age)` into `selected.y`.
 // 6. `irradiance_main` & `distances_main`: skip OFF probes completely, integrate interior texels
-//    into linear-space running means + sqrt storage encoding / cell-normalized moments, and mirror
+//    into linear-space running means + sqrt storage encoding / moments of nearness, and mirror
 //    the moments' 1-texel octahedral borders. While the lights or the meshes change,
 //    `irradiance_main` finds what changed, and the probes that must warm anew.
 
@@ -354,22 +354,19 @@ Due due_of(ProbeUpdate update, uint g) {
     due.warms = !due.enters && due.age < (due.seen ? WARM_AGE : KEPT_IN_STEP);
 
     if ((update.relit & RELIT_LOOKS) != 0u) {
-        // Each looks once. Those that start from nothing wait for the others.
+        // Each looks once, those that are off last. Those that start from nothing wait for the others.
         bool looks = (update.relit & RELIT_REBUILT) != 0u || due.active;
-        due.key = looks && waited > update.looked ? KEY_DUE + (due.seen ? 0u : 1u) : KEYS;
+        uint order = !due.active ? 2u : due.seen ? 0u : 1u;
+        due.key = looks && waited > update.looked ? KEY_DUE + order : KEYS;
         return due;
     }
     if (due.enters) {
         due.key = KEY_ENTERS + PROBE_CASCADES - 1u - cascade;
         return due;
     }
-    // Until every probe has entered, light doesn't bounce, and what warms by it waits.
-    if (update.bouncing == 0u) {
-        return due;
-    }
     uint age = uint(due.age);
     if (due.warms) {
-        due.key = due.age < KEPT_IN_STEP ? KEY_STEPS + age - 1u : KEY_WARMS + (age - 6u) / 2u;
+        due.key = due.age < KEPT_IN_STEP ? KEY_STEPS + max(age, 1u) - 1u : KEY_WARMS + (age - 6u) / 2u;
         return due;
     }
     if (due.age < WARM_AGE) {
@@ -477,12 +474,15 @@ void schedule_main(uint3 local: SV_GroupThreadID) {
     GroupMemoryBarrierWithGroupSync();
 
     if (t == 0u) {
+        // Until every probe has entered, light doesn't bounce, and all but those that enter wait.
+        bool enters = update.bouncing == 0u && sched_enters > 0u;
+        uint warms = enters ? KEY_STEPS : KEY_REFINES;
         uint warming = 0u;
         uint rest = 0u;
         for (uint key = 0u; key < KEYS; key++) {
-            if (key < KEY_REFINES) {
+            if (key < warms) {
                 warming += sched_keyed[key];
-            } else {
+            } else if (!enters) {
                 rest += sched_keyed[key];
             }
         }
@@ -491,7 +491,7 @@ void schedule_main(uint3 local: SV_GroupThreadID) {
         uint warm = min(warming, update.pair_budget - kept);
         uint steady = min(update.steady_budget, update.pair_budget);
         uint others = min(rest, max(kept, max(steady, warm) - warm));
-        sched_warming = cut_off(0u, KEY_REFINES, warm);
+        sched_warming = cut_off(0u, warms, warm);
         sched_rest = cut_off(KEY_REFINES, KEYS, others);
         sched_whole = warm - sched_warming.y + others - sched_rest.y;
     }
@@ -612,6 +612,8 @@ groupshared float st_min_back[RAYS];
 groupshared uint st_min_back_ray[RAYS];
 groupshared float st_far_front[RAYS];
 groupshared uint st_far_front_ray[RAYS];
+groupshared float st_near[RAYS];
+groupshared float2 st_nears;
 // Walls near the probe: the way to each, and how far it is, by the nearest ray that hits it, and then
 // by the plane through all its hits. Those are summed in cells: their parts' squares, the products of
 // two parts (yz, zx and xy) and the parts.
@@ -622,6 +624,23 @@ groupshared float3 st_parts[RAYS];
 groupshared uint st_on_wall[RAYS];
 groupshared float st_off_wall[RAYS];
 groupshared uint st_off_wall_ray[RAYS];
+
+// How far a ray of `reach` (`probe_light`) reaches in cells, `inv_spacing` a unit, at most
+// `MOST_NORM`. A back face counts as nearer than it is, so what's behind it stays hidden.
+float reach_cells(float reach, float inv_spacing) {
+    float cells = reach >= SKY_MISS_THRESHOLD ? MOST_NORM
+        : (reach < 0.0 ? -0.2 * reach : reach) * inv_spacing;
+    return min(cells, MOST_NORM);
+}
+
+// How far a ray of reach `reach` goes within two cells, 0 to 1: shading reads no probe's distances past
+// that. The rays of a record end where they did unless something came or went, so their mean says
+// whether it did. It must by `SHIFTS`: by a third of a cell in six rays.
+static const float SHIFTS = 6.0 * 0.3 / (2.0 * float(RAYS));
+
+float near_reach(float reach, float spacing) {
+    return min(reach_cells(reach, 1.0 / spacing), 2.0) / 2.0;
+}
 
 // Whether ray `way`, of reach `reach`, hits the wall at `wall`, a way and how far it is, to within a
 // tenth of `spacing`.
@@ -671,6 +690,11 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
     uint slot = update.wraps[cascade].w;
     float spacing = max(update.corners[cascade].w, 1e-6);
     uint packed_flags = 0u;
+    uint3 turns_at = uint3(turns_texel(slot, pair_in_c), 0u);
+    uint3 nears_at = turns_at + uint3(1u, 0u, 0u);
+    if (r == 0u) {
+        st_nears = storage[update.states_storage][nears_at].xy;
+    }
 
     for (uint half = 0u; half < 2u; half++) {
         uint probe_idx = pair_in_c * 2u + half;
@@ -699,11 +723,13 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
         st_min_back_ray[r] = r;
         st_far_front[r] = is_front ? reach : (is_sky ? (MOST_NORM * spacing) : 0.0);
         st_far_front_ray[r] = r;
+        st_near[r] = near_reach(reach, spacing) / float(RAYS);
 
         for (uint apart = RAYS / 2u; apart > 0u; apart >>= 1u) {
             GroupMemoryBarrierWithGroupSync();
             if (r < apart) {
                 uint o = r + apart;
+                st_near[r] += st_near[o];
                 st_backs[r] += st_backs[o];
                 if (st_min_front[o] < st_min_front[r]) {
                     st_min_front[r] = st_min_front[o];
@@ -918,9 +944,20 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
 
             storage[update.states_storage][uint3(probe_xy, 0u)] = float4(new_offset, next_state);
             uint age_u = active ? clamp(uint(next_state + 0.5), 1u, history_of(selected)) : 1u;
+            // Where rays traced again end elsewhere, something came or went near the probe. Only a look for
+            // that asks: a body that walks by moves them too, and a lamp's looks would start it over.
+            bool again = follows(update, prev_state);
+            float near = st_nears[half];
+            bool shifted = again && (update.relit & RELIT_REBUILT) != 0u
+                && abs(st_near[0] - near) > SHIFTS;
+            // As `irradiance_main` keeps their record.
+            bool settled = again || ((update.relit & RELIT_WAITS) != 0u && next_state >= WARM_AGE
+                                     && !reset_age);
+            st_nears[half] = settled && !shifted ? near : st_near[0];
             uint half_flags = (active ? HALF_FLAG_ACTIVE : 0u)
                             | (reset_age ? HALF_FLAG_RESET_AGE : 0u)
-                            | (follows(update, prev_state) ? HALF_FLAG_FOLLOWS : 0u)
+                            | (again ? HALF_FLAG_FOLLOWS : 0u)
+                            | (shifted ? HALF_FLAG_SHIFTED : 0u)
                             | ((age_u & HALF_AGE_MASK) << HALF_AGE_SHIFT);
             if (half == 0u) {
                 packed_flags = half_flags & 0xFFFFu;
@@ -933,19 +970,12 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
 
     if (r == 0u) {
         push.selected[pair_idx].y = packed_flags;
-        uint3 turns_at = uint3(turns_texel(slot, pair_in_c), 0u);
         float4 turns = storage[update.states_storage][turns_at];
         storage[update.states_storage][turns_at] =
             float4(turns.x, turns_stamp(update.seed), turns.zw);
+        float4 nears = storage[update.states_storage][nears_at];
+        storage[update.states_storage][nears_at] = float4(st_nears, nears.zw);
     }
-}
-
-// How far a ray of `reach` (`probe_light`) reaches in cells, `inv_spacing` a unit, at most
-// `MOST_NORM`. A back face counts as nearer than it is, so what's behind it stays hidden.
-float reach_cells(float reach, float inv_spacing) {
-    float cells = reach >= SKY_MISS_THRESHOLD ? MOST_NORM
-        : (reach < 0.0 ? -0.2 * reach : reach) * inv_spacing;
-    return min(cells, MOST_NORM);
 }
 
 // Shared tile and preloaded rays for `irradiance_main`.
@@ -1059,7 +1089,7 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
         irr_sky[r] = sky;
     }
     irr_moved[local_idx] = 0u;
-    if ((update.relit & RELIT_REBUILT) != 0u) {
+    if ((update.relit & (RELIT_REBUILT | RELIT_FOLLOWS)) == RELIT_REBUILT) {
         float2 uv = tile_uv(pair_tile(slot, probe_idx), DISTANCES_SIDE, irr_dirs[local_idx],
                             DISTANCES_SIZE);
         float4 both =
@@ -1067,8 +1097,8 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
         float2 moments = half == 0u ? both.rg : both.ba;
         float spread = sqrt(max(moments.y - moments.x * moments.x, 0.0));
         float reach = reach_cells(irr_rays[local_idx].w, 1.0 / max(update.corners[cascade].w, 1e-6));
-        irr_moved[local_idx] =
-            abs(reach - moments.x) > max(2.0 * spread, REBUILT_REACH) ? 1u : 0u;
+        irr_moved[local_idx] = abs(nearness_of(reach) - moments.x) > 2.0 * spread
+            && abs(reach - cells_of(moments.x)) > REBUILT_REACH ? 1u : 0u;
     }
     if (update.emitter_count > 0u && local_idx < NEE_RAYS) {
         uint nee_base = nee_first + local_idx * 2u;
@@ -1188,12 +1218,19 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     if ((update.relit & (RELIT_LOOKS | RELIT_FOLLOWS)) == RELIT_LOOKS && age >= WARM_AGE) {
         if (abs(means.x - means.y) / max(max(means.x, means.y), dark) > RELIT) {
             age = 1.0;
-            count = age;
+            count = age + ANEW_SHOWS;
         }
     }
-    if (moved >= REBUILT_RAYS && age >= WARM_AGE) {
-        age = 0.0;
-        count = age;
+    bool shifted = (half_flags & HALF_FLAG_SHIFTED) != 0u
+        || (moved >= REBUILT_RAYS && age >= WARM_AGE);
+    if (shifted && local_idx == 0u) {
+        uint others;
+        InterlockedOr(((uint*)push.selected)[pair_idx * 4u + 3u],
+                      5u << (SHARES_ANEW_SHIFT + half), others);
+    }
+    if (shifted && !again) {
+        age = 1.0;
+        count = ANEW_SHOWS;
     }
 
     uint3 record_at = uint3(record_texel(slot, probe_idx), 0u);
@@ -1220,7 +1257,7 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
             InterlockedOr(((uint*)push.selected)[pair_idx * 4u + 3u],
                           1u << (SHARES_ANEW_SHIFT + half), others);
         }
-        records = changed > LEAST_CHANGE;
+        records = changed > LEAST_CHANGE || shifted;
         // What it holds from here on is what its last updates would find.
         recent.z = records ? 0.0 : recent.z;
         if (records && count > 0.0) {
@@ -1240,13 +1277,15 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
             // It stays warm, though: one that warms no longer follows, and would hold on to light that's
             // still leaving the room.
             float holds = max(means.y + (light.x - light.y) * left, 0.0);
-            bool anew = changed >= ANEW
+            bool anew = shifted || changed >= ANEW
                 || (age < LATELY && changed > STILL_CHANGES
                     && abs(means.x - holds) > LATELY_OFF * max(means.x, holds));
             float error = anew ? 1.0 : changed * changed;
             kept = lerp(kept, fresh, error);
             kept_sky = lerp(kept_sky, fresh_sky, error);
-            float counts = anew ? 1.0 : max(round(1.0 / (1.0 / age + error)), WARM_AGE);
+            float counts = shifted ? ANEW_SHOWS
+                : anew ? 1.0 + ANEW_SHOWS
+                : max(round(1.0 / (1.0 / age + error)), WARM_AGE);
             count = counts < age - 1.0 ? counts : count;
         }
     } else {
@@ -1307,7 +1346,7 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
 
 // Shared tile and preloaded ray distances for `distances_main`.
 groupshared float3 dist_dirs[2][RAYS];
-groupshared float dist_reach[2][RAYS];
+groupshared float dist_near[2][RAYS];
 // 1 for a ray that found the sky, 0 for one that found something, and -1 for one that found a back face.
 groupshared float dist_sky[2][RAYS];
 groupshared float4 dist_tile[DISTANCES_TILE][DISTANCES_TILE];
@@ -1330,7 +1369,7 @@ float2 share_weight(float2 x) {
     return y * y;
 }
 
-// Integrates cell-normalized radial distance moments (even probe RG, odd probe BA) for one
+// Integrates the moments of how near rays end, `nearness_of` (even probe RG, odd probe BA), for one
 // selected pair (`16x16` tile with 1-texel octahedral border), avoiding write-write races.
 //
 // An update counts in a texel's mean by how much its rays weigh there, because a narrow lobe holds
@@ -1349,7 +1388,9 @@ void distances_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     // Rays traced again say nothing new, except of the sky, where what came or went hid it from them.
     bool2 active = (flags & (HALF_FLAG_ACTIVE | HALF_FLAG_FOLLOWS)) == HALF_FLAG_ACTIVE;
     bool2 anew = (sel.w & (uint2(1u, 2u) << SHARES_ANEW_SHIFT)) != 0u;
-    if (!any(active) && !any(anew)) {
+    // Nor of how far things are, unless what came or went moved them.
+    bool2 shifted = (sel.w & (uint2(1u, 2u) << DISTANCES_ANEW_SHIFT)) != 0u;
+    if (!any(active) && !any(anew) && !any(shifted)) {
         return;
     }
 
@@ -1365,7 +1406,7 @@ void distances_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
             dist_dirs[half][local_idx] =
                 ray_way(probe_place(slot, pair_in_c * 2u + half), half_turn(sel, half), local_idx);
             float reach = push.rays[(pair_idx * 2u + half) * ALL_RAYS + local_idx].w;
-            dist_reach[half][local_idx] = reach_cells(reach, inv_spacing);
+            dist_near[half][local_idx] = nearness_of(reach_cells(reach, inv_spacing));
             dist_sky[half][local_idx] =
                 reach < 0.0 ? -1.0 : (reach >= SKY_MISS_THRESHOLD ? 1.0 : 0.0);
         }
@@ -1379,21 +1420,22 @@ void distances_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
         float4 pair = storage[update.distances_storage][uint3(tile_origin + thread.xy, 0u)];
         float3 dir = texel_way(thread.xy, DISTANCES_SIDE);
         for (uint half = 0u; half < 2u; half++) {
-            if (!active[half]) {
+            if (!active[half] && !shifted[half]) {
                 continue;
             }
             float2 sum = float2(0.0);
             float w_sum = 0.0;
             for (uint r = 0u; r < RAYS; r++) {
                 float w = pow(max(dot(dir, dist_dirs[half][r]), 0.0), DISTANCE_POWER);
-                float cells = dist_reach[half][r];
-                sum += float2(cells, cells * cells) * w;
+                float nearness = dist_near[half][r];
+                sum += float2(nearness, nearness * nearness) * w;
                 w_sum += w;
             }
-            float2 fresh = w_sum > 1e-12 ? sum / w_sum : float2(MOST_NORM, MOST_NORM * MOST_NORM);
+            float farthest = nearness_of(MOST_NORM);
+            float2 fresh = w_sum > 1e-12 ? sum / w_sum : float2(farthest, farthest * farthest);
             float2 kept = half == 0u ? pair.rg : pair.ba;
             float alpha = 1.0;
-            if ((flags[half] & HALF_FLAG_RESET_AGE) == 0u && all_finite2(kept)) {
+            if (!shifted[half] && (flags[half] & HALF_FLAG_RESET_AGE) == 0u && all_finite2(kept)) {
                 float age = float(max((flags[half] >> HALF_AGE_SHIFT) & HALF_AGE_MASK, 1u));
                 float runs = bounced_share(float(history_of(sel)));
                 float share = w_sum / (float(RAYS) * DISTANCE_SHARE);

@@ -4035,7 +4035,9 @@ void probe_rays<S : IScene>(S scene, uint group_x, uint ray_idx) {
     uint place = probe_place(slot, probe_idx);
     uint turn = half_turn(probes.selected[pair_idx], half);
     float3 dir = ray_way(place, turn, ray_idx);
-    float4 found = probe_light(scene, origin, dir, update.bouncing != 0u,
+    // The frame that finds that all have entered knows it first.
+    bool bouncing = update.bouncing != 0u || probes.control[0].w == 0u;
+    float4 found = probe_light(scene, origin, dir, bouncing,
                                update.emission_exposure, group_x, ray_idx);
     // Read anew after a walk, which may lose an address held: a write would then land anywhere.
     float4* found_at = loadAligned<8>(push.probes).rays;
@@ -4048,7 +4050,7 @@ void probe_rays<S : IScene>(S scene, uint group_x, uint ray_idx) {
         float4 way = ways[group_x * NEE_STRIDE + AIMED_WAYS + aimed];
         float4 lit = float4(0.0);
         if (way.w > 0.0) {
-            lit = probe_light(scene, origin, way.xyz, update.bouncing != 0u,
+            lit = probe_light(scene, origin, way.xyz, bouncing,
                               update.emission_exposure, group_x, RAYS + aimed);
         }
         found_at = loadAligned<8>(push.probes).rays;

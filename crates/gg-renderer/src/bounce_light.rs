@@ -175,6 +175,21 @@ const RELIT_ROUNDS: u32 = 4;
 
 /// The frames that probes found relit warm for at least, before how many still do is read back.
 const RELIT_LEAST: u32 = 6;
+/// And at most, in frames. Those round one that warms may start over by its noise, and it by theirs, for
+/// good.
+const RELIT_MOST: u32 = 32;
+
+/// The radius, in [`BounceLight::spacing`]s, from which what comes, goes, leaves rest or comes to it has
+/// probes look for what it changed ([`MeshPass::stirred`]): a door's. Smaller things block few of their
+/// rays, and they find those by new ones.
+const STIRS_LEAST: f32 = 1.0;
+
+/// Such a look's rounds are paid back over [`STIRS_SHARE`] times as many frames. While fewer than
+/// [`STIRS_OWED`] are owed it takes the burst's budget, and past twice as many it waits. So probes look at
+/// once for a door, though it's opened and closed twice within 12 s in a hall, and in a third of the
+/// frames for what stirs for good, as machines do.
+const STIRS_SHARE: u32 = 3;
+const STIRS_OWED: u32 = 720;
 
 /// Bits of `ProbesUpdate::relit`: what probes do after the lights or the scene change, as
 /// `shaders/bounce.slang` says.
@@ -802,8 +817,8 @@ pub(crate) struct Images {
     cut_pending: bool,
     /// Latched on [`Images::elsewhere`], alike.
     elsewhere: bool,
-    /// Latched on [`Images::disturbed`], alike.
-    disturbed: bool,
+    /// The greatest radius told [`Images::stirred`], alike.
+    stirred: f32,
     /// Latched true once initial scene streaming and BVH building finish. Only a cut to a view whose
     /// scene still loads resets it, because all it lights by is new.
     initial_load_complete: bool,
@@ -875,10 +890,10 @@ impl Images {
         self.elsewhere = true;
     }
 
-    /// Latches that a cut which has yet to be drawn brought, took or moved a part of the scene. The probes
-    /// that go on then look whether they see through what's new.
-    pub(crate) fn disturbed(&mut self) {
-        self.disturbed |= self.cut_pending;
+    /// Latches that a part of the scene of `radius` came, went, left where it held still or came to rest
+    /// ([`MeshPass::stirred`]). The probes that go on then look whether they see through what's new.
+    pub(crate) fn stirred(&mut self, radius: f32) {
+        self.stirred = self.stirred.max(radius);
     }
 
     /// Moves the cascades along with the view as it jumps to frame-space `eye`, which looks along `ahead`.
@@ -916,7 +931,7 @@ impl Images {
         self.needs_clear = false;
         self.cut_pending = false;
         self.elsewhere = false;
-        self.disturbed = false;
+        self.stirred = 0.0;
         self.initial_load_complete = false;
         self.focus = Focus::default();
         self.grown = 0;
@@ -973,8 +988,8 @@ pub(crate) struct FrameState {
     resets_all: bool,
     /// Whether it cuts and yet keeps the probes that the new view stands among.
     cut_among: bool,
-    /// Whether a part of the scene came, went or moved with that cut.
-    disturbed: bool,
+    /// Whether a part of the scene as large as [`STIRS_LEAST`] came, went, left rest or came to it.
+    stirred: bool,
     octave_stepped: bool,
     next_seed: u32,
     next_burst_frames: u32,
@@ -1225,7 +1240,7 @@ impl SchedulerState {
             cascade_mask,
             resets_all,
             cut_among,
-            disturbed: cut_among && images.disturbed,
+            stirred: images.stirred >= STIRS_LEAST * light.spacing,
             octave_stepped,
             next_seed,
             next_burst_frames,
@@ -1281,7 +1296,7 @@ impl SchedulerState {
         images.needs_clear = false;
         images.cut_pending = false;
         images.elsewhere = false;
-        images.disturbed = false;
+        images.stirred = 0.0;
         let after_is_ready = !partial_after && streaming_empty_after;
         let load_completed =
             after_is_ready && (state.needs_clear || state.next_initial_load_complete);
@@ -1528,8 +1543,10 @@ impl SkySignature {
 struct SceneSignature {
     mesh_changes: u64,
     surface_changes: u64,
+    surface_writes: u64,
     scene_changes: u64,
     draws_hash: [u64; 2],
+    /// [`fingerprint_lights`] as they last changed, whatever the frame's origin is.
     lights_hash: [u64; 2],
     /// The directional lights' [`GpuLight::sunlight`] together.
     sun_bits: [u32; 3],
@@ -1543,6 +1560,7 @@ struct SceneSignature {
 fn scene_signature(
     meshes: &MeshPass,
     inputs: StaticInputs<'_>,
+    lights_hash: [u64; 2],
     emitter_count: u32,
     origin: DVec3,
     emission_exposure: f32,
@@ -1552,9 +1570,10 @@ fn scene_signature(
     SceneSignature {
         mesh_changes: meshes.mesh_changes(),
         surface_changes: meshes.surface_changes(),
+        surface_writes: meshes.surface_writes(),
         scene_changes: meshes.scene_changes(),
         draws_hash: fingerprint_bytes(draw_scratch),
-        lights_hash: fingerprint_lights(inputs.lights),
+        lights_hash,
         sun_bits: (inputs.lights.iter().map(GpuLight::sunlight).sum::<Vec3>())
             .to_array()
             .map(f32::to_bits),
@@ -1603,11 +1622,15 @@ struct StaticTracker {
     relit_rounds: u32,
     /// Whether they look for it, or warm.
     relit_finds: bool,
-    /// Whether all of them do in this round, for meshes that came or went.
-    relit_rebuilt: bool,
-    /// Whether they do in the next one, for those that did since this one began. Were it to begin again
-    /// for each, none would end while a level streams in, and probes that scroll in wait for its end.
-    relit_rebuilt_next: bool,
+    /// What was built anew that this round looks for.
+    relit_rebuilt: Rebuilt,
+    /// And the next one, for what was since this one began. Were it to begin again for each, none would
+    /// end while a level streams in, and probes that scroll in wait for its end.
+    relit_rebuilt_next: Rebuilt,
+    /// Whether something stirred ([`STIRS_LEAST`]) that probes have yet to look for, and the frames that
+    /// they owe for what they did ([`STIRS_OWED`]).
+    stirs: bool,
+    stirs_owed: u32,
     /// Of `relit_rounds`, those by new rays: after the sun jumped, or for what changed as probes warmed
     /// from a reset, by rays that found some of it.
     relit_anew: u32,
@@ -1631,6 +1654,17 @@ struct StaticTracker {
     relit_sun: [u32; 3],
     /// Rounds for which they still do so at the burst's budget.
     relit_burst: u32,
+}
+
+/// What probes that look for walls look for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Rebuilt {
+    #[default]
+    None,
+    /// An instance that came, went, left rest or came to it. Those that are on look.
+    Stirred,
+    /// Meshes that came or went, of which there may be a level's. All of them look.
+    Loaded,
 }
 
 /// What a frame's probes do about the past, evaluated during recording and committed after submit.
@@ -1663,8 +1697,10 @@ struct Scene {
     starting: bool,
     /// Whether a lamp came, went or was switched.
     switched: bool,
-    /// Whether a part of it came, went or moved with a cut that kept the probes.
-    disturbed: bool,
+    /// Whether it cuts to another view and keeps the probes.
+    cut: bool,
+    /// Whether a part of it came, went, left rest or came to it.
+    stirred: bool,
 }
 
 /// What the probes' updates take, in pairs.
@@ -1699,14 +1735,17 @@ impl StaticTracker {
         };
         if scene.reset {
             (tracker.relit_rounds, tracker.relit_anew) = (0, 0);
-            (tracker.relit_rebuilt_next, tracker.relit_switched) = (false, false);
+            (tracker.relit_rebuilt_next, tracker.relit_switched) = (Rebuilt::None, false);
             tracker.relit_lasts = 0;
         }
         let done = match tracker.relit_finds {
-            true if tracker.relit_rebuilt => tracker.relit_done >= TOTAL_PAIRS,
+            true if tracker.relit_rebuilt == Rebuilt::Loaded => tracker.relit_done >= TOTAL_PAIRS,
             true => tracker.relit_done >= pairs.active,
             // A few go on turning on.
-            false => tracker.relit_done >= RELIT_LEAST && pairs.warming <= pairs.burst / 16,
+            false => {
+                tracker.relit_done >= RELIT_LEAST && pairs.warming <= pairs.burst / 16
+                    || tracker.relit_done >= RELIT_MOST
+            }
         };
         if tracker.relit_rounds > 0 && done {
             if !tracker.relit_finds {
@@ -1720,8 +1759,10 @@ impl StaticTracker {
                 tracker.relit_burst = tracker.relit_burst.saturating_sub(1);
             }
             tracker.relit_finds = !tracker.relit_finds;
-            tracker.relit_rebuilt =
-                tracker.relit_finds && std::mem::take(&mut tracker.relit_rebuilt_next);
+            tracker.relit_rebuilt = match tracker.relit_finds {
+                true => std::mem::take(&mut tracker.relit_rebuilt_next),
+                false => Rebuilt::None,
+            };
             (tracker.relit_done, tracker.relit_looked) = (0, 0);
             tracker.relit_again &= !tracker.relit_finds;
         }
@@ -1730,9 +1771,28 @@ impl StaticTracker {
         let late = std::mem::take(&mut tracker.relit_switched);
         let relit = late || last.is_some_and(|last| !last.lit_as(&signature));
         // What a wall that has loaded hides, probes go on holding, as light through it.
-        let built =
-            scene.partial || scene.disturbed || last.is_some_and(|last| !last.built_as(&signature));
-        if relit || built {
+        let loaded = scene.partial
+            || scene.cut && scene.stirred
+            || last.is_some_and(|last| !last.built_as(&signature));
+        tracker.stirs = (tracker.stirs || scene.stirred) && !scene.reset;
+        tracker.stirs_owed = tracker.stirs_owed.saturating_sub(1);
+        let owed = tracker.stirs_owed;
+        let built = if loaded {
+            tracker.stirs = false;
+            Rebuilt::Loaded
+        } else if tracker.stirs && owed < 2 * STIRS_OWED {
+            let budget = match owed < STIRS_OWED {
+                true => pairs.burst,
+                false => pairs.steady,
+            };
+            let round = pairs.active.div_ceil(budget.max(1)) + RELIT_LEAST;
+            tracker.stirs = false;
+            tracker.stirs_owed += STIRS_SHARE * RELIT_ROUNDS * round;
+            Rebuilt::Stirred
+        } else {
+            Rebuilt::None
+        };
+        if relit || built != Rebuilt::None {
             let ongoing = tracker.relit_rounds > 0;
             if !ongoing {
                 tracker.relit_sun = last.map_or(signature.sun_bits, |last| last.sun_bits);
@@ -1740,19 +1800,18 @@ impl StaticTracker {
             // A round that looks for moved walls goes on to its end, and a frame at least follows it that
             // lets those that scrolled in enter.
             let waits = match tracker.relit_finds {
-                true => tracker.relit_rebuilt,
+                true => tracker.relit_rebuilt != Rebuilt::None,
                 false => tracker.relit_done == 0 && !scene.partial,
             };
             // Those looked at before a lamp was switched would wait for the next round.
             let again = (scene.switched || late) && ongoing && !tracker.relit_again;
             if ongoing && waits {
-                tracker.relit_rebuilt_next |= built;
+                tracker.relit_rebuilt_next = tracker.relit_rebuilt_next.max(built);
                 tracker.relit_switched = again;
-            } else if built || !ongoing || again {
+            } else if built != Rebuilt::None || !ongoing || again {
                 tracker.relit_again = again;
                 tracker.relit_finds = true;
-                tracker.relit_rebuilt = built || tracker.relit_rebuilt_next;
-                tracker.relit_rebuilt_next = false;
+                tracker.relit_rebuilt = std::mem::take(&mut tracker.relit_rebuilt_next).max(built);
                 (tracker.relit_done, tracker.relit_looked) = (0, 0);
             }
             tracker.relit_rounds = RELIT_ROUNDS;
@@ -1760,8 +1819,13 @@ impl StaticTracker {
                 tracker.relit_anew = RELIT_ROUNDS;
                 tracker.relit_sun = signature.sun_bits;
             }
-            // Lights that change every frame don't raise the probes' cost for good.
-            if built || !ongoing {
+            // Lights that change every frame don't raise the probes' cost for good, nor what stirs.
+            let bursts = match built {
+                Rebuilt::Loaded => true,
+                Rebuilt::Stirred => owed < STIRS_OWED,
+                Rebuilt::None => !ongoing,
+            };
+            if bursts {
                 tracker.relit_burst = RELIT_ROUNDS;
             }
         }
@@ -1779,10 +1843,9 @@ impl StaticTracker {
             _ if tracker.relit_finds => {
                 tracker.relit_done += pair_budget;
                 tracker.relit_looked += 1;
-                let all = if tracker.relit_rebuilt {
-                    RELIT_REBUILT
-                } else {
-                    0
+                let all = match tracker.relit_rebuilt {
+                    Rebuilt::None => 0,
+                    _ => RELIT_REBUILT,
                 };
                 let again = match tracker.relit_anew {
                     0 => RELIT_FOLLOWS,
@@ -1994,6 +2057,11 @@ impl BounceLightPass {
         number <= self.bursts
     }
 
+    /// Moves the lamps it holds into the space of a frame whose origin is `by` past the last frame's.
+    pub(crate) fn moved(&mut self, by: Vec3) {
+        self.held_lights.moved(by);
+    }
+
     /// Whether every probe started over lately, and their light still moves.
     pub(crate) fn starts_over(&self) -> bool {
         self.state.warming > 0 || (self.state.refines > 0 && !self.state.kept)
@@ -2047,7 +2115,10 @@ impl BounceLightPass {
             images.last = Some(place.volume);
             images.grown = place.volume.grown;
             images.elsewhere = false;
-            images.disturbed = place.behind || place.stood != came;
+            images.stirred = match place.behind || place.stood != came {
+                true => f32::INFINITY,
+                false => 0.0,
+            };
             images.needs_clear = false;
             images.initial_load_complete = true;
             // The view that it left may have looked nearer or farther.
@@ -2271,11 +2342,15 @@ impl BounceLightPass {
             && meshes.streaming().is_empty()
             && static_inputs.draws.skins.is_empty()
             && !static_inputs.sky_prefiltered;
-        let lights = self.held_lights.step(static_inputs.lights);
+        self.held_lights.step(static_inputs.lights);
+        let lights = self.held_lights.taken();
         let lights_addr = match lights == static_inputs.lights {
             true => lights_addr,
             false => frame.upload(bytemuck::cast_slice(lights))?.address(),
         };
+        let last = self.static_tracker.last_signature;
+        let last = last.filter(|_| !self.held_lights.changed());
+        let lights_hash = last.map_or_else(|| fingerprint_lights(lights), |last| last.lights_hash);
         let static_inputs = StaticInputs {
             lights,
             ..static_inputs
@@ -2283,6 +2358,7 @@ impl BounceLightPass {
         let signature = scene_signature(
             meshes,
             static_inputs,
+            lights_hash,
             emitter_count,
             state.seen.origin,
             emission_exposure,
@@ -2302,7 +2378,8 @@ impl BounceLightPass {
             reset: state.resets_all || state.needs_clear,
             starting: state.resetting,
             switched: self.held_lights.switched(),
-            disturbed: state.disturbed,
+            cut: state.cut_among,
+            stirred: state.stirred,
         };
         let mut pending = self.static_tracker.evaluate(signature, scene, pairs);
         base_update.history = pending.history;
@@ -3041,22 +3118,21 @@ mod tests {
         // the last view read doesn't say so.
         let cut = seen(frame_num + 1, true);
         let among = sched.prepare_frame(&images, light, cut, 1, false, true);
-        assert!(among.cut_among && !among.disturbed && !among.resetting());
+        assert!(among.cut_among && !among.stirred && !among.resetting());
         assert_eq!((among.cascade_mask, among.update.bouncing), (0, 1));
-        // What moves before a cut is followed as it goes, and what moves with one looked for.
-        images.disturbed();
-        assert!(!images.disturbed);
-        images.cut(DVec3::ZERO, DVec3::X);
-        images.disturbed();
-        let part = sched.prepare_frame(&images, light, cut, 1, false, true);
-        assert!(part.cut_among && part.disturbed);
+        // What comes or goes is looked for if it's as large as a door, though a frame is skipped after it.
+        for (radius, stirred) in [(0.8, false), (1.1, true), (0.0, true)] {
+            images.stirred(radius);
+            let part = sched.prepare_frame(&images, light, cut, 1, false, true);
+            assert!(part.cut_among && part.stirred == stirred, "{radius}");
+        }
         let read = |frame, young| Readbacks {
             focus: None,
             control: Some((frame, control(0, 1000, 0, 300, young))),
         };
         sched.updated(&mut images, &among, false, true, read(frame_num - 1, 0));
         assert_eq!((sched.refines, sched.kept), (MOST_REFINES, true));
-        assert!(!images.cut_pending && !images.disturbed);
+        assert!(!images.cut_pending && images.stirred == 0.0);
         let next = sched.prepare_frame(&images, light, seen(frame_num + 2, false), 1, false, true);
         assert_eq!(next.update.pair_budget, MOST_PAIRS);
         sched.updated(&mut images, &next, false, true, read(frame_num + 2, 0));
@@ -3378,6 +3454,7 @@ mod tests {
         let sig = |lights: u64, meshes: u64, scene: u64| SceneSignature {
             mesh_changes: meshes,
             surface_changes: 1,
+            surface_writes: 1,
             scene_changes: scene,
             draws_hash: [0, 0],
             lights_hash: [lights, lights],
@@ -3506,17 +3583,19 @@ mod tests {
             .count();
         assert!(new_rays > 100, "{new_rays} frames of new rays");
 
-        // Probes still warming hold up the next round.
+        // Probes still warming hold up the next round, but not for good.
         let mut slow = tracker;
-        for _ in 0..40 {
-            let warming = Pairs {
-                warming: 2,
-                ..PAIRS
-            };
-            let pending = slow.evaluate(sig(43, 1, 1), Scene::default(), warming);
-            slow = pending.tracker;
+        for (frames, rounds) in [(2 + RELIT_MOST, RELIT_ROUNDS), (3, RELIT_ROUNDS - 1)] {
+            for _ in 0..frames {
+                let warming = Pairs {
+                    warming: 2,
+                    ..PAIRS
+                };
+                let pending = slow.evaluate(sig(43, 1, 1), Scene::default(), warming);
+                slow = pending.tracker;
+            }
+            assert_eq!((slow.relit_rounds, slow.relit_finds), (rounds, false));
         }
-        assert_eq!((slow.relit_rounds, slow.relit_finds), (RELIT_ROUNDS, false));
 
         // What surfaces are made of changes the light too. Only where the sun jumps do probes look by
         // new rays, in every round for that change and in none after.
@@ -3556,11 +3635,65 @@ mod tests {
 
         // A part of the scene that comes or goes with a cut has every probe look what it sees now.
         let swapped = Scene {
-            disturbed: true,
+            cut: true,
+            stirred: true,
             ..Scene::default()
         };
         let pending = tracker.evaluate(sig(42, 1, 2), swapped, PAIRS);
         assert_eq!(pending.relit, FOLLOW | RELIT_REBUILT);
+
+        // One that does between cuts has those that are on look, in a round of its own that goes on to its
+        // end. Another meanwhile has them look again. Where something does in every frame for good, they
+        // look in a third of the frames at most, and at the base budget.
+        let stirs = Scene {
+            stirred: true,
+            ..still
+        };
+        let mut door = tracker;
+        let looks = (0..60).map(|frame| {
+            let scene = if [0, 30].contains(&frame) {
+                stirs
+            } else {
+                still
+            };
+            let pending = door.evaluate(sig(42, 1, 2 + frame / 30), scene, PAIRS);
+            door = pending.tracker;
+            assert!(pending.relit == 0 || pending.pair_budget == PAIRS.burst);
+            pending.relit
+        });
+        let looks = looks.collect::<Vec<_>>();
+        let rebuilt = (0..looks.len()).filter(|&frame| looks[frame] & RELIT_REBUILT != 0);
+        assert_eq!(rebuilt.collect::<Vec<_>>(), [0, 1, 30, 31]);
+        // A door opened and closed twice in a hall is looked for at once each time it sets off and rests.
+        let hall = Pairs {
+            active: 9000,
+            budget: WALKED_PAIRS,
+            burst: BURST_MULTIPLIER * WALKED_PAIRS,
+            steady: WALKED_PAIRS,
+            ..PAIRS
+        };
+        let mut door = tracker;
+        for frame in 0..800 {
+            let stirred = [0, 75].contains(&(frame % 200));
+            let scene = Scene { stirred, ..still };
+            let pending = door.evaluate(sig(42, 1, 2 + frame), scene, hall);
+            door = pending.tracker;
+            assert!(!door.stirs, "a look waits at frame {frame}");
+        }
+        let mut machine = tracker;
+        let (mut looked, mut burst) = (0, 0);
+        for frame in 0..4000 {
+            let pending = machine.evaluate(sig(42, 1, 2 + frame), stirs, PAIRS);
+            machine = pending.tracker;
+            if frame >= 1000 {
+                looked += u32::from(pending.relit != 0);
+                burst += u32::from(pending.pair_budget == PAIRS.burst);
+            }
+        }
+        assert!(
+            (800..1100).contains(&looked) && burst == 0,
+            "{looked} {burst}"
+        );
 
         // Where meshes load, probes turned off look too: once all of them are traced, and those that a
         // cut reset are warm. The reset itself forgets what came before it.

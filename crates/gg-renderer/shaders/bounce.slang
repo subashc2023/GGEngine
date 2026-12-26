@@ -16,8 +16,8 @@
 //   A probe's own rays don't: they'd go by what rays of the same even sequence found, and the two
 //   depend on each other enough to count light 2% too bright a bounce, 10% in a white room.
 // - Distance tiles are `DISTANCES_SIDE` (14x14) inside a 1-texel border (`16x16` tile,
-//   `768 x 4608` atlas), pair-packed with even probe moments in RG and odd probe moments in BA.
-//   Moments are cell-normalized (divided by cascade spacing) and clamped to `MOST_NORM`.
+//   `768 x 4608` atlas), pair-packed with even probe moments in RG and odd probe moments in BA: of how
+//   near its rays end (`nearness_of`) and of that squared.
 // - Shares of the sky are tiles of `SHARES_SIDE` squared (8x8) in a `384 x 2304` atlas of bytes, a tile a
 //   pair as the distances': how much of the sky shows to a probe round each way (`share_way`), for the
 //   ways up and down in RG of an even probe and BA of an odd one. The irradiance's A blurs that over a
@@ -26,7 +26,8 @@
 //   and state/age in W:
 //   `0` entering/uninitialized, `1..1023` the updates an active probe has had (`counted`), `-1` inside
 //   geometry (OFF), `-2` open air (OFF). Half more than a count is a probe that the coarsest cascade
-//   kept on until now. The atlas's next two quarters are `record_texel`'s, and its last `turns_texel`'s.
+//   kept on until now, and a quarter more one that warms anew (`ANEW_SHOWS`). The atlas's next two
+//   quarters are `record_texel`'s, and its last `turns_texel`'s.
 
 #pragma once
 
@@ -78,27 +79,37 @@ static const float MOST_NORM = 2.5980762;
 static const float SKY_MISS = 1.0e30;
 static const float SKY_MISS_THRESHOLD = 1.0e29;
 
-// Sampling bias, placement push-out, and cascade edge-fade span in cell units.
+// In cells:
+// - How far off a point probes must see, on its way to the eye. That way is clear for sure, where its
+//   normal's may not be: a bevel at a wall's foot leans to the floor, and light under that would show.
+// - How far along its normal from there the cell is whose probes it reads; and how much nearer it counts
+//   to a probe it faces, against noise in how far that sees.
+// - How near a probe stands to a face it was pushed out of.
+// - The span over which a cascade fades at its edge.
+static const float VIEW_BIAS = 0.12;
 static const float NORMAL_BIAS = 0.12;
-static const float VIEW_BIAS = 0.08;
 static const float NEAREST_FACE = 0.05;
 static const float EDGE_FADE_CELLS = 1.0;
 
-// Cosine knee for the flat-top front-hemisphere weight: probes strictly behind the geometric
-// surface plane (`dot <= 0`) stay at the 0.0001 floor to prevent thin/double-sided wall bleed,
-// while coplanar interior probes (`dot >= WRAP_KNEE`) receive full 1.0 weight so trilinear
-// interpolation does not collapse into probe-grid Mach bands.
+// Cosine knee for the flat-top front-hemisphere weight: coplanar interior probes (`dot >= WRAP_KNEE`)
+// receive full weight so trilinear interpolation does not collapse into probe-grid Mach bands.
 static const float WRAP_KNEE = 0.20;
+// What a probe behind the surface's plane counts beside those before it, if it sees the point. A bevel at a
+// wall's foot faces the floor, and has none before it but under the floor.
+static const float BEHIND = 0.01;
 
-float front_hemisphere_weight(float3 dir_world, float3 vertex_normal) {
+// How much a probe that's off a point along `dir_world`, and sees it by `seen` (`seen_weight`), counts at a
+// surface of normal `vertex_normal`. One behind its plane that hardly sees it counts by the square of that,
+// so that a shade's outside takes little of the light its lamp throws inside.
+float front_hemisphere_weight(float3 dir_world, float3 vertex_normal, float seen) {
 #if defined(LIGHTS_AIR)
     // Air has no surface: probes all round it count. Only shaders that light air ask, since the
     // least change to one that walks hierarchies can lose KosmicKrisp a value (docs/DEFECTS.md).
     if (all(vertex_normal == float3(0.0))) {
-        return 1.0;
+        return seen;
     }
 #endif
-    return smoothstep(0.0, WRAP_KNEE, dot(dir_world, vertex_normal)) + 0.0001;
+    return (smoothstep(0.0, WRAP_KNEE, dot(dir_world, vertex_normal)) + BEHIND * seen) * seen;
 }
 
 // The updates a probe takes to warm, with priority: 1 finds the lights' own light, 2 to 5 the light
@@ -113,9 +124,18 @@ static const float MATURE_FROM = 6.0;
 // share down to coarser settled ones. Probes' own rays read all active probes.
 //
 // It never falls to 0, so that where every probe warms, as once a room's walls have loaded, a point
-// takes their light and not a sky's.
+// takes their light and not a sky's. One that warms anew hands down none (`anew_weight`).
 float probe_maturity(float age) {
-    return max(saturate((age - MATURE_FROM) / (WARM_AGE - MATURE_FROM)), 1e-3);
+    float least = age != floor(age) ? 1.0 : 1e-3;
+    return max(saturate((age - MATURE_FROM) / (WARM_AGE - MATURE_FROM)), least);
+}
+
+// How much of its weight a probe that warms anew ([`ANEW_SHOWS`]) has among those of its cascade, 1 for
+// any other. Its first rays are noisy, so beside warm ones, as round a body that walks by, it hardly
+// shows until it's warm too. Where all those round a point warm anew, they share its light.
+float anew_weight(float age) {
+    bool anew = age < WARM_AGE && age != floor(age);
+    return anew ? max(saturate((age - MATURE_FROM) / (WARM_AGE - MATURE_FROM)), 0.1) : 1.0;
 }
 
 // Square-root storage encoding for irradiance atlas RGB (`sqrt` on store, `x * x` on sample);
@@ -141,14 +161,16 @@ static const uint HALF_FLAG_ACTIVE = 1u;
 static const uint HALF_FLAG_RESET_AGE = 2u;
 // The probe traced its last rays again (`follows`).
 static const uint HALF_FLAG_FOLLOWS = 4u;
-static const uint HALF_AGE_SHIFT = 3u;
-static const uint HALF_AGE_MASK = 0x1FFFu;
+// And they end elsewhere near it (`near_reach`), so its distances start over.
+static const uint HALF_FLAG_SHIFTED = 8u;
+static const uint HALF_AGE_SHIFT = 4u;
+static const uint HALF_AGE_MASK = 0xFFFu;
 
 // Bits of `ProbeUpdate::relit`, what probes do once the lights or the scene have changed:
 // - `RELIT_LOOKS`: active ones look for light that isn't what they hold.
 // - `RELIT_WARMS`: those found warm, and settled ones update beside them.
 // - `RELIT_FOLLOWS`: settled ones trace their last rays again, and change by as much as what those find.
-// - `RELIT_REBUILT`: those turned off look too, because meshes came or went.
+// - `RELIT_REBUILT`: they look whether what came or went hides or shows something, those turned off too.
 // - `RELIT_WAITS`: a look is due once meshes have loaded. Settled ones keep what their last rays found.
 // - `RELIT_RENEWS`: settled ones that traced their last rays again in the frame before take new ones.
 static const uint RELIT_LOOKS = 1u;
@@ -168,7 +190,8 @@ struct ProbeUpdate {
     float4 corners[PROBE_CASCADES];
     // 192: the exposure an emission of 1 shows as 1 at, `Frame::emission_exposure`.
     float emission_exposure;
-    // 196: 1 if previous-frame probes hold valid light, else 0.
+    // 196: 0 from a reset until every probe is known to have entered, so none bounce light unless the
+    // frame's `ProbesPush::control` says that none enters, else 1.
     uint bouncing;
     // 200: deterministic RNG seed, 1 more in each frame that updates probes.
     uint seed;
@@ -220,7 +243,7 @@ struct ProbesPush {
     // 24: scheduled pairs (`x = (cascade << 16) | pair_in_cascade`, `y = packed half flags`,
     // `z` = each half's `turn_of`, 16 bits each, `w` = `ProbeUpdate::history` or `unseen_history`
     // (`history_of`), and over its 16 bits one for each half whose shares of the sky start over by its
-    // last rays, as `irradiance_main` finds (`SHARES_ANEW_SHIFT`)).
+    // last rays, as `irradiance_main` finds (`SHARES_ANEW_SHIFT`), and one for each whose distances do).
     uint4* selected;
     // 32: `{ selected_pairs, unsettled_pairs, active_pairs, entering_pairs }`, and then
     // `{ seen_pairs, young_pairs, 0, 0 }`: those on that the view reads, and those of them that have had
@@ -241,11 +264,23 @@ static const uint MOST_HISTORY = 256u;
 // The most updates a probe counts: a half float holds no half past it.
 static const float MOST_COUNTED = 1023.0;
 
+// What marks the count of a probe that warms anew as its light changes, until it's warm. Its cascade
+// keeps its share of the light meanwhile (`anew_weight`), for it holds what a look found there. Were that
+// handed down, as by one that scrolls in, a room whose probes all warm would take the light of coarser
+// ones outside its walls.
+//
+// One by which something came or went counts none beside it, because it found light that the probes round
+// it still held of what's gone.
+static const float ANEW_SHOWS = 0.25;
+
 // What a probe that has had `count` updates counts after the next. Past `MOST_COUNTED` it goes back to
 // as many as a mean holds, because `turn_of` needs a count that goes on, and a mean only one that's
 // past `ProbeUpdate::history`.
 float counted(float count) {
     float next = floor(count) + 1.0;
+    if (count < WARM_AGE - 1.0 && count != floor(count)) {
+        return next + ANEW_SHOWS;
+    }
     return next > MOST_COUNTED ? float(MOST_HISTORY) : next;
 }
 
@@ -310,6 +345,8 @@ uint history_of(uint4 selected) {
 
 // Where an entry's bits for shares of the sky that start over begin in its W, half 0's first.
 static const uint SHARES_ANEW_SHIFT = 16u;
+// And those for distances that do, with the shares.
+static const uint DISTANCES_ANEW_SHIFT = SHARES_ANEW_SHIFT + 2u;
 
 // The turn of half `half` of a pair, of its `selected` entry.
 uint half_turn(uint4 selected, uint half) {
@@ -408,7 +445,8 @@ uint2 record_texel(uint slot, uint index) {
 // The texel of pair `pair` of image `slot` that says when the view last read either probe, in X, and
 // when they last updated, in Y: as `turns_stamp` of `ProbeUpdate::seed`, or 0 for never. Its Z and W, and
 // those of the texel after it, are the first probe's and the second's: the luminance its last updates
-// found on average, or 0 since it followed a change, and how far chance takes one of them off that.
+// found on average, or 0 since it followed a change, and how far chance takes one of them off that. The
+// texel after it holds in X and Y how far the rays of each one's record reach (`near_reach`).
 uint2 turns_texel(uint slot, uint pair) {
     return probe_texel(slot, pair * 2u) + RECORD_APART * 3u;
 }
@@ -604,7 +642,7 @@ bool round_lamp(Lamps lamps, float3 u, out float3 way) {
 // Geometric and shading inputs for sampling bounce light at a surface point.
 struct Ways {
     float3 world;
-    // Geometric/interpolated normal: drives NORMAL_BIAS and backface wrap weight. 0 in air, in
+    // Geometric/interpolated normal: drives NORMAL_BIAS and `front_hemisphere_weight`. 0 in air, in
     // shaders that define LIGHTS_AIR.
     float3 vertex_normal;
     // Shaded normal (or reflection direction): drives octahedral irradiance lookup only.
@@ -655,16 +693,34 @@ float4 over_lobe(Frame* frame, uint slot, uint index, float3 way, LobeShare lobe
     return float4(held.rgb * saturate((1.0 - share) / max(1.0 - held.a, 1e-4)), share);
 }
 
-// How much a probe that sees `moments`, of how far its rays reach and its square, toward a point
-// counts there, `dist` off: 1 where the point is no farther than they reach, and past it the cube of
+// How near what's `cells` off a probe is, from 16 at the probe to next to 0 past two cells: what its
+// distances' moments are of.
+//
+// Past a roof's or a window's edge, a few of a texel's rays go far where most end near. In distances those
+// few widen the spread so much that by Chebyshev's bound a probe on a sunlit roof lit the room under it.
+// Here all that's far is next to 0, so they widen it little (exponential variance shadow maps do so:
+// Lauritzen and McCool, "Layered Variance Shadow Maps", 2008). The 16 keeps squares of what's far within
+// half floats.
+float nearness_of(float cells) {
+    return 16.0 * exp(-3.0 * cells);
+}
+
+// How far off what's as near as `nearness` is, in cells: `nearness_of` undone.
+float cells_of(float nearness) {
+    return log(16.0 / max(nearness, 1e-6)) / 3.0;
+}
+
+// How much a probe that sees `moments`, of how near its rays end and its square, toward a point counts
+// there, `dist` cells off: 1 where the point is no farther than they reach, and past it the cube of
 // Chebyshev's bound on the share that reach it. The floor keeps the order of probes that all are
 // hidden, as in a crevice.
 float seen_weight(float dist, float2 moments) {
-    if (dist <= moments.x) {
+    float nearness = nearness_of(dist);
+    if (nearness >= moments.x) {
         return 1.0;
     }
     float variance = max(moments.y - moments.x * moments.x, 0.0);
-    float past = dist - moments.x;
+    float past = moments.x - nearness;
     float seen = variance / max(variance + past * past, 1e-12);
     return max(seen * seen * seen, 1e-6 * seen);
 }
@@ -683,9 +739,8 @@ bool cascade_bounce_single<let LOBES : bool>(Frame* frame, uint cascade, Ways wa
     if (!(spacing > 0.0)) {
         return false;
     }
-    float3 biased =
-        ways.world + (ways.vertex_normal * NORMAL_BIAS + ways.view * VIEW_BIAS) * spacing;
-    float3 local = (biased - corner.xyz) / spacing;
+    float3 biased = ways.world + ways.view * (VIEW_BIAS * spacing);
+    float3 local = (biased - corner.xyz) / spacing + ways.vertex_normal * NORMAL_BIAS;
     float3 base = floor(local);
     if (!(all(base >= 0.0) && all(base <= float3(PROBES) - 2.0))) {
         return false;
@@ -707,12 +762,15 @@ bool cascade_bounce_single<let LOBES : bool>(Frame* frame, uint cascade, Ways wa
     float sky_sum = 0.0;
     float weight_sum = 0.0;
     float mature_sum = 0.0;
+    // One that starts over since something came or went by it sends other probes no light until its next
+    // update ([`ANEW_SHOWS`]).
+    float least = mature_only ? 0.0 : 0.5;
     for (uint i = 0u; i < 8u; i++) {
         uint3 step = uint3(i & 1u, (i >> 1u) & 1u, i >> 2u);
         uint3 p = uint3(base) + step;
         uint index = probe_index((wraps + p) % PROBES);
         float4 state = states.Load(int3(probe_texel(slot, index), 0));
-        if (!(state.w > 0.0)) {
+        if (!(state.w > least)) {
             continue;
         }
         float3 probe = corner.xyz + (float3(p) + state.xyz) * spacing;
@@ -722,14 +780,16 @@ bool cascade_bounce_single<let LOBES : bool>(Frame* frame, uint cascade, Ways wa
         float3 from_world = probe - ways.world;
         float len2 = dot(from_world, from_world);
         float3 dir_world = len2 > 1e-12 ? from_world * rsqrt(len2) : ways.vertex_normal;
-        float weight = front_hemisphere_weight(dir_world, ways.vertex_normal);
-        float d_norm = dist / spacing;
+        float d_norm =
+            max(dist / spacing - NORMAL_BIAS * max(dot(toward, ways.vertex_normal), 0.0), 0.0);
         float4 both = distances.SampleLevel(
             clamp_, tile_uv(pair_tile(slot, index), DISTANCES_SIDE, -toward, DISTANCES_SIZE), 0.0);
         float2 moments = (index & 1u) != 0u ? both.ba : both.rg;
-        weight *= seen_weight(d_norm, moments);
+        float weight = front_hemisphere_weight(dir_world, ways.vertex_normal,
+                                               seen_weight(d_norm, moments));
         float3 trilinear = select(step != 0u, alpha, 1.0 - alpha);
         weight *= trilinear.x * trilinear.y * trilinear.z;
+        weight *= mature_only ? anew_weight(state.w) : 1.0;
         if (!(weight > 0.0)) {
             continue;
         }
@@ -784,9 +844,8 @@ bool cascade_bounce_pair<let LOBES : bool, let ONE : bool>(
     if (!(spacing > 0.0)) {
         return false;
     }
-    float3 biased =
-        ways.world + (ways.vertex_normal * NORMAL_BIAS + ways.view * VIEW_BIAS) * spacing;
-    float3 local = (biased - corner.xyz) / spacing;
+    float3 biased = ways.world + ways.view * (VIEW_BIAS * spacing);
+    float3 local = (biased - corner.xyz) / spacing + ways.vertex_normal * NORMAL_BIAS;
     float3 base = floor(local);
     if (!(all(base >= 0.0) && all(base <= float3(PROBES) - 2.0))) {
         return false;
@@ -811,12 +870,15 @@ bool cascade_bounce_pair<let LOBES : bool, let ONE : bool>(
     float weight_sum = 0.0;
     float mature_sum = 0.0;
     uint picked = 0u;
+    // One that starts over since something came or went by it sends other probes no light until its next
+    // update ([`ANEW_SHOWS`]).
+    float least = mature_only ? 0.0 : 0.5;
     for (uint i = 0u; i < 8u; i++) {
         uint3 step = uint3(i & 1u, (i >> 1u) & 1u, i >> 2u);
         uint3 p = uint3(base) + step;
         uint index = probe_index((wraps + p) % PROBES);
         float4 state = states.Load(int3(probe_texel(slot, index), 0));
-        if (!(state.w > 0.0)) {
+        if (!(state.w > least)) {
             continue;
         }
         float3 probe = corner.xyz + (float3(p) + state.xyz) * spacing;
@@ -826,14 +888,16 @@ bool cascade_bounce_pair<let LOBES : bool, let ONE : bool>(
         float3 from_world = probe - ways.world;
         float len2 = dot(from_world, from_world);
         float3 dir_world = len2 > 1e-12 ? from_world * rsqrt(len2) : ways.vertex_normal;
-        float weight = front_hemisphere_weight(dir_world, ways.vertex_normal);
-        float d_norm = dist / spacing;
+        float d_norm =
+            max(dist / spacing - NORMAL_BIAS * max(dot(toward, ways.vertex_normal), 0.0), 0.0);
         float4 both = distances.SampleLevel(
             clamp_, tile_uv(pair_tile(slot, index), DISTANCES_SIDE, -toward, DISTANCES_SIZE), 0.0);
         float2 moments = (index & 1u) != 0u ? both.ba : both.rg;
-        weight *= seen_weight(d_norm, moments);
+        float weight = front_hemisphere_weight(dir_world, ways.vertex_normal,
+                                               seen_weight(d_norm, moments));
         float3 trilinear = select(step != 0u, alpha, 1.0 - alpha);
         weight *= trilinear.x * trilinear.y * trilinear.z;
+        weight *= mature_only ? anew_weight(state.w) : 1.0;
         if (!(weight > 0.0)) {
             continue;
         }

@@ -370,11 +370,6 @@ Each phase's milestones, and what each deferred, are in git history.
     resolution draws it at 0.5, in 16.4 ms: reflections 3.3, shading 3.1 and probes 1.9.
     - Its rays end at a roughness of 0.5. At 0.4 they would save another 1 ms, for light 1.5% farther
       from the paths'.
-- **Probes that find at once what begins to glow**: no look starts when a material starts or stops
-  glowing or a shutter closes by its transform. Each probe finds it by its own rays, so a shuttered
-  sun is two thirds gone in 200 frames, where a lamp that's switched takes 15. A look by new rays, begun
-  by a change of glow or of what seldom moves, would do as well. A half-made one is the branch
-  `night/bounce`'s last commit.
 - **Skin in the paths**: a random walk below the surface, held to Cycles in a box, is the branch
   `night/tracer`'s last commit. On KosmicKrisp its kernel loses writes in 1 or 2 of 3,000 images, and
   its docs and views are left. The raster's follows it.

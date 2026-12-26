@@ -3011,7 +3011,7 @@ nothing.
 | Cull | Gathers opaque instances, culls them for the view, each cascade and the fog's cover, picks levels, culls meshlets; on the compute queue | `cull gather`, `cull choose`, `cull offsets`, `cull write`, `cull meshlets` | `mesh/cull.rs` |
 | Shadows | Where something opaque draws: the depth of what holds still, into four cascades' kept maps and one past them, only the tiles a map lacks, drawn into their bounds of a scratch map and copied. Then what moves, over a copy of the tiles under it in a second map a cascade. Then, where glass casts, what it lets through, into a map of its own a cascade | `shadow cascade 0`–`3`, `shadow past cascades`, each with ` tiles` for its copy, `shadow cascade 0 still`–`3 still`, `shadow cascade 0 moving`–`3 moving`, `shadow cascade 0 passing`–`3 passing` (`shadow scratch`, `shadow cascade 0 passing`–`3 passing`) | `shadow.rs`, `shadow/cache.rs` |
 | Light clusters | Bins lights into the view's 16×9×24 clusters; on the compute queue, beside the shadows | `light clusters` | `cluster.rs` |
-| Bounce light | Four toroidal cascades of 24×12×24 DDGI probes over the traced scene: clears or resets entering cells, schedules probes deterministically, those that the view reads first, picks ways round lamps, traces 64 primary, 16 aimed and 16 emitter-NEE rays, updates offsets and states, and integrates sqrt-encoded geometry irradiance, sky visibility, whole and by direction, and cell-normalized distance moments; reads opaque depth to track view focus and mark the probes that light it | `bounce light clear`, `bounce light entering`, `bounce light schedule`, `bounce light ways`, `bounce light rays`, `bounce light states`, `bounce light irradiance`, `bounce light distances`, `bounce light focus`, `bounce light seen` (`bounce light irradiance`, `bounce light distances`, `bounce light states`, `bounce light sky`) | `bounce_light.rs`, `traced.rs` |
+| Bounce light | Four toroidal cascades of 24×12×24 DDGI probes over the traced scene: clears or resets entering cells, schedules probes deterministically, those that the view reads first, picks ways round lamps, traces 64 primary, 16 aimed and 16 emitter-NEE rays, updates offsets and states, and integrates sqrt-encoded geometry irradiance, sky visibility, whole and by direction, and the moments of how near rays end; reads opaque depth to track view focus and mark the probes that light it | `bounce light clear`, `bounce light entering`, `bounce light schedule`, `bounce light ways`, `bounce light rays`, `bounce light states`, `bounce light irradiance`, `bounce light distances`, `bounce light focus`, `bounce light seen` (`bounce light irradiance`, `bounce light distances`, `bounce light states`, `bounce light sky`) | `bounce_light.rs`, `traced.rs` |
 | View, first pass | Draws what was unhidden last frame: into the visibility buffer, as depth only, or shaded | `view visibility`, `opaque depth` or `view` (`view visibility`, `view ids`, `view depth`, `view colors`, `view motion`) | `frame/plan.rs`, `frame/record.rs`, `mesh.rs` |
 | Occlusion cull | Builds the depth pyramid from the first pass, culls the rest against it | `depth pyramid`, `cull choose second` … `cull meshlets second` | `mesh/cull.rs` |
 | View, second pass | Draws what came into view | `view visibility second`, `opaque depth second` or `view second` | `frame/plan.rs`, `frame/record.rs` |
@@ -3751,6 +3751,12 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     picked by frame instead leave a room's light straying 1.8% over time, not 1.1%.
   - A probe keeps its light by 7 by 7 ways, from edge to edge of an octahedron, so each axis is one of
     them. Read between ways that lean 19 degrees off it, a sunlit room's ceiling comes out 4% dark.
+  - A point takes the light of the probes round it that see it, by how near each one's rays end on
+    average that way, and how much that varies (`seen_weight` in `shaders/bounce.slang`).
+    - It goes by how near, not how far: by distance, the few rays that pass a roof's edge let a probe on
+      the sunlit roof light the wall under it, in a pale patch by each probe.
+    - A probe must see a spot a little toward the eye, which is clear for sure. A spot along the point's
+      normal can lie under the floor, as by the bevel at a wall's foot, and shows as dots of sky light.
   - 16 more rays go round the four lamps that light the probe most, within 35 cm of each and more often
     the nearer. A lampshade's inside is a few square centimeters far brighter than its room, and gives
     the render lab's lamp room over half of its bounced light. Rays spread evenly find it by luck, and
@@ -3811,9 +3817,9 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - They start over at a cut to another world: one where fewer than half of the scene's instances or of
     the lamps stayed, or whose sky or sun is off by a fifth. They also do where the view leaves the
     reach of all but the coarsest cascade.
-  - Where a lesser part of the scene comes, goes or moves with a cut, every probe looks whether it sees
-    through what's new. In a test room, 2% of the light that a wall now stops is left 24 frames later.
-    Without the look, a third of it is left after 200.
+  - Where a lesser part of the scene as large as a door comes, goes or moves with a cut, every probe looks
+    whether it sees through what's new. In a test room, 2% of the light that a wall now stops is left 24
+    frames later. Without the look, a third of it is left after 200.
   - Until such probes have settled the view shows light that flashes and mottles. So a frame updates up to
     a cascade's probes until then, seven to twelve times as many, which takes some 45 to 60 frames. A fade
     that hides the cut lasts until `Context::light_settling` is false. The front end keeps a change of
@@ -3840,8 +3846,8 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
       probes took equal turns.
     - After a cut, light counts as settled once the marked ones have had 32 updates.
     - The rest still update, because the light they hold reaches the view over a bounce.
-  - A probe tells by itself that its light has changed, as when a door closes or a wall starts to glow,
-    which no look below finds. It keeps the mean of its last 8 updates, and how far chance takes one of
+  - A probe tells by itself that its light has changed, as when a crate lands or a screen plays on, which
+    no look below finds. It keeps the mean of its last 8 updates, and how far chance takes one of
     them off it. Where that mean is off what the probe holds by four times what chance explains, and by
     5%, the probe counts as just warm. So its next updates come first and outweigh what it held. Under a
     patch of sun chance explains much, and small changes there still take hundreds of frames.
@@ -3854,18 +3860,33 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     One that goes dark for up to four frames only flickers.
   - When a lamp, the sky or a surface's material changes, each active probe traces its last update's
     rays again, and its light changes by as much as what they find. So a room follows a lamp that dims
-    or turns on in about 60 frames, and one too far to light it leaves it as it was.
+    or turns on in about 60 frames, and one too far to light it leaves it as it was. Lamps are matched by
+    where they are in the world, so they stay the same where the frame's origin moves.
     - One new update beside the mean can't tell. Where a patch of sun lights a room, half of them are a
       fifth off by chance, and probes that started over for that left its walls 15% uneven while any
       lamp flickered.
     - They look four times, because light bounces on between a room's probes. Settled ones take no new
       rays meanwhile, unless lights keep changing for longer than that.
     - The more of a probe's light is new, the fewer updates its mean counts as. One with mostly new light
-      warms anew, in step with the others.
+      warms anew, in step with the others. Till it has, it counts for a tenth beside warm ones, because its
+      first rays are noisy. Where all those round a point warm, their cascade still lights it. Were its
+      share handed down, as by those that scroll in, a dark room's walls would flash with the light of the
+      probes outside them.
+    - A round waits 32 frames at most for those that warm. One that warms changes what the probes round it
+      find, and some would start each other over for good.
+    - They also look when something as large as a door comes, goes, sets off or comes to rest, or a quarter
+      as large takes another material or emissive. What goes on moving starts no look, nor does a skinned
+      body. In a sunlit test room, 5% of the light is left 60 frames after a shutter has slid shut, where a
+      third was left after 200. Where rays that such a look traces again end elsewhere within two cells of
+      a probe, it starts over with its distances.
+    - And when a frame first writes into a texture that a material samples, such as a screen in the world.
+      One that's written every few frames only keeps the probes awake, and they follow it by new rays.
+    - Those looks are paid back over three times as many frames. So where machines stir for good,
+      probes look in a third of the frames at most, and at no higher budget.
   - When the sun comes, goes or turns by a fifth within a round of looks, new rays look, and a probe a
     fifth off warms anew. Rays that missed the sun's patch before can't tell that it's gone.
   - When meshes come or go, all probes look, those turned off too. One whose rays reach elsewhere
-    than it held starts from nothing. Else a room whose walls load late keeps the open sky's light
+    than it held starts over from them. Else a room whose walls load late keeps the open sky's light
     for minutes. Where an eighth of the sky it saw goes or comes, its shares of the sky by direction
     start over from the same rays. Textures that only sprites show, such as pages of glyphs, start no
     look.

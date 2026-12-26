@@ -13,7 +13,7 @@ use gg_gpu::{Device, Faces, Frame};
 use super::StagedTable;
 use super::casters::STILL_AFTER;
 use crate::draws::too_many;
-use crate::{MeshDraw, halves};
+use crate::{MeshDraw, halves, model};
 
 /// The world's batched meshes, as changes since
 /// [`Uploads::take_scene`](crate::Uploads::take_scene) last took them.
@@ -193,10 +193,11 @@ pub(crate) struct Kept {
     moving: Vec<u32>,
     /// By slot: whether `moving` lists it. It only grows, so a slot is listed once.
     listed: Vec<bool>,
+    /// By slot: the most by which its instance has stirred ([`Moved::One::stirs`]) since it was listed,
+    /// but for its coming. Below 1, how far it has gone since, in [`BARELY`]s.
+    strays: Vec<f32>,
     /// Whether the last frame's changes swapped most instances for others ([`Kept::replaced`]).
     replaced: bool,
-    /// Whether they brought or took one, or changed one that held still.
-    disturbed: bool,
 }
 
 impl Default for Kept {
@@ -220,8 +221,8 @@ impl Default for Kept {
             capped: AtomicBool::new(false),
             moving: Vec::new(),
             listed: Vec::new(),
+            strays: Vec::new(),
             replaced: false,
-            disturbed: false,
         }
     }
 }
@@ -239,8 +240,24 @@ pub(crate) enum Moved<'a> {
         /// Whether it held still there, and goes or changes. Otherwise it moves ([`Kept::settle`]),
         /// and was or is there.
         still: bool,
+        /// How much its size counts for the light round it: 1 where it comes, goes or sets off after it held
+        /// still, [`GLOWS`] where its material or its emissive changes after that, and else 0. One that goes
+        /// on changing stirs no more until it has come to rest ([`Kept::settle`]).
+        stirs: f32,
     },
 }
+
+/// The change of a transform's elements, in world units, below which an instance stays as it was,
+/// however many frames it takes: a slow lift goes less than that in each. The engine sets every
+/// instance again as the frame's origin moves, each off by its rounding.
+const BARELY: f32 = 1.0 / 512.0;
+
+/// By how much larger an instance counts whose material or emissive changes, since it may begin to glow:
+/// a panel lights a room that a crate as large hardly darkens.
+const GLOWS: f32 = 4.0;
+
+/// What [`Kept::settle`] calls with each instance that comes to hold still.
+type Settled<'a> = dyn FnMut(u32, u32, &[f32; 16], f32) + 'a;
 
 /// The fewest records or slots a GPU table holds.
 const LEAST: usize = 1024;
@@ -313,7 +330,7 @@ impl Kept {
         frame: u64,
         moved: &mut dyn FnMut(Moved<'_>),
     ) -> bool {
-        (self.replaced, self.disturbed) = (false, false);
+        self.replaced = false;
         if changes.is_empty() {
             return false;
         }
@@ -340,6 +357,7 @@ impl Kept {
                     }
                     if self.listed.len() <= at {
                         self.listed.resize(at + 1, false);
+                        self.strays.resize(at + 1, 0.0);
                     }
                     // As `Draws::push_draw` draws it.
                     let faces = if !draw.culls {
@@ -372,13 +390,37 @@ impl Kept {
                         continue;
                     }
                     changed_any = true;
-                    self.disturbed |= self.slots[at] != Some(member) || !self.listed[at];
+                    let other = self.slots[at] != Some(member);
+                    if other || !self.listed[at] {
+                        self.strays[at] = 0.0;
+                    }
+                    let strayed = self.strays[at];
+                    let goes = (held.transform.iter().zip(transform.to_cols_array()))
+                        .map(|(was, is)| (is - was).abs())
+                        .fold(0.0, f32::max);
+                    let gone = strayed + goes / BARELY;
+                    let stirs = if other {
+                        1.0
+                    } else if strayed < GLOWS && model::glow(&held.params) != model::glow(&params) {
+                        GLOWS
+                    } else if strayed < 1.0 && gone >= 1.0 {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    if !other {
+                        self.strays[at] = match stirs > 0.0 || strayed >= 1.0 {
+                            true => strayed.max(stirs),
+                            false => gone,
+                        };
+                    }
                     if let Some(Member { batch, .. }) = self.slots[at] {
                         moved(Moved::One {
                             mesh: batch.mesh,
                             shader: batch.shader,
                             transform: &held.transform,
                             still: !self.listed[at],
+                            stirs,
                         });
                     }
                     moved(Moved::One {
@@ -386,6 +428,7 @@ impl Kept {
                         shader: draw.shader,
                         transform: &transform.to_cols_array(),
                         still: false,
+                        stirs,
                     });
                     if !self.listed[at] {
                         self.listed[at] = true;
@@ -426,9 +469,9 @@ impl Kept {
                             shader: batch.shader,
                             transform: &record.transform,
                             still: !self.listed[slot as usize],
+                            stirs: 1.0,
                         });
                         self.removed = true;
-                        self.disturbed = true;
                     }
                 }
                 Change::Clear => {
@@ -510,11 +553,6 @@ impl Kept {
         self.replaced
     }
 
-    /// Whether they brought or took an instance, or changed one that held still ([`Kept::settle`]).
-    pub(crate) fn disturbed(&self) -> bool {
-        self.disturbed
-    }
-
     /// Lets go of what emptied slots hold: their records waiting to be written, and the slots past
     /// the last that holds an instance. It allocates nothing.
     ///
@@ -536,12 +574,14 @@ impl Kept {
 
     /// Takes out of the slots that move each whose instance went, or has held still for
     /// [`STILL_AFTER`] frames by frame `frame`, the next to begin. It calls `settled` with each of
-    /// the latter, which holds still from then on: its mesh, its shader and its transform.
+    /// the latter, which holds still from then on: its mesh, its shader, its transform, and the most by
+    /// which it has stirred since it came or last held still.
     ///
     /// Run once [`Kept::apply`] has taken the frame's changes, it leaves a slot listed exactly
     /// where `shaders/gather.slang` finds its record changed that recently in that frame.
-    pub(crate) fn settle(&mut self, frame: u64, settled: &mut dyn FnMut(u32, u32, &[f32; 16])) {
+    pub(crate) fn settle(&mut self, frame: u64, settled: &mut Settled<'_>) {
         let (slots, records, listed) = (&self.slots, &self.records, &mut self.listed);
+        let strays = &self.strays;
         self.moving.retain(|&slot| {
             let at = slot as usize;
             let Some(Some(member)) = slots.get(at) else {
@@ -554,7 +594,12 @@ impl Kept {
                 return true;
             }
             listed[at] = false;
-            settled(member.batch.mesh, member.batch.shader, &record.transform);
+            settled(
+                member.batch.mesh,
+                member.batch.shader,
+                &record.transform,
+                strays[at].floor(),
+            );
             false
         });
     }
@@ -855,7 +900,6 @@ mod tests {
         scene.set(7, Mat4::from_translation(Vec3::X), &a, 20);
         kept.apply(&mut scene.changes, 2, &mut |_| {});
         assert!(!kept.reordered && !kept.replaced());
-        assert!(!kept.disturbed(), "it moved already");
         assert_eq!(kept.records[7].transform[12], 1.0);
 
         scene.remove(0);
@@ -869,7 +913,7 @@ mod tests {
             (0, 4, both, vec![6]),
         ];
         assert_eq!(runs(&kept), want);
-        assert!(!kept.replaced() && kept.disturbed());
+        assert!(!kept.replaced());
 
         scene.clear();
         assert!(kept.may_be_replaced(&scene.changes));
@@ -879,13 +923,49 @@ mod tests {
         assert!(kept.replaced());
         assert!(!kept.may_be_replaced(&scene.changes));
         kept.apply(&mut scene.changes, 5, &mut |_| {});
-        assert!(!kept.replaced() && !kept.disturbed());
+        assert!(!kept.replaced());
+    }
 
-        // Once it has held still, its next move is told of.
-        kept.settle(4 + STILL_AFTER, &mut |_, _, _| {});
-        scene.set(1, Mat4::from_translation(Vec3::X), &b, 3);
-        kept.apply(&mut scene.changes, 5 + STILL_AFTER, &mut |_| {});
-        assert!(!kept.replaced() && kept.disturbed());
+    /// An instance stirs as it comes and goes, as it first moves, however slowly, and as it comes to rest,
+    /// and not as it goes on moving, nor where the frame's origin moves and rounds its place otherwise.
+    #[test]
+    fn instances_stir_as_they_come_go_leave_rest_and_come_to_it() {
+        let mut scene = Scene::default();
+        let mut kept = Kept::default();
+        let mut stirs = |x: Option<f32>, handle: u32, frame: u64| {
+            match x {
+                Some(x) => scene.set(3, at(x), &draw(3, 0, handle), 9),
+                None => scene.remove(3),
+            }
+            let mut stirred = 0.0f32;
+            kept.apply(&mut scene.changes, frame, &mut |moved| {
+                if let Moved::One { stirs, .. } = moved {
+                    stirred = stirs.max(stirred);
+                }
+            });
+            kept.settle(frame, &mut |_, _, _, strays| stirred = strays.max(stirred));
+            stirred
+        };
+        for (x, material, frame, stirred, what) in [
+            (Some(1.0), 7, 1, 1.0, "it comes"),
+            (Some(1.0), 7, 1 + STILL_AFTER, 0.0, "it stays"),
+            (Some(1.5), 7, 40, 1.0, "it sets off"),
+            (Some(2.0), 7, 41, 0.0, "it goes on"),
+            (Some(2.0), 7, 41 + STILL_AFTER, 1.0, "it rests"),
+            (Some(2.0001), 7, 80, 0.0, "it's placed anew"),
+            (Some(2.0001), 7, 80 + STILL_AFTER, 0.0, "and rests"),
+            (Some(3.0), 7, 120, 1.0, "it sets off again"),
+            (Some(4.0), 8, 121, GLOWS, "and takes another material"),
+            (Some(5.0), 9, 122, 0.0, "and more"),
+            (Some(5.0), 9, 122 + STILL_AFTER, GLOWS, "it rests again"),
+            (Some(5.001), 9, 160, 0.0, "it creeps off"),
+            (Some(5.002), 9, 161, 1.0, "it has crept away"),
+            (Some(5.003), 9, 162, 0.0, "it creeps on"),
+            (Some(5.003), 9, 162 + STILL_AFTER, 1.0, "it rests at last"),
+            (None, 9, 200, 1.0, "it goes"),
+        ] {
+            assert_eq!(stirs(x, material, frame), stirred, "{what}");
+        }
     }
 
     /// An instance set past [`MAX_SLOTS`] is left out, warned of, so the table stays within the
@@ -987,7 +1067,7 @@ mod tests {
                     left.push(transform[12]);
                 }
             });
-            kept.settle(frame, &mut |mesh, shader, transform| {
+            kept.settle(frame, &mut |mesh, shader, transform, _| {
                 settled.push((mesh, shader, transform[12]));
             });
             (left, settled)

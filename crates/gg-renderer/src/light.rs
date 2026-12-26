@@ -344,8 +344,14 @@ pub(crate) struct HeldLights {
     /// Those of the frame before.
     before: Vec<HeldLamp>,
     taken: Vec<GpuLight>,
+    /// `taken` of the frame before.
+    gave: Vec<GpuLight>,
     /// Whether one came, went or was switched in the last frame.
     switched: bool,
+    /// Whether they light the world otherwise than in the frame before.
+    changed: bool,
+    /// Whether the frame's origin has moved since.
+    rebased: bool,
 }
 
 /// A lamp of [`HeldLights`].
@@ -373,6 +379,8 @@ impl HeldLamp {
     const LEAST: f32 = 0.05;
     /// The world units within which a lamp of the same shape is the same one, moved.
     const MOVES: f32 = 1.0;
+    /// The world units by which rounding may put one off where it was as the frame's origin moves.
+    const BARELY: f32 = 1.0 / 512.0;
     /// Among how many lamps of the last frame it's looked for, as others come and go.
     const AMONG: usize = 8;
 
@@ -397,8 +405,7 @@ impl HeldLamp {
             } = *light;
             (kind, [inverse_range, angle_scale, angle_offset, size])
         };
-        shape(&self.last) == shape(light)
-            && self.last.position.distance(light.position) < Self::MOVES
+        shape(&self.last) == shape(light) && self.last.place().distance(light.place()) < Self::MOVES
     }
 
     /// Takes the frame's `light`, and says whether it was switched.
@@ -432,9 +439,22 @@ impl HeldLamp {
 }
 
 impl HeldLights {
+    /// Moves them into the space of a frame whose origin is `by` past the last frame's, so that they're
+    /// the same lamps there.
+    pub(crate) fn moved(&mut self, by: Vec3) {
+        for light in &mut self.taken {
+            light.position -= by;
+        }
+        for lamp in &mut self.lamps {
+            lamp.last.position -= by;
+        }
+        self.rebased = true;
+    }
+
     /// Takes a frame's `lights`, and gives them as probes take them.
     pub(crate) fn step(&mut self, lights: &[GpuLight]) -> &[GpuLight] {
         std::mem::swap(&mut self.lamps, &mut self.before);
+        std::mem::swap(&mut self.taken, &mut self.gave);
         self.lamps.clear();
         self.taken.clear();
         self.switched = false;
@@ -465,6 +485,18 @@ impl HeldLights {
             self.taken.push(GpuLight { color, ..light });
         }
         self.switched |= !before.is_empty();
+        let barely = match std::mem::take(&mut self.rebased) {
+            true => HeldLamp::BARELY,
+            false => 0.0,
+        };
+        self.changed = self.taken.len() != self.gave.len()
+            || (self.taken.iter().zip(&self.gave)).any(|(now, before)| {
+                let there = GpuLight {
+                    position: before.position,
+                    ..*now
+                };
+                now.place().distance(before.place()) > barely || there.given() != before.given()
+            });
         &self.taken
     }
 
@@ -485,6 +517,16 @@ impl HeldLights {
     /// Whether one came, went or was switched in the last frame.
     pub(crate) fn switched(&self) -> bool {
         self.switched
+    }
+
+    /// Them as [`step`](Self::step) last gave them.
+    pub(crate) fn taken(&self) -> &[GpuLight] {
+        &self.taken
+    }
+
+    /// Whether they give off or stand otherwise than in the frame before, as probes take them.
+    pub(crate) fn changed(&self) -> bool {
+        self.changed
     }
 
     /// The most bytes of them that a frame of as many `lights` uploads.
@@ -555,6 +597,14 @@ impl GpuLight {
     /// Whether it has a size, so that traced paths may meet it.
     pub(crate) fn sized(&self) -> bool {
         self.size > 0.0
+    }
+
+    /// Where it shines from, or 0 for a directional light, which shines from nowhere.
+    fn place(&self) -> Vec3 {
+        match self.kind {
+            0 => Vec3::ZERO,
+            _ => self.position,
+        }
     }
 
     pub(crate) fn position(&self) -> Vec3 {
@@ -685,6 +735,41 @@ mod tests {
         assert_eq!(goes.last(), Some(0.0));
         // No lights are none.
         assert_eq!(step(&[]), []);
+    }
+
+    /// Lamps that hold still stay as they are where the frame's origin moves, though their places round
+    /// otherwise from the new one, and one that moves doesn't.
+    #[test]
+    fn lamps_are_held_where_the_origin_moves() {
+        let lights = |origin: f64, moved: f64| {
+            let light = |kind, x: f64| {
+                GpuLight::new(&RenderLight {
+                    kind,
+                    position: Vec3::new((x - origin) as f32, 1.0, 0.0),
+                    direction: Vec3::NEG_Y,
+                    color: Vec3::ONE,
+                    range: Some(8.0),
+                    shadow_distance: None,
+                    size: 0.0,
+                })
+            };
+            let lamps = [900.1, 1000.7 + moved].map(|x| light(RenderLightKind::Point, x));
+            [
+                light(RenderLightKind::Directional, origin),
+                lamps[0],
+                lamps[1],
+            ]
+        };
+        let mut held = HeldLights::default();
+        held.step(&lights(0.0, 0.0));
+        assert!(held.changed() && held.switched());
+        held.step(&lights(0.0, 0.0));
+        assert!(!held.changed() && !held.switched());
+        held.moved(1024.0 * Vec3::X);
+        held.step(&lights(1024.0, 0.0));
+        assert!(!held.changed() && !held.switched());
+        held.step(&lights(1024.0, 1e-3));
+        assert!(held.changed() && !held.switched());
     }
 
     /// Per KHR_lights_punctual's reference. A light without a range reaches as far as its falloff.

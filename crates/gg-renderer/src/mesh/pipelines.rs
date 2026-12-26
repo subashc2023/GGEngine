@@ -7,8 +7,10 @@ use std::sync::Arc;
 use std::thread;
 
 use gg_core::Result;
+use gg_core::math::Mat4;
 use gg_gpu::{Blend, Device, Format, GraphicsDesc, Pipeline};
 
+use super::casters::sphere_of;
 use super::cull::CullPlan;
 use super::{Casting, GpuShader, Held, MeshPass, Part, Way, scene};
 use crate::ahead::Drawing;
@@ -892,12 +894,40 @@ impl MeshPass {
             }
         }
         let (registered, casters) = ((&*self.meshes, &*self.shaders), &mut self.casters);
-        let mut moved = |moved: scene::Moved<'_>| casters.scene_moved(registered, moved);
+        // Of what's traced and isn't posed: a body walks and stands all the time, and hides little.
+        let radius = |mesh, shader, transform: &[f32; 16]| {
+            let (meshes, shaders) = registered;
+            let shader = shaders.get(shader as usize).and_then(Option::as_ref);
+            let held = meshes.get(mesh as usize).and_then(Held::ready);
+            let traced = shader.is_some_and(|shader| shader.model)
+                && held.is_some_and(|mesh| mesh.skinned.is_none());
+            let sphere = sphere_of(meshes, mesh, &Mat4::from_cols_array(transform));
+            sphere.filter(|_| traced).map_or(0.0, |sphere| sphere.w)
+        };
+        let mut stirred = 0.0f32;
+        let mut moved = |moved: scene::Moved<'_>| {
+            if let scene::Moved::One {
+                mesh,
+                shader,
+                transform,
+                stirs,
+                ..
+            } = moved
+                && stirs > 0.0
+            {
+                stirred = stirred.max(stirs * radius(mesh, shader, transform));
+            }
+            casters.scene_moved(registered, moved);
+        };
         let changed = self.scene.apply(&mut uploads.scene, frame, &mut moved) || changed;
-        let mut settled = |mesh, shader, transform: &[f32; 16]| {
+        let mut settled = |mesh, shader, transform: &[f32; 16], strays| {
+            if strays > 0.0 {
+                stirred = stirred.max(strays * radius(mesh, shader, transform));
+            }
             casters.scene_settled(registered, mesh, shader, transform);
         };
         self.scene.settle(frame, &mut settled);
+        self.stirred = stirred;
         self.scene_changes += u64::from(changed);
         Ok(changed)
     }

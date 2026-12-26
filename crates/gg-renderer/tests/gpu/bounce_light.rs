@@ -1296,7 +1296,7 @@ pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
     );
 }
 
-/// Verifies cell-normalized FP16 distance moments stay finite at extreme spacings (128 and 0.03125).
+/// Verifies half-float moments of how near rays end stay finite at extreme spacings (128 and 0.03125).
 pub(crate) fn bounce_light_extreme_spacing_fp16_no_nan_or_inf() {
     const SIZE: u32 = 96;
     let viewport = filling([SIZE, SIZE]);
@@ -3128,9 +3128,14 @@ fn uneven_beside(size: u32, light: &[Vec3], other: &[Vec3]) -> f32 {
 /// probes started over by one update's rays, because few of those find a small patch of sun. So it does
 /// while the lamp in the room flickers.
 ///
-/// Last, a shutter closes over the room's window, which nothing tells the probes: they find it by their own
-/// rays, and most of the sun's light has left in 200 frames. It took some 2,000 while all of a cascade's
-/// probes updated as often.
+/// Then a shutter among the scene's instances slides over the room's window, and the sun's light has gone 60
+/// frames after it stops, where a third was left after 200 while probes looked only for meshes that loaded.
+/// It goes again, and most of the light is back as soon. Then one that's drawn for each frame alone closes,
+/// which nothing tells the probes: they find it by their own rays, and most of the sun's light has left in
+/// 200 frames. It took some 2,000 while all of a cascade's probes updated as often.
+///
+/// Last, a screen on the wall comes on, by a write into its texture. It lights the dark room as brightly 40
+/// frames later as it does in the end, where half of its light had yet to come after 200.
 pub(crate) fn bounce_light_follows_a_light_that_turns_on() {
     const SIZE: u32 = 96;
     const FRAMES: u32 = 60;
@@ -3164,6 +3169,22 @@ pub(crate) fn bounce_light_follows_a_light_that_turns_on() {
         let turned = Quat::from_rotation_y(FRAC_PI_2);
         Mat4::from_scale_rotation_translation(size, turned, Vec3::new(-2.75, 1.5, z))
     };
+    let black = [0, 0, 0, 255];
+    let screen = (stores.textures.add_written("screen", [1, 1], &black)).expect("a texture");
+    let glass = stores.materials.add(&Material {
+        emissive: Vec3::splat(3.0),
+        emissive_texture: Sampled::of(screen),
+        ..paint
+    });
+    let glass = MeshDraw::with_material(square, glass, &stores.materials, &mut stores.shaders);
+    let on_wall = Mat4::from_scale_rotation_translation(
+        Vec3::new(1.0, 0.7, 1.0),
+        Quat::IDENTITY,
+        Vec3::new(0.5, 1.6, -1.95),
+    );
+    stores.scene.set(0, on_wall, &glass, 1);
+    stores.scene.set(1, shutter(3.0), &board, 2);
+    draws.draw_scene();
     let mark = draws.mark();
     draws.push_draw(shutter(4.0), &board, 0);
     let viewport = filling([SIZE, SIZE]);
@@ -3240,12 +3261,31 @@ pub(crate) fn bounce_light_follows_a_light_that_turns_on() {
     println!("lamp_flickers: the room's light strays {wavers:.4}");
     stores.lights.pop();
     let open = mean_luminance(&drawn(&mut renderer, &mut stores, 200));
+    for step in 1..=10 {
+        let at = shutter(3.0 - 0.3 * step as f32);
+        stores.scene.set(1, at, &board, 2);
+        drawn(&mut renderer, &mut stores, 1);
+    }
+    let slid = mean_luminance(&drawn(&mut renderer, &mut stores, 60)) / open;
+    stores.scene.remove(1);
+    let gone = mean_luminance(&drawn(&mut renderer, &mut stores, 60)) / open;
+    println!("shutter: {slid:.3} of the light is left as it stops, and {gone:.3} back as it goes");
+    drawn(&mut renderer, &mut stores, 200);
     draws.take_back(mark);
     draws.push_draw(shutter(0.0), &board, 0);
     let view = (viewport, viewpoint, &draws);
     let shut = render_bounce_frames(&mut renderer, &mut stores, view, light, channel, 1.0, 200);
     let shut = mean_luminance(&shut) / open;
     println!("shutter: {shut:.3} of the light is left after 200 frames");
+    let bright = [255; 4];
+    stores.textures.write(screen, [0, 0], [1, 1], &bright);
+    let [soon, late] = [40, 160].map(|frames| {
+        let (renderer, stores) = (&mut renderer, &mut stores);
+        mean_luminance(&render_bounce_frames(
+            renderer, stores, view, light, channel, 1.0, frames,
+        ))
+    });
+    println!("screen: {soon:.4} after 40 frames, of {late:.4}");
     assert!(
         lit[1] > 2.0 * mean_luminance(&dark),
         "the lamp hardly lights the room"
@@ -3269,6 +3309,14 @@ pub(crate) fn bounce_light_follows_a_light_that_turns_on() {
     assert!(
         wavers < 0.02,
         "the room's light strays {wavers:.3} while its lamp flickers"
+    );
+    assert!(
+        slid < 0.15 && gone > 0.75,
+        "{slid:.2} of the sun's light is left as a shutter stops, and {gone:.2} is back as it goes"
+    );
+    assert!(
+        soon > 0.9 * late && late > 2.0 * open,
+        "a screen lights the room by {soon:.4} at first, and {late:.4} later"
     );
     assert!(
         shut < 0.5,
@@ -3425,6 +3473,8 @@ pub(crate) fn bounce_light_scrolled_in_probes_fade_in() {
 }
 
 /// Verifies a thick single-sided slab neither leaks light into a dark room nor blots the lit side.
+///
+/// A bevel at the slab's foot in the dark room faces the floor, under which the sky is bright.
 pub(crate) fn bounce_light_single_sided_slab_neither_blots_nor_leaks() {
     const SIZE: [u32; 2] = [128, 96];
     let Some(mut renderer) = bounce_renderer(SIZE[0], SIZE[1]) else {
@@ -3435,7 +3485,7 @@ pub(crate) fn bounce_light_single_sided_slab_neither_blots_nor_leaks() {
         if y < 2 {
             [0.8, 0.85, 0.95]
         } else {
-            [0.05, 0.05, 0.05]
+            [0.5, 0.5, 0.5]
         }
     });
     stores.sky = Some(SkyImage {
@@ -3510,6 +3560,18 @@ pub(crate) fn bounce_light_single_sided_slab_neither_blots_nor_leaks() {
         [Vec3::new(-3.5, 0.0, 2.5), Vec3::new(-0.15, 2.5, 3.0)],
         &single_sided,
     );
+
+    let bevel = [
+        Vec3::new(-0.17, 0.0, -2.4),
+        Vec3::new(-0.17, 0.0, 2.4),
+        Vec3::new(-0.16, 0.06, 2.4),
+        Vec3::new(-0.16, 0.06, -2.4),
+    ];
+    let mut bevel = flat([(&bevel, &[Vec2::ZERO; 4])].into_iter());
+    for vertex in &mut bevel {
+        vertex.normal = Vec3::NEG_Y;
+    }
+    draw_triangles(&mut stores, &mut draws, "bevel", &bevel, &single_sided);
 
     let viewport = filling(SIZE);
     let dark_view = look_at(

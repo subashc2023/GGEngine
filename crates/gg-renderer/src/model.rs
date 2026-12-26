@@ -964,6 +964,11 @@ const _: () = {
 const TINT: usize = offset_of!(Params, tint);
 const EMISSIVE: usize = offset_of!(Params, emissive);
 
+/// What of a model draw's parameters `words` says how it glows: its material and its emissive.
+pub(crate) fn glow(words: &[u32]) -> (u32, &[u32]) {
+    (words[0], &words[EMISSIVE / 4..][..3])
+}
+
 impl MeshDraw {
     /// A draw of `mesh` with `material`, one of `materials`, with its faces, untinted and not
     /// emissive.
