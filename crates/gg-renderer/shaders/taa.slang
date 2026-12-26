@@ -370,7 +370,7 @@ float4 rescale_flicker(float4 left, float s) {
 
 float2 unpack_seen(uint word) {
     word &= ~LEANS;
-    return float2(from_half(word & 0xFFFFu), from_half(word >> 16u));
+    return unpackHalf2x16ToFloat(word);
 }
 
 uint pack_seen(float2 v) {
@@ -441,16 +441,25 @@ float4 catmull_rom(Texture2D history, float2 uv, float2 size) {
     return float4(max(sum.rgb / sum.w, 0.0), middle.a);
 }
 
-// A workgroup's pixels and a pixel round them: their colors as `weighed` has them, and depths. Each
-// is loaded once for the workgroup, not by each of up to 9 pixels: on an M3, that took a sixth off
-// the resolve, most of it the depths' loads. 16 by 16 pixels load a fifth fewer round them than 8
-// by 8 did. Scaled, 16 by 16 shown pixels lie over at most 17 drawn pixels each way, and the tile
-// holds those and one round them. A pixel reads it once a neighbor, which took 5 to 10% off the
-// resolve on an M5 Max: the coverage rides with the color, and `depths` holds a pixel's 3 by 3.
+// A workgroup's pixels and a pixel round them: their colors and coverage, and depths. Each is loaded
+// once for the workgroup, not by each of up to 9 pixels: on an M3, that took a sixth off the
+// resolve, most of it the depths' loads. 16 by 16 pixels load a fifth fewer round them than 8 by 8
+// did. Scaled, 16 by 16 shown pixels lie over at most 17 drawn pixels each way, and the tile holds
+// those and one round them. A pixel reads it once a neighbor, which took 5 to 10% off the resolve on
+// an M5 Max: the coverage rides with the color, and `depths` holds a pixel's 3 by 3.
+//
+// A color and its coverage are the four half floats their images hold, in two words, so none loses
+// a bit. As floats they took the resolve 5% longer there.
 static const uint TILE = GROUP + 2;
 static const uint TILE_SCALED = GROUP + 3;
-groupshared float4 tile_colors[TILE_SCALED * TILE_SCALED];
+groupshared uint2 tile_colors[TILE_SCALED * TILE_SCALED];
 groupshared float tile_depths[TILE_SCALED * TILE_SCALED];
+
+// The color and coverage of the tile's pixel `t`.
+float4 tile_color(uint t) {
+    uint2 packed = tile_colors[t];
+    return float4(unpackHalf2x16ToFloat(packed.x), unpackHalf2x16ToFloat(packed.y));
+}
 
 // What the resolve takes of the 3 by 3 drawn pixels round a pixel: their weighed sum, sum of
 // squares, least and most; this frame's color, unnormalized, and its weights' sum; the nearest,
@@ -519,15 +528,14 @@ Neighborhood around(int2 at, uint t, float depths[9], int2 last, float2 drawn_of
         [ForceUnroll]
         for (int x = -1; x <= 1; x++) {
             int2 p = clamp(at + int2(x, y), int2(0, 0), last);
-            float4 drawn = tile_colors[uint(int(t) + y * int(TILE) + x)];
-            float3 c = drawn.rgb;
+            float4 drawn = tile_color(uint(int(t) + y * int(TILE) + x));
+            float3 c = weighed(drawn.rgb);
             n.sum += c;
             n.squares += c * c;
             n.least = min(n.least, c);
             n.most = max(n.most, c);
-            float3 lin = unweighed(c);
-            n.rgb_least = min(n.rgb_least, lin);
-            n.rgb_most = max(n.rgb_most, lin);
+            n.rgb_least = min(n.rgb_least, drawn.rgb);
+            n.rgb_most = max(n.rgb_most, drawn.rgb);
             float2 off = float2(x, y) + drawn_off;
             float weight = exp(-FALLOFF * dot(off, off));
             n.current += c * weight;
@@ -573,15 +581,14 @@ Neighborhood around_scaled(int2 under, uint t, float depths[9], float2 q, float2
         for (int x = -1; x <= 1; x++) {
             int2 i = under + int2(x, y);
             int2 p = clamp(i, int2(0, 0), last);
-            float4 drawn = tile_colors[uint(int(t) + y * int(TILE_SCALED) + x)];
-            float3 c = drawn.rgb;
+            float4 drawn = tile_color(uint(int(t) + y * int(TILE_SCALED) + x));
+            float3 c = weighed(drawn.rgb);
             n.sum += c;
             n.squares += c * c;
             n.least = min(n.least, c);
             n.most = max(n.most, c);
-            float3 lin = unweighed(c);
-            n.rgb_least = min(n.rgb_least, lin);
-            n.rgb_most = max(n.rgb_most, lin);
+            n.rgb_least = min(n.rgb_least, drawn.rgb);
+            n.rgb_most = max(n.rgb_most, drawn.rgb);
             float2 off = float2(i) + 0.5 + drawn_off - q;
             float2 shown = off * per_drawn;
             float weight = exp(-FALLOFF * dot(shown, shown));
@@ -661,8 +668,9 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     int2 corner = scaled ? int2(floor(float2(group) * per_shown)) - 1 : group - 1;
     for (uint i = local.y * GROUP + local.x; i < side * side; i += GROUP * GROUP) {
         int2 p = clamp(corner + int2(i % side, i / side), int2(0, 0), last);
-        tile_colors[i] = float4(weighed(finite(colors.Load(int3(p, 0)).rgb)),
-                                saturate(motions.Load(int3(p, 0)).w));
+        float3 color = finite(colors.Load(int3(p, 0)).rgb);
+        float covers = saturate(motions.Load(int3(p, 0)).w);
+        tile_colors[i] = uint2(packHalf2x16(color.rg), packHalf2x16(float2(color.b, covers)));
         tile_depths[i] = textures[resolve->depth].Load(int3(p, 0)).r;
     }
     GroupMemoryBarrierWithGroupSync();

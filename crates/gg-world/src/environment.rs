@@ -113,8 +113,9 @@ pub struct Environment {
     /// Opaque surfaces reflect the view ([`Reflections`]).
     ///
     /// A ray traced through the depth replaces the sky's specular light where it hits, blurred by
-    /// roughness. Only perspective views with a sky use it. `None` (default) for none, because it
-    /// costs a trace per pixel and two view-sized images. The cost is worth it for glossy surfaces.
+    /// roughness. Only perspective views that a sky, bounce light or a light lights use it. `None`
+    /// (default) for none, because it costs a trace per pixel and two view-sized images. The cost is
+    /// worth it for glossy surfaces.
     pub reflections: Option<Reflections>,
     /// Blur by distance from a focus, before a game's canvas ([`DepthOfField`]). `None`
     /// (default) for none.

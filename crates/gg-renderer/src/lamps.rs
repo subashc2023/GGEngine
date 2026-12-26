@@ -8,7 +8,8 @@
 //! What a frame does:
 //!
 //! - **Ranks** the lights that cast by the light they send the view ([`Wanted::score`]). Each
-//!   lamp's tiles are as fine as its reach is large on screen. Where the atlas can't hold them all,
+//!   lamp's tiles are as fine as its reach is large on screen: as far as it shows at the view's
+//!   exposure, as last adapted. Where the atlas can't hold them all,
 //!   those of lamps out of view get coarser first, then the rest, each as fine on screen as the
 //!   others ([`Lamps::side`]). Lamps past that shade unshadowed, the last ranked first. A tile's
 //!   size, and which lamps have tiles, hold against small changes, and a lamp that gains or loses

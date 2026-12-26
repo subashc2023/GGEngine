@@ -337,6 +337,16 @@ pub(crate) fn lab(asked: &Asked) -> Result<(), Failure> {
     };
     let played = Played::read(&played)
         .map_err(|(line, why)| failed(format!("{}:{line}: {why}", played_path.display())))?;
+    let known = |scene: &str| {
+        let path = project.join("scenes").join(format!("{scene}.ron"));
+        baseline.scenes.iter().any(|named| named == scene) || path.is_file()
+    };
+    if let Some(astray) = played.astray(known) {
+        return Err(failed(format!(
+            "{} plays {astray}, and the game has no such scene",
+            played_path.display()
+        )));
+    }
     let lab = Lab {
         asked,
         project,

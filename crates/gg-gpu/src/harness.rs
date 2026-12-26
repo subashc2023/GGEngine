@@ -4,16 +4,18 @@
 //! Each crate runs its tests in one process with a main of its own. It [`begin`]s before any
 //! thread exists. Then it runs the tests one after another through [`Tests`]. It runs the tests
 //! whose names contain a non-flag argument, like libtest picks them, or all of them without one.
-//! `--shard <index>/<count>` runs one slice of those matched tests. Tests may share an
-//! [`instance`]. `GG_SKIP_GPU_TESTS` makes every picked test ignored, as CI's runners without a GPU
-//! set it. On a Mac, the first test picked waits for other processes' [turns](gg_core::gpu_turn) on
-//! the GPU.
+//! `--shard <index>/<count>` runs one slice of those matched tests. Of libtest's flags, `--list`,
+//! `--skip`, `--exact` and `--ignored` do as there, those that say how to run or print change
+//! nothing, and any other flag is refused. Tests may share an [`instance`]. `GG_SKIP_GPU_TESTS`
+//! makes every picked test ignored, as CI's runners without a GPU set it. On a Mac, the first test
+//! picked waits for other processes' [turns](gg_core::gpu_turn) on the GPU.
 
 use std::cell::RefCell;
 use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -66,11 +68,16 @@ pub unsafe fn begin(name: &str, dir: &Path) -> PathBuf {
     unsafe {
         std::env::set_var("VK_LOADER_LAYERS_DISABLE", "~implicit~");
         // As games run.
-        crate::quicken_loads();
+        if let Some((variable, value)) = crate::QUICK_LOADS
+            && std::env::var_os(variable).is_none()
+        {
+            std::env::set_var(variable, value);
+        }
         if std::env::var_os("RUST_LOG").is_none() {
             std::env::set_var("RUST_LOG", "warn,gg_gpu::vulkan::general=error");
         }
     }
+    crate::kernels::CHECKED.store(true, Ordering::Relaxed);
     gg_core::log::init(name, Some(dir), true).expect("the tests read the JSON log")
 }
 
@@ -109,6 +116,14 @@ pub struct Tests {
     ///
     /// A test runs if its name contains one, or if there are none.
     filters: Vec<String>,
+    /// `--skip`'s: a test whose name contains one doesn't run.
+    skips: Vec<String>,
+    /// Whether names must be a filter whole, not contain it (`--exact`).
+    exact: bool,
+    /// Whether picked tests are listed instead of run (`--list`).
+    lists: bool,
+    /// Whether only tests marked ignored run (`--ignored`), of which there are none.
+    only_ignored: bool,
     shard_index: usize,
     shard_count: usize,
     /// How many tests have matched `filters` so far, for sharding.
@@ -131,15 +146,16 @@ impl Tests {
     /// # Panics
     ///
     /// - If `--shard` has no value, or its value isn't `<index>/<count>` with `index < count`.
+    /// - If a flag isn't one of those the [module](self) says.
     pub fn from_args() -> Self {
         let mut tests = Self::from_iter(std::env::args().skip(1));
         // CI runners without a GPU or a Vulkan driver set this: Windows' and macOS's. Linux CI runs
         // the tests on lavapipe instead.
         tests.skip = std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty());
-        if tests.skip {
+        if tests.skip && !tests.lists {
             println!("GPU tests skipped: GG_SKIP_GPU_TESTS is set");
         }
-        tests.waits = !tests.skip;
+        tests.waits = !tests.skips();
         tests
     }
 
@@ -154,12 +170,14 @@ impl Tests {
         }
     }
 
-    /// Whether picked tests are ignored instead of run, as `GG_SKIP_GPU_TESTS` asks.
+    /// Whether picked tests are ignored or listed instead of run, as `GG_SKIP_GPU_TESTS` and
+    /// `--list` ask.
     ///
     /// A main checks it before it asks the GPU anything outside [`Tests::run`]: the runners that
-    /// skip have no Vulkan driver, so [`instance`] panics there.
+    /// skip have no Vulkan driver, so [`instance`] panics there. So a list lacks the tests whose
+    /// names the GPU's answers decide.
     pub fn skips(&self) -> bool {
-        self.skip
+        self.skip || self.lists
     }
 
     fn from_iter<I, S>(args: I) -> Self
@@ -167,40 +185,50 @@ impl Tests {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let mut filters = Vec::new();
+        let (mut filters, mut skips) = (Vec::new(), Vec::new());
+        let (mut exact, mut lists) = (false, false);
+        let (mut only_ignored, mut all) = (false, false);
         let mut shard_index = 0;
         let mut shard_count = 1;
         let mut args = args.into_iter().map(|arg| arg.as_ref().to_owned());
         while let Some(arg) = args.next() {
-            if arg == "--shard" {
-                let value = args.next().unwrap_or_else(|| {
-                    panic!("--shard takes <index>/<count>, such as 0/4");
-                });
-                (shard_index, shard_count) = parse_shard(&value);
-                continue;
-            }
-            if let Some(value) = arg.strip_prefix("--shard=") {
-                (shard_index, shard_count) = parse_shard(value);
-                continue;
-            }
-            let takes_value = matches!(
-                arg.as_str(),
-                "--test-threads"
-                    | "--skip"
-                    | "--logfile"
-                    | "--format"
-                    | "--color"
-                    | "--shuffle-seed"
-                    | "-Z"
-            );
-            if takes_value {
-                args.next();
-            } else if !arg.starts_with('-') {
+            if !arg.starts_with('-') {
                 filters.push(arg);
+                continue;
+            }
+            let (flag, given) = match arg.split_once('=') {
+                Some((flag, given)) => (flag, Some(given.to_owned())),
+                None => (arg.as_str(), None),
+            };
+            match flag {
+                "--shard" => {
+                    let value = given.or_else(|| args.next()).unwrap_or_else(|| {
+                        panic!("--shard takes <index>/<count>, such as 0/4");
+                    });
+                    (shard_index, shard_count) = parse_shard(&value);
+                }
+                "--skip" => skips.extend(given.or_else(|| args.next())),
+                "--exact" => exact = true,
+                "--list" => lists = true,
+                "--ignored" => only_ignored = true,
+                "--include-ignored" => all = true,
+                "--test-threads" | "--logfile" | "--format" | "--color" | "-Z" => {
+                    if given.is_none() {
+                        args.next();
+                    }
+                }
+                "--nocapture" | "--no-capture" | "--show-output" | "-q" | "--quiet" => {}
+                _ => {
+                    panic!("GPU tests take no {arg:?}: `--list` lists them, and a name picks some")
+                }
             }
         }
         Self {
             filters,
+            skips,
+            exact,
+            lists,
+            only_ignored: only_ignored && !all,
             shard_index,
             shard_count,
             matched: 0,
@@ -214,21 +242,25 @@ impl Tests {
     }
 
     fn matches(&self, name: &str) -> bool {
-        self.filters.is_empty()
-            || (self.filters.iter()).any(|filter| name.contains(filter.as_str()))
+        let named = |filter: &String| match self.exact {
+            true => name == filter,
+            false => name.contains(filter.as_str()),
+        };
+        !self.only_ignored
+            && (self.filters.is_empty() || self.filters.iter().any(named))
+            && !self.skips.iter().any(named)
     }
 
     /// Whether the test filters match any name in `names`, without advancing sharding.
     ///
-    /// Returns `true` if there are no filters or any filter is a substring of a name in `names`,
-    /// using the same rule as [`Tests::run`]. Callers can check this before building shared setup
+    /// It uses the same rule as [`Tests::run`]. Callers can check this before building shared setup
     /// for a group of tests, so `true` comes once the run has the GPU's turn.
     ///
     /// # Panics
     ///
     /// - If the GPU's turn can't be taken.
     pub fn matches_any(&mut self, names: &[&str]) -> bool {
-        let any = self.filters.is_empty() || names.iter().any(|name| self.matches(name));
+        let any = names.iter().any(|name| self.matches(name));
         if any {
             self.take_turn();
         }
@@ -252,6 +284,10 @@ impl Tests {
         if !self.pick(name) {
             return;
         }
+        if self.lists {
+            println!("{name}: test");
+            return;
+        }
         self.ignored += 1;
         println!("test {name} ... ignored, {reason}");
     }
@@ -267,6 +303,10 @@ impl Tests {
     /// - If the GPU's turn can't be taken.
     pub fn run(&mut self, name: &str, test: impl FnOnce()) {
         if !self.pick(name) {
+            return;
+        }
+        if self.lists {
+            println!("{name}: test");
             return;
         }
         if self.skip {
@@ -303,6 +343,10 @@ impl Tests {
     /// Fails the run if any test failed, or if validation reported anything as the instance was
     /// destroyed.
     pub fn finish(self) -> ExitCode {
+        if self.lists {
+            println!("others may be named by what the GPU answers, and aren't listed");
+            return ExitCode::SUCCESS;
+        }
         // The turn is held until the instance is gone.
         let Self {
             passed,
@@ -428,6 +472,30 @@ mod tests {
         ]);
         assert_eq!(joined.filters, ["picks", "shadows"]);
         assert_eq!((joined.shard_index, joined.shard_count), (2, 4));
+    }
+
+    /// A flag that asks for fewer tests never runs them all: each does as in libtest, or is refused.
+    #[test]
+    fn flags_pick_or_are_refused() {
+        let ran = |args: &[&str]| {
+            let mut tests = Tests::from_iter(args);
+            let mut ran = Vec::new();
+            for name in ["picks", "picks_answer", "lit"] {
+                tests.run(name, || ran.push(name));
+            }
+            ran
+        };
+        assert_eq!(ran(&["--exact", "picks"]), ["picks"]);
+        assert_eq!(ran(&["--skip", "picks"]), ["lit"]);
+        assert_eq!(ran(&["picks", "--skip=answer"]), ["picks"]);
+        for args in [&["--ignored"][..], &["--list"]] {
+            assert!(ran(args).is_empty(), "{args:?}");
+        }
+        assert_eq!(ran(&["--ignored", "--include-ignored"]).len(), 3);
+        for flag in ["--lst", "--help", "-l", "--test"] {
+            let refused = panic::catch_unwind(|| Tests::from_iter([flag]));
+            assert!(refused.is_err(), "{flag} was taken");
+        }
     }
 
     #[test]
@@ -579,7 +647,6 @@ mod tests {
     fn matches_any_follows_filters_without_advancing_shards() {
         let mut unfiltered = Tests::from_iter(std::iter::empty::<&str>());
         assert!(unfiltered.matches_any(&["lit_spheres", "picks_answer"]));
-        assert!(unfiltered.matches_any(&[]));
 
         let mut filtered = Tests::from_iter(["--shard", "0/2", "picks", "shadows"]);
         assert!(filtered.matches_any(&["lit_spheres", "picks_answer"]));

@@ -139,6 +139,9 @@ const RESET_PAIRS: u32 = SWEEP_PAIRS + 9 * TOTAL_PAIRS;
 const MOST_PAIRS: u32 = PAIRS;
 /// The frames a raised budget lasts at least, after a cut, a finished load or an octave step.
 const BURST_FRAMES: u32 = 6;
+/// The frames past a reset's or a cut's budget for which what comes in with it may still raise the budget.
+/// In Sponza, light settles some 50 frames after a cut back.
+const LAST_FRAMES: u64 = 48;
 
 /// The pairs of probes that may enter or warm while the rest count as settled: those that turn on in
 /// open air once a ray finds something thin near them. Each warms unseen (`probe_maturity` in
@@ -186,10 +189,18 @@ const RELIT_RENEWS: u32 = 32;
 /// rays. Those that missed its patch before can't say what changed.
 const SUN_JUMPS: f32 = 0.2;
 
+/// The images' debug names.
+pub(crate) const NAMES: [&str; TARGETS] = [
+    "bounce light irradiance",
+    "bounce light distances",
+    "bounce light states",
+    "bounce light sky",
+];
+
 /// Atlas dimensions in texels: irradiance over the guides (`768x4608`), distances (`768x4608`), states
 /// over two texels a probe of what its last rays found and one of its turns (`96x1152`), and how much
 /// of the sky shows by direction (`384x2304`, in bytes).
-const SIZES: [[u32; 2]; TARGETS] = [
+pub(crate) const SIZES: [[u32; 2]; TARGETS] = [
     [
         96 * IRRADIANCE_TILE,
         2 * 72 * IRRADIANCE_TILE * CASCADES as u32,
@@ -818,19 +829,13 @@ impl Images {
         if self.active.is_some() {
             return Ok(());
         }
-        let names = [
-            "bounce light irradiance",
-            "bounce light distances",
-            "bounce light states",
-            "bounce light sky",
-        ];
         let [irradiance, distances, states, shares] = [0, 1, 2, 3].map(|i| {
             let format = if i < 3 {
                 StorageFormat::Rgba16f
             } else {
                 StorageFormat::Rgba8
             };
-            StorageImage::with_format(device, SIZES[i], 1, format, names[i])
+            StorageImage::with_format(device, SIZES[i], 1, format, NAMES[i])
         });
         self.staged = Some([irradiance?, distances?, states?, shares?]);
         Ok(())
@@ -1833,6 +1838,8 @@ pub(crate) struct BounceLightPass {
     pending_static: Option<PendingStatic>,
     held_lights: HeldLights,
     draw_scratch: Vec<u8>,
+    /// The last frame for which [`BounceLightPass::bursts`] holds.
+    bursts: u64,
 }
 
 /// The pipelines of probe management, focus binning and ray tracing.
@@ -1871,6 +1878,7 @@ impl BounceLightPass {
             pending_static: None,
             held_lights: HeldLights::default(),
             draw_scratch: Vec::new(),
+            bursts: 0,
         }
     }
 
@@ -1955,6 +1963,7 @@ impl BounceLightPass {
         } else {
             false
         };
+        let resets = state.update.pair_budget > self.state.base_pairs * BURST_MULTIPLIER;
         let prev_seed = self.state.seed;
         self.state.updated(
             images,
@@ -1966,6 +1975,9 @@ impl BounceLightPass {
         if frozen {
             self.state.seed = prev_seed;
         }
+        if resets {
+            self.bursts = state.seen.number + LAST_FRAMES;
+        }
     }
 
     /// Marks bounce light inactive when a frame renders without it.
@@ -1973,6 +1985,13 @@ impl BounceLightPass {
         self.state.inactive();
         self.static_tracker.reset();
         self.pending_static = None;
+        self.bursts = 0;
+    }
+
+    /// Whether the frame before frame `number` updated the many probes that one does after a reset or a
+    /// cut ([`RESET_MULTIPLIER`]), or soon followed one, so that its time says little of those after.
+    pub(crate) fn bursts(&self, number: u64) -> bool {
+        number <= self.bursts
     }
 
     /// Whether every probe started over lately, and their light still moves.

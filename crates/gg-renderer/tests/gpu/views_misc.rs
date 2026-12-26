@@ -22,9 +22,9 @@ use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, AutoExposure, Births, Blend, Bursts, Circle,
     DrawCounts, Draws, EguiFrame, Emission, EmitterShape, Fog, Grid, GridLines, Line, Lod, Lods,
     Material, MeshDraw, Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, Panel, Particles,
-    PixelPick, Pixels, Projection, Reflections, RenderData, RenderLight, Renderer, Sampled,
-    Sampler, Settings, Shaders, SkinVertex, SkyImage, Sprite, Texture, ViewCallback, ViewMode,
-    Viewpoint, Viewport, Wrap, codes,
+    PixelPick, Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer,
+    Sampled, Sampler, Settings, Shaders, SkinVertex, SkyImage, Sprite, Texture, ViewCallback,
+    ViewMode, Viewpoint, Viewport, Wrap, codes,
 };
 
 use crate::support::*;
@@ -2820,7 +2820,8 @@ pub(crate) fn pipelines_go_through_the_cache() {
 
 /// Once frames load nothing, pipelines are made ahead of what play shows next. So the first sprite,
 /// circle, line and panel of a run add nothing to the pipeline cache, in the world or on the canvas,
-/// nor does the first cut-out sprite to stand by a model under ambient occlusion.
+/// nor does the first cut-out sprite to stand by a model under ambient occlusion, or the first lamp
+/// that has a size.
 ///
 /// lavapipe's cache holds nothing, as [`pipelines_go_through_the_cache`] says.
 pub(crate) fn what_shows_next_has_its_pipelines_made() {
@@ -2892,8 +2893,16 @@ pub(crate) fn what_shows_next_has_its_pipelines_made() {
         cutoff: Some(0.5),
         ..Sprite::default()
     };
-    for cut in [None, Some((Mat4::IDENTITY, standing, 1, None))] {
+    let lamp = RenderLight {
+        kind: RenderLightKind::Point,
+        position: Vec3::new(0.0, 3.0, 2.0),
+        size: 0.1,
+        ..sun(Vec3::NEG_Y, Some(20.0))
+    };
+    let cut = Some((Mat4::IDENTITY, standing, 1, None));
+    for (cut, lamp) in [(None, None), (cut, None), (None, Some(lamp))] {
         draws.extend_cut_sprites(&mut stores.shaders, cut.into_iter());
+        stores.lights.extend(lamp);
         let data = RenderData {
             canvas: &canvas,
             ..stores.data(view, viewpoint, &draws)

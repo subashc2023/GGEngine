@@ -28,7 +28,6 @@ mod color_space;
 mod device;
 #[allow(unsafe_code)]
 mod display_light;
-#[allow(unsafe_code)]
 mod driver;
 #[allow(unsafe_code)]
 mod frame;
@@ -41,6 +40,9 @@ pub mod harness;
 mod image;
 #[allow(unsafe_code)]
 mod instance;
+// Public only for a test of gg-renderer's.
+#[doc(hidden)]
+pub mod kernels;
 mod loader;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
@@ -78,7 +80,7 @@ pub use capture::Capture;
 pub use color_space::{ColorSpace, HdrLight};
 pub use device::{Device, GpuChoice, MemoryBudget, SHADER_CAPABILITIES, UploadPath};
 pub use display_light::DisplayLight;
-pub use driver::quicken_loads;
+pub use driver::QUICK_LOADS;
 pub use frame::{
     Arenas, BUFFER_SHRINK_WINDOW, BufferId, Build, BuildPass, Compute, ComputePass, CopyRegion,
     Frame, Frames, Graph, ImageId, ImageKind, ImageRead, Indices, MAX_BUFFER_READ,

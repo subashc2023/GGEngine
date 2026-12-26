@@ -1966,6 +1966,80 @@ mod tests {
         assert!(read > 0, "no SPIR-V");
     }
 
+    /// Every kernel that both loads and writes at one address, by any load or store that isn't
+    /// volatile, is listed here. Under [`gg_gpu::QUICK_LOADS`], one that loads what its own dispatch
+    /// wrote may find what was there before, on macOS alone and now and then, which no picture shows.
+    ///
+    /// Before you list a kernel, read it. It belongs here if each word it loads was written by
+    /// an earlier dispatch, or is loaded before it's written. Otherwise it needs trace.slang's
+    /// `reread` and `rewrite`.
+    #[test]
+    fn kernels_that_load_what_they_write_are_known() {
+        const KNOWN: [&str; 24] = [
+            // What the view's first pass kept, in its second. A run's counts, each before its sum.
+            "cull choose_main",
+            "cull offsets_main",
+            // Particles of the frame before, and each one's own place before it moves.
+            "emit emit_main",
+            "emit moved_main",
+            // The level below, which has a dispatch of its own.
+            "pose pose_nodes_main",
+            "pyramid reduce_main",
+            "reflections reduce_main",
+            // The count of rays, beside the groups made of it.
+            "reflections prepare_dispatch_main",
+            // Each pixel's own ray before what it found takes its place.
+            "reflections trace_main",
+            "trace rt_reflections_main",
+            // Each point's depth and normal, and each way aimed round lamps, beside what rays find.
+            "trace near_main",
+            "trace probes_main",
+            // Each pair's own row before its flags. `irradiance_main` sets a bit that only a later
+            // pass reads.
+            "probes irradiance_main",
+            "probes states_main",
+            // Other parts of the emitters' tree than they write, or by `reread`.
+            "trace emitters_leaves_main",
+            "trace emitters_morton_main",
+            "trace emitters_partition_main",
+            "trace emitters_radix_hist_main",
+            "trace emitters_radix_scan_main",
+            "trace emitters_radix_scatter_main",
+            "trace emitters_subtrees_main",
+            "trace emitters_topology_main",
+            "trace emitters_trunk_main",
+            // The weights before the shares take their place, and the shares by `reread`.
+            "trace sky_main",
+        ];
+        let mut found = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(env!("OUT_DIR")).expect("the build's SPIR-V") {
+            let path = entry.expect("an entry").path();
+            if path.extension().is_none_or(|extension| extension != "spv") {
+                continue;
+            }
+            let file = path.file_stem().expect("a name").to_string_lossy();
+            // `trace_walked` and its like are one source, compiled with other macros.
+            let source = ["trace", "reflections"].into_iter();
+            let mut source = source.filter(|source| file.starts_with(source));
+            let source = source.next().unwrap_or(&file);
+            for kernel in gg_gpu::kernels::kernels(&std::fs::read(&path).expect("SPIR-V"), None) {
+                let name = format!("{source} {}", kernel.name);
+                assert!(
+                    kernel.reads_back < 2,
+                    "{name} loads what it writes in two buffers"
+                );
+                if kernel.reads_back > 0 {
+                    found.insert(name);
+                }
+            }
+        }
+        let known = KNOWN.map(str::to_owned).into();
+        let new: Vec<&String> = found.difference(&known).collect();
+        assert!(new.is_empty(), "read these, as the test says: {new:?}");
+        let gone: Vec<&String> = known.difference(&found).collect();
+        assert!(gone.is_empty(), "no longer load what they write: {gone:?}");
+    }
+
     #[test]
     fn a_shader_compiled_again_lists_its_files_and_replaces_itself() {
         let dir = Scratch::new("compiled-again");

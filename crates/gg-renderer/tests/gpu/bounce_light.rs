@@ -2081,7 +2081,8 @@ pub(crate) fn bounce_light_follows_floating_origin_rebase() {
 /// A cut that swaps a room for another starts bounced light over, and one that brings a room back shows
 /// the light it left with from the first frame, though the other's view looked 40 times as far. What
 /// blends doesn't start it over by its order, which goes with the view. Light that a wall stops which comes
-/// with a cut is soon gone.
+/// with a cut is soon gone. What streams takes the memory of the room that isn't there where no other is
+/// left.
 pub(crate) fn bounce_light_of_a_room_comes_back_with_it() {
     const SIZE: u32 = 96;
     let Some(mut renderer) = bounce_renderer(SIZE, SIZE) else {
@@ -2242,6 +2243,23 @@ pub(crate) fn bounce_light_of_a_room_comes_back_with_it() {
             "{:.0}% of the light still passes a wall that came with the cut",
             100.0 * through
         );
+        // The other room's probes hold 61 MB.
+        renderer.limit_memory(8 << 20);
+        (stores.textures)
+            .add(
+                "16 MiB",
+                [2048, 2048],
+                vec![0x80_u8; 16 << 20],
+                Texels::Data,
+            )
+            .expect("a texture");
+        let mut waited = 0;
+        while waited == 0 || !renderer.streaming().is_empty() {
+            bounced(&mut renderer, &mut stores, viewpoint, &draws, false);
+            waited += 1;
+            assert!(waited < 60, "the texture finds no room");
+        }
+        renderer.limit_memory(u64::MAX);
     }
     shut_down(renderer);
 }

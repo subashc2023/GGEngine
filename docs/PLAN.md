@@ -383,16 +383,17 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Reviews left**: lights of a size in the raster, clearcoats and sheens in the raster, and the light
   gathered at close range had no second reader, or one that didn't finish.
 - **Light gathered at close range, on by default**: `Settings::gathers_light` holds the render lab's
-  views to the paths, but takes Bistro's frames 1.3 to 1.4 times as long at 3024×1890 on an M5 Max,
+  views to the paths, but takes Bistro's frames 1.2 to 1.3 times as long at 3024×1890 on an M5 Max,
   and its noise fails four tests of still views.
   - Its rays go by the light probes found, which clears its clouding and sparks.
   - What it holds over frames starts over as dynamic resolution changes the drawn size. Its images need
     to be as big as the most the view is drawn at, as occlusion's are.
-  - In Bistro at 3024×1890 it adds 23 ms to a frame of 86: its rays 20, its blurs and means 3. Of the
-    rays' time, lighting what they hit takes about 4 ms and going on past near hits 3, or 9 together. So
-    fewer lights a hit, or no bounces under a pixel's width, save a part of those. Taking the color the
-    view showed where a hit is on screen makes the frame 5 ms slower: other rays of a SIMD group light
-    theirs all the same.
+  - In Bistro at 3024×1890 it adds 13 ms to a frame of 43, and 7 to one of 29 at a render scale of 0.75.
+    Its rays and the light of what they hit take 12 and 7, and its blurs and means 2 and 1. Occlusion
+    and shading then take 3 and 2 less. When rays were walked, lighting what they hit took a fifth of
+    their time and going on past near hits a seventh, or nearly half together. So fewer lights a hit,
+    or no bounces under a pixel's width, save a part of it. Taking the color the view showed where a
+    hit is on screen made the frame slower: other rays of a SIMD group light theirs all the same.
   - Its blur leaves a contact's foot too bright: under the lamp room's vase, 2.5 times what unblurred
     rays find. Blurs narrowed further brought specks back along the edges where walls meet.
   - Its light still lags in two places. The faint part of a moved thing's shadow, under 40% of the light,

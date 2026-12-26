@@ -3597,6 +3597,7 @@ fn follows_animated_pose(tracing: Tracing) {
         draws.skin(mesh, [Mat4::IDENTITY, joint1]);
         draws
     };
+    let turned = Mat4::from_rotation_z(FRAC_PI_4);
     let straight = pose_draws(Mat4::IDENTITY);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &straight);
     let straight_frame = traced(
@@ -3615,13 +3616,27 @@ fn follows_animated_pose(tracing: Tracing) {
         top_straight[0] > 180 && left_straight[0] < 10,
         "straight skinned pose wrong: top={top_straight:?}, left={left_straight:?}"
     );
-    let bent = pose_draws(Mat4::from_rotation_z(FRAC_PI_4));
+    let bent = pose_draws(turned);
     let bent_frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &bent, 4);
     let top_bent = pixel_at(&bent_frame, SIZE, [32, 15]);
     let left_bent = pixel_at(&bent_frame, SIZE, [20, 20]);
     assert!(
         left_bent[0] > 180 && top_bent[0] < 10,
         "rays miss the bent skinned pose: top={top_bent:?}, left={left_bent:?}"
+    );
+    // Another copy of the mesh, as another character draws, is found posed otherwise.
+    let copy = stores.meshes.add_model("traced strip", &strip);
+    let copy = copy.expect("another skinned");
+    let copy_draw = MeshDraw::with_material(copy, orange, &stores.materials, &mut stores.shaders);
+    let mut both = pose_draws(turned);
+    both.push_draw(Mat4::IDENTITY, &copy_draw, 2);
+    both.skin(copy, [Mat4::IDENTITY; 2]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &both);
+    let both_frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &both, 4);
+    let tops = [[32, 15], [20, 20]].map(|at| pixel_at(&both_frame, SIZE, at));
+    assert!(
+        tops.iter().all(|top| top[0] > 180),
+        "rays miss a copy that stands straight, or the bent one: {tops:?}"
     );
     // Probes, close-range light and reflections trace it too. Each of their passes checks that it
     // declared the skinned vertices, whose reads validation doesn't see.

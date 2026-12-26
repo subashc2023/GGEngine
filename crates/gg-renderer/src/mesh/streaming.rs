@@ -1553,6 +1553,7 @@ impl MeshPass {
                     &added.vertices,
                     positions.count,
                     indices,
+                    added.skinned.is_some(),
                 )))
             });
         self.streaming.push_back(Item {
@@ -2210,6 +2211,12 @@ impl MeshPass {
                 .as_ref()
                 .map_or(0, GpuTexture::streamed),
         }
+    }
+
+    /// Whether something that streams finds no room in GPU memory, or none did since it last had to
+    /// wait.
+    pub(crate) fn short_of_memory(&self) -> bool {
+        self.streaming_paused_warned || self.streaming.iter().any(|item| item.warned)
     }
 
     pub(crate) fn streaming(&self) -> Streaming {

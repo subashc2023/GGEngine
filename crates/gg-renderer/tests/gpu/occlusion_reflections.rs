@@ -4617,16 +4617,6 @@ pub(crate) fn rt_reflections_use_ray_cone_mip_lod_and_regularize_hit_roughness()
             }],
             ..Stores::default()
         };
-        // Reflections require a sky or bounce light; use a near-black sky so direct-light
-        // specular on the overhead targets dominates cleanly.
-        let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| {
-            [0.0001, 0.0001, 0.0001]
-        });
-        stores.sky = Some(SkyImage {
-            texture: sky,
-            luminance: 1.0,
-            rotation: 0.0,
-        });
         let square = model_square(&mut stores.meshes);
         let ball = sphere(&mut stores.meshes, 0.25, 32, 64);
         let floor_mat = stores.materials.add(&Material {
@@ -4771,16 +4761,6 @@ pub(crate) fn rt_reflections_shade_more_than_256_off_frustum_point_lights() {
         lights,
         ..Stores::default()
     };
-    // Reflections require a sky or bounce light; use a near-black sky so only point light #300
-    // lights the overhead ceiling.
-    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| {
-        [0.0001, 0.0001, 0.0001]
-    });
-    stores.sky = Some(SkyImage {
-        texture: sky,
-        luminance: 1.0,
-        rotation: 0.0,
-    });
     let square = model_square(&mut stores.meshes);
     let floor_mat = stores.materials.add(&Material {
         base_color: Vec4::ONE,

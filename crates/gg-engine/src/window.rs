@@ -149,6 +149,7 @@ pub(crate) fn run(
         #[cfg(feature = "dev")]
         dev,
         resized: None,
+        monitor: None,
         display_moved: false,
         gamepads: Gamepads::default(),
         clipboard: Clipboard::default(),
@@ -228,6 +229,8 @@ struct Handler<'a> {
     /// The main window's size since the renderer was last told. The renderer is told once back
     /// from rendering.
     resized: Option<PhysicalSize<u32>>,
+    /// The main window's monitor, as of the window's last move.
+    monitor: Option<MonitorHandle>,
     /// Whether the main window may have come to another display since the renderer last asked what
     /// its display takes, or the display's settings may have changed.
     display_moved: bool,
@@ -284,10 +287,6 @@ struct HandlerDev {
     view_input: Option<ViewInput>,
     /// The windows panels tear off into.
     viewports: Option<Viewports>,
-    /// The main window's monitor, as of the window's last move.
-    ///
-    /// The settings' Match monitor caps a game at this monitor's refresh rate.
-    monitor: Option<MonitorHandle>,
     dock: Dock,
 }
 
@@ -308,7 +307,6 @@ impl HandlerDev {
             egui_winit: None,
             view_input: app.view_panel.map(|_| ViewInput::new()),
             viewports: None,
-            monitor: None,
             dock: Dock::new(
                 layout,
                 chrome,
@@ -477,14 +475,14 @@ impl Handler<'_> {
         let window = (self.window.clone()).expect("the context starts once the window opened");
         self.cx = Context::of_run(Some(crate::Window::new(window.clone())), self.app, true);
         self.cx.frame.pace.may_rest = true;
+        self.monitor = window.current_monitor();
+        let rate = crate::layer::refresh_rate(self.monitor.as_ref());
+        frame_rate::set_refresh_rate(&mut self.cx, rate);
         // Vsync and a cap: what the settings kept, else the app's default. Flags override them for
         // the run. A build without `dev` presents at the display's rate, so a menu doesn't render
         // thousands of frames a second.
         #[cfg(feature = "dev")]
         let kept = {
-            self.dev.monitor = window.current_monitor();
-            let rate = crate::layer::refresh_rate(self.dev.monitor.as_ref());
-            frame_rate::set_refresh_rate(&mut self.cx, rate);
             crate::game_scale::start(&mut self.cx);
             frame_rate::start(&mut self.cx)
         };
@@ -1114,16 +1112,15 @@ impl Handler<'_> {
     /// Notes the main window's monitor's refresh rate once it moves to another monitor
     /// ([`frame_rate::set_refresh_rate`]). Reading the rate asks the system, so it isn't read at
     /// each move.
-    #[cfg(feature = "dev")]
     fn follow_monitor(&mut self) {
         let Some(window) = &self.window else {
             return;
         };
         let monitor = window.current_monitor();
-        if monitor != self.dev.monitor {
+        if monitor != self.monitor {
             let rate = crate::layer::refresh_rate(monitor.as_ref());
             frame_rate::set_refresh_rate(&mut self.cx, rate);
-            self.dev.monitor = monitor;
+            self.monitor = monitor;
         }
     }
 
@@ -1490,7 +1487,6 @@ impl ApplicationHandler for Handler<'_> {
                 // frames, and the two requests make one.
                 self.request_frame(event_loop);
             }
-            #[cfg(feature = "dev")]
             WindowEvent::Moved(_) => self.follow_monitor(),
             // Untraced, like the cursor moves `dispatch` leaves out.
             #[cfg(feature = "dev")]

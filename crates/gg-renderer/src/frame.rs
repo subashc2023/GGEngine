@@ -1318,6 +1318,11 @@ impl Renderer {
             .meshes
             .apply_cpu_uploads(data.uploads, number, self.frames.finished());
         (self.carried.bounce).meshes_gone(self.passes.meshes.meshes_gone());
+        if self.passes.meshes.short_of_memory()
+            || (self.passes.traced.as_ref()).is_some_and(TracedScene::short_of_memory)
+        {
+            self.carried.bounce.forget_places();
+        }
         let changed = shader_or_scene_changed
             || had_uploads
             || !data.uploads.is_empty()
@@ -1344,7 +1349,9 @@ impl Renderer {
                     self.dynamic_scale.last(scale)
                 } else {
                     let (gpu, now) = (self.frames.gpu_time(), Instant::now());
-                    self.dynamic_scale.next(number, scale, time, gpu, now)
+                    let bursts = (self.passes.bounce_light.as_ref())
+                        .is_some_and(|light| light.bursts(number));
+                    (self.dynamic_scale).next(number, scale, time, gpu, now, bursts)
                 };
                 gg_core::plot!("render scale", f64::from(scale));
                 upscale::rendered(data.viewport.size, scale)
@@ -1562,12 +1569,15 @@ impl Renderer {
             .flatten()
             .filter(|_| !casters_unsteady);
         let lamped = lamps_cast && {
+            // As the last frame adapted it: this one's metering comes back once it has begun.
+            let adapting = &self.adapting[usize::from(data.from_viewport)];
+            let exposure = adapting.scale(data.auto_exposure).unwrap_or(data.exposure);
             let seen = lamps::Seen {
                 clip_from_world: unjittered,
                 lod: shadow_lod,
                 eye: data.viewpoint.position.as_vec3(),
                 origin: data.origin,
-                exposure: data.exposure,
+                exposure,
                 quality: data.shadow_quality,
                 cut: data.forgets_history(),
             };
@@ -2796,8 +2806,8 @@ impl Renderer {
     }
 
     /// The view's bounce light, ambient occlusion and reflections, staging resized images and
-    /// deferring releases into `releases` until `Frames::begin` succeeds. Reflections and ambient
-    /// occlusion each need a sky (`skied`) or bounce light.
+    /// deferring releases into `releases` until `Frames::begin` succeeds. Ambient occlusion needs a
+    /// sky (`skied`) or bounce light, and reflections those or any light.
     #[expect(
         clippy::too_many_arguments,
         reason = "prepares effects transactionally from per-frame view inputs"
@@ -2880,10 +2890,10 @@ impl Renderer {
         // needs a perspective, because it reads the perspective's depth.
         // Where bounce light's rays run, a ray a pixel gathers the light in the occlusion's place.
         let gathers = self.gathers_light && bounced.is_some() && perspective;
+        let gather_size = near::gather_size(rendered, data.viewport.size);
         if gathers {
             // Images of another size start it over, so they're staged before its history is asked for.
-            let size = near::gather_size(rendered);
-            (self.carried.near.history).prepare(&self.device, size)?;
+            (self.carried.near.history).prepare(&self.device, gather_size)?;
         } else if renders_view {
             releases.near = true;
         }
@@ -2891,6 +2901,7 @@ impl Renderer {
             let kept = &mut self.carried.near;
             let against = (kept.history).against(number, data.forgets_history());
             near::Gathers {
+                size: gather_size,
                 against,
                 most: kept.most(),
                 relit: (self.passes.bounce_light.as_ref()).is_some_and(BounceLightPass::relights),
@@ -2914,11 +2925,11 @@ impl Renderer {
         let occlusion_size = occlusion_size(rendered);
         let occluded_against = (self.carried.ao).against(number, data.forgets_history());
         // Under a perspective, reflections trace through its depth against the colors the frame
-        // before kept, whenever a sky or bounce light supplies indirect specular. Each reflecting
-        // frame keeps its colors for the next, in images of the most the view is drawn at.
-        let reflected = (data.reflections).filter(|reflections| {
-            reflections.reflects() && (skied || bounce_retained) && perspective
-        });
+        // before kept, wherever something lights the view: unlit, a surface reflects nothing. Each
+        // reflecting frame keeps its colors for the next, in images of the most the view is drawn at.
+        let lit = skied || bounce_retained || !data.lights.is_empty();
+        let reflected =
+            (data.reflections).filter(|reflections| reflections.reflects() && lit && perspective);
         if reflected.is_some() {
             // Antialiasing's frames average each lobe's rays. A frame that shows a part of its
             // shading or an image instead, unantialiased, goes on as the frame before did.

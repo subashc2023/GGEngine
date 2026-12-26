@@ -33,8 +33,8 @@ pub enum Sky {
     ///
     /// The sun's disk is drawn where the sun shines from. It is red and dim as the sun sets, and
     /// gone at night, when the sky is dark too. The sun's intensity is taken as outside the
-    /// atmosphere, and the air dims its light on the way to the viewer. Lit things are hazed by
-    /// distance, taking a world unit as a meter.
+    /// atmosphere, and the air dims its light on the way to the viewer. Lit things and particles are
+    /// hazed by distance, taking a world unit as a meter.
     Atmosphere(Atmosphere),
 }
 

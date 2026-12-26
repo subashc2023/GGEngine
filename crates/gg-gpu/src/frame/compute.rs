@@ -41,6 +41,7 @@ impl<'a> Frame<'a> {
             buffer_uses: decl.buffer_uses.clone(),
             labels: 0,
             pipeline_set: false,
+            writes: &[],
         }
     }
 }
@@ -65,6 +66,8 @@ pub struct Compute<'p, 'a> {
     labels: u32,
     /// Whether a pipeline is set. Dispatches need one.
     pipeline_set: bool,
+    /// Where the pipeline's kernel has the addresses it writes through, in GPU tests alone.
+    writes: &'static [u32],
 }
 
 impl<'a> Compute<'_, 'a> {
@@ -132,6 +135,8 @@ impl<'a> Compute<'_, 'a> {
     /// The address shaders read or write `buffer` through, only during the pass.
     ///
     /// The pass must read, write, or take indirect commands from `buffer`, as its graph declared.
+    /// It's trusted to write only what it declared writing, which GPU tests check as
+    /// [`push_constants`](Self::push_constants) says.
     ///
     /// # Panics
     ///
@@ -186,6 +191,7 @@ impl<'a> Compute<'_, 'a> {
         let device = &self.frame.frames.device;
         device.check_made("the pipeline", pipeline.device());
         self.pipeline_set = true;
+        self.writes = pipeline.writes();
         // SAFETY: the commands are recording, and the pipeline retires until the frame has
         // finished.
         unsafe {
@@ -201,9 +207,34 @@ impl<'a> Compute<'_, 'a> {
     ///
     /// # Panics
     ///
-    /// If `bytes` is longer than 128 bytes or isn't a whole number of 4-byte words.
+    /// - `bytes` is longer than 128 bytes or isn't a whole number of 4-byte words.
+    /// - In GPU tests, the kernel of the pipeline set writes through one of the addresses, and the
+    ///   pass was added only reading the buffer there. Nothing would then wait for what it writes.
     pub fn push_constants(&mut self, bytes: &[u8]) {
+        for &at in self.writes {
+            if let Some(address) = bytes.get(at as usize..).and_then(<[u8]>::first_chunk) {
+                self.check_written(u64::from_le_bytes(*address));
+            }
+        }
         self.frame.push_constants(bytes);
+    }
+
+    /// Checks that the pass was added writing the buffer that `address` is in, if it uses it.
+    fn check_written(&self, address: u64) {
+        let uses = &self.frame.graph.buffer_uses[self.buffer_uses.clone()];
+        let mut there = uses.iter().filter(|&&(buffer, _)| {
+            let (start, size) = self.frame.buffer_parts(buffer);
+            (start..start + size).contains(&address)
+        });
+        let Some(&(buffer, first)) = there.next() else {
+            return;
+        };
+        assert!(
+            first == BufferUse::ComputeWrite
+                || there.any(|&(_, use_)| use_ == BufferUse::ComputeWrite),
+            "the kernel writes buffer {:?}, which its pass was added only reading",
+            self.frame.graph.buffers[buffer.0 as usize].name
+        );
     }
 
     /// Dispatches `groups` workgroups across, down and deep with the pipeline set last.

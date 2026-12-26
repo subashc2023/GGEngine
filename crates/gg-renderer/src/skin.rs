@@ -219,6 +219,8 @@ impl SkinPlan {
 pub(crate) struct Skinning {
     pipelines: Option<SkinPipelines>,
     planned: Vec<Planned>,
+    /// As [`index_planned`] has it: a crowd's every instance looks its mesh up.
+    by_mesh: Vec<u32>,
     /// Whether skins past [`MOST_SKINNED`] were warned of, and hierarchies past [`MOST_POSED`].
     capped: AtomicBool,
     capped_poses: AtomicBool,
@@ -241,6 +243,7 @@ impl Skinning {
         Self {
             pipelines: None,
             planned: Vec::new(),
+            by_mesh: Vec::new(),
             capped: AtomicBool::new(false),
             capped_poses: AtomicBool::new(false),
             prev_frame: None,
@@ -294,6 +297,7 @@ impl Skinning {
         let skinned = |mesh| meshes.skinned_mesh(mesh);
         let (bytes, asked, uses_prev) =
             plan_skins(frame, &draws.skins, skinned, prev, &mut self.planned);
+        index_planned(&self.planned, &mut self.by_mesh);
         self.uses_prev = uses_prev;
         if asked > bytes {
             let (what, past) = (
@@ -373,14 +377,16 @@ impl Skinning {
     /// byte offset (starting at the mesh's header), its vertex count, and its joints' range in
     /// [`Draws::joints`].
     pub(crate) fn planned_skin(&self, mesh: u32) -> Option<(u64, u64, u32, Range<usize>)> {
-        find_planned(&self.planned, mesh)
+        let entry = find_planned(&self.planned, &self.by_mesh, mesh)?;
+        let start = entry.joints.0 as usize;
+        let end = start + entry.joints.1 as usize;
+        Some((entry.source, entry.offset, entry.vertices, start..end))
     }
 
     /// Where the hierarchy the frame poses of `mesh` starts in its buffer: its nodes, then its
     /// triangles.
     pub(crate) fn posed(&self, mesh: u32) -> Option<[u64; 2]> {
-        let planned = self.planned.iter().rev().find(|entry| entry.mesh == mesh)?;
-        let posing = planned.posing.as_ref()?;
+        let posing = (find_planned(&self.planned, &self.by_mesh, mesh)?.posing).as_ref()?;
         Some([posing.offset, posing.triangles_offset()])
     }
 
@@ -573,12 +579,23 @@ fn commit_skins(frame: u64, planned: &[Planned], joints: &[Mat4], prev: PrevMut<
     }
 }
 
-/// Looks up the last planned skin for `mesh` in `planned`, matching [`MeshPass::set_skinned`].
-fn find_planned(planned: &[Planned], mesh: u32) -> Option<(u64, u64, u32, Range<usize>)> {
-    let entry = planned.iter().rev().find(|entry| entry.mesh == mesh)?;
-    let start = entry.joints.0 as usize;
-    let end = start + entry.joints.1 as usize;
-    Some((entry.source, entry.offset, entry.vertices, start..end))
+/// Fills `by_mesh`, by mesh handle, with 1 more than the index of the mesh's last skin in `planned`,
+/// and 0 for none. The last is the one [`MeshPass::set_skinned`] takes.
+fn index_planned(planned: &[Planned], by_mesh: &mut Vec<u32>) {
+    by_mesh.clear();
+    for (entry, at) in planned.iter().zip(1..) {
+        let mesh = entry.mesh as usize;
+        if by_mesh.len() <= mesh {
+            by_mesh.resize(mesh + 1, 0);
+        }
+        by_mesh[mesh] = at;
+    }
+}
+
+/// The last skin of `mesh` in `planned`, as [`index_planned`] filled `by_mesh`.
+fn find_planned<'a>(planned: &'a [Planned], by_mesh: &[u32], mesh: u32) -> Option<&'a Planned> {
+    let at = by_mesh.get(mesh as usize)?.checked_sub(1)?;
+    planned.get(at as usize)
 }
 
 #[cfg(test)]
@@ -616,18 +633,20 @@ mod tests {
         assert_eq!(bytes, small + large);
         assert!(bytes <= MOST_SKINNED);
         assert_eq!(asked, small + 2 * large + small);
-        assert_eq!(find_planned(&planned, 0), Some((100, 0, 10, 0..1)));
-        assert_eq!(
-            find_planned(&planned, 1),
-            Some((201, small, 12_000_000, 2..4))
-        );
-        assert_eq!(find_planned(&planned, 2), None);
-        assert_eq!(find_planned(&planned, 3), None);
+        let mut by_mesh = Vec::new();
+        let mut found = |planned: &[Planned], mesh| {
+            index_planned(planned, &mut by_mesh);
+            find_planned(planned, &by_mesh, mesh).map(|planned| (planned.source, planned.offset))
+        };
+        assert_eq!(found(&planned, 0), Some((100, 0)));
+        assert_eq!(found(&planned, 1), Some((201, small)));
+        assert_eq!(found(&planned, 2), None);
+        assert_eq!(found(&planned, 3), None);
 
         // When a mesh appears more than once and both fit, the last entry wins.
         let dup = [(0, 0..2), (0, 2..5)];
         plan_skins(1, &dup, skinned, no_prev, &mut planned);
-        assert_eq!(find_planned(&planned, 0), Some((100, small, 10, 2..5)));
+        assert_eq!(found(&planned, 0), Some((100, small)));
     }
 
     /// Previous-frame pose tracking reserves +8 bytes/vertex on consecutive frames, enforces

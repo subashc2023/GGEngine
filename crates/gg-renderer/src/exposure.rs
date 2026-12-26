@@ -353,6 +353,13 @@ impl Adapting {
         self.percentiles.map(|_| self.called)
     }
 
+    /// What lit shading takes light by at the exposure adapted so far, within `auto_exposure`'s
+    /// bounds and less its compensation. `None` before it adapts.
+    pub(crate) fn scale(&self, auto_exposure: Option<AutoExposure>) -> Option<f32> {
+        let (called, auto_exposure) = (self.adapted()?, auto_exposure?.bounded());
+        Some(light_scale(auto_exposure.shown(called)))
+    }
+
     /// Has it adapt anew from exposure value `called`, before the compensation.
     pub(crate) fn adapt_from(&mut self, called: f32) {
         *self = Self {
@@ -556,6 +563,9 @@ mod tests {
         let got = shown_each(&mut adapting, 1, 0.0, &frames);
         assert_near(&got, &[15.0, 9.0, 9.0, 10.0]);
         assert_eq!(adapting.adapted(), Some(10.0));
+        let scale = |auto_exposure| adapting.scale(auto_exposure).map(exposure_value);
+        assert_near(&[scale(Some(WIDE)).expect("it adapts")], &[10.0]);
+        assert_eq!(scale(None), None, "a frame that doesn't adapt");
     }
 
     /// Until the first metering, frames shade at the given exposure within the bounds. After it,

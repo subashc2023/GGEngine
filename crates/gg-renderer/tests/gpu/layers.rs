@@ -7,8 +7,7 @@ use std::sync::atomic::Ordering;
 use gg_core::math::{self, DVec3, Mat4, Quat, Vec3, Vec4};
 use gg_renderer::{
     AlphaMode, Antialiasing, Clearcoat, Draws, Map, Material, MeshDraw, Projection, Reflections,
-    RenderData, RenderLight, RenderLightKind, Sampled, Sheen, SkyImage, Texels, Translucency,
-    Viewpoint,
+    RenderData, RenderLight, RenderLightKind, Sampled, Sheen, Texels, Translucency, Viewpoint,
 };
 
 use crate::occlusion_reflections::{Strays, on_lavapipe};
@@ -171,13 +170,6 @@ fn off(ball: Ball) -> Option<Strays> {
             size,
         }];
     } else if ball.lit == Lit::Curtain {
-        // Black: reflections are traced only under a sky.
-        let texture = sky_texture(&mut stores.textures, [32, 16], |_, _| [0.0; 3]);
-        stores.sky = Some(SkyImage {
-            texture,
-            luminance: 1.0,
-            rotation: 0.0,
-        });
         let square = model_square(&mut stores.meshes);
         let cloth = Material {
             base_color: Vec4::new(0.7, 0.6, 0.5, 1.0),

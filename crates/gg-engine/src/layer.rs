@@ -37,7 +37,6 @@ pub(crate) use stack::ROLLBACK_RESTART;
 pub(crate) use stack::Stack;
 pub(crate) use ticks::Share;
 pub use ticks::{Queue, Queued, Ticker, Ticks};
-#[cfg(feature = "dev")]
 pub(crate) use window::refresh_rate;
 pub(crate) use window::toggles_mode;
 pub use window::{Monitor, Window, WindowMode};
@@ -535,6 +534,8 @@ pub(crate) struct OutputPart {
     /// renderer each frame.
     vsync: bool,
     max_fps: Option<NonZeroU32>,
+    /// The window's monitor's refresh rate, in whole frames a second, if the system says.
+    pub(crate) refresh_rate: Option<NonZeroU32>,
     audio: Audio,
     pub(crate) copied: Option<String>,
 }
@@ -994,8 +995,6 @@ pub(crate) struct Dev {
     ///
     /// It follows until another cap replaces it.
     pub(crate) game_matches_monitor: bool,
-    /// The window's monitor's refresh rate, in whole frames a second, if the system says.
-    pub(crate) refresh_rate: Option<std::num::NonZeroU32>,
     /// The pixels per point of the client an embedded run shows in, as the view's memory says.
     pub(crate) client_scale: Option<f32>,
 }
@@ -1034,7 +1033,6 @@ impl Dev {
             game_max_fps: None,
             game_render_scale: None,
             game_matches_monitor: false,
-            refresh_rate: None,
             client_scale: None,
         }
     }

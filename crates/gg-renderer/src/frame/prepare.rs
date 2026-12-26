@@ -508,7 +508,7 @@ impl Preparer<'_> {
                         let will_reflect =
                             data.reflections.as_ref().is_some_and(Reflections::reflects)
                                 && perspective
-                                && will_have_env;
+                                && (will_have_env || !data.lights.is_empty());
                         let will_occlude = data
                             .ambient_occlusion
                             .as_ref()

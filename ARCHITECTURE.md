@@ -2821,6 +2821,9 @@ Three choices shape it:
   - Each accepted pass extends its images' lifetimes and marks buffers it writes. Validation,
     attachment stores and aliasing use these same records.
   - gg-gpu's `Graph` places every barrier and layout transition.
+  - No validation layer sees what a shader reaches by address. So GPU tests read from each kernel's
+    SPIR-V which of the addresses pushed it writes through, and fail a pass that didn't declare it
+    ([`kernels.rs`](crates/gg-gpu/src/kernels.rs)).
   - The `Graph` aliases the graph's own images in shared memory.
   - The `Graph` splits passes between the graphics and compute queues.
 - **GPU-driven opaque geometry.** The CPU's cost per frame follows what changed, not what's drawn.
@@ -2862,8 +2865,8 @@ A render scale below 1 draws the view at that share of its pixels each way
   view by pipelines of their own, which scale the derivatives instead.
 - The canvas, tonemap, outline, picks and captures keep the view's own pixels.
 - Retina screens make it worth having. At 3024×1890 on an M5 Max, a settled Bistro with traced
-  reflections takes 61 ms at a scale of 1, 38 at 0.75 and 25 at 0.5. Its probes, 4.3 ms, and TAA's
-  resolve and what follows, 3.4, take as long at each.
+  reflections takes 43 ms at a scale of 1, 29 at 0.75 and 19 at 0.5. Its probes take 1.9 ms at each,
+  and TAA's resolve and what follows 2.9 at 1 and 3.8 at 0.5.
 
 A view may be held to a time by drawing it smaller while the GPU takes longer
 (`RenderData::frame_time`, [`dynamic_scale.rs`](crates/gg-renderer/src/dynamic_scale.rs)).
@@ -2873,6 +2876,9 @@ A view may be held to a time by drawing it smaller while the GPU takes longer
   too long and come late on average. It rises a step at a time, or as far as is sure to fit.
   - Up to three quarters of a frame's time doesn't go with its pixels. So a step up is tried where it
     may not fit, and one that didn't doubles the wait for the next, up to a minute's.
+  - Frames that start bounce light's probes over, about 50 after a cut, and the 48 after them count only
+    past one and a half times their time. They update up to 12 times as many probes as the view then
+    needs, which a smaller scale would answer too late.
 - A change of scale doesn't show. What passes keep over frames is in images of the most that the view is
   drawn at, from their first texel on, and each frame says at what size it drew. So antialiasing,
   occlusion, reflections and the fog's volume go on from what the last size held.
@@ -2881,8 +2887,8 @@ A view may be held to a time by drawing it smaller while the GPU takes longer
   - The offsets antialiasing cycles through stay 16 at any such scale, so a slow frame makes no images
     for more: 183 MB on a Retina screen. A moving view's pixels are a tenth noisier at 0.5 than by 32.
 - Only TAA hides a change, so a view without it is drawn at its own scale.
-- Tried and dropped: at the least scale, half the reflections' rays too. It saved 3 of Bistro's 25 ms,
-  and its light in squares of 8 pixels strayed a quarter more as the view walks.
+- Tried and dropped: at the least scale, half the reflections' rays too. It saved an eighth of Bistro's
+  frame, and its light in squares of 8 pixels strayed a quarter more as the view walks.
 
 Until the player sets a render scale, a run with menus renders at its display's own: 0.75 on a
 high-density display, and 1 elsewhere. Such a display has 2 or more physical pixels per logical
@@ -2891,8 +2897,9 @@ whole pixels of the view.
 
 - The run follows the display that its window is on, as the window moves between displays.
 - Dynamic resolution, on unless the player turns it off, holds the view to 60 frames a second, or to
-  the player's cap where that's less. Bistro on a Retina screen goes from 26 frames a second to 40. A
-  scale from a flag or a game, a first run being timed, and pixel art are drawn as they're set.
+  the player's cap or, under V-Sync, the display's rate where that's less. Bistro on a Retina screen
+  goes from 35 frames a second to 53. A scale from a flag or a game, a first run being timed, and
+  pixel art are drawn as they're set.
 - The graphics presets leave the render scale alone. Past the lowest preset, a first run's tuning
   takes it down, no lower than 0.5, and the display's own scale stays under that. The scale's Reset
   goes back to the display's own.
@@ -2926,6 +2933,12 @@ those after it. Sponza at 3840×2160 goes from 11.5 ms a frame to 0.2 on an M5 M
 - Colors are linear 16-bit floats, which games' pipelines are made for.
   - A shader's float can be infinite. So passes that read colors treat NaN as 0 and infinity as
     65,504.
+- Shaders compute in 32-bit floats. Vulkan 1.4 doesn't promise 16-bit ones (`shaderFloat16`), so
+  each shader that used them would be compiled twice.
+  - Arithmetic alone takes a third less in 16 bits on an M5 Max, but it's little of a pass's time.
+    With about half of it or more in 16 bits, occlusion and TAA's resolve took 3 to 4% less and the
+    reflections' about 2%. The view's shading and glass took no less. That's 0.2 of Bistro's 30 ms.
+  - Halves pay in what shaders keep in memory, by `packHalf2x16`, which needs no feature.
 - Every draw writes its 64-bit ID beside its color. Every draw that writes depth also writes its
   motion. A draw that blends marks the motion's W by how much it covers, which TAA reads.
 - Depth is a reversed 32-bit float: 1 at the near plane, 0 far away.
@@ -3804,7 +3817,7 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
       same places. What has changed of its lights since is looked for as between cuts.
     - A scene's probes take 61 MB. Up to 12 are put by, in a 32nd of the memory that the driver gives the
       process, and none past three quarters of it. They go once any mesh does, as with a change of scene
-      file, or once a frame finds no room.
+      file, or once a frame, what streams or what rays trace finds no room.
   - A cut to a scene that still loads starts them over again once all of it is there, images that
     threads still decode too. They would find its walls and colors by slower rounds otherwise.
   - A view that turns or walks on from its cut keeps bringing in probes, so its light never counts as
@@ -3869,8 +3882,8 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   cost ([docs/PLAN.md](docs/PLAN.md#open)).
   - It takes the place of ambient occlusion and of the probes' light on what's opaque. So nothing
     near is counted twice, and nothing far is left out.
-  - A quarter of the pixels trace a ray a frame, by turns, over the plane the depth shows. Past 1920
-    by 1080, it gathers at half the view's size.
+  - A quarter of the pixels trace a ray a frame, by turns, over the plane the depth shows. In a view
+    of more than 1920×1080 pixels, it gathers at half the drawn size.
   - A ray that hits a cell of the probes or more away takes their light there. Nearer, as inside a
     shelf, probes see over what hides the hit. There it takes what the view gathered last frame, or
     goes on as a path does.
@@ -3988,10 +4001,10 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - Shading reads one texel in place of the blurs' levels, and takes no taps of the sky where the
     rays found it.
   - Bistro at 3024×1890 and a render scale of 0.75 traces 0.31 million rays through the scene a
-    frame, and takes 40 ms on an M5 Max, 16 of them reflections. Rays dealt by material alone were
-    0.66 million, and took it 53.
-  - Lobes average at the drawn size. Four pixels sharing a quarter of the rays each saved 1 of those
-    ms, and strayed a third more.
+    frame, and takes 29 ms on an M5 Max, 11 of them reflections. Rays dealt by material alone were
+    0.66 million, and by walks took its frame a third longer.
+  - Lobes average at the drawn size. Four pixels sharing a quarter of the rays each saved 1 ms, and
+    strayed a third more.
 - Without TAA, each pixel traces its mirror's ray, and shading blurs what the rays found by
   roughness. Nothing would average a lobe's noise away, as with the sky's light. So a rough floor
   shows a blurred mirror: evenly wide, at the contact and at a glance.
@@ -4035,9 +4048,9 @@ a mode games ship with.
       two APIs in a frame. Handing reflections' first rays to Metal and back, with two waits on the
       CPU, took only 6 ms off Bistro's 83 at full scale.
     - Alone in a kernel on an M5 Max, Bistro's 1.6 million reflection rays take 1.5 ms, masks' tests
-      included, where KosmicKrisp's walk takes 11.2. In frames at 3024×1890 and a scale of 0.75,
-      Bistro's traced reflections take 18 ms, not 27, its probes 2, not 4.4, and all of it 37 ms of
-      the GPU, not 50. Half of what's left of the reflections is the light of what rays hit.
+      included, where KosmicKrisp's walk takes 11.2. In frames at 3024×1890 and a scale of 0.75, it
+      took a third off Bistro's traced reflections, half off its probes and a quarter off all of its
+      GPU time. Much of what's left of the reflections is the light of what rays hit.
     - Metal builds what rays hit on a queue of its own. A frame waits for that on the GPU, so
       instances that move hold up no thread. Only new meshes are waited for, to copy each into half
       the memory.
@@ -4083,8 +4096,9 @@ a mode games ship with.
     restarting accumulation.
   - Skinned meshes trace as they're posed, through ray queries by building and refitting a
     `DynamicBlas` directly over `"skinned vertices"`.
-  - Where rays walk, a skinned mesh's hierarchy is built once, over the mesh as bound. Each frame
-    that traces moves a copy's triangles and fits its boxes round them, from the deepest level up
+  - Where rays walk, a skinned mesh's hierarchy is built once, over the mesh as bound, for all the
+    characters that each draw a copy of the mesh. Each frame that traces moves a copy of its
+    triangles and fits its boxes round them, from the deepest level up
     ([`pose.slang`](crates/gg-renderer/shaders/pose.slang)). The copy is in the same buffer as the
     skinned vertices, so every pass that reads those waits for it. A scene's hierarchy knows only
     the mesh's grid, which holds every pose, so a pose rebuilds nothing on the CPU.
@@ -4133,8 +4147,10 @@ a mode games ship with.
     pass, with a deterministic 30-bit radix sort and Karras wavefront reduction.
   - Emitters and the sky are found both ways, by next-event estimation and by bouncing into them,
     weighed by the power heuristic.
-  - Emission lights what it faces, and an unlit material's color is its emission. The raster lights
-    nothing by emission, so the two differ where emitters glow.
+  - Emission lights what it faces, and an unlit material's color is its emission. The raster's
+    reflections show it. Past that, the raster lights by it only through bounce light: its probes, as
+    coarsely as they stand, and the light gathered at close range, where that's on. So the two differ
+    near emitters, and by all that emitters light in a view without bounce light.
 - A light of a size shines as Cycles' does. `Light::radius` makes a point or a spot a sphere, and
   `Light::angle` makes a directional light a disk of the sky. The sized box holds them to Cycles.
   - A sphere gives off its intensity over its disk's area, π r², and a disk of half-angle a its

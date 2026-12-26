@@ -12,9 +12,10 @@ use egui::{Align, ComboBox, Layout};
 #[cfg(feature = "dev")]
 use serde::Deserialize;
 
+use crate::Context;
 use crate::alarm::Alarm;
 #[cfg(feature = "dev")]
-use crate::{Context, DevUi, game_scale};
+use crate::{DevUi, game_scale};
 
 /// The file keeping the settings' limit on the app's own frames for later runs.
 ///
@@ -222,9 +223,9 @@ pub(crate) fn start(cx: &mut Context) -> (bool, Option<NonZeroU32>) {
 ///
 /// It's called as the window opens and as it moves to another monitor. A game matching the
 /// monitor follows the rate.
-#[cfg(feature = "dev")]
 pub(crate) fn set_refresh_rate(cx: &mut Context, rate: Option<NonZeroU32>) {
-    cx.dev.refresh_rate = rate;
+    cx.output.refresh_rate = rate;
+    #[cfg(feature = "dev")]
     if cx.dev.game_matches_monitor {
         set_game(cx, Limit::Monitor);
     }
@@ -239,7 +240,7 @@ fn set_game(cx: &mut Context, limit: Limit) {
     let max = match limit {
         Limit::Rate(rate) => Some(rate),
         Limit::Uncapped => None,
-        Limit::Monitor => cx.dev.refresh_rate,
+        Limit::Monitor => cx.output.refresh_rate,
     };
     cx.set_game_max_fps(max);
     cx.dev.game_matches_monitor = limit == Limit::Monitor;
@@ -474,7 +475,7 @@ mod tests {
                 cx
             };
             let mut cx = context();
-            cx.dev.refresh_rate = rate(165);
+            cx.output.refresh_rate = rate(165);
             let mut stack = crate::layer::Stack::default();
             let mut dock = crate::dock::Dock::new(None, Chrome::InWindowsFrame, None, true, &[]);
             let egui = crate::egui_context();

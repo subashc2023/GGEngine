@@ -961,6 +961,38 @@ fn compute_passes_write_buffers_that_draws_take_commands_from() {
     });
     let refused = refused.expect_err("a command past its buffer's end");
     assert!(refused.contains("within their buffer"), "{refused}");
+
+    // Nor does a pass write a buffer that it was added only reading, which nothing else would tell.
+    let mut graph = Graph::default();
+    let buffers = [
+        ("test commands", 40),
+        ("test counts", 8),
+        ("test colors", 48),
+    ];
+    let [commands, counts, colors] = buffers.map(|(name, size)| graph.buffer(name, size));
+    let written = graph.compute(label!("write")).write_buffer(counts).add();
+    let read = (graph.compute(label!("write past what it says")))
+        .write_buffer(commands)
+        .write_buffer(colors)
+        .read_buffer(counts)
+        .add();
+    let refused = tries(|| {
+        let mut frame = frames
+            .begin([Target::Image(&mut image)], &graph)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        drop(frame.compute(written));
+        let mut pass = frame.compute(read);
+        pass.set_pipeline(&write);
+        let [commands, counts, colors] = [commands, counts, colors].map(|b| pass.address(b));
+        let addresses = [commands, counts, colors, colors];
+        pass.push_constants(&addresses.map(u64::to_ne_bytes).concat());
+    });
+    let refused = refused.expect_err("a write that no pass declared");
+    assert!(
+        refused.contains(r#"writes buffer "test counts""#),
+        "{refused}"
+    );
 }
 
 /// A graph buffer holds zeros where no frame has written.

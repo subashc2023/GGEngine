@@ -43,6 +43,7 @@
 //! [`Tracing`]: crate::Tracing
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hasher as _};
 use std::mem::offset_of;
 use std::ops::Range;
 use std::sync::Arc;
@@ -704,17 +705,20 @@ pub(crate) struct Source {
     positions: Vec<[u16; 3]>,
     /// Level 0's indices.
     indices: Vec<u32>,
+    /// A hash of both, of a skinned mesh. Each character of a model draws its own copy of the model's
+    /// mesh, and the copies share a hierarchy.
+    copied: Option<u64>,
 }
 
 impl Source {
-    /// Extracts positions and indices for `count` vertices of a model mesh's level 0.
+    /// Extracts positions and indices for `count` vertices of a model mesh's level 0, `skinned` or not.
     ///
     /// `vertices` starts with the mesh's header, and `indices` holds level 0's indices.
     ///
     /// # Panics
     ///
     /// - If `vertices` holds fewer than `count` vertices past the header.
-    pub(crate) fn new(vertices: &[u8], count: u32, indices: &[u32]) -> Self {
+    pub(crate) fn new(vertices: &[u8], count: u32, indices: &[u32], skinned: bool) -> Self {
         let stride = size_of::<PackedVertex>();
         let packed = &vertices[HEADER_VERTICES * stride..][..count as usize * stride];
         let (packed, _) = packed.as_chunks::<{ size_of::<PackedVertex>() }>();
@@ -722,9 +726,17 @@ impl Source {
         let position = |vertex: &[u8; size_of::<PackedVertex>()]| {
             [0, 2, 4].map(|at| u16::from_le_bytes([vertex[at], vertex[at + 1]]))
         };
+        let positions: Vec<_> = packed.iter().map(position).collect();
+        let copied = skinned.then(|| {
+            let mut hasher = DefaultHasher::new();
+            hasher.write(bytemuck::cast_slice(&positions));
+            hasher.write(bytemuck::cast_slice(indices));
+            hasher.finish()
+        });
         Self {
-            positions: packed.iter().map(position).collect(),
+            positions,
             indices: indices.to_vec(),
+            copied,
         }
     }
 }
@@ -750,9 +762,12 @@ fn build_mesh(index: u32, source: &Source) -> gg_bvh::Mesh {
 struct Hierarchy {
     /// The address of the vertices it was built from.
     built_from: u64,
-    /// `Node4`s (`[u32; 16]`) and `MeshTriangle`s in `shaders/trace.slang`.
-    nodes: GpuBuffer,
-    triangles: GpuBuffer,
+    /// `Node4`s (`[u32; 16]`) and `MeshTriangle`s in `shaders/trace.slang`, which copies of a mesh share
+    /// once they're copied.
+    nodes: Arc<GpuBuffer>,
+    triangles: Arc<GpuBuffer>,
+    /// [`Source::copied`].
+    of: Option<u64>,
     /// What frames have yet to copy into them.
     copying: Option<gg_bvh::Mesh>,
     /// Whether shaders may read both buffers.
@@ -766,31 +781,55 @@ struct Hierarchy {
 }
 
 impl Hierarchy {
-    /// Allocates GPU buffers for `mesh`, built from vertices at `built_from`. Of a `skinned` mesh,
-    /// a scene knows only that its triangles stay on its grid.
+    /// Allocates GPU buffers for `mesh`, built from vertices at `built_from`. `of` is its source's
+    /// [`Source::copied`]. Of a skinned mesh, which has one, a scene knows only that its triangles stay
+    /// on its grid.
     fn from_mesh(
         device: &Arc<Device>,
         built_from: u64,
         mut mesh: gg_bvh::Mesh,
-        skinned: bool,
+        of: Option<u64>,
     ) -> Result<Self> {
         let nodes = size_of_val(mesh.nodes.as_slice()) as u64;
         let triangles = size_of_val(mesh.triangles.as_slice()) as u64;
-        let (top, levels) = if skinned {
+        let (top, levels) = if of.is_some() {
             (Top::whole(), mesh.by_level())
         } else {
             (mesh.top(TOP_PARTS), Vec::new())
         };
         Ok(Self {
             built_from,
-            nodes: GpuBuffer::new(device, nodes, "traced mesh's nodes")?,
-            triangles: GpuBuffer::new(device, triangles, "traced mesh's triangles")?,
+            nodes: Arc::new(GpuBuffer::new(device, nodes, "traced mesh's nodes")?),
+            triangles: Arc::new(GpuBuffer::new(
+                device,
+                triangles,
+                "traced mesh's triangles",
+            )?),
+            of,
             top,
             copying: Some(mesh),
             copied: false,
             source_dropped: false,
             levels,
         })
+    }
+
+    /// This one, whose bytes are copied, for another copy of its mesh, whose vertices are at
+    /// `built_from`.
+    fn shared(&self, built_from: u64) -> Self {
+        debug_assert!(self.copied, "shaders may read it");
+        Self {
+            built_from,
+            nodes: self.nodes.clone(),
+            triangles: self.triangles.clone(),
+            of: self.of,
+            copying: None,
+            // The frame that shares it was planned without it, so it's ready from the next.
+            copied: false,
+            source_dropped: false,
+            levels: self.levels.clone(),
+            top: self.top.clone(),
+        }
     }
 
     /// Streams remaining hierarchy bytes within `budget`, returning whether shaders may read it.
@@ -805,14 +844,23 @@ impl Hierarchy {
         throttled: bool,
         spent: &mut u64,
     ) -> Result<bool> {
+        if self.copied {
+            return Ok(true);
+        }
+        let own = Arc::get_mut(&mut self.nodes).zip(Arc::get_mut(&mut self.triangles));
+        let Some((nodes, triangles)) = own else {
+            // Shared, so another has copied them.
+            self.copied = true;
+            return Ok(true);
+        };
         // Kept until every part is copied, so a copy that fails or hits budget retries cleanly.
         if let Some(mesh) = &self.copying {
             if throttled {
                 return Ok(false);
             }
             let parts: [(&mut GpuBuffer, &[u8]); 2] = [
-                (&mut self.nodes, bytemuck::cast_slice(&mesh.nodes)),
-                (&mut self.triangles, bytemuck::cast_slice(&mesh.triangles)),
+                (&mut *nodes, bytemuck::cast_slice(&mesh.nodes)),
+                (&mut *triangles, bytemuck::cast_slice(&mesh.triangles)),
             ];
             let mut done = true;
             for (buffer, bytes) in parts {
@@ -839,8 +887,7 @@ impl Hierarchy {
             }
             self.copying = None;
         }
-        self.copied =
-            frame.finish_buffer(&mut self.nodes)? && frame.finish_buffer(&mut self.triangles)?;
+        self.copied = frame.finish_buffer(nodes)? && frame.finish_buffer(triangles)?;
         Ok(self.copied)
     }
 }
@@ -1600,6 +1647,7 @@ impl Walked {
         }
         // Collect unique unbuilt meshes that still have their CPU source.
         self.to_build.clear();
+        let drawn = |mesh| found.iter().any(|found| found.mesh as usize == mesh);
         for found in found {
             let Some(mesh) = meshes.traced_mesh(found.mesh) else {
                 continue;
@@ -1615,8 +1663,27 @@ impl Walked {
             if self.hierarchies.len() <= index {
                 self.hierarchies.resize_with(index + 1, || None);
             }
-            if self.hierarchies[index].is_some() || meshes.traced_source(found.mesh).is_none() {
+            if self.hierarchies[index].is_some() {
                 continue;
+            }
+            let Some(source) = meshes.traced_source(found.mesh) else {
+                continue;
+            };
+            // A copy of a mesh waits for the hierarchy of another that's on its way, then takes it. One
+            // that nothing draws gets no further.
+            if source.copied.is_some() {
+                let other = (self.hierarchies.iter().enumerate())
+                    .filter_map(|(mesh, held)| Some((mesh, held.as_ref()?)))
+                    .find(|&(mesh, held)| held.of == source.copied && (held.copied || drawn(mesh)));
+                if let Some((_, other)) = other {
+                    let shared = (other.copied).then(|| other.shared(mesh.vertices.address()));
+                    self.hierarchies[index] = shared;
+                    continue;
+                }
+                let copied = |mesh| meshes.traced_source(mesh).and_then(|source| source.copied);
+                if (self.to_build.iter()).any(|&(mesh, _)| copied(mesh) == source.copied) {
+                    continue;
+                }
             }
             if self.queued_build.len() <= index {
                 self.queued_build.resize(index + 1, false);
@@ -1830,8 +1897,7 @@ impl Walked {
                 let (mesh_index, vertices) = self.to_build[0];
                 if let Some(source) = meshes.traced_source(mesh_index) {
                     let mesh = build_mesh(mesh_index, source);
-                    let skinned = meshes.skinned_mesh(mesh_index).is_some();
-                    match Hierarchy::from_mesh(device, vertices, mesh, skinned) {
+                    match Hierarchy::from_mesh(device, vertices, mesh, source.copied) {
                         Ok(hierarchy) => {
                             *warned = false;
                             self.hierarchies[mesh_index as usize] = Some(hierarchy);
@@ -1862,8 +1928,7 @@ impl Walked {
                             break;
                         }
                         let mesh = build_mesh(mesh_index, source);
-                        let skinned = meshes.skinned_mesh(mesh_index).is_some();
-                        match Hierarchy::from_mesh(device, vertices, mesh, skinned) {
+                        match Hierarchy::from_mesh(device, vertices, mesh, source.copied) {
                             Ok(hierarchy) => {
                                 *warned = false;
                                 self.hierarchies[mesh_index as usize] = Some(hierarchy);
@@ -1916,9 +1981,8 @@ impl Walked {
                 let mut built: Vec<(usize, gg_bvh::Mesh)> = batches.into_iter().flatten().collect();
                 built.sort_unstable_by_key(|&(slot, _)| slot);
                 for (slot, mesh) in built {
-                    let (mesh_index, vertices, _) = items[slot];
-                    let skinned = meshes.skinned_mesh(mesh_index).is_some();
-                    match Hierarchy::from_mesh(device, vertices, mesh, skinned) {
+                    let (mesh_index, vertices, source) = items[slot];
+                    match Hierarchy::from_mesh(device, vertices, mesh, source.copied) {
                         Ok(hierarchy) => {
                             *warned = false;
                             self.hierarchies[mesh_index as usize] = Some(hierarchy);
@@ -3438,6 +3502,17 @@ impl TracedScene {
     /// initial dynamic BLAS.
     pub(crate) fn is_partial(&self) -> bool {
         self.since.left_out
+    }
+
+    /// Whether what rays trace waits for room in GPU memory, or Metal couldn't build it.
+    pub(crate) fn short_of_memory(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Scene::Walked(walked) = &self.scene
+            && (walked.metal.as_ref()).is_some_and(|metal| metal.failed || metal.rays.failed())
+        {
+            return true;
+        }
+        self.streaming_paused_warned
     }
 
     /// Returns whether this scene traces through hardware ray queries rather than walked BVHs.

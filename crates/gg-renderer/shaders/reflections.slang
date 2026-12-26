@@ -531,7 +531,6 @@ bool kept_alone(Trace trace, inout float2 uv, float depth, out bool hidden) {
     return count == 4.0;
 }
 
-// Whether every component of `v` is a finite number, told by its bits, as `finite` tells NaN.
 // The world motion, since the last frame, of what's drawn at `pixel`.
 float3 motion_at(Trace trace, int2 pixel) {
     if (trace.motions[0] == 0 && trace.motions[1] == 0) {
@@ -543,6 +542,7 @@ float3 motion_at(Trace trace, int2 pixel) {
     return motion != 0 ? textures[motion].Load(int3(pixel, 0)).xyz : float3(0.0);
 }
 
+// Whether every component of `v` is a finite number, told by its bits, as `finite` tells NaN.
 bool all_finite(float3 v) {
     return all((asuint(v) & 0x7F800000) != 0x7F800000);
 }

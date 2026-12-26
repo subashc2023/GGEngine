@@ -12,6 +12,13 @@
     test,
     allow(clippy::let_underscore_must_use, reason = "tests discard freely")
 )]
+#![cfg_attr(
+    not(feature = "dev"),
+    allow(
+        rustdoc::broken_intra_doc_links,
+        reason = "docs name what only `dev` has, and the workspace's docs, made with it, check them"
+    )
+)]
 
 // For the derives' code, which names `::gg_engine`, as games have only gg-engine.
 extern crate self as gg_engine;

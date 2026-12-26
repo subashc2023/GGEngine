@@ -831,7 +831,9 @@ pub(crate) fn likely_variants(
         };
         let whole = shader.variant_for(way, true, biased, depth_prepassed);
         let shadow = device.mesh_shaders().then_some(Variant::MeshletShadow);
-        for variant in [whole, shadow].into_iter().flatten() {
+        // The last is for a lamp that has a size, such as a torch that's lit in play.
+        let lamp = Some(Variant::LampShadow);
+        for variant in [whole, shadow, lamp].into_iter().flatten() {
             mask.insert(variant);
         }
     }

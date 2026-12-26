@@ -35,9 +35,6 @@ const BLURS: usize = 4;
 const RAY: u64 = 20;
 const HELD: u64 = 20;
 
-/// The most pixels a view can have and still gather a ray for each: past it, one for 2 by 2.
-const HALF_ABOVE: u64 = 1920 * 1080;
-
 /// Of each this many pixels of the gather across and down, one traces a ray a frame.
 const EVERY: u32 = 2;
 
@@ -68,13 +65,10 @@ const KEPT: [(&str, StorageFormat); TARGETS] = [
     ("near light gone 1", StorageFormat::R32f),
 ];
 
-/// The size a view of `size` gathers its light at.
-pub(crate) fn gather_size(size: [u32; 2]) -> [u32; 2] {
-    if u64::from(size[0]) * u64::from(size[1]) > HALF_ABOVE {
-        size.map(|side| side.div_ceil(2))
-    } else {
-        size
-    }
+/// The size that a `view` drawn at `size` gathers its light at: what its ambient occlusion would be
+/// computed at.
+pub(crate) fn gather_size(size: [u32; 2], view: [u32; 2]) -> [u32; 2] {
+    crate::ao::occlusion_size(size, view, None)
 }
 
 /// `NearRays` in `shaders/near_rays.slang`, field for field.
@@ -211,6 +205,8 @@ pub(crate) struct Inputs {
     pub(crate) motions: [Option<ImageId>; 2],
     pub(crate) normals: [Option<ImageId>; 2],
     pub(crate) view: [u32; 2],
+    /// [`Gathers::size`].
+    pub(crate) size: [u32; 2],
     /// The first of the history's [`TARGETS`], and the frame's number, whose turns pick them.
     pub(crate) first: usize,
     pub(crate) frame: u64,
@@ -265,12 +261,12 @@ impl NearPass {
             motions,
             normals,
             view,
+            size,
             first,
             frame,
             against,
             emitter_tree,
         } = inputs;
-        let size = gather_size(view);
         let distinct = |images: [Option<ImageId>; 2]| {
             let [a, b] = images;
             [a, b.filter(|_| a != b)].into_iter().flatten()
@@ -591,6 +587,8 @@ impl Default for Kept {
 /// How a frame gathers its light, as it's decided.
 #[derive(Clone, Copy)]
 pub(crate) struct Gathers {
+    /// [`gather_size`].
+    pub(crate) size: [u32; 2],
     /// The matrix the frame before was drawn by, without antialiasing's offset, if its light still
     /// counts.
     pub(crate) against: Option<Mat4>,

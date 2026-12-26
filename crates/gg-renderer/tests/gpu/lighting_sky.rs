@@ -2429,7 +2429,8 @@ fn level_way(far: f32) -> (f32, Vec3, Vec3) {
 
 /// The haze dims and lights walls 5 and 20 km off, seen from 2 m up.
 ///
-/// - An emissive wall under a set sun shows the paper's mean transmittance within 8%.
+/// - An emissive wall under a set sun shows the paper's mean transmittance within 8%. A white
+///   particle there, unlit, shows as the wall does.
 /// - A black wall under a zenith sun shows in-scattering that is bluer and brighter farther. The
 ///   in-scattering is above single scattering, but within a tenth past single scattering plus the
 ///   ground's light, as the paper's multiple scattering holds it.
@@ -2460,6 +2461,9 @@ pub(crate) fn the_haze_dims_and_lights_what_is_far() {
         let material = stores.materials.add(&material);
         MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
     });
+    let white = (stores.textures)
+        .add("white", [1, 1], &[0xFF; 4], Mipmaps::None)
+        .expect("a texture");
     let viewport = filling([SIZE, SIZE]);
     let viewpoint = Viewpoint {
         position: DVec3::new(0.0, 2.0, 0.0),
@@ -2469,14 +2473,45 @@ pub(crate) fn the_haze_dims_and_lights_what_is_far() {
             near: 0.5,
         },
     };
-    let mut shows = |stores: &mut Stores, wall: &MeshDraw, far: f32, exposure: f32| {
+    // `far` off, `wall`, or a particle in its place.
+    let mut shows = |stores: &mut Stores, wall: Option<&MeshDraw>, far: f32, exposure: f32| {
         let mut draws = Draws::default();
-        let placed = Mat4::from_scale_rotation_translation(
-            Vec3::new(far, far, 1.0),
-            Quat::IDENTITY,
-            Vec3::new(0.0, 2.0, -far),
-        );
-        draws.push_draw(placed, wall, 0);
+        let middle = Vec3::new(0.0, 2.0, -far);
+        if let Some(wall) = wall {
+            let across = Vec3::new(far, far, 1.0);
+            let placed = Mat4::from_scale_rotation_translation(across, Quat::IDENTITY, middle);
+            draws.push_draw(placed, wall, 0);
+        } else {
+            let at = Mat4::from_translation(middle);
+            draws.push_particles(Particles {
+                id: 1,
+                fresh: true,
+                most: 1,
+                now: 1.0,
+                tick: 1.0 / 64.0,
+                births: Births {
+                    count: 1,
+                    ..Births::none(at)
+                },
+                bursts: Bursts::none(at),
+                emission: Emission {
+                    shape: EmitterShape::Point,
+                    speed: [0.0; 2],
+                    lifetime: [10.0; 2],
+                    spin: [0.0; 2],
+                    acceleration: Vec3::ZERO,
+                    drag: 0.0,
+                    size: [0.1 * far; 2],
+                    color: [Vec4::ONE; 2],
+                    texture: Some(white),
+                    cells: [1, 1],
+                    additive: false,
+                    lit: false,
+                    stretch: 0.0,
+                    softness: 0.0,
+                },
+            });
+        }
         settle(&mut renderer, stores, viewport, viewpoint, &draws);
         let data = RenderData {
             exposure,
@@ -2493,11 +2528,16 @@ pub(crate) fn the_haze_dims_and_lights_what_is_far() {
             color: Vec3::splat(SUN),
             ..sun(-toward_sun(-0.5, 0.0), None)
         }];
-        let shown = shows(&mut stores, &glowing, far, 1.0);
+        let shown = shows(&mut stores, Some(&glowing), far, 1.0);
         let mean = shown.element_sum() / 3.0;
         assert!(
             (mean / through - 1.0).abs() < 0.08,
             "{far} m off, the glowing wall shows {shown}, not the transmittance {through}"
+        );
+        let puff = shows(&mut stores, None, far, 1.0);
+        assert!(
+            (puff - shown).abs().max_element() < 0.01,
+            "{far} m off, a white particle shows {puff}, and a wall as bright {shown}"
         );
         stores.lights = vec![RenderLight {
             color: Vec3::splat(SUN),
@@ -2506,7 +2546,7 @@ pub(crate) fn the_haze_dims_and_lights_what_is_far() {
         // Exposed to show the light scattered once from the sun and the ground at a half.
         let most = from_sun + from_ground;
         let exposure = 0.5 / (most.max_element() * SUN);
-        let scattered = shows(&mut stores, &black, far, exposure) / (exposure * SUN);
+        let scattered = shows(&mut stores, Some(&black), far, exposure) / (exposure * SUN);
         assert!(
             scattered.cmpge(from_sun).all() && scattered.cmple(1.1 * most).all(),
             "{far} m off, the black wall shows {scattered} of the light scattered toward it, not \

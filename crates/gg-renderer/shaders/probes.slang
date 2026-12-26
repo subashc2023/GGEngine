@@ -167,8 +167,8 @@ bool all_finite2(float2 v) {
     return all((asuint(v) & 0x7F800000u) != 0x7F800000u);
 }
 
-// Zeroes irradiance (`768x2304`), distances (`768x4608`), states (`96x1152`) and the sky's shares
-// (`384x2304`) in one dispatch.
+// Zeroes irradiance and the guides (`768x4608`), distances (`768x4608`), states (`96x1152`) and the
+// sky's shares (`384x2304`) in one dispatch.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void clear_main(uint3 id: SV_DispatchThreadID) {

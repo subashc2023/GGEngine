@@ -34,6 +34,12 @@ const AIMED: f32 = 0.85;
 /// refresh apart, and a few two: at 60 a second the middle one is late only from 25 ms on.
 const LATE: f32 = 1.02;
 
+/// How many times its time a frame that does much besides its view has to take the GPU to count.
+///
+/// What it does besides may take it past its time, as probes do after a cut: 14 ms in Sponza became 17
+/// to 20. A view as slow as this is too slow without it, as Bistro at 30 ms, which became 45 to 56.
+const BURSTING: f32 = 1.5;
+
 /// How many timings in a row have to leave room before the view is drawn larger, where it's sure to
 /// keep to its time, and where it may not: a second and two at 60 frames a second.
 ///
@@ -50,8 +56,9 @@ pub(crate) struct DynamicScale {
     /// The most it may be drawn at, and the scale it's drawn at now.
     most: f32,
     scale: f32,
-    /// The last frames that drew the view, by number, and the scale they drew at.
-    drew: [(u64, f32); BEHIND as usize],
+    /// The last frames that drew the view, by number, the scale they drew at, and whether they did much
+    /// besides.
+    drew: [(u64, f32, bool); BEHIND as usize],
     /// When the last frame began.
     began: Option<Instant>,
     /// Milliseconds that frames at this scale took the GPU, and those from each one's beginning to the
@@ -81,6 +88,8 @@ impl DynamicScale {
     /// The scale that frame `number` draws the view at, `most` at most, for frames to take `target`.
     ///
     /// It begins at `now`, and `gpu` is the GPU time of the frame [`BEHIND`] before it, if known.
+    /// `bursts` is whether the frame before did much that those after won't, so that its time says
+    /// little of the scale ([`BURSTING`]).
     pub(crate) fn next(
         &mut self,
         number: u64,
@@ -88,6 +97,7 @@ impl DynamicScale {
         target: Duration,
         gpu: Option<Duration>,
         now: Instant,
+        bursts: bool,
     ) -> f32 {
         if self.most != most {
             self.forget();
@@ -96,9 +106,12 @@ impl DynamicScale {
         }
         let began = self.began.replace(now);
         let apart = began.map(|began| millis(now.saturating_duration_since(began)));
-        let timed = (self.drew.iter()).find(|&&(drew, _)| drew + BEHIND == number);
-        let timed = timed.is_some_and(|&(_, scale)| scale == self.scale);
-        if let (true, Some(apart), Some(gpu)) = (timed, apart, gpu) {
+        self.drew[BEHIND as usize - 1].2 = bursts;
+        let timed = (self.drew.iter()).find(|&&(drew, ..)| drew + BEHIND == number);
+        if let (Some(&(_, scale, burst)), Some(apart), Some(gpu)) = (timed, apart, gpu)
+            && scale == self.scale
+            && (!(burst || bursts) || millis(gpu) > BURSTING * millis(target))
+        {
             self.took[self.timed] = millis(gpu);
             self.apart[self.timed] = apart;
             self.timed += 1;
@@ -111,7 +124,7 @@ impl DynamicScale {
             }
         }
         self.drew.rotate_left(1);
-        self.drew[BEHIND as usize - 1] = (number, self.scale);
+        self.drew[BEHIND as usize - 1] = (number, self.scale, false);
         self.scale
     }
 
@@ -178,6 +191,9 @@ mod tests {
         now: Instant,
         took: Vec<f32>,
         shown: f32,
+        /// What each frame takes the GPU besides, which is none of the view's, and whether the last did.
+        burst: f32,
+        bursts: bool,
         /// When the GPU finished the last frame, and when the display showed the two before the next,
         /// in milliseconds.
         done: f64,
@@ -192,6 +208,8 @@ mod tests {
                 now: Instant::now(),
                 took: Vec::new(),
                 shown,
+                burst: 0.0,
+                bursts: false,
                 done: 0.0,
                 displayed: [0.0; 2],
             }
@@ -204,8 +222,10 @@ mod tests {
                     self.number += 1;
                     let known = self.took.len().checked_sub(BEHIND as usize);
                     let gpu = known.map(|at| Duration::from_secs_f32(self.took[at] / 1.0e3));
-                    let scale = self.held.next(self.number, most, TARGET, gpu, self.now);
-                    let took = fixed + by_pixels * scale * scale;
+                    let (bursts, now) = (self.bursts, self.now);
+                    let scale = (self.held).next(self.number, most, TARGET, gpu, now, bursts);
+                    self.bursts = self.burst > 0.0;
+                    let took = fixed + by_pixels * scale * scale + self.burst;
                     self.took.push(took);
                     let apart = self.apart(took);
                     self.now += Duration::from_secs_f64(apart / 1.0e3);
@@ -325,7 +345,33 @@ mod tests {
         // Every fourth frame, as if those between showed a kept view.
         for number in (1..200).map(|frame| frame * 4) {
             now += Duration::from_millis(40);
-            assert_eq!(held.next(number, 0.75, TARGET, slow, now), 0.75);
+            assert_eq!(held.next(number, 0.75, TARGET, slow, now, false), 0.75);
+        }
+    }
+
+    /// A view that keeps to its time stays sharp through a burst of work that isn't its own, as probes'
+    /// after a cut, and through what follows. One that misses it by little is drawn smaller within a second
+    /// of the burst's end, and one that misses it by far while it lasts.
+    #[test]
+    fn a_burst_isnt_taken_for_the_cost_of_pixels() {
+        for shown in [0.0, 16.68, 8.34] {
+            for before in 0..20 {
+                let mut light = Frames::new(shown);
+                // 16.1 ms, just in time.
+                light.run(100 + before, 0.75, 6.0, 18.0);
+                light.burst = 6.0;
+                assert_eq!(changes(&light.run(50, 0.75, 6.0, 18.0)), 0);
+                light.burst = 0.0;
+                assert_eq!(changes(&light.run(300, 0.75, 6.0, 18.0)), 0, "{before}");
+            }
+            let mut heavy = Frames::new(shown);
+            heavy.burst = 2.0;
+            assert_eq!(heavy.run(50, 0.75, 6.0, 30.0)[49], 0.75);
+            heavy.burst = 0.0;
+            assert!(heavy.run(60, 0.75, 6.0, 30.0)[59] < 0.75);
+            let mut heaviest = Frames::new(shown);
+            heaviest.burst = 15.0;
+            assert!(heaviest.run(50, 0.75, 6.0, 45.0)[49] < 0.75);
         }
     }
 }

@@ -142,7 +142,7 @@ pub use fog::Fog;
 pub use gg_gpu::codes as gpu_codes;
 pub use gg_gpu::{
     Arenas, Blend, DisplayLight, GpuChoice, ImageKind, ImageRead, MAX_TEXTURE_SIZE, MemoryBudget,
-    Sampler, UploadPath, Validation, Window, Wrap, mip_sizes, quicken_loads,
+    QUICK_LOADS, Sampler, UploadPath, Validation, Window, Wrap, mip_sizes,
 };
 pub use grid::{Grid, GridLines};
 pub use kept_sprites::{KeptSprite, KeptSprites, MAX_KEPT_SPRITES, Pose};

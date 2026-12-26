@@ -133,6 +133,12 @@ impl Played {
         found.map(|&(how, _)| how)
     }
 
+    /// The first view named whose scene isn't `known`.
+    pub(super) fn astray(&self, known: impl Fn(&str) -> bool) -> Option<&str> {
+        let mut named = self.0.iter().map(|(_, view)| view.as_str());
+        named.find(|view| !known(view.split('/').next().unwrap_or(view)))
+    }
+
     /// The first view named that `there` doesn't have, though it has others of its scene.
     pub(super) fn gone(&self, there: &[String]) -> Option<&str> {
         let scene = |view: &str| view.split('/').next().map(str::to_owned);
@@ -317,6 +323,14 @@ mod tests {
         let there = ["hall/Day"].map(str::to_owned);
         assert_eq!(played.gone(&there), Some("hall/Night room"));
         assert_eq!(played.gone(&["yard".to_owned()]), None);
+        assert_eq!(
+            played.astray(|scene| scene == "bistro"),
+            Some("hall/Night room")
+        );
+        assert_eq!(
+            played.astray(|scene| ["bistro", "hall"].contains(&scene)),
+            None
+        );
     }
 
     /// The view waits, moves for a second and stops: a walk by 1.5 units over the ground it faces, and

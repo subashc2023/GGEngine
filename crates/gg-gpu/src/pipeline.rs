@@ -665,6 +665,8 @@ impl Drop for Pipeline {
 pub struct ComputePipeline {
     device: Arc<Device>,
     raw: vk::Pipeline,
+    /// The byte offsets of the push constants' addresses it writes through, in GPU tests alone.
+    writes: &'static [u32],
 }
 
 impl ComputePipeline {
@@ -708,11 +710,16 @@ impl ComputePipeline {
         Ok(Self {
             device: device.clone(),
             raw,
+            writes: crate::kernels::checked_writes(spirv, entry),
         })
     }
 
     pub(crate) fn raw(&self) -> vk::Pipeline {
         self.raw
+    }
+
+    pub(crate) fn writes(&self) -> &'static [u32] {
+        self.writes
     }
 
     /// The handle of the device that made it.

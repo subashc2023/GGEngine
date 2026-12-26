@@ -15,6 +15,7 @@ use gg_renderer::{
 use tracing::{debug, error, info, warn};
 
 use crate::Tick;
+use crate::alarm::Alarm;
 use crate::api::{self, Api};
 use crate::args::{Args, Net};
 use crate::audio;
@@ -118,6 +119,7 @@ pub(crate) fn run_headless(
     // The frames handed over to render, and those rendered.
     let (mut handed, mut frames) = (0, 0);
     let mut limiter = Limiter::default();
+    let alarm = Alarm::default();
     let started = start(
         &mut app.stack,
         &mut cx,
@@ -278,10 +280,7 @@ pub(crate) fn run_headless(
                 match handing {
                     // A wait for the frame to be due, as under the frame rate limit.
                     Some(frame) => cx.frame.perf.limited(api::pace(&api, frame)),
-                    None if real_time => {
-                        let tick = frame_started + crate::Tick::DT;
-                        std::thread::sleep(tick.saturating_duration_since(Instant::now()));
-                    }
+                    None if real_time => alarm.wait_until(frame_started + crate::Tick::DT),
                     None => {}
                 }
                 // Don't spin, unpaced, while a lockstep peer's inputs are on their way.
@@ -609,15 +608,15 @@ pub(crate) fn run_frame(
     let behind = stack.draws_behind(cx);
     let before = (stepper.alpha(), stepper.ticks);
     // Held, the world runs only the ticks the tool API waits for: a paused run's steps, which its
-    // `step` waits for, and those before a held `input`'s barrier. Else it owes nothing, so letting
-    // it go on doesn't catch up.
+    // `step` waits for, and those before a held `input`'s barrier. Else it owes no more time, so
+    // letting it go on doesn't catch up.
     let mut ran = 0;
     if !held || stepper.paused() || stepper.barrier.is_some() {
         ran = stepper.step_batch(owed, |first, most, share| {
             stack.run_ticks(cx, first, most, between, share, start, scale)
         });
     } else {
-        stepper.owed = Duration::ZERO;
+        stepper.hold();
         if between {
             stack.hold_looks(cx);
         }
@@ -1077,6 +1076,12 @@ impl Stepper {
         }
         // Past a tick while waiting for a lockstep peer: draws the last tick as it left it.
         (self.owed.as_nanos() as f64 / Tick::DT.as_nanos() as f64).min(1.0) as f32
+    }
+
+    /// Owes no time that would tick, as a held world's frames do. The part of a tick that the last
+    /// frame drew stays owed: without it, what moves would step back to where that tick began.
+    fn hold(&mut self) {
+        self.owed = self.owed.min(Tick::DT - Duration::from_nanos(1));
     }
 
     /// Pauses the simulation (the tool API's `pause`): frames run only the ticks
@@ -1555,7 +1560,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// A held world draws the same each frame, between the ticks it stopped at, with no particles
+    /// A held world draws the same each frame, as the last before it was held did, with no particles
     /// born after the first. The renderer keeps a blurred view only then.
     #[test]
     fn a_held_world_draws_the_same_each_frame() {
@@ -1574,13 +1579,19 @@ pub(crate) mod tests {
             cx.extract(&mut frame, view);
             frame
         };
-        let playing: Vec<_> = (0..10).map(|_| frame(&mut cx)).collect();
+        // The last is two fifths past its tick.
+        let playing: Vec<_> = (0..9).map(|_| frame(&mut cx)).collect();
         let [.., before, last] = &playing[..] else {
-            unreachable!("ten frames");
+            unreachable!("nine frames");
         };
         assert!(before.draws != last.draws && before.time != last.time);
         cx.hold_world(true);
-        frame(&mut cx);
+        let paused = frame(&mut cx);
+        assert_eq!(
+            (paused.time, paused.viewpoint),
+            (last.time, last.viewpoint),
+            "stepped back"
+        );
         let held = [frame(&mut cx), frame(&mut cx)];
         for held in &held {
             let [particles] = held.draws.particles() else {

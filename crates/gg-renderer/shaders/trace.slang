@@ -117,7 +117,7 @@
 
 // What memory holds at `at` now, and `x` put there now, for a kernel that reads what it or its
 // workgroup wrote in the same dispatch. Without them, Metal on macOS 26 may miss the write
-// (`quicken_loads` in gg-gpu).
+// (`QUICK_LOADS` in gg-gpu).
 uint reread(uint* at) {
     return spirv_asm { result:$$uint = OpLoad $at Volatile|Aligned 4; };
 }

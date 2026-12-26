@@ -75,28 +75,15 @@ fn binned<'g>(clusters: Option<&ClusterPlan>, pass: RenderPass<'g>) -> RenderPas
 }
 
 /// Bounce light's kept probe atlases, by debug name, image kind and texel dimensions.
-pub(super) const BOUNCE_IMAGES: [(&str, ImageKind, [u32; 2]); bounce_light::TARGETS] = [
-    (
-        "bounce light irradiance",
-        ImageKind::Hdr,
-        [96 * 8, 72 * 8 * bounce_light::CASCADES as u32],
-    ),
-    (
-        "bounce light distances",
-        ImageKind::Hdr,
-        [48 * 16, 72 * 16 * bounce_light::CASCADES as u32],
-    ),
-    (
-        "bounce light states",
-        ImageKind::Motion,
-        [96, 72 * bounce_light::CASCADES as u32],
-    ),
-    (
-        "bounce light sky",
-        ImageKind::Hdr,
-        [48 * 8, 72 * 8 * bounce_light::CASCADES as u32],
-    ),
-];
+pub(super) const BOUNCE_IMAGES: [(&str, ImageKind, [u32; 2]); bounce_light::TARGETS] = {
+    use bounce_light::{NAMES, SIZES};
+    [
+        (NAMES[0], ImageKind::Hdr, SIZES[0]),
+        (NAMES[1], ImageKind::Hdr, SIZES[1]),
+        (NAMES[2], ImageKind::Motion, SIZES[2]),
+        (NAMES[3], ImageKind::Hdr, SIZES[3]),
+    ]
+};
 
 /// What the view's passes that shade read besides their targets.
 #[derive(Clone, Copy)]
@@ -1214,6 +1201,7 @@ fn plan_draws(
                 motions,
                 normals: [normals, drawn_normals].map(|pair| pair.map(|(_, normals)| normals)),
                 view: size,
+                size: near.size,
                 first: near_first,
                 frame: number,
                 against: near.against,

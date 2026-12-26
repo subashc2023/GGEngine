@@ -350,7 +350,8 @@ pub struct RenderData<'a> {
     /// on what's opaque.
     ///
     /// Reflections are traced through the view's depth against the colors the frame before kept,
-    /// antialiased. Only a frame where a sky lights the view through a perspective keeps colors.
+    /// antialiased. Only a frame that something lights through a perspective keeps colors: a sky,
+    /// bounce light or `lights`.
     /// Such a frame also traces if the frame before kept colors at its size and something opaque
     /// draws.
     pub reflections: Option<Reflections>,
@@ -366,7 +367,8 @@ pub struct RenderData<'a> {
     /// - The sun's illuminance is taken outside the atmosphere. Lit shading gets it dimmed by the
     ///   transmittance from the viewer toward the sun. Once the sun has set, lit shading gets none,
     ///   and the sun casts no shadows either.
-    /// - What it lights is hazed by its distance from the viewer, in world units, meters.
+    /// - What it lights is hazed by its distance from the viewer, in world units, meters. So are
+    ///   particles, lit or not.
     pub atmosphere: Option<Atmosphere>,
     /// The view's depth of field ([`DepthOfField`]): blurred by circles of confusion from its
     /// depth, or from its rows for a tilt-shift. A lens's only under a perspective, because

@@ -139,7 +139,8 @@ pub struct PlayerSettings {
     /// picked for the machine caps it ([`picked_render_scale`](Self::picked_render_scale)).
     pub render_scale: Option<f32>,
     /// Renders a view with temporal antialiasing below `render_scale` while the GPU takes too long over
-    /// it for 60 frames a second, or for `max_fps` where that's less. At the least, two thirds of it.
+    /// it for 60 frames a second, or for `max_fps` or, under `vsync`, the display's rate where that's
+    /// less. At the least, two thirds of it.
     /// A scale that a flag or [`Context::set_render_scale`] sets isn't lowered.
     pub dynamic_resolution: bool,
     pub antialiasing: AntialiasingChoice,
@@ -596,16 +597,18 @@ impl Context {
     }
 
     /// The time that the game's view keeps to by rendering smaller
-    /// ([`PlayerSettings::dynamic_resolution`]).
+    /// ([`PlayerSettings::dynamic_resolution`]): [`DYNAMIC_FPS`]'s, or a longer one of the cap's or
+    /// of the display's under V-Sync, before which no frame could show.
     ///
     /// `None` where the settings don't set the render scale, as in a tool's run and under
     /// `--render-scale`; as a first run times its graphics; and through a camera's
     /// [`PixelArt`](crate::PixelArt), whose texels are whole pixels.
     pub(crate) fn dynamic_frame_time(&self) -> Option<Duration> {
         let front = &self.ui.front;
-        let rate = self
-            .max_fps()
-            .map_or(DYNAMIC_FPS, |most| most.get().min(DYNAMIC_FPS));
+        let presents = self.vsync() || self.vsync_forced();
+        let display = self.output.refresh_rate.filter(|_| presents);
+        let rate = ([self.max_fps(), display].into_iter().flatten())
+            .fold(DYNAMIC_FPS, |rate, most| rate.min(most.get()));
         let holds = front.settings.dynamic_resolution && front.scales && !front.tuning;
         (holds && !self.sees_pixel_art()).then(|| Duration::from_secs_f64(f64::from(rate).recip()))
     }
@@ -713,7 +716,8 @@ mod tests {
     }
 
     /// What a flag set for the run holds until the player changes that very setting. Dynamic resolution
-    /// lowers the settings' scale alone, to hold 60 frames a second or the player's cap.
+    /// lowers the settings' scale alone, to hold 60 frames a second, the player's cap or the display's
+    /// rate under V-Sync.
     #[test]
     fn another_settings_change_leaves_what_a_flag_set() {
         let mut cx = Context::seeded(1);
@@ -743,6 +747,12 @@ mod tests {
         settings.max_fps = NonZeroU32::new(144);
         cx.set_player_settings(settings.clone());
         assert_eq!(cx.dynamic_frame_time(), holds(60.0));
+        for (vsync, display, rate) in [(false, 50, 60.0), (true, 50, 50.0), (true, 120, 60.0)] {
+            settings.vsync = vsync;
+            cx.set_player_settings(settings.clone());
+            crate::frame_rate::set_refresh_rate(&mut cx, NonZeroU32::new(display));
+            assert_eq!(cx.dynamic_frame_time(), holds(rate), "{vsync} {display}");
+        }
         settings.dynamic_resolution = false;
         cx.set_player_settings(settings);
         assert_eq!(cx.dynamic_frame_time(), None);

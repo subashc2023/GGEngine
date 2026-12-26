@@ -1,5 +1,5 @@
-// Aerial perspective, included by shading.slang and reflections.slang: the atmosphere's haze
-// between the viewer and what it lights, from the froxels atmosphere.slang's `aerial_main` writes,
+// Aerial perspective, included by shading.slang, reflections.slang and particles.slang: the
+// atmosphere's haze before what it lights, from the froxels atmosphere.slang's `aerial_main` writes,
 // sampled as the reference's RenderRayMarchingPS samples its volume
 // (github.com/sebh/UnrealEngineSkyAtmosphere, MIT licensed, Copyright (c) 2020 Epic Games, Inc.).
 

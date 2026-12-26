@@ -10,6 +10,7 @@
 use std::fmt;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -202,11 +203,15 @@ pub fn huge_rows() -> String {
 }
 
 /// A test's temporary directory: emptied, not made, removed as the test ends, failed or not.
+///
+/// It's this one's alone, so tests that run at once may give one name.
 pub struct Scratch(pub PathBuf);
 
 impl Scratch {
     pub fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("gg-{name}-{}", std::process::id()));
+        static MADE: AtomicU32 = AtomicU32::new(0);
+        let (process, made) = (std::process::id(), MADE.fetch_add(1, Ordering::Relaxed));
+        let dir = std::env::temp_dir().join(format!("gg-{name}-{process}-{made}"));
         #[expect(
             clippy::let_underscore_must_use,
             reason = "a leftover directory is only clutter, and the test makes it again"

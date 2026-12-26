@@ -9,8 +9,8 @@
 //
 // Each shows its texture or a soft disc, tinted, over what's behind by premultiplied alpha, or
 // adding its light, writing no alpha. Its emitter's ID goes where it shows, but not where it adds
-// next to nothing. Fogged by the frame's fog at its corners, as fog.slang says. `DrawPush` matches
-// the one in src/particles.rs byte for byte.
+// next to nothing. Fogged by the frame's fog at its corners, as fog.slang says, over the
+// atmosphere's haze. `DrawPush` matches the one in src/particles.rs byte for byte.
 //
 // A soft one, in a pass with the view's distances (view_distances.slang), fades out in front of
 // what's opaque behind it. It shows by smoothstep of the gap along the view, over its softness:
@@ -27,6 +27,7 @@
 #include "air.slang"
 #else
 #include "mesh.slang"
+#include "aerial.slang"
 #include "fog.slang"
 #endif
 #include "particle.slang"
@@ -44,14 +45,14 @@ struct DrawPush {
     uint distances;
     float3 up;
     float unused_up;
-    // The frame's data, for its fog.
+    // The frame's data, for its fog and haze.
     Frame* frame;
 };
 [[vk::push_constant]] ConstantBuffer<DrawPush> push;
 
 struct Varyings {
     float4 position : SV_Position;
-    // What the frame's fog does to it, at its corners, as fog.slang's `fog_at` gives it.
+    // What the frame's fog and haze do to it, at its corners, as fog.slang's `fog_at` gives the fog's.
     float4 fog;
     // In texture coordinates.
     float2 uv;
@@ -199,7 +200,11 @@ Varyings vertex_main(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanIns
     float3 world = position + push.right * placed.x + push.up * placed.y;
     out.position = mul(push.clip_from_world, float4(world, 1.0));
     Frame frame = *push.frame;
-    out.fog = fog_at(frame, world);
+    // Even unlit, hazed: the light of a fire far off is dimmed on its way as its smoke's is. The haze
+    // is past the fog.
+    float4 fog = fog_at(frame, world);
+    float4 haze = aerial_at(frame.aerial, frame.camera, frame.exposure, world);
+    out.fog = float4(haze.rgb * fog.a + fog.rgb, haze.a * fog.a);
 #if defined(LIGHTS_AIR)
     // Halfway from the middle to the corner. A pixel of a puff shows light from all through its
     // depth there, which changes less over the puff than the light at its face does. And corners
