@@ -1011,7 +1011,10 @@ pub(crate) struct FrameData {
     pub(crate) emission_exposure: f32,
     /// What an emission of 1 shows as: `exposure` over it.
     pub(crate) emission_shown: f32,
-    pub(crate) unused: u32,
+    /// The image of the sky's shares of the view's bounce light, bindless ([`Plan::sky_shares`]).
+    ///
+    /// [`Plan::sky_shares`]: crate::bounce_light::Plan::sky_shares
+    pub(crate) sky_shares: u32,
 }
 
 const _: () = {

@@ -517,7 +517,9 @@ struct Frame {
     float emission_exposure;
     // What an emission of 1 shows as, `exposure` over `emission_exposure`.
     float emission_shown;
-    uint unused;
+    // The image of how much of the sky shows to each of `probes` by direction, bindless
+    // (bounce.slang's `sky_share`). 0 without bounce light, and outside the view's shading.
+    uint sky_shares;
 };
 
 // What the view shows in place of its light, `Frame::view_mode`, numbered as `Channel` in

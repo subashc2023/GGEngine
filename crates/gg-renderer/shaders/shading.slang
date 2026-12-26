@@ -27,9 +27,9 @@
 //   so a highlight narrower than a pixel spreads over it rather than flickering as it moves.
 // - The sky's prefiltered light by the split sum, looked up along GGX's lobe and weighed by its
 //   shares of the sky above the horizon and the ground below, as linearly transformed cosines
-//   (`split_sum_light`). Under TAA, what's opaque or masked takes the sky's specular by taps along
-//   its own lobe instead, turned each frame (`sky_lobe`). The coat's base takes the sky's
-//   irradiance as a uniform sky's (`sky_light`).
+//   (`split_sum_light`). Under TAA, what's opaque or masked and shows enough of it takes the sky's
+//   specular by taps along its own lobe instead, turned each frame (`sky_lobe`). The coat's base
+//   takes the sky's irradiance as a uniform sky's (`sky_light`).
 // - Occlusion, the map's and the view's, darkens only the sky's light (`ambient`).
 // - The view's reflections replace the sky's specular light where found (`reflection`).
 // - The shadow-casting light lights only what its shadow maps see, and through glass only what the
@@ -384,10 +384,10 @@ static const float LOOKED_WIDE = 2.0;
 // the tests' floor under a lamp of 20 cm, penumbrae are 5% too light with 5, and 3% with 8.
 static const uint PENUMBRA_READS = 8;
 static const uint REFLECTED_PENUMBRA_READS = 4;
-// The least illuminance, exposed, of a lamp whose penumbrae are filtered. What a white surface
-// reflects of less is under a 600th of white, whose edge nobody sees, and most lamps that reach a
-// point light it by less: their shadows are hard, which costs less.
-static const float SOFT_LEAST = 0.005;
+// The least light, exposed, that a surface shows of a lamp whose penumbrae are filtered: a 600th of
+// white, whose edge nobody sees. Most lamps that reach a point show less there, the more so on dark
+// surfaces: their shadows are hard, which costs a quarter as much.
+static const float SOFT_LEAST = 0.0016;
 // The most texels the sun's search and filter reach, and `SOFT_MARGIN` in src/shadow.rs: the texels
 // inside its sphere's sides a cascade of a light of a size keeps its points to, so that they reach
 // only texels the map holds. What would cast a wider penumbra casts one this wide.
@@ -1266,14 +1266,44 @@ float3 reflected<let READS : uint>(Light* lights, float* coat, LampMaps lamps, S
         return float3(0.0);
     }
 #endif
+    if (READS > 0) {
+        // The view finds what it shows before its shadow, whose penumbra it finds only where that shows.
+        float3 shown;
+#if defined(LAYERED)
+        shown = through * radiance;
+        if (faces) {
+            shown += layered_light(surface, to_light, sine, solid, coat) * radiance;
+        }
+#else
+        // The nearer of its two horizons.
+        bool hidden = solid && dot(side, to_light) < n_dot_l;
+        float3 horizon = hidden ? side : surface.normal;
+        if (as_sized(sine, surface.alpha2, dot(horizon, to_light))) {
+            shown = sized_brdf(surface, shining(to_light, sine, horizon), coat) * radiance;
+        } else {
+            shown = brdf(surface, to_light, n_dot_l, coat) * (radiance * n_dot_l);
+        }
+#endif
+        if (i == shadowing) {
+            return shown * shadow;
+        }
+        if (lights[i].shadow == NO_LAMP_SHADOW) {
+            return shown;
+        }
+        // Its surface before the normal map faces the light too, or the surface itself shades it.
+        if (dot(side, to_light) <= -sine) {
+            return float3(0.0);
+        }
+        bool soft = luminance(shown) * lamps.frame.exposure > SOFT_LEAST;
+        return shown * lamp_shadow<READS>(lamps, lights, i, surface.world, side, soft, turn);
+    }
+    // Rays find the shadow first, and nothing where it's shaded.
     if (i == shadowing) {
         radiance *= shadow;
     } else if (lights[i].shadow != NO_LAMP_SHADOW) {
-        // Its surface before the normal map faces the light too, or the surface itself shades it.
         float lit = dot(side, to_light) <= -sine
             ? 0.0
-            : lamp_shadow<READS>(lamps, lights, i, surface.world, side,
-                                 luminance(radiance) * lamps.frame.exposure > SOFT_LEAST, turn);
+            : lamp_shadow<READS>(lamps, lights, i, surface.world, side, false, turn);
         if (lit <= 0.0) {
             return float3(0.0);
         }
@@ -1284,17 +1314,7 @@ float3 reflected<let READS : uint>(Light* lights, float* coat, LampMaps lamps, S
         return through * radiance;
     }
 #endif
-#if defined(LAYERED)
-    return (through + layered_light(surface, to_light, sine, solid, coat)) * radiance;
-#else
-    // The nearer of its two horizons.
-    bool hidden = solid && dot(surface.vertex_normal, to_light) < n_dot_l;
-    float3 horizon = hidden ? surface.vertex_normal : surface.normal;
-    if (READS > 0 && as_sized(sine, surface.alpha2, dot(horizon, to_light))) {
-        return sized_brdf(surface, shining(to_light, sine, horizon), coat) * radiance;
-    }
     return brdf(surface, to_light, n_dot_l, coat) * (radiance * n_dot_l);
-#endif
 }
 
 // GGX's Smith Λ toward unit `w`, above the horizon, of `alpha2`, roughness to the fourth power.
@@ -1313,6 +1333,10 @@ static const uint SKY_TAPS = 16;
 // 4% head-on and more at a glance. At 8 taps, the lab's dielectric spheres and all of Sponza showed
 // no more grain than the split sum.
 static const float SKY_TAPS_ALL = 0.25;
+// About the least at which it takes any (`takes_sky_taps`). In a street or a room, where little of the sky
+// shows, how much does errs by more than the split sum's lookup of its light. Bistro's opening view at
+// 3024 by 1890 and a render scale of 0.75 takes 21.0 ms on an M5 Max so, and 22.2 with taps all over it.
+static const float SKY_TAPS_LEAST = 0.02;
 // The lattice the taps lie on in the cap's two numbers: tap i at (i, 5 i) / 16, then turned by
 // the pixel's noise, wrapping round. Of the lattices of 16 points, its points lie furthest apart,
 // and its even taps are the 8-point lattice of the same rule. Eight taps on that lattice flickered
@@ -1324,6 +1348,14 @@ static const uint SKY_LATTICE = 5;
 // (taa.slang). A pixel taking half the taps keeps it, so both counts blur alike and differ only in
 // grain. At 128, a window's streak on a floor of roughness 0.5 came out 9% too wide at its far end.
 static const float SKY_TAPS_AVERAGED = 256.0;
+
+// Whether `pixel`, which shows `weight` of the sky's light by reflection, takes `sky_lobe`'s taps of it in
+// this frame, and not the split sum: under TAA, more often the more it shows, from half `SKY_TAPS_LEAST`
+// to one and a half, so that no edge shows between the two.
+bool takes_sky_taps(Frame* frame, uint2 pixel, float weight) {
+    return frame.sky_noise != 0
+        && weight > SKY_TAPS_LEAST * (0.5 + noise_at(pixel, frame.sky_noise - 1).x);
+}
 
 // What each of `sky_lobe`'s taps reads of its lobe, found once a pixel.
 struct SkyLobe {
@@ -1464,15 +1496,10 @@ bool sky_lobe(Frame* frame, float* tables, Surface surface, uint2 pixel, bool st
     float2 turned = noise_at(pixel, frame.sky_noise - 1);
     float3 sum = float3(0.0);
     float3 weights = float3(0.0);
-    [ForceUnroll]
-    for (uint i = 0; i < SKY_TAPS; i += 2) {
+    uint apart = strong ? 1 : 2;
+    [loop]
+    for (uint i = 0; i < SKY_TAPS; i += apart) {
         sky_tap(frame, tables, surface, lobe, i, turned, sum, weights);
-    }
-    if (strong) {
-        [ForceUnroll]
-        for (uint i = 1; i < SKY_TAPS; i += 2) {
-            sky_tap(frame, tables, surface, lobe, i, turned, sum, weights);
-        }
     }
     if (all(weights <= 0.0)) {
         return false;
@@ -1547,7 +1574,7 @@ float3 hidden_sky(Frame* frame, float3 n, float3 v) {
 }
 
 // Where GGX's lobes as cosines start in the buffer of GGX's tables, after the coat's: `GGX_LTC` in
-// src/ggx_ltc.rs, four tables of 32 rows of 32 entries.
+// src/ggx_ltc.rs, 32 rows of 32 lobes of four numbers.
 static const uint LTC_FIRST = LAYER_TABLES_END;
 
 // Where Cycles' tables of GGX glass's albedo, which trace.slang reads, start in the buffer of GGX's
@@ -1563,11 +1590,19 @@ static const uint GLASS_TABLES_END = GLASS_INV_E_AVG_FIRST + 32 * 32;
 // transformed cosine, from GGX's tables `tables` (src/ggx_ltc.rs): p, q, r and s of M's inverse,
 // [[p, 0, q], [0, 1, 0], [r, 0, s]] in the normal's frame, the view toward +X.
 float4 ggx_ltc(float* tables, float n_dot_v, float roughness) {
-    float y = sqrt(saturate(1.0 - n_dot_v));
-    return float4(read_table(tables, LTC_FIRST, 32, roughness, y),
-                  read_table(tables, LTC_FIRST + 1024, 32, roughness, y),
-                  read_table(tables, LTC_FIRST + 2048, 32, roughness, y),
-                  read_table(tables, LTC_FIRST + 3072, 32, roughness, y));
+    float4* lobes = (float4*)(tables + LTC_FIRST);
+    float down = sqrt(saturate(1.0 - n_dot_v)) * 31.0;
+    uint row = min(uint(down), 31);
+    uint next_row = min(row + 1, 31);
+    float across = saturate(roughness) * 31.0;
+    uint column = min(uint(across), 31);
+    uint next_column = min(column + 1, 31);
+    float t = across - float(column);
+    float4 low = lerp(loadAligned<4>(lobes + row * 32 + column),
+                      loadAligned<4>(lobes + row * 32 + next_column), t);
+    float4 high = lerp(loadAligned<4>(lobes + next_row * 32 + column),
+                       loadAligned<4>(lobes + next_row * 32 + next_column), t);
+    return lerp(low, high, down - float(row));
 }
 
 // The plane of unit normal `plane`, in the frame of `ltc`'s lobe, as its clamped cosine sees it:
@@ -1579,6 +1614,18 @@ float3 ltc_plane(float4 ltc, float3 plane) {
                             ltc.x * plane.z - ltc.y * plane.x));
 }
 
+// atan2(y, x) for a `y` of 0 or more, 0 to π, within 4e-6 and quicker: `split_sum_light` takes 12 a
+// pixel. The arctangent up to 1 is an odd polynomial's, its greatest relative error the least.
+float angle_above(float y, float x) {
+    float over = abs(x);
+    float slope = min(over, y) / max(over, y);
+    float s = slope * slope;
+    float angle = (((((-0.01348042 * s + 0.0574772) * s - 0.121239) * s + 0.1956359) * s
+                    - 0.3329946) * s + 0.9999956) * slope;
+    angle = y > over ? 0.5 * PI - angle : angle;
+    return x < 0.0 ? PI - angle : angle;
+}
+
 // The angle between the ways unit `q` and `r` lean along the circle of unit `p`: their parts
 // square to `p`. 0, not undefined, where one of them is `p`. The parts are found before their
 // products: where `q` and `r` are within a thousandth of a radian of `p`, as `NUDGE` leaves a
@@ -1587,7 +1634,7 @@ float3 ltc_plane(float4 ltc, float3 plane) {
 float lean_between(float3 p, float3 q, float3 r) {
     float3 q_part = q - dot(p, q) * p;
     float3 r_part = r - dot(p, r) * p;
-    return atan2(abs(dot(p, cross(q_part, r_part))), dot(q_part, r_part) + 1e-30);
+    return angle_above(abs(dot(p, cross(q_part, r_part))), dot(q_part, r_part) + 1e-30);
 }
 
 // The arc of the circle of unit `p` that the half-spaces of unit `q`, `r` and `s` leave: π less
@@ -1762,6 +1809,14 @@ float3 near_light(float occlusion, float3 color) {
     return max(float3(occlusion), ((occlusion * a + b) * occlusion + c) * occlusion);
 }
 
+// How much of the probes' light a surface of diffuse color `color` takes, where the view's occlusion and its
+// material's map let `occlusion` through, the less of the two, and the map alone `mat_occlusion`. The view's
+// already counts the light of what hides the rest (ao.slang), but a map knows none.
+float3 probes_share(float occlusion, float mat_occlusion, float3 color) {
+    return near_light(mat_occlusion, color)
+        * (mat_occlusion > 0.0 ? occlusion / mat_occlusion : 1.0);
+}
+
 // The roughness from which a surface reflects some of the light gathered over its hemisphere, and
 // from which all of what it reflects is that.
 static const float GATHERED_FROM = 0.35;
@@ -1785,14 +1840,13 @@ static const float GATHERED_WHOLE = 0.6;
 //   (`diffuse_fresnel`), as its lights take it: 1 less the reflectance, as Fdez-Agüera has it, is a
 //   third darker at grazing views.
 // - The taps' grain scales with how much of the sky's light the point shows by reflection. So it
-//   takes all of `sky_lobe`'s taps only where that's `SKY_TAPS_ALL` or more, and half elsewhere.
-//   No tap decides, so both counts' mean is the same. Where none of it shows, it takes no tap.
-// - When `frame.probes.irradiance != 0`, probes supply geometry-only bounce and linear sky
-//   visibility (`bounce_diffuse_specular`): diffuse multiplies sky irradiance by `sky_vis_N` and
-//   adds `geom_diff`; specular scales prefiltered sky by lune-normalized roughness-scaled
-//   `spec_sky_vis` (combined with `specular_occlusion` by `min` so one occluder doesn't darken
-//   twice) and scales `geom_spec` to fill the complementary share without floor bleed. When
-//   inactive, the pre-existing sky path runs unchanged.
+//   takes all of `sky_lobe`'s taps only where that's `SKY_TAPS_ALL` or more, half elsewhere, and none
+//   where it's next to nothing (`takes_sky_taps`). No tap decides, so both counts' mean is the same.
+// - When `frame.probes.irradiance != 0`, probes supply geometry-only bounce and how much of the sky
+//   shows (`bounce_diffuse_along`): diffuse multiplies sky irradiance by `sky_vis_N` and adds
+//   `geom_diff`; specular multiplies the sky by its own lobe's share, `sky_vis_R` (combined with
+//   `specular_occlusion` by `min` so one occluder doesn't darken twice), and adds `geom_spec`,
+//   which fills what's left of the lobe. When inactive, the sky's light takes no probes.
 float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric, float occlusion,
                  float mat_occlusion, float taken, float verified_sky, uint2 pixel, bool taps,
                  bool solid, out float3 reflectance, out float3 specular_light,
@@ -1820,7 +1874,7 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
         float3 diffuse = irradiance * surface.diffuse_color * occlusion;
         float3 prefiltered = float3(0.0);
         if (shown > 0.0) {
-            if (!taps || frame.sky_noise == 0 || luminance(reflectance) * shown <= 0.0
+            if (!taps || !takes_sky_taps(frame, pixel, luminance(reflectance) * shown)
                 || !sky_lobe(frame, tables, surface, pixel,
                              luminance(reflectance) * shown >= SKY_TAPS_ALL, solid, prefiltered)) {
                 float level = roughness * float(frame.specular_levels - 1);
@@ -1866,9 +1920,9 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
     float4 spec_probe;
     if (gathered) {
         ways.normal = R;
-        spec_probe = bounce_at(frame, ways);
+        spec_probe = bounce_along(frame, ways, roughness);
     } else {
-        bounce_diffuse_specular(frame, ways, R, diff_probe, spec_probe);
+        bounce_diffuse_along(frame, ways, R, roughness, diff_probe, spec_probe);
         all_round = diff_probe;
     }
     float3 geom_diff = diff_probe.rgb;
@@ -1886,19 +1940,15 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
         }
         sky_diff = cube_irr * sky_vis_N * frame.sky_luminance;
 
-        // Lune-normalized roughness-scaled specular sky occlusion, hoisted before `sky_lobe` so
-        // sky-occluded pixels skip specular sky sampling and `geom_spec` never double-counts sky.
-        float above = max(0.5 * (1.0 + max(dot(surface.vertex_normal, R), 0.0)), 0.25);
-        float norm_vis_R = saturate(sky_vis_R / above);
-        float spec_sky_vis = lerp(smoothstep(0.0, 0.35, norm_vis_R), norm_vis_R, roughness);
-        float eff_sky_vis = lerp(spec_sky_vis, 1.0, sky_unoccluded);
-        geom_spec *= saturate((1.0 - eff_sky_vis) / max(1.0 - sky_vis_R, 1e-4));
-        float sky_vis_occ = min(eff_sky_vis, sky_spec_occ);
+        // Found before `sky_lobe`, so that where none of the sky shows no tap reads it. What a ray
+        // found open takes none of what the probes say hides it.
+        geom_spec *= 1.0 - sky_unoccluded;
+        float sky_vis_occ = min(lerp(sky_vis_R, 1.0, sky_unoccluded), sky_spec_occ);
         float sky_shown = sky_vis_occ * ssr_left;
         if (sky_shown > 0.0) {
             float3 prefiltered;
             float sky_weight = luminance(reflectance) * sky_shown;
-            if (!taps || frame.sky_noise == 0 || sky_weight <= 0.0
+            if (!taps || !takes_sky_taps(frame, pixel, sky_weight)
                 || !sky_lobe(frame, tables, surface, pixel, sky_weight >= SKY_TAPS_ALL, solid,
                              prefiltered)) {
                 float level = roughness * float(frame.specular_levels - 1);
@@ -1911,7 +1961,7 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
     // Local geometry bounce already reflects nearby occluders; floor its AO at diffuse `occlusion`
     // so grazing smooth surfaces do not develop a black mirror halo.
     float geom_spec_occ = max(occlusion, spec_occ);
-    float3 near = near_light(occlusion, surface.diffuse_color);
+    float3 near = probes_share(occlusion, mat_occlusion, surface.diffuse_color);
     float3 diffuse_indirect = (sky_diff + geom_diff) * surface.diffuse_color * near * kept;
     specular_light = (sky_spec + geom_spec * geom_spec_occ) * ssr_left * reflectance;
     if (gathered) {
@@ -2787,7 +2837,8 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
     }
     if (lit.layers.sheen.strongest > 0.0) {
         float3 sheen = lit.layers.sheen.color;
-        float3 near = near_light(occlusion, sheen);
+        float3 near = frame.probes.irradiance != 0 ? probes_share(occlusion, mat_occlusion, sheen)
+                                                   : near_light(occlusion, sheen);
         float3 bounced = all_round.rgb * sheen * near;
         sky_diffused += bounced;
         bounce_indirect += bounced;
@@ -2846,29 +2897,32 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
     float3 shadow = shadow_of(frame, lights, lit, noise);
     float3 turn = turned_by(noise);
     LampMaps lamps = lamp_maps(frame, tiles);
+    // One loop over the lights that light everywhere and then the cluster's, or all where there's none,
+    // so that `reflected` is inlined once: three loops made Bistro's shading 3% slower on an M5 Max.
+    //
+    // Through the lights' address, which the cluster table follows (`Clusters` says why), by a
+    // pointer made once: AMD's driver drops the address of an index past them made in the loop.
+    // A change here needs AMD's ISA checked again, under both slangc releases the build may
+    // use.
+    uint* at = (uint*)lights + frame.clusters.bits;
     uint everywhere = frame.clusters.everywhere;
-    for (uint i = 0; i < everywhere; i++) {
-        light_sum += reflected<PENUMBRA_READS>(lights, coat, lamps, lit, i, shadowing, shadow,
-                                               solid, turn);
-    }
+    uint count = everywhere;
+    uint listed = 0;
     if (found == NO_CLUSTER) {
-        for (uint i = everywhere; i < MOST_LIGHTS && i < frame.light_count; i++) {
-            light_sum += reflected<PENUMBRA_READS>(lights, coat, lamps, lit, i, shadowing, shadow,
-                                                   solid, turn);
-        }
+        count = frame.light_count;
     } else {
-        // Through the lights' address, which the cluster table follows (`Clusters` says why), by a
-        // pointer made once: AMD's driver drops the address of an index past them made in the loop.
-        // A change here needs AMD's ISA checked again, under both slangc releases the build may
-        // use.
-        uint* at = (uint*)lights + frame.clusters.bits;
-        uint count = min(at[found], MOST_IN_CLUSTER);
-        uint base = frame.clusters.across * frame.clusters.down * frame.clusters.slices
-            + found * frame.clusters.words;
-        for (uint k = 0; k < count; k++) {
-            light_sum += reflected<PENUMBRA_READS>(lights, coat, lamps, lit, at[base + k],
-                                                   shadowing, shadow, solid, turn);
+        count += min(at[found], MOST_IN_CLUSTER);
+        listed = frame.clusters.across * frame.clusters.down * frame.clusters.slices
+            + found * frame.clusters.words - everywhere;
+    }
+    [loop]
+    for (uint k = 0; k < MOST_LIGHTS && k < count; k++) {
+        uint i = k;
+        if (found != NO_CLUSTER && k >= everywhere) {
+            i = at[listed + k];
         }
+        light_sum += reflected<PENUMBRA_READS>(lights, coat, lamps, lit, i, shadowing, shadow, solid,
+                                               turn);
     }
     float3 shown = light_sum * direct_scale + rest;
     if (frame.view_mode != VIEW_MODE_LIGHT) {
@@ -2876,16 +2930,3 @@ float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material m
     }
     return float4(min(hazed(frame, world, shown), BRIGHTEST), color.a);
 }
-
-#if !defined(LAYERED)
-// Convenience overload for callers without separate material AO or RT-verified sky (e.g. sprites).
-float4 lit(Frame* frame, Light* lights, LampFace* tiles, float* coat, Material material,
-           float3 world, float3 geometric, float3 interpolated, float4 tangent, bool front,
-           float4 color, float4 surface, float roughness, float2 mapped, float occlusion,
-           float3 emission, float4 reflection, uint2 pixel, bool taps, bool solid,
-           out bool is_lit) {
-    return lit(frame, lights, tiles, coat, material, world, geometric, interpolated, tangent,
-               front, color, surface, roughness, mapped, occlusion, emission, reflection, pixel,
-               taps, solid, occlusion, 0.0, is_lit);
-}
-#endif

@@ -181,7 +181,7 @@ float3 behind_colors(Frame* frame, float2 view, float2 pixel, float level) {
 
 // The sky's light along `way`, exposed, as the view shows it, blurred as a reflection's of GGX of
 // `roughness` is: none without a sky. When bounce light's probes are active, modulates the sky by
-// the probes' sky visibility along `way` at `point` (biased along `normal`) and adds their
+// how much of it the probes say shows round `way` at `point` (biased along `normal`) and adds their
 // geometry bounce so indoor refractions and internal reflections don't leak outdoor sky.
 float3 sky_toward(Frame* frame, float3 point, float3 normal, float3 way, float roughness) {
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
@@ -204,7 +204,7 @@ float3 sky_toward(Frame* frame, float3 point, float3 normal, float3 way, float r
         ways.vertex_normal = normal;
         ways.normal = way;
         ways.view = len2 > 1e-12 ? to_eye * rsqrt(len2) : normal;
-        float4 probed = bounce_at(frame, ways);
+        float4 probed = bounce_along(frame, ways, roughness);
         light = light * probed.a + probed.rgb;
     }
     return light * frame.exposure;

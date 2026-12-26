@@ -34,7 +34,7 @@ use crate::view::OutlinePass;
 use crate::view_blur::ViewBlurPass;
 use crate::view_mode::ViewModePass;
 use crate::{
-    FrameImage, MotionBlur, Outline, RenderData, Tonemapper, atmosphere, behind, bloom,
+    FrameImage, MotionBlur, Outline, RenderData, Tonemapper, ao, atmosphere, behind, bloom,
     depth_of_field, fog, lamps, lens, motion_blur, sky, smaa, taa, upscale, view_blur, view_mode,
 };
 
@@ -90,6 +90,11 @@ pub(super) const BOUNCE_IMAGES: [(&str, ImageKind, [u32; 2]); bounce_light::TARG
         "bounce light states",
         ImageKind::Motion,
         [96, 72 * bounce_light::CASCADES as u32],
+    ),
+    (
+        "bounce light sky",
+        ImageKind::Hdr,
+        [48 * 8, 72 * 8 * bounce_light::CASCADES as u32],
     ),
 ];
 
@@ -965,6 +970,7 @@ fn plan_draws(
         occluded,
         occluded_against,
         occlusion_size,
+        occlusion_found,
         traced,
         rt_reflections,
         reflections_first,
@@ -1158,7 +1164,13 @@ fn plan_draws(
             None => [Some(motion), Some(motion)],
         };
         let ao = occluded.map(|_| {
-            let against = occluded_against;
+            // Under bounce light it's another measure, which no history of the other says anything of.
+            let against =
+                occluded_against.filter(|_| occlusion_found.lit == reads.probes.is_some());
+            let lit = reads.probes.map(|probes| ao::Lit {
+                images: (reads.sky.into_iter().flat_map(sky::Plan::sampled)).chain(probes),
+                kept: occlusion_found.light,
+            });
             AoPass::plan(
                 graph,
                 depths,
@@ -1168,6 +1180,7 @@ fn plan_draws(
                 occlusion_first,
                 number,
                 against,
+                lit,
             )
         });
         // Each depth's, as they pair. When visibility shares its normals image with drawn runs,
@@ -1310,6 +1323,11 @@ fn plan_draws(
             unreachable!("only a view that culls has a visibility buffer or early passes")
         }
     };
+    // Before the fog, so near things' light holds none of it. A frame showing something in place of the
+    // view's light keeps none, and leaves what the last one kept.
+    let light = (opaque.early().and_then(|early| early.ao.as_ref()))
+        .filter(|_| data.view_mode.is_none())
+        .and_then(|plan| AoPass::plan_light(graph, plan, hdr));
     graph.stage("fog and glass");
     // Bounce light's cascades stand round what the view shows nearest, from opaque depth.
     let focus = bounce
@@ -1414,6 +1432,7 @@ fn plan_draws(
         lit,
         depth,
         opaque,
+        light,
         focus,
         fog,
         blended,
@@ -1719,7 +1738,7 @@ mod tests {
             fog_volume: None,
             fog_first: 0,
             bounce: None,
-            bounce_ao_corners: None,
+            occlusion_found: ao::Found::default(),
             visibility_buffer: false,
             glassy: false,
             bends: false,

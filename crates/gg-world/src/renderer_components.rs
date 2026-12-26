@@ -1274,7 +1274,7 @@ impl Reflect for AmbientOcclusion {
                 field(
                     "strength",
                     base.strength,
-                    "How much it darkens: 1 as XeGTAO does, more for darker, 0 for nothing.",
+                    "How much it darkens: 1 as what's near does, more for darker, 0 for nothing.",
                 ),
             ];
             Ok(Shape::Struct {

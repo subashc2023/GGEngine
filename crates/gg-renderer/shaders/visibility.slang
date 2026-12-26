@@ -25,6 +25,7 @@
 // change here needs AMD's ISA checked again, under both slangc releases the build may use, as
 // shading.slang's light loop does.
 
+#define SHADES_VIEW
 #include "runs.slang"
 #include "shading.slang"
 

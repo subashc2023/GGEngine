@@ -31,6 +31,7 @@ pub(crate) struct Carried {
     pub(crate) dof_coc: depth_of_field::History,
     pub(super) reflections: reflections::Images,
     pub(super) ao: ao::History,
+    pub(super) ao_found: ao::Found,
     pub(super) near: near::Kept,
     pub(super) tables: atmosphere::Tables,
     pub(super) sky_light: SkyLight,

@@ -7,9 +7,21 @@
 //! turns and stretches. Its share above a plane is the cosine's above the plane that M's transpose
 //! turns the normal to, so its share above planes has Lambert's closed form.
 //!
-//! Each of [`GGX_LTC`]'s cosines is fitted to GGX's lobe toward a view, both cut at the horizon:
+//! Each of [`FITTED`]'s cosines is fitted to GGX's lobe toward a view, both cut at the horizon:
 //! their L1 distance least, by Nelder and Mead's simplex. Its tests fit them anew
 //! (`GG_UPDATE_REFERENCES=1`).
+
+/// [`FITTED`] as shaders read it, each lobe's p, q, r and s side by side: `split_sum_light` takes the
+/// four together.
+pub(crate) static GGX_LTC: [f32; 4 * 1024] = {
+    let mut lobes = [0.0; 4 * 1024];
+    let mut i = 0;
+    while i < lobes.len() {
+        lobes[i] = FITTED[i % 4 * 1024 + i / 4];
+        i += 1;
+    }
+    lobes
+};
 
 /// GGX's lobes as cosines, each by M's inverse, [[p, 0, q], [0, 1, 0], [r, 0, s]] in the frame of
 /// the normal, the view toward +X, scaled so its middle entry is 1, as Heitz et al.'s tables hold
@@ -22,7 +34,7 @@
 ///   squared, as shading's `LEAST_ROUGHNESS` keeps it.
 ///
 /// The lobe is GGX's D G2 / (4 n.v) of Fresnel 1, Smith's masking height-correlated.
-pub(crate) static GGX_LTC: [f32; 4 * 1024] = [
+static FITTED: [f32; 4 * 1024] = [
     0.999993, 0.999993, 0.999969, 1.00007, 0.99995, 1.00004, 0.999906, 0.999983, 1.00013, 1.00051,
     1.00004, 0.999981, 1.00029, 0.999551, 0.999754, 0.999744, 1.00052, 1.0002, 1.00008, 1.00003,
     1.00026, 1.00016, 0.999791, 1.00038, 1.00011, 0.99966, 0.999618, 0.999768, 0.999632, 1.00013,

@@ -660,7 +660,7 @@ mod tests {
             (Channel::VertexNormal, false),
             (Channel::Metallic, false),
             (Channel::Roughness, false),
-            (Channel::Occlusion, false),
+            (Channel::Occlusion, true),
             (Channel::Emissive, false),
             (Channel::SpecularColor, false),
             (Channel::DirectLight, false),

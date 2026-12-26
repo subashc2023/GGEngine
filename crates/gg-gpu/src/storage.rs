@@ -21,6 +21,8 @@ use crate::vma::{Allocation, Memory};
 pub enum StorageFormat {
     /// `VK_FORMAT_R16G16B16A16_SFLOAT` (8 B/texel; storage and linear sampled).
     Rgba16f,
+    /// `VK_FORMAT_R8G8B8A8_UNORM` (4 B/texel; mandatory core storage and linear sampled).
+    Rgba8,
     /// `VK_FORMAT_R32_SFLOAT` (4 B/texel; mandatory core storage, unfiltered `.Load`).
     R32f,
     /// `VK_FORMAT_R32G32_SFLOAT` (8 B/texel; mandatory core storage, unfiltered `.Load`).
@@ -33,6 +35,7 @@ impl StorageFormat {
     pub(crate) fn vk(self) -> vk::Format {
         match self {
             Self::Rgba16f => vk::Format::R16G16B16A16_SFLOAT,
+            Self::Rgba8 => vk::Format::R8G8B8A8_UNORM,
             Self::R32f => vk::Format::R32_SFLOAT,
             Self::Rg32f => vk::Format::R32G32_SFLOAT,
             Self::Rgba32ui => vk::Format::R32G32B32A32_UINT,

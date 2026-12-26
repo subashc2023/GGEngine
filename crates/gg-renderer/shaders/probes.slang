@@ -20,6 +20,7 @@
 #include "shading.slang"
 
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> storage[];
+[[vk::binding(2, 0)]] [format("rgba8")] RWTexture2DArray<float4> shares[];
 
 [[vk::push_constant]] ConstantBuffer<ProbesPush> push;
 
@@ -102,6 +103,10 @@ static const uint REBUILT_RAYS = 6u;
 static const float REBUILT_REACH = 0.3;
 // There, the least share of the sky by which what a probe sees of it changes: four of an update's rays.
 static const float LEAST_SKY = 1.0 / 16.0;
+// And the least part of the sky a probe saw, or sees now, that must have gone or come for its shares of
+// the sky by direction to start over from its last rays: four of them in the open. One update's rays
+// are noisy, so for less the mean finds the change by new ones.
+static const float SHARES_ANEW = 1.0 / 8.0;
 // No look says when a door closes or a wall starts to glow. So each probe weighs its last updates' mean,
 // over some `RECENT` of them, against what it holds, and by how much its updates differ from one to the
 // next. Where the two are `SURELY` times as far apart as that noise takes such a mean, and by `DRIFTS` of
@@ -162,7 +167,8 @@ bool all_finite2(float2 v) {
     return all((asuint(v) & 0x7F800000u) != 0x7F800000u);
 }
 
-// Zeroes irradiance (`768x2304`), distances (`768x4608`) and states (`96x1152`) in one dispatch.
+// Zeroes irradiance (`768x2304`), distances (`768x4608`), states (`96x1152`) and the sky's shares
+// (`384x2304`) in one dispatch.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void clear_main(uint3 id: SV_DispatchThreadID) {
@@ -177,6 +183,9 @@ void clear_main(uint3 id: SV_DispatchThreadID) {
     }
     if (p.x < PROBE_COLUMNS && p.y < 4u * PROBE_ROWS * PROBE_CASCADES) {
         storage[update.states_storage][uint3(p, 0u)] = float4(0.0);
+    }
+    if (p.x < PAIR_COLUMNS * SHARES_SIDE && p.y < PROBE_ROWS * PROBE_CASCADES * SHARES_SIDE) {
+        shares[push.shares][uint3(p, 0u)] = float4(0.0);
     }
 }
 
@@ -908,7 +917,7 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
             }
 
             storage[update.states_storage][uint3(probe_xy, 0u)] = float4(new_offset, next_state);
-            uint age_u = active ? clamp(uint(next_state + 0.5), 1u, selected.w) : 1u;
+            uint age_u = active ? clamp(uint(next_state + 0.5), 1u, history_of(selected)) : 1u;
             uint half_flags = (active ? HALF_FLAG_ACTIVE : 0u)
                             | (reset_age ? HALF_FLAG_RESET_AGE : 0u)
                             | (follows(update, prev_state) ? HALF_FLAG_FOLLOWS : 0u)
@@ -1206,6 +1215,11 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
         // A new wall far off hides the sky, though it's past what the distances tell apart.
         float sky = (update.relit & RELIT_REBUILT) != 0u ? now.sky - lean.w : 0.0;
         changed = max(changed, abs(sky) / max(now.sky, LEAST_SKY));
+        if (local_idx == 0u && abs(sky) > SHARES_ANEW * max(now.sky, lean.w)) {
+            uint others;
+            InterlockedOr(((uint*)push.selected)[pair_idx * 4u + 3u],
+                          1u << (SHARES_ANEW_SHIFT + half), others);
+        }
         records = changed > LEAST_CHANGE;
         // What it holds from here on is what its last updates would find.
         recent.z = records ? 0.0 : recent.z;
@@ -1214,7 +1228,7 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
             // look had to wait. And rays that found far more than the probe holds, as where one of them met
             // a small patch of sun, find that much too large a change.
             float since = max(state.w - 1.0 - mean.w, 0.0);
-            float left = pow(1.0 - bounced_share(float(sel.w)), since)
+            float left = pow(1.0 - bounced_share(float(history_of(sel))), since)
                 * min(2.0 * means.y / max(light.y, 1e-20), 1.0);
             float3 tint = (now.mean + mean.rgb) / max(light.x + light.y, 1e-20);
             float3 more = now.mean - mean.rgb
@@ -1266,7 +1280,7 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     if (interior) {
         // Bounced light comes from what the probes held, so newer updates outweigh older ones. The
         // sky's visibility doesn't: its updates weigh the same, up to where the mean runs.
-        float runs = bounced_share(float(sel.w));
+        float runs = bounced_share(float(history_of(sel)));
         float alpha = reset_age ? 1.0 : bounced_share(age);
         float sky_alpha = reset_age ? 1.0 : max(1.0 / max(age, 1.0), runs);
         if (again) {
@@ -1294,16 +1308,35 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
 // Shared tile and preloaded ray distances for `distances_main`.
 groupshared float3 dist_dirs[2][RAYS];
 groupshared float dist_reach[2][RAYS];
+// 1 for a ray that found the sky, 0 for one that found something, and -1 for one that found a back face.
+groupshared float dist_sky[2][RAYS];
 groupshared float4 dist_tile[DISTANCES_TILE][DISTANCES_TILE];
 
 // The mean of `d^DISTANCE_POWER` over a sphere's ways: what a ray weighs in a texel on average.
 static const float DISTANCE_SHARE = 0.5 / (DISTANCE_POWER + 1.0);
+
+// The cosine's exponent of the lobe round a way that a texel of the sky's shares holds, about as wide as
+// its texels stand apart, and what a ray weighs in one on average. In a model of Sponza's courts, half as
+// wide or half as many texels a side strays further from rays along lobes.
+static const float SHARE_POWER = 32.0;
+static const float SHARE_SHARE = 0.5 / (SHARE_POWER + 1.0);
+
+// `x` to the power of `SHARE_POWER`.
+float2 share_weight(float2 x) {
+    float2 y = x * x;
+    y *= y;
+    y *= y;
+    y *= y;
+    return y * y;
+}
 
 // Integrates cell-normalized radial distance moments (even probe RG, odd probe BA) for one
 // selected pair (`16x16` tile with 1-texel octahedral border), avoiding write-write races.
 //
 // An update counts in a texel's mean by how much its rays weigh there, because a narrow lobe holds
 // a ray or none of each update's. So the mean is that of all rays of all updates.
+//
+// Its first `SHARES_SIDE` squared threads do so with the shares of the sky too (`sky_share`).
 [shader("compute")]
 [numthreads(DISTANCES_TILE, DISTANCES_TILE, 1)]
 void distances_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
@@ -1313,9 +1346,10 @@ void distances_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     }
     uint4 sel = push.selected[pair_idx];
     uint2 flags = uint2(sel.y & 0xFFFFu, sel.y >> 16u);
-    // Rays traced again say nothing new.
+    // Rays traced again say nothing new, except of the sky, where what came or went hid it from them.
     bool2 active = (flags & (HALF_FLAG_ACTIVE | HALF_FLAG_FOLLOWS)) == HALF_FLAG_ACTIVE;
-    if (!any(active)) {
+    bool2 anew = (sel.w & (uint2(1u, 2u) << SHARES_ANEW_SHIFT)) != 0u;
+    if (!any(active) && !any(anew)) {
         return;
     }
 
@@ -1330,8 +1364,10 @@ void distances_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
         for (uint half = 0u; half < 2u; half++) {
             dist_dirs[half][local_idx] =
                 ray_way(probe_place(slot, pair_in_c * 2u + half), half_turn(sel, half), local_idx);
-            dist_reach[half][local_idx] =
-                reach_cells(push.rays[(pair_idx * 2u + half) * ALL_RAYS + local_idx].w, inv_spacing);
+            float reach = push.rays[(pair_idx * 2u + half) * ALL_RAYS + local_idx].w;
+            dist_reach[half][local_idx] = reach_cells(reach, inv_spacing);
+            dist_sky[half][local_idx] =
+                reach < 0.0 ? -1.0 : (reach >= SKY_MISS_THRESHOLD ? 1.0 : 0.0);
         }
     }
     GroupMemoryBarrierWithGroupSync();
@@ -1359,7 +1395,7 @@ void distances_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
             float alpha = 1.0;
             if ((flags[half] & HALF_FLAG_RESET_AGE) == 0u && all_finite2(kept)) {
                 float age = float(max((flags[half] >> HALF_AGE_SHIFT) & HALF_AGE_MASK, 1u));
-                float runs = bounced_share(float(sel.w));
+                float runs = bounced_share(float(history_of(sel)));
                 float share = w_sum / (float(RAYS) * DISTANCE_SHARE);
                 alpha = saturate(max(1.0 / age, runs) * share);
             }
@@ -1372,6 +1408,47 @@ void distances_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
         }
         dist_tile[thread.y][thread.x] =
             dithered_half(pair, chances(tile_origin + thread.xy, update.seed));
+    }
+    if (all(thread.xy < SHARES_SIDE)) {
+        uint2 texel = pair_tile(slot, pair_in_c * 2u) * SHARES_SIDE + thread.xy;
+        float4 pair = shares[push.shares][uint3(texel, 0u)];
+        float3 up = share_way(thread.xy);
+        for (uint half = 0u; half < 2u; half++) {
+            if (!active[half] && !anew[half]) {
+                continue;
+            }
+            // The ways up and down.
+            float2 sum = float2(0.0);
+            float2 whole = float2(0.0);
+            for (uint r = 0u; r < RAYS; r++) {
+                float3 way = dist_dirs[half][r];
+                float level = dot(up.xz, way.xz);
+                float rise = up.y * way.y;
+                float2 w = share_weight(max(float2(level + rise, level - rise), 0.0));
+                float sky = dist_sky[half][r];
+                w *= sky < 0.0 ? 0.0 : 1.0;
+                sum += w * sky;
+                whole += w;
+            }
+            float2 fresh = sum / max(whole, 1e-12);
+            float2 kept = half == 0u ? pair.rg : pair.ba;
+            float2 alpha = float2(1.0);
+            if (!anew[half] && (flags[half] & HALF_FLAG_RESET_AGE) == 0u) {
+                float age = float(max((flags[half] >> HALF_AGE_SHIFT) & HALF_AGE_MASK, 1u));
+                float runs = bounced_share(float(history_of(sel)));
+                alpha = saturate(max(1.0 / age, runs) * whole / (float(RAYS) * SHARE_SHARE));
+            }
+            float2 mean = lerp(kept, fresh, alpha);
+            if (half == 0u) {
+                pair.rg = mean;
+            } else {
+                pair.ba = mean;
+            }
+        }
+        // One of the two bytes round it by chance, so that a small step isn't lost, and a quarter past
+        // it, so that a store that rounds down keeps it.
+        float4 bytes = floor(saturate(pair) * 255.0 + chances(texel, update.seed));
+        shares[push.shares][uint3(texel, 0u)] = (min(bytes, 255.0) + 0.25) / 255.25;
     }
     GroupMemoryBarrierWithGroupSync();
 

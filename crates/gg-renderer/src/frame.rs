@@ -444,6 +444,8 @@ struct Drawn {
     lit: ImageId,
     depth: ImageId,
     opaque: Opaque,
+    /// Keeps the light that what's opaque shows, for the next frame's occlusion under bounce light.
+    light: Option<ao::LightPlan>,
     /// Finds what the view shows nearest from opaque depth, for bounce light's cascades.
     focus: Option<bounce_light::FocusPlan>,
     /// Fogs what's opaque, the sky or clear color included, from the view's depth.
@@ -877,9 +879,8 @@ struct Viewing<'a> {
     fog_first: usize,
     /// Prepared bounce light state for this frame, if active.
     bounce: Option<bounce_light::FrameState>,
-    /// The last [`bounce_light::ProbesData::corners`], by which occlusion reaches on non-bounce shading
-    /// channels.
-    bounce_ao_corners: Option<[Vec4; bounce_light::CASCADES]>,
+    /// How the frame before found its occlusion.
+    occlusion_found: ao::Found,
     visibility_buffer: bool,
     /// Whether the view draws glass, before which its pass splits to copy what's behind it
     /// ([`crate::behind`]): what glass reflects, and what glass that bends light lets through.
@@ -976,11 +977,8 @@ struct Effects {
     rt_reflections: bool,
     /// Whether the view fogs through a volume ([`fog::volumed`]).
     volumed: bool,
-    /// Whether the view retains bounce light probe atlases and AO capping (including on non-bounce
-    /// shading channels).
+    /// Whether the view retains bounce light probe atlases (including on non-bounce shading channels).
     bounce_retained: bool,
-    /// [`Viewing::bounce_ao_corners`], when `bounce_retained` is true.
-    bounce_ao_corners: Option<[Vec4; bounce_light::CASCADES]>,
     /// The bounce light the view dispatches this frame, if any.
     bounced: Option<BounceLight>,
 }
@@ -1741,7 +1739,7 @@ impl Renderer {
             }),
             fog_first: firsts.fog,
             bounce: bounce_input,
-            bounce_ao_corners: effects.bounce_ao_corners,
+            occlusion_found: self.carried.ao_found,
             visibility_buffer: self.visibility_buffer,
             glassy,
             bends,
@@ -2126,15 +2124,17 @@ impl Renderer {
             ViewPlan::View(view) => match &view.raster {
                 ViewRaster::Full(full) => (
                     full.post.keep.is_some(),
-                    (full.drawn.opaque.early()).is_some_and(|early| early.ao.is_some()),
+                    (full.drawn.opaque.early())
+                        .and_then(|early| early.ao.as_ref())
+                        .map(|plan| plan.found(full.drawn.light.as_ref().map(|_| unjittered))),
                     (full.drawn.opaque.early()).is_some_and(|early| early.near.is_some()),
                 ),
-                ViewRaster::None | ViewRaster::IdsOnly(_) => (false, false, false),
+                ViewRaster::None | ViewRaster::IdsOnly(_) => (false, None, false),
             },
             ViewPlan::Kept(_)
             | ViewPlan::CanvasOnly(_)
             | ViewPlan::Pixels(_)
-            | ViewPlan::Nothing => (false, false, false),
+            | ViewPlan::Nothing => (false, None, false),
         };
         let recorder = Recorder {
             passes: &mut self.passes,
@@ -2270,8 +2270,9 @@ impl Renderer {
                 self.carried.reflections.forget_average();
             }
         }
-        if accumulates {
+        if let Some(found) = accumulates {
             (self.carried.ao).accumulated(drawing, rendered, unjittered);
+            self.carried.ao_found = found;
         }
         if gathers {
             let near = &mut self.carried.near;
@@ -2657,6 +2658,7 @@ impl Renderer {
             self.passes.taa.moved(moved);
             self.passes.depth_of_field.moved(moved);
             self.carried.ao.moved(moved);
+            self.carried.ao_found.moved(moved);
             self.carried.near.history.moved(moved);
             self.carried.reflections.moved(moved);
             self.carried.fog.moved(moved);
@@ -2802,7 +2804,6 @@ impl Renderer {
                 rt_reflections: false,
                 volumed: false,
                 bounce_retained: false,
-                bounce_ao_corners: None,
                 bounced: None,
             });
         }
@@ -2835,9 +2836,6 @@ impl Renderer {
             releases.bounce = true;
             releases.bounce_inactive = true;
         }
-        let bounce_ao_corners = bounce_retained
-            .then(|| self.carried.bounce.last_corners(data.origin))
-            .flatten();
         // Ambient occlusion darkens only light from all around: a sky's, or bounce light's. It
         // needs a perspective, because it reads the perspective's depth.
         // Where bounce light's rays run, a ray a pixel gathers the light in the occlusion's place.
@@ -2941,7 +2939,6 @@ impl Renderer {
             rt_reflections,
             volumed,
             bounce_retained,
-            bounce_ao_corners,
             bounced,
         })
     }

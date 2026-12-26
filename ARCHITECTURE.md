@@ -2976,13 +2976,13 @@ nothing.
 | Cull | Gathers opaque instances, culls them for the view, each cascade and the fog's cover, picks levels, culls meshlets; on the compute queue | `cull gather`, `cull choose`, `cull offsets`, `cull write`, `cull meshlets` | `mesh/cull.rs` |
 | Shadows | Where something opaque draws: the depth of what holds still, into four cascades' kept maps and one past them, only the tiles a map lacks, drawn into their bounds of a scratch map and copied. Then what moves, over a copy of the tiles under it in a second map a cascade. Then, where glass casts, what it lets through, into a map of its own a cascade | `shadow cascade 0`–`3`, `shadow past cascades`, each with ` tiles` for its copy, `shadow cascade 0 still`–`3 still`, `shadow cascade 0 moving`–`3 moving`, `shadow cascade 0 passing`–`3 passing` (`shadow scratch`, `shadow cascade 0 passing`–`3 passing`) | `shadow.rs`, `shadow/cache.rs` |
 | Light clusters | Bins lights into the view's 16×9×24 clusters; on the compute queue, beside the shadows | `light clusters` | `cluster.rs` |
-| Bounce light | Four toroidal cascades of 24×12×24 DDGI probes over the traced scene: clears or resets entering cells, schedules probes deterministically, those that the view reads first, picks ways round lamps, traces 64 primary, 16 aimed and 16 emitter-NEE rays, updates offsets and states, and integrates sqrt-encoded geometry irradiance, sky visibility and cell-normalized distance moments; reads opaque depth to track view focus and mark the probes that light it | `bounce light clear`, `bounce light entering`, `bounce light schedule`, `bounce light ways`, `bounce light rays`, `bounce light states`, `bounce light irradiance`, `bounce light distances`, `bounce light focus`, `bounce light seen` (`bounce light irradiance`, `bounce light distances`, `bounce light states`) | `bounce_light.rs`, `traced.rs` |
+| Bounce light | Four toroidal cascades of 24×12×24 DDGI probes over the traced scene: clears or resets entering cells, schedules probes deterministically, those that the view reads first, picks ways round lamps, traces 64 primary, 16 aimed and 16 emitter-NEE rays, updates offsets and states, and integrates sqrt-encoded geometry irradiance, sky visibility, whole and by direction, and cell-normalized distance moments; reads opaque depth to track view focus and mark the probes that light it | `bounce light clear`, `bounce light entering`, `bounce light schedule`, `bounce light ways`, `bounce light rays`, `bounce light states`, `bounce light irradiance`, `bounce light distances`, `bounce light focus`, `bounce light seen` (`bounce light irradiance`, `bounce light distances`, `bounce light states`, `bounce light sky`) | `bounce_light.rs`, `traced.rs` |
 | View, first pass | Draws what was unhidden last frame: into the visibility buffer, as depth only, or shaded | `view visibility`, `opaque depth` or `view` (`view visibility`, `view ids`, `view depth`, `view colors`, `view motion`) | `frame/plan.rs`, `frame/record.rs`, `mesh.rs` |
 | Occlusion cull | Builds the depth pyramid from the first pass, culls the rest against it | `depth pyramid`, `cull choose second` … `cull meshlets second` | `mesh/cull.rs` |
 | View, second pass | Draws what came into view | `view visibility second`, `opaque depth second` or `view second` | `frame/plan.rs`, `frame/record.rs` |
 | Early depth, normals | With a visibility buffer, the depth of what draws forward; normals for reflections, marked where the surface shows none | `opaque depth`, `view normals`, `opaque normals` | `frame/plan.rs`, `frame/record.rs`, `mesh/visibility.rs` |
 | Back faces | For reflections, the depth of the far sides of what the view's passes kept | `opaque back faces` (`opaque back depth`) | `frame/plan.rs`, `frame/record.rs`, `mesh/draw.rs` |
-| Ambient occlusion | XeGTAO from the depth, denoised, accumulated over frames; at half the drawn size where the view has more than 1920×1080 pixels, upsampled by depth | `ambient occlusion prefilter`, `ambient occlusion`, `ambient occlusion denoise`, `ambient occlusion upsample` | `ao.rs` |
+| Ambient occlusion | XeGTAO from the depth, denoised, accumulated over frames; at half the drawn size where the view has more than 1920×1080 pixels, upsampled by depth. Under bounce light it weighs what's near by the light that showed there | `ambient occlusion prefilter`, `ambient occlusion`, `ambient occlusion denoise`, `ambient occlusion upsample`, `ambient occlusion light` | `ao.rs` |
 | Reflections | Mirror rays traced through a pyramid of the nearest front and farthest back depths; levels of the reflections and their surfaces, by which shading blurs them | `reflections depth`, `reflections`, `reflections blur` | `reflections.rs` |
 | Shading | Shades the visibility buffer, then draws the rest: sky, other opaque runs, what blends. Without a buffer, the forward `view` pass | `view shading`, `view rest`, `view` | `mesh/visibility.rs`, `mesh.rs` |
 | Distances | Where soft particles draw over something opaque: how far ahead along the view what's opaque is, from depth | `view distances` (`view distances`) | `particles.rs` |
@@ -3415,6 +3415,8 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - A point that shows a quarter or more of the sky's light by reflection, as metal does, takes 16
     taps, and any other 8. The taps' grain scales with that share. No tap sets the count, so both
     counts converge on the same light. Where the view's reflection replaces it all, there's none.
+  - A point that shows under about 2% of it takes the split sum, as most do in a street or a room. How
+    much of the sky shows there errs by more than its lookup, and Bistro's frame takes 1 ms of 22 less.
   - Each tap reads the cube the sky is prefiltered from, at the level whose texels span the solid
     angle it stands for: Křivánek and Colbert's filtered importance sampling. Its blur is kept
     above the surface's horizon, so the ground below adds nothing.
@@ -3632,7 +3634,7 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
       a lamp of no size, whose filter is the cascades'.
     - Where nothing found shades, or everything does, the second eight are skipped.
     - A lamp too dim there for its penumbra to show casts a hard shadow, which costs less: one
-      whose light a white surface shows at under a 600th of white.
+      whose light the surface shows at under a 600th of white.
     - In ray-traced reflections, lamps shine from points and cast hard shadows.
     - `a_lamps_penumbrae_match_paths` holds penumbrae to the paths: within 2% of the lamp's light
       in half their squares, and 8% in nine of ten.
@@ -3740,6 +3742,13 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     drawn over the frames after a cut, just when those rays are traced, and change with the view.
   - The sky's light at a point is its irradiance times the share that nothing hides, weighed by the
     sky's light each way. A court open to the zenith sees none of a bright horizon.
+  - A reflection's share of the sky is its own lobe's. Each probe also keeps how much of the sky shows
+    round each of 100 ways, some 15 degrees apart, a byte each (`bounce.slang`'s `sky_share`). By a
+    hemisphere's share, a lobe toward a wall takes the light of the sky overhead: in a model of Sponza,
+    what's smoother than a roughness of 0.4 then reflects 7 to 23 times too much of it.
+    - A lobe up to a roughness of 0.5 takes the share round its way. A rougher one leans to the
+      hemisphere's, because it's nearly as wide.
+    - It's a share and not the light seen, so a sky that turns or brightens needs no new rays.
   - Probes stand 0.2 cells off walls. Light is read on surfaces only, and between a wall and its
     probes nothing interpolates. A probe half a cell off is nearer all that lights the wall, and
     found too much in every room.
@@ -3815,7 +3824,22 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     fifth off warms anew. Rays that missed the sun's patch before can't tell that it's gone.
   - When meshes come or go, all probes look, those turned off too. One whose rays reach elsewhere
     than it held starts from nothing. Else a room whose walls load late keeps the open sky's light
-    for minutes. Textures that only sprites show, such as pages of glyphs, start no look.
+    for minutes. Where an eighth of the sky it saw goes or comes, its shares of the sky by direction
+    start over from the same rays. Textures that only sprites show, such as pages of glyphs, start no
+    look.
+- Under bounce light, ambient occlusion holds how much of the probes' light reaches a point, not how open
+  the point is ([ao.slang](crates/gg-renderer/shaders/ao.slang)). Probes a cell apart already hold the
+  light of the walls near them. Scaled by the open share too, the edges where the render lab's lamp room's
+  walls meet came out a fifth darker than the walls.
+  - It's the probes' light, less what they hold from the ways that something near blocks, plus the light
+    that thing shows. What faces away shows none. So it's 1 wherever every way sends the same light.
+  - That light is the frame before's. Each frame keeps how bright its view is before fog and glass, a
+    number for each pixel of the occlusion. Frames that show a channel go on by the last one's.
+  - Occluders reach a cell of the cascade that lights the point, up to the scene's radius: past that the
+    probes see what hides light.
+  - It's one number, by luminance. In the render lab's views near light's own color came no closer to the
+    paths. And it's at most 1, so a small lamp on screen lights nothing that the probes don't.
+  - `occlusion_keeps_an_even_rooms_edges_and_darkens_a_black_boxs_foot` holds both sides of it.
 - With `Settings::gathers_light` (`GG_GATHER=1`), rays of the view's own find what the probes can't:
   contacts, creases and what near surfaces color
   ([near_rays.slang](crates/gg-renderer/shaders/near_rays.slang),
@@ -4009,7 +4033,7 @@ a mode games ship with.
   - A device with ray queries takes about 10 MiB more of the GPU's memory.
   - Without them, each model mesh keeps its positions and level 0's indices on the CPU until Metal
     takes them, or its hierarchy is built and uploaded.
-  - Probe atlases (~54 MiB) allocate lazily only when a frame renders with bounce light active.
+  - Probe atlases (~58 MiB) allocate lazily only when a frame renders with bounce light active.
 - Each model mesh's level 0 has a BLAS, which reads its packed vertices in place, as counts.
   Without ray queries, it has a structure of Metal's or a 4-wide hierarchy over the same triangles
   in the same counts.

@@ -357,11 +357,17 @@ Each phase's milestones, and what each deferred, are in git history.
 ## Open
 
 - **Bistro back at 60 frames a second without reflections**: with them left out, a settled view at
-  3024×1890 on an M5 Max takes 26.1 ms, where it took 16.6 before lamps cast shadows, lights had
-  sizes and bounce light matched the paths. Sponza takes 14.2, where it took 12.5.
-  - Lamps' and the sun's shadows and highlights take about 6.6 ms of the 9.5
-    ([DEFECTS.md](DEFECTS.md) has the fix), and bounce light's probes the rest.
-  - With traced reflections, which take 55 ms there, it takes 81.2 ms, where it took 86.6.
+  3024×1890 on an M5 Max takes 24.9 ms, where it took 16.6 before lamps cast shadows, lights had
+  sizes and bounce light matched the paths. At the default render scale of 0.75 it takes 19.0 ms.
+  With traced reflections it takes about 50 there.
+  - The 19.0 ms are shading 6.9, probes' updates 4.3, antialiasing 2.6, glass 2.6, and culling,
+    visibility, shadow maps, occlusion's 0.9 and what comes after 2.6.
+  - About 10 ms doesn't shrink with the render scale: probes' updates, antialiasing's 3, glass's 1
+    and 1.6 of the rest. So 0.5 still takes 14 ms.
+  - Of shading and glass, all lights take about 5.5 ms, 3.6 of it their shadows
+    ([DEFECTS.md](DEFECTS.md) has a fix). The sky's and bounce light take about 4, 1.4 of it the
+    look-ups in probes. Those at half the view's size would save under 0.5 ms, by estimate.
+  - For some seconds after a scene opens, probes take about 6 ms more.
 - **Probes that find at once what begins to glow**: no look starts when a material starts or stops
   glowing or a shutter closes by its transform. Each probe finds it by its own rays, so a shuttered
   sun is two thirds gone in 200 frames, where a lamp that's switched takes 15. A look by new rays, begun
@@ -386,8 +392,11 @@ Each phase's milestones, and what each deferred, are in git history.
   - Its light still lags in two places. The faint part of a moved thing's shadow, under 40% of the light,
     stays for seconds. A corner that probes don't see into starts from their light as a turning view
     uncovers it: 22% too bright by the lamp room's dresser, and 3% 16 frames after the view stops.
-  - Trace a cell far only, and past it take the probes' light by direction: an octahedral image of
-    each probe's radiance and share of sky, beside its irradiance. Most rays then light no hit.
+  - Trace a cell far only, and past it take the probes' light by direction. They keep their share of the
+    sky so (`sky_share` in `shaders/bounce.slang`), and still need an octahedral image of the radiance
+    they find. Most rays then light no hit.
+  - Sponza's sky light under cornices needs a reach of 1 to 2 units. By a model of its darker half, rays
+    0.5 far leave 1.28 times the paths' sky light, 1 far 1.16, and 2 far 1.03.
   - Light near hits only, and draw only emitters within a cell.
   - Then time it by turns with the machine idle, and turn it on.
 

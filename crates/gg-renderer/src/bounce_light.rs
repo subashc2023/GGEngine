@@ -5,7 +5,7 @@
 //! This module places the cascades, schedules probe updates, and plans and records the compute
 //! passes before the view's each frame that takes bounce light:
 //!
-//! 1. **`bounce light clear`** (only when images were freshly allocated) zeroes all three probe
+//! 1. **`bounce light clear`** (only when images were freshly allocated) zeroes all four probe
 //!    atlases (`probes.slang`'s `clear_main`).
 //! 2. **`bounce light entering`** (only when `cascade_mask != 0`) resets newly wrapped or reset
 //!    cells in the states atlas (`probes.slang`'s `entering_main`).
@@ -19,8 +19,8 @@
 //! 6. **`bounce light states`** updates probe offsets and active/OFF states before blending and
 //!    packs per-half flags into `selected.y` (`probes.slang`'s `states_main`).
 //! 7. **`bounce light irradiance`** and **`bounce light distances`** blend rays for active probes
-//!    into the irradiance and distance atlases (`probes.slang`'s `irradiance_main`,
-//!    `distances_main`).
+//!    into the irradiance atlas, and the distance atlas and that of the sky's shares
+//!    (`probes.slang`'s `irradiance_main`, `distances_main`).
 //!
 //! The cascades anchor camera-forward using a damped near-median depth focus ([`Focus`]), which
 //! **`bounce light focus`** computes in post passes (`shaders/focus.slang`) and reads back two
@@ -38,7 +38,7 @@ use gg_core::math::{DVec3, IVec3, Mat4, Vec3, Vec4, libm};
 use gg_core::{Result, label};
 use gg_gpu::{
     BufferId, Compute, ComputePass, ComputePipeline, Device, Frame, Graph, ImageId, MemoryBudget,
-    PassId, StorageImage, Target,
+    PassId, StorageFormat, StorageImage, Target,
 };
 
 use crate::light::{GpuLight, HeldLights};
@@ -88,11 +88,11 @@ pub(crate) const CASCADES: usize = 4;
 
 /// The most of ambient occlusion's radius with bounce light, in cells of the cascade that lights a point.
 ///
-/// Probes stand 0.2 cells off walls, and find what hides light from farther off than half a cell.
-pub(crate) const OCCLUSION_CELLS: f32 = 0.5;
+/// What's nearer than about a cell can fall between the probes. What's farther they see well enough.
+pub(crate) const OCCLUSION_CELLS: f32 = 1.0;
 
-/// The images bounce light keeps: irradiance, distances and states.
-pub(crate) const TARGETS: usize = 3;
+/// The images bounce light keeps: irradiance, distances, states and the sky's shares.
+pub(crate) const TARGETS: usize = 4;
 
 /// Buffer readback name for the view's near-median focus ([`Readbacks::from_frame`]).
 pub(crate) const FOCUS: &str = "bounce light focus";
@@ -187,7 +187,8 @@ const RELIT_RENEWS: u32 = 32;
 const SUN_JUMPS: f32 = 0.2;
 
 /// Atlas dimensions in texels: irradiance over the guides (`768x4608`), distances (`768x4608`), states
-/// over two texels a probe of what its last rays found and one of its turns (`96x1152`).
+/// over two texels a probe of what its last rays found and one of its turns (`96x1152`), and how much
+/// of the sky shows by direction (`384x2304`, in bytes).
 const SIZES: [[u32; 2]; TARGETS] = [
     [
         96 * IRRADIANCE_TILE,
@@ -195,6 +196,7 @@ const SIZES: [[u32; 2]; TARGETS] = [
     ],
     [48 * 16, 72 * 16 * CASCADES as u32],
     [96, 4 * 72 * CASCADES as u32],
+    [48 * 8, 72 * 8 * CASCADES as u32],
 ];
 
 /// Workgroup side in `probes.slang`'s `clear_main` (`[numthreads(8, 8, 1)]`).
@@ -363,7 +365,8 @@ pub(crate) struct ProbesPush {
     pub(crate) control: u64,
     /// Bitmask of cascades needing `entering_main`.
     pub(crate) cascade_mask: u32,
-    pub(crate) _pad: u32,
+    /// Storage slot of the sky's shares, for the passes that write them.
+    pub(crate) shares: u32,
     /// Device address of the frame's data, for the irradiance pass.
     pub(crate) frame: u64,
     /// Device address of [`ProbesView`], for the pass that marks what the view reads.
@@ -379,7 +382,7 @@ const _: () = {
     assert!(offset_of!(ProbesPush, selected) == 24);
     assert!(offset_of!(ProbesPush, control) == 32);
     assert!(offset_of!(ProbesPush, cascade_mask) == 40);
-    assert!(offset_of!(ProbesPush, _pad) == 44);
+    assert!(offset_of!(ProbesPush, shares) == 44);
 };
 
 /// `ProbesView` in `shaders/bounce.slang`, field for field.
@@ -807,8 +810,8 @@ pub(crate) struct Images {
 }
 
 impl Images {
-    /// Lazily stages the three `Rgba16Float` probe atlases on first active frame without touching
-    /// committed state until `Frames::begin` succeeds.
+    /// Lazily stages the probe atlases on first active frame without touching committed state until
+    /// `Frames::begin` succeeds.
     pub(crate) fn prepare(&mut self, device: &Arc<Device>) -> Result<()> {
         self.staged = None;
         if self.active.is_some() {
@@ -818,10 +821,17 @@ impl Images {
             "bounce light irradiance",
             "bounce light distances",
             "bounce light states",
+            "bounce light sky",
         ];
-        let [irradiance, distances, states] =
-            [0, 1, 2].map(|i| StorageImage::new(device, SIZES[i], 1, false, names[i]));
-        self.staged = Some([irradiance?, distances?, states?]);
+        let [irradiance, distances, states, shares] = [0, 1, 2, 3].map(|i| {
+            let format = if i < 3 {
+                StorageFormat::Rgba16f
+            } else {
+                StorageFormat::Rgba8
+            };
+            StorageImage::with_format(device, SIZES[i], 1, format, names[i])
+        });
+        self.staged = Some([irradiance?, distances?, states?, shares?]);
         Ok(())
     }
 
@@ -923,11 +933,6 @@ impl Images {
         if std::mem::replace(&mut self.meshes_gone, meshes_gone) != meshes_gone {
             self.places.clear();
         }
-    }
-
-    /// Returns the last committed volume's [`ProbesData::corners`] from `origin`, if any.
-    pub(crate) fn last_corners(&self, origin: DVec3) -> Option<[Vec4; CASCADES]> {
-        (self.last).map(|volume| volume.data(origin, [0; TARGETS], false).corners)
     }
 
     /// Returns the probe images as frame targets.
@@ -1373,6 +1378,11 @@ impl Plan {
             states: sampled(self.images[2]),
             ..self.state.probes
         }
+    }
+
+    /// The bindless slot of the sky's shares, `FrameData::sky_shares`, for a view's shading.
+    pub(crate) fn sky_shares(&self, sampled: &dyn Fn(ImageId) -> u32) -> u32 {
+        sampled(self.images[3])
     }
 }
 
@@ -2092,7 +2102,7 @@ impl BounceLightPass {
         emitter_tree: BufferId,
     ) -> Plan {
         let images = std::array::from_fn(|i| graph.target(state.first + i));
-        let [irradiance, distances, states] = images;
+        let [irradiance, distances, states, shares] = images;
 
         let max_pairs = u64::from(state.max_pairs);
         let rays_bytes = max_pairs * 2 * u64::from(RAYS + AIMED_RAYS) * 16;
@@ -2112,6 +2122,7 @@ impl BounceLightPass {
                 .overwrite(irradiance)
                 .overwrite(distances)
                 .overwrite(states)
+                .overwrite(shares)
                 .add()
         });
         let entering = (state.cascade_mask != 0).then(|| {
@@ -2161,8 +2172,8 @@ impl BounceLightPass {
             .sample(distances)
             .read_buffer(rays_buf)
             .read_buffer(nee_buf)
-            .read_buffer(selected)
             .read_buffer(control)
+            .write_buffer(selected)
             .write(irradiance)
             .write(states)
             .add();
@@ -2172,6 +2183,7 @@ impl BounceLightPass {
             .read_buffer(selected)
             .read_buffer(control)
             .write(distances)
+            .write(shares)
             .add();
         let read_control = graph.read_back(label!("read bounce light control"), control);
 
@@ -2219,7 +2231,7 @@ impl BounceLightPass {
     ) -> Result<()> {
         let _zone = gg_core::zone!("bounce light record");
         let state = &plan.state;
-        let [irradiance, distances, states] = plan.images;
+        let [irradiance, distances, states, shares] = plan.images;
         let emitter_count = traced.picked_emitters();
         let mut base_update = state.update;
         base_update.emission_exposure = emission_exposure;
@@ -2297,6 +2309,7 @@ impl BounceLightPass {
             let push = ProbesPush {
                 update: pass.upload(bytemuck::bytes_of(&update))?.address(),
                 cascade_mask: state.cascade_mask,
+                shares: pass.storage(shares, 0),
                 ..ProbesPush::default()
             };
             pass.set_pipeline(&pipelines.probes.clear);
@@ -2464,6 +2477,7 @@ impl BounceLightPass {
                     selected: pass.address(plan.selected),
                     control: pass.address(plan.control),
                     cascade_mask: state.cascade_mask,
+                    shares: pass.storage(shares, 0),
                     ..ProbesPush::default()
                 };
                 pass.set_pipeline(&pipelines.probes.distances);
@@ -2614,7 +2628,7 @@ mod tests {
                 let frame_eye = world_eye - origin;
                 let volume = Volume::fit(light, origin, frame_eye, None, None, 1.0, None, 0);
                 assert_eq!(volume.corners, reference.corners);
-                let data = volume.data(origin, [1, 2, 3], true);
+                let data = volume.data(origin, [1, 2, 3, 4], true);
                 assert_eq!(data.flags, PROBES_FLAG_HAS_SKY);
                 for cascade in 0..CASCADES {
                     let spacing = f64::from(volume.spacing(cascade));
@@ -2676,8 +2690,8 @@ mod tests {
                 moved.moved(&reference),
                 [IVec3::X, IVec3::ZERO, IVec3::ZERO, IVec3::ZERO].map(Some)
             );
-            let before = reference.data(DVec3::ZERO, [0; 3], false).wraps[0];
-            let after = moved.data(DVec3::ZERO, [0; 3], false).wraps[0];
+            let before = reference.data(DVec3::ZERO, [0; TARGETS], false).wraps[0];
+            let after = moved.data(DVec3::ZERO, [0; TARGETS], false).wraps[0];
             assert_eq!((before[0] + 1) % 24, after[0]);
             assert_eq!(before[1], after[1]);
             assert_eq!(before[2], after[2]);

@@ -6,10 +6,10 @@ use std::sync::atomic::Ordering;
 use gg_core::math::{self, DVec3, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_gpu::harness;
 use gg_renderer::{
-    AlphaMode, AutoExposure, Births, BounceLight, Bursts, Channel, Draws, Emission, EmitterShape,
-    Fog, Map, Material, MeshDraw, Mipmaps, Particles, Projection, Reflections, RenderData,
-    RenderLight, RenderLightKind, Renderer, Sampled, Settings, SkyImage, Texels, Tracing,
-    Translucency, ViewMode, Viewpoint, Viewport, Volume, Wrap,
+    AlphaMode, AmbientOcclusion, AutoExposure, Births, BounceLight, Bursts, Channel, Draws,
+    Emission, EmitterShape, Fog, Map, Material, MeshDraw, Mipmaps, Particles, Projection,
+    Reflections, RenderData, RenderLight, RenderLightKind, Renderer, Sampled, Settings, SkyImage,
+    Texels, Tracing, Translucency, ViewMode, Viewpoint, Viewport, Volume, Wrap,
 };
 
 use crate::cycles::{Finish, draw_triangles, flat};
@@ -2426,9 +2426,119 @@ pub(crate) fn bounce_light_fills_a_sunlit_room_as_paths_do() {
     }
 }
 
+/// Verifies that ambient occlusion leaves a room of one brightness even, though its walls hide each other: a
+/// closed gray room that glows bounces as much as it glows, as each wall sends on half of what comes.
+/// Counting the walls' light gone where they hide it darkens the edges between them. What does hide light
+/// still darkens: the floor at the foot of a black box, which sends none.
+pub(crate) fn occlusion_keeps_an_even_rooms_edges_and_darkens_a_black_boxs_foot() {
+    const SIZE: u32 = 96;
+    let Some(mut renderer) = bounce_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores {
+        ambient_occlusion: Some(AmbientOcclusion::default()),
+        ..Stores::default()
+    };
+    let paint = |color: f32, glow: f32| Material {
+        base_color: Vec4::new(color, color, color, 1.0),
+        emissive: Vec3::splat(glow),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        ..Material::default()
+    };
+    let (low, high) = (Vec3::new(-1.5, 0.0, -1.5), Vec3::new(1.5, 2.4, 1.5));
+    let black = [Vec3::new(-1.0, 0.0, -1.0), Vec3::new(-0.6, 0.4, -0.6)];
+    let mut draws = Draws::default();
+    for side in 0..6 {
+        let mut bounds = [low - 0.2, high + 0.2];
+        let axis = side / 2;
+        // A slab past one of the room's planes.
+        if side % 2 == 0 {
+            bounds[1][axis] = low[axis];
+        } else {
+            bounds[0][axis] = high[axis];
+        }
+        let name = format!("side {side}");
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            &name,
+            bounds,
+            &paint(0.5, 1.0),
+        );
+    }
+    push_box(
+        &mut stores,
+        &mut draws,
+        None,
+        "black",
+        black,
+        &paint(0.0, 0.0),
+    );
+    let (viewport, fov) = (filling([SIZE, SIZE]), 45.0);
+    let eye = Vec3::new(0.6, 1.6, 0.6);
+    let viewpoint = look_at(eye, Vec3::new(-1.1, 0.4, -1.1), fov, 0.05);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let (view, light) = ((viewport, viewpoint, &draws), BounceLight { spacing: 0.5 });
+    settle_bounce(
+        &mut renderer,
+        &mut stores,
+        view,
+        light,
+        None,
+        MAX_SETTLE_FRAMES,
+    );
+    // The occlusion takes the light that the view showed last, for as long as frames show a channel.
+    render_bounce_frames(&mut renderer, &mut stores, view, light, None, 1.0, 24);
+    let channel = Some(ViewMode::Shading(Channel::BounceLight));
+    let lit = render_bounce_frames(&mut renderer, &mut stores, view, light, channel, 1.0, 24);
+    // The light within 0.08 of the room's edges, as near the box's foot, and past 0.4 of either.
+    let mut sums = [(0.0, 0); 3];
+    for (at, light) in lit.iter().enumerate() {
+        let pixel = Vec2::new((at as u32 % SIZE) as f32, (at as u32 / SIZE) as f32) + 0.5;
+        let from_middle =
+            (pixel / SIZE as f32 * 2.0 - 1.0) * math::libm::tanf(math::to_radians(fov) / 2.0);
+        let way = viewpoint.rotation * Vec3::new(from_middle.x, -from_middle.y, -1.0);
+        let point = eye + way * ((low - eye) / way).max((high - eye) / way).min_element();
+        let (from, to) = ((black[0] - eye) / way, (black[1] - eye) / way);
+        if from.min(to).max_element() < from.max(to).min_element() {
+            continue;
+        }
+        let mut off = (point - low).min(high - point).abs().to_array();
+        off.sort_by(f32::total_cmp);
+        let off_box = (black[0] - point).max(point - black[1]).max_element();
+        let place = if off_box < 0.08 && point.y < 0.01 {
+            1
+        } else if off[1] < 0.08 && off_box > 0.4 {
+            0
+        } else if off[1] > 0.4 && off_box > 0.4 {
+            2
+        } else {
+            continue;
+        };
+        sums[place].0 += luminance(*light);
+        sums[place].1 += 1;
+    }
+    let [edges, foot, middles] = sums.map(|(light, pixels)| light / pixels as f32);
+    println!(
+        "an even room under occlusion: {edges:.3} at its edges, {middles:.3} between, {foot:.3} by a black box"
+    );
+    assert!(
+        (0.85..1.05).contains(&middles) && (edges / middles - 1.0).abs() < 0.1,
+        "a room that glows evenly bounces {edges:.3} at its edges and {middles:.3} between them"
+    );
+    assert!(
+        foot < 0.8 * middles,
+        "the floor shows {foot:.3} at a black box's foot, and {middles:.3} away from it"
+    );
+    shut_down(renderer);
+}
+
 /// Verifies that a court open to the zenith takes the light of the sky it sees, not a share of the
-/// whole sky's: under a bright horizon that its walls hide, its floor and walls match paths, and the
-/// fog between them shows what its open top sends.
+/// whole sky's: under a bright horizon that its walls hide, its floor and walls match paths, the fog
+/// between them shows what its open top sends, and metal shows the walls. Once a lid shuts it, metal
+/// shows no sky.
 pub(crate) fn bounce_light_takes_the_sky_a_court_sees() {
     const SIZE: u32 = 96;
     let Some(mut renderer) = bounce_renderer(SIZE, SIZE) else {
@@ -2453,7 +2563,8 @@ pub(crate) fn bounce_light_takes_the_sky_a_court_sees() {
         specular: 0.0,
         ..Material::default()
     };
-    let mut draws = Draws::default();
+    // The second is for what stands on its floor.
+    let [mut draws, mut under] = [Draws::default(), Draws::default()];
     for (name, min, max) in [
         ("floor", [-2.5, -0.5, -2.5], [2.5, 0.0, 2.5]),
         ("back", [-2.5, 0.0, -2.5], [2.5, 6.0, -2.0]),
@@ -2463,6 +2574,7 @@ pub(crate) fn bounce_light_takes_the_sky_a_court_sees() {
     ] {
         let bounds = [Vec3::from_array(min), Vec3::from_array(max)];
         push_box(&mut stores, &mut draws, None, name, bounds, &black);
+        push_box(&mut stores, &mut under, None, name, bounds, &black);
     }
     let viewport = filling([SIZE, SIZE]);
     let viewpoint = look_at(
@@ -2519,6 +2631,62 @@ pub(crate) fn bounce_light_takes_the_sky_a_court_sees() {
             "fog in a court shows {shown:.4} {name}, not {expected:.4}"
         );
     }
+    // The sides of a metal block between them reflect the walls. The open sky over them is in no way of
+    // the block's, though a hemisphere about any holds a part of it: by that it would show 0.13.
+    let metal = Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(1.0, 0.4),
+        ..Material::default()
+    };
+    let mut parts = Draws::default();
+    let bounds = [Vec3::new(-0.6, 3.1, -0.6), Vec3::new(0.6, 4.1, 0.6)];
+    let outline = Some((&mut parts, 0));
+    push_box(&mut stores, &mut draws, outline, "block", bounds, &metal);
+    let beside = look_at(
+        Vec3::new(1.7, 3.6, 1.7),
+        Vec3::new(0.0, 3.6, 0.0),
+        50.0,
+        0.05,
+    );
+    let view = (viewport, beside, &draws);
+    settle(&mut renderer, &mut stores, viewport, beside, &draws);
+    settle(&mut renderer, &mut stores, viewport, beside, &parts);
+    let (_, lit) = settle_bounce(&mut renderer, &mut stores, view, light, None, most);
+    let traced = traced_light(&mut renderer, &mut stores, view, 256, 8);
+    let inside = parts_inside(&mut renderer, &mut stores, (viewport, beside, &parts));
+    let [shown, paths] = [&lit, &traced].map(|light| luminance(mean_over(light, &inside, &[0]).0));
+    println!("metal_in_a_court: {shown:.4}, and paths' {paths:.4}");
+    assert!(
+        (shown - paths).abs() < 0.07,
+        "metal in a court shows {shown:.4} of the sky, and paths {paths:.4}"
+    );
+    // Metal on its floor shows the sky over it, until a lid that comes later, farther off than the
+    // probes there tell distances apart, hides it.
+    let mut parts = Draws::default();
+    let bounds = [Vec3::new(-1.2, 0.0, -1.2), Vec3::new(1.2, 0.4, 1.2)];
+    let outline = Some((&mut parts, 0));
+    push_box(&mut stores, &mut under, outline, "plate", bounds, &metal);
+    let above = look_at(
+        Vec3::new(0.0, 4.0, 0.9),
+        Vec3::new(0.0, 0.4, 0.0),
+        45.0,
+        0.05,
+    );
+    settle(&mut renderer, &mut stores, viewport, above, &under);
+    settle(&mut renderer, &mut stores, viewport, above, &parts);
+    let inside = parts_inside(&mut renderer, &mut stores, (viewport, above, &parts));
+    let view = (viewport, above, &under);
+    let (_, open) = settle_bounce(&mut renderer, &mut stores, view, light, None, most);
+    let bounds = [Vec3::new(-2.5, 6.0, -2.5), Vec3::new(2.5, 6.3, 2.5)];
+    push_box(&mut stores, &mut under, None, "lid", bounds, &black);
+    let view = (viewport, above, &under);
+    let shut = render_bounce_frames(&mut renderer, &mut stores, view, light, None, 1.0, 60);
+    let [open, shut] = [&open, &shut].map(|light| luminance(mean_over(light, &inside, &[0]).0));
+    println!("metal_under_a_lid: {shut:.4}, and {open:.4} before it came");
+    assert!(
+        open > 0.2 && shut < 0.03 * open,
+        "metal shows {shut:.4} of the sky under a lid, and {open:.4} before it came"
+    );
     shut_down(renderer);
 }
 

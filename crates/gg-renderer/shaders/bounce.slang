@@ -18,6 +18,10 @@
 // - Distance tiles are `DISTANCES_SIDE` (14x14) inside a 1-texel border (`16x16` tile,
 //   `768 x 4608` atlas), pair-packed with even probe moments in RG and odd probe moments in BA.
 //   Moments are cell-normalized (divided by cascade spacing) and clamped to `MOST_NORM`.
+// - Shares of the sky are tiles of `SHARES_SIDE` squared (8x8) in a `384 x 2304` atlas of bytes, a tile a
+//   pair as the distances': how much of the sky shows to a probe round each way (`share_way`), for the
+//   ways up and down in RG of an even probe and BA of an odd one. The irradiance's A blurs that over a
+//   hemisphere, where a sky that's only overhead lies in the way of a lobe toward a wall.
 // - States (`96 x 288`, the first quarter of a `96 x 1152` atlas) store cell-normalized probe offset in XYZ
 //   and state/age in W:
 //   `0` entering/uninitialized, `1..1023` the updates an active probe has had (`counted`), `-1` inside
@@ -34,6 +38,9 @@ static const uint IRRADIANCE_TILE = 8;
 static const uint DISTANCES_SIDE = 14;
 static const uint DISTANCES_TILE = DISTANCES_SIDE + 2;
 
+// Texels a side of a tile of the sky's shares.
+static const uint SHARES_SIDE = 8;
+
 // Probes per row/column in a cascade slice (`96 x 72 = 6912`; states atlas `96 x 288`).
 static const uint PROBE_COLUMNS = 96;
 static const uint PAIR_COLUMNS = 48;
@@ -42,6 +49,9 @@ static const float2 IRRADIANCE_SIZE =
     float2(PROBE_COLUMNS * IRRADIANCE_TILE, 2u * PROBE_ROWS * PROBE_CASCADES * IRRADIANCE_TILE);
 static const float2 DISTANCES_SIZE =
     float2(PAIR_COLUMNS * DISTANCES_TILE, PROBE_ROWS * PROBE_CASCADES * DISTANCES_TILE);
+
+static const float2 SHARES_SIZE =
+    float2(PAIR_COLUMNS * SHARES_SIDE, PROBE_ROWS * PROBE_CASCADES * SHARES_SIDE);
 
 static const uint2 RECORD_APART = uint2(0u, PROBE_ROWS * PROBE_CASCADES);
 
@@ -208,7 +218,9 @@ struct ProbesPush {
     // its aimed rays, which `ways_main` draws, W 0 for none, and the `Lamps` they go round.
     float4* nee;
     // 24: scheduled pairs (`x = (cascade << 16) | pair_in_cascade`, `y = packed half flags`,
-    // `z` = each half's `turn_of`, 16 bits each, `w` = `ProbeUpdate::history` or `unseen_history`).
+    // `z` = each half's `turn_of`, 16 bits each, `w` = `ProbeUpdate::history` or `unseen_history`
+    // (`history_of`), and over its 16 bits one for each half whose shares of the sky start over by its
+    // last rays, as `irradiance_main` finds (`SHARES_ANEW_SHIFT`)).
     uint4* selected;
     // 32: `{ selected_pairs, unsettled_pairs, active_pairs, entering_pairs }`, and then
     // `{ seen_pairs, young_pairs, 0, 0 }`: those on that the view reads, and those of them that have had
@@ -216,8 +228,8 @@ struct ProbesPush {
     uint4* control;
     // 40: bitmask of cascades needing `entering_main`.
     uint cascade_mask;
-    // 44: padding to 48 bytes.
-    uint _pad;
+    // 44: the storage slot of the sky's shares, for the passes that write them.
+    uint shares;
     // 48: the frame, for `irradiance_main`.
     Frame* frame;
     // 56: the view, for `seen_main`.
@@ -290,6 +302,14 @@ float3 ray_way(uint probe, uint turn, uint ray) {
     float phi = 2.0 * PI * u.y;
     return float3(r * cos(phi), y, r * sin(phi));
 }
+
+// The updates that a pair's probes remember at most, of its `selected` entry.
+uint history_of(uint4 selected) {
+    return selected.w & 0xFFFFu;
+}
+
+// Where an entry's bits for shares of the sky that start over begin in its W, half 0's first.
+static const uint SHARES_ANEW_SHIFT = 16u;
 
 // The turn of half `half` of a pair, of its `selected` entry.
 uint half_turn(uint4 selected, uint half) {
@@ -435,6 +455,28 @@ float2 tile_uv(uint2 tile, uint side, float3 w, float2 size) {
     return (float2(tile * (side + 2u)) + inside) / size;
 }
 
+// The way up of texel `texel` of a tile of the sky's shares. Its way down is the same with Y turned over.
+//
+// Half the octahedron is a square turned by 45 degrees. Texels' centers go from edge to edge of it, so
+// ways along the horizon are in both halves, and no look-up reads past its tile.
+float3 share_way(uint2 texel) {
+    float2 p = float2(texel) / float(SHARES_SIDE - 1u) * 2.0 - 1.0;
+    float2 level = 0.5 * float2(p.x + p.y, p.x - p.y);
+    return normalize(float3(level.x, 1.0 - abs(level.x) - abs(level.y), level.y));
+}
+
+// How much of the sky shows to probe `index` of image `slot` round unit way `way`, by the image of the
+// shares, `shares`.
+float sky_share(Texture2D shares, uint slot, uint index, float3 way) {
+    float2 level = way.xz / (abs(way.x) + abs(way.y) + abs(way.z));
+    float2 p = float2(level.x + level.y, level.x - level.y);
+    float2 inside = (p * 0.5 + 0.5) * float(SHARES_SIDE - 1u) + 0.5;
+    float2 uv = (float2(pair_tile(slot, index) * SHARES_SIDE) + inside) / SHARES_SIZE;
+    float4 pair = shares.SampleLevel(samplers[LINEAR_CLAMP], uv, 0.0);
+    float2 halves = (index & 1u) != 0u ? pair.ba : pair.rg;
+    return way.y < 0.0 ? halves.g : halves.r;
+}
+
 // The way that leans off `normal` by an angle of sine `sine` and cosine `cosine`, turned by `phi`.
 float3 turned_from(float3 normal, float sine, float cosine, float phi) {
     // A basis round the normal (Duff et al., "Building an Orthonormal Basis, Revisited", 2017).
@@ -571,6 +613,48 @@ struct Ways {
     float3 view;
 };
 
+// A lobe that takes a probe's light and share of the sky, about a way: how much of its share is a cosine's
+// over the hemisphere, `wide`, and the rest that round the way alone; and one over how much of each lies
+// above the surface's horizon, below which the surface hides the sky and reflects none of it.
+struct LobeShare {
+    float wide;
+    // Of what lies round the way, and of the cosine's.
+    float above;
+    float above_wide;
+};
+
+// The roughness from which a lobe's share of the sky starts to be a cosine's, and that at which it would
+// be. In a model of Sponza's courts, whose sky is overhead, these come nearest rays along GGX's lobes.
+static const float WIDE_FROM = 0.5;
+static const float WIDE_WHOLE = 1.1;
+// About how far a look-up in the sky's shares reaches round its way, as a Gaussian's deviation in radians:
+// a texel's lobe (`SHARE_POWER` in probes.slang) and the way between texels, which is longest by the
+// horizon. So a level floor under an open sky takes at least 97% of it, seen at any glance.
+static const float SHARE_REACH = 0.3;
+
+// A cosine's lobe, for look-ups that take no other.
+static const LobeShare COSINE = { 1.0, 1.0, 1.0 };
+
+// The lobe of GGX of `roughness` about unit way `way`, off a surface of normal `normal` or through it, as
+// glass passes light: the surface cuts either alike.
+LobeShare lobe_share(float3 normal, float3 way, float roughness) {
+    float sine = abs(dot(normal, way));
+    LobeShare lobe;
+    lobe.wide = smoothstep(WIDE_FROM, WIDE_WHOLE, roughness);
+    // A Gaussian's share past a plane, by the logistic curve.
+    lobe.above = 1.0 + exp(-1.7 / SHARE_REACH * sine);
+    lobe.above_wide = 2.0 / (1.0 + sine);
+    return lobe;
+}
+
+// What `lobe` about `way` takes of `held`, probe `index`'s light and share of the sky over a cosine's lobe
+// there: in A its own share of the sky, and in RGB the light, less what it takes the sky's for.
+float4 over_lobe(Frame* frame, uint slot, uint index, float3 way, LobeShare lobe, float4 held) {
+    float narrow = sky_share(textures[frame.sky_shares], slot, index, way) * lobe.above;
+    float share = lerp(saturate(narrow), saturate(held.a * lobe.above_wide), lobe.wide);
+    return float4(held.rgb * saturate((1.0 - share) / max(1.0 - held.a, 1e-4)), share);
+}
+
 // How much a probe that sees `moments`, of how far its rays reach and its square, toward a point
 // counts there, `dist` off: 1 where the point is no farther than they reach, and past it the cube of
 // Chebyshev's bound on the share that reach it. The floor keeps the order of probes that all are
@@ -588,8 +672,10 @@ float seen_weight(float dist, float2 moments) {
 // Evaluates one cascade at `ways` for a single lookup direction (`ways.normal`), returning
 // `float4(geom_irradiance, sky_vis)` and smooth `blend`. When `mature_only` is true, warming probes
 // (`age <= MATURE_FROM`) hand their weight down to coarser cascades instead of showing 1-pass noise.
-bool cascade_bounce_single(Frame* frame, uint cascade, Ways ways, bool mature_only,
-                           out float4 value, out float blend) {
+// Where `LOBES`, `lobe` about that direction takes it (`over_lobe`), else a cosine's.
+bool cascade_bounce_single<let LOBES : bool>(Frame* frame, uint cascade, Ways ways, LobeShare lobe,
+                                             bool mature_only, out float4 value,
+                                             out float blend) {
     value = float4(0.0);
     blend = 0.0;
     float4 corner = frame.probes.corners[cascade];
@@ -656,8 +742,15 @@ bool cascade_bounce_single(Frame* frame, uint cascade, Ways ways, bool mature_on
         float4 sample = irradiance.SampleLevel(clamp_, irradiance_uv(tile, ways.normal), 0.0);
         // Decode sqrt-encoded irradiance per probe before weighted sum; alpha stays linear sky_vis.
         float3 geom = decode_irradiance(sample.rgb);
-        geom_sum += mature * geom;
-        sky_sum += mature * saturate(sample.a);
+        if (LOBES) {
+            float4 taken = over_lobe(frame, slot, index, ways.normal, lobe,
+                                     float4(geom, saturate(sample.a)));
+            geom_sum += mature * taken.rgb;
+            sky_sum += mature * taken.a;
+        } else {
+            geom_sum += mature * geom;
+            sky_sum += mature * saturate(sample.a);
+        }
         mature_sum += mature;
     }
     if (!(mature_sum > 0.0)) {
@@ -676,10 +769,12 @@ bool cascade_bounce_single(Frame* frame, uint cascade, Ways ways, bool mature_on
 }
 
 // Evaluates one cascade at `ways` for both diffuse (`ways.normal`) and specular (`reflect_dir`),
-// sharing the geometric Chebyshev and backface weights across both octahedral lookups.
-bool cascade_bounce_pair(Frame* frame, uint cascade, Ways ways, float3 reflect_dir,
-                         bool mature_only, out float4 diff_value, out float4 spec_value,
-                         out float blend) {
+// sharing the geometric Chebyshev and backface weights across both octahedral lookups. Where `LOBES`,
+// `lobe` takes the specular (`over_lobe`), else a cosine's.
+bool cascade_bounce_pair<let LOBES : bool>(Frame* frame, uint cascade, Ways ways,
+                                           float3 reflect_dir, LobeShare lobe, bool mature_only,
+                                           out float4 diff_value, out float4 spec_value,
+                                           out float blend) {
     diff_value = float4(0.0);
     spec_value = float4(0.0);
     blend = 0.0;
@@ -750,8 +845,15 @@ bool cascade_bounce_pair(Frame* frame, uint cascade, Ways ways, float3 reflect_d
         float4 spec_sample = irradiance.SampleLevel(clamp_, irradiance_uv(tile, reflect_dir), 0.0);
         diff_geom_sum += mature * decode_irradiance(diff_sample.rgb);
         diff_sky_sum += mature * saturate(diff_sample.a);
-        spec_geom_sum += mature * decode_irradiance(spec_sample.rgb);
-        spec_sky_sum += mature * saturate(spec_sample.a);
+        if (LOBES) {
+            float4 held = float4(decode_irradiance(spec_sample.rgb), saturate(spec_sample.a));
+            float4 taken = over_lobe(frame, slot, index, reflect_dir, lobe, held);
+            spec_geom_sum += mature * taken.rgb;
+            spec_sky_sum += mature * taken.a;
+        } else {
+            spec_geom_sum += mature * decode_irradiance(spec_sample.rgb);
+            spec_sky_sum += mature * saturate(spec_sample.a);
+        }
         mature_sum += mature;
     }
     if (!(mature_sum > 0.0)) {
@@ -783,7 +885,7 @@ float volume_share(Frame* frame, Ways ways) {
 
 // Samples bounce light across all active cascades for `ways`, returning
 // `float4(geom_irradiance, sky_vis)` blended from finest to coarsest and fading to `(0, 0, 0, 1)`.
-float4 bounce_at_with(Frame* frame, Ways ways, bool mature_only) {
+float4 bounce_taken<let LOBES : bool>(Frame* frame, Ways ways, LobeShare lobe, bool mature_only) {
     if (frame.probes.irradiance == 0u) {
         return float4(0.0, 0.0, 0.0, 1.0);
     }
@@ -793,7 +895,7 @@ float4 bounce_at_with(Frame* frame, Ways ways, bool mature_only) {
     for (uint c = 0u; c < PROBE_CASCADES; c++) {
         float4 cascade_val;
         float blend;
-        if (cascade_bounce_single(frame, c, ways, mature_only, cascade_val, blend)) {
+        if (cascade_bounce_single<LOBES>(frame, c, ways, lobe, mature_only, cascade_val, blend)) {
             float w = remaining * blend;
             result += w * cascade_val;
             remaining -= w;
@@ -807,6 +909,11 @@ float4 bounce_at_with(Frame* frame, Ways ways, bool mature_only) {
     return result * (inside / max(held, 1e-6)) + float4(0.0, 0.0, 0.0, 1.0 - inside);
 }
 
+// Bounce light over a cosine's lobe about `ways.normal`.
+float4 bounce_at_with(Frame* frame, Ways ways, bool mature_only) {
+    return bounce_taken<false>(frame, ways, COSINE, mature_only);
+}
+
 // Samples bounce light for view shading (glass and ray-traced reflections), fading newly scrolled
 // probes in only once they're warm (`probe_maturity`), after the first settling.
 float4 bounce_at(Frame* frame, Ways ways) {
@@ -814,10 +921,30 @@ float4 bounce_at(Frame* frame, Ways ways) {
     return bounce_at_with(frame, ways, mature_only);
 }
 
+// `bounce_at` over GGX's lobe of `roughness` about `ways.normal`, for a view's shading alone, whose frame
+// has the sky's shares.
+float4 bounce_along(Frame* frame, Ways ways, float roughness) {
+    bool mature_only = (frame.probes.flags & PROBE_FLAG_MATURE_ONLY) != 0u;
+    LobeShare lobe = lobe_share(ways.vertex_normal, ways.normal, roughness);
+    return bounce_taken<true>(frame, ways, lobe, mature_only);
+}
+
+// How `bounce_both_with` goes over the cascades. What shades the view's models, and its occlusion, define
+// `SHADES_VIEW` and take the look-up in a loop: four copies of it made Bistro's shading 2% slower on an M5
+// Max. The rest unrolls it, as kernels that walk hierarchies must. With a loop here and one for all the
+// lights a ray's hit shades by, KosmicKrisp lost values (docs/DEFECTS.md) in 1 to 5% of the frames of
+// probes, the gather and reflections.
+#if defined(SHADES_VIEW)
+#define OVER_CASCADES [loop]
+#else
+#define OVER_CASCADES [ForceUnroll]
+#endif
+
 // Samples bounce light across all active cascades for both diffuse (`ways.normal`) and specular
 // (`reflect_dir`), sharing geometric weights and smooth cascade blending.
-void bounce_both_with(Frame* frame, Ways ways, float3 reflect_dir, bool mature_only,
-                      out float4 diffuse_bounce, out float4 specular_bounce) {
+void bounce_both_with<let LOBES : bool>(Frame* frame, Ways ways, float3 reflect_dir, LobeShare lobe,
+                                        bool mature_only, out float4 diffuse_bounce,
+                                        out float4 specular_bounce) {
     if (frame.probes.irradiance == 0u) {
         diffuse_bounce = float4(0.0, 0.0, 0.0, 1.0);
         specular_bounce = float4(0.0, 0.0, 0.0, 1.0);
@@ -826,13 +953,13 @@ void bounce_both_with(Frame* frame, Ways ways, float3 reflect_dir, bool mature_o
     float4 diff_res = float4(0.0);
     float4 spec_res = float4(0.0);
     float remaining = 1.0;
-    [ForceUnroll]
+    OVER_CASCADES
     for (uint c = 0u; c < PROBE_CASCADES; c++) {
         float4 diff_val;
         float4 spec_val;
         float blend;
-        if (cascade_bounce_pair(frame, c, ways, reflect_dir, mature_only, diff_val, spec_val,
-                                blend)) {
+        if (cascade_bounce_pair<LOBES>(frame, c, ways, reflect_dir, lobe, mature_only, diff_val,
+                                       spec_val, blend)) {
             float w = remaining * blend;
             diff_res += w * diff_val;
             spec_res += w * spec_val;
@@ -854,12 +981,22 @@ void bounce_both_with(Frame* frame, Ways ways, float3 reflect_dir, bool mature_o
 void bounce_diffuse_specular(Frame* frame, Ways ways, float3 reflect_dir,
                              out float4 diffuse_bounce, out float4 specular_bounce) {
     bool mature_only = (frame.probes.flags & PROBE_FLAG_MATURE_ONLY) != 0u;
-    bounce_both_with(frame, ways, reflect_dir, mature_only, diffuse_bounce, specular_bounce);
+    bounce_both_with<false>(frame, ways, reflect_dir, COSINE, mature_only, diffuse_bounce,
+                            specular_bounce);
+}
+
+// `bounce_diffuse_specular`, its specular over GGX's lobe of `roughness`, as `bounce_along`.
+void bounce_diffuse_along(Frame* frame, Ways ways, float3 reflect_dir, float roughness,
+                          out float4 diffuse_bounce, out float4 specular_bounce) {
+    bool mature_only = (frame.probes.flags & PROBE_FLAG_MATURE_ONLY) != 0u;
+    LobeShare lobe = lobe_share(ways.vertex_normal, reflect_dir, roughness);
+    bounce_both_with<true>(frame, ways, reflect_dir, lobe, mature_only, diffuse_bounce,
+                           specular_bounce);
 }
 
 // `bounce_both_with` for what a probe's ray finds. It reads all active probes (`age >= 1`), so that
 // light bounces on while they warm.
 void bounce_for_probe(Frame* frame, Ways ways, float3 toward, out float4 diffuse_bounce,
                       out float4 specular_bounce) {
-    bounce_both_with(frame, ways, toward, false, diffuse_bounce, specular_bounce);
+    bounce_both_with<false>(frame, ways, toward, COSINE, false, diffuse_bounce, specular_bounce);
 }

@@ -1,4 +1,4 @@
-//! [`GGX_LTC`]'s cosines against GGX's lobes, which `GG_UPDATE_REFERENCES=1` fits them to anew.
+//! [`FITTED`]'s cosines against GGX's lobes, which `GG_UPDATE_REFERENCES=1` fits them to anew.
 //!
 //! Fitting takes about a minute in a release build (`cargo test --release -p gg-renderer --lib
 //! ggx_ltc`). Otherwise the tests check the table's shares of some lobes against the lobes' own.
@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 
 use gg_core::math::{DVec3, libm};
 
-use super::GGX_LTC;
+use super::FITTED;
 
 /// The table's rows, and its entries a row.
 const SIDE: usize = 32;
@@ -194,7 +194,7 @@ impl Cosine {
         let (down, across) = (y - row as f64, x - column as f64);
         let read = |table: usize| {
             let at =
-                |row: usize, column: usize| f64::from(GGX_LTC[1024 * table + 32 * row + column]);
+                |row: usize, column: usize| f64::from(FITTED[1024 * table + 32 * row + column]);
             let low = at(row, column) + (at(row, next_column) - at(row, column)) * across;
             let high =
                 at(next_row, column) + (at(next_row, next_column) - at(next_row, column)) * across;

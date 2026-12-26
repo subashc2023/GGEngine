@@ -177,11 +177,16 @@ impl Channel {
         )
     }
 
-    /// Whether this channel displays light from bounce light's probes.
+    /// Whether this channel displays light from bounce light's probes, or how much of it occlusion lets
+    /// through.
     pub(crate) fn uses_bounce_light(self) -> bool {
         matches!(
             self,
-            Self::SkyLight | Self::DiffuseLight | Self::SpecularLight | Self::BounceLight
+            Self::Occlusion
+                | Self::SkyLight
+                | Self::DiffuseLight
+                | Self::SpecularLight
+                | Self::BounceLight
         )
     }
 }

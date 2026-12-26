@@ -39,10 +39,13 @@ const COMPUTE: [(&str, &[&str]); 34] = [
         "ao",
         &[
             "prefilter_main",
+            "prefilter_lit_main",
             "occlusion_main",
+            "occlusion_lit_main",
             "denoise_main",
             "denoise_last_main",
             "upsample_main",
+            "light_main",
         ],
     ),
     (

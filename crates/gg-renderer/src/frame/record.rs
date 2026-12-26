@@ -410,7 +410,7 @@ impl Recorder<'_> {
             drawn_scale: 1.0,
             emission_exposure: data.emission_exposure(),
             emission_shown: exposure / data.emission_exposure(),
-            unused: 0,
+            sky_shares: 0,
         }
     }
 
@@ -916,6 +916,10 @@ impl Recorder<'_> {
                         probes
                     })
                     .unwrap_or_default(),
+                sky_shares: bounce_lit
+                    .then_some(before.bounce.as_ref())
+                    .flatten()
+                    .map_or(0, |plan| plan.sky_shares(sampled)),
                 reflection_planes: reflections
                     .map(|plan| plan.planes_data(sampled, ao::Unprojection::new(clip_from_view)))
                     .unwrap_or_default(),
@@ -939,10 +943,20 @@ impl Recorder<'_> {
             };
             (shared, lit)
         };
+        // What the occlusion reads of the frame: its probes and its sky.
+        let probed_data = |sampled: &dyn Fn(ImageId) -> u32| {
+            let lit = sky_data(viewing, sampled);
+            FrameData {
+                sky: lit.map(|sky| sky.data).unwrap_or_default(),
+                sky_turn: lit.map_or([1.0, 0.0], |sky| sky.turn),
+                probes: (before.bounce.as_ref())
+                    .map_or_else(Default::default, |plan| plan.data(sampled)),
+                ..shared
+            }
+        };
         let occlusion_seen = occluded.map(|settings| {
             let cells = (before.bounce.as_ref().filter(|_| bounce_lit))
                 .map(|plan| plan.state().corners())
-                .or(viewing.bounce_ao_corners)
                 .unwrap_or_default();
             ao::Seen {
                 clip_from_view,
@@ -951,6 +965,7 @@ impl Recorder<'_> {
                 settings,
                 cells,
                 noise: occlusion_noise,
+                probed: bounce_lit.then_some(&probed_data as &ao::FrameOf<'_>),
             }
         });
         let (curr_sky_luminance, held_irradiance, curr_has_sky) = match (viewing.plan, viewing.sky)
@@ -1331,6 +1346,9 @@ impl Recorder<'_> {
             )?;
         }
         drop(pass);
+        if let (Some(light), Some(ao)) = (&drawn.light, &self.passes.ao) {
+            ao.record_light(frame, light, exposure);
+        }
         if let Some(focus) = &drawn.focus {
             let bounce = (self.passes.bounce_light.as_ref()).expect("made as the frame decided it");
             let world_from_clip = viewing.view_projection.inverse();

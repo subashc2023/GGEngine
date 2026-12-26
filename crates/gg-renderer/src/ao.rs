@@ -6,6 +6,10 @@
 //! shading. A [`History`] averages the occlusion over frames, so its screen-space noise doesn't
 //! stay put as the view moves.
 //!
+//! Under bounce light it's how much of the probes' light reaches each point: near things take the light
+//! that the probes hold from their ways, and give what they showed in the frame before. So each frame
+//! keeps its light for the next ([`AoPass::plan_light`]).
+//!
 //! A view of more than [`HALF_ABOVE`] pixels computes it at half that size across and down: see
 //! [`occlusion_size`]. A last pass then upsamples it, weighting each neighbor by how near its depth
 //! is.
@@ -17,11 +21,12 @@ use bytemuck::NoUninit;
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 use gg_core::{Result, label};
 use gg_gpu::{
-    BufferId, ComputePipeline, Device, Frame, Graph, ImageId, PassId, StorageFormat, StorageImage,
-    Target,
+    BufferId, ComputePass, ComputePipeline, Device, Frame, Graph, ImageId, PassId, StorageFormat,
+    StorageImage, Target,
 };
 
 use crate::bounce_light::{CASCADES, OCCLUSION_CELLS, PROBES};
+use crate::mesh::FrameData;
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ao.spv"));
 
@@ -86,7 +91,8 @@ pub(crate) fn occlusion_size(size: [u32; 2], view: [u32; 2], half: Option<bool>)
 /// See [`RenderData::ambient_occlusion`](crate::RenderData::ambient_occlusion).
 ///
 /// It darkens the sky's diffuse and specular light by how much of it nearby depth hides, never the
-/// frame's lights.
+/// frame's lights. Under [bounce light](crate::BounceLight) it darkens the light of the probes and the sky
+/// only where what's near shows less than they say comes from its way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AmbientOcclusion {
     /// How far away something can hide a point's light, in world units.
@@ -94,10 +100,11 @@ pub struct AmbientOcclusion {
     /// Its effect fades over the farther part. 0.5 by default, like XeGTAO. If it isn't positive
     /// and finite, nothing occludes and none of the passes run.
     pub radius: f32,
-    /// How much it darkens: the light let through is raised to this times XeGTAO's 2.2.
+    /// How much it darkens: the light let through is raised to this times XeGTAO's 2.2, or under bounce
+    /// light to this alone.
     ///
-    /// 1 (the default) darkens like XeGTAO; more darkens more. If it isn't positive and finite,
-    /// nothing darkens and none of the passes run.
+    /// 1 (the default) darkens like XeGTAO, or as the light does; more darkens more. If it isn't
+    /// positive and finite, nothing darkens and none of the passes run.
     pub strength: f32,
 }
 
@@ -153,7 +160,7 @@ impl Unprojection {
 
 /// `Push` in `shaders/ao.slang`, field for field, for every pass.
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, Default, NoUninit)]
 struct Push {
     levels: u64,
     terms: u64,
@@ -173,7 +180,7 @@ struct Push {
     starts: [u32; LEVELS as usize - 1],
     step: u32,
     occluded: u32,
-    unused: u32,
+    unexposed: f32,
     accumulation: u64,
 }
 
@@ -192,8 +199,7 @@ const _: () = {
     assert!(size_of::<Push>() <= 128);
 };
 
-/// `Accumulation` in `shaders/ao.slang`, field for field: for the last denoise, but for how far
-/// occluders reach.
+/// `Accumulation` in `shaders/ao.slang`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 struct Accumulation {
@@ -208,6 +214,11 @@ struct Accumulation {
     world_from_ahead: Mat4,
     cells: [Vec4; CASCADES],
     reaches: [f32; CASCADES],
+    frame: u64,
+    lights: u64,
+    shown: u32,
+    kept: u32,
+    unused_too: [u32; 2],
 }
 
 const _: () = {
@@ -221,7 +232,9 @@ const _: () = {
     assert!(offset_of!(Accumulation, world_from_ahead) == 160);
     assert!(offset_of!(Accumulation, cells) == 224);
     assert!(offset_of!(Accumulation, reaches) == 288);
-    assert!(size_of::<Accumulation>() == 304);
+    assert!(offset_of!(Accumulation, frame) == 304);
+    assert!(offset_of!(Accumulation, shown) == 320);
+    assert!(size_of::<Accumulation>() == 336);
     // `LAST_PROBES` there.
     assert!(PROBES[0] == 24 && PROBES[1] == 12 && PROBES[2] == 24);
 };
@@ -235,12 +248,12 @@ fn reprojection(previous_clip_from_world: Mat4, world_from_view: Mat4) -> Mat4 {
 }
 
 /// Frame targets a [`History`] takes, from [`AoPass::plan`]'s `first`.
-pub(crate) const TARGETS: usize = 2;
+pub(crate) const TARGETS: usize = 3;
 
 /// The ambient occlusion's history, kept from frame to frame.
 ///
-/// - It holds two images of the occlusion's size ([`occlusion_size`]). They're remade when that
-///   size changes, and dropped by a frame without ambient occlusion.
+/// - It holds two images of the occlusion's size ([`occlusion_size`]), and the light the view showed.
+///   They're remade when that size changes, and dropped by a frame without ambient occlusion.
 /// - Each frame accumulates into the image the last frame didn't, against the other.
 /// - It keeps how the last accumulating frame drew the view, forgotten with the images.
 /// - It keeps which frames' noise frames take.
@@ -276,10 +289,11 @@ struct Accumulated {
 
 impl Default for History {
     fn default() -> Self {
-        Self::named(
-            ["ambient occlusion history 0", "ambient occlusion history 1"]
-                .map(|name| (name, StorageFormat::Rgba16f)),
-        )
+        Self::named([
+            ("ambient occlusion history 0", StorageFormat::Rgba16f),
+            ("ambient occlusion history 1", StorageFormat::Rgba16f),
+            ("ambient occlusion light", StorageFormat::R32f),
+        ])
     }
 }
 
@@ -428,11 +442,13 @@ fn levels(size: [u32; 2]) -> ([u32; LEVELS as usize - 1], u64) {
 /// Its passes are the depth prefilter, the occlusion, the denoises before the last, the last
 /// denoise, and at half size the upsample.
 pub(crate) struct AoPass {
-    prefilter: ComputePipeline,
-    occlusion: ComputePipeline,
+    /// Without bounce light's probes, then with.
+    prefilter: [ComputePipeline; 2],
+    occlusion: [ComputePipeline; 2],
     denoise: ComputePipeline,
     denoise_last: ComputePipeline,
     upsample: ComputePipeline,
+    light: ComputePipeline,
 }
 
 /// A frame's ambient occlusion in its graph.
@@ -456,12 +472,65 @@ pub(crate) struct Plan {
     denoises: [PassId; DENOISES],
     /// Only at half size: upsamples the last denoise's accumulated image into `image`.
     upsample: Option<PassId>,
+    lit: Option<LitPlan>,
+}
+
+/// What it plans under bounce light.
+struct LitPlan {
+    /// The levels of the light the view showed, laid out as the depth's from the second on.
+    lights: BufferId,
+    /// The [`History`]'s image of that light, and [`Lit::kept`], where the history goes on.
+    shown: ImageId,
+    kept: Option<Mat4>,
+}
+
+/// A frame's pass that keeps the light its view shows.
+pub(crate) struct LightPlan {
+    pass: PassId,
+    colors: ImageId,
+    shown: ImageId,
+    size: [u32; 2],
+    view: [u32; 2],
+}
+
+/// How a frame found its occlusion, for the next frame to take it by.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Found {
+    /// Whether under bounce light.
+    pub(crate) lit: bool,
+    /// The matrix, world to clip without antialiasing's offset, of the view whose light is kept, if any.
+    pub(crate) light: Option<Mat4>,
+}
+
+impl Found {
+    /// Moves what it keeps as [`History::moved`] does.
+    pub(crate) fn moved(&mut self, by: Vec3) {
+        if let Some(light) = &mut self.light {
+            *light *= Mat4::from_translation(by);
+        }
+    }
+}
+
+/// What a frame's occlusion reads under bounce light: the images of the probes and the sky, and the
+/// [`Found::light`] of the frame before.
+pub(crate) struct Lit<I> {
+    pub(crate) images: I,
+    pub(crate) kept: Option<Mat4>,
 }
 
 impl Plan {
     /// View pixels across and down per pixel of the occlusion: 1 or 2.
     fn step(&self) -> u32 {
         if self.size == self.view { 1 } else { 2 }
+    }
+
+    /// How it's found. `showed`: the matrix of the frame's view, if the frame keeps the light it shows. A
+    /// frame that doesn't, as it shows a channel, leaves the light it read for the next.
+    pub(crate) fn found(&self, showed: Option<Mat4>) -> Found {
+        Found {
+            lit: self.lit.is_some(),
+            light: showed.or(self.lit.as_ref().and_then(|lit| lit.kept)),
+        }
     }
 
     /// The view's ambient occlusion: per pixel, the fraction of the light from all around that
@@ -471,30 +540,42 @@ impl Plan {
     }
 }
 
+/// Makes the frame's data for a pass that finds its images' slots by the function given.
+pub(crate) type FrameOf<'a> = dyn Fn(&dyn Fn(ImageId) -> u32) -> FrameData + 'a;
+
 /// How a frame draws the view, for its ambient occlusion.
 ///
 /// `clip_from_view` is a perspective, with antialiasing's `offset`, which is in normalized
 /// coordinates. `noise` comes from [`History::noise`].
-pub(crate) struct Seen {
+pub(crate) struct Seen<'a> {
     pub(crate) clip_from_view: Mat4,
     pub(crate) offset: Vec2,
     pub(crate) world_from_view: Mat4,
     pub(crate) settings: AmbientOcclusion,
     /// Where the first probe of each of bounce light's cascades is, and how far apart they are: 0 for
-    /// none. What's farther than [`OCCLUSION_CELLS`] of them hides no light twice.
+    /// none. Occluders reach [`OCCLUSION_CELLS`] of them at most.
     pub(crate) cells: [Vec4; CASCADES],
     pub(crate) noise: u32,
+    /// The frame's data, given the slots of what [`Lit`] reads, if its probes light the view.
+    pub(crate) probed: Option<&'a FrameOf<'a>>,
 }
 
 impl AoPass {
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
         let pipeline = |name, entry| ComputePipeline::new(device, name, SPIRV, entry);
         Ok(Self {
-            prefilter: pipeline("ambient occlusion prefilter", c"prefilter_main")?,
-            occlusion: pipeline("ambient occlusion", c"occlusion_main")?,
+            prefilter: [
+                pipeline("ambient occlusion prefilter", c"prefilter_main")?,
+                pipeline("ambient occlusion prefilter lit", c"prefilter_lit_main")?,
+            ],
+            occlusion: [
+                pipeline("ambient occlusion", c"occlusion_main")?,
+                pipeline("ambient occlusion lit", c"occlusion_lit_main")?,
+            ],
             denoise: pipeline("ambient occlusion denoise", c"denoise_main")?,
             denoise_last: pipeline("ambient occlusion denoise last", c"denoise_last_main")?,
             upsample: pipeline("ambient occlusion upsample", c"upsample_main")?,
+            light: pipeline("ambient occlusion light", c"light_main")?,
         })
     }
 
@@ -509,6 +590,8 @@ impl AoPass {
     ///   accumulates against the other, if `against` gives that frame's matrix
     ///   ([`History::against`]).
     /// - At half size, a last pass upsamples what it accumulated.
+    /// - With `lit`, it weighs near things by the light they showed: the third of the [`History`]'s
+    ///   images, which [`plan_light`](Self::plan_light) keeps.
     #[expect(
         clippy::too_many_arguments,
         reason = "each graph input of the occlusion passes is distinct"
@@ -522,6 +605,7 @@ impl AoPass {
         first: usize,
         frame: u64,
         against: Option<Mat4>,
+        lit: Option<Lit<impl Iterator<Item = ImageId>>>,
     ) -> Plan {
         let distinct_depths = &depths[..if depths[0] == depths[1] { 1 } else { 2 }];
         let distinct_motions = match motions {
@@ -541,15 +625,44 @@ impl AoPass {
         let (into, from) = ((frame % 2) as usize, ((frame + 1) % 2) as usize);
         let accumulated = images[into];
         let history = against.map(|matrix| (images[from], matrix));
+        let (images, lit) = match lit {
+            Some(Lit { images, kept }) => {
+                let lit = LitPlan {
+                    lights: graph.buffer("ambient occlusion view lights", bytes - pixels),
+                    shown: graph.target(first + 2),
+                    kept: kept.filter(|_| history.is_some()),
+                };
+                (Some(images), Some(lit))
+            }
+            None => (None, None),
+        };
         let prefilter = distinct_depths.iter().fold(
             graph.compute(label!("ambient occlusion prefilter")),
             |pass, &depth| pass.sample(depth),
         );
-        let prefilter = prefilter.write_buffer(levels).add();
-        let occlusion = (graph.compute(label!("ambient occlusion")))
-            .read_buffer(levels)
-            .write_buffer(terms[0])
-            .add();
+        let prefilter = prefilter.write_buffer(levels);
+        let prefilter = match &lit {
+            Some(lit) => {
+                let before =
+                    (Some(&lit.shown).into_iter()).chain(distinct_motions.iter().flatten());
+                (before.filter(|_| lit.kept.is_some()))
+                    .fold(prefilter, |pass, &image| pass.sample(image))
+                    .write_buffer(lit.lights)
+            }
+            None => prefilter,
+        };
+        let prefilter = prefilter.add();
+        let occlusion = (images.into_iter().flatten())
+            .fold(
+                graph.compute(label!("ambient occlusion")),
+                ComputePass::sample,
+            )
+            .read_buffer(levels);
+        let occlusion = match &lit {
+            Some(lit) => occlusion.read_buffer(lit.lights),
+            None => occlusion,
+        };
+        let occlusion = occlusion.write_buffer(terms[0]).add();
         let denoises = std::array::from_fn(|i| {
             let pass = graph
                 .compute(label!("ambient occlusion denoise"))
@@ -592,17 +705,55 @@ impl AoPass {
             occlusion,
             denoises,
             upsample,
+            lit,
         }
     }
 
+    /// Declares in `graph` the keeping of the light that `colors`, the view's once what's opaque is drawn,
+    /// show, for the next frame's occlusion. `None` where `plan` isn't under bounce light.
+    pub(crate) fn plan_light(graph: &mut Graph, plan: &Plan, colors: ImageId) -> Option<LightPlan> {
+        let shown = plan.lit.as_ref()?.shown;
+        let pass = (graph.compute(label!("ambient occlusion light")))
+            .sample(colors)
+            .overwrite(shown)
+            .add();
+        Some(LightPlan {
+            pass,
+            colors,
+            shown,
+            size: plan.size,
+            view: plan.view,
+        })
+    }
+
+    /// Records `plan`'s pass as the frame's next. The view's colors are exposed by `exposure`.
+    pub(crate) fn record_light(&self, frame: &mut Frame<'_>, plan: &LightPlan, exposure: f32) {
+        let mut pass = frame.compute(plan.pass);
+        let push = Push {
+            size: plan.size,
+            view: plan.view,
+            step: if plan.size == plan.view { 1 } else { 2 },
+            target: pass.storage(plan.shown, 0),
+            occluded: pass.sampled(plan.colors),
+            unexposed: exposure.max(f32::MIN_POSITIVE).recip(),
+            ..Push::default()
+        };
+        pass.set_pipeline(&self.light);
+        pass.push_constants(bytemuck::bytes_of(&push));
+        let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));
+        pass.dispatch([across, down, 1]);
+    }
+
     /// Records `plan`'s passes as the frame's next. `seen` says how the frame draws the view.
-    pub(crate) fn record(&self, frame: &mut Frame<'_>, plan: &Plan, seen: &Seen) -> Result<()> {
+    pub(crate) fn record(&self, frame: &mut Frame<'_>, plan: &Plan, seen: &Seen<'_>) -> Result<()> {
         let Unprojection {
             view_mul,
             view_add,
             depth_mul,
             depth_add,
         } = Unprojection::new(seen.clip_from_view);
+        // Probes that no light reaches yet light nothing.
+        let lit = plan.lit.as_ref().zip(seen.probed);
         let base = Push {
             levels: 0,
             terms: 0,
@@ -616,41 +767,68 @@ impl AoPass {
             depths: [0; 2],
             target: 0,
             radius: seen.settings.radius,
-            power: FINAL_VALUE_POWER * seen.settings.strength,
+            // What reaches a point past what's near, with its light, needs no more darkening.
+            power: match lit {
+                Some(_) => seen.settings.strength,
+                None => FINAL_VALUE_POWER * seen.settings.strength,
+            },
             noise: seen.noise,
             blur: BLUR,
             starts: levels(plan.size).0,
             step: plan.step(),
             occluded: 0,
-            unused: 0,
+            unexposed: 0.0,
             accumulation: 0,
         };
         let ahead = Mat4::from_scale(Vec3::new(1.0, 1.0, -1.0));
+        let previous = plan.history.map(|(_, previous)| previous);
         let reaching = Accumulation {
-            previous_clip_from_view: Mat4::IDENTITY,
-            previous_clip_from_world: Mat4::IDENTITY,
+            previous_clip_from_view: previous.map_or(Mat4::IDENTITY, |previous| {
+                reprojection(previous, seen.world_from_view)
+            }),
+            previous_clip_from_world: previous.unwrap_or(Mat4::IDENTITY),
             history: 0,
             accumulated: 0,
-            taken: 0,
+            taken: u32::from(previous.is_some()),
             motions: [0; 2],
             unused: 0,
-            offset: [0.0; 2],
+            offset: (seen.offset * Vec2::from(plan.view.map(|side| side as f32 / 2.0))).to_array(),
             world_from_ahead: seen.world_from_view * ahead,
             cells: seen.cells,
             reaches: (seen.cells).map(|cell| seen.settings.radius.min(OCCLUSION_CELLS * cell.w)),
+            frame: 0,
+            lights: 0,
+            shown: 0,
+            kept: 0,
+            unused_too: [0; 2],
         };
         let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));
         let mut pass = frame.compute(plan.prefilter);
-        let base = Push {
-            accumulation: pass.upload(bytemuck::bytes_of(&reaching))?.address(),
-            ..base
+        let accumulation = match lit {
+            // While frames show a channel, the light is of a view before the history's.
+            Some((lit, _)) => Accumulation {
+                previous_clip_from_view: (lit.kept).map_or(Mat4::IDENTITY, |showed| {
+                    reprojection(showed, seen.world_from_view)
+                }),
+                previous_clip_from_world: lit.kept.unwrap_or(Mat4::IDENTITY),
+                lights: pass.address(lit.lights),
+                shown: lit.kept.map_or(0, |_| pass.sampled(lit.shown)),
+                kept: u32::from(lit.kept.is_some()),
+                motions: plan.motions.map(|motion| {
+                    let motion = motion.filter(|_| lit.kept.is_some());
+                    motion.map_or(0, |motion| pass.sampled(motion))
+                }),
+                ..reaching
+            },
+            None => reaching,
         };
         let push = Push {
             levels: pass.address(plan.levels),
             depths: plan.depths.map(|depth| pass.sampled(depth)),
+            accumulation: pass.upload(bytemuck::bytes_of(&accumulation))?.address(),
             ..base
         };
-        pass.set_pipeline(&self.prefilter);
+        pass.set_pipeline(&self.prefilter[usize::from(lit.is_some())]);
         pass.push_constants(bytemuck::bytes_of(&push));
         // Each thread takes 2 by 2 pixels.
         let [prefilter_across, prefilter_down] = plan.size.map(|side| side.div_ceil(2 * GROUP));
@@ -658,12 +836,24 @@ impl AoPass {
         drop(pass);
         let term = |i: usize| plan.terms[i % 2];
         let mut pass = frame.compute(plan.occlusion);
+        let accumulation = match lit {
+            Some((lit, probed)) => {
+                let data = probed(&|image| pass.sampled(image));
+                Accumulation {
+                    frame: pass.upload(bytemuck::bytes_of(&data))?.address(),
+                    lights: pass.address(lit.lights),
+                    ..reaching
+                }
+            }
+            None => reaching,
+        };
         let push = Push {
             levels: pass.address(plan.levels),
             terms: pass.address(term(0)),
+            accumulation: pass.upload(bytemuck::bytes_of(&accumulation))?.address(),
             ..base
         };
-        pass.set_pipeline(&self.occlusion);
+        pass.set_pipeline(&self.occlusion[usize::from(lit.is_some())]);
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch([across, down, 1]);
         drop(pass);
@@ -671,23 +861,13 @@ impl AoPass {
             let last = i + 1 == DENOISES;
             let mut pass = frame.compute(denoise);
             let push = if last {
-                let (history, previous) = match plan.history {
-                    Some((history, previous)) => (pass.sampled(history), Some(previous)),
-                    None => (0, None),
-                };
+                let history = (plan.history).map_or(0, |(history, _)| pass.sampled(history));
                 let motions =
                     (plan.motions).map(|motion| motion.map_or(0, |motion| pass.sampled(motion)));
                 let accumulation = Accumulation {
-                    previous_clip_from_view: previous.map_or(Mat4::IDENTITY, |previous| {
-                        reprojection(previous, seen.world_from_view)
-                    }),
-                    previous_clip_from_world: previous.unwrap_or(Mat4::IDENTITY),
                     history,
                     accumulated: pass.storage(plan.accumulated, 0),
-                    taken: u32::from(previous.is_some()),
                     motions,
-                    offset: (seen.offset * Vec2::from(plan.view.map(|side| side as f32 / 2.0)))
-                        .to_array(),
                     ..reaching
                 };
                 Push {
