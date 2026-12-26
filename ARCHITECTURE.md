@@ -3896,7 +3896,8 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   light of the walls near them. Scaled by the open share too, the edges where the render lab's lamp room's
   walls meet came out a fifth darker than the walls.
   - It's the probes' light, less what they hold from the ways that something near blocks, plus the light
-    that thing shows. What faces away shows none. So it's 1 wherever every way sends the same light.
+    that thing shows. What faces away counts a fifth of the light at the point, for its far side: by none, a
+    curtain's folds beside a window showed dark smears. So it's 1 wherever every way sends the same light.
   - The less that's blocked, the narrower the lobe about its way that says what the probes hold there. A
     cosine's takes in the open sky over a low thing. With the narrower one, the render lab's view of
     metals comes 12% nearer the paths, by the shaded steps between them, and Sponza's views, the courtyard
@@ -3906,7 +3907,8 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - Occluders reach a cell of the cascade that lights the point, up to the scene's radius: past that the
     probes see what hides light.
   - It's one number, by luminance. In the render lab's views near light's own color came no closer to the
-    paths. And it's at most 1, so a small lamp on screen lights nothing that the probes don't.
+    paths. But near things give back none of the sky's color, so shading takes the less of that, the less
+    is let through. And it's at most 1, so a small lamp on screen lights nothing that the probes don't.
   - `occlusion_keeps_an_even_rooms_edges_and_darkens_a_black_boxs_foot` holds both sides of it.
 - With `Settings::gathers_light` (`GG_GATHER=1`), rays of the view's own find what the probes can't:
   contacts, creases and what near surfaces color

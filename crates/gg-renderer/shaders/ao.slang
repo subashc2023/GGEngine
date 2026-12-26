@@ -158,6 +158,9 @@ static const float MISSED = 1.5;
 // The light of what blocks a way where it was out of the frame before's view, over the probes' light at the
 // point: about what the render lab's views show.
 static const float UNKNOWN_LIGHT = 0.4;
+// And of what faces away, whose far side lights the point: over that. By 0, a curtain's folds beside a window
+// showed dark smears. By 1, the shade of Sponza's arcades came out a tenth brighter.
+static const float FACES_AWAY = 0.5;
 // How near a sample may be, in pixels, before it's pushed out to that: the pixel itself tells
 // nothing.
 static const float PIXEL_TOO_CLOSE = 1.3;
@@ -450,7 +453,8 @@ struct Slice {
 };
 
 // What's near blocks of a point's hemisphere, weighed by the cosine and summed over slices: its share; the
-// light it shows, times that; the share whose light isn't known; and its way.
+// light it shows, times that; the share whose light isn't known, less where it faces away ([`FACES_AWAY`]);
+// and its way.
 struct Blocked {
     float share;
     float light;
@@ -476,15 +480,13 @@ void block(Accumulation accumulation, Slice slice, float3 center, float3 view, u
     float sine = fast_sine(risen);
     float lower = arc(slice, risen, sine, side);
     float share = max(left - lower, 0.0) * slice.length;
-    // Its light comes only if it faces the point: if the surface rises to it from the texel before.
+    // The light it shows comes only if it faces the point: if the surface rises to it from the texel before.
     float3 before = position(uv - back, level_at(level, uv - back)) - center;
-    float light = 0.0;
-    if (dot(before, view) <= cosine * length(before)) {
-        light = light_at(accumulation.lights, level, uv);
-    }
+    bool faces = dot(before, view) <= cosine * length(before);
+    float light = faces ? light_at(accumulation.lights, level, uv) : -1.0;
     blocked.share += share;
     blocked.light += share * max(light, 0.0);
-    blocked.unknown += light < 0.0 ? share : 0.0;
+    blocked.unknown += light < 0.0 ? share * (faces ? 1.0 : FACES_AWAY) : 0.0;
     // Halfway between the horizons.
     float2 way = float2(horizon + risen, side * (fast_sine(horizon) + sine));
     ways += way * (share / max(length(way), 1.0e-6));
@@ -547,7 +549,8 @@ float probes_reach(Accumulation accumulation, float3 center, float3 normal, floa
     float held = min(share * probed_light(frame, there, toward, lobe.wide), whole);
     float light = (blocked.light + blocked.unknown * UNKNOWN_LIGHT * whole) / float(LIT_SLICES);
     float missed = (1.0 - pow(max(1.0 - share, 0.0), MISSED)) / share;
-    return saturate(1.0 - missed * (held - light) / whole);
+    // No more is blocked than there is, whatever the steps missed.
+    return saturate(1.0 - min(missed * held / whole, 1.0) + missed * light / whole);
 }
 
 void occlude<let LIT : bool>(uint2 pixel) {

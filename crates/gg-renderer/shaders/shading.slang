@@ -1962,7 +1962,12 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
     // so grazing smooth surfaces do not develop a black mirror halo.
     float geom_spec_occ = max(occlusion, spec_occ);
     float3 near = probes_share(occlusion, mat_occlusion, surface.diffuse_color);
-    float3 diffuse_indirect = (sky_diff + geom_diff) * surface.diffuse_color * near * kept;
+    // The view's occlusion is one number, of what's let through and of what near things give back for the
+    // rest. They give back none of the sky's color, so the less is let through, the less of it shows.
+    float through = mat_occlusion > 0.0 ? occlusion / mat_occlusion : 1.0;
+    float3 all_round_it = sky_diff * through + geom_diff;
+    near *= luminance(sky_diff + geom_diff) / max(luminance(all_round_it), 1.0e-30);
+    float3 diffuse_indirect = all_round_it * surface.diffuse_color * near * kept;
     specular_light = (sky_spec + geom_spec * geom_spec_occ) * ssr_left * reflectance;
     if (gathered) {
         specular_light = lerp(specular_light, gathered_specular, wide);
