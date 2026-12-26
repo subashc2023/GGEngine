@@ -954,6 +954,7 @@ impl Recorder<'_> {
                 sky_turn: lit.map_or([1.0, 0.0], |sky| sky.turn),
                 probes: (before.bounce.as_ref())
                     .map_or_else(Default::default, |plan| plan.data(sampled)),
+                sky_shares: (before.bounce.as_ref()).map_or(0, |plan| plan.sky_shares(sampled)),
                 ..shared
             }
         };
@@ -1054,6 +1055,10 @@ impl Recorder<'_> {
                     .flatten()
                     .map(|plan| plan.data(sampled))
                     .unwrap_or_default(),
+                sky_shares: bounce_lit
+                    .then_some(before.bounce.as_ref())
+                    .flatten()
+                    .map_or(0, |plan| plan.sky_shares(sampled)),
                 sky_turn: lit.map_or([1.0, 0.0], |sky| sky.turn),
                 ..shared
             }

@@ -462,9 +462,10 @@ const MIRRORED: usize = 4;
 const LOBED: usize = 9;
 
 /// About how many rays a frame's reflections trace through the scene at most, through ray queries, and
-/// through walked hierarchies or a Mac's hardware. The showcase's views trace up to 0.6 million at 2268x1418, and a view of
-/// nothing but wet floor would trace a ray a pixel. On an M5 Max a million take 3 to 26 ms, by what
-/// they meet.
+/// through walked hierarchies or a Mac's hardware. The showcase's views trace up to 0.6 million at
+/// 2268x1418, and 0.3 of nothing but its wet street or glossy hall's floor. One of a smoother floor
+/// alone would trace a ray a pixel. By an M5 Max's hardware a million take 5 to 6 ms off a floor, and
+/// 13 in Bistro.
 const QUERIED_RAYS: u32 = 6_000_000;
 const WALKED_RAYS: u32 = 1_500_000;
 
@@ -1615,7 +1616,10 @@ impl ReflectionPass {
                         depth_mul,
                         depth_add,
                         _pad0: 0.0,
-                        lobes: u32::from(matches!(plan.after, After::Resolve { .. })),
+                        lobes: match &plan.after {
+                            After::Blurs { .. } => 0,
+                            After::Resolve { lobes, .. } => lobes.noise,
+                        },
                         size: plan.size,
                         depths: plan.depths.map(|depth| pass.sampled(depth)),
                         reflected: pass.storage(plan.reflected, 0),

@@ -2865,8 +2865,8 @@ A render scale below 1 draws the view at that share of its pixels each way
   view by pipelines of their own, which scale the derivatives instead.
 - The canvas, tonemap, outline, picks and captures keep the view's own pixels.
 - Retina screens make it worth having. At 3024×1890 on an M5 Max, a settled Bistro with traced
-  reflections takes 43 ms at a scale of 1, 29 at 0.75 and 19 at 0.5. Its probes take 1.9 ms at each,
-  and TAA's resolve and what follows 2.9 at 1 and 3.8 at 0.5.
+  reflections takes 42 ms at a scale of 1, 28 at 0.75 and 18 at 0.5. Its probes, 2 ms, and TAA's
+  resolve and what follows, 3.4, take as long at each.
 
 A view may be held to a time by drawing it smaller while the GPU takes longer
 (`RenderData::frame_time`, [`dynamic_scale.rs`](crates/gg-renderer/src/dynamic_scale.rs)).
@@ -3784,6 +3784,13 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     - A lobe up to a roughness of 0.5 takes the share round its way. A rougher one leans to the
       hemisphere's, because it's nearly as wide.
     - It's a share and not the light seen, so a sky that turns or brightens needs no new rays.
+    - Metals and coats that a reflection's rays hit take it too. A metal floor before a dark wall then
+      shows 0.12 of the sky in a mirror, where a hemisphere's share gave 0.29 and paths find 0.05.
+  - Probes keep no other light by direction, because rough reflections would gain nothing. In a model of
+    Sponza's three views, points of a roughness of 0.5 to 0.65 stray from paths by 0.16 to 0.20 in log2
+    as they are. By one read of a 16 by 16 image of each probe's light they stray by 0.19 to 0.28, and by
+    reads all over the lobe by 0.16 to 0.23. Even by all that a probe sees they stray by 0.14 to 0.18,
+    because it stands elsewhere than the surface.
   - Probes stand 0.2 cells off walls. Light is read on surfaces only, and between a wall and its
     probes nothing interpolates. A probe half a cell off is nearer all that lights the wall, and
     found too much in every room.
@@ -3868,6 +3875,10 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   walls meet came out a fifth darker than the walls.
   - It's the probes' light, less what they hold from the ways that something near blocks, plus the light
     that thing shows. What faces away shows none. So it's 1 wherever every way sends the same light.
+  - The less that's blocked, the narrower the lobe about its way that says what the probes hold there. A
+    cosine's takes in the open sky over a low thing. With the narrower one, the render lab's view of
+    metals comes 12% nearer the paths, by the shaded steps between them, and Sponza's views, the courtyard
+    and the window room 3 to 5%.
   - That light is the frame before's. Each frame keeps how bright its view is before fog and glass, a
     number for each pixel of the occlusion. Frames that show a channel go on by the last one's.
   - Occluders reach a cell of the cascade that lights the point, up to the scene's radius: past that the
@@ -3995,14 +4006,19 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     toward 0 each frame settled 2.5% too dark.
   - The lobes are right at any roughness, so they fade into the sky's light over the last tenth
     below `max_roughness`. Blurred mirrors fade over the last quarter.
+  - What's rougher than `max_roughness` takes the probes' light and share of the sky over its lobe, for
+    no rays. In Bistro that comes as near the paths from a roughness of 0.5 as from 0.65, so its rays end
+    there. Sponza's and the render lab's end at 0.65. From 0.5, Sponza's atrium would stray 4% farther, the
+    lab's night street 6%, and its metals, the rough ones of which show the ground under them, 16%.
   - `rough_reflections_match_paths_traced` holds floors and balls of roughness 0.045 to 0.5 to the
     paths, and `rough_reflections_follow_what_moves` a view and a block that move, the floor that the
     block uncovers, and a block that changes color.
   - Shading reads one texel in place of the blurs' levels, and takes no taps of the sky where the
     rays found it.
-  - Bistro at 3024×1890 and a render scale of 0.75 traces 0.31 million rays through the scene a
-    frame, and takes 29 ms on an M5 Max, 11 of them reflections. Rays dealt by material alone were
-    0.66 million, and by walks took its frame a third longer.
+  - Bistro at 3024×1890 and a render scale of 0.75 takes 24.5 ms on an M5 Max, 6 of them reflections.
+    With rays up to a roughness of 0.65 it takes 28, 9.6 of them reflections: the march through the
+    view 1, the rays through the scene 4.1, and the mean over each lobe 3.8. It then traces 0.31 million
+    rays through the scene a frame, where rays dealt by material alone were 0.66 million.
   - Lobes average at the drawn size. Four pixels sharing a quarter of the rays each saved 1 ms, and
     strayed a third more.
 - Without TAA, each pixel traces its mirror's ray, and shading blurs what the rays found by
@@ -4014,6 +4030,29 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     resize, traces all its rays through the scene, because the view has no colors yet to find.
   - What a ray finds is shaded before a ray toward the sun leaves it, and the sun's light waits for
     that ray. So a walk holds its ray and none of the point, as the paths' do.
+  - A lobe's ray lights one thing, by one lamp and one probe, picked at random by how much each
+    counts. The mean over a lobe holds hundreds of rays, and so all of them. In Bistro, the rays take
+    4.1 ms so, not 5.5, and the lab's views stray no farther from the paths, still or as they walk.
+    - It goes past what blends and past glass by chance, every other time where they're clear, and
+      lights what it stops at. Lighting each pane it passes, one ray held up the others of its SIMD
+      group. Stopping only as often as a pane holds light back, few rays stood for all of the sky it
+      mirrors, and were dimmed as specks.
+    - The lamp is picked by its light before its shadow, and its shadow alone is read. The sun's light
+      adds to it.
+    - The probe is one of a cascade's eight, picked as often as it weighs.
+    - The rays' mean is as bright as if each lit all, but the resolve's isn't. Fewer rays find a lamp
+      behind glass, each brighter, and the resolve dims more of them as specks. So Bistro's reflections
+      are 4% dimmer, most of it in its lanterns and on what they light.
+    - Rays of lobes under a roughness of 0.08, those of mirrors without TAA, and glass's light all they
+      find by all of it, because few rays average there.
+  - No cache keeps the light of places that rays hit, as id Tech 8's and SHaRC's do. Lighting the hits
+    takes under 2.4 ms in Bistro and 0.7 in Sponza. A cache would save a part of that, settle after
+    each cut, and leak where a ray is shorter than its cells.
+  - Tried and dropped: on a Mac that traces by hardware, a ray through the scene for each one due, which
+    took the last frame's color where the view showed its hit, in place of the march through the view's
+    depth. The view shows 40% of the hits in Bistro. A quarter of the rays could take their color, as
+    more hit beside an outline or a face's far side, where the march answers a sixth. It saved 0.2 to
+    0.4 ms, and the light came no nearer the paths.
 - A model surface too rough to show a reflection, or a dielectric whose specular is off, traces no
   ray. The pass that finds the normals marks it. Sponza at 3840×2160 goes from 15 ms a frame to 10.5
   on an M5 Max.

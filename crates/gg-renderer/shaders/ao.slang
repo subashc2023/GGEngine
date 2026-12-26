@@ -496,14 +496,24 @@ float fast_sine(float cosine) {
     return sqrt(max(1.0 - cosine * cosine, 0.0));
 }
 
+// The roughness whose lobe the sky is prefiltered by for what little is blocked round a way.
+static const float BLOCKED_ROUGHNESS = 0.5;
+
 // The luminance that the probes say comes from round `way`, over pi, of what they `found` there: its light, and
-// the share of the sky.
-float probed_light(Frame* frame, float4 found, float3 way) {
+// the share of the sky, whose light is over a cosine's lobe by `wide`, and over a narrower one by the rest.
+float probed_light(Frame* frame, float4 found, float3 way, float wide) {
     float3 light = found.rgb;
     if (frame->specular_levels > 0u) {
-        light += cubes[frame->irradiance]
-                     .SampleLevel(samplers[LINEAR_CLAMP], sky_way(frame->sky_turn, way), 0.0)
-                     .rgb * (found.a * frame->sky_luminance);
+        float3 turned = sky_way(frame->sky_turn, way);
+        float3 sky =
+            cubes[frame->irradiance].SampleLevel(samplers[LINEAR_CLAMP], turned, 0.0).rgb;
+        if (wide < 1.0) {
+            float level = BLOCKED_ROUGHNESS * float(frame->specular_levels - 1u);
+            float3 narrow =
+                cubes[frame->specular].SampleLevel(samplers[LINEAR_CLAMP], turned, level).rgb;
+            sky = lerp(narrow, sky, wide);
+        }
+        light += sky * (found.a * frame->sky_luminance);
     }
     return luminance(light);
 }
@@ -523,14 +533,18 @@ float probes_reach(Accumulation accumulation, float3 center, float3 normal, floa
     ways.normal = ways.vertex_normal;
     ways.view = normalize(mul(world, float4(view, 0.0)).xyz);
     float3 toward = normalize(mul(world, float4(blocked.way, 0.0)).xyz);
+    // Little that's blocked is all round its way, where a cosine's lobe takes in the open sky over it.
+    LobeShare lobe = lobe_share(ways.vertex_normal, toward, 0.0);
+    lobe.wide = saturate(share);
+    bool mature_only = (frame.probes.flags & PROBE_FLAG_MATURE_ONLY) != 0u;
     float4 round;
     float4 there;
-    bounce_diffuse_specular(frame, ways, toward, round, there);
-    float whole = probed_light(frame, round, ways.normal);
+    bounce_both_with<true, false>(frame, ways, toward, lobe, mature_only, 0.0, round, there);
+    float whole = probed_light(frame, round, ways.normal, 1.0);
     if (!(whole > 0.0)) {
         return 1.0;
     }
-    float held = min(share * probed_light(frame, there, toward), whole);
+    float held = min(share * probed_light(frame, there, toward, lobe.wide), whole);
     float light = (blocked.light + blocked.unknown * UNKNOWN_LIGHT * whole) / float(LIT_SLICES);
     float missed = (1.0 - pow(max(1.0 - share, 0.0), MISSED)) / share;
     return saturate(1.0 - missed * (held - light) / whole);

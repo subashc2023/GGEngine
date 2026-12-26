@@ -4844,8 +4844,9 @@ struct Glossy {
     square: Mesh<PackedVertex>,
     cube: Mesh<PackedVertex>,
     sphere: Mesh<PackedVertex>,
-    /// The glossy material, then the wall's, the first block's, the black one's and the lamp's.
-    materials: [gg_renderer::MaterialId; 5],
+    /// The glossy material, then the wall's, the first block's, the black one's, the lamp's and the
+    /// two panes'.
+    materials: [gg_renderer::MaterialId; 7],
     trial: Trial,
 }
 
@@ -4860,6 +4861,9 @@ struct Trial {
     red: bool,
     /// The floor is as bumpy as a street, by its normals.
     bumps: bool,
+    /// Two panes hang over the floor, out of view: one that blends, half as bright as the first block,
+    /// and red glass over it.
+    panes: bool,
     /// The radius of the ball that's glossy in the floor's place, or 0 for none.
     ball: f32,
     moves: Moves,
@@ -4879,6 +4883,7 @@ impl Default for Trial {
             lamp: 0.0,
             red: false,
             bumps: false,
+            panes: false,
             ball: 0.0,
             moves: Moves::Nothing,
             size: [320, 200],
@@ -4966,12 +4971,31 @@ impl Glossy {
             ..Material::default()
         };
         let gray = |gray: f32| unlit(Vec3::splat(gray));
+        let pane = Material {
+            base_color: Vec4::new(1.0, 1.0, 1.0, 0.5),
+            alpha: AlphaMode::Blend,
+            ..gray(1.0)
+        };
+        let glass = Material {
+            base_color: Vec4::new(1.0, 0.3, 0.3, 1.0),
+            transmission: 1.0,
+            workflow: metallic(0.0, 0.0),
+            ..Material::default()
+        };
         Self {
             square: model_square(&mut stores.meshes),
             cube: unit_box(&mut stores.meshes),
             sphere: sphere(&mut stores.meshes, 1.0, 64, 128),
-            materials: [&glossy, &gray(0.15), &unlit(block), &gray(0.01), &glowing]
-                .map(|material| stores.materials.add(material)),
+            materials: [
+                &glossy,
+                &gray(0.15),
+                &unlit(block),
+                &gray(0.01),
+                &glowing,
+                &pane,
+                &glass,
+            ]
+            .map(|material| stores.materials.add(material)),
             trial,
         }
     }
@@ -4986,7 +5010,7 @@ impl Glossy {
         );
         let [first, black] = BLOCKS;
         let slid = Vec3::X * slid;
-        let [glossy, gray, block, dark, glowing] = self.materials;
+        let [glossy, gray, block, dark, glowing, pane, glass] = self.materials;
         let round = self.trial.ball > 0.0;
         let ball = Mat4::from_scale_rotation_translation(
             Vec3::splat(self.trial.ball),
@@ -4999,6 +5023,14 @@ impl Glossy {
             Vec3::new(-0.2, 1.0, -1.2)
         };
         let lamp = boxed(hung, hung + Vec3::new(0.25, 0.25, 0.2));
+        let hangs = |up: f32| {
+            let turned = Quat::from_rotation_x(PI / 2.0);
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(5.0, 5.0, 1.0),
+                turned,
+                Vec3::new(0.0, up, 0.0),
+            )
+        };
         let places = [
             (
                 true,
@@ -5016,6 +5048,8 @@ impl Glossy {
             (true, self.cube, boxed(black[0], black[1]), dark),
             (self.trial.lamp > 0.0, self.cube, lamp, glowing),
             (round, self.sphere, ball, glossy),
+            (self.trial.panes, self.square, hangs(3.4), pane),
+            (self.trial.panes, self.square, hangs(3.6), glass),
         ];
         let mut draws = Draws::default();
         for (id, (shown, mesh, transform, material)) in (1..).zip(places) {
@@ -5303,10 +5337,10 @@ fn hold(trials: &[(Trial, Bounds)]) {
 /// Rough reflections match paths traced.
 ///
 /// Under TAA, what's glossy in [`Glossy`] shows the paths' light: at the blocks' feet, where a
-/// reflection sharpens, at a glance, where it stretches, under a lamp, and round a ball. It holds
-/// still, drawn at the view's size or below. A mirror's stays as sharp as its rays, whatever the
-/// frames held. Without rays through the scene, more is off where the view shows nothing, but the
-/// blocks still meet their reflections.
+/// reflection sharpens, at a glance, where it stretches, under a lamp, under panes that rays pass,
+/// and round a ball. It holds still, drawn at the view's size or below. A mirror's stays as sharp as
+/// its rays, whatever the frames held. Without rays through the scene, more is off where the view
+/// shows nothing, but the blocks still meet their reflections.
 ///
 /// A lamp 100 times as bright as white is 5 to 8% dim, most of it by antialiasing, which weighs
 /// light by 1 / (1 + its luminance). On bumps, few rays find it, and it's blotched, but its blotches
@@ -5356,6 +5390,14 @@ pub(crate) fn rough_reflections_match_paths_traced() {
                 ..lit
             },
             bounds(0.02, 0.018, 0.06, 0.3, 1.0),
+        ),
+        (
+            Trial {
+                panes: true,
+                ..floor
+            },
+            // One square at a block's foot is 23 to 32% off, by which random numbers the rays take.
+            bounds(0.02, 0.018, 0.06, 0.4, 1.0),
         ),
         (
             Trial { metal: 0.0, ..lit },

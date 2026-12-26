@@ -518,7 +518,8 @@ struct Frame {
     // What an emission of 1 shows as, `exposure` over `emission_exposure`.
     float emission_shown;
     // The image of how much of the sky shows to each of `probes` by direction, bindless
-    // (bounce.slang's `sky_share`). 0 without bounce light, and outside the view's shading.
+    // (bounce.slang's `sky_share`). 0 without bounce light, and in passes that neither shade the view,
+    // find its occlusion nor shade what its reflections find.
     uint sky_shares;
 };
 

@@ -770,11 +770,12 @@ bool cascade_bounce_single<let LOBES : bool>(Frame* frame, uint cascade, Ways wa
 
 // Evaluates one cascade at `ways` for both diffuse (`ways.normal`) and specular (`reflect_dir`),
 // sharing the geometric Chebyshev and backface weights across both octahedral lookups. Where `LOBES`,
-// `lobe` takes the specular (`over_lobe`), else a cosine's.
-bool cascade_bounce_pair<let LOBES : bool>(Frame* frame, uint cascade, Ways ways,
-                                           float3 reflect_dir, LobeShare lobe, bool mature_only,
-                                           out float4 diff_value, out float4 spec_value,
-                                           out float blend) {
+// `lobe` takes the specular (`over_lobe`), else a cosine's. Where `ONE`, one probe stands for all, picked
+// by `chance`, a random number from 0 to below 1, as often as it weighs, for 2 reads of their light and one
+// of their shares of the sky in place of 16 and 8. What's left of `chance` is uniform still.
+bool cascade_bounce_pair<let LOBES : bool, let ONE : bool>(
+    Frame* frame, uint cascade, Ways ways, float3 reflect_dir, LobeShare lobe, bool mature_only,
+    inout float chance, out float4 diff_value, out float4 spec_value, out float blend) {
     diff_value = float4(0.0);
     spec_value = float4(0.0);
     blend = 0.0;
@@ -809,6 +810,7 @@ bool cascade_bounce_pair<let LOBES : bool>(Frame* frame, uint cascade, Ways ways
     float spec_sky_sum = 0.0;
     float weight_sum = 0.0;
     float mature_sum = 0.0;
+    uint picked = 0u;
     for (uint i = 0u; i < 8u; i++) {
         uint3 step = uint3(i & 1u, (i >> 1u) & 1u, i >> 2u);
         uint3 p = uint3(base) + step;
@@ -840,6 +842,14 @@ bool cascade_bounce_pair<let LOBES : bool>(Frame* frame, uint cascade, Ways ways
         if (!(mature > 0.0)) {
             continue;
         }
+        if (ONE) {
+            mature_sum += mature;
+            float share = mature / mature_sum;
+            bool takes = chance < share;
+            chance = takes ? chance / share : (chance - share) / (1.0 - share);
+            picked = takes ? index : picked;
+            continue;
+        }
         uint2 tile = probe_texel(slot, index);
         float4 diff_sample = irradiance.SampleLevel(clamp_, irradiance_uv(tile, ways.normal), 0.0);
         float4 spec_sample = irradiance.SampleLevel(clamp_, irradiance_uv(tile, reflect_dir), 0.0);
@@ -863,6 +873,17 @@ bool cascade_bounce_pair<let LOBES : bool>(Frame* frame, uint cascade, Ways ways
     blend = coverage * edge_fade * saturate(mature_sum / weight_sum);
     if (!(blend > 0.0)) {
         return false;
+    }
+    if (ONE) {
+        uint2 tile = probe_texel(slot, picked);
+        diff_value = irradiance.SampleLevel(clamp_, irradiance_uv(tile, ways.normal), 0.0);
+        spec_value = irradiance.SampleLevel(clamp_, irradiance_uv(tile, reflect_dir), 0.0);
+        diff_value = float4(decode_irradiance(diff_value.rgb), saturate(diff_value.a));
+        spec_value = float4(decode_irradiance(spec_value.rgb), saturate(spec_value.a));
+        if (LOBES) {
+            spec_value = over_lobe(frame, slot, picked, reflect_dir, lobe, spec_value);
+        }
+        return true;
     }
     float inv = 1.0 / mature_sum;
     diff_value = float4(diff_geom_sum, diff_sky_sum) * inv;
@@ -921,8 +942,8 @@ float4 bounce_at(Frame* frame, Ways ways) {
     return bounce_at_with(frame, ways, mature_only);
 }
 
-// `bounce_at` over GGX's lobe of `roughness` about `ways.normal`, for a view's shading alone, whose frame
-// has the sky's shares.
+// `bounce_at` over GGX's lobe of `roughness` about `ways.normal`, for passes whose frame has the sky's
+// shares.
 float4 bounce_along(Frame* frame, Ways ways, float roughness) {
     bool mature_only = (frame.probes.flags & PROBE_FLAG_MATURE_ONLY) != 0u;
     LobeShare lobe = lobe_share(ways.vertex_normal, ways.normal, roughness);
@@ -941,10 +962,11 @@ float4 bounce_along(Frame* frame, Ways ways, float roughness) {
 #endif
 
 // Samples bounce light across all active cascades for both diffuse (`ways.normal`) and specular
-// (`reflect_dir`), sharing geometric weights and smooth cascade blending.
-void bounce_both_with<let LOBES : bool>(Frame* frame, Ways ways, float3 reflect_dir, LobeShare lobe,
-                                        bool mature_only, out float4 diffuse_bounce,
-                                        out float4 specular_bounce) {
+// (`reflect_dir`), sharing geometric weights and smooth cascade blending. Where `ONE`, by one probe a
+// cascade, picked by `chance`.
+void bounce_both_with<let LOBES : bool, let ONE : bool>(
+    Frame* frame, Ways ways, float3 reflect_dir, LobeShare lobe, bool mature_only, float chance,
+    out float4 diffuse_bounce, out float4 specular_bounce) {
     if (frame.probes.irradiance == 0u) {
         diffuse_bounce = float4(0.0, 0.0, 0.0, 1.0);
         specular_bounce = float4(0.0, 0.0, 0.0, 1.0);
@@ -958,8 +980,8 @@ void bounce_both_with<let LOBES : bool>(Frame* frame, Ways ways, float3 reflect_
         float4 diff_val;
         float4 spec_val;
         float blend;
-        if (cascade_bounce_pair<LOBES>(frame, c, ways, reflect_dir, lobe, mature_only, diff_val,
-                                       spec_val, blend)) {
+        if (cascade_bounce_pair<LOBES, ONE>(frame, c, ways, reflect_dir, lobe, mature_only, chance,
+                                            diff_val, spec_val, blend)) {
             float w = remaining * blend;
             diff_res += w * diff_val;
             spec_res += w * spec_val;
@@ -981,8 +1003,18 @@ void bounce_both_with<let LOBES : bool>(Frame* frame, Ways ways, float3 reflect_
 void bounce_diffuse_specular(Frame* frame, Ways ways, float3 reflect_dir,
                              out float4 diffuse_bounce, out float4 specular_bounce) {
     bool mature_only = (frame.probes.flags & PROBE_FLAG_MATURE_ONLY) != 0u;
-    bounce_both_with<false>(frame, ways, reflect_dir, COSINE, mature_only, diffuse_bounce,
-                            specular_bounce);
+    bounce_both_with<false, false>(frame, ways, reflect_dir, COSINE, mature_only, 0.0,
+                                   diffuse_bounce, specular_bounce);
+}
+
+// `bounce_diffuse_along` by one probe a cascade, picked by `chance`: its mean over many rays, each of which
+// takes a chance of its own, is that light.
+void bounce_by_one(Frame* frame, Ways ways, float3 reflect_dir, float roughness, float chance,
+                   out float4 diffuse_bounce, out float4 specular_bounce) {
+    bool mature_only = (frame.probes.flags & PROBE_FLAG_MATURE_ONLY) != 0u;
+    LobeShare lobe = lobe_share(ways.vertex_normal, reflect_dir, roughness);
+    bounce_both_with<true, true>(frame, ways, reflect_dir, lobe, mature_only, chance, diffuse_bounce,
+                                 specular_bounce);
 }
 
 // `bounce_diffuse_specular`, its specular over GGX's lobe of `roughness`, as `bounce_along`.
@@ -990,13 +1022,14 @@ void bounce_diffuse_along(Frame* frame, Ways ways, float3 reflect_dir, float rou
                           out float4 diffuse_bounce, out float4 specular_bounce) {
     bool mature_only = (frame.probes.flags & PROBE_FLAG_MATURE_ONLY) != 0u;
     LobeShare lobe = lobe_share(ways.vertex_normal, reflect_dir, roughness);
-    bounce_both_with<true>(frame, ways, reflect_dir, lobe, mature_only, diffuse_bounce,
-                           specular_bounce);
+    bounce_both_with<true, false>(frame, ways, reflect_dir, lobe, mature_only, 0.0, diffuse_bounce,
+                                  specular_bounce);
 }
 
 // `bounce_both_with` for what a probe's ray finds. It reads all active probes (`age >= 1`), so that
 // light bounces on while they warm.
 void bounce_for_probe(Frame* frame, Ways ways, float3 toward, out float4 diffuse_bounce,
                       out float4 specular_bounce) {
-    bounce_both_with<false>(frame, ways, toward, COSINE, false, diffuse_bounce, specular_bounce);
+    bounce_both_with<false, false>(frame, ways, toward, COSINE, false, 0.0, diffuse_bounce,
+                                   specular_bounce);
 }

@@ -366,12 +366,10 @@ Each phase's milestones, and what each deferred, are in git history.
   - Of shading and glass, all lights take about 5.5 ms, 3.6 of it their shadows
     ([DEFECTS.md](DEFECTS.md) has a fix). The sky's and bounce light take about 4, 1.4 of it the
     look-ups in probes. Those at half the view's size would save under 0.5 ms, by estimate.
-  - With traced reflections, it takes 38 ms at a render scale of 0.75, 15 of them reflections: their
-    rays 8, and the mean over each lobe 5. Dynamic resolution draws it at 0.5, in 25 ms: reflections
-    8.5, probes 4.4, shading 3.9 and glass 3.
-    - Leaving lobes from roughness 0.5 up to the probes' light would save 4.6 ms, but light is then 4
-      to 7% farther from the paths' in Bistro, Sponza and the lab's glossy hall. It waits for probes
-      that keep their light, or their share of the sky, by direction.
+  - With traced reflections, it takes 24.5 ms at a render scale of 0.75, 6 of them reflections. Dynamic
+    resolution draws it at 0.5, in 16.4 ms: reflections 3.3, shading 3.1 and probes 1.9.
+    - Its rays end at a roughness of 0.5. At 0.4 they would save another 1 ms, for light 1.5% farther
+      from the paths'.
 - **Probes that find at once what begins to glow**: no look starts when a material starts or stops
   glowing or a shutter closes by its transform. Each probe finds it by its own rays, so a shuttered
   sun is two thirds gone in 200 frames, where a lamp that's switched takes 15. A look by new rays, begun

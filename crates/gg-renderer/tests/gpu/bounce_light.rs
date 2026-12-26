@@ -3898,7 +3898,8 @@ pub(crate) fn bounce_light_of_a_finely_textured_glow_is_even() {
 ///
 /// The floor, the open sky over it and a dark wall at its end are behind the camera, so only rays
 /// find them. Paths find the wall's 0.05 of the sky's light in it. By the sky that the floor's normal
-/// sees, it would show 0.50, and by what the probes see round its mirror way, 0.29.
+/// sees, it would show 0.50, by what the probes see over a hemisphere about its mirror way 0.29, and by
+/// the sky's share round that way 0.12.
 pub(crate) fn metal_in_a_mirror_reflects_what_stands_before_it() {
     const SIZE: [u32; 2] = [96, 96];
     let Some(mut renderer) = bounce_renderer(SIZE[0], SIZE[1]) else {
@@ -3958,7 +3959,7 @@ pub(crate) fn metal_in_a_mirror_reflects_what_stands_before_it() {
     let traced = mean_luminance(&traced_light(&mut renderer, &mut stores, view, 256, 8));
     println!("metal in a mirror: {raster:.3}, and paths' {traced:.3}");
     assert!(
-        raster < traced + 0.3,
+        raster < traced + 0.12,
         "metal in a mirror shows {raster:.3} of the sky, and paths {traced:.3}"
     );
     shut_down(renderer);

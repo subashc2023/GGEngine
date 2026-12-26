@@ -1386,7 +1386,7 @@ impl Plan {
         }
     }
 
-    /// The bindless slot of the sky's shares, `FrameData::sky_shares`, for a view's shading.
+    /// The bindless slot of the sky's shares, `FrameData::sky_shares`.
     pub(crate) fn sky_shares(&self, sampled: &dyn Fn(ImageId) -> u32) -> u32 {
         sampled(self.images[3])
     }

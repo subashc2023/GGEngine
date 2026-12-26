@@ -4269,8 +4269,8 @@ struct RtReflectionData {
     float depth_add;
     // 88..92: padding.
     float _pad0;
-    // 92..96: not 0 where each ray is a way over its surface's lobe (`Trace::noise` in
-    // reflections.slang): `surfaces` holds lobe.slang's surfaces, and `push.tree` each pixel's ray.
+    // 92..96: `Trace::noise` in reflections.slang, not 0 where each ray is a way over its surface's
+    // lobe: `surfaces` holds lobe.slang's surfaces, and `push.tree` each pixel's ray.
     uint lobes;
     // 96..104: view dimensions in pixels.
     uint2 size;
@@ -4356,20 +4356,142 @@ struct ReflectedRay {
     // The light found so far, and the share of what's farther that reaches the pixel.
     float3 light;
     float3 throughput;
-    // How far its first hit is: below 0 before one.
+    // How far its first hit is, past those that `goes_past` passed: below 0 before one.
     float first;
     // Whether it left the scene.
     bool escaped;
+    // What's left of the random number that has it stop or go on (`goes_past`).
+    float chance;
 };
+
+// A number from 0 to below 1 for `pixel` in a frame of noise `lobes` (`RtReflectionData::lobes`), by
+// steps of `by`: a third, fourth and fifth of `noise_at`'s, whose two turn a ray over its lobe. Were a
+// ray's picks its way's own numbers, each way would always find the same lamp.
+//
+// A pixel steps by 288 of `by` a frame, which must be far from a whole number. The golden ratio's is
+// 0.006 off one, so a pixel would pick the same lamp frame after frame. `Frame::sky_noise` can't stand
+// for `lobes`: while the view holds still it repeats after 8 to 32 frames, and rays' ways after 64.
+float chance_at(uint2 pixel, uint lobes, float by) {
+    uint frame = max(lobes, 1u) - 1u;
+    return frac(float(hilbert_index(pixel.x % 64, pixel.y % 64) + 288 * (frame % 64)) * by);
+}
+
+// One of the lamps that light a point, picked as often as its light is of all of theirs before their
+// shadows. So one shadow stands for all of them, and the mean over a lobe's rays holds each.
+struct LampPick {
+    uint lamp;
+    // The picked lamp's light, as luminance, and all of theirs.
+    float light;
+    float sum;
+    // What's left of the random number that picks, uniform still.
+    float chance;
+};
+
+// What lamp `i` reflects from `lit`, as `reflected` has it with hard shadows; or where `picks`, none yet,
+// as `pick` weighs it against the others.
+float3 lamp_light(Light* lights, LampMaps lamps, Surface lit, uint i, uint shadowing, float3 shadow,
+                  bool picks, inout LampPick pick) {
+    float3 light = reflected<0>(lights, push.coat, lamps, lit, i, picks ? i : shadowing,
+                                picks ? float3(1.0) : shadow, true, float3(0.0));
+    if (!picks) {
+        return light;
+    }
+    float own = luminance(light);
+    if (own > 0.0) {
+        pick.sum += own;
+        float share = own / pick.sum;
+        if (pick.chance < share) {
+            pick.lamp = i;
+            pick.light = own;
+            pick.chance /= share;
+        } else {
+            pick.chance = (pick.chance - share) / (1.0 - share);
+        }
+    }
+    return float3(0.0);
+}
+
+// Whether `ray`, one of many over a lobe, lights the one thing it stops at. Those of a lobe about a
+// pixel wide light all they pass, as few rays average there.
+bool lights_one(RtReflectionData rt, ReflectedFrom from) {
+    return rt.lobes != 0u && lobe_surface(from.surface.z).x >= NARROW;
+}
+
+// Whether `ray` goes on past `hit`, if it `lights_one`: past a pane's culled back, and by chance past
+// what blends or is glass. Its share of the light then grows by how rare its choice was, so the mean of a
+// lobe's rays holds all that each could show. No ray waits for others of its SIMD group to light what
+// they pass: in Bistro, whose windows are panes, that took a third of the time.
+bool goes_past(Hit hit, inout ReflectedRay ray) {
+    Frame frame = loadAligned<8>(push.frame);
+    Traced* traced = &push.traced[hit.instance];
+    Material* what = &frame.materials[traced->material];
+    if ((what->flags & BLENDED) == 0u && !(what->transmission > 0.0)) {
+        return false;
+    }
+    RtReflectionData rt = loadAligned<8>((RtReflectionData*)push.probes);
+    ReflectedFrom from;
+    reflected_from(rt, ray.pixel, from);
+    if (!lights_one(rt, from)) {
+        return false;
+    }
+    float spread_angle = abs(rt.view_mul.y) / float(max(rt.size.y, 1u));
+    HitDiffs diffs;
+    Found at = found_with_diffs(frame.materials, hit, ray.direction, from.start, from.away,
+                                spread_angle, diffs);
+    Material material = at.material;
+    bool is_glass = material.transmission > 0.0;
+    float3 past = float3(1.0);
+    float share = 1.0;
+    if (at.front || (traced->flags & TRACED_BOTH_FACES) != 0u) {
+        float4 color = sampled_by(material, 0, at.uv, diffs.duv_1, diffs.duv_2)
+            * material.base_color * at.color;
+        float alpha = (material.flags & BLENDED) != 0u ? saturate(color.a) : 1.0;
+        past = float3(1.0 - alpha);
+        if (is_glass) {
+            bool glossy = (material.flags & SPECULAR_GLOSSINESS) != 0u;
+            float metallic = glossy
+                ? 0.0
+                : saturate(material.metallic
+                           * sampled_by(material, 1, at.uv, diffs.duv_1, diffs.duv_2).b);
+            float3 glass_reflected;
+            float3 through;
+            glass_faces(material, color.rgb, max(abs(dot(at.geometric, ray.direction)), 1.0e-4),
+                        glass_reflected, through);
+            past += alpha * saturate((1.0 - metallic) * material.transmission * through);
+        }
+        share = saturate(luminance(past));
+    } else if (is_glass && (material.flags & SOLID) != 0u) {
+        // Its exit takes its share in `reflect_step`.
+        return false;
+    }
+    // Half stop at the clearest pane too. Were it only as many as the light it holds back, each would
+    // stand for so much of the sky it mirrors that resolve.slang took it for a speck, and dimmed it.
+    float goes = share > 0.999 ? 1.0 : min(share, 0.5);
+    if (ray.chance < goes) {
+        ray.chance /= goes;
+        ray.throughput *= past / goes;
+        ray.origin = offset_ray(at.world, at.front ? -at.geometric : at.geometric);
+        return true;
+    }
+    ray.chance = (ray.chance - goes) / (1.0 - goes);
+    ray.throughput /= 1.0 - goes;
+    return false;
+}
 
 // Takes `ray` to what it finds next, and adds the light there. False once the ray
 // ends. Where the shadows' maps don't reach, the light casting them is left in `shadow`, which the
 // caller traces once all that shades the point is let go.
 bool reflect_step<S : IScene>(S scene, inout ReflectedRay ray, inout ShadowRay shadow) {
-    Hit hit = scene.nearest_face(loadAligned<8>(push.frame).materials, ray.origin, ray.direction);
-    if (!hit.found) {
-        ray.escaped = true;
-        return false;
+    Hit hit;
+    for (uint passed = 0u; passed <= RT_REFLECTION_PASSES; passed++) {
+        hit = scene.nearest_face(loadAligned<8>(push.frame).materials, ray.origin, ray.direction);
+        if (!hit.found) {
+            ray.escaped = true;
+            return false;
+        }
+        if (passed == RT_REFLECTION_PASSES || !goes_past(hit, ray)) {
+            break;
+        }
     }
     // Read once the walk is done, the frame whole, as `traced` says why.
     Frame frame = loadAligned<8>(push.frame);
@@ -4487,6 +4609,7 @@ bool reflect_step<S : IScene>(S scene, inout ReflectedRay ray, inout ShadowRay s
         // Direct light by clustered lights, and off the view by the world-space light grid. The
         // shadow maps shadow the light that casts them, and where they don't reach, a ray does.
         float3 direct = float3(0.0);
+        bool picks = lights_one(rt, from);
         if (frame.light_count > 0u) {
             uint found_cluster = cluster(push.frame, at.world);
             uint shadowing = frame.shadows.light;
@@ -4517,6 +4640,7 @@ bool reflect_step<S : IScene>(S scene, inout ReflectedRay ray, inout ShadowRay s
                 shadow.way = to_light;
                 shadow.reach = FARTHEST;
             }
+            LampPick pick = { 0u, 0.0, 0.0, chance_at(ray.pixel, rt.lobes, 0.44224957) };
             uint everywhere = frame.clusters.everywhere;
             for (uint i = 0u; i < everywhere; i++) {
                 direct += reflected<0>(frame.lights, push.coat, lamps, lit, i, shadowing,
@@ -4545,9 +4669,8 @@ bool reflect_step<S : IScene>(S scene, inout ReflectedRay ray, inout ShadowRay s
                     uint count = min(buf[wbase + cell], MOST_IN_CLUSTER);
                     uint list_base = wbase + WORLD_GRID_CELLS + cell * frame.clusters.words;
                     for (uint k = 0u; k < count; k++) {
-                        direct += reflected<0>(frame.lights, push.coat, lamps, lit,
-                                               buf[list_base + k], shadowing, sun_shadow, true,
-                                               float3(0.0));
+                        direct += lamp_light(frame.lights, lamps, lit, buf[list_base + k],
+                                             shadowing, sun_shadow, picks, pick);
                     }
                 } else {
                     for (uint i = everywhere; i < MOST_LIGHTS && i < frame.light_count; i++) {
@@ -4558,8 +4681,8 @@ bool reflect_step<S : IScene>(S scene, inout ReflectedRay ray, inout ShadowRay s
                         if (shining.kind != 0u && reach2 >= 1.0) {
                             continue;
                         }
-                        direct += reflected<0>(frame.lights, push.coat, lamps, lit, i, shadowing,
-                                               sun_shadow, true, float3(0.0));
+                        direct += lamp_light(frame.lights, lamps, lit, i, shadowing, sun_shadow,
+                                             picks, pick);
                     }
                 }
             } else {
@@ -4568,9 +4691,14 @@ bool reflect_step<S : IScene>(S scene, inout ReflectedRay ray, inout ShadowRay s
                 uint base = frame.clusters.across * frame.clusters.down * frame.clusters.slices
                     + found_cluster * frame.clusters.words;
                 for (uint k = 0u; k < count; k++) {
-                    direct += reflected<0>(frame.lights, push.coat, lamps, lit, at_bits[base + k],
-                                           shadowing, sun_shadow, true, float3(0.0));
+                    direct += lamp_light(frame.lights, lamps, lit, at_bits[base + k], shadowing,
+                                         sun_shadow, picks, pick);
                 }
+            }
+            if (pick.sum > 0.0) {
+                direct += reflected<0>(frame.lights, push.coat, lamps, lit, pick.lamp, shadowing,
+                                       sun_shadow, true, float3(0.0))
+                    * (pick.sum / pick.light);
             }
         }
 
@@ -4585,8 +4713,15 @@ bool reflect_step<S : IScene>(S scene, inout ReflectedRay ray, inout ShadowRay s
             ways.vertex_normal = lit.vertex_normal;
             ways.normal = lit.normal;
             ways.view = -ray.direction;
-            bounce_diffuse_specular(push.frame, ways, hit_reflect, diffuse_probed,
-                                    specular_probed);
+            // Apart, which takes a third of a millisecond of Bistro less than one look-up for both.
+            if (picks) {
+                bounce_by_one(push.frame, ways, hit_reflect, lit.roughness,
+                              chance_at(ray.pixel, rt.lobes, 0.41421356), diffuse_probed,
+                              specular_probed);
+            } else {
+                bounce_diffuse_along(push.frame, ways, hit_reflect, lit.roughness, diffuse_probed,
+                                     specular_probed);
+            }
         }
         SamplerState clamp_ = samplers[LINEAR_CLAMP];
         float3 sky_diff = float3(0.0);
@@ -4602,11 +4737,7 @@ bool reflect_step<S : IScene>(S scene, inout ReflectedRay ray, inout ShadowRay s
             float3 prefiltered = cubes[frame.specular]
                 .SampleLevel(clamp_, sky_way(frame.sky_turn, hit_reflect), level)
                 .rgb;
-            // Of what lies above the horizon, as `sky_light` takes it.
-            float above = max(0.5 * (1.0 + max(dot(lit.vertex_normal, hit_reflect), 0.0)), 0.25);
-            float share = saturate(specular_probed.a / above);
-            specular_probed.rgb *= saturate((1.0 - share) / max(1.0 - specular_probed.a, 1e-4));
-            sky_spec = prefiltered * share * frame.sky_luminance;
+            sky_spec = prefiltered * specular_probed.a * frame.sky_luminance;
         }
         float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
         float3 hit_reflectance = specular_reflectance(push.frame, push.coat, lit, dielectric);
@@ -4636,7 +4767,7 @@ bool reflect_step<S : IScene>(S scene, inout ReflectedRay ray, inout ShadowRay s
     }
     ray.light += ray.throughput * (alpha * hit_radiance);
     shadow.light *= ray.throughput * alpha;
-    if (!is_blended && !is_glass) {
+    if ((!is_blended && !is_glass) || lights_one(rt, from)) {
         ray.throughput = float3(0.0);
         return false;
     }
@@ -4732,8 +4863,9 @@ void reflect_end(ReflectedRay ray) {
 void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
     uint packed = ((uint*)push.sums)[idx];
     uint2 pixel = uint2(packed & 0xFFFFu, packed >> 16u);
+    RtReflectionData rt = loadAligned<8>((RtReflectionData*)push.probes);
     ReflectedFrom from;
-    if (!reflected_from(loadAligned<8>((RtReflectionData*)push.probes), pixel, from)) {
+    if (!reflected_from(rt, pixel, from)) {
         return;
     }
     ReflectedRay ray;
@@ -4744,6 +4876,7 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
     ray.throughput = float3(1.0);
     ray.first = -1.0;
     ray.escaped = false;
+    ray.chance = chance_at(pixel, rt.lobes, 0.73205081);
     for (uint pass = 0u; pass <= RT_REFLECTION_PASSES; pass++) {
         ShadowRay shadow = no_shadow_ray();
         bool goes_on = reflect_step(scene, ray, shadow);
