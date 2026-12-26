@@ -5,7 +5,7 @@ Rules for work on rendering, beside the workspace's [AGENTS.md](../../AGENTS.md)
 ## Holding paths traced to Cycles
 
 `paths_traced_through_the_cornell_box_match_cycles` compares paths traced with Cycles' renders of
-thirteen boxes, at 1 and 8 bounces:
+fourteen boxes, at 1 and 8 bounces:
 [tests/references/cornell_box.txt](tests/references/cornell_box.txt), lit by an emitter,
 [cornell_box_lights.txt](tests/references/cornell_box_lights.txt), by point lights and the sun,
 [cornell_box_sized_lights.txt](tests/references/cornell_box_sized_lights.txt), by lights of a size,
@@ -23,8 +23,9 @@ normal-mapped, [cornell_box_smooth.txt](tests/references/cornell_box_smooth.txt)
 coarse smooth spheres, one normal-mapped,
 [cornell_box_glass.txt](tests/references/cornell_box_glass.txt), its blocks solids of smooth
 glass, [cornell_box_rough_glass.txt](tests/references/cornell_box_rough_glass.txt), that glass
-rough, and [cornell_box_thin_glass.txt](tests/references/cornell_box_thin_glass.txt), thin walls
-of glass, smooth and frosted. `paths_traced_under_the_sky_match_cycles` holds them alike under an
+rough, [cornell_box_thin_glass.txt](tests/references/cornell_box_thin_glass.txt), thin walls
+of glass, smooth and frosted, and [cornell_box_fog.txt](tests/references/cornell_box_fog.txt), the first
+box in fog. `paths_traced_under_the_sky_match_cycles` holds them alike under an
 image sky: [open_sky.txt](tests/references/open_sky.txt), open ground under a sky made in code, its
 sun in its image.
 After changing a scene file, render each of its references again in Blender 5.3 or later, from the
@@ -116,11 +117,19 @@ cargo gg render-lab --time --update             # keep this build to time the ne
 - Commit the showcase's `render_lab.scores` with the change that moves it. `--scene` and `--view`
   with `--update` rewrite only their own lines.
 - With its references kept, the lab takes 13 to 25 s a view on an M5 Max, 85 for Bistro, and about 6
-  minutes for all of them. A view's reference takes 3 to 10 minutes to trace there, once. It's
-  traced again after a change to the tracer, or to what the view itself shows or its files, not
-  after one to the raster or to another view. `--references DIR` shares another checkout's.
-- A digest can't see every cause. After changing how the engine reads models or images, or skies
-  before the tracer samples them, pass `--fresh`.
+  minutes for all of them. A view's reference takes 3 to 10 minutes to trace there, once.
+- A reference is traced again when its first 4 paths a pixel come out otherwise, which each run
+  checks. So nothing needs `--fresh` but a change that only later paths show. What's kept stays for the
+  builds that find it again, and `--references DIR` shares another checkout's.
+- `cycles` holds a view's traced light to a still of the view by Cycles, in the showcase's
+  `cycles` folder. It's all that sees a fault the raster and the paths share, such as in how models are
+  read. After changing a view of `render_lab.ron` or its models, render its still again:
+
+```sh
+blender --background --factory-startup --python-exit-code 1 --python tools/blender/cycles_view.py -- \
+  '{"game": "games/showcase", "scene": "render_lab", "views": ["Foliage"]}'
+```
+
 - `sponza` and `bistro` need `cargo gg --project games/showcase fetch`. Without their models, the
   lab skips them and says so, and `--check` fails unless `--scene` names others. After renaming or
   removing a view, `--update` drops its old scores.
@@ -149,6 +158,8 @@ GG_RETRACE=30000 cargo test -p gg-renderer --test gpu -- "the_same: reflections"
 - 3,000 frames find a fault of 1 frame in 1,000 19 times in 20.
 - Reflections over lobes still fail in about 1 frame of 24,000. Where only they fail, and once, trace
   them again before blaming a change.
+- Paths in fog fail in about 1 frame of 1,000, at a pixel or three. Small edits to them, such as an axis
+  for a lamp's inside, took that to 1 in 4.
 - The light gathered at close range fails in about 1 frame of 460. Compare its rate with that of a
   build from before the change.
 - Where a kernel fails, have its walks hold less, as [trace.slang](shaders/trace.slang)'s header says.

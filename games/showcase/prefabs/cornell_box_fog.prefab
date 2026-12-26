@@ -1,0 +1,54 @@
+(
+    entities: {
+        "0767f9ae8a2a36bc": (
+            Light: (
+                kind: Point,
+                color: (0.3, 0.5, 1.0),
+                intensity: 0.04,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: true,
+                shadow_distance: 100.0,
+                radius: 0.02,
+                angle: 0.0,
+            ),
+            Name: ("Blue lamp"),
+            Parent: ("0f0836095bf6866e"),
+            Transform: (
+                translation: (0.42, 0.25, 0.12),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "0f0836095bf6866e": (
+            ModelRoot: ("1ccf1cf12e2a548e"),
+            Name: ("Cornell box"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "8213226d8d9fffef": (
+            ModelRoot: ("1806473bfb2d1d21"),
+            Name: ("White block"),
+            Parent: ("0f0836095bf6866e"),
+            Transform: (
+                translation: (0.186, 0.0, 0.1685),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "f588391585fe999e": (
+            ModelRoot: ("be39e2991144155b"),
+            Name: ("White block 2"),
+            Parent: ("0f0836095bf6866e"),
+            Transform: (
+                translation: (0.3685, 0.0, 0.3515),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

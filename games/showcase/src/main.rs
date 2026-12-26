@@ -343,6 +343,8 @@
 //! - Cloth (`prefabs/cornell_box_cloth.prefab`): the tall block dark red velvet, the short one light
 //!   cotton, and a sphere of blue car paint under dust, with a linen curtain and a paper lantern
 //!   that let light through, lit by its ceiling's light and the sun.
+//! - Fog (`prefabs/cornell_box_fog.prefab`): the first box full of fog, lit by its ceiling's light and
+//!   a small blue lamp. The view has an environment of its own, for the fog.
 //!
 //! # Render lab
 //!
@@ -358,7 +360,8 @@
 //! - Lights have real sizes: a bulb's radius of 2.1 cm, a street lamp's of 5 cm, the sun's 0.53
 //!   degrees. A closed bulb would shut in a light traced as a point, so the lamps' shades hide that
 //!   they hold none, and a street lamp's light is under its lens, whose own glow is dim beside it.
-//! - No view is graded, blurred or fogged, because paths traced show none of that.
+//! - No view is graded or blurred, because paths traced show none of that. None is fogged:
+//!   `sponza.ron` has two that are.
 //!
 //! Its views:
 //!

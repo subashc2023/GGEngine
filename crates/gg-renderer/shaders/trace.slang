@@ -69,6 +69,11 @@
 // - Shadow rays from a smooth triangle near its terminator start off it, lifted toward the smooth
 //   surface its corners' normals stand for, as Cycles' Geometry Offset of 0.1 lifts them
 //   (`shadow_from`). So a coarse smooth mesh's terminator doesn't step from facet to facet.
+// - Height fog (`IN_AIR`) scatters paths on their way, as fog.slang's density has it: a homogeneous
+//   phase function, Henyey-Greenstein's, and as much of the light scattered again as its color says.
+//   Each scattering is a bounce, as Cycles' volume bounces are. Shadow rays are dimmed by what the
+//   fog takes out along them, in closed form. A frame with fog traces by an entry compiled for it
+//   (src/trace.rs's `KERNELS`), so the others hold none of this. An atmosphere's haze stays out.
 // - The first hit is antialiased by jittering each path within its pixel: a box filter a pixel
 //   wide, as Cycles' Box filter of width 1.
 //
@@ -1625,6 +1630,12 @@ struct Lobes {
     float sheen_chance;
     Sheen sheen;
     float translucent_chance;
+#if defined(IN_AIR)
+    // Whether they are of a point in the fog, which scatters light by Henyey-Greenstein's phase
+    // function of `forward` alone, whatever else is here.
+    bool air;
+    float forward;
+#endif
 };
 
 // `lit`'s lobes, `v` toward its view about its normal, `dielectric` the weight of its dielectric's
@@ -1639,6 +1650,10 @@ Lobes lobes_of<let LAYERS : uint>(Surface lit, float3 v, float dielectric, Glass
     lobes.glass = glass;
     lobes.clearcoat = clearcoat;
     lobes.sheen = sheen;
+#if defined(IN_AIR)
+    lobes.air = false;
+    lobes.forward = 0.0;
+#endif
     // Each lobe's share by its albedo toward the view: the coat's and the metal's, none where
     // `specular_weight` takes them away, and the base's, the base color times what the coat lets
     // through; a specular-glossiness material's diffuse less its head-on Fresnel. Then all three
@@ -1812,6 +1827,11 @@ float specular_bounce_density(Lobes lobes, float3 l) {
 // diffuse, the sheen and what's translucent take none.
 float bounce_density<let LAYERS : uint>(Lobes lobes, float3 view, float3 way, float3 l, bool above,
                                         bool beneath) {
+#if defined(IN_AIR)
+    if (lobes.air) {
+        return fog_phase(lobes.forward, -view, way);
+    }
+#endif
     float density = 0.0;
     if (above && l.z > 0.0) {
         density = specular_bounce_density(lobes, l);
@@ -1842,6 +1862,11 @@ float bounce_density<let LAYERS : uint>(Lobes lobes, float3 view, float3 way, fl
 // normal, and through its glass and by `translucent_by` below its normal, except ways on the
 // reflection side of its interpolated normal, which only its clearcoat reflects.
 float3 scattered_toward<let LAYERS : uint>(Surface lit, Lobes lobes, float3 way, float3 l) {
+#if defined(IN_AIR)
+    if (lobes.air) {
+        return float3(fog_phase(lobes.forward, -lit.view, way));
+    }
+#endif
     bool beneath = dot(lit.vertex_normal, way) < 0.0;
     if (l.z > 0.0 && beneath) {
         return float3(0.0);
@@ -2740,7 +2765,8 @@ struct PathState {
     // Where the path last bounced, its shading normal there, whether next-event estimation there
     // picked emitters on both sides (`Lobes::both`), whether its way ran below the interpolated
     // normal, and its directional density: 0 before the first bounce, and of a delta. The normal
-    // stays 0 while the path has only passed straight on from the camera (`meet`).
+    // stays 0 while the path has only passed straight on from the camera (`meet`), and is 0 where fog
+    // turned it, whose density isn't.
     float3 last_at;
     float3 last_normal;
     float last_density;
@@ -2749,6 +2775,12 @@ struct PathState {
     uint bounce;
     uint passes;
     Random random;
+#if defined(IN_AIR)
+    // How far along its way the fog scatters it, below 0 before the near plane, or `FARTHEST` where
+    // it gets to what it hits. Held in a variable of its own over `meet`'s loop, 1 frame in 4 lost a
+    // value on an M5 Max.
+    float scatters;
+#endif
 };
 
 // Adds `light`, which path `p` brings its pixel.
@@ -2777,6 +2809,9 @@ PathState start_path(Trace trace, uint2 pixel, uint sample_index, uint block) {
     p.last_beneath = false;
     p.bounce = 0;
     p.passes = 0;
+#if defined(IN_AIR)
+    p.scatters = FARTHEST;
+#endif
     return p;
 }
 
@@ -2864,6 +2899,128 @@ void meet(Frame frame, PathState p, float reach) {
     }
 }
 
+#if defined(IN_AIR)
+// Whether path `p` is still on the camera's own way: nothing has turned it, though it may have passed
+// blends and smooth thin walls, the first of which counts as a bounce.
+bool on_cameras_way(PathState p) {
+    return p.last_density == 0.0 && all(p.last_normal == 0.0);
+}
+
+// Whether the fog scatters path `p` before `reach` along its way, and how far along it does, `at`.
+//
+// The point is drawn by the light the fog takes out on the way there, so a path that gets past it
+// weighs what it did: Beer and Lambert's law is the chance that it does. The density is exponential
+// in height, so its depth along a way inverts in closed form.
+//
+// The camera's own way is fogged as the raster fogs it: from `Fog::start` on, and letting
+// `Fog::least` through, past a blend or a pane of the rest of the way alone. Those are the look's,
+// not light's, so light on its other ways meets all of the fog. None is inside a solid's glass.
+bool air_scatters(Frame frame, inout PathState p, float reach, out float at) {
+    Fog fog = frame.fog;
+    at = reach;
+    if (p.volumes.depth > 0) {
+        return false;
+    }
+    // How far behind `p.origin` the fog on the way begins, and where that is.
+    float behind = 0.0;
+    if (on_cameras_way(p)) {
+        float seen = dot(p.origin - frame.camera, p.direction);
+        // The camera's rays start at its near plane, and fog at its eye. Past what blends or a pane,
+        // the way there is fogged already.
+        behind = p.passes + p.bounce == 0 ? seen : 0.0;
+        fog.start = max(fog.start - (seen - behind), 0.0);
+    } else {
+        fog.start = 0.0;
+        fog.least = 0.0;
+    }
+    float3 origin = p.origin - p.direction * behind;
+    float left =
+        transmittance(fog, origin, p.direction, 0.0, reach + behind, reach >= FARTHEST);
+    float taken = 1.0 - max(left, fog.least);
+    float drawn = next(p.random);
+    if (drawn >= taken) {
+        return false;
+    }
+    float depth = -log(1.0 - drawn / taken * (1.0 - left));
+    // The density's exponent there, and how far the depth is at that density.
+    float thick = fog.falloff * (fog.height - origin.y - p.direction.y * fog.start);
+    float along = depth / (fog.density * exp(min(thick, DENSEST)));
+    // Then by how it thins on the way: -ln(1 - z) / z, or its series where the division would cancel.
+    float rise = fog.falloff * p.direction.y;
+    float z = along * rise;
+    if (rise >= 0.0 && !(z < 1.0)) {
+        // It thins away before it takes as much.
+        return false;
+    }
+    if (!(z > -1e6)) {
+        // From far above, where the density may be less than a float holds.
+        along = (log(depth * -rise / fog.density) - thick) / -rise;
+    } else {
+        along *= abs(z) < 0.01 ? 1.0 + z * (0.5 + z / 3.0) : -log(1.0 - z) / z;
+    }
+    at = min(fog.start + along - behind, reach);
+    return true;
+}
+
+// `scatter_path`'s part for a point of the fog, `at` along path `p`'s way: the fog takes its color's
+// share of the light there, light finds it by next-event estimation as at a surface, and the path goes
+// on by the phase function, whose density cancels it.
+bool scatter_in_air<let LAYERS : uint, let SIZED : bool>(Frame frame, uint bounces, float at,
+                                                         inout PathState p,
+                                                         inout ShadowRay shadow) {
+    // In a world without a sky, the light from all around that `Fog::luminance` gives what the eye
+    // sees, as the raster has it.
+    if (on_cameras_way(p) && frame.specular_levels == 0) {
+        bring(p, p.throughput * frame.fog.ambient / frame.exposure);
+    }
+    if (p.bounce > bounces) {
+        return false;
+    }
+    p.throughput *= frame.fog.scattered / frame.exposure;
+    float g = frame.fog.anisotropy;
+    p.origin += p.direction * at;
+    Surface lit = {};
+    lit.view = -p.direction;
+    Lobes lobes = {};
+    lobes.air = true;
+    lobes.forward = g;
+    lobes.both = true;
+    // No normal: light comes from every way, and nothing lifts its shadow rays. Inside a lamp's sphere,
+    // which lights only as Cycles has it (`Trace::lights_as_cycles`), next-event estimation then draws
+    // its ways round one circle. Given an axis there, 1 frame in 4 lost a value on an M5 Max.
+    Origin from = {};
+    from.x = p.origin;
+    shadow = direct_light<LAYERS, SIZED>(frame, lit, lobes, from, float3(0.0), float3(0.0),
+                                         p.random);
+    shadow.light *= p.throughput;
+    float u = next(p.random);
+    float turned = (1.0 - g * g) / (1.0 - g + 2.0 * g * u);
+    float cosine = g < 0.001 ? 1.0 - 2.0 * u : (1.0 + g * g - turned * turned) / (2.0 * g);
+    float sine = sqrt(max(1.0 - cosine * cosine, 0.0));
+    float phi = 2.0 * PI * next(p.random);
+    float3 t;
+    float3 b;
+    basis(p.direction, t, b);
+    float3 way = normalize(t * (sine * cos(phi)) + b * (sine * sin(phi)) + p.direction * cosine);
+    p.last_density = fog_phase(g, p.direction, way);
+    p.last_at = p.origin;
+    p.last_normal = float3(0.0);
+    p.last_both = true;
+    p.last_beneath = false;
+    p.direction = way;
+    p.bounce++;
+    // Russian roulette, as `scatter_path` plays it.
+    float most = max(p.throughput.r, max(p.throughput.g, p.throughput.b));
+    if (p.bounce > 1 && most < 1.0) {
+        if (next(p.random) < 1.0 - most) {
+            return false;
+        }
+        p.throughput /= most;
+    }
+    return true;
+}
+#endif
+
 // Advances path `p` by one ray segment (transparent pass or bounce). Returns true while the path
 // continues, false once it terminates.
 bool step_path<S : IScene, let LAYERS : uint, let SIZED : bool>(S scene, uint bounces,
@@ -2877,6 +3034,12 @@ bool step_path<S : IScene, let LAYERS : uint, let SIZED : bool>(S scene, uint bo
         if (shadow.reach > 0.0) {
             passed = scene.visibility(loadAligned<8>(push.frame).materials, shadow.from,
                                       shadow.way, shadow.reach);
+#if defined(IN_AIR)
+            Fog fog = loadAligned<8>(push.frame).fog;
+            fog.start = 0.0;
+            passed *= transmittance(fog, shadow.from, shadow.way, 0.0, shadow.reach,
+                                    shadow.reach >= FARTHEST);
+#endif
         }
         bring(p, shadow.light * passed);
     }
@@ -2897,10 +3060,26 @@ bool scatter_path<S : IScene, let LAYERS : uint, let SIZED : bool>(S scene, uint
         if (hit.found) {
             reach = distance(p.origin, found(frame.materials, hit, p.direction).world);
         }
+#if defined(IN_AIR)
+        float at;
+        p.scatters = air_scatters(frame, p, reach, at) ? at : FARTHEST;
+        reach = min(reach, p.scatters);
+#endif
         // Turned by smooth glass, a path of 0 bounces meets them before its first bounce.
-        if (any(p.last_normal != 0.0) || (p.bounce > 0 && push.trace->lights_as_cycles != 0)) {
+        if (any(p.last_normal != 0.0) || (p.bounce > 0 && push.trace->lights_as_cycles != 0)
+#if defined(IN_AIR)
+            // Where the fog turned it, it has no normal.
+            || p.last_density > 0.0
+#endif
+        ) {
             meet(frame, p, reach);
         }
+#if defined(IN_AIR)
+        if (p.scatters < FARTHEST) {
+            return scatter_in_air<LAYERS, SIZED>(loadAligned<8>(push.frame), bounces, p.scatters, p,
+                                                 shadow);
+        }
+#endif
     }
     if (!hit.found) {
         if (frame.specular_levels > 0) {

@@ -5,7 +5,8 @@
 //!   and as paths traced find it. Between the two it films the view standing still.
 //! - Some views it plays too: at a player's render scale, moving, or in a world that moves
 //!   ([`played`]). Others it times against another build ([`timed`]).
-//! - Traced light is slow and changes seldom, so it's kept by what it depends on ([`mod@key`]).
+//! - Traced light is slow and changes seldom, so it's kept, and its first paths say whether it still
+//!   holds ([`traced`]).
 //! - gg-lab scores the pairs, holds the scores to the file in the repository, and writes the page.
 
 use std::fs;
@@ -31,13 +32,11 @@ use crate::game::Pick;
 use crate::{build, codes};
 
 mod game;
-mod key;
 mod played;
 mod timed;
 mod traced;
 
 use game::{Exposure, Game, SCORED, TICKS, View};
-use key::{Assets, Digests, key};
 use played::{PLAYED, Played, Stood};
 
 /// The view's size, and the paths a pixel of its reference, unless others are asked for. The
@@ -53,6 +52,9 @@ const MOST_SIDE: u32 = 8_192;
 /// that has one is the lab's.
 const BASELINE: &str = "render_lab.scores";
 
+/// The folder beside it of the stills that tools/blender/cycles_view.py renders of its views.
+const CYCLES: &str = "cycles";
+
 /// The comments that start it.
 const BASELINE_HEAD: &str = "\
 The render lab's scenes, and how far the realtime raster is from the path tracer in each view.
@@ -61,12 +63,11 @@ render-lab` says what each number is.
 ";
 
 /// The passes left out of the raster: what follows the light, and what the tracer leaves out too.
-const SKIPPED: [&str; 7] = [
+const SKIPPED: [&str; 6] = [
     "auto_exposure",
     "bloom",
     "color_grading",
     "depth_of_field",
-    "fog",
     "lens",
     "motion_blur",
 ];
@@ -89,8 +90,8 @@ const AT_ONCE: usize = if gpu_turn::ONE_AT_A_TIME { 1 } else { 3 };
 /// How many of the things a view shows are named beside its scores, those with the largest `mean`.
 const WORST: usize = 4;
 
-/// Changes as what a key names, or how a reference is captured, does.
-const VERSION: &str = "1";
+/// Changes as what's kept of a reference does.
+const VERSION: &str = "2";
 
 /// What `gg render-lab` was asked.
 #[derive(Clone, Debug, PartialEq)]
@@ -391,11 +392,6 @@ pub(crate) fn lab(asked: &Asked) -> Result<(), Failure> {
         let worst: Vec<String> = worst.collect();
         text += &format!("worst in {}: {}\n", view.row.view, worst.join(", "));
     }
-    let fogged = shown.views.iter().filter(|view| view.fogged);
-    let fogged: Vec<&str> = fogged.map(|view| view.row.view.as_str()).collect();
-    if !fogged.is_empty() {
-        text += &format!("without the fog of play: {}\n", fogged.join(", "));
-    }
     text += &format!("\nlab {:.4}", table::lab(&rows).unwrap_or_default());
     let kept: Vec<Row> = (shown.baseline.iter())
         .filter(|kept| rows.iter().any(|row| row.view == kept.view))
@@ -610,17 +606,7 @@ impl Lab<'_> {
 
     /// Scores each view asked for of `scenes`, each a name and its file, [`AT_ONCE`] at a time.
     fn views(&self, scenes: &[(&str, PathBuf)]) -> Result<Vec<page::View>, Failure> {
-        let assets = Assets::read(&self.project);
-        let digests_file = self.out.join("digests");
-        let mut digests = Digests::read(digests_file.clone());
-        let mut asked = Vec::new();
-        for (name, path, view) in self.named(scenes)? {
-            let named = view.named.as_ref().map(|(name, _)| name.as_str());
-            let digest = digests.scene(&assets, path, named);
-            let digest = filed(digest, "read the files of", path)?;
-            asked.push((name, path, digest, view));
-        }
-        filed(digests.write(), "write", &digests_file)?;
+        let asked = self.named(scenes)?;
 
         // A run spends its time loading on the CPU, then drawing on the GPU, so runs overlap well.
         let next = AtomicUsize::new(0);
@@ -631,9 +617,9 @@ impl Lab<'_> {
                     let mut scored = Vec::new();
                     while !failed.load(Ordering::Relaxed)
                         && let at = next.fetch_add(1, Ordering::Relaxed)
-                        && let Some((name, path, digest, view)) = asked.get(at)
+                        && let Some((name, path, view)) = asked.get(at)
                     {
-                        let pair = self.view(path, digest, name.clone(), view);
+                        let pair = self.view(path, name.clone(), view);
                         let view = pair.and_then(|pair| pair.scored(&self.out));
                         failed.fetch_or(view.is_err(), Ordering::Relaxed);
                         scored.push((at, view));
@@ -651,12 +637,10 @@ impl Lab<'_> {
         scored.into_iter().map(|(_, view)| view).collect()
     }
 
-    /// Captures `view`, named `name`, of the scene at `path`, whose files' digest is
-    /// `digest`.
-    fn view(&self, path: &Path, digest: &str, name: String, view: &View) -> Result<Pair, Failure> {
+    /// Captures `view`, named `name`, of the scene at `path`.
+    fn view(&self, path: &Path, name: String, view: &View) -> Result<Pair, Failure> {
         let started = Instant::now();
         let game = &mut self.game()?;
-        let tracer = game.tracer()?;
         game.viewport(json!({"skip": SKIPPED}))?;
         game.open(path)?;
         game.show(view)?;
@@ -679,7 +663,7 @@ impl Lab<'_> {
             let named = &view.look.tonemapper;
             failed(format!("{name}: the lab knows no tonemapper `{named}`"))
         })?;
-        let still = self.still(game, &realtime, tonemapper)?;
+        let stood_still = self.still(game, &realtime, tonemapper)?;
         game.reach(cut + SETTLED)?;
         let last = SETTLED.max(shows);
         course.push((last, Blocks::of(&self.light(game, json!({}))?)));
@@ -692,17 +676,17 @@ impl Lab<'_> {
         let things = self.things(game, &surfaces)?;
         let stood = started.elapsed() - drew;
         let viewpoint = game.seen()?;
-        let seen = serde_json::to_string(&viewpoint).unwrap_or_default();
-        let subject = Subject {
-            name: &name,
-            digest,
-            seen: &seen,
-            tracer: &tracer,
-        };
-        let (traced, noise) = self.reference(game, &subject, &surfaces)?;
-        let parts = match self.asked.parts {
-            true => self.parts(game, &subject, view, &traced, &surfaces)?,
+        let (traced, noise) = self.reference(game, &name, &surfaces)?;
+        // The parts are of what reaches surfaces, and fog lights the way to them too.
+        let parts = match self.asked.parts && !view.look.fog {
+            true => self.parts(game, &name, view, &traced, &surfaces)?,
             false => Vec::new(),
+        };
+        // The stills are of the baseline's size.
+        let still = self.project.join(CYCLES).join(slug(&name) + ".pfm");
+        let cycles = match self.asked.size == SIZE && still.is_file() {
+            true => Some(read_light(&still)?),
+            false => None,
         };
         let brighter = brighter(view.look.exposure, &traced);
         let plays = Instant::now();
@@ -734,14 +718,14 @@ impl Lab<'_> {
             realtime,
             traced,
             noise,
+            cycles,
             surfaces,
-            still,
+            still: stood_still,
             parts,
             things,
             found,
             tonemapper,
             brighter,
-            fogged: view.look.fog,
         })
     }
 
@@ -848,6 +832,8 @@ struct Pair {
     traced: Image,
     /// The score of the traced light's noise.
     noise: f32,
+    /// Cycles' still of the view, if there is one.
+    cycles: Option<Image>,
     surfaces: Surfaces,
     still: Still,
     parts: Vec<Part>,
@@ -858,7 +844,6 @@ struct Pair {
     tonemapper: Tonemapper,
     /// What its light is multiplied by to be shown.
     brighter: f32,
-    fogged: bool,
 }
 
 impl Pair {
@@ -869,6 +854,7 @@ impl Pair {
             realtime,
             traced,
             noise,
+            cycles,
             surfaces,
             still,
             parts,
@@ -876,7 +862,6 @@ impl Pair {
             found,
             tonemapper,
             brighter,
-            fogged,
         } = self;
         let compared = |why: String| failed(format!("{name}: {why}"));
         let shown = [&realtime, &traced].map(|light| {
@@ -891,6 +876,7 @@ impl Pair {
             film: &still.film,
             far: &still.far,
             noise,
+            cycles: cycles.as_ref(),
         };
         let mut row = Row::of(name.clone(), &pair).map_err(compared)?;
         for &(score, number) in &found.scores {
@@ -925,20 +911,8 @@ impl Pair {
             parts,
             things,
             moved,
-            fogged,
         })
     }
-}
-
-/// What a reference is of, besides what the lab says of them all.
-struct Subject<'a> {
-    name: &'a str,
-    /// The scene's files' digest.
-    digest: &'a str,
-    /// The viewpoint, as JSON.
-    seen: &'a str,
-    /// The digest of the tracer the game was built with.
-    tracer: &'a str,
 }
 
 fn read_light(path: &Path) -> Result<Image, Failure> {

@@ -182,7 +182,7 @@ pub use tonemap::Tonemapper;
 pub use trace::TRACED_BOUNCES;
 pub use upscale::MIN_RENDER_SCALE;
 pub use view::{ImagePlacement, Outline};
-pub use view_mode::{Channel, FrameImage, TRACER, ViewMode};
+pub use view_mode::{Channel, FrameImage, ViewMode};
 pub use viewpoint::{Projection, Viewpoint};
 pub use vulkan::Vulkan;
 

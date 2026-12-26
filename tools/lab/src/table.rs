@@ -76,11 +76,12 @@ const fn noisy(least: f32, share: f32) -> Option<Margin> {
 ///   smooth surfaces.
 /// - `s.` is of the view at a player's render scale, `m.` of it as it moves, `h.` of it held still after,
 ///   and `l.` of it in a live world ([`played`](crate::played)).
+/// - `cycles` is of the traced light alone, against Cycles' still of the view ([`score::cycles`]).
 /// - The margins are at least ten times what two runs of one build differ by: at most 0.0001, but 0.02
 ///   for `sparks`. Those of flicker, `flash` and crawl are wider, because these move with the frames
 ///   a run happens to capture. So do a moving view's scores, `m.` and `h.`, by up to 7%, and their
 ///   margins are at least twice that.
-pub const COLUMNS: [Column; 35] = [
+pub const COLUMNS: [Column; 36] = [
     ratio("light", 0.005, 0.0),
     column("mean", noisy(0.002, 0.02)),
     column("typical", None),
@@ -104,6 +105,7 @@ pub const COLUMNS: [Column; 35] = [
     column("crawl", margin(0.01, 0.2)),
     column("t.crawl", margin(0.01, 0.2)),
     column("e.crawl", margin(0.01, 0.2)),
+    column("cycles", noisy(0.003, 0.05)),
     column("shows", margin(0.05, 0.1)),
     column("drift", margin(0.003, 0.1)),
     column("settles", margin(0.5, 0.15)),
@@ -122,7 +124,7 @@ pub const COLUMNS: [Column; 35] = [
 pub const SCORES: usize = 9;
 
 /// How many of [`COLUMNS`] are of the view standing still. The rest are of it as it's played.
-pub const STILL: usize = 23;
+pub const STILL: usize = 24;
 
 impl Column {
     /// How far `number` is from right: twice as much counts like half as much.
@@ -177,6 +179,9 @@ pub struct Pair<'a> {
     pub far: &'a [Blocks; 2],
     /// What [`noise`](score::noise) the traced light has.
     pub noise: f32,
+    /// The still Cycles rendered of the view, a pixel for each block of the traced light, if there is
+    /// one.
+    pub cycles: Option<&'a Image>,
 }
 
 impl Row {
@@ -191,6 +196,7 @@ impl Row {
             film,
             far,
             noise,
+            cycles,
         } = pair;
         let scores = score::score(realtime, traced, surfaces)?;
         let [smooth, textured] =
@@ -222,6 +228,7 @@ impl Row {
             crawl[0],
             crawl[1],
             crawl[2],
+            (cycles.map(|still| score::cycles(traced, still, surfaces))).transpose()?,
         ];
         Ok(Self::new(view, &scores, rest))
     }

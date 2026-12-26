@@ -1214,7 +1214,6 @@ mod tests {
             revision: 3,
             run: 7,
             seen: Some(seen),
-            tracer: None,
         };
         assert_eq!(state, expected);
         let moded = ViewportState {

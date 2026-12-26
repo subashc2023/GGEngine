@@ -17,7 +17,7 @@ use bytemuck::NoUninit;
 use gg_core::{Result, label};
 use gg_gpu::{ComputePipeline, Device, Frame, Graph, ImageId, ImageKind, PassId};
 
-use crate::{Antialiasing, ColorGrading, Lens, RenderData, Tonemapper};
+use crate::{Antialiasing, ColorGrading, Fog, Lens, RenderData, Tonemapper};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/view_mode.spv"));
 
@@ -59,13 +59,6 @@ pub enum ViewMode<'a> {
     ///   ([`Tracing::Off`](crate::Tracing::Off)).
     PathTraced { samples: Option<u32>, bounces: u32 },
 }
-
-/// A digest of what decides the light [`ViewMode::PathTraced`] finds: the tracer's compiled
-/// shaders, those that make the skies and masks it reads, and the code that feeds them, with
-/// [`TRACED_BOUNCES`](crate::TRACED_BOUNCES).
-///
-/// Light traced and kept with it stays good while it does, for the same scene.
-pub const TRACER: &str = env!("GG_TRACER");
 
 /// An image a frame made that [`ViewMode::Image`] finds, as [`Renderer::images`] lists them.
 ///
@@ -224,7 +217,11 @@ pub(crate) fn adjusted(data: RenderData<'_>) -> RenderData<'_> {
             antialiasing: Antialiasing::None,
             bloom: 0.0,
             color_grading: ColorGrading::IDENTITY,
-            fog: None,
+            // Paths light the fog themselves, so it needs no volume.
+            fog: match mode {
+                ViewMode::PathTraced { .. } => data.fog.map(|fog| Fog { volume: 0.0, ..fog }),
+                _ => None,
+            },
             depth_of_field: None,
             motion_blur: None,
             lens: Lens::NONE,

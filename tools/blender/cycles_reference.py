@@ -13,7 +13,8 @@ cornell_box_plastic.txt adds, the layered materials cornell_box_coat.txt adds, t
 light let through that cornell_box_cloth.txt adds to them, the textures
 cornell_box_textured.txt adds, the spheres cornell_box_smooth.txt adds, the glass
 cornell_box_glass.txt adds, the thin walls cornell_box_thin_glass.txt adds, the lights of a size
-cornell_box_sized_lights.txt adds and the sky open_sky.txt adds. `bounces` is the most a path
+cornell_box_sized_lights.txt adds, the fog cornell_box_fog.txt adds and the sky open_sky.txt adds.
+`bounces` is the most a path
 bounces, as Cycles' Max Bounces counts them: 0 lights each point only straight from the lights.
 `shadows` false turns every object's shadow-ray visibility off, so nothing casts a shadow. `filter`
 is `box`, a box filter a pixel wide, as the engine's paths jitter within their pixels, or `point`, a
@@ -52,6 +53,13 @@ Lambertian:
 Both faces of every triangle are shaded, in a black world unless the scene has a sky. A sky is an
 image of the texels its line makes, read through an Environment Texture, linear, turned by a
 Mapping node: the world, of strength 1, that Cycles draws ways toward by its importance map.
+
+Fog fills a cube 6 across about the scene, with a Volume Scatter of its color and a Volume Absorption
+that takes the rest, both of its density. It's alike at every height: Cycles would track density that
+changes by trial, a hundred times slower. A scattering is a bounce like any other. In fog, each light
+is found one way alone: a lamp by next-event estimation, and what gives off light by paths that hit it.
+Where Cycles 5.3 weighs the two in a volume, it loses up to 5% of the light: paths traced without
+either, by brute force, find what it finds here within 0.1%.
 
 Quads are flat. A sphere is smooth, of custom normals out from its middle, its corners shared so
 that MikkTSpace's tangents are the ones its file's format gives. Every object keeps Cycles' default
@@ -253,6 +261,15 @@ def read_scene(path):
                     'radius': values[18],
                     'turn': values[19],
                 }
+            elif kind == 'fog':
+                values = [float(word) for word in rest]
+                if len(values) != 5:
+                    raise ValueError(f'{where}: a fog takes 5 numbers')
+                scene['fog'] = {
+                    'color': values[0:3],
+                    'density': values[3],
+                    'forward': values[4],
+                }
             else:
                 raise ValueError(f'{where}: no line starts {kind!r}')
     return scene
@@ -403,6 +420,32 @@ def world_of(sky):
     links.new(background.outputs['Background'], output.inputs['Surface'])
     world.cycles.sampling_method = 'AUTOMATIC'
     return world
+
+
+def fog_of(fog):
+    """A mesh and its material, of `fog` as `read_scene` reads it: a cube of air 6 across."""
+    mesh = bpy.data.meshes.new('fog')
+    corners = [(x, y, z) for x in (-3.0, 3.0) for y in (-3.0, 3.0) for z in (-3.0, 3.0)]
+    faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    mesh.from_pydata(corners, [], faces)
+    material = bpy.data.materials.new('fog')
+    if hasattr(material, 'use_nodes'):
+        material.use_nodes = True
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes.clear()
+    scatter = nodes.new('ShaderNodeVolumeScatter')
+    scatter.phase = 'HENYEY_GREENSTEIN'
+    scatter.inputs['Anisotropy'].default_value = fog['forward']
+    absorption = nodes.new('ShaderNodeVolumeAbsorption')
+    both = nodes.new('ShaderNodeAddShader')
+    for index, node in enumerate((scatter, absorption)):
+        node.inputs['Color'].default_value = (*fog['color'], 1.0)
+        node.inputs['Density'].default_value = fog['density']
+        links.new(node.outputs['Volume'], both.inputs[index])
+    output = nodes.new('ShaderNodeOutputMaterial')
+    links.new(both.outputs['Shader'], output.inputs['Volume'])
+    mesh.materials.append(material)
+    return mesh
 
 
 def material_of(name, made_of, textures, images):
@@ -650,6 +693,11 @@ def build(read, bounces, shadows, point):
         mesh.materials.append(material(sphere['material']))
         mesh.update()
         placed(name, mesh)
+    if 'fog' in read:
+        placed('fog', fog_of(read['fog']))
+        for made in materials.values():
+            made.cycles.emission_sampling = 'NONE'
+
     def shining(way):
         """A turn that points a light's -Z, the way it shines, along `way` of the file's world."""
         return (UP.to_3x3() @ way).normalized().to_track_quat('-Z', 'Y').to_matrix().to_4x4()
@@ -666,6 +714,7 @@ def build(read, bounces, shadows, point):
             # A point's or a spot's power is a point's flux: each steradian gets a 4π-th of it.
             light.energy = 4.0 * math.pi * strongest
             light.shadow_soft_size = size
+            light.cycles.use_multiple_importance_sampling = 'fog' not in read
             # A sphere, where soft falloff would be a disk facing what it lights.
             light.use_soft_falloff = False
             held.matrix_world = UP @ Matrix.Translation(where)
@@ -683,7 +732,8 @@ def build(read, bounces, shadows, point):
     camera = bpy.data.cameras.new('camera')
     camera.sensor_fit = 'VERTICAL'
     camera.angle_y = math.radians(fov)
-    camera.clip_start = 0.001
+    # Fog fills the way to the eye, so what's cut off before it would go unfogged.
+    camera.clip_start = 0.00001 if 'fog' in read else 0.001
     camera.clip_end = 1000.0
     forward = (toward - eye).normalized()
     right = forward.cross(Vector((0.0, 1.0, 0.0))).normalized()
@@ -727,7 +777,7 @@ def build(read, bounces, shadows, point):
     cycles.diffuse_bounces = bounces
     cycles.glossy_bounces = bounces
     cycles.transmission_bounces = bounces
-    cycles.volume_bounces = 0
+    cycles.volume_bounces = bounces
     cycles.transparent_max_bounces = 64
     cycles.sample_clamp_direct = 0.0
     cycles.sample_clamp_indirect = 0.0

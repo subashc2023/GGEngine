@@ -341,6 +341,12 @@ fn main() {
             &["WALKED_PROBES", "METAL_INTERSECTIONS"],
         );
     }
+    // Paths in fog, apart, by the entries that trace all else that a frame may have.
+    let queried = &[("trace_cloth_main", "compute")];
+    jobs.add_defined("trace", "trace_in_air", queried, &["IN_AIR"]);
+    let walked = &[("walk_cloth_main", "compute")];
+    let air = &["WALKED_PROBES", "IN_AIR"];
+    jobs.add_defined("trace", "trace_in_air_walked", walked, air);
     // The screen's reflections in fog that has a volume, apart: what lights the air is much code for
     // views that have none.
     let tracing = &[("trace_main", "compute")];
@@ -352,53 +358,7 @@ fn main() {
     );
     // Lit particles, apart for the same reason.
     jobs.add_defined("particles", "particles_lit", drawing, &["LIGHTS_AIR"]);
-    // The path tracer by itself, for its digest: `trace` and `trace_walked` hold the raster's rays
-    // too, whose edits change nothing paths find.
-    let paths: Vec<_> = (walked.iter())
-        .chain(&[("trace_main", "compute")])
-        .filter(|(entry, _)| !matches!(*entry, "probes_main" | "rt_reflections_main" | "near_main"))
-        .copied()
-        .collect();
-    jobs.add_defined("trace", TRACER, &paths, &["WALKED_PROBES"]);
     jobs.run(&slangc, &out);
-    println!("cargo::rustc-env=GG_TRACER={}", tracer_digest(&out));
-}
-
-/// What the path tracer by itself compiles into, which nothing runs.
-const TRACER: &str = "tracer";
-
-/// The shaders besides the tracer's that make what paths read: the skies, the masks' micromaps and
-/// skinned vertices.
-const TRACED_SHADERS: [&str; 4] = ["atmosphere", "opacity", "prefilter", "skin"];
-
-/// The code that feeds the tracer, tables and all. `src/ggx_ltc.rs`'s table is the raster's alone.
-const TRACED_SOURCES: [&str; 6] = [
-    "src/cloth.rs",
-    "src/ggx_coat.rs",
-    "src/ggx_glass.rs",
-    "src/ggx_layers.rs",
-    "src/trace.rs",
-    "src/traced.rs",
-];
-
-/// A digest of what decides the light paths find: the shaders as compiled in `out`, and the code.
-///
-/// The crate gets it as `gg_renderer::TRACER`. The code counts as written, so a comment changes it.
-fn tracer_digest(out: &Path) -> String {
-    let compiled = [TRACER].into_iter().chain(TRACED_SHADERS);
-    let compiled = compiled.map(|name| out.join(format!("{name}.spv")));
-    let mut hash = gg_sha256::Hasher::new();
-    for path in compiled.chain(TRACED_SOURCES.map(PathBuf::from)) {
-        if path.starts_with("src") {
-            println!("cargo::rerun-if-changed={}", path.display());
-        }
-        let bytes = std::fs::read(&path)
-            .unwrap_or_else(|error| panic!("can't read {}: {error}", path.display()));
-        // Its length keeps one file's end apart from the next one's start.
-        hash.update(&(bytes.len() as u64).to_le_bytes());
-        hash.update(&bytes);
-    }
-    gg_sha256::hex(&hash.finalize())[..32].to_owned()
 }
 
 /// The compiles `main` queues, which [`Jobs::run`] runs at once.

@@ -1678,7 +1678,8 @@ impl Recorder<'_> {
         if let Some(plan) = &finish.trace {
             // The path tracer's data. Of what the view samples, it holds only the sky's light,
             // which the tracer's pass samples. Paths find shadows, occlusion and reflections by
-            // their rays, and leave the haze out. The data holds the lights as uploaded, not as
+            // their rays, and the fog by its own data: they scatter the sky's and the sun's light in it
+            // themselves, and leave the haze out. The data holds the lights as uploaded, not as
             // the binning pass copies them, because the tracer doesn't wait for the binning pass.
             // Those start past an image sky's sun, the first of them, which paths take from the
             // sky's image.
@@ -1690,6 +1691,7 @@ impl Recorder<'_> {
                     sky_turn: lit.map_or([1.0, 0.0], |sky| sky.turn),
                     lights: shared.lights + u64::from(skipped) * size_of::<GpuLight>() as u64,
                     light_count: shared.light_count - skipped,
+                    fog: FogData::new(data.fog, lit.map(|_| 0.0), None, shared.exposure, None),
                     ..*shared
                 }
             };

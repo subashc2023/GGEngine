@@ -16,7 +16,7 @@ use crate::systems::apply;
 /// Each box: its name, which names its model and its prefab, and its file in gg-renderer's
 /// references, which its test `paths_traced_through_the_cornell_box_match_cycles` traces. In the
 /// order of the scene's views.
-const BOXES: [(&str, &str); 13] = [
+const BOXES: [(&str, &str); 14] = [
     (
         "cornell_box",
         include_str!("../../../../crates/gg-renderer/tests/references/cornell_box.txt"),
@@ -71,6 +71,10 @@ const BOXES: [(&str, &str); 13] = [
         "cornell_box_cloth",
         include_str!("../../../../crates/gg-renderer/tests/references/cornell_box_cloth.txt"),
     ),
+    (
+        "cornell_box_fog",
+        include_str!("../../../../crates/gg-renderer/tests/references/cornell_box_fog.txt"),
+    ),
 ];
 
 /// The showcase's Cornell scene shows the boxes gg-renderer's paths are held to, a view of each.
@@ -79,7 +83,7 @@ const BOXES: [(&str, &str); 13] = [
 ///   panes and spheres. Each has a node and a mesh of each material's quads and spheres, each
 ///   quad's triangles flat and each sphere's smooth, as the renderer's test draws them, its
 ///   textures PNGs sampled at the nearest texel. `GG_UPDATE_REFERENCES=1` writes them again.
-/// - The scene is exposed at 1 under no sky.
+/// - The scene is exposed at 1 under no sky, in the fog of the file that has some.
 /// - A pick of a view puts its box in place of the last: the box's prefab alone, holding its parts'
 ///   models, each at its origin, and nothing else to see, and its lights, as its file has them. The
 ///   view sees through the file's camera. The test picks each view in turn, then the first again.
@@ -108,15 +112,16 @@ fn the_cornell_scene_shows_the_renderers_boxes() {
     let scene = dir().join("scenes").join("cornell_box.ron");
     let loads = cx.load_scene_file(&scene);
     loads.unwrap_or_else(|error| panic!("{}: {error:#}", scene.display()));
+    // One for the scene, and one for the view in fog.
     let environments: Vec<&Environment> = cx.world().query::<&Environment>().collect();
-    assert_eq!(environments.len(), 1, "one environment");
-    let environment = environments[0];
-    assert!(
-        (environment.light_scale() - 1.0).abs() < 1e-6,
-        "exposed at 1"
-    );
-    assert_eq!(environment.sky, Sky::ClearColor, "no sky");
-    assert!(environment.fog.is_none(), "no fog");
+    assert_eq!(environments.len(), 2, "two environments");
+    for environment in environments {
+        assert!(
+            (environment.light_scale() - 1.0).abs() < 1e-6,
+            "exposed at 1"
+        );
+        assert_eq!(environment.sky, Sky::ClearColor, "no sky");
+    }
     for order in (1..=boxes.len() as u32).chain([1]) {
         let (name, boxed) = &boxes[order as usize - 1];
         apply(cx.world_mut(), &Command::View { order });
@@ -128,12 +133,20 @@ fn the_cornell_scene_shows_the_renderers_boxes() {
 /// `name` that `boxed` describes.
 fn shows(world: &World, order: u32, name: &str, boxed: &Cornell) {
     let assets = world.assets();
-    let cameras = world.query::<(&Camera, &Transform, &View, &Scenery)>();
-    let primary: Vec<_> = cameras.filter(|(camera, ..)| camera.primary).collect();
-    let &[(camera, transform, view, scenery)] = primary.as_slice() else {
+    let cameras = world.query::<(gg_engine::Entity, &Camera, &Transform, &View, &Scenery)>();
+    let primary: Vec<_> = cameras.filter(|(_, camera, ..)| camera.primary).collect();
+    let &[(seeing, camera, transform, view, scenery)] = primary.as_slice() else {
         panic!("{name}: one primary view, not {}", primary.len());
     };
     assert_eq!(view.order, order, "{name}: the view picked");
+    // Its color, density, falloff and Henyey-Greenstein's g.
+    let environment = world.get::<Environment>(seeing);
+    let fog = environment.and_then(|environment| environment.fog);
+    let fog = fog.map(|fog| (fog.color, fog.density, fog.falloff, fog.anisotropy));
+    let fogged = boxed
+        .fog
+        .map(|(color, density, g)| (color, density, 0.0, g));
+    assert_eq!(fog, fogged, "{name}: its fog");
     let (eye, toward, fov) = boxed.camera;
     let forward = (toward - eye).normalize();
     assert!(
@@ -242,7 +255,8 @@ fn shows(world: &World, order: u32, name: &str, boxed: &Cornell) {
 
 /// A Cornell box as its file says, in the format `cornell_box.txt` gives, with the textures
 /// `cornell_box_textured.txt` adds, the spheres `cornell_box_smooth.txt` adds, the glass
-/// `cornell_box_glass.txt` adds and the lights' sizes `cornell_box_sized_lights.txt` adds.
+/// `cornell_box_glass.txt` adds, the lights' sizes `cornell_box_sized_lights.txt` adds and the fog
+/// `cornell_box_fog.txt` adds.
 struct Cornell {
     /// Where the camera is, a point it looks at, and its field of view from top to bottom, in
     /// degrees.
@@ -258,6 +272,8 @@ struct Cornell {
     quads: Vec<(String, [Vec3; 4], Option<[Vec2; 4]>)>,
     spheres: Vec<Sphere>,
     lights: Vec<Lamp>,
+    /// Its fog's color, density and Henyey-Greenstein's g.
+    fog: Option<(Vec3, f32, f32)>,
 }
 
 /// A part of a [`Cornell`] box that its prefab places as a model of its own, because tools change
@@ -508,7 +524,7 @@ impl Cornell {
     fn read(text: &str) -> Self {
         let mut camera = None;
         let (mut materials, mut quads, mut lights) = (Vec::new(), Vec::new(), Vec::new());
-        let mut spheres = Vec::new();
+        let (mut spheres, mut fog) = (Vec::new(), None);
         let (mut textures, mut maps): (Vec<(String, Texture)>, _) = (Vec::new(), Vec::new());
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or_default();
@@ -691,6 +707,10 @@ impl Cornell {
                         size: read[10],
                     });
                 }
+                "fog" => {
+                    let read = numbers(0);
+                    fog = Some((vector(&read, 0), read[3], read[4]));
+                }
                 _ => panic!("no line of a Cornell box starts {kind:?}"),
             }
         }
@@ -702,6 +722,7 @@ impl Cornell {
             quads,
             spheres,
             lights,
+            fog,
         }
     }
 }

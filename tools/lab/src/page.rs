@@ -28,8 +28,6 @@ pub struct View {
     pub pictures: [String; 3],
     /// As it moves, and as it's held still at the same place, if it was moved.
     pub moved: Option<[String; 2]>,
-    /// Whether it's drawn without the fog it has in play.
-    pub fogged: bool,
 }
 
 /// The names over each view's pictures.
@@ -119,9 +117,6 @@ pub fn html(page: &Page) -> String {
             .expect("a String takes it");
         }
         out.push_str("</div>\n");
-        if view.fogged {
-            out.push_str("<p>Drawn without the fog of play, which the paths leave out.</p>\n");
-        }
         legend(&mut out);
         for (first, parts) in [("Part", &view.parts), ("Thing", &view.things)] {
             if parts.is_empty() {
@@ -240,7 +235,6 @@ mod tests {
                 }],
                 pictures: ["r.png", "t.png", "m.png"].map(str::to_owned),
                 moved: Some(["w.png", "h.png"].map(str::to_owned)),
-                fogged: true,
             }],
             baseline: vec![row(0.125, 0.8)],
         });
@@ -253,8 +247,7 @@ mod tests {
             "src=\"m.png\"",
             "<figcaption>Moving</figcaption><a href=\"w.png\">",
             "<th>As played</th><th>shows</th>",
-            "without the fog of play",
-            "<th>t.crawl</th><th>e.crawl</th></tr>",
+            "<th>e.crawl</th><th>cycles</th></tr>",
             "<td>-</td></tr>",
             "<td>0.0625<small",
             "<td>bounced</td>",

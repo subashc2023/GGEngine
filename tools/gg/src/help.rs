@@ -360,9 +360,10 @@ other processes' GPU tests and labs, and they for it. Kills its games and fails 
 A scene's views are its entities with a `View`, whose `order` keys 1 to 9, 0 and then V pick, as in
 the showcase. A scene without any is one view.
 
-Traced light is kept, and traced again only once what it depends on changes: the tracer, the scene
-and the files it leads to, the viewpoint, the size or the paths. Settings of a scene's `Environment`
-that only the raster reads change none, nor do the scene's other views.
+Traced light is kept with its first 4 paths a pixel, which each run traces again. Paths are seeded by
+their numbers, so while those come out as they were, the rest would too, and the light kept is
+used. Once they don't, whatever changed it, the view is traced anew. The light kept stays, for the
+build that finds it again.
 
   --scene NAME      Score this scene of the game's, not the lab's own. Repeat it, or separate names
                     with commas. The lab's scenes whose fetched models aren't here are skipped,
@@ -371,8 +372,7 @@ that only the raster reads change none, nor do the scene's other views.
   --paths N         Trace N paths a pixel (4096)
   --size WxH        Draw at this size (1280x720), which the baseline's scores are of
   --references DIR  Keep traced light in DIR, such as another checkout's, not `render-lab/references`
-  --fresh           Trace again what's kept, as after a change the digest of the tracer can't see: to
-                    how the engine reads models or images
+  --fresh           Trace again what's kept, as after a change that only later paths show
   --game EXE        Run this executable of the game rather than build it
   --check           Fail if a score is worse than the baseline by more than a margin, or a view of the
                     baseline's is gone (`gg.render_lab_worse`, naming them), or if a scene of its
@@ -413,6 +413,13 @@ and `e.` of edges, where a surface ends or turns a corner. `-` stands for a view
   flash    The same for the worst of the pairs, on whichever kind of surface it's worst
   crawl    The same from the picture scored to the one 300 frames later
 
+The last of the first table is of the traced light, against a still that Cycles rendered of the view:
+  cycles   `mean` of it. The still's own noise keeps it above 0: from 0.007 to 0.09 in the lamps' rooms.
+           What the raster and the paths share shows in no score of one against the other: how models
+           are read, and how materials shade. A still is of the materials as the scene gives them, so
+           what the engine's lack, as light scattered below skin, shows here neither. `-` stands for a
+           view without a still
+
 The second table is of the view as it's played. The first three are of every view:
   shows    The seconds from a cut until the engine says that the light has settled, when a fade over
            the cut lifts, at 60 frames a second
@@ -443,9 +450,8 @@ both. Prints the milliseconds a frame. A build of another checkout draws that ch
 view's frames take over 4% longer in each turn than in the mean of the other's
 (`gg.render_lab_worse`). Close what else uses the GPU.
 
-The tracer leaves out fog, so the raster's is off, and `without the fog of play` names the views that
-have some. It leaves out an atmosphere's haze over distance too, which the raster can't: under
-`Atmosphere`, far things are off by it.
+The tracer leaves out an atmosphere's haze over distance, which the raster can't: under `Atmosphere`,
+far things are off by it.
 
 `--parts` compares the same light in both, without the raster's reflections, whose light its bounce
 light's probes then give. Light that doesn't bounce is traced by a quarter of the paths:
@@ -454,6 +460,7 @@ light's probes then give. Light that doesn't bounce is traced by a quarter of th
             raster's `bounce_light`
   lights    Light straight from the scene's lights alone, its sky taken away. Left out under an image
             sky, whose sun stands in for the scene's
+A view with fog has no parts, because fog lights the way to what it shows too.
 Reflections aren't a part: paths don't tell the light a surface reflects from what it diffuses.
 ",
             },

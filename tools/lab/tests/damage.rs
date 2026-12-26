@@ -65,6 +65,7 @@ impl View {
             film,
             far: &[film[0].clone(), last],
             noise: 0.0,
+            cycles: None,
         };
         Row::of("yard".to_owned(), &pair).expect("comparable")
     }

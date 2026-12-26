@@ -40,7 +40,8 @@ pub(crate) enum Api {}
 /// Each part replaces the game's own where set. `revision` is what a published frame reports.
 /// A `bare` frame ignores the viewport, `skip` included. A capture of the game's own view asks for
 /// a bare frame. `captured` is the view mode a capture asks the frame for. It takes the place of
-/// the viewport's. `seen` is the viewpoint the last handed-off frame drew from.
+/// the viewport's, and `paths` are the most paths a pixel takes where the frame traces them. `seen`
+/// is the viewpoint the last handed-off frame drew from.
 #[cfg(feature = "dev")]
 #[derive(Default)]
 pub(crate) struct ViewportSettings {
@@ -58,6 +59,7 @@ pub(crate) struct ViewportSettings {
     pub(crate) revision: u64,
     pub(crate) bare: bool,
     pub(crate) captured: Option<ViewMode>,
+    pub(crate) paths: Option<u32>,
     pub(crate) seen: Option<gg_renderer::Viewpoint>,
 }
 
@@ -67,7 +69,11 @@ impl ViewportSettings {
     /// unless the frame is bare.
     pub(crate) fn for_frame(&self) -> Option<ViewMode> {
         let set = self.view_mode.as_ref().filter(|_| !self.bare);
-        self.captured.as_ref().or(set).cloned()
+        let mut shown = self.captured.as_ref().or(set).cloned();
+        if let Some(ViewMode::PathTraced { samples, .. }) = &mut shown {
+            *samples = self.paths;
+        }
+        shown
     }
 
     /// Turns off each pass the viewport leaves out in `frame`, unless the frame is bare, as
@@ -142,8 +148,10 @@ pub(crate) const BLACK_LIGHT: gg_renderer::RenderLight = gg_renderer::RenderLigh
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ViewMode {
     Shading(gg_renderer::Channel),
-    /// Paths traced that bounce at most `bounces` times.
+    /// Paths traced that bounce at most `bounces` times, `samples` of them a pixel, or ever more for
+    /// `None`. Only the mode a frame draws in has a number ([`ViewportSettings::for_frame`]).
     PathTraced {
+        samples: Option<u32>,
         bounces: u32,
     },
     Image(std::sync::Arc<str>),
@@ -159,6 +167,7 @@ impl ViewMode {
             Api::Image(name) => return Self::Image(name.as_str().into()),
             Api::PathTraced => {
                 return Self::PathTraced {
+                    samples: None,
                     bounces: gg_renderer::TRACED_BOUNCES,
                 };
             }
@@ -191,8 +200,8 @@ impl ViewMode {
     pub(crate) fn renderer(&self) -> gg_renderer::ViewMode<'_> {
         match self {
             Self::Shading(channel) => gg_renderer::ViewMode::Shading(*channel),
-            Self::PathTraced { bounces } => gg_renderer::ViewMode::PathTraced {
-                samples: None,
+            Self::PathTraced { samples, bounces } => gg_renderer::ViewMode::PathTraced {
+                samples: *samples,
                 bounces: *bounces,
             },
             Self::Image(name) => gg_renderer::ViewMode::Image(name),

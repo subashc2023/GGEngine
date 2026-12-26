@@ -327,6 +327,77 @@
                 caption: "Red velvet, light cotton and dusty car paint.",
             ),
         ),
+        "eeaf3e854e5912d8": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.6860488,
+                    near: 0.01,
+                ),
+                primary: false,
+            ),
+            Environment: (
+                exposure: -0.2630344,
+                emission_luminance: None,
+                auto_exposure: None,
+                tonemapper: Agx,
+                antialiasing: Taa,
+                sky: ClearColor,
+                sky_luminance: 30000.0,
+                sky_rotation: 0.0,
+                bloom: 0.0,
+                color_grading: (
+                    temperature: 0.0,
+                    tint: 0.0,
+                    contrast: 1.0,
+                    saturation: 1.0,
+                    slope: (1.0, 1.0, 1.0),
+                    offset: (0.0, 0.0, 0.0),
+                    power: (1.0, 1.0, 1.0),
+                ),
+                ambient_occlusion: None,
+                bounce_light: Some((
+                    spacing: 0.0625,
+                )),
+                fog: Some((
+                    density: 2.0,
+                    falloff: 0.0,
+                    height: 0.0,
+                    start: 0.0,
+                    opacity: 1.0,
+                    color: (0.9, 0.8, 0.6),
+                    luminance: 0.0,
+                    sun: 1.0,
+                    anisotropy: 0.6,
+                    volume: 2.0,
+                )),
+                reflections: Some((
+                    distance: 4.0,
+                    thickness: 0.25,
+                    max_roughness: 0.6,
+                    ray_traced: true,
+                )),
+                depth_of_field: None,
+                motion_blur: None,
+                lens: (
+                    vignette: 0.0,
+                    chromatic_aberration: 0.0,
+                    grain: 0.0,
+                ),
+            ),
+            Name: ("Fog"),
+            Scenery: (
+                prefab: Some("025a56c513f72bec"),
+            ),
+            Transform: (
+                translation: (0.278, 0.273, -0.8),
+                rotation: (0.0, 1.0, 0.0, 0.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 14,
+                caption: "Fog that glows by the ceiling's light and a blue lamp.",
+            ),
+        ),
         "f9cae25072bbdcf4": (
             PrefabRoot: ("efcb3c3d99170cce"),
             Transform: (

@@ -174,6 +174,30 @@ pub fn noise(
     Ok(differences.sum::<f32>() / lit.len() as f32)
 }
 
+/// How far `traced` light is from Cycles' of the same view, as [`Scores::mean`]. `still` holds a pixel
+/// for each block.
+///
+/// Both renderers of the engine read one importer's materials and shade by one `brdf`, so a fault there
+/// shows in no score of one against the other, and here it does.
+///
+/// Fails as [`score`] does, and where `still` isn't of `traced`'s blocks.
+pub fn cycles(traced: &Image, still: &Image, surfaces: &Surfaces) -> Result<f32, String> {
+    if still.size != traced.size.map(|side| side.div_ceil(BLOCK as u32)) {
+        return Err(format!(
+            "a still of {:?} pixels isn't of a view of {:?} in blocks of {BLOCK}",
+            still.size, traced.size
+        ));
+    }
+    let [width, _] = traced.size.map(|side| side as usize);
+    let across = still.size[0] as usize;
+    let block = |at: usize| still.pixels[at / width / BLOCK * across + at % width / BLOCK];
+    let still = Image {
+        size: traced.size,
+        pixels: (0..traced.pixels.len()).map(block).collect(),
+    };
+    Ok(score(traced, &still, surfaces)?.mean)
+}
+
 /// The natural log of `ours` over `theirs`, as [`Scores`] says: above 0 where ours is brighter.
 pub(crate) fn log_error(ours: f32, theirs: f32, floor: f32) -> f32 {
     // A part of the light that's a difference of two may be a little below 0.
@@ -290,6 +314,24 @@ mod tests {
             size: [width, height],
             pixels,
         }
+    }
+
+    /// A still holds a pixel a block, and one of another size is refused.
+    #[test]
+    fn a_still_is_held_to_the_blocks_it_stands_for() {
+        let traced = image([4, 3], |x, y| [1.0 + (x + 4 * y) as f32; 3]);
+        let still = |size: [u32; 2], brighter: f32| Image {
+            size,
+            pixels: (0..size[0] * size[1])
+                .map(|at| [(1.0 + at as f32) * brighter; 3])
+                .collect(),
+        };
+        let off = |still: &Image| cycles(&traced, still, &everywhere(&traced));
+        assert_eq!(off(&still([4, 3], 1.0)), Ok(0.0));
+        let darker = off(&still([4, 3], 0.8)).expect("one view");
+        // Less than ln 1.25 by the floor under both.
+        assert!((0.215..0.2232).contains(&darker), "{darker}");
+        assert!(off(&still([3, 4], 1.0)).is_err());
     }
 
     /// `realtime`'s scores where every block shows something.

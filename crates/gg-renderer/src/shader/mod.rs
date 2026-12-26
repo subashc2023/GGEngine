@@ -1901,17 +1901,21 @@ mod tests {
         assert!(frame > 0, "the model shader's frame holds addresses");
     }
 
-    /// The path tracer's module for devices without ray queries declares neither ray queries nor
-    /// 64-bit integers, which a device enables only with ray queries (gg-gpu). The other module
-    /// declares both, so the check would find them.
+    /// The path tracer's modules for devices without ray queries declare neither ray queries nor
+    /// 64-bit integers, which a device enables only with ray queries (gg-gpu). The other modules
+    /// declare both, so the check would find them.
     #[test]
     fn the_walked_tracer_needs_nothing_ray_queries_bring() {
         // SPIR-V's Int64 and RayQueryKHR.
         let brought = [11, 4472];
-        let walked = spirv::capabilities(crate::trace::WALKED);
-        assert!(brought.iter().all(|c| !walked.contains(c)), "{walked:?}");
-        let queried = spirv::capabilities(crate::trace::QUERIED);
-        assert!(brought.iter().all(|c| queried.contains(c)), "{queried:?}");
+        for walked in [crate::trace::WALKED, crate::trace::WALKED_IN_AIR] {
+            let walked = spirv::capabilities(walked);
+            assert!(brought.iter().all(|c| !walked.contains(c)), "{walked:?}");
+        }
+        for queried in [crate::trace::QUERIED, crate::trace::QUERIED_IN_AIR] {
+            let queried = spirv::capabilities(queried);
+            assert!(brought.iter().all(|c| queried.contains(c)), "{queried:?}");
+        }
     }
 
     /// Single-workgroup reductions write their buffer results from the block that returns, without

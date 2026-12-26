@@ -502,7 +502,6 @@ impl Api {
                 revision: 0,
                 run,
                 seen: None,
-                tracer: Some(gg_renderer::TRACER.to_owned()),
             },
             picks: Vec::new(),
             images_asked: Vec::new(),
@@ -598,6 +597,14 @@ impl Api {
         (self.bare, self.view_mode, self.light) = kind.unwrap_or_default();
         cx.dev.viewport.bare = self.bare;
         cx.dev.viewport.captured = self.view_mode.clone();
+        // So that a capture shows the paths it asked for and no more. One that waits behind captures of
+        // another kind asks nothing of theirs.
+        let of_kind = (self.riding.iter().chain(&self.asked)).filter(|capturing| {
+            capturing.own == self.bare
+                && capturing.view_mode == self.view_mode
+                && capturing.light == self.light
+        });
+        cx.dev.viewport.paths = of_kind.filter_map(|capturing| capturing.paths).min();
         let filming = film.filter(|film| {
             !self.bare
                 && !self.light
@@ -1151,7 +1158,10 @@ impl Api {
                 at,
                 own,
                 view_mode: match bounces {
-                    Some(bounces) => Some(ViewMode::PathTraced { bounces }),
+                    Some(bounces) => Some(ViewMode::PathTraced {
+                        samples: None,
+                        bounces,
+                    }),
                     None => view_mode.as_ref().map(ViewMode::of),
                 },
                 rect,

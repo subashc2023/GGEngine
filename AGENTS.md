@@ -41,7 +41,7 @@ games/            the engine's demos: shards (2D, networked), showcase (each fea
                   players are repositories of their own (ARCHITECTURE.md's Game code)
 tools/            gg/ (`cargo gg`), cook/ (the cooker of games' packages), art/ (`gg art`: recipes,
                   views, pixel art), lab/ (`gg render-lab`: scores, FLIP, its page), blender/ (the
-                  script that renders the tracer's references in Blender, GPL-3.0-or-later; no crate)
+                  scripts that render the tracer's references in Blender, GPL-3.0-or-later; no crate)
 docs/             PLAN.md (roadmap), DEFECTS.md (known defects), LUAU.md (the Luau API)
 ```
 

@@ -200,15 +200,6 @@ impl Game {
         self.pid
     }
 
-    /// The digest of the path tracer it was built with.
-    pub(super) fn tracer(&mut self) -> Result<String, Failure> {
-        let state: ViewportState = self.call("viewport", json!({}))?;
-        state.tracer.ok_or_else(|| {
-            let message = "the game's engine is older than the lab: it names no tracer";
-            Failure::new(codes::GG_RENDER_LAB, message)
-        })
-    }
-
     /// Opens the scene at `path` afresh, as edited: its first tick is still to run.
     pub(super) fn open(&mut self, path: &Path) -> Result<(), Failure> {
         let _: Value = self.call("stop", json!({}))?;

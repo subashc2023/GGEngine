@@ -275,8 +275,10 @@ pub(crate) fn keep(
 
 #[cfg(test)]
 mod tests {
-    use gg_engine::cook::{Format as ImageFormat, decode_ktx2, sky_sun};
-    use gg_engine::math::to_half;
+    use std::path::Path;
+
+    use gg_engine::cook::{Format as ImageFormat, Image, decode_ktx2, read_image, sky_sun};
+    use gg_engine::math::{Vec3, from_half, libm, to_degrees, to_half};
 
     use super::*;
 
@@ -430,6 +432,80 @@ mod tests {
                 assert!(near, "{got:?}, not {expected:?}");
             }
         }
+    }
+
+    /// Real textures lose little to their blocks, so a package shows what a development run does: a
+    /// paving's colors, surface and normals, and a cloudy sky.
+    ///
+    /// Each bound is about a quarter over what the encoders lose. BC7's fastest settings go past the
+    /// colors', and a map weighed as colors past the surface's.
+    #[test]
+    fn real_textures_lose_little_to_compression() {
+        let textures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/textures");
+        let read = |file: &str| read_image(file, &textures.join(file)).expect("an image");
+        let blocks = |image: &Image, compressed| {
+            let ktx2 = compress("t", image.size, &image.pixels, false, compressed);
+            decode_ktx2(&ktx2.expect("compressed"))
+                .expect("reads")
+                .pixels
+        };
+        // The root of the mean square of `errors`.
+        let rms = |errors: &mut dyn Iterator<Item = f32>| {
+            let (sum, count) = errors.fold((0.0, 0), |(sum, count), error| {
+                (sum + error * error, count + 1)
+            });
+            (sum / count as f32).sqrt()
+        };
+        // Of 255, by channel, over `file`'s texels.
+        let lost = |file: &str, compressed| {
+            let image = read(file);
+            let got = decoded(&blocks(&image, compressed), image.size, compressed);
+            let texels = image.pixels.as_chunks::<4>().0;
+            [0, 1, 2].map(|channel| {
+                let pairs = got.iter().zip(texels);
+                rms(&mut pairs.map(|(a, b)| f32::from(a[channel].abs_diff(b[channel]))))
+            })
+        };
+        let colors = lost("paving.png", Compressed::Bc7Srgb);
+        let surface = lost("paving.surface.png", Compressed::Bc7Unorm);
+
+        let map = read("paving.normal.png");
+        let bc5 = Compressed::Bc5;
+        let got = decoded(&blocks(&map, bc5), map.size, bc5);
+        // The normal a surface shades by, of the X and Y a map holds.
+        let normal = |texel: &[u8; 4]| {
+            let [x, y] = [texel[0], texel[1]].map(|of| f32::from(of) / 127.5 - 1.0);
+            Vec3::new(x, y, (1.0 - x * x - y * y).max(0.0).sqrt()).normalize()
+        };
+        let turned = got.iter().zip(map.pixels.as_chunks::<4>().0);
+        let turned = turned.map(|(a, b)| to_degrees(normal(a).angle_between(normal(b))));
+        let normals = rms(&mut { turned });
+
+        let sky = read("sky.hdr");
+        let [width, height] = sky.size.map(|side| side as usize);
+        let compressed = blocks(&sky, Compressed::Bc6h);
+        let mut errors = Vec::new();
+        for (at, block) in compressed.as_chunks::<16>().0.iter().enumerate() {
+            let mut texels = [0.0; 48];
+            bcdec_rs::bc6h_float(block, &mut texels, 12, false);
+            let (left, top) = (at % (width / 4) * 4, at / (width / 4) * 4);
+            for (i, got) in texels.as_chunks::<3>().0.iter().enumerate() {
+                let texel = (top + i / 4) * width + left + i % 4;
+                let halves = sky.pixels[texel * 8..].as_chunks::<2>().0;
+                for (got, half) in got.iter().zip(halves) {
+                    let want = from_half(u16::from_ne_bytes(*half));
+                    errors.push(libm::logf(got.max(1e-3) / want.max(1e-3)));
+                }
+            }
+        }
+        assert_eq!(errors.len(), width * height * 3);
+        let sky = rms(&mut errors.into_iter());
+        let within =
+            |lost: [f32; 3], most: [f32; 3]| lost.iter().zip(most).all(|(of, most)| *of < most);
+        assert!(within(colors, [2.6, 2.2, 7.8]), "colors: {colors:?} of 255");
+        assert!(within(surface, [0.45; 3]), "surface: {surface:?} of 255");
+        assert!(normals < 3.0, "normals: {normals} degrees");
+        assert!(sky < 0.01, "the sky: {sky} of its light");
     }
 
     /// A sky's file keeps the sun of its floats, whose color its blocks lose.

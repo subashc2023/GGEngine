@@ -67,6 +67,9 @@ pub struct Capture {
     /// The paths a pixel to wait for, where the view shows [`ViewMode::PathTraced`], in place of
     /// [`PATH_SAMPLES`].
     ///
+    /// Pixels take no more until it's captured, so the same view gives the same image each time,
+    /// unless they had taken more before ([`Captured::paths`]).
+    ///
     /// The capture then waits as long as pixels keep taking paths, and fails with
     /// `api.path_traced` once they took none for 25 s, or once the connection that asked closes.
     /// Captures that show otherwise wait behind it.
@@ -116,7 +119,7 @@ pub struct Captured {
     #[serde(default)]
     pub streaming: bool,
     /// How many paths each pixel had taken, where the view shows [`ViewMode::PathTraced`]: what
-    /// was asked for or a few more.
+    /// was asked for, or more if they had taken more before, or if none were asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paths: Option<u32>,
 }
@@ -483,8 +486,8 @@ pub enum ViewMode {
     /// The view's light as paths traced through its models find it, accumulating frame by frame.
     ///
     /// It's light as it travels, as Cycles renders it, read as [`ViewMode::DirectLight`]: emitters
-    /// light what they face, and nothing is clamped. It leaves out fog, haze and games' own
-    /// shaders (and skinned meshes without ray queries). The view keeps growing less noisy frame
+    /// light what they face, and nothing is clamped. It leaves out an atmosphere's haze and games'
+    /// own shaders (and skinned meshes without ray queries). The view keeps growing less noisy frame
     /// by frame until something it reads changes. A capture waits until every pixel has taken at
     /// least [`PATH_SAMPLES`] paths, at most 25 s. After that, it fails with `api.path_traced`,
     /// saying how many each took. [`Capture::paths`] asks for more or fewer, however long they
@@ -551,13 +554,6 @@ pub struct ViewportState {
     /// `None` before the first frame, and while the viewpoint has a number that isn't finite, which
     /// JSON can't carry. A `viewport` setting a viewpoint answers before a frame draws with it.
     pub seen: Option<Viewpoint>,
-    /// A digest of the path tracer the game was built with: its compiled shaders and the code
-    /// that feeds them.
-    ///
-    /// By it, a tool tells whether light it traced and kept is still what this game would trace.
-    /// `None` from an engine older than it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tracer: Option<String>,
 }
 
 /// Who set each part of the viewport, by the name it said hello with; `None` where it's the game's

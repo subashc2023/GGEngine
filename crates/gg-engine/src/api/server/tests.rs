@@ -5941,6 +5941,7 @@ fn bounce_light_settling_holds_regular_captures_but_not_loading_or_path_traced()
 
 /// Paths traced as a view shows them unless a capture says how far they bounce.
 const PATHS: ViewMode = ViewMode::PathTraced {
+    samples: None,
     bounces: gg_renderer::TRACED_BOUNCES,
 };
 
@@ -6114,8 +6115,8 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
 }
 
 /// A capture that says how many paths to wait for waits as long as pixels keep taking them, however
-/// long ago it was asked, and answers how many they took. It fails once they take none for
-/// [`TRACE_WAIT`].
+/// long ago it was asked, and answers how many they took. They take no more than it asks, whatever
+/// waits behind it. It fails once they take none for [`TRACE_WAIT`].
 #[test]
 fn a_capture_waits_for_the_paths_it_asks_while_they_come() {
     let (mut api, _) = started("Api Paths Asked");
@@ -6145,6 +6146,18 @@ fn a_capture_waits_for_the_paths_it_asks_while_they_come() {
         most_taken: 0,
     };
     api.asked.push(asked(1, &path));
+    api.asked.push(Capturing {
+        view_mode: Some(ViewMode::PathTraced {
+            samples: None,
+            bounces: 0,
+        }),
+        paths: Some(8),
+        ..asked(3, &path)
+    });
+    let most = |cx: &Context| match cx.dev.viewport.for_frame() {
+        Some(ViewMode::PathTraced { samples, .. }) => samples,
+        _ => None,
+    };
     let light = gg_api::pfm::Image {
         size: [1, 1],
         pixels: vec![[0.25, 70_000.0, 0.0]],
@@ -6152,6 +6165,7 @@ fn a_capture_waits_for_the_paths_it_asks_while_they_come() {
     // Paths past the default count, short of those asked, then enough.
     for taken in [4, 2_048, 4_100] {
         api.serve(&mut cx, &mut Stack::default(), &mut stepper);
+        assert_eq!(most(&cx), Some(4_096));
         api.frame_back(&mut frame, &cx, &stepper);
         assert!(frame.dev.capture && frame.dev.light, "it reads the light");
         frame.dev.path_traced = Some(taken);
@@ -6164,6 +6178,11 @@ fn a_capture_waits_for_the_paths_it_asks_while_they_come() {
     let written = fs::read(&path).expect("the light, written");
     assert_eq!(gg_api::pfm::decode(&written), Ok(light.clone()));
     assert!(!frame.dev.capture);
+    api.serve(&mut cx, &mut Stack::default(), &mut stepper);
+    assert_eq!(most(&cx), Some(8));
+    api.asked.clear();
+    api.serve(&mut cx, &mut Stack::default(), &mut stepper);
+    assert_eq!(cx.dev.viewport.paths, None);
 
     // Paths that start over each frame, as in a world that moves, never come to more.
     api.asked.push(asked(2, &path));

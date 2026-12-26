@@ -15,7 +15,7 @@ use gg_core::math::Vec4;
 use gg_gpu::harness;
 use gg_gpu::harness::Tests;
 use gg_renderer::{
-    Clearcoat, Draws, Map, Material, MeshDraw, Mipmaps, ModelVertex, Projection, RenderData,
+    Clearcoat, Draws, Fog, Map, Material, MeshDraw, Mipmaps, ModelVertex, Projection, RenderData,
     RenderLight, RenderLightKind, Renderer, Sampled, Sheen, SkyImage, Texels, Textures,
     Translucency, ViewMode, Viewpoint, Viewport, Volume, Wrap,
 };
@@ -34,9 +34,12 @@ const CORNELL_BATCHES: u32 = 64;
 /// `tools/blender/cycles_reference.py` rendered them.
 const CYCLES_PATHS: f64 = 262_144.0;
 
+/// The same of the foggy box's: 16 batches of 2,048, because they were rendered on a CPU.
+const CYCLES_PATHS_IN_FOG: f64 = 32_768.0;
+
 /// The Cornell boxes [`paths_traced_through_the_cornell_box_match_cycles`] traces: each one's name,
 /// scene, and Cycles' renders of it.
-const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 13] = [
+const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 14] = [
     (
         "cornell_box",
         include_str!("../references/cornell_box.txt"),
@@ -229,6 +232,14 @@ const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 13] = [
             ),
         ],
     ),
+    (
+        "cornell_box_fog",
+        include_str!("../references/cornell_box_fog.txt"),
+        [
+            (1, "cornell_box_fog_1.pfm", "cornell_box_fog_1_error.pfm"),
+            (8, "cornell_box_fog_8.pfm", "cornell_box_fog_8_error.pfm"),
+        ],
+    ),
 ];
 
 /// Runs [`paths_traced_through_the_cornell_box_match_cycles`] as one test for each box, named for
@@ -281,15 +292,18 @@ pub(crate) fn run_cornell_boxes(tests: &mut Tests, way: &str) {
 /// Then it's `references/cornell_box_cloth.txt`, its blocks velvet and cotton under sheens, a
 /// sphere of half-metal car paint under a clearcoat and a sheen, and a linen curtain and a lacquered
 /// paper lantern that let light through, lit from both sides.
+/// Then it's `references/cornell_box_fog.txt`, the first box in fog that scatters light forward,
+/// with a small lamp in it: each scattering a bounce, lights found from the air by
+/// next-event estimation and by the phase function, and every shadow ray dimmed on its way.
 /// Rough glass refracts as Cycles evaluates it ([`Renderer::trace_glass_as_cycles`]), where views
 /// take the textbook BTDF, which [`rough_glass_vanishes_in_a_uniform_sky`] holds. Lights' spheres
 /// light what's inside them, as Cycles' do, where views' shine outward alone, which
 /// [`a_lamp_gives_its_intensity_whatever_its_bulb`] holds. Each is traced bouncing at most once,
 /// then at most 8 times. Cycles rendered each with the same camera and box filter, by
-/// `tools/blender/cycles_reference.py`: 16 batches of 16,384 paths a pixel, their mean `BOX_B.pfm`
-/// and its standard error `BOX_B_error.pfm`, BOX the box's file and B the bounces. At once, a
-/// bounce counted wrong is 14% of the light; at 8, the light of 9 bounces and more is 0.08%. The
-/// engine traces [`CORNELL_PATHS`] paths a pixel and reads its light back as floats after each of
+/// `tools/blender/cycles_reference.py`: 16 batches of 16,384 paths a pixel, or of 2,048 for the
+/// foggy box, their mean `BOX_B.pfm` and its standard error `BOX_B_error.pfm`, BOX the box's file and
+/// B the bounces. At once, a bounce counted wrong is 14% of the light; at 8, the light of 9 bounces
+/// and more is 0.08%. The engine traces [`CORNELL_PATHS`] paths a pixel and reads its light back as floats after each of
 /// [`CORNELL_BATCHES`] batches, so each pixel's spread over them gives its standard error. That's
 /// at least what Cycles' spread says a path of its varies by: where a pixel's light comes by rare
 /// paths, as at a penumbra's end, its batches may miss them all and claim no noise. Each mean's
@@ -449,6 +463,7 @@ fn traced_as_cycles((name, text, references): (&str, &str, [CyclesRender; 2])) {
         ..Stores::default()
     };
     stores.sky = (scene.sky.as_ref()).map(|sky| sky.image(&mut stores.textures));
+    stores.fog = scene.fog;
     let draws = scene.draws(&mut stores, |_, finish| finish.material());
     let viewpoint = scene.viewpoint();
     let viewport = filling(scene.size);
@@ -463,6 +478,11 @@ fn traced_as_cycles((name, text, references): (&str, &str, [CyclesRender; 2])) {
             size,
             mean: &cycles,
             error: &cycles_error,
+            paths: if scene.fog.is_some() {
+                CYCLES_PATHS_IN_FOG
+            } else {
+                CYCLES_PATHS
+            },
         };
         compared_with_cycles(&mut renderer, &mut stores, view, paths, bounces, rendered);
     }
@@ -665,6 +685,7 @@ fn rasters_light_held_to_cycles(name: &str, scene: &CornellBox, mean: &str, erro
         size,
         mean: &cycles,
         error: &cycles_error,
+        paths: CYCLES_PATHS,
     };
     held_to_cycles(&engine, &rendered);
     shut_down(renderer);
@@ -687,6 +708,8 @@ struct Rendered<'a> {
     size: [u32; 2],
     mean: &'a [Vec3],
     error: &'a [Vec3],
+    /// The paths a pixel of it took.
+    paths: f64,
 }
 
 /// Checks the light `view` shows, traced `paths` a pixel bouncing at most `bounces` times, against
@@ -725,7 +748,8 @@ fn compared_with_cycles(
             let mean = mean.as_dvec3();
             let spread = (*squares - batches * mean * mean) / (batches - 1.0);
             let error = cycles_error.as_dvec3();
-            (spread.max(DVec3::ZERO) / batches).max(error * error * CYCLES_PATHS / f64::from(paths))
+            (spread.max(DVec3::ZERO) / batches)
+                .max(error * error * rendered.paths / f64::from(paths))
         })
         .collect();
     let walked = if WALKED.load(Ordering::Relaxed) {
@@ -798,6 +822,7 @@ fn held_to_cycles(engine: &Engine, rendered: &Rendered) {
         size,
         mean: cycles,
         error: cycles_error,
+        ..
     } = *rendered;
     let [width, height] = size;
     let pixels = (width * height) as usize;
@@ -1021,6 +1046,7 @@ struct CornellBox {
     /// Its point lights and suns, at an exposure of 1.
     lights: Vec<RenderLight>,
     sky: Option<BoxSky>,
+    fog: Option<Fog>,
 }
 
 /// A texture of a [`CornellBox`], sampled at the nearest texel.
@@ -1542,6 +1568,7 @@ impl CornellBox {
         let mut spheres = Vec::new();
         let mut lights = Vec::new();
         let mut sky = None;
+        let mut fog = None;
         let numbers = |words: &[&str]| -> Vec<f32> {
             (words.iter())
                 .map(|word| word.parse().expect("a number"))
@@ -1774,6 +1801,19 @@ impl CornellBox {
                         turn: read[19],
                     });
                 }
+                "fog" => {
+                    let read = numbers(rest);
+                    assert_eq!(read.len(), 5, "a fog takes 5 numbers");
+                    fog = Some(Fog {
+                        color: Vec3::from_slice(&read[..3]),
+                        density: read[3],
+                        falloff: 0.0,
+                        anisotropy: read[4],
+                        // The box has no sky, and what lights its fog is in it.
+                        luminance: 0.0,
+                        ..Fog::default()
+                    });
+                }
                 _ => panic!("no line of the Cornell box starts {kind:?}"),
             }
         }
@@ -1787,6 +1827,7 @@ impl CornellBox {
             spheres,
             lights,
             sky,
+            fog,
         }
     }
 }

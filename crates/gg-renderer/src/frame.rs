@@ -2069,6 +2069,7 @@ impl Renderer {
                 coated: self.passes.meshes.has_clearcoats(),
                 cloth: self.passes.meshes.has_cloth(),
                 lights_as_cycles: self.lights_as_cycles,
+                fog: data.fog.filter(fog::Fog::shows),
                 gpu_time: frame.gpu_time(),
             };
             trace.prepare(&frame, trace_plan, gathered, traced, &seen)?;

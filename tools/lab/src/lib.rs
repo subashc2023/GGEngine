@@ -9,6 +9,7 @@
 //! - [FLIP](flip), the difference a person would see between the two as shown;
 //! - how the engine [shows](show) light, the map of where realtime is off, and their PNGs;
 //! - the [file](table) of a lab's scenes, and of the scores a change is held to;
+//! - whether light [traced] is whole, and light kept still good;
 //! - the [page] that shows them.
 //!
 //! It's a crate of its own so that development builds, as `cargo gg`'s, can optimize it.
@@ -21,6 +22,7 @@ pub mod show;
 pub mod sparks;
 pub mod surface;
 pub mod table;
+pub mod traced;
 
 pub use gg_api::pfm::Image;
 pub use score::{Scores, score, score_part, score_things};
@@ -56,27 +58,6 @@ pub fn blackened(light: &mut Image, surfaces: &[Image]) {
             *pixel = [0.0; 3];
         }
     }
-}
-
-/// Where `traced` holds a pixel that can't be light, by its column and row: at the most a half float
-/// holds, and over 100 times as bright as each pixel round it.
-///
-/// Light that bright, such as the sun's disk, spreads to the pixels round it by antialiasing. A value
-/// a GPU lost, which paths add to their mean for good, stands alone.
-pub fn stray(traced: &Image) -> Option<[u32; 2]> {
-    const MOST: f32 = 65_504.0;
-    let [width, height] = traced.size.map(|side| side as usize);
-    let brightest = |at: usize| traced.pixels[at].into_iter().fold(0.0, f32::max);
-    let alone = |at: usize| {
-        let [x, y] = [at % width, at / width];
-        let mut round = (y.saturating_sub(1)..=(y + 1).min(height - 1))
-            .flat_map(|y| (x.saturating_sub(1)..=(x + 1).min(width - 1)).map(move |x| [x, y]))
-            .filter(|&near| near != [x, y]);
-        round.all(|[x, y]| brightest(y * width + x) < MOST / 100.0)
-    };
-    (0..traced.pixels.len())
-        .find(|&at| brightest(at) >= MOST && alone(at))
-        .map(|at| [(at % width) as u32, (at / width) as u32])
 }
 
 /// Calls `row` with each row of `out` and its index, on as many threads as the machine runs.
@@ -120,27 +101,6 @@ mod tests {
         let mut light = of(&[1.0, 1.0, 1.0]);
         blackened(&mut light, &[of(&[0.0, 0.5, 0.0]), of(&[0.0, 0.0, 0.5])]);
         assert_eq!(light, of(&[0.0, 1.0, 1.0]));
-    }
-
-    /// A lost value is found at a corner and inside, and the sun's disk, which spreads, isn't one.
-    #[test]
-    fn a_pixel_no_light_makes_is_found() {
-        let lit = |bright: &[([u32; 2], f32)]| {
-            let mut image = Image {
-                size: [5, 4],
-                pixels: vec![[0.1, 0.08, 0.07]; 20],
-            };
-            for &([x, y], light) in bright {
-                image.pixels[(y * 5 + x) as usize] = [light; 3];
-            }
-            image
-        };
-        assert_eq!(stray(&lit(&[])), None);
-        assert_eq!(stray(&lit(&[([3, 2], 65_504.0)])), Some([3, 2]));
-        assert_eq!(stray(&lit(&[([4, 3], 65_504.0)])), Some([4, 3]));
-        assert_eq!(stray(&lit(&[([3, 2], 60_000.0)])), None);
-        let sun = [([3, 2], 65_504.0), ([2, 2], 9_000.0)];
-        assert_eq!(stray(&lit(&sun)), None);
     }
 
     /// Each row is given once, by its own index, however the threads share them.

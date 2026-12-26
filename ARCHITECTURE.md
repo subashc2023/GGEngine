@@ -4245,8 +4245,18 @@ a mode games ship with.
     measured: one at least, and 4 at most as tracing starts over. So cheap paths aren't held to
     the frame rate, and dear ones don't hold the frames up.
   - The image is the same however frames share the paths.
-- It sees models (including skinned meshes under ray queries), without fog, haze or games' own
-  shaders. Walked hierarchies trace unskinned models only.
+- It sees models (including skinned meshes under ray queries) and height fog, without an atmosphere's
+  haze or games' own shaders. Walked hierarchies trace unskinned models only.
+- Height fog scatters paths on their way. The foggy box holds it to Cycles within 0.3%, and an integral
+  holds how it thins with height.
+  - Where a path scatters is drawn by the light that the fog takes out, in closed form, because the
+    density is exponential in height. Its next way is drawn by the phase function. Lights are found
+    from the air as from a surface, dimmed by the fog between.
+  - Light scatters as often as paths bounce, where the raster's fog scatters it once. So dense pale fog
+    is brighter by paths.
+  - `Fog::start` and `Fog::opacity` are of the look, so only the camera's own way takes them.
+  - A frame with fog traces by a kernel of its own. So the others hold none of its code, and their
+    light is the same to the bit.
 - The render lab, `gg render-lab`, scores the raster against it in views of real scenes
   ([`lab.rs`](tools/gg/src/lab.rs)), which the GPU tests' small scenes don't stand for.
   - A game keeps a lab by a `render_lab.scores` beside its manifest: the lab's scenes, and each
@@ -4271,9 +4281,14 @@ a mode games ship with.
     because one machine's drifts by a tenth as it warms, more than most changes cost.
   - On a Mac, views draw one at a time, in turn with other processes' GPU tests (`gg_core::gpu_turn`),
     because its GPU has gone down under several processes at once.
-  - Traced light is kept by a digest of what it depends on. The tracer's part is
-    `gg_renderer::TRACER`, a digest of its shaders as compiled apart from the raster's rays, and
-    of the code that feeds them. So a change to the raster alone keeps the references.
+  - Traced light is kept with its pilot, its first 4 paths a pixel, which each run traces again. A
+    pixel's paths are seeded by their numbers, so a pilot that comes out as it was says that the rest
+    would too. So a change to a comment, to the raster or to how frames share paths keeps a reference,
+    and one to how models are read, or to anything else paths meet, has it traced anew.
+  - The raster and the paths read one importer's materials and shade by one `brdf`, so a fault there
+    shows in no score of one against the other. For that, the traced light of the lab's rooms is held
+    to stills that Cycles renders from the same files, read apart from the engine
+    ([`cycles_view.py`](tools/blender/cycles_view.py)).
   - Each view is drawn in a run of its own, at the same tick, so runs of one build agree. In one
     run, a view's bounce light settles within a few percent of that, by what was drawn before.
 

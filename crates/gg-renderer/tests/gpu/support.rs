@@ -22,7 +22,7 @@ use gg_gpu::ColorSpace;
 use gg_gpu::harness;
 use gg_renderer::{
     AmbientOcclusion, Antialiasing, Atmosphere, Blend, ColorGrading, DEFAULT_UPLOAD_BUDGET,
-    DisplayOutput, DrawCounts, Draws, Hdr, Lens, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES,
+    DisplayOutput, DrawCounts, Draws, Fog, Hdr, Lens, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES,
     Materials, Mesh, MeshDraw, Meshes, Meshlet, Meshlets, ModelMesh, ModelVertex, PackedVertex,
     Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer, Scene, Settings,
     Shader, Shaders, ShadowQuality, SkyImage, TRACED_BOUNCES, Texels, Texture, Textures,
@@ -127,6 +127,7 @@ pub(crate) struct Stores {
     pub(crate) atmosphere: Option<Atmosphere>,
     pub(crate) ambient_occlusion: Option<AmbientOcclusion>,
     pub(crate) reflections: Option<Reflections>,
+    pub(crate) fog: Option<Fog>,
     pub(crate) none: Draws,
 }
 
@@ -152,6 +153,7 @@ impl Stores {
             atmosphere,
             ambient_occlusion,
             reflections,
+            fog,
             none,
         } = self;
         uploads.take(meshes, shaders, textures, materials);
@@ -174,7 +176,7 @@ impl Stores {
             color_grading: ColorGrading::IDENTITY,
             ambient_occlusion: *ambient_occlusion,
             bounce_light: None,
-            fog: None,
+            fog: *fog,
             reflections: *reflections,
             depth_of_field: None,
             motion_blur: None,

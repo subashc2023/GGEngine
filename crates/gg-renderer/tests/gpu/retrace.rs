@@ -7,7 +7,7 @@
 use gg_core::math::{DVec3, Mat4, Quat, Vec3};
 use gg_gpu::harness::{self, Tests};
 use gg_renderer::{
-    Antialiasing, BounceLight, Channel, Clearcoat, Draws, Material, MeshDraw, Projection,
+    Antialiasing, BounceLight, Channel, Clearcoat, Draws, Fog, Material, MeshDraw, Projection,
     Reflections, RenderLight, RenderLightKind, Renderer, Settings, Sheen, SkyImage, Tracing,
     Translucency, ViewMode, Viewpoint, Volume,
 };
@@ -15,12 +15,13 @@ use gg_renderer::{
 use crate::support::*;
 
 /// What takes each kernel, or each way through it. The scene and its frames go by these words.
-const SHOWN: [&str; 11] = [
+const SHOWN: [&str; 12] = [
     "paths",
     "paths with coats",
     "paths with lights of a size",
     "paths with coats and lights of a size",
     "paths with sheens, coats and lights of a size",
+    "paths in fog with sheens, coats and lights of a size",
     "probes",
     "close-range light",
     "reflections",
@@ -238,6 +239,10 @@ fn scene(shown: &str, stores: &mut Stores) -> Draws {
         size: if shown.contains("size") { 0.05 } else { 0.0 },
         ..sun(Vec3::NEG_Y, None)
     };
+    stores.fog = shown.contains("fog").then(|| Fog {
+        density: 0.1,
+        ..Fog::default()
+    });
     stores.lights = vec![
         sun(Vec3::new(0.3, -1.0, 0.2), Some(3.0)),
         lamp(Vec3::new(0.6, 0.3, -0.4), 12.0),

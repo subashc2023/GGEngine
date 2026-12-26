@@ -2018,6 +2018,148 @@ fn fog_through(fog: &Fog, origin: Vec3, way: Vec3, distance: Option<f32>) -> f32
     (math::libm::exp(-depth) as f32).max(least)
 }
 
+/// Paths through fog find the light it scatters once from a sun as a numeric integral says, and lose
+/// none to white fog under a uniform sky.
+///
+/// - The sun's is of paths of no bounces, over no surface and under no sky. The fog starts 2 from the
+///   eye and hides at most 0.8 of what's behind it, as in the raster. Each pixel looks up from the
+///   horizon, and its integral takes the light the fog lets through on the way to the sun and back.
+///   A clear pane before the eye, which counts as a bounce, changes none of it.
+/// - White fog scatters all it takes out. So under a sky that is alike every way, a view of it, of a
+///   white square in it over a white floor and of the sky past it shows the sky's light everywhere. A
+///   scattering that weighs next-event estimation and the phase function's ways to more or less than
+///   1, or a shadow ray left undimmed, shows more or less.
+pub(crate) fn path_traced_fog_scatters_as_its_integral_says() {
+    const SIZE: u32 = 24;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let to_sun = Vec3::new(0.3, 0.5, -0.8).normalize();
+    let sunlight = Vec3::new(4.0, 3.0, 2.0);
+    stores.lights = vec![RenderLight {
+        color: sunlight,
+        ..sun(-to_sun, None)
+    }];
+    let fog = Fog {
+        density: 0.15,
+        falloff: 0.3,
+        height: 0.5,
+        start: 2.0,
+        opacity: 0.8,
+        color: Vec3::new(0.9, 0.7, 0.4),
+        luminance: 0.0,
+        ..Fog::default()
+    };
+    stores.fog = Some(fog);
+    // The view's lowest pixels look 2 degrees above the horizon.
+    let (eye, tilt) = (Vec3::Y, math::to_radians(22.0));
+    let viewpoint = Viewpoint {
+        position: eye.as_dvec3(),
+        rotation: Quat::from_rotation_x(tilt),
+        projection: Projection::Perspective {
+            fov: math::to_radians(40.0),
+            near: 0.01,
+        },
+    };
+    let viewport = filling([SIZE, SIZE]);
+    let half = math::libm::tanf(math::to_radians(20.0));
+    let scattered = |way: Vec3| -> f32 {
+        const STEPS: u32 = 2_000;
+        let whole = Fog {
+            opacity: 1.0,
+            ..fog
+        };
+        let past = fog_through(&whole, eye, way, None);
+        // To where e^-12 of the start's density is left.
+        let far = 12.0 / (fog.falloff * way.y);
+        let step = far / STEPS as f32;
+        let mut seen = 1.0_f64;
+        let mut sum = 0.0_f64;
+        for i in 0..STEPS {
+            let along = fog.start + (i as f32 + 0.5) * step;
+            let y = eye.y + way.y * along;
+            let density = fog.density * math::libm::expf(-fog.falloff * (y - fog.height));
+            let passed = math::libm::exp(-f64::from(density * step));
+            let sunlit = math::libm::exp(-f64::from(density / (fog.falloff * to_sun.y)));
+            sum += seen * (1.0 - passed) * sunlit;
+            seen *= passed;
+        }
+        let capped = fog.opacity.min(1.0 - past) / (1.0 - past);
+        sum as f32 * capped * henyey_greenstein(fog.anisotropy, way.dot(to_sun))
+    };
+    let square = model_square(&mut stores.meshes);
+    let clear = Finish::Pane {
+        color: Vec3::ONE,
+        roughness: 0.0,
+        ior: 1.0,
+    };
+    let clear = stores.materials.add(&clear.material());
+    let pane = MeshDraw::with_material(square, clear, &stores.materials, &mut stores.shaders);
+    let mut paned = Draws::default();
+    let before = eye + viewpoint.rotation * Vec3::NEG_Z;
+    let before =
+        Mat4::from_scale_rotation_translation(Vec3::splat(4.0), viewpoint.rotation, before);
+    paned.push_draw(before, &pane, 0);
+    for (what, draws, bounces) in [("fog", Draws::default(), 0), ("fog past a pane", paned, 1)] {
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let view = (viewport, viewpoint, &draws);
+        let light = traced_light(&mut renderer, &mut stores, view, 256, bounces);
+        let (mut found, mut expected) = (Vec3::ZERO, Vec3::ZERO);
+        for (at, light) in light.iter().enumerate() {
+            let [x, y] = [at as u32 % SIZE, at as u32 / SIZE]
+                .map(|side| (side as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0);
+            let way = viewpoint.rotation * Vec3::new(x * half, -y * half, -1.0).normalize();
+            let shown = fog.color * sunlight * scattered(way);
+            let off = (*light / shown - 1.0).abs().max_element();
+            assert!(off < 0.5, "{what}, pixel {at}: {light}, not {shown}");
+            found += *light;
+            expected += shown;
+        }
+        let off = (found / expected - 1.0).abs().max_element();
+        assert!(off < 0.015, "sunlit {what}: {found} in all, not {expected}");
+    }
+
+    const SKY: f32 = 0.5;
+    stores.lights.clear();
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    stores.fog = Some(Fog {
+        color: Vec3::ONE,
+        start: 0.0,
+        opacity: 1.0,
+        ..fog
+    });
+    let white = stores.materials.add(&Material {
+        workflow: Workflow::SpecularGlossiness {
+            specular: Vec3::ZERO,
+            glossiness: 0.0,
+        },
+        double_sided: true,
+        ..Material::default()
+    });
+    let square = MeshDraw::with_material(square, white, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    let at = Mat4::from_translation(Vec3::new(0.0, 2.0, -4.0));
+    draws.push_draw(at, &square, 0);
+    draws.push_draw(facing_up(1_000.0, Vec3::ZERO), &square, 0);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let view = (viewport, viewpoint, &draws);
+    let light = traced_light(&mut renderer, &mut stores, view, 256, 32);
+    let mean = light.iter().sum::<Vec3>() / light.len() as f32;
+    let farthest = (light.iter()).map(|light| (*light - SKY).abs().max_element());
+    let farthest = farthest.fold(0.0, f32::max);
+    assert!(
+        (mean / SKY - 1.0).abs().max_element() < 0.01 && farthest < 0.2 * SKY,
+        "white fog: {mean} of a sky of {SKY}, the farthest pixel {farthest} off"
+    );
+}
+
 /// Henyey-Greenstein's phase function of `g` at cosine `cos`, per steradian.
 fn henyey_greenstein(g: f32, cos: f32) -> f32 {
     let spread = 1.0 + g * g - 2.0 * g * cos;

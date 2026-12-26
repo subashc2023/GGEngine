@@ -29,18 +29,21 @@ use gg_core::math::{Mat4, libm};
 use gg_core::{Result, label};
 use gg_gpu::{BufferId, ComputePass, ComputePipeline, Device, Frame, Graph, ImageId, PassId};
 
+use crate::fog::Fog;
 use crate::light::GpuLight;
 use crate::mesh::{FrameData, MeshPass};
 use crate::traced::{Gathered, SceneData, TracedPlan, TracedScene, plan_traced};
 
 pub(crate) static QUERIED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace.spv"));
 pub(crate) static WALKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace_walked.spv"));
+/// The same two, of paths in fog alone.
+pub(crate) static QUERIED_IN_AIR: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/trace_in_air.spv"));
+pub(crate) static WALKED_IN_AIR: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/trace_in_air_walked.spv"));
 
 /// The bounces a view of [`ViewMode::PathTraced`](crate::ViewMode::PathTraced) takes unless told
 /// otherwise: what's left past them is the light of 17 bounces and more.
-///
-/// It's in this file because [`TRACER`](crate::TRACER) digests it, so that light kept by the digest
-/// goes with another count.
 pub const TRACED_BOUNCES: u32 = 16;
 
 /// A workgroup's side, in pixels: `GROUP` in `shaders/trace.slang`.
@@ -288,6 +291,8 @@ pub(crate) struct Seen<'a> {
     pub(crate) cloth: bool,
     /// [`Renderer::trace_lights_as_cycles`](crate::Renderer::trace_lights_as_cycles).
     pub(crate) lights_as_cycles: bool,
+    /// The fog, if it shows.
+    pub(crate) fog: Option<Fog>,
     /// The GPU time of the frame two before, if known ([`Frame::gpu_time`]).
     pub(crate) gpu_time: Option<Duration>,
 }
@@ -321,9 +326,10 @@ impl Plan {
 
 /// The paths' entries in `shaders/trace.slang`, by ray queries and by walks, and their pipelines'
 /// names: for a frame without clearcoats or lights of a size, with clearcoats, or coats layered as
-/// Cycles does, then each again with lights of a size. The last is for a frame with a sheen or
-/// something translucent, whatever else it has.
-const KERNELS: [(&str, &CStr, &CStr); 5] = [
+/// Cycles does, then each again with lights of a size. The next is for a frame with a sheen or
+/// something translucent, whatever else it has, and the last, the same entries compiled apart, for one
+/// with fog.
+const KERNELS: [(&str, &CStr, &CStr); 6] = [
     ("path trace", c"trace_main", c"walk_main"),
     (
         "path trace of coats",
@@ -345,16 +351,22 @@ const KERNELS: [(&str, &CStr, &CStr); 5] = [
         c"trace_cloth_main",
         c"walk_cloth_main",
     ),
+    ("path trace in fog", c"trace_cloth_main", c"walk_cloth_main"),
 ];
+
+/// The one of [`KERNELS`] for a frame with fog.
+const IN_AIR: usize = KERNELS.len() - 1;
 
 /// Makes the pipeline of `KERNELS[kernel]`.
 fn kernel(device: &Arc<Device>, uses_queries: bool, kernel: usize) -> Result<ComputePipeline> {
     let (name, queried, walked) = KERNELS[kernel];
-    if uses_queries {
-        ComputePipeline::new(device, name, QUERIED, queried)
-    } else {
-        ComputePipeline::new(device, name, WALKED, walked)
-    }
+    let (spirv, entry) = match (uses_queries, kernel == IN_AIR) {
+        (true, false) => (QUERIED, queried),
+        (true, true) => (QUERIED_IN_AIR, queried),
+        (false, false) => (WALKED, walked),
+        (false, true) => (WALKED_IN_AIR, walked),
+    };
+    ComputePipeline::new(device, name, spirv, entry)
 }
 
 /// Accumulating path-tracing pass sharing geometry and tables from [`TracedScene`].
@@ -380,6 +392,7 @@ pub(crate) struct TracePass {
     glass_as_cycles: bool,
     cycles_layers: u64,
     lights_as_cycles: bool,
+    fog: Option<Fog>,
     /// The paths each pixel took before the frame being recorded, and those it takes.
     taken: u32,
     taking: u32,
@@ -400,6 +413,7 @@ impl TracePass {
             uses_queries,
             kernels: [
                 Some(kernel(device, uses_queries, 0)?),
+                None,
                 None,
                 None,
                 None,
@@ -425,6 +439,7 @@ impl TracePass {
             glass_as_cycles: false,
             cycles_layers: 0,
             lights_as_cycles: false,
+            fog: None,
             taken: 0,
             taking: 0,
             waiting: false,
@@ -502,7 +517,7 @@ impl TracePass {
     /// Updates path accumulation and emitter-tree state from `gathered`, `traced`, and `seen`.
     ///
     /// Whatever `frame` made anew of `plan`'s buffers starts over, because it holds zeros. The first
-    /// frame that traces a clearcoat, a light of a size, both or a sheen makes its pipeline.
+    /// frame that traces a clearcoat, a light of a size, both, a sheen or fog makes its pipeline.
     ///
     /// # Errors
     ///
@@ -517,8 +532,10 @@ impl TracePass {
     ) -> Result<()> {
         let coated = seen.coated || seen.cycles_layers != 0;
         let sized = seen.lights.iter().any(GpuLight::sized);
-        self.kernel = if seen.cloth {
-            KERNELS.len() - 1
+        self.kernel = if seen.fog.is_some() {
+            IN_AIR
+        } else if seen.cloth {
+            IN_AIR - 1
         } else {
             usize::from(coated) + 2 * usize::from(sized)
         };
@@ -557,6 +574,7 @@ impl TracePass {
             || seen.glass_as_cycles != self.glass_as_cycles
             || seen.cycles_layers != self.cycles_layers
             || seen.lights_as_cycles != self.lights_as_cycles
+            || seen.fog != self.fog
             || seen.uploaded
             || picked_changed;
         if restart {
@@ -575,6 +593,7 @@ impl TracePass {
             self.glass_as_cycles = seen.glass_as_cycles;
             self.cycles_layers = seen.cycles_layers;
             self.lights_as_cycles = seen.lights_as_cycles;
+            self.fog = seen.fog;
         }
         self.number = seen.number;
         self.waiting = traced.is_partial();
