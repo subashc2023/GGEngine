@@ -1314,7 +1314,7 @@ fn plan_draws(
     // Bounce light's cascades stand round what the view shows nearest, from opaque depth.
     let focus = bounce
         .as_ref()
-        .map(|_| BounceLightPass::plan_focus(graph, depth, size));
+        .map(|bounce| BounceLightPass::plan_focus(graph, bounce, depth, size));
     // Soft particles fade by distances, where they draw and something is opaque: only what's
     // culled writes depth.
     let soft = reads.born.is_some() && cull.is_some() && particles::soft(data.draws);

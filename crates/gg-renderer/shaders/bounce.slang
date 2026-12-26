@@ -18,11 +18,11 @@
 // - Distance tiles are `DISTANCES_SIDE` (14x14) inside a 1-texel border (`16x16` tile,
 //   `768 x 4608` atlas), pair-packed with even probe moments in RG and odd probe moments in BA.
 //   Moments are cell-normalized (divided by cascade spacing) and clamped to `MOST_NORM`.
-// - States (`96 x 288`, the first third of a `96 x 864` atlas) store cell-normalized probe offset in XYZ
+// - States (`96 x 288`, the first quarter of a `96 x 1152` atlas) store cell-normalized probe offset in XYZ
 //   and state/age in W:
 //   `0` entering/uninitialized, `1..1023` the updates an active probe has had (`counted`), `-1` inside
 //   geometry (OFF), `-2` open air (OFF). Half more than a count is a probe that the coarsest cascade
-//   kept on until now.
+//   kept on until now. The atlas's next two quarters are `record_texel`'s, and its last `turns_texel`'s.
 
 #pragma once
 
@@ -140,11 +140,13 @@ static const uint HALF_AGE_MASK = 0x1FFFu;
 // - `RELIT_FOLLOWS`: settled ones trace their last rays again, and change by as much as what those find.
 // - `RELIT_REBUILT`: those turned off look too, because meshes came or went.
 // - `RELIT_WAITS`: a look is due once meshes have loaded. Settled ones keep what their last rays found.
+// - `RELIT_RENEWS`: settled ones that traced their last rays again in the frame before take new ones.
 static const uint RELIT_LOOKS = 1u;
 static const uint RELIT_WARMS = 2u;
 static const uint RELIT_FOLLOWS = 4u;
 static const uint RELIT_REBUILT = 8u;
 static const uint RELIT_WAITS = 16u;
+static const uint RELIT_RENEWS = 32u;
 
 // Per-frame probe update parameters: `ProbesUpdate` in src/bounce_light.rs (256 bytes).
 struct ProbeUpdate {
@@ -158,15 +160,14 @@ struct ProbeUpdate {
     float emission_exposure;
     // 196: 1 if previous-frame probes hold valid light, else 0.
     uint bouncing;
-    // 200: deterministic RNG seed.
+    // 200: deterministic RNG seed, 1 more in each frame that updates probes.
     uint seed;
     // 204: max pairs scheduled this frame.
     uint pair_budget;
-    // 208: round-robin start pair index in 0..TOTAL_PROBE_PAIRS, or while probes look for new light,
-    // how many pairs did so.
-    uint cursor;
-    // 212: periodic recheck phase in 0..8.
-    uint recheck_phase;
+    // 208: while probes look for new light, how many frames before this one did so.
+    uint looked;
+    // 212: `history`, of a probe that the view doesn't read.
+    uint unseen_history;
     // 216..240: storage and sampled bindless texture slots.
     uint irradiance_storage;
     uint distances_storage;
@@ -176,7 +177,7 @@ struct ProbeUpdate {
     uint states_sampled;
     // 240: emitter triangle count for probe NEE.
     uint emitter_count;
-    // 244: how many updates a probe remembers, at most `MOST_HISTORY`.
+    // 244: how many updates a probe that the view reads remembers, at most `MOST_HISTORY`.
     uint history;
     // 248: `RELIT_LOOKS` and `RELIT_WARMS`, by turns after the lights or the scene change, and other such
     // bits, else 0.
@@ -185,7 +186,19 @@ struct ProbeUpdate {
     uint steady_budget;
 };
 
-// Push constants for probes.slang passes and indirect target of `TracePush::probes` (56 bytes).
+// The view whose depth says which probes it reads: `ProbesView` in src/bounce_light.rs.
+struct ProbesView {
+    // From the frame's clip space to its world, homogeneous: the depth's own, jitter and all.
+    float4x4 world_from_clip;
+    // Where the view sees from, in the frame's world.
+    float3 eye;
+    // The view's depth, a bindless texture, and its size in pixels.
+    uint depth;
+    uint2 size;
+    uint2 unused;
+};
+
+// Push constants for probes.slang passes and indirect target of `TracePush::probes` (64 bytes).
 struct ProbesPush {
     // 0: per-frame update parameters.
     ProbeUpdate* update;
@@ -195,9 +208,11 @@ struct ProbesPush {
     // its aimed rays, which `ways_main` draws, W 0 for none, and the `Lamps` they go round.
     float4* nee;
     // 24: scheduled pairs (`x = (cascade << 16) | pair_in_cascade`, `y = packed half flags`,
-    // `z` = each half's `turn_of`, 16 bits each).
+    // `z` = each half's `turn_of`, 16 bits each, `w` = `ProbeUpdate::history` or `unseen_history`).
     uint4* selected;
-    // 32: `{ selected_pairs, unsettled_pairs, active_pairs, entering_pairs }`.
+    // 32: `{ selected_pairs, unsettled_pairs, active_pairs, entering_pairs }`, and then
+    // `{ seen_pairs, young_pairs, 0, 0 }`: those on that the view reads, and those of them that have had
+    // fewer than `REFINED_AGE` updates.
     uint4* control;
     // 40: bitmask of cascades needing `entering_main`.
     uint cascade_mask;
@@ -205,6 +220,8 @@ struct ProbesPush {
     uint _pad;
     // 48: the frame, for `irradiance_main`.
     Frame* frame;
+    // 56: the view, for `seen_main`.
+    ProbesView* view;
 };
 
 // The updates a probe's running mean holds at most (`MOST_HISTORY` in src/bounce_light.rs).
@@ -366,6 +383,26 @@ uint2 probe_texel(uint slot, uint index) {
 // of its luminance times its way, and in W the share of the sky's light that nothing hid.
 uint2 record_texel(uint slot, uint index) {
     return probe_texel(slot, index) + RECORD_APART;
+}
+
+// The texel of pair `pair` of image `slot` that says when the view last read either probe, in X, and
+// when they last updated, in Y: as `turns_stamp` of `ProbeUpdate::seed`, or 0 for never. Its Z and W, and
+// those of the texel after it, are the first probe's and the second's: the luminance its last updates
+// found on average, or 0 since it followed a change, and how far chance takes one of them off that.
+uint2 turns_texel(uint slot, uint pair) {
+    return probe_texel(slot, pair * 2u) + RECORD_APART * 3u;
+}
+
+// A half float holds whole numbers to 2,048.
+static const uint TURNS = 2048u;
+
+float turns_stamp(uint seed) {
+    return float(seed % TURNS + 1u);
+}
+
+// How many frames before that of `seed` one of stamp `stamp` was, modulo `TURNS`, or the most for never.
+uint turns_since(uint seed, float stamp) {
+    return stamp >= 1.0 ? (seed % TURNS + 1u + TURNS - uint(stamp)) % TURNS : TURNS - 1u;
 }
 
 // The first texel of probe `index`'s guide, in image `slot`.

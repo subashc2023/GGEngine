@@ -193,6 +193,10 @@ pub(crate) struct Kept {
     moving: Vec<u32>,
     /// By slot: whether `moving` lists it. It only grows, so a slot is listed once.
     listed: Vec<bool>,
+    /// Whether the last frame's changes swapped most instances for others ([`Kept::replaced`]).
+    replaced: bool,
+    /// Whether they brought or took one, or changed one that held still.
+    disturbed: bool,
 }
 
 impl Default for Kept {
@@ -216,6 +220,8 @@ impl Default for Kept {
             capped: AtomicBool::new(false),
             moving: Vec::new(),
             listed: Vec::new(),
+            replaced: false,
+            disturbed: false,
         }
     }
 }
@@ -307,6 +313,7 @@ impl Kept {
         frame: u64,
         moved: &mut dyn FnMut(Moved<'_>),
     ) -> bool {
+        (self.replaced, self.disturbed) = (false, false);
         if changes.is_empty() {
             return false;
         }
@@ -365,6 +372,7 @@ impl Kept {
                         continue;
                     }
                     changed_any = true;
+                    self.disturbed |= self.slots[at] != Some(member) || !self.listed[at];
                     if let Some(Member { batch, .. }) = self.slots[at] {
                         moved(Moved::One {
                             mesh: batch.mesh,
@@ -420,6 +428,7 @@ impl Kept {
                             still: !self.listed[slot as usize],
                         });
                         self.removed = true;
+                        self.disturbed = true;
                     }
                 }
                 Change::Clear => {
@@ -437,7 +446,9 @@ impl Kept {
         // Those that stayed are still in order. The arrivals are sorted, then merged into them.
         let slots = &self.slots;
         let held = |member: &Member| slots[member.slot as usize] == Some(*member);
+        let before = self.members.len();
         self.members.retain(held);
+        let left = self.members.len();
         self.added.retain(held);
         self.added.sort_unstable();
         self.added.dedup();
@@ -455,6 +466,7 @@ impl Kept {
         // An instance set again as it was, into a slot these changes emptied, both stayed and
         // came. A clear empties each slot this way. Such an instance is drawn once.
         self.merged.dedup();
+        self.replaced = 2 * left < before.max(self.merged.len());
         std::mem::swap(&mut self.members, &mut self.merged);
         self.added.clear();
         self.removed = false;
@@ -484,6 +496,23 @@ impl Kept {
             self.forget_emptied();
         }
         true
+    }
+
+    /// Whether `changes` are enough to leave the scene [`replaced`](Self::replaced).
+    pub(crate) fn may_be_replaced(&self, changes: &[Change]) -> bool {
+        2 * changes.len() >= self.members.len().max(1)
+            || changes.iter().any(|change| matches!(change, Change::Clear))
+    }
+
+    /// Whether the last changes applied left fewer than half of the instances as they were, by the greater
+    /// count of before and after: the scene is another one. Instances that moved stayed.
+    pub(crate) fn replaced(&self) -> bool {
+        self.replaced
+    }
+
+    /// Whether they brought or took an instance, or changed one that held still ([`Kept::settle`]).
+    pub(crate) fn disturbed(&self) -> bool {
+        self.disturbed
     }
 
     /// Lets go of what emptied slots hold: their records waiting to be written, and the slots past
@@ -794,7 +823,7 @@ mod tests {
     /// batch.
     ///
     /// There is a run per batch. A slot set again with what it held keeps its place, and only its
-    /// record changes.
+    /// record changes. Once most were swapped for others, the scene is another one.
     #[test]
     fn instances_order_by_batch_then_id_as_they_come_and_go() {
         let [a, b] = [draw(3, 0, 7), draw(1, 2, 7)];
@@ -819,12 +848,14 @@ mod tests {
             (2, 1, both, vec![4]),
         ];
         assert_eq!(runs(&kept), want);
+        assert!(kept.replaced());
 
         // Once moved, only its record changes.
         kept.reordered = false;
         scene.set(7, Mat4::from_translation(Vec3::X), &a, 20);
         kept.apply(&mut scene.changes, 2, &mut |_| {});
-        assert!(!kept.reordered);
+        assert!(!kept.reordered && !kept.replaced());
+        assert!(!kept.disturbed(), "it moved already");
         assert_eq!(kept.records[7].transform[12], 1.0);
 
         scene.remove(0);
@@ -838,11 +869,23 @@ mod tests {
             (0, 4, both, vec![6]),
         ];
         assert_eq!(runs(&kept), want);
+        assert!(!kept.replaced() && kept.disturbed());
 
         scene.clear();
+        assert!(kept.may_be_replaced(&scene.changes));
         scene.set(1, Mat4::IDENTITY, &b, 3);
         kept.apply(&mut scene.changes, 4, &mut |_| {});
         assert_eq!(runs(&kept), vec![(2, 1, both, vec![1])]);
+        assert!(kept.replaced());
+        assert!(!kept.may_be_replaced(&scene.changes));
+        kept.apply(&mut scene.changes, 5, &mut |_| {});
+        assert!(!kept.replaced() && !kept.disturbed());
+
+        // Once it has held still, its next move is told of.
+        kept.settle(4 + STILL_AFTER, &mut |_, _, _| {});
+        scene.set(1, Mat4::from_translation(Vec3::X), &b, 3);
+        kept.apply(&mut scene.changes, 5 + STILL_AFTER, &mut |_| {});
+        assert!(!kept.replaced() && kept.disturbed());
     }
 
     /// An instance set past [`MAX_SLOTS`] is left out, warned of, so the table stays within the

@@ -567,7 +567,8 @@ impl Renderer {
     /// Says whether textures or meshes that later frames show are still to come, in no frame's uploads
     /// yet, as while threads decode images.
     ///
-    /// After a cut, bounce light starts over once all has streamed, so it waits for these too.
+    /// After a cut to a scene that still loads, bounce light starts over once all has streamed, so it
+    /// waits for these too.
     pub fn expect_assets(&mut self, expected: bool) {
         self.assets_expected = expected;
     }

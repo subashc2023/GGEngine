@@ -10,7 +10,8 @@
 //! 2. **`bounce light entering`** (only when `cascade_mask != 0`) resets newly wrapped or reset
 //!    cells in the states atlas (`probes.slang`'s `entering_main`).
 //! 3. **`bounce light schedule`** deterministically selects up to `pair_budget` pairs into
-//!    `selected` and writes stats into `control` (`probes.slang`'s `schedule_main`).
+//!    `selected`, those that warm and those that the view reads first, and writes stats into
+//!    `control` (`probes.slang`'s `schedule_main`).
 //! 4. **`bounce light ways`** picks the ways of [`AIMED_RAYS`] rays round the lamps that light a
 //!    probe most (`probes.slang`'s `ways_main`).
 //! 5. **`bounce light rays`** traces [`RAYS`] primary rays, those aimed, and [`NEE_RAYS`] emitter NEE
@@ -23,7 +24,8 @@
 //!
 //! The cascades anchor camera-forward using a damped near-median depth focus ([`Focus`]), which
 //! **`bounce light focus`** computes in post passes (`shaders/focus.slang`) and reads back two
-//! frames later.
+//! frames later. **`bounce light seen`** then marks the probes that the view's depth reads, for the
+//! next frames to update more often (`probes.slang`'s `seen_main`).
 //!
 //! All pre-submit preparation is pure (`&self`, `&Images`); persistent pass and image state mutates
 //! only in [`BounceLightPass::updated`] after `frame.submit()` succeeds.
@@ -35,11 +37,11 @@ use bytemuck::NoUninit;
 use gg_core::math::{DVec3, IVec3, Mat4, Vec3, Vec4, libm};
 use gg_core::{Result, label};
 use gg_gpu::{
-    BufferId, Compute, ComputePass, ComputePipeline, Device, Frame, Graph, ImageId, PassId,
-    StorageImage, Target,
+    BufferId, Compute, ComputePass, ComputePipeline, Device, Frame, Graph, ImageId, MemoryBudget,
+    PassId, StorageImage, Target,
 };
 
-use crate::light::GpuLight;
+use crate::light::{GpuLight, HeldLights};
 use crate::mesh::{FrameData, MeshPass};
 use crate::sky::Source;
 use crate::trace::{TraceData, TracePush, spirv};
@@ -116,24 +118,20 @@ const LAMPS_ROUND: u32 = 4;
 const QUERIED_PAIRS: u32 = 512;
 const WALKED_PAIRS: u32 = 256;
 
-/// How many times the base budget a frame updates while probes that came in warm, while they look for
-/// light that changed, and for most of [`REFINES`]. A walk through Sponza at 4.8 units a second needs it
-/// all: a tenth of the view's bounce light is at least 12% off with it, and 29% with twice the base
-/// budget.
+/// How many times the base budget a frame updates while probes that came in warm, and while they look for
+/// light that changed. A walk through Sponza at 4.8 units a second needs it all: a tenth of the view's
+/// bounce light is at least 12% off with it, and 29% with twice the base budget.
 const BURST_MULTIPLIER: u32 = 3;
 /// How many times the base budget a frame updates from a reset of every probe until they've settled:
-/// they're warm, and have had [`UNSEEN_REFINES`]. The view shows no light worth keeping till then, so
-/// what matters is how few frames that takes: about 45.
+/// they're warm, and those that the view reads have had `REFINED_AGE` updates (`shaders/probes.slang`).
+/// The view shows no light worth keeping till then, so what matters is how few frames that takes.
 const RESET_MULTIPLIER: u32 = 12;
-/// The updates probes have past a reset's warming at a raised budget. The 10 that warm them leave their
-/// light uneven by several percent, and these take that to about 2%.
-const REFINES: f32 = 22.0;
-/// How many of those come before the probes count as settled, which is when a fade over the cut lifts.
-/// Light moves most in these. With 12, a view hardly moves less once it shows, and is dark for longer.
-const UNSEEN_REFINES: f32 = 6.0;
+/// The most frames past a reset's warming for the probes that the view reads to settle: one for each of the
+/// 22 updates they have yet to take, and some more. A view that moves on keeps bringing in others.
+const MOST_REFINES: u32 = 32;
 /// The pairs that frames' budgets add up to by which every probe has entered after a reset: some enter
 /// twice, and others scroll in meanwhile.
-const SWEEP_PAIRS: u32 = 3 * TOTAL_PAIRS;
+const SWEEP_PAIRS: u32 = 2 * TOTAL_PAIRS;
 /// The pairs they add up to by which a reset's probes are warm, however many are on: past the sweep, the
 /// 9 updates that take one from its first to `WARM_AGE` (`shaders/bounce.slang`).
 const RESET_PAIRS: u32 = SWEEP_PAIRS + 9 * TOTAL_PAIRS;
@@ -146,14 +144,26 @@ const BURST_FRAMES: u32 = 6;
 /// open air once a ray finds something thin near them. Each warms unseen (`probe_maturity` in
 /// `shaders/bounce.slang`).
 const FEW_PAIRS: u32 = TOTAL_PAIRS / 256;
+/// Of the pairs that the view reads, one in so many may be unsettled then.
+const FEW_SEEN: u32 = 32;
 
 /// The most updates a probe's running mean holds, while nothing changes: `MOST_HISTORY` in
 /// `shaders/bounce.slang`. Its newest update then weighs 0.8% of it.
 const MOST_HISTORY: u32 = 256;
 
-/// The most updates a probe's running mean holds in a world that changes, so that each new one
+/// The least updates a probe's running mean may hold in a world that changes: each new one then
 /// weighs 2.5% (`NEWER` in `shaders/probes.slang`) and light that's gone fades in about 40.
 const LIVE_HISTORY: u32 = 83;
+
+/// The frames in which light that's gone fades from probes that the view reads, in a world that changes.
+/// The more often they update, the more updates their means may hold for that, and the less they stray.
+const LIVE_FRAMES: u32 = 400;
+
+/// How often settled pairs update beside each other: those that the view reads, those that it doesn't, and
+/// those turned off (`SEEN_RATE`, `UNSEEN_RATE` and `OFF_RATE` in `shaders/probes.slang`, times 4).
+const SEEN_SHARE: u32 = 32;
+const UNSEEN_SHARE: u32 = 4;
+const OFF_SHARE: u32 = 1;
 
 /// Rounds in which probes look for new light after the lights or the meshes change: the first finds
 /// the lights' own, and the others what bounces of it. By a model of a white room, 4 leave it within 1% of
@@ -170,20 +180,21 @@ const RELIT_WARMS: u32 = 2;
 const RELIT_FOLLOWS: u32 = 4;
 const RELIT_REBUILT: u32 = 8;
 const RELIT_WAITS: u32 = 16;
+const RELIT_RENEWS: u32 = 32;
 
 /// The share of the sun's light that must come, go or turn within a round for probes to look for it by new
 /// rays. Those that missed its patch before can't say what changed.
 const SUN_JUMPS: f32 = 0.2;
 
 /// Atlas dimensions in texels: irradiance over the guides (`768x4608`), distances (`768x4608`), states
-/// over two texels a probe of what its last rays found (`96x864`).
+/// over two texels a probe of what its last rays found and one of its turns (`96x1152`).
 const SIZES: [[u32; 2]; TARGETS] = [
     [
         96 * IRRADIANCE_TILE,
         2 * 72 * IRRADIANCE_TILE * CASCADES as u32,
     ],
     [48 * 16, 72 * 16 * CASCADES as u32],
-    [96, 3 * 72 * CASCADES as u32],
+    [96, 4 * 72 * CASCADES as u32],
 ];
 
 /// Workgroup side in `probes.slang`'s `clear_main` (`[numthreads(8, 8, 1)]`).
@@ -195,11 +206,14 @@ const IRRADIANCE_TILE: u32 = 8;
 /// Workgroup threads in `probes.slang`'s `entering_main` (`[numthreads(64, 1, 1)]`).
 const ENTERING_GROUP: u32 = 64;
 
-/// Indices into the 4-word GPU control counter
-/// (`{ selected_pairs, unsettled_pairs, active_pairs, entering_pairs }`).
+/// Words of the GPU's control counters, and indices into them
+/// (`{ selected_pairs, unsettled_pairs, active_pairs, entering_pairs, seen_pairs, young_pairs, 0, 0 }`).
+const CONTROL_WORDS: usize = 8;
 const CONTROL_ENTERING_INDEX: usize = 1;
 const CONTROL_ACTIVE_INDEX: usize = 2;
 const CONTROL_RAW_ENTERING_INDEX: usize = 3;
+const CONTROL_SEEN_INDEX: usize = 4;
+const CONTROL_YOUNG_INDEX: usize = 5;
 
 /// `ProbesData::flags` bit 0: scene has a sky (`PROBE_FLAG_HAS_SKY` in `shaders/bounce.slang`).
 const PROBES_FLAG_HAS_SKY: u32 = 1;
@@ -216,6 +230,11 @@ pub(crate) const PROBES_FLAG_NEAR: u32 = 4;
 const FOCUS_BINS: u64 = 96;
 const STRIDE: u32 = 8;
 const GROUP: u32 = 8;
+
+/// The pixels between the points of the view that mark the probes it reads, and the workgroup side of
+/// `probes.slang`'s `seen_main`.
+const SEEN_STRIDE: u32 = 8;
+const SEEN_GROUP: u32 = 8;
 
 /// Exponential damping factor for focus distance and point (`lerp(prev, seen, FOCUS_DAMP)`).
 const FOCUS_DAMP: f64 = 0.15;
@@ -274,15 +293,14 @@ pub(crate) struct ProbesUpdate {
     pub(crate) emission_exposure: f32,
     /// 1 when previous-frame probes hold valid light to bounce, else 0.
     pub(crate) bouncing: u32,
-    /// Deterministic RNG seed.
+    /// Deterministic RNG seed, 1 more in each frame that updates probes.
     pub(crate) seed: u32,
     /// Maximum pairs scheduled this frame.
     pub(crate) pair_budget: u32,
-    /// Round-robin start pair index in `0..TOTAL_PAIRS`, or while probes look for new light,
-    /// how many pairs did so.
-    pub(crate) cursor: u32,
-    /// Periodic recheck phase in `0..8`.
-    pub(crate) recheck_phase: u32,
+    /// While probes look for new light, how many frames before this one did so.
+    pub(crate) looked: u32,
+    /// [`history`](Self::history), of a probe that the view doesn't read.
+    pub(crate) unseen_history: u32,
     /// Bindless storage texture slot for irradiance.
     pub(crate) irradiance_storage: u32,
     /// Bindless storage texture slot for distances.
@@ -297,7 +315,7 @@ pub(crate) struct ProbesUpdate {
     pub(crate) states_sampled: u32,
     /// Emitter triangle count for probe NEE.
     pub(crate) emitter_count: u32,
-    /// How many updates a probe remembers, at most [`MOST_HISTORY`].
+    /// How many updates a probe that the view reads remembers, at most [`MOST_HISTORY`].
     pub(crate) history: u32,
     /// [`RELIT_LOOKS`] and [`RELIT_WARMS`], by turns after the lights or the scene change, and other
     /// such bits, else 0.
@@ -315,8 +333,8 @@ const _: () = {
     assert!(offset_of!(ProbesUpdate, bouncing) == 196);
     assert!(offset_of!(ProbesUpdate, seed) == 200);
     assert!(offset_of!(ProbesUpdate, pair_budget) == 204);
-    assert!(offset_of!(ProbesUpdate, cursor) == 208);
-    assert!(offset_of!(ProbesUpdate, recheck_phase) == 212);
+    assert!(offset_of!(ProbesUpdate, looked) == 208);
+    assert!(offset_of!(ProbesUpdate, unseen_history) == 212);
     assert!(offset_of!(ProbesUpdate, irradiance_storage) == 216);
     assert!(offset_of!(ProbesUpdate, distances_storage) == 220);
     assert!(offset_of!(ProbesUpdate, states_storage) == 224);
@@ -341,18 +359,20 @@ pub(crate) struct ProbesPush {
     pub(crate) nee: u64,
     /// Device address of the scheduled pairs buffer.
     pub(crate) selected: u64,
-    /// Device address of the 16-byte control counters buffer.
+    /// Device address of the control counters buffer, of [`CONTROL_WORDS`].
     pub(crate) control: u64,
     /// Bitmask of cascades needing `entering_main`.
     pub(crate) cascade_mask: u32,
     pub(crate) _pad: u32,
     /// Device address of the frame's data, for the irradiance pass.
     pub(crate) frame: u64,
+    /// Device address of [`ProbesView`], for the pass that marks what the view reads.
+    pub(crate) view: u64,
 }
 
 const _: () = {
     assert!(size_of::<ProbesPush>() <= 128);
-    assert!(size_of::<ProbesPush>() == 56);
+    assert!(size_of::<ProbesPush>() == 64);
     assert!(offset_of!(ProbesPush, update) == 0);
     assert!(offset_of!(ProbesPush, rays) == 8);
     assert!(offset_of!(ProbesPush, nee) == 16);
@@ -360,6 +380,24 @@ const _: () = {
     assert!(offset_of!(ProbesPush, control) == 32);
     assert!(offset_of!(ProbesPush, cascade_mask) == 40);
     assert!(offset_of!(ProbesPush, _pad) == 44);
+};
+
+/// `ProbesView` in `shaders/bounce.slang`, field for field.
+#[repr(C)]
+#[derive(Clone, Copy, NoUninit)]
+struct ProbesView {
+    world_from_clip: Mat4,
+    eye: [f32; 3],
+    depth: u32,
+    size: [u32; 2],
+    unused: [u32; 2],
+}
+
+const _: () = {
+    assert!(size_of::<ProbesView>() == 96);
+    assert!(offset_of!(ProbesView, eye) == 64);
+    assert!(offset_of!(ProbesView, depth) == 76);
+    assert!(offset_of!(ProbesView, size) == 80);
 };
 
 /// `FocusPush` in `shaders/focus.slang`, field for field.
@@ -510,6 +548,13 @@ impl Volume {
         })
     }
 
+    /// Whether it holds none of `last`'s probes but the coarsest cascade's. Those alone show a new place
+    /// dark for some frames, and probes that all start over settle sooner.
+    fn leaves(&self, last: &Volume) -> bool {
+        self.moved(last)[CASCADES - 2]
+            .is_none_or(|by| by.abs().cmpge(IVec3::from_array(PROBES)).any())
+    }
+
     /// GPU representation in frame space relative to `origin`.
     fn data(&self, origin: DVec3, images: [u32; TARGETS], has_sky: bool) -> ProbesData {
         let mut data = ProbesData {
@@ -545,9 +590,12 @@ pub(crate) struct Seen {
     pub(crate) origin: DVec3,
     /// Eye position relative to `origin` (frame space).
     pub(crate) eye: DVec3,
+    /// Whether what lights the probes at a cut is so unlike the last frame's that they had better start
+    /// over ([`BounceLightPass::lit_anew`]).
+    pub(crate) elsewhere: bool,
     /// Horizontal view width one unit in front of the eye (`2 * tan(fov_x / 2)`).
     pub(crate) width: f64,
-    /// Whether this frame cuts and forgets temporal probe history.
+    /// Whether this frame cuts to another view.
     pub(crate) cut: bool,
     /// Whether a sky (atmosphere or image sky) lights the scene.
     pub(crate) has_sky: bool,
@@ -558,36 +606,30 @@ pub(crate) struct Seen {
 pub(crate) struct Readbacks {
     /// `(frame_number, [mean_x, mean_y, mean_z, point_count])` from [`FOCUS`].
     pub(crate) focus: Option<(u64, [f32; 4])>,
-    /// `(frame_number, [selected, unsettled_pairs, active_pairs, entering_pairs])` from [`CONTROL`].
-    pub(crate) control: Option<(u64, [u32; 4])>,
+    /// `(frame_number, control counters)` from [`CONTROL`].
+    pub(crate) control: Option<(u64, [u32; CONTROL_WORDS])>,
 }
 
 impl Readbacks {
     /// Parses completed [`FOCUS`] and [`CONTROL`] buffer readbacks from `frame`.
     pub(crate) fn from_frame(frame: &Frame<'_>) -> Self {
         Self {
-            focus: parse_f32x4(frame.buffer_read(FOCUS)),
-            control: parse_u32x4(frame.buffer_read(CONTROL)),
+            focus: parse_words(frame.buffer_read(FOCUS), f32::from_ne_bytes),
+            control: parse_words(frame.buffer_read(CONTROL), u32::from_ne_bytes),
         }
     }
 }
 
-/// Parses a 16-byte buffer readback into four `f32` words.
-fn parse_f32x4((frame, bytes): (u64, &[u8])) -> Option<(u64, [f32; 4])> {
+/// Parses a buffer readback into `N` words, each by `word`.
+fn parse_words<T, const N: usize>(
+    (frame, bytes): (u64, &[u8]),
+    word: fn([u8; 4]) -> T,
+) -> Option<(u64, [T; N])> {
     if frame == 0 {
         return None;
     }
-    let words = bytes.as_chunks::<4>().0.first_chunk::<4>()?;
-    Some((frame, words.map(f32::from_ne_bytes)))
-}
-
-/// Parses a 16-byte buffer readback into four `u32` words.
-fn parse_u32x4((frame, bytes): (u64, &[u8])) -> Option<(u64, [u32; 4])> {
-    if frame == 0 {
-        return None;
-    }
-    let words = bytes.as_chunks::<4>().0.first_chunk::<4>()?;
-    Some((frame, words.map(u32::from_ne_bytes)))
+    let words = bytes.as_chunks::<4>().0.first_chunk::<N>()?;
+    Some((frame, words.map(word)))
 }
 
 /// Exponentially damped near-median view focus tracked in frame space across frames.
@@ -603,14 +645,18 @@ struct Focus {
     point: Option<DVec3>,
     /// Damped focus distance from the eye in world units.
     damped_dist: Option<f64>,
+    /// Whether they're a guess, which the first read after a cut replaces.
+    guessed: bool,
 }
 
 impl Focus {
-    /// Records that `seen.number` submitted from frame-space `seen.eye`, resetting on cuts or full
-    /// probe resets so pre-reset focus reads cannot shift post-load cascade placement.
+    /// Records that `seen.number` submitted from frame-space `seen.eye`, resetting on full probe resets
+    /// so pre-reset focus reads cannot shift post-load cascade placement.
     fn saw(&mut self, seen: Seen, reset: bool) {
         if seen.cut || reset {
             self.since = seen.number;
+        }
+        if reset {
             self.point = None;
             self.damped_dist = None;
         }
@@ -618,11 +664,12 @@ impl Focus {
         self.eyes[(seen.number % 4) as usize] = (seen.number, seen.eye);
     }
 
-    /// Resets focus state immediately on a cut so skipped frames never accept pre-cut reads.
-    fn cut(&mut self) {
+    /// Drops reads from before a cut to frame-space `eye`, which looks along `ahead`, even where frames
+    /// are skipped. Until the first read after it, the view is taken to look as far as the last one.
+    fn cut(&mut self, eye: DVec3, ahead: DVec3) {
         self.since = self.last_seen.saturating_add(1);
-        self.point = None;
-        self.damped_dist = None;
+        self.point = self.damped_dist.map(|dist| eye + ahead * dist);
+        self.guessed = true;
     }
 
     /// Takes the focus along as the view jumps to frame-space `eye`, dropping reads from before.
@@ -665,16 +712,66 @@ impl Focus {
         let seen_point = eye + from_eye;
         let seen_dist = from_eye.length();
         match (self.point, self.damped_dist) {
-            (Some(prev_point), Some(prev_dist)) => {
+            (Some(prev_point), Some(prev_dist)) if !self.guessed => {
                 self.point = Some(prev_point.lerp(seen_point, FOCUS_DAMP));
                 self.damped_dist = Some(prev_dist + (seen_dist - prev_dist) * FOCUS_DAMP);
             }
             _ => {
                 self.point = Some(seen_point);
                 self.damped_dist = Some(seen_dist);
+                self.guessed = false;
             }
         }
     }
+}
+
+/// The most scenes whose probes are put by, and the most of the memory that the driver gives the process
+/// for them, as one in so many bytes.
+const MOST_PLACES: usize = 12;
+const PLACES_SHARE: u64 = 32;
+
+/// How many scenes' probes may be put by in what `memory` leaves: none past three quarters of it.
+pub(crate) fn most_places(memory: MemoryBudget) -> usize {
+    let texels = SIZES.iter().map(|[x, y]| u64::from(x * y));
+    let bytes = texels.sum::<u64>() * 8;
+    if memory.usage + bytes > memory.budget / 4 * 3 {
+        return 0;
+    }
+    MOST_PLACES.min((memory.budget / PLACES_SHARE / bytes) as usize)
+}
+
+/// A scene's probes, put by as a cut swapped it for another, for a cut back to it.
+struct Place {
+    /// What stood there and not in the scene that came instead, as [`MeshPass::standing`] says.
+    stood: Vec<u64>,
+    images: [StorageImage; TARGETS],
+    volume: Volume,
+    seed: u32,
+    active_pairs: u32,
+    signature: SceneSignature,
+    lights: HeldLights,
+    /// How far the view looked ([`Focus::damped_dist`]).
+    looked: Option<f64>,
+    /// Whether they had yet to follow the scene's last change.
+    behind: bool,
+}
+
+impl Place {
+    /// Whether what `came` is what stood there, but for an eighth that may have moved meanwhile.
+    fn is(&self, came: &[u64]) -> bool {
+        let same = self.stood.len() - apart(&self.stood, came).len();
+        8 * same >= 7 * self.stood.len().max(came.len())
+    }
+}
+
+/// Those of `these` that aren't among `those`, both in order.
+fn apart(these: &[u64], those: &[u64]) -> Vec<u64> {
+    let mut those = those.iter().peekable();
+    let gone = these.iter().filter(|this| {
+        while those.next_if(|that| that < this).is_some() {}
+        those.next_if_eq(this).is_none()
+    });
+    gone.copied().collect()
 }
 
 /// Probe atlas images and carried cross-frame state held by [`Carried`](crate::frame::Carried).
@@ -686,8 +783,12 @@ pub(crate) struct Images {
     last: Option<Volume>,
     /// True after allocation until the first frame clearing the atlases submits.
     needs_clear: bool,
-    /// Latched on [`Images::cut`] so a skipped frame right after a cut never drops the reset.
+    /// Latched on [`Images::cut`] so a skipped frame right after a cut never drops it.
     cut_pending: bool,
+    /// Latched on [`Images::elsewhere`], alike.
+    elsewhere: bool,
+    /// Latched on [`Images::disturbed`], alike.
+    disturbed: bool,
     /// Latched true once initial scene streaming and BVH building finish. Only a cut to a view whose
     /// scene still loads resets it, because all it lights by is new.
     initial_load_complete: bool,
@@ -699,6 +800,10 @@ pub(crate) struct Images {
     /// cascade, all that a reset has traced by then. The last view's step is the best guess at the
     /// next one's, whatever their spacings, since a view's spacing is set to suit how far it sees.
     grown: i32,
+    /// The probes put by, those of the scene left longest ago first.
+    places: Vec<Place>,
+    /// [`MeshPass::meshes_gone`] as they were put by.
+    meshes_gone: u64,
 }
 
 impl Images {
@@ -734,21 +839,39 @@ impl Images {
         self.staged = None;
     }
 
-    /// Latches a cut reset and clears carried volume and focus state so skipped frames keep it.
-    pub(crate) fn cut(&mut self) {
+    /// Latches a cut to frame-space `eye`, which looks along `ahead`, so skipped frames keep it.
+    ///
+    /// Probes are the world's, not the view's. So where the world is the same one, those that the new view
+    /// stands among go on, as if it had walked there.
+    pub(crate) fn cut(&mut self, eye: DVec3, ahead: DVec3) {
         self.cut_pending = true;
-        self.last = None;
-        self.focus.cut();
+        self.focus.cut(eye, ahead);
     }
 
-    /// Moves the cascades along with the view as it jumps to frame-space `eye`. The probes that
-    /// stay among them go on.
+    /// Whether a cut has yet to be drawn.
+    pub(crate) fn cuts(&self) -> bool {
+        self.cut_pending
+    }
+
+    /// Latches that the scene became another: most of what stood in it was swapped for something else.
+    /// Its probes then start over, if a cut comes with it or has yet to settle.
+    pub(crate) fn elsewhere(&mut self) {
+        self.elsewhere = true;
+    }
+
+    /// Latches that a cut which has yet to be drawn brought, took or moved a part of the scene. The probes
+    /// that go on then look whether they see through what's new.
+    pub(crate) fn disturbed(&mut self) {
+        self.disturbed |= self.cut_pending;
+    }
+
+    /// Moves the cascades along with the view as it jumps to frame-space `eye`, which looks along `ahead`.
+    /// The probes that stay among them go on.
     ///
-    /// Past the reach of all but the coarsest cascade it's a cut. The coarsest's probes alone show
-    /// the new place dark for three frames, and a cut's settle sooner. So is a second jump with no
-    /// frame submitted since the first, such as in a covered window, which would move the focus by
-    /// the first's way twice.
-    pub(crate) fn jumped(&mut self, eye: DVec3) {
+    /// Past the reach of all but the coarsest cascade it's a cut, at which all start over
+    /// ([`Volume::leaves`]). So is a second jump with no frame submitted since the first, such as in a
+    /// covered window, which would move the focus by the first's way twice.
+    pub(crate) fn jumped(&mut self, eye: DVec3, ahead: DVec3) {
         let again = self.focus.since > self.focus.last_seen;
         let by = self.focus.jumped(eye);
         let left = self.last.is_some_and(|last| {
@@ -757,7 +880,7 @@ impl Images {
             by.abs().cmpge(across).any()
         });
         if left || again {
-            self.cut();
+            self.cut(eye, ahead);
         }
     }
 
@@ -776,9 +899,30 @@ impl Images {
         self.last = None;
         self.needs_clear = false;
         self.cut_pending = false;
+        self.elsewhere = false;
+        self.disturbed = false;
         self.initial_load_complete = false;
         self.focus = Focus::default();
         self.grown = 0;
+        self.places.clear();
+    }
+
+    /// Lets go of the probes put by, as where memory has run out.
+    pub(crate) fn forget_places(&mut self) {
+        self.places.clear();
+    }
+
+    /// Whether there are probes that a scene swapped for another would leave.
+    pub(crate) fn holds(&self) -> bool {
+        self.active.is_some() && self.last.is_some()
+    }
+
+    /// Lets go of the probes put by once any mesh has gone, as counted in `meshes_gone`: a scene whose
+    /// meshes went can't come back.
+    pub(crate) fn meshes_gone(&mut self, meshes_gone: u64) {
+        if std::mem::replace(&mut self.meshes_gone, meshes_gone) != meshes_gone {
+            self.places.clear();
+        }
     }
 
     /// Returns the last committed volume's [`ProbesData::corners`] from `origin`, if any.
@@ -816,10 +960,12 @@ pub(crate) struct FrameState {
     needs_clear: bool,
     cascade_mask: u32,
     resets_all: bool,
+    /// Whether it cuts and yet keeps the probes that the new view stands among.
+    cut_among: bool,
+    /// Whether a part of the scene came, went or moved with that cut.
+    disturbed: bool,
     octave_stepped: bool,
-    next_cursor: u32,
     next_seed: u32,
-    next_recheck_phase: u32,
     next_burst_frames: u32,
     next_initial_load_complete: bool,
     /// GPU `ProbesData` template with `corners`, `wraps`, and `flags` populated.
@@ -846,26 +992,29 @@ impl FrameState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SchedulerState {
     base_pairs: u32,
-    cursor: u32,
     seed: u32,
-    recheck_phase: u32,
     burst_frames: u32,
     unsettled_entering: u32,
     /// What's left of [`RESET_PAIRS`] while a reset's probes enter and warm, or 0. It ends sooner once a
     /// frame's control says that they're warm. But where the view moves, those that scroll in never let
     /// it.
     warming: u32,
-    /// The updates that each probe has yet to take of [`REFINES`] and of [`UNSEEN_REFINES`].
-    refines: f32,
-    unseen_refines: f32,
+    /// What's left of [`MOST_REFINES`] once a reset's probes are warm, or since a cut that kept them,
+    /// while those that the view reads settle. A frame's control ends it as it says that they have.
+    refines: u32,
+    /// Whether that's since a cut that kept them, whose light shows from the first frame.
+    kept: bool,
     /// Whether a reset's probes still enter, so none bounce light. It ends as `warming` does: by a
     /// frame's control, or after [`SWEEP_PAIRS`] in a view that turns too fast for one to say so.
     initial_sweep_pending: bool,
-    /// The pairs with a probe that's on. A pair takes a whole place in a frame's budget.
+    /// The pairs with a probe that's on, and those of them that the view reads. A pair takes a whole place
+    /// in a frame's budget.
     active_pairs: u32,
-    /// The first frame whose control counts every pair that entered, and the last that reset all.
+    seen_pairs: u32,
+    /// The first frame whose control counts every pair that entered, and the first that counts what the
+    /// view reads since the last reset or cut.
     control_since: u64,
-    reset_since: u64,
+    seen_since: u64,
     active: bool,
     partial: bool,
     /// Whether the load has finished since the frame was prepared, so the next frame resets every
@@ -873,47 +1022,31 @@ struct SchedulerState {
     reset_due: bool,
 }
 
-/// How far the scheduler's cursor moves on past a frame that updates `pair_budget` pairs, among
-/// `active_pairs`: about as many pairs as they are spread over.
-fn stride(active_pairs: u32, pair_budget: u32) -> u32 {
-    let active_pairs = active_pairs.max(pair_budget);
-    let mut stride = (u64::from(TOTAL_PAIRS) * u64::from(pair_budget) / u64::from(active_pairs))
-        .clamp(u64::from(pair_budget), u64::from(MOST_PAIRS)) as u32;
-    // Coprime to `TOTAL_PAIRS`, 2^9 * 3^3, so that the cursor comes by every pair without locking
-    // into a short orbit.
-    if stride.is_multiple_of(2) {
-        stride += 1;
-    }
-    if stride.is_multiple_of(3) {
-        stride += 2;
-    }
-    stride
-}
-
-/// How many updates each of `active_pairs` takes in a frame of `pair_budget` pairs, 1 at most. It
-/// shares them with an eighth of those turned off, which are looked at again (`schedule_main`).
-fn updates(active_pairs: u32, pair_budget: u32) -> f32 {
-    let active_pairs = active_pairs.min(TOTAL_PAIRS);
-    let pairs = active_pairs + (TOTAL_PAIRS - active_pairs) / 8;
-    (pair_budget as f32 / pairs as f32).min(1.0)
+/// How many frames apart a frame's `steady` pairs have a settled pair that the view reads update, by the
+/// scheduler's rates, 1 at least. Of `active` pairs it reads `seen`.
+fn frames_apart(active: u32, seen: u32, steady: u32) -> u32 {
+    let active = active.min(TOTAL_PAIRS);
+    let seen = seen.min(active);
+    let shares =
+        seen * SEEN_SHARE + (active - seen) * UNSEEN_SHARE + (TOTAL_PAIRS - active) * OFF_SHARE;
+    shares.div_ceil(steady.max(1) * SEEN_SHARE).max(1)
 }
 
 impl SchedulerState {
     fn new(base_pairs: u32) -> Self {
         Self {
             base_pairs,
-            cursor: 0,
             seed: 0,
-            recheck_phase: 0,
             burst_frames: 0,
             unsettled_entering: 0,
             warming: 0,
-            refines: 0.0,
-            unseen_refines: 0.0,
+            refines: 0,
+            kept: false,
             initial_sweep_pending: false,
             active_pairs: TOTAL_PAIRS,
+            seen_pairs: 0,
             control_since: 0,
-            reset_since: 0,
+            seen_since: 0,
             active: false,
             partial: false,
             reset_due: false,
@@ -933,27 +1066,46 @@ impl SchedulerState {
         let needs_clear = images.needs_clear || images.staged.is_some();
         let is_cut = seen.cut || images.cut_pending;
         let loaded = !partial && streaming_empty;
-        let initial_load_complete = images.initial_load_complete && (loaded || !is_cut);
-        let load_just_completed = !initial_load_complete && loaded;
-        let next_initial_load_complete = initial_load_complete || load_just_completed;
+        let load_just_completed = !images.initial_load_complete && loaded;
+        let elsewhere = (seen.elsewhere || images.elsewhere)
+            && (is_cut || self.warming > 0 || self.refines > 0);
         let last = images.last.filter(|last| {
-            !is_cut && !load_just_completed && !needs_clear && last.spacing == light.spacing
+            !elsewhere && !load_just_completed && !needs_clear && last.spacing == light.spacing
         });
-        let (focus_point, damped_dist) = if is_cut || load_just_completed {
-            (None, None)
-        } else {
-            (images.focus.point, images.focus.damped_dist)
+        let fit = |last: Option<&Volume>| {
+            let (point, dist) = match images.focus {
+                _ if last.is_none() && (is_cut || elsewhere || load_just_completed) => (None, None),
+                Focus {
+                    point,
+                    guessed: true,
+                    ..
+                } => (point, None),
+                Focus {
+                    point, damped_dist, ..
+                } => (point, damped_dist),
+            };
+            let (origin, eye) = (seen.origin, seen.eye);
+            Volume::fit(
+                light,
+                origin,
+                eye,
+                point,
+                dist,
+                seen.width,
+                last,
+                images.grown,
+            )
         };
-        let volume = Volume::fit(
-            light,
-            seen.origin,
-            seen.eye,
-            focus_point,
-            damped_dist,
-            seen.width,
-            last.as_ref(),
-            images.grown,
-        );
+        let volume = fit(last.as_ref());
+        let left = is_cut && last.is_some_and(|last| volume.leaves(&last));
+        let (last, volume) = match left {
+            true => (None, fit(None)),
+            false => (last, volume),
+        };
+        // What a cut to another place lights by may all be new, and still load.
+        let starts = (is_cut || elsewhere) && last.is_none();
+        let initial_load_complete = images.initial_load_complete && (loaded || !starts);
+        let next_initial_load_complete = initial_load_complete || load_just_completed;
         let moved_cells = last.as_ref().map(|prev| volume.moved(prev));
         let resets_all =
             last.is_none() || moved_cells.is_some_and(|m| m.iter().all(Option::is_none));
@@ -1001,8 +1153,9 @@ impl SchedulerState {
             self.burst_frames
         };
         let resetting = needs_clear || resets_all || self.warming > 0;
-        let refining = resetting || self.refines > 0.0;
-        let times = if resetting || self.unseen_refines > 0.0 {
+        let cut_among = is_cut && !resets_all;
+        let refining = resetting || self.refines > 0 || cut_among;
+        let times = if refining {
             RESET_MULTIPLIER
         } else {
             BURST_MULTIPLIER
@@ -1017,19 +1170,10 @@ impl SchedulerState {
 
         let seed = if resets_all { 0 } else { self.seed };
         let next_seed = seed.wrapping_add(1);
-        let cursor = if resets_all { 0 } else { self.cursor };
-        let active_pairs = if resets_all {
-            TOTAL_PAIRS
-        } else {
-            self.active_pairs
-        };
-        let next_cursor = (cursor + stride(active_pairs, pair_budget)) % TOTAL_PAIRS;
-        let recheck_phase = if resets_all { 0 } else { self.recheck_phase };
-        let next_recheck_phase = (recheck_phase + 1) & 7;
 
         let mut probes = volume.data(seen.origin, [0; TARGETS], seen.has_sky);
         // Hide newly scrolled probes from view shading once those a full reset started over are warm.
-        // Cold starts and cuts show probes from age 1, so there's no blackout gap.
+        // While all start over, they show from age 1, so there's no blackout gap.
         if !resetting {
             probes.flags |= PROBES_FLAG_MATURE_ONLY;
         }
@@ -1045,8 +1189,8 @@ impl SchedulerState {
             bouncing,
             seed,
             pair_budget,
-            cursor,
-            recheck_phase,
+            looked: 0,
+            unseen_history: LIVE_HISTORY,
             irradiance_storage: 0,
             distances_storage: 0,
             states_storage: 0,
@@ -1069,10 +1213,10 @@ impl SchedulerState {
             needs_clear,
             cascade_mask,
             resets_all,
+            cut_among,
+            disturbed: cut_among && images.disturbed,
             octave_stepped,
-            next_cursor,
             next_seed,
-            next_recheck_phase,
             next_burst_frames,
             next_initial_load_complete,
             probes,
@@ -1089,18 +1233,15 @@ impl SchedulerState {
         streaming_empty_after: bool,
         readbacks: Readbacks,
     ) {
-        self.cursor = state.next_cursor;
         self.seed = state.next_seed;
-        self.recheck_phase = state.next_recheck_phase;
         self.burst_frames = state.next_burst_frames;
         self.active = true;
         self.partial = partial_after;
         let was_warming = self.warming > 0;
         self.warming = self.warming.saturating_sub(state.update.pair_budget);
         self.initial_sweep_pending &= self.warming > RESET_PAIRS - SWEEP_PAIRS;
-        let taken = updates(self.active_pairs, state.update.pair_budget);
-        for left in [&mut self.refines, &mut self.unseen_refines] {
-            *left = (*left - taken).max(0.0);
+        if state.update.pair_budget > 0 {
+            self.refines = self.refines.saturating_sub(1);
         }
         if state.resets_all || state.cascade_mask != 0 {
             self.control_since = state.seen.number;
@@ -1109,18 +1250,27 @@ impl SchedulerState {
             }
             if state.resets_all {
                 self.active_pairs = TOTAL_PAIRS;
-                self.reset_since = state.seen.number;
+                self.seen_since = state.seen.number;
             }
             if state.resets_all || state.needs_clear {
                 self.initial_sweep_pending = true;
                 self.warming = RESET_PAIRS;
-                (self.refines, self.unseen_refines) = (0.0, 0.0);
+                self.refines = 0;
+                self.kept = false;
             }
+        }
+        if state.cut_among {
+            // Its schedule goes by what the last view read.
+            self.seen_since = state.seen.number + 1;
+            self.kept = self.warming == 0 && (self.kept || self.refines == 0);
+            self.refines = MOST_REFINES;
         }
         images.last = Some(state.volume);
         images.grown = state.volume.grown;
         images.needs_clear = false;
         images.cut_pending = false;
+        images.elsewhere = false;
+        images.disturbed = false;
         let after_is_ready = !partial_after && streaming_empty_after;
         let load_completed =
             after_is_ready && (state.needs_clear || state.next_initial_load_complete);
@@ -1132,8 +1282,12 @@ impl SchedulerState {
             images.focus.apply(frame, words);
         }
         if let Some((frame, words)) = readbacks.control {
-            if frame >= self.reset_since {
+            if frame >= self.seen_since {
                 self.active_pairs = words[CONTROL_ACTIVE_INDEX];
+                self.seen_pairs = words[CONTROL_SEEN_INDEX];
+                if words[CONTROL_YOUNG_INDEX] <= self.seen_pairs / FEW_SEEN {
+                    self.refines = 0;
+                }
             }
             if frame >= self.control_since {
                 self.unsettled_entering = words[CONTROL_ENTERING_INDEX];
@@ -1146,7 +1300,7 @@ impl SchedulerState {
             }
         }
         if was_warming && self.warming == 0 {
-            (self.refines, self.unseen_refines) = (REFINES, UNSEEN_REFINES);
+            self.refines = MOST_REFINES;
         }
     }
 
@@ -1159,7 +1313,7 @@ impl SchedulerState {
             && (self.partial
                 || self.reset_due
                 || self.unsettled_entering > FEW_PAIRS
-                || self.unseen_refines > 0.0
+                || self.refines > 0 && !self.kept
                 || self.burst_frames > 0)
     }
 }
@@ -1174,6 +1328,10 @@ pub(crate) struct FocusPlan {
     find: PassId,
     band: PassId,
     read: PassId,
+    /// Marks the probes that the view reads in `states`, by `update`.
+    seen: PassId,
+    states: ImageId,
+    update: ProbesUpdate,
 }
 
 /// Probe update passes planned before the view's draws ([`BounceLightPass::plan_before`]).
@@ -1270,7 +1428,29 @@ struct SkySignature {
     atmosphere_hash: [u64; 2],
 }
 
+/// Whether `a` and `b`, neither negative, are apart by more than [`SUN_JUMPS`] of the greater.
+fn jumps(a: f32, b: f32) -> bool {
+    (a - b).abs() > SUN_JUMPS * a.max(b)
+}
+
 impl SkySignature {
+    /// Whether it's the sky of `other`, turned and dimmed by no more than [`SUN_JUMPS`].
+    fn is_like(&self, other: &Self) -> bool {
+        let [turn, luminance] = [
+            [self.rotation_bits, other.rotation_bits],
+            [self.luminance_bits, other.luminance_bits],
+        ]
+        .map(|bits| bits.map(f32::from_bits));
+        let same = Self {
+            rotation_bits: self.rotation_bits,
+            luminance_bits: self.luminance_bits,
+            ..*other
+        };
+        *self == same
+            && (turn[0] - turn[1]).abs() <= SUN_JUMPS
+            && !jumps(luminance[0], luminance[1])
+    }
+
     fn new(sky: Option<(Source, f32)>, atmosphere: Option<Atmosphere>) -> Self {
         let (kind, texture, shown, size, rotation_bits, luminance_bits) = match sky {
             None => (0, 0, 0, [0, 0], 0, 0),
@@ -1417,6 +1597,11 @@ struct StaticTracker {
     relit_anew: u32,
     /// How many pairs have looked for it, or for how many frames they warmed.
     relit_done: u32,
+    /// For how many frames pairs have looked for it in this round.
+    relit_looked: u32,
+    /// Whether the round has begun again for a lamp that was switched. It does once, so that it ends where
+    /// one is switched in every frame.
+    relit_again: bool,
     /// How many rounds have ended since they began to look.
     ///
     /// Past [`RELIT_ROUNDS`] of them, settled probes take new rays in every other frame that others warm in,
@@ -1426,9 +1611,6 @@ struct StaticTracker {
     relit_lasts: u32,
     /// [`SceneSignature::sun_bits`] as this round began, or before what began the first.
     relit_sun: [u32; 3],
-    /// Where the scheduler's cursor stood in the last frame whose settled probes traced their last rays
-    /// again while others warmed. Those that take new ones in the next frame are the same.
-    relit_cursor: u32,
     /// Rounds for which they still do so at the burst's budget.
     relit_burst: u32,
 }
@@ -1439,12 +1621,13 @@ struct PendingStatic {
     tracker: StaticTracker,
     /// Whether probe updates stop: every probe's mean is as long as it gets.
     frozen: bool,
-    /// `ProbesUpdate::history`.
+    /// `ProbesUpdate::history` and `ProbesUpdate::unseen_history`.
     history: u32,
+    unseen_history: u32,
     /// `ProbesUpdate::relit`.
     relit: u32,
-    /// How many pairs looked for new light in the round's frames before.
-    found: u32,
+    /// `ProbesUpdate::looked`.
+    looked: u32,
     /// Pairs the frame updates.
     pair_budget: u32,
 }
@@ -1460,13 +1643,18 @@ struct Scene {
     reset: bool,
     /// Whether the probes still warm after one that did.
     starting: bool,
+    /// Whether a lamp came, went or was switched.
+    switched: bool,
+    /// Whether a part of it came, went or moved with a cut that kept the probes.
+    disturbed: bool,
 }
 
 /// What the probes' updates take, in pairs.
 #[derive(Clone, Copy, Debug)]
 struct Pairs {
-    /// How many are active.
+    /// How many are active, and how many of them the view reads.
     active: u32,
+    seen: u32,
     /// How many were still to warm a few frames ago.
     warming: u32,
     /// How many the frame updates, and how many it may after a change.
@@ -1516,13 +1704,15 @@ impl StaticTracker {
             tracker.relit_finds = !tracker.relit_finds;
             tracker.relit_rebuilt =
                 tracker.relit_finds && std::mem::take(&mut tracker.relit_rebuilt_next);
-            tracker.relit_done = 0;
+            (tracker.relit_done, tracker.relit_looked) = (0, 0);
+            tracker.relit_again &= !tracker.relit_finds;
         }
         // What changed as every probe starts over is nothing they held.
         let last = last.filter(|_| !scene.reset);
         let relit = last.is_some_and(|last| !last.lit_as(&signature));
         // What a wall that has loaded hides, probes go on holding, as light through it.
-        let built = scene.partial || last.is_some_and(|last| !last.built_as(&signature));
+        let built =
+            scene.partial || scene.disturbed || last.is_some_and(|last| !last.built_as(&signature));
         if relit || built {
             let ongoing = tracker.relit_rounds > 0;
             if !ongoing {
@@ -1534,13 +1724,16 @@ impl StaticTracker {
                 true => tracker.relit_rebuilt,
                 false => tracker.relit_done == 0 && !scene.partial,
             };
+            // Those looked at before a lamp was switched would wait for the next round.
+            let again = scene.switched && ongoing && !tracker.relit_again;
             if ongoing && waits {
                 tracker.relit_rebuilt_next |= built;
-            } else if built || !ongoing {
+            } else if built || !ongoing || again {
+                tracker.relit_again = again;
                 tracker.relit_finds = true;
                 tracker.relit_rebuilt = built;
                 tracker.relit_rebuilt_next = false;
-                tracker.relit_done = 0;
+                (tracker.relit_done, tracker.relit_looked) = (0, 0);
             }
             tracker.relit_rounds = RELIT_ROUNDS;
             if scene.starting || signature.sun_jumps(tracker.relit_sun) {
@@ -1556,7 +1749,7 @@ impl StaticTracker {
             0 => pairs.budget,
             _ => pairs.burst,
         };
-        let found = tracker.relit_done;
+        let looked = tracker.relit_looked;
         let relit = match tracker.relit_rounds {
             0 => 0,
             // What comes while meshes load, or while all probes warm after a cut, is looked for once
@@ -1565,6 +1758,7 @@ impl StaticTracker {
             _ if scene.partial => RELIT_WAITS,
             _ if tracker.relit_finds => {
                 tracker.relit_done += pair_budget;
+                tracker.relit_looked += 1;
                 let all = if tracker.relit_rebuilt {
                     RELIT_REBUILT
                 } else {
@@ -1580,24 +1774,32 @@ impl StaticTracker {
                 tracker.relit_done += 1;
                 let lasts = tracker.relit_lasts >= RELIT_ROUNDS;
                 let new_rays = lasts && tracker.relit_done.is_multiple_of(2);
-                if tracker.relit_anew > 0 || new_rays {
-                    RELIT_WARMS
-                } else {
-                    RELIT_WARMS | RELIT_FOLLOWS
+                match (tracker.relit_anew > 0, new_rays) {
+                    (true, _) => RELIT_WARMS,
+                    // Those that have just traced their last ones again, so what they hold is of now.
+                    (false, true) => RELIT_WARMS | RELIT_RENEWS,
+                    (false, false) => RELIT_WARMS | RELIT_FOLLOWS,
                 }
             }
         };
-        // Frames that an update of every probe takes: a few that warm raise the budget for themselves.
-        let sweep = pairs.active.div_ceil(pairs.steady) + 1;
+        // Those between two updates of a pair that the view reads, and of one that it doesn't. A few pairs
+        // that warm raise the budget for themselves only.
+        let apart = frames_apart(pairs.active, pairs.seen, pairs.steady);
+        let unseen_apart = apart * (SEEN_SHARE / UNSEEN_SHARE);
+        // A mean's newest update weighs 2 / (`history` - 3) of it.
+        let live = (3 + 2 * LIVE_FRAMES / apart).clamp(LIVE_HISTORY, MOST_HISTORY);
+        // Each probe updates once under the shorter history first, to forget what changed. Then its mean
+        // grows by the updates it takes: weighed at once as if it held `MOST_HISTORY`, it would keep what it
+        // held of a world that moved.
+        let still = quiet_frames.saturating_sub(1);
         PendingStatic {
             tracker,
-            frozen: quiet_frames > MOST_HISTORY.saturating_mul(sweep),
-            // Each probe updates once under the shorter history first, to forget what changed. Then its
-            // mean grows by the updates it takes: weighed at once as if it held `MOST_HISTORY`, it
-            // would keep what it held of a world that moved.
-            history: (LIVE_HISTORY + quiet_frames.saturating_sub(1) / sweep).min(MOST_HISTORY),
+            // By then one that the view reads has had twice as many as its mean holds.
+            frozen: quiet_frames > 2 * MOST_HISTORY * apart,
+            history: (live + still / apart).min(MOST_HISTORY),
+            unseen_history: (LIVE_HISTORY + still / unseen_apart).min(MOST_HISTORY),
             relit,
-            found,
+            looked,
             pair_budget,
         }
     }
@@ -1614,6 +1816,7 @@ pub(crate) struct BounceLightPass {
     state: SchedulerState,
     static_tracker: StaticTracker,
     pending_static: Option<PendingStatic>,
+    held_lights: HeldLights,
     draw_scratch: Vec<u8>,
 }
 
@@ -1632,6 +1835,7 @@ pub(crate) struct ProbePipelines {
     states: ComputePipeline,
     irradiance: ComputePipeline,
     distances: ComputePipeline,
+    seen: ComputePipeline,
     focus_clear: ComputePipeline,
     focus_find: ComputePipeline,
     focus_band: ComputePipeline,
@@ -1650,6 +1854,7 @@ impl BounceLightPass {
             state: SchedulerState::new(base_pairs),
             static_tracker: StaticTracker::default(),
             pending_static: None,
+            held_lights: HeldLights::default(),
             draw_scratch: Vec::new(),
         }
     }
@@ -1675,6 +1880,7 @@ impl BounceLightPass {
             states: probes("bounce light states", c"states_main")?,
             irradiance: probes("bounce light irradiance", c"irradiance_main")?,
             distances: probes("bounce light distances", c"distances_main")?,
+            seen: probes("bounce light seen", c"seen_main")?,
             focus_clear: focus("bounce light focus clear", c"clear_main")?,
             focus_find: focus("bounce light focus", c"focus_main")?,
             focus_band: focus("bounce light focus band", c"band_main")?,
@@ -1689,11 +1895,14 @@ impl BounceLightPass {
         (self.pipelines.as_ref()).expect("made before a frame that bounces light is recorded")
     }
 
-    /// Upper-bounds frame-arena bytes uploaded by [`record_before`](Self::record_before).
-    pub(crate) fn upload_bytes() -> u64 {
+    /// Upper-bounds frame-arena bytes uploaded by [`record_before`](Self::record_before) and
+    /// [`record_focus`](Self::record_focus).
+    pub(crate) fn upload_bytes(lights: &[GpuLight]) -> u64 {
         let aligned = |bytes: usize| (bytes as u64).next_multiple_of(16);
-        8 * aligned(size_of::<ProbesUpdate>())
+        HeldLights::upload_bytes(lights)
+            + 9 * aligned(size_of::<ProbesUpdate>())
             + aligned(size_of::<ProbesPush>())
+            + aligned(size_of::<ProbesView>())
             + aligned(size_of::<TraceData>())
             + 4 * aligned(size_of::<FrameData>())
     }
@@ -1731,8 +1940,7 @@ impl BounceLightPass {
         } else {
             false
         };
-        let (prev_cursor, prev_seed, prev_recheck) =
-            (self.state.cursor, self.state.seed, self.state.recheck_phase);
+        let prev_seed = self.state.seed;
         self.state.updated(
             images,
             &state,
@@ -1741,9 +1949,7 @@ impl BounceLightPass {
             readbacks,
         );
         if frozen {
-            self.state.cursor = prev_cursor;
             self.state.seed = prev_seed;
-            self.state.recheck_phase = prev_recheck;
         }
     }
 
@@ -1756,7 +1962,111 @@ impl BounceLightPass {
 
     /// Whether every probe started over lately, and their light still moves.
     pub(crate) fn starts_over(&self) -> bool {
-        self.state.warming > 0 || self.state.unseen_refines > 0.0
+        self.state.warming > 0 || (self.state.refines > 0 && !self.state.kept)
+    }
+
+    /// Puts by the probes of a scene that a cut swaps for another, and takes up those of the other if it was
+    /// there before. `stood` and `stands` are what stood in the scene and what does now, as
+    /// [`MeshPass::standing`] says, `(eye, ahead)` where in the frame's space the view now sees from and
+    /// the way it looks, and `most` how many scenes' probes may be put by.
+    ///
+    /// So a view of one of a few rooms that take each other's place has its light as it was left.
+    pub(crate) fn changes_scene(
+        &mut self,
+        images: &mut Images,
+        meshes: &MeshPass,
+        (stood, stands): (&[u64], &[u64]),
+        (eye, ahead): (DVec3, DVec3),
+        most: usize,
+    ) {
+        images.elsewhere = true;
+        let (left, came) = (apart(stood, stands), apart(stands, stood));
+        let back = (images.places.iter().position(|place| place.is(&came)))
+            .map(|at| images.places.remove(at));
+        // Probes that still warm hold little worth keeping, and those of a scene that still loads all start
+        // over once it's there.
+        if self.state.warming == 0
+            && images.initial_load_complete
+            && !images.needs_clear
+            && !left.is_empty()
+            && let Some(signature) = self.static_tracker.last_signature
+            && let (Some(volume), Some(active)) = (images.last.take(), images.active.take())
+        {
+            images.places.push(Place {
+                stood: left,
+                images: active,
+                volume,
+                seed: self.state.seed,
+                active_pairs: self.state.active_pairs,
+                signature,
+                lights: std::mem::take(&mut self.held_lights),
+                looked: images.focus.damped_dist,
+                behind: self.static_tracker.relit_rounds > 0,
+            });
+        }
+        while images.places.len() > most {
+            let oldest = images.places.remove(0);
+            images.active.get_or_insert(oldest.images);
+        }
+        if let Some(place) = back {
+            images.active = Some(place.images);
+            images.last = Some(place.volume);
+            images.grown = place.volume.grown;
+            images.elsewhere = false;
+            images.disturbed = place.behind || place.stood != came;
+            images.needs_clear = false;
+            images.initial_load_complete = true;
+            // The view that it left may have looked nearer or farther.
+            images.focus.damped_dist = place.looked;
+            images.focus.cut(eye, ahead);
+            // Frames of the other scene that are still to be read back say nothing of these.
+            let since = images.focus.last_seen + 1;
+            self.state = SchedulerState {
+                seed: place.seed,
+                active_pairs: place.active_pairs,
+                control_since: since,
+                seen_since: since,
+                active: true,
+                ..SchedulerState::new(self.state.base_pairs)
+            };
+            self.static_tracker = StaticTracker {
+                last_signature: Some(SceneSignature {
+                    // Those that came and went since stand elsewhere.
+                    mesh_changes: meshes.mesh_changes(),
+                    ..place.signature
+                }),
+                ..StaticTracker::default()
+            };
+            self.held_lights = place.lights;
+        }
+    }
+
+    /// Whether `inputs` light probes otherwise than the last frame's by so much that they had better start
+    /// over at a cut: another sky, a sun off by [`SUN_JUMPS`], emission by as much, or other lamps.
+    /// Smaller changes they follow as they do between cuts.
+    ///
+    /// So are other models drawn for the frame alone, if they're most of what's traced. The engine draws
+    /// only blended ones so, whose order goes with the view.
+    pub(crate) fn lit_anew(
+        &self,
+        meshes: &MeshPass,
+        inputs: StaticInputs<'_>,
+        emission_exposure: f32,
+    ) -> bool {
+        let Some(last) = self.static_tracker.last_signature else {
+            return true;
+        };
+        let mut drawn = Vec::new();
+        let most_drawn = 2 * meshes.traced_draws(inputs.draws, &mut drawn)
+            >= meshes.traced_instance_bound(inputs.draws);
+        let sun = inputs.lights.iter().map(GpuLight::sunlight).sum::<Vec3>();
+        let sky = SkySignature::new(inputs.sky, inputs.atmosphere);
+        (most_drawn && fingerprint_bytes(&drawn) != last.draws_hash)
+            || last.sun_jumps(sun.to_array().map(f32::to_bits))
+            || !last.sky.is_like(&sky)
+            || (last.emission_bits != 0
+                && jumps(f32::from_bits(last.emission_bits), emission_exposure))
+            || !self.held_lights.hold_most(inputs.lights)
     }
 
     /// Whether probes look for light that changed, and warm anew where it did.
@@ -1789,7 +2099,7 @@ impl BounceLightPass {
         let nee_stride = NEE_RAYS * 2 + AIMED_RAYS + LAMPS_ROUND;
         let nee_bytes = max_pairs * 2 * u64::from(nee_stride) * 16;
         let selected_bytes = max_pairs * 16;
-        let control_bytes = 16;
+        let control_bytes = CONTROL_WORDS as u64 * 4;
 
         let rays_buf = graph.buffer("bounce light rays", rays_bytes);
         let nee_buf = graph.buffer("bounce light nee", nee_bytes);
@@ -1887,8 +2197,8 @@ impl BounceLightPass {
 
     /// Records `plan`'s probe update passes into `frame`, tracing through `traced`.
     ///
-    /// `lights_addr` is the frame's single shared GPU light-array address, forwarded into
-    /// `frame_data` so probe rays never re-upload the light array. `emission_exposure` is the
+    /// `lights_addr` is the frame's shared GPU light-array address, forwarded into `frame_data` for probe
+    /// rays unless a lamp wavers ([`HeldLights`]). `emission_exposure` is the
     /// exposure an emission of 1 shows as 1 at. Once a still scene's probes hold [`MOST_HISTORY`]
     /// updates, probe ray-tracing and atlas-integration dispatches freeze (`pair_budget = 0`) until
     /// any scene, lighting, sky, origin, or cascade change wakes them.
@@ -1925,6 +2235,15 @@ impl BounceLightPass {
             && meshes.streaming().is_empty()
             && static_inputs.draws.skins.is_empty()
             && !static_inputs.sky_prefiltered;
+        let lights = self.held_lights.step(static_inputs.lights);
+        let lights_addr = match lights == static_inputs.lights {
+            true => lights_addr,
+            false => frame.upload(bytemuck::cast_slice(lights))?.address(),
+        };
+        let static_inputs = StaticInputs {
+            lights,
+            ..static_inputs
+        };
         let signature = scene_signature(
             meshes,
             static_inputs,
@@ -1935,6 +2254,7 @@ impl BounceLightPass {
         );
         let pairs = Pairs {
             active: self.state.active_pairs,
+            seen: self.state.seen_pairs,
             warming: self.state.unsettled_entering,
             budget: base_update.pair_budget,
             burst: state.max_pairs,
@@ -1945,20 +2265,17 @@ impl BounceLightPass {
             partial: traced.is_partial(),
             reset: state.resets_all || state.needs_clear,
             starting: state.resetting,
+            switched: self.held_lights.switched(),
+            disturbed: state.disturbed,
         };
         let mut pending = self.static_tracker.evaluate(signature, scene, pairs);
         base_update.history = pending.history;
+        base_update.unseen_history = pending.unseen_history;
         base_update.relit = pending.relit;
+        base_update.looked = pending.looked;
         if pending.relit & (RELIT_LOOKS | RELIT_WARMS) != 0 {
             base_update.pair_budget = pending.pair_budget;
             base_update.steady_budget = pending.pair_budget;
-        }
-        if pending.relit & RELIT_LOOKS != 0 {
-            base_update.cursor = pending.found;
-        } else if pending.relit & RELIT_FOLLOWS != 0 {
-            pending.tracker.relit_cursor = base_update.cursor;
-        } else if pending.relit == RELIT_WARMS && pending.tracker.relit_anew == 0 {
-            base_update.cursor = pending.tracker.relit_cursor;
         }
         // Skip probe ray tracing and integration when frozen on static scenes or when TLAS
         // creation/rebuild deferred on OOM (`tree_address() == 0`), avoiding bogus or stale hits.
@@ -2059,8 +2376,7 @@ impl BounceLightPass {
                     selected: pass.address(plan.selected),
                     control: pass.address(plan.control),
                     cascade_mask: state.cascade_mask,
-                    _pad: 0,
-                    frame: 0,
+                    ..ProbesPush::default()
                 };
                 let push = TracePush {
                     trace: pass.upload(bytemuck::bytes_of(&trace))?.address(),
@@ -2094,8 +2410,7 @@ impl BounceLightPass {
                     selected: pass.address(plan.selected),
                     control: pass.address(plan.control),
                     cascade_mask: state.cascade_mask,
-                    _pad: 0,
-                    frame: 0,
+                    ..ProbesPush::default()
                 };
                 pass.set_pipeline(&pipelines.probes.states);
                 pass.push_constants(bytemuck::bytes_of(&push));
@@ -2127,8 +2442,8 @@ impl BounceLightPass {
                     selected: pass.address(plan.selected),
                     control: pass.address(plan.control),
                     cascade_mask: state.cascade_mask,
-                    _pad: 0,
                     frame: shared,
+                    ..ProbesPush::default()
                 };
                 pass.set_pipeline(&pipelines.probes.irradiance);
                 pass.push_constants(bytemuck::bytes_of(&push));
@@ -2149,8 +2464,7 @@ impl BounceLightPass {
                     selected: pass.address(plan.selected),
                     control: pass.address(plan.control),
                     cascade_mask: state.cascade_mask,
-                    _pad: 0,
-                    frame: 0,
+                    ..ProbesPush::default()
                 };
                 pass.set_pipeline(&pipelines.probes.distances);
                 pass.push_constants(bytemuck::bytes_of(&push));
@@ -2161,8 +2475,14 @@ impl BounceLightPass {
         frame.read_back(plan.read_control)
     }
 
-    /// Declares the view focus histogram passes and readback in `graph` over `depth` (`size`).
-    pub(crate) fn plan_focus(graph: &mut Graph, depth: ImageId, size: [u32; 2]) -> FocusPlan {
+    /// Declares the view focus histogram passes and readback in `graph` over `depth` (`size`), and the pass
+    /// that marks which of `plan`'s probes it reads.
+    pub(crate) fn plan_focus(
+        graph: &mut Graph,
+        plan: &Plan,
+        depth: ImageId,
+        size: [u32; 2],
+    ) -> FocusPlan {
         let bins = graph.buffer("bounce light focus bins", FOCUS_BINS * 16);
         let focus = graph.buffer(FOCUS, 16);
         let clear = (graph.compute(label!("bounce light focus clear")))
@@ -2177,6 +2497,11 @@ impl BounceLightPass {
             .write_buffer(focus)
             .add();
         let read = graph.read_back(label!("read bounce light focus"), focus);
+        let states = plan.images[2];
+        let seen = (graph.compute(label!("bounce light seen")))
+            .sample(depth)
+            .write(states)
+            .add();
         FocusPlan {
             depth,
             size,
@@ -2186,10 +2511,13 @@ impl BounceLightPass {
             find,
             band,
             read,
+            seen,
+            states,
+            update: plan.state.update,
         }
     }
 
-    /// Records `plan`'s focus passes for depth rendered by `world_from_clip`'s inverse from `eye`.
+    /// Records `plan`'s passes for depth rendered by `world_from_clip`'s inverse from `eye`.
     pub(crate) fn record_focus(
         &self,
         frame: &mut Frame<'_>,
@@ -2226,13 +2554,47 @@ impl BounceLightPass {
         pass.push_constants(bytemuck::bytes_of(&push(&pass, 0, focus)));
         pass.dispatch([1, 1, 1]);
         drop(pass);
-        frame.read_back(plan.read)
+        frame.read_back(plan.read)?;
+        let mut pass = frame.compute(plan.seen);
+        let mut update = plan.update;
+        update.states_storage = pass.storage(plan.states, 0);
+        let view = ProbesView {
+            world_from_clip,
+            eye: eye.to_array(),
+            depth: pass.sampled(plan.depth),
+            size: plan.size,
+            unused: [0; 2],
+        };
+        let push = ProbesPush {
+            update: pass.upload(bytemuck::bytes_of(&update))?.address(),
+            view: pass.upload(bytemuck::bytes_of(&view))?.address(),
+            ..ProbesPush::default()
+        };
+        pass.set_pipeline(&pipelines.seen);
+        pass.push_constants(bytemuck::bytes_of(&push));
+        pass.dispatch([
+            plan.size[0].div_ceil(SEEN_STRIDE * SEEN_GROUP),
+            plan.size[1].div_ceil(SEEN_STRIDE * SEEN_GROUP),
+            1,
+        ]);
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frame's control: how many pairs warm or enter, are on, enter, are read by the view and are young.
+    fn control(
+        unsettled: u32,
+        active: u32,
+        entering: u32,
+        seen: u32,
+        young: u32,
+    ) -> [u32; CONTROL_WORDS] {
+        [512, unsettled, active, entering, seen, young, 0, 0]
+    }
 
     /// Whole-cell snapping, floating-origin invariance, 1-cell slab move, and `±1` slot reuse.
     #[test]
@@ -2367,6 +2729,7 @@ mod tests {
             width: 1.0,
             cut,
             has_sky: true,
+            elsewhere: false,
         };
         focus.saw(make_seen(1, DVec3::new(10.0, 0.0, 0.0), true), false);
         focus.saw(make_seen(2, DVec3::new(10.0, 0.0, 0.0), false), false);
@@ -2394,15 +2757,17 @@ mod tests {
         assert!((focus.point.expect("rebased").x - 0.0).abs() < 1e-9);
         assert!((focus.damped_dist.expect("invariant") - expected_dist).abs() < 1e-9);
 
-        // Cut forgets focus and ignores pre-cut frame reads; post-cut frame snaps again.
-        focus.cut();
-        assert_eq!(focus.point, None);
-        assert_eq!(focus.damped_dist, None);
+        // A cut guesses the focus as far as before and ignores pre-cut frame reads; the first
+        // post-cut one snaps again.
+        focus.cut(DVec3::ONE, DVec3::X);
+        let guess = Some(DVec3::ONE + DVec3::X * expected_dist);
+        assert_eq!((focus.point, focus.guessed), (guess, true));
         focus.apply(3, [0.0, 0.0, -5.0, 12.0]);
-        assert_eq!(focus.point, None);
-        focus.saw(make_seen(4, DVec3::ZERO, false), false);
+        assert_eq!(focus.point, guess);
+        focus.saw(make_seen(4, DVec3::ZERO, true), false);
+        assert_eq!(focus.point, guess);
         focus.apply(4, [0.0, 0.0, -5.0, 12.0]);
-        assert_eq!(focus.damped_dist, Some(5.0));
+        assert_eq!((focus.damped_dist, focus.guessed), (Some(5.0), false));
 
         // Full reset (e.g. initial load completion) also clears focus and ignores pre-reset reads.
         focus.saw(make_seen(5, DVec3::ZERO, false), true);
@@ -2464,6 +2829,7 @@ mod tests {
             width: 1.0,
             cut: false,
             has_sky: true,
+            elsewhere: false,
         };
         let light = BounceLight { spacing: 1.0 };
         for (to, starts_over) in [(100.0, false), (110.0, true)] {
@@ -2474,13 +2840,13 @@ mod tests {
             let volume = Volume::fit(light, DVec3::ZERO, seen(2).eye, None, None, 1.0, None, 0);
             assert_eq!(volume.spacing(2), 4.0, "24 probes across 96 units");
             images.last = Some(volume);
-            images.jumped(DVec3::new(to, 0.0, 0.0));
+            images.jumped(DVec3::new(to, 0.0, 0.0), DVec3::NEG_Z);
             assert_eq!(images.cut_pending, starts_over, "to {to}");
-            let point = (!starts_over).then_some(DVec3::new(to, 0.0, -8.0));
+            let point = Some(DVec3::new(to, 0.0, -8.0));
             assert_eq!(images.focus.point, point, "to {to}");
             images.focus.apply(2, [0.0, 0.0, -90.0, 32.0]);
             assert_eq!(images.focus.point, point, "a read from before {to}");
-            images.jumped(DVec3::new(to + 1.0, 0.0, 0.0));
+            images.jumped(DVec3::new(to + 1.0, 0.0, 0.0), DVec3::NEG_Z);
             assert!(images.cut_pending, "again with no frame since {to}");
         }
     }
@@ -2502,6 +2868,7 @@ mod tests {
             width: 1.0,
             cut,
             has_sky: true,
+            elsewhere: false,
         };
 
         // Repeated pre-submit prepares (simulating skipped frames) leave all state untouched.
@@ -2538,14 +2905,13 @@ mod tests {
 
         // Frame 3a: pre-gather looks ready, but gather discovers an unbuilt mesh (`partial_after == true`)
         // -> must NOT latch `initial_load_complete` yet. A partial-phase control readback shrinks
-        // `active_pairs`; frame 3b's full reset must restore it so post-load cursor stride is
-        // independent of how many partial frames ran.
+        // `active_pairs`, which frame 3b's full reset must restore.
         let state_3a = sched.prepare_frame(&images, light, seen(3, false), 1, false, true);
         assert!(state_3a.resets_all);
         assert_eq!(state_3a.cascade_mask, 0b1111);
         let partial_control = Readbacks {
             focus: None,
-            control: Some((3, [512, 100, 1234, 100])),
+            control: Some((3, control(100, 1234, 100, 0, 0))),
         };
         sched.updated(&mut images, &state_3a, true, true, partial_control);
         assert!(!images.initial_load_complete);
@@ -2558,7 +2924,6 @@ mod tests {
         assert!(state_3.resets_all);
         assert_eq!(state_3.cascade_mask, 0b1111);
         assert_eq!(state_3.update.pair_budget, MOST_PAIRS);
-        assert_eq!(state_3.next_cursor, state_a.next_cursor);
         sched.updated(&mut images, &state_3, false, true, Readbacks::default());
         assert_eq!(sched.active_pairs, TOTAL_PAIRS);
         assert!(images.initial_load_complete);
@@ -2580,7 +2945,7 @@ mod tests {
             // Stale readback from before frame 4 reset is ignored.
             let stale = Readbacks {
                 focus: None,
-                control: Some((3, [512, 0, 100, 0])),
+                control: Some((3, control(0, 100, 0, 0, 0))),
             };
             sched.updated(&mut images, &st, false, true, stale);
             assert!(sched.settling());
@@ -2593,38 +2958,30 @@ mod tests {
         assert_eq!(settle_state.probes.flags & PROBES_FLAG_MATURE_ONLY, 0);
         let settled_readback = Readbacks {
             focus: None,
-            control: Some((frame_num - 2, [512, 0, 1000, 0])),
+            control: Some((frame_num - 2, control(0, 1000, 0, 300, 300))),
         };
         assert!(settle_state.resetting());
         assert_eq!(settle_state.update.steady_budget, MOST_PAIRS);
         sched.updated(&mut images, &settle_state, false, true, settled_readback);
 
-        // Warm probes go on at a raised budget until each has had its updates. They count as settled
-        // from the first of those that the view shows, which come at the lower budget.
-        let mut refined = [0.0; 2];
-        let steady_state = loop {
-            let settling = sched.settling();
-            let state =
-                sched.prepare_frame(&images, light, seen(frame_num + 1, false), 1, false, true);
-            assert!(!state.resetting());
-            assert_eq!(state.update.steady_budget, state.update.pair_budget);
-            if state.update.pair_budget == QUERIED_PAIRS {
-                assert!(!settling);
-                break state;
-            }
-            let budget = if settling {
-                MOST_PAIRS
-            } else {
-                QUERIED_PAIRS * BURST_MULTIPLIER
-            };
-            assert_eq!(state.update.pair_budget, budget);
-            refined[usize::from(!settling)] += updates(1000, budget);
-            sched.updated(&mut images, &state, false, true, Readbacks::default());
+        // Warm probes go on at the reset's budget until those that the view reads have had their updates.
+        for young in [300, 100, 0] {
+            assert!(sched.settling() && sched.refines > 0);
             frame_num += 1;
-        };
-        assert_eq!(refined[0], UNSEEN_REFINES);
-        let all = refined[0] + refined[1];
-        assert!((REFINES..REFINES + 1.0).contains(&all), "{all} updates");
+            let state = sched.prepare_frame(&images, light, seen(frame_num, false), 1, false, true);
+            assert!(!state.resetting());
+            let budgets = (state.update.pair_budget, state.update.steady_budget);
+            assert_eq!(budgets, (MOST_PAIRS, MOST_PAIRS));
+            let readbacks = Readbacks {
+                focus: None,
+                control: Some((frame_num - 2, control(0, 1000, 0, 300, young))),
+            };
+            sched.updated(&mut images, &state, false, true, readbacks);
+        }
+        assert!(!sched.settling());
+        let steady_state =
+            sched.prepare_frame(&images, light, seen(frame_num + 1, false), 1, false, true);
+        assert_eq!(steady_state.update.pair_budget, QUERIED_PAIRS);
         assert_eq!(steady_state.update.bouncing, 1);
         assert_ne!(steady_state.probes.flags & PROBES_FLAG_MATURE_ONLY, 0);
 
@@ -2642,25 +2999,57 @@ mod tests {
         }
         images.focus.damped_dist = None;
 
-        // A cut starts them over, so nothing's left to refine till they're warm again.
-        (sched.refines, sched.unseen_refines) = (1.0, 1.0);
-        // A cut latched via `Images::cut()` survives a skipped frame even if next frame has `cut: false`.
-        // The octave survives it too, until the view's focus is read back.
+        // A cut among them keeps them, with all the budget until what the new view reads has settled. What
+        // the last view read doesn't say so.
+        let cut = seen(frame_num + 1, true);
+        let among = sched.prepare_frame(&images, light, cut, 1, false, true);
+        assert!(among.cut_among && !among.disturbed && !among.resetting());
+        assert_eq!((among.cascade_mask, among.update.bouncing), (0, 1));
+        // What moves before a cut is followed as it goes, and what moves with one looked for.
+        images.disturbed();
+        assert!(!images.disturbed);
+        images.cut(DVec3::ZERO, DVec3::X);
+        images.disturbed();
+        let part = sched.prepare_frame(&images, light, cut, 1, false, true);
+        assert!(part.cut_among && part.disturbed);
+        let read = |frame, young| Readbacks {
+            focus: None,
+            control: Some((frame, control(0, 1000, 0, 300, young))),
+        };
+        sched.updated(&mut images, &among, false, true, read(frame_num - 1, 0));
+        assert_eq!((sched.refines, sched.kept), (MOST_REFINES, true));
+        assert!(!images.cut_pending && !images.disturbed);
+        let next = sched.prepare_frame(&images, light, seen(frame_num + 2, false), 1, false, true);
+        assert_eq!(next.update.pair_budget, MOST_PAIRS);
+        sched.updated(&mut images, &next, false, true, read(frame_num + 2, 0));
+        assert_eq!(sched.refines, 0);
+
+        // A cut past their reach starts them over, as does one to another world. Nothing's left to refine
+        // till they're warm again.
+        let far = Seen {
+            eye: DVec3::X * 97.0,
+            ..seen(frame_num + 3, true)
+        };
+        let far = sched.prepare_frame(&images, light, far, 1, false, true);
+        assert!(far.resets_all);
+        sched.refines = 1;
+        // Both latched, they survive a skipped frame even if next frame has `cut: false`. The octave
+        // survives it too, until the view's focus is read back.
         images.grown = -1;
-        images.cut();
-        assert!(images.cut_pending);
+        images.cut(DVec3::ZERO, DVec3::X);
+        images.elsewhere();
         let after_skip =
-            sched.prepare_frame(&images, light, seen(frame_num + 1, false), 1, false, true);
+            sched.prepare_frame(&images, light, seen(frame_num + 3, false), 1, false, true);
         assert!(after_skip.resets_all);
         assert_eq!(after_skip.cascade_mask, 0b1111);
         assert_eq!(after_skip.volume.grown, -1);
         assert_eq!(after_skip.update.pair_budget, MOST_PAIRS);
         // Still latched before `updated`.
-        assert!(images.cut_pending);
+        assert!(images.cut_pending && images.elsewhere);
         sched.updated(&mut images, &after_skip, false, true, Readbacks::default());
-        assert!(!images.cut_pending);
+        assert!(!images.cut_pending && !images.elsewhere);
         assert!(sched.settling());
-        assert_eq!((sched.refines, sched.unseen_refines), (0.0, 0.0));
+        assert_eq!(sched.refines, 0);
     }
 
     /// A walk or a fast turn right after a cut ends the cut's reset, though probes scroll in all along.
@@ -2684,6 +3073,7 @@ mod tests {
                     width: 1.0,
                     cut: number == 1,
                     has_sky: true,
+                    elsewhere: false,
                 };
                 let state = sched.prepare_frame(&images, light, seen, 1, false, true);
                 resetting += u32::from(state.resetting());
@@ -2693,14 +3083,17 @@ mod tests {
                     scrolls.push(number);
                 }
                 // Of a room's 4,500 pairs on, those of a plane that scrolled in still warm, and in the
-                // frame that brought them they enter.
-                let control = number.checked_sub(2).map(|frame| {
+                // frame that brought them they enter. The view reads some, which stay young.
+                let read = number.checked_sub(2).map(|frame| {
                     let enters = scrolls.contains(&frame) || frame < 6;
-                    (frame, [768, 288, 4500, if enters { 144 } else { 0 }])
+                    (
+                        frame,
+                        control(288, 4500, if enters { 144 } else { 0 }, 400, 60),
+                    )
                 });
                 let readbacks = Readbacks {
                     focus: None,
-                    control,
+                    control: read,
                 };
                 sched.updated(&mut images, &state, false, true, readbacks);
             }
@@ -2715,7 +3108,10 @@ mod tests {
                 "{bounceless} frames"
             );
             assert_eq!(resetting, RESET_PAIRS.div_ceil(budget) + 1);
-            assert!(raised < 250, "{raised} frames of a raised budget");
+            assert!(
+                raised <= resetting + MOST_REFINES,
+                "{raised} frames of a raised budget"
+            );
         }
     }
 
@@ -2735,6 +3131,7 @@ mod tests {
                 width: 1.0,
                 cut: number == 1,
                 has_sky: true,
+                elsewhere: false,
             };
             let mut state = sched.prepare_frame(&images, light, seen, 1, false, true);
             if number <= 100 {
@@ -2765,10 +3162,11 @@ mod tests {
             width: 1.0,
             cut: false,
             has_sky: false,
+            elsewhere: false,
         };
         let settled = |number| Readbacks {
             focus: None,
-            control: Some((number, [0, 0, 100, 0])),
+            control: Some((number, control(0, 100, 0, 50, 0))),
         };
         // A mesh's hierarchy is still building when the probes round the others settle.
         let last = u64::from(BURST_FRAMES) + 3;
@@ -2791,8 +3189,8 @@ mod tests {
         assert!(images.initial_load_complete && !sched.reset_due);
     }
 
-    /// A cut to a view whose scene still loads starts its probes over twice: at the cut, and once all
-    /// of the scene is there. A cut within a scene that's there starts them over once.
+    /// A cut to a scene that still loads starts its probes over twice: at the cut, and once all of the
+    /// scene is there. One to a scene that's there starts them over once, and one within a scene never.
     #[test]
     fn a_cut_to_a_scene_that_loads_resets_again_once_its_in() {
         let mut sched = SchedulerState::new(WALKED_PAIRS);
@@ -2801,6 +3199,9 @@ mod tests {
         // Each frame's number, whether it cuts, and whether anything streams.
         let mut resets = |frames: &[(u64, bool, bool)]| {
             let reset = |&(number, cut, streams): &(u64, bool, bool)| {
+                if cut && number != 11 {
+                    images.elsewhere();
+                }
                 let seen = Seen {
                     number,
                     origin: DVec3::ZERO,
@@ -2808,6 +3209,7 @@ mod tests {
                     width: 1.0,
                     cut,
                     has_sky: false,
+                    elsewhere: false,
                 };
                 let state = sched.prepare_frame(&images, light, seen, 1, false, !streams);
                 sched.updated(&mut images, &state, false, !streams, Readbacks::default());
@@ -2816,6 +3218,7 @@ mod tests {
             frames.iter().map(reset).collect::<Vec<_>>()
         };
         let (again, goes_on) = ((true, true), (false, true));
+        // At a cut the scene is another one, but for the last.
         assert_eq!(
             resets(&[(1, true, false), (2, false, false)]),
             [again, goes_on]
@@ -2833,6 +3236,11 @@ mod tests {
             (10, false, false),
         ];
         assert_eq!(resets(&loads), [again, goes_on, again, goes_on]);
+        // Nor does what streams as the view cuts within a scene.
+        assert_eq!(
+            resets(&[(11, true, true), (12, false, true), (13, false, false)]),
+            [goes_on; 3]
+        );
     }
 
     /// A lamp whose shadow's tiles come a frame late gives off what it did, and so does one dimmed by
@@ -2879,19 +3287,55 @@ mod tests {
         assert_ne!(dimmed(1.0), dimmed(0.98));
     }
 
+    /// A sky is like one turned or dimmed a little, and unlike another image or one far brighter.
+    #[test]
+    fn a_sky_is_like_itself_a_little_later() {
+        let sky = |texture: u32, rotation: f32, luminance: f32| SkySignature {
+            kind: 1,
+            texture,
+            shown: 1,
+            size: [64, 32],
+            rotation_bits: rotation.to_bits(),
+            luminance_bits: luminance.to_bits(),
+            atmosphere_hash: [0; 2],
+        };
+        let now = sky(3, 0.0, 100.0);
+        assert!(now.is_like(&now) && now.is_like(&sky(3, 0.1, 90.0)));
+        for other in [sky(4, 0.0, 100.0), sky(3, 1.0, 100.0), sky(3, 0.0, 30.0)] {
+            assert!(!now.is_like(&other) && !other.is_like(&now), "{other:?}");
+        }
+    }
+
+    /// What two scenes don't share is told apart by what stands there, each as often as it stands.
+    #[test]
+    fn what_stands_in_one_scene_alone_is_told_apart() {
+        assert_eq!(apart(&[1, 2, 2, 2, 5], &[0, 2, 2, 5, 9]), [1, 2]);
+        assert_eq!(apart(&[0, 2, 2, 5, 9], &[1, 2, 2, 2, 5]), [0, 9]);
+        assert_eq!(apart(&[], &[1]), [0u64; 0]);
+        assert_eq!(apart(&[3, 4], &[]), [3, 4]);
+    }
+
     /// Still scenes' probes keep more updates, and stop once their means are as long as they get;
     /// a change of the lights or the meshes makes them look for new light, for a few sweeps.
     #[test]
     fn a_still_scene_remembers_longer_then_freezes_and_wakes_on_change() {
-        // Six frames to update every probe once, and two after a change.
+        // Two frames to look at every active pair after a change.
         const PAIRS: Pairs = Pairs {
             active: 50,
+            seen: 50,
             warming: 0,
             budget: 10,
             burst: 30,
             steady: 10,
         };
-        const SWEEP: u32 = 6;
+        // Frames between the updates of a pair that the view reads: most take those turned off.
+        const APART: u32 = 49;
+        assert_eq!(frames_apart(PAIRS.active, PAIRS.seen, PAIRS.steady), APART);
+        // In a room of 5,430 active pairs, of which the view reads 386, and where it reads none.
+        assert_eq!(
+            [386, 0].map(|seen| frames_apart(5430, seen, WALKED_PAIRS)),
+            [5, 4]
+        );
         const FOLLOW: u32 = RELIT_LOOKS | RELIT_FOLLOWS;
         let sig = |lights: u64, meshes: u64, scene: u64| SceneSignature {
             mesh_changes: meshes,
@@ -2922,14 +3366,14 @@ mod tests {
             assert_eq!((settling.frozen, settling.history), (false, LIVE_HISTORY));
             assert_eq!((tracker.quiet_frames, settling.relit), (0, 0));
         }
-        let quiet = MOST_HISTORY * SWEEP;
+        let quiet = 2 * MOST_HISTORY * APART;
         for frame in 1..=quiet {
             let still = step(&mut tracker, true, base);
             assert!(!still.frozen, "froze on still frame {frame}");
-            let grown = LIVE_HISTORY + (frame - 1) / SWEEP;
+            let grown = [APART, 8 * APART].map(|apart| LIVE_HISTORY + (frame - 1) / apart);
             assert_eq!(
-                still.history,
-                grown.min(MOST_HISTORY),
+                [still.history, still.unseen_history],
+                grown.map(|updates| updates.min(MOST_HISTORY)),
                 "on still frame {frame}"
             );
         }
@@ -2965,11 +3409,11 @@ mod tests {
             let burst = round < RELIT_ROUNDS;
             let looks = if burst { 0..2 } else { 0..5 };
             let budget = if burst { PAIRS.burst } else { PAIRS.budget };
-            for frame in looks {
+            for looked in looks {
                 light += u64::from(round < changes);
                 let relit = step(&mut lit, true, sig(light, 1, 1));
                 assert_eq!((relit.relit, relit.frozen), (FOLLOW, false));
-                assert_eq!((relit.found, relit.pair_budget), (frame * budget, budget));
+                assert_eq!((relit.looked, relit.pair_budget), (looked, budget));
             }
             // Settled probes trace their last rays again, and take new ones in every other frame once
             // they've looked for more rounds than one change takes.
@@ -2977,7 +3421,11 @@ mod tests {
                 light += u64::from(round < changes);
                 let relit = step(&mut lit, true, sig(light, 1, 1));
                 let new_rays = round >= RELIT_ROUNDS && frame % 2 == 1;
-                let again = if new_rays { 0 } else { RELIT_FOLLOWS };
+                let again = if new_rays {
+                    RELIT_RENEWS
+                } else {
+                    RELIT_FOLLOWS
+                };
                 assert_eq!(
                     (relit.relit, relit.pair_budget),
                     (RELIT_WARMS | again, budget)
@@ -2985,11 +3433,27 @@ mod tests {
             }
         }
         assert_eq!(step(&mut lit, true, sig(light, 1, 1)).relit, 0);
+        // A lamp that's switched meanwhile begins the round's look again, once.
+        let mut again = tracker;
+        let switches = Scene {
+            eligible: true,
+            switched: true,
+            ..Scene::default()
+        };
+        let looks = (0..7).map(|frame| {
+            let scene = if frame == 0 { still } else { switches };
+            let pending = again.evaluate(sig(50 + frame, 1, 1), scene, PAIRS);
+            again = pending.tracker;
+            (pending.relit & RELIT_LOOKS != 0, pending.looked)
+        });
+        let looks = looks.collect::<Vec<_>>();
+        assert_eq!(looks[..3], [(true, 0), (true, 0), (true, 1)]);
+        assert!(looks[3..].iter().all(|&(looks, _)| !looks), "{looks:?}");
         // So they do under a lamp that blinks, though it's still for some rounds between.
         let mut blinks = tracker;
         let blinking = (0..600).map(|frame| 42 + frame / 30 % 2);
         let new_rays = blinking
-            .filter(|&light| step(&mut blinks, true, sig(light, 1, 1)).relit == RELIT_WARMS)
+            .filter(|&light| step(&mut blinks, true, sig(light, 1, 1)).relit & RELIT_RENEWS != 0)
             .count();
         assert!(new_rays > 100, "{new_rays} frames of new rays");
 
@@ -3041,13 +3505,21 @@ mod tests {
             assert_eq!(anew.into_iter().any(|relit| relit == RELIT_LOOKS), jumps);
         }
 
+        // A part of the scene that comes or goes with a cut has every probe look what it sees now.
+        let swapped = Scene {
+            disturbed: true,
+            ..Scene::default()
+        };
+        let pending = tracker.evaluate(sig(42, 1, 2), swapped, PAIRS);
+        assert_eq!(pending.relit, FOLLOW | RELIT_REBUILT);
+
         // Where meshes load, probes turned off look too: once all of them are traced, and those that a
         // cut reset are warm. The reset itself forgets what came before it.
         let scene = |partial, reset, starting| Scene {
-            eligible: false,
             partial,
             reset,
             starting,
+            ..Scene::default()
         };
         for (partial, meshes) in [(false, 2), (true, 1)] {
             let sig = sig(42, meshes, 1);

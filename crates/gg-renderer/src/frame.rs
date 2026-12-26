@@ -216,7 +216,8 @@ fn arena_bytes(
                     }
                     has_traced = full.before.traced.is_some();
                     if full.before.bounce.is_some() {
-                        totals.add_one(BounceLightPass::upload_bytes());
+                        let lights = passes.lighting.lights();
+                        totals.add_one(BounceLightPass::upload_bytes(lights));
                     }
                     if full
                         .drawn
@@ -1277,6 +1278,11 @@ impl Renderer {
         self.passes.meshes.casters_read(data.uploads);
         let had_uploads = !data.uploads.is_empty();
         let had_uploads_assets = data.uploads.uploads_assets();
+        // What stands in a scene that a cut may swap for another, whose bounced light is then put by.
+        let swaps = self.carried.bounce.cuts()
+            && self.carried.bounce.holds()
+            && (self.passes.meshes).scene_may_be_replaced(&data.uploads.scene);
+        let stood = swaps.then(|| self.passes.meshes.standing());
         // CPU-side scene, shader, mesh, material, and kept-sprite updates run before the retry
         // check so leaving a scene or removing entities immediately eases `WorldDemand`.
         let shader_or_scene_changed = match self.passes.meshes.add_shaders(data.uploads, number) {
@@ -1286,9 +1292,23 @@ impl Renderer {
                 return skipped(&mut self.frames, skips, most, number, error);
             }
         };
+        if self.passes.meshes.scene_replaced() {
+            self.carried.bounce.elsewhere();
+            if let (Some(stood), Some(pass)) = (stood, &mut self.passes.bounce_light) {
+                let (meshes, stands) = (&self.passes.meshes, self.passes.meshes.standing());
+                let most = bounce_light::most_places(self.device.memory_budget());
+                let ahead = (data.viewpoint.rotation * Vec3::NEG_Z).as_dvec3();
+                let view = (data.viewpoint.position, ahead);
+                let images = &mut self.carried.bounce;
+                pass.changes_scene(images, meshes, (&stood, &stands), view, most);
+            }
+        } else if self.passes.meshes.scene_disturbed() {
+            self.carried.bounce.disturbed();
+        }
         self.passes
             .meshes
             .apply_cpu_uploads(data.uploads, number, self.frames.finished());
+        (self.carried.bounce).meshes_gone(self.passes.meshes.meshes_gone());
         let changed = shader_or_scene_changed
             || had_uploads
             || !data.uploads.is_empty()
@@ -1335,6 +1355,7 @@ impl Renderer {
             match self.render_world_frame(&mut data, &inputs)? {
                 WorldAttempt::Done(rendered) => return Ok(rendered),
                 WorldAttempt::OutOfMemory(error) => {
+                    self.carried.bounce.forget_places();
                     if !has_fallback_ui {
                         let (skips, most) = (&mut self.skips, self.most_skipped);
                         return skipped(&mut self.frames, skips, most, number, error);
@@ -1631,10 +1652,19 @@ impl Renderer {
                 }
                 Projection::Orthographic { .. } => 0.0,
             };
+            let lit = bounce_light::StaticInputs {
+                draws: data.draws,
+                lights: self.passes.lighting.lights(),
+                sky,
+                sky_prefiltered: false,
+                atmosphere: data.atmosphere,
+            };
+            let (meshes, emission) = (&self.passes.meshes, data.emission_exposure());
             let seen = bounce_light::Seen {
                 number,
                 origin: data.origin,
                 eye: data.viewpoint.position,
+                elsewhere: self.carried.bounce.cuts() && pass.lit_anew(meshes, lit, emission),
                 width,
                 cut: data.forgets_probes(),
                 has_sky: sky.is_some(),
@@ -2634,21 +2664,20 @@ impl Renderer {
             self.passes.motion_blur.moved(moved);
         }
         // TAA's history, depth of field's CoC history, skinning's previous-frame poses,
-        // reflections' kept colors and bounce light's probe history are of the view before the
-        // cut. They're forgotten even if this frame doesn't render, so the next frame doesn't
-        // reuse them either. A jump keeps the probes, which move along with it.
+        // and reflections' kept colors are of the view before the cut. They're forgotten even if this
+        // frame doesn't render, so the next frame doesn't reuse them either. Bounce light's probes
+        // are the world's, and those that the view still stands among go on.
         if data.forgets_history() {
             self.passes.taa.forget();
             self.passes.depth_of_field.forget();
             self.passes.skinning.forget();
             self.passes.lighting.forget();
             self.carried.reflections.cut();
+            let eye = data.viewpoint.position - data.origin;
+            let ahead = (data.viewpoint.rotation * Vec3::NEG_Z).as_dvec3();
             match data.forgets_probes() {
-                true => self.carried.bounce.cut(),
-                false => {
-                    let eye = data.viewpoint.position - data.origin;
-                    self.carried.bounce.jumped(eye);
-                }
+                true => self.carried.bounce.cut(eye, ahead),
+                false => self.carried.bounce.jumped(eye, ahead),
             }
         }
         RenderData {

@@ -497,11 +497,12 @@ impl Context {
     /// Whether bounce light, or point and spot lights' shadows, were still settling in the last frame
     /// the renderer handed back.
     ///
-    /// They settle anew after a cut, a load or a change of the lights. After a cut
-    /// [bounce light](crate::Environment::bounce_light) takes some 45 frames, in which rooms flash and
-    /// mottle, and dozens of lights' shadows some 15. So a fade that hides a cut lasts until this is
-    /// false. Where the view turns or walks on, it can stay true for as long, though light is about as
-    /// right after those frames. So end such a fade after some 64 all the same.
+    /// They settle anew after a cut, a load or a change of the lights. After a cut to another scene
+    /// [bounce light](crate::Environment::bounce_light) takes some 45 to 60 frames, in which rooms flash
+    /// and mottle, and dozens of lights' shadows some 15. Within a scene, or back to one that was there
+    /// before, it takes some 10. So a fade that hides a cut lasts until this is false. Where the view
+    /// turns or walks on, it can stay true for as long, though light is about as right after those
+    /// frames. So end such a fade after some 64 all the same.
     /// It's a few frames late, as frames render behind the game. False in a test's or replay's
     /// context.
     pub fn light_settling(&self) -> bool {

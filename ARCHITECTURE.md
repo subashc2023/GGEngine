@@ -2976,7 +2976,7 @@ nothing.
 | Cull | Gathers opaque instances, culls them for the view, each cascade and the fog's cover, picks levels, culls meshlets; on the compute queue | `cull gather`, `cull choose`, `cull offsets`, `cull write`, `cull meshlets` | `mesh/cull.rs` |
 | Shadows | Where something opaque draws: the depth of what holds still, into four cascades' kept maps and one past them, only the tiles a map lacks, drawn into their bounds of a scratch map and copied. Then what moves, over a copy of the tiles under it in a second map a cascade. Then, where glass casts, what it lets through, into a map of its own a cascade | `shadow cascade 0`–`3`, `shadow past cascades`, each with ` tiles` for its copy, `shadow cascade 0 still`–`3 still`, `shadow cascade 0 moving`–`3 moving`, `shadow cascade 0 passing`–`3 passing` (`shadow scratch`, `shadow cascade 0 passing`–`3 passing`) | `shadow.rs`, `shadow/cache.rs` |
 | Light clusters | Bins lights into the view's 16×9×24 clusters; on the compute queue, beside the shadows | `light clusters` | `cluster.rs` |
-| Bounce light | Four toroidal cascades of 24×12×24 DDGI probes over the traced scene: clears or resets entering cells, schedules probes deterministically, picks ways round lamps, traces 64 primary, 16 aimed and 16 emitter-NEE rays, updates offsets and states, and integrates sqrt-encoded geometry irradiance, sky visibility and cell-normalized distance moments; reads opaque depth to track view focus | `bounce light clear`, `bounce light entering`, `bounce light schedule`, `bounce light ways`, `bounce light rays`, `bounce light states`, `bounce light irradiance`, `bounce light distances`, `bounce light focus` (`bounce light irradiance`, `bounce light distances`, `bounce light states`) | `bounce_light.rs`, `traced.rs` |
+| Bounce light | Four toroidal cascades of 24×12×24 DDGI probes over the traced scene: clears or resets entering cells, schedules probes deterministically, those that the view reads first, picks ways round lamps, traces 64 primary, 16 aimed and 16 emitter-NEE rays, updates offsets and states, and integrates sqrt-encoded geometry irradiance, sky visibility and cell-normalized distance moments; reads opaque depth to track view focus and mark the probes that light it | `bounce light clear`, `bounce light entering`, `bounce light schedule`, `bounce light ways`, `bounce light rays`, `bounce light states`, `bounce light irradiance`, `bounce light distances`, `bounce light focus`, `bounce light seen` (`bounce light irradiance`, `bounce light distances`, `bounce light states`) | `bounce_light.rs`, `traced.rs` |
 | View, first pass | Draws what was unhidden last frame: into the visibility buffer, as depth only, or shaded | `view visibility`, `opaque depth` or `view` (`view visibility`, `view ids`, `view depth`, `view colors`, `view motion`) | `frame/plan.rs`, `frame/record.rs`, `mesh.rs` |
 | Occlusion cull | Builds the depth pyramid from the first pass, culls the rest against it | `depth pyramid`, `cull choose second` … `cull meshlets second` | `mesh/cull.rs` |
 | View, second pass | Draws what came into view | `view visibility second`, `opaque depth second` or `view second` | `frame/plan.rs`, `frame/record.rs` |
@@ -3708,10 +3708,10 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
 - Bounce light's probes hold the light of paths, as far apart as they stand. The GPU tests hold them
   to paths traced in the Cornell boxes, a sunlit room and a court.
   - A probe's light is the mean of its updates, each of 64 rays that go on through one
-    low-discrepancy sequence. Updates in a still scene count up to 256, then stop, which takes
-    thousands of frames. In one that changes, each new one weighs 2.5%. The sequence runs on past
-    what the mean holds: updates picked by frame instead leave a room's light straying 1.8% over
-    time, not 1.1%.
+    low-discrepancy sequence. In a still scene the mean holds up to 256 updates, and all stop after some
+    2,500 frames in a room. In one that changes it holds what a probe takes in 400 frames, and at least
+    83, each new one of which then weighs 2.5%. The sequence runs on past what the mean holds: updates
+    picked by frame instead leave a room's light straying 1.8% over time, not 1.1%.
   - A probe keeps its light by 7 by 7 ways, from edge to edge of an octahedron, so each axis is one of
     them. Read between ways that lean 19 degrees off it, a sunlit room's ceiling comes out 4% dark.
   - 16 more rays go round the four lamps that light the probe most, within 35 cm of each and more often
@@ -3720,7 +3720,8 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     probes that did showed on walls as round patches.
   - Within 35 cm of a lamp, a ray goes on over what it hits as a path does, four times at most, and
     only then reads probes. No probe stands inside a shade, and light bounces about a white one's
-    inside several times before it leaves.
+    inside several times before it leaves. It goes on only while a fifth of the light there would come
+    that way: a lantern's black iron isn't worth two walks more.
   - Those rays go by the lamps' places alone, not by what a probe's rays found before. Both kinds of
     ray would go on through sequences that depend on each other, which counted light 2% too bright a
     bounce, and a white room 10%.
@@ -3747,24 +3748,59 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     by luck, and blotch the wall's foot by up to half its light. A second wall moves a probe along the
     first only, or a pedestal across from a wall would draw it off the wall.
   - The finest cascade's probes are half a `BounceLight::spacing` apart where the view looks near.
+  - Each cascade's middle is what the view looks at, so a view that turns on the spot swaps probes too.
+    Middles that lean back toward the eye keep them. But the finest cascade then reaches less of what the
+    view shows: the render lab's window room comes out 2.6 points further off, and a walk down a gallery
+    ends 2.0% uneven, not 1.4%.
   - A probe in open air turns on once a ray finds something near it, and then stays on. Few rays find a
     lamp's cord, so one that turned off again would go on and off for good, and its light never settle.
-  - A cut starts every probe over, and until they have settled the view shows light that flashes and
-    mottles. So a frame updates up to a cascade's probes until then, seven to twelve times as many,
-    which takes about 45 frames. A fade that hides the cut lasts until `Context::light_settling` is
-    false. The front end keeps a change of scene dark so, and the showcase fades between views so
-    ([fade.rs](games/showcase/src/fade.rs)).
+  - Probes are the world's, not the view's. So a cut within a world keeps those that the new view stands
+    among, and its first frame shows their light. In a test hall the typical block is then within 4% of
+    where it ends. Probes that start over show black for some ten frames.
+  - They start over at a cut to another world: one where fewer than half of the scene's instances or of
+    the lamps stayed, or whose sky or sun is off by a fifth. They also do where the view leaves the
+    reach of all but the coarsest cascade.
+  - Where a lesser part of the scene comes, goes or moves with a cut, every probe looks whether it sees
+    through what's new. In a test room, 2% of the light that a wall now stops is left 24 frames later.
+    Without the look, a third of it is left after 200.
+  - Until such probes have settled the view shows light that flashes and mottles. So a frame updates up to
+    a cascade's probes until then, seven to twelve times as many, which takes some 45 to 60 frames. A fade
+    that hides the cut lasts until `Context::light_settling` is false. The front end keeps a change of
+    scene dark so, and the showcase fades between views so ([fade.rs](games/showcase/src/fade.rs)).
+  - A scene that a cut swaps for another puts its probes by, and a cut back takes them up again. So a room
+    that was there before has its light in the first frame.
+    - It's the same scene if seven eighths of what came is what went: the same meshes and materials at the
+      same places. What has changed of its lights since is looked for as between cuts.
+    - A scene's probes take 58 MB. Up to 12 are put by, in a 32nd of the memory that the driver gives the
+      process, and none past three quarters of it. They go once any mesh does, as with a change of scene
+      file, or once a frame finds no room.
   - A cut to a scene that still loads starts them over again once all of it is there, images that
     threads still decode too. They would find its walls and colors by slower rounds otherwise.
   - A view that turns or walks on from its cut keeps bringing in probes, so its light never counts as
     settled. The reset ends all the same, after as many updates as it can need, and by then what the
     view shows is about as right as a still one. So a fade needs a limit in frames too.
-  - Ten updates warm a probe and leave its light uneven by several percent, so each has 22 more at a
-    raised budget. The first six, in which light moves most, come before the light counts as settled.
-    The rest take three times the base budget: some 170 frames in a room, or half that with ray queries.
+  - The probes that light what the view shows update first. The view's opaque depth marks them, at every
+    eighth pixel each way, and the next frame's schedule reads the marks. In a room 6 meters wide they're
+    about a tenth of those that are on, because a cascade is far larger than a room.
+    - Those that have yet to update go first, then those that warm, then marked ones with fewer than 32
+      updates, which a patch of sun leaves uneven. The others wait their turn, marked ones an eighth as
+      long. So a room's marked probes update every 5 frames, and not every 32, for the same cost.
+    - So what a walk brings into view is as even when the walk ends as it was four seconds later while all
+      probes took equal turns.
+    - After a cut, light counts as settled once the marked ones have had 32 updates.
+    - The rest still update, because the light they hold reaches the view over a bounce.
+  - A probe tells by itself that its light has changed, as when a door closes or a wall starts to glow,
+    which no look below finds. It keeps the mean of its last 8 updates, and how far chance takes one of
+    them off it. Where that mean is off what the probe holds by four times what chance explains, and by
+    5%, the probe counts as just warm. So its next updates come first and outweigh what it held. Under a
+    patch of sun chance explains much, and small changes there still take hundreds of frames.
   - Reflections found while probes start over aren't averaged on. They're mostly of a sky that nothing
     hides. A mean that held them would keep itself wrong, because the view it's drawn into is what the
     next frame's rays find: Bistro's lamp posts and cobbles shone for three seconds.
+  - Probes' rays take a lamp that flickers by the mean of its light over half a second, and follow that
+    where it strays 5%. A change they follow adds the noise of an update's few rays, so a torch would leave
+    its room 3% uneven, and not 0.3%. A lamp that's switched, or that holds still again, they take as it is.
+    One that goes dark for up to four frames only flickers.
   - When a lamp, the sky or a surface's material changes, each active probe traces its last update's
     rays again, and its light changes by as much as what they find. So a room follows a lamp that dims
     or turns on in about 60 frames, and one too far to light it leaves it as it was.
@@ -4438,10 +4474,10 @@ no matter what each draws or chooses.
     `camera.unstepped`, once.
   - A frame cuts when the viewpoint's source or projection kind changes, or a game calls
     `Context::cut_camera`. A cut frame keeps nothing of the view before: TAA, ambient occlusion,
-    the fog's volume, motion blur and bounce light's probes start over.
-  - A camera that jumps in a tick, or is carried by what does, keeps only the probes. They're the
-    world's, and starting them over would flash at each respawn. Past the reach of all but the
-    coarsest cascade, they start over all the same.
+    the fog's volume and motion blur start over. Bounce light's probes are the world's, and go on where
+    they still light what the view shows.
+  - A camera that jumps in a tick, or is carried by what does, is taken to look as far as before. So its
+    probes move along at once.
   - A tool's viewport cuts with every move of its viewpoint, so TAA, ambient occlusion and the
     fog's volume keep their histories there. Their reprojections follow a move.
 - **Particles.** The world holds emitters, which its hash reads. Particles belong to the frames.

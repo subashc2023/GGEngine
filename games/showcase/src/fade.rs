@@ -1,9 +1,9 @@
 //! The fade that hides a change of view while its light settles.
 //!
-//! A cut starts the light that surfaces bounce from nothing, and it takes some 45 frames to settle.
-//! So a pick of such a view darkens the picture, changes the view in the dark, and brings the picture
-//! back once the light has settled. Runs for tools change views at once, so what they capture right
-//! after a pick isn't dark.
+//! A cut to another scenery starts the light that surfaces bounce from nothing, and it takes some 45 to
+//! 60 frames to settle. So a pick of such a view darkens the picture, changes the view in the dark, and
+//! brings the picture back once the light has settled. That's soon where the scenery was there before.
+//! Runs for tools change views at once, so what they capture right after a pick isn't dark.
 
 use gg_engine::prelude::*;
 use gg_engine::{Environment, Queue};

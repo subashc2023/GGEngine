@@ -13,8 +13,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gg_api::{
-    Applied, Captured, Client, EntityList, Failure, Framed, Listed, Picked, Status, Viewpoint,
-    ViewportState,
+    Applied, Captured, Client, EntityList, Failure, Framed, Listed, Pass, Picked, Status,
+    Viewpoint, ViewportState,
 };
 use gg_core::gpu_turn::GpuTurn;
 use gg_core::math::{DVec3, Quat, Vec3};
@@ -299,12 +299,16 @@ impl Game {
     /// Cuts to the view it shows, which then keeps nothing of the frames before, and answers the frames
     /// drawn till then.
     pub(super) fn cut(&mut self) -> Result<u64, Failure> {
-        // The engine cuts as a view goes from the viewport's viewpoint back to the game's own.
+        // The engine cuts as a view goes from the viewport's viewpoint back to the game's own. Bounced
+        // light is the world's, not the view's, and outlasts a cut, so frames without it come between.
+        let shown = self.viewport(json!({}))?;
+        let skip = shown.skip.unwrap_or_default();
+        let unbounced = [&skip[..], &[Pass::BounceLight]].concat();
         let seen = self.seen()?;
-        self.viewport(json!({ "viewpoint": seen }))?;
+        self.viewport(json!({ "viewpoint": seen, "skip": unbounced }))?;
         let first = self.frames()?;
         self.reach(first + 3)?;
-        self.viewport(json!({"viewpoint": null}))?;
+        self.viewport(json!({ "viewpoint": null, "skip": skip }))?;
         let cut = self.frames()?;
         // Until a frame has started over, the engine says of the last ones that their light has settled.
         self.reach(cut + 3)?;

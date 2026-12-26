@@ -323,6 +323,8 @@ pub(crate) struct MeshPass {
     changes: u64,
     /// How many meshes became drawable or went ([`mesh_changes`](Self::mesh_changes)).
     mesh_changes: u64,
+    /// How many meshes went or were replaced ([`meshes_gone`](Self::meshes_gone)).
+    meshes_gone: u64,
     /// How often a material in use, or a texture that a material samples, changed
     /// ([`surface_changes`](Self::surface_changes)).
     surface_changes: u64,
@@ -724,6 +726,7 @@ impl MeshPass {
             cpu_uploaded: false,
             changes: 0,
             mesh_changes: 0,
+            meshes_gone: 0,
             surface_changes: 0,
             scene_changes: 0,
             regions: Vec::new(),
@@ -853,6 +856,11 @@ impl MeshPass {
         self.mesh_changes
     }
 
+    /// How many meshes went, or were replaced.
+    pub(crate) fn meshes_gone(&self) -> u64 {
+        self.meshes_gone
+    }
+
     /// How often what surfaces are made of changed: a material in use, or a texture that a material
     /// samples. Pages of glyphs, maps and other textures that only sprites show don't count.
     pub(crate) fn surface_changes(&self) -> u64 {
@@ -862,6 +870,45 @@ impl MeshPass {
     /// How many frames' shaders, scene updates, or origin moves have changed what's drawn.
     pub(crate) fn scene_changes(&self) -> u64 {
         self.scene_changes
+    }
+
+    /// Whether `changes` may swap most of the scene for something else.
+    pub(crate) fn scene_may_be_replaced(&self, changes: &[SceneChange]) -> bool {
+        self.scene.may_be_replaced(changes)
+    }
+
+    /// Whether the frame's changes did ([`scene::Kept::replaced`]).
+    pub(crate) fn scene_replaced(&self) -> bool {
+        self.scene.replaced()
+    }
+
+    /// Whether they brought or took an instance, or changed one that held still.
+    pub(crate) fn scene_disturbed(&self) -> bool {
+        self.scene.disturbed()
+    }
+
+    /// A fingerprint of each of the scene's traced instances, in order: its mesh, shader, place and
+    /// parameters, which name its material. The same prefab spawned again at the same place has the same.
+    pub(crate) fn standing(&self) -> Vec<u64> {
+        let instances = self.scene.instances();
+        let traced = instances.filter(|(run, ..)| self.traced_shader(run.shader).is_some());
+        let mut standing: Vec<u64> = traced
+            .map(|(run, at, params)| {
+                let what = [run.mesh, run.shader, u32::from(run.faces == Faces::Both)];
+                let place = at.to_cols_array().map(f32::to_bits);
+                let words = what
+                    .iter()
+                    .chain(&place)
+                    .chain(bytemuck::cast_slice(params));
+                // FNV-1a by words, whose high bits then mix into the low ones.
+                words.fold(0xCBF2_9CE4_8422_2325, |hash: u64, &word| {
+                    let hash = (hash ^ u64::from(word)).wrapping_mul(0x0000_0100_0000_01B3);
+                    hash ^ hash >> 32
+                })
+            })
+            .collect();
+        standing.sort_unstable();
+        standing
     }
 
     /// The per-frame byte budget for streaming buffers and textures to the GPU, as set for the run.
@@ -967,15 +1014,18 @@ impl MeshPass {
             .filter(|shader| shader.model)
     }
 
-    /// Writes a byte fingerprint of `draws`'s traced model runs into `out`.
-    pub(crate) fn traced_draws(&self, draws: &Draws, out: &mut Vec<u8>) {
+    /// Writes a byte fingerprint of `draws`'s traced model runs into `out`, and says how many instances
+    /// they have.
+    pub(crate) fn traced_draws(&self, draws: &Draws, out: &mut Vec<u8>) -> usize {
         out.clear();
+        let mut instances = 0;
         for run in draws.runs.iter().filter(|run| run.particles.is_none()) {
             if self.traced_shader(run.shader).is_none() {
                 continue;
             }
             let transforms = &draws.transforms[run.instances.clone()];
             let params = &draws.params[run.params.clone()];
+            instances += transforms.len();
             let faces = u32::from(run.faces == Faces::Both);
             let counts = [transforms.len(), params.len()].map(|count| count as u32);
             let head = [run.mesh, run.shader, faces, counts[0], counts[1]];
@@ -983,6 +1033,7 @@ impl MeshPass {
             out.extend_from_slice(bytemuck::cast_slice(transforms));
             out.extend_from_slice(params);
         }
+        instances
     }
 
     /// Upper-bounds total traced model instances across the retained scene and `draws`.

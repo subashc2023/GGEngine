@@ -1115,7 +1115,9 @@ pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
         inside: Vec<i32>,
     }
 
-    let run_once = || -> Option<StabilityRun> {
+    // Draws until light has settled, and `before` frames more. Then a frame without bounce light lets the
+    // probes go, and they start over.
+    let run_once = |before: u32| -> Option<StabilityRun> {
         let mut renderer = bounce_renderer(width, height)?;
         let mut stores = Stores {
             lights: scene.lights.clone(),
@@ -1130,16 +1132,18 @@ pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
         let view = (viewport, viewpoint, &draws);
         // Both runs settle via `settle_bounce`. Under `Tracing::Walked`, a busy CPU can spread the
         // meshes' hierarchies over more frames (`BUILD_TIME`), so the runs may settle in different
-        // counts. Once they're built, `resets_all` resets the probes, and each frame from there on
-        // is the same in both.
-        let (settle_frames, _) = settle_bounce(
-            &mut renderer,
-            &mut stores,
-            view,
-            light,
-            None,
-            MAX_SETTLE_FRAMES,
-        );
+        // counts. Once they've started over, each frame from there on is the same in both.
+        let most = MAX_SETTLE_FRAMES;
+        settle_bounce(&mut renderer, &mut stores, view, light, None, most);
+        for frame in 0..=before {
+            let data = RenderData {
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                bounce_light: (frame != before).then_some(light),
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let (settle_frames, _) = settle_bounce(&mut renderer, &mut stores, view, light, None, most);
 
         let mut sequence = Vec::with_capacity(16);
         let mut final_pixels = Vec::new();
@@ -1185,7 +1189,7 @@ pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
         final_pixels: pixels_a,
         bounce_only,
         inside,
-    }) = run_once()
+    }) = run_once(0)
     else {
         return;
     };
@@ -1265,13 +1269,14 @@ pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
         "back wall bounce light shows excessive spatial mottling: rel_roughness={rel_roughness:.4}"
     );
 
-    // Determinism: a fresh second renderer executing identical frames must produce byte-identical pixels.
+    // Determinism: once its probes start over, a fresh second renderer must produce byte-identical
+    // pixels, whatever it drew before.
     let StabilityRun {
         settle_frames: settle_frames_b,
         sequence: seq_b,
         final_pixels: pixels_b,
         ..
-    } = run_once().expect("second renderer matches first");
+    } = run_once(20).expect("second renderer matches first");
     assert_eq!(
         pixels_a, pixels_b,
         "two fresh renderers running identical bounce-light frames diverged in sRGB pixels, \
@@ -2065,6 +2070,174 @@ pub(crate) fn bounce_light_follows_floating_origin_rebase() {
     shut_down(renderer);
 }
 
+/// A cut that swaps a room for another starts bounced light over, and one that brings a room back shows
+/// the light it left with from the first frame, though the other's view looked 40 times as far. What
+/// blends doesn't start it over by its order, which goes with the view. Light that a wall stops which comes
+/// with a cut is soon gone.
+pub(crate) fn bounce_light_of_a_room_comes_back_with_it() {
+    const SIZE: u32 = 96;
+    let Some(mut renderer) = bounce_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let mut paint = |color: [f32; 3], alpha: AlphaMode| {
+        let paint = stores.materials.add(&Material {
+            base_color: Vec3::from_array(color).extend(if alpha == AlphaMode::Blend {
+                0.3
+            } else {
+                1.0
+            }),
+            workflow: metallic(0.0, 0.9),
+            specular: 0.0,
+            alpha,
+            double_sided: true,
+            ..Material::default()
+        });
+        MeshDraw::with_material(square, paint, &stores.materials, &mut stores.shaders)
+    };
+    let white = paint([0.75, 0.75, 0.75], AlphaMode::Opaque);
+    let green = paint([0.1, 0.75, 0.12], AlphaMode::Opaque);
+    let red = paint([0.85, 0.08, 0.06], AlphaMode::Opaque);
+    let pane = paint([0.75, 0.75, 0.75], AlphaMode::Blend);
+    // A floor, a ceiling, a wall ahead and one each side.
+    let wall = |turn: Quat, at: Vec3| {
+        Mat4::from_scale_rotation_translation(Vec3::new(4.0, 2.5, 1.0), turn, at)
+    };
+    let places = [
+        facing_up(4.0, Vec3::ZERO),
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(4.0, 4.0, 1.0),
+            Quat::from_rotation_x(FRAC_PI_2),
+            Vec3::new(0.0, 2.5, 0.0),
+        ),
+        wall(Quat::IDENTITY, Vec3::new(0.0, 1.25, -2.0)),
+        wall(Quat::from_rotation_y(FRAC_PI_2), Vec3::new(-2.0, 1.25, 0.0)),
+        wall(Quat::from_rotation_y(-FRAC_PI_2), Vec3::new(2.0, 1.25, 0.0)),
+    ];
+    let (light, channel) = (
+        BounceLight { spacing: 0.5 },
+        ViewMode::Shading(Channel::BounceLight),
+    );
+    let viewport = filling([SIZE, SIZE]);
+    // The one is green round a lamp, and the other red and 40 times as large. Each comes as other entities.
+    let rooms = [
+        (1.0, green, Vec3::new(0.8, 1.6, 0.4)),
+        (40.0, red, Vec3::new(-20.0, 60.0, 16.0)),
+    ];
+    let seen = |room: usize| {
+        let scale = rooms[room].0;
+        look_at(
+            scale * Vec3::new(0.0, 1.2, 2.6),
+            scale * Vec3::new(0.0, 1.1, -2.0),
+            60.0,
+            0.05,
+        )
+    };
+    let bounced =
+        |renderer: &mut Renderer, stores: &mut Stores, view: Viewpoint, draws: &Draws, cut| {
+            let data = RenderData {
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                bounce_light: Some(light),
+                view_mode: Some(channel),
+                cut,
+                ..stores.data(viewport, view, draws)
+            };
+            render_without_ui(renderer, data);
+            light_read(renderer)
+        };
+    renderer.read_light(true);
+    let mut settled: [Vec<Vec3>; 2] = Default::default();
+    for (visit, room) in [0, 1, 0, 1, 0].into_iter().enumerate() {
+        let (scale, sides, lamp) = &rooms[room];
+        for (slot, place) in (0..).zip(places) {
+            let draw = if slot < 3 { &white } else { sides };
+            let id = 10 * visit as u64 + u64::from(slot) + 1;
+            let place = Mat4::from_scale(Vec3::splat(*scale)) * place;
+            stores.scene.set(slot, place, draw, id);
+        }
+        stores.lights = vec![RenderLight {
+            kind: RenderLightKind::Point,
+            position: *lamp,
+            color: Vec3::splat(scale * scale),
+            range: Some(12.0 * scale),
+            ..sun(Vec3::NEG_Y, None)
+        }];
+        let mut draws = Draws::default();
+        draws.draw_scene();
+        let mut panes = [-1.5, -1.0];
+        if visit > 1 {
+            panes.reverse();
+        }
+        for z in panes {
+            let at = Vec3::new(1.4, 0.5, z);
+            draws.push_draw(Mat4::from_translation(at), &pane, 90);
+        }
+        let viewpoint = seen(room);
+        if visit == 0 {
+            settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        }
+        let first = bounced(&mut renderer, &mut stores, viewpoint, &draws, true);
+        let mean = |light: &[Vec3]| light.iter().copied().sum::<Vec3>() / light.len() as f32;
+        if visit < 2 {
+            let view = (viewport, viewpoint, &draws);
+            let most = MAX_SETTLE_FRAMES;
+            let (_, light) =
+                settle_bounce(&mut renderer, &mut stores, view, light, Some(channel), most);
+            let [first, tint] = [&first, &light].map(|light| mean(light));
+            println!("rooms: {room} starts at {first} and settles at {tint}");
+            assert!(luminance(tint) > 0.01, "room {room} is lit: {tint}");
+            assert!(
+                room == 0 || first.y <= first.x,
+                "the red room starts in the green one's light: {first}"
+            );
+            settled[room] = light;
+            continue;
+        }
+        let before = &settled[room];
+        let apart = (first.iter().zip(before)).map(|(a, b)| (luminance(*a) - luminance(*b)).abs());
+        let off = apart.sum::<f32>() / before.iter().copied().map(luminance).sum::<f32>();
+        println!("rooms: {room} comes back {:.1}% off", 100.0 * off);
+        assert!(
+            off < 0.1,
+            "room {room} comes back {:.0}% off the light it left with",
+            100.0 * off
+        );
+        // Long enough for its probes to be put by once more.
+        for _ in 0..8 {
+            bounced(&mut renderer, &mut stores, viewpoint, &draws, false);
+        }
+        if visit < 4 {
+            continue;
+        }
+        // A wall between the lamp and the room's left half.
+        let turned = Quat::from_rotation_y(FRAC_PI_2);
+        stores
+            .scene
+            .set(5, wall(turned, Vec3::new(0.0, 1.25, 0.0)), &white, 60);
+        let mut dark = bounced(&mut renderer, &mut stores, viewpoint, &draws, true);
+        for _ in 0..24 {
+            dark = bounced(&mut renderer, &mut stores, viewpoint, &draws, false);
+        }
+        let left = |light: &[Vec3]| {
+            let (rows, _) = light.as_chunks::<{ SIZE as usize }>();
+            let lit = rows.iter().map(|row| mean(&row[..SIZE as usize * 2 / 5]));
+            luminance(lit.sum::<Vec3>())
+        };
+        let through = left(&dark) / left(before);
+        println!(
+            "rooms: {:.1}% of the light passes a new wall",
+            100.0 * through
+        );
+        assert!(
+            through < 0.1,
+            "{:.0}% of the light still passes a wall that came with the cut",
+            100.0 * through
+        );
+    }
+    shut_down(renderer);
+}
+
 /// Walls 0.2 thick round a room of 5 by 2.6 by 4 units, with a window in the wall at -X, 1.4 wide and
 /// 1.2 high.
 const ROOM: [([f32; 3], [f32; 3]); 8] = [
@@ -2221,11 +2394,9 @@ pub(crate) fn bounce_light_fills_a_sunlit_room_as_paths_do() {
             1.0,
             MAX_SETTLE_FRAMES,
         );
-        // Then all at once, after a cut.
+        // Then all at once, as a frame without bounce light lets its probes go.
         let data = RenderData {
-            bounce_light: Some(light),
-            view_mode: channel,
-            cut: true,
+            bounce_light: None,
             ..stores.data(viewport, viewpoint, &draws)
         };
         render_without_ui(&mut renderer, data);
@@ -2760,7 +2931,12 @@ fn uneven_beside(size: u32, light: &[Vec3], other: &[Vec3]) -> f32 {
 /// The room starts over once first, when the last image that was still being decoded has come.
 ///
 /// While a lamp that lights nothing there flickers, the room's light stays even. It was 15% uneven while
-/// probes started over by one update's rays, because few of those find a small patch of sun.
+/// probes started over by one update's rays, because few of those find a small patch of sun. So it does
+/// while the lamp in the room flickers.
+///
+/// Last, a shutter closes over the room's window, which nothing tells the probes: they find it by their own
+/// rays, and most of the sun's light has left in 200 frames. It took some 2,000 while all of a cascade's
+/// probes updated as often.
 pub(crate) fn bounce_light_follows_a_light_that_turns_on() {
     const SIZE: u32 = 96;
     const FRAMES: u32 = 60;
@@ -2783,6 +2959,19 @@ pub(crate) fn bounce_light_follows_a_light_that_turns_on() {
     let mut draws = Draws::default();
     draw_room(&mut stores, &mut draws, "floor", &paint);
     draw_room(&mut stores, &mut draws, "walls", &paint);
+    let square = model_square(&mut stores.meshes);
+    let board = stores.materials.add(&Material {
+        double_sided: true,
+        ..paint
+    });
+    let board = MeshDraw::with_material(square, board, &stores.materials, &mut stores.shaders);
+    let shutter = |z: f32| {
+        let size = Vec3::new(1.6, 1.4, 1.0);
+        let turned = Quat::from_rotation_y(FRAC_PI_2);
+        Mat4::from_scale_rotation_translation(size, turned, Vec3::new(-2.75, 1.5, z))
+    };
+    let mark = draws.mark();
+    draws.push_draw(shutter(4.0), &board, 0);
     let viewport = filling([SIZE, SIZE]);
     let viewpoint = look_at(
         Vec3::new(2.3, 1.5, 1.8),
@@ -2841,11 +3030,28 @@ pub(crate) fn bounce_light_follows_a_light_that_turns_on() {
         );
     }
     stores.lights[1].color *= 0.85;
-    let dims = mean_luminance(&drawn(&mut renderer, &mut stores, 2 * FRAMES));
+    let steady = drawn(&mut renderer, &mut stores, 2 * FRAMES);
+    let dims = mean_luminance(&steady);
     // What it lights by adds to the sun's.
     let dimmed = 0.15 * mean_luminance(&dark) + 0.85 * lit[1];
     let dims_off = dims / dimmed - 1.0;
     println!("lamp_dims: {dims} after {} frames, of {dimmed}", 2 * FRAMES);
+    let torch = stores.lights[1].color;
+    let mut wavers = 0.0f32;
+    for frame in 0..FRAMES {
+        stores.lights[1].color = torch * (0.85 + 0.05 * (frame % 7) as f32);
+        let flickers = drawn(&mut renderer, &mut stores, 1);
+        wavers = wavers.max(uneven_beside(SIZE, &flickers, &steady));
+    }
+    println!("lamp_flickers: the room's light strays {wavers:.4}");
+    stores.lights.pop();
+    let open = mean_luminance(&drawn(&mut renderer, &mut stores, 200));
+    draws.take_back(mark);
+    draws.push_draw(shutter(0.0), &board, 0);
+    let view = (viewport, viewpoint, &draws);
+    let shut = render_bounce_frames(&mut renderer, &mut stores, view, light, channel, 1.0, 200);
+    let shut = mean_luminance(&shut) / open;
+    println!("shutter: {shut:.3} of the light is left after 200 frames");
     assert!(
         lit[1] > 2.0 * mean_luminance(&dark),
         "the lamp hardly lights the room"
@@ -2866,6 +3072,14 @@ pub(crate) fn bounce_light_follows_a_light_that_turns_on() {
         uneven < 0.05,
         "the room's light strays {uneven:.3} while a lamp outside it flickers"
     );
+    assert!(
+        wavers < 0.02,
+        "the room's light strays {wavers:.3} while its lamp flickers"
+    );
+    assert!(
+        shut < 0.5,
+        "{shut:.2} of the sun's light is left 200 frames after a shutter closed"
+    );
     shut_down(renderer);
 }
 
@@ -2876,8 +3090,8 @@ pub(crate) fn bounce_light_follows_a_light_that_turns_on() {
 /// entered probes show their `age = 1..=6` single-pass emitter noise (p99 ~14.6 queried, ~17.9
 /// walked); with maturity fade-in, consecutive held frames stay below 10 sRGB levels at p99.
 ///
-/// Then the view jumps back within the probes, which keep their light: a cut's first frame is 96%
-/// off it.
+/// Then the view jumps back within the probes, and cuts on, and they keep their light. The first frame of
+/// probes that start over is 96% off it.
 pub(crate) fn bounce_light_scrolled_in_probes_fade_in() {
     const SIZE: [u32; 2] = [128, 96];
     let Some(mut renderer) = bounce_renderer(SIZE[0], SIZE[1]) else {
@@ -2986,30 +3200,33 @@ pub(crate) fn bounce_light_scrolled_in_probes_fade_in() {
         "scrolled-in probes popped between consecutive held frames: worst p99={worst_held_p99:.2} \
          sRGB levels (max={worst_held_max:.2})"
     );
-    // Back 5 units at once, to where the slide's tenth frame saw from.
-    let data = RenderData {
-        clear_color: [0.0, 0.0, 0.0, 1.0],
-        bounce_light: Some(light),
-        view_mode: bounce,
-        jumped: true,
-        ..stores.data(viewport, viewpoint(-5.0), &draws)
-    };
-    render_without_ui(&mut renderer, data);
-    let (jumped, before) = (light_read(&renderer), &frames[9]);
-    let apart = jumped
-        .iter()
-        .zip(before)
-        .map(|(a, b)| (luminance(*a) - luminance(*b)).abs());
-    let off = apart.sum::<f32>() / before.iter().copied().map(luminance).sum::<f32>();
-    println!(
-        "scrolled_in: the first frame after a jump is {:.1}% off",
-        100.0 * off
-    );
-    assert!(
-        off < 0.2,
-        "the first frame after a jump is {:.0}% off its light, so its probes started over",
-        100.0 * off
-    );
+    // Back 5 units at once, to where the slide's tenth frame saw from, and to its end again.
+    for (how, x, before) in [("jump", -5.0, &frames[9]), ("cut", 0.0, &frames[89])] {
+        let data = RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            bounce_light: Some(light),
+            view_mode: bounce,
+            jumped: how == "jump",
+            cut: how == "cut",
+            ..stores.data(viewport, viewpoint(x), &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let shown = light_read(&renderer);
+        let apart = shown
+            .iter()
+            .zip(before)
+            .map(|(a, b)| (luminance(*a) - luminance(*b)).abs());
+        let off = apart.sum::<f32>() / before.iter().copied().map(luminance).sum::<f32>();
+        println!(
+            "scrolled_in: the first frame after a {how} is {:.1}% off",
+            100.0 * off
+        );
+        assert!(
+            off < 0.2,
+            "the first frame after a {how} is {:.0}% off its light, so its probes started over",
+            100.0 * off
+        );
+    }
     shut_down(renderer);
 }
 
@@ -3152,7 +3369,7 @@ pub(crate) fn bounce_light_single_sided_slab_neither_blots_nor_leaks() {
          floor={dark_floor_mean}, max={dark_max:.4}"
     );
 
-    // 2. Bright sunlit side: trigger a cut so probes settle fresh on the bright side, then inspect
+    // 2. Bright sunlit side: cut there, with new probes, as drawing the parts let the others go. Inspect
     //    Channel::BounceLight on the slab's sunlit face (x = 0.35) for backface dark blotches.
     render_without_ui(
         &mut renderer,

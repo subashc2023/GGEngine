@@ -111,6 +111,7 @@ const COMPUTE: [(&str, &[&str]); 34] = [
             "states_main",
             "irradiance_main",
             "distances_main",
+            "seen_main",
         ],
     ),
     ("pyramid", &["depth_main", "reduce_main"]),

@@ -1064,7 +1064,12 @@ impl MeshPass {
         if !uploads.meshes.is_empty() {
             self.cpu_uploaded = true;
             for change in uploads.meshes.drain(..) {
+                let gone = match &change {
+                    Change::Removed(_) => true,
+                    Change::Added(added) => added.replacement,
+                };
                 self.mesh_changes += u64::from(matches!(change, Change::Removed(_)));
+                self.meshes_gone += u64::from(gone);
                 self.mesh_changed(change, frame_number);
             }
         }

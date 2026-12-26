@@ -333,6 +333,166 @@ const _: () = {
     assert!(size_of::<GpuLight>() == 60);
 };
 
+/// The lights as bounce light's probes take them: a lamp that wavers, by the mean of its light over half
+/// a second.
+///
+/// Probes follow a change by what one update's few rays find of it, whose noise each change adds. A torch
+/// that flickers would leave its room's light 5% uneven.
+#[derive(Debug, Default)]
+pub(crate) struct HeldLights {
+    lamps: Vec<HeldLamp>,
+    /// Those of the frame before.
+    before: Vec<HeldLamp>,
+    taken: Vec<GpuLight>,
+    /// Whether one came, went or was switched in the last frame.
+    switched: bool,
+}
+
+/// A lamp of [`HeldLights`].
+#[derive(Clone, Copy, Debug)]
+struct HeldLamp {
+    /// As the last frame had it, and for how many frames before that it gave as much light.
+    last: GpuLight,
+    still: u32,
+    mean: Vec3,
+    /// The light probes take.
+    taken: Vec3,
+}
+
+impl HeldLamp {
+    /// The frames over which its light averages.
+    const FRAMES: f32 = 30.0;
+    /// Those after which one that no longer changes gives what it gives.
+    const STILL: u32 = 15;
+    /// The share by which its light must be off what probes take for it to have been switched. It then
+    /// gives what it gives: at once where it held still and brightens, as a flash does, else after
+    /// `BLINKS` frames, for one that's back by then.
+    const SWITCHES: f32 = 0.4;
+    const BLINKS: u32 = 4;
+    /// The share by which its mean must be off what probes take for them to follow it.
+    const LEAST: f32 = 0.05;
+    /// The world units within which a lamp of the same shape is the same one, moved.
+    const MOVES: f32 = 1.0;
+    /// Among how many lamps of the last frame it's looked for, as others come and go.
+    const AMONG: usize = 8;
+
+    fn new(light: GpuLight) -> Self {
+        Self {
+            last: light,
+            still: Self::STILL,
+            mean: light.color,
+            taken: light.color,
+        }
+    }
+
+    fn is(&self, light: &GpuLight) -> bool {
+        let shape = |light: &GpuLight| {
+            let GpuLight {
+                kind,
+                inverse_range,
+                angle_scale,
+                angle_offset,
+                size,
+                ..
+            } = *light;
+            (kind, [inverse_range, angle_scale, angle_offset, size])
+        };
+        shape(&self.last) == shape(light)
+            && self.last.position.distance(light.position) < Self::MOVES
+    }
+
+    /// Takes the frame's `light`, and says whether it was switched.
+    fn step(&mut self, light: GpuLight) -> bool {
+        let now = light.color;
+        // How far apart two lights are, as a share of the brighter.
+        let apart = |a: Vec3, b: Vec3| {
+            let brighter = a.abs().max(b.abs()).max_element();
+            (a - b).abs().max_element() / brighter.max(f32::MIN_POSITIVE)
+        };
+        let rested = self.still >= Self::STILL;
+        let changes = self.last.color != now;
+        self.still = match changes {
+            true => 0,
+            false => self.still.saturating_add(1),
+        };
+        self.last = light;
+        self.mean += (now - self.mean) / Self::FRAMES;
+        let far = apart(now, self.taken) > Self::SWITCHES;
+        let flashes = far && rested && now.max_element() > self.taken.max_element();
+        let holds = far && self.still == Self::BLINKS;
+        if holds || self.still >= Self::STILL {
+            (self.mean, self.taken) = (now, now);
+        } else if flashes {
+            self.taken = now;
+        } else if changes && apart(self.mean, self.taken) > Self::LEAST {
+            self.taken = self.mean;
+        }
+        flashes || holds
+    }
+}
+
+impl HeldLights {
+    /// Takes a frame's `lights`, and gives them as probes take them.
+    pub(crate) fn step(&mut self, lights: &[GpuLight]) -> &[GpuLight] {
+        std::mem::swap(&mut self.lamps, &mut self.before);
+        self.lamps.clear();
+        self.taken.clear();
+        self.switched = false;
+        let mut before = self.before.as_slice();
+        for &light in lights {
+            let mut among = before.iter().take(HeldLamp::AMONG);
+            let mut lamp = match among.position(|lamp| lamp.is(&light)) {
+                Some(gone) => {
+                    self.switched |= gone > 0;
+                    let lamp = before[gone];
+                    before = &before[gone + 1..];
+                    lamp
+                }
+                None => {
+                    self.switched = true;
+                    HeldLamp::new(light)
+                }
+            };
+            // A sun that comes, goes or turns is looked for by new rays.
+            let color = match light.kind {
+                0 => light.color,
+                _ => {
+                    self.switched |= lamp.step(light);
+                    lamp.taken
+                }
+            };
+            self.lamps.push(lamp);
+            self.taken.push(GpuLight { color, ..light });
+        }
+        self.switched |= !before.is_empty();
+        &self.taken
+    }
+
+    /// Whether at least half of them are among `lights`, wherever they shine as brightly or not.
+    pub(crate) fn hold_most(&self, lights: &[GpuLight]) -> bool {
+        let mut left = self.lamps.as_slice();
+        let mut held = 0;
+        for light in lights {
+            let mut among = left.iter().take(HeldLamp::AMONG);
+            if let Some(gone) = among.position(|lamp| lamp.is(light)) {
+                left = &left[gone + 1..];
+                held += 1;
+            }
+        }
+        2 * held >= lights.len().max(self.lamps.len())
+    }
+
+    /// Whether one came, went or was switched in the last frame.
+    pub(crate) fn switched(&self) -> bool {
+        self.switched
+    }
+
+    /// The most bytes of them that a frame of as many `lights` uploads.
+    pub(crate) fn upload_bytes(lights: &[GpuLight]) -> u64 {
+        (size_of_val(lights) as u64).next_multiple_of(16)
+    }
+}
+
 impl GpuLight {
     /// Its bytes before [`shadow`](Self::shadow): what it gives off, its color rounded to within 0.4%.
     ///
@@ -434,6 +594,98 @@ impl GpuLight {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lamps that dim, move or go out leave a world lit as it was, until half of them have gone or as many
+    /// others came.
+    #[test]
+    fn most_lamps_are_held_until_half_have_gone() {
+        let lamp = |x: f32, color: f32| {
+            GpuLight::new(&RenderLight {
+                kind: RenderLightKind::Point,
+                position: Vec3::new(x, 1.0, 0.0),
+                direction: Vec3::NEG_Y,
+                color: Vec3::splat(color),
+                range: Some(8.0),
+                shadow_distance: None,
+                size: 0.0,
+            })
+        };
+        let mut held = HeldLights::default();
+        assert!(held.hold_most(&[]) && !held.hold_most(&[lamp(0.0, 1.0)]));
+        held.step(&[lamp(0.0, 1.0), lamp(4.0, 1.0), lamp(8.0, 1.0)]);
+        for (lights, holds) in [
+            (&[lamp(0.5, 0.0), lamp(4.0, 3.0), lamp(8.0, 1.0)][..], true),
+            (&[lamp(0.0, 1.0), lamp(8.0, 1.0)], true),
+            (&[lamp(4.0, 1.0)], false),
+            (&[lamp(20.0, 1.0), lamp(24.0, 1.0), lamp(28.0, 1.0)], false),
+            (&[], false),
+        ] {
+            assert_eq!(held.hold_most(lights), holds, "{lights:?}");
+        }
+    }
+
+    /// Probes take a torch that flickers by its mean, though it's carried, and lamps that come, switch or
+    /// dim beside it as they are.
+    #[test]
+    fn a_lamp_that_flickers_is_held_by_its_mean() {
+        let lamp = |x: f32, color: f32| {
+            GpuLight::new(&RenderLight {
+                kind: RenderLightKind::Point,
+                position: Vec3::new(x, 1.0, 0.0),
+                direction: Vec3::NEG_Y,
+                color: Vec3::splat(color),
+                range: Some(8.0),
+                shadow_distance: None,
+                size: 0.0,
+            })
+        };
+        let mut held = HeldLights::default();
+        let mut step = |lights: &[GpuLight]| -> Vec<(f32, f32)> {
+            let taken = held.step(lights);
+            (taken.iter())
+                .map(|light| (light.position.x, light.color.x))
+                .collect()
+        };
+        assert_eq!(step(&[lamp(0.0, 4.0)]), [(0.0, 4.0)]);
+        let torch = |frame: u32| {
+            let sign = if frame.is_multiple_of(2) { 1.0 } else { -1.0 };
+            lamp(0.01 * frame as f32, 4.0 + 0.6 * sign)
+        };
+        for frame in 0..200 {
+            let lights = [lamp(9.0, 2.0), torch(frame), lamp(5.0, 1.0)];
+            let taken = match frame {
+                0..100 => step(&lights[1..2]),
+                // Two others come, one of them before it.
+                _ => step(&lights),
+            };
+            let at = usize::from(taken.len() > 1);
+            assert_eq!(taken[at], (lights[1].position.x, 4.0), "on frame {frame}");
+            if at == 1 {
+                assert_eq!([taken[0], taken[2]], [(9.0, 2.0), (5.0, 1.0)]);
+            }
+        }
+        // One goes, one dims by a third, and the last is switched on.
+        let lights = |on: f32| [torch(200), lamp(5.0, 0.67), lamp(7.0, on)];
+        step(&lights(0.0));
+        let dims = (0..HeldLamp::STILL).map(|_| step(&lights(3.0))[1].1);
+        let dims = dims.collect::<Vec<_>>();
+        assert!(
+            dims.is_sorted_by(|a, b| a >= b) && dims[0] == 1.0,
+            "{dims:?}"
+        );
+        assert_eq!(step(&lights(3.0))[1..], [(5.0, 0.67), (7.0, 3.0)]);
+        // One that goes dark for a few frames at a time gives as much as it does on average, and nothing
+        // soon after it goes out.
+        let blinks = (0..600).map(|frame| if frame % 11 < 8 { 3.0 } else { 0.0 });
+        let given = blinks.clone().sum::<f32>();
+        let taken = blinks.map(|on| step(&[lamp(0.0, on)])[0].1).sum::<f32>();
+        let share = taken / given;
+        assert!((0.9..1.1).contains(&share), "{share} of a blinking lamp's");
+        let goes = (0..=HeldLamp::BLINKS).map(|_| step(&[lamp(0.0, 0.0)])[0].1);
+        assert_eq!(goes.last(), Some(0.0));
+        // No lights are none.
+        assert_eq!(step(&[]), []);
+    }
 
     /// Per KHR_lights_punctual's reference. A light without a range reaches as far as its falloff.
     #[test]

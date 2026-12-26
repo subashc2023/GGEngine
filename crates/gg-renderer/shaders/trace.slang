@@ -3668,8 +3668,11 @@ float3 emitted_wide(Material material, float4 color, float2 uv, float apart, flo
     return emitted_by(material, color, uv, float2(apart, 0.0), float2(0.0, apart), emissive);
 }
 
-// The most a probe's ray goes on over what it finds round a lamp.
+// The most a probe's ray goes on over what it finds round a lamp, and the least share of the light there
+// that must come by it for that. A lantern's black iron sends on too little to be worth two walks more,
+// and reads the probes round it.
 static const uint LAMP_BOUNCES = 4;
+static const float LAMP_LEAST = 0.2;
 
 // Whether `world` is round a lamp, as a shade's inside is.
 bool beside_lamp(Frame frame, float3 world) {
@@ -3706,9 +3709,9 @@ Random probe_random(uint group_x, uint draw) {
 //   pass through. Opaque single-sided backfaces return `(0, 0, 0, -total_dist)`.
 // - Opaque hits evaluate direct light, emission (over `Frame::emission_exposure`)
 //   with balance-heuristic MIS against probe emitter NEE, and multi-bounce probe lookup.
-// - Round a lamp the ray goes on over the hit as a path does, up to `LAMP_BOUNCES` times, in place
-//   of that lookup. No probe stands inside a shade, and the light that bounces about in there is
-//   many times the room's, which probes would give.
+// - Round a lamp the ray goes on over a hit that sends much light on as a path does, up to
+//   `LAMP_BOUNCES` times, in place of that lookup. No probe stands inside a shade, and the light that
+//   bounces about in there is many times the room's, which probes would give.
 //
 // It holds little across a walk: it reads the frame after the hit, and the probes round the hit
 // before the shadow ray. With more held, a value still read wrong after a walk in 1 frame of
@@ -3869,11 +3872,13 @@ float4 probe_light<S : IScene>(S scene, float3 origin, float3 direction,
                 from.lifted_far = at.lifted_far;
                 Frame frame = loadAligned<8>(push.frame);
                 float3 bounced = float3(0.0);
+                // As if all it reflects were diffuse.
+                float3 sent = lit.diffuse_color * diffuse_kept(lit) + reflectance;
                 goes_on = bouncing && bounces < LAMP_BOUNCES && !is_glass
+                    && luminance(throughput * sent) >= LAMP_LEAST
                     && beside_lamp(frame, at.world);
                 if (goes_on) {
-                    // As if all it reflects were diffuse.
-                    passed = lit.diffuse_color * diffuse_kept(lit) + reflectance;
+                    passed = sent;
                 } else if (bouncing) {
                     Ways ways;
                     ways.world = at.world;

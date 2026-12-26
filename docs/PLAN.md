@@ -360,12 +360,13 @@ Each phase's milestones, and what each deferred, are in git history.
   3024×1890 on an M5 Max takes 26.1 ms, where it took 16.6 before lamps cast shadows, lights had
   sizes and bounce light matched the paths. Sponza takes 14.2, where it took 12.5.
   - Lamps' and the sun's shadows and highlights take about 6.6 ms of the 9.5
-    ([DEFECTS.md](DEFECTS.md) has the fix), and bounce light's probes the rest. For some seconds
-    after a scene opens, probes take about 6 ms more.
+    ([DEFECTS.md](DEFECTS.md) has the fix), and bounce light's probes the rest.
   - With traced reflections, which take 55 ms there, it takes 81.2 ms, where it took 86.6.
-- **Probes that find what begins to glow**: probes don't warm anew when a material starts or stops
-  glowing or a shutter closes by its transform, so such light takes thousands of frames to come or
-  go. A half-made fix is the branch `night/bounce`'s last commit.
+- **Probes that find at once what begins to glow**: no look starts when a material starts or stops
+  glowing or a shutter closes by its transform. Each probe finds it by its own rays, so a shuttered
+  sun is two thirds gone in 200 frames, where a lamp that's switched takes 15. A look by new rays, begun
+  by a change of glow or of what seldom moves, would do as well. A half-made one is the branch
+  `night/bounce`'s last commit.
 - **Skin in the paths**: a random walk below the surface, held to Cycles in a box, is the branch
   `night/tracer`'s last commit. On KosmicKrisp its kernel loses writes in 1 or 2 of 3,000 images, and
   its docs and views are left. The raster's follows it.

@@ -403,6 +403,10 @@ pub struct RenderData<'a> {
     /// - The fog's volume doesn't blend into the frame before's light.
     /// - Motion blur treats the camera as still.
     /// - An exposure that adapts takes what it meters of the new view at once.
+    /// - Bounce light's probes are the world's rather than the view's, so those near the new viewpoint go
+    ///   on. All start over, and take some 45 to 60 frames to settle, where the view leaves them
+    ///   behind, or where another scene, sky or other lights come with the cut. A scene that was there
+    ///   before has its light as it was left, unless a mesh went since.
     ///
     /// A frame [`from_viewport`](Self::from_viewport) keeps the first three histories, because a
     /// tool's look cuts with every move, and they follow a move.
@@ -410,10 +414,8 @@ pub struct RenderData<'a> {
     /// Whether the view jumped to `viewpoint` within its place since the frame before, as a
     /// teleport takes it, rather than moved there.
     ///
-    /// The frame keeps nothing of the view before, as after a [`cut`](Self::cut), except bounce
-    /// light's probes. They're the world's rather than the view's, so those near the new viewpoint
-    /// go on, where a cut's all start over and take some 45 frames to settle. A view that jumps past
-    /// the probes about it starts them over too.
+    /// The frame keeps nothing of the view before, as after a [`cut`](Self::cut). But the view is taken
+    /// to look at things about as far off as before, so bounce light's probes move along with it.
     pub jumped: bool,
     /// The meshes, shaders and textures added, replaced or removed since a frame last took them.
     /// The frame takes them first.
@@ -480,7 +482,8 @@ impl RenderData<'_> {
         (self.cut || self.jumped) && !self.from_viewport
     }
 
-    /// Whether bounce light's probes start over too, as [`cut`](Self::cut) says.
+    /// Whether it cuts to another view, where bounce light's probes may start over too, as
+    /// [`cut`](Self::cut) says.
     pub(crate) fn forgets_probes(&self) -> bool {
         self.cut && !self.from_viewport
     }
