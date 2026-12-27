@@ -2,7 +2,6 @@
 
 use std::f32::consts::FRAC_PI_2;
 use std::f32::consts::PI;
-use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
 use gg_core::math;
@@ -365,9 +364,9 @@ pub(crate) fn ambient_occlusion_averages_its_noise_away() {
     let lit = render(None, Antialiasing::None, 2);
     // The first frame since frames without ambient occlusion, so its history holds nothing.
     let still = render(on, Antialiasing::None, 1);
-    let settled = render(on, Antialiasing::None, 64);
+    let settled = render(on, Antialiasing::None, unless_lavapipe(64, 16));
     // Enough frames for the resolve to settle on the offsets' mean. 400 frames settle no further.
-    let antialiased = render(on, Antialiasing::Taa, 128);
+    let antialiased = render(on, Antialiasing::Taa, unless_lavapipe(128, 32));
     let [width, height] = [WIDTH as usize, HEIGHT as usize];
     let greens = |frame: &[u8]| -> Vec<f64> {
         (frame.as_chunks::<4>().0.iter())
@@ -706,10 +705,19 @@ fn holds_to_the_world_as_the_view_pans(half: bool) {
     };
     for antialiasing in [Antialiasing::None, Antialiasing::Taa] {
         for over in [1, 8] {
+            // Lavapipe draws two of the four. Without the history, all four fail. Where every frame
+            // takes the same noise, only the slow pans do, most of all without TAA.
+            if on_lavapipe() && (antialiasing == Antialiasing::Taa) == (over == 8) {
+                continue;
+            }
             let apart = MOVED * over;
-            // Four pairs, a cycle of the offsets apart. They start at frame 96, so every history
-            // has settled.
-            let firsts = [96, 104, 112, 120];
+            // Pairs a cycle of the offsets apart, the first once every history has settled, as it has
+            // by frame 48.
+            let firsts: &[usize] = if on_lavapipe() {
+                &[48, 56]
+            } else {
+                &[96, 104, 112, 120]
+            };
             let compared: Vec<usize> = (firsts.iter())
                 .flat_map(|&first| [first, first + apart])
                 .collect();
@@ -725,7 +733,7 @@ fn holds_to_the_world_as_the_view_pans(half: bool) {
                 &draws,
             );
             let mut shown = std::collections::HashMap::new();
-            for frame in 0..=firsts[3] + apart {
+            for frame in 0..=firsts[firsts.len() - 1] + apart {
                 let data = RenderData {
                     ambient_occlusion: Some(AmbientOcclusion::default()),
                     antialiasing,
@@ -745,7 +753,7 @@ fn holds_to_the_world_as_the_view_pans(half: bool) {
             }
             shut_down(renderer);
             let (mut points, mut changed, mut lit_changed) = (0usize, 0.0, 0usize);
-            for &first in &firsts {
+            for &first in firsts {
                 // Points count when darkened, 6 pixels clear of the spheres' edges, and out of
                 // reach of the view's edges in both frames. They must also have shown for 48
                 // frames, entering from the right.
@@ -3687,7 +3695,6 @@ pub(crate) fn rt_reflections_match_between_queried_and_walked() {
     const WIDTH: u32 = 128;
     const HEIGHT: u32 = 96;
     const SIZE: [u32; 2] = [WIDTH, HEIGHT];
-    const MAX_SETTLE_FRAMES: u32 = 120;
 
     let viewpoint = Viewpoint {
         position: DVec3::new(0.0, 2.2, 0.0),
@@ -3770,7 +3777,7 @@ pub(crate) fn rt_reflections_match_between_queried_and_walked() {
             ..Reflections::default()
         });
         let bounce = Some(BounceLight { spacing: 0.75 });
-        for frame in 1..=MAX_SETTLE_FRAMES {
+        for frame in 1..=unless_lavapipe(120, 16) {
             let data = RenderData {
                 reflections: rt_reflections,
                 bounce_light: bounce,
@@ -5296,18 +5303,6 @@ impl std::fmt::Display for Strays {
     }
 }
 
-/// Whether the GPU is lavapipe, on which one of [`against_paths`]'s trials takes about 20 s: it runs
-/// the first of each test's alone, which runs all their shaders.
-pub(crate) fn on_lavapipe() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let renderer = renderer(1, 1);
-        let on = renderer.gpu_name().contains("llvmpipe");
-        shut_down(renderer);
-        on
-    })
-}
-
 /// The most of each of [`Strays`]'s shares and levels a trial may show; a moving one's flicker is
 /// its motion, so none is held there.
 struct Bounds {
@@ -5319,7 +5314,8 @@ struct Bounds {
     flicker: f32,
 }
 
-/// Holds each of `trials` to its bounds, or the first alone on lavapipe.
+/// Holds each of `trials` to its bounds, or the first alone on lavapipe, where each takes about 20 s
+/// and the first runs all their shaders.
 fn hold(trials: &[(Trial, Bounds)]) {
     for (index, (trial, bounds)) in trials.iter().enumerate() {
         if index > 0 && on_lavapipe() {

@@ -32,10 +32,10 @@ use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 
 use gg_gpu::harness::{self, Tests};
-use occlusion_reflections::on_lavapipe;
+use support::on_lavapipe;
 
-/// Tests that lavapipe skips, by how their names start: each takes from one to twelve minutes on one
-/// of its threads, and shorter ones run the same shaders there. The gates run them on a GPU.
+/// Tests that lavapipe skips, by how their names start: whole, each takes from one to twelve minutes
+/// on one of its threads, and shorter ones run the same shaders there. The gates run them on a GPU.
 const TOO_LONG_ON_LAVAPIPE: &[&str] = &[
     "a_dielectrics_specular_color_matches_paths_traced walking",
     "a_kept_view_is_drawn_again_once_it_would_differ",

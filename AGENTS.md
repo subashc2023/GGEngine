@@ -248,7 +248,8 @@ Each check runs at the earliest stage that can catch its failure, because later 
   Most GPU tests take about a second on lavapipe.
 - A GPU test that needs far longer on lavapipe, such as paths converging, skips it if shorter tests
   run its shaders there. The gates still run it on a GPU:
-  `paths_traced_through_the_cornell_box_match_cycles` shows how.
+  `paths_traced_through_the_cornell_box_match_cycles` shows how. On lavapipe, a test that converges
+  further than its bounds need draws fewer frames or paths (`unless_lavapipe`).
 - A test that fails only sometimes is a bug: fix it instead of rerunning until it passes.
 - Keep working while CI runs. Read a failed job's log before rerunning it: a rerun costs its
   minutes again, and can land on a runner as slow.

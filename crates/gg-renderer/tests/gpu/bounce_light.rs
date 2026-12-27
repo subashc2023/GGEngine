@@ -114,6 +114,35 @@ fn settle_bounce_at(
     );
 }
 
+/// Settles bounce light as [`settle_bounce_at`] does, or on lavapipe draws `few` frames instead.
+///
+/// The light settles in 43 to 50 frames. Where it bounces on, 24 leave it within 10% of that. Where
+/// nothing bounces it, it's whole after 10.
+fn nearly_settle_bounce(
+    renderer: &mut Renderer,
+    stores: &mut Stores,
+    view: (Viewport, Viewpoint, &Draws),
+    light: BounceLight,
+    view_mode: Option<ViewMode<'static>>,
+    exposure: f32,
+    few: u32,
+) -> (u32, Vec<Vec3>) {
+    if on_lavapipe() {
+        let shown = render_bounce_frames(renderer, stores, view, light, view_mode, exposure, few);
+        return (few, shown);
+    }
+    settle_bounce_at(
+        renderer,
+        stores,
+        view,
+        DVec3::ZERO,
+        light,
+        view_mode,
+        exposure,
+        MAX_SETTLE_FRAMES,
+    )
+}
+
 /// Renders a fixed count of bounce-lit frames and returns the final linear HDR light.
 fn render_bounce_frames(
     renderer: &mut Renderer,
@@ -1303,6 +1332,7 @@ pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
 pub(crate) fn bounce_light_extreme_spacing_fp16_no_nan_or_inf() {
     const SIZE: u32 = 96;
     let viewport = filling([SIZE, SIZE]);
+    let frames = unless_lavapipe(30, 10);
 
     // Case 1: Large spacing = 128.0 at macro scale so cascade 0 = 128, cascade 1 = 256,
     // cascade 2 = 512 (old world-space moments overflowed FP16 65,504 to +Inf/NaN).
@@ -1375,12 +1405,14 @@ pub(crate) fn bounce_light_extreme_spacing_fp16_no_nan_or_inf() {
             light,
             Some(ViewMode::Shading(Channel::BounceLight)),
             1.0,
-            30,
+            frames,
         );
         assert_all_finite(&bounce, "spacing=128 bounce");
         let max_lum = bounce.iter().copied().map(luminance).fold(0.0f32, f32::max);
         let mean_lum = bounce.iter().copied().map(luminance).sum::<f32>() / bounce.len() as f32;
-        println!("extreme_spacing(128.0): 30 frames, mean_lum={mean_lum:.4}, max_lum={max_lum:.4}");
+        println!(
+            "extreme_spacing(128.0): {frames} frames, mean_lum={mean_lum:.4}, max_lum={max_lum:.4}"
+        );
         assert!(
             mean_lum > 1e-4 && max_lum < 100.0,
             "spacing=128.0 bounce light out of bounds: mean={mean_lum}, max={max_lum}"
@@ -1463,13 +1495,13 @@ pub(crate) fn bounce_light_extreme_spacing_fp16_no_nan_or_inf() {
             light,
             Some(ViewMode::Shading(Channel::BounceLight)),
             1.0,
-            30,
+            frames,
         );
         assert_all_finite(&bounce, "spacing=0.03125 bounce");
         let max_lum = bounce.iter().copied().map(luminance).fold(0.0f32, f32::max);
         let mean_lum = bounce.iter().copied().map(luminance).sum::<f32>() / bounce.len() as f32;
         println!(
-            "extreme_spacing(0.03125): 30 frames, mean_lum={mean_lum:.4}, max_lum={max_lum:.4}"
+            "extreme_spacing(0.03125): {frames} frames, mean_lum={mean_lum:.4}, max_lum={max_lum:.4}"
         );
         assert!(
             mean_lum > 1e-4 && max_lum < 100.0,
@@ -2510,18 +2542,21 @@ pub(crate) fn occlusion_keeps_an_even_rooms_edges_and_darkens_a_black_boxs_foot(
     let viewpoint = look_at(eye, Vec3::new(-1.1, 0.4, -1.1), fov, 0.05);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     let (view, light) = ((viewport, viewpoint, &draws), BounceLight { spacing: 0.5 });
-    settle_bounce(
+    // With the frames below, 24 in all on lavapipe.
+    nearly_settle_bounce(&mut renderer, &mut stores, view, light, None, 1.0, 8);
+    // The occlusion takes the light that the view showed last, for as long as frames show a channel.
+    let frames = unless_lavapipe(24, 8);
+    render_bounce_frames(&mut renderer, &mut stores, view, light, None, 1.0, frames);
+    let channel = Some(ViewMode::Shading(Channel::BounceLight));
+    let lit = render_bounce_frames(
         &mut renderer,
         &mut stores,
         view,
         light,
-        None,
-        MAX_SETTLE_FRAMES,
+        channel,
+        1.0,
+        frames,
     );
-    // The occlusion takes the light that the view showed last, for as long as frames show a channel.
-    render_bounce_frames(&mut renderer, &mut stores, view, light, None, 1.0, 24);
-    let channel = Some(ViewMode::Shading(Channel::BounceLight));
-    let lit = render_bounce_frames(&mut renderer, &mut stores, view, light, channel, 1.0, 24);
     // The light within 0.08 of the room's edges, as near the box's foot, and past 0.4 of either.
     let mut sums = [(0.0, 0); 3];
     for (at, light) in lit.iter().enumerate() {
@@ -3013,15 +3048,15 @@ pub(crate) fn lit_particles_show_the_light_that_reaches_them() {
     let [unlit, lit] = [(EXPOSURE * 0.5, false), (0.5, true)].map(|(color, lit)| {
         let draws = drawn(&mut stores, &room, EXPOSURE, color, lit);
         settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-        let (_, light) = settle_bounce_at(
+        let (_, light) = nearly_settle_bounce(
             &mut renderer,
             &mut stores,
             (viewport, viewpoint, &draws),
-            DVec3::ZERO,
             BounceLight { spacing: 1.0 },
             None,
             EXPOSURE,
-            MAX_SETTLE_FRAMES,
+            // Bounce light changes nothing in the unlit view.
+            if lit { 10 } else { 1 },
         );
         light
     });
@@ -3089,7 +3124,9 @@ pub(crate) fn bounce_light_fogs_at_once_what_something_hid() {
         anisotropy: 0.0,
         ..Fog::default()
     };
-    let [behind, first, later] = [(&hidden, 24), (&open, 1), (&open, 40)].map(|(draws, frames)| {
+    let [hides, clears] = [24, 40].map(|frames| unless_lavapipe(frames, 10));
+    let shows = [(&hidden, hides), (&open, 1), (&open, clears)];
+    let [behind, first, later] = shows.map(|(draws, frames)| {
         let view = (viewport, viewpoint, draws);
         let shown = fogged_light(&mut renderer, &mut stores, view, fog, None, frames);
         mean_luminance(&shown)
@@ -4009,7 +4046,7 @@ pub(crate) fn metal_in_a_mirror_reflects_what_stands_before_it() {
     let viewpoint = look_at(Vec3::new(0.0, 1.0, 1.2), shown, 6.0, 0.05);
     let view = (viewport, viewpoint, &draws);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    for _ in 0..60 {
+    for _ in 0..unless_lavapipe(60, 24) {
         let data = RenderData {
             bounce_light: Some(BounceLight { spacing: 0.5 }),
             reflections: Some(Reflections {
@@ -4021,7 +4058,8 @@ pub(crate) fn metal_in_a_mirror_reflects_what_stands_before_it() {
         render_without_ui(&mut renderer, data);
     }
     let raster = mean_luminance(&light_read(&renderer));
-    let traced = mean_luminance(&traced_light(&mut renderer, &mut stores, view, 256, 8));
+    let paths = unless_lavapipe(256, 64);
+    let traced = mean_luminance(&traced_light(&mut renderer, &mut stores, view, paths, 8));
     println!("metal in a mirror: {raster:.3}, and paths' {traced:.3}");
     assert!(
         raster < traced + 0.12,
@@ -4343,13 +4381,14 @@ pub(crate) fn bounce_light_skyless_rough_metal_receives_specular_bounce() {
 
     let light = BounceLight { spacing: 0.4 };
     let view = (viewport, viewpoint, &draws);
-    let (settle_frames, bounce) = settle_bounce(
+    let (settle_frames, bounce) = nearly_settle_bounce(
         &mut renderer,
         &mut stores,
         view,
         light,
         Some(ViewMode::Shading(Channel::BounceLight)),
-        MAX_SETTLE_FRAMES,
+        1.0,
+        24,
     );
     assert_all_finite(&bounce, "skyless rough metal bounce");
 
@@ -4382,7 +4421,7 @@ pub(crate) fn bounce_light_skyless_rough_metal_receives_specular_bounce() {
     let (metal_spec, _) = mean_over(&spec_channel, &inside, &[4]);
     let (metal_none, _) = mean_over(&no_bounce, &inside, &[4]);
     println!(
-        "skyless_rough_metal: settled in {settle_frames}f; bounce={metal_bounce}, \
+        "skyless_rough_metal: {settle_frames} frames; bounce={metal_bounce}, \
          spec={metal_spec}, no_bounce={metal_none} ({metal_px} px)"
     );
     assert!(metal_px >= 200, "rough metal block visible: {metal_px}");
@@ -4595,13 +4634,14 @@ pub(crate) fn walked_bounce_light_matches_queried() {
         settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
 
         let light = BounceLight { spacing: 0.5 };
-        let (frames, bounce) = settle_bounce(
+        let (frames, bounce) = nearly_settle_bounce(
             &mut renderer,
             &mut stores,
             (viewport, viewpoint, &draws),
             light,
             Some(ViewMode::Shading(Channel::BounceLight)),
-            MAX_SETTLE_FRAMES,
+            1.0,
+            24,
         );
         assert_all_finite(&bounce, "walked vs queried bounce");
         let pixels = frame_pixels(&mut renderer);
@@ -4612,7 +4652,7 @@ pub(crate) fn walked_bounce_light_matches_queried() {
     let (walked_frames, walked_light, walked_pixels) =
         render_mode(Tracing::Walked).expect("any GPU walks hierarchies");
     let walked_mean = walked_light.iter().copied().sum::<Vec3>() / walked_light.len() as f32;
-    println!("walked_bounce_light: settled in {walked_frames}f, mean_bounce={walked_mean}");
+    println!("walked_bounce_light: {walked_frames} frames, mean_bounce={walked_mean}");
     assert!(
         luminance(walked_mean) > 0.05,
         "walked multi-material bounce light should be bright and non-zero: {walked_mean}"
@@ -4632,9 +4672,9 @@ pub(crate) fn walked_bounce_light_matches_queried() {
          linear_dist={dist:.4}, srgb_delta mean={mean_d:.2} p99={p99_d:.2} max={max_d:.2}",
         100.0 * energy_off
     );
-    // Walked (512 probes/frame) and queried (1024 probes/frame) settle over different frame
-    // counts and ray-rotation sequences, so dark-pixel sRGB p99 carries ~10 levels of independent
-    // Monte Carlo variance even when linear distance (~0.003) and mean energy (~0.06%) match.
+    // Walked updates 512 probes a frame and queried 1,024, by different ray rotations. So dark-pixel
+    // sRGB p99 carries ~10 levels of independent Monte Carlo variance even when linear distance
+    // (~0.003) and mean energy (~0.06%) match.
     assert!(
         energy_off < 0.10 && dist < 0.03 && p99_d <= 12.0,
         "walked bounce light diverged from queried: energy_off={:.2}%, linear_dist={dist:.4}, \

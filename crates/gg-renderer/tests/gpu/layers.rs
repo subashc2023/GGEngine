@@ -10,7 +10,7 @@ use gg_renderer::{
     RenderData, RenderLight, RenderLightKind, Sampled, Sheen, Texels, Translucency, Viewpoint,
 };
 
-use crate::occlusion_reflections::{Strays, on_lavapipe};
+use crate::occlusion_reflections::Strays;
 use crate::path_tracing::{graded_sky, misses};
 use crate::support::*;
 

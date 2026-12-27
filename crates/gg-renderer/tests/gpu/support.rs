@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -224,6 +225,26 @@ pub(crate) fn settle(
         "still streaming after 200 frames: {:?}",
         renderer.streaming()
     );
+}
+
+/// Whether the GPU is lavapipe, which draws on the CPU: a frame that settles bounce light takes one of
+/// its threads about a second.
+pub(crate) fn on_lavapipe() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let renderer = renderer(1, 1);
+        let on = renderer.gpu_name().contains("llvmpipe");
+        shut_down(renderer);
+        on
+    })
+}
+
+/// `full` frames or paths, or `few` on lavapipe, for a test that spends minutes there converging
+/// further than its bounds need.
+///
+/// Choose `few` by breaking what the test holds: it must still fail.
+pub(crate) fn unless_lavapipe(full: u32, few: u32) -> u32 {
+    if on_lavapipe() { few } else { full }
 }
 
 pub(crate) fn filling(size: [u32; 2]) -> Viewport {

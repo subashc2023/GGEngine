@@ -4199,9 +4199,10 @@ pub(crate) fn smooth_glass_reflection_stays_sharp_and_respects_indoor_probes() {
             max_unprobed > 2.0,
             "expected unprobed indoor glass to sample bright sky, got max {max_unprobed}"
         );
-        // With bounce probes settled inside the closed room, outdoor sky is occluded (`sky_vis ≈ 0`).
+        // With bounce probes inside the closed room, outdoor sky is occluded (`sky_vis ≈ 0`), from
+        // their second frame on.
         let bounce = BounceLight { spacing: 0.5 };
-        for frame in 1..=120 {
+        for frame in 1..=unless_lavapipe(120, 10) {
             let data = RenderData {
                 bounce_light: Some(bounce),
                 ..stores.data(viewport, viewpoint, &draws)
