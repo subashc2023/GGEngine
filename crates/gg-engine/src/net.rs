@@ -915,7 +915,7 @@ impl Session {
             Self::Client(client) => {
                 client.came = clock.now();
                 if clock.is_driven() {
-                    client.wait = Duration::from_secs(5);
+                    client.wait = tests::PATIENCE;
                 }
                 client.time = clock;
             }

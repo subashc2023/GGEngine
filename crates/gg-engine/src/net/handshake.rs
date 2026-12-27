@@ -15,6 +15,7 @@ use gg_core::{Error, Result};
 use gg_relay::{Hosting, Joined, Token};
 use tracing::{info, warn};
 
+#[cfg(not(test))]
 use super::HELLO;
 #[cfg(doc)]
 use super::SessionPhase;
@@ -201,6 +202,19 @@ pub(super) fn port_of(line: &str, ours: [&str; 6], who: &str) -> std::result::Re
     }
 }
 
+/// How long a connection's handshake and first frame may take together: [`HELLO`].
+#[cfg(not(test))]
+fn allowed() -> Duration {
+    HELLO
+}
+
+/// In tests, it's what this thread's test sets ([`SHAKE`](super::tests::SHAKE)). Otherwise it's as
+/// long as a test waits, because a busy machine can starve a handshake's threads past [`HELLO`].
+#[cfg(test)]
+fn allowed() -> Duration {
+    super::tests::SHAKE.get().unwrap_or(super::tests::PATIENCE)
+}
+
 /// Takes `what` where `at` says, as the host whose key is `key`.
 ///
 /// Listens at its address on one thread ([`accept`]), and registers at its relay ([`register`]) on
@@ -221,10 +235,7 @@ pub(super) fn listen(
     let session = Arc::new(());
     let heard = Heard::default();
     let shakes = Arc::new(Mutex::new(Shakes::default()));
-    #[cfg(test)]
-    let within = super::tests::SHAKE.get().unwrap_or(HELLO);
-    #[cfg(not(test))]
-    let within = HELLO;
+    let within = allowed();
     let taker = Taker {
         what,
         key,
@@ -627,6 +638,9 @@ pub(super) struct Warnings {
     /// Warnings it let log, on every thread. A test's log capture holds only its own thread's.
     #[cfg(test)]
     logged: u64,
+    /// Every warning, logged or not.
+    #[cfg(test)]
+    counted: u64,
 }
 
 impl Default for Warnings {
@@ -637,6 +651,8 @@ impl Default for Warnings {
             unlogged: 0,
             #[cfg(test)]
             logged: 0,
+            #[cfg(test)]
+            counted: 0,
         }
     }
 }
@@ -644,6 +660,10 @@ impl Default for Warnings {
 impl Warnings {
     /// Counts a warning at `now`. Returns how many went unlogged before it if it may be logged.
     pub(super) fn log(&mut self, now: Instant) -> Option<u64> {
+        #[cfg(test)]
+        {
+            self.counted += 1;
+        }
         if let Some(filled) = self.filled {
             let seconds = now.saturating_duration_since(filled).as_secs_f64();
             self.tokens = (self.tokens + seconds * WARNINGS).min(WARNING_BURST);
@@ -877,6 +897,7 @@ pub(super) fn connect(
 ) -> Receiver<Handshaken> {
     let (made, connection) = mpsc::channel();
     let (kept, heard) = (Arc::downgrade(&looking.session), looking.heard.clone());
+    let within = allowed();
     let spawned = thread::Builder::new()
         .name("gg-net-connect".to_owned())
         .spawn(move || {
@@ -894,7 +915,7 @@ pub(super) fn connect(
                             addresses.find_map(|at| TcpStream::connect(at).ok())
                         });
                         let shaken =
-                            stream.map(|stream| shake(stream, End::Makes(&code), None, HELLO));
+                            stream.map(|stream| shake(stream, End::Makes(&code), None, within));
                         if shaken.is_none() && !mem::replace(&mut warned, true) {
                             info!(address = %address, "Waiting for {what}");
                         }
@@ -909,7 +930,7 @@ pub(super) fn connect(
                                     token: paired.token,
                                 };
                                 let end = End::Makes(&code);
-                                Some(shake(paired.stream, end, Some(relayed), HELLO))
+                                Some(shake(paired.stream, end, Some(relayed), within))
                             }
                             Ok(Joined::Unhosted) => {
                                 heard.set(Answer::Unhosted);
@@ -959,6 +980,7 @@ pub(super) fn connect(
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::PATIENCE;
     use super::*;
 
     /// A listening run takes at most [`PER_ADDRESS`] handshakes from one address, [`DIRECT`] in
@@ -1020,7 +1042,7 @@ mod tests {
         let start = Instant::now();
         while accepted.under_way() != [PER_ADDRESS, 0] {
             assert!(
-                start.elapsed() < Duration::from_secs(5),
+                start.elapsed() < PATIENCE,
                 "the first connections never took their places"
             );
             thread::sleep(Duration::from_millis(2));
@@ -1028,13 +1050,10 @@ mod tests {
         let more: Vec<TcpStream> = (0..3 * PER_ADDRESS)
             .map(|_| TcpStream::connect(at).expect("connected"))
             .collect();
-        let refusals = |accepted: &Accepted| {
-            let held = lock(&accepted.shakes);
-            held.refusals.logged + held.refusals.unlogged
-        };
+        let refusals = |accepted: &Accepted| lock(&accepted.shakes).refusals.counted;
         while refusals(&accepted) < (3 * PER_ADDRESS) as u64 {
             assert!(
-                start.elapsed() < Duration::from_secs(5),
+                start.elapsed() < PATIENCE,
                 "the later connections were never refused"
             );
             thread::sleep(Duration::from_millis(2));
@@ -1043,7 +1062,7 @@ mod tests {
         let mut ended = 0;
         while accepted.under_way() != [0, 0] {
             assert!(
-                start.elapsed() < Duration::from_secs(5),
+                start.elapsed() < PATIENCE,
                 "the closed connections' handshakes never ended"
             );
             while let Some(handshaken) = accepted.handshaken() {

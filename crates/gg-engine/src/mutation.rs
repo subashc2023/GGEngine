@@ -17,10 +17,11 @@ use std::time::{Duration, Instant};
 
 use crate::Rng;
 
-/// The longest one input may take to parse before it counts as a hang.
+/// The longest one input may take to parse, each of three times, before it counts as a hang.
 ///
-/// A parse of these inputs takes well under a millisecond, even in a debug build on a loaded
-/// machine. A loop on a length field takes seconds or never ends.
+/// A parse of these inputs takes well under a millisecond, even in a debug build. A busy machine
+/// can stall any one of them for seconds, but not the same one again and again. A loop on a length
+/// field takes seconds each time or never ends.
 const SLOWEST: Duration = Duration::from_secs(2);
 
 /// What a number's digits become: the edges of the integers' widths and of the engine's bounds,
@@ -267,7 +268,7 @@ pub(crate) fn fuzz(
         let parsed = panic::catch_unwind(AssertUnwindSafe(|| {
             crate::allocations::bytes(|| parse(&input))
         }));
-        let took = start.elapsed();
+        let mut took = start.elapsed();
         let shown = || shown(&input);
         let bytes = match parsed {
             Ok((bytes, ())) => bytes,
@@ -281,6 +282,14 @@ pub(crate) fn fuzz(
                 );
             }
         };
+        for _ in 0..2 {
+            if took < SLOWEST {
+                break;
+            }
+            let start = Instant::now();
+            parse(&input);
+            took = took.min(start.elapsed());
+        }
         assert!(
             took < SLOWEST,
             "input {iteration} of seed {seed} took {took:?}\nthe input: {}",

@@ -969,6 +969,12 @@ impl Server {
         self.accepted.refusals_logged()
     }
 
+    /// The handshakes under way from this machine, which hold places ([`Accepted::under_way`]).
+    #[cfg(test)]
+    pub(super) fn under_way(&self) -> usize {
+        self.accepted.under_way()[0]
+    }
+
     /// Logs, as the run ends, each client's link ([`Link::ended`]) and what the server sent.
     ///
     /// What the server sent is logged as `net.served`:
@@ -1210,8 +1216,8 @@ mod tests {
     use super::super::path::{PUNCH, REPROBE};
     use super::super::secure::{self, End::Makes};
     use super::super::tests::{
-        Command, Game, MOST_PROBES, Rewinding, SLOW, Score, UNPUNCHED, Unpunched, bystander,
-        came_to, until_refused_and_after,
+        Command, Game, MOST_PROBES, PATIENCE, Rewinding, SLOW, Score, UNPUNCHED, Unpunched,
+        bystander, came_to, until_refused_and_after,
     };
     use super::super::{BUILD, Build, Client, Session, TESTED};
     use super::*;
@@ -1238,6 +1244,11 @@ mod tests {
     }
 
     /// A run of a [`Game`] over [`SLOW`], stepping ticks by its clock.
+    ///
+    /// The test drives the clock a server and its clients share ([`step`]), so a busy machine's
+    /// late frames change nothing they measure. A server by the OS's clock
+    /// ([`serving_by`](Self::serving_by)) and its clients run in real time, so those tests check
+    /// nothing that a late frame changes.
     struct Node {
         stack: Stack,
         cx: Context,
@@ -1247,15 +1258,29 @@ mod tests {
     }
 
     impl Node {
-        fn new(net: &Net, cx: Context) -> Self {
-            Self::of(net, cx, Game::default())
+        /// A server of `layer`, on a clock of its own that the test drives.
+        fn serving(cx: Context, layer: impl crate::Layer + 'static) -> Self {
+            Self::serving_by(Clock::driven(), cx, layer)
         }
 
-        fn of(net: &Net, cx: Context, layer: impl crate::Layer + 'static) -> Self {
-            Self::driven(net, cx, layer, Clock::default())
+        fn serving_by(clock: Clock, cx: Context, layer: impl crate::Layer + 'static) -> Self {
+            let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
+            Self::of(&serve, cx, layer, clock)
         }
 
-        fn driven(
+        /// A client of this server, on its clock, that has yet to join.
+        fn connecting(&mut self, cx: Context, layer: impl crate::Layer + 'static) -> Self {
+            let address = self.server().listening.expect("listening").to_string();
+            let connect = Net::Connect(crate::args::Endpoint::Address(address));
+            Self::of(&connect, cx, layer, self.clock.clone())
+        }
+
+        /// A client of a [`Game`] of this server's, seeded by `seed`.
+        fn joining(&mut self, seed: u64) -> Self {
+            self.connecting(Context::seeded(seed), Game::default())
+        }
+
+        fn of(
             net: &Net,
             mut cx: Context,
             layer: impl crate::Layer + 'static,
@@ -1311,13 +1336,8 @@ mod tests {
                 && let Some(Session::Server(server)) = self.stack.session_mut()
                 && !server.states.idle()
             {
-                server.send_written(Some(Instant::now() + Duration::from_secs(5)));
+                server.send_written(Some(Instant::now() + PATIENCE));
             }
-        }
-
-        fn connect(&mut self) -> Net {
-            let address = self.server().listening.expect("listening").to_string();
-            Net::Connect(crate::args::Endpoint::Address(address))
         }
 
         fn queue(&mut self, command: impl Reflect) {
@@ -1352,7 +1372,8 @@ mod tests {
 
     /// A client numbered `number`, of player `player`, that said hello and is owed its world.
     ///
-    /// Its link's other end is returned, with what seals that end's lines, and reads nothing.
+    /// Its link's other end is returned, with what seals that end's lines, and reads nothing. The
+    /// link's threads never give up on it, however long the test takes.
     fn owed(number: u64, player: u8) -> (Remote, (std::net::TcpStream, secure::Sealer)) {
         let [(other, other_keys), (stream, keys)] = secure::linked();
         let hangup = Hangup::of(&stream).expect("a hangup");
@@ -1362,7 +1383,7 @@ mod tests {
             keys,
             true,
             None,
-            Clock::default(),
+            Clock::driven(),
             CLIENT_READS,
             None,
         )
@@ -1393,43 +1414,15 @@ mod tests {
         (client, (other, secure::Sealer::new(Arc::new(other_keys))))
     }
 
-    /// Inert clients' other ends, each saying `k` every [`KEEP`](super::super::link::KEEP) as a
-    /// live client's writing thread does, until [`end`](Self::end) or a drop.
+    /// A server whose clock stands still, and where it listens.
     ///
-    /// So the server hears from each within [`LOST`](super::super::LOST) however slowly the test
-    /// runs. Otherwise it loses them for silence, and a player frees for the client meant to be
-    /// refused.
-    struct Alive {
-        stop: std::sync::mpsc::Sender<()>,
-        thread: thread::JoinHandle<std::io::Result<()>>,
-    }
-
-    impl Alive {
-        fn new(mut peers: Vec<(std::net::TcpStream, secure::Sealer)>) -> Self {
-            use std::sync::mpsc::{self, RecvTimeoutError};
-
-            use super::super::link::KEEP;
-
-            let (stop, stopped) = mpsc::channel();
-            // At once, then each KEEP: setup may have taken longer than the links' silence allows.
-            let thread = thread::spawn(move || {
-                loop {
-                    for (stream, sealer) in &mut peers {
-                        sealer.write(stream, b"k\n")?;
-                    }
-                    if !matches!(stopped.recv_timeout(KEEP), Err(RecvTimeoutError::Timeout)) {
-                        return Ok(());
-                    }
-                }
-            });
-            Self { stop, thread }
-        }
-
-        /// Stops saying `k` and closes the other ends. Fails if the server closed one first.
-        fn end(self) -> std::io::Result<()> {
-            drop(self.stop);
-            self.thread.join().expect("the thread saying k")
-        }
+    /// So it loses no client for its silence or a late hello, however slowly the test runs.
+    fn still() -> (Server, std::net::SocketAddr) {
+        let listen = crate::args::Listen::at("127.0.0.1:0");
+        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        server.time = Clock::driven();
+        let address = server.listening.expect("listening");
+        (server, address)
     }
 
     /// Clients owed their worlds that see alike get one world, written and packed once, and
@@ -1545,23 +1538,22 @@ mod tests {
     /// within the most in flight, is held back.
     ///
     /// Here the slow client's world is random bytes packed to 64 MiB, past what any OS's buffers
-    /// take. So its link holds it unsent, as its other end reads nothing. That end says it's there
-    /// each 100 ms, so only its time to take its world can lose it before a write's timeout,
-    /// [`LOST`](super::super::LOST), and the test fails at half that. Once it's lost, the next
-    /// gets its world.
+    /// take. So its link holds it unsent, as its other end reads nothing. The test drives the
+    /// server's clock, and fails once half of [`LOST`](super::super::LOST) has passed on it, so
+    /// only the client's time to take its world can lose it. Once it's lost, the next gets its
+    /// world.
     #[test]
     fn a_client_that_doesn_t_take_its_world_in_its_time_is_lost_and_the_next_gets_its_world() {
         let _real_time = crate::testing::real_time();
         let logged = crate::testing::logged();
-        // Made first, so only the server's work is timed.
         let mut random = 1u64;
         let text: Vec<u8> = (0..6 << 20)
             .flat_map(|_| crate::ecs::splitmix64(&mut random).to_le_bytes())
             .collect();
-        let listen = crate::args::Listen::at("127.0.0.1:0");
-        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        let (mut server, _) = still();
+        let clock = server.time.clone();
         (server.join, server.join_per_mib) = (Duration::from_millis(200), Duration::ZERO);
-        let (slow, (mut slow_end, mut sealer)) = owed(0, 0);
+        let (slow, _slow) = owed(0, 0);
         server.clients.push(slow);
         // The slow client's world, then the next's, which is small.
         let mut writes = 0;
@@ -1576,7 +1568,7 @@ mod tests {
         };
         let world = World::default();
         server.send_world(&world, &mut write, 10);
-        let sent = Instant::now();
+        let sent = clock.now();
         assert!(server.clients[0].due.is_some(), "sent");
         let flying = server.flying();
         assert!(flying > 64 << 20, "{flying}");
@@ -1590,17 +1582,10 @@ mod tests {
                 .find(|client| client.number == number)
                 .map(|client| client.owed)
         };
-        let (mut tick, mut said) = (11, sent);
+        let mut tick = 11;
         while has(&server, 1) != Some(false) {
-            assert!(
-                sent.elapsed() < super::super::LOST / 2,
-                "the next never got its world"
-            );
-            if said.elapsed() >= Duration::from_millis(100) {
-                // It fails once the slow client is lost, and its connection shut.
-                let _ = sealer.write(&mut slow_end, b"k\n");
-                said = Instant::now();
-            }
+            let late = clock.now() - sent >= super::super::LOST / 2;
+            assert!(!late, "the next never got its world");
             if has(&server, 0).is_some() {
                 assert_eq!(has(&server, 1), Some(true), "held back meanwhile");
                 assert!(server.flying() <= server.most_flying);
@@ -1609,7 +1594,7 @@ mod tests {
                 server.send_world(&world, &mut write, tick);
             }
             tick += 1;
-            thread::sleep(Duration::from_millis(1));
+            clock.advance(Duration::from_millis(1));
         }
         assert_eq!(
             has(&server, 0),
@@ -1633,15 +1618,8 @@ mod tests {
         for _ in 0..4 {
             cx.world_mut().spawn(crate::Name("x".repeat(1 << 12)));
         }
-        let mut server = Node::new(&Net::Serve(crate::args::Listen::at("127.0.0.1:0")), cx);
-        let address = server.server().listening.expect("listening").to_string();
-        let connect = |seed| {
-            Node::new(
-                &Net::Connect(crate::args::Endpoint::Address(address.clone())),
-                Context::seeded(seed),
-            )
-        };
-        let mut clients: Vec<Node> = (2..5).map(connect).collect();
+        let mut server = Node::serving(cx, Game::default());
+        let mut clients = [2, 3, 4].map(|seed| server.joining(seed));
         let kept = |server: &mut Node| {
             let clients = server.server().clients.iter();
             let mut texts: Vec<(*const Base, usize)> = (clients.flat_map(|c| c.texts.values()))
@@ -1661,32 +1639,18 @@ mod tests {
             .expect("a state kept");
         let most = 2 * whole;
         server.server().most_kept = most;
+        server.server().keep_within();
         let taken = |clients: &mut [Node]| -> Vec<u64> {
             (clients.iter_mut())
                 .map(|client| client.client().corrected[3])
                 .collect()
         };
         let before = taken(&mut clients);
-        let start = Instant::now();
-        loop {
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "clients never took enough states: {:?} -> {:?}",
-                before,
-                taken(&mut clients),
-            );
-            server.turn();
-            for client in &mut clients {
-                client.turn();
-            }
-            let kept = kept(&mut server);
+        until(&mut server, &mut clients, |server, clients| {
+            let kept = kept(server);
             assert!(kept <= most, "{kept} kept, past {most}");
-            let after = taken(&mut clients);
-            if before.iter().zip(&after).all(|(b, a)| a - b >= 12) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
+            before.iter().zip(taken(clients)).all(|(b, a)| a - b >= 12)
+        });
         let codes: Vec<String> = logged.codes.try_iter().collect();
         let parted = ["net.desync", "net.bad_state", "net.lost"];
         assert!(
@@ -1695,45 +1659,130 @@ mod tests {
         );
     }
 
-    /// Turns the server and its clients until `done` holds, failing after 10 seconds.
+    /// Turns the server and its clients until `done` holds.
+    ///
+    /// Fails after 10 seconds of a clock the test drives, counted from when all have joined, or
+    /// after [`PATIENCE`].
     fn until(
         server: &mut Node,
         clients: &mut [Node],
         mut done: impl FnMut(&mut Node, &mut [Node]) -> bool,
     ) {
-        let start = server.clock.now();
-        let wall = Instant::now();
+        let (mut start, wall) = (server.clock.now(), Instant::now());
         while !done(server, clients) {
+            if !clients.iter().all(Node::joined) {
+                start = server.clock.now();
+            }
+            let took = server.clock.now().saturating_duration_since(start);
+            let late = server.clock.is_driven() && took >= Duration::from_secs(10);
             assert!(
-                server.clock.now().saturating_duration_since(start) < Duration::from_secs(10)
-                    && wall.elapsed() < Duration::from_secs(30),
-                "they never got there"
+                !late && wall.elapsed() < PATIENCE,
+                "they never got there, in {took:?} by their clock and {:?}",
+                wall.elapsed()
             );
-            if server.clock.is_driven() {
-                let direct = clients.iter().all(Node::joined)
-                    && (server.server().clients.iter()).all(|c| c.link.path.hears_direct())
-                    && clients.iter_mut().all(|c| {
-                        (c.client().link.as_ref()).is_some_and(|link| link.path.hears_direct())
-                    });
-                let step = if direct { 2 } else { 1 };
-                server.clock.advance(Duration::from_millis(step));
-                server.turn();
-                for client in &mut *clients {
-                    client.turn();
-                }
-                if direct {
-                    thread::yield_now();
-                } else {
-                    thread::sleep(Duration::from_millis(1));
-                }
-            } else {
-                server.turn();
-                for client in &mut *clients {
-                    client.turn();
-                }
-                thread::sleep(Duration::from_millis(2));
+            step(server, clients);
+        }
+    }
+
+    /// Turns the server, then its clients, a short frame after their last turn.
+    ///
+    /// On a clock the test drives, a frame is 2 ms, and all it sent comes before the next. So the
+    /// link delays by its [`Conditions`] alone, however late a busy machine runs the threads that
+    /// carry the rest. While a client has no link, a frame is 1 ms and takes at least as long,
+    /// because handshakes run in real time.
+    fn step(server: &mut Node, clients: &mut [Node]) {
+        fn turn(server: &mut Node, clients: &mut [Node]) {
+            server.turn();
+            for client in clients {
+                client.turn();
             }
         }
+        if !server.clock.is_driven() {
+            turn(server, clients);
+            thread::sleep(Duration::from_millis(2));
+            return;
+        }
+        let linked = server.server().clients.len() == clients.len()
+            && clients
+                .iter_mut()
+                .all(|client| client.client().link.is_some());
+        if !linked {
+            server.clock.advance(Duration::from_millis(1));
+            turn(server, clients);
+            thread::sleep(Duration::from_millis(1));
+            return;
+        }
+        server.clock.advance(Duration::from_millis(2));
+        let before = carried(server, clients);
+        turn(server, clients);
+        let start = Instant::now();
+        loop {
+            let after = carried(server, clients);
+            let texts = [0, 1].map(|end| after[1 - end].texts[1] >= after[end].texts[0]);
+            let packets = [0, 1].map(|end| {
+                let since = |end: usize, way: usize| {
+                    after[end].packets[way].saturating_sub(before[end].packets[way])
+                };
+                since(1 - end, 1) >= since(end, 0)
+            });
+            // Those that came before the ends had proven where they go may not have counted. Those
+            // that a full buffer dropped never come.
+            let packets = packets == [true; 2]
+                || !before.iter().all(|end| end.proven)
+                || start.elapsed() >= Duration::from_secs(1);
+            if texts == [true; 2] && packets {
+                break;
+            }
+            assert!(start.elapsed() < PATIENCE, "a line never came");
+            server.net_turn();
+            for client in &mut *clients {
+                client.net_turn();
+            }
+            // Yields first, because most take microseconds.
+            match start.elapsed() < Duration::from_millis(1) {
+                true => thread::yield_now(),
+                false => thread::sleep(Duration::from_micros(100)),
+            }
+        }
+    }
+
+    /// What the links of one end, the server or its clients, have carried.
+    struct Carried {
+        /// The text sent on their streams, and come, in bytes.
+        texts: [u64; 2],
+        /// The packets sent, and come. Those a link lost came too.
+        packets: [u64; 2],
+        /// Whether each one's other end has proven where its packets go.
+        proven: bool,
+    }
+
+    /// What the server's links have carried, and its clients'.
+    fn carried(server: &mut Node, clients: &mut [Node]) -> [Carried; 2] {
+        fn sum<'a>(links: impl Iterator<Item = &'a Link>) -> Carried {
+            let mut sum = Carried {
+                texts: [0; 2],
+                packets: [0; 2],
+                proven: true,
+            };
+            for link in links {
+                let traffic = &link.traffic;
+                let [sent, taken] =
+                    [traffic.sent, traffic.taken].map(|[a, b]| a.packets + b.packets);
+                for (sum, of) in [
+                    (&mut sum.texts, link.texts),
+                    (&mut sum.packets, [sent, taken + traffic.lost]),
+                ] {
+                    *sum = [sum[0] + of[0], sum[1] + of[1]];
+                }
+                sum.proven &= link.path.proven();
+            }
+            sum
+        }
+        let theirs = clients.iter_mut();
+        [
+            sum(server.server().clients.iter().map(|client| &client.link)),
+            sum(theirs.filter_map(|client| client.client().link.as_ref())),
+        ]
     }
 
     /// A client's inputs stay within a second of ticks past the server's next tick.
@@ -1922,14 +1971,23 @@ mod tests {
     fn a_first_handshake_message_played_again_makes_no_client() {
         use super::super::tests::{played_again, recorded_first_message};
         let _real_time = crate::testing::real_time();
-        let listen = crate::args::Listen::at("127.0.0.1:0");
-        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
-        let address = server.listening.expect("listening");
-        let _replayed = played_again(address, &recorded_first_message());
-        for next in 0..30 {
+        let (mut server, address) = still();
+        let replayed = played_again(address, &recorded_first_message());
+        let (start, mut next) = (Instant::now(), 0);
+        let mut turn = |server: &mut Server| {
             server.turn(next);
+            next += 1;
             assert!(server.clients.is_empty(), "a replay became a client");
             thread::sleep(Duration::from_millis(1));
+        };
+        for _ in 0..30 {
+            turn(&mut server);
+        }
+        // Until its handshake has ended, and the server has taken that end.
+        drop(replayed);
+        while server.under_way() > 0 {
+            assert!(start.elapsed() < PATIENCE, "its handshake never ended");
+            turn(&mut server);
         }
     }
 
@@ -1946,9 +2004,7 @@ mod tests {
         use super::super::secure::Sealer;
 
         let _real_time = crate::testing::real_time();
-        let listen = crate::args::Listen::at("127.0.0.1:0");
-        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
-        let address = server.listening.expect("listening");
+        let (mut server, address) = still();
         // Each says it's there, as its first frame, and nothing more.
         let mut unhello: Vec<(TcpStream, Sealer)> = (0..PER_ADDRESS)
             .map(|_| {
@@ -1963,7 +2019,7 @@ mod tests {
         let start = Instant::now();
         let mut next = 0;
         while server.clients.len() < PER_ADDRESS {
-            assert!(start.elapsed() < Duration::from_secs(5), "never taken");
+            assert!(start.elapsed() < PATIENCE, "never taken");
             server.turn(next);
             next += 1;
             thread::sleep(Duration::from_millis(1));
@@ -1984,7 +2040,7 @@ mod tests {
         sealer.write(stream, said.as_bytes()).expect("said hello");
         stream.flush().expect("flushed");
         while !server.clients.iter().any(|client| client.hello) {
-            assert!(start.elapsed() < Duration::from_secs(5), "no hello came");
+            assert!(start.elapsed() < PATIENCE, "no hello came");
             server.turn(next);
             next += 1;
             thread::sleep(Duration::from_millis(1));
@@ -2008,9 +2064,7 @@ mod tests {
         use super::super::tests::{resets, until_closed};
 
         let _real_time = crate::testing::real_time();
-        let listen = crate::args::Listen::at("127.0.0.1:0");
-        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
-        let address = server.listening.expect("listening");
+        let (mut server, address) = still();
         let mut stream = TcpStream::connect(address).expect("connected");
         let keys = secure::handshake(&mut stream, Makes(&TESTED.code())).expect("a handshake");
         // Its first frame, a line that isn't one, has the server drop it.
@@ -2021,7 +2075,7 @@ mod tests {
             server.turn(next);
             next += 1;
         });
-        let reset = resets(&stream, Duration::from_secs(2));
+        let reset = resets(&stream);
         assert!(reset, "the server kept reading a client it dropped");
     }
 
@@ -2042,9 +2096,7 @@ mod tests {
         use super::super::tests::resets;
 
         let _real_time = crate::testing::real_time();
-        let listen = crate::args::Listen::at("127.0.0.1:0");
-        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
-        let address = server.listening.expect("listening");
+        let (mut server, address) = still();
         let mut stream = TcpStream::connect(address).expect("connected");
         let keys = secure::handshake(&mut stream, Makes(&TESTED.code())).expect("a handshake");
         let keys = Arc::new(keys);
@@ -2058,7 +2110,7 @@ mod tests {
             thread::sleep(Duration::from_millis(1));
         };
         while server.clients.is_empty() {
-            assert!(start.elapsed() < Duration::from_secs(5), "never taken");
+            assert!(start.elapsed() < PATIENCE, "never taken");
             turn(&mut server);
         }
         let line = format!("{}\n", "x".repeat((1 << 16) - 1));
@@ -2070,12 +2122,10 @@ mod tests {
             .write(&mut stream, said.as_bytes())
             .expect("said hello");
         while !server.clients.is_empty() {
-            assert!(start.elapsed() < Duration::from_secs(5), "never refused");
+            assert!(start.elapsed() < PATIENCE, "never refused");
             turn(&mut server);
         }
-        stream
-            .set_read_timeout(Some(super::super::LOST))
-            .expect("a timeout");
+        stream.set_read_timeout(Some(PATIENCE)).expect("a timeout");
         let mut reading = Opened::new(BufReader::new(&stream), keys);
         let mut last = String::new();
         while let Ok(Some(line)) = read_line(&mut reading, MAX_LINE) {
@@ -2083,7 +2133,7 @@ mod tests {
         }
         let shown = &last[..last.len().min(40)];
         assert!(last.starts_with("refused "), "the last line came: {shown}");
-        let reset = resets(&stream, Duration::from_secs(2));
+        let reset = resets(&stream);
         assert!(reset, "the server kept reading a client it refused");
     }
 
@@ -2153,23 +2203,10 @@ mod tests {
     fn clients_predict_their_own_player_and_correct_toward_the_server_s_world() {
         let _real_time = crate::testing::real_time();
         let logged = crate::testing::logged();
-        let mut server = Node::new(
-            &Net::Serve(crate::args::Listen::at("127.0.0.1:0")),
-            Context::seeded(1),
-        );
+        let mut server = Node::serving(Context::seeded(1), Game::default());
         // A server plays no player but is networked.
         assert_eq!((server.cx.player(), server.cx.networked()), (None, true));
-        let address = match server.stack.session_mut() {
-            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
-            _ => panic!("a server"),
-        };
-        let connect = |seed| {
-            Node::new(
-                &Net::Connect(crate::args::Endpoint::Address(address.clone())),
-                Context::seeded(seed),
-            )
-        };
-        let mut clients: Vec<Node> = (2..5).map(connect).collect();
+        let mut clients = [2, 3, 4].map(|seed| server.joining(seed));
         until(&mut server, &mut clients, |_, clients| {
             clients.iter().all(Node::joined)
         });
@@ -2192,25 +2229,22 @@ mod tests {
         });
         let at = first.stepper.ticks;
         while first.stepper.ticks == at {
+            server.clock.advance(Duration::from_millis(1));
             first.turn();
-            thread::sleep(Duration::from_millis(1));
         }
         assert_eq!((first.score(), server.score()), ([1, 0], [0, 0]));
 
         let mut queued = [1, 0];
-        let start = Instant::now();
-        let mut slowed = false;
+        let start = server.clock.now();
         for turn in 0.. {
-            if start.elapsed() >= Duration::from_secs(2) {
+            let played = server.clock.now() - start;
+            if played >= Duration::from_secs(2) {
                 break;
             }
             // The link slows: inputs come late until the clients' ticks have gone ahead.
-            if !slowed && start.elapsed() >= Duration::from_secs(1) {
-                slowed = true;
-                if let Some(Session::Server(server)) = server.stack.session_mut() {
-                    let latency = Duration::from_millis(80);
-                    server.conditions = Some(Conditions { latency, ..SLOW });
-                }
+            if played >= Duration::from_secs(1) {
+                let latency = Duration::from_millis(80);
+                server.server().conditions = Some(Conditions { latency, ..SLOW });
             }
             for client in &mut clients {
                 match client.cx.player() {
@@ -2230,13 +2264,13 @@ mod tests {
                     }
                     _ => {}
                 }
-                client.turn();
+            }
+            step(&mut server, &mut clients);
+            for client in &mut clients {
                 // Once the client's ticks took all it queued, and its world holds what they took,
                 // its own player's points are all it queued. A correction to a state at or past
                 // its next tick leaves out the commands the server hadn't applied, until that tick
-                // applies them. A turn shorter than a tick may end first. Such states come once the
-                // client drops ticks, as when its corrections take longer than a tick on a loaded
-                // runner.
+                // applies them. A turn shorter than a tick may end first.
                 let mine = client.cx.player().map(usize::from).filter(|&mine| mine < 2);
                 let taken = client
                     .stack
@@ -2247,8 +2281,6 @@ mod tests {
                     assert_eq!(client.score()[mine], queued[mine], "player {mine}'s");
                 }
             }
-            server.turn();
-            thread::sleep(Duration::from_millis(2));
         }
         until(&mut server, &mut clients, |server, clients| {
             let hash = server.cx.world().hash();
@@ -2262,9 +2294,7 @@ mod tests {
             let [corrections, ..] = client.client().corrected;
             assert!(corrections > 1, "corrected {corrections} times");
         }
-        // Ticks go ahead again until inputs come `LEAD` ticks before their ticks run. At real
-        // time's pace that is 2 or 3 late, and longer where turns come late, like on a loaded
-        // runner.
+        // Ticks go ahead again until inputs come `LEAD` ticks before their ticks run.
         until(&mut server, &mut clients, |_, clients| {
             let near = |client: &mut Node| (client.client().lead - LEAD as f64).abs() < 1.0;
             clients.iter_mut().all(near)
@@ -2286,53 +2316,40 @@ mod tests {
     #[test]
     fn a_client_that_starts_behind_catches_up_at_once() {
         let _real_time = crate::testing::real_time();
-        let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
-        let mut server = Node::new(&serve, Context::seeded(1));
-        let address = match server.stack.session_mut() {
-            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
-            _ => panic!("a server"),
-        };
-        let connect = Net::Connect(crate::args::Endpoint::Address(address));
-        let mut clients = [Node::new(&connect, Context::seeded(2))];
+        let mut server = Node::serving(Context::seeded(1), Game::default());
+        let mut clients = [server.joining(2)];
         // 150 ms each way, so some 20 ticks there and back.
         let link = Conditions {
             latency: Duration::from_millis(150),
             ..SLOW
         };
-        match server.stack.session_mut() {
-            Some(Session::Server(server)) => server.conditions = Some(link),
-            _ => panic!("a server"),
-        }
+        server.server().conditions = Some(link);
         clients[0].client().conditions = Some(link);
-        fn served(server: &mut Node) -> &mut [u64; 8] {
-            match server.stack.session_mut() {
-                Some(Session::Server(server)) => &mut server.served,
-                _ => panic!("a server"),
-            }
-        }
         until(&mut server, &mut clients, |server, _| {
-            served(server)[0] == 1
+            server.server().served[0] == 1
         });
         // The world is held a second before the client takes it.
-        let held = Instant::now();
-        while held.elapsed() < Duration::from_secs(1) {
+        let clock = server.clock.clone();
+        for _ in 0..500 {
+            clock.advance(Duration::from_millis(2));
             server.turn();
-            thread::sleep(Duration::from_millis(2));
         }
-        until(&mut server, &mut clients, |_, clients| clients[0].joined());
-        let joined = Instant::now();
-        // Jitter and lost packets make inputs 2 ticks late at most. A stall, like on a loaded
-        // runner, makes them later and restarts the second. Caught up at the client's own pace,
-        // inputs would be more than `LATE` late for 3.5 s.
+        // Its inputs come once both ends have proven where packets go.
+        until(&mut server, &mut clients, |server, clients| {
+            clients[0].joined() && server.server().clients[0].newest.is_some()
+        });
+        let joined = clock.now();
+        // Jitter and lost packets make inputs 2 ticks late at most, which restarts the second.
+        // Caught up at the client's own pace, inputs would be more than `LATE` late for 3.5 s.
         let (mut last, mut late, mut most_late) = (joined, 0, 0);
         let within = Duration::from_millis(2500);
         until(&mut server, &mut clients, |server, _| {
-            let served = served(server);
+            let served = &mut server.server().served;
             if served[7] > LATE as u64 {
-                (last, late, most_late) = (Instant::now(), late + served[6], served[7]);
+                (last, late, most_late) = (clock.now(), late + served[6], served[7]);
                 served[6..].fill(0);
             }
-            last.elapsed() >= Duration::from_secs(1) || last - joined > within
+            clock.now() - last >= Duration::from_secs(1) || last - joined > within
         });
         let caught_up = last - joined;
         assert!(
@@ -2356,12 +2373,15 @@ mod tests {
             address: None,
             relay: Some(at.clone()),
         };
-        let mut server = Node::new(&Net::Serve(listen), Context::seeded(1));
-        let connect = |seed| {
-            let endpoint = crate::args::Endpoint::Relay(at.clone());
-            Node::new(&Net::Connect(endpoint), Context::seeded(seed))
+        let node = |net, seed| {
+            let cx = Context::seeded(seed);
+            Node::of(&net, cx, Game::default(), Clock::default())
         };
-        let mut clients: Vec<Node> = (2..4).map(connect).collect();
+        let mut server = node(Net::Serve(listen), 1);
+        let mut clients = [2, 3].map(|seed| {
+            let endpoint = crate::args::Endpoint::Relay(at.clone());
+            node(Net::Connect(endpoint), seed)
+        });
         until(&mut server, &mut clients, |_, clients| {
             clients.iter().all(Node::joined)
         });
@@ -2385,17 +2405,18 @@ mod tests {
         });
         assert!(relay.forwarded() > 0);
         // Each link's packets go direct (the server's two and each client's), because no router
-        // stands on the loopback.
+        // stands on the loopback. One that a stalled thread leaves quiet goes back to the relay,
+        // then direct again.
         let mut direct = 0;
-        until(&mut server, &mut clients, |_, _| {
-            direct += logged
-                .codes
-                .try_iter()
-                .filter(|code| code == "net.direct")
-                .count();
+        until(&mut server, &mut clients, |server, clients| {
+            let codes = logged.codes.try_iter();
+            direct += codes.filter(|code| code == "net.direct").count();
+            let hears = |link: &Link| link.path.hears_direct();
             direct >= 4
+                && (server.server().clients.iter()).all(|client| hears(&client.link))
+                && (clients.iter_mut())
+                    .all(|client| client.client().link.as_ref().is_some_and(hears))
         });
-        assert_eq!(direct, 4);
         relay.stop();
     }
 
@@ -2414,9 +2435,13 @@ mod tests {
             address: None,
             relay: Some(at.clone()),
         };
-        let mut server = Node::new(&Net::Serve(listen), Context::seeded(1));
+        let node = |net, seed| {
+            let cx = Context::seeded(seed);
+            Node::of(&net, cx, Game::default(), Clock::default())
+        };
+        let mut server = node(Net::Serve(listen), 1);
         let endpoint = crate::args::Endpoint::Relay(at);
-        let mut clients = [Node::new(&Net::Connect(endpoint), Context::seeded(2))];
+        let mut clients = [node(Net::Connect(endpoint), 2)];
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
         let (bystander, aimed) = bystander();
         let Some(Session::Server(serving)) = server.stack.session_mut() else {
@@ -2434,11 +2459,9 @@ mod tests {
             || server.server().served[1] == 0
         {
             let states = server.server().served[1];
-            let late = start.elapsed() >= Duration::from_secs(10);
+            let late = start.elapsed() >= PATIENCE;
             assert!(!late, "probes {sizes:?}, {states} states sent");
-            server.turn();
-            clients[0].turn();
-            thread::sleep(Duration::from_millis(2));
+            step(&mut server, &mut clients);
             came_to(&bystander, &mut sizes);
         }
         assert!(sizes.iter().all(|&size| size == PROBE_BYTES), "{sizes:?}");
@@ -2455,16 +2478,8 @@ mod tests {
     #[test]
     fn a_client_s_hello_aims_only_probes_at_a_port_that_never_answers() {
         let _real_time = crate::testing::real_time();
-        let mut server = Node::new(
-            &Net::Serve(crate::args::Listen::at("127.0.0.1:0")),
-            Context::seeded(1),
-        );
-        let address = match server.stack.session_mut() {
-            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
-            _ => panic!("a server"),
-        };
-        let endpoint = crate::args::Endpoint::Address(address);
-        let mut clients = [Node::new(&Net::Connect(endpoint), Context::seeded(2))];
+        let mut server = Node::serving_by(Clock::default(), Context::seeded(1), Game::default());
+        let mut clients = [server.joining(2)];
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
         let (bystander, aimed) = bystander();
         let Some(Session::Server(serving)) = server.stack.session_mut() else {
@@ -2479,11 +2494,9 @@ mod tests {
             || server.server().served[1] == states
         {
             let sent = server.server().served[1] - states;
-            let late = start.elapsed() >= Duration::from_secs(10);
+            let late = start.elapsed() >= PATIENCE;
             assert!(!late, "probes {sizes:?}, {sent} states sent");
-            server.turn();
-            clients[0].turn();
-            thread::sleep(Duration::from_millis(2));
+            step(&mut server, &mut clients);
             came_to(&bystander, &mut sizes);
         }
         let most = start.elapsed().as_millis() / REPROBE.as_millis() + 1;
@@ -2663,16 +2676,8 @@ mod tests {
     #[test]
     fn a_forged_have_tick_leaves_delta_compression_intact() {
         let _real_time = crate::testing::real_time();
-        let mut server = Node::new(
-            &Net::Serve(crate::args::Listen::at("127.0.0.1:0")),
-            Context::seeded(1),
-        );
-        let address = match server.stack.session_mut() {
-            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
-            _ => panic!("a server"),
-        };
-        let endpoint = crate::args::Endpoint::Address(address);
-        let mut clients = [Node::new(&Net::Connect(endpoint), Context::seeded(2))];
+        let mut server = Node::serving(Context::seeded(1), Game::default());
+        let mut clients = [server.joining(2)];
 
         // Run until the client has acknowledged at least one state and delta compression keeps
         // unchanged tables (`served[5] > 0`).
@@ -2724,21 +2729,8 @@ mod tests {
     fn a_client_s_command_for_another_s_player_is_refused() {
         let _real_time = crate::testing::real_time();
         let logged = crate::testing::logged();
-        let mut server = Node::new(
-            &Net::Serve(crate::args::Listen::at("127.0.0.1:0")),
-            Context::seeded(1),
-        );
-        let address = match server.stack.session_mut() {
-            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
-            _ => panic!("a server"),
-        };
-        let connect = |seed| {
-            Node::new(
-                &Net::Connect(crate::args::Endpoint::Address(address.clone())),
-                Context::seeded(seed),
-            )
-        };
-        let mut clients: Vec<Node> = (2..4).map(connect).collect();
+        let mut server = Node::serving_by(Clock::default(), Context::seeded(1), Game::default());
+        let mut clients = [2, 3].map(|seed| server.joining(seed));
         until(&mut server, &mut clients, |_, clients| {
             clients.iter().all(Node::joined)
         });
@@ -2775,16 +2767,8 @@ mod tests {
     fn a_client_s_scene_is_refused() {
         let _real_time = crate::testing::real_time();
         let logged = crate::testing::logged();
-        let mut server = Node::new(
-            &Net::Serve(crate::args::Listen::at("127.0.0.1:0")),
-            Context::seeded(1),
-        );
-        let address = match server.stack.session_mut() {
-            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
-            _ => panic!("a server"),
-        };
-        let connect = Net::Connect(crate::args::Endpoint::Address(address));
-        let mut clients = vec![Node::new(&connect, Context::seeded(2))];
+        let mut server = Node::serving(Context::seeded(1), Game::default());
+        let mut clients = [server.joining(2)];
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
         assert_eq!(clients[0].cx.player(), Some(0));
         let scene = crate::Event::OpenScene("scenes/next.ron");
@@ -2813,46 +2797,30 @@ mod tests {
     fn a_client_given_another_code_is_refused() {
         let _real_time = crate::testing::real_time();
         let logged = crate::testing::logged();
-        let mut server = Node::new(
-            &Net::Serve(crate::args::Listen::at("127.0.0.1:0")),
-            Context::seeded(1),
-        );
-        let address = match server.stack.session_mut() {
-            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
-            _ => panic!("a server"),
-        };
+        let mut server = Node::serving_by(Clock::default(), Context::seeded(1), Game::default());
+        let address = server.server().listening.expect("listening").to_string();
         // The server's app and layers, so only the code differs.
         let (other, layers) = (
             "0000-0000-0000-0000-0000".parse(),
             server.stack.names().to_vec(),
         );
         let other = other.expect("a code");
-        let endpoint = crate::args::Endpoint::Address(address.clone());
+        let endpoint = crate::args::Endpoint::Address(address);
         let stranger = Client::start(&endpoint, other, "Tested", BUILD, &layers);
         let mut stranger = stranger.expect("started");
-        let mut refused = 0;
-        until_refused_and_after(|| {
-            server.turn();
-            assert!(matches!(stranger.turn(), Turn::None));
+        let refusals = || {
             let codes = logged.codes.try_iter();
-            refused += codes.filter(|code| code == "net.refused").count();
-            refused
+            codes.filter(|code| code == "net.refused").count()
+        };
+        let refused = until_refused_and_after(|| {
+            server.turn();
+            let served = refusals();
+            assert!(matches!(stranger.turn(), Turn::None));
+            [served, refusals()]
         });
-        // One refusal from each side.
-        assert_eq!(refused, 2);
-        let mut clients = [Node::new(
-            &Net::Connect(crate::args::Endpoint::Address(address)),
-            Context::seeded(2),
-        )];
+        assert_eq!(refused, [1, 1], "one refusal from each side");
+        let mut clients = [server.joining(2)];
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
-    }
-
-    /// A server of `game`, rooted at `dir`, and where its clients connect.
-    fn serving(dir: &Path, game: Game) -> (Node, Net) {
-        let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
-        let mut server = Node::of(&serve, Context::seeded(1).root(dir), game);
-        let connect = server.connect();
-        (server, connect)
     }
 
     /// A client's world takes its server's saves, so its scripts load what the server's do. The
@@ -2868,7 +2836,7 @@ mod tests {
         // The server's scripts save as `served`, which the client's never do.
         let served = spin(1, true).replace("\"spun\"", "\"served\"");
         let (server_dir, game) = Game::scripted("net-client-saves-server", &served);
-        let (mut server, connect) = serving(&server_dir.0, game);
+        let mut server = Node::serving(Context::seeded(1).root(&server_dir.0), game);
         let (client_dir, game) = Game::scripted("net-client-saves-client", &spin(1, true));
         let state = client_dir.0.join("state");
         fs::create_dir_all(&state).expect("a directory");
@@ -2876,7 +2844,7 @@ mod tests {
         fs::write(&file, OWN_SAVES).expect("written");
         let mut cx = Context::seeded(2).root(&client_dir.0);
         cx.keep_state_in(state);
-        let mut clients = [Node::of(&connect, cx, game)];
+        let mut clients = [server.connecting(cx, game)];
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
         let took = saves::line(clients[0].cx.world()).unwrap_or_default();
         assert!(took.contains("served"), "the server's saves: {took}");
@@ -2903,12 +2871,9 @@ mod tests {
         for served in [true, false] {
             let logged = crate::testing::logged();
             let (cx, game) = modded(&installed, 1);
-            let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
-            let mut server = Node::of(&serve, cx, game);
-            let address = server.server().listening.expect("listening").to_string();
-            let connect = Net::Connect(crate::args::Endpoint::Address(address));
+            let mut server = Node::serving(cx, game);
             let (cx, game) = modded(&installed, 2);
-            let mut clients = [Node::of(&connect, cx, game)];
+            let mut clients = [server.connecting(cx, game)];
             until(&mut server, &mut clients, |_, clients| clients[0].joined());
             let late = match served {
                 true => &server,
@@ -2944,10 +2909,10 @@ mod tests {
         let _real_time = crate::testing::real_time();
         let logged = crate::testing::logged();
         let (server_dir, game) = Game::scripted("net-own-scripts-server", &spin(1, false));
-        let (mut server, connect) = serving(&server_dir.0, game);
+        let mut server = Node::serving(Context::seeded(1).root(&server_dir.0), game);
         let (client_dir, game) = Game::scripted("net-own-scripts-client", &spin(100, false));
         let cx = Context::seeded(2).root(&client_dir.0);
-        let mut clients = [Node::of(&connect, cx, game)];
+        let mut clients = [server.connecting(cx, game)];
         let own = clients[0].cx.script.hosts.applied();
         assert_ne!(own, server.cx.script.hosts.applied());
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
@@ -2966,10 +2931,8 @@ mod tests {
     #[test]
     fn a_server_s_full_ring_reuses_its_memory() {
         let _real_time = crate::testing::real_time();
-        let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
-        let mut server = Node::of(&serve, Context::seeded(1), Rewinding(6));
-        let connect = server.connect();
-        let mut clients = [Node::of(&connect, Context::seeded(2), Rewinding(6))];
+        let mut server = Node::serving(Context::seeded(1), Rewinding(6));
+        let mut clients = [server.connecting(Context::seeded(2), Rewinding(6))];
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
         let at = server.stepper.ticks + 20;
         let mut full = None;
@@ -3070,11 +3033,12 @@ mod tests {
         let logged = crate::testing::logged();
         let dir = Scratch::new("server-cells");
         let root = project(&dir.0);
-        let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
-        let mut server = Node::of(&serve, Context::seeded(1).root(&root), Players);
-        let connect = server.connect();
-        let node = |seed| Node::of(&connect, Context::seeded(seed).root(&root), Players);
-        let mut clients = vec![node(2), node(3)];
+        let mut server = Node::serving(Context::seeded(1).root(&root), Players);
+        let joining = |server: &mut Node, seed| {
+            let cx = Context::seeded(seed).root(&root);
+            server.connecting(cx, Players)
+        };
+        let mut clients = vec![joining(&mut server, 2), joining(&mut server, 3)];
         until(&mut server, &mut clients, |_, clients| {
             clients.iter().all(Node::joined)
         });
@@ -3134,7 +3098,7 @@ mod tests {
         assert_eq!(state.kept[&Cell(IVec3::ZERO)].texts.len(), 1);
 
         // A third client, without a streaming source.
-        clients.push(node(4));
+        clients.push(joining(&mut server, 4));
         until(&mut server, &mut clients, |_, clients| clients[2].joined());
         let late = &clients[2];
         assert_eq!(late.cx.player(), Some(2));
@@ -3163,7 +3127,7 @@ mod tests {
 
     /// A resource that saves once its lock is free.
     ///
-    /// It waits while the test holds the lock, for at most 5 s.
+    /// It waits while the test holds the lock, for at most [`PATIENCE`].
     #[derive(Clone, Default)]
     struct Gate(Arc<std::sync::Mutex<()>>);
 
@@ -3173,8 +3137,8 @@ mod tests {
         fn save(&self, _: &World) -> Result<String> {
             let start = Instant::now();
             while self.0.try_lock().is_err() {
-                if start.elapsed() > Duration::from_secs(5) {
-                    return Err(gg_core::Error::new(TEST_GATE, "held for 5 s"));
+                if start.elapsed() > PATIENCE {
+                    return Err(gg_core::Error::new(TEST_GATE, "held too long"));
                 }
                 thread::sleep(Duration::from_millis(1));
             }
@@ -3217,14 +3181,10 @@ mod tests {
         let _real_time = crate::testing::real_time();
         let logged = crate::testing::logged();
         let gate = Gate::default();
-        let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
-        let mut server = Node::of(&serve, Context::seeded(1), Gated(gate.clone()));
-        let connect = server.connect();
-        let mut clients = [Node::of(
-            &connect,
-            Context::seeded(2),
-            Gated(Gate::default()),
-        )];
+        // In real time, because turns on a driven clock wait for the thread.
+        let game = Gated(gate.clone());
+        let mut server = Node::serving_by(Clock::default(), Context::seeded(1), game);
+        let mut clients = [server.connecting(Context::seeded(2), Gated(Gate::default()))];
         let taken = |client: &mut Node| client.client().corrected[3];
         until(&mut server, &mut clients, |_, clients| {
             clients[0].joined() && taken(&mut clients[0]) > 0
@@ -3586,17 +3546,20 @@ mod tests {
         let _alone = crate::testing::alone();
         let logged = crate::testing::logged();
         let scratch = fox_files("server-3d");
-        let clock = Clock::driven();
         // The server's hashes, then each client's, by seed.
         let hashes: [Hashes; 3] = Default::default();
-        let node = |net: &Net, seed: u64| {
-            let cx = Context::seeded(seed).root(scratch.0.clone());
+        let run = |seed: u64| {
             let kept = hashes[seed as usize - 1].clone();
-            Node::driven(net, cx, Arena::new(&scratch.0, kept), clock.clone())
+            let cx = Context::seeded(seed).root(scratch.0.clone());
+            (cx, Arena::new(&scratch.0, kept))
         };
-        let mut server = node(&Net::Serve(crate::args::Listen::at("127.0.0.1:0")), 1);
-        let connect = server.connect();
-        let mut clients = [node(&connect, 2), node(&connect, 3)];
+        let (cx, arena) = run(1);
+        let mut server = Node::serving(cx, arena);
+        let mut clients = [2, 3].map(|seed| {
+            let (cx, arena) = run(seed);
+            server.connecting(cx, arena)
+        });
+        let clock = server.clock.clone();
         until(&mut server, &mut clients, |_, clients| {
             clients.iter().all(Node::joined)
         });
@@ -3698,14 +3661,12 @@ mod tests {
 
         let _real_time = crate::testing::real_time();
         let logged = crate::testing::logged();
-        let listen = crate::args::Listen::at("127.0.0.1:0");
-        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
-        let address = server.listening.expect("listening");
+        let (mut server, address) = still();
 
         // Occupy all 256 player slots (0..=255) with inert joined remotes.
         let mut peers = Vec::with_capacity(256);
         for player in 0..=u8::MAX {
-            let [(other, other_keys), (stream, keys)] = secure::linked();
+            let [(other, _), (stream, keys)] = secure::linked();
             let hangup = Hangup::of(&stream).expect("a hangup");
             let mut link = Link::new(
                 stream,
@@ -3713,7 +3674,7 @@ mod tests {
                 keys,
                 true,
                 None,
-                Clock::default(),
+                Clock::driven(),
                 CLIENT_READS,
                 None,
             )
@@ -3742,9 +3703,8 @@ mod tests {
                 cells: BTreeSet::new(),
                 texts: BTreeMap::new(),
             });
-            peers.push((other, Sealer::new(Arc::new(other_keys))));
+            peers.push(other);
         }
-        let peers = Alive::new(peers);
 
         let valid_hello = super::super::hello(PROTOCOL, "Tested", BUILD, "", "-", 1);
         let start = Instant::now();
@@ -3755,9 +3715,7 @@ mod tests {
                 secure::handshake(&mut stream, Makes(&TESTED.code())).expect("a handshake"),
             );
             let mut sealer = Sealer::new(Arc::clone(&keys));
-            stream
-                .set_read_timeout(Some(super::super::LOST))
-                .expect("a timeout");
+            stream.set_read_timeout(Some(PATIENCE)).expect("a timeout");
             sealer
                 .write(&mut stream, valid_hello.as_bytes())
                 .expect("said hello");
@@ -3774,7 +3732,7 @@ mod tests {
             });
             let wait = Instant::now();
             while !reader.is_finished() {
-                assert!(wait.elapsed() < Duration::from_secs(5), "never refused");
+                assert!(wait.elapsed() < PATIENCE, "never refused");
                 let _ = server.turn(next);
                 next += 1;
                 thread::sleep(Duration::from_millis(1));
@@ -3784,8 +3742,15 @@ mod tests {
                 last.starts_with("refused ") && last.contains("as many players"),
                 "expected server-full refusal, got {last:?}"
             );
+            // Its place comes back once its link's writing thread has let it go.
+            while server.under_way() > 0 {
+                assert!(wait.elapsed() < PATIENCE, "its place never came back");
+                let _ = server.turn(next);
+                next += 1;
+                thread::sleep(Duration::from_millis(1));
+            }
         }
-        peers.end().expect("the server kept every player");
+        assert_eq!(server.client_count(), 256, "the server kept every player");
 
         let elapsed = start.elapsed().as_secs() as usize;
         let bucket_logged = server.refusals_logged() as usize;
@@ -3822,9 +3787,7 @@ mod tests {
         use super::super::secure::{Opened, Sealer};
 
         let _real_time = crate::testing::real_time();
-        let listen = crate::args::Listen::at("127.0.0.1:0");
-        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
-        let address = server.listening.expect("listening");
+        let (mut server, address) = still();
         let mut next = 0u64;
 
         let connect_and_send = |payload: &[u8]| {
@@ -3833,9 +3796,7 @@ mod tests {
                 secure::handshake(&mut stream, Makes(&TESTED.code())).expect("a handshake"),
             );
             let mut sealer = Sealer::new(Arc::clone(&keys));
-            stream
-                .set_read_timeout(Some(super::super::LOST))
-                .expect("a timeout");
+            stream.set_read_timeout(Some(PATIENCE)).expect("a timeout");
             sealer.write(&mut stream, payload).expect("sent");
             (stream, keys)
         };
@@ -3849,7 +3810,7 @@ mod tests {
             });
             let wait = Instant::now();
             while !reader.is_finished() || server.client_count() > 0 {
-                assert!(wait.elapsed() < Duration::from_secs(5), "never dropped");
+                assert!(wait.elapsed() < PATIENCE, "never dropped");
                 let _ = server.turn(next);
                 next += 1;
                 thread::sleep(Duration::from_millis(1));
@@ -3879,7 +3840,7 @@ mod tests {
             });
             let wait = Instant::now();
             while !reader.is_finished() || server.client_count() > 0 {
-                assert!(wait.elapsed() < Duration::from_secs(5), "never refused");
+                assert!(wait.elapsed() < PATIENCE, "never refused");
                 let _ = server.turn(next);
                 next += 1;
                 thread::sleep(Duration::from_millis(1));
@@ -3900,7 +3861,6 @@ mod tests {
             server.clients.push(client);
             peers.push(peer);
         }
-        let peers = Alive::new(peers);
         {
             let valid_hello = super::super::hello(PROTOCOL, "Tested", BUILD, "", "-", 1);
             let (stream, keys) = connect_and_send(valid_hello.as_bytes());
@@ -3917,10 +3877,7 @@ mod tests {
             });
             let wait = Instant::now();
             while !reader.is_finished() || server.client_count() > 256 {
-                assert!(
-                    wait.elapsed() < Duration::from_secs(5),
-                    "never refused full"
-                );
+                assert!(wait.elapsed() < PATIENCE, "never refused full");
                 let _ = server.turn(next);
                 next += 1;
                 thread::sleep(Duration::from_millis(1));
@@ -3933,7 +3890,7 @@ mod tests {
                 "server-full refusal must consume exactly 1 token"
             );
         }
-        peers.end().expect("the server kept every player");
+        assert_eq!(server.client_count(), 256, "the server kept every player");
     }
 
     #[derive(Clone, Copy, Debug, Reflect)]
@@ -4022,9 +3979,11 @@ mod tests {
     #[test]
     fn a_client_spawns_into_the_same_slots_as_a_server_with_log_vacant_slots() {
         let _real_time = crate::testing::real_time();
-        let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
-        let mut server = Node::of(&serve, Context::seeded(1), Spawner);
-        let mut clients = [Node::of(&server.connect(), Context::seeded(2), Spawner)];
+        let mut server = Node::serving(Context::seeded(1), Spawner);
+        let mut clients = [server.connecting(Context::seeded(2), Spawner)];
+        // A command that comes late, as after a lost packet, corrects its client too.
+        server.server().conditions = None;
+        clients[0].client().conditions = None;
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
 
         let keeper = keep_slots(&mut server);
@@ -4038,6 +3997,9 @@ mod tests {
             });
             assert_eq!(clients[0].cx.world().hash(), server.cx.world().hash());
         };
+        until(&mut server, &mut clients, |server, _| {
+            server.server().clients[0].lead > 0
+        });
         settle(&mut server, &mut clients);
         let before = clients[0].client().corrected[0];
         clients[0].queue(SpawnOne {
@@ -4061,24 +4023,18 @@ mod tests {
     #[test]
     fn a_client_keeps_undo_vacant_slots_on_initial_join_before_first_state() {
         let _real_time = crate::testing::real_time();
-        let clock = Clock::driven();
-        let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
-        let mut server = Node::driven(&serve, Context::seeded(1), Spawner, clock.clone());
+        let mut server = Node::serving(Context::seeded(1), Spawner);
+        let clock = server.clock.clone();
         server.server().conditions = None;
         let keeper = keep_slots(&mut server);
-        let mut client = Node::driven(
-            &server.connect(),
-            Context::seeded(2),
-            Spawner,
-            clock.clone(),
-        );
+        let mut client = server.connecting(Context::seeded(2), Spawner);
         client.client().conditions = None;
 
         // Join without ticking the server, then run only the client's predicted tick.
         let start = Instant::now();
         while !client.joined() {
-            assert!(start.elapsed() < Duration::from_secs(5), "never joined");
-            clock.advance(Tick::DT);
+            assert!(start.elapsed() < PATIENCE, "never joined");
+            clock.advance(Duration::from_millis(1));
             server.net_turn();
             client.net_turn();
             thread::sleep(Duration::from_millis(1));
@@ -4101,18 +4057,15 @@ mod tests {
         let predicted = spawned_on(&client, 77).expect("client spawned immediately");
         assert_eq!(spawned_on(&server, 77), None);
 
-        let start = Instant::now();
         let mut spawned_at = None;
-        while spawned_at.is_none_or(|tick| !client.client().settled(tick)) {
-            assert!(start.elapsed() < Duration::from_secs(5), "never settled");
-            clock.advance(Tick::DT);
-            server.turn();
-            client.turn();
-            if spawned_at.is_none() && spawned_on(&server, 77).is_some() {
+        let mut clients = [client];
+        until(&mut server, &mut clients, |server, clients| {
+            if spawned_at.is_none() && spawned_on(server, 77).is_some() {
                 spawned_at = Some(server.stepper.ticks);
             }
-            thread::sleep(Duration::from_millis(1));
-        }
+            spawned_at.is_some_and(|tick| clients[0].client().settled(tick))
+        });
+        let [client] = clients;
         assert_eq!(spawned_on(&server, 77), Some(predicted));
         assert_eq!(spawned_on(&client, 77), Some(predicted));
         assert_eq!(client.cx.world().hash(), server.cx.world().hash());
@@ -4167,18 +4120,13 @@ mod tests {
             ("60 Hz frame", Duration::from_nanos(16_666_667), true),
         ] {
             let _real_time = crate::testing::real_time();
-            let clock = Clock::driven();
-            let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
-            let mut server = Node::driven(&serve, Context::seeded(1), MovingSprite, clock.clone());
-            let address = server.server().listening.expect("listening").to_string();
-            let connect = Net::Connect(crate::args::Endpoint::Address(address));
-            let mut clients = [Node::driven(
-                &connect,
-                Context::seeded(2),
-                MovingSprite,
-                clock.clone(),
-            )];
-            until(&mut server, &mut clients, |_, clients| clients[0].joined());
+            let mut server = Node::serving(Context::seeded(1), MovingSprite);
+            let mut clients = [server.connecting(Context::seeded(2), MovingSprite)];
+            let clock = server.clock.clone();
+            // With a state taken, only packets are still to come, which this thread carries.
+            until(&mut server, &mut clients, |_, clients| {
+                clients[0].joined() && clients[0].client().corrected[3] > 0
+            });
 
             // Queue a command on the client and step one tick so the command moves into
             // `client.ours` and moves the sprite locally to x = 17.
@@ -4188,10 +4136,7 @@ mod tests {
             });
             let start = Instant::now();
             while clients[0].score() != [17, 0] {
-                assert!(
-                    start.elapsed() < Duration::from_secs(5),
-                    "{label}: command never ticked"
-                );
+                assert!(start.elapsed() < PATIENCE, "{label}: command never ticked");
                 clock.advance(Tick::DT);
                 clients[0].turn();
             }
@@ -4201,7 +4146,7 @@ mod tests {
             let start = Instant::now();
             while !clients[0].stack.client_needs_tick(clients[0].stepper.ticks) {
                 assert!(
-                    start.elapsed() < Duration::from_secs(10),
+                    start.elapsed() < PATIENCE,
                     "{label}: client never entered behind-state-with-commands condition"
                 );
                 clock.advance(Tick::DT);
@@ -4273,16 +4218,12 @@ mod tests {
 
         let _real_time = crate::testing::real_time();
         let logged = crate::testing::logged();
-        let listen = crate::args::Listen::at("127.0.0.1:0");
-        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
-        let address = server.listening.expect("listening");
+        let (mut server, address) = still();
         let mut stream = TcpStream::connect(address).expect("connected");
         let keys =
             Arc::new(secure::handshake(&mut stream, Makes(&TESTED.code())).expect("a handshake"));
         let mut sealer = Sealer::new(Arc::clone(&keys));
-        stream
-            .set_read_timeout(Some(super::super::LOST))
-            .expect("a timeout");
+        stream.set_read_timeout(Some(PATIENCE)).expect("a timeout");
         let old = super::super::hello("gg-server 10", "Tested", BUILD, "", "-", 1);
         sealer
             .write(&mut stream, old.as_bytes())
@@ -4295,7 +4236,7 @@ mod tests {
         let server_thread = {
             let mut refused = false;
             while !refused {
-                assert!(start.elapsed() < Duration::from_secs(5), "never refused");
+                assert!(start.elapsed() < PATIENCE, "never refused");
                 let _ = server.turn(next);
                 next += 1;
                 if logged.codes.try_iter().any(|c| c == "net.refused") {
@@ -4366,17 +4307,11 @@ mod tests {
             fs::write(file, meta.text()).expect("its ID file");
         }
 
-        let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
-        let mut server = Node::of(
-            &serve,
-            Context::seeded(1).root(&ours),
-            ServerPainter::default(),
-        );
-        let address = server.server().listening.expect("listening").to_string();
-        let connect = Net::Connect(crate::args::Endpoint::Address(address));
+        let cx = Context::seeded(1).root(&ours);
+        let mut server = Node::serving(cx, ServerPainter::default());
         let mut cx = Context::seeded(2).root(&theirs);
         cx.name_as([]);
-        let mut clients = [Node::of(&connect, cx, ServerPainter::default())];
+        let mut clients = [server.connecting(cx, ServerPainter::default())];
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
 
         let textured = |node: &Node, path: &str| {
@@ -4574,32 +4509,25 @@ mod tests {
         // `points[0] == 0`, then receives a server state from `block_at < target` setting
         // `points[0] = 1`; rollback drops and re-runs `target` without asking, so neither fires.
         {
-            let clock = Clock::driven();
             let ask_at = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
             let block_at = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
-            let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
-            let mut server = Node::driven(
-                &serve,
+            let mut server = Node::serving(
                 Context::seeded(1),
                 Asking {
                     ask_at: Arc::clone(&ask_at),
                     block_at: Some(Arc::clone(&block_at)),
                     remote_moves: false,
                 },
-                clock.clone(),
             );
+            let clock = server.clock.clone();
             server.server().conditions = None;
-            let address = server.server().listening.expect("listening").to_string();
-            let connect = Net::Connect(crate::args::Endpoint::Address(address));
-            let mut clients = [Node::driven(
-                &connect,
+            let mut clients = [server.connecting(
                 Context::seeded(2),
                 Asking {
                     ask_at: Arc::clone(&ask_at),
                     block_at: None,
                     remote_moves: false,
                 },
-                clock.clone(),
             )];
             clients[0].client().conditions = None;
             // Wait until the client has joined and taken at least one state so the direct UDP
@@ -4618,7 +4546,7 @@ mod tests {
             // Step ONLY the client past `target` while server stays behind `block`.
             let start = Instant::now();
             while clients[0].stepper.ticks <= target {
-                assert!(start.elapsed() < Duration::from_secs(5), "client stalled");
+                assert!(start.elapsed() < PATIENCE, "client stalled");
                 clock.advance(Tick::DT);
                 clients[0].turn();
             }
@@ -4638,7 +4566,7 @@ mod tests {
             let start = Instant::now();
             while clients[0].client().corrected[0] == corrections_before {
                 assert!(
-                    start.elapsed() < Duration::from_secs(5),
+                    start.elapsed() < PATIENCE,
                     "client never corrected to blocking state"
                 );
                 clock.advance(Tick::DT);
@@ -4662,7 +4590,7 @@ mod tests {
             let done = target + 8;
             let start = Instant::now();
             while !clients[0].client().settled(done) {
-                assert!(start.elapsed() < Duration::from_secs(5), "never settled");
+                assert!(start.elapsed() < PATIENCE, "never settled");
                 clock.advance(Tick::DT);
                 server.turn();
                 clients[0].turn();
@@ -4682,9 +4610,7 @@ mod tests {
         // stay deferred until an in-time server state passes `target`, then both apply.
         {
             let ask_at = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
-            let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
-            let mut server = Node::of(
-                &serve,
+            let mut server = Node::serving(
                 Context::seeded(1),
                 Asking {
                     ask_at: Arc::clone(&ask_at),
@@ -4692,10 +4618,7 @@ mod tests {
                     remote_moves: false,
                 },
             );
-            let address = server.server().listening.expect("listening").to_string();
-            let connect = Net::Connect(crate::args::Endpoint::Address(address));
-            let mut clients = [Node::of(
-                &connect,
+            let mut clients = [server.connecting(
                 Context::seeded(2),
                 Asking {
                     ask_at: Arc::clone(&ask_at),
@@ -4729,9 +4652,7 @@ mod tests {
         // must apply once an in-time server state passes `target`.
         {
             let ask_at = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
-            let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
-            let mut server = Node::of(
-                &serve,
+            let mut server = Node::serving(
                 Context::seeded(1),
                 Asking {
                     ask_at: Arc::clone(&ask_at),
@@ -4739,10 +4660,7 @@ mod tests {
                     remote_moves: true,
                 },
             );
-            let address = server.server().listening.expect("listening").to_string();
-            let connect = Net::Connect(crate::args::Endpoint::Address(address));
-            let mut clients = [Node::of(
-                &connect,
+            let mut clients = [server.connecting(
                 Context::seeded(2),
                 Asking {
                     ask_at: Arc::clone(&ask_at),

@@ -43,6 +43,11 @@ pub(super) enum Command {
     Add { player: u8, points: u32 },
 }
 
+/// How long a test waits in real time for what takes a moment on an idle machine.
+///
+/// A busy one can take many seconds. Only a test that fails waits this out.
+pub(super) const PATIENCE: Duration = Duration::from_secs(120);
+
 /// Two players whose commands add to their scores.
 ///
 /// Loads the scene at `scene` and the script at `script`, if given.
@@ -55,7 +60,7 @@ pub(super) struct Game {
     /// Whether its peers predict inputs (rollback), and what its link does to packets.
     rollback: bool,
     link: Option<Conditions>,
-    /// The clock its peers read, if the test drives it ([`driven`]).
+    /// The clock its peers read, in place of the one the test drives ([`test_clock`]).
     clock: Option<Clock>,
     networked: Rc<RefCell<Vec<(&'static str, bool)>>>,
 }
@@ -186,6 +191,19 @@ impl Game {
     }
 }
 
+thread_local! {
+    static TEST_CLOCK: Clock = Clock::driven();
+}
+
+/// The clock this thread's test drives, which its peers read unless their game says otherwise.
+///
+/// It stands still while a test only waits, so nothing that the engine gives up on in time, such
+/// as a silent link ([`LOST`]), can pass for what the test waits for. It moves on in [`pause`] and
+/// [`driven`]. Tests on the OS's clock check nothing that a late frame changes.
+fn test_clock() -> Clock {
+    TEST_CLOCK.with(Clock::clone)
+}
+
 struct Peer {
     stack: Stack,
     cx: Context,
@@ -199,10 +217,7 @@ impl Peer {
         stack.push_layer(game);
         let mut peer = Self::of(stack, net, cx, rollback, link);
         if let Some(clock) = clock {
-            let lockstep = peer.net();
-            lockstep.clock = clock;
-            // The link's losses and jitter are the same each run.
-            lockstep.random = if matches!(net, Net::Host(_)) { 1 } else { 2 };
+            peer.net().clock = clock;
         }
         peer
     }
@@ -222,6 +237,9 @@ impl Peer {
         if let Some(link) = link {
             lockstep.condition(link);
         }
+        lockstep.clock = test_clock();
+        // The link's losses and jitter are the same each run.
+        lockstep.random = if matches!(net, Net::Host(_)) { 1 } else { 2 };
         stack.lockstep(lockstep);
         stack.attach(&mut cx).expect("loaded");
         Self { stack, cx, next: 0 }
@@ -247,7 +265,7 @@ impl Peer {
         let game = Game {
             rollback: net.window > 0,
             link: net.conditions,
-            clock: net.clock.is_driven().then(|| net.clock.clone()),
+            clock: Some(net.clock.clone()),
             ..Game::default()
         };
         let joiner = Self::new(
@@ -328,10 +346,7 @@ fn join(host: &mut Peer, joiner: &mut Peer) {
     let at = host.next;
     let start = Instant::now();
     while host.net().from.is_none() {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the joiner never connected"
-        );
+        assert!(start.elapsed() < PATIENCE, "the joiner never connected");
         host.stack.net_turn(&mut host.cx, host.next);
         joiner.turn();
         pause(host);
@@ -342,14 +357,14 @@ fn join(host: &mut Peer, joiner: &mut Peer) {
 
 /// Turns both until each has taken its queued commands into its inputs.
 ///
-/// Returns the first tick neither has sent for (its delay on from its next). After it none of those
-/// applies, except ones a falling delay held back, at it. One still queued might go out at a delay
-/// a busy machine raised.
+/// Returns the first tick neither has sent for (its delay on from its next). None of those applies
+/// after it.
 fn sent(host: &mut Peer, joiner: &mut Peer) -> u64 {
     let taken = |peer: &mut Peer| {
-        peer.stack
-            .commands_of(0)
-            .is_none_or(|queue| queue.is_empty())
+        // Inputs that a falling delay holds back go out next turn, at whatever the delay is then.
+        let held = peer.net().held.is_some();
+        let queue = peer.stack.commands_of(0);
+        !held && queue.is_none_or(|queue| queue.is_empty())
     };
     until(host, joiner, |host, joiner| taken(host) && taken(joiner));
     host.net().tagged.max(joiner.net().tagged)
@@ -358,21 +373,30 @@ fn sent(host: &mut Peer, joiner: &mut Peer) -> u64 {
 fn until(host: &mut Peer, joiner: &mut Peer, mut done: impl FnMut(&mut Peer, &mut Peer) -> bool) {
     let start = Instant::now();
     while !done(host, joiner) {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the peers never got there"
-        );
+        assert!(start.elapsed() < PATIENCE, "the peers never got there");
         host.turn();
         joiner.turn();
         pause(host);
     }
 }
 
+/// Turns both until each has timed its link, so packets go both ways.
+///
+/// The lines that prove the way come by the links' threads, which a busy machine runs late.
+fn timed(host: &mut Peer, joiner: &mut Peer) {
+    until(host, joiner, |host, joiner| {
+        [host, joiner].into_iter().all(|peer| {
+            let link = peer.net().link.as_ref();
+            link.is_some_and(|link| link.trip.mean.is_some())
+        })
+    });
+}
+
 /// The one ahead waits at `at`, its frames turning without ticking.
 fn meet(host: &mut Peer, joiner: &mut Peer, at: u64) {
     let start = Instant::now();
     while host.next < at || joiner.next < at {
-        if start.elapsed() >= Duration::from_secs(10) {
+        if start.elapsed() >= PATIENCE {
             let state = |peer: &mut Peer| {
                 let next = peer.next;
                 let net = peer.net();
@@ -407,19 +431,19 @@ fn settle(host: &mut Peer, joiner: &mut Peer, at: u64) {
         net.whole >= at && net.predicted.is_empty()
     };
     while !(settled(host) && settled(joiner)) {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the peers never settled"
-        );
+        assert!(start.elapsed() < PATIENCE, "the peers never settled");
         host.wait();
         joiner.wait();
         pause(host);
     }
 }
 
-/// Pauses a millisecond between the turns of [`join`], [`until`], [`meet`] and [`settle`].
+/// Pauses a millisecond between turns, such as those of [`join`], [`until`], [`meet`] and
+/// [`settle`].
 ///
-/// If the test drives the peers' clock, the millisecond passes on that clock too.
+/// If the test drives the peers' clock, the millisecond passes on that clock too, however long the
+/// machine takes. So [`SLOW`]'s latency is some 20 turns, and a peer turning each time predicts
+/// the other's inputs.
 fn pause(host: &mut Peer) {
     let clock = &host.net().clock;
     if clock.is_driven() {
@@ -428,7 +452,7 @@ fn pause(host: &mut Peer) {
     thread::sleep(Duration::from_millis(1));
 }
 
-/// Turns both in real time for at least `least`, until `done` holds, failing 10 seconds after that.
+/// Turns both in real time for at least `least`, until `done` holds.
 ///
 /// Each frame, each peer takes packets and runs the ticks owed since its last frame, paced like
 /// [`Stepper::step`] does. [`turn`](Peer::turn) runs one tick per turn instead.
@@ -452,7 +476,7 @@ fn real_time(
             break;
         }
         let late = start.elapsed().saturating_sub(least);
-        assert!(late < Duration::from_secs(10), "the peers never got there");
+        assert!(late < PATIENCE, "the peers never got there");
         for (peer, stepper, last) in &mut peers {
             let frame = Instant::now();
             let dt = frame - mem::replace(last, frame);
@@ -472,7 +496,8 @@ fn real_time(
 ///
 /// Each turn moves the clock on a tick's time. Each peer paces and runs its owed ticks by that
 /// clock. Then it turns both until each has taken every packet the other sent that turn. Late
-/// frames on a busy machine change nothing the peers measure.
+/// frames on a busy machine change nothing the peers measure. It starts once both have [`timed`]
+/// their link.
 fn driven(
     host: &mut Peer,
     joiner: &mut Peer,
@@ -481,6 +506,7 @@ fn driven(
 ) {
     let clock = host.net().clock.clone();
     assert!(clock.is_driven(), "the test drives the peers' clock");
+    timed(host, joiner);
     let mut peers = [host, joiner].map(|peer| {
         let mut stepper = crate::main_loop::Stepper::default();
         stepper.jump_to(peer.next);
@@ -505,8 +531,9 @@ fn driven(
         loop {
             let [host, joiner] = peers.each_mut().map(|(peer, _)| packets(peer));
             let [(host_sent, host_got), (joiner_sent, joiner_got)] = before;
-            let delivered = joiner.1 - joiner_got >= host.0 - host_sent
-                && host.1 - host_got >= joiner.0 - joiner_sent;
+            // A link made anew has counted fewer. The tests check that none was lost.
+            let delivered = joiner.1.saturating_sub(joiner_got) >= host.0.saturating_sub(host_sent)
+                && host.1.saturating_sub(host_got) >= joiner.0.saturating_sub(joiner_sent);
             if delivered || start.elapsed() >= Duration::from_secs(1) {
                 break;
             }
@@ -552,10 +579,7 @@ fn queue(host: &mut Peer, joiner: &mut Peer, queued: &mut [u32; 2]) {
 fn a_lockstep_session_s_delay_follows_its_link() {
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
-    let game = Game {
-        clock: Some(Clock::driven()),
-        ..Game::default()
-    };
+    let game = Game { ..Game::default() };
     let mut host = Peer::host(Context::seeded(1), game, 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
@@ -645,7 +669,6 @@ fn rollback_peers_predict_as_far_as_their_link_needs_and_keep_alike_in_time() {
     let game = Game {
         rollback: true,
         link: Some(link),
-        clock: Some(Clock::driven()),
         ..Game::default()
     };
     let mut host = Peer::host(Context::seeded(1), game, 1);
@@ -1056,34 +1079,29 @@ fn a_joiner_and_its_host_step_physics_alike_after_a_join() {
 /// - what the peer took late, because only the latest packet times the way there and back;
 /// - what the other peer held while this one sent nothing (its echo of the clock).
 ///
-/// So neither delay goes to the most.
+/// So neither delay rises.
 #[test]
 fn a_peer_whose_frames_stop_awhile_leaves_the_delay_as_it_was() {
     let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let clock = test_clock();
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
-    real_time(
-        &mut host,
-        &mut joiner,
-        Duration::from_millis(200),
-        |_, _| true,
-    );
-    let stopped = Instant::now();
-    while stopped.elapsed() < Duration::from_millis(500) {
+    let play = |host: &mut Peer, joiner: &mut Peer, time| {
+        driven(host, joiner, time, &mut |_, _| {});
+    };
+    play(&mut host, &mut joiner, Duration::from_millis(200));
+    // The joiner's frames stop for half a second.
+    for _ in 0..32 {
+        clock.advance(Tick::DT);
         host.turn();
-        thread::sleep(Duration::from_millis(1));
     }
-    real_time(
-        &mut host,
-        &mut joiner,
-        Duration::from_millis(300),
-        |_, _| true,
-    );
-    // Timed by the stop, the joiner's delay would be the most, 16. With tests on every thread, both
-    // delays reach 8 or so.
+    play(&mut host, &mut joiner, Duration::from_millis(300));
+    // Timed by the stop, the joiner's delay would be the most, 16.
     let delays = [host.net().delay, joiner.net().delay];
-    assert!(delays.iter().all(|&delay| delay < MOST_DELAY), "{delays:?}");
+    assert!(delays.iter().all(|&delay| delay <= DELAY), "{delays:?}");
+    assert!(!logged.codes.try_iter().any(|code| code == "net.lost"));
 }
 
 /// A peer counts each stall its ticks make waiting for the other's inputs.
@@ -1094,7 +1112,11 @@ fn a_peer_whose_frames_stop_awhile_leaves_the_delay_as_it_was() {
 #[test]
 fn a_peer_counts_its_stalls_and_their_time() {
     let _real_time = crate::testing::real_time();
-    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let game = Game {
+        clock: Some(Clock::default()),
+        ..Game::default()
+    };
+    let mut host = Peer::host(Context::seeded(1), game, 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
     real_time(
@@ -1112,7 +1134,7 @@ fn a_peer_counts_its_stalls_and_their_time() {
     // millisecond takes 15 or so, as on Windows, those turns take 100 ms or so.
     while stopped.elapsed() < Duration::from_millis(300) || host.net().stalls.since.is_none() {
         assert!(
-            stopped.elapsed() < Duration::from_secs(10),
+            stopped.elapsed() < PATIENCE,
             "the host never waited for the joiner's inputs"
         );
         host.wait();
@@ -1222,6 +1244,7 @@ fn rollback_peers_over_a_slow_link_apply_each_command_once_and_hash_alike() {
     let mut host = Peer::host(Context::seeded(1), game, 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
+    timed(&mut host, &mut joiner);
     // The host's player gives a command at each turn, and the joiner's at every third, like keys
     // change.
     let mut queued = [0; 2];
@@ -1240,7 +1263,7 @@ fn rollback_peers_over_a_slow_link_apply_each_command_once_and_hash_alike() {
         }
         host.turn();
         joiner.turn();
-        thread::sleep(Duration::from_millis(1));
+        pause(&mut host);
     }
     // Past the ticks the last commands went out for.
     let at = host.next.max(joiner.next) + ROLLBACK_DELAY + 1;
@@ -1276,6 +1299,7 @@ fn rollback_peers_feel_each_rumble_of_their_own_once() {
     let mut host = Peer::host(Context::seeded(1), game, 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
+    timed(&mut host, &mut joiner);
     for peer in [&mut host, &mut joiner] {
         crate::rumble::tests::use_pad(&mut peer.cx, 0);
     }
@@ -1295,7 +1319,7 @@ fn rollback_peers_feel_each_rumble_of_their_own_once() {
         }
         host.turn();
         joiner.turn();
-        thread::sleep(Duration::from_millis(1));
+        pause(&mut host);
     }
     let at = host.next.max(joiner.next) + ROLLBACK_DELAY + 1;
     settle(&mut host, &mut joiner, at);
@@ -1326,6 +1350,7 @@ fn rollback_peers_take_each_ui_press_once() {
     let mut host = Peer::host(Context::seeded(1), game, 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
+    timed(&mut host, &mut joiner);
     for _ in 0..5 {
         joiner.cx.player.queued.push(PlayerInput::Pressed {
             player: 1,
@@ -1369,6 +1394,7 @@ fn rollback_peers_hold_a_joiner_s_action_alike() {
     let mut host = Peer::host(Context::seeded(1), game, 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
+    timed(&mut host, &mut joiner);
     for x in [1.0, 0.0] {
         joiner.cx.player.queued.push(PlayerInput::Action {
             player: 1,
@@ -1538,18 +1564,20 @@ fn rollback_peers_play_a_joiner_s_rewind_back_alike() {
     let logged = crate::testing::logged();
     let (mut host, mut joiner) = rewinding(true, 640);
     let at = host.next.max(joiner.next) + 12;
-    meet(&mut host, &mut joiner, at);
+    settle(&mut host, &mut joiner, at);
     for x in [1.0, 0.0] {
         joiner.cx.player.queued.push(PlayerInput::Action {
             player: 1,
             action: "Rewind".into(),
             value: Vec2::new(x, 0.0),
         });
-        until(&mut host, &mut joiner, |_, joiner| {
-            joiner.cx.player.queued.is_empty()
-        });
+        // No time passes, so the host runs the tick that takes this before it comes.
+        for _ in 0..=ROLLBACK_DELAY {
+            host.turn();
+            joiner.turn();
+        }
         let at = joiner.next + 6;
-        meet(&mut host, &mut joiner, at);
+        settle(&mut host, &mut joiner, at);
     }
     let at = host.next.max(joiner.next) + ROLLBACK_DELAY + 1;
     settle(&mut host, &mut joiner, at);
@@ -1670,7 +1698,7 @@ fn rollback_peers_apply_each_edit_once() {
         }
         host.turn();
         joiner.turn();
-        thread::sleep(Duration::from_millis(1));
+        pause(&mut host);
     }
     let at = host.next.max(joiner.next) + ROLLBACK_DELAY + 1;
     settle(&mut host, &mut joiner, at);
@@ -1773,7 +1801,7 @@ fn peers_change_scenes_in_step(rollback: bool) {
         for _ in 0..20 {
             host.turn();
             joiner.turn();
-            thread::sleep(Duration::from_millis(1));
+            pause(&mut host);
         }
         let at = sent(&mut host, &mut joiner) + 1;
         settle(&mut host, &mut joiner, at);
@@ -1871,21 +1899,18 @@ fn a_scene_change_rollback_takes_back_leaves_nothing_of_it() {
     };
     fs::write(root.join("scenes/menu.ron"), scene(1)).expect("the menu");
     fs::write(root.join("scenes/level.ron"), scene(2)).expect("the level");
-    // The peers read a clock the test drives. A packet comes due the link's latency after its peer
-    // reads it, on that clock, so a busy machine can't bring the host's veto early.
+    // A packet comes due the link's latency after its peer reads it, by the clock the test drives,
+    // so a busy machine can't bring the host's veto early.
     let link = Conditions {
         latency: Duration::from_millis(80),
         jitter: Duration::ZERO,
         loss: 0.0,
     };
-    let clock = Clock::driven();
     let peer = |net: &Net, seed: u64| {
         let mut stack = Stack::default();
         stack.push_layer(Vetoer);
         let cx = Context::seeded(seed).root(&root);
-        let mut peer = Peer::of(stack, net, cx, true, Some(link));
-        peer.net().clock = clock.clone();
-        peer
+        Peer::of(stack, net, cx, true, Some(link))
     };
     let mut host = peer(&Net::Host(crate::args::Listen::at("127.0.0.1:0")), 1);
     host.turn();
@@ -2003,6 +2028,7 @@ fn peers_stream_cells_in_step(rollback: bool) {
         rollback,
     );
     join(&mut host, &mut joiner);
+    timed(&mut host, &mut joiner);
     for (by_joiner, step, cells) in [
         (true, Walk::StreamingSource(25.0), vec![0, 1, 2, 3]),
         (false, Walk::Crate(12.0), vec![0, 1, 2, 3]),
@@ -2013,7 +2039,7 @@ fn peers_stream_cells_in_step(rollback: bool) {
         for _ in 0..20 {
             host.turn();
             joiner.turn();
-            thread::sleep(Duration::from_millis(1));
+            pause(&mut host);
         }
         let at = sent(&mut host, &mut joiner) + 1;
         settle(&mut host, &mut joiner, at);
@@ -2027,8 +2053,8 @@ fn peers_stream_cells_in_step(rollback: bool) {
         let at = world.get::<crate::Transform>(entity).expect("placed");
         assert_eq!(at.translation.x, 12.0, "as it was left");
     }
-    // A peer rolls back only where the other's command came after it ran that tick. A peer that
-    // was waiting at that tick, as on a loaded runner, doesn't. So only one of them must.
+    // A peer rolls back only where the other's command came after it ran that tick. One that was
+    // waiting at that tick doesn't, so only one of them must.
     if rollback {
         let rollbacks = [&mut host, &mut joiner].map(|peer| peer.net().rolled[0]);
         assert!(rollbacks.iter().any(|&n| n > 0), "rollbacks {rollbacks:?}");
@@ -2090,10 +2116,10 @@ fn a_joiner_whose_cell_file_differs_names_it_and_leaves() {
     let started = Instant::now();
     let mut seen: Vec<String> = Vec::new();
     while !seen.iter().any(|code| code == "net.cell_file") {
-        assert!(started.elapsed() < Duration::from_secs(10), "{seen:?}");
+        assert!(started.elapsed() < PATIENCE, "{seen:?}");
         host.turn();
         joiner.turn();
-        thread::sleep(Duration::from_millis(1));
+        pause(&mut host);
         seen.extend(logged.codes.try_iter());
     }
     assert!(seen.iter().any(|code| code == "net.desync"), "{seen:?}");
@@ -2148,7 +2174,7 @@ fn a_joiner_takes_what_its_host_s_cells_keep() {
     for _ in 0..20 {
         host.turn();
         joiner.turn();
-        thread::sleep(Duration::from_millis(1));
+        pause(&mut host);
     }
     let at = sent(&mut host, &mut joiner) + 1;
     settle(&mut host, &mut joiner, at);
@@ -2174,7 +2200,7 @@ fn play(host: &mut Peer, joiner: &mut Peer, turns: usize) {
         });
         host.turn();
         joiner.turn();
-        thread::sleep(Duration::from_millis(1));
+        pause(host);
     }
 }
 
@@ -2248,7 +2274,12 @@ fn two_peers_run_each_tick_on_both_players_inputs() {
     let _real_time = crate::testing::real_time();
     let (partings, parted) = mpsc::channel();
     let logged = crate::testing::logged_with(Partings(partings));
-    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    // In real time, as players' peers are.
+    let game = Game {
+        clock: Some(Clock::default()),
+        ..Game::default()
+    };
+    let mut host = Peer::host(Context::seeded(1), game, 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
     play(&mut host, &mut joiner, 50);
@@ -2260,8 +2291,18 @@ fn two_peers_run_each_tick_on_both_players_inputs() {
     assert!(ours > 0 && theirs > 0, "{ours} {theirs}");
 
     // The host's world changed behind the session's back between ticks. The first tick after the
-    // change parts the worlds by player 1's points.
+    // change parts the worlds by player 1's points. Every hash before it has been compared, so the
+    // joiner has room to keep its world of that tick.
     play(&mut host, &mut joiner, 10);
+    let at = host.next.max(joiner.next) + 1;
+    meet(&mut host, &mut joiner, at);
+    let start = Instant::now();
+    while !(host.net().hashes[0].is_empty() && joiner.net().hashes[0].is_empty()) {
+        assert!(start.elapsed() < PATIENCE, "the hashes never came");
+        host.wait();
+        joiner.wait();
+        pause(&mut host);
+    }
     #[cfg(feature = "dev")]
     let before = [&host, &joiner].map(|peer| peer.stack.peer_comparison().expect("a peer"));
     let (edited, points) = (host.next, host.score()[1]);
@@ -2276,11 +2317,11 @@ fn two_peers_run_each_tick_on_both_players_inputs() {
             points: 1,
         });
         host.turn();
-        thread::sleep(Duration::from_millis(1));
+        pause(&mut host);
     }
     for _ in 0..DELAY * 4 {
         joiner.turn();
-        thread::sleep(Duration::from_millis(1));
+        pause(&mut host);
     }
     assert!(joiner.next > edited + 1, "{} {edited}", joiner.next);
     play(&mut host, &mut joiner, 100);
@@ -2292,7 +2333,7 @@ fn two_peers_run_each_tick_on_both_players_inputs() {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < PATIENCE,
             "the peers never came back together"
         );
     }
@@ -2411,18 +2452,17 @@ fn a_refused_joiner_waits_before_trying_again() {
     let address = host.net().listening.expect("listening").to_string();
     let join = Net::Join(crate::args::Endpoint::Address(address));
     let mut other = Lockstep::start(&join, TESTED, "Other", BUILD, &["Game"]).expect("started");
-    let mut refused = 0;
-    until_refused_and_after(|| {
+    let refusals = || {
+        let codes = logged.codes.try_iter();
+        codes.filter(|code| code == "net.refused").count()
+    };
+    let refused = until_refused_and_after(|| {
         host.turn();
+        let hosting = refusals();
         assert!(matches!(other.turn(0), Turn::None));
-        refused += logged
-            .codes
-            .try_iter()
-            .filter(|code| code == "net.refused")
-            .count();
-        refused
+        [hosting, refusals()]
     });
-    assert_eq!(refused, 2);
+    assert_eq!(refused, [1, 1]);
     assert!(other.link.is_none() && host.net().link.is_none());
 }
 
@@ -2442,36 +2482,40 @@ fn a_joiner_given_another_code_is_refused() {
     let code = Given::Code("0000-0000-0000-0000-0000".parse().expect("a code"));
     let net = Net::Join(crate::args::Endpoint::Address(address));
     let mut other = Lockstep::start(&net, code, "Tested", BUILD, &layers).expect("started");
-    let mut refused = 0;
-    until_refused_and_after(|| {
+    let refusals = || {
+        let codes = logged.codes.try_iter();
+        codes.filter(|code| code == "net.refused").count()
+    };
+    let refused = until_refused_and_after(|| {
         host.turn();
+        let hosting = refusals();
         assert!(matches!(other.turn(0), Turn::None));
         assert!(other.link.is_none() && host.net().link.is_none());
-        let codes = logged.codes.try_iter();
-        refused += codes.filter(|code| code == "net.refused").count();
-        refused
+        [hosting, refusals()]
     });
-    assert_eq!(refused, 2);
+    assert_eq!(refused, [1, 1]);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
 }
 
 /// Turns a refused joiner or client and its host or server until each side has logged a refusal,
-/// then a fifth of a second more.
+/// then a fifth of a second more. Returns how many each logged.
 ///
-/// `turn` counts the refusals. In that fifth of a second, an end retrying sooner than [`REFUSED`]
-/// would be refused again.
-pub(super) fn until_refused_and_after(mut turn: impl FnMut() -> usize) {
+/// `turn` turns each side, and returns how many each logged meanwhile. In that fifth of a second,
+/// an end retrying sooner than [`REFUSED`] would be refused again.
+pub(super) fn until_refused_and_after(mut turn: impl FnMut() -> [usize; 2]) -> [usize; 2] {
     let start = Instant::now();
-    let mut both = None;
+    let (mut refused, mut both) = ([0; 2], None);
     while both.is_none_or(|both: Instant| both.elapsed() < Duration::from_millis(200)) {
-        let refused = turn();
-        assert!(start.elapsed() < REFUSED, "{refused} refusals");
-        if refused >= 2 {
+        let more = turn();
+        refused = [refused[0] + more[0], refused[1] + more[1]];
+        assert!(start.elapsed() < PATIENCE, "{refused:?} refusals");
+        if refused[0] > 0 && refused[1] > 0 {
             both.get_or_insert_with(Instant::now);
         }
         thread::sleep(Duration::from_millis(1));
     }
+    refused
 }
 
 thread_local! {
@@ -2528,10 +2572,10 @@ thread_local! {
 }
 
 /// Sets [`SHAKE`] for the hosts and servers this thread starts until dropped.
-struct Shake;
+pub(super) struct Shake;
 
 impl Shake {
-    fn new(within: Duration) -> Self {
+    pub(super) fn new(within: Duration) -> Self {
         SHAKE.set(Some(within));
         Self
     }
@@ -2566,8 +2610,8 @@ impl Drop for HangupsFail {
 
 /// Takes the next connection `listener` accepts, as the end that took it, with the session's code.
 ///
-/// Turns with `turn` until one comes, and fails after 5 s. Returns it once the handshake is done,
-/// with what seals writes.
+/// Turns with `turn` until one comes. Returns it once the handshake is done, with what seals
+/// writes.
 pub(super) fn taken(
     listener: &std::net::TcpListener,
     mut turn: impl FnMut(),
@@ -2580,10 +2624,7 @@ pub(super) fn taken(
             Err(error) if error.kind() == ErrorKind::WouldBlock => {}
             Err(error) => panic!("can't accept: {error}"),
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "nothing connected"
-        );
+        assert!(start.elapsed() < PATIENCE, "nothing connected");
         turn();
         thread::sleep(Duration::from_millis(1));
     };
@@ -2629,12 +2670,37 @@ fn relayed(at: &str, game: impl Fn() -> Game) -> (Peer, Peer) {
     (host, joiner)
 }
 
-/// Plays both until each has logged `net.direct`. Fails after 10 s.
+/// Waits until `peer`'s relay has forwarded every packet sent it so far.
+///
+/// The relay reads its packets in order, so it answers one sent now after those. This one asks to
+/// bind an end of the pair from another socket, which the relay only asks for a proof. It asks
+/// again until it's answered, because the relay drops asks past an end's rate.
+fn relay_caught_up(peer: &mut Peer) {
+    let link = peer.net().link.as_ref().expect("a link");
+    let relayed = link.relayed.expect("relayed");
+    let asks = std::net::UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    asks.set_read_timeout(Some(Duration::from_millis(250)))
+        .expect("a timeout");
+    let mut bind = Vec::new();
+    gg_relay::bind(&relayed.token, None, &mut bind);
+    let start = Instant::now();
+    let mut answer = [0; 256];
+    let size = loop {
+        assert!(start.elapsed() < PATIENCE, "the relay never answered");
+        asks.send_to(&bind, relayed.relay).expect("sent");
+        if let Ok(size) = asks.recv(&mut answer) {
+            break size;
+        }
+    };
+    assert!(gg_relay::proof(&answer[..size]).is_some());
+}
+
+/// Plays both until each has logged `net.direct`.
 fn until_direct(host: &mut Peer, joiner: &mut Peer, logged: &crate::testing::Logged) {
     let start = Instant::now();
     let mut direct = 0;
     while direct < 2 {
-        assert!(start.elapsed() < Duration::from_secs(10), "never direct");
+        assert!(start.elapsed() < PATIENCE, "never direct");
         play(host, joiner, 1);
         direct += logged
             .codes
@@ -2650,7 +2716,8 @@ fn until_direct(host: &mut Peer, joiner: &mut Peer, logged: &crate::testing::Log
 /// The host registers alone at the relay. The joiner is given the relay's address and the code.
 /// Their stream goes through the relay. Packets go direct once both see direct works, and the relay
 /// forwards none after. With `unpunched` (like behind routers that hole punching doesn't get
-/// through), all goes through the relay.
+/// through), all goes through the relay. The test drives the peers' clock, because a direct way
+/// that a stalled thread leaves quiet goes back to the relay.
 fn peers_meet_through_a_relay(rollback: bool, unpunched: bool) {
     let logged = crate::testing::logged();
     let _unpunched = unpunched.then(Unpunched::new);
@@ -2665,10 +2732,12 @@ fn peers_meet_through_a_relay(rollback: bool, unpunched: bool) {
         until_direct(&mut host, &mut joiner, &logged);
         play(&mut host, &mut joiner, 10);
     }
+    relay_caught_up(&mut host);
     let forwarded = relay.forwarded();
     play(&mut host, &mut joiner, 50);
     let at = sent(&mut host, &mut joiner) + 1;
     settle(&mut host, &mut joiner, at);
+    relay_caught_up(&mut host);
     assert_eq!(host.score(), joiner.score());
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
     let [ours, theirs] = host.score();
@@ -2746,11 +2815,14 @@ fn an_at_aims_only_probes_at_an_address_that_never_answers() {
     let link = host.net().link.as_mut().expect("a link");
     link.at(&format!("{aimed} {aimed}")).expect("an `at`");
     UNPUNCHED.set(true);
-    let start = Instant::now();
+    let (clock, wall) = (test_clock(), Instant::now());
+    let start = clock.now();
     let mut sizes = Vec::new();
-    while start.elapsed() < path::PUNCH + Duration::from_millis(500) || sizes.is_empty() {
-        assert!(start.elapsed() < Duration::from_secs(10), "no probe came");
+    while clock.now() - start < path::PUNCH + Duration::from_millis(500) || sizes.is_empty() {
+        assert!(wall.elapsed() < PATIENCE, "no probe came");
         play(&mut host, &mut joiner, 1);
+        // Ten milliseconds a turn, because each takes one or more of real time.
+        clock.advance(Duration::from_millis(9));
         came_to(&bystander, &mut sizes);
     }
     assert!(sizes.iter().all(|&size| size == PROBE_BYTES), "{sizes:?}");
@@ -2786,19 +2858,21 @@ fn a_forged_source_draws_only_probes() {
     link.at(&format!("{real} {real}")).expect("an `at`");
     UNPUNCHED.set(true);
     let (mut sealed, mut sizes) = (Vec::new(), Vec::new());
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(1) || sizes.is_empty() {
-        assert!(start.elapsed() < Duration::from_secs(10), "no probe came");
+    let (clock, wall) = (test_clock(), Instant::now());
+    let start = clock.now();
+    while clock.now() - start < Duration::from_secs(1) || sizes.is_empty() {
+        assert!(wall.elapsed() < PATIENCE, "no probe came");
         // A packet the host reads and drops, because it names a world the peers don't share.
         secure::seal_packet(&keys, nonce, b"\x01a 999999 0 0 - 0 - -\n", &mut sealed);
         nonce += 1;
         forger.send_to(&sealed, to).expect("sent");
         host.wait();
-        thread::sleep(Duration::from_millis(1));
+        pause(&mut host);
+        clock.advance(Duration::from_millis(3));
         came_to(&forger, &mut sizes);
     }
     assert!(sizes.iter().all(|&size| size == PROBE_BYTES), "{sizes:?}");
-    let most = start.elapsed().as_millis() / path::REPROBE.as_millis() + 1;
+    let most = (clock.now() - start).as_millis() / path::REPROBE.as_millis() + 1;
     assert!(sizes.len() as u128 <= most, "{sizes:?}");
     relay.stop();
 }
@@ -2824,10 +2898,12 @@ fn a_forged_source_leaves_a_direct_way_as_it_is() {
     let keys = Arc::clone(&joiner.net().link.as_ref().expect("a link").keys);
     let to = host.net().link.as_ref().expect("a link").udp.local_addr();
     let to = to.expect("an address");
+    relay_caught_up(&mut host);
     let forwarded = relay.forwarded();
     let (mut sealed, mut sizes) = (Vec::new(), Vec::new());
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(1) {
+    // A second of the peers' clock, four milliseconds a turn.
+    for _ in 0..250 {
+        test_clock().advance(Duration::from_millis(3));
         let link = joiner.net().link.as_mut().expect("a link");
         let nonce = link.nonce;
         link.nonce += 1;
@@ -2844,6 +2920,7 @@ fn a_forged_source_leaves_a_direct_way_as_it_is() {
         !codes.iter().any(|code| ways.contains(&&**code)),
         "{codes:?}"
     );
+    relay_caught_up(&mut host);
     assert_eq!(relay.forwarded(), forwarded);
     let at = sent(&mut host, &mut joiner) + 1;
     settle(&mut host, &mut joiner, at);
@@ -2884,7 +2961,7 @@ fn a_stranger_who_has_the_room_but_not_the_code_is_refused_at_the_handshake() {
     let start = Instant::now();
     let mut refused = 0;
     while refused == 0 {
-        assert!(start.elapsed() < Duration::from_secs(10), "never refused");
+        assert!(start.elapsed() < PATIENCE, "never refused");
         host.turn();
         assert!(host.net().link.is_none());
         let codes = logged.codes.try_iter();
@@ -2969,9 +3046,7 @@ fn a_run_with_the_code_but_not_the_key_can_t_pose_as_the_host() {
         TESTED.code(),
         &looking,
     );
-    let refused = client
-        .recv_timeout(Duration::from_secs(10))
-        .expect("an end");
+    let refused = client.recv_timeout(PATIENCE).expect("an end");
     let refused = refused.err().expect("refused");
     assert_eq!(refused.kind(), ErrorKind::PermissionDenied, "{refused}");
     let listen = Listen {
@@ -2992,8 +3067,9 @@ fn a_run_with_the_code_but_not_the_key_can_t_pose_as_the_host() {
     // The host registers within 5 s, and a refused joiner tries again within 5 s.
     let start = Instant::now();
     while host.net().from.is_none() {
-        assert!(start.elapsed() < Duration::from_secs(20), "never joined");
-        host.turn();
+        assert!(start.elapsed() < PATIENCE, "never joined");
+        // Without a tick, so `join` finds the host at the tick its world went at.
+        host.wait();
         joiner.turn();
         thread::sleep(Duration::from_millis(1));
     }
@@ -3012,7 +3088,7 @@ fn a_run_with_the_code_but_not_the_key_can_t_pose_as_the_host() {
 #[test]
 fn a_server_restarted_with_its_key_s_file_keeps_its_code_and_its_room() {
     let _real_time = crate::testing::real_time();
-    let kept = Duration::from_secs(3);
+    let kept = Duration::from_secs(4);
     let relay = gg_relay::serve_keeping("127.0.0.1:0", gg_relay::Limits::default(), kept);
     let relay = relay.expect("a relay");
     let at = relay.address().to_string();
@@ -3028,35 +3104,41 @@ fn a_server_restarted_with_its_key_s_file_keeps_its_code_and_its_room() {
     };
     let key = kept_key();
     let code = key.code();
-    let reach = |within: Duration| {
+    let reach = || {
         let looking = Looking::default();
         let endpoint = Endpoint::Relay(at.clone());
         let client = connect(endpoint, "the server", Duration::ZERO, code, &looking);
-        client.recv_timeout(within).expect("an end").map(drop)
+        client.recv_timeout(PATIENCE).expect("an end").map(drop)
     };
     let server = Server::start(&listen, key, "Tested", BUILD, &[]).expect("started");
-    reach(Duration::from_secs(10)).expect("the server");
-    // Its thread that holds the room lets it go within a second, like a process that ends.
+    reach().expect("the server");
+    // Its thread that holds the room lets it go within a second, like a process that ends. The
+    // relay then refuses the room to others as one it keeps.
     drop(server);
-    thread::sleep(Duration::from_millis(1500));
+    let start = Instant::now();
+    loop {
+        let other = gg_relay::Hosting::start(at.as_str(), code.room(), None);
+        let refused = other.err().expect("the room held or kept").to_string();
+        if refused.contains("the room's host left it") {
+            break;
+        }
+        assert!(start.elapsed() < PATIENCE, "{refused}");
+        thread::sleep(Duration::from_millis(10));
+    }
     let again = kept_key();
     assert_eq!(again.code(), code);
     let _server = Server::start(&listen, again, "Tested", BUILD, &[]).expect("started");
     let found = gg_relay::join(at.as_str(), code.room()).expect("an answer");
     assert!(matches!(found, Joined::Unhosted), "the room kept");
     // It registers again 5 s after the relay refused it the room it kept.
-    reach(Duration::from_secs(20)).expect("the server restarted");
+    reach().expect("the server restarted");
     relay.stop();
 }
 
 fn until_phase(peer: &mut Peer, done: impl Fn(Option<SessionPhase>) -> bool) {
     let start = Instant::now();
     while !done(peer.phase()) {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "{:?}",
-            peer.phase()
-        );
+        assert!(start.elapsed() < PATIENCE, "{:?}", peer.phase());
         peer.turn();
         thread::sleep(Duration::from_millis(1));
     }
@@ -3171,11 +3253,11 @@ fn a_thread_that_connects_ends_with_its_session() {
     );
     let start = Instant::now();
     while !matches!(looking.heard.get(), Answer::Unhosted) {
-        assert!(start.elapsed() < Duration::from_secs(10), "never unhosted");
+        assert!(start.elapsed() < PATIENCE, "never unhosted");
         thread::sleep(Duration::from_millis(1));
     }
     drop(looking);
-    let ended = connecting.recv_timeout(Duration::from_secs(5));
+    let ended = connecting.recv_timeout(PATIENCE);
     assert!(matches!(ended, Err(RecvTimeoutError::Disconnected)));
     relay.stop();
 }
@@ -3266,7 +3348,7 @@ fn peers_meet_again_through_a_relay_replaced() {
     let again = gg_relay::serve(&at, gg_relay::Limits::default()).expect("the same address");
     let start = Instant::now();
     while host.net().link.is_some() || joiner.net().link.is_some() {
-        assert!(start.elapsed() < Duration::from_secs(10), "never lost");
+        assert!(start.elapsed() < PATIENCE, "never lost");
         host.turn();
         joiner.turn();
         thread::sleep(Duration::from_millis(1));
@@ -3334,7 +3416,7 @@ fn a_link_takes_the_other_end_s_packets_alone_each_once() {
     let mut taken = Vec::new();
     let start = Instant::now();
     while taken.len() < 2 {
-        assert!(start.elapsed() < Duration::from_secs(10), "{taken:?}");
+        assert!(start.elapsed() < PATIENCE, "{taken:?}");
         taken.extend(ours.take(&mut buffer, None, &mut random, Instant::now()).1);
         thread::sleep(Duration::from_millis(1));
     }
@@ -3350,7 +3432,7 @@ fn proven(link: &mut Link, other: &mut Link) {
     let (mut buffer, mut random) = (vec![0; 1 << 16], 0);
     let start = Instant::now();
     loop {
-        assert!(start.elapsed() < Duration::from_secs(10), "never answered");
+        assert!(start.elapsed() < PATIENCE, "never answered");
         link.send_packet(b"lost");
         let (_, packets, _) = other.take(&mut buffer, None, &mut random, Instant::now());
         assert!(packets.is_empty(), "{packets:?}");
@@ -3402,7 +3484,7 @@ fn a_link_without_a_relay_sends_to_a_port_once_a_probe_there_is_answered() {
     let mut sizes = Vec::new();
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(500) || sizes.is_empty() {
-        assert!(start.elapsed() < Duration::from_secs(10), "no probe came");
+        assert!(start.elapsed() < PATIENCE, "no probe came");
         ours.send_packet(b"t 1\n");
         came_to(&bystander, &mut sizes);
         thread::sleep(Duration::from_millis(1));
@@ -3419,7 +3501,7 @@ fn a_link_without_a_relay_sends_to_a_port_once_a_probe_there_is_answered() {
     let start = Instant::now();
     let mut packets = Vec::new();
     while packets.is_empty() {
-        assert!(start.elapsed() < Duration::from_secs(10), "never came");
+        assert!(start.elapsed() < PATIENCE, "never came");
         packets = theirs
             .take(&mut buffer, None, &mut random, Instant::now())
             .1;
@@ -3531,8 +3613,7 @@ fn each_end_of_a_link_counts_what_the_other_sent() {
     };
     let start = Instant::now();
     let mut now = ways(&ends);
-    while !(sent.clone().zip(now)).all(|(sent, way)| done(sent, way))
-        && start.elapsed() < Duration::from_secs(5)
+    while !(sent.clone().zip(now)).all(|(sent, way)| done(sent, way)) && start.elapsed() < PATIENCE
     {
         for end in &mut ends {
             end.take(&mut buffer, None, &mut random, Instant::now());
@@ -3554,6 +3635,8 @@ fn each_end_of_a_link_counts_what_the_other_sent() {
 #[test]
 fn a_link_s_stream_holds_none_of_its_lines() {
     let _real_time = crate::testing::real_time();
+    // So its writing thread says no `k` first, however late the text.
+    let _held = Held::new(|| false);
     let [(mut made, made_keys), (taken, taken_keys)] = secure::linked();
     let mut link = Link::new(
         taken,
@@ -3606,7 +3689,8 @@ fn a_link_s_reader_stops_past_its_bound_until_its_lines_are_taken() {
         taken_keys,
         true,
         None,
-        Clock::default(),
+        // Its reader waits as long as the test takes to have the buffers fill.
+        Clock::driven(),
         reads,
         None,
     )
@@ -3639,7 +3723,7 @@ fn a_link_s_reader_stops_past_its_bound_until_its_lines_are_taken() {
     // Until the reader has stopped, its lines waiting past its bound.
     let start = Instant::now();
     while link.waiting() <= reads.waiting {
-        assert!(start.elapsed() < Duration::from_secs(10), "never read");
+        assert!(start.elapsed() < PATIENCE, "never read");
         thread::sleep(Duration::from_millis(1));
     }
     // Until the writer gets no further for half a second: the OS's buffers are full.
@@ -3696,7 +3780,7 @@ fn a_peer_that_reads_nothing_is_lost_past_what_its_link_holds_unsent() {
     sealer.write(&mut stream, b"k\n").expect("said it's there");
     let start = Instant::now();
     while host.net().link.is_none() {
-        assert!(start.elapsed() < Duration::from_secs(5), "never linked");
+        assert!(start.elapsed() < PATIENCE, "never linked");
         host.turn();
         thread::sleep(Duration::from_millis(1));
     }
@@ -3776,7 +3860,7 @@ pub(super) fn recorded_first_message() -> Vec<u8> {
 pub(super) fn played_again(address: std::net::SocketAddr, first: &[u8]) -> TcpStream {
     use std::io::Write as _;
     let mut stream = TcpStream::connect(address).expect("connected");
-    stream.set_read_timeout(Some(LOST)).expect("a timeout");
+    stream.set_read_timeout(Some(PATIENCE)).expect("a timeout");
     stream.write_all(first).expect("played again");
     // A frame of 48 bytes: a key and an empty payload's tag.
     let mut answer = [0; 50];
@@ -3792,6 +3876,8 @@ pub(super) fn played_again(address: std::net::SocketAddr, first: &[u8]) -> TcpSt
 #[test]
 fn a_first_handshake_message_played_again_takes_no_joiner_s_place() {
     let _real_time = crate::testing::real_time();
+    // So the replays outlast the test.
+    let _shake = Shake::new(PATIENCE * 2);
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let address = host.net().listening.expect("listening");
     let first = recorded_first_message();
@@ -3808,42 +3894,48 @@ fn a_first_handshake_message_played_again_takes_no_joiner_s_place() {
             thread::sleep(Duration::from_millis(1));
         }
     }
-    let start = Instant::now();
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
-    assert!(start.elapsed() < HELLO, "the joiner waited out a replay");
-    drop(replays);
+    assert_eq!(
+        under_way(&mut host),
+        [replays.len(), 0],
+        "the joiner waited out a replay"
+    );
 }
 
 /// Writes `bytes` to `stream` a byte at a time, `every` apart, reading between them, until the
 /// other end closes the connection.
 ///
 /// Returns how long after `start` that was, or `None` if the connection was still open `most` after
-/// it.
+/// it. Also returns how long after `start` byte `mark` was about to go, if it was.
 fn trickle(
     mut stream: TcpStream,
     bytes: &[u8],
     every: Duration,
     most: Duration,
     start: Instant,
-) -> Option<Duration> {
+    mark: usize,
+) -> (Option<Duration>, Option<Duration>) {
     use std::io::Write as _;
     stream.set_read_timeout(Some(every)).expect("a timeout");
     let mut answer = [0; 64];
-    let mut sent = 0;
+    let (mut sent, mut marked) = (0, None);
     while start.elapsed() < most {
+        if sent == mark {
+            marked = Some(start.elapsed());
+        }
         if stream.write_all(&[bytes[sent % bytes.len()]]).is_err() {
-            return Some(start.elapsed());
+            return (Some(start.elapsed()), marked);
         }
         sent += 1;
         match stream.read(&mut answer) {
-            Ok(0) => return Some(start.elapsed()),
+            Ok(0) => return (Some(start.elapsed()), marked),
             Ok(_) => {}
             Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            Err(_) => return Some(start.elapsed()),
+            Err(_) => return (Some(start.elapsed()), marked),
         }
     }
-    None
+    (None, marked)
 }
 
 /// The handshakes under way at `host`: direct, and through its relay.
@@ -3854,22 +3946,19 @@ fn under_way(host: &mut Peer) -> [usize; 2] {
     }
 }
 
-/// Turns `host` until it has no handshakes under way. Fails after 2 s.
+/// Turns `host` until it has no handshakes under way.
 fn until_none_under_way(host: &mut Peer) {
     let start = Instant::now();
     while under_way(host) != [0, 0] {
         let held = under_way(host);
-        assert!(
-            start.elapsed() < Duration::from_secs(2),
-            "{held:?} under way"
-        );
+        assert!(start.elapsed() < PATIENCE, "{held:?} under way");
         host.turn();
         thread::sleep(Duration::from_millis(1));
     }
 }
 
 /// Turns with `turn` until the other end of `stream` closes its sending side, reading what comes
-/// meanwhile, such as a refusal. Fails after 5 s.
+/// meanwhile, such as a refusal.
 pub(super) fn until_closed(mut stream: &TcpStream, mut turn: impl FnMut()) {
     let start = Instant::now();
     stream
@@ -3882,17 +3971,18 @@ pub(super) fn until_closed(mut stream: &TcpStream, mut turn: impl FnMut()) {
             Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             Err(_) => return,
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "never closed");
+        assert!(start.elapsed() < PATIENCE, "never closed");
         turn();
     }
 }
 
-/// Whether a write to `stream` fails within `time`, writing a frame that never ends a byte every
-/// 20 ms.
+/// Whether a write to `stream` fails within [`PATIENCE`], writing a frame that never ends a byte
+/// every 20 ms.
 ///
 /// The other end has closed its sending side. A write fails once the other end resets the
-/// connection, which it does only once it no longer reads it.
-pub(super) fn resets(mut stream: &TcpStream, time: Duration) -> bool {
+/// connection, which it does only once it no longer reads it. One that reads on would do so for as
+/// long as the bytes come.
+pub(super) fn resets(mut stream: &TcpStream) -> bool {
     use std::io::Write as _;
     let frame = [[0xff, 0xff].as_slice(), &[0; 64]].concat();
     let start = Instant::now();
@@ -3901,7 +3991,7 @@ pub(super) fn resets(mut stream: &TcpStream, time: Duration) -> bool {
         if stream.write_all(&frame[sent % frame.len()..][..1]).is_err() {
             return true;
         }
-        if start.elapsed() >= time {
+        if start.elapsed() >= PATIENCE {
             return false;
         }
         sent += 1;
@@ -3910,7 +4000,7 @@ pub(super) fn resets(mut stream: &TcpStream, time: Duration) -> bool {
 }
 
 /// The last line that `stream`'s other end sends before it closes its sending side, while `turn`
-/// runs that end. Fails after 5 s.
+/// runs that end.
 ///
 /// A thread reads meanwhile, because one turn may both take a connection and refuse it, so that no
 /// count of connections shows it.
@@ -3926,7 +4016,7 @@ fn last_line(stream: &TcpStream, keys: Arc<super::secure::Keys>, mut turn: impl 
             last
         });
         while !reading.is_finished() {
-            assert!(start.elapsed() < Duration::from_secs(5), "never refused");
+            assert!(start.elapsed() < PATIENCE, "never refused");
             turn();
             thread::sleep(Duration::from_millis(1));
         }
@@ -3961,12 +4051,12 @@ fn closes(mut stream: &TcpStream, time: Duration) -> bool {
 /// A timeout on each read alone would let a byte at a time hold a connection's handshake for
 /// minutes, and its first frame for days. Strangers trickle a first message that never ends, or
 /// play a recorded one again and trickle the first frame. Others trickle the recorded message over
-/// 0.6 of the deadline, then the frame, and are closed as early: a deadline for each would let them
-/// last 1.6 times as long. A joiner joins after.
+/// 0.8 of the deadline, then the frame, and are closed before a deadline that starts at the frame
+/// would pass. A joiner joins after.
 #[test]
 fn connections_that_trickle_bytes_are_closed_by_their_deadline() {
     let _real_time = crate::testing::real_time();
-    let within = Duration::from_secs(2);
+    let within = Duration::from_secs(6);
     let _shake = Shake::new(within);
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let address = host.net().listening.expect("listening");
@@ -3974,9 +4064,10 @@ fn connections_that_trickle_bytes_are_closed_by_their_deadline() {
     let frame = [[0xff, 0xff].as_slice(), &[0; 64]].concat();
     // A first message's frame of 48 bytes that come too slowly to end in time.
     let endless = [[0, 48].as_slice(), &[0; 48]].concat();
-    let (slowly, most) = (within / 8, within + Duration::from_secs(4));
-    // The recorded message ends after 0.6 of the deadline.
-    let briskly = within.mul_f64(0.6) / first.len() as u32;
+    let (slowly, most) = (within / 8, within + LOST);
+    // The recorded message ends after 0.8 of the deadline. So the host may run 4.8 s late before
+    // one deadline passes for two.
+    let briskly = within.mul_f64(0.8) / first.len() as u32;
     let tricklers: Vec<_> = (0..6)
         .map(|at| {
             let (first, frame, endless) = (first.clone(), frame.clone(), endless.clone());
@@ -3987,12 +4078,17 @@ fn connections_that_trickle_bytes_are_closed_by_their_deadline() {
                 match at % 3 {
                     0 => {
                         let stream = TcpStream::connect(address).expect("connected");
-                        trickle(stream, &endless, slowly, most, start)
+                        trickle(stream, &endless, slowly, most, start, usize::MAX)
                     }
-                    1 => trickle(played_again(address, &first), &frame, slowly, most, start),
+                    1 => {
+                        let stream = played_again(address, &first);
+                        trickle(stream, &frame, slowly, most, start, usize::MAX)
+                    }
                     _ => {
                         let stream = TcpStream::connect(address).expect("connected");
-                        trickle(stream, &[first, frame].concat(), briskly, most, start)
+                        let last = first.len() - 1;
+                        let bytes = [first, frame].concat();
+                        trickle(stream, &bytes, briskly, most, start, last)
                     }
                 }
             })
@@ -4003,9 +4099,16 @@ fn connections_that_trickle_bytes_are_closed_by_their_deadline() {
         thread::sleep(Duration::from_millis(1));
     }
     for trickler in tricklers {
-        let closed = trickler.join().expect("trickled").expect("closed in time");
-        let deadline = within.mul_f64(0.9)..within + within.mul_f64(0.3);
-        assert!(deadline.contains(&closed), "closed after {closed:?}");
+        let (closed, message) = trickler.join().expect("trickled");
+        let closed = closed.expect("closed in time");
+        assert!(closed >= within.mul_f64(0.9), "closed after {closed:?}");
+        // A deadline of the frame's own would start no sooner than its message's last byte went.
+        if let Some(message) = message {
+            assert!(
+                closed < message + within,
+                "closed after {closed:?}, its message sent after {message:?}"
+            );
+        }
     }
     until_none_under_way(&mut host);
     let mut joiner = Peer::joiner(&mut host);
@@ -4019,6 +4122,8 @@ fn connections_that_trickle_bytes_are_closed_by_their_deadline() {
 /// deadline, because none can seal a first frame. Once the places are free, a joiner joins.
 #[test]
 fn a_run_takes_at_most_its_cap_of_handshakes_from_one_address() {
+    use std::io::Write as _;
+
     let _real_time = crate::testing::real_time();
     let within = Duration::from_secs(4);
     let _shake = Shake::new(within);
@@ -4029,27 +4134,34 @@ fn a_run_takes_at_most_its_cap_of_handshakes_from_one_address() {
         .map(|_| played_again(address, &first))
         .collect();
     for _ in 0..4 {
-        let past = TcpStream::connect(address).expect("connected");
-        let closed = closes(&past, Duration::from_millis(500));
-        assert!(closed, "a connection past the cap was taken");
+        // A connection taken answers its first message. One refused is closed as it comes, which
+        // can fail the write.
+        let mut past = TcpStream::connect(address).expect("connected");
+        let _ = past.write_all(&first);
+        let mut answer = [0; 1];
+        let timed = past.set_read_timeout(Some(PATIENCE));
+        let answered = timed.is_ok() && matches!(past.read(&mut answer), Ok(1));
+        assert!(!answered, "a connection past the cap was taken");
     }
+    // One taken would hold a place until the host's next turn.
     assert_eq!(under_way(&mut host), [PER_ADDRESS, 0]);
     for replay in &held {
-        let closed = closes(replay, within + Duration::from_secs(2));
+        let closed = closes(replay, within + PATIENCE);
         assert!(closed, "a replay held its place past its time");
     }
     until_none_under_way(&mut host);
-    let start = Instant::now();
+    let logged = crate::testing::logged();
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
-    assert!(start.elapsed() < HELLO, "the joiner waited");
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(!codes.iter().any(|code| code == "net.refused"), "{codes:?}");
 }
 
 /// A joiner refused at the cap of handshakes joins once the places are free.
 ///
 /// Its host closes its connection as it comes, as for a run without the code. The joiner tries
 /// again after [`REFUSED`], by when the silent connections that held the places have had their
-/// time.
+/// time. The host takes no turn before the joiner is refused, so they hold the places till then.
 #[test]
 fn a_joiner_refused_at_the_cap_joins_once_places_free() {
     let _real_time = crate::testing::real_time();
@@ -4063,12 +4175,10 @@ fn a_joiner_refused_at_the_cap_joins_once_places_free() {
     let mut joiner = Peer::joiner(&mut host);
     let start = Instant::now();
     while !matches!(joiner.phase(), Some(SessionPhase::Refused { .. })) {
-        assert!(
-            start.elapsed() < within,
-            "the joiner was taken past the cap"
-        );
-        host.turn();
+        assert!(start.elapsed() < PATIENCE, "never refused");
         joiner.turn();
+        let link = &joiner.net().link;
+        assert!(link.is_none(), "the joiner was taken past the cap");
         thread::sleep(Duration::from_millis(1));
     }
     join(&mut host, &mut joiner);
@@ -4085,23 +4195,32 @@ fn a_flood_of_failed_handshakes_logs_within_a_rate() {
     let _real_time = crate::testing::real_time();
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let address = host.net().listening.expect("listening");
-    let start = Instant::now();
-    for _ in 0..200 {
-        drop(TcpStream::connect(address).expect("connected"));
-        host.turn();
-    }
-    until_none_under_way(&mut host);
-    let refused = match &host.net().find {
+    let refused = |host: &mut Peer| match &host.net().find {
         super::lockstep::Find::Host(accepted) => accepted.refusals_logged() as usize,
         super::lockstep::Find::Join { .. } => panic!("a host"),
     };
-    let most = 11 + start.elapsed().as_secs() as usize;
-    assert!(
-        (10..=most).contains(&refused),
-        "{refused} refusals logged, of at most {most}"
-    );
+    let start = Instant::now();
+    // Fewer than the 128 connections that wait at a listener while its thread is starved.
+    for _ in 0..100 {
+        drop(TcpStream::connect(address).expect("connected"));
+        host.turn();
+    }
+    while refused(&mut host) < 10 {
+        assert!(start.elapsed() < PATIENCE, "never refused");
+        host.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+    // The host accepts connections in order, so it has taken or refused all those before a joiner.
+    until_none_under_way(&mut host);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
+    until_none_under_way(&mut host);
+    let refused = refused(&mut host);
+    let most = 11 + start.elapsed().as_secs() as usize;
+    assert!(
+        refused <= most,
+        "{refused} refusals logged, of at most {most}"
+    );
 }
 
 /// A second joiner the host refuses keeps none of its threads, however it trickles bytes.
@@ -4117,18 +4236,21 @@ fn a_second_joiner_refused_keeps_none_of_the_host_s_threads() {
     let (mut taken, mut sealer) = stranger(&mut host);
     sealer.write(&mut taken, b"k\n").expect("said it's there");
     until_taken(&mut host);
-    let (mut refused, mut sealer) = stranger(&mut host);
+    let (mut refused, keys) = keyed_stranger(&mut host);
+    let mut sealer = Sealer::new(Arc::clone(&keys));
+    refused.set_read_timeout(Some(PATIENCE)).expect("a timeout");
     sealer.write(&mut refused, b"k").expect("began a line");
-    until_closed(&refused, || host.turn());
-    let reset = resets(&refused, Duration::from_secs(2));
+    let last = last_line(&refused, keys, || host.turn());
+    assert!(last.starts_with("refused "), "the last line came: {last}");
+    let reset = resets(&refused);
     assert!(reset, "the host kept reading a joiner it refused");
 }
 
-/// Turns `host` until it has taken a connection as its joiner's link. Fails after 10 s.
+/// Turns `host` until it has taken a connection as its joiner's link.
 fn until_taken(host: &mut Peer) {
     let start = Instant::now();
     while host.net().link.is_none() {
-        assert!(start.elapsed() < Duration::from_secs(10), "never taken");
+        assert!(start.elapsed() < PATIENCE, "never taken");
         host.turn();
         thread::sleep(Duration::from_millis(1));
     }
@@ -4145,12 +4267,10 @@ fn a_lost_joiner_keeps_none_of_its_host_s_threads() {
     let (mut joiner, mut sealer) = stranger(&mut host);
     sealer.write(&mut joiner, b"k\n").expect("said it's there");
     until_taken(&mut host);
-    // As though its hello's time had gone by since the host took it.
-    let link = host.net().link.as_mut().expect("a link");
-    link.unhello = Instant::now().checked_sub(HELLO);
+    test_clock().advance(HELLO);
     until_closed(&joiner, || host.turn());
     assert!(host.net().link.is_none(), "the host kept the joiner");
-    let reset = resets(&joiner, Duration::from_secs(2));
+    let reset = resets(&joiner);
     assert!(reset, "the host kept reading a joiner it lost");
 }
 
@@ -4190,7 +4310,7 @@ fn a_refused_joiner_reads_why_and_keeps_none_of_its_host_s_threads() {
         .expect("said hello");
     let start = Instant::now();
     while host.net().link.is_some() {
-        assert!(start.elapsed() < Duration::from_secs(5), "never refused");
+        assert!(start.elapsed() < PATIENCE, "never refused");
         host.turn();
         thread::sleep(Duration::from_millis(1));
     }
@@ -4201,7 +4321,7 @@ fn a_refused_joiner_reads_why_and_keeps_none_of_its_host_s_threads() {
     }
     let shown = &last[..last.len().min(40)];
     assert!(last.starts_with("refused "), "the last line came: {shown}");
-    let reset = resets(&joiner, Duration::from_secs(2));
+    let reset = resets(&joiner);
     assert!(reset, "the host kept reading a joiner it refused");
 }
 
@@ -4229,7 +4349,7 @@ fn a_joiner_that_says_hello_again_keeps_none_of_its_host_s_threads() {
             .expect("said hello");
         let start = Instant::now();
         while host.net().from.is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no world went");
+            assert!(start.elapsed() < PATIENCE, "no world went");
             host.turn();
             thread::sleep(Duration::from_millis(1));
         }
@@ -4239,15 +4359,13 @@ fn a_joiner_that_says_hello_again_keeps_none_of_its_host_s_threads() {
             host.net().send(line.clone());
         }
         // Before the host can reset the connection: macOS then refuses to set options.
-        joiner
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .expect("a timeout");
+        joiner.set_read_timeout(Some(PATIENCE)).expect("a timeout");
         sealer
             .write(&mut joiner, again.as_bytes())
             .expect("said hello again");
         let start = Instant::now();
         while host.net().link.is_some() {
-            let kept = start.elapsed() >= Duration::from_secs(5);
+            let kept = start.elapsed() >= PATIENCE;
             assert!(
                 !kept,
                 "the host kept a joiner that said hello again, of {build}"
@@ -4270,10 +4388,7 @@ fn a_joiner_that_says_hello_again_keeps_none_of_its_host_s_threads() {
                 }
                 Err(_) => break,
             }
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "{read} bytes came"
-            );
+            assert!(start.elapsed() < PATIENCE, "{read} bytes came");
         }
         assert!(
             read < queued,
@@ -4300,7 +4415,7 @@ fn a_lost_host_keeps_none_of_its_joiner_s_threads() {
         joiner.turn(0);
     });
     assert!(joiner.link.is_none(), "the joiner kept its host");
-    let reset = resets(&stream, Duration::from_secs(2));
+    let reset = resets(&stream);
     assert!(reset, "the joiner kept reading a host it lost");
 }
 
@@ -4309,7 +4424,8 @@ fn joining() -> (std::net::TcpListener, Lockstep) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listening");
     let at = listener.local_addr().expect("an address").to_string();
     let net = Net::Join(Endpoint::Address(at));
-    let joiner = Lockstep::start(&net, TESTED, "Tested", BUILD, &["Game"]).expect("started");
+    let mut joiner = Lockstep::start(&net, TESTED, "Tested", BUILD, &["Game"]).expect("started");
+    joiner.clock = test_clock();
     (listener, joiner)
 }
 
@@ -4358,7 +4474,7 @@ fn a_joiner_that_can_t_make_a_hangup_takes_no_link() {
     });
     let start = Instant::now();
     while joiner.link.is_none() {
-        assert!(start.elapsed() < Duration::from_secs(5), "never linked");
+        assert!(start.elapsed() < PATIENCE, "never linked");
         joiner.turn(0);
         thread::sleep(Duration::from_millis(1));
     }
@@ -4388,7 +4504,7 @@ fn a_line_past_the_most_drops_its_connection() {
     let start = Instant::now();
     while !logged.codes.try_iter().any(|code| code == "net.lost") {
         assert!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < PATIENCE,
             "the connection was never dropped"
         );
         host.turn();
@@ -4406,24 +4522,17 @@ fn a_line_past_the_most_drops_its_connection() {
 fn a_connection_that_says_no_hello_is_lost() {
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
+    let clock = test_clock();
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let (mut stranger, mut sealer) = stranger(&mut host);
     sealer
         .write(&mut stranger, b"k\n")
         .expect("said it's there");
-    let start = Instant::now();
-    while host.net().link.is_none() {
-        assert!(start.elapsed() < Duration::from_secs(10), "never taken");
-        host.turn();
-        thread::sleep(Duration::from_millis(1));
-    }
-    for _ in 0..10 {
-        host.turn();
-    }
+    until_taken(&mut host);
+    clock.advance(HELLO - Duration::from_millis(1));
+    host.turn();
     assert!(host.net().link.is_some(), "kept until its hello's time");
-    // As though that time had gone by since the host took the connection.
-    let link = host.net().link.as_mut().expect("a link");
-    link.unhello = Instant::now().checked_sub(HELLO);
+    clock.advance(Duration::from_millis(1));
     host.turn();
     assert!(host.net().link.is_none());
     assert!(logged.codes.try_iter().any(|code| code == "net.lost"));
@@ -4433,12 +4542,13 @@ fn a_connection_that_says_no_hello_is_lost() {
 
 /// A peer that says hello and then nothing (cut off, or stopped in a debugger) is lost.
 ///
-/// It is lost once nothing has come by its link for the link's silence, and the host plays on
-/// alone. Until then it's kept.
+/// It is lost once nothing has come by its link for [`LOST`], and the host plays on alone. Until
+/// then it's kept.
 #[test]
 fn a_peer_nothing_comes_from_is_lost() {
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
+    let clock = test_clock();
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let (mut stranger, mut sealer) = stranger(&mut host);
     let net = host.net();
@@ -4455,20 +4565,16 @@ fn a_peer_nothing_comes_from_is_lost() {
         .expect("said hello");
     let start = Instant::now();
     while host.net().from.is_none() {
-        assert!(start.elapsed() < Duration::from_secs(10), "never taken");
+        assert!(start.elapsed() < PATIENCE, "never taken");
         host.turn();
         thread::sleep(Duration::from_millis(1));
     }
-    // Its hello came a few turns ago.
-    host.net().link.as_mut().expect("a link").silence = Duration::from_millis(300);
+    clock.advance(LOST - Duration::from_millis(1));
     host.turn();
     assert!(host.net().link.is_some(), "kept until its silence");
-    let start = Instant::now();
-    while host.net().link.is_some() {
-        assert!(start.elapsed() < Duration::from_secs(10), "never lost");
-        host.turn();
-        thread::sleep(Duration::from_millis(1));
-    }
+    clock.advance(Duration::from_millis(1));
+    host.turn();
+    assert!(host.net().link.is_none(), "lost at its silence");
     assert!(logged.codes.try_iter().any(|code| code == "net.lost"));
     let at = host.next;
     for _ in 0..10 {
@@ -4487,18 +4593,28 @@ fn a_peer_whose_frames_are_held_is_kept_by_its_link_s_thread() {
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
     let _held = Held::new(|| true);
+    let clock = test_clock();
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
     play(&mut host, &mut joiner, 10);
-    // Past `KEEP`, after which the joiner's thread writes `k`.
+    // The joiner's thread writes a `k` after each `KEEP`. The host's clock passes as long for each.
     let silence = KEEP * 5 / 2;
     host.net().link.as_mut().expect("a link").silence = silence;
-    let stopped = Instant::now();
-    while stopped.elapsed() < silence + KEEP {
-        host.turn();
-        thread::sleep(Duration::from_millis(1));
+    let read = |host: &mut Peer| {
+        let link = host.net().link.as_ref().expect("the joiner was lost");
+        link.traffic.read.load(Ordering::Relaxed)
+    };
+    for _ in 0..4 {
+        let (start, had) = (Instant::now(), read(&mut host));
+        clock.advance(KEEP);
+        while read(&mut host) == had {
+            assert!(start.elapsed() < PATIENCE, "the joiner's thread went quiet");
+            host.turn();
+            thread::sleep(Duration::from_millis(1));
+        }
     }
+    host.turn();
     assert!(host.net().link.is_some(), "the joiner was lost");
     play(&mut host, &mut joiner, 10);
     let at = sent(&mut host, &mut joiner) + 1;
@@ -4518,15 +4634,20 @@ fn a_peer_whose_main_thread_hangs_is_lost() {
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
     let _held = Held::new(|| false);
-    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    // In real time, as its writing thread says it's there.
+    let game = Game {
+        clock: Some(Clock::default()),
+        ..Game::default()
+    };
+    let mut host = Peer::host(Context::seeded(1), game, 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
+    let hung = Instant::now();
     play(&mut host, &mut joiner, 10);
     let silence = KEEP * 5 / 2;
     host.net().link.as_mut().expect("a link").silence = silence;
-    let hung = Instant::now();
     while host.net().link.is_some() {
-        assert!(hung.elapsed() < Duration::from_secs(10), "never lost");
+        assert!(hung.elapsed() < PATIENCE, "never lost");
         host.turn();
         thread::sleep(Duration::from_millis(1));
     }
@@ -4560,7 +4681,7 @@ fn refused_joiner(build: &str, data: &str) -> Arc<str> {
     let (mut hosting, mut joining) = (0, 0);
     let start = Instant::now();
     loop {
-        assert!(start.elapsed() < Duration::from_secs(10), "never refused");
+        assert!(start.elapsed() < PATIENCE, "never refused");
         host.turn();
         hosting += refusals();
         other.turn(0);
@@ -5008,11 +5129,7 @@ fn a_joiner_without_dev_refuses_a_host_whose_scripts_differ() {
     let refused = |peer: &Peer| matches!(peer.phase(), Some(SessionPhase::Refused { .. }));
     let start = Instant::now();
     while !refused(&joiner) {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "{:?}",
-            joiner.phase()
-        );
+        assert!(start.elapsed() < PATIENCE, "{:?}", joiner.phase());
         host.stack.net_turn(&mut host.cx, host.next);
         joiner.turn();
         pause(&mut host);
@@ -5087,12 +5204,20 @@ fn a_joiner_s_host_only_edits_and_saves_are_refused_on_both_peers() {
     }
     // A forged edit naming a texture, which the host would load as a stand-in. It's for a tick 16
     // past the joiner's inputs sent, which it marks whole, so the host takes it. Inputs coming
-    // first would mark the tick whole, and the host would drop the forged line unseen.
+    // first would mark the tick whole, and the host would drop the forged line unseen. So neither
+    // ticks until it has come.
     let tick = joiner.net().tagged + 16;
     joiner.net().send(format!(
         "e {tick} Variant(\"Script\", [(\"path\", String(\"scripts/spin.luau\")), (\"text\", \
          String(\"\")), (\"x\", Texture(\"forged.png\"))])\nt {tick}\n"
     ));
+    let start = Instant::now();
+    while !(host.net().theirs.get(&tick)).is_some_and(|inputs| inputs.whole) {
+        assert!(start.elapsed() < PATIENCE, "the forged edit never came");
+        host.wait();
+        joiner.wait();
+        pause(&mut host);
+    }
     let at = (host.next.max(joiner.next) + 2).max(tick + 2);
     meet(&mut host, &mut joiner, at);
     assert_eq!(
@@ -5285,7 +5410,7 @@ fn left_for_its_deadline(late: &mut Peer, other: &mut Peer, logged: &crate::test
     // The other takes all that was sent before the link closed.
     let start = Instant::now();
     while other.net().link.is_some() {
-        assert!(start.elapsed() < Duration::from_secs(10), "never lost it");
+        assert!(start.elapsed() < PATIENCE, "never lost it");
         other.turn();
         thread::sleep(Duration::from_millis(1));
     }
@@ -5324,10 +5449,10 @@ fn a_lockstep_peer_past_a_mod_s_deadline_plays_on_alone() {
         late.cx.script.mods.limit_deadline(Some(Duration::ZERO));
         let start = Instant::now();
         while !late.cx.script.mods.any_off() {
-            assert!(start.elapsed() < Duration::from_secs(10), "never late");
+            assert!(start.elapsed() < PATIENCE, "never late");
             late.turn();
             other.turn();
-            thread::sleep(Duration::from_millis(1));
+            pause(other);
         }
         left_for_its_deadline(late, other, &logged);
         #[cfg(feature = "dev")]
@@ -5352,7 +5477,7 @@ fn a_rollback_past_a_mod_s_deadline_finishes_its_reruns_and_plays_on_alone() {
     let (_installed, mut late, mut other) = tallying("net-mods-deadline-rollback", true);
     let start = Instant::now();
     loop {
-        assert!(start.elapsed() < Duration::from_secs(10), "never late");
+        assert!(start.elapsed() < PATIENCE, "never late");
         // Ticks on the other's inputs predicted, while each of those holds something, which no
         // prediction does.
         for _ in 0..5 {
@@ -5367,7 +5492,7 @@ fn a_rollback_past_a_mod_s_deadline_finishes_its_reruns_and_plays_on_alone() {
                 points: 1,
             });
             other.turn();
-            thread::sleep(Duration::from_millis(1));
+            pause(&mut other);
         }
         let predicted = &late.net().predicted;
         let first = predicted.first_key_value().map(|(&first, _)| first);
@@ -5478,7 +5603,7 @@ fn a_joiner_whose_host_s_world_fails_to_restore_writes_no_saves_file() {
     // aren't a world's.
     let start = Instant::now();
     loop {
-        assert!(start.elapsed() < Duration::from_secs(10), "never owed");
+        assert!(start.elapsed() < PATIENCE, "never owed");
         let next = host.next;
         if matches!(host.net().turn(next), Turn::Send) {
             break;
@@ -5525,11 +5650,7 @@ fn a_joiner_whose_host_s_world_fails_to_restore_writes_no_saves_file() {
     host.net().send_world(&text, (0, 0, 0, 0), next);
     let start = Instant::now();
     while joiner.phase() != Some(SessionPhase::Lost) {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "{:?}",
-            joiner.phase()
-        );
+        assert!(start.elapsed() < PATIENCE, "{:?}", joiner.phase());
         joiner.turn();
         let next = host.next;
         let _ = host.net().turn(next);
@@ -5639,7 +5760,7 @@ fn a_joiner_refuses_a_world_no_host_sends() {
         let mut joiner = Peer::joiner(&mut host);
         let start = Instant::now();
         loop {
-            assert!(start.elapsed() < Duration::from_secs(10), "never owed");
+            assert!(start.elapsed() < PATIENCE, "never owed");
             let next = host.next;
             if matches!(host.net().turn(next), Turn::Send) {
                 break;
@@ -5690,11 +5811,7 @@ fn a_joiner_refuses_a_world_no_host_sends() {
         host.net().send_world(&file, (0, 0, 0, 0), next);
         let start = Instant::now();
         while joiner.phase() != Some(SessionPhase::Lost) {
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "{:?}",
-                joiner.phase()
-            );
+            assert!(start.elapsed() < PATIENCE, "{:?}", joiner.phase());
             joiner.turn();
             let next = host.next;
             let _ = host.net().turn(next);
@@ -5852,7 +5969,7 @@ fn restarts_in_place_fall_due_on_both_lockstep_peers_before_the_tick_the_host_ch
     for _ in 0..20 {
         host.turn();
         joiner.turn();
-        thread::sleep(Duration::from_millis(1));
+        pause(&mut host);
     }
     assert_eq!(
         [host.next, joiner.next],
@@ -5945,7 +6062,7 @@ fn a_host_restarted_in_place_takes_its_scripts_from_its_snapshot_and_offers_its_
     assert_eq!(host.net().offered.len(), 1, "the file's save, offered");
     let start = Instant::now();
     while applied(&host) != [(name.clone(), saved.clone())] {
-        assert!(start.elapsed() < Duration::from_secs(10), "never applied");
+        assert!(start.elapsed() < PATIENCE, "never applied");
         host.turn();
     }
 }
@@ -5982,7 +6099,7 @@ fn a_restart_in_place_keeps_the_names_a_host_gives_its_textures() {
     let named = (id.clone(), path.clone());
     let start = Instant::now();
     while !joiner.net().names.contains(&named) {
-        assert!(start.elapsed() < Duration::from_secs(10), "never named");
+        assert!(start.elapsed() < PATIENCE, "never named");
         let next = joiner.next;
         let _ = joiner.net().turn(next);
         thread::sleep(Duration::from_millis(1));
@@ -6504,12 +6621,13 @@ fn a_peer_holds_the_other_s_inputs_to_a_most_in_bytes() {
     assert!(held < 16 << 10, "{held}");
     assert_eq!(host.net().most_held, MAX_HELD);
     host.net().most_held = 1 << 16;
-    let tick = host.net().whole + 8;
+    // Past the ticks whose inputs the joiner sent already, which come meanwhile.
+    let tick = joiner.net().tagged + 8;
     let line = format!("c {tick} 0 String(\"{}\")\n", "x".repeat(1 << 10));
     joiner.net().send(line.repeat(64));
     let start = Instant::now();
     while host.net().link.is_some() {
-        assert!(start.elapsed() < Duration::from_secs(10), "never dropped");
+        assert!(start.elapsed() < PATIENCE, "never dropped");
         host.turn();
         thread::sleep(Duration::from_millis(1));
     }
@@ -6522,15 +6640,13 @@ fn a_peer_holds_the_other_s_inputs_to_a_most_in_bytes() {
     assert!(host.next > at, "the host plays on alone");
 }
 
-/// Turns `host` until it loses its joiner, which `line` should make it do.
+/// Turns `host` until it loses its joiner, which `line` should make it do. No time passes, so the
+/// joiner's silence can't.
 fn lost_by(host: &mut Peer, joiner: &mut Peer, line: &str) {
     joiner.net().send(line.to_owned());
     let start = Instant::now();
     while host.net().link.is_some() {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "never dropped by {line:?}"
-        );
+        assert!(start.elapsed() < PATIENCE, "never dropped by {line:?}");
         host.turn();
         thread::sleep(Duration::from_millis(1));
     }
@@ -6770,9 +6886,10 @@ fn rollback_past_its_budget_predicts_no_further_and_stays_in_sync() {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < PATIENCE,
             "{predicted} predicted, within the budget and the window {window}"
         );
+        pause(&mut host);
     }
     let next = host.next;
     let net = host.net();
@@ -6844,6 +6961,7 @@ fn a_link_stays_direct_while_the_joiner_restores() {
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
     let (relay, at) = relay();
+    let clock = test_clock();
     let (mut host, mut joiner) = relayed(&at, Game::default);
     join(&mut host, &mut joiner);
     play(&mut host, &mut joiner, 50);
@@ -6852,10 +6970,10 @@ fn a_link_stays_direct_while_the_joiner_restores() {
     host.net().owed = true;
     host.turn();
     assert!(!host.net().link.as_ref().expect("a link").joined);
-    let stopped = Instant::now();
-    while stopped.elapsed() < path::QUIET * 2 {
+    let stopped = clock.now();
+    while clock.now() - stopped < path::QUIET * 2 {
+        clock.advance(Tick::DT);
         host.turn();
-        thread::sleep(Duration::from_millis(1));
     }
     until(&mut host, &mut joiner, |host, joiner| {
         !joiner.net().waiting() && host.net().link.as_ref().is_some_and(|link| link.joined)
@@ -7120,11 +7238,16 @@ fn a_predicted_tick_asks_once_its_final() {
             host.turn();
             asks += u32::from(host.cx.ui.front.goes.take().is_some());
         }
-        for _ in 0..200 {
+        // Until those ticks are final, and a while on.
+        let (at, start, mut after) = (host.next, Instant::now(), 0);
+        while after < 20 {
+            assert!(start.elapsed() < PATIENCE, "never settled");
             joiner.turn();
             host.wait();
             asks += u32::from(host.cx.ui.front.goes.take().is_some());
             pause(&mut host);
+            let net = host.net();
+            after += u32::from(net.whole >= at && net.predicted.is_empty());
         }
         assert_eq!(asks, 1, "run again: {again}");
         assert_eq!(host.cx.volume(crate::Bus::Music), 0.0);
@@ -7436,6 +7559,7 @@ fn a_server_drops_clients_sending_premature_or_oversized_joined() {
     let logged = crate::testing::logged_with(MaxField(Arc::clone(&max_logged)));
     let listen = Listen::at("127.0.0.1:0");
     let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+    server.time = test_clock();
     let address = server.listening.expect("listening");
     let valid_hello = hello(super::server::PROTOCOL, "Tested", BUILD, "", "-", 1);
     let huge = format!("joined {}\n", "x".repeat(64 << 10));
@@ -7646,10 +7770,8 @@ fn pre_hello_flood_logs_stay_within_the_refusal_bucket() {
             };
             let _ = sealer.write(&mut stream, payload);
             until_closed(&stream, || host.turn());
-            // Let the host process any final link drop before the next wave.
-            for _ in 0..4 {
-                host.turn();
-            }
+            // Its place comes back once its link's writing thread has let it go.
+            until_none_under_way(&mut host);
         }
         let elapsed = start.elapsed().as_secs() as usize;
         let bucket_logged = match &host.net().find {
@@ -7677,6 +7799,7 @@ fn pre_hello_flood_logs_stay_within_the_refusal_bucket() {
         let logged = crate::testing::logged();
         let listen = Listen::at("127.0.0.1:0");
         let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        server.time = test_clock();
         let address = server.listening.expect("listening");
         let bad_hello = hello(
             super::server::PROTOCOL,
@@ -7699,10 +7822,17 @@ fn pre_hello_flood_logs_stay_within_the_refusal_bucket() {
                 _ => b"\xff\xfe\xfd\n",
             };
             let _ = sealer.write(&mut stream, payload);
-            until_closed(&stream, || {
+            let mut turn = || {
                 let _ = server.turn(next);
                 next += 1;
-            });
+            };
+            until_closed(&stream, &mut turn);
+            while server.under_way() > 0 {
+                assert!(start.elapsed() < PATIENCE, "its place never came back");
+                server.turn(next);
+                next += 1;
+                thread::sleep(Duration::from_millis(1));
+            }
         }
         let elapsed = start.elapsed().as_secs() as usize;
         let bucket_logged = server.refusals_logged() as usize;
@@ -7728,12 +7858,10 @@ fn pre_hello_flood_logs_stay_within_the_refusal_bucket() {
 }
 
 /// A refused peer or client that sends trailing bytes immediately after its bad hello still reads
-/// the full `refused` line cleanly, and then draws a reset within 2 s if it keeps trickling bytes.
+/// the full `refused` line cleanly, and then draws a reset if it keeps trickling bytes.
 #[test]
 fn a_refused_peer_sending_trailing_bytes_reads_its_refusal_then_resets() {
-    // The two-second limit includes the time the reader and writer wait to run.
-    // No other real-time test should compete with them during the drain.
-    let _alone = crate::testing::alone();
+    let _real_time = crate::testing::real_time();
     // Send each probe byte promptly, as Link does, even with a previous write unacknowledged.
     let probes = |stream: &TcpStream| {
         stream
@@ -7769,7 +7897,7 @@ fn a_refused_peer_sending_trailing_bytes_reads_its_refusal_then_resets() {
             last.starts_with("refused "),
             "lockstep joiner lost its refusal under trailing bytes: {last:?}"
         );
-        let reset = resets(&joiner, Duration::from_secs(2));
+        let reset = resets(&joiner);
         assert!(reset, "lockstep host did not reset after refusal drain");
     }
 
@@ -7807,7 +7935,7 @@ fn a_refused_peer_sending_trailing_bytes_reads_its_refusal_then_resets() {
             last.starts_with("refused "),
             "server client lost its refusal under trailing bytes: {last:?}"
         );
-        let reset = resets(&stream, Duration::from_secs(2));
+        let reset = resets(&stream);
         assert!(reset, "server did not reset after refusal drain");
     }
 }
@@ -7838,7 +7966,7 @@ fn a_drain_ends_the_reading_thread_beside_it() {
     });
     super::link::drain(&mut ours, linger, 64 << 10);
     // The connection is open and the peer still sends, so only the drain can have ended it.
-    let ended = end.recv_timeout(Duration::from_secs(5));
+    let ended = end.recv_timeout(PATIENCE);
     drop(stop);
     trickle.join().expect("the peer ends");
     drop(ours);
@@ -7899,15 +8027,15 @@ fn a_steady_state_command_free_peer_tick_does_not_allocate() {
     for rollback in [false, true] {
         let game = Game {
             rollback,
-            clock: Some(Clock::driven()),
             ..Game::default()
         };
         let mut host = Peer::host(Context::seeded(1), game, 2);
         let mut joiner = Peer::joiner(&mut host);
         join(&mut host, &mut joiner);
 
-        // A late reader can make the next tick need another world to compare. Start each batch
-        // with every hash compared and both peers holding all the inputs the other has sent.
+        // A late reader can make the next tick need another world to compare, and a late writer
+        // another string. Start each batch with every hash compared, both peers holding all the
+        // inputs the other has sent, and the host's writer done with its strings.
         let exchange = |host: &mut Peer, joiner: &mut Peer| {
             let start = Instant::now();
             let mut allocs = 0;
@@ -7915,11 +8043,9 @@ fn a_steady_state_command_free_peer_tick_does_not_allocate() {
                 || joiner.net().whole < host.net().tagged
                 || !host.net().hashes[0].is_empty()
                 || !joiner.net().hashes[0].is_empty()
+                || host.net().link.as_ref().expect("a link").spares() < DELAY as usize
             {
-                assert!(
-                    start.elapsed() < Duration::from_secs(10),
-                    "exchange stalled"
-                );
+                assert!(start.elapsed() < PATIENCE, "exchange stalled");
                 allocs += counted(|| host.wait()).0;
                 joiner.wait();
                 pause(host);
@@ -7930,12 +8056,18 @@ fn a_steady_state_command_free_peer_tick_does_not_allocate() {
         settle(&mut host, &mut joiner, at);
         exchange(&mut host, &mut joiner);
 
-        // The host runs four ticks first. In rollback it must predict the last two, then
+        // The host runs four ticks first, or fewer in lockstep once its delay falls, as it does
+        // when a late thread draws an exchange out. In rollback it must predict the last two, then
         // settle them from the saved worlds when the joiner catches up.
         let mut batch = || {
-            let next = host.next + DELAY;
+            let next = match rollback {
+                true => host.next + DELAY,
+                false => host.net().tagged.min(joiner.net().tagged),
+            };
+            let ticks = next - host.next;
+            assert!(ticks >= LEAST_DELAY, "{ticks} ticks");
             let (allocs, ()) = counted(|| {
-                for _ in 0..DELAY {
+                for _ in 0..ticks {
                     host.turn();
                 }
             });
@@ -7943,7 +8075,7 @@ fn a_steady_state_command_free_peer_tick_does_not_allocate() {
             if rollback {
                 assert_eq!(host.net().predicted.len() as u64, DELAY - ROLLBACK_DELAY);
             }
-            for _ in 0..DELAY {
+            for _ in 0..ticks {
                 joiner.turn();
             }
             assert_eq!(joiner.next, next);

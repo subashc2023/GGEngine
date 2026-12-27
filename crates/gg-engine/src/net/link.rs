@@ -230,6 +230,10 @@ pub(super) struct Link {
     pub(super) path: Path,
     undrawn: bool,
     pub(super) traffic: Traffic,
+    /// The bytes of text sent on the stream, and of those come by it, without the `k`s that the
+    /// writing threads add.
+    #[cfg(test)]
+    pub(super) texts: [u64; 2],
     /// The handshake's keys, for the threads' stream frames and the main thread's packets.
     ///
     /// - `nonce`: the nonce of this end's next packet, from [`PACKETS`](secure::PACKETS).
@@ -320,11 +324,20 @@ impl Link {
         let udp = UdpSocket::bind(SocketAddr::new(stream.local_addr()?.ip(), 0))?;
         udp.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
-        stream.set_write_timeout(Some(LOST))?;
+        #[cfg(not(test))]
+        let lost = LOST;
+        // The threads go by the OS's clock. On one a test drives, they give up only after the test
+        // would, so nothing but what the test does ends the link.
+        #[cfg(test)]
+        let lost = match clock.is_driven() {
+            true => super::tests::PATIENCE * 2,
+            false => LOST,
+        };
+        stream.set_write_timeout(Some(lost))?;
         // Past the link's silence, so the link is lost for silence first. A dropped link's reading
         // thread ends as the run's hangup shuts the connection (handshake.rs's `Hangup`). Without
         // one, it reads until the other end closes, and the timeout ends it once nothing comes.
-        stream.set_read_timeout(Some(LOST * 2))?;
+        stream.set_read_timeout(Some(lost * 2))?;
         let peer = stream.peer_addr().ok();
         let keys = Arc::new(keys);
         let traffic = Traffic::default();
@@ -371,7 +384,7 @@ impl Link {
                                 break;
                             }
                             shared.bytes.fetch_add(line_bytes(&line), Ordering::AcqRel);
-                            if lines.send(line).is_err() || !room(&shared, reads.waiting) {
+                            if lines.send(line).is_err() || !room(&shared, reads.waiting, lost) {
                                 break;
                             }
                         }
@@ -438,6 +451,8 @@ impl Link {
             path: Path::default(),
             undrawn: false,
             traffic,
+            #[cfg(test)]
+            texts: [0; 2],
             keys,
             nonce: secure::PACKETS,
             replays: Replays::default(),
@@ -537,6 +552,10 @@ impl Link {
             ));
         }
         self.unsent.fetch_add(bytes, Ordering::AcqRel);
+        #[cfg(test)]
+        {
+            self.texts[0] += bytes as u64;
+        }
         outbox.queue.push_back(sent);
         drop(outbox);
         self.outbox.1.notify_one();
@@ -546,6 +565,13 @@ impl Link {
     /// The bytes sent that the writing thread hasn't written yet.
     pub(super) fn unsent(&self) -> usize {
         self.unsent.load(Ordering::Acquire)
+    }
+
+    /// The strings the writing thread has written and given back, for the next lines sent.
+    #[cfg(test)]
+    pub(super) fn spares(&self) -> usize {
+        let outbox = self.outbox.0.lock();
+        outbox.unwrap_or_else(PoisonError::into_inner).spares.len()
     }
 
     /// The bytes of the lines read that the main thread hasn't taken yet ([`line_bytes`]).
@@ -823,6 +849,10 @@ impl Link {
             match self.from.try_recv() {
                 Ok(line) => {
                     self.heard = now;
+                    #[cfg(test)]
+                    if line != "k" {
+                        self.texts[1] += line.len() as u64 + 1;
+                    }
                     self.lines.push_back((now + latency, line));
                 }
                 Err(TryRecvError::Empty) => break,
@@ -1476,14 +1506,14 @@ const MARGIN: f64 = 2.0;
 /// Waits while more than `most` bytes of lines wait for the main thread to take them.
 ///
 /// Returns false, for the reading thread to stop, once the link has let go of `waiting`, or after
-/// [`LOST`] waiting, which it notes in `waiting`.
-fn room(waiting: &Arc<Waiting>, most: usize) -> bool {
+/// `lost` waiting ([`LOST`]), which it notes in `waiting`.
+fn room(waiting: &Arc<Waiting>, most: usize, lost: Duration) -> bool {
     let since = Instant::now();
     while waiting.bytes.load(Ordering::Acquire) > most {
         if Arc::strong_count(waiting) == 1 {
             return false;
         }
-        if since.elapsed() >= LOST {
+        if since.elapsed() >= lost {
             waiting.stalled.store(true, Ordering::Release);
             return false;
         }

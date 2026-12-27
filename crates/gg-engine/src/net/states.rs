@@ -847,8 +847,8 @@ mod tests {
                 lead: 0,
             }];
             states.give(world, 0, wanted, LIMITS);
-            let until = Instant::now() + std::time::Duration::from_secs(5);
-            let (_, written) = states.take(Some(until)).expect("written in 5 s");
+            let until = Instant::now() + super::super::tests::PATIENCE;
+            let (_, written) = states.take(Some(until)).expect("written");
             let mut written = written.expect("written").written;
             world.advance();
             Arc::clone(&written.pop().expect("a client's").state.whole)

@@ -363,7 +363,7 @@ pub(crate) struct Lockstep {
     ///
     /// While its delay falls, `held` is a tick's inputs held back to go out with the next tick's.
     pub(super) tagged: u64,
-    held: Option<Inputs>,
+    pub(super) held: Option<Inputs>,
     /// This peer's inputs by tick, kept until the other has them and the tick has run on both
     /// peers'.
     pub(super) ours: TickMap<Inputs>,

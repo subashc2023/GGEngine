@@ -1839,7 +1839,7 @@ mod tests {
             client.turn();
         });
         assert!(client.link.is_none(), "the client kept the server");
-        let reset = resets(&stream, Duration::from_secs(2));
+        let reset = resets(&stream);
         assert!(reset, "the client kept reading a server it lost");
     }
 
@@ -1848,7 +1848,9 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listening");
         let at = listener.local_addr().expect("an address").to_string();
         let client = Client::start(&Endpoint::Address(at), TESTED.code(), "Tested", BUILD, &[]);
-        let client = client.expect("started");
+        let mut client = client.expect("started");
+        // It stands still, so the client loses no server for its silence.
+        client.time = Clock::driven();
         (listener, client)
     }
 
@@ -1858,7 +1860,7 @@ mod tests {
     /// It drops the connection with `net.link`, and connects again.
     #[test]
     fn a_client_that_can_t_make_a_hangup_takes_no_link() {
-        use super::super::tests::{HangupsFail, taken, until_closed};
+        use super::super::tests::{HangupsFail, PATIENCE, taken, until_closed};
 
         let _real_time = crate::testing::real_time();
         let logged = crate::testing::logged();
@@ -1878,7 +1880,7 @@ mod tests {
         });
         let start = Instant::now();
         while client.link.is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "never linked");
+            assert!(start.elapsed() < PATIENCE, "never linked");
             client.turn();
             std::thread::sleep(Duration::from_millis(1));
         }

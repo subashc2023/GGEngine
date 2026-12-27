@@ -900,7 +900,7 @@ mod tests {
         // It never learns of the refusal in its handshake. Its first frame shows the joiner made
         // no link: none comes.
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .set_read_timeout(Some(super::super::tests::PATIENCE))
             .expect("a timeout");
         let never = first_frame(&mut stream, &keys).expect_err("no frame");
         assert_eq!(never.kind(), ErrorKind::UnexpectedEof, "{never}");

@@ -297,6 +297,12 @@ impl Path {
             .is_some_and(|(came, looked)| looked.saturating_duration_since(came) < quiet)
     }
 
+    /// Whether the other end has proven an address, so packets go there.
+    #[cfg(test)]
+    pub(super) fn proven(&self) -> bool {
+        self.candidates.iter().flatten().any(|held| held.proven)
+    }
+
     /// The proven address a packet came from latest, if one came within [`quiet`](Self::quiet) of
     /// the link's last look.
     fn proven_heard(&self) -> Option<SocketAddr> {
