@@ -10,7 +10,7 @@
 //! | The instances | A TLAS (refit while topology holds, rebuilt when settled) | [`Instance`]s, and gg-bvh's [`Scene`](gg_bvh::Scene): a 4-wide hierarchy over the instances' parts |
 //!
 //! On a Mac whose GPU traces by hardware, shaders find all but skinned meshes in Metal's structures
-//! instead ([`gg_gpu::MetalRays`]), built from the same [`Source`]s, and walk skinned meshes'
+//! instead (`gg_gpu::MetalRays`), built from the same [`Source`]s, and walk skinned meshes'
 //! hierarchies.
 //!
 //! Each way:

@@ -543,7 +543,7 @@ pub enum Tracing {
     /// By the GPU's hardware where it has any, and else as [`Walked`](Self::Walked).
     Best,
     /// By the GPU's hardware, to test it: ray queries, or on a Mac, Metal's rays
-    /// ([`gg_gpu::MetalRays`]). A GPU without either keeps the renderer from starting
+    /// (`gg_gpu::MetalRays`). A GPU without either keeps the renderer from starting
     /// (`gpu.no_ray_query`).
     Queried,
     /// Through hierarchies of boxes the renderer builds on the CPU and walks in its shader, to

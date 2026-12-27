@@ -80,7 +80,8 @@ fn material(stores: &mut Stores, color: Vec3, metal: f32, roughness: f32) -> Mat
     })
 }
 
-/// The view's light by `antialiasing` once its lights' shadows have settled: the mean of 16 frames.
+/// The view's light by `antialiasing` once its lights' shadows have settled: the mean of 16 frames,
+/// or one on lavapipe, where nothing is held to it.
 fn raster_light(
     renderer: &mut Renderer,
     stores: &mut Stores,
@@ -88,7 +89,8 @@ fn raster_light(
     draws: &Draws,
     antialiasing: Antialiasing,
 ) -> Vec<Vec3> {
-    const FRAMES: usize = 16;
+    let lavapipe = renderer.gpu_name().contains("llvmpipe");
+    let [before, frames] = if lavapipe { [0, 1] } else { [48, 16] };
     let viewport = filling([SIZE; 2]);
     settle(renderer, stores, viewport, viewpoint, draws);
     let mut render = |renderer: &mut Renderer| {
@@ -98,14 +100,14 @@ fn raster_light(
         };
         render_without_ui(renderer, data);
     };
-    for _ in 0..48 {
+    for _ in 0..before {
         render(renderer);
     }
     let mut sum = vec![Vec3::ZERO; (SIZE * SIZE) as usize];
-    for _ in 0..FRAMES {
+    for _ in 0..frames {
         render(renderer);
         for (sum, light) in sum.iter_mut().zip(light_read(renderer)) {
-            *sum += light / FRAMES as f32;
+            *sum += light / frames as f32;
         }
     }
     sum

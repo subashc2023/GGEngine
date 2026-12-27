@@ -3535,8 +3535,8 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     and the rest by its own rays where the frame traces reflections. As what blends, it takes no
     ambient occlusion.
 - A light of a size lights by all of its sphere or disk, in closed form (`sized_brdf` in
-  [shading.slang](crates/gg-renderer/shaders/shading.slang)). One a tenth as wide as the lobe or
-  less, above the horizon, lights as a point, which is within 0.3%.
+  [shading.slang](crates/gg-renderer/shaders/shading.slang)). One a fifth as wide as the lobe or
+  less, above the horizon, lights as a point, which is within 1%.
   - Its highlight is GGX's distribution integrated over the light exactly (`sized_specular`). The
     light's image among the normals is an elliptic cone, whose clamped cosine has a closed form.
     Smith's visibility and Fresnel are taken at one way, the image's middle.

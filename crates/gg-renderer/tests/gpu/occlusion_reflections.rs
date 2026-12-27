@@ -2,6 +2,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 use std::f32::consts::PI;
+use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
 use gg_core::math;
@@ -5298,10 +5299,13 @@ impl std::fmt::Display for Strays {
 /// Whether the GPU is lavapipe, on which one of [`against_paths`]'s trials takes about 20 s: it runs
 /// the first of each test's alone, which runs all their shaders.
 pub(crate) fn on_lavapipe() -> bool {
-    let renderer = renderer(1, 1);
-    let on = renderer.gpu_name().contains("llvmpipe");
-    shut_down(renderer);
-    on
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let renderer = renderer(1, 1);
+        let on = renderer.gpu_name().contains("llvmpipe");
+        shut_down(renderer);
+        on
+    })
 }
 
 /// The most of each of [`Strays`]'s shares and levels a trial may show; a moving one's flicker is

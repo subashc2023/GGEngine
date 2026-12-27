@@ -196,7 +196,7 @@ float3 agx(float3 color) {
 }
 
 // A photograph's look, after Gran Turismo 7's tonemapping, which Polyphony Digital published under
-// the MIT license:
+// the MIT license, Copyright (c) 2025 Polyphony Digital Inc.:
 // https://blog.selfshadow.com/publications/s2025-shading-course/pdi/supplemental/gt7_tone_mapping.cpp
 //
 // - Shade darkens by a power of 1.28, eased into light as it is by `PHOTO_TOE`. So middle gray shows

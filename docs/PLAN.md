@@ -373,9 +373,8 @@ Each phase's milestones, and what each deferred, are in git history.
     look-ups in probes. Those at half the view's size would save under 0.5 ms, by estimate.
   - Reflections' rays end at a roughness of 0.5. At 0.4 they would save another 1 ms, for light 1.5%
     farther from the paths'.
-- **Skin in the paths**: a random walk below the surface, held to Cycles in a box, is the branch
-  `night/tracer`'s last commit. On KosmicKrisp its kernel loses writes in 1 or 2 of 3,000 images, and
-  its docs and views are left. The raster's follows it.
+- **Skin in the paths**: a random walk below the surface, held to Cycles in a box. A first try's kernel
+  lost writes on KosmicKrisp in 1 or 2 of 3,000 images. The raster's follows it.
 - **Reviews left**: lights of a size in the raster, clearcoats and sheens in the raster, and the light
   gathered at close range had no second reader, or one that didn't finish.
 - **Light gathered at close range, on by default**: `Settings::gathers_light` holds the render lab's

@@ -485,7 +485,7 @@ const GATHERS: u32 = 20;
 
 /// Holds the box until its pixels' means are long, then turns its lamps down to a fifth: 80 frames
 /// on, the light gathered is a fifth of what it was. Their means alone would leave 0.7 of it. Gives the
-/// lamps as they were, and leaves them down.
+/// lamps as they were, and leaves them down. On lavapipe, whose 200 frames take minutes, it does nothing.
 fn follows_dimmed_lamps(
     renderer: &mut Renderer,
     stores: &mut Stores,
@@ -493,8 +493,11 @@ fn follows_dimmed_lamps(
     light: BounceLight,
 ) -> Vec<RenderLight> {
     let shows = Some(ViewMode::Shading(Channel::BounceLight));
-    let held = render_bounce_frames(renderer, stores, view, light, shows, 1.0, 120);
     let lights = stores.lights.clone();
+    if renderer.gpu_name().contains("llvmpipe") {
+        return lights;
+    }
+    let held = render_bounce_frames(renderer, stores, view, light, shows, 1.0, 120);
     for light in &mut stores.lights {
         light.color *= 0.2;
     }

@@ -36,8 +36,10 @@ impl GpuTurn {
 
 /// The file at `path`, locked.
 fn locked(path: &Path, waits: impl FnOnce()) -> io::Result<File> {
-    // Another user's file opens only for reading, which is enough to lock it.
-    let made = OpenOptions::new().create(true).append(true).open(path);
+    // Another user's file opens only for reading, which is enough to lock it. Windows locks no file
+    // opened only to append.
+    let mut options = OpenOptions::new();
+    let made = options.read(true).append(true).create(true).open(path);
     let file = made.or_else(|_| File::open(path))?;
     match file.try_lock() {
         Ok(()) => {}

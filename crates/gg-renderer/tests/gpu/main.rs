@@ -32,17 +32,64 @@ use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 
 use gg_gpu::harness::{self, Tests};
+use occlusion_reflections::on_lavapipe;
+
+/// Tests that lavapipe skips, by how their names start: each takes from one to twelve minutes on one
+/// of its threads, and shorter ones run the same shaders there. The gates run them on a GPU.
+const TOO_LONG_ON_LAVAPIPE: &[&str] = &[
+    "a_dielectrics_specular_color_matches_paths_traced walking",
+    "a_kept_view_is_drawn_again_once_it_would_differ",
+    "a_still_blurred_view_is_kept_and_goes_on_as_if_drawn by meshlets",
+    "bounce_light_cornell_box_color_bleed_and_energy",
+    "bounce_light_covered_glossy_floor_and_open_mirror_specular",
+    "bounce_light_emissive_only_cornell_box_lights_without_direct_lights",
+    "bounce_light_extreme_spacing_fp16_no_nan_or_inf walking",
+    "bounce_light_fills_a_sunlit_room_as_paths_do",
+    "bounce_light_fogs_at_once_what_something_hid walking",
+    "bounce_light_follows_a_light_that_turns_on",
+    "bounce_light_hides_fog_in_a_room_as_bright_all_round",
+    "bounce_light_normal_mapped_wall_no_dark_bias_artifacts walking",
+    "bounce_light_of_a_finely_textured_glow_is_even walking",
+    "bounce_light_of_a_lamp_passes_its_own_bulb",
+    "bounce_light_of_a_room_comes_back_with_it",
+    "bounce_light_scrolled_in_probes_fade_in",
+    "bounce_light_single_sided_slab_neither_blots_nor_leaks",
+    "bounce_light_solid_glass_transmits_without_blackout",
+    "bounce_light_static_scene_pixel_percentile_stability",
+    "bounce_light_takes_the_sky_a_court_sees",
+    "clearcoats_match_paths_traced walking",
+    "lit_particles_show_the_light_that_reaches_them walking",
+    "metal_in_a_mirror_reflects_what_stands_before_it walking",
+    "occlusion_keeps_an_even_rooms_edges_and_darkens_a_black_boxs_foot walking",
+    "rough_reflections_follow_what_moves",
+    "rough_reflections_match_paths_traced",
+    "sheens_match_paths_traced walking",
+];
+
+/// Runs `test` as `name`, unless it's one of [`TOO_LONG_ON_LAVAPIPE`] there.
+fn run(tests: &mut Tests, name: &str, test: fn()) {
+    tests.run(name, || {
+        let long = TOO_LONG_ON_LAVAPIPE
+            .iter()
+            .any(|long| name.starts_with(long));
+        if long && on_lavapipe() {
+            harness::skip("it takes minutes on lavapipe, and shorter tests run its shaders");
+        } else {
+            test();
+        }
+    });
+}
 
 /// Runs each test by name, keeping the bare function name without its module prefix.
 macro_rules! run {
     ($tests:ident $(, $module:ident :: $test:ident)+ $(,)?) => {
-        $($tests.run(stringify!($test), $module::$test);)+
+        $(run(&mut $tests, stringify!($test), $module::$test);)+
     };
     ($tests:ident by meshlets $(, $module:ident :: $test:ident)+ $(,)?) => {
-        $($tests.run(&format!("{} by meshlets", stringify!($test)), $module::$test);)+
+        $(run(&mut $tests, &format!("{} by meshlets", stringify!($test)), $module::$test);)+
     };
     ($tests:ident walking hierarchies $(, $module:ident :: $test:ident)+ $(,)?) => {
-        $($tests.run(&format!("{} walking hierarchies", stringify!($test)), $module::$test);)+
+        $(run(&mut $tests, &format!("{} walking hierarchies", stringify!($test)), $module::$test);)+
     };
 }
 
