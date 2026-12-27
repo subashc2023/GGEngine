@@ -1539,9 +1539,10 @@ mod tests {
     ///
     /// Here the slow client's world is random bytes packed to 64 MiB, past what any OS's buffers
     /// take. So its link holds it unsent, as its other end reads nothing. The test drives the
-    /// server's clock, and fails once half of [`LOST`](super::super::LOST) has passed on it, so
-    /// only the client's time to take its world can lose it. Once it's lost, the next gets its
-    /// world.
+    /// server's clock until the slow client is lost, and fails once half of
+    /// [`LOST`](super::super::LOST) has passed on it, so only the client's time to take its world
+    /// can lose it. Then the clock stands still, because the link's thread lets go of the world in
+    /// real time, and the next gets its world.
     #[test]
     fn a_client_that_doesn_t_take_its_world_in_its_time_is_lost_and_the_next_gets_its_world() {
         let _real_time = crate::testing::real_time();
@@ -1582,19 +1583,22 @@ mod tests {
                 .find(|client| client.number == number)
                 .map(|client| client.owed)
         };
-        let mut tick = 11;
+        let (mut tick, wall) = (11, Instant::now());
         while has(&server, 1) != Some(false) {
-            let late = clock.now() - sent >= super::super::LOST / 2;
-            assert!(!late, "the next never got its world");
+            assert!(wall.elapsed() < PATIENCE, "the next never got its world");
             if has(&server, 0).is_some() {
                 assert_eq!(has(&server, 1), Some(true), "held back meanwhile");
                 assert!(server.flying() <= server.most_flying);
+                clock.advance(Duration::from_millis(1));
+                let late = clock.now() - sent >= super::super::LOST / 2;
+                assert!(!late, "the slow client was never lost");
+            } else {
+                thread::sleep(Duration::from_millis(1));
             }
             if let Turn::Send = server.turn(tick) {
                 server.send_world(&world, &mut write, tick);
             }
             tick += 1;
-            clock.advance(Duration::from_millis(1));
         }
         assert_eq!(
             has(&server, 0),
