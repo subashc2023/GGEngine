@@ -53,8 +53,9 @@ jobs:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     # About twice a run that compiles every crate afresh: a job that hangs holds its billed runner
     # that long, rather than GitHub's 360 minutes. The job that ships the demos builds every crate a
-    # second time, in the shipping profile, and links each demo whole.
-    timeout-minutes: ${{ matrix.part == 'shipping' && 60 || 45 }}
+    # second time, in the shipping profile, and links each demo whole. Linux x86-64's runs the GPU
+    # tests on its CPU.
+    timeout-minutes: ${{ (matrix.part == 'shipping' || matrix.lint == 'all') && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:

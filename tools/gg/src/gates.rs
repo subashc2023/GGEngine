@@ -658,12 +658,14 @@ fn binaries(
         return vec![(rest, false), (alone, true)];
     }
     if !skip_gpu && package == "gg-renderer" && kind == "test" && target_name == "gpu" {
-        let envs = if lp_threads_set {
-            Vec::new()
-        } else {
+        // glibc keeps what a test freed, in a pool for each few of lavapipe's threads. Four shards came
+        // to hold more than the 16 GB of CI's runners, which ended the run. Two pools hold a third as
+        // much, and one makes the threads wait for each other.
+        let mut envs = vec![("MALLOC_ARENA_MAX".to_owned(), "2".to_owned())];
+        if !lp_threads_set {
             let threads = (cpus / GPU_SHARDS).max(1).to_string();
-            vec![("LP_NUM_THREADS".to_owned(), threads)]
-        };
+            envs.push(("LP_NUM_THREADS".to_owned(), threads));
+        }
         return (0..GPU_SHARDS)
             .map(|shard| {
                 let binary = Binary {
@@ -1352,6 +1354,8 @@ test result: 2 passed; 0 failed; 2 ignored
     #[test]
     fn gg_renderer_gpu_shards_four_ways_unless_skipped() {
         let gpu = artifact("gg-renderer", "test", "gpu", true);
+        let env = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let pools = env("MALLOC_ARENA_MAX", "2");
         let sharded = binaries(&gpu, false, false, 12);
         assert_eq!(sharded.len(), 4);
         for (at, (binary, alone)) in sharded.iter().enumerate() {
@@ -1359,15 +1363,15 @@ test result: 2 passed; 0 failed; 2 ignored
             assert!(!binary.name.contains('/'));
             assert_eq!(binary.name, format!("gg-renderer test gpu {}", at + 1));
             assert_eq!(binary.args, ["--shard", &format!("{at}/4")]);
-            assert_eq!(binary.envs, [("LP_NUM_THREADS".to_owned(), "3".to_owned())]);
+            assert_eq!(binary.envs, [pools.clone(), env("LP_NUM_THREADS", "3")]);
         }
         let two_vcpu = binaries(&gpu, false, false, 2);
         assert_eq!(
             two_vcpu[0].0.envs,
-            [("LP_NUM_THREADS".to_owned(), "1".to_owned())]
+            [pools.clone(), env("LP_NUM_THREADS", "1")]
         );
         let caller_set = binaries(&gpu, false, true, 12);
-        assert!(caller_set[0].0.envs.is_empty());
+        assert_eq!(caller_set[0].0.envs, [pools]);
         let skipped = binaries(&gpu, true, false, 12);
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].0.name, "gg-renderer test gpu");
