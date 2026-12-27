@@ -7,6 +7,7 @@
 //! - Tests that wait on the clock run alone once the pool and doc-tests end ([`ALONE`]).
 //! - On a Mac, binaries that draw take [turns](gg_core::gpu_turn) on the GPU ([`DRAWING`]).
 //! - `--tests` skips fmt, clippy and `cargo doc`; `--locked` passes `--locked` to cargo.
+//! - `--quick`, for CI at each push, also skips [`SLOW`]'s tests and the doc-tests.
 //! - `--hardware` runs only the device checks, in sequence. Only `--windowed` opens a window.
 //! - Each run has its own logs. A failing binary's failures also go to stderr because CI's
 //!   runners don't keep the logs.
@@ -41,7 +42,10 @@ pub(crate) struct Gates {
 pub(crate) enum Mode {
     #[default]
     All,
-    Tests,
+    Tests {
+        /// Leave out [`SLOW`]'s tests and the doc-tests.
+        quick: bool,
+    },
     Hardware {
         windowed: bool,
     },
@@ -49,6 +53,11 @@ pub(crate) enum Mode {
 
 /// How many shards `gg-renderer`'s `gpu` test binary splits into when GPU tests run.
 const GPU_SHARDS: usize = 4;
+
+/// The package whose tests `--quick` leaves out, because its scenes run for minutes on a CI runner.
+/// The gates run them before a push, and CI each night on every platform, where its hashes must
+/// match.
+const SLOW: &str = "showcase";
 
 /// Tests that run alone once the pool and doc-tests end, because they wait on the clock.
 ///
@@ -233,7 +242,7 @@ pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
     let root = Path::new(root);
     let parent = Path::new(target).join("gg").join(match asked.mode {
         Mode::Hardware { .. } => "hardware",
-        Mode::All | Mode::Tests => "gates",
+        Mode::All | Mode::Tests { .. } => "gates",
     });
     let logs = logs::start(&parent)?;
     let counts = Mutex::new(Counts::default());
@@ -254,9 +263,10 @@ pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
                 passed,
             );
         }
-        Mode::Tests => true,
+        Mode::Tests { .. } => true,
         Mode::All => false,
     };
+    let quick = asked.mode == Mode::Tests { quick: true };
     let _aside = if cfg!(windows) {
         std::env::current_exe()
             .ok()
@@ -272,7 +282,7 @@ pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
         }
     }
     let cpus = std::thread::available_parallelism().map_or(4, usize::from);
-    let Some(Plan { parallel, solo }) = build(root, asked.locked, cpus)? else {
+    let Some(Plan { parallel, solo }) = build(root, asked.locked, quick, cpus)? else {
         if !tests_only {
             // The tests didn't build, as cargo said: the docs still say what they would.
             check(root, DOC, &[("RUSTDOCFLAGS", "-D warnings")], asked.locked)?;
@@ -288,7 +298,7 @@ pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
             } else {
                 check(root, DOC, &[("RUSTDOCFLAGS", "-D warnings")], asked.locked)?
             };
-            let tested = cargo_tests(root, &logs, &counts, asked.locked, Suite::Docs)?;
+            let tested = quick || cargo_tests(root, &logs, &counts, asked.locked, Suite::Docs)?;
             Ok(documented && tested)
         });
         let workers = parallel.len().min(cpus);
@@ -502,17 +512,21 @@ fn check(root: &Path, args: &[&str], env: &[(&str, &str)], locked: bool) -> Resu
     Ok(status.success())
 }
 
-/// Builds every test binary, as `cargo test --workspace` would, plans their parallel and solo
-/// runs, and prints its line.
+/// Builds every test binary, as `cargo test --workspace` would, less [`SLOW`]'s where `quick`, plans
+/// their parallel and solo runs, and prints its line.
 ///
 /// None where the build failed, which cargo says on stderr.
 ///
 /// # Errors
 ///
 /// - `gg.gates`: cargo can't start.
-fn build(root: &Path, locked: bool, cpus: usize) -> Result<Option<Plan>, Failure> {
+fn build(root: &Path, locked: bool, quick: bool, cpus: usize) -> Result<Option<Plan>, Failure> {
     let started = Instant::now();
-    let args = cargo_args(&["test", "--workspace", "--no-run"], locked);
+    let mut args = vec!["test", "--workspace", "--no-run"];
+    if quick {
+        args.extend(["--exclude", SLOW]);
+    }
+    let args = cargo_args(&args, locked);
     let mut child = (cargo(Some(root)).args(&args))
         .arg("--message-format=json-render-diagnostics")
         .stdout(Stdio::piped())

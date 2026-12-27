@@ -1,7 +1,7 @@
 name: Install slangc
 description: >
   Installs slangc from Slang's release, checked against the release's digests, in
-  `$RUNNER_TEMP/slang`, putting its `bin` on the PATH: ci.yml's and ship.yml's, so that both build
+  `$RUNNER_TEMP/slang`, putting its `bin` on the PATH: checks.yml's and ship.yml's, so that both build
   with one slangc.
 
 runs:

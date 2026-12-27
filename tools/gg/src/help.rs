@@ -310,7 +310,7 @@ terminal, curl draws each download's progress on stderr.
             },
             Help {
                 name: "gates",
-                usage: "gates [--tests | --hardware [--windowed]] [--locked]",
+                usage: "gates [--tests [--quick] | --hardware [--windowed]] [--locked]",
                 summary: "Run the engine's seven gates, the test binaries at once",
                 details: "\
 Runs the gates AGENTS.md lists, in the engine's workspace: fmt and the four clippy runs one after
@@ -321,6 +321,7 @@ and the editor's thumbnail test. On a Mac, whose GPU can go down under several p
 draw take turns, with other runs' too. Gives the same verdicts as the seven commands in about a
 third of the time (`gg.gates` outside the engine's workspace).
   --tests     Build and run the test binaries and doc-tests alone
+  --quick     With --tests, leave out the showcase's tests and the doc-tests, as CI does at each push
   --hardware  Run only Vulkan device checks and the engine's headless frame allocation test.
               Checks uploads, compute, HDR, asset reload, picking, meshlets, tracing, lighting
               and low memory under synchronization validation. Requires Vulkan 1.4 and the

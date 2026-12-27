@@ -149,8 +149,7 @@ impl Tests {
     /// - If a flag isn't one of those the [module](self) says.
     pub fn from_args() -> Self {
         let mut tests = Self::from_iter(std::env::args().skip(1));
-        // CI runners without a GPU or a Vulkan driver set this: Windows' and macOS's. Linux CI runs
-        // the tests on lavapipe instead.
+        // CI sets this in every job of tests but the weekly one, which runs them on lavapipe.
         tests.skip = std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty());
         if tests.skip && !tests.lists {
             println!("GPU tests skipped: GG_SKIP_GPU_TESTS is set");

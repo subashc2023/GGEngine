@@ -1,0 +1,28 @@
+name: Weekly
+
+# nightly.yml's checks on `main`'s latest commit, and the GPU tests on lavapipe, a driver that runs on
+# the CPU, for about 40 minutes. The gates run the same tests on a GPU before each push, so this
+# finds only what another driver does differently.
+on:
+  schedule:
+    - cron: "17 8 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    name: Nightly
+    uses: ./.github/workflows/nightly.yml
+  gpu:
+    name: Linux x86-64 with the GPU tests
+    uses: ./.github/workflows/checks.yml
+    with:
+      runner: ubuntu-24.04
+      part: tests
+      gpu: true

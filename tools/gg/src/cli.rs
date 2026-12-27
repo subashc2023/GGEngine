@@ -477,7 +477,12 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, Failure> {
             Command::Setup
         }
         "gates" => {
-            parsed.positional(0, 0, "gates [--tests | --hardware [--windowed]] [--locked]")?;
+            parsed.positional(
+                0,
+                0,
+                "gates [--tests [--quick] | --hardware [--windowed]] [--locked]",
+            )?;
+            let quick = parsed.switch("--quick");
             let mode = if parsed.switch("--hardware") {
                 if parsed.switch("--tests") {
                     return Err(bad(
@@ -490,10 +495,13 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, Failure> {
             } else if parsed.switch("--windowed") {
                 return Err(bad("`--windowed` needs `--hardware`".to_owned()));
             } else if parsed.switch("--tests") {
-                gates::Mode::Tests
+                gates::Mode::Tests { quick }
             } else {
                 gates::Mode::All
             };
+            if quick && mode != (gates::Mode::Tests { quick }) {
+                return Err(bad("`--quick` needs `--tests`".to_owned()));
+            }
             Command::Gates(gates::Gates {
                 mode,
                 locked: parsed.switch("--locked"),
@@ -2311,10 +2319,14 @@ mod tests {
         assert_eq!(
             asked_gates,
             gates::Gates {
-                mode: gates::Mode::Tests,
+                mode: gates::Mode::Tests { quick: false },
                 locked: true
             }
         );
+        let Ok(Command::Gates(quick_gates)) = parsed(&["gates", "--tests", "--quick"]) else {
+            panic!("gates");
+        };
+        assert_eq!(quick_gates.mode, gates::Mode::Tests { quick: true });
     }
 
     #[test]
@@ -2514,6 +2526,8 @@ mod tests {
             &["gates", "--tests", "--hardware"],
             &["gates", "--windowed"],
             &["gates", "--tests", "--windowed"],
+            &["gates", "--quick"],
+            &["gates", "--hardware", "--quick"],
             &["new"],
             &["new", "2probe"],
             &["new", "-probe"],

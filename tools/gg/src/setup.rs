@@ -810,7 +810,7 @@ mod tests {
     /// Tool releases pinned in the workflows stay in lockstep with Cargo.toml and `gg`.
     #[test]
     fn workflow_tool_pins_stay_in_lockstep() {
-        const CI_WORKFLOW: &str = include_str!("../../../.github/workflows/ci.yml");
+        const CHECKS_WORKFLOW: &str = include_str!("../../../.github/workflows/checks.yml");
         const ADVISORIES_WORKFLOW: &str = include_str!("../../../.github/workflows/advisories.yml");
 
         assert_eq!(
@@ -822,7 +822,7 @@ mod tests {
         );
 
         let about = ship::CARGO_ABOUT;
-        for (name, workflow) in [("ci.yml", CI_WORKFLOW), ("ship.yml", SHIP_WORKFLOW)] {
+        for (name, workflow) in [("checks.yml", CHECKS_WORKFLOW), ("ship.yml", SHIP_WORKFLOW)] {
             let pins = tool_pins(workflow, "cargo-about");
             assert!(
                 !pins.is_empty() && pins.iter().all(|&ver| ver == about),
@@ -831,28 +831,34 @@ mod tests {
         }
 
         let dx = subsecond(WORKSPACE).expect("subsecond's release");
-        let dx_pins = tool_pins(CI_WORKFLOW, "dioxus-cli");
+        let dx_pins = tool_pins(CHECKS_WORKFLOW, "dioxus-cli");
         assert!(
             !dx_pins.is_empty() && dx_pins.iter().all(|&ver| ver == dx),
-            "ci.yml pins dioxus-cli {dx_pins:?}, expected only {dx}"
+            "checks.yml pins dioxus-cli {dx_pins:?}, expected only {dx}"
         );
 
-        let ci_deny = tool_pins(CI_WORKFLOW, "cargo-deny");
+        let checks_deny = tool_pins(CHECKS_WORKFLOW, "cargo-deny");
         let advisories_deny = tool_pins(ADVISORIES_WORKFLOW, "cargo-deny");
-        assert!(!ci_deny.is_empty(), "ci.yml pins no cargo-deny release");
+        assert!(
+            !checks_deny.is_empty(),
+            "checks.yml pins no cargo-deny release"
+        );
         assert!(
             !advisories_deny.is_empty(),
             "advisories.yml pins no cargo-deny release"
         );
-        let deny = ci_deny[0];
-        assert!(!deny.is_empty(), "ci.yml pins an empty cargo-deny release");
+        let deny = checks_deny[0];
         assert!(
-            ci_deny.iter().all(|&ver| ver == deny),
-            "ci.yml pins conflicting cargo-deny releases: {ci_deny:?}"
+            !deny.is_empty(),
+            "checks.yml pins an empty cargo-deny release"
+        );
+        assert!(
+            checks_deny.iter().all(|&ver| ver == deny),
+            "checks.yml pins conflicting cargo-deny releases: {checks_deny:?}"
         );
         assert!(
             advisories_deny.iter().all(|&ver| ver == deny),
-            "advisories.yml pins {advisories_deny:?}, not ci.yml's cargo-deny@{deny}"
+            "advisories.yml pins {advisories_deny:?}, not checks.yml's cargo-deny@{deny}"
         );
     }
 }

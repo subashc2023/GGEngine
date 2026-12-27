@@ -4,7 +4,7 @@ name: Ship
 # older distribution's container and run headless on lavapipe in Debian trixie's, Windows' version
 # info read, macOS's bundle signed; each folder kept a few days, to run by hand, with the build's
 # symbols in a separate archive. Started by hand, and each Monday for the demo, so a break in shipping
-# shows within a week: about 25 minutes of macOS a week, billed at ten times a Linux minute.
+# shows within a week.
 on:
   schedule:
     - cron: "0 6 * * 1"
@@ -54,9 +54,9 @@ jobs:
       - uses: ./.github/actions/slangc
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          # ci.yml's gates deny warnings.
+          # checks.yml's lint denies warnings.
           build-warnings: warn
-          # A shipping build's target directory would push ci.yml's caches out of the repository's
+          # A shipping build's target directory would push checks.yml's caches out of the repository's
           # 10 GB, for a workflow that runs now and then.
           cache: false
       # Which writes the folder's notices, as `gg ship` runs it.
@@ -65,7 +65,7 @@ jobs:
           tool: cargo-about@0.9.2
       # The SDK whose loader and KosmicKrisp a macOS bundle holds, checked against the digest
       # LunarG publishes, copied into a directory of the job's own without touching the system's.
-      # The shaders compile with the slangc ci.yml's do, which `SLANGC` names, rather than the
+      # The shaders compile with the slangc checks.yml's do, which `SLANGC` names, rather than the
       # SDK's, which the build would take from `VULKAN_SDK` first.
       - name: Install the Vulkan SDK
         if: runner.os == 'macOS'
@@ -110,8 +110,8 @@ jobs:
       # From a directory of its own, it replays its live recording to every hash, which needs no
       # GPU, exiting 0: Windows' too, which has no console window, and which a script still waits
       # for and reads the status of, with the Visual C++ runtime beside it; and macOS's bundle, run
-      # from inside it, which finds its package in its Resources. ci.yml runs Linux's so at every
-      # push, with its project and slangc away.
+      # from inside it, which finds its package in its Resources. nightly.yml runs Linux's so
+      # each night, with its project and slangc away.
       - name: Run the game as it ships
         shell: bash
         run: |

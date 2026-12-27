@@ -1101,8 +1101,7 @@ fn main() {
              --windowed`"
         );
     }
-    // CI runners without a GPU or Vulkan driver (Windows, macOS) set this. Linux CI runs the test
-    // on lavapipe.
+    // CI sets this in every job of tests but the weekly one, which runs the test on lavapipe.
     if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
         println!("the frames test skipped: GG_SKIP_GPU_TESTS is set");
         println!("test frames ... ignored");

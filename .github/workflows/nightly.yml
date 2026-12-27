@@ -1,0 +1,38 @@
+name: Nightly
+
+# What a push doesn't wait for, on `main`'s latest commit: every platform's tests except the GPU's,
+# the demo as it ships, headless runs and hot reload. ci.yml has linted that commit and run the
+# player already. Not on Sundays, when weekly.yml calls this.
+on:
+  schedule:
+    - cron: "17 8 * * 1-6"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86-64, runner: ubuntu-24.04, part: tests }
+          - { name: Linux x86-64, runner: ubuntu-24.04, part: runs }
+          - { name: Linux x86-64, runner: ubuntu-24.04, part: shipping }
+          - { name: Linux x86-64, runner: ubuntu-24.04, part: hot-reload }
+          - { name: Linux ARM64, runner: ubuntu-24.04-arm, part: tests }
+          - { name: Windows x86-64, runner: windows-2025, part: tests }
+          - { name: Windows ARM64, runner: windows-11-arm, part: tests }
+          - { name: macOS ARM64, runner: macos-15, part: lint }
+          - { name: macOS ARM64, runner: macos-15, part: tests }
+    uses: ./.github/workflows/checks.yml
+    with:
+      runner: ${{ matrix.runner }}
+      part: ${{ matrix.part }}

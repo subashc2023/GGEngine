@@ -216,21 +216,22 @@ World hashes are references too, checked on every platform at each tick of a see
 - A difference on only some platforms is a bug.
 - Some changes need a new live recording: [Shards' AGENTS.md](games/shards/AGENTS.md) says which.
 
-CI ([ci.yml](.github/workflows/ci.yml)) runs on every push that changes more than docs.
+CI runs in three tiers, each a list of jobs whose steps are in
+[checks.yml](.github/workflows/checks.yml).
 
-| Where | What runs |
-|---|---|
-| Windows and Linux (x86-64 and ARM64), macOS (ARM64) | The tests and the showcase's art stamps. The gates skip GPU tests outside Linux x86-64. Every job sets `GG_SKIP_CRAFT_TESTS` |
-| Linux ARM64 | Also the offscreen hardware checks on lavapipe and native patches with dx |
-| Windows x86-64 | Also the plain clippy and native patches with dx |
-| Windows ARM64 | Also native patches with dx |
-| macOS ARM64 | Also scoped clippy on `gg-gpu`, `gg-engine` and `gg`, and native patches with gg |
-| Linux x86-64 only | The other gates; the GPU tests on lavapipe; headless runs of the apps and the demo's peers; the demo and player as they ship; the games `gg new` makes inside the workspace and out; the layering and license checks |
+| Tier | When | What runs |
+|---|---|---|
+| [ci.yml](.github/workflows/ci.yml) | Every push that changes more than docs | On Linux and Windows x86-64: the plain clippy, the showcase's art stamps, and the tests without the GPU's, the showcase's and the doc-tests (`gg gates --tests --quick`). On Linux: fmt, the `tracy` clippy, the layering and license checks, and the player as it ships |
+| [nightly.yml](.github/workflows/nightly.yml) | Each night, on `main` | On Linux and Windows (x86-64 and ARM64) and macOS (ARM64): the tests without the GPU's, and native patches. On Linux x86-64: the gates and tests without `dev`, the docs' gate, headless runs of the apps and the demo's peers, the demo as it ships, the games `gg new` makes, and hot reload. On Linux ARM64: the hardware checks on lavapipe. On macOS: a clippy of `gg-gpu`, `gg-engine` and `gg` |
+| [weekly.yml](.github/workflows/weekly.yml) | Sundays, on `main` | The nightly's, and the GPU tests on lavapipe |
 
+- A pushed commit isn't checked on the other platforms until the night. Start a tier sooner, or on a
+  branch, with `gh workflow run nightly.yml --ref BRANCH`, for what another OS could break.
 - lavapipe has no transfer queue. After changing uploads, run the GPU tests on a GPU with one, such
   as NVIDIA's.
-- Minutes are billed, macOS at ten times Linux. Push a branch to probe CI only for what another OS
-  could break, and run [ship.yml](.github/workflows/ship.yml) only when asked.
+- Run [ship.yml](.github/workflows/ship.yml) only when asked.
+- GitHub's runners are free while the repository is public. If it's private, their minutes are
+  billed, macOS at ten times Linux.
 
 ### Where tests run
 
@@ -240,19 +241,19 @@ Each check runs at the earliest stage that can catch its failure, because later 
 |---|---|---|
 | While working | The tests of what changed, by name: `cargo test -p <crate> <filter>` | Seconds |
 | Before a commit | `cargo gg gates` | Minutes |
-| After a push | CI, as the table above says | Tens of minutes |
+| After a push, each night and each week | CI, as the table above says | Minutes, then tens of minutes |
 
 - A test kept in the tree guards behavior that players, games or other crates see. Delete a test
   that only helped build something before the commit.
-- Every gates run and every push pays for each test kept, so size a new one like its neighbors.
-  Most GPU tests take about a second on lavapipe.
+- Every gates run pays for each test kept, and so does CI, so size a new one like its neighbors.
+  Most GPU tests take about a second on lavapipe, where the weekly run draws them.
 - A GPU test that needs far longer on lavapipe, such as paths converging, skips it if shorter tests
   run its shaders there. The gates still run it on a GPU:
   `paths_traced_through_the_cornell_box_match_cycles` shows how. On lavapipe, a test that converges
   further than its bounds need draws fewer frames or paths (`unless_lavapipe`).
 - A test that fails only sometimes is a bug: fix it instead of rerunning until it passes.
-- Keep working while CI runs. Read a failed job's log before rerunning it: a rerun costs its
-  minutes again, and can land on a runner as slow.
+- Keep working while CI runs. Read a failed job's log before rerunning it: a rerun takes as long
+  again, and can land on a runner as slow.
 
 ## Rust
 
