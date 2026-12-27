@@ -86,14 +86,14 @@ impl Game {
         }
         self.switching = Some(dir);
         if self.close().is_continue() {
-            self.closing = Closing::Granted;
+            self.closing = Closing::Kept;
         }
     }
 
     /// Opens the project in `dir` in place of the one open, if one is.
     ///
     /// - Lets go of the open project's game, closing its run's stdin, which ends the run. The run
-    ///   goes on ending meanwhile. After a close granted, the run is told to `discard` first
+    ///   goes on ending meanwhile. After Don't Save, the run is told to `discard` first
     ///   ([`end_run`](Self::end_run)), so it keeps no snapshot of the edits the user dropped.
     /// - Logs what was measured of the open project's view, and empties the view. Otherwise the
     ///   view would show the old game's last frame until the new game's first, through the new
@@ -143,17 +143,9 @@ impl Game {
         self.start();
     }
 
-    /// Whether letting go of `gg run` now writes `discard` first: the user granted the close
-    /// after saving or choosing Don't Save, or no game has served and none is restoring.
-    /// Choosing Keep for recovery (`Closing::Kept`) leaves `discards()` false so `gg run` preserves
-    /// the snapshot.
+    /// The supervisor can already have edits before the first status arrives.
     pub(super) fn discards(&self) -> bool {
-        if self.served {
-            self.closing.discards()
-        } else {
-            // Closing as gg launches a restore isn't consent to drop the selected recovery.
-            self.restore.is_none()
-        }
+        self.closing.discards()
     }
 
     /// Lets go of `gg run`, closing its stdin, which ends the run. Returns the run, still ending.

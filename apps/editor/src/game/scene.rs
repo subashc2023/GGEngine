@@ -70,8 +70,8 @@ pub(super) enum Closing {
     Checking(bool),
     /// Vetoed until the prompt is answered or the save its Save chose is done.
     Prompting,
-    /// Granted, discarding unsaved edits (or after saving them).
-    Granted,
+    /// The user chose Don't Save.
+    Discard,
     /// Granted, keeping unsaved edits for recovery on the next launch.
     Kept,
 }
@@ -79,12 +79,12 @@ pub(super) enum Closing {
 impl Closing {
     /// Whether the close or project switch goes ahead.
     pub(super) fn closes(self) -> bool {
-        matches!(self, Self::Granted | Self::Kept)
+        matches!(self, Self::Discard | Self::Kept)
     }
 
     /// Whether ending `gg run` discards unsaved edits.
     pub(super) fn discards(self) -> bool {
-        self == Self::Granted
+        self == Self::Discard
     }
 }
 
@@ -244,7 +244,7 @@ impl Game {
     /// - Save saves the open scene, or saves it as. Once the game has saved, Save does the action:
     ///   a New or Open again, or a close going ahead. Save does nothing while no game serves or a
     ///   script is stopped at a breakpoint.
-    /// - Don't Save does the action and discards the unsaved edits, like a close going ahead does.
+    /// - Don't Save does the action and discards the unsaved edits.
     /// - Cancel does nothing. A close, or a switch to another project, goes back to none.
     pub(super) fn answer(&mut self, choice: Choice) {
         let Some(action) = self.prompt.take() else {
@@ -262,7 +262,7 @@ impl Game {
             Choice::Keep => self.prompt = Some(action),
             Choice::DontSave => match action.scene(true) {
                 Some(scene) => self.request(scene),
-                None => self.closing = Closing::Granted,
+                None => self.closing = Closing::Discard,
             },
             Choice::Cancel if action == Action::Close => self.cancel_close(),
             Choice::Cancel => {}
@@ -302,7 +302,7 @@ impl Game {
             return;
         }
         match self.then.take() {
-            Some(Action::Close) => self.closing = Closing::Granted,
+            Some(Action::Close) => self.closing = Closing::Kept,
             Some(action) => self.act(action),
             None => {}
         }
@@ -410,7 +410,7 @@ impl Game {
     /// - A switch to another project goes the same way, as [`switch_to`](Self::switch_to) says.
     pub(super) fn close(&mut self) -> ControlFlow<()> {
         match self.closing {
-            Closing::Granted | Closing::Kept => return ControlFlow::Continue(()),
+            Closing::Discard | Closing::Kept => return ControlFlow::Continue(()),
             Closing::Checking(_) | Closing::Prompting => return ControlFlow::Break(()),
             Closing::No if !self.served => return ControlFlow::Continue(()),
             Closing::No => {}
@@ -437,7 +437,7 @@ impl Game {
             self.closing = Closing::Prompting;
         } else {
             self.prompt = None;
-            self.closing = Closing::Granted;
+            self.closing = Closing::Kept;
         }
     }
 }
@@ -562,7 +562,7 @@ mod close_tests {
         // Without unsaved edits, close is granted immediately without polling `status`.
         game.unsaved = false;
         assert_eq!(game.close(), ControlFlow::Continue(()));
-        assert_eq!(game.closing, Closing::Granted);
+        assert_eq!(game.closing, Closing::Kept);
 
         // With unsaved edits, close prompts immediately (and `prompt_saves` is false).
         game.closing = Closing::No;
@@ -577,7 +577,7 @@ mod close_tests {
         game.prompt = None;
         game.unsaved = false;
         game.switch_to(PathBuf::from("other"));
-        assert_eq!(game.closing, Closing::Granted);
+        assert_eq!(game.closing, Closing::Kept);
     }
 
     /// Hitting a breakpoint while a Save chosen from the close prompt is in flight settles the
@@ -639,7 +639,7 @@ mod close_tests {
 
         // Don't Save grants the close.
         game.answer(Choice::DontSave);
-        assert_eq!(game.closing, Closing::Granted);
+        assert_eq!(game.closing, Closing::Discard);
         assert_eq!(game.close(), ControlFlow::Continue(()));
     }
 

@@ -2527,6 +2527,7 @@ fn a_texture_is_named_by_its_id_so_its_file_renamed_with_it_hashes_alike() {
     let plain = plain.expect("a texture");
     cx.add_model("m", root.join("assets/m.glb"))
         .expect("a model");
+    cx.scan_assets(false);
     let assets = &cx.project.assets;
     assert_eq!(assets.name(textured), Some(stone));
     assert_eq!(assets.path(textured), Some(dotted));
@@ -2597,6 +2598,9 @@ fn a_texture_renamed_while_loaded_loads_once_by_its_new_path() {
     let mut cx = Context::seeded(0).root(root.clone());
     let stone = cx.add_texture("stone", assets.join("stone.png"));
     let stone = stone.expect("a texture");
+    let alias = "assets/./stone.png";
+    cx.load_named([Asset::Texture(alias)], false);
+    assert_eq!(cx.project.assets.texture(alias), Some(stone));
     for name in ["stone.png", "stone.png.meta"] {
         let to = assets.join(name.replacen("stone", "rock", 1));
         std::fs::rename(assets.join(name), to).expect("renamed");
@@ -2609,6 +2613,52 @@ fn a_texture_renamed_while_loaded_loads_once_by_its_new_path() {
     assert_eq!(sheet.expect("a sheet").texture, stone);
     assert_eq!(cx.project.assets.counts(), count, "nothing loaded again");
     assert_eq!(cx.project.assets.texture("assets/rock.png"), Some(stone));
+    assert_eq!(cx.project.assets.texture(alias), None);
+    std::fs::copy(assets.join("rock.png"), assets.join("stone.png")).unwrap();
+    cx.scan_assets(true);
+    let other = cx
+        .add_texture("replacement", assets.join("stone.png"))
+        .unwrap();
+    assert_ne!(other, stone);
+    assert_eq!(cx.project.assets.texture("assets/stone.png"), Some(other));
+    assert_eq!(cx.project.assets.texture("assets/rock.png"), Some(stone));
+}
+
+#[cfg(feature = "dev")]
+#[test]
+fn a_new_prefab_can_reuse_a_moved_prefabs_path() {
+    let scratch = crate::dirs::tests::Scratch::new("reuse-prefab");
+    let dir = &scratch.0;
+    std::fs::create_dir_all(dir).unwrap();
+    let make = |name: &str| {
+        let text = format!(r#"(entities: {{"0000000000000001": (Name: ("{name}"))}})"#);
+        std::fs::write(dir.join("a.prefab"), text).unwrap();
+    };
+    make("first");
+    let mut cx = Context::seeded(0).root(dir.clone());
+    cx.scan_assets(true);
+    let first = cx.add_prefab("first", dir.join("a.prefab")).unwrap();
+    for ext in ["prefab", "prefab.meta"] {
+        std::fs::rename(dir.join(format!("a.{ext}")), dir.join(format!("b.{ext}"))).unwrap();
+    }
+    cx.scan_assets(true);
+    make("second");
+    cx.scan_assets(true);
+    let id = cx
+        .project
+        .assets
+        .catalog()
+        .id("a.prefab")
+        .unwrap()
+        .to_string();
+    cx.load_named([Asset::Prefab(&id)], false);
+    let assets = &cx.project.assets;
+    let second = assets.prefab(&id).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(assets.prefab("a.prefab"), Some(second));
+    assert_eq!(assets.prefab("b.prefab"), Some(first));
+    assert_eq!(assets.prefab_name(second), id);
+    assert!(assets.prefab_text(second).unwrap().contains("second"));
 }
 
 /// Calls `step` on `state` until `done` holds of it, checking first and every 5 ms after.

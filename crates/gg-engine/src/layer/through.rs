@@ -111,8 +111,8 @@ impl Through {
     ///   its creates and duplicates drew.
     /// - An append the copy refused dropped the edit it added to. The append passes as an undo of
     ///   that edit.
-    /// - An undo or redo, stepped by the copy or refused and dropped, passes where the world as
-    ///   edited would step the same edit the copy's log did. The two logs step alike only as far as
+    /// - An undo or redo passes only if the copy stepped it and the world as edited would step
+    ///   the same edit. The two logs step alike only as far as
     ///   edits passed alike. The copy's log starts as a copy of the other at `play`, and the world
     ///   as edited may refuse what the copy took.
     ///
@@ -233,18 +233,12 @@ impl Through {
             }
             amend @ Edit::Amend { .. } if took => amend,
             Edit::Undo { author, force } | Edit::Redo { author, force } => {
-                // The copy's log keeps the edit if a scene change or another author's later set
-                // refused the step. It drops the edit if anything else refused it.
-                let kept = done.as_ref().is_err_and(|error| {
-                    let code = error.code();
-                    code == gg_world::codes::OPS_SCENE_CHANGED
-                        || code == gg_world::codes::OPS_OVERWRITES
-                });
-                let next = self.next.filter(|_| !kept)?;
-                if !steps(cx, &author, undo, &next) {
-                    if !matches!(done, Ok(Done::Stepped(Some(_)))) {
-                        return None;
-                    }
+                // Even a dropped step can succeed in the held world. A refusal must leave
+                // the scene a save writes untouched, including its own undo history.
+                if !matches!(done, Ok(Done::Stepped(Some(_)))) {
+                    return None;
+                }
+                if !steps(cx, &author, undo, &self.next?) {
                     let step = if undo { "undo" } else { "redo" };
                     let message = format!(
                         "the playing copy's {step} doesn't pass through to the world as edited, \
@@ -488,6 +482,27 @@ mod tests {
             offer_now(&mut stack, &mut cx, redo(false), false).expect("redo");
             assert_eq!(positions(&cx, target), expected);
             assert!(stack.take_not_kept().is_none());
+        }
+    }
+
+    #[test]
+    fn a_refused_step_in_play_leaves_the_authored_edit_alone() {
+        for doing_undo in [true, false] {
+            let (mut stack, mut cx, [id]) = playing();
+            offer_now(&mut stack, &mut cx, apply("a", set_x(id, 1.0)), false).unwrap();
+            if !doing_undo {
+                offer_now(&mut stack, &mut cx, undo(false), false).unwrap();
+            }
+            let delete = apply("b", Operation::Delete { entity: id });
+            offer_now(&mut stack, &mut cx, delete, true).unwrap();
+            let step = || if doing_undo { undo(false) } else { redo(false) };
+            let error = offer_now(&mut stack, &mut cx, step(), false).unwrap_err();
+            assert_eq!(error.code(), "ecs.no_entity");
+            let expected = if doing_undo { 1.0 } else { 0.0 };
+            assert_eq!(x_of(&cx.dev.edited.as_ref().unwrap().world, id), expected);
+            stack.stop(&mut cx);
+            offer_now(&mut stack, &mut cx, step(), false).unwrap();
+            assert_eq!(x_of(cx.world(), id), 1.0 - expected);
         }
     }
 

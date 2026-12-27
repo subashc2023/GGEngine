@@ -203,6 +203,9 @@ fn modules(
 /// Puts after `saves` each watched file not among them whose text requires one of `appeared`, the
 /// files just found. A script saved before the module it requires was there loads so.
 fn requiring(files: &Files, saves: &mut Vec<(String, String)>, appeared: &[String]) {
+    if appeared.is_empty() {
+        return;
+    }
     for file in &files.files {
         if file.missing || saves.iter().any(|(name, _)| *name == file.name) {
             continue;

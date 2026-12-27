@@ -301,8 +301,14 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
     }
     let scenes = cook::Scenes::default();
     let mut unsure = Vec::new();
+    let start = project.start_path(dir);
+    let entry = within(&root, &start);
     for (Found { path, file }, _) in &checked {
-        missing.extend(finder.check_scene(&scenes, path, file, &mut unsure)?);
+        let first = entry.as_ref() == Some(path);
+        if has_extension(file, &["ron"]) {
+            gg_engine::ecs::check_scene_save(file)?;
+        }
+        missing.extend(finder.check_scene(&scenes, path, first, &mut unsure)?);
         finder.check_script(path, file, &mut unsure)?;
     }
     let unfetched = finder.unfetched.into_iter().collect();
@@ -324,8 +330,7 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
     }
     // The start scene is what every run loads first. The cook can't know other files, which code
     // names.
-    let start = project.start_path(dir);
-    if !within(&root, &start).is_some_and(|start| package.cooked.contains_key(&start)) {
+    if !entry.is_some_and(|start| package.cooked.contains_key(&start)) {
         let message = format!(
             "the start scene, {}, isn't under the asset root, {}, where the cook looks",
             start.display(),
@@ -812,26 +817,36 @@ impl Finder<'_> {
         why
     }
 
-    /// The refusals of what the scene or prefab at `path`, in `file`, names and a run wouldn't
-    /// find, each name's first. Other files hold none.
+    /// The refusals of what the scene or prefab at `path` names and a run wouldn't find.
     ///
-    /// Fails like a run's load for one that doesn't read, with its path beginning the message, and
-    /// with `cook.unread` for one that can't be read.
+    /// Fails like a run's load for one that doesn't read, with its path beginning the message.
+    /// The manifest names the first scene even when its text doesn't look like a scene.
     fn check_scene(
         &mut self,
         scenes: &cook::Scenes,
         path: &str,
-        file: &Path,
+        first: bool,
         unsure: &mut Vec<(String, String)>,
     ) -> Result<Vec<Error>> {
         let prefab = AssetKind::of(Path::new(path)) == Some(AssetKind::Prefab);
         if !prefab && !has_extension(Path::new(path), &["ron"]) {
             return Ok(Vec::new());
         }
-        let text = String::from_utf8_lossy(&read(file)?).into_owned();
-        if !prefab && !is_scene(&text) {
+        let bytes = self.package.writer.entry_bytes(path).expect("added");
+        if !first && !prefab && !is_scene(&String::from_utf8_lossy(bytes)) {
             return Ok(Vec::new());
         }
+        let most = gg_engine::ecs::MOST_SCENE;
+        if !prefab && bytes.len() > most {
+            let message = format!("{path}: a scene can't hold more than {most} bytes");
+            return Err(Error::new(gg_engine::world_codes::SCENE_FILE, message));
+        }
+        let text = str::from_utf8(bytes).map_err(|error| {
+            Error::new(
+                gg_engine::world_codes::SCENE_FILE,
+                format!("{path}: {error}"),
+            )
+        })?;
         let mut told = BTreeSet::new();
         let mut refuses = |name: cook::SceneName<'_>| {
             let (wanted, name) = match name {
@@ -854,7 +869,7 @@ impl Finder<'_> {
             let message = format!("{path}:{error}");
             error.with_message(message)
         };
-        let refused = scenes.refused(&text, prefab, &mut refuses).map_err(at)?;
+        let refused = scenes.refused(text, prefab, &mut refuses).map_err(at)?;
         // An ID may be that of an entity in a prefab's instance, which only a run makes.
         let instances = text.contains("PrefabRoot");
         let (may_be, refused): (Vec<_>, Vec<_>) = (refused.into_iter())
@@ -1936,6 +1951,26 @@ Targets fragment_main(Varyings input) {
         let project = PROJECT.replace("\"scenes", "\"tests");
         let files = [("project.ron", &*project), ("tests/main.ron", SCENE)];
         refused("nostart", &files, codes::COOK_NO_START.as_str());
+    }
+
+    #[test]
+    fn the_start_scene_must_parse_even_without_a_scene_prefix() {
+        refused(
+            "bad-start",
+            &[("scenes/main.ron", "()")],
+            "reflect.missing_field",
+        );
+        let oversized = format!("{SCENE}{}", " ".repeat(gg_engine::ecs::MOST_SCENE));
+        refused(
+            "huge-start",
+            &[("scenes/main.ron", &oversized)],
+            "scene.file",
+        );
+        refused(
+            "interrupted",
+            &[("scenes/main.ron.gg-save", "Restore the original files")],
+            "scene.file",
+        );
     }
 
     /// A package holds the fallback fonts that the manifest names, as fonts. One that isn't there

@@ -447,19 +447,31 @@ impl Gone {
             .into_iter()
             .filter(|(shown, _)| !others.contains(*shown))
         {
-            match place.now(shown)? {
-                Some(now) if now == *was => _ = gone.removed.insert(shown.clone(), now),
-                Some(_) => {
-                    gone.kept.push(shown.clone());
+            let now = place.now(shown)?;
+            if now.as_ref().is_some_and(|hash| hash != was) {
+                gone.kept.push(shown.clone());
+                continue;
+            }
+            // An edit to an asset's ID file protects the asset too, even if the ID is new.
+            if AssetKind::of(Path::new(shown)).is_some() {
+                let id = format!("{shown}{id}");
+                let hash = place.now(&id)?;
+                if hash.as_ref() != outputs.get(&id) || writes.contains(&id) || others.contains(&id)
+                {
+                    if now.is_some() {
+                        gone.kept.push(shown.clone());
+                    }
+                    if hash.is_some() {
+                        gone.kept.push(id);
+                    }
                     continue;
                 }
-                None => {}
+                if let Some(hash) = hash {
+                    gone.removed.insert(id, hash);
+                }
             }
-            let id = format!("{shown}{id}");
-            if AssetKind::of(Path::new(shown)).is_some()
-                && let Some(hash) = place.now(&id)?
-            {
-                gone.removed.insert(id, hash);
+            if let Some(now) = now {
+                gone.removed.insert(shown.clone(), now);
             }
         }
         Ok(gone)

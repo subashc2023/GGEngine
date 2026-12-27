@@ -58,7 +58,7 @@ impl SavedField {
         let field = Field {
             entity: EntityId::new(self.entity)?,
             component: self.component.into(),
-            path: self.path,
+            path: Field::path(&self.path),
         };
         let mark = match self.mark {
             None => None,

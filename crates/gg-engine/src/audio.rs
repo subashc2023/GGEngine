@@ -352,6 +352,12 @@ pub(crate) struct Queue {
     named: Vec<(Arc<str>, Spot, SoundOptions)>,
     /// What `named` measures: [`QUEUED_BYTES`] and the name's bytes for each.
     named_bytes: u64,
+    mix: Mix,
+}
+
+/// Persistent changes wait for a predicted tick to settle. Sounds play immediately.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Mix {
     /// The music the tick asked for last, with its fade.
     music: Option<(Asked, Duration)>,
     /// The volumes the tick set last, with their fades.
@@ -370,6 +376,10 @@ pub(crate) enum Asked {
 }
 
 impl Queue {
+    pub(crate) fn take_mix(&mut self) -> Mix {
+        mem::take(&mut self.mix)
+    }
+
     /// What the sounds and the music queued by name measure, as a mod's room counts them
     /// (docs/LUAU.md's sandbox): [`QUEUED_BYTES`] and its name's bytes a sound, and the music's
     /// name.
@@ -377,7 +387,7 @@ impl Queue {
     /// It's alike on every peer: each tick's runs queue the same, and the queue empties as the
     /// tick ends.
     pub(crate) fn bytes(&self) -> u64 {
-        let music = match &self.music {
+        let music = match &self.mix.music {
             Some((Asked::Named(Some(name)), _)) => name.len() as u64,
             _ => 0,
         };
@@ -403,13 +413,13 @@ impl Queue {
     /// The music queued last, with its fade.
     #[cfg(test)]
     pub(crate) fn music(&self) -> Option<&(Asked, Duration)> {
-        self.music.as_ref()
+        self.mix.music.as_ref()
     }
 
     /// The volume queued last for `bus`, with its fade.
     #[cfg(test)]
     pub(crate) fn volume(&self, bus: Bus) -> Option<(f32, Duration)> {
-        self.volumes[bus as usize]
+        self.mix.volumes[bus as usize]
     }
 }
 
@@ -471,7 +481,7 @@ impl WorldAudio for World {
     }
 
     fn play_music(&mut self, music: Option<Music>, fade: Duration) {
-        queue(self).music = Some((Asked::Handle(music), fade));
+        queue(self).mix.music = Some((Asked::Handle(music), fade));
     }
 
     fn set_volume(&mut self, bus: Bus, volume: f32, fade: Duration) {
@@ -479,7 +489,7 @@ impl WorldAudio for World {
             volume.is_finite(),
             "a bus's volume is {volume}, not a number"
         );
-        queue(self).volumes[bus as usize] = Some((volume, fade));
+        queue(self).mix.volumes[bus as usize] = Some((volume, fade));
     }
 
     fn sounds_queued(&self) -> impl Iterator<Item = (Sound, Place)> + '_ {
@@ -509,7 +519,7 @@ pub(crate) trait WorldAudioInternal {
 
 impl WorldAudioInternal for World {
     fn play_music_named(&mut self, name: Option<Arc<str>>, fade: Duration) {
-        queue(self).music = Some((Asked::Named(name), fade));
+        queue(self).mix.music = Some((Asked::Named(name), fade));
     }
 
     fn play_named(&mut self, name: Arc<str>, place: Place, options: SoundOptions) {
@@ -1335,25 +1345,21 @@ impl<B: Backend> Audio<B> {
             return;
         };
         self.resolve(queue);
-        let (music, volumes) = (queue.music.take(), mem::take(&mut queue.volumes));
+        let mix = queue.take_mix();
         mem::swap(&mut queue.sounds, &mut self.queued);
         let mut queued = mem::take(&mut self.queued);
         for (sound, spot, options) in queued.drain(..) {
             self.start(sound, spot, options, world);
         }
         self.queued = queued;
-        self.follow_queued(music, volumes);
+        self.follow_queued(mix);
     }
 
     /// Plays the music and sets the volumes a queue held.
     ///
     /// Music by a name no music has plays nothing, warning `audio.no_music` once per name.
-    fn follow_queued(
-        &mut self,
-        music: Option<(Asked, Duration)>,
-        volumes: Volumes<Option<(f32, Duration)>>,
-    ) {
-        if let Some((asked, fade)) = music {
+    pub(crate) fn follow_queued(&mut self, mix: Mix) {
+        if let Some((asked, fade)) = mix.music {
             let music = match asked {
                 Asked::Handle(music) => Some(music),
                 Asked::Named(None) => Some(None),
@@ -1363,7 +1369,7 @@ impl<B: Backend> Audio<B> {
                 self.play_music(music, fade);
             }
         }
-        for (bus, volume) in Bus::ALL.into_iter().zip(volumes) {
+        for (bus, volume) in Bus::ALL.into_iter().zip(mix.volumes) {
             if let Some((volume, fade)) = volume {
                 self.set_volume(bus, volume, fade);
             }
@@ -1396,15 +1402,14 @@ impl<B: Backend> Audio<B> {
     /// plays to `played`. Sounds an earlier run played that this run doesn't queue have played all
     /// the same.
     ///
-    /// The music and volumes it queued apply again. Asking for what plays, or for a volume a bus
-    /// has, changes nothing.
+    /// For a tick still predicted, the caller has already set aside its music and volumes.
     pub(crate) fn play_queued_again(&mut self, world: &mut World, played: &mut Vec<Sound>) {
         self.follow_scale(world);
         let Some(queue) = world.resource_mut::<Queue>() else {
             return;
         };
         self.resolve(queue);
-        let (music, volumes) = (queue.music.take(), mem::take(&mut queue.volumes));
+        let mix = queue.take_mix();
         let mut queued = mem::take(&mut queue.sounds);
         let mut before = played.clone();
         for &(sound, spot, options) in &queued {
@@ -1423,7 +1428,7 @@ impl<B: Backend> Audio<B> {
         if let Some(queue) = world.resource_mut::<Queue>() {
             queue.sounds = queued;
         }
-        self.follow_queued(music, volumes);
+        self.follow_queued(mix);
     }
 
     /// Moves the sounds `queue` holds by name among those it holds by handle.

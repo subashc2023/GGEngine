@@ -39,6 +39,9 @@ pub struct FieldChunk {
     /// The fuel fire has spent of each of its tiles, in 256ths: above 0 while the tile burns, and
     /// below 0 once it no longer does.
     pub fire: Vec<i32>,
+    /// A tile and floor edit per nonzero fire value, in order, as the fire last saw them.
+    /// Each is the symbol's code point plus one, or zero for no edit.
+    pub fuel: Vec<u32>,
 }
 
 /// A chunk's values: each field's, place by place, a place being its row in the chunk times 32,
@@ -51,6 +54,8 @@ pub(crate) struct Values {
     pub(crate) fields: [[i32; AREA]; FIELDS],
     /// Of its key, base and values ([`digest`]): 0 while `base` is `None` and every value is 0.
     digest: u64,
+    /// The symbols under spent fuel. Zero before the first observation or where no fuel is spent.
+    fuel: u64,
 }
 
 impl Values {
@@ -58,7 +63,37 @@ impl Values {
         base: None,
         fields: [[0; AREA]; FIELDS],
         digest: 0,
+        fuel: 0,
     };
+
+    fn whole(&self) -> u64 {
+        if self.fuel == 0 {
+            self.digest
+        } else {
+            mix(self.digest ^ self.fuel)
+        }
+    }
+
+    fn symbols<'a>(
+        &'a self,
+        key: ChunkKey,
+        edits: &'a TileEdits,
+        floors: &'a TileEdits,
+    ) -> impl Iterator<Item = u32> + 'a {
+        self.fields[3]
+            .iter()
+            .enumerate()
+            .filter(|(_, fire)| **fire != 0)
+            .flat_map(move |(place, _)| {
+                [edits, floors]
+                    .map(|layer| layer.get(key, place as u16).map_or(0, |c| u32::from(c) + 1))
+            })
+    }
+
+    fn fuel_digest(&self, key: ChunkKey, edits: &TileEdits, floors: &TileEdits) -> u64 {
+        self.symbols(key, edits, floors)
+            .fold(0, |state, code| mix(state ^ u64::from(code)) | 1)
+    }
 }
 
 /// A chunk's key, ordered by row of chunks, then column.
@@ -125,13 +160,12 @@ pub(crate) struct Seen {
 ///   same values hold the same chunks, as text and the hash see them.
 /// - **Text.** It reads and writes as a list of [`FieldChunk`]s, in order of their rows of chunks,
 ///   then their columns.
-/// - **Hash.** Each chunk keeps a digest of its key and values, and the cells keep their sum. The
-///   world's hash reads the count of chunks held and the sum, so a step costs the chunks it changes.
+/// - **Hash.** Each chunk keeps a digest of its key, values and fuel symbols. The world's hash
+///   reads the chunk count and the sum of the digests, so a step costs the chunks it changes.
 /// - **Copies.** Chunks are shared until changed, so a snapshot copies pointers. A change after a
 ///   copy copies the list of chunks once, and each chunk changed.
-/// - **Kept beside them.** Which chunks the next step steps, and what the last step saw of the
-///   tiles. Neither is the simulation's: a chunk asleep would change nothing if stepped. So cells
-///   read from text, every chunk awake, step exactly as the cells they were written from.
+/// - **Kept beside them.** A load wakes every chunk. Of the tiles the last step saw, only
+///   those whose fire spent fuel matter. Replacing a tile gives its replacement fresh fuel.
 #[derive(Clone, Default)]
 pub struct FieldCells {
     chunks: Arc<BTreeMap<Ordered, Arc<Values>>>,
@@ -207,11 +241,59 @@ impl FieldCells {
         let changed = change(&mut values.base, &mut values.fields);
         let digest = digest(key, values.base, &values.fields);
         if digest != values.digest {
-            self.sum = self.sum.wrapping_sub(values.digest).wrapping_add(digest);
+            self.sum = self.sum.wrapping_sub(values.whole());
             self.held = self.held + usize::from(digest != 0) - usize::from(values.digest != 0);
             values.digest = digest;
+            self.sum = self.sum.wrapping_add(values.whole());
         }
         changed
+    }
+
+    /// A different tile or floor here next tick will reset the spent fuel.
+    pub(crate) fn record_fuel(&mut self, key: ChunkKey, edits: &TileEdits, floors: &TileEdits) {
+        let Some(values) = self.get(key) else { return };
+        let fuel = values.fuel_digest(key, edits, floors);
+        if values.fuel == fuel {
+            return;
+        }
+        self.sum = self.sum.wrapping_sub(values.whole());
+        let chunk = Arc::make_mut(&mut self.chunks)
+            .get_mut(&Ordered::of(key))
+            .expect("held");
+        let values = Arc::make_mut(chunk);
+        values.fuel = fuel;
+        self.sum = self.sum.wrapping_add(values.whole());
+    }
+
+    /// A direct edit can supply older chunks without a rebuild. Their first step has no prior
+    /// symbols to compare with the tiles.
+    pub(super) fn saw_fuel(&self, key: ChunkKey, place: u16) -> bool {
+        self.get(key)
+            .is_some_and(|values| values.fuel != 0 && values.fields[3][usize::from(place)] != 0)
+    }
+
+    /// Older chunks with fire but no saved symbols start from the loaded tiles.
+    pub(super) fn seed_fuel(&mut self, tiles: &crate::TileWorld) {
+        if self.seen.as_ref().is_some_and(|seen| seen.shape != 0) {
+            return;
+        }
+        let pending: Vec<_> = held(self)
+            .filter(|(_, values)| values.fuel == 0 && values.fields[3].iter().any(|&v| v != 0))
+            .map(|(key, _)| key.key())
+            .collect();
+        for key in pending {
+            let seen = self.seen.get_or_insert_default();
+            seen.edits.replace_chunk(key, tiles.edits.chunk(key));
+            seen.floors.replace_chunk(key, tiles.floors.chunk(key));
+            self.record_fuel(key, &tiles.edits, &tiles.floors);
+        }
+    }
+
+    fn fuel<'a>(&'a self, key: Ordered, values: &'a Values) -> impl Iterator<Item = u32> + 'a {
+        self.seen
+            .iter()
+            .filter(move |_| values.fuel != 0)
+            .flat_map(move |seen| values.symbols(key.key(), &seen.edits, &seen.floors))
     }
 
     /// Lets chunk `key` go if each of its values is 0: none is touched.
@@ -264,6 +346,7 @@ impl FieldCells {
             gas: runs(&values.fields[1]),
             liquid: runs(&values.fields[2]),
             fire: runs(&values.fields[3]),
+            fuel: self.fuel(*key, values).collect(),
         })
         .collect()
     }
@@ -276,7 +359,13 @@ impl FieldCells {
         let mut cells = Self::default();
         let mut chunks = BTreeMap::new();
         for chunk in written {
-            Self::insert_chunk(&mut chunks, &mut cells.sum, &mut cells.held, chunk)?;
+            Self::insert_chunk(
+                &mut chunks,
+                &mut cells.sum,
+                &mut cells.held,
+                &mut cells.seen,
+                chunk,
+            )?;
         }
         cells.chunks = Arc::new(chunks);
         Ok(cells)
@@ -286,6 +375,7 @@ impl FieldCells {
         chunks: &mut BTreeMap<Ordered, Arc<Values>>,
         sum: &mut u64,
         held: &mut usize,
+        seen: &mut Option<Seen>,
         chunk: &FieldChunk,
     ) -> Result<()> {
         let refused = |why: &str| {
@@ -318,11 +408,38 @@ impl FieldCells {
             .base
             .or_else(|| (!chunk.temperature.is_empty()).then_some(0));
         let key = [chunk.x, chunk.y];
+        // Older files omit fuel. Their rebuild hook seeds both layers from the loaded tiles.
+        if !chunk.fuel.is_empty() {
+            let mut fuel = chunk.fuel.iter();
+            let mut layers = [Vec::new(), Vec::new()];
+            for (place, &fire) in values.fields[3].iter().enumerate() {
+                if fire == 0 {
+                    continue;
+                }
+                for layer in &mut layers {
+                    let &code = fuel
+                        .next()
+                        .ok_or_else(|| refused("are short of fuel symbols"))?;
+                    if code != 0 {
+                        let symbol = char::from_u32(code - 1)
+                            .ok_or_else(|| refused("have a bad fuel symbol"))?;
+                        layer.push((place as u16, symbol));
+                    }
+                }
+            }
+            if fuel.next().is_some() {
+                return Err(refused("have extra fuel symbols"));
+            }
+            let seen = seen.get_or_insert_default();
+            seen.edits.replace_chunk(key, &layers[0]);
+            seen.floors.replace_chunk(key, &layers[1]);
+            values.fuel = values.fuel_digest(key, &seen.edits, &seen.floors);
+        }
         values.digest = digest(key, values.base, &values.fields);
         if values.digest == 0 {
             return Ok(());
         }
-        *sum = sum.wrapping_add(values.digest);
+        *sum = sum.wrapping_add(values.whole());
         *held += 1;
         if chunks.insert(Ordered::of(key), Arc::new(values)).is_some() {
             return Err(refused("are given twice"));
@@ -331,7 +448,7 @@ impl FieldCells {
     }
 }
 
-/// Equal when their values are: what's kept beside them doesn't count.
+/// Only the fuel symbols among the last step's observations affect future values.
 impl PartialEq for FieldCells {
     fn eq(&self, other: &Self) -> bool {
         if Arc::ptr_eq(&self.chunks, &other.chunks) {
@@ -340,9 +457,12 @@ impl PartialEq for FieldCells {
         if self.sum != other.sum || self.held != other.held {
             return false;
         }
-        held(self)
-            .zip(held(other))
-            .all(|((a, x), (b, y))| a == b && x.base == y.base && x.fields == y.fields)
+        held(self).zip(held(other)).all(|((a, x), (b, y))| {
+            a == b
+                && x.base == y.base
+                && x.fields == y.fields
+                && self.fuel(a, x).eq(other.fuel(b, y))
+        })
     }
 }
 
@@ -420,6 +540,7 @@ impl Reflect for FieldCells {
             chunks: BTreeMap::new(),
             sum: 0,
             held: 0,
+            seen: None,
             scratch: FieldChunk::default(),
         })))
     }
@@ -430,6 +551,7 @@ struct FieldCellsList<'a> {
     chunks: BTreeMap<Ordered, Arc<Values>>,
     sum: u64,
     held: usize,
+    seen: Option<Seen>,
     scratch: FieldChunk,
 }
 
@@ -438,6 +560,7 @@ impl ReflectList for FieldCellsList<'_> {
         self.chunks.clear();
         self.sum = 0;
         self.held = 0;
+        self.seen = None;
         *self.target = FieldCells::default();
     }
 
@@ -453,6 +576,7 @@ impl ReflectList for FieldCellsList<'_> {
         self.scratch.gas.clear();
         self.scratch.liquid.clear();
         self.scratch.fire.clear();
+        self.scratch.fuel.clear();
         Ok(&mut self.scratch)
     }
 
@@ -461,6 +585,7 @@ impl ReflectList for FieldCellsList<'_> {
             &mut self.chunks,
             &mut self.sum,
             &mut self.held,
+            &mut self.seen,
             &self.scratch,
         )
     }
@@ -471,6 +596,7 @@ impl ReflectList for FieldCellsList<'_> {
         self.scratch.gas.clear();
         self.scratch.liquid.clear();
         self.scratch.fire.clear();
+        self.scratch.fuel.clear();
     }
 
     fn finish(&mut self) -> Result<()> {
@@ -479,7 +605,7 @@ impl ReflectList for FieldCellsList<'_> {
             sum: self.sum,
             held: self.held,
             awake: Vec::new(),
-            seen: None,
+            seen: self.seen.take(),
         };
         Ok(())
     }

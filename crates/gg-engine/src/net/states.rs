@@ -775,7 +775,9 @@ mod tests {
             .expect("alive")
             .translation
             .x = 5.0;
+        let predicted = world.prediction_resources().expect("saved");
         world.resource_mut::<Count>().expect("inserted").0 = 2;
+        assert_ne!(world.prediction_resources().expect("saved"), predicted);
         let (text, written) = next(&mut world, &mut base);
         assert_eq!((tables(&text), written), (1, [1, count - 1]), "{text}");
         assert!(text.contains("kept children\n") && text.contains("resource Count 2\n"));

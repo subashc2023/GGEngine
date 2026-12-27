@@ -219,8 +219,8 @@
 //!   `Gait`, which plays its walk the way it goes, and each place says what's done there
 //!   (`scripts/station.luau`). The sun follows the daylight and lamps light at dusk
 //!   (`scripts/daylit.luau`). Trees, beds and grass change with the season
-//!   (`scripts/seasonal.luau`), and the HUD shows the day and time. `Time` halves and doubles the
-//!   time scale (`scripts/timekeeper.luau`).
+//!   (`scripts/seasonal.luau`), and the HUD shows the day and time.
+//!   `Decrease` and `Increase` halve and double the time scale (`scripts/timekeeper.luau`).
 //! - `climb.ron`: a climb of tiles against the clock, moved by a `PlatformerMotor`: a step, one-way
 //!   ledges, a gap to jump and dash over, a shaft to wall-jump up, and a hole in a ceiling that
 //!   corner correction gets a dash up through. The goal at the top starts the run again, and a
@@ -252,7 +252,7 @@
 //!   levels with cliffs and ramps between. A bridge climbs from each bank to a run high enough for
 //!   a boat to pass under, and a walker rises and falls as it crosses (`scripts/crossing.luau`),
 //!   behind the near rail, a tile world of the deck's fronts over it. Two views:
-//!   - Survey: `Walk` pans, `Dash` pans faster, and `Time` zooms (`scripts/survey.luau`).
+//!   - Survey: `Walk` pans, `Dash` pans faster, and `Decrease` and `Increase` zoom (`scripts/survey.luau`).
 //!   - Explore: the mountains and ruins from inside. An explorer starts in a cave, its roof lifted
 //!     (`Peeks`); walking out through its mouth, the mountain closes over it, and walking into
 //!     another cave or a ruin lifts that roof instead. Rock and cliffs' feet stop it. `Walk` moves
@@ -492,7 +492,8 @@ enum Act {
     Rewind,
     Dig,
     Place,
-    Time,
+    Decrease,
+    Increase,
     Dash,
     Roll,
     Turn,
@@ -931,25 +932,22 @@ impl Showcase {
                 Binding::Button(Source::PadButton(PadButton::LeftTrigger)),
             ),
             (
-                Act::Time,
-                Binding::Axis {
-                    negative: Source::Key(Key::BracketLeft),
-                    positive: Source::Key(Key::BracketRight),
-                },
+                Act::Decrease,
+                Binding::Button(Source::Key(Key::BracketLeft)),
+            ),
+            (Act::Decrease, Binding::Button(Source::Key(Key::Minus))),
+            (
+                Act::Decrease,
+                Binding::Button(Source::PadButton(PadButton::DPadLeft)),
             ),
             (
-                Act::Time,
-                Binding::Axis {
-                    negative: Source::Key(Key::Minus),
-                    positive: Source::Key(Key::Equal),
-                },
+                Act::Increase,
+                Binding::Button(Source::Key(Key::BracketRight)),
             ),
+            (Act::Increase, Binding::Button(Source::Key(Key::Equal))),
             (
-                Act::Time,
-                Binding::Axis {
-                    negative: Source::PadButton(PadButton::DPadLeft),
-                    positive: Source::PadButton(PadButton::DPadRight),
-                },
+                Act::Increase,
+                Binding::Button(Source::PadButton(PadButton::DPadRight)),
             ),
             (Act::Dash, Binding::Button(Source::Key(Key::KeyX))),
             (Act::Dash, Binding::Button(Source::Key(Key::ShiftLeft))),
@@ -1019,10 +1017,14 @@ impl Showcase {
                    middle: [x, y], right and up. A push past 0.3 of the way sets it, and it stays \
                    as the stick comes to rest. A ring shows the tile it would dig";
         actions.describe(Act::Aim, aim);
-        let time = "In `village.ron`, a press halves the time scale (negative) or doubles it \
-                    (positive), from a quarter to 4, so the clock and villagers run slower or \
-                    faster";
-        actions.describe(Act::Time, time);
+        actions.describe(
+            Act::Decrease,
+            "Halves the time scale in Village or zooms out in Terrain",
+        );
+        actions.describe(
+            Act::Increase,
+            "Doubles the time scale in Village or zooms in in Terrain",
+        );
         let dash = "In `climb.ron`, dashes the climber's `PlatformerMotor` 3.5 units the way `Walk` \
                     holds, one of eight, or the way it faces; one dash between landings";
         actions.describe(Act::Dash, dash);

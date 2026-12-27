@@ -9,7 +9,7 @@
 //! Each state that comes is the world after a server tick. The client reads it into a world of its
 //! own (the client's types and assets), on a thread of its own, `gg-net-read`. So a state's load
 //! holds a frame at most [`READ_WAIT`], though its decoding runs on the main thread. It compares
-//! that world's hash with the world after that tick as predicted.
+//! that world's hash and sent resources with the world after that tick as predicted.
 //! Where they differ, the client takes its world back to the server's and runs the ticks after
 //! again. Its inputs the server hasn't applied apply in those ticks. Inputs whose ticks have gone
 //! apply at the first tick, like the server would apply them.
@@ -19,8 +19,8 @@
 //! Its frames draw the other players' entities ([`Owner`]) like the latest states have them,
 //! [`INTERPOLATION`] ticks behind.
 //!
-//! A client's ticks allocate for their inputs' text, the packets and the world's hash. The states
-//! it takes allocate for their text and the other players' transforms.
+//! A client's ticks allocate for inputs' text, packets, world hashes and resources that need their
+//! text to compare. The states it takes allocate for their text and the other players' transforms.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::ErrorKind;
@@ -190,8 +190,8 @@ pub(crate) struct Client {
     /// What the next read waits on before it starts, so a test sees it in flight.
     #[cfg(test)]
     gate: Option<Receiver<()>>,
-    /// The world's hash after each tick run past the latest state taken.
-    hashes: BTreeMap<u64, WorldHash>,
+    /// The client's predictions after each tick run past the latest state taken.
+    hashes: BTreeMap<u64, Prediction>,
     /// What each tick's runs played, past the latest state taken.
     pub(super) played: BTreeMap<u64, Played>,
     /// The latest tick passed by an in-time server state.
@@ -287,11 +287,27 @@ struct Job {
     gate: Option<Receiver<()>>,
 }
 
+/// The wire hash omits saved resources such as time scale and held actions. Compare them
+/// separately on the client, keeping only their digest per tick. A failed save forces correction.
+struct Prediction {
+    world: WorldHash,
+    resources: Option<u64>,
+}
+
+impl Prediction {
+    fn of(world: &World) -> Self {
+        Self {
+            world: world.hash(),
+            resources: world.prediction_resources().ok(),
+        }
+    }
+}
+
 /// A read done: the copy, which read it was, and the world's hash, or why it couldn't be read.
 struct Done {
     copy: World,
     read: u64,
-    hash: Result<WorldHash>,
+    hash: Result<Prediction>,
 }
 
 /// The read in flight: which it is, its state, and its load's budget.
@@ -358,14 +374,14 @@ impl Reader {
 /// belongs here.
 ///
 /// Fails like [`World::load_whole_keeping_vacant_within`], changing nothing.
-fn read_state(copy: &mut World, text: &str, budget: &Budget) -> Result<WorldHash> {
+fn read_state(copy: &mut World, text: &str, budget: &Budget) -> Result<Prediction> {
     let _zone = gg_core::zone!();
     copy.load_whole_keeping_vacant_within((1..).zip(text.lines()), true, budget)?;
     // Keeps the navmesh up to date in the copy, because no state holds it. So the copy holds the
     // resources the client's world does. A world taken back to the copy copies them all, and a
     // dropped navmesh would be baked again at the next tick.
     crate::navigation::refresh(copy);
-    Ok(copy.hash())
+    Ok(Prediction::of(copy))
 }
 
 impl Client {
@@ -840,7 +856,7 @@ impl Client {
     }
 
     pub(crate) fn end_tick(&mut self, tick: u64, world: &World) {
-        self.hashes.insert(tick, world.hash());
+        self.hashes.insert(tick, Prediction::of(world));
     }
 
     /// Takes `packet`, a part of a state, and keeps the state once whole for the turn's end
@@ -868,12 +884,11 @@ impl Client {
         {
             return Some(());
         }
-        // Drops a state past the ticks the server can have run. That bound is the real time since
-        // its world's tick, plus half a second. The time counts from the round trip before its
-        // world came, by the server's clock, at most a 256th faster than this one's. Such a state
-        // would hold back the server's later states until their ticks passed its tick.
+        // The server may have run at full fast-forward since sending its world, even when the
+        // client hasn't learned of a scale change yet. Allow clock drift and a window of slack.
         let ran = now.saturating_duration_since(self.came) + self.trip;
-        let ran = (ran.as_secs_f64() / Tick::DT.as_secs_f64()) as u64;
+        let ran =
+            (ran.as_secs_f64() * f64::from(crate::MAX_TIME_SCALE) / Tick::DT.as_secs_f64()) as u64;
         let most = self.since.saturating_add(ran).saturating_add(ran / 256);
         if header.tick > most.saturating_add(WINDOW) {
             if let Some(unlogged) = self.bad_states.log(now) {
@@ -1043,7 +1058,7 @@ impl Client {
         };
         let (state, hash) = self.finished(wait)?;
         let tick = state.tick;
-        let hash = match hash {
+        let observed = match hash {
             Ok(hash) => hash,
             Err(error) => {
                 if !mem::replace(&mut self.unread, true) {
@@ -1081,6 +1096,7 @@ impl Client {
                 next - tick
             );
         }
+        let hash = observed.world;
         if hash == state.hash {
             self.desynced = false;
         } else if !mem::replace(&mut self.desynced, true) {
@@ -1121,7 +1137,12 @@ impl Client {
             return None;
         }
         self.played = self.played.split_off(&(tick + 1));
-        let predicted = self.hashes.get(&tick) == Some(&state.hash);
+        // The server's hash is authoritative. Its text may omit a component the copy lacks.
+        let predicted = self.hashes.get(&tick).is_some_and(|ours| {
+            ours.world == state.hash
+                && ours.resources.is_some()
+                && ours.resources == observed.resources
+        });
         self.hashes = self.hashes.split_off(&(tick + 1));
         if !late {
             self.confirmed = Some(self.confirmed.map_or(tick, |was| was.max(tick)));
@@ -1181,7 +1202,7 @@ impl Client {
     /// # Panics
     ///
     /// If the reading thread has panicked, like reading a state would have on the main thread.
-    fn finished(&mut self, wait: Duration) -> Option<(Header, Result<WorldHash>)> {
+    fn finished(&mut self, wait: Duration) -> Option<(Header, Result<Prediction>)> {
         let read = self.reading.as_ref()?.read;
         let until = Instant::now() + wait;
         loop {
@@ -1601,6 +1622,22 @@ mod tests {
         assert!(!client.ready(101), "not joined");
         took(&mut client, &state(101), now).expect("a state");
         assert_eq!(client.texts.keys().copied().collect::<Vec<_>>(), [101]);
+    }
+
+    #[test]
+    fn a_server_can_fast_forward_then_resume_normal_time() {
+        let now = Instant::now();
+        let mut client = tested(now);
+        let mut tick = client.since;
+        for (second, rate) in [(1, 2), (2, 4), (3, 1)] {
+            tick += 64 * rate;
+            let at = now + Duration::from_secs(second);
+            took(&mut client, &whole(tick, "gg-snapshot 2\n"), at).expect("a state");
+            assert_eq!(
+                client.texts.last_key_value().map(|(&tick, _)| tick),
+                Some(tick)
+            );
+        }
     }
 
     /// A state's line holds the client to no more memory than its packets bring.
@@ -2129,6 +2166,27 @@ mod tests {
         let mut client = waiting();
         client.restored(0, &ours);
         (client, ours)
+    }
+
+    #[test]
+    fn a_resource_only_difference_corrects_the_prediction() {
+        let mut ours = World::seeded(4);
+        ours.register_saved::<crate::time_scale::TimeScale>()
+            .expect("registered");
+        ours.set_time_scale(1.0);
+        let mut client = waiting();
+        client.restored(0, &ours);
+        let mut server = ours.clone();
+        for (tick, scale, expected) in [(1, 1.0, None), (2, 4.0, Some(3))] {
+            client.end_tick(tick, &ours);
+            server.set_time_scale(scale);
+            assert_eq!(server.hash(), ours.hash());
+            let mut text = String::new();
+            server.save_whole(&mut text).expect("saved");
+            given(&mut client, tick, &text, server.hash());
+            assert_eq!(client.settle(tick + 2, &ours), expected);
+        }
+        assert_eq!(client.start_of(3).time_scale(), 4.0);
     }
 
     /// A client reads its server's states off the main thread, so a slow read holds no frame past

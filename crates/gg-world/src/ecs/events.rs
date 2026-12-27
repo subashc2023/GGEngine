@@ -221,6 +221,11 @@ fn ticks_in(seconds: f64) -> u32 {
 impl Saved for Events {
     const NAME: &'static str = "events";
 
+    fn prediction_digest(&self, _: &World) -> Option<u64> {
+        (self.sending.is_empty() && self.received.is_empty() && self.waiting.is_empty())
+            .then_some(0)
+    }
+
     /// Writes `(sending: [..], received: [..], waiting: [..])`, each event as `(to, name, event)`,
     /// and a waiting one with its `ticks` left. An entity is its ID, or `Dead`, like a recording
     /// writes it. `waiting` is left out when empty, as files from before delays hold it.

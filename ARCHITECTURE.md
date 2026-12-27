@@ -254,7 +254,8 @@ holds every setting a game's build takes from the engine.
     included, as Luau's C++ is compiled in through one, which cargo-about writes, refusing a
     license `about.toml` doesn't accept;
   - on Windows, the Visual C++ runtime, which Windows lacks.
-- The build's symbols go beside the folder ([Diagnostics](#diagnostics)).
+- The build's symbols go in `target/ship-symbols/PACKAGE-symbols`, clear of games under
+  `target/ship` ([Diagnostics](#diagnostics)).
 - ship.yml builds Linux's builds in Valve's Steam Runtime 3 SDK image. So they run on glibc 2.31
   and later.
 - Tracy is a feature, `tracy`. It is off by default and in no shipping build.
@@ -1193,6 +1194,11 @@ lines.
   - A save refuses a file changed since it last applied (`scene.changed`).
   - A save writes the open scene and its cells' files only into the project's scenes folders,
     wherever its file and its world's cells' folder are (`scene.bad_path`).
+  - A save with changed cells stages every file and backs up the originals before replacing any.
+    A failed replacement rolls the save back. On Unix, these saves refuse hard-linked files.
+  - While `<scene>.gg-save` exists, opening, saving and cooking the scene fail with
+    `scene.file`. If the writer stopped, restore the remaining backups and remove new files
+    as the list says. Remove the list last.
   - New and Open start every author's log afresh, because the world goes on as another world.
 - **Scene changes.** A tick changes the scene (`World::change_scene`).
   - Every entity goes, the scene's entities take their place, and resources stay.
@@ -1656,8 +1662,8 @@ A game can also host and join sessions from its own UI, so its players need no f
 - **Clients predict their own player, and correct.**
   - A client runs ahead of the server by the round trip plus a margin, only on its own inputs.
   - It predicts its own player exactly, and the other players as their last commands set them.
-  - Where a state's hash differs from its prediction, the client takes its world back to the
-    server's. It then runs the later ticks again, like rollback does.
+  - A client compares each state's world hash and sent resources with its prediction. When they
+    differ, it takes the server's world and runs the later ticks again, like rollback does.
   - A thread of its own, `gg-net-read`, reads each state into the client's copy of the server's
     world. So a state's load holds a frame at most 4 ms: the frame that starts a read waits that
     long for it, and a later frame takes it. The main thread still decodes each state: it
@@ -1967,8 +1973,7 @@ Diagnostics are data, so agents and tools can act on them as reliably as people 
   - `log.panic` also holds its `frames`, each a module and offset, such as `Shards.exe+0x12a4f0`
     ([frames.rs](crates/gg-core/src/log/frames.rs)).
   - `Starting GGEngine` names the build's source digest, like the symbols' `build.txt` does.
-  - The symbols `gg ship` keeps beside the folder turn frames into lines offline. A player's
-    machine can't do that.
+  - The symbols `gg ship` keeps turn frames into lines offline. A player's machine can't do that.
     - Windows: `llvm-symbolizer --obj <symbols>/Shards.exe --relative-address <offset>...`. Visual
       Studio installs `llvm-symbolizer`, which finds the PDB beside the executable.
     - Linux: `addr2line -f -C -e <symbols>/Shards <offset>...` (binutils 2.36 or later demangles
@@ -4648,7 +4653,7 @@ thread: what plays follows from the world, and never feeds it.
   `set_volume`). The engine plays and empties the queue once each tick has run.
   - So no snapshot, hash, recording or scene holds a sound.
   - Each lockstep peer plays what its own ticks queue. A tick run again by rollback plays no sound
-    twice; its music and volumes apply again, which changes nothing.
+    twice. A predicted tick's music and volumes wait until it settles.
   - Scripts queue sounds and music by the name a layer added them as. The engine finds them by name
     as it plays, so a name with nothing never fails a tick.
   - Each play may have its own volume and pitch (`SoundOptions`), so a sound heard often varies.

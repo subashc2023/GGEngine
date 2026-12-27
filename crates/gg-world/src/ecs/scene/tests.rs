@@ -310,6 +310,12 @@ fn a_scene_file_is_written_whole() {
         assert_eq!(listed(), ["grid.ron", "grid.ron.new"]);
     }
     assert_eq!(fs::read_to_string(&draft).ok().as_deref(), Some("a draft"));
+    let huge = " ".repeat(super::MOST_SCENE + 1);
+    assert_eq!(
+        write_scene(&path, &huge).expect_err("oversized").code(),
+        "scene.file"
+    );
+    assert_eq!(read_scene(&path).ok().as_deref(), Some(empty));
     // A directory: a file can't replace it.
     let taken = dir.0.join("taken");
     fs::create_dir(&taken).expect("a directory");

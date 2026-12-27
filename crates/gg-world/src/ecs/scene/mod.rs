@@ -32,6 +32,10 @@
 //! - An asset goes by its path from the asset root, like `ModelRoot("models/rock.gltf")`, with or
 //!   without an ID file. A save writes its ID.
 
+#[cfg(feature = "dev")]
+mod publish;
+#[cfg(feature = "dev")]
+pub use publish::write_scenes;
 mod read;
 #[cfg(feature = "dev")]
 pub use read::cells_folders;
@@ -46,7 +50,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
 use std::mem;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gg_core::{Error, Result};
 
@@ -93,14 +97,61 @@ pub(super) static NO_HINTS: Meta = Meta {
 /// it. So a crash or power loss leaves the last file whole. Through a link it writes the file the
 /// link names, keeping its permissions. It makes no directories.
 ///
-/// Fails with `scene.file`, naming the path, if the file is read only or can't be written or
-/// replaced. It then removes what it wrote beside the file.
+/// Fails with `scene.file`, naming the path, if the text exceeds [`MOST_SCENE`] or the file
+/// is read only or can't be written or replaced.
 pub fn write_scene(path: &Path, text: &str) -> Result<()> {
     let _zone = gg_core::zone!();
+    check_scene_save(path)?;
+    check_size(path, text)?;
     crate::files::write_whole(path, text.as_bytes()).map_err(|e| {
         let message = format!("can't save the scene to {}", path.display());
         Error::new(codes::SCENE_FILE, message).with_source(e)
     })
+}
+
+fn recovery_list(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".gg-save");
+    PathBuf::from(name)
+}
+
+/// Refuses a scene whose save may have stopped between files.
+///
+/// # Errors
+///
+/// - `scene.file` if the recovery list exists or can't be checked.
+#[doc(hidden)]
+pub fn check_scene_save(path: &Path) -> Result<()> {
+    let target = std::fs::canonicalize(path).ok();
+    let list = recovery_list(target.as_deref().unwrap_or(path));
+    match list.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => {
+            let message = format!("can't check the scene recovery list {}", list.display());
+            Err(Error::new(codes::SCENE_FILE, message).with_source(e))
+        }
+        Ok(_) => {
+            let message = format!(
+                "a save of {} is unfinished. Wait for it to finish. If interrupted, restore the \
+                 files listed in {} and remove the list before opening or saving the scene",
+                path.display(),
+                list.display()
+            );
+            Err(Error::new(codes::SCENE_FILE, message))
+        }
+    }
+}
+
+fn check_size(path: &Path, text: &str) -> Result<()> {
+    if text.len() > MOST_SCENE {
+        let message = format!(
+            "can't save {} to {} bytes, past the scene limit of {MOST_SCENE} bytes",
+            path.display(),
+            text.len()
+        );
+        return Err(Error::new(codes::SCENE_FILE, message));
+    }
+    Ok(())
 }
 
 /// The text of the scene file at `path`, whole, for [`World::load_scene`].
@@ -109,6 +160,7 @@ pub fn write_scene(path: &Path, text: &str) -> Result<()> {
 /// UTF-8.
 pub fn read_scene(path: &Path) -> Result<String> {
     let _zone = gg_core::zone!();
+    check_scene_save(path)?;
     scene_text(path, crate::files::read_file(path, u64::MAX))
 }
 

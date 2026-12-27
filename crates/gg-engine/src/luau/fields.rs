@@ -1156,6 +1156,15 @@ pub(super) fn vec3_of(v: Vector) -> Vec3 {
     Vec3::new(v.x(), v.y(), v.z())
 }
 
+/// Events and saves have no declared vector width. Keep the old form when W is positive zero.
+pub(super) fn vector_value(v: Vector) -> Value {
+    if v.w().to_bits() == 0 {
+        Value::Vec3(vec3_of(v))
+    } else {
+        Value::Vec4(Vec4::new(v.x(), v.y(), v.z(), v.w()))
+    }
+}
+
 /// `v` as a script's vector, W 0.
 pub(super) fn vector3_of(v: Vec3) -> Vector {
     Vector::new(v.x, v.y, v.z, 0.0)

@@ -1074,7 +1074,8 @@ impl Api {
             holding.until = HoldUntil::Time(Instant::now() + hold_duration(ticks));
         } else {
             if stepper.paused() {
-                stepper.step_by(ticks);
+                // Overlapping holds count the same ticks. Only add the part still missing.
+                stepper.step_by(ticks.saturating_sub(stepper.steps()));
             }
             holding.until = HoldUntil::Ticks(stepper.ran().saturating_add(ticks));
         }
@@ -2118,7 +2119,7 @@ impl Api {
                 .map_or(cx.scene.scenes.open.edited, |edited| edited.open.edited),
             cells: (cx.world().cell_counts()).map(|(cells_in, kept)| CellCounts { cells_in, kept }),
             cursor_grabbed: cx.cursor_grabbed(),
-            files_looked: files_looked(cx),
+            files_looked: files_looked(cx, stack),
             held: self.held(cx),
             frame_times: None,
         }
@@ -2203,13 +2204,10 @@ fn hold_duration(ticks: u64) -> Duration {
 /// it.
 ///
 /// It is the oldest look among the watchers that have looked.
-fn files_looked(cx: &Context) -> Option<u64> {
-    let looks = cx
-        .dev
-        .scripts
-        .looked_at()
-        .into_iter()
-        .chain(cx.assets_looked());
+fn files_looked(cx: &Context, stack: &Stack) -> Option<u64> {
+    // A joiner runs the host's scripts and stops polling its own files.
+    let scripts = cx.dev.scripts.looked_at().filter(|_| stack.watches_files());
+    let looks = scripts.into_iter().chain(cx.assets_looked());
     let since = |at: std::time::SystemTime| at.duration_since(std::time::UNIX_EPOCH).ok();
     let ms = |since: Duration| u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
     looks.min().and_then(since).map(ms)

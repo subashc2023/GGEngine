@@ -798,6 +798,17 @@ fn a_text_field_pastes_at_its_caret_and_copies_its_selection() {
     assert_eq!(caret(&mut bench), (8, 8));
 }
 
+#[test]
+fn a_field_counts_the_letters_after_case_conversion() {
+    let mut bench = widgets_of(&WIDGETS.replace("most: 8", "most: 3; text.case: upper"));
+    let over = bench.on("player", 0.5);
+    bench.click(over);
+    assert_eq!(bench.send(Input::Paste("aßb")), typed("ASS"));
+    bench.send(edit(Edit::Backspace));
+    assert_eq!(bench.send(Input::Typed("ß")), None);
+    assert_eq!(bench.send(Input::Typed("c")), typed("ASC"));
+}
+
 /// No edit splits a character, however many bytes it has, and a limit cuts none in half. A caret
 /// that new text leaves behind is put back in it.
 #[test]

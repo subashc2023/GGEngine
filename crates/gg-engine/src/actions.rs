@@ -257,6 +257,7 @@ struct Entry<A> {
     symbol: ActionSymbol,
     kind: Kind,
     value: Vec2,
+    shared: bool,
 }
 
 /// A layer's actions, of its own type (such as an enum of what its game does), and what does them.
@@ -287,6 +288,8 @@ pub struct Actions<A> {
     /// The bound sources held, as a list because few are held. It has room for every source on
     /// one device, so feeding an event allocates only when a second gamepad first holds more.
     held: Vec<Held>,
+    /// Releases owed to the simulation after unbinding a shared action between events.
+    unbound: Vec<ActionSymbol>,
     /// How many bindings have been made.
     made: u32,
     /// What actions do, from [`describe`](Self::describe).
@@ -308,6 +311,7 @@ impl<A> Default for Actions<A> {
             actions: Vec::new(),
             bindings: Vec::new(),
             held: Vec::new(),
+            unbound: Vec::new(),
             made: 0,
             described: Vec::new(),
             others: Vec::new(),
@@ -326,6 +330,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
     /// Fails, binding nothing, if:
     ///
     /// - the action is bound as another kind,
+    /// - its name exceeds the limits of [`ActionSymbol::try_intern`],
     /// - a button reads a stick or trigger's travel,
     /// - an axis's negative source is its positive, because the two would only cancel.
     pub fn bind(&mut self, action: A, binding: Binding) -> Result<()> {
@@ -372,9 +377,10 @@ impl<A: Copy + Eq + Debug> Actions<A> {
         if bound.is_none() {
             self.actions.push(Entry {
                 action,
-                symbol: ActionSymbol::intern_debug(action),
+                symbol: ActionSymbol::try_intern_debug(action)?,
                 kind,
                 value: Vec2::ZERO,
+                shared: false,
             });
         }
         self.made += 1;
@@ -407,9 +413,14 @@ impl<A: Copy + Eq + Debug> Actions<A> {
     }
 
     /// Removes `action`'s bindings and value, so it can be bound again. No change is given, and a
-    /// held action reads as at rest.
+    /// held action reads as at rest. The next shared event releases it in the simulation.
     pub fn unbind(&mut self, action: A) {
-        self.actions.retain(|entry| entry.action != action);
+        self.actions.retain(|entry| {
+            if entry.action == action && entry.shared {
+                self.unbound.push(entry.symbol);
+            }
+            entry.action != action
+        });
         self.bindings.retain(|bound| bound.action != action);
         self.followed = None;
         let mut held = std::mem::take(&mut self.held);
@@ -453,7 +464,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
     fn event_as_made_with_symbol(
         &mut self,
         event: &Event<'_>,
-        changed: impl FnMut(ActionSymbol, Change<A>),
+        changed: impl FnMut(&mut Entry<A>, Change<A>),
     ) {
         let level = |pressed| f32::from(u8::from(pressed));
         let moved = match *event {
@@ -502,11 +513,11 @@ impl<A: Copy + Eq + Debug> Actions<A> {
     }
 
     /// Puts each action bound to the pointer at `at`, giving `changed` each.
-    fn point(&mut self, at: Vec2, mut changed: impl FnMut(ActionSymbol, Change<A>)) {
+    fn point(&mut self, at: Vec2, mut changed: impl FnMut(&mut Entry<A>, Change<A>)) {
         for entry in &mut self.actions {
             if entry.kind == Kind::Point {
                 entry.value = at;
-                changed(entry.symbol, Change::Point(entry.action, at));
+                changed(entry, Change::Point(entry.action, at));
             }
         }
     }
@@ -543,7 +554,15 @@ impl<A: Copy + Eq + Debug> Actions<A> {
         }
         let player = cx.player().unwrap_or(0);
         let lets_go = self.follow(&mut cx.player.bindings);
-        let mut share = |symbol: ActionSymbol, change: Change<A>| {
+        for action in self.unbound.drain(..) {
+            cx.queue_input(PlayerInput::Action {
+                player,
+                action,
+                value: Vec2::ZERO,
+            });
+        }
+        let mut share = |entry: &mut Entry<A>, change: Change<A>| {
+            let symbol = entry.symbol;
             let value = match change {
                 Change::Pressed(_) => Vec2::X,
                 Change::Released(_) => Vec2::ZERO,
@@ -555,6 +574,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
                     return;
                 }
             };
+            entry.shared = value != Vec2::ZERO;
             cx.queue_input(PlayerInput::Action {
                 player,
                 action: symbol,
@@ -703,7 +723,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
         self.changes_with_symbol(|_, change| changed(change));
     }
 
-    fn changes_with_symbol(&mut self, mut changed: impl FnMut(ActionSymbol, Change<A>)) {
+    fn changes_with_symbol(&mut self, mut changed: impl FnMut(&mut Entry<A>, Change<A>)) {
         let Self {
             actions,
             bindings,
@@ -729,7 +749,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
                 Kind::Axis2 => Change::Axis2(entry.action, now),
                 Kind::Point => unreachable!("skipped"),
             };
-            changed(entry.symbol, change);
+            changed(entry, change);
         }
     }
 }
@@ -1003,6 +1023,36 @@ mod tests {
             ]
         );
         assert_eq!(cx.player.queued, queued);
+    }
+
+    #[test]
+    fn an_oversized_debug_name_leaves_no_binding() {
+        let mut actions = Actions::default();
+        let long = "A".repeat(4097);
+        let error = actions.bind(long.as_str(), SPACE).unwrap_err();
+        assert_eq!(error.code(), "reflect.out_of_range");
+        assert!(actions.actions.is_empty());
+        assert!(actions.bindings.is_empty());
+    }
+
+    #[test]
+    fn unbinding_releases_a_shared_action_once() {
+        let mut cx = Context::seeded(0);
+        let mut actions = bound([(Act::Jump, SPACE)]);
+        actions.event_shared(&mut cx, &Event::key(Key::Space, true, false), |_| {});
+        actions.unbind(Act::Jump);
+        cx.player.queued.clear();
+        for _ in 0..2 {
+            actions.event_shared(&mut cx, &Event::key(Key::Space, false, false), |_| panic!());
+        }
+        assert_eq!(
+            cx.player.queued,
+            [PlayerInput::Action {
+                player: 0,
+                action: ActionSymbol::intern("Jump"),
+                value: Vec2::ZERO,
+            }]
+        );
     }
 
     fn stick(pad: usize, value: Vec2) -> Event<'static> {

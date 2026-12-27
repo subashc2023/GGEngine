@@ -244,6 +244,29 @@ impl Contacts {
         })
     }
 
+    /// Only the gravity, speed cap and saved contacts cross to another run.
+    pub(super) fn prediction_digest<const N: usize>(
+        &self,
+        gravity: [f32; N],
+        max_speed: f32,
+    ) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        (
+            gravity.map(f32::to_bits),
+            max_speed.to_bits(),
+            self.touching.len(),
+        )
+            .hash(&mut hash);
+        for pair in &self.touching {
+            (pair.ids, pair.sensor).hash(&mut hash);
+        }
+        for (pair, started) in &self.events {
+            (pair.ids, pair.sensor, started).hash(&mut hash);
+        }
+        hash.finish()
+    }
+
     pub(super) fn save(&self) -> SavedContacts {
         let saved = |pair: &Pair| (pair.ids, pair.sensor);
         SavedContacts {

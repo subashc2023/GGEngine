@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::time::{Duration, Instant};
 
-use gg_api::Failure;
+use gg_api::{Failure, Sheet};
 use gg_art::recipe::{self, Place, Recipe, Stamp};
 use serde_json::{Value, json};
 
@@ -91,20 +91,23 @@ fn difference<'a>(a: &'a Files, b: &'a Files) -> Option<&'a String> {
         .min()
 }
 
+/// Checks the whole publication once more when the game accepts a texture. A sibling output
+/// may have changed or disappeared while the loader caught up.
+pub(super) fn current(place: &Place, name: &str, stamp: &Stamp) -> Result<bool, Failure> {
+    let recipe = Recipe::read(&place.recipe(name)?)?;
+    Ok(stamp.changed(place, name, &recipe).is_empty()
+        && matches!(outputs(place, name, &recipe, stamp)?, Verdict::Ready(_))
+        && Stamp::read(place, name)?.as_ref() == Some(stamp))
+}
+
 fn outputs(place: &Place, name: &str, recipe: &Recipe, stamp: &Stamp) -> Result<Verdict, Failure> {
     let mut result = json!({"recipe":name, "stage":"published","digest":digest(&stamp.inputs)});
     if !stamp.found.is_empty() {
         result["found"] = json!(stamp.found.counts);
         result["findings"] = json!(stamp.found.findings);
     }
-    let sheet = recipe.bake.iter().flat_map(|bake| {
-        let base = place.asset(&bake.sheet);
-        [gg_api::Sheet::EXTENSION, "png", "normal.png", "surface.png"]
-            .map(|ext| base.with_added_extension(ext))
-    });
-    let writes = recipe.writes();
-    for path in writes.iter().map(|path| place.asset(path)).chain(sheet) {
-        let path = place.shown(&path);
+    for path in recipe.required_outputs() {
+        let path = place.shown(&place.assets.join(path));
         if !stamp.outputs.contains_key(&path) {
             result["path"] = json!(path);
             result["reason"] = json!("unstamped");
@@ -149,6 +152,19 @@ fn outputs(place: &Place, name: &str, recipe: &Recipe, stamp: &Stamp) -> Result<
             return Ok(Verdict::Failed(result));
         }
     }
+    // Only the baked sheet knows which extra maps its models and lighting called for.
+    if let Some(bake) = &recipe.bake {
+        let base = place.asset(&bake.sheet);
+        let sheet = Sheet::read(&base.with_added_extension(Sheet::EXTENSION))?;
+        for map in &sheet.maps {
+            let path = place.shown(&Sheet::picture(&base, map));
+            if !stamp.outputs.contains_key(&path) {
+                result["path"] = json!(path);
+                result["reason"] = json!("unstamped");
+                return Ok(Verdict::Failed(result));
+            }
+        }
+    }
     result["outputs"] = json!(stamp.outputs.len());
     result["outputs_digest"] = json!(digest(&stamp.outputs));
     Ok(Verdict::Ready(result))
@@ -157,6 +173,41 @@ fn outputs(place: &Place, name: &str, recipe: &Recipe, stamp: &Stamp) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unlit_bake_needs_only_the_maps_its_sheet_names() {
+        let dir = std::env::temp_dir().join(format!("gg-sheet-{}", gg_api::nonce().unwrap()));
+        let place = Place {
+            project: dir.clone(),
+            assets: dir.clone(),
+            engine: None,
+        };
+        fs::create_dir_all(place.folder()).unwrap();
+        let source = place.recipe("disc").unwrap();
+        fs::write(
+            &source,
+            r#"(bake: Some((models: ["disc.glb"], sheet: "a", look: "flat")))"#,
+        )
+        .unwrap();
+        let recipe = Recipe::read(&source).unwrap();
+        fs::write(place.asset("a.png"), "a picture").unwrap();
+        let sheet = r#"(models: ["a"], maps: ["color"], size: (4, 4), cell: (4, 4),
+            gutter: 0, columns: 1, directions: 1, pixels_per_metre: 4.0, y_scale: 1.0,
+            span: 1.0, pivot: (0.0, 0.0), camera: (0.0, 0.0, 0.0, 1.0), glow: 1.0)"#;
+        let publish = |sheet: &str| {
+            fs::write(place.asset("a.sheet"), sheet).unwrap();
+            let stamp = Stamp {
+                outputs: Stamp::hashes(&place, &["a.png".into(), "a.sheet".into()]).unwrap(),
+                ..Stamp::default()
+            };
+            outputs(&place, "disc", &recipe, &stamp).unwrap()
+        };
+        assert!(matches!(publish(sheet), Verdict::Ready(_)));
+        let lit = sheet.replace(r#""color""#, r#""color", "glow""#);
+        assert!(matches!(publish(&lit), Verdict::Failed(value)
+            if value["reason"] == "unstamped" && value["path"] == "a.glow.png"));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_wait_follows_the_saved_version_through_publication() {
@@ -196,7 +247,19 @@ mod tests {
         .unwrap();
         assert!(matches!(result, Verdict::Ready(value)
             if value["outputs_digest"] == digest(&stamp.outputs) && value["found"]["px.unlined"] == 1));
+        assert!(current(&place, "disc", &stamp).unwrap());
+        let mut draw = Recipe::read(&source).unwrap();
+        draw.draw.push(recipe::Draw {
+            file: "disc.px".into(),
+            sheet: "a".into(),
+        });
+        let missing = outputs(&place, "disc", &draw, &stamp).unwrap();
+        assert!(matches!(missing, Verdict::Failed(value)
+            if value["reason"] == "unstamped" && value["path"] == "icons/a.sheet"));
+        fs::remove_file(&b).unwrap();
+        assert!(!current(&place, "disc", &stamp).unwrap());
         fs::write(&b, "repainted").unwrap();
+        assert!(!current(&place, "disc", &stamp).unwrap());
         let result = wait(&place, "disc", later, |_| None).unwrap();
         assert!(matches!(result, Verdict::Failed(value)
             if value["path"] == "icons/b.png" && value["actual"] == gg_sha256::sha256(b"repainted")));

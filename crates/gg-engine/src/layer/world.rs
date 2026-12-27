@@ -439,6 +439,8 @@ impl Context {
                 );
                 return Err(Error::new(codes::ASSET_OUTSIDE_ROOT, message));
             }
+            // Check the recovery file only after resolving the requested name inside the root.
+            crate::ecs::check_scene_save(path)?;
         }
         let bytes = match files.read(path, MOST + 1) {
             Ok(bytes) => bytes,

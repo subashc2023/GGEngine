@@ -7,7 +7,7 @@
 //! - On macOS, the folder holds an app bundle, signed ad hoc. The bundle holds the Vulkan SDK's
 //!   loader, KosmicKrisp (its Vulkan driver over Metal) and the icon.
 //!
-//! The symbols go in a folder beside it. They turn a panic's logged frames into lines
+//! The symbols go under `ship-symbols`. They turn a panic's logged frames into lines
 //! (ARCHITECTURE.md's Diagnostics).
 
 use std::ffi::OsString;
@@ -206,6 +206,16 @@ const RUNTIME_ARCH: &str = if cfg!(target_arch = "aarch64") {
     "x64"
 };
 
+/// Both folders are emptied on each ship. A package can itself be called `<game>-symbols`.
+fn folders(target: &Path, package: &str) -> (PathBuf, PathBuf) {
+    (
+        target.join("ship").join(package),
+        target
+            .join("ship-symbols")
+            .join(format!("{package}-symbols")),
+    )
+}
+
 /// Builds and lays out `ship`'s package as it ships.
 ///
 /// - Writes the [`licenses`] that its [`notices`] list. It's first, because it takes seconds and the
@@ -216,7 +226,7 @@ const RUNTIME_ARCH: &str = if cfg!(target_arch = "aarch64") {
 /// - Lays both out in `ship/<package>` of the target directory ([`files`]) with the [`notices`].
 ///   On Windows it adds the [`runtime`]. On macOS it adds the SDK's loader and KosmicKrisp (from
 ///   `VULKAN_SDK`) and the icon, [`sign`]ed.
-/// - Lays the symbols out in `ship/<package>-symbols` ([`symbols`]).
+/// - Lays the symbols out in `ship-symbols/<package>-symbols` ([`symbols`]).
 /// - Prints a line of JSON naming each folder and each file in it, with its size.
 ///
 /// A folder that fails is removed, so none looks shipped that isn't.
@@ -353,9 +363,7 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
     let files = files(&folder);
     let build_txt = build_text(&project.game, &package.version, built.source.as_deref());
     let symbol_files = symbols(&name, &built.exe, &kept, build_txt);
-    let shipped_dir = package.target.join("ship");
-    let out = shipped_dir.join(&ship.package);
-    let symbols_out = shipped_dir.join(format!("{}-symbols", ship.package));
+    let (out, symbols_out) = folders(&package.target, &ship.package);
     let signing = if cfg!(windows) {
         Authenticode::of(&|name| std::env::var_os(name))
     } else {
@@ -1742,7 +1750,9 @@ mod tests {
     #[test]
     fn a_folder_is_laid_out_afresh_and_nothing_beside_it_is_touched() {
         let dir = scratch("lay-out");
-        let (out, beside) = (dir.join("ship/shards"), dir.join("ship/other/kept"));
+        let (out, symbols) = folders(&dir, "shards-symbols");
+        let beside = folders(&dir, "shards").1.join("kept");
+        assert_ne!(symbols, out);
         fs::create_dir_all(out.join("Old.app")).expect("a directory");
         fs::write(out.join("Old.app/left"), b"left").expect("written");
         fs::create_dir_all(beside.parent().expect("a parent")).expect("a directory");

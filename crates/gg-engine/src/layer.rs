@@ -480,7 +480,7 @@ pub(crate) struct RunPart {
     state: Option<Store>,
     /// What ticks asked of the run that rollback may still take back, each with its tick, in order
     /// ([`Context::follow_asks_of`]).
-    unsure: Vec<(u64, crate::asks::Asks)>,
+    unsure: Vec<sound::Pending>,
     told_unsaved: bool,
 }
 

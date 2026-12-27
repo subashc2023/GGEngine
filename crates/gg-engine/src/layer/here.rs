@@ -329,7 +329,7 @@ impl Here<'_> {
     /// Applies what ended sessions' ticks asked ([`Context::settle_asks`]).
     pub(crate) fn settle_asks(&mut self) {
         match self {
-            Here::Main(cx) => cx.settle_asks(|_| true),
+            Here::Main(cx) => cx.settle_asks(|_| true, None),
             // Only a session's ticks leave asks unsettled, and they run on the main thread.
             Here::Away(..) => {}
         }

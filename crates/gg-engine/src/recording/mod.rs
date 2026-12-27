@@ -919,6 +919,7 @@ impl Replay {
         let (_, at) = replay.recording.attach;
         lines[at - 1] = format!("attach {}", replay.world().hash());
         while let Some(tick) = replay.run_tick()? {
+            replay.check_cells(tick)?;
             if let Some((_, at)) = replay.recording.ticks[tick.number as usize].hash {
                 let hash = replay.world().hash();
                 lines[at - 1] = format!("{} {hash}", tick.number);

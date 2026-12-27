@@ -524,7 +524,7 @@ fn moved<'n>(
 
 /// `line`, an `asset` line's words, naming the path its asset `moved` to, if it moved.
 #[cfg(feature = "dev")]
-fn repointed(line: &str, moved: &HashMap<Arc<str>, Arc<str>>) -> Option<String> {
+pub(crate) fn repointed(line: &str, moved: &HashMap<Arc<str>, Arc<str>>) -> Option<String> {
     let path = match again(line)? {
         Again::Load {
             asset:

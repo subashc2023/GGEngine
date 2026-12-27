@@ -10,7 +10,6 @@ use gg_world::WorldInternal;
 use tracing::{debug, info};
 
 use super::Context;
-#[cfg(doc)]
 use crate::World;
 use crate::asks::Asks;
 use crate::assets;
@@ -20,6 +19,12 @@ use crate::codes;
 use crate::luau::saves;
 use crate::package::Files;
 use crate::{jobs, perf, rumble};
+
+pub(super) struct Pending {
+    tick: u64,
+    asked: Asks,
+    mix: audio::Mix,
+}
 
 /// A sound's file, read and decoded.
 struct ReadSound {
@@ -479,7 +484,7 @@ impl Context {
     }
 
     /// Like [`play_queued`](Self::play_queued), but skips the sounds in `played` and adds what it
-    /// plays to them, and leaves what the tick asked to [`follow_asks_of`](Self::follow_asks_of).
+    /// plays to them. [`follow_asks_of`](Self::follow_asks_of) takes a predicted tick's mix first.
     ///
     /// `played` holds the sounds that earlier runs of a tick played, when rollback reruns it.
     pub(crate) fn play_queued_again(&mut self, played: &mut Vec<Sound>) {
@@ -523,17 +528,17 @@ impl Context {
     /// warns `script.bad_saves`, and the run goes on.
     pub(crate) fn follow_asks(&mut self) {
         let asked = self.world.take_asks();
-        self.follow(asked);
+        self.follow(asked, None);
     }
 
     /// Applies what tick `tick` asked, like [`follow_asks`](Self::follow_asks), if it's `sure`.
     /// Else it waits for [`settle_asks`](Self::settle_asks), because rollback or server correction
     /// may take the tick back. A rerun's asks take the place of the run's before it.
     pub(crate) fn follow_asks_of(&mut self, tick: u64, sure: bool) {
-        self.run.unsure.retain(|&(asked, _)| asked != tick);
+        self.run.unsure.retain(|pending| pending.tick != tick);
         let mut asked = self.world.take_asks();
         if sure {
-            self.follow(asked);
+            self.follow(asked, None);
         } else {
             // A client with scripts differing from its server's may never match a state hash, yet
             // still runs `gg.save` locally and never writes the player's own saves file; log the
@@ -542,25 +547,35 @@ impl Context {
                 self.note_unsaved_scripts();
                 asked.save = false;
             }
-            if asked != Asks::default() {
-                self.run.unsure.push((tick, asked));
+            let mix = self
+                .world
+                .resource_mut::<audio::Queue>()
+                .map(audio::Queue::take_mix)
+                .unwrap_or_default();
+            if asked != Asks::default() || mix != audio::Mix::default() {
+                self.run.unsure.push(Pending { tick, asked, mix });
             }
         }
     }
 
     /// Applies what ticks asked that are final by now, as `settled` says of each, though they
-    /// didn't run again.
-    pub(crate) fn settle_asks(&mut self, settled: impl Fn(u64) -> bool) {
-        while (self.run.unsure.first()).is_some_and(|&(tick, _)| settled(tick)) {
-            let (_, asked) = self.run.unsure.remove(0);
-            self.follow(asked);
+    /// didn't run again. Read saves from the last final world if prediction has run past it.
+    pub(crate) fn settle_asks(
+        &mut self,
+        settled: impl Fn(u64) -> bool,
+        final_world: Option<&World>,
+    ) {
+        while (self.run.unsure.first()).is_some_and(|pending| settled(pending.tick)) {
+            let Pending { asked, mix, .. } = self.run.unsure.remove(0);
+            self.output.audio.follow_queued(mix);
+            self.follow(asked, final_world);
         }
     }
 
     /// Drops queued asks whose ticks satisfy `drop`, as when a client's world is replaced or
     /// corrected past unconfirmed predicted ticks.
     pub(crate) fn drop_asks(&mut self, drop: impl Fn(u64) -> bool) {
-        self.run.unsure.retain(|&(tick, _)| !drop(tick));
+        self.run.unsure.retain(|pending| !drop(pending.tick));
     }
 
     fn note_unsaved_scripts(&mut self) {
@@ -575,11 +590,11 @@ impl Context {
         }
     }
 
-    fn follow(&mut self, asked: Asks) {
+    fn follow(&mut self, asked: Asks, final_world: Option<&World>) {
         if asked.save && self.session.took_world {
             self.note_unsaved_scripts();
         } else if asked.save
-            && let Some(line) = saves::line(&self.world)
+            && let Some(line) = saves::line(final_world.unwrap_or(&self.world))
         {
             self.keep_text(saves::FILE, line);
         }
@@ -613,6 +628,35 @@ mod tests {
     use crate::Context;
     use crate::audio;
     use crate::dirs::tests::Scratch;
+
+    /// The second predicted save is taken back after the first one reached disk.
+    #[test]
+    fn a_settled_save_writes_only_the_final_world() {
+        use crate::luau::saves::{self, Saves};
+        use crate::reflect::Value;
+
+        let scratch = Scratch::new("settled-save");
+        let mut cx = Context::seeded(0);
+        cx.keep_state_in(scratch.0.clone());
+        let save = |cx: &mut Context, tick| {
+            cx.world_mut()
+                .insert_resource(Saves::of("score", Value::F64(tick as f64)));
+            cx.world_mut().asks().save = true;
+            cx.follow_asks_of(tick, false);
+        };
+        save(&mut cx, 1);
+        let first = cx.world().clone();
+        save(&mut cx, 2);
+        let file = scratch.0.join(saves::FILE);
+        assert!(!file.exists());
+        cx.settle_asks(|tick| tick == 1, Some(&first));
+        cx.world_mut().rewind(&first);
+        cx.follow_asks_of(2, true);
+        assert_eq!(
+            std::fs::read_to_string(file).expect("saved"),
+            saves::line(&first).expect("score")
+        );
+    }
 
     /// A sound's, music's or music folder's relative path is from the asset root, not the working
     /// directory. So it names the file its absolute path names.

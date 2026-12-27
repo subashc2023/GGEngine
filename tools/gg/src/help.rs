@@ -285,7 +285,7 @@ the build. That file's `accepted` must name each license, the game's own too (`g
 - macOS: an app bundle (`Shards.app`) with the project's icon, signed ad hoc (`gg.sign`), with the
   loader and KosmicKrisp of the Vulkan SDK 1.4.370.0 or later, whose `macOS` folder `VULKAN_SDK`
   names (`gg.no_sdk`, `gg.sdk_version`).
-Symbols go in `ship/PACKAGE-symbols`, with build.txt naming the build (`gg.symbols`): the PDB on
+Symbols go in `ship-symbols/PACKAGE-symbols`, with build.txt naming the build (`gg.symbols`): the PDB on
 Windows, the unstripped executable (objcopy) on Linux, a dSYM (rustc's, packed as it links) on
 macOS. Prints a line naming the folders and each file in them, with sizes.
 ",

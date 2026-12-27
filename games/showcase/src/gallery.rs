@@ -98,7 +98,12 @@ const GROUPS: [Group; 7] = [
                 "terrain",
                 "Terrain",
                 "Endless terrain with seas and ruins, and roofs that hide inside.",
-                &[("Walk", "Travel"), ("Dash", "Faster"), ("Time", "Zoom")],
+                &[
+                    ("Walk", "Travel"),
+                    ("Dash", "Faster"),
+                    ("Decrease", "Zoom out"),
+                    ("Increase", "Zoom in"),
+                ],
             ),
             (
                 "building",
@@ -121,7 +126,7 @@ const GROUPS: [Group; 7] = [
                 "village",
                 "Village",
                 "Villagers follow daily schedules.",
-                &[("Time", "Slower, faster")],
+                &[("Decrease", "Slower"), ("Increase", "Faster")],
             ),
             (
                 "colony",

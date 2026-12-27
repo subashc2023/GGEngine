@@ -8,7 +8,7 @@ use gg_core::math::{DVec3, Vec2, Vec3};
 use crate::player_input::{Acting, ActionSymbol, PlayerInput, WorldInputInternal};
 #[cfg(doc)]
 use crate::{Actions, GameUi, World, WorldInput};
-use crate::{Context, Event, Tick, Ticks};
+use crate::{Context, Event, Tick, Ticks, WorldSleep};
 
 /// What the layer stack names the queue of [`PlayerInput`] in diagnostics, in a layer's place.
 pub(crate) const PLAYER_INPUT: &str = "the engine's input";
@@ -81,6 +81,7 @@ impl Context {
     pub fn tick_with(&mut self, ticks: &mut Ticks, tick: Tick) {
         let mut input = std::mem::take(&mut self.player.queued);
         self.world_mut().take_player_input(&mut input);
+        self.world_mut().set_now(tick.number);
         self.player.queued = input;
         ticks.receive_whole();
         ticks.tick(self.world_mut(), tick);
@@ -192,7 +193,8 @@ mod tests {
         impl Layer for Jumper {
             fn ticks(&mut self) -> Option<Ticks> {
                 let read = Arc::clone(&self.read);
-                Some(Ticks::each(move |world, _| {
+                Some(Ticks::each(move |world, tick| {
+                    assert_eq!(world.now(), tick.number);
                     let jump = world.action_state(0, Act::Jump);
                     read.lock().expect("unpoisoned").push(jump);
                 }))

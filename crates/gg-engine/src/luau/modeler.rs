@@ -286,8 +286,8 @@ fn machine(read_file: impl Fn(&Path) -> io::Result<String> + Send + 'static) -> 
     let strict = lua.create_table()?;
     strict.raw_set("__index", lua.create_function(unset)?)?;
     globals.set_metatable(Some(strict))?;
-    let require = move |lua: &Lua, spec: String| {
-        let module = told(lua, asked_module(lua, &spec, &read_file))?;
+    let require = move |lua: &Lua, (from, spec): (usize, String)| {
+        let module = told(lua, asked_module(lua, from, &spec, &read_file))?;
         match module {
             Module::Ran(value) => Ok(value),
             Module::New(path, text) => {
@@ -298,7 +298,7 @@ fn machine(read_file: impl Fn(&Path) -> io::Result<String> + Send + 'static) -> 
             }
         }
     };
-    globals.raw_set("require", lua.create_function(require)?)?;
+    lua.set_named_registry_value("require", lua.create_function(require)?)?;
     lua.sandbox(true)?;
     let turns = Cell::new(0_u64);
     lua.set_interrupt(move |lua| {
@@ -430,9 +430,18 @@ fn chunk(lua: &Lua, path: &Path, text: &str) -> mlua::Result<Lua_> {
         room.running.push(index);
         index
     };
+    // A module's returned functions may import siblings after the module has returned.
+    let require: mlua::Function = lua.named_registry_value("require")?;
+    let env = lua.create_table()?;
+    env.raw_set("require", require.bind(index)?)?;
+    let meta = lua.create_table()?;
+    meta.raw_set("__index", lua.globals())?;
+    meta.raw_set("__newindex", lua.globals())?;
+    env.set_metatable(Some(meta))?;
     // Luau takes `=NAME` as it is, not as the text itself.
     let ran = lua
         .load(text)
+        .set_environment(env)
         .set_name(format!("={}", name_of(path)))
         .eval();
     let mut room = lua.app_data_mut::<Room>().expect("set by `run`");
@@ -455,6 +464,7 @@ enum Module {
 /// The module that `spec` names, beside the file that asks.
 fn asked_module(
     lua: &Lua,
+    from: usize,
     spec: &str,
     read_file: &impl Fn(&Path) -> io::Result<String>,
 ) -> Told<Module> {
@@ -465,11 +475,7 @@ fn asked_module(
         ));
     }
     let room = lua.app_data_ref::<Room>().expect("set by `run`");
-    let from = &room.files[*room
-        .running
-        .last()
-        .ok_or("`require` runs as a file loads")?];
-    let path = modules::path_of(from, spec);
+    let path = modules::path_of(&room.files[from], spec);
     if let Some(value) = room.modules.get(&path) {
         return Ok(Module::Ran(value.clone()));
     }
@@ -2345,6 +2351,10 @@ mod tests {
                                   twice = function(at) return at[1] * 2 end }"
                 .to_owned()),
             "art/broken.luau" => Ok("local at = nil\nreturn at.x".to_owned()),
+            "art/kit/build.luau" => {
+                Ok("return function() return require('./paint') end".to_owned())
+            }
+            "art/kit/paint.luau" => Ok("return gg.sphere({0, 0, 0}, 1)".to_owned()),
             _ => Err(io::Error::from(io::ErrorKind::NotFound)),
         };
         let mut given = Given::default();
@@ -2366,6 +2376,12 @@ mod tests {
             Ok(_) => panic!("{text} ran"),
             Err(why) => why,
         }
+    }
+
+    #[test]
+    fn a_returned_function_requires_from_its_own_folder() {
+        let model = ran("local build = require('./kit/build')\nreturn build()").unwrap();
+        assert_eq!(model.files[2], Path::new("art/kit/paint.luau"));
     }
 
     #[test]

@@ -80,6 +80,14 @@ pub trait Saved: Resource {
         self.save_seen(world, hides)
     }
 
+    /// A client's digest of what [`save_sent`](Self::save_sent) would send, with no entities hidden.
+    ///
+    /// Return `None` to hash the text itself. The client only compares digests within its process.
+    #[doc(hidden)]
+    fn prediction_digest(&self, _world: &World) -> Option<u64> {
+        None
+    }
+
     /// Like [`load`](Self::load), for text from another run, which
     /// [`save_sent`](Self::save_sent) wrote. It defaults to `load`.
     #[doc(hidden)]
@@ -142,6 +150,7 @@ pub(super) struct SavedType {
     save: SaveSeen,
     /// [`Saved::save_sent`].
     save_sent: SaveSeen,
+    prediction_digest: fn(&dyn AnyResource, &World) -> Option<u64>,
     pub(super) load: Load,
     /// [`Saved::load_sent`].
     pub(super) load_sent: Load,
@@ -179,6 +188,11 @@ fn save_sent_as<T: Saved>(
 
 fn load_as<T: Saved>(text: &str, world: &World) -> Result<Box<dyn AnyResource>> {
     Ok(Box::new(T::load(text, world)?))
+}
+
+fn prediction_digest_as<T: Saved>(resource: &dyn AnyResource, world: &World) -> Option<u64> {
+    let resource: &dyn Any = resource;
+    resource.downcast_ref::<T>()?.prediction_digest(world)
 }
 
 fn load_sent_as<T: Saved>(text: &str, world: &World) -> Result<Box<dyn AnyResource>> {
@@ -498,6 +512,7 @@ impl World {
             name: T::NAME,
             save: save_as::<T>,
             save_sent: save_sent_as::<T>,
+            prediction_digest: prediction_digest_as::<T>,
             load: load_as::<T>,
             load_sent: load_sent_as::<T>,
             kept_bytes: kept_bytes_as::<T>,
@@ -507,6 +522,35 @@ impl World {
             self.components.add_hooks(hooks);
         }
         Ok(())
+    }
+
+    /// What a client compares alongside [`World::hash`], which already reads the cells.
+    ///
+    /// The client's copy and its prediction register types in the same order.
+    ///
+    /// Fails like [`Saved::save_sent`].
+    #[doc(hidden)]
+    pub fn prediction_resources(&self) -> Result<u64> {
+        use super::hash::{absorb, text_digest};
+
+        let _zone = gg_core::zone!();
+        let mut state = 0;
+        for saved in &self.resources.saved {
+            if saved.type_id == TypeId::of::<CellState>() {
+                continue;
+            }
+            let mut slots = self.resources.slots.iter();
+            let slot = slots.find(|slot| slot.type_id == saved.type_id);
+            let Some(resource) = slot.and_then(|slot| slot.resource.as_deref()) else {
+                continue;
+            };
+            let digest = match (saved.prediction_digest)(resource, self) {
+                Some(digest) => digest,
+                None => text_digest(&(saved.save_sent)(resource, self, &|_| false)?),
+            };
+            state = absorb(absorb(state, text_digest(saved.name)), digest);
+        }
+        Ok(state)
     }
 
     /// The world's `T`, if it has one.

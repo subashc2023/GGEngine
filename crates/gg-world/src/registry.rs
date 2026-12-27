@@ -202,7 +202,7 @@ struct Named {
     texture: Texture,
     /// Its ID, else its path.
     name: Arc<str>,
-    /// The path as the first layer to add it wrote it.
+    /// The path as the first layer to add it wrote it, following moves.
     path: Arc<str>,
     /// See [`Assets::remove_texture`].
     removed: bool,
@@ -818,6 +818,81 @@ impl Assets {
     #[cfg(feature = "dev")]
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// Follows the paths of loaded assets whose IDs moved. Their names stay the same.
+    #[cfg(feature = "dev")]
+    pub fn follow_paths(
+        &mut self,
+        moved: &HashMap<Arc<str>, Arc<str>>,
+        repoint: impl Fn(&str) -> Option<String>,
+    ) {
+        fn follow<'a, H: Copy + PartialEq>(
+            names: &mut HashMap<Arc<str>, H>,
+            entries: impl Iterator<Item = (H, &'a Arc<str>, &'a mut Arc<str>)>,
+            index: impl Fn(H) -> usize,
+            moved: &HashMap<Arc<str>, Arc<str>>,
+        ) {
+            let mut keep = HashMap::new();
+            let mut insert = Vec::new();
+            for (handle, name, path) in entries {
+                let Some(to) = moved.get(path) else {
+                    continue;
+                };
+                keep.insert(index(handle), name);
+                *path = to.clone();
+                if names.get(name) == Some(&handle) {
+                    insert.push((to.clone(), handle));
+                }
+            }
+            // Discard all spellings of a moved file's old path before inserting any new
+            // ones. Two assets can exchange paths in one scan.
+            names.retain(|key, handle| keep.get(&index(*handle)).is_none_or(|name| *name == key));
+            names.extend(insert);
+        }
+        follow(
+            &mut self.by_name,
+            self.textures
+                .iter_mut()
+                .flatten()
+                .map(|t| (t.texture, &t.name, &mut t.path)),
+            |t| t.index() as usize,
+            moved,
+        );
+        follow(
+            &mut self.model_names,
+            self.models
+                .iter_mut()
+                .enumerate()
+                .map(|(i, m)| (Model::new(i), &m.name, &mut m.path)),
+            Model::index,
+            moved,
+        );
+        follow(
+            &mut self.prefab_names,
+            self.prefabs
+                .iter_mut()
+                .enumerate()
+                .map(|(i, p)| (Prefab::new(i), &p.name, &mut p.path)),
+            Prefab::index,
+            moved,
+        );
+        follow(
+            &mut self.font_names,
+            self.fonts
+                .iter_mut()
+                .enumerate()
+                .map(|(i, (name, path))| (Font::new(i), &*name, path)),
+            Font::index,
+            moved,
+        );
+        // A snapshot must tell a joiner to load from the path it gives the asset's ID.
+        for line in &mut self.added {
+            if let Some(now) = repoint(line) {
+                *line = now.into();
+            }
+        }
+        self.bump_revision();
     }
 
     /// Takes `catalog` as the asset database, after a scan.

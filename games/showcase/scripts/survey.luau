@@ -1,6 +1,6 @@
 -- A survey: moves and scales its entity, a world under a still camera at the origin, so the view
 -- pans and zooms over it. The `Walk` action pans at `speed` units a second, eight times as fast
--- while `Dash` is held. Each press of `Time` zooms in or out by half, about the view's middle,
+-- while `Dash` is held. `Increase` and `Decrease` zoom about the view's middle,
 -- the scale from `least` to `most`. It does so while the camera named `view` is primary; while
 -- another view shows, the world rests at the origin, unscaled, where others walk it.
 local Camera = gg.component("Camera")
@@ -25,8 +25,10 @@ function Survey.tick(entity, dt)
     local step = vector.create(walk.x, walk.y, 0) * (entity[Survey.speed] * fast * dt)
     local at = entity[Transform.translation] - step
     local scale = entity[Transform.scale].x
-    if gg.action.pressed("Time") ~= nil then
-        local by = if gg.action.axis("Time") > 0 then 2 else 0.5
+    local closer = gg.action.pressed("Increase") ~= nil
+    local farther = gg.action.pressed("Decrease") ~= nil
+    if closer ~= farther then
+        local by = if closer then 2 else 0.5
         local zoomed = math.clamp(scale * by, entity[Survey.least], entity[Survey.most])
         at = at * (zoomed / scale)
         entity[Transform.scale] = vector.create(zoomed, zoomed, 1)

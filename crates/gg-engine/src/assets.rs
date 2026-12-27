@@ -75,6 +75,49 @@ pub(crate) struct Loaded {
     pub(crate) sheets: Vec<Texture>,
 }
 
+#[cfg(feature = "dev")]
+impl Loaded {
+    /// Move canonical file keys along with their IDs. A new asset can reuse the old path.
+    pub(crate) fn follow(
+        &mut self,
+        assets: &Assets,
+        moved: &HashMap<Arc<str>, Arc<str>>,
+        root: &Path,
+    ) {
+        fn rekey<'a, T: Copy>(
+            files: &mut HashMap<PathBuf, T>,
+            path_of: impl Fn(&T) -> Option<&'a str>,
+            moved: &HashMap<Arc<str>, Arc<str>>,
+            root: &Path,
+        ) {
+            let mut insert = Vec::new();
+            files.retain(|_, value| {
+                let Some(to) = path_of(value).and_then(|s| moved.get(s)) else {
+                    return true;
+                };
+                let path = root.join(&**to);
+                insert.push((file_of(&path).unwrap_or(path), *value));
+                false
+            });
+            files.extend(insert);
+        }
+        rekey(&mut self.textures, |(t, _)| assets.path(*t), moved, root);
+        rekey(
+            &mut self.models,
+            |m| Some(assets.model_path(*m)),
+            moved,
+            root,
+        );
+        rekey(&mut self.fonts, |f| Some(assets.font_path(*f)), moved, root);
+        rekey(
+            &mut self.prefabs,
+            |p| Some(assets.prefab_path(*p)),
+            moved,
+            root,
+        );
+    }
+}
+
 /// The name of the file at `path`: relative to `root` if it's in `root`, else as given.
 ///
 /// Either way, it has `/` between parts. It's as the layer wrote it, not as the disk spells it, so

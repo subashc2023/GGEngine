@@ -966,7 +966,7 @@ pub(super) fn paint_sand(
 /// Fails with `script.bad_argument` for a radius, damage or knockback that isn't a finite number
 /// of at least 0.
 ///
-/// It pays first for its walks of the swarmers, three of them, and for each `SwarmHit` it would
+/// It pays first for its three walks of the swarmers and for each `SwarmHit` and `SwarmKill` it would
 /// send ([`hooks::hits_sent`]).
 pub(super) fn strike(
     lua: &Lua,
@@ -999,11 +999,10 @@ pub(super) fn strike(
         let damage = damage.min(f64::from(u32::MAX)) as u32;
         let swarmers = rows_of::<crate::Swarmer2D>(&world);
         super::charge(lua, hooks::walked_rows(swarmers))?;
-        let sent = crate::horde::strike_events(&world, at, radius as f32);
+        let sent = crate::horde::strike_messages(&world, at, radius as f32, damage, by);
         let walks = hooks::walked_rows(swarmers.saturating_mul(2));
         super::charge(lua, walks.saturating_add(hooks::hits_sent(sent)))?;
-        // Each swarmer hit that has `events` is sent `SwarmHit`, which the world keeps until it's
-        // received: a mod's strike counts them before it strikes.
+        // The world keeps both events until the next tick.
         room::adds(shared, &world, |_, _| {
             sent.saturating_mul(crate::horde::HIT_BYTES)
         })?;

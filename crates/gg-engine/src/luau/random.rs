@@ -29,6 +29,10 @@ pub(crate) struct Random(Rng);
 impl Saved for Random {
     const NAME: &'static str = "random";
 
+    fn prediction_digest(&self, _: &World) -> Option<u64> {
+        Some(self.0.state)
+    }
+
     /// The stream's state, as 16 hex digits.
     fn save(&self, _: &World) -> Result<String> {
         Ok(format!("{:016x}", self.0.state))

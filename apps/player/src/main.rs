@@ -1,6 +1,6 @@
 //! The reference player: it runs a game's package without the game's code.
 //!
-//! `tools/cook` writes the package. The start scene, Luau scripts, sounds, music, prefabs,
+//! `tools/cook` writes the package. The start scene, actions, UIs, Luau scripts, sounds, music, prefabs,
 //! animation, navigation, physics and camera rigs run, like the showcase's do. The player is also
 //! the reference for a game's own player.
 //!
@@ -16,7 +16,9 @@
     allow(clippy::let_underscore_must_use, reason = "tests discard freely")
 )]
 
+use std::ops::ControlFlow;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use gg_engine::prelude::*;
 
@@ -39,6 +41,8 @@ fn main() -> ExitCode {
 /// load. A failure ends the run.
 #[derive(Default)]
 struct Player {
+    actions: ActionFile,
+    uis: UiFolder,
     /// The ticks, from the load until the run takes them.
     play: Option<Play>,
 }
@@ -65,6 +69,8 @@ impl Ticker for Play {
 impl Layer for Player {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         if let Some(root) = cx.asset_root().map(std::path::Path::to_owned) {
+            self.actions = cx.load_actions(root.join("actions.ron"))?;
+            self.uis = cx.add_uis(root.join("ui"))?;
             cx.add_sounds(root.join("sounds"))?;
             cx.add_music_folder(root.join("music"))?;
             cx.add_prefabs(&root)?;
@@ -93,6 +99,21 @@ impl Layer for Player {
     fn ticks(&mut self) -> Option<Ticks> {
         self.play.take().map(Ticks::new)
     }
+
+    fn actions(&self) -> Controls {
+        self.actions.controls()
+    }
+
+    fn update(&mut self, cx: &mut Context, _: Duration) {
+        self.actions.look(cx, |_| {});
+        self.uis.draw(cx);
+    }
+
+    fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
+        self.uis.event(cx, event);
+        self.actions.event_shared(cx, event, |_| {});
+        ControlFlow::Continue(())
+    }
 }
 
 #[cfg(test)]
@@ -102,6 +123,30 @@ mod tests {
     use gg_engine::reflect::Value;
 
     use super::*;
+
+    #[test]
+    fn scripts_see_the_games_actions_and_uis() {
+        let root = std::env::temp_dir().join(format!("gg-player-controls-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("ui")).unwrap();
+        let actions = r#"[(name: "Jump", kind: button, bindings: [[key("Space")]])]"#;
+        fs::write(root.join("actions.ron"), actions).unwrap();
+        fs::write(root.join("ui/hud.ui"), r#"text score "0""#).unwrap();
+        let mut cx = Context::seeded(1).root(&root);
+        let mut player = Player::default();
+        player.load(&mut cx).unwrap();
+        assert!(player.uis.named("hud").is_some());
+        assert_eq!(player.actions().bindings[0].0, "Jump");
+        let press = Event::Key {
+            key: Key::Space,
+            pressed: true,
+            repeat: false,
+        };
+        let _ = player.event(&mut cx, &press);
+        cx.tick_with(&mut player.ticks().unwrap(), Tick { number: 0 });
+        assert!(cx.world().action_state(0, ActionName::new("Jump")).held());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     /// A script spawns a prefab that the player's load added and no scene names.
     ///

@@ -69,8 +69,8 @@ struct Print {
     /// A hash of:
     /// - its text, except doc comments;
     /// - the values of the constants it names, at any depth;
-    /// - what its module's `use`s bring in under the names it holds, and its anonymous (`as _`)
-    ///   trait imports.
+    /// - what its module's `use`s bring in under the names it holds, and any possible trait
+    ///   imports for method calls.
     hash: u64,
     /// What reaches it, including [`INDIRECT`] and [`HIDDEN`] for code a patch can't safely replace.
     from: u8,
@@ -225,7 +225,9 @@ struct Module {
     /// Each constant's name, the hash of its value and the words its value holds.
     consts: Vec<(String, u64, Vec<String>)>,
     /// What its `use`s bring in, under each name.
-    uses: HashMap<String, Vec<String>>,
+    uses: BTreeMap<String, Vec<String>>,
+    /// A method or associated function can use an imported trait without naming it.
+    dispatch: u64,
     /// Paths brought in anonymously (`use ... as _`), sorted, which can affect method resolution
     /// in any function of the module.
     anonymous_uses: Vec<String>,
@@ -326,6 +328,10 @@ impl Collect {
                 .push(binding.path);
         }
         collect.read.anonymous_uses.sort();
+        for paths in collect.read.uses.values_mut() {
+            paths.sort();
+        }
+        collect.read.dispatch = hash_of(&collect.read.uses);
         collect.visit_file_mut(&mut file);
         Some(collect.read)
     }
@@ -457,9 +463,17 @@ fn prints_of(modules: &[Arc<Module>]) -> Prints {
         for at in named {
             (&constants[at].0, constants[at].1).hash(&mut hasher);
         }
-        for word in &def.words {
-            if let Some(paths) = module.uses.get(word) {
-                (word, paths).hash(&mut hasher);
+        if def
+            .names
+            .iter()
+            .any(|name| matches!(name, Name::Method(_) | Name::Path(..)))
+        {
+            module.dispatch.hash(&mut hasher);
+        } else {
+            for word in &def.words {
+                if let Some(paths) = module.uses.get(word) {
+                    (word, paths).hash(&mut hasher);
+                }
             }
         }
         if !module.anonymous_uses.is_empty() {
@@ -1156,10 +1170,9 @@ fn describe(text: String, lanes: u32) {}
             started.map(|(code, main)| (code.name.clone(), main))
         };
         for (from, to, name) in [
-            // Its body, a constant it names in a format string, a `use` it names.
+            // Its body, a constant it names in a format string.
             ("walks at", "runs at", "Game::new"),
             ("SPEED: f32 = 2.0", "SPEED: f32 = 2.5", "Game::new"),
-            ("use ship::Lanes;", "use road::Lanes;", "Game::new"),
             (
                 "fn describe(text: String, lanes: u32) {}",
                 "fn describe() {}",
@@ -1176,6 +1189,14 @@ fn describe(text: String, lanes: u32) {}
         }
         // What only `main` reaches comes first. A restart in place doesn't run it again.
         let main = Some(("main".to_owned(), true));
+        // The import changes Game::new, and could change dispatch in main's ship::chart too.
+        let changed = edited("use ship::Lanes;", "use road::Lanes;");
+        assert!(
+            changed
+                .differ(STARTUP, &built)
+                .any(|code| code.name == "Game::new")
+        );
+        assert_eq!(started(changed), main);
         assert_eq!(started(edited("    wave();\n", "")), main);
         let both = GAME
             .replace("    wave();\n", "")
@@ -1490,6 +1511,18 @@ fn step() {}
             body_edit.started(&closure_built),
             Some((&code("src/main.rs", "main::{closure}"), false))
         );
+    }
+
+    #[test]
+    fn a_named_trait_can_change_dispatch_without_appearing_in_the_body() {
+        for call in ["1u8.speed()", "u8::speed(&1)"] {
+            let source = format!(
+                "use slow::Mode as Tuning; impl Layer for Game {{ fn load(&mut self) {{ let _ = {call}; }} }}"
+            );
+            let changed = game(&source.replace("slow", "fast"));
+            let load = code("src/main.rs", "<Game as Layer>::load");
+            assert_eq!(changed.started(&game(&source)), Some((&load, false)));
+        }
     }
 
     /// Anonymous trait imports (`use ... as _`) affect method resolution without appearing as words

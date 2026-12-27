@@ -48,6 +48,7 @@ fn read_scene_within(path: &Path, files: &Files, most: u64) -> Result<String> {
     let cap = if files.packaged().is_some() {
         most
     } else {
+        crate::ecs::check_scene_save(path)?;
         most.saturating_add(1)
     };
     let bytes = files.read(path, cap).and_then(|bytes| {
@@ -1444,7 +1445,7 @@ mod open_scene {
     /// - when `cell_saves` fails;
     /// - when [`World::save_entities`] fails.
     ///
-    /// After writing some files, fails when [`write_scene`](crate::ecs::write_scene) fails.
+    /// A failed publication restores the files together ([`crate::ecs::write_scenes`]).
     ///
     /// A lockstep host's save is `sent`. It writes only the files, keeping nothing. So its next
     /// look sends each file to both peers, like any save of the file, and both apply it at the
@@ -1487,6 +1488,7 @@ mod open_scene {
         if !in_folders(folders, &super::canonical(&path)) {
             return Err(outside_folders(cx.project.root.as_deref(), folders, &path));
         }
+        crate::ecs::check_scene_save(&path)?;
         if let Some(file) = file.filter(|_| own) {
             unchanged(&path, &file.text)?;
         }
@@ -1498,13 +1500,10 @@ mod open_scene {
         let cells = cells.map(|(cell, save)| save.map(|file| (cell, file)));
         let cells: Vec<(Cell, SceneFile)> = cells.collect::<Result<_>>()?;
         let (text, gone) = world.save_entities_noting(&owned)?;
-        // The cells' files are written first. So a write that fails leaves an entity moved
-        // between the world's file and a cell's in both files, which a load refuses, rather than
-        // in neither.
-        for (_, file) in &cells {
-            crate::ecs::write_scene(&file.path, &file.text)?;
-        }
-        crate::ecs::write_scene(&path, &text)?;
+        let changes = cells
+            .iter()
+            .map(|(_, file)| (file.path.as_path(), &*file.text));
+        crate::ecs::write_scenes(&path, &text, changes)?;
         for gone in gone {
             let (entity, component, to) = (gone.entity, &gone.component, gone.to);
             warn!(

@@ -2997,9 +2997,19 @@ mod tests {
             (&json!("pair"), &json!("orphaned"))
         );
         assert_eq!(left[0]["outputs"].as_array().unwrap().len(), 6);
+        // Editing only the ID protects both files.
+        let meta = place.asset("long.png.meta");
+        let edited = Meta::new(AssetId::draw()).text();
+        fs::write(&meta, &edited).unwrap();
         let cleared = build_one(&place, "pair", false, &mut None, None).unwrap();
         assert_eq!(cleared["state"], "removed");
         assert!(!place.asset("disc.png").exists() && !place.stamp("pair").unwrap().exists());
+        assert_eq!(
+            cleared["kept"],
+            json!(["assets/long.png", "assets/long.png.meta"])
+        );
+        assert!(place.asset("long.png").exists());
+        assert_eq!(fs::read_to_string(meta).unwrap(), edited);
         fs::remove_dir_all(&place.project).unwrap();
     }
 

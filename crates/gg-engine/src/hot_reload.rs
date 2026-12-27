@@ -793,14 +793,18 @@ fn watch(messages: &Receiver<Message>, back: &Sender<Reloaded>, seen: &Seen) {
     // `None` where an asset is unwatched, until the look ends.
     let mut watched: Vec<Option<(Source, Files)>> = Vec::new();
     let mut before: Option<SystemTime> = None;
+    // Streaming can send watches faster than LOOK. Keep the deadline across messages.
+    let mut next = Instant::now() + LOOK;
     loop {
-        match messages.recv_timeout(LOOK) {
-            Ok(message) => {
-                take(message, &mut watched, &mut before);
-                continue;
+        if let Some(left) = next.checked_duration_since(Instant::now()) {
+            match messages.recv_timeout(left) {
+                Ok(message) => {
+                    take(message, &mut watched, &mut before);
+                    continue;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
         }
         let began = SystemTime::now();
         if !look(messages, &mut watched, back, &mut before) {
@@ -812,6 +816,7 @@ fn watch(messages: &Receiver<Message>, back: &Sender<Reloaded>, seen: &Seen) {
             seen.0.store(ms, Ordering::Release);
         }
         before = Some(began);
+        next = Instant::now() + LOOK;
     }
 }
 
@@ -1534,6 +1539,32 @@ mod tests {
             Reloaded::Shader(compiled) => compiled,
             _ => panic!("a shader compiled again"),
         }
+    }
+
+    #[test]
+    fn a_scene_reloads_while_unrelated_watches_keep_changing() {
+        let dir = Scratch::new("watch-traffic");
+        fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("main.ron");
+        fs::write(&path, "(entities: {})").unwrap();
+        let (messages, reloaded, _, watcher) = started([Source::Scene {
+            path,
+            author: "main".into(),
+            read_at: SystemTime::UNIX_EPOCH,
+        }]);
+        let start = Instant::now();
+        loop {
+            messages
+                .send(Message::Unwatch(Asset::Scene("another".into())))
+                .unwrap();
+            match reloaded.recv_timeout(LOOK / 4) {
+                Ok(Reloaded::Scene { text: Ok(_), .. }) => break,
+                Err(RecvTimeoutError::Timeout) if start.elapsed() < Duration::from_secs(10) => {}
+                _ => panic!("the watcher missed an edit"),
+            }
+        }
+        drop(messages);
+        watcher.join().unwrap();
     }
 
     #[test]

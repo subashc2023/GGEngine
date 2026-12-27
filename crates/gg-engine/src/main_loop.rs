@@ -284,7 +284,7 @@ pub(crate) fn run_headless(
                     None => {}
                 }
                 // Don't spin, unpaced, while a lockstep peer's inputs are on their way.
-                if !real_time && app.stack.net_waits(stepper.ticks) {
+                if !real_time && !app.stack.net_ready(stepper.ticks) {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 app.stack.recorded()?;

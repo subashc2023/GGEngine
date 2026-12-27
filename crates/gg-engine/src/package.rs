@@ -854,6 +854,11 @@ impl Writer {
         Ok(())
     }
 
+    /// The bytes added at `path`, so the cooker checks what the package will hold.
+    pub fn entry_bytes(&self, path: &str) -> Option<&[u8]> {
+        self.entries.get(path).map(|(_, _, data)| data.as_slice())
+    }
+
     /// The package as its file holds it.
     ///
     /// Entries are in the order of their paths' bytes, so the same entries make the same bytes.

@@ -43,17 +43,17 @@ fn the_game_runs_optimized_where_the_editor_is_given_release_game() {
     assert_eq!(restored, [&as_built[..], &from[..]].concat());
 }
 
-/// A project switch after a close the user granted writes `discard` to the old run's stdin
-/// before closing it, so `gg run` keeps no snapshot of the edits the user dropped. Otherwise it
-/// writes nothing, and `gg run` keeps unsaved edits for recovery.
+/// Only Don't Save writes `discard` on a project switch. A recovery can switch projects while
+/// the current game has edits the editor hasn't seen yet.
 #[cfg(unix)]
 #[test]
-fn a_switch_after_a_close_granted_tells_gg_run_to_discard() {
+fn a_switch_tells_gg_run_to_discard_only_after_dont_save() {
     use std::io::Read;
     use std::process::{Command, Stdio};
 
     for (closing, restoring, said) in [
-        (Closing::Granted, false, "discard\n"),
+        (Closing::Discard, false, "discard\n"),
+        (Closing::Kept, false, ""),
         (Closing::No, false, ""),
         (Closing::No, true, ""),
     ] {
@@ -1167,7 +1167,7 @@ fn a_close_asks_a_fresh_status_and_prompts_for_unsaved_edits() {
     ends.answer.send(status(true)).expect("sent");
     game.update(&mut cx, Duration::ZERO);
     game.answer(Choice::DontSave);
-    assert_eq!(game.closing, Closing::Granted);
+    assert_eq!(game.closing, Closing::Discard);
     assert_eq!(game.event(&mut cx, &close), ControlFlow::Continue(()));
 }
 
@@ -1206,6 +1206,7 @@ fn a_close_while_no_game_serves_goes_by_the_last_status() {
     let (mut game, _ends) = serving();
     game.disconnect();
     assert_eq!(game.event(&mut cx, &close), ControlFlow::Continue(()));
+    assert!(!game.discards(), "a later edit may be in the snapshot");
 }
 
 /// Neither the File menu's request nor a close's status goes while the Inspector has an edit
@@ -1733,7 +1734,7 @@ fn another_project_opens_as_a_close_goes() {
     let other = PathBuf::from("other");
     let mut fresh = Game::new(Some(PathBuf::from(".")), Inspector::remote(CLIENT).link());
     fresh.switch_to(other.clone());
-    assert_eq!(fresh.closing, Closing::Granted, "no game has served");
+    assert_eq!(fresh.closing, Closing::Kept, "no game has served");
     assert_eq!(fresh.switching.as_ref(), Some(&other));
     let mut cx = Context::seeded(1);
     let status = |unsaved| {
@@ -1763,7 +1764,7 @@ fn another_project_opens_as_a_close_goes() {
     assert_eq!((game.closing, game.switching.as_ref()), (Closing::No, None));
     prompted(&mut game, &ends, &mut cx);
     game.answer(Choice::DontSave);
-    assert_eq!(game.closing, Closing::Granted);
+    assert_eq!(game.closing, Closing::Discard);
     assert_eq!(game.switching.as_ref(), Some(&other));
 
     let (mut game, ends) = serving();

@@ -771,6 +771,7 @@ save: a table under a name.
   as it starts. A file that can't be read warns `script.bad_saves`, one that can't be written warns
   `engine.state`, and the run goes on.
   - A thread writes the file, so a save never holds up a frame.
+  - A rollback host waits for the tick to settle and writes the last confirmed world's saves.
   - One that can't be read is never written over. The run starts with its backup, the saves as the
     last run that saved found them, and the next `gg.save` moves the file aside, as
     `scripts.saves.unread`. The front end's main menu tells the player.
@@ -1146,7 +1147,7 @@ once its chunk has run.
     | a `gg.find` the pass's last find checked, of n named entities, nothing changed since | 4 interrupts for each of ⌈log2 n⌉ halvings |
     | the bytes of names a sort by name may compare, at most every name's ⌈log2 n⌉ times for n names: `gg.find`'s sort of the named entities, and the sort of a type's fields a `removed` hook's table makes after a reload; and those a search may compare, the name sought once for each halving and once more | an interrupt for 64 bytes |
     | each step of `gg.find_path`'s search: a navmesh's column and cell looked at for an end, a polygon closed, a portal tried, a gate passed | 4 interrupts |
-    | each swarmer `gg.nearest_swarmer` walks, and `gg.strike` three times; each `SwarmHit` a strike sends | an interrupt; 32 interrupts |
+    | each swarmer `gg.nearest_swarmer` walks, and `gg.strike` three times; each `SwarmHit` or `SwarmKill` a strike sends | an interrupt; 32 interrupts |
     | each map, tile world and grid the tile and sand calls look among, for each walk of them: one walk for `gg.tile`, `gg.set_tile`, `gg.fits`, `gg.room_at`, `gg.floor`, `gg.field_at`, `gg.room_field` and `gg.sand`; two for `gg.set_floor` and `gg.add_field`; three for `gg.paint_sand` and `gg.carve` | 6 interrupts |
     | the bytes of a map's row `gg.tile`, `gg.set_tile` and `gg.fits` step over to a tile's column, up to 4 a character: once for `gg.tile`, three times for `gg.set_tile`, and for each tile of `gg.fits`' footprint | an interrupt for 4 bytes |
     | past a row's end, the map's every row, twice, which `gg.set_tile` reads for the widest; and its bytes, twice | an interrupt a row; an interrupt for 64 bytes |

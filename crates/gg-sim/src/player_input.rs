@@ -204,6 +204,15 @@ impl ActionSymbol {
         with_debug(action, Self::intern)
     }
 
+    /// Like [`Self::try_intern`], for an action's `Debug` name.
+    ///
+    /// # Errors
+    ///
+    /// - `reflect.out_of_range` if the name exceeds the limits of [`Self::try_intern`].
+    pub fn try_intern_debug(action: impl Debug) -> Result<Self> {
+        with_debug(action, Self::try_intern)
+    }
+
     /// Looks up `name` without interning it or allocating.
     pub fn find(name: &str) -> Option<Self> {
         let table = ACTION_NAMES
@@ -468,6 +477,22 @@ struct Acted {
 
 impl Saved for Acting {
     const NAME: &'static str = "acting";
+
+    fn prediction_digest(&self, _: &World) -> Option<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        for act in &self.acted {
+            (
+                act.player,
+                act.action,
+                act.value.to_array().map(f32::to_bits),
+                act.pressed,
+                act.released,
+            )
+                .hash(&mut hash);
+        }
+        Some(hash.finish())
+    }
 
     /// Writes the value as a recording writes a command.
     fn save(&self, world: &World) -> Result<String> {

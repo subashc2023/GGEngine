@@ -1115,7 +1115,11 @@ fn a_peer_counts_its_stalls_and_their_time() {
             stopped.elapsed() < Duration::from_secs(10),
             "the host never waited for the joiner's inputs"
         );
-        host.turn();
+        host.wait();
+        if !host.stack.net_waits(host.next) {
+            assert!(host.stack.tick(&mut host.cx, Tick { number: host.next }));
+            host.next += 1;
+        }
         thread::sleep(Duration::from_millis(1));
     }
     let (waiting, waits) = (
@@ -7013,6 +7017,7 @@ impl Layer for Exits {
             let at = world.query::<&Score>().next().expect("a score").points[1];
             if at == EXIT.get() {
                 world.open_level("scenes/next.ron");
+                crate::WorldAudio::set_volume(world, crate::Bus::Music, 0.0, Duration::ZERO);
             }
         }))
     }
@@ -7048,6 +7053,28 @@ fn walks(x: f32) -> crate::player_input::PlayerInput {
     }
 }
 
+#[test]
+fn leaving_a_peer_carries_a_delayed_release_into_solo_play() {
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let walk = |x| crate::player_input::PlayerInput::Action {
+        player: 0,
+        action: "Walk".into(),
+        value: gg_core::math::Vec2::new(x, 0.0),
+    };
+    host.cx.player.queued.push(walk(1.0));
+    for _ in 0..=DELAY {
+        host.turn();
+    }
+    host.cx.player.queued.push(walk(0.0));
+    host.turn();
+    let at = host.score()[0];
+    assert!(at > 0);
+    host.cx.leave();
+    host.turn();
+    assert!(!host.cx.networked());
+    assert_eq!(host.score()[0], at);
+}
+
 /// A tick that a rollback takes back asks for no level. The joiner lets go before the exit, and the
 /// host walks them on to it until it hears.
 #[test]
@@ -7066,10 +7093,12 @@ fn a_mispredicted_tick_opens_no_level() {
         "the host thinks they're there"
     );
     assert_eq!(host.cx.ui.front.goes, None, "but isn't sure");
+    assert_eq!(host.cx.volume(crate::Bus::Music), 1.0);
     let at = host.next.max(joiner.next) + 4;
     settle(&mut host, &mut joiner, at);
     assert!(host.score()[1] == joiner.score()[1] && host.score()[1] < walked + 3);
     assert_eq!(host.cx.ui.front.goes, None, "nobody reached the exit");
+    assert_eq!(host.cx.volume(crate::Bus::Music), 1.0);
 }
 
 /// A tick that asks and runs again, or that was predicted right and doesn't, asks once.
@@ -7098,6 +7127,7 @@ fn a_predicted_tick_asks_once_its_final() {
             pause(&mut host);
         }
         assert_eq!(asks, 1, "run again: {again}");
+        assert_eq!(host.cx.volume(crate::Bus::Music), 0.0);
     }
 }
 

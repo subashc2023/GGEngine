@@ -705,6 +705,30 @@ fn leg() -> Rig {
     }
 }
 
+#[test]
+fn a_limb_with_a_shared_pivot_aims_as_one_bone() {
+    let rig = Rig {
+        bones: vec![
+            bone("upper", [Vec3::ZERO, Vec3::Y], None),
+            bone("lower", [Vec3::ZERO, Vec3::X], Some("upper")),
+        ],
+    };
+    let pose = Pose {
+        to: Some(Vec3::Z),
+        ..Pose::default()
+    };
+    let clip = Clip {
+        keys: vec![Key {
+            when: 0.0,
+            poses: vec![("lower".into(), pose)],
+        }],
+        ..Clip::default()
+    };
+    let track = clip.sample(&rig.bones().expect("bones")).expect("pose");
+    let end = track.bones[0][0].1 * track.bones[1][0].1 * Vec3::Y;
+    assert!(end.abs_diff_eq(Vec3::Z, 1e-5), "{end:?}");
+}
+
 /// A limb that reaches ends where it's told all through a clip, its knee to the front, and the foot
 /// it holds stays level.
 #[test]

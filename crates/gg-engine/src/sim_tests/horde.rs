@@ -364,7 +364,14 @@ fn a_scripts_strike_and_aim_find_swarmers() {
     let b = world.spawn((at(0.0, -2.0), swarmer));
     assert_eq!(nearest_swarmer(&world, Vec2::ZERO, 10.0), Some(b));
     assert_eq!(nearest_swarmer(&world, Vec2::ZERO, 1.5), None);
-    assert_eq!(strike_swarm(&mut world, Vec2::ZERO, 2.0, 2, 1.0, None), 1);
+    assert_eq!(
+        crate::horde::strike_messages(&world, Vec2::ZERO, 2.0, 2, Some(a)),
+        2
+    );
+    assert_eq!(
+        strike_swarm(&mut world, Vec2::ZERO, 2.0, 2, 1.0, Some(a)),
+        1
+    );
     assert_eq!(world.get::<Swarmer2D>(b).map(|s| s.health), Some(0));
     assert_eq!(
         nearest_swarmer(&world, Vec2::ZERO, 10.0),
@@ -373,7 +380,9 @@ fn a_scripts_strike_and_aim_find_swarmers() {
     );
     let hits = received(&mut world, "SwarmHit");
     assert_eq!(hits.len(), 1);
+    assert_eq!(world.received_event(1), Some((a, "SwarmKill", &hits[0].1)));
     tick(&mut world, 1);
+    assert!(received(&mut world, "SwarmKill").is_empty(), "already sent");
     assert!(!world.contains(b), "died at the step");
     assert!(world.contains(a));
 }

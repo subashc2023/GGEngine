@@ -8314,6 +8314,39 @@ fn controls(app: &str) -> (Api, impl FnMut(&str, Value), impl FnMut() -> Status)
     (api, ask, answer)
 }
 
+#[test]
+fn concurrent_paused_holds_share_ticks_and_leave_none_owed() {
+    let (mut api, _) = started("Api Concurrent Holds");
+    let mut cx = Context::seeded(1);
+    let mut stack = Stack::default();
+    let mut stepper = Stepper::default();
+    stepper.pause();
+    let (to, answers) = mpsc::channel();
+    for (id, key) in [(1, "KeyW"), (2, "KeyA")] {
+        let call = parse(&Request {
+            id,
+            key: None,
+            again: false,
+            method: "input".into(),
+            params: json!({"events":[{"key":{"key":key,"pressed":true}}], "hold":4}),
+        })
+        .unwrap();
+        api.answer_control(
+            &mut cx,
+            &mut stack,
+            &mut stepper,
+            call,
+            Arc::new(Grant::all()),
+            reply(id, &to),
+        );
+    }
+    api.serve(&mut cx, &mut stack, &mut stepper);
+    assert_eq!(stepper.step(Duration::ZERO, |_| true, || Duration::ZERO), 4);
+    api.serve(&mut cx, &mut stack, &mut stepper);
+    assert_eq!(answers.try_iter().count(), 2);
+    assert_eq!(stepper.step(Duration::ZERO, |_| true, || Duration::ZERO), 0);
+}
+
 /// `step` and held `input` count ticks run across jumps in either direction.
 #[test]
 fn step_and_held_input_track_ticks_run_across_jump_to() {

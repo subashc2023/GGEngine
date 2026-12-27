@@ -141,6 +141,33 @@ fn queued(queue: &Queue<Command>) -> Vec<Command> {
     queued
 }
 
+#[test]
+fn short_taps_keep_their_direction_for_time_and_zoom() {
+    let (mut cx, mut showcase) = loaded();
+    let world = cx.world_mut();
+    let map = world.spawn((Transform::IDENTITY,));
+    world.add_default(map, "Timekeeper").unwrap();
+    world.add_default(map, "Survey").unwrap();
+    for (number, key, expected) in [
+        (0, Key::BracketRight, 2.0),
+        (1, Key::Minus, 1.0),
+        (2, Key::Equal, 2.0),
+        (3, Key::BracketLeft, 1.0),
+    ] {
+        for pressed in [true, false] {
+            let event = Event::Key {
+                key,
+                pressed,
+                repeat: false,
+            };
+            let _ = showcase.event(&mut cx, &event);
+        }
+        cx.tick_with(&mut showcase.ticks, Tick { number });
+        assert_eq!(cx.world().time_scale(), expected);
+        assert_eq!(cx.world().get::<Transform>(map).unwrap().scale.x, expected);
+    }
+}
+
 /// Takes what `queue` holds for the next tick.
 fn taken(queue: &Queue<Command>) -> Vec<Command> {
     let mut taken = queue.queued();

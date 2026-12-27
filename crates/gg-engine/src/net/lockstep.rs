@@ -39,6 +39,7 @@ use crate::codes;
 use crate::ecs::{Measured, WorldHash};
 use crate::edits::{Done, Edit};
 use crate::layer::Commands;
+use crate::player_input::PlayerInput;
 use crate::recording::text::{self, Text};
 use crate::reflect::Value;
 use crate::{Context, Rewind, Tick, World};
@@ -1786,6 +1787,31 @@ impl Lockstep {
         self.send_packets();
     }
 
+    /// Carries delayed actions into the first tick played alone, before any newer local input.
+    /// A release the peer has already sent won't come from the keyboard again.
+    pub(crate) fn carry_actions(&self, cx: &mut Context, layer: usize) {
+        let pending = self
+            .ours
+            .range_from(self.next)
+            .map(|(_, inputs)| inputs)
+            .chain(&self.held);
+        let commands = pending
+            .flat_map(|inputs| &inputs.commands)
+            .filter(|(at, _)| *at == layer)
+            .cloned();
+        let mut merged = Merged::default();
+        merged
+            .commands
+            .extend(Queued::of(commands, Some(self.player()), false));
+        let mut delayed = Vec::<PlayerInput>::new();
+        merged.fill(layer, crate::layer::PLAYER_INPUT, &mut delayed, cx);
+        delayed.retain(|input| matches!(input, PlayerInput::Action { .. }));
+        if !delayed.is_empty() {
+            delayed.append(&mut cx.player.queued);
+            cx.player.queued = delayed;
+        }
+    }
+
     /// What tick `tick` runs on: both peers' inputs, the host's first.
     ///
     /// The other's inputs are predicted to hold nothing until they've come. Once they have, it
@@ -1793,6 +1819,7 @@ impl Lockstep {
     /// the tick. The edits are read once the textures they name are loaded, like a run that
     /// follows another loads them.
     pub(crate) fn inputs(&mut self, tick: u64, cx: &mut Context) -> Merged {
+        self.next = tick + 1;
         let (settled, hosts) = (self.settled(tick), self.hosts());
         let ours = self.ours.get_mut(&tick);
         let theirs = self.theirs.get_mut(&tick).filter(|_| settled);

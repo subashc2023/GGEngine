@@ -441,6 +441,11 @@ fn values_read_back_from_text_and_bad_runs_are_refused() {
         temperature,
         ..FieldChunk::default()
     };
+    let burning = |fuel| FieldChunk {
+        fire: vec![1, 8, 1023, 0],
+        fuel,
+        ..FieldChunk::default()
+    };
     let full = chunk(vec![1024, 5]);
     for (why, chunks) in [
         ("short", vec![chunk(vec![1000, 5])]),
@@ -449,6 +454,9 @@ fn values_read_back_from_text_and_bad_runs_are_refused() {
         ("empty run", vec![chunk(vec![0, 8, 1024, 5])]),
         ("negative run", vec![chunk(vec![-1, 8, 1024, 5])]),
         ("duplicate chunk", vec![full.clone(), full]),
+        ("missing floor", vec![burning(vec![5])]),
+        ("extra fuel", vec![burning(vec![5, 0, 5, 0])]),
+        ("bad symbol", vec![burning(vec![u32::MAX, 0])]),
     ] {
         let mut current = read.clone();
         let refused = current.set_value(&chunks.to_value()).expect_err(why);
@@ -457,6 +465,45 @@ fn values_read_back_from_text_and_bad_runs_are_refused() {
     }
     let set = Value::List(Vec::new());
     assert!(FieldCells::from_value(&set).expect("none").is_empty());
+}
+
+#[test]
+fn only_missing_fuel_symbols_are_seeded_and_observations_affect_the_hash() {
+    let chunk = |x, symbol: Option<char>| FieldChunk {
+        x,
+        fire: vec![1, 8, 1023, 0],
+        fuel: symbol.map_or_else(Vec::new, |symbol| vec![u32::from(symbol) + 1, 0]),
+        ..FieldChunk::default()
+    };
+    let a = chunk(0, Some('a'));
+    let b = chunk(1, Some('b'));
+    let wood = Matter {
+        fuel: 4.0,
+        ignites: 300.0,
+        ..Matter::of("b", Matter::GROUND)
+    };
+    let fields = TileFields {
+        matter: vec![wood],
+        ..TileFields::default()
+    };
+    let (mut world, grid) = world_at(&["b"], [0, 0], fields, false);
+    let tiles = world.get_mut::<TileWorld>(grid).expect("tiles");
+    tiles.set(None::<&TileGen>, [i64::from(SIDE), 0], 'b');
+    let mut mixed = FieldCells::read(&[a.clone(), chunk(1, None)]).expect("mixed");
+    let direct = mixed.clone();
+    mixed.seed_fuel(tiles);
+    assert_eq!(mixed, FieldCells::read(&[a, b.clone()]).expect("saved"));
+    let other = FieldCells::read(&[chunk(0, Some('b')), b]).expect("different history");
+    assert_ne!(mixed, other);
+    world.get_mut::<TileFields>(grid).expect("fields").cells = mixed;
+    let before = world.hash();
+    world.get_mut::<TileFields>(grid).expect("fields").cells = other;
+    assert_ne!(world.hash(), before);
+    world.get_mut::<TileFields>(grid).expect("fields").cells = direct;
+    let mut tick = 0;
+    run(&mut world, &mut tick, 1);
+    assert_eq!(at(&world, grid, FieldKind::Fire, [0, 0]), 0.0);
+    assert!(at(&world, grid, FieldKind::Fire, [i64::from(SIDE), 0]) > 0.0);
 }
 
 #[test]
@@ -1407,6 +1454,36 @@ fn footprints_do_not_seal_outdoor_rooms_for_fields() {
     );
 }
 
+#[test]
+fn changing_only_a_deck_legend_wakes_a_sealed_room() {
+    let fields = TileFields {
+        gas: FieldRule {
+            rate: 0.0,
+            vents: 0.1,
+        },
+        ..TileFields::default()
+    };
+    let (mut world, grid) = world_at(&["###", "#..", "###"], [0, 0], fields, true);
+    let mut deck = TileWorld {
+        legend: vec![Tile::new('x', 0).solid()].into(),
+        ..TileWorld::default()
+    };
+    deck.set(None::<&TileGen>, [2, 1], 'x');
+    let plug = world.spawn((Transform::IDENTITY, deck));
+    world.set_parent(plug, Some(grid)).expect("alive");
+    world.add_tile_field(grid, FieldKind::Gas, [1, 1], 100.0);
+    let mut tick = 0;
+    run(&mut world, &mut tick, 5);
+    assert_eq!(at(&world, grid, FieldKind::Gas, [1, 1]), 100.0);
+    assert_eq!(
+        world.get::<TileFields>(grid).expect("fields").cells.awake(),
+        0
+    );
+    world.get_mut::<TileWorld>(plug).expect("deck").legend = vec![Tile::new('x', 0)].into();
+    run(&mut world, &mut tick, 1);
+    assert!(at(&world, grid, FieldKind::Gas, [1, 1]) < 100.0);
+}
+
 /// Row 357: nonlinear radiative loss above 250°C bounds peak indoor fire temperatures while leaving
 /// heat below 250°C strictly conserved.
 #[test]
@@ -1582,21 +1659,23 @@ fn tile_or_floor_swap_clears_fire_including_after_rebuild() {
     assert!(at(&world, grid, FieldKind::Fire, [1, 0]) > 0.0);
     assert!(at(&world, grid, FieldKind::Fire, [3, 0]) > 0.0);
 
-    // Cool [0, 0] and [1, 0] below ignition and simulate snapshot reload (`seen = None` + rebuild).
+    // Cool below ignition and reload a snapshot that omitted fuel symbols.
     world.set_tile_field(grid, FieldKind::Temperature, [0, 0], 20.0);
     world.set_tile_field(grid, FieldKind::Temperature, [1, 0], 20.0);
     world.set_tile_field(grid, FieldKind::Temperature, [3, 0], 20.0);
     let mut reloaded = world.clone();
-    reloaded
-        .get_mut::<TileFields>(grid)
-        .expect("fields")
-        .cells
-        .seen = None;
+    let cells = &mut reloaded.get_mut::<TileFields>(grid).expect("fields").cells;
+    let mut chunks = Vec::<FieldChunk>::from_value(&cells.to_value()).expect("chunks");
+    for chunk in &mut chunks {
+        chunk.fuel.clear();
+    }
+    *cells = FieldCells::read(&chunks).expect("older file");
     let rebuild = TileFields::hooks()
         .expect("TileFields hooks")
         .rebuild
         .expect("rebuild");
     rebuild(&mut reloaded, &Budget::default(), None).expect("rebuild");
+    assert_eq!(world.hash(), reloaded.hash());
 
     // Swap tile [0, 0] ('a' -> 'b'), floor [1, 0] ('=' -> 'f'), and floor under burning tile [3, 0].
     for w in [&mut world, &mut reloaded] {
@@ -1605,10 +1684,16 @@ fn tile_or_floor_swap_clears_fire_including_after_rebuild() {
         tiles.set_floor([1, 0], Some('f'));
         tiles.set_floor([3, 0], Some('f'));
     }
+    // A save between the swap and the field step must still clear the old fuel.
+    let mut swapped = joined(&world);
+    assert_eq!(world.hash(), swapped.hash());
+    let mut swapped_tick = tick;
+    run(&mut swapped, &mut swapped_tick, 1);
     let mut reloaded_tick = tick;
     run(&mut world, &mut tick, 1);
     run(&mut reloaded, &mut reloaded_tick, 1);
     assert_eq!(world.hash(), reloaded.hash(), "post-rebuild swap parity");
+    assert_eq!(world.hash(), swapped.hash(), "pre-save swap parity");
     assert_eq!(
         at(&world, grid, FieldKind::Fire, [0, 0]),
         0.0,

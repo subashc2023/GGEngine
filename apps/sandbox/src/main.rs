@@ -280,29 +280,36 @@ impl Play {
         }
     }
 
-    /// Spawns or despawns drifters at the end until the swarm is its first `swarm` drifters.
+    /// Leaves one drifter for each index below `swarm`, even after hierarchy or index edits.
     /// New drifters are placed where they'd be at `t`.
     fn resize_swarm(&self, world: &mut World, swarm: u32, t: f64) {
         let _zone = gg_engine::zone!();
+        let swarm = swarm.min(SWARM_MAX);
+        let mut present = vec![false; swarm as usize];
         let drifters = world.query::<(Entity, &Drifter)>();
         let mut gone: Vec<(u32, Entity)> = drifters
-            .filter(|(_, drifter)| drifter.index >= swarm)
+            .filter(|(_, drifter)| {
+                drifter.index >= swarm
+                    || std::mem::replace(&mut present[drifter.index as usize], true)
+            })
             .map(|(entity, drifter)| (drifter.index, entity))
             .collect();
-        // The last first.
+        // The last first. Removing a parent also takes its descendants, even ones we kept.
         gone.sort_unstable_by(|a, b| b.cmp(a));
         for (_, entity) in gone {
-            world
-                .despawn(entity)
-                .expect("the swarm's drifters are alive");
+            if world.contains(entity) {
+                world.despawn(entity).expect("still alive");
+            }
         }
-        let kept = world.query::<&Drifter>().count() as u32;
-        if kept < swarm {
-            world.spawn_batch((kept..swarm).map(|index| {
-                let (drifter, shape) = Drifter::new(index);
-                (drifter.transform(t), self.scene.shapes[shape], drifter)
-            }));
+        present.fill(false);
+        for drifter in world.query::<&Drifter>() {
+            present[drifter.index as usize] = true;
         }
+        let missing = (0..swarm).filter(|&index| !present[index as usize]);
+        world.spawn_batch(missing.map(|index| {
+            let (drifter, shape) = Drifter::new(index);
+            (drifter.transform(t), self.scene.shapes[shape], drifter)
+        }));
     }
 }
 

@@ -498,8 +498,10 @@ impl Stack {
             }
             Asked::Leave => {
                 if let Some(net) = self.ticking.net.take() {
-                    if matches!(net, Session::Client(_)) {
-                        cx.drop_asks(|_| true);
+                    match &net {
+                        Session::Client(_) => cx.drop_asks(|_| true),
+                        Session::Peer(peer) => peer.carry_actions(cx, self.ticking.tickers.len()),
+                        Session::Server(_) => {}
                     }
                     net.ended();
                     info!("Left the session, as the game asked");
@@ -536,16 +538,24 @@ impl Stack {
         self.ticking.sync_test = Some(SyncTest::default());
     }
 
-    /// Whether the run waits on its session before tick `next`.
+    /// Whether the run can start tick `next`, without counting a wait.
+    pub(crate) fn net_ready(&self, next: u64) -> bool {
+        self.ticking.net.as_ref().is_none_or(|net| net.ready(next))
+    }
+
+    /// Counts a stall if the run waits on its session before tick `next`.
     ///
     /// - A joiner waits without the host's world.
     /// - A tick waits without the other peer's inputs.
     /// - A client waits without the server's world, or when too far past its latest state.
-    pub(crate) fn net_waits(&self, next: u64) -> bool {
-        self.ticking
-            .net
-            .as_ref()
-            .is_some_and(|net| !net.ready(next))
+    pub(crate) fn net_waits(&mut self, next: u64) -> bool {
+        if let Some(net) = self.ticking.net.as_mut()
+            && !net.ready(next)
+        {
+            net.waited(next);
+            return true;
+        }
+        false
     }
 
     /// Waits until `until`.
@@ -756,12 +766,14 @@ impl Stack {
         match &self.ticking.net {
             Some(Session::Peer(peer)) => {
                 let final_world = peer.final_world();
+                let first = peer.first_predicted_tick();
                 cx.confirm_scene_from(final_world);
-                cx.reclaim_evicted_cells_before(peer.first_predicted_tick(), final_world);
-                cx.settle_asks(|tick| peer.settled(tick));
+                cx.reclaim_evicted_cells_before(first, final_world);
+                // The inputs can be present while a patch still holds back the rerun.
+                cx.settle_asks(|tick| first.is_none_or(|at| tick < at), final_world);
             }
             Some(Session::Client(client)) => {
-                cx.settle_asks(|tick| client.settled(tick));
+                cx.settle_asks(|tick| client.settled(tick), None);
             }
             _ => {}
         }
@@ -1807,6 +1819,9 @@ impl Stack {
             return;
         }
         if let Some(net) = self.ticking.net.take() {
+            if let Session::Peer(peer) = &net {
+                peer.carry_actions(cx, self.ticking.tickers.len());
+            }
             net.ended();
         }
         let mods = crate::reflect::list(off);
@@ -2043,9 +2058,9 @@ impl Stack {
         match net.and_then(|net| net.played(tick.number)) {
             Some(played) => {
                 let cx = here.cx();
+                cx.follow_asks_of(tick.number, final_tick);
                 cx.play_queued_again(&mut played.sounds);
                 cx.rumble_queued_again(&mut played.rumbles);
-                cx.follow_asks_of(tick.number, final_tick);
             }
             None => here.play_queued(),
         }
@@ -2116,6 +2131,9 @@ impl Stack {
             ..
         } = &mut self.ticking;
         let Some(net) = net.as_mut() else { return };
+        // Earlier empty predictions settled in this turn. Apply them before the rerun can
+        // supersede their music, volume or other requests.
+        cx.settle_asks(|tick| tick < from, Some(net.start_of(from)));
         cx.world.rewind(net.start_of(from));
         cx.resync_cell_assets();
         let queued: Vec<(usize, Vec<Value>)> = (tickers.iter_mut().enumerate())

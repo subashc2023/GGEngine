@@ -2552,8 +2552,7 @@ impl World {
     }
 }
 
-/// The field `operation` sets, which its log marks: a set's or revert's, or a reparent's
-/// `Parent`.
+/// The field an operation sets. Adding a component sets the whole of it.
 pub(super) fn field_of(operation: &Operation) -> Option<Field> {
     match operation {
         Operation::Set {
@@ -2569,7 +2568,14 @@ pub(super) fn field_of(operation: &Operation) -> Option<Field> {
         } => Some(Field {
             entity: *entity,
             component: component.clone(),
-            path: path.clone(),
+            path: Field::path(path),
+        }),
+        Operation::Add {
+            entity, component, ..
+        } => Some(Field {
+            entity: *entity,
+            component: component.clone(),
+            path: String::new(),
         }),
         Operation::Reparent { entity, .. } => Some(Field {
             entity: *entity,

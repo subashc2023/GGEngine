@@ -1332,7 +1332,7 @@ mod tests {
         }
 
         fn joined(&self) -> bool {
-            self.cx.player().is_some() && !self.stack.net_waits(self.stepper.ticks)
+            self.cx.player().is_some() && self.stack.net_ready(self.stepper.ticks)
         }
 
         fn client(&mut self) -> &mut super::super::Client {

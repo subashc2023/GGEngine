@@ -6,7 +6,6 @@
 //! because the game's own scripts receive it. A mod's event counts what it holds against the
 //! world's room before it's made ([`room`]).
 
-use gg_core::math::Vec3;
 use mlua::{LightUserData, Lua, LuaString, Table, Value as Lua_};
 
 use super::entities::{self, argument};
@@ -152,7 +151,7 @@ fn fields_of(name: &str, table: &Table) -> mlua::Result<Value> {
             Lua_::Boolean(b) => Value::Bool(b),
             Lua_::Integer(n) => Value::F64(n as f64),
             Lua_::Number(x) => Value::F64(x),
-            Lua_::Vector(v) => Value::Vec3(Vec3::new(v.x(), v.y(), v.z())),
+            Lua_::Vector(v) => super::fields::vector_value(v),
             Lua_::String(text) => Value::String(text.to_str()?.to_owned()),
             Lua_::LightUserData(data) if bits(data) == 0 => Value::Option(None),
             Lua_::LightUserData(data) => Value::Entity(entity_in(data)?),

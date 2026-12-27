@@ -3,7 +3,7 @@ name: Ship
 # A game shipped, as `cargo gg ship` lays it out, on each OS a game ships for: Linux's built in an
 # older distribution's container and run headless on lavapipe in Debian trixie's, Windows' version
 # info read, macOS's bundle signed; each folder kept a few days, to run by hand, with the build's
-# symbols beside it. Started by hand, and each Monday for the demo, so that a break in shipping
+# symbols in a separate archive. Started by hand, and each Monday for the demo, so a break in shipping
 # shows within a week: about 25 minutes of macOS a week, billed at ten times a Linux minute.
 on:
   schedule:
@@ -128,7 +128,7 @@ jobs:
         shell: bash
         run: |
           tar -czf "$GAME-$RUNNER_OS-$RUNNER_ARCH.tar.gz" -C target/ship "$GAME"
-          tar -czf "$GAME-symbols-$RUNNER_OS-$RUNNER_ARCH.tar.gz" -C target/ship "$GAME-symbols"
+          tar -czf "$GAME-symbols-$RUNNER_OS-$RUNNER_ARCH.tar.gz" -C target/ship-symbols "$GAME-symbols"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: ${{ env.GAME }}-${{ runner.os }}-${{ runner.arch }}.tar.gz

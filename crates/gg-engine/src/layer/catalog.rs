@@ -58,7 +58,36 @@ impl Context {
     /// ([`HotReload::follow`]).
     #[cfg(feature = "dev")]
     fn set_catalog(&mut self, catalog: Catalog) {
-        self.add_assets(|assets| assets.set_catalog(catalog));
+        // Replays and joiners take their paths from the other run.
+        let mut moved = std::collections::HashMap::new();
+        if self.dev.given.is_none()
+            && let Some(root) = &self.project.root
+        {
+            let assets = &self.project.assets;
+            for (name, path) in assets.named_from((0, 0, 0, 0)) {
+                let (base, image) = name
+                    .split_once('#')
+                    .map_or((name, None), |(n, i)| (n, Some(i)));
+                let Ok(id) = base.parse() else { continue };
+                let Some(to) = catalog.path(id) else {
+                    continue;
+                };
+                // Keep the spelling the layer gave (such as `./`) until the file moves.
+                if assets.catalog().path(id) != Some(to) {
+                    let now = image.map_or_else(|| Arc::from(to), |i| format!("{to}#{i}").into());
+                    moved.insert(Arc::from(path), now);
+                }
+            }
+            if !moved.is_empty() {
+                self.project.loaded.follow(assets, &moved, root);
+            }
+        }
+        self.add_assets(|assets| {
+            if !moved.is_empty() {
+                assets.follow_paths(&moved, |line| crate::snapshot::repointed(line, &moved));
+            }
+            assets.set_catalog(catalog);
+        });
         CATALOG_CHANGES.fetch_add(1, Ordering::Relaxed);
         let catalog = self.project.assets.catalog();
         self.ui.uis.follow(|asset| {

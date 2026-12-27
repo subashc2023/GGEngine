@@ -316,6 +316,8 @@ fn parse(path: &Path, text: &str) -> Result<Actions<ActionName>> {
         if listed.bindings.is_empty() {
             return Err(bad(format!("`{name}` has no binding")));
         }
+        // Check the interner's limits before keeping the file's string for the run.
+        super::ActionSymbol::try_intern(name).map_err(|error| bad(format!("{error:#}")))?;
         let action = ActionName::new(name);
         for sources in &listed.bindings {
             let binding =
@@ -623,6 +625,8 @@ mod tests {
         let jump = |kind: &str, bindings: &str| {
             format!("[(name: \"Jump\", kind: {kind}, bindings: [{bindings}])]")
         };
+        let long = jump("button", "[key(\"Space\")]").replace("Jump", &"A".repeat(4097));
+        assert_eq!(parsed(&long).unwrap_err().code(), "actions.bad_file");
         for (text, why) in [
             ("(", "isn't RON"),
             (

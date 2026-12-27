@@ -2097,6 +2097,32 @@ pub(super) mod tests {
             .expect("a count")
     }
 
+    #[test]
+    fn undo_protects_added_components_and_equivalent_index_paths() {
+        let mut x = fixture();
+        let (mut a, mut b) = (Log::default(), Log::default());
+        a.apply(&mut x.world, EMPTY).unwrap();
+        let id = a.undoable().unwrap()[0].entity().unwrap();
+        let add = Operation::Add {
+            entity: id,
+            component: "Everything".into(),
+            value: everything().to_value(),
+        };
+        b.apply(&mut x.world, add).unwrap();
+        assert_eq!(code(a.undo(&mut x.world)), Err(codes::OPS_OVERWRITES));
+        b.undo(&mut x.world).unwrap();
+        a.undo(&mut x.world).unwrap();
+
+        let f = x.id(x.f);
+        a.apply(&mut x.world, set(f, "rect[1].y", Value::F32(2.0)))
+            .unwrap();
+        b.apply(&mut x.world, set(f, "rect[01].y", Value::F32(3.0)))
+            .unwrap();
+        assert_eq!(code(a.undo(&mut x.world)), Err(codes::OPS_OVERWRITES));
+        b.undo(&mut x.world).unwrap();
+        a.undo(&mut x.world).unwrap();
+    }
+
     /// What `stepped` did, or its refusal's code.
     fn code(stepped: Result<bool>) -> std::result::Result<bool, gg_diag::Code> {
         stepped.map_err(|error| error.code())

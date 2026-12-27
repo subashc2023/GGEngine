@@ -20,7 +20,7 @@ use crate::reflect::text::{self, Text};
 /// The entities whose script component its script has started, running `added` if it has one.
 ///
 /// Each script starts the entities with its component as its pass comes to them. An entry goes as
-/// its component leaves ([`Gone`]). Looked up, never iterated but to save, which sorts.
+/// its component leaves ([`Gone`]). Saving sorts the set and prediction sums its entries.
 #[derive(Clone, Default)]
 #[doc(hidden)]
 pub struct Started(HashSet<(Entity, ComponentId)>);
@@ -234,6 +234,18 @@ struct StartedOne {
 impl Saved for Started {
     const NAME: &'static str = "started";
 
+    fn prediction_digest(&self, world: &World) -> Option<u64> {
+        // The set has no order. Like save, omit dead entities and removed components.
+        let terms = self.0.iter().filter_map(|&(entity, id)| {
+            if !world.has(entity, id) {
+                return None;
+            }
+            let name = super::text_digest(world.components.name(id));
+            Some(super::hash::absorb(world.id(entity)?.get(), name))
+        });
+        Some(terms.fold(0, u64::wrapping_add))
+    }
+
     /// Leaves out entries for dead entities and for components their entities no longer have.
     fn save(&self, world: &World) -> Result<String> {
         let mut started: Vec<(EntityId, StartedOne)> = (self.0.iter())
@@ -299,6 +311,10 @@ enum SlotText {
 
 impl Saved for Gone {
     const NAME: &'static str = "gone";
+
+    fn prediction_digest(&self, _: &World) -> Option<u64> {
+        self.went.is_empty().then_some(0)
+    }
 
     fn save(&self, world: &World) -> Result<String> {
         let gone =

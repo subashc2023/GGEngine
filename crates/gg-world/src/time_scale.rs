@@ -33,6 +33,10 @@ pub struct TimeScale(f32);
 impl Saved for TimeScale {
     const NAME: &'static str = "time_scale";
 
+    fn prediction_digest(&self, _: &World) -> Option<u64> {
+        Some(u64::from(self.0.to_bits()))
+    }
+
     /// Saves the scale's bits, as 8 hex digits, so a restore runs at exactly the same rate.
     fn save(&self, _: &World) -> Result<String> {
         Ok(format!("{:08x}", self.0.to_bits()))

@@ -648,11 +648,18 @@ impl Events {
         wait: Duration,
         max_bytes: usize,
     ) -> Read {
-        // A JSON string escapes its quotes, so a message can't hold the key's text.
+        // The flattened event comes before tracing's span list. Span codes belong to
+        // enclosing scopes. JSON strings escape their quotes, so a message can't match.
         let key = code.map(|code| format!("\"code\":\"{code}"));
         // `tracing`'s levels order the more verbose ones after the less verbose ones.
         let wanted = |kept: &Kept| {
-            kept.level <= min && key.as_deref().is_none_or(|key| kept.line.contains(key))
+            kept.level <= min
+                && key.as_deref().is_none_or(|key| {
+                    let line = &*kept.line;
+                    line.split_once(r#","spans":["#)
+                        .map_or(line, |(event, _)| event)
+                        .contains(key)
+                })
         };
         let deadline = Instant::now().checked_add(wait);
         let _holding = Holding::new();
@@ -1267,6 +1274,10 @@ mod tests {
         );
         events.push(Level::ERROR, &coded(3, "script.unreadable"));
         events.push(Level::WARN, &coded(4, "play.not_kept"));
+        events.push(
+            Level::WARN,
+            r#"{"n":5,"code":"other","spans":[{"code":"script.error"}]}"#,
+        );
         let at = |last, code| {
             let read = events.read_coded(None, last, Level::WARN, code, Duration::ZERO, 1 << 20);
             lines(&read)
@@ -1283,7 +1294,7 @@ mod tests {
         );
         assert_eq!(at(None, Some("play.not_kept")), [coded(4, "play.not_kept")]);
         assert_eq!(at(None, Some("net.")), Vec::<String>::new());
-        assert_eq!(at(None, None).len(), 5);
+        assert_eq!(at(None, None).len(), 6);
     }
 
     #[test]

@@ -129,8 +129,7 @@ impl Component for TileFields {
 
 impl Writable for TileFields {}
 
-/// What fields do beside the ECS: a loaded world seeds `seen.edits` and `seen.floors` from its
-/// loaded tile world so subsequent tile or floor swaps clear stale fire state ([`rebuild`]).
+/// Each chunk missing saved fuel symbols seeds its last edits from the loaded tiles ([`rebuild`]).
 static HOOKS: Hooks = Hooks {
     name: "fields",
     saved: None,
@@ -143,15 +142,7 @@ fn rebuild(world: &mut World, _budget: &Budget, _before: Option<&World>) -> gg_c
         return Ok(());
     }
     for (mut fields, tiles) in world.query_mut::<(Mut<TileFields>, &TileWorld)>() {
-        if fields.cells.seen.is_none() {
-            fields.cells.seen = Some(cells::Seen {
-                edits: tiles.edits.clone(),
-                floors: tiles.floors.clone(),
-                shape: 0,
-                rooms: 0,
-                doors: Vec::new(),
-            });
-        }
+        fields.cells.seed_fuel(tiles);
     }
     Ok(())
 }

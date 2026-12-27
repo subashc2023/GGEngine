@@ -43,25 +43,14 @@ pub fn read_file_into(path: &Path, most: u64, bytes: &mut Vec<u8>) -> io::Result
 /// It refuses a read-only file on every OS, like Windows' rename would. It makes no directories,
 /// and removes what it wrote on failure.
 pub fn write_whole(path: &Path, data: &[u8]) -> io::Result<()> {
-    // The file a link names, so the link stays a link. Also the file's permissions, which the
-    // renamed file takes instead of the umask's.
-    let (target, permissions) = match fs::canonicalize(path) {
-        Ok(target) => {
-            let metadata = fs::metadata(&target)?;
-            let permissions = metadata.permissions();
-            if permissions.readonly() {
-                let message = "it's read only";
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
-            }
-            #[cfg(unix)]
-            if std::os::unix::fs::MetadataExt::nlink(&metadata) > 1 && metadata.is_file() {
-                return write_in_place(&target, data);
-            }
-            (target, Some(permissions))
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (path.to_owned(), None),
-        Err(e) => return Err(e),
-    };
+    let (target, metadata) = destination(path)?;
+    #[cfg(unix)]
+    if let Some(meta) = &metadata
+        && std::os::unix::fs::MetadataExt::nlink(meta) > 1
+    {
+        return write_in_place(&target, data);
+    }
+    let permissions = metadata.map(|meta| meta.permissions());
     let (temporary, file) = create_beside(&target, open_new)?;
     let written = flush(file, data, permissions).and_then(|()| fs::rename(&temporary, &target));
     if written.is_err() {
@@ -72,6 +61,26 @@ pub fn write_whole(path: &Path, data: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+/// The file a write replaces through any link. A read-only file fails on every OS.
+pub(crate) fn destination(path: &Path) -> io::Result<(PathBuf, Option<fs::Metadata>)> {
+    match fs::canonicalize(path) {
+        Ok(target) => {
+            let metadata = fs::metadata(&target)?;
+            if !metadata.is_file() {
+                let message = "it isn't a regular file";
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+            }
+            if metadata.permissions().readonly() {
+                let message = "it's read only";
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
+            }
+            Ok((target, Some(metadata)))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((path.to_owned(), None)),
+        Err(e) => Err(e),
+    }
 }
 
 /// Writes `data` over the file at `path`, then cuts it to `data`'s length, and flushes it.

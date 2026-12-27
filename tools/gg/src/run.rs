@@ -143,12 +143,12 @@ const SNAPSHOT: Duration = Duration::from_secs(60);
 /// The `closed` event's reason.
 const CLOSED: &str = "gg's stdin closed, as the tool that started it ended";
 
-/// Why the run keeps a snapshot for recovery as its tool ends.
-const KEPT: &str = "the tool ended with edits to the open scene unsaved; `gg run -- --restore` \
-                    with this snapshot starts the game from them";
+/// Why the run keeps a snapshot for recovery.
+const KEPT: &str = "this snapshot may hold unsaved edits to the open scene. Use `gg run -- --restore` \
+                    with a compatible build to recover them";
 
-/// Whether the tool wrote `discard` to gg's stdin before closing it, as [`closes`] read it: its
-/// user saved the edits or chose to drop them. A tool that crashed or was killed says nothing.
+/// Whether the tool wrote `discard` to gg's stdin before closing it, as [`closes`] read it.
+/// A tool that crashed or was killed says nothing.
 static DISCARDED: AtomicBool = AtomicBool::new(false);
 
 /// The `quit` event's reason.
@@ -504,7 +504,7 @@ fn lock_at(path: &Path, package: &str) -> Result<fs::File, Failure> {
 /// Watches gg's stdin on a thread. The thread sets the result once stdin closes (the embedding
 /// tool ended).
 ///
-/// A line `discard` before the close says the tool's user saved or dropped the unsaved edits
+/// A line `discard` before the close says the tool's user chose to drop unsaved edits
 /// ([`DISCARDED`]). Other lines are ignored.
 fn closes() -> Arc<AtomicBool> {
     let closed = Arc::new(AtomicBool::new(false));
@@ -861,11 +861,10 @@ impl Supervisor<'_> {
                 }
             }
             games.clear();
-            // A peer whose quit had to be sent again may have resumed and accepted an edit
-            // after the fresh-start check. Keep that world separately before clearing it.
-            if (closed && snapshot) || (afresh && !discard && self.check_fresh(true).is_err()) {
+            if closed && snapshot {
                 self.recover()?;
             }
+            self.before_restart(&happened, discard)?;
             let failed = matches!(happened, Happened::Failed { .. });
             let mut next = next(happened, self.peers[ended].latest.as_ref(), self.restarts);
             // Its build would restore a snapshot of layouts it lacks.
@@ -884,13 +883,6 @@ impl Supervisor<'_> {
                     // game starting afresh can't vouch for it on exit.
                     if from.is_none() && !afresh {
                         self.restoring = None;
-                    }
-                    if afresh {
-                        // So a later restart can't take the old world back.
-                        for them in &mut self.peers {
-                            them.latest = None;
-                            ops::remove_if_present(&them.snapshot);
-                        }
                     }
                     let froms = (self.peers.iter().enumerate()).map(|(peer, them)| {
                         if peer == ended {
@@ -1369,6 +1361,23 @@ impl Supervisor<'_> {
                 ops::remove_if_present(&path);
             }
         }
+    }
+
+    /// Starts all peers afresh after a refused restore or a requested fresh start.
+    ///
+    /// The next periodic snapshot would overwrite a refused world. Even a fresh start may have
+    /// edits to keep if a peer resumed while its quit was retried.
+    fn before_restart(&mut self, happened: &Happened, discard: bool) -> Result<(), Failure> {
+        match happened {
+            Happened::Rebuilt { fresh: true } if discard => {}
+            Happened::Refused | Happened::Rebuilt { fresh: true } => self.recover()?,
+            _ => return Ok(()),
+        }
+        for peer in &mut self.peers {
+            peer.latest = None;
+            ops::remove_if_present(&peer.snapshot);
+        }
+        Ok(())
     }
 
     /// Saves the latest unsaved world separately from every unanswered recovery.
@@ -3010,6 +3019,23 @@ mod tests {
         assert!(kept().is_sorted_by(|a, b| a.0 >= b.0));
         remove_snapshots_left(&dir.0, "sandbox", 2);
         assert_eq!(kept().len(), 4);
+    }
+
+    #[test]
+    fn a_refused_world_survives_the_next_snapshot_and_clean_exit() {
+        let dir = TempDir::new("refused");
+        let run = run(&[], 5);
+        let mut supervisor = embedded(&run, &dir.0);
+        latest(&mut supervisor, "unpublished", Some(true));
+        supervisor
+            .before_restart(&Happened::Refused, false)
+            .unwrap();
+        assert!(supervisor.peers[0].latest.is_none());
+        latest(&mut supervisor, "new build", Some(false));
+        supervisor.finish_end(true);
+        let kept = recoveries(&dir.0, "sandbox");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read_to_string(&kept[0].1).unwrap(), "unpublished");
     }
 
     /// An interrupted recovery leaves the selected world in place. Once a replacement is safe,

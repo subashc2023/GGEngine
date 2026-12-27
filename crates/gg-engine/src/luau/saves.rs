@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 
+#[cfg(test)]
 use gg_core::math::Vec3;
 use gg_core::{Error, Result};
 use mlua::{Lua, Table, Value as Lua_};
@@ -52,11 +53,19 @@ const MOST_TEXT: usize = 64 << 20;
 /// It keeps what each save holds, so a mod's `gg.save` holds them together to [`MOST_VALUES`] and
 /// [`MOST_TEXT`]. A game's own scripts save as much as they like under several names, as they add
 /// to the world. [`load`](Saved::load) counts them again.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Saves {
     saved: BTreeMap<String, Kept>,
     /// What all of `saved` holds.
     size: Size,
+    /// Only `keep` changes the saves. A client needn't serialize them again each predicted tick.
+    digest: std::sync::OnceLock<u64>,
+}
+
+impl PartialEq for Saves {
+    fn eq(&self, other: &Self) -> bool {
+        self.saved == other.saved && self.size == other.size
+    }
 }
 
 /// A save: its value, and what it holds.
@@ -105,6 +114,7 @@ impl Saves {
 
     /// Keeps `value`, which holds `size`, as save `name`, in place of what it held.
     fn keep(&mut self, name: String, value: Value, size: Size) {
+        self.digest.take();
         if let Some(Kept { size: old, .. }) = self.saved.insert(name, Kept { value, size }) {
             self.size.values -= old.values;
             self.size.text -= old.text;
@@ -116,6 +126,14 @@ impl Saves {
 
 impl Saved for Saves {
     const NAME: &'static str = "saves";
+
+    fn prediction_digest(&self, world: &World) -> Option<u64> {
+        if let Some(&digest) = self.digest.get() {
+            return Some(digest);
+        }
+        let digest = gg_world::ecs::text_digest(&self.save(world).ok()?);
+        Some(*self.digest.get_or_init(|| digest))
+    }
 
     /// Writes a list of `(name, value)`, in the order of the names. No save holds an entity, so
     /// the text names none.
@@ -171,6 +189,13 @@ impl Saved for Saves {
         }
         Ok(saved)
     }
+
+    fn load_sent(line: &str, world: &World) -> Result<Self> {
+        let mut saved = Self::load(line, world)?;
+        // A server already sent the saves in the same order as `save` above.
+        saved.digest = gg_world::ecs::text_digest(line).into();
+        Ok(saved)
+    }
 }
 
 /// Validates a loaded save against `gg.save`'s key, value, depth, finite-number and size limits.
@@ -210,11 +235,10 @@ fn validate_value(
             }
             Ok(())
         }
-        &Value::Vec3(v) => {
-            if !v.is_finite() {
-                return Err(format!("save `{name}` holds a vector that isn't finite"));
-            }
-            Ok(())
+        Value::Vec3(v) if v.is_finite() => Ok(()),
+        Value::Vec4(v) if v.is_finite() => Ok(()),
+        Value::Vec3(_) | Value::Vec4(_) => {
+            Err(format!("save `{name}` holds a vector that isn't finite"))
         }
         Value::String(text) => {
             size.text = size.text.saturating_add(text.len());
@@ -604,11 +628,10 @@ impl<'s> Reader<'s> {
                 Value::F64(x)
             }
             Lua_::Vector(v) => {
-                let v = Vec3::new(v.x(), v.y(), v.z());
-                if !v.is_finite() {
+                if ![v.x(), v.y(), v.z(), v.w()].into_iter().all(f32::is_finite) {
                     return Err(self.bad("holds a vector that isn't finite"));
                 }
-                Value::Vec3(v)
+                super::fields::vector_value(*v)
             }
             Lua_::String(text) => {
                 self.count(Size {
@@ -871,6 +894,7 @@ mod tests {
     fn a_table_held_twice_saves_as_two_copies_do() {
         let mut host = Host::new(None).expect("Luau starts");
         let mut world = World::default();
+        world.register_saved::<Saves>().expect("registered");
         let lines = |host: &mut Host, world: &mut World, shared: &str, copied: &str| {
             saving(host, world, "x", shared).expect(shared);
             let shared = line(world);
@@ -894,8 +918,10 @@ mod tests {
         let mut kept = World::default();
         kept.insert_resource(Saves::of("x", Value::Struct(fields.into())));
         assert_eq!(copied, line(&kept));
+        let predicted = world.prediction_resources().expect("saved");
         let mixed = "{ v = vector.create(1, 2, 3), n = -0.5, [\"two words\"] = false }";
         saving(&mut host, &mut world, "x", mixed).expect(mixed);
+        assert_ne!(world.prediction_resources().expect("saved"), predicted);
         let fields = vec![
             (Ident::Owned("n".to_owned()), Value::F64(-0.5)),
             (Ident::Owned("two words".to_owned()), Value::Bool(false)),
@@ -1112,6 +1138,7 @@ mod tests {
             "{ n = -math.huge }",
             "{ v = vector.create(0/0, 0, 0) }",
             "{ v = vector.create(0, math.huge, 0) }",
+            "{ v = vector.create(0, 0, 0, math.huge) }",
         ] {
             let ran = saving(&mut host, &mut mut_world, "nf", expr);
             assert_eq!(code_of(&ran), Some("script.bad_argument"), "{expr}");

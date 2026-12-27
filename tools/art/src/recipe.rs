@@ -143,6 +143,24 @@ pub struct Draw {
     pub sheet: String,
 }
 
+fn sheet_files(sheet: &str) -> [PathBuf; 2] {
+    let base = Path::new(sheet);
+    [
+        base.with_added_extension(Sheet::EXTENSION),
+        Sheet::picture(base, "color"),
+    ]
+}
+
+impl Bake {
+    fn required_outputs(&self) -> Vec<PathBuf> {
+        let mut files = Vec::from(sheet_files(&self.sheet));
+        if self.fine > 1 {
+            files.push(Path::new(&self.sheet).with_added_extension(crate::draw::FLAT));
+        }
+        files
+    }
+}
+
 fn yes() -> bool {
     true
 }
@@ -351,20 +369,19 @@ impl Recipe {
     /// Every file its stages may write, from the asset root, without their ID files. A bake writes
     /// the maps that its look and its models call for.
     pub fn outputs(&self) -> Vec<PathBuf> {
-        let mut outputs: Vec<PathBuf> = self.writes().into_iter().map(PathBuf::from).collect();
+        let mut outputs = self.required_outputs();
         if let Some(bake) = &self.bake {
-            let base = Path::new(&bake.sheet);
-            outputs.push(base.with_added_extension(Sheet::EXTENSION));
-            outputs.extend(Sheet::MAPS.map(|map| Sheet::picture(base, map)));
-            if bake.fine > 1 {
-                outputs.push(base.with_added_extension(crate::draw::FLAT));
-            }
+            let maps = Sheet::MAPS.into_iter().filter(|map| *map != "color");
+            outputs.extend(maps.map(|map| Sheet::picture(Path::new(&bake.sheet), map)));
         }
-        for drawing in &self.draw {
-            let base = Path::new(&drawing.sheet);
-            outputs.push(base.with_added_extension(Sheet::EXTENSION));
-            outputs.push(Sheet::picture(base, "color"));
-        }
+        outputs
+    }
+
+    /// The files every build must put in the stamp, excluding optional maps.
+    pub fn required_outputs(&self) -> Vec<PathBuf> {
+        let mut outputs: Vec<PathBuf> = self.writes().into_iter().map(PathBuf::from).collect();
+        outputs.extend(self.bake.iter().flat_map(Bake::required_outputs));
+        outputs.extend(self.draw.iter().flat_map(|draw| sheet_files(&draw.sheet)));
         outputs
     }
 
@@ -609,6 +626,12 @@ impl Place {
                 inputs.push(baker);
             }
         }
+        // Drawings take only earlier stages' exact outputs from the private build folder.
+        let mut staged: BTreeSet<_> = recipe
+            .bake
+            .iter()
+            .flat_map(Bake::required_outputs)
+            .collect();
         for draw in &recipe.draw {
             inputs.push(format!("{FOLDER}/{}", draw.file));
             // One that doesn't read fails its build, which its own file's next save runs again.
@@ -616,11 +639,10 @@ impl Place {
                 continue;
             };
             inputs.extend(drawing.look.as_ref().and_then(|look| self.look(look)));
-            let baked = recipe.bake.as_ref().map(|bake| format!("{}.", bake.sheet));
             let uses = drawing
                 .uses()
                 .into_iter()
-                .filter(|path| !baked.as_ref().is_some_and(|baked| path.starts_with(baked)));
+                .filter(|path| !staged.contains(Path::new(path)));
             inputs.extend(uses.filter_map(|path| match path.starts_with(OWN) {
                 true => Some(path),
                 false => {
@@ -628,6 +650,7 @@ impl Place {
                     file.is_file().then(|| self.shown(&file))
                 }
             }));
+            staged.extend(sheet_files(&draw.sheet));
         }
         // Two stages can read one file, such as the look.
         let mut seen = BTreeSet::new();
@@ -1360,6 +1383,45 @@ mod tests {
         place.engine = None;
         assert_eq!(state(&place, "hero"), State::Fresh, "nothing to tell by");
         let _ = fs::remove_dir_all(&place.project);
+    }
+
+    #[test]
+    fn drawings_depend_on_external_sheets_even_when_their_names_start_alike() {
+        let place = place("draw-sheets");
+        let mut recipe: Recipe = ron::from_str(ROCK).unwrap();
+        recipe.bake.as_mut().unwrap().sheet = "hero".into();
+        for (sheet, base) in [
+            ("pose", "hero"),
+            ("card", "pose"),
+            ("other", "hero.alt"),
+            ("lit", "hero.glow"),
+        ] {
+            let file = format!("{sheet}.px");
+            fs::write(place.folder().join(&file), format!(r#"(base: "{base}")"#)).unwrap();
+            recipe.draw.push(Draw {
+                file,
+                sheet: sheet.into(),
+            });
+            for ext in ["png", "sheet"] {
+                fs::write(place.asset(&format!("{base}.{ext}")), "picture").unwrap();
+            }
+        }
+        let inputs = place.inputs("hero", &recipe);
+        let sheets: Vec<_> = inputs
+            .iter()
+            .filter(|file| file.ends_with(".png") || file.ends_with(".sheet"))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            sheets,
+            [
+                "hero.alt.sheet",
+                "hero.alt.png",
+                "hero.glow.sheet",
+                "hero.glow.png"
+            ]
+        );
+        fs::remove_dir_all(place.project).unwrap();
     }
 
     #[test]

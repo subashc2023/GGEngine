@@ -386,7 +386,12 @@ fn fire(world: &mut World) {
         exclude: Some(shooter),
     };
     let hit = world.cast_ray(ray);
-    let target = hit.filter(|hit| world.get::<Target>(hit.entity).is_some());
+    // The next physics step moves the collider. Several shots can reach it before then.
+    let target = hit.filter(|hit| {
+        world
+            .get::<Target>(hit.entity)
+            .is_some_and(|t| t.health > 0)
+    });
     if let Some(hit) = target {
         hit_target(world, hit);
     }
@@ -878,7 +883,11 @@ mod tests {
         let mut game = Game::new();
         let mut ticks = game.ticks().expect("it ticks");
         run(&mut ticks, &mut cx, 10);
-        shoot(&game, &mut ticks, &mut cx, 3);
+        shoot(&game, &mut ticks, &mut cx, 2);
+        // Two clicks before the same tick must sink and score the last hit just once.
+        game.commands.push(Command::Fire);
+        shoot(&game, &mut ticks, &mut cx, 1);
+        assert_eq!(cx.world().get::<Player>(player).unwrap().hits, 3);
         let best = cx.world().get::<Player>(player).expect("a player").best;
         tap(&mut game, &mut cx, Key::KeyN);
         run(&mut ticks, &mut cx, 1);

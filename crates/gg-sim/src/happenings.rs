@@ -146,6 +146,10 @@ static HOOKS: Hooks = Hooks {
 impl Saved for Happenings {
     const NAME: &'static str = "happenings";
 
+    fn prediction_digest(&self, _: &World) -> Option<u64> {
+        self.list.is_empty().then_some(0)
+    }
+
     /// Writes `(next: [..], now: [..])`, each happening as `(what, entity, other, kind)`: `what` is
     /// `crafted`, `arrived` or `job_done`, `other` a job's worker or else `entity`, and `kind` an
     /// arrival's item or else 0. An entity is its ID, or `Dead`, as a recording writes it.

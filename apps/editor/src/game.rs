@@ -8,7 +8,7 @@
 //!   changes. With `--release-game`, it runs `gg run --release --embedded`: optimized, without
 //!   patches.
 //! - The editor closes `gg run`'s stdin as it ends or switches projects, and that ends the run.
-//!   After a close the user granted, it writes `discard` first. A crash writes nothing, so `gg run`
+//!   Only Don't Save writes `discard` first. Otherwise `gg run`
 //!   keeps a snapshot of unsaved edits for recovery (`kept`), and the next run says so
 //!   (`recoverable`).
 //! - The prompt lists each recovery. Recover starts the run from the selected snapshot and
@@ -888,9 +888,8 @@ impl Layer for Game {
 
     /// Closes `gg run`'s stdin, and that ends the game and the run.
     ///
-    /// A close the user granted, after saving or choosing Don't Save, first writes `discard`, so
-    /// `gg run` keeps no snapshot for recovery. An editor that crashes or is killed writes
-    /// nothing, and `gg run` keeps the unsaved edits for the next run to recover.
+    /// Only Don't Save writes `discard`. Otherwise `gg run` checks for unsaved edits as it stops
+    /// the game, including edits made after the editor's last status or save.
     ///
     /// While a game serves, waits for the end (and any earlier projects' runs still ending) for at
     /// most [`ENDING`], killing and reaping any that outlast it. It doesn't wait for a build under
@@ -994,10 +993,9 @@ fn wait_or_kill(mut waiting: Vec<Child>, within: Duration) {
 mod detach_tests {
     use super::*;
 
-    /// Before `disconnect()`, `discards()` stays `false` for pending close checks even when
-    /// `unsaved` is stale `false`; calling `disconnect()` first would settle to `Granted`.
+    /// A clean last status can miss an edit made just before a rebuild.
     #[test]
-    fn pending_close_does_not_discard_before_disconnect() {
+    fn pending_close_preserves_recovery_across_disconnect() {
         for closing in [
             Closing::Checking(false),
             Closing::Checking(true),
@@ -1009,15 +1007,15 @@ mod detach_tests {
             game.closing = closing;
             assert!(!game.discards(), "before disconnect with {closing:?}");
             game.disconnect();
-            assert_eq!(game.closing, Closing::Granted);
+            assert_eq!(game.closing, Closing::Kept);
+            assert!(!game.discards(), "after disconnect with {closing:?}");
         }
     }
 
-    /// Computing `discards()` before `disconnect()` prevents a pending `Closing::Checking` with a
-    /// stale `unsaved == false` from turning into `Closing::Granted` and discarding unsaved edits.
+    /// Only an explicit Don't Save sends `discard` on either shutdown path.
     #[cfg(unix)]
     #[test]
-    fn detach_and_switch_check_discards_before_disconnect() {
+    fn detach_and_switch_discard_only_on_request() {
         use std::io::Read;
         use std::process::{Command, Stdio};
 
@@ -1059,7 +1057,7 @@ mod detach_tests {
             (Closing::Checking(true), ""),
             (Closing::Prompting, ""),
             (Closing::Kept, ""),
-            (Closing::Granted, "discard\n"),
+            (Closing::Discard, "discard\n"),
         ] {
             // Game::detach
             let (mut game, mut stdout) = make_game(closing);

@@ -67,6 +67,10 @@ pub const REFUSED_MOST: u64 = (CODE_KEPT + PATH_KEPT + MESSAGE_KEPT) as u64;
 impl Saved for SceneIn {
     const NAME: &'static str = "scene";
 
+    fn prediction_digest(&self, _: &World) -> Option<u64> {
+        Some(crate::ecs::text_digest(&self.path) ^ self.changes)
+    }
+
     /// Saves its changes, a space, then its path.
     fn save(&self, _: &World) -> Result<String> {
         Ok(format!("{} {}", self.changes, self.path))

@@ -600,8 +600,14 @@ fn bend(
     };
     let reach = to - start;
     let least = (long - short).abs() + 1e-4;
-    let far = reach.length().clamp(least, (long + short) * 0.9995);
+    let most = (long + short) * 0.9995;
     let along = reach.normalize_or(held * whole);
+    // Shared pivots or a very short segment leave no room to bend. Aim the whole limb.
+    if least >= most {
+        let turn = Quat::from_rotation_arc(held * whole, along) * held;
+        return (turn * upper.turn, turn * lower.turn);
+    }
+    let far = reach.length().clamp(least, most);
     let mut side = out(held * way, along);
     if side.length() < 1e-4 {
         side = out(Vec3::NEG_Y, along);

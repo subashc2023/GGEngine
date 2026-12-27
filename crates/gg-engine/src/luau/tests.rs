@@ -4388,11 +4388,12 @@ function Ear.received(entity, name, event)
         local tally = tally()
         tally[Tally.ends] = tally[Tally.ends] + 1
         tally[Tally.worth] = tally[Tally.worth] + event.amount
+        if event.amount == 100 then assert(event.at.w == 4) end
         tally[Tally.at] = event.at
         tally[Tally.alive] = event.flag
         entity[Ear.told] = entity[Ear.told] + 1
     elseif name == "Echo" then
-        gg.send(event.back, "Paid", { amount = 100, at = vector.create(1, 2, 3), flag = false })
+        gg.send(event.back, "Paid", { amount = 100, at = vector.create(1, 2, 3, 4), flag = false })
     end
 end
 
@@ -5444,6 +5445,7 @@ fn a_script_s_saves_reach_the_next_run_and_its_quit_ends_this_one() {
         gg.save("best", {
             score = 42,
             name = "Ada",
+            rotation = vector.create(0, 0, 0, 1),
             at = vector.create(1, 2, 3),
             levels = { 1, 2, 3 },
             options = { music = true },
@@ -5452,6 +5454,7 @@ fn a_script_s_saves_reach_the_next_run_and_its_quit_ends_this_one() {
     called::<()>(&mut host, cx.world_mut(), text, ()).expect("saved");
     let read = r#"
         local best = gg.load("best")
+        assert(best.rotation.w == 1 and best.at.w == 0)
         return best.score, best.name, best.at.z, best.levels[2], #best.levels,
             best.options.music, gg.load("none")
     "#;

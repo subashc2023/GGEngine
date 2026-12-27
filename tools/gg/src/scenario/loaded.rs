@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use gg_api::{AssetList, Failure};
-use gg_art::recipe::{Place, Recipe, Stamp, hash_if_present};
+use gg_art::recipe::Stamp;
 use serde_json::{Value, json};
 
 use super::{Live, Verdict, recipe};
@@ -46,23 +46,20 @@ pub(super) fn check(
     loop {
         let actual = texture(live, path)?;
         let accepted = actual.as_ref() == Some(expected);
+        evidence["actual"] = json!(actual);
         if accepted || Instant::now() >= recheck {
-            if !current(&place, name, &evidence)? {
+            if !recipe::current(&place, name, &stamp)? {
+                evidence["reason"] = json!("output_changed");
                 return Ok(Verdict::Superseded(evidence));
             }
             recheck = Instant::now() + Duration::from_secs(1);
         }
-        evidence["actual"] = json!(actual);
         if accepted {
-            if hash_if_present(&place.asset(path))?.as_ref() != Some(expected) {
-                evidence["reason"] = json!("output_changed");
-                return Ok(Verdict::Superseded(evidence));
-            }
             evidence["pid"] = json!(live.connection()?.welcome().pid);
             return Ok(Verdict::Ready(evidence));
         }
         if !live.pause_for(backoff) {
-            if !current(&place, name, &evidence)? {
+            if !recipe::current(&place, name, &stamp)? {
                 return Ok(Verdict::Superseded(evidence));
             }
             evidence["reason"] = json!("no_matching_load");
@@ -75,12 +72,6 @@ pub(super) fn check(
 fn same(stamp: &Stamp, evidence: &Value) -> bool {
     evidence["digest"] == recipe::digest(&stamp.inputs)
         && evidence["outputs_digest"] == recipe::digest(&stamp.outputs)
-}
-
-fn current(place: &Place, name: &str, evidence: &Value) -> Result<bool, Failure> {
-    let recipe = Recipe::read(&place.recipe(name)?)?;
-    Ok(Stamp::read(place, name)?
-        .is_some_and(|s| same(&s, evidence) && s.changed(place, name, &recipe).is_empty()))
 }
 
 /// Assets arrive in path order. A name on another page must never stand in for this one.

@@ -639,6 +639,13 @@ impl<'a> RapierRef<'a> {
 impl Saved for Physics2D {
     const NAME: &'static str = "Physics2D";
 
+    fn prediction_digest(&self, _: &World) -> Option<u64> {
+        Some(
+            self.contacts
+                .prediction_digest(self.gravity.to_array(), self.max_speed),
+        )
+    }
+
     /// What another run's text takes: contacts and their events, at most 12 bytes a byte as
     /// `sent_physics_reads_within_its_growth` measures.
     const GROWTH: usize = 16;
@@ -1312,8 +1319,11 @@ fn take_changes(
     let type_changed = rigid_body.body_type != was.body_type;
     let fixed_changed = rigid_body.fixed_rotation != was.fixed_rotation;
     let ccd_changed = rigid_body.continuous_collision != was.continuous_collision;
-    let linvel_changed = rigid_body.velocity != was.velocity;
-    let angvel_changed = rigid_body.angular_velocity != was.angular_velocity;
+    // Rapier ignores velocity changes to fixed bodies. Apply the component's latest values
+    // when it can move again, even if the component cached them on an earlier step.
+    let from_static = type_changed && was.body_type == BodyType::Static;
+    let linvel_changed = from_static || rigid_body.velocity != was.velocity;
+    let angvel_changed = from_static || rigid_body.angular_velocity != was.angular_velocity;
     let moved = transform.translation.truncate() != linked.transform.translation.truncate();
     let turned = transform.rotation != linked.transform.rotation;
     let body_changed = type_changed
@@ -2865,6 +2875,14 @@ mod tests {
         let held = transform(&world, moved);
         step(&mut world, 30);
         assert_eq!(transform(&world, moved), held, "static: where it was put");
+        world.get_mut::<RigidBody2D>(moved).expect("alive").velocity = Vec2::X * 4.0;
+        step(&mut world, 1);
+        world
+            .get_mut::<RigidBody2D>(moved)
+            .expect("alive")
+            .body_type = BodyType::Kinematic;
+        step(&mut world, 1);
+        assert!(transform(&world, moved).translation.x > held.translation.x);
         let rigid_body = world.get_mut::<RigidBody2D>(moved).expect("alive");
         rigid_body.body_type = BodyType::Dynamic;
         rigid_body.velocity = Vec2::ZERO;

@@ -515,7 +515,16 @@ fn shape_of(world: &World, grid: Entity, fields: &TileFields, tiles: &TileWorld)
 /// A digest of what `grid`'s rooms are flooded from, beside its `shape`: every tile changed and
 /// its decks (footprints do not bound fields' outdoor rooms). Another finds outdoors again.
 fn rooms_of(world: &World, grid: Entity, tiles: &TileWorld, shape: u64) -> u64 {
-    let decks = decks_of(world, grid).map_or(0, |decks| decks.edits.whole_digest());
+    let decks = decks_of(world, grid).map_or(0, |decks| {
+        let mut state = decks.edits.whole_digest();
+        for tile in &decks.legend {
+            for symbol in tile.symbol.chars() {
+                state = mix(state ^ u64::from(u32::from(symbol)));
+            }
+            state = mix(state ^ u64::from(tile.solid) ^ 0x100);
+        }
+        state
+    });
     mix(shape ^ tiles.edits.whole_digest()) ^ mix(decks ^ 0xdec5)
 }
 
@@ -917,14 +926,14 @@ impl Fields {
         if let Some((seen_edits, seen_floors)) = seen_pair {
             let cells = &mut world.get_mut::<TileFields>(grid).expect("queried").cells;
             edits.for_each_changed_place(&seen_edits, |key, place| {
-                if cells.value(FIRE, key, place) != 0 {
+                if cells.saw_fuel(key, place) {
                     let p = usize::from(place);
                     cells.change(key, |_, fields| fields[FIRE][p] = 0);
                 }
             });
             floors.for_each_changed_place(&seen_floors, |key, place| {
                 let p = usize::from(place);
-                if cells.value(FIRE, key, place) != 0
+                if cells.saw_fuel(key, place)
                     && let Some(ground) = grounds.get(&key)
                     && (ground.burns[p] == 0 || bit(&ground.floor_burn, p))
                 {
@@ -960,7 +969,10 @@ impl Fields {
         cells.awake.extend_from_slice(&scratch.displaced_woken);
         cells.awake.sort_unstable_by_key(order);
         cells.awake.dedup();
-        for &key in &scratch.stepping {
+        for (index, &key) in scratch.stepping.iter().enumerate() {
+            if !same || scratch.moved[index] {
+                cells.record_fuel(key, &edits, &floors);
+            }
             if cells
                 .awake
                 .binary_search_by_key(&order(&key), order)

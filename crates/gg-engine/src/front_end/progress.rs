@@ -93,7 +93,8 @@ impl Context {
 
     /// Changes it and keeps it, in a run whose progress is its player's own.
     fn change_progress(&mut self, change: impl FnOnce(&mut Progress)) {
-        if !self.has_menus() || self.guest() {
+        // A guest may leave and play on in the host's world with its unlocks still pending.
+        if !self.has_menus() || self.guest() || self.session.took_world {
             return;
         }
         change(&mut self.ui.front.progress);
@@ -318,6 +319,18 @@ mod tests {
         let next = bench.next_run(menus());
         assert_eq!(next.page(), Some(Page::Menu), "nothing to tell");
         assert_eq!(next.cx.continues(), Some("scenes/harbor.ron"));
+    }
+
+    #[test]
+    fn an_unlock_after_leaving_a_host_is_still_the_hosts() {
+        let mut bench = Bench::in_play("progress-after-leaving", locked());
+        let before = std::fs::read(bench.kept(super::FILE)).ok();
+        bench.cx.session.took_world = true;
+        assert!(!bench.cx.guest());
+        bench.in_tick(|world| world.unlock_level("scenes/harbor.ron"));
+        bench.frames(3);
+        assert_eq!(std::fs::read(bench.kept(super::FILE)).ok(), before);
+        assert!(bench.cx.ui.front.progress.unlocked.is_empty());
     }
 
     /// A run whose menus sleep, such as a tool's, leaves the player's progress alone.

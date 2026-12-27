@@ -164,6 +164,19 @@ fn commands_change_the_world_at_the_next_tick_in_order() {
     sandbox.commands.push(Command::Swarm(2));
     tick(&mut play, &mut world, 4);
     assert_eq!(swarm(&world), before[..2]);
+    // A hierarchy edit can put two drifters in the same despawn, or leave a hole.
+    play.resize_swarm(&mut world, 3, 0.0);
+    let full = swarm(&world);
+    world.set_parent(full[1].1, Some(full[2].1)).unwrap();
+    play.resize_swarm(&mut world, 1, 0.0);
+    assert_eq!(swarm(&world), before[..1]);
+    play.resize_swarm(&mut world, 3, 0.0);
+    let full = swarm(&world);
+    world.despawn(full[1].1).unwrap();
+    play.resize_swarm(&mut world, 3, 0.0);
+    let filled = swarm(&world);
+    assert_eq!(filled[2], full[2]);
+    assert_eq!(filled[1].0, 1);
 }
 
 /// A world restored from a snapshot simulates as before, through resizes and a recolor: the world,

@@ -218,6 +218,22 @@ impl World {
 }
 
 impl Field {
+    /// Reflection reads array indices as numbers. Give all spellings of each one the same mark.
+    pub(super) fn path(path: &str) -> String {
+        let mut parts = path.split('[');
+        let mut normalized = String::with_capacity(path.len());
+        normalized.push_str(parts.next().unwrap_or_default());
+        for part in parts {
+            normalized.push('[');
+            let rest = part.trim_start_matches('0');
+            if rest.starts_with(']') && rest.len() < part.len() {
+                normalized.push('0');
+            }
+            normalized.push_str(rest);
+        }
+        normalized
+    }
+
     /// The field's name in diagnostics: `` `Transform.translation` of 2b7e151628aed2a6 ``.
     pub(super) fn named(&self) -> String {
         let field = reflect::join(&self.component, &self.path);

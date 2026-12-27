@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use super::{changed, part_of, typing};
 use crate::host::{Edit, Frame, UiEvent};
-use crate::node::{Dirty, Part, Tree, Widget};
+use crate::node::{Case, Dirty, Part, Tree, Widget};
 use crate::template::cased;
 use crate::tree;
 use crate::ui::UiState;
@@ -147,11 +147,23 @@ fn put(ui: &mut UiState, node: u32, typed: &str) -> Option<UiEvent> {
     let selected = at.min(from)..at.max(from);
     let text = text(&ui.tree, node)?;
     let kept = text.chars().count() - text[selected.clone()].chars().count();
-    let room = (most as usize).saturating_sub(kept);
-    let fits = match typed.char_indices().nth(room) {
-        Some((end, _)) => boundary(typed, end),
-        None => typed.len(),
-    };
+    let mut room = (most as usize).saturating_sub(kept);
+    let label = part_of(&ui.tree, node, Part::Label)?;
+    let case = ui.tree.boxes[label as usize].case;
+    // A letter can expand in its new case. Accept the whole letter or none of it.
+    let mut fits = typed.len();
+    for (at, ch) in typed.char_indices() {
+        let count = match case {
+            Case::AsWritten => 1,
+            Case::Upper => ch.to_uppercase().count(),
+            Case::Lower => ch.to_lowercase().count(),
+        };
+        if count > room {
+            fits = boundary(typed, at);
+            break;
+        }
+        room -= count;
+    }
     if fits == 0 {
         return None;
     }

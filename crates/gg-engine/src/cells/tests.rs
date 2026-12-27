@@ -1172,6 +1172,8 @@ fn a_streaming_run_runs_again_alike_and_replays_to_its_hashes() {
     )
     .expect("changed");
     check_changed_cell(app(), &text);
+    let refused = Replay::rewrite(app(), &text).expect_err("cell 2 changed");
+    assert_eq!(refused.code(), "replay.cell_file");
 }
 
 /// Cells 2 and 3 leave on the same tick they enter. Only cells from files appear in the recording.

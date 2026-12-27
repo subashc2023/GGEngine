@@ -1202,9 +1202,9 @@ impl Horde2D {
 /// returns how many: a script's area attack, such as a whip's crack.
 ///
 /// Each hit takes `damage` from the swarmer's health and pushes it away from `at` at `knockback`
-/// units a second. A swarmer with `events` is sent `SwarmHit`, from `by`. One left without health
-/// dies at the next [`step_physics`](crate::step_physics). Swarmers under a parent and those
-/// already without health aren't hit.
+/// units a second. A swarmer with `events` is sent `SwarmHit`, from `by`. A lethal hit also sends
+/// `by` a `SwarmKill`. The swarmer dies at the next [`step_physics`](crate::step_physics).
+/// Swarmers under a parent and those already without health aren't hit.
 pub fn strike_swarm(
     world: &mut World,
     at: Vec2,
@@ -1277,6 +1277,14 @@ pub fn strike_swarm(
             push,
         };
         world.send(entity, "SwarmHit", &hit).expect("alive");
+        // Physics only knows the attackers of its own strikes and bullets.
+        if let Some(by) = by.filter(|&by| world.contains(by))
+            && world
+                .get::<Swarmer2D>(entity)
+                .is_some_and(|s| s.health == 0)
+        {
+            world.send(by, "SwarmKill", &hit).expect("alive");
+        }
     }
     world.keep_list(children);
     world.keep_list(evented);
@@ -1294,20 +1302,33 @@ fn struck(swarmer: &Swarmer2D, transform: &Transform, at: Vec2, radius: f32) -> 
     middle.is_finite() && middle.distance_squared(at) <= within * within
 }
 
-/// Bytes a `SwarmHit` event measures at most among the world's events: the event, its name and
-/// its values, `by` given. A mod's room counts them ([`strike_events`]).
+/// Most bytes a `SwarmHit` or `SwarmKill` event measures among the world's events.
+///
+/// This covers its name and values with `by` given. A mod's room counts them ([`strike_messages`]).
 pub const HIT_BYTES: u64 = 640;
 
-/// How many `SwarmHit` events [`strike_swarm`] at `at` within `radius` would send: one for each
-/// swarmer it would hit that has `events`. A mod's strike counts them before it strikes.
+/// How many `SwarmHit` events [`strike_swarm`] at `at` within `radius` would send.
 pub fn strike_events(world: &World, at: Vec2, radius: f32) -> u64 {
+    strike_messages(world, at, radius, 0, None)
+}
+
+/// How many events a mod's strike must pay for, including kills credited to its attacker.
+pub fn strike_messages(
+    world: &World,
+    at: Vec2,
+    radius: f32,
+    damage: u32,
+    by: Option<Entity>,
+) -> u64 {
+    let credit = by.is_some_and(|by| world.contains(by));
     let swarmers = world.query::<(Entity, &Swarmer2D, &Transform)>();
     let sent = swarmers.filter(|&(entity, swarmer, transform)| {
         swarmer.events
             && struck(swarmer, transform, at, radius)
             && world.get::<crate::Parent>(entity).is_none()
     });
-    sent.count() as u64
+    sent.map(|(_, swarmer, _)| 1 + u64::from(credit && damage >= swarmer.health))
+        .sum()
 }
 
 /// The [`Swarmer2D`] nearest `at` in the XY plane within `within` units, if any: what a weapon

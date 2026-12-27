@@ -2074,6 +2074,21 @@ fn a_world_s_save_writes_each_cell_s_file_as_its_entities_stand() {
         component: "Streamed".into(),
     };
     apply(&mut cx, &mut stack, "agent", vec![unstreamed]);
+    // A cell must keep an entity leaving it until the main file can take the entity in.
+    let main = scenes.join("main.ron");
+    let before = [&main, &cell(1), &cell(2)].map(|path| fs::read(path).expect("original"));
+    let writable = fs::metadata(&main).expect("main").permissions();
+    let mut locked = writable.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(&main, locked).expect("lock");
+    let failed = open_scene::save(&mut cx, None, false);
+    fs::set_permissions(&main, writable).expect("unlock");
+    assert_eq!(failed.expect_err("read only").code(), "scene.file");
+    assert_eq!(
+        [&main, &cell(1), &cell(2)].map(|path| fs::read(path).expect("unchanged")),
+        before
+    );
+    assert!(open_scene::unsaved(&mut cx, 0));
     open_scene::save(&mut cx, None, false).expect("saved");
     let mut held = [(one, 16.0), (copy, 16.0)];
     held.sort_unstable_by_key(|&(id, _)| id);

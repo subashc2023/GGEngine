@@ -48,7 +48,7 @@ struct Files {
 
 #[derive(Debug, Default)]
 struct Work {
-    /// The files that the next write does more to than replace.
+    /// What to preserve on the next write, including whether the run already replaced a file.
     found: HashMap<String, Found>,
     /// Each file to write, the one asked for first in front, and the last bytes asked for.
     waiting: VecDeque<(String, Vec<u8>)>,
@@ -62,6 +62,8 @@ enum Found {
     Good,
     /// It couldn't be read, so the next write moves it aside.
     Bad,
+    /// Later reads of our own writes must leave the start-of-run backup alone.
+    Written,
 }
 
 /// What a [`Store`] gave of a file.
@@ -167,7 +169,12 @@ impl Files {
     }
 
     fn find(&self, name: &str, found: Found) {
-        self.work().found.insert(name.to_owned(), found);
+        // Reading the bytes can't establish that the app understood them. A failed read of
+        // even our own write still needs preserving.
+        let mut work = self.work();
+        if found == Found::Bad || !work.found.contains_key(name) {
+            work.found.insert(name.to_owned(), found);
+        }
     }
 
     /// Writes what waits, until nothing does.
@@ -199,10 +206,11 @@ impl Files {
         match found {
             Some(Found::Good) => self.back_up(name, &path),
             Some(Found::Bad) => self.set_aside(name, &path)?,
-            None => {}
+            Some(Found::Written) | None => {}
         }
-        self.work().found.remove(name);
-        dirs::write(&path, data)
+        dirs::write(&path, data)?;
+        self.work().found.insert(name.to_owned(), Found::Written);
+        Ok(())
     }
 
     fn backup(&self, name: &str) -> PathBuf {
@@ -339,7 +347,7 @@ mod tests {
         assert_eq!(next.load(NAME, number), Kept::Read(2));
         assert_eq!(files(&dir.0), held(&[("scores", "2")]), "nothing written");
         next.write(NAME, b"3".to_vec());
-        next.wait();
+        assert_eq!(next.load(NAME, number), Kept::Read(3));
         next.write(NAME, b"4".to_vec());
         next.wait();
         let both = held(&[("scores", "4"), ("scores.backup", "2")]);
@@ -370,6 +378,7 @@ mod tests {
         fs::write(dir.0.join(NAME), "worn").expect("written");
         let third = Store::new(dir.0.clone());
         assert_eq!(third.load(NAME, number), bad("worn", Some(2)));
+        assert_eq!(third.read(NAME).expect("raw bytes"), Some(b"worn".to_vec()));
         third.write(NAME, b"5".to_vec());
         third.wait();
         let all = held(&[

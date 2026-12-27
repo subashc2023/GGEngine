@@ -279,6 +279,11 @@ impl PlayerBindings {
 
     /// Binds slot `slot` of `name` to `source`, as [`Context::rebind`] says, keeping nothing.
     fn rebind(&mut self, name: &str, slot: usize, source: Source) -> Result<Vec<Taken>> {
+        self.assign(name, slot, Some(source))
+    }
+
+    /// A reset restores the exact source, including a digital trigger on an axis.
+    fn assign(&mut self, name: &str, slot: usize, given: Option<Source>) -> Result<Vec<Taken>> {
         let missing = |why: String| Err(Error::new(codes::ACTION_NO_SLOT, why));
         let Some(at) = self.bound.iter().position(|action| action.name == name) else {
             return missing(format!("no layer binds an action `{name}`"));
@@ -290,6 +295,7 @@ impl PlayerBindings {
                 "`{name}` has {have} slots, so none numbered {slot}"
             ));
         };
+        let source = given.unwrap_or(target.made);
         let refused = |why: String| {
             let message = format!("slot {slot} of `{name}` can't be bound to {source:?}: {why}");
             Error::new(codes::ACTION_CANT_BIND, message)
@@ -297,7 +303,10 @@ impl PlayerBindings {
         if target.fixed {
             return Err(refused(format!("it stays {:?}", target.made)));
         }
-        let source = fits(target.made, target.button, source).map_err(refused)?;
+        let source = match given {
+            Some(source) => fits(target.made, target.button, source).map_err(refused)?,
+            None => target.made,
+        };
         if target.source == Some(source) {
             return Ok(Vec::new());
         }
@@ -360,7 +369,7 @@ impl PlayerBindings {
             .displaced
             .extract_if(.., |entry| entry.by_action == name && entry.by_was == made)
             .collect();
-        let taken = self.rebind(name, slot, made)?;
+        let taken = self.assign(name, slot, None)?;
         // Evaluate eligibility against `self.bound` before mutating so slots that shared one
         // displaced control restore together while never colliding with a currently occupied one.
         let eligible: Vec<Displaced> = restore
@@ -879,6 +888,23 @@ mod tests {
         }
         assert_eq!(cx.bound_actions(), before);
         assert!(!scratch.0.join(KEPT).exists(), "nothing kept");
+    }
+
+    #[test]
+    fn resetting_a_trigger_restores_the_games_digital_axis() {
+        let mut controls = Actions::default();
+        let press = Source::PadButton(PadButton::RightTrigger);
+        let axis = Binding::Axis {
+            negative: SOUTH,
+            positive: press,
+        };
+        controls.bind(Act::Throttle, axis).unwrap();
+        let mut player = PlayerBindings::default();
+        player.list(vec![("game", controls.controls())]);
+        player.rebind("Throttle", 1, EAST).unwrap();
+        player.reset_binding("Throttle", 1).unwrap();
+        assert_eq!(player.slots("Throttle", axis), axis.slots());
+        assert!(player.own.is_empty());
     }
 
     /// A trigger's press and its travel are one control, bound as the slot reads it.
