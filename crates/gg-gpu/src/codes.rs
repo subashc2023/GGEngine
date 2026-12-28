@@ -21,6 +21,8 @@ gg_diag::codes! {
     GPU_NO_RAY_QUERY = "gpu.no_ray_query";
     /// A Mac's hardware for rays couldn't be opened, or build what rays hit.
     GPU_METAL = "gpu.metal";
+    /// The driver's queues outlived their device, so the process's end can crash a Mac's kernel.
+    GPU_QUEUES_LEFT = "gpu.queues_left";
     /// Opacity micromaps were asked for, but the device hasn't them or traces no rays.
     GPU_NO_MICROMAPS = "gpu.no_micromaps";
     /// Uploads by a path the device lacks were asked for.

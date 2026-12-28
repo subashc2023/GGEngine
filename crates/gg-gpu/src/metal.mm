@@ -108,7 +108,6 @@ static std::string traced(const std::string &source) {
 @protocol GGDriverQueue <NSObject>
 @property(readonly) id<MTLDevice> device;
 - (void)addResidencySet:(id<MTLResidencySet>)set;
-- (void)removeResidencySet:(id<MTLResidencySet>)set;
 @end
 @protocol GGMetal4 <NSObject>
 - (id)newCompilerWithDescriptor:(id)descriptor error:(NSError **)error;
@@ -116,8 +115,10 @@ static std::string traced(const std::string &source) {
 - (id<GGDriverQueue>)newMTL4CommandQueue;
 @end
 
-typedef id<MTLLibrary> (*NewLibrary)(id, SEL, id<GGLibraryDescriptor>, NSError **);
-typedef id<GGDriverQueue> (*NewQueue)(id, SEL);
+// They return what their caller releases, as methods named `new` do.
+typedef id<MTLLibrary> (*NewLibrary)(id, SEL, id<GGLibraryDescriptor>, NSError **)
+    NS_RETURNS_RETAINED;
+typedef id<GGDriverQueue> (*NewQueue)(id, SEL) NS_RETURNS_RETAINED;
 static NewLibrary new_library;
 static NewQueue new_queue;
 static std::atomic<uint32_t> rewritten;
@@ -125,8 +126,28 @@ static std::atomic<uint32_t> rewritten;
 // device opens.
 static NSString *const WATCHED = @"gg-gpu's watched queues";
 
-static id<MTLLibrary> new_traced_library(id compiler, SEL name, id<GGLibraryDescriptor> desc,
-                                         NSError **error) {
+// Leaves its group once the queue it's tied to is gone, in the kernel too.
+@interface GGGone : NSObject
+@property(strong) dispatch_group_t queues;
+@end
+@implementation GGGone
+- (void)dealloc {
+    dispatch_group_leave(self.queues);
+}
+@end
+
+// The queues of a device's driver.
+@interface GGQueues : NSObject
+@property(strong) NSMutableArray<id<GGDriverQueue>> *made;
+// Entered once for each of them.
+@property(strong) dispatch_group_t alive;
+@end
+@implementation GGQueues
+@end
+
+static id<MTLLibrary> NS_RETURNS_RETAINED new_traced_library(id compiler, SEL name,
+                                                             id<GGLibraryDescriptor> desc,
+                                                             NSError **error) {
     @autoreleasepool {
         if (desc.source) {
             std::string source = desc.source.UTF8String, rays = traced(source);
@@ -144,42 +165,92 @@ static id<MTLLibrary> new_traced_library(id compiler, SEL name, id<GGLibraryDesc
     return new_library(compiler, name, desc, error);
 }
 
-static id<GGDriverQueue> new_watched_queue(id gpu, SEL name) {
-    id<GGDriverQueue> queue = new_queue(gpu, name);
-    if (queue) [NSThread.currentThread.threadDictionary[WATCHED] addObject:queue];
-    return queue;
+static id<GGDriverQueue> NS_RETURNS_RETAINED new_watched_queue(id gpu, SEL name) {
+    @autoreleasepool {
+        id<GGDriverQueue> queue = new_queue(gpu, name);
+        GGQueues *queues = NSThread.currentThread.threadDictionary[WATCHED];
+        if (queue && queues) {
+            // An object tied to a queue goes last, after the queue's own `dealloc`.
+            GGGone *gone = [GGGone new];
+            gone.queues = queues.alive;
+            dispatch_group_enter(queues.alive);
+            objc_setAssociatedObject(queue, (__bridge void *)WATCHED, gone,
+                                     OBJC_ASSOCIATION_RETAIN);
+            [queues.made addObject:queue];
+        }
+        return queue;
+    }
 }
 
 extern "C" uint32_t gg_metal_rewritten() { return rewritten; }
 
-// Has the driver's shaders trace rays from here on, and watches for the queues it makes on this
-// thread until `gg_metal_open`. False where the GPU has no hardware for rays, or this Metal is older
-// than the driver needs.
-extern "C" bool gg_metal_watch() {
+// Watches for the queues the driver makes on this thread, until `gg_metal_watched`, and gives what
+// `gg_metal_gone` takes. Null where this Metal is older than the driver needs.
+extern "C" void *gg_metal_watch() {
     @autoreleasepool {
         if (@available(macOS 26.0, *)) {
-            // A Mac whose GPU is Apple's has no other.
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{
+                // The driver's device is of this object's class, which Metal keeps to itself. A Mac
+                // whose GPU is Apple's has no other.
+                Method queue = class_getInstanceMethod(
+                    object_getClass(MTLCreateSystemDefaultDevice()), @selector(newMTL4CommandQueue));
+                if (!queue) return;
+                new_queue = (NewQueue)method_getImplementation(queue);
+                method_setImplementation(queue, (IMP)new_watched_queue);
+            });
+            if (!new_queue) return nullptr;
+            GGQueues *queues = [GGQueues new];
+            queues.made = [NSMutableArray array];
+            queues.alive = dispatch_group_create();
+            NSThread.currentThread.threadDictionary[WATCHED] = queues;
+            return (__bridge_retained void *)queues;
+        }
+        return nullptr;
+    }
+}
+
+// Ends the watch, once the driver's device is made and Metal is open beside it.
+extern "C" void gg_metal_watched(void *handle) {
+    @autoreleasepool {
+        [NSThread.currentThread.threadDictionary removeObjectForKey:WATCHED];
+        ((__bridge GGQueues *)handle).made = nil;
+    }
+}
+
+// Waits until the driver's queues are gone, up to `seconds`, and says whether they are. Call it once
+// the driver's device is destroyed.
+//
+// Metal removes a queue's residency sets on a thread of its own, some time after the driver asks as
+// it lets the queue go. A process that ends meanwhile can crash the kernel (macOS 26.6): it takes the
+// queue's device away under that thread's call (`IOGPUCommandQueue::set_resource_groups`).
+extern "C" bool gg_metal_gone(void *handle, double seconds) {
+    @autoreleasepool {
+        GGQueues *queues = (__bridge_transfer GGQueues *)handle;
+        auto until = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC));
+        return dispatch_group_wait(queues.alive, until) == 0;
+    }
+}
+
+// Has the driver's shaders trace rays from here on. False where the GPU has no hardware for rays, or
+// this Metal is older than the driver needs.
+extern "C" bool gg_metal_trace() {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
             id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
             if (![gpu supportsFamily:MTLGPUFamilyApple9] || !gpu.supportsRaytracing) return false;
             static dispatch_once_t once;
             dispatch_once(&once, ^{
-                // The driver's compilers and its device are of these objects' classes, which Metal
-                // keeps to itself.
+                // The driver's compilers are of this object's class, which Metal keeps to itself.
                 id described = [NSClassFromString(@"MTL4CompilerDescriptor") new];
                 id compiler = [(id<GGMetal4>)gpu newCompilerWithDescriptor:described error:nil];
                 Method library = class_getInstanceMethod(
                     object_getClass(compiler), @selector(newLibraryWithDescriptor:error:));
-                Method queue =
-                    class_getInstanceMethod(object_getClass(gpu), @selector(newMTL4CommandQueue));
-                if (!library || !queue) return;
+                if (!library) return;
                 new_library = (NewLibrary)method_getImplementation(library);
-                new_queue = (NewQueue)method_getImplementation(queue);
                 method_setImplementation(library, (IMP)new_traced_library);
-                method_setImplementation(queue, (IMP)new_watched_queue);
             });
-            if (!new_queue) return false;
-            NSThread.currentThread.threadDictionary[WATCHED] = [NSMutableArray array];
-            return true;
+            return new_library;
         }
         return false;
     }
@@ -187,25 +258,19 @@ extern "C" bool gg_metal_watch() {
 
 API_AVAILABLE(macos(26.0))
 @interface GGTracer : NSObject
-// The driver's queues, which keep `held` where shaders reach it.
-@property(strong) NSArray<id<GGDriverQueue>> *driver;
+// What the driver's queues keep where shaders reach it, for as long as they last.
 @property(strong) id<MTLResidencySet> held;
 @property(strong) id<MTLCommandQueue> queue;
 // The builds whose end is still to be told.
 @property(strong) dispatch_group_t builds;
 @end
 @implementation GGTracer
-- (void)dealloc {
-    for (id<GGDriverQueue> queue in self.driver) [queue removeResidencySet:self.held];
-}
 @end
 
-// Opens Metal beside the device whose queues were watched for. Null without any.
-extern "C" void *gg_metal_open() {
+// Opens Metal beside the device whose queues `watched` holds. Null without any.
+extern "C" void *gg_metal_open(void *watched) {
     @autoreleasepool {
-        NSMutableDictionary *thread = NSThread.currentThread.threadDictionary;
-        NSArray<id<GGDriverQueue>> *driver = thread[WATCHED];
-        [thread removeObjectForKey:WATCHED];
+        NSArray<id<GGDriverQueue>> *driver = ((__bridge GGQueues *)watched).made;
         if (@available(macOS 26.0, *)) {
             if (!driver.count) return nullptr;
             GGTracer *tracer = [GGTracer new];
@@ -217,7 +282,6 @@ extern "C" void *gg_metal_open() {
             tracer.queue.label = @"Ray structures";
             tracer.builds = dispatch_group_create();
             if (!tracer.held || !tracer.queue) return nullptr;
-            tracer.driver = driver;
             for (id<GGDriverQueue> queue in driver) [queue addResidencySet:tracer.held];
             return (__bridge_retained void *)tracer;
         }

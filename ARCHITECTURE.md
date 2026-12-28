@@ -4895,6 +4895,9 @@ A watchdog's thread, `gg-hang`, ends a run whose main thread hangs with a strang
   - macOS has no Vulkan loader. So a shipped game is a bundle holding the SDK's loader and
     KosmicKrisp ([Builds](#builds)).
   - The bundle is signed ad hoc, because Apple Silicon runs nothing unsigned.
+  - A run ends only once the driver's queues are gone ([`metal.rs`](crates/gg-gpu/src/metal.rs)).
+    Metal lets them go on a thread of its own, and a process that ends meanwhile can crash the
+    kernel of macOS 26.
 - **x86-64 and ARM64:** built and tested on both from the start. macOS is ARM64 only.
 - **No GPU:** lavapipe, Mesa's CPU Vulkan driver, runs the GPU tests headless.
 

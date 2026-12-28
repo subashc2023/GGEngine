@@ -18,6 +18,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::codes;
+use gg_core::gpu_end;
 use tracing::{error, warn};
 
 /// How long a run has after stdin's end to end cleanly, before the process ends at once.
@@ -69,12 +70,22 @@ pub(crate) fn watch_stdin(wake: impl FnOnce() + Send + 'static) {
     }
 }
 
-/// Ends the process at once with `status`, running no exit handlers.
+/// How long an end at once waits for a GPU device that's ending ([`gpu_end`]): a little longer than
+/// the device waits itself.
+const GPU_GRACE: Duration = Duration::from_secs(6);
+
+/// The same for a second Ctrl+C, whose handler may run on the very thread that ends the device.
+#[cfg(unix)]
+const GPU_GRACE_IN_HANDLER: Duration = Duration::from_secs(1);
+
+/// Ends the process at once with `status`, running no exit handlers. It waits only for a GPU device
+/// that's ending ([`gpu_end`]).
 ///
 /// `process::exit` would run them: C's `atexit` handlers on Unix, and DLLs' detach on Windows. A
 /// driver's handler may wait for a lock that the hung main thread holds, and then the process
 /// never ends.
 pub(crate) fn end_now(status: u8) -> ! {
+    gpu_end::wait(GPU_GRACE);
     #[cfg(unix)]
     {
         // SAFETY: `_exit` takes any status and ends the process without running handlers or
@@ -111,8 +122,8 @@ pub(crate) fn watch() {
         windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_control), 1) != 0
     };
     #[cfg(unix)]
-    // SAFETY: `on_interrupt` does only what a signal handler may: it touches an atomic and calls
-    // the async-signal-safe `_exit`.
+    // SAFETY: `on_interrupt` does only what a signal handler may: it touches atomics, sleeps by
+    // `nanosleep` and calls `_exit`, which are async-signal-safe.
     let watched = unsafe {
         let handler = on_interrupt as extern "C" fn(libc::c_int) as libc::sighandler_t;
         libc::signal(libc::SIGINT, handler) != libc::SIG_ERR
@@ -149,6 +160,7 @@ unsafe extern "system" fn on_control(event: u32) -> windows_sys::Win32::Foundati
 #[cfg(unix)]
 extern "C" fn on_interrupt(_: libc::c_int) {
     if INTERRUPTED.swap(true, Ordering::Relaxed) {
+        gpu_end::wait(GPU_GRACE_IN_HANDLER);
         // SAFETY: `_exit` is async-signal-safe and runs no destructors or handlers.
         unsafe { libc::_exit(130) }
     }

@@ -12,7 +12,7 @@ adding or removing a dependency.
 
 ```text
 crates/
-  gg-core/        math, logging, profiling, errors, base64, turns on a Mac's GPU
+  gg-core/        math, logging, profiling, errors, base64, turns on a Mac's GPU and its end
   gg-diag/        diagnostics' codes, declared in each crate's codes.rs, and what one is about
   gg-gpu/         Vulkan through ash, and the render graph: the only crate that touches Vulkan
   gg-renderer/    passes and materials; gets plain render data, never the scene

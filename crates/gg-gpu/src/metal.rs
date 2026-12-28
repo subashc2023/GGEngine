@@ -16,10 +16,12 @@ use std::mem::ManuallyDrop;
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use ash::vk;
+use gg_core::gpu_end::GpuEnd;
 use gg_core::{Error, Result};
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::device::Retired;
 use crate::{ComputePipeline, Device, Frame, codes, vk_failed};
@@ -43,8 +45,11 @@ type Handle = *mut c_void;
 unsafe extern "C" {
     fn gg_metal_rewritten() -> u32;
     fn gg_metal_drop(handle: Handle);
-    fn gg_metal_watch() -> bool;
-    fn gg_metal_open() -> Handle;
+    fn gg_metal_watch() -> Handle;
+    fn gg_metal_watched(queues: Handle);
+    fn gg_metal_gone(queues: Handle, seconds: f64) -> bool;
+    fn gg_metal_trace() -> bool;
+    fn gg_metal_open(queues: Handle) -> Handle;
     fn gg_metal_triangles(
         tracer: Handle,
         xyz: *const [u16; 3],
@@ -106,20 +111,77 @@ impl Drop for Object {
 /// driver's shaders reach it.
 pub(crate) struct Tracer(Object);
 
-impl Tracer {
-    /// Has the driver's shaders trace rays, and opens Metal beside the device that `create` makes,
-    /// where the GPU has hardware for rays and the driver makes its queues as KosmicKrisp does.
-    pub(crate) fn beside<T>(create: impl FnOnce() -> T) -> (T, Option<Self>) {
-        // SAFETY: the calls bracket the device's making, on one thread.
+/// The queues of Metal's that a device's driver makes. Dropping this waits until they're gone, so
+/// drop it once the device is destroyed, and forget it if the device is left whole.
+///
+/// The driver lets its queues go while Metal still works on them, on a thread of its own. A process
+/// that ended meanwhile has crashed macOS's kernel, which takes the whole Mac down.
+pub(crate) struct Queues {
+    handle: Handle,
+    /// While the device is being destroyed, and until the queues are gone.
+    ending: Option<GpuEnd>,
+}
+
+// SAFETY: the handle is an object that any thread may use and release.
+unsafe impl Send for Queues {}
+// SAFETY: nothing uses it through a shared reference.
+unsafe impl Sync for Queues {}
+
+impl Queues {
+    /// How long the queues' end is waited for, in seconds.
+    const LONGEST: f64 = 5.0;
+
+    /// Says that the device is ending. Call it before the device is destroyed.
+    pub(crate) fn end(&mut self) {
+        self.ending = Some(GpuEnd::begin());
+    }
+
+    /// Watches for the queues of the device that `create` makes. If `rays`, has the driver's shaders
+    /// trace rays too, and opens Metal beside the device, where the GPU has hardware for rays and
+    /// the driver makes its queues as KosmicKrisp does.
+    pub(crate) fn of<T>(
+        rays: bool,
+        create: impl FnOnce() -> T,
+    ) -> (T, Option<Self>, Option<Tracer>) {
+        // SAFETY: the calls bracket the device's making, on one thread, and only this has the
+        // handle, which isn't null where it's passed on.
         unsafe {
-            let watches = gg_metal_watch();
+            let queues = gg_metal_watch();
+            if queues.is_null() {
+                return (create(), None, None);
+            }
+            let traces = rays && gg_metal_trace();
             let made = create();
-            let raw = if watches {
-                gg_metal_open()
+            let opened = if traces {
+                gg_metal_open(queues)
             } else {
                 ptr::null_mut()
             };
-            (made, NonNull::new(raw).map(|raw| Self(Object(raw))))
+            gg_metal_watched(queues);
+            let tracer = NonNull::new(opened).map(|raw| Tracer(Object(raw)));
+            let queues = Self {
+                handle: queues,
+                ending: None,
+            };
+            (made, Some(queues), tracer)
+        }
+    }
+}
+
+impl Drop for Queues {
+    fn drop(&mut self) {
+        let start = Instant::now();
+        // SAFETY: the handle is this one's own, and it goes here.
+        let gone = unsafe { gg_metal_gone(self.handle, Self::LONGEST) };
+        if gone {
+            let ms = start.elapsed().as_secs_f64() * 1e3;
+            debug!(ms, "The driver's queues are gone");
+        } else {
+            warn!(
+                code = codes::GPU_QUEUES_LEFT.as_str(),
+                waited_s = Self::LONGEST,
+                "The driver's queues outlive their device, so the process's end may crash the Mac"
+            );
         }
     }
 }

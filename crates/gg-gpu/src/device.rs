@@ -266,6 +266,9 @@ pub struct Device {
     acceleration_structure_fn: Option<khr::acceleration_structure::Device>,
     #[cfg(target_os = "macos")]
     pub(crate) metal: Option<crate::metal::Tracer>,
+    /// Waited for as this drops, after the device is destroyed.
+    #[cfg(target_os = "macos")]
+    queues: Option<crate::metal::Queues>,
     /// Whether shaders trace by Metal's rays ([`Device::metal_rays`]).
     metal_rays: AtomicBool,
     /// `minAccelerationStructureScratchOffsetAlignment`, for a device that traces rays; else 0.
@@ -522,12 +525,10 @@ impl Device {
                 instance.raw().create_device(physical, &create_info, None)
             })
         };
+        // Where making the rest fails, the queues are waited for once the device is destroyed.
         #[cfg(target_os = "macos")]
-        let (made, metal) = if asks_metal && wanted_rays != Some(false) {
-            crate::metal::Tracer::beside(create)
-        } else {
-            (create(), None)
-        };
+        let (made, queues, metal) =
+            crate::metal::Queues::of(asks_metal && wanted_rays != Some(false), create);
         #[cfg(not(target_os = "macos"))]
         let made = create();
         let raw = made.map_err(vk_failed(
@@ -623,6 +624,8 @@ impl Device {
                 .then(|| loader::walking(|| ext::mesh_shader::Device::new(instance.raw(), &raw))),
             #[cfg(target_os = "macos")]
             metal,
+            #[cfg(target_os = "macos")]
+            queues,
             metal_rays: AtomicBool::new(false),
             acceleration_structure_fn: ray_query.then(|| {
                 loader::walking(|| khr::acceleration_structure::Device::new(instance.raw(), &raw))
@@ -1997,6 +2000,8 @@ impl Drop for Device {
                 self.name
             );
             std::mem::forget(self.instance.clone());
+            #[cfg(target_os = "macos")]
+            std::mem::forget(self.queues.take());
             return;
         }
         if let Err(error) = waited {
@@ -2040,6 +2045,10 @@ impl Drop for Device {
             ];
             for queue in queues.into_iter().flatten() {
                 self.raw.destroy_semaphore(queue.idle, None);
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(queues) = &mut self.queues {
+                queues.end();
             }
             loader::changing(|| self.raw.destroy_device(None));
         }
