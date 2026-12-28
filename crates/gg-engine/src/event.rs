@@ -16,7 +16,7 @@ pub enum Event<'a> {
     ///
     /// A layer that handles it, such as to ask whether to save, gets the window restored from
     /// minimized and brought to the front. What the layer shows runs in frames, which a minimized
-    /// window doesn't run.
+    /// window doesn't draw.
     CloseRequested,
     /// The player chose the scene at this path, from the asset root, in the engine's
     /// [`FrontEnd`](crate::FrontEnd): a level, a level again, or the scene behind the menus.
@@ -31,7 +31,9 @@ pub enum Event<'a> {
     /// The drawable area changed size. A minimized window gets [`Event::Minimized`], not size 0.
     Resized { width: u32, height: u32 },
     /// The window has no area to draw into (minimized). Rendering pauses until
-    /// [`Event::Restored`].
+    /// [`Event::Restored`], and so does the game, except in a session
+    /// ([`Context::networked`](crate::Context::networked)): there the layers' ticks and updates go
+    /// on, and nothing they draw shows.
     Minimized,
     /// The window has an area again, after [`Event::Minimized`], and rendering resumes.
     Restored,

@@ -609,12 +609,14 @@ impl Drop for Stopped {
 ///
 /// That is the user ([`Waiting`]), or in a development build a script waiting at a stop or a load.
 /// A session's links say the run is there while its frames count on or this holds (`net`'s link).
+/// So a minimized window doesn't count: a session's frames go on in one, and can hang there.
 pub(crate) fn frames_held() -> bool {
     #[cfg(feature = "dev")]
     let loads = loads();
     #[cfg(not(feature = "dev"))]
     let loads = false;
-    WAITING.load(Ordering::Relaxed) != 0 || script_waits() || loads
+    let waiting = WAITING.load(Ordering::Relaxed);
+    (waiting != 0 && waiting != Waiting::Minimized as u8) || script_waits() || loads
 }
 
 /// Whether a script waits at a debugger's stop, which only a development build has.

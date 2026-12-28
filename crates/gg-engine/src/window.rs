@@ -2,6 +2,10 @@
 //!
 //! The loop runs a frame whenever the window can show one. Each frame renders on the render thread
 //! while the next runs, or before the next starts where frames rest ([`Pace`](crate::pace::Pace)).
+//!
+//! A minimized window's frames pause. A session's game goes on, because the other peer or the
+//! server does: its ticks and updates run at the ticks' rate, and nothing draws
+//! ([`run_unseen`]).
 
 use std::any::Any;
 use std::mem;
@@ -34,7 +38,7 @@ use winit::window::{Icon, Window, WindowAttributes, WindowButtons, WindowId};
 use crate::api::{self, Api, Waited, Waiting};
 use crate::args::Args;
 use crate::audio;
-use crate::awake::Awake;
+use crate::awake::{Awake, Keeps};
 #[cfg(feature = "dev")]
 use crate::chrome::{self, Chrome};
 use crate::codes;
@@ -51,7 +55,7 @@ use crate::layer::Stack;
 #[cfg(target_os = "macos")]
 use crate::mac_quit;
 use crate::main_loop::{
-    Clock, Ran, Stepper, hand_off, rest, run_frame, settings, start, take_back,
+    Clock, Ran, Stepper, hand_off, rest, run_frame, run_unseen, settings, start, take_back,
 };
 #[cfg(feature = "dev")]
 use crate::main_loop::{keeps_egui, load_vulkan, tessellate};
@@ -107,7 +111,8 @@ pub(crate) fn run(
     #[cfg(target_os = "macos")]
     mac_quit::asks(event_loop.create_proxy());
     if args.supervised {
-        // Frames look for stdin's end, but no frame runs while the window is minimized.
+        // Frames look for stdin's end, but outside a session none runs while the window is
+        // minimized.
         let proxy = event_loop.create_proxy();
         interrupt::watch_stdin(move || {
             #[expect(
@@ -684,7 +689,8 @@ impl Handler<'_> {
             event_loop.exit();
             return;
         }
-        (self.awake).keep(self.focused && front_end::keeps_awake(&self.cx));
+        let played = self.focused && front_end::keeps_awake(&self.cx);
+        self.awake.keep(played.then_some(Keeps::Display));
         if let (Some(filling), Some(window)) = (&mut self.filling, &self.window) {
             let asked = self.cx.window().is_some_and(crate::Window::mode_asked);
             if asked || !filling.goes_on(window, self.focused) {
@@ -1072,7 +1078,7 @@ impl Handler<'_> {
     }
 
     /// Lets go of the cursor at once, where the next frame may be late or never come: a window out
-    /// of focus mustn't hold it, and a minimized one runs no frames.
+    /// of focus mustn't hold it, and a minimized one draws no frames.
     fn let_go_of_cursor(&mut self) {
         if let Some(window) = self.window.clone() {
             self.grab_cursor(&window, false, false);
@@ -1092,7 +1098,7 @@ impl Handler<'_> {
     /// Asks the layers whether to close the main window, and exits unless one handles it.
     ///
     /// A layer that handles it keeps the window open to ask something in frames, such as whether
-    /// to save. So the window is restored if minimized, because a minimized window runs no frames.
+    /// to save. So the window is restored if minimized, because a minimized window draws no frames.
     /// It also comes to the front, as after a close from the taskbar.
     fn close(&mut self, event_loop: &ActiveEventLoop) {
         if self.dispatch(&Event::CloseRequested).is_continue() {
@@ -1138,7 +1144,7 @@ impl Handler<'_> {
     /// Tells the layers the window lost or regained its area, pausing or resuming rendering.
     ///
     /// The clock restarts at both, so no frame counts the pause. That holds even for the last
-    /// frame, if the app quits minimized.
+    /// frame, if the app quits minimized. In a session, whose ticks go on, it runs on too.
     fn set_minimized(&mut self, minimized: bool) {
         if self.minimized == minimized {
             return;
@@ -1146,12 +1152,14 @@ impl Handler<'_> {
         self.minimized = minimized;
         self.sync_visible();
         self.waiting = minimized.then(|| api::waiting(Waiting::Minimized));
-        self.clock.resume();
+        if !self.cx.networked() {
+            self.clock.resume();
+        }
         if minimized {
             debug!("Window minimized; rendering pauses until it's restored");
             self.still();
             self.let_go_of_cursor();
-            self.awake.keep(false);
+            self.awake.keep(None);
             api::frames_paused(&mut self.api, &mut self.cx);
             #[expect(
                 clippy::let_underscore_must_use,
@@ -1244,6 +1252,42 @@ impl Handler<'_> {
         !self.minimized && !event_loop.exiting() && self.window.is_some()
     }
 
+    /// Whether a frame can run that nobody sees: the window is minimized in a session, and the run
+    /// isn't ending.
+    fn can_run_unseen(&self, event_loop: &ActiveEventLoop) -> bool {
+        self.minimized && self.cx.networked() && !event_loop.exiting()
+    }
+
+    /// Runs a frame nobody sees, then waits until the next is due.
+    ///
+    /// Input is at rest: the keys and pads let go as the window lost the focus, and no pad is
+    /// polled or shaken.
+    fn unseen(&mut self, event_loop: &ActiveEventLoop) {
+        let _zone = gg_core::zone!();
+        self.take_pause();
+        self.serve_minimized(event_loop);
+        if event_loop.exiting() {
+            return;
+        }
+        let dt = self.clock.start_frame();
+        run_unseen(&mut self.app.stack, &mut self.cx, dt, &mut self.stepper);
+        self.still();
+        if let Err(error) = self.app.stack.recorded() {
+            self.fail(event_loop, error);
+            return;
+        }
+        // Now, as no other frame comes if the session ended too.
+        if self.cx.exiting() {
+            debug!("A layer asked the run to end");
+            event_loop.exit();
+            return;
+        }
+        // Not once the session has ended: no frame comes until the window is back.
+        let goes_on = self.cx.networked();
+        self.awake.keep(goes_on.then_some(Keeps::Pace));
+        self.limiter.wait(Some(frame_rate::UNSEEN));
+    }
+
     /// Runs a frame, unless the window has no area to render into.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
         // No frame runs without a window area, because it would count the pause.
@@ -1252,6 +1296,57 @@ impl Handler<'_> {
             self.frame(event_loop);
             #[cfg(feature = "dev")]
             self.show_window_menu();
+        }
+    }
+
+    /// Handles a tool API request, and stdin's end under `--supervised`, while the window is
+    /// minimized.
+    ///
+    /// Requests that need a drawn frame fail with `api.paused`.
+    fn serve_minimized(&mut self, event_loop: &ActiveEventLoop) {
+        if interrupt::orphaned() {
+            info!("Ending the run, as stdin has ended with its supervisor");
+            event_loop.exit();
+            return;
+        }
+        #[cfg(feature = "dev")]
+        loop {
+            if api::serve_paused(
+                &mut self.api,
+                &mut self.cx,
+                &mut self.app.stack,
+                &mut self.stepper,
+            ) {
+                debug!("A tool asked the run to end");
+                event_loop.exit();
+                return;
+            }
+            if let Some(restart) = api::take_restart(&mut self.api) {
+                self.restart(event_loop, restart);
+                if self.cx.exiting() {
+                    debug!("A layer asked the run to end");
+                    event_loop.exit();
+                    return;
+                }
+                continue;
+            }
+            if self.cx.exiting() {
+                debug!("A layer asked the run to end");
+                event_loop.exit();
+                return;
+            }
+            break;
+        }
+        #[cfg(not(feature = "dev"))]
+        if api::serve_paused(
+            &mut self.api,
+            &mut self.cx,
+            &mut self.app.stack,
+            &mut self.stepper,
+        ) || self.cx.exiting()
+        {
+            debug!("A tool or layer asked the run to end");
+            event_loop.exit();
         }
     }
 
@@ -1598,16 +1693,21 @@ impl ApplicationHandler for Handler<'_> {
         #[cfg(not(target_os = "macos"))]
         self.request_frame(event_loop);
         // winit's macOS loop takes its whole list of windows to redraw each turn, dropping its
-        // memory, so each `request_redraw` would allocate. Frames run here instead. The loop polls
-        // while frames can run and waits while they can't.
-        #[cfg(target_os = "macos")]
-        {
-            use winit::event_loop::ControlFlow as Flow;
-            let can = self.can_frame(event_loop);
-            event_loop.set_control_flow(if can { Flow::Poll } else { Flow::Wait });
-            if can {
-                self.redraw(event_loop);
-            }
+        // memory, so each `request_redraw` would allocate. Frames run here instead, and so do those
+        // nobody sees, for which no system asks. The loop polls while frames run here and waits
+        // while none do.
+        use winit::event_loop::ControlFlow as Flow;
+        let can = cfg!(target_os = "macos") && self.can_frame(event_loop);
+        let unseen = self.can_run_unseen(event_loop);
+        event_loop.set_control_flow(if can || unseen {
+            Flow::Poll
+        } else {
+            Flow::Wait
+        });
+        if can {
+            self.redraw(event_loop);
+        } else if unseen {
+            self.unseen(event_loop);
         }
     }
 
@@ -1615,59 +1715,15 @@ impl ApplicationHandler for Handler<'_> {
     /// minimized.
     ///
     /// Frames handle the last two as they start. While the window is minimized, this handles them
-    /// instead, and answers a request unless it needs a frame.
+    /// as they come ([`serve_minimized`](Handler::serve_minimized)).
     fn user_event(&mut self, event_loop: &ActiveEventLoop, (): ()) {
         #[cfg(target_os = "macos")]
         if mac_quit::take_asked() {
             self.close(event_loop);
             return;
         }
-        if !self.minimized {
-            return;
-        }
-        if interrupt::orphaned() {
-            info!("Ending the run, as stdin has ended with its supervisor");
-            event_loop.exit();
-            return;
-        }
-        #[cfg(feature = "dev")]
-        loop {
-            if api::serve_paused(
-                &mut self.api,
-                &mut self.cx,
-                &mut self.app.stack,
-                &mut self.stepper,
-            ) {
-                debug!("A tool asked the run to end");
-                event_loop.exit();
-                return;
-            }
-            if let Some(restart) = api::take_restart(&mut self.api) {
-                self.restart(event_loop, restart);
-                if self.cx.exiting() {
-                    debug!("A layer asked the run to end");
-                    event_loop.exit();
-                    return;
-                }
-                continue;
-            }
-            if self.cx.exiting() {
-                debug!("A layer asked the run to end");
-                event_loop.exit();
-                return;
-            }
-            break;
-        }
-        #[cfg(not(feature = "dev"))]
-        if api::serve_paused(
-            &mut self.api,
-            &mut self.cx,
-            &mut self.app.stack,
-            &mut self.stepper,
-        ) || self.cx.exiting()
-        {
-            debug!("A tool or layer asked the run to end");
-            event_loop.exit();
+        if self.minimized {
+            self.serve_minimized(event_loop);
         }
     }
 

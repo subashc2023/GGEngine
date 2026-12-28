@@ -1114,6 +1114,7 @@ impl Context {
     ///   their memory is kept;
     /// - the viewpoint a layer set this frame, else the world's camera's, else the default. The
     ///   frame is cut to it if it comes from elsewhere than the last frame's, as [`Seer`] says.
+    ///   After frames nobody saw ([`forget_frame`](Self::forget_frame)), it's jumped to.
     ///   Audio hears from it, as [`Place`] says. The [origin](Self::origin) then follows it;
     /// - what a layer outlined this frame;
     /// - the pixels the view shows, if any, swapped for those `frame` had;
@@ -1258,7 +1259,8 @@ impl Context {
         let camera_cut = mem::take(&mut self.view.camera_cut)
             && matches!(seer, Seer::Layer | Seer::Camera(_) | Seer::Default);
         frame.cut = camera_cut || self.view.seer != Some((seer, perspective));
-        frame.jumped = mem::take(&mut self.drawing.jumped) && matches!(seer, Seer::Camera(_));
+        let jumped = mem::take(&mut self.drawing.jumped) && matches!(seer, Seer::Camera(_));
+        frame.jumped = mem::take(&mut self.view.went_unseen) || jumped;
         self.view.seer = Some((seer, perspective));
         (self.output.audio).hear_from(&frame.viewpoint, viewport.size, &self.world);
         frame.outline = outline.map(|(roots, color, width)| {
@@ -1404,6 +1406,51 @@ impl Context {
                 self.frame.unseen.push(pick);
             }
         }
+    }
+
+    /// Ends a frame that isn't handed off, because nobody sees it: forgets what the layers drew and
+    /// asked of its view.
+    ///
+    /// Its picks are answered `None`. Audio hears from where the view would have seen. What's been
+    /// added waits for the next frame handed off, which keeps nothing of the view before it
+    /// ([`RenderData::jumped`](gg_renderer::RenderData::jumped)).
+    pub(crate) fn forget_frame(&mut self) {
+        let viewpoint = self
+            .view
+            .viewpoint
+            .take()
+            .or_else(|| self.unseen_viewpoint());
+        if let (Some(viewpoint), Some(area)) = (viewpoint, self.view.area) {
+            (self.output.audio).hear_from(&viewpoint, area.size, &self.world);
+        }
+        self.frame.draws.clear();
+        self.frame.over.clear();
+        self.frame.canvas.clear();
+        for canvas in &mut self.ui.uis.extra_canvas {
+            canvas.clear();
+        }
+        self.ui.uis.handed_off();
+        self.frame.dark = false;
+        self.frame.outline = None;
+        self.view.went_unseen = true;
+        let picks = self.frame.picks.drain(..).map(|(pick, _)| pick);
+        self.frame.unseen.extend(picks);
+        self.take_answers(&[]);
+    }
+
+    /// The last viewpoint drawn from, once one was, moved to where its camera is now.
+    fn unseen_viewpoint(&self) -> Option<Viewpoint> {
+        let drawn = self.view.drawn?;
+        let camera = match self.view.seer {
+            Some((Seer::Camera(camera), _)) => self.world.entity(camera),
+            _ => None,
+        };
+        let now = camera.and_then(|camera| self.world.global_transform(camera).ok());
+        Some(now.map_or(drawn, |now| Viewpoint {
+            position: now.matrix.translation,
+            rotation: now.rotation,
+            ..drawn
+        }))
     }
 
     /// Takes `answers`, which came back with the frame taken back from the render thread.

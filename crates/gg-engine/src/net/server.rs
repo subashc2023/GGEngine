@@ -1255,6 +1255,8 @@ mod tests {
         stepper: Stepper,
         clock: Clock,
         last: Instant,
+        /// Whether its window is minimized: a tick's time apart, its frames run unseen.
+        minimized: bool,
     }
 
     impl Node {
@@ -1304,6 +1306,7 @@ mod tests {
                 stepper,
                 clock,
                 last,
+                minimized: false,
             }
         }
 
@@ -1315,7 +1318,14 @@ mod tests {
 
         fn turn(&mut self) {
             let now = self.clock.now();
+            if self.minimized && now - self.last < Tick::DT {
+                return;
+            }
             let dt = now - mem::replace(&mut self.last, now);
+            if self.minimized {
+                let (stack, cx) = (&mut self.stack, &mut self.cx);
+                return crate::main_loop::run_unseen(stack, cx, dt, &mut self.stepper);
+            }
             self.net_turn();
             let mut owed = self.stack.paced(dt);
             if self.stack.client_needs_tick(self.stepper.ticks)
@@ -2361,6 +2371,30 @@ mod tests {
             "{late} ticks' inputs late, the last of them up to {most_late} ticks, {caught_up:?} \
              after it joined"
         );
+    }
+
+    /// A client whose window is minimized, so that nobody sees its frames, ticks on in real time.
+    /// Its inputs come to the server as far ahead of their ticks as a shown client's.
+    #[test]
+    fn a_minimized_client_ticks_on() {
+        let _real_time = crate::testing::real_time();
+        let mut server = Node::serving(Context::seeded(1), Game::default());
+        let mut clients = [server.joining(2)];
+        until(&mut server, &mut clients, |server, clients| {
+            clients[0].joined() && server.server().clients[0].newest.is_some()
+        });
+        clients[0].minimized = true;
+        let clock = server.clock.clone();
+        let (start, before) = (clock.now(), clients[0].stepper.ran());
+        until(&mut server, &mut clients, |_, _| {
+            clock.now() - start >= Duration::from_secs(1)
+        });
+        // It also makes up what it was behind by as it joined.
+        let ran = clients[0].stepper.ran() - before;
+        assert!((56..=72).contains(&ran), "{ran} ticks in a second");
+        until(&mut server, &mut clients, |_, clients| {
+            (clients[0].client().lead - LEAD as f64).abs() < 0.5
+        });
     }
 
     /// A server registered only at a relay meets two clients there and plays.

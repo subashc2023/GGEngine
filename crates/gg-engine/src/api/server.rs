@@ -659,6 +659,8 @@ impl Api {
         stack: &mut Stack,
         stepper: &mut Stepper,
     ) -> bool {
+        // A session's frames go on unseen, and it can start or end in them.
+        self.follow_player(cx.player());
         self.answer(cx, stack, stepper, true)
     }
 

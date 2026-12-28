@@ -12,8 +12,8 @@ use egui::{Align, ComboBox, Layout};
 #[cfg(feature = "dev")]
 use serde::Deserialize;
 
-use crate::Context;
 use crate::alarm::Alarm;
+use crate::{Context, Tick};
 #[cfg(feature = "dev")]
 use crate::{DevUi, game_scale};
 
@@ -113,6 +113,13 @@ pub(crate) const UNFOCUSED: NonZeroU32 = NonZeroU32::new(30).expect("not 0");
 ///
 /// Its frames still tick the world, at about 4 ticks each, within a frame's most.
 pub(crate) const COVERED: NonZeroU32 = NonZeroU32::new(15).expect("not 0");
+
+/// The frames a second of a session's game in a minimized window, which nobody sees: a tick's time
+/// apart, like a server's ([`run_unseen`](crate::main_loop::run_unseen)).
+///
+/// So each tick's inputs go out as evenly as a shown game's.
+pub(crate) const UNSEEN: NonZeroU32 = NonZeroU32::new(64).expect("not 0");
+const _: () = assert!(UNSEEN.get() as u128 * Tick::DT.as_nanos() == 1_000_000_000);
 
 /// The cap a windowed run's frames wait under: `max`, held to [`UNFOCUSED`] or [`COVERED`].
 ///

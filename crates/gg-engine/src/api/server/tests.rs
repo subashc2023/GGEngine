@@ -936,6 +936,23 @@ fn ping_says_loading_while_a_load_is_under_way() {
     drop((menu, loads));
 }
 
+/// A minimized window holds no frames for a session's links, though `ping` names it: the session's
+/// frames go on there, so one that hangs is lost like any other.
+#[test]
+fn a_minimized_window_holds_no_frames_for_links() {
+    let _waits = waits();
+    let menu = super::super::waiting(Waiting::Menu);
+    assert!(super::super::frames_held());
+    drop(menu);
+    let _minimized = super::super::waiting(Waiting::Minimized);
+    let start = std::time::Instant::now();
+    // Another test's load or stop may hold them for a moment.
+    while super::super::frames_held() {
+        assert!(start.elapsed() < DEADLINE, "held by the window");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 /// The game proves it holds the token, and refuses a client that doesn't prove it.
 ///
 /// - The game's proof checks under the session's token and the client's nonce.

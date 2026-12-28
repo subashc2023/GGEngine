@@ -504,6 +504,26 @@ fn driven(
     time: Duration,
     each: &mut dyn FnMut(&mut Peer, &mut Peer),
 ) {
+    let frame = |_, peer: &mut Peer, stepper: &mut crate::main_loop::Stepper| {
+        if let Some(ticks) = peer.stack.net_turn(&mut peer.cx, stepper.ticks) {
+            stepper.jump_to(ticks);
+        }
+        let (stack, cx) = (&mut peer.stack, &mut peer.cx);
+        let owed = stack.paced(Tick::DT);
+        stepper.step(owed, |tick| stack.tick(cx, tick), || Duration::ZERO);
+    };
+    driven_by(host, joiner, time, each, &frame);
+}
+
+/// Like [`driven`], with `frame` running each peer's frames, a tick's time apart. It gets the
+/// player the peer plays.
+fn driven_by(
+    host: &mut Peer,
+    joiner: &mut Peer,
+    time: Duration,
+    each: &mut dyn FnMut(&mut Peer, &mut Peer),
+    frame: &dyn Fn(usize, &mut Peer, &mut crate::main_loop::Stepper),
+) {
     let clock = host.net().clock.clone();
     assert!(clock.is_driven(), "the test drives the peers' clock");
     timed(host, joiner);
@@ -517,13 +537,8 @@ fn driven(
         let before = peers.each_mut().map(|(peer, _)| packets(peer));
         let [(host, _), (joiner, _)] = &mut peers;
         each(host, joiner);
-        for (peer, stepper) in &mut peers {
-            if let Some(ticks) = peer.stack.net_turn(&mut peer.cx, stepper.ticks) {
-                stepper.jump_to(ticks);
-            }
-            let (stack, cx) = (&mut peer.stack, &mut peer.cx);
-            let owed = stack.paced(Tick::DT);
-            stepper.step(owed, |tick| stack.tick(cx, tick), || Duration::ZERO);
+        for (player, (peer, stepper)) in peers.iter_mut().enumerate() {
+            frame(player, peer, stepper);
             peer.next = stepper.ticks;
         }
         // Loopback delivers in a moment, and a busy machine stretches it, so wait in real time.
@@ -1102,6 +1117,58 @@ fn a_peer_whose_frames_stop_awhile_leaves_the_delay_as_it_was() {
     let delays = [host.net().delay, joiner.net().delay];
     assert!(delays.iter().all(|&delay| delay <= DELAY), "{delays:?}");
     assert!(!logged.codes.try_iter().any(|code| code == "net.lost"));
+}
+
+/// While one peer's window is minimized, so that nobody sees its frames, neither peer waits for the
+/// other, and both tick in real time.
+fn a_minimized_peer_ticks_on(rollback: bool) {
+    let _real_time = crate::testing::real_time();
+    let game = Game {
+        rollback,
+        ..Game::default()
+    };
+    let mut host = Peer::host(Context::seeded(1), game, 1);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    for minimized in 0..2 {
+        let frame = |player, peer: &mut Peer, stepper: &mut crate::main_loop::Stepper| {
+            let (stack, cx) = (&mut peer.stack, &mut peer.cx);
+            match player == minimized {
+                true => crate::main_loop::run_unseen(stack, cx, Tick::DT, stepper),
+                false => {
+                    let pass = crate::main_loop::run_frame(stack, cx, Tick::DT, stepper, None);
+                    assert!(pass.is_none());
+                }
+            }
+        };
+        let play = |host: &mut Peer, joiner: &mut Peer, time| {
+            driven_by(host, joiner, time, &mut |_, _| {}, &frame);
+        };
+        // What they were behind by as they met is made up.
+        play(&mut host, &mut joiner, Duration::from_millis(500));
+        let before = [&mut host, &mut joiner].map(|peer| (peer.next, peer.net().waits));
+        play(&mut host, &mut joiner, Duration::from_secs(1));
+        for (peer, (next, waits)) in [&mut host, &mut joiner].into_iter().zip(before) {
+            assert_eq!(
+                peer.net().waits,
+                waits,
+                "waited, with {minimized} minimized"
+            );
+            let ran = peer.next - next;
+            // The one ahead runs a little slower.
+            assert!((60..=64).contains(&ran), "{ran} ticks in a second");
+        }
+    }
+}
+
+#[test]
+fn a_minimized_lockstep_peer_ticks_on() {
+    a_minimized_peer_ticks_on(false);
+}
+
+#[test]
+fn a_minimized_rollback_peer_ticks_on() {
+    a_minimized_peer_ticks_on(true);
 }
 
 /// A peer counts each stall its ticks make waiting for the other's inputs.
@@ -4585,9 +4652,9 @@ fn a_peer_nothing_comes_from_is_lost() {
 
 /// A peer whose frames are held longer than its link's silence is kept by its link's thread.
 ///
-/// Its frames may be held at a script's breakpoint, while minimized, or while loading. It is kept
-/// because its link's writing thread says it's there while frames are held. The peers go on in
-/// step once its frames resume.
+/// Its frames may be held at a script's breakpoint, or while loading. It is kept because its link's
+/// writing thread says it's there while frames are held. The peers go on in step once its frames
+/// resume.
 #[test]
 fn a_peer_whose_frames_are_held_is_kept_by_its_link_s_thread() {
     let _real_time = crate::testing::real_time();

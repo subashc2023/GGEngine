@@ -1200,9 +1200,9 @@ struct Presence {
 /// small owned `String` is recycled into [`Outbox::spares`]. The thread writes `k` after [`KEEP`]
 /// with nothing else, if the main thread took what came since the last `k` or frames are held
 /// ([`Presence`]). So the other end hears from this one while the main thread is busy for less
-/// than [`LOST`] (restoring a world), or held (stopped at a breakpoint, minimized, loading). It
-/// loses this one once the main thread hangs, as `ping` tells a hang. Also returns where the error
-/// that stopped the thread comes.
+/// than [`LOST`] (restoring a world), or held (stopped at a breakpoint, loading). It loses this one
+/// once the main thread hangs, also in a minimized window, whose frames go on in a session. Also
+/// returns where the error that stopped the thread comes.
 ///
 /// Once the outbox closes (the link dropped) and its queue drains, the thread calls
 /// `Shutdown::Write` so the peer reads what was sent before EOF. When the link was refused, it

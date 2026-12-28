@@ -479,9 +479,9 @@
 //!   the next frame starts.
 //! - The run's first frame answers none. They wait for the second, after the layers' first update
 //!   and UI.
-//! - While the window is minimized and no frames run, it answers between frames. Requests that need
-//!   frames fail with `api.paused` then: `step`, `capture`, `frames`, `pick`, `images`, and an
-//!   `input` or `press` that runs ticks.
+//! - While the window is minimized and no frames are drawn, it answers all the same. Requests that
+//!   need frames fail with `api.paused` then: `step`, `capture`, `frames`, `pick`, `images`, and an
+//!   `input` or `press` that runs ticks. That holds in a networked session too, whose ticks go on.
 //! - Requests wait while a file dialog or Windows' window menu holds the main thread, or while a
 //!   script has stopped.
 //!

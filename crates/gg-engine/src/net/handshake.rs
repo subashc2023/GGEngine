@@ -1029,7 +1029,7 @@ mod tests {
 
     /// Handshakes' ends keep their places until the main thread takes them, failed or not.
     ///
-    /// So a run whose main thread takes no turns, such as one whose window is minimized, holds at
+    /// So a run whose main thread takes no turns, such as one with a file dialog open, holds at
     /// most [`PER_ADDRESS`] ends from one address, however many connections come and close.
     #[test]
     fn ends_wait_for_the_main_thread_within_the_caps() {

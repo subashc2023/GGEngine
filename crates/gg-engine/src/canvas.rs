@@ -79,11 +79,17 @@ impl Drawn {
                     .translate(glyphs.clone(), (at.round() - at).extend(0.0));
             }
         }
+        self.draws.hand_off(into);
+        self.clear();
+    }
+
+    /// Forgets this frame's draws, but keeps their memory.
+    pub(crate) fn clear(&mut self) {
+        self.draws.clear();
         self.texts.clear();
         self.anchors.clear();
         self.clip = None;
         self.promised = [0; 2];
-        self.draws.hand_off(into);
     }
 }
 

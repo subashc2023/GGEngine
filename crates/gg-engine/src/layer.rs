@@ -215,8 +215,9 @@ pub trait Layer {
     /// Called every frame, with the time since the last frame.
     ///
     /// The time is zero for the first frame, and for the first after frames pause (a minimized
-    /// window, an open file dialog). So a pause isn't one long frame. It is for what's presented,
-    /// such as the viewpoint, rather than the world, which changes at ticks.
+    /// window, an open file dialog). So a pause isn't one long frame. In a session, a minimized
+    /// window's updates go on ([`Event::Minimized`]). It is for what's presented, such as the
+    /// viewpoint, rather than the world, which changes at ticks.
     fn update(&mut self, _cx: &mut Context, _dt: Duration) {}
 
     /// Called for each event the layers above didn't handle.
@@ -587,6 +588,8 @@ pub(crate) struct ViewPart {
     seer: Option<(Seer, bool)>,
     /// See [`cut_camera`](Context::cut_camera). Taken by the next frame handed off.
     camera_cut: bool,
+    /// Whether frames went unseen since the last handed off ([`Context::forget_frame`]).
+    went_unseen: bool,
     /// The view's projection in the last frame of its source whose projection could project.
     ///
     /// Also whether this streak of frames whose projection can't project has warned. See
@@ -619,6 +622,7 @@ impl Default for ViewPart {
             origin: DVec3::ZERO,
             seer: None,
             camera_cut: false,
+            went_unseen: false,
             projection: camera::Projected::default(),
             fog_warned: false,
             sky_warned: false,

@@ -189,8 +189,8 @@ line declares it. Then:
   `restarted` gives `build_ms`, `restart_ms`, `saved_ms` and the game's stages. Peers restart
   before the same tick, which the host picks, each into its own snapshot, keeping the session;
   `restarted` comes once a peer, and the run's outcome once, its `restart_ms` the slower's. Rollback
-  peers rebuild, as either may have run past that tick on predictions. A game restarts in place
-  only between frames, which pause while its window is minimized: the restart waits until the
+  peers rebuild, as either may have run past that tick on predictions. While a
+  game's window is minimized, in a session whose ticks go on too, the restart waits until the
   window shows again (`restart_held`, once, with the `pid`, `files` and `why`). From then on,
   edits are compared with what that restart built, until a new process runs the build again. A
   layer type a restart added, which the build lacks, takes patches on macOS, which map the

@@ -1581,6 +1581,11 @@ player's world.
   naming the player in them.
 - `Context::networked` says whether the run is in a session at all. A game uses it to leave out of
   a session what only a run outside one has, such as a bot playing the other player.
+- A minimized window's game goes on in a session, because the others in it do
+  (`main_loop::run_unseen`).
+  - Its ticks and its layers' updates run a tick's time apart, and nothing is drawn. Its input is at
+    rest, as a window without focus has it.
+  - Outside a session it stops until the window is back, so that no player's game goes on unseen.
 - Each run shows its own player's part of the one world.
   - The view sees through the camera the run's player owns (`Owner`), else the primary camera.
   - Scripts set a UI for one player's run alone (`gg.ui.of`), such as a HUD of that player's hero.
@@ -1755,8 +1760,8 @@ A game can also host and join sessions from its own UI, so its players need no f
     world is sent, so a refused link has only a few short lines to write, its refusal last.
 - **A link holds what it reads ahead and what it has to write within bounds.**
   - Its reading thread reads no further while the lines the main thread hasn't taken pass 32 MiB,
-    or 1 MiB on a server's link to a client. TCP then holds the other end back, so a run that
-    draws no frames, such as minimized, holds no more.
+    or 1 MiB on a server's link to a client. TCP then holds the other end back, so a run whose
+    frames stop, such as for a file dialog, holds no more.
   - Lines that wait so for 10 s lose the link, as the other end's writes stop for as long.
   - A frame takes at most 4,096 of a link's packets, and leaves the rest to the OS.
   - A text that would take what a link holds unsent past a world and 32 MiB isn't sent, and the

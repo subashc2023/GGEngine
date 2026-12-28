@@ -554,10 +554,50 @@ pub(crate) fn run_frame(
     ui: Option<EguiPass<'_>>,
 ) -> Option<Passed> {
     gg_core::profile::frame_mark();
+    let _zone = gg_core::zone!();
+    let start = Instant::now();
+    let (ticked, alpha, ticks) = advance(stack, cx, dt, stepper, start);
+    stack.interpolate(cx, dt);
+    gg_core::plot!("alpha", f64::from(alpha));
+    cx.draw_world(alpha, time_at(ticks, alpha), ticks);
+    stack.serve_ticks(cx);
+    let updated = Instant::now();
+    #[cfg(feature = "dev")]
+    if ui.is_none() {
+        cx.dev.handed.no_pass();
+    }
+    let pass = ui.map(|ui| run_dev_ui(stack, cx, ui));
+    (cx.frame.perf).ran(ticked - start, updated - ticked, updated.elapsed());
+    pass
+}
+
+/// Runs a frame nobody sees, `dt` after the last: the ticks and updates of [`run_frame`]'s, and
+/// nothing drawn.
+///
+/// What the layers draw is forgotten ([`Context::forget_frame`]), and the frame isn't measured.
+pub(crate) fn run_unseen(stack: &mut Stack, cx: &mut Context, dt: Duration, stepper: &mut Stepper) {
+    gg_core::profile::frame_mark();
+    let _zone = gg_core::zone!();
+    advance(stack, cx, dt, stepper, Instant::now());
+    // A session's ticks never run away, but one that ends lets the frame's.
+    stack.collect(cx, stepper);
+    cx.forget_frame();
+    (cx.frame.perf).rendered(Duration::ZERO, Duration::ZERO, None);
+}
+
+/// Runs steps 1 to 4 of [`run_frame`], for a frame that started at `start`.
+///
+/// Returns when the ticks ended, and how far on the world draws from which tick.
+fn advance(
+    stack: &mut Stack,
+    cx: &mut Context,
+    dt: Duration,
+    stepper: &mut Stepper,
+    start: Instant,
+) -> (Instant, f32, u64) {
     cx.frame.perf.start_frame(dt);
     cx.frame.pace.starts(dt);
     let _zone = gg_core::zone!();
-    let start = Instant::now();
     cx.dev.start_frame();
     stack.take_asked(cx);
     // Before the ticks, so the layer's command is this frame's.
@@ -638,23 +678,12 @@ pub(crate) fn run_frame(
     cx.follow_viewport();
     stack.update(cx, dt);
     stack.serve_ticks(cx);
-    stack.interpolate(cx, dt);
     let (alpha, ticks) = match behind {
         true => before,
         false if catch_up && ran == 1 => (1.0, stepper.ticks),
         false => (stepper.alpha(), stepper.ticks),
     };
-    gg_core::plot!("alpha", f64::from(alpha));
-    cx.draw_world(alpha, time_at(ticks, alpha), ticks);
-    stack.serve_ticks(cx);
-    let updated = Instant::now();
-    #[cfg(feature = "dev")]
-    if ui.is_none() {
-        cx.dev.handed.no_pass();
-    }
-    let pass = ui.map(|ui| run_dev_ui(stack, cx, ui));
-    (cx.frame.perf).ran(ticked - start, updated - ticked, updated.elapsed());
-    pass
+    (ticked, alpha, ticks)
 }
 
 /// Has the layers draw their UI in a pass of egui's ([`run_frame`]).
@@ -2223,6 +2252,40 @@ pub(crate) mod tests {
                 "the context keeps none of a frame's draws for the next"
             );
         }
+    }
+
+    /// A frame nobody sees ticks and updates. It leaves the next none of what its layers drew, and
+    /// answers its picks. The next one seen keeps nothing of the view before.
+    #[test]
+    fn frames_nobody_sees_tick_and_leave_nothing_drawn() {
+        let mut stack = Stack::default();
+        stack.push_layer(Drawer);
+        let (mut cx, mut stepper) = (Context::seeded(1), Stepper::default());
+        start(&mut stack, &mut cx, &mut stepper, None, false, false, false).expect("a run");
+        let view = Viewport {
+            origin: [0, 0],
+            size: [64, 32],
+        };
+        let seen = |stack: &mut Stack, cx: &mut Context, stepper: &mut Stepper| {
+            assert!(run_frame(stack, cx, Tick::DT, stepper, None).is_none());
+            let mut frame = render_thread::Extracted::default();
+            cx.extract(&mut frame, view);
+            frame
+        };
+        let before = seen(&mut stack, &mut cx, &mut stepper);
+        for _ in 0..3 {
+            let pick = cx.pick([0.0; 2]).expect("room for a pick");
+            run_unseen(&mut stack, &mut cx, Tick::DT, &mut stepper);
+            assert_eq!(cx.picked(), [(pick, None)]);
+        }
+        assert_eq!(stepper.ticks, 4);
+        let after = seen(&mut stack, &mut cx, &mut stepper);
+        assert_eq!(
+            (&after.draws, &after.canvas),
+            (&before.draws, &before.canvas)
+        );
+        assert!(after.jumped && !before.jumped);
+        assert!(!seen(&mut stack, &mut cx, &mut stepper).jumped);
     }
 
     /// Spawns a camera as it attaches, and sets its own viewpoint in updates while `own`.
