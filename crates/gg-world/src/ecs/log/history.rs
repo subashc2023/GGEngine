@@ -1,14 +1,19 @@
-//! The part of each author's history that can cross into another build of the game.
+//! Each author's history as it crosses into another build of the game.
 //!
-//! Both stacks start at the next edit to step. Each ends at the first incompatible edit.
-//! Skipping one would let the next undo or redo take a different edit than the author asked for.
+//! Both stacks start at the next edit to step, and each ends where the snapshot's room does. An
+//! edit that can't cross keeps its place, and an undo or redo that reaches it says why and drops
+//! it, like any the world refuses. Leaving it out would let that undo take an older edit than the
+//! author asked for.
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Entry, Field, Log, MOST_DONE, MOST_DONE_BYTES, Mark, Operation, World, authored};
-use crate::ecs::{EntityId, ops::SavedInverse};
+use super::{Entry, Field, Inverse, Log, MOST_DONE, Mark, Operation, World, authored};
+use crate::ecs::ops::{Decoded, Handle, Restoring, SavedInverse, Saving, handle};
+use crate::ecs::{Entity, EntityId, Opaque, Parent};
+use crate::reflect::{Shape, Type, Types};
 
 #[derive(Serialize, Deserialize)]
 #[doc(hidden)]
@@ -16,6 +21,37 @@ pub struct SavedLogs {
     steps: u64,
     marks: Vec<SavedField>,
     logs: Vec<SavedLog>,
+    /// Each entity the entries keep a slot for, by its handle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    vacated: Vec<(Handle, u64)>,
+    /// What names those entities in the world, whose snapshot gives them as dead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    links: Vec<SavedLinks>,
+}
+
+/// What [`SavedLogs::restore`] gives.
+#[doc(hidden)]
+pub struct RestoredLogs {
+    /// Each author's log, by name.
+    pub logs: Vec<(String, Log)>,
+    /// How many entries were left out.
+    pub omitted: usize,
+    /// How many of the rest a restart couldn't keep, which an undo or redo refuses.
+    pub lost: usize,
+}
+
+/// About what a vacated entity's handle and ID take in the text.
+const VACATED_BYTES: usize = 48;
+
+/// The vacated entities a component names, each by its place among the entities it names.
+#[derive(Serialize, Deserialize)]
+struct SavedLinks {
+    component: String,
+    /// How many entities it names, dead ones too.
+    names: usize,
+    vacated: Vec<(usize, Handle)>,
+    /// The entities whose component names those so.
+    entities: Vec<Handle>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -74,23 +110,18 @@ impl SavedField {
 }
 
 impl Entry {
-    fn saved(
-        &self,
-        world: &World,
-        encode: &impl Fn(&Operation) -> Option<String>,
-    ) -> Option<SavedEntry> {
-        if self.scenes != world.scene_changes() {
+    /// `None` for one from before the scene changed: neither it nor what's before it undoes.
+    fn saved(&self, saving: &Saving<'_>) -> Option<SavedEntry> {
+        if self.scenes != saving.world.scene_changes() {
             return None;
         }
-        let operations = self.operations.iter().map(encode).collect::<Option<_>>()?;
-        let inverses = self
-            .of
-            .iter()
-            .zip(&self.inverses)
-            .map(|(&index, inverse)| Some((index, inverse.saved(world, encode)?)));
+        // What they were given as, to tell what they did. Only the inverses apply.
+        let operations = self.operations.iter().map(|op| (saving.encode)(op).0);
+        let inverses = (self.of.iter().zip(&self.inverses))
+            .map(|(&index, inverse)| (index, inverse.saved(saving)));
         Some(SavedEntry {
-            operations,
-            inverses: inverses.collect::<Option<_>>()?,
+            operations: operations.collect(),
+            inverses: inverses.collect(),
             since: self.since,
             fields: self
                 .fields
@@ -104,33 +135,26 @@ impl Entry {
 impl SavedEntry {
     fn restore(
         self,
-        world: &World,
+        with: &Restoring<'_>,
         ids: &mut HashMap<u64, u64>,
         steps: u64,
-        decode: &impl Fn(&str) -> Option<Operation>,
     ) -> Option<Entry> {
+        let world = with.world;
         if self.operations.is_empty()
             || self.inverses.len() < self.operations.len()
             || self.since > steps
         {
             return None;
         }
-        let operations = self
-            .operations
-            .iter()
-            .map(|op| {
-                let mut op = decode(op)?;
-                op.identify(world);
-                Some(op)
-            })
-            .collect::<Option<Vec<_>>>()?;
+        let operations = self.operations.iter().map(|op| Some((with.decode)(op)?.0));
+        let operations = operations.collect::<Option<Vec<_>>>()?;
         let mut inverses = Vec::new();
         let mut of = Vec::new();
         for (index, saved) in self.inverses {
             if index >= operations.len() {
                 return None;
             }
-            inverses.push(saved.restore(world, decode)?);
+            inverses.push(saved.restore(with)?);
             of.push(index);
         }
         let fields = self
@@ -152,6 +176,13 @@ impl SavedEntry {
     }
 }
 
+impl Entry {
+    /// The entities it keeps slots for.
+    fn vacated(&self) -> Vec<(Entity, EntityId)> {
+        self.inverses.iter().flat_map(Inverse::vacated).collect()
+    }
+}
+
 impl Log {
     /// Includes redo entries as they are now. An undone create can keep more than it applied.
     #[doc(hidden)]
@@ -163,29 +194,31 @@ impl Log {
 }
 
 impl SavedLogs {
-    /// Captures the newest compatible entries of each log, preserving the marks of all authors.
+    /// Captures the newest entries of all the logs, preserving the marks of all authors.
+    ///
+    /// The marks and links, then the entries, take about `budget` bytes at most. `encode` writes an
+    /// operation, and says why another run can't read it as it is, if it can't.
     #[doc(hidden)]
     pub fn capture<'a>(
         world: &World,
         logs: impl Iterator<Item = (&'a str, &'a Log)>,
         mut budget: usize,
-        encode: impl Fn(&Operation) -> Option<String>,
+        encode: impl Fn(&Operation) -> (String, Option<String>),
     ) -> Option<Self> {
-        let logs = logs.map(|(name, log)| {
-            let saved = |entry: &Entry| entry.saved(world, &encode);
-            let done: Vec<_> = log.done.iter().rev().map_while(saved).collect();
-            let undone: Vec<_> = log.undone.iter().rev().map_while(saved).collect();
-            let left = log.done.len() - done.len();
-            SavedLog {
-                name: name.to_owned(),
-                id: log.id,
-                first: log.dropped + left,
-                omitted: left + log.undone.len() - undone.len(),
-                done,
-                undone,
-            }
-        });
-        // A mark can outlive the entry that set it. Bound the marks separately from the logs.
+        let logs: Vec<_> = logs.collect();
+        let vacated: HashMap<Entity, EntityId> = (logs.iter())
+            .flat_map(|(_, log)| log.done.iter().chain(&log.undone))
+            .flat_map(Entry::vacated)
+            .collect();
+        let saving = Saving {
+            world,
+            vacated: &vacated,
+            encode: &encode,
+        };
+        let links = links(world, &vacated);
+        budget = budget.checked_sub(serde_json::to_string(&links).ok()?.len())?;
+        // A mark can outlive the entry that set it, and guards other authors' sets, so the marks
+        // come before the entries.
         let mut marks = Vec::new();
         for (entity, component, path, mark) in world.marks() {
             budget = budget.checked_sub(size_of::<SavedField>() + component.len() + path.len())?;
@@ -197,22 +230,73 @@ impl SavedLogs {
             });
         }
         marks.sort_by_key(|field| field.entity);
+        let mut kept = Vec::new();
+        let mut saved = |entry: &Entry| {
+            let saved = entry.saved(&saving)?;
+            let vacated = entry.vacated();
+            let bytes = serde_json::to_string(&saved).ok()?.len();
+            budget = budget.checked_sub(bytes + vacated.len() * VACATED_BYTES)?;
+            kept.extend(vacated);
+            Some(saved)
+        };
+        // The newest of every author's come first, so one's old edits don't take the room of
+        // another's newer ones. Each stack ends at its first edit that isn't saved.
+        let mut entries: Vec<(usize, &Entry)> = Vec::new();
+        for (at, (_, log)) in logs.iter().enumerate() {
+            entries.extend(log.done.iter().rev().map(|entry| (2 * at, entry)));
+            entries.extend(log.undone.iter().rev().map(|entry| (2 * at + 1, entry)));
+        }
+        entries.sort_by_key(|(_, entry)| Reverse(entry.since));
+        let mut stacks: Vec<(Vec<SavedEntry>, bool)> = Vec::new();
+        stacks.resize_with(2 * logs.len(), Default::default);
+        for (stack, entry) in entries {
+            let (kept, ended) = &mut stacks[stack];
+            if !*ended {
+                let entry = saved(entry);
+                *ended = entry.is_none();
+                kept.extend(entry);
+            }
+        }
+        let mut stacks = stacks.into_iter().map(|(kept, _)| kept);
+        let logs = logs.into_iter().map(|(name, log)| {
+            let mut stack = || stacks.next().expect("two for each log");
+            let (done, undone) = (stack(), stack());
+            let left = log.done.len() - done.len();
+            SavedLog {
+                name: name.to_owned(),
+                id: log.id,
+                first: log.dropped + left,
+                omitted: left + log.undone.len() - undone.len(),
+                done,
+                undone,
+            }
+        });
+        let logs = logs.collect();
         Some(Self {
             steps: world.author_steps(),
             marks,
-            logs: logs.collect(),
+            logs,
+            links,
+            vacated: (kept.into_iter())
+                .map(|(entity, id)| (handle(entity), id.get()))
+                .collect(),
         })
     }
 
-    /// Rebinds logs and marks to the restored world and returns how many entries were left out.
+    /// Rebinds logs and marks to the restored world. `None` if they don't hold together.
+    ///
+    /// `opaque` says how what's opaque comes back, as it did in the world. `decode` reads what
+    /// `encode` wrote ([`capture`](Self::capture)), its entities by ID, and says why this run can't
+    /// apply it, if it can't.
     ///
     /// No operation is replayed. A new step seals the last entry against late appends.
     #[doc(hidden)]
     pub fn restore(
         self,
         world: &mut World,
-        decode: impl Fn(&World, &str) -> Option<Operation>,
-    ) -> Option<(Vec<(String, Log)>, usize)> {
+        opaque: Opaque<'_>,
+        decode: impl Fn(&World, &str) -> Option<Decoded>,
+    ) -> Option<RestoredLogs> {
         let steps = self.steps;
         if steps > i64::MAX as u64 {
             return None;
@@ -220,8 +304,7 @@ impl SavedLogs {
         let mut ids = HashMap::new();
         let mut names = HashSet::new();
         let mut logs = Vec::new();
-        let mut omitted = 0usize;
-        let decode = |op: &str| decode(world, op);
+        let (mut omitted, mut lost) = (0usize, 0usize);
         for saved in &self.logs {
             if !names.insert(&saved.name)
                 || ids.insert(saved.id, authored::next_log()).is_some()
@@ -231,6 +314,30 @@ impl SavedLogs {
                 return None;
             }
         }
+        let vacated = self.vacated.iter().map(|&((index, generation), id)| {
+            Some((Entity { index, generation }, EntityId::new(id)?))
+        });
+        let vacated: Vec<(Entity, EntityId)> = vacated.collect::<Option<_>>()?;
+        let mut marks = Vec::new();
+        for saved in self.marks {
+            let (field, mark) = saved.restore(&mut ids, steps)?;
+            marks.push((field, mark?));
+        }
+        // Nothing past here fails, so no slot stays vacant without its entry.
+        let handles = world.keep_vacant(&vacated);
+        let mut unused: HashMap<Entity, EntityId> = (handles
+            .iter()
+            .copied()
+            .zip(vacated.iter().map(|&(_, id)| id)))
+        .collect();
+        let handles: HashMap<Entity, Entity> =
+            vacated.iter().map(|&(was, _)| was).zip(handles).collect();
+        let with = Restoring {
+            world,
+            vacated: &handles,
+            opaque,
+            decode: &|op| decode(world, op),
+        };
         for saved in self.logs {
             let mut log = Log {
                 name: Some(format!("`{}`", saved.name).into()),
@@ -238,14 +345,18 @@ impl SavedLogs {
                 dropped: saved.first,
                 ..Log::default()
             };
-            let mut restore = |entry: SavedEntry| entry.restore(world, &mut ids, steps, &decode);
+            let mut restore = |entry: SavedEntry| {
+                let entry = entry.restore(&with, &mut ids, steps)?;
+                lost += usize::from(entry.inverses.iter().any(|inverse| inverse.lost()));
+                for (entity, _) in entry.vacated() {
+                    unused.remove(&entity);
+                }
+                Some(entry)
+            };
             let done = saved.done.len();
             let undone = saved.undone.len();
             for entry in saved.done.into_iter().map_while(&mut restore) {
                 log.done_bytes = log.done_bytes.saturating_add(entry.bytes);
-                if log.done_bytes > MOST_DONE_BYTES {
-                    return None;
-                }
                 log.done.push_front(entry);
             }
             log.undone = saved.undone.into_iter().map_while(restore).collect();
@@ -256,13 +367,21 @@ impl SavedLogs {
                 .saturating_add(done - log.done.len() + undone - log.undone.len());
             logs.push((saved.name, log));
         }
-        let mut marks = Vec::new();
-        for saved in self.marks {
-            let (field, mark) = saved.restore(&mut ids, steps)?;
-            if world.entity(field.entity).is_some() {
-                marks.push((field, mark?));
-            }
+        let mut unused: Vec<(Entity, EntityId)> = unused.into_iter().collect();
+        unused.sort_unstable();
+        for (entity, id) in unused {
+            world.free_slot(entity.index);
+            world.free_id(id);
         }
+        for link in self.links {
+            link.restore(world, &handles);
+        }
+        for (_, log) in &mut logs {
+            log.trim_done(world);
+        }
+        marks.retain(|(field, _)| {
+            world.entity(field.entity).is_some() || world.keeps_id(field.entity)
+        });
         world.start_log_steps(steps + 1);
         for (_, log) in &logs {
             log.name_in(world);
@@ -270,6 +389,115 @@ impl SavedLogs {
         for (field, mark) in marks {
             world.mark(&field, mark);
         }
-        Some((logs, omitted))
+        Some(RestoredLogs {
+            logs,
+            omitted,
+            lost,
+        })
+    }
+}
+
+/// What in `world` names an entity of `vacated`.
+fn links(world: &World, vacated: &HashMap<Entity, EntityId>) -> Vec<SavedLinks> {
+    if vacated.is_empty() {
+        return Vec::new();
+    }
+    // Many may name the same one, like a crowd its target.
+    let mut links: BTreeMap<_, Vec<Handle>> = BTreeMap::new();
+    let types = world.types();
+    // A deletion takes its entity's children too, so none left has a parent that's gone.
+    let parent = world.component::<Parent>();
+    for table in &world.tables {
+        for (&component, column) in table.components().iter().zip(table.columns()) {
+            if Some(component) == parent
+                || !names_entities(&world.components.ty(component), types, &mut Vec::new())
+            {
+                continue;
+            }
+            for (row, &entity) in table.entities().iter().enumerate() {
+                let (mut names, mut named) = (0, Vec::new());
+                column.clone_row(row).entities_mut(0, &mut |entity| {
+                    if vacated.contains_key(entity) {
+                        named.push((names, handle(*entity)));
+                    }
+                    names += 1;
+                });
+                if !named.is_empty() {
+                    let by = links.entry((component, names, named)).or_default();
+                    by.push(handle(entity));
+                }
+            }
+        }
+    }
+    let links = links.into_iter();
+    let links = links.map(|((component, names, vacated), entities)| SavedLinks {
+        component: world.components.name(component).to_owned(),
+        names,
+        vacated,
+        entities,
+    });
+    links.collect()
+}
+
+/// Whether a value of type `ty` may name an entity. `within` holds the named types it's in.
+fn names_entities(ty: &Type, types: &Types, within: &mut Vec<usize>) -> bool {
+    match ty {
+        Type::Entity => true,
+        Type::Option(of) | Type::List(of) | Type::Array(of, _) => names_entities(of, types, within),
+        Type::Named(index) if !within.contains(&index.index()) => {
+            within.push(index.index());
+            match &types.info(*index).shape {
+                Shape::Struct { fields, .. } => fields
+                    .iter()
+                    .any(|field| names_entities(&field.ty, types, within)),
+                Shape::Enum(variants) => (variants.iter().flat_map(|variant| &variant.fields))
+                    .any(|field| names_entities(&field.ty, types, within)),
+                Shape::Opaque => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+impl SavedLinks {
+    /// Names the entities again, by the handles they come back under. It leaves a component whose
+    /// type has changed what it names.
+    fn restore(self, world: &mut World, handles: &HashMap<Entity, Entity>) {
+        let Some(component) = world.components.named(&self.component) else {
+            return;
+        };
+        let vacated = self
+            .vacated
+            .iter()
+            .filter_map(|&(place, (index, generation))| {
+                Some((place, *handles.get(&Entity { index, generation })?))
+            });
+        let vacated: HashMap<usize, Entity> = vacated.collect();
+        let tick = world.change_tick.now();
+        for (index, generation) in self.entities {
+            let Ok(at) = world.locate(Entity { index, generation }) else {
+                continue;
+            };
+            let (table, row) = (&mut world.tables[at.table as usize], at.row as usize);
+            let Some(position) = table.position(component) else {
+                continue;
+            };
+            let column = table.row_mut(position, row, tick);
+            let mut names = 0;
+            column.entities_mut(row, &mut |_| names += 1);
+            if names != self.names {
+                continue;
+            }
+            let mut place = 0;
+            column.entities_mut(row, &mut |entity| {
+                if let Some(&now) = vacated.get(&place)
+                    && *entity == Entity::DEAD
+                {
+                    *entity = now;
+                }
+                place += 1;
+            });
+        }
+        world.note_component_write(component);
     }
 }

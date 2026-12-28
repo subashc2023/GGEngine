@@ -447,6 +447,10 @@
 //!   is gone. An edit that would change what another author set since fails and stays
 //!   (`ops.overwrites`). `force` puts its values back over the other author's. What the game's
 //!   ticks changed refuses nothing.
+//!
+//!   A restart keeps every author's edits, deletions too. What a deletion took comes back matched
+//!   to the types as they are, like the world, and `changed` says how it differs. An edit the
+//!   restart couldn't keep fails with `ops.lost`, saying why, and is dropped.
 //! - `logs`: answers events of the game's JSON log, of the last it keeps: at most 10,000 events and
 //!   8 MiB of lines. A `from` given with another run's `run` reads from the oldest kept, so it
 //!   misses nothing it can still have. A client following the logs across a restart gives such a

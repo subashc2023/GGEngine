@@ -105,9 +105,10 @@ impl Api {
                 });
             }
             (Offer::Step { author }, Ok(Done::Stepped(stepped))) => {
-                let edit = stepped.map(|operations| gg_api::Edit {
+                let edit = stepped.map(|step| gg_api::Edit {
                     author,
-                    operations: words(&operations),
+                    operations: words(&step.operations),
+                    changed: step.changed,
                 });
                 reply.result(&edit);
             }

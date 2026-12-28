@@ -114,7 +114,7 @@ impl Through {
     /// - An undo or redo passes only if the copy stepped it and the world as edited would step
     ///   the same edit. The two logs step alike only as far as
     ///   edits passed alike. The copy's log starts as a copy of the other at `play`, and the world
-    ///   as edited may refuse what the copy took.
+    ///   as edited may refuse what the copy took. An edit that both refuse goes from both logs.
     ///
     /// Nothing passes once the copy's ticks have changed scene, because the two worlds' entities
     /// then belong to different scenes. Nothing passes for an edit of only the copy, or for an undo
@@ -233,9 +233,12 @@ impl Through {
             }
             amend @ Edit::Amend { .. } if took => amend,
             Edit::Undo { author, force } | Edit::Redo { author, force } => {
-                // Even a dropped step can succeed in the held world. A refusal must leave
+                // Even a dropped step can succeed in the held world. Such a refusal must leave
                 // the scene a save writes untouched, including its own undo history.
                 if !matches!(done, Ok(Done::Stepped(Some(_)))) {
+                    if dropped.is_some() && steps(cx, &author, undo, &self.next?) {
+                        drop_refused(cx, author, undo, force);
+                    }
                     return None;
                 }
                 if !steps(cx, &author, undo, &self.next?) {
@@ -299,6 +302,26 @@ fn steps(cx: &Context, author: &str, undo: bool, operations: &[Operation]) -> bo
     let mut logs = edited.authors.logs(&edited.world);
     let log = logs.find(|(name, _)| *name == author).map(|(_, log)| log);
     log.and_then(if undo { Log::undoable } else { Log::redoable }) == Some(operations)
+}
+
+/// Drops the edit that `author`'s undo, or else redo, would step from the log of the world as
+/// edited too, if that world also refuses it, such as for a type the game no longer has. So the
+/// two logs go on stepping alike.
+fn drop_refused(cx: &mut Context, author: String, undo: bool, force: bool) {
+    let step = if undo {
+        Edit::Undo { author, force }
+    } else {
+        Edit::Redo { author, force }
+    };
+    cx.in_edited(|cx| {
+        let mut world = cx.world().clone();
+        let (from, to) = (cx.world().serial(), world.serial());
+        let mut authors = cx.scene.authors.copied(from, to);
+        if authors.edit(&mut world, step.clone()).is_err() {
+            let refused = cx.apply_edit(step);
+            debug_assert!(refused.is_err(), "refused in a copy: {refused:?}");
+        }
+    });
 }
 
 /// The operations of `author`'s last edit of the world in `cx`'s place, as its log applied them.

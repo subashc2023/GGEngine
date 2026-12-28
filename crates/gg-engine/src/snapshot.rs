@@ -28,7 +28,8 @@
 //! - `exposure` and the game's view's exposure value, if its auto exposure adapted it. The
 //!   restored run's view adapts anew from there, so its first frames don't flash. The world a host
 //!   or a server sends has no such line;
-//! - an optional `history` line of local authors' undo and redo stacks and field marks;
+//! - an optional `history` line of local authors' undo and redo stacks, what their edits took out
+//!   of the world, and field marks;
 //! - the scene files' texts the run keeps for scene changes
 //!   ([`Context::scene_text`](crate::Context::scene_text)), on `cached` lines: path, author and
 //!   text, written like a recording's values. A snapshot of what a server's client sees leaves
@@ -299,7 +300,7 @@ pub(crate) fn write_paused(
         && !took
         && let Some(history) = playback.history
     {
-        history.write(&mut out, world, run);
+        history.write(&mut out, world, open, run);
     }
     let folder = seen
         .and(world.world_cells())
@@ -388,8 +389,8 @@ fn write_world(
 /// file is a left-out one, the scene is untitled. It then owns what the file's text holds as well
 /// as what it made. Only development builds save that.
 ///
-/// The IDs made of entities gone from `world` that a log keeps for an undo are left out, because a
-/// restored run has no log to bring them back.
+/// The IDs made of entities gone from `world` that a log keeps for an undo are left out. The
+/// `history` line has them, with what brings them back.
 fn write_scenes(out: &mut String, scenes: &[SceneFile], open: &Open, world: &World) {
     use crate::recording::text;
 
@@ -1460,6 +1461,44 @@ impl Snapshot {
         Ok(())
     }
 
+    /// Whether `world`'s assets start with the snapshot's, in order. Otherwise, how a local game's
+    /// draws match them, if they do.
+    fn matched(&self, world: &World, keep_vacant: bool) -> (bool, Option<draws::Draws>) {
+        let added = world.assets().added();
+        let same = self.assets.len() <= added.len()
+            && (self.assets.iter())
+                .zip(added)
+                .all(|(theirs, ours)| *theirs == **ours);
+        // Only local games rebind their draws. A server's or peer's world keeps the strict
+        // index check, including when restored from a file of a world it sent.
+        if same || self.sent || self.took || keep_vacant {
+            return (same, None);
+        }
+        // Extra textures after the original slots don't change any saved handle.
+        let same_textures = self.texture_slots.is_some_and(|(count, digest)| {
+            count as usize <= world.assets().counts().0
+                && draws::texture_slots(world, count) == digest
+        });
+        let draws = draws::Draws::matched(&self.assets, added, same_textures);
+        (same, draws)
+    }
+
+    /// Names `world`'s textures as the snapshot's run did, and returns its own assets, to share
+    /// again once what the snapshot holds is read.
+    #[cfg(feature = "dev")]
+    fn share_named(&self, world: &mut World) -> Arc<crate::assets::Assets> {
+        let own = Arc::clone(world.shared_assets());
+        let alike = own.named_from((0, 0, 0, 0)).count() == self.names.len()
+            && (own.named_from((0, 0, 0, 0)))
+                .all(|(name, path)| self.names.get(path).is_some_and(|theirs| **theirs == *name));
+        if !alike {
+            let mut theirs = (*own).clone();
+            theirs.rename(&self.names);
+            world.share_assets(&Arc::new(theirs));
+        }
+        own
+    }
+
     /// Loads the world `at` like [`restore`](Self::restore), checking its saved `hash` and calling
     /// it `what` in warnings.
     ///
@@ -1474,23 +1513,7 @@ impl Snapshot {
         keep_vacant: bool,
     ) -> Result<()> {
         let path = &self.from;
-        let added = world.assets().added();
-        let same = self.assets.len() <= added.len()
-            && (self.assets.iter())
-                .zip(added)
-                .all(|(theirs, ours)| *theirs == **ours);
-        // Only local games rebind their draws. A server's or peer's world keeps the strict
-        // index check, including when restored from a file of a world it sent.
-        let draws = if same || self.sent || self.took || keep_vacant {
-            None
-        } else {
-            // Extra textures after the original slots don't change any saved handle.
-            let same_textures = self.texture_slots.is_some_and(|(count, digest)| {
-                count as usize <= world.assets().counts().0
-                    && draws::texture_slots(world, count) == digest
-            });
-            draws::Draws::matched(&self.assets, added, same_textures)
-        };
+        let (same, draws) = self.matched(world, keep_vacant);
         let remap;
         let opaque = match draws {
             Some(draws) => {
@@ -1503,19 +1526,7 @@ impl Snapshot {
         // textures otherwise (after an ID file changed) loads by those names, then goes on with
         // its own.
         #[cfg(feature = "dev")]
-        let own = {
-            let own = Arc::clone(world.shared_assets());
-            let alike = own.named_from((0, 0, 0, 0)).count() == self.names.len()
-                && (own.named_from((0, 0, 0, 0))).all(|(name, path)| {
-                    self.names.get(path).is_some_and(|theirs| **theirs == *name)
-                });
-            if !alike {
-                let mut theirs = (*own).clone();
-                theirs.rename(&self.names);
-                world.share_assets(&Arc::new(theirs));
-            }
-            own
-        };
+        let own = self.share_named(world);
         // A world from another run loads within a budget of its own.
         let budget = match self.sent {
             true => Budget::another_run(),

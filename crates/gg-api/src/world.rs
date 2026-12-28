@@ -954,10 +954,15 @@ pub struct Undo {
 
 /// An edit, as `undo`, `redo` and `edits` give it: its author and operations in words, such as
 /// ``set `Spin.speed` of 2b7e151628aed2a6``.
+///
+/// `changed`, of an undo or redo: how what it gave back differs from what an edit took out,
+/// because the game restarted in between with types or assets that had changed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edit {
     pub author: String,
     pub operations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
 }
 
 /// What `edits` takes: whose edits, by author name, and how many of each log's last.

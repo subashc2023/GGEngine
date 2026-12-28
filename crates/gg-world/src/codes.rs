@@ -76,6 +76,8 @@ gg_diag::codes! {
     OPS_KEPT = "ops.kept";
     /// An append to an edit after the world moved on from it.
     OPS_LATE_APPEND = "ops.late_append";
+    /// An undo or redo of an edit that a restart couldn't keep whole.
+    OPS_LOST = "ops.lost";
     /// An inverse of another world's operation, or of one from before the world was restored.
     OPS_OTHER_WORLD = "ops.other_world";
     /// An undo or redo would overwrite what a later edit changed.

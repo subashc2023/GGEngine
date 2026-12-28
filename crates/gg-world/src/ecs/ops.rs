@@ -14,7 +14,7 @@
 #[cfg(feature = "dev")]
 mod history;
 #[cfg(feature = "dev")]
-pub(super) use history::SavedInverse;
+pub(super) use history::{Decoded, Handle, Restoring, SavedInverse, Saving, handle};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -283,6 +283,9 @@ pub struct Inverse {
     /// What the last [`World::undo`] of it changed beyond `undo`, until settled.
     /// [`take_back`](World::take_back) reverses that too.
     turned: Option<Turned>,
+    /// How what it gives back differs from what was taken, because a restart since matched that
+    /// to types and assets that had changed.
+    changed: Vec<String>,
 }
 
 /// What [`World::undo`] changes in an inverse beyond its `undo`.
@@ -292,6 +295,8 @@ struct Turned {
     /// Whether it wrapped the reverse in exclusive fields it made false
     /// ([`World::exclude_again`]).
     wrapped: bool,
+    /// The inverse's `changed` before.
+    changed: Vec<String>,
 }
 
 enum Undo {
@@ -371,6 +376,9 @@ enum Undo {
         inner: Box<Undo>,
         nodes: Vec<Taken>,
     },
+    /// Refused (`ops.lost`), for this reason: a restart couldn't keep what it applied.
+    #[cfg(feature = "dev")]
+    Lost(Arc<str>),
 }
 
 /// What a prefab change took out of an instance's root; [`Undo::Relink`] puts it back.
@@ -449,6 +457,7 @@ impl World {
             undo,
             trues: self.true_ids(),
             turned: None,
+            changed: Vec::new(),
         })
     }
 
@@ -661,7 +670,11 @@ impl World {
         self.revert(&mut inverse.undo, false)?;
         let wrapped = self.exclude_again(&before, &inverse.trues, &mut inverse.undo);
         let trues = mem::replace(&mut inverse.trues, self.true_ids());
-        inverse.turned = Some(Turned { trues, wrapped });
+        inverse.turned = Some(Turned {
+            trues,
+            wrapped,
+            changed: mem::take(&mut inverse.changed),
+        });
         Ok(())
     }
 
@@ -687,7 +700,12 @@ impl World {
     /// Refused like `roll_back`.
     pub(super) fn take_back(&mut self, inverse: &mut Inverse) -> Result<()> {
         self.roll_back(inverse)?;
-        let Turned { trues, wrapped } = inverse.turned.take().expect("an undo just turned it");
+        let turned = inverse.turned.take().expect("an undo just turned it");
+        let Turned {
+            trues,
+            wrapped,
+            changed,
+        } = turned;
         if wrapped {
             let Undo::Exclusive { undo, .. } =
                 mem::replace(&mut inverse.undo, Undo::Uncreate(Vec::new()))
@@ -696,7 +714,7 @@ impl World {
             };
             inverse.undo = *undo;
         }
-        inverse.trues = trues;
+        (inverse.trues, inverse.changed) = (trues, changed);
         Ok(())
     }
 
@@ -802,6 +820,8 @@ impl World {
             Undo::Exclusive { .. } | Undo::Model { .. } | Undo::Relink { .. } => {
                 unreachable!("reverted above")
             }
+            #[cfg(feature = "dev")]
+            Undo::Lost(why) => return Err(history::lost(why)),
             // Rolled back, as the unlink left it.
             Undo::Link { entity, .. } => {
                 let id = self
@@ -854,6 +874,8 @@ impl World {
             Undo::Exclusive { .. } | Undo::Model { .. } | Undo::Relink { .. } => {
                 unreachable!("reverted above")
             }
+            #[cfg(feature = "dev")]
+            Undo::Lost(_) => unreachable!("refused above"),
             Undo::Apply(_) | Undo::Set { .. } | Undo::Uncreate(_) => {}
             Undo::Put {
                 entity,
@@ -1135,6 +1157,8 @@ impl World {
             | Undo::Put { .. }
             | Undo::Uncreate(_)
             | Undo::Link { .. } => {}
+            #[cfg(feature = "dev")]
+            Undo::Lost(_) => {}
         }
     }
 
@@ -2625,6 +2649,11 @@ impl Inverse {
         }
     }
 
+    /// What its last [`World::undo`] gave back otherwise than it was taken. Settling forgets it.
+    pub(super) fn changed(&self) -> &[String] {
+        self.turned.as_ref().map_or(&[], |turned| &turned.changed)
+    }
+
     /// Lets go of what only a [roll back](World::roll_back) reads, once nothing will roll its
     /// operation back.
     ///
@@ -2642,6 +2671,8 @@ impl Inverse {
                 | Undo::Restore { .. }
                 | Undo::Relink { .. }
                 | Undo::Link { .. } => {}
+                #[cfg(feature = "dev")]
+                Undo::Lost(_) => {}
             }
         }
         settle(&mut self.undo);
@@ -2718,6 +2749,8 @@ impl Inverse {
                     excluded: excluded.clone(),
                     to: *to,
                 },
+                #[cfg(feature = "dev")]
+                Undo::Lost(why) => Undo::Lost(Arc::clone(why)),
             }
         }
         fn copied_row(row: &Row) -> Row {
@@ -2738,7 +2771,9 @@ impl Inverse {
             turned: self.turned.as_ref().map(|turned| Turned {
                 trues: turned.trues.clone(),
                 wrapped: turned.wrapped,
+                changed: turned.changed.clone(),
             }),
+            changed: self.changed.clone(),
         }
     }
 
@@ -2897,13 +2932,17 @@ pub(super) fn inverse_bytes(inverse: &Inverse, world: &World) -> u64 {
             Undo::Model { inner, nodes, .. } => {
                 undo_bytes(inner, world).saturating_add(taken_bytes(nodes, world))
             }
+            #[cfg(feature = "dev")]
+            Undo::Lost(why) => why.len() as u64,
         }
     }
     let trues = (inverse.trues.len() as u64).saturating_mul(ID_PAIR_BYTES);
     let turned = inverse.turned.as_ref().map_or(0, |turned| {
         (turned.trues.len() as u64).saturating_mul(ID_PAIR_BYTES)
     });
+    let changed = (inverse.changed.iter()).fold(0u64, |sum, text| sum + text.len() as u64);
     INVERSE_BASE_BYTES
+        .saturating_add(changed)
         .saturating_add(trues)
         .saturating_add(turned)
         .saturating_add(undo_bytes(&inverse.undo, world))
@@ -2943,6 +2982,8 @@ impl Inverse {
                 | Undo::Put { .. }
                 | Undo::Uncreate(_)
                 | Undo::Link { .. } => 0,
+                #[cfg(feature = "dev")]
+                Undo::Lost(_) => 0,
             }
         }
         kept(&self.undo)

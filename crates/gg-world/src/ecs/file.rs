@@ -14,7 +14,8 @@
 //!
 //! A load is the world saved, hash for hash, except:
 //!
-//! - Slots a log kept vacant are freed, because no log in another process gives them back.
+//! - Slots a log kept vacant are freed. A local restart's history takes back those its logs keep
+//!   ([`SavedLogs`](super::SavedLogs)).
 //! - When assets change order, only game draws whose handles the run can match survive among
 //!   opaque components. Model nodes take their parts' draws again.
 //!

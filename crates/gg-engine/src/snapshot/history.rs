@@ -1,20 +1,20 @@
 //! A local restart's undo history. No recorder or network session takes these logs.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use gg_world::WorldInternal;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use super::{Run, Snapshot, shapes_for};
-use crate::ecs::{Operation, SavedLogs, text_digest};
+use super::{Run, Snapshot};
+use crate::ecs::{Opaque, RestoredLogs, SavedLogs, text_digest};
 use crate::edits::{Authors, operation, operation_value};
 use crate::layer::Edited;
-use crate::reflect::{
-    Shape, Type, Value,
-    text::{self, Text},
-};
-use crate::{Context, Entity, World};
+use crate::reflect::Value;
+use crate::reflect::text::{self, Text};
+use crate::scene_files::Open;
+use crate::{Context, EntityId, World};
 
 /// Bound the copy on the frame thread and the line on disk separately, across all authors.
 const MOST_BYTES: usize = 8 << 20;
@@ -38,8 +38,10 @@ struct Saved {
 
 #[derive(Serialize, Deserialize)]
 struct SavedWorld {
-    shapes: BTreeMap<String, u64>,
     logs: SavedLogs,
+    /// The entities the open scene owns that only the logs can bring back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    made: Vec<u64>,
 }
 
 impl History {
@@ -82,10 +84,10 @@ impl History {
         })
     }
 
-    pub(super) fn write(&self, out: &mut String, world: &World, run: &Run) {
+    pub(super) fn write(&self, out: &mut String, world: &World, open: &Open, run: &Run) {
         let _zone = gg_core::zone!();
         out.push_str("history ");
-        if let Some(saved) = self.saved(world, run)
+        if let Some(saved) = self.saved(world, open, run)
             && let Ok(line) = serde_json::to_string(&saved)
             && line.len() <= MOST_BYTES
         {
@@ -95,14 +97,22 @@ impl History {
         }
     }
 
-    fn saved(&self, world: &World, run: &Run) -> Option<Saved> {
+    fn saved(&self, world: &World, open: &Open, run: &Run) -> Option<Saved> {
         let Self::Taken { authors, held } = self else {
             return None;
         };
-        let current = SavedWorld::capture(world, authors)?;
+        // Two worlds' histories share the line's room, less a sixteenth for what isn't counted: the
+        // logs' heads, `played` and `made`.
+        let room = MOST_BYTES - MOST_BYTES / 16;
+        let budget = match held {
+            Some(_) => room / 2,
+            None => room,
+        };
+        let current = SavedWorld::capture(world, authors, open, budget)?;
         let held = match (held, run) {
-            (Some((authors, played)), Run::Held { world, .. }) => {
-                Some((SavedWorld::capture(world, authors)?, played.clone()))
+            (Some((authors, played)), Run::Held { world, open, .. }) => {
+                let held = SavedWorld::capture(world, authors, open, budget)?;
+                Some((held, played.clone()))
             }
             _ => None,
         };
@@ -124,6 +134,7 @@ impl Snapshot {
     pub(crate) fn restore_history(
         &self,
         world: &mut World,
+        open: &mut Open,
         edited: Option<&mut Edited>,
     ) -> Authors {
         let Some(bytes) = self.history.clone() else {
@@ -139,9 +150,9 @@ impl Snapshot {
             );
             return Authors::default();
         };
-        let current = saved.current.restore(world, &self.from);
+        let current = self.restore_logs(saved.current, world, open);
         if let (Some((held, played)), Some(edited)) = (saved.held, edited) {
-            edited.authors = held.restore(&mut edited.world, &self.from);
+            edited.authors = self.restore_logs(held, &mut edited.world, &mut edited.open);
             // Truncating either stack also drops the copy-only positions outside it.
             let ranges: BTreeMap<_, _> = current
                 .logs(world)
@@ -163,131 +174,122 @@ impl Snapshot {
     }
 }
 
-impl SavedWorld {
-    fn capture(world: &World, authors: &Authors) -> Option<Self> {
-        let logs = SavedLogs::capture(world, authors.logs(world), MOST_BYTES, |op| {
-            world.entity(op.entity()?)?;
-            let value = operation_value(op);
-            if !portable(world, &value) {
-                return None;
+impl Snapshot {
+    /// Restores a world's logs as [`load`](Self::load) restored the world: what's opaque comes back
+    /// alike, and textures go by the snapshot's names.
+    fn restore_logs(&self, saved: SavedWorld, world: &mut World, open: &mut Open) -> Authors {
+        let (same, draws) = self.matched(world, false);
+        let remap;
+        let opaque = match draws {
+            Some(draws) => {
+                remap = move |draw| draws.restore(draw);
+                Opaque::Draws(&remap)
             }
+            None => Opaque::from(same),
+        };
+        let own = self.share_named(world);
+        let authors = saved.restore(world, opaque, open, &self.from);
+        world.share_assets(&own);
+        authors
+    }
+}
+
+impl SavedWorld {
+    fn capture(world: &World, authors: &Authors, open: &Open, budget: usize) -> Option<Self> {
+        let logs = SavedLogs::capture(world, authors.logs(world), budget, |op| {
+            let value = operation_value(op);
             let mut line = String::new();
             text::write(&mut line, &value, world);
-            Some(line)
+            let why = unnamed(world, &value)
+                .then(|| "it holds a texture that no other run can name".to_owned());
+            (line, why)
         })?;
         Some(Self {
             logs,
-            shapes: shapes(world),
+            made: open.kept_gone(world).iter().map(|id| id.get()).collect(),
         })
     }
 
-    fn restore(self, world: &mut World, path: &str) -> Authors {
-        let same = matching(world, &self.shapes);
-        let restored = self.logs.restore(world, |world, line| {
-            let value = Text::parse(line, 1).ok()?.value(world);
-            // A missing entity or asset must not silently become Dead or Opaque.
-            let mut check = String::new();
-            text::write(&mut check, &value, world);
-            if check != line {
-                return None;
-            }
-            let op = operation(&value).ok()?;
-            world.entity(op.entity()?)?;
-            let compatible = match &op {
-                Operation::Set { component, .. }
-                | Operation::Add { component, .. }
-                | Operation::Remove { component, .. }
-                | Operation::Revert { component, .. } => same.contains(component.as_ref()),
-                Operation::Create { components, .. } => components
-                    .iter()
-                    .all(|(component, _)| same.contains(component.as_ref())),
-                _ => true,
-            };
-            compatible.then_some(op)
+    fn restore(
+        self,
+        world: &mut World,
+        opaque: Opaque<'_>,
+        open: &mut Open,
+        path: &str,
+    ) -> Authors {
+        let restored = self.logs.restore(world, opaque, |world, line| {
+            let value = Text::parse(line, 1).ok()?.edit_value(world);
+            // An asset the run lacks reads as `Opaque`, which must not pass for what was there.
+            let mut now = String::new();
+            text::write(&mut now, &value, world);
+            let why =
+                (now != line).then(|| "it names an asset the game doesn't have now".to_owned());
+            Some((operation(&value).ok()?, why))
         });
-        let Some((logs, omitted)) = restored else {
+        let Some(restored) = restored else {
             warn!(
                 code = gg_world::codes::SNAPSHOT_CHANGED.as_str(),
                 path, "The undo history is invalid. The world starts with empty logs"
             );
             return Authors::default();
         };
+        let RestoredLogs {
+            logs,
+            omitted,
+            lost,
+        } = restored;
         if omitted > 0 {
             warn!(
                 code = gg_world::codes::SNAPSHOT_CHANGED.as_str(),
                 path,
                 omitted,
-                "Undo and redo stop at edits that need the previous world's slots, types or assets"
+                "The oldest edits are past undo or redo: the undo history had no room for them, or \
+                 they came before a scene change"
             );
         }
+        if lost > 0 {
+            warn!(
+                code = gg_world::codes::SNAPSHOT_CHANGED.as_str(),
+                path,
+                lost,
+                "Some edits can't be undone or redone, as the restart couldn't keep what that \
+                 needs: an undo or redo that reaches one says why, and drops it"
+            );
+        }
+        // The open scene owns them again, so a save writes one that an undo brings back.
+        let made = self.made.into_iter().filter_map(EntityId::new);
+        open.made.extend(made.filter(|&id| world.keeps_id(id)));
+        open.made.sort_unstable();
+        open.made.dedup();
         Authors::restored(world, logs)
     }
 }
 
-fn portable(world: &World, value: &Value) -> bool {
+/// Whether `value` holds a texture without a name.
+fn unnamed(world: &World, value: &Value) -> bool {
     match value {
-        Value::Entity(entity) => *entity == Entity::DEAD || world.contains(*entity),
-        Value::EntityId(id) => world.entity(*id).is_some(),
-        Value::Texture(texture) => world.assets().name(*texture).is_some(),
-        Value::Option(Some(value)) => portable(world, value),
-        Value::List(values) => values.iter().all(|value| portable(world, value)),
+        Value::Texture(texture) => world.assets().name(*texture).is_none(),
+        Value::Option(Some(value)) => unnamed(world, value),
+        Value::List(values) => values.iter().any(|value| unnamed(world, value)),
         Value::Struct(fields) | Value::Variant(_, fields) => {
-            fields.iter().all(|(_, value)| portable(world, value))
+            fields.iter().any(|(_, value)| unnamed(world, value))
         }
-        _ => true,
-    }
-}
-
-fn shapes(world: &World) -> BTreeMap<String, u64> {
-    let types = world.types();
-    shapes_for(types, types.iter().map(|(index, _)| index))
-        .into_iter()
-        .map(|(name, digest)| (name.to_owned(), digest))
-        .collect()
-}
-
-/// Shapes name nested types by name, so a change in a nested type rules out its container too.
-fn matching(world: &World, saved: &BTreeMap<String, u64>) -> HashSet<String> {
-    let types = world.types();
-    let mut same: HashSet<_> = shapes(world)
-        .into_iter()
-        .filter_map(|(name, digest)| (saved.get(&name) == Some(&digest)).then_some(name))
-        .collect();
-    loop {
-        let before = same.len();
-        for (_, info) in types.iter() {
-            let accepts = |field: &crate::reflect::Field| {
-                let mut ty = &field.ty;
-                while let Type::Array(inner, _) | Type::List(inner) | Type::Option(inner) = ty {
-                    ty = inner;
-                }
-                !matches!(ty, Type::Named(index) if !same.contains(types.info(*index).name.as_ref()))
-            };
-            let compatible = match &info.shape {
-                Shape::Struct { fields, .. } => fields.iter().all(accepts),
-                Shape::Enum(variants) => variants
-                    .iter()
-                    .flat_map(|variant| &variant.fields)
-                    .all(accepts),
-                Shape::Opaque => true,
-            };
-            if !compatible {
-                same.remove(info.name.as_ref());
-            }
-        }
-        if same.len() == before {
-            return same;
-        }
+        _ => false,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assets::Asset;
+    use crate::dirs::tests::Scratch;
+    use crate::ecs::Operation;
     use crate::edits::{Done, Edit};
     use crate::layer::{Offered, Stack};
+    use crate::model::tests::{added, imported};
+    use crate::reflect::Reflect;
     use crate::snapshot::{Of, Playback, write_paused};
-    use crate::{EntityId, Transform};
+    use crate::{Entity, MeshDraw, ModelNode, Name, Transform};
 
     fn snapshot(cx: &Context) -> Snapshot {
         let run = match &cx.dev.edited {
@@ -397,6 +399,145 @@ mod tests {
         assert_eq!(x(&cx, id), 0.0);
     }
 
+    /// A project's context as each of its runs makes it, with two models and a prefab.
+    fn run(seed: u64) -> Context {
+        let mut cx = Context::seeded(seed);
+        cx.project.start = Some("start.ron".into());
+        added(&mut cx, "m", imported());
+        let mut one = imported();
+        one.parts.truncate(1);
+        added(&mut cx, "n", one);
+        let world = cx.world_mut();
+        world.register::<PointsAt>().expect("PointsAt");
+        let assets = world.assets_mut();
+        assets.add_prefab("lamp".into(), "lamp".into(), Some(lamp("bulb").into()));
+        cx
+    }
+
+    /// A prefab of a root and `bulb` under it.
+    fn lamp(bulb: &str) -> String {
+        format!(
+            r#"(entities: {{
+            "00000000000000a1": (Name: ("lamp"), PointsAt: (target: "00000000000000b2")),
+            "00000000000000b2": (Name: ("{bulb}"), Parent: ("00000000000000a1")),
+        }})"#
+        )
+    }
+
+    fn apply(operation: Operation) -> Edit {
+        Edit::Apply {
+            author: "a".into(),
+            operations: vec![operation],
+        }
+    }
+
+    fn draws(cx: &Context) -> Vec<(Entity, MeshDraw)> {
+        let draws = cx.world().query::<(Entity, &MeshDraw)>();
+        let mut draws: Vec<_> = draws.map(|(entity, &draw)| (entity, draw)).collect();
+        draws.sort_unstable_by_key(|&(entity, _)| entity);
+        draws
+    }
+
+    /// Restarted before every step, a run undoes and redoes what one that never restarts does.
+    /// What was taken out comes back under its handles and IDs, and is named again.
+    #[test]
+    fn a_restart_before_every_step_loses_nothing_edits_took_out() {
+        let mut stack = Stack::default();
+        let mut cx = run(1);
+        let model = cx.world().assets().model("m").expect("m");
+        let other = cx.world().assets().model("n").expect("n");
+        let lamp = cx.world().assets().prefab("lamp").expect("lamp");
+        let world = cx.world_mut();
+        let named = |name: &str| (Transform::IDENTITY, Name(name.into()));
+        let top = world.spawn(named("top"));
+        let kids = ["first", "second", "third"].map(|name| world.spawn(named(name)));
+        let under = world.spawn(PointsAt { target: kids[1] });
+        for kid in kids {
+            world.set_parent(kid, Some(top)).expect("under it");
+        }
+        world.set_parent(under, Some(kids[1])).expect("under it");
+        let outside = [1, 2].map(|kid| world.spawn(PointsAt { target: kids[kid] }));
+        let back = PointsAt { target: outside[0] };
+        world.insert(kids[1], back).expect("alive");
+        let root = model.spawn(world, Transform::IDENTITY);
+        let copies = [0; 3].map(|_| model.spawn(world, Transform::IDENTITY));
+        let lamps = [0; 3].map(|_| {
+            let lamp = lamp.spawn(world, Transform::IDENTITY);
+            lamp.expect("spawned")
+        });
+        let draw = MeshDraw::from_parts(0, 0, true, false, &[7]).expect("a draw");
+        let drawn = world.spawn((Transform::IDENTITY, draw));
+        stack.attach(&mut cx).expect("attached");
+        let id = |entity| cx.world().id(entity).expect("alive");
+        let remove = |entity, component: &str| Operation::Remove {
+            entity: id(entity),
+            component: component.to_owned().into(),
+        };
+        let delete = |entity| Operation::Delete { entity: id(entity) };
+        let set = |entity, component: &str, path: &str, value| Operation::Set {
+            entity: id(entity),
+            component: component.to_owned().into(),
+            path: path.into(),
+            value,
+        };
+        let edits = [
+            Operation::Create {
+                entity: None,
+                parent: Some(id(top)),
+                components: vec![("Name".into(), Name("made".into()).to_value())],
+            },
+            set(kids[1], "Name", "0", Value::String("renamed".into())),
+            delete(under),
+            delete(kids[2]),
+            // Its undo names an entity that's out.
+            set(outside[1], "PointsAt", "target", Value::Entity(outside[0])),
+            remove(kids[0], "Name"),
+            remove(drawn, "MeshDraw"),
+            delete(kids[1]),
+            set(root, "ModelRoot", "0", Value::Model(other)),
+            remove(copies[0], "ModelRoot"),
+            delete(copies[1]),
+            Operation::Unlink {
+                entity: id(lamps[0]),
+            },
+            remove(lamps[1], "PrefabRoot"),
+            delete(lamps[2]),
+            delete(top),
+            delete(outside[0]),
+        ];
+        let steps = edits.len();
+        for operation in edits {
+            let said = operation.to_string();
+            offer(&mut stack, &mut cx, apply(operation), false).expect(&said);
+        }
+        assert_eq!(cx.scene.scenes.open.made.len(), 1);
+        let mut again = Stack::default();
+        let mut restarted = run(2);
+        let saved = snapshot(&cx);
+        (again.restore(&mut restarted, &saved, true)).expect("restored");
+        for step in 0..2 * steps {
+            let edit = |author: &str| match step < steps {
+                true => undo(author),
+                false => Edit::Redo {
+                    author: author.into(),
+                    force: false,
+                },
+            };
+            let done = offer(&mut stack, &mut cx, edit("a"), false).expect("stepped");
+            let what = format!("step {step}: {done:?}");
+            let now = offer(&mut again, &mut restarted, edit("a"), false).expect(&what);
+            assert_eq!(now, done, "step {step}");
+            assert_eq!(restarted.world().hash(), cx.world().hash(), "{what}");
+            assert_eq!(draws(&restarted), draws(&cx), "{what}");
+            let made = |cx: &Context| cx.scene.scenes.open.made.clone();
+            assert_eq!(made(&restarted), made(&cx), "{what}");
+            let saved = snapshot(&restarted);
+            again = Stack::default();
+            (again.restore(&mut restarted, &saved, true)).expect(&what);
+            assert_eq!(restarted.world().hash(), cx.world().hash(), "{what}");
+        }
+    }
+
     #[derive(Clone, crate::Component)]
     #[reflect(name = "Data")]
     struct Before {
@@ -407,43 +548,151 @@ mod tests {
     #[reflect(name = "Data")]
     struct After {
         value: i64,
+        #[reflect(default = 3)]
+        added: i32,
     }
 
+    #[derive(Clone, crate::Component)]
+    struct Removed {
+        value: i32,
+    }
+
+    /// Entities a deletion took, and whole components set, come back as the world does where types
+    /// and assets changed, and the undo says how they differ. An edit of a component that
+    /// the game no longer has, or that no restart can keep, is refused whole, and leaves the edits
+    /// before it to undo.
     #[test]
-    fn a_changed_component_ends_history_at_the_whole_edit_and_keeps_newer_ones() {
+    fn an_undo_after_a_code_edit_says_what_it_could_not_give_back() {
+        let dir = Scratch::new("history-code-edit");
+        std::fs::create_dir_all(&dir.0).expect("a directory");
+        let path = dir.0.join("lamp.prefab");
+        let run = |seed, meshes: &[&str], bulb| {
+            std::fs::write(&path, lamp(bulb)).expect("written");
+            let mut cx = Context::seeded(seed).root(&dir.0);
+            for name in meshes {
+                let mesh = cx.add_mesh(name, &[[0.0f32; 3]; 3], &[0, 1, 2]);
+                mesh.expect("a mesh");
+            }
+            cx.load_named([Asset::Model("gg:cube"), Asset::Model("gg:sphere")], false);
+            cx.world_mut().register::<PointsAt>().expect("PointsAt");
+            let lamp = cx.add_prefab("lamp", "lamp.prefab").expect("a prefab");
+            (cx, lamp)
+        };
         let mut stack = Stack::default();
-        let mut cx = Context::seeded(1);
-        let entity = cx
-            .world_mut()
-            .spawn((Transform::IDENTITY, Before { value: 5 }));
-        let id = cx.world().id(entity).expect("alive");
+        let (mut cx, prefab) = run(1, &["tri"], "bulb");
+        let model = cx.world().assets().model("gg:cube").expect("a cube");
+        let other = cx.world().assets().model("gg:sphere").expect("a sphere");
+        let world = cx.world_mut();
+        // No shader of the game's draws it, so the next run can't match it.
+        let draw = MeshDraw::from_parts(0, 0, true, false, &[]).expect("a draw");
+        let entity = world.spawn((
+            Transform::IDENTITY,
+            Before { value: 5 },
+            Removed { value: 1 },
+            draw,
+        ));
+        let undrawn = world.spawn((Transform::IDENTITY, draw));
+        let roots = [0; 2].map(|_| model.spawn(world, Transform::IDENTITY));
+        let lamps = [0; 2].map(|_| prefab.spawn(world, Transform::IDENTITY).expect("spawned"));
+        let id = |entity| world.id(entity).expect("alive");
+        let (id, undrawn, roots, lamps) = (id(entity), id(undrawn), roots.map(id), lamps.map(id));
+        let drawn = |cx: &Context| cx.world().query::<(&ModelNode, &MeshDraw)>().count();
+        let nodes = drawn(&cx);
+        assert_ne!(nodes, 0);
         stack.attach(&mut cx).expect("attached");
+        let set = |component: &'static str| Operation::Set {
+            entity: id,
+            component: component.into(),
+            path: "value".into(),
+            value: Value::Int(7),
+        };
         stack.edit(&mut cx, set_x("a", id, 1.0)).expect("first");
         let mut mixed = set_x("a", id, 2.0);
         if let Edit::Apply { operations, .. } = &mut mixed {
-            operations.push(Operation::Set {
-                entity: id,
-                component: "Data".into(),
-                path: "value".into(),
-                value: Value::Int(7),
-            });
+            operations.push(set("Removed"));
         }
         stack.edit(&mut cx, mixed).expect("mixed");
-        stack.edit(&mut cx, set_x("a", id, 3.0)).expect("last");
+        let whole = Operation::Set {
+            entity: id,
+            component: "Data".into(),
+            path: String::new(),
+            value: Before { value: 6 }.to_value(),
+        };
+        stack.edit(&mut cx, apply(whole)).expect("whole");
+        stack.edit(&mut cx, apply(set("Data"))).expect("data");
+        let remove = apply(Operation::Remove {
+            entity: undrawn,
+            component: "MeshDraw".into(),
+        });
+        stack.edit(&mut cx, remove).expect("removed");
+        for entity in [id, roots[0], lamps[0]] {
+            let delete = apply(Operation::Delete { entity });
+            stack.edit(&mut cx, delete).expect("deleted");
+        }
+        cx.reload_prefab(prefab, &path, lamp("saved"), false);
+        let delete = apply(Operation::Delete { entity: lamps[1] });
+        stack.edit(&mut cx, delete).expect("deleted");
+        let swap = apply(Operation::Set {
+            entity: roots[1],
+            component: "ModelRoot".into(),
+            path: "0".into(),
+            value: Value::Model(other),
+        });
+        stack.edit(&mut cx, swap).expect("another model");
         let saved = snapshot(&cx);
 
         let mut stack = Stack::default();
-        let mut cx = Context::seeded(2);
+        let (mut cx, prefab) = run(2, &["first", "tri"], "saved");
         cx.world_mut().register::<After>().expect("Data");
         stack.restore(&mut cx, &saved, true).expect("restored");
-        assert_eq!(x(&cx, id), 3.0);
-        stack.edit(&mut cx, undo("a")).expect("last");
+        cx.reload_prefab(prefab, &path, lamp("saved again"), false);
+        // What this run lacks doesn't keep the next restart from saving it.
+        snapshot(&cx);
+        let step = |stack: &mut Stack, cx: &mut Context| match stack.edit(cx, undo("a")) {
+            Ok(Done::Stepped(Some(step))) => Ok(step.changed.join("; ")),
+            Ok(done) => panic!("{done:?}"),
+            Err(error) => Err(error),
+        };
+        // A model's nodes take its draws as they are now.
+        assert_eq!(step(&mut stack, &mut cx).expect("the model"), "");
+        assert_eq!(drawn(&cx), nodes / 2);
+        // An instance takes what its prefab's file says now, if the run it went in knew the last.
+        let bulb = |cx: &Context, lamp| {
+            let lamp = cx.world().entity(lamp).expect("back");
+            let bulb = cx.world().get::<PointsAt>(lamp).expect("PointsAt").target;
+            cx.world().get::<Name>(bulb).expect("a bulb").0.clone()
+        };
+        assert_eq!(step(&mut stack, &mut cx).expect("a lamp"), "");
+        assert_eq!(bulb(&cx, lamps[1]), "saved again");
+        let changed = step(&mut stack, &mut cx).expect("a lamp");
+        assert!(changed.contains("prefab file's changes"), "{changed}");
+        assert_eq!(bulb(&cx, lamps[0]), "bulb");
+        assert_eq!(step(&mut stack, &mut cx).expect("the root"), "");
+        assert_eq!(drawn(&cx), nodes);
+        let changed = step(&mut stack, &mut cx).expect("the deletion");
+        for left in ["`Removed`: left out", "`MeshDraw`: "] {
+            assert!(changed.contains(left), "{changed}");
+        }
+        let entity = cx.world().entity(id).expect("back");
+        let data = |cx: &Context| {
+            let &After { value, added } = cx.world().get(entity).expect("Data");
+            (value, added)
+        };
+        assert_eq!(data(&cx), (7, 3));
+        let refused = step(&mut stack, &mut cx).expect_err("the draw");
+        assert_eq!(refused.code(), "ops.lost");
+        assert!(refused.to_string().contains("`MeshDraw`: "), "{refused}");
+        assert_eq!(step(&mut stack, &mut cx).expect("data"), "");
+        assert_eq!(data(&cx), (6, 3));
+        let changed = step(&mut stack, &mut cx).expect("the whole of it");
+        assert!(changed.contains("`Data.added`: added"), "{changed}");
+        assert_eq!(data(&cx), (5, 3));
+        let refused = step(&mut stack, &mut cx).expect_err("Removed");
+        assert_eq!(refused.code(), "reflect.unknown_type");
+        assert!(refused.to_string().contains("`Removed"), "{refused}");
         assert_eq!(x(&cx, id), 2.0);
-        assert_eq!(
-            stack.edit(&mut cx, undo("a")).expect("mixed"),
-            Done::Stepped(None)
-        );
-        assert_eq!(x(&cx, id), 2.0);
+        assert_eq!(step(&mut stack, &mut cx).expect("the first"), "");
+        assert_eq!(x(&cx, id), 0.0);
         let refused = Snapshot::sent(saved.file, "peer".into(), "Tested")
             .err()
             .expect("local history");
@@ -496,7 +745,8 @@ mod tests {
             operations: vec![operation],
         };
         authors.edit(&mut world, edit).expect("cleared");
-        let history = SavedWorld::capture(&world, &authors).expect("history");
+        let mut open = Open::default();
+        let history = SavedWorld::capture(&world, &authors, &open, MOST_BYTES).expect("history");
 
         let mut loaded = World::seeded(3);
         let filler = loaded.spawn(Transform::IDENTITY);
@@ -507,12 +757,101 @@ mod tests {
         });
         assert_eq!(world.id(target), loaded.id(now));
         assert_ne!(target, now);
-        let mut authors = history.restore(&mut loaded, "test");
+        let mut authors = history.restore(&mut loaded, Opaque::Keep, &mut open, "test");
         authors.edit(&mut loaded, undo("a")).expect("undone");
         assert_eq!(
             loaded.get::<PointsAt>(holder).expect("reference").target,
             now
         );
+    }
+
+    /// The oldest edits of any author go for room, never the whole history, however many name
+    /// what's gone.
+    #[test]
+    fn a_history_past_its_room_keeps_the_newest_edits() {
+        const ROOM: usize = 16 << 10;
+        let mut world = World::seeded(3);
+        let target = world.spawn(Transform::IDENTITY);
+        let moved = world.spawn(Transform::IDENTITY);
+        for _ in 0..400 {
+            world.spawn(PointsAt { target });
+        }
+        let mut loaded = world.clone();
+        loaded.despawn(target).expect("alive");
+        let [target, moved] = [target, moved].map(|entity| world.id(entity).expect("alive"));
+        let mut authors = Authors::default();
+        for x in 0..50 {
+            let set = set_x("a", moved, f64::from(x));
+            authors.edit(&mut world, set).expect("set");
+        }
+        let set = set_x("b", moved, 0.5);
+        authors.edit(&mut world, set).expect("set");
+        let delete = apply(Operation::Delete { entity: target });
+        authors.edit(&mut world, delete).expect("deleted");
+        let mut open = Open::default();
+        let saved = SavedWorld::capture(&world, &authors, &open, ROOM).expect("history");
+        let line = serde_json::to_string(&saved).expect("JSON").len();
+        assert!(line <= ROOM + ROOM / 16, "{line}");
+        let mut authors = saved.restore(&mut loaded, Opaque::Keep, &mut open, "test");
+        let kept = authors.entries(&loaded);
+        assert!((3..52).contains(&kept), "{kept}");
+        authors.edit(&mut loaded, undo("a")).expect("undone");
+        assert!(loaded.entity(target).is_some());
+        let undone = authors.edit(&mut loaded, undo("b")).expect("undone");
+        assert!(matches!(undone, Done::Stepped(Some(_))));
+    }
+
+    /// An undo after a restart still can't take back what another author set later on an entity
+    /// that was deleted as the run restarted.
+    #[test]
+    fn a_restart_keeps_who_set_what_on_entities_deleted() {
+        let mut stack = Stack::default();
+        let mut cx = Context::seeded(1);
+        let entity = cx.world_mut().spawn(Transform::IDENTITY);
+        let id = cx.world().id(entity).expect("alive");
+        stack.attach(&mut cx).expect("attached");
+        for (author, to) in [("b", 1.0), ("a", 2.0)] {
+            offer(&mut stack, &mut cx, set_x(author, id, to), false).expect("set");
+        }
+        let delete = apply(Operation::Delete { entity: id });
+        offer(&mut stack, &mut cx, delete, false).expect("deleted");
+        let saved = snapshot(&cx);
+        let mut stack = Stack::default();
+        let mut cx = Context::seeded(2);
+        stack.restore(&mut cx, &saved, true).expect("restored");
+        offer(&mut stack, &mut cx, undo("a"), false).expect("back");
+        let refused = offer(&mut stack, &mut cx, undo("b"), false).expect_err("over a's");
+        assert_eq!(refused.code(), "ops.overwrites");
+        assert_eq!(x(&cx, id), 2.0);
+    }
+
+    /// As a copy plays, an undo of what the restart lost drops it from the world as edited's log
+    /// too. So that world takes the undos of the edits before it.
+    #[test]
+    fn an_edit_a_restart_lost_goes_from_both_worlds_logs() {
+        let mut stack = Stack::default();
+        let mut cx = Context::seeded(1);
+        let entity = (cx.world_mut()).spawn((Transform::IDENTITY, Removed { value: 1 }));
+        let id = cx.world().id(entity).expect("alive");
+        stack.attach(&mut cx).expect("attached");
+        offer(&mut stack, &mut cx, set_x("a", id, 1.0), false).expect("set");
+        let remove = apply(Operation::Remove {
+            entity: id,
+            component: "Removed".into(),
+        });
+        offer(&mut stack, &mut cx, remove, false).expect("removed");
+        stack.play(&mut cx, 0);
+        let saved = snapshot(&cx);
+        let mut stack = Stack::default();
+        let mut cx = Context::seeded(2);
+        stack.restore(&mut cx, &saved, true).expect("restored");
+        let refused = offer(&mut stack, &mut cx, undo("a"), false).expect_err("no such type");
+        assert_eq!(refused.code(), "ops.lost");
+        assert!(stack.take_not_kept().is_none());
+        offer(&mut stack, &mut cx, undo("a"), false).expect("undone");
+        assert!(stack.take_not_kept().is_none());
+        stack.stop(&mut cx);
+        assert_eq!(x(&cx, id), 0.0);
     }
 
     #[test]
@@ -549,14 +888,13 @@ mod tests {
         stack.restore(&mut cx, &saved, true).expect("restored");
         assert_eq!(
             cx.dev.edited.as_ref().expect("held").played,
-            [("a".into(), 2)]
+            [("a".into(), 0), ("a".into(), 1), ("a".into(), 2)]
         );
-        offer(&mut stack, &mut cx, undo("a"), false).expect("undo create");
+        for _ in 0..3 {
+            offer(&mut stack, &mut cx, undo("a"), false).expect("undone");
+        }
         assert!(cx.world().entity(ids[0]).is_none());
-        assert_eq!(
-            offer(&mut stack, &mut cx, undo("a"), false).expect("boundary"),
-            Done::Stepped(None)
-        );
+        assert!(stack.take_not_kept().is_none(), "the copy's alone");
         for i in 0..1_001 {
             offer(&mut stack, &mut cx, set_x("a", id, f64::from(i)), i == 0).expect("set");
         }

@@ -357,8 +357,8 @@ pub(crate) struct Open {
     /// - Those its file's saves took out of the text.
     ///
     /// Each is listed once, in ID order. Gone ones are kept while a log keeps their IDs, for an
-    /// undo. They go as the log lets the IDs go ([`forget_released`](Self::forget_released)), and
-    /// snapshots leave them out, because no log of a restored run brings them back.
+    /// undo. They go as the log lets the IDs go ([`forget_released`](Self::forget_released)). A
+    /// snapshot keeps them with the logs.
     pub(crate) made: Vec<EntityId>,
     /// Whether an author's edit has applied since the scene was last saved, opened or made new, or
     /// since its file's save applied.

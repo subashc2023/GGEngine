@@ -65,11 +65,29 @@ pub(crate) enum Edit {
 /// What an edit did.
 ///
 /// For an apply, it is the IDs the apply's creates and duplicates spawned, in order. For an undo
-/// or redo, it is the operations of the edit it stepped through, if any.
+/// or redo, it is the edit it stepped through, if any.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Done {
     Applied(Vec<EntityId>),
-    Stepped(Option<Vec<Operation>>),
+    Stepped(Option<Step>),
+}
+
+/// An edit an undo or redo stepped through.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Step {
+    pub(crate) operations: Vec<Operation>,
+    /// How what it gave back differs from what was taken out ([`Log::changed`]).
+    pub(crate) changed: Vec<String>,
+}
+
+impl Step {
+    /// The step `log` just made, if it `stepped`, through the edit of `operations`.
+    fn made(stepped: bool, operations: Option<Vec<Operation>>, log: &Log) -> Option<Self> {
+        Some(Self {
+            operations: operations.filter(|_| stepped)?,
+            changed: log.changed().to_vec(),
+        })
+    }
 }
 
 /// Each author's log, in the order the authors first edited, for the world with serial `world`.
@@ -156,7 +174,7 @@ impl Authors {
                 } else {
                     log.undo(world)?
                 };
-                Ok(Done::Stepped(undone.then_some(undoable).flatten()))
+                Ok(Done::Stepped(Step::made(undone, undoable, log)))
             }
             Edit::Redo { author, force } => {
                 let log = &mut self.author(author).log;
@@ -166,7 +184,7 @@ impl Authors {
                 } else {
                     log.redo(world)?
                 };
-                Ok(Done::Stepped(redone.then_some(redoable).flatten()))
+                Ok(Done::Stepped(Step::made(redone, redoable, log)))
             }
         }
     }
@@ -925,7 +943,11 @@ mod tests {
         assert_eq!(refused.code(), "ops.overwrites", "{message}");
         assert!(message.contains("`editor` has set"), "{message}");
         let done = authors.edit(&mut world, undo(true)).expect("forced");
-        assert_eq!(done, Done::Stepped(Some(vec![set(id, 1.0)])));
+        let step = Step {
+            operations: vec![set(id, 1.0)],
+            changed: vec![],
+        };
+        assert_eq!(done, Done::Stepped(Some(step)));
         for edit in [
             undo(true),
             Edit::Redo {

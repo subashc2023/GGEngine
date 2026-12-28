@@ -319,8 +319,20 @@ impl Ticker for Play"#,
     refused(&game, &["--agent", "one", "undo"], "ops.overwrites");
     printed(&game, &["--agent", "two", "undo"]);
     let x = steer(&game, x, 2.0);
+    let create = r#"[{"create": {"components": {"Name": "crate"}}}]"#;
+    let made = printed(&game, &["--agent", "three", "apply", create]);
+    let made: Value = serde_json::from_str(&made).expect("JSON");
+    let id = made["entities"][0].as_str().expect("an ID");
+    printed(&game, &["--agent", "three", "set", id, "Name.0", "box"]);
+    let delete = format!(r#"[{{"delete": {{"id": "{id}"}}}}]"#);
+    printed(&game, &["--agent", "three", "apply", &delete]);
     edit(&game, &[("v * 2.0", "v * 3.0")]);
     wait(&game, "one", &["restarted"]);
+    // The restart kept the deletion to undo, and the edit before it.
+    for name in ["box", "crate"] {
+        printed(&game, &["--agent", "three", "undo"]);
+        assert_eq!(printed(&game, &["get", id, "Name.0"]), format!("{name:?}"));
+    }
     let x = steer(&game, x, 3.0);
 
     // The new input isn't in the original build's dep-info. A save to it alone must reach play.

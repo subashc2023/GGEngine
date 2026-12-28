@@ -1,16 +1,71 @@
-//! Inverses that another build can check and apply through the ordinary operations.
+//! Inverses that another build can check and apply.
+//!
+//! What an edit took out of the world is saved as a world of its own, like a snapshot's. So it
+//! comes back by the rules the world does: matched to types that changed since, its assets found
+//! by name. An inverse that can't be kept says why when an undo or redo reaches it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
+use std::sync::Arc;
 
+use gg_core::{Error, base64};
 use serde::{Deserialize, Serialize};
 
-use super::{EntityId, Excluded, Inverse, Operation, PrefabRoot, Undo, World, holds_opaque};
+use super::{
+    Entity, EntityId, Excluded, Expanding, Inverse, Linked, Operation, Parent, Prefab, PrefabRoot,
+    Row, Taken, Template, Undo, World, holds_opaque,
+};
+use crate::codes;
+use crate::ecs::table::{AnyColumn, ComponentId};
+use crate::ecs::{Budget, Opaque};
+use crate::reflect::Value;
+use crate::{Model, ModelRoot};
+
+/// An entity's handle in the saved world. A restart loads each entity into the slot it had.
+pub(in crate::ecs) type Handle = (u32, NonZeroU32);
+
+pub(in crate::ecs) fn handle(entity: Entity) -> Handle {
+    (entity.index, entity.generation)
+}
+
+/// An operation read back by [`Restoring::decode`], and why this run can't apply it, if it can't.
+pub(in crate::ecs) type Decoded = (Operation, Option<String>);
+
+/// What the inverses of a world are saved with.
+pub(in crate::ecs) struct Saving<'a> {
+    pub(in crate::ecs) world: &'a World,
+    /// The entities its logs keep slots for.
+    pub(in crate::ecs) vacated: &'a HashMap<Entity, EntityId>,
+    /// An operation's text, and why another run can't read it as it is, if it can't.
+    pub(in crate::ecs) encode: &'a dyn Fn(&Operation) -> (String, Option<String>),
+}
+
+/// What inverses are restored with, for a world loaded from the same snapshot.
+pub(in crate::ecs) struct Restoring<'a> {
+    pub(in crate::ecs) world: &'a World,
+    /// The handles the vacated entities come back under, by those they had.
+    pub(in crate::ecs) vacated: &'a HashMap<Entity, Entity>,
+    /// How what's opaque comes back, as it did in the world.
+    pub(in crate::ecs) opaque: Opaque<'a>,
+    /// Reverses [`Saving::encode`]. `None` for text that isn't an operation's.
+    pub(in crate::ecs) decode: &'a dyn Fn(&str) -> Option<Decoded>,
+}
+
+impl Restoring<'_> {
+    fn entity(&self, (index, generation): Handle) -> Entity {
+        let entity = Entity { index, generation };
+        self.vacated.get(&entity).copied().unwrap_or(entity)
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 pub(in crate::ecs) struct SavedInverse {
     action: Action,
     trues: Vec<(String, u64)>,
     exclusive: Vec<SavedExclusive>,
+    /// [`Inverse::changed`] of a restart before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    changed: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -22,23 +77,107 @@ struct SavedExclusive {
 #[derive(Serialize, Deserialize)]
 enum Action {
     Apply(String),
+    /// [`Apply`](Self::Apply), and each entity its values name that a log keeps the slot of, by
+    /// its place among the entities they name. The text gives those as dead.
+    Naming(String, Vec<(usize, Handle)>),
+    /// A set whose old value is its whole component, or held opaque parts it took out, and that
+    /// old component.
+    Set {
+        set: Box<Action>,
+        before: SavedRows,
+    },
+    Put {
+        entity: u64,
+        row: SavedRows,
+    },
     Uncreate(Vec<u64>),
+    Restore {
+        taken: SavedTaken,
+        created: bool,
+    },
+    /// `taken`'s rows are the entities the prefab gave, then the last `nodes` of its IDs' models'
+    /// nodes, then the root's own row with its `PrefabRoot`.
+    Relink {
+        entity: u64,
+        taken: SavedTaken,
+        nodes: usize,
+        given: Vec<String>,
+        spawned: Vec<u64>,
+    },
+    /// `nodes`' last row, past its IDs, is the root's `ModelRoot`, which gives nodes their draws.
+    Model {
+        entity: u64,
+        inner: Box<Action>,
+        nodes: SavedTaken,
+    },
+    /// What the refusal of an undo or redo says.
+    Lost(String),
+}
+
+/// Entities an edit took out, in its order.
+#[derive(Serialize, Deserialize)]
+struct SavedTaken {
+    ids: Vec<u64>,
+    rows: SavedRows,
+    /// The instances among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    instances: Vec<u64>,
+    /// What its undo can't do for them in another run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    changed: Vec<String>,
+}
+
+/// What [`SavedTaken::restore`] gives: the entities, their instances, and the row after theirs, if
+/// there's one.
+struct Given {
+    taken: Vec<Taken>,
+    instances: Vec<(EntityId, Arc<Template>)>,
+    root: Option<Row>,
+}
+
+/// Rows out of the world, saved as [`World::save_packed`] saves a world of only them.
+///
+/// Row `i`'s entity is in that world's slot `i`. An entity a row names is in the slot of its place
+/// in `entities`, without components if it isn't a row's.
+#[derive(Serialize, Deserialize)]
+struct SavedRows {
+    /// The rows' entities, then the others that rows name.
+    entities: Vec<Handle>,
+    rows: usize,
+    /// The parent of each row whose parent isn't a row's entity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parents: Vec<(usize, Handle)>,
+    /// The world, in base64.
+    world: String,
+}
+
+/// A row to save, with its entity ([`Entity::DEAD`] for one that no other row may name) and its
+/// entity's parent.
+struct Out<'a> {
+    entity: Entity,
+    parent: Option<Entity>,
+    row: Vec<(ComponentId, &'a dyn AnyColumn)>,
+}
+
+fn out(row: &Row) -> impl Iterator<Item = (ComponentId, &dyn AnyColumn)> {
+    row.iter().map(|(id, column)| (*id, &**column))
 }
 
 impl Inverse {
+    /// It for another run, or why that run can't undo with it.
+    ///
     /// A snapshot ends every gesture and append, so the whole column kept for a set's exact
-    /// rollback can go. An opaque edit or a vacated slot needs the old world's typed state.
-    pub(in crate::ecs) fn saved(
-        &self,
-        world: &World,
-        encode: &impl Fn(&Operation) -> Option<String>,
-    ) -> Option<SavedInverse> {
-        if !self.of(world) {
-            return None;
-        }
+    /// rollback can go.
+    pub(in crate::ecs) fn saved(&self, saving: &Saving<'_>) -> SavedInverse {
+        let world = saving.world;
         let mut exclusive = Vec::new();
-        let mut action = &self.undo;
-        while let Undo::Exclusive { undo, excluded, to } = action {
+        let mut undo = &self.undo;
+        while let Undo::Exclusive {
+            undo: inner,
+            excluded,
+            to,
+        } = undo
+        {
             let fields = excluded.iter().map(|field| {
                 (
                     field.entity.get(),
@@ -50,111 +189,495 @@ impl Inverse {
                 to: *to,
                 fields: fields.collect(),
             });
-            action = undo;
+            undo = inner;
         }
-        let action = match action {
-            Undo::Apply(op)
-            | Undo::Set {
-                set: op,
-                before: None,
-                ..
-            } => Action::Apply(encode(op)?),
-            Undo::Uncreate(ids) => Action::Uncreate(ids.iter().map(|id| id.get()).collect()),
-            Undo::Put {
+        let action = if self.of(world) {
+            undo.saved(saving).unwrap_or_else(Action::Lost)
+        } else {
+            Action::Lost("it was made in another world".to_owned())
+        };
+        let trues = self.trues.iter().filter_map(|&(component, entity)| {
+            let name = world.components.name_of(component)?;
+            Some((name.to_owned(), entity.get()))
+        });
+        SavedInverse {
+            action,
+            trues: trues.collect(),
+            exclusive,
+            changed: self.changed.clone(),
+        }
+    }
+
+    /// The entities it keeps slots for.
+    pub(in crate::ecs) fn vacated(&self) -> Vec<(Entity, EntityId)> {
+        fn each<'a>(undo: &'a Undo, taken: &mut Vec<&'a Taken>) {
+            match undo {
+                Undo::Restore { taken: these, .. } => taken.extend(these),
+                Undo::Relink { put, .. } => taken.extend(put.taken.iter().chain(&put.nodes)),
+                Undo::Model { inner, nodes, .. } => {
+                    each(inner, taken);
+                    taken.extend(nodes);
+                }
+                Undo::Exclusive { undo, .. } => each(undo, taken),
+                Undo::Apply(_)
+                | Undo::Set { .. }
+                | Undo::Put { .. }
+                | Undo::Uncreate(_)
+                | Undo::Link { .. }
+                | Undo::Lost(_) => {}
+            }
+        }
+        let mut taken = Vec::new();
+        each(&self.undo, &mut taken);
+        taken.iter().map(|taken| (taken.entity, taken.id)).collect()
+    }
+
+    /// Whether a restart couldn't keep it, so that it's refused.
+    pub(in crate::ecs) fn lost(&self) -> bool {
+        let mut undo = &self.undo;
+        while let Undo::Exclusive { undo: inner, .. } | Undo::Model { inner, .. } = undo {
+            undo = inner;
+        }
+        matches!(undo, Undo::Lost(_))
+    }
+}
+
+impl Undo {
+    /// It for another run. Fails with why that run can't have it.
+    fn saved(&self, saving: &Saving<'_>) -> Result<Action, String> {
+        let world = saving.world;
+        let one = |entity: EntityId, component: ComponentId, column: &dyn AnyColumn| {
+            let row = Out {
+                entity: world.entity(entity).unwrap_or(Entity::DEAD),
+                parent: None,
+                row: vec![(component, column)],
+            };
+            SavedRows::new(world, &[row])
+        };
+        Ok(match self {
+            Self::Apply(operation) => saving.operation(operation)?,
+            Self::Set { set, before, .. } => {
+                let op = saving.operation(set)?;
+                let Operation::Set {
+                    entity,
+                    component,
+                    path,
+                    value,
+                } = set
+                else {
+                    unreachable!("a set's inverse is a set")
+                };
+                // A restart may have lost the type.
+                let before = match (before, world.components.named(component)) {
+                    (Some(before), Some(id)) => Some(one(*entity, id, &**before)?),
+                    (None, Some(id)) if path.is_empty() => (world.build(id, component, value).ok())
+                        .and_then(|whole| one(*entity, id, &*whole).ok()),
+                    _ => None,
+                };
+                match before {
+                    Some(before) => Action::Set {
+                        set: Box::new(op),
+                        before,
+                    },
+                    None => op,
+                }
+            }
+            Self::Put {
                 entity,
                 component,
                 column,
+            } => Action::Put {
+                entity: entity.get(),
+                row: one(*entity, *component, &**column)?,
+            },
+            Self::Uncreate(ids) => Action::Uncreate(ids.iter().map(|id| id.get()).collect()),
+            Self::Restore {
+                taken,
+                created,
+                instances,
+            } => Action::Restore {
+                taken: SavedTaken::new(world, taken, instances, None)?,
+                created: *created,
+            },
+            Self::Relink {
+                entity,
+                put:
+                    Linked {
+                        link,
+                        row,
+                        taken,
+                        nodes,
+                        instances,
+                    },
+                given,
+                spawned,
             } => {
-                let value = column.value(0);
-                if holds_opaque(&value) {
-                    return None;
+                let mut root: Vec<_> = out(row).collect();
+                if let Some(link) = link {
+                    let id = world.component::<PrefabRoot>();
+                    root.push((id.expect("a `PrefabRoot` was taken"), &**link));
+                    root.sort_unstable_by_key(|&(component, _)| component);
                 }
-                Action::Apply(encode(&Operation::Add {
-                    entity: *entity,
-                    component: world.components.name_of(*component)?.to_owned().into(),
-                    value,
-                })?)
+                let tops = taken.last().or(nodes.last());
+                let root = Out {
+                    entity: (tops.and_then(|top| top.parent))
+                        .or_else(|| world.entity(*entity))
+                        .unwrap_or(Entity::DEAD),
+                    parent: None,
+                    row: root,
+                };
+                let names = given.iter().filter_map(|&id| world.components.name_of(id));
+                Action::Relink {
+                    entity: entity.get(),
+                    taken: SavedTaken::new(
+                        world,
+                        taken.iter().chain(nodes),
+                        instances,
+                        Some(root),
+                    )?,
+                    nodes: nodes.len(),
+                    given: names.map(str::to_owned).collect(),
+                    spawned: spawned.iter().map(|id| id.get()).collect(),
+                }
             }
-            Undo::Link { entity, column } => {
-                let &PrefabRoot(prefab) = column.vec::<PrefabRoot>().first()?;
-                Action::Apply(encode(&Operation::Link {
+            Self::Link { entity, column } => {
+                let &PrefabRoot(prefab) = column.vec::<PrefabRoot>().first().expect("an unlink's");
+                saving.operation(&Operation::Link {
                     entity: *entity,
                     prefab,
-                })?)
+                })?
             }
-            _ => return None,
-        };
-        let trues = self.trues.iter().map(|&(component, entity)| {
-            Some((
-                world.components.name_of(component)?.to_owned(),
-                entity.get(),
-            ))
-        });
-        Some(SavedInverse {
-            action,
-            trues: trues.collect::<Option<_>>()?,
-            exclusive,
+            Self::Model {
+                entity,
+                inner,
+                nodes,
+            } => {
+                let model = inner.model().map(|model| vec![ModelRoot(model)]);
+                let id = world.component::<ModelRoot>();
+                let row = model.iter().zip(id).map(|(model, id)| {
+                    let model: &dyn AnyColumn = model;
+                    (id, model)
+                });
+                let root = Out {
+                    entity: (nodes.last())
+                        .and_then(|node| node.parent)
+                        .unwrap_or(Entity::DEAD),
+                    parent: None,
+                    row: row.collect(),
+                };
+                Action::Model {
+                    entity: entity.get(),
+                    inner: Box::new(inner.saved(saving)?),
+                    nodes: SavedTaken::new(world, nodes, &[], Some(root))?,
+                }
+            }
+            Self::Exclusive { .. } => unreachable!("the outermost, which `saved` takes apart"),
+            Self::Lost(why) => return Err(why.to_string()),
         })
+    }
+
+    /// The model a change of a `ModelRoot` gives back.
+    fn model(&self) -> Option<Model> {
+        fn named(value: &Value) -> Option<Model> {
+            match value {
+                Value::Model(model) => Some(*model),
+                Value::Struct(fields) => fields.iter().find_map(|(_, value)| named(value)),
+                _ => None,
+            }
+        }
+        match self {
+            Self::Set {
+                set: Operation::Set { value, .. },
+                ..
+            } => named(value),
+            Self::Put { column, .. } => named(&column.value(0)),
+            _ => None,
+        }
+    }
+}
+
+impl Saving<'_> {
+    fn operation(&self, operation: &Operation) -> Result<Action, String> {
+        let mut operation = operation.clone();
+        let mut named = Vec::new();
+        let mut place = 0;
+        operation.references(|value| {
+            if let Value::Entity(entity) = value
+                && self.vacated.contains_key(entity)
+            {
+                named.push((place, handle(*entity)));
+                *entity = Entity::DEAD;
+            }
+            place += 1;
+        });
+        match (self.encode)(&operation) {
+            (_, Some(why)) => Err(why),
+            (text, None) if named.is_empty() => Ok(Action::Apply(text)),
+            (text, None) => Ok(Action::Naming(text, named)),
+        }
+    }
+}
+
+impl SavedTaken {
+    /// `taken`, whose instances are `instances`, and `root`, the living entity they were under.
+    fn new<'a>(
+        world: &World,
+        taken: impl IntoIterator<Item = &'a Taken, IntoIter: Clone>,
+        instances: &[(EntityId, Arc<Template>)],
+        root: Option<Out<'_>>,
+    ) -> Result<Self, String> {
+        let taken = taken.into_iter();
+        let rows = taken.clone().map(|taken| Out {
+            entity: taken.entity,
+            parent: taken.parent,
+            row: out(&taken.row).collect(),
+        });
+        let rows: Vec<Out<'_>> = rows.chain(root).collect();
+        // The next run has the prefabs' texts, but not what they said as these were taken.
+        let mut now = Expanding::default();
+        let mut changed = Vec::new();
+        let links = match instances {
+            [] => HashMap::new(),
+            _ => taken.clone().map(|taken| taken.id).zip(&rows).collect(),
+        };
+        for (id, was) in instances {
+            let out = links.get(id).copied().or(rows.last());
+            let prefab = out.and_then(|out| prefab_of(world, out.row.iter().copied()));
+            let template = prefab.and_then(|prefab| now.template(world, prefab).ok());
+            if template.is_some_and(|now| !was.gives_as(&now)) {
+                changed.push(format!(
+                    "entity {id} is as it was taken, without its prefab file's changes since"
+                ));
+            }
+        }
+        Ok(Self {
+            ids: taken.map(|taken| taken.id.get()).collect(),
+            rows: SavedRows::new(world, &rows)?,
+            instances: instances.iter().map(|(id, _)| id.get()).collect(),
+            changed,
+        })
+    }
+
+    /// `None` if it doesn't hold together. Fails with why the rows don't load.
+    fn restore(
+        self,
+        with: &Restoring<'_>,
+        changed: &mut Vec<String>,
+    ) -> Option<Result<Given, String>> {
+        let world = with.world;
+        let mut rows = match self.rows.restore(with, changed)? {
+            Ok(rows) => rows,
+            Err(why) => return Some(Err(why)),
+        };
+        changed.extend(self.changed);
+        let root = (rows.len() == self.ids.len() + 1).then(|| rows.pop().expect("one more").2);
+        if rows.len() != self.ids.len() {
+            return None;
+        }
+        let taken = self
+            .ids
+            .iter()
+            .zip(rows)
+            .map(|(&id, (entity, parent, row))| {
+                let id = EntityId::new(id)?;
+                let slot = world.meta.get(entity.index as usize)?;
+                let kept = slot.location.is_none()
+                    && slot.generation == entity.generation
+                    && world.keeps_id(id);
+                Some(Taken {
+                    entity: kept.then_some(entity)?,
+                    id,
+                    parent,
+                    row,
+                })
+            });
+        let taken = taken.collect::<Option<Vec<Taken>>>()?;
+        let mut now = Expanding::default();
+        let mut instances = Vec::new();
+        let links: HashMap<EntityId, &Row> = match self.instances[..] {
+            [] => HashMap::new(),
+            _ => taken.iter().map(|taken| (taken.id, &taken.row)).collect(),
+        };
+        for id in self.instances {
+            let id = EntityId::new(id)?;
+            let row = links.get(&id).copied().or(root.as_ref());
+            let prefab = row.and_then(|row| prefab_of(world, out(row)));
+            if let Some(template) = prefab.and_then(|prefab| now.template(world, prefab).ok()) {
+                instances.push((id, template));
+            }
+        }
+        Some(Ok(Given {
+            taken,
+            instances,
+            root,
+        }))
+    }
+}
+
+fn prefab_of<'a>(
+    world: &World,
+    mut row: impl Iterator<Item = (ComponentId, &'a dyn AnyColumn)>,
+) -> Option<Prefab> {
+    let link = world.component::<PrefabRoot>()?;
+    let (_, column) = row.find(|&(component, _)| component == link)?;
+    Some(column.vec::<PrefabRoot>()[0].0)
+}
+
+/// A row restored: its entity, that entity's parent, and its components.
+type Restored = (Entity, Option<Entity>, Row);
+
+impl SavedRows {
+    /// Fails like [`World::save_packed`], in words.
+    fn new(world: &World, rows: &[Out<'_>]) -> Result<Self, String> {
+        let parent = world.component::<Parent>();
+        let parent = parent.expect("every world has registered `Parent`");
+        let mut entities: Vec<Entity> = rows.iter().map(|out| out.entity).collect();
+        let mut slots: HashMap<Entity, u32> = entities.iter().copied().zip(0..).collect();
+        slots.remove(&Entity::DEAD);
+        let mut parents = Vec::new();
+        let mut placed = Vec::with_capacity(rows.len());
+        for (at, out) in rows.iter().enumerate() {
+            // Only links among the rows go in their world, so its hierarchy is one it had.
+            let up = out.parent.map(|up| (up, slots.get(&up).copied()));
+            let up = match up {
+                Some((up, None)) => {
+                    parents.push((at, handle(up)));
+                    None
+                }
+                Some((_, slot)) => slot,
+                None => None,
+            };
+            let columns = (out.row.iter()).filter(|&&(id, _)| id != parent || up.is_some());
+            let row: Row = columns.map(|&(id, column)| (id, column.cloned())).collect();
+            placed.push((up, row));
+        }
+        let mut aside = world.scratch();
+        for (_, row) in &mut placed {
+            for (_, column) in row {
+                column.entities_mut(0, &mut |entity| {
+                    if *entity == Entity::DEAD {
+                        return;
+                    }
+                    let slot = *slots.entry(*entity).or_insert_with(|| {
+                        entities.push(*entity);
+                        entities.len() as u32 - 1
+                    });
+                    *entity = Entity {
+                        index: slot,
+                        generation: NonZeroU32::MIN,
+                    };
+                });
+            }
+        }
+        let mut links = Vec::new();
+        let mut placed = placed.into_iter();
+        for slot in 0..entities.len() as u32 {
+            let (up, row) = placed.next().unwrap_or_default();
+            let entity = aside.take_slot();
+            let id = EntityId::new(u64::from(slot) + 1).expect("past 0");
+            aside.find_by_id(id, entity);
+            aside.place(entity, id, row);
+            links.extend(up.map(|up| (up, slot)));
+        }
+        for (up, slot) in links {
+            aside.append(up, slot);
+        }
+        let mut bytes = Vec::new();
+        let saved = aside.save_packed(&mut bytes, None, false);
+        saved.map_err(|error| error.to_string())?;
+        Ok(Self {
+            entities: entities.into_iter().map(handle).collect(),
+            rows: rows.len(),
+            parents,
+            world: base64::encode(&bytes),
+        })
+    }
+
+    /// The rows, matched to the types as they are. What that changed goes in `changed`.
+    ///
+    /// `None` if it doesn't hold together. Fails with why the world doesn't load.
+    fn restore(
+        self,
+        with: &Restoring<'_>,
+        changed: &mut Vec<String>,
+    ) -> Option<Result<Vec<Restored>, String>> {
+        let bytes = base64::decode(&self.world)?;
+        let mut aside = with.world.scratch();
+        let loaded = aside.load_packed_within(&bytes, with.opaque, &Budget::default());
+        match loaded {
+            Ok(changes) => changed.extend(changes.iter().map(|(change, _)| change.to_owned())),
+            Err(error) => return Some(Err(error.to_string())),
+        }
+        if aside.meta.len() != self.entities.len() || self.rows > self.entities.len() {
+            return None;
+        }
+        let entities: Vec<Entity> = self.entities.iter().map(|&at| with.entity(at)).collect();
+        let parent = aside.component::<Parent>()?;
+        let mut parents: HashMap<usize, Entity> = (self.parents.iter())
+            .map(|&(at, up)| (at, with.entity(up)))
+            .collect();
+        let rows = (0..self.rows).map(|at| {
+            let mut row = aside.vacate(at as u32);
+            for (_, column) in &mut row {
+                column.entities_mut(0, &mut |entity| {
+                    if *entity != Entity::DEAD {
+                        *entity = entities[entity.index as usize];
+                    }
+                });
+            }
+            if let Some(up) = parents.remove(&at) {
+                row.push((parent, Box::new(vec![Parent(up)])));
+                row.sort_unstable_by_key(|&(component, _)| component);
+            }
+            let up = row.iter().find(|&&(component, _)| component == parent);
+            let up = up.map(|(_, column)| column.vec::<Parent>()[0].0);
+            (entities[at], up, row)
+        });
+        Some(Ok(rows.collect()))
     }
 }
 
 impl SavedInverse {
-    pub(in crate::ecs) fn restore(
-        self,
-        world: &World,
-        decode: &impl Fn(&str) -> Option<Operation>,
-    ) -> Option<Inverse> {
-        let mut undo = match self.action {
-            Action::Apply(text) => {
-                let op = decode(&text)?;
-                match op {
-                    Operation::Create { .. }
-                    | Operation::Duplicate { .. }
-                    | Operation::Revert { .. } => return None,
-                    Operation::Set { .. } => Undo::Set {
-                        set: op,
-                        before: None,
-                        kept: None,
-                    },
-                    _ => Undo::Apply(op),
-                }
-            }
-            Action::Uncreate(ids) => {
-                let ids = ids
-                    .into_iter()
-                    .map(EntityId::new)
-                    .collect::<Option<Vec<_>>>()?;
-                if ids.is_empty() || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
-                    return None;
-                }
-                Undo::Uncreate(ids)
-            }
-        };
+    /// The inverse for `with`'s world. `None` for one that no inverse was saved as.
+    pub(in crate::ecs) fn restore(self, with: &Restoring<'_>) -> Option<Inverse> {
+        let world = with.world;
+        let mut changed = self.changed;
+        let mut undo = self.action.restore(with, &mut changed)?;
         if self.exclusive.len() > super::super::MAX_DEPTH as usize {
             return None;
         }
         for SavedExclusive { to, fields } in self.exclusive.into_iter().rev() {
-            let excluded = fields.into_iter().map(|(id, component, path)| {
-                let ty = world.components.named(&component)?;
-                let field = world.components.exclusive(ty)?;
-                (path == field).then_some(Excluded {
+            let mut excluded = Vec::with_capacity(fields.len());
+            for (id, component, path) in fields {
+                let field = (world.components.named(&component))
+                    .and_then(|ty| world.components.exclusive(ty))
+                    .filter(|field| *field == path);
+                let Some(field) = field else {
+                    let why = format!("`{component}.{path}` is no longer exclusive");
+                    undo = Undo::Lost(why.into());
+                    break;
+                };
+                excluded.push(Excluded {
                     entity: EntityId::new(id)?,
                     component: component.into(),
                     field,
-                })
-            });
+                });
+            }
+            if let Undo::Lost(_) = undo {
+                break;
+            }
             undo = Undo::Exclusive {
                 undo: Box::new(undo),
-                excluded: excluded.collect::<Option<_>>()?,
+                excluded,
                 to,
             };
         }
-        let trues = self.trues.into_iter().map(|(component, id)| {
+        let trues = self.trues.into_iter().filter_map(|(component, id)| {
             let ty = world.components.named(&component)?;
             world.components.exclusive(ty)?;
             Some((ty, EntityId::new(id)?))
         });
-        let mut trues = trues.collect::<Option<Vec<_>>>()?;
+        let mut trues: Vec<_> = trues.collect();
         // Registration order may have changed, and exclude_again does a binary search.
         trues.sort_unstable();
         Some(Inverse {
@@ -162,6 +685,164 @@ impl SavedInverse {
             undo,
             trues,
             turned: None,
+            changed,
         })
     }
+}
+
+impl Action {
+    /// [`Undo::Lost`] for what this run can't undo with. `None` for what no undo was saved as.
+    fn restore(self, with: &Restoring<'_>, changed: &mut Vec<String>) -> Option<Undo> {
+        let world = with.world;
+        let id = EntityId::new;
+        let ids = |ids: Vec<u64>| ids.into_iter().map(id).collect::<Option<Vec<_>>>();
+        let lost = |why: String| Some(Undo::Lost(why.into()));
+        // The one component of a row, or why it was left out, which `changed` says.
+        let one = |row: SavedRows, changed: &mut Vec<String>| {
+            let rows = match row.restore(with, changed)? {
+                Ok(rows) => rows,
+                Err(why) => return Some(Err(why)),
+            };
+            let row = rows.into_iter().next()?.2;
+            let one = row.into_iter().next();
+            Some(one.ok_or_else(|| changed.join("; ")))
+        };
+        Some(match self {
+            Self::Apply(text) => return operation(with, &text, Vec::new()),
+            Self::Naming(text, named) => return operation(with, &text, named),
+            Self::Set { set, before } => {
+                let mut undo = set.restore(with, changed)?;
+                match (&mut undo, one(before, changed)?) {
+                    (Undo::Lost(_), _) => {}
+                    (_, Err(why)) => return lost(why),
+                    (Undo::Set { set, before, .. }, Ok((_, column))) => {
+                        let Operation::Set { path, value, .. } = set else {
+                            return None;
+                        };
+                        if path.is_empty() {
+                            *value = column.value(0);
+                        }
+                        *before = holds_opaque(&column.value(0)).then_some(column);
+                    }
+                    _ => return None,
+                }
+                undo
+            }
+            Self::Put { entity, row } => match one(row, changed)? {
+                Ok((component, column)) => Undo::Put {
+                    entity: id(entity)?,
+                    component,
+                    column,
+                },
+                Err(why) => return lost(why),
+            },
+            Self::Uncreate(made) => {
+                let made = ids(made)?;
+                if made.is_empty() || made.iter().collect::<HashSet<_>>().len() != made.len() {
+                    return None;
+                }
+                Undo::Uncreate(made)
+            }
+            Self::Restore { taken, created } => match taken.restore(with, changed)? {
+                Ok(given) if given.taken.is_empty() => return None,
+                Ok(given) => Undo::Restore {
+                    taken: given.taken,
+                    created,
+                    instances: given.instances,
+                },
+                Err(why) => return lost(why),
+            },
+            Self::Relink {
+                entity,
+                taken,
+                nodes,
+                given,
+                spawned,
+            } => match taken.restore(with, changed)? {
+                Ok(Given {
+                    mut taken,
+                    instances,
+                    root,
+                }) => {
+                    let nodes = taken.split_off(taken.len().checked_sub(nodes)?);
+                    let mut row = root?;
+                    let link = world.component::<PrefabRoot>();
+                    let link = row.iter().position(|&(id, _)| Some(id) == link);
+                    let given = given.iter().filter_map(|name| world.components.named(name));
+                    Undo::Relink {
+                        entity: id(entity)?,
+                        put: Linked {
+                            link: link.map(|at| row.remove(at).1),
+                            row,
+                            taken,
+                            nodes,
+                            instances,
+                        },
+                        given: given.collect(),
+                        spawned: ids(spawned)?,
+                    }
+                }
+                Err(why) => return lost(why),
+            },
+            Self::Model {
+                entity,
+                inner,
+                nodes,
+            } => match nodes.restore(with, changed)? {
+                Ok(Given { taken: nodes, .. }) => match inner.restore(with, changed)? {
+                    lost @ Undo::Lost(_) => lost,
+                    inner => Undo::Model {
+                        entity: id(entity)?,
+                        inner: Box::new(inner),
+                        nodes,
+                    },
+                },
+                Err(why) => return lost(why),
+            },
+            Self::Lost(why) => return lost(why),
+        })
+    }
+}
+
+/// What applies the operation `text` gives. The entities its values name at the places of `named`
+/// are vacated ones.
+fn operation(with: &Restoring<'_>, text: &str, named: Vec<(usize, Handle)>) -> Option<Undo> {
+    let (mut op, why) = (with.decode)(text)?;
+    if let Some(why) = why {
+        return Some(Undo::Lost(why.into()));
+    }
+    let named: HashMap<usize, Handle> = named.into_iter().collect();
+    let (mut place, mut gone) = (0, None);
+    op.references(|value| {
+        if let Some(&vacated) = named.get(&place) {
+            *value = Value::Entity(with.entity(vacated));
+        } else if let Value::EntityId(id) = *value {
+            match with.world.entity(id) {
+                Some(entity) => *value = Value::Entity(entity),
+                None => gone = Some(id),
+            }
+        }
+        place += 1;
+    });
+    if let Some(id) = gone {
+        let why = format!("it names entity {id}, which is gone");
+        return Some(Undo::Lost(why.into()));
+    }
+    match op {
+        Operation::Create { .. } | Operation::Duplicate { .. } | Operation::Revert { .. } => None,
+        Operation::Set { .. } => Some(Undo::Set {
+            set: op,
+            before: None,
+            kept: None,
+        }),
+        _ => Some(Undo::Apply(op)),
+    }
+}
+
+/// The refusal of an undo or redo that a restart couldn't keep, for `why`.
+pub(super) fn lost(why: &str) -> Error {
+    Error::new(
+        codes::OPS_LOST,
+        format!("a restart couldn't keep what it needs: {why}"),
+    )
 }

@@ -87,7 +87,7 @@ pub use id::{mix64, splitmix64};
 pub use log::Log;
 #[cfg(feature = "dev")]
 #[doc(hidden)]
-pub use log::SavedLogs;
+pub use log::{RestoredLogs, SavedLogs};
 pub use measure::{ENTITY_BYTES, FIELD_BYTES, Measured, VALUE_BYTES, declaring_bytes, text_bytes};
 #[cfg(any(test, feature = "testing"))]
 pub use measure::{instances_loaded, makes_and_walks};
@@ -1805,6 +1805,40 @@ impl World {
             meta.generation = next;
             self.free.push(index);
         }
+    }
+
+    /// Keeps a slot vacant for each of `entities`, gone from the world a snapshot was taken of, and
+    /// returns the handles they can come back under.
+    ///
+    /// Each keeps its own slot, which the load freed, unless something has taken that since.
+    #[cfg(feature = "dev")]
+    fn keep_vacant(&mut self, entities: &[(Entity, EntityId)]) -> Vec<Entity> {
+        let own = |world: &Self, entity: Entity| {
+            let slot = world.meta.get(entity.index as usize)?;
+            // A slot at the highest generation retired instead of being freed.
+            let next = entity
+                .generation
+                .checked_add(1)
+                .unwrap_or(entity.generation);
+            (slot.location.is_none() && slot.generation == next).then_some(entity.index)
+        };
+        let slots: std::collections::HashSet<u32> = entities
+            .iter()
+            .filter_map(|&(entity, _)| own(self, entity))
+            .collect();
+        self.free.retain(|index| !slots.contains(index));
+        let handles = entities.iter().map(|&(entity, id)| {
+            *self.kept.entry(id).or_insert(0) += 1;
+            if slots.contains(&entity.index) {
+                self.meta[entity.index as usize].generation = entity.generation;
+                entity
+            } else {
+                self.take_slot()
+            }
+        });
+        let handles = handles.collect();
+        self.meta_tick = self.change_tick.now();
+        handles
     }
 
     /// This world without its entities.

@@ -131,7 +131,7 @@ for a rebuild (`waiting`); one that refuses its snapshot starts afresh (`refused
 rebuild `gg rebuild --fresh` asks for. `snapshot_failed` says why one fails; a game that hasn't
 ticked since it started refuses one, and the next is asked for quietly. Pauses and stops last across
 restarts, as does the world as edited a project's game plays a copy of (`gg help play`).
-Local restarts keep compatible undo and redo entries (`gg help undo`). A layer's own fields and
+Local restarts keep undo and redo (`gg help undo`). A layer's own fields and
 statics start over, and what `input` held down is up. Threads a layer started itself run their old
 code through a restart in place until they end. A value the code put in a component, as a shot's
 speed in its velocity, keeps the old constant's. A field a rebuild or restart in place adds takes
@@ -1449,9 +1449,10 @@ undo. `gg edits` lists authors, including scene files by path and the game's Ins
 `inspector`. An undo that would change what another author set since is refused and
 kept (`ops.overwrites`), naming them: undo theirs first, or `--force` it over theirs. What the
 game's ticks changed refuses nothing.
-Local restarts keep each author's undo and redo history. Each direction stops at an edit
-that needs a changed type, missing asset, vacated slot or opaque data. Damaged histories
-and histories over 8 MiB in total are dropped. `snapshot.changed` reports omissions.
+Local restarts keep each author's undo and redo, deletions too. The answer's `changed` says what
+came back otherwise than it was taken, such as without a component the code no longer has. An
+edit the restart couldn't keep fails (`ops.lost`) and is dropped, and those before it stay.
+Damaged histories and those over 8 MiB in total are dropped. `snapshot.changed` reports omissions.
 ",
             },
             Help {

@@ -1234,7 +1234,9 @@ impl Stack {
                 });
             }
             if !self.took_world && !snapshot.is_sent() {
-                cx.scene.authors = snapshot.restore_history(&mut cx.world, cx.dev.edited.as_mut());
+                let open = &mut cx.scene.scenes.open;
+                let edited = cx.dev.edited.as_mut();
+                cx.scene.authors = snapshot.restore_history(&mut cx.world, open, edited);
             }
             return Ok((ticks, snapshot.stopped));
         }

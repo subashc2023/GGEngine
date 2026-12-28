@@ -102,6 +102,20 @@ impl Template {
         }
     }
 
+    /// Whether an instance of it holds what one of `other` does.
+    #[cfg(feature = "dev")]
+    pub(crate) fn gives_as(&self, other: &Self) -> bool {
+        let row = |part: &Part| -> Vec<_> {
+            let row = part.row.iter();
+            row.map(|(id, column)| (*id, column.value(0))).collect()
+        };
+        std::ptr::eq(self, other)
+            || self.parts.len() == other.parts.len()
+                && self.parts.iter().zip(&other.parts).all(|(a, b)| {
+                    (a.id, a.spawner, a.parent) == (b.id, b.spawner, b.parent) && row(a) == row(b)
+                })
+    }
+
     /// Its parts' places, the root's first and each part's after its parent's. The parts' own order
     /// is by first mention, so a child may come before its parent.
     #[cfg(feature = "dev")]

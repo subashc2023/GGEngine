@@ -320,7 +320,7 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Long editing sessions** (2026-12-21). `gg run` bounds loaded patches and detects changes to
   small game sources and embedded inputs even when saves preserve timestamps.
 - **Collaborative restarts** (2026-12-21). Rebuilds wait for every peer's final snapshot.
-  Local restarts keep compatible undo and redo entries and protect other authors' edits.
+  Local restarts keep undo and redo, deletions too, and protect other authors' edits.
 - **Coding agents** (2026-12-21). Claude Code, Pi, Codex and Antigravity share the engine's
   skills, subagents and MCP tools in the workspace and in games made by `gg new`.
 - **Live editing and checks** (2026-12-21). Edits keep entity IDs across worlds and refused batches
@@ -666,7 +666,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Colonies: paths in Luau; hauls the engine finds a source for, nearest of a kind; stockpile zones; stocks of several kinds | A mod or script moves colonists, or a game's hauls outgrow its scripts |
 | Fields: chunks stepped on the job system's threads, each tile's sum alike whatever the order; a tool call reading a field by tile, where `gg get` reads `TileFields`' chunks whole | Awake chunks show in a profile, or an agent debugs a field |
 | Fields' physics: liquid that carries heat and cools what it covers, fire that needs air, matter that heat changes past burning (ice that melts, water that boils), liquid that slows or drowns walkers; the showcase's water running down terraces, in a scene with a terrain generator | A game's fields need one, or someone looks for liquid on levels in the showcase |
-| Reflection: aliases for renames, undo across reloads that changed fields, field flags, opaque values inside lists and fields | A rename must keep values |
+| Reflection: aliases for renames, field flags, opaque values inside lists and fields | A rename must keep values |
 | Scene files: a version, comments, names past ASCII, saved child order, partial loads, entities kept across levels | A format change, or a game needs it |
 | IDs traced to the session that drew them, a load refusing IDs no session drew | The API should refuse made-up IDs |
 | Prefabs: variants, removals per instance, overrides written back or finer than a field, nested links swapped, model nodes' overrides | A game needs it |

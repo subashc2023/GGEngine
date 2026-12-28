@@ -1490,9 +1490,15 @@ A snapshot is the world copied (`World` is `Clone`).
   - The serial refuses inverses from a different world. A local restart rebuilds compatible
     inverses for the new serial from [saved history](crates/gg-engine/src/snapshot/history.rs).
     - Each author keeps undo, redo and the marks that guard other authors' writes. Entities
-      match by ID and textures by name. Each direction stops at its first incompatible edit.
-    - The histories together have 8 MiB for the copy and 8 MiB on disk. A missing, oversized
-      or damaged history leaves the world usable. Recordings and network sessions omit it.
+      match by ID and textures by name.
+    - What an edit took out, such as a deleted entity, is saved as a world of its own. So it
+      comes back by the rules the world does, under its handle and ID, and what named it does
+      again. The undo's answer says what types or assets that changed did to it.
+    - An edit the restart couldn't keep fails when an undo or redo reaches it (`ops.lost`), and
+      is dropped. The edits before it stay.
+    - The histories together have 8 MiB for the copy and 8 MiB on disk. Past the first none is
+      kept, and past the second the oldest edits aren't. A missing or damaged history leaves the
+      world usable. Recordings and network sessions omit it.
   - State kept about a world is kept by its serial.
   - Rollback's `World::rewind` keeps the serial. So state kept by the serial expects the world to
     go back: drawing's chunk index lets go of tables a rewind cut.

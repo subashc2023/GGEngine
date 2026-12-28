@@ -4,7 +4,7 @@ mod batch;
 #[cfg(feature = "dev")]
 mod history;
 #[cfg(feature = "dev")]
-pub use history::SavedLogs;
+pub use history::{RestoredLogs, SavedLogs};
 
 use std::collections::VecDeque;
 use std::iter;
@@ -99,6 +99,8 @@ pub struct Log {
     /// How many entries done went for [`MOST_DONE`] or [`MOST_DONE_BYTES`], the oldest first
     /// ([`first`](Self::first)).
     dropped: usize,
+    /// What [`changed`](Self::changed) gives.
+    changed: Vec<String>,
 }
 
 impl Default for Log {
@@ -113,6 +115,7 @@ impl Default for Log {
             id: authored::next_log(),
             name: None,
             dropped: 0,
+            changed: Vec::new(),
         }
     }
 }
@@ -196,6 +199,7 @@ impl Log {
             id: self.id,
             name: self.name.clone(),
             dropped: 0,
+            changed: Vec::new(),
         }
     }
 
@@ -543,6 +547,13 @@ impl Log {
         self.step(world, Step::Redo, true)
     }
 
+    /// How what the last undo or redo gave back differs from what was taken out, because a restart
+    /// in between matched that to types and assets that had changed.
+    #[doc(hidden)]
+    pub fn changed(&self) -> &[String] {
+        &self.changed
+    }
+
     /// The operations of the edit [`undo`](Self::undo) undoes next.
     pub fn undoable(&self) -> Option<&[Operation]> {
         self.done.back().map(|entry| entry.operations.as_slice())
@@ -610,6 +621,7 @@ impl Log {
             id: self.id,
             name: self.name.clone(),
             dropped: self.dropped,
+            changed: self.changed.clone(),
         }
     }
 
@@ -640,6 +652,7 @@ impl Log {
     /// done. Unless `force`d, it's refused where another log set what it changes since.
     fn step(&mut self, world: &mut World, step: Step, force: bool) -> Result<bool> {
         self.open = false;
+        self.changed.clear();
         let (doing, code, done) = match step {
             Step::Undo => ("undo", codes::OPS_UNDONE, "Undid an operation"),
             Step::Redo => ("redo", codes::OPS_REDONE, "Redid an operation"),
@@ -727,6 +740,19 @@ impl Log {
         for operation in &entry.operations {
             let entity = operation.entity().map(display);
             debug!(code = code.as_str(), entity, operation = %operation, "{done}");
+        }
+        for inverse in &entry.inverses {
+            self.changed.extend_from_slice(inverse.changed());
+        }
+        if !self.changed.is_empty() {
+            let operation = &entry.operations[0];
+            warn!(
+                code = codes::OPS_LOST.as_str(),
+                entity = operation.entity().map(display),
+                operation = %operation,
+                "The {doing} of {operation} gave back all but what a restart couldn't keep: {}",
+                self.changed.join("; ")
+            );
         }
         let at = world.author_step();
         let mark = Mark {

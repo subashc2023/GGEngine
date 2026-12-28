@@ -186,13 +186,13 @@ impl World {
         name.map_or("another author", |name| name)
     }
 
-    /// The marks still on living entities. A restart releases the slots a log kept vacant.
+    /// The marks on the entities that live or that a log keeps for an undo.
     #[cfg(feature = "dev")]
     pub(super) fn marks(&self) -> impl Iterator<Item = (EntityId, &str, &str, Mark)> {
         self.resource::<Authored>()
             .into_iter()
             .flat_map(|marks| &marks.0.fields)
-            .filter(|(id, _)| self.entity(**id).is_some())
+            .filter(|(id, _)| self.entity(**id).is_some() || self.keeps_id(**id))
             .flat_map(|(&entity, fields)| {
                 fields.iter().map(move |(component, path, mark)| {
                     (entity, component.as_ref(), path.as_str(), *mark)

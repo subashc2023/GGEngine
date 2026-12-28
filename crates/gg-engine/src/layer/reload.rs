@@ -347,7 +347,7 @@ impl Context {
     /// - Text that doesn't load into the world (an unknown type, a prefab that links it) warns
     ///   with its error's code. The prefab and its instances stay as they were.
     #[cfg(feature = "dev")]
-    pub(super) fn reload_prefab(
+    pub(crate) fn reload_prefab(
         &mut self,
         prefab: Prefab,
         path: &Path,

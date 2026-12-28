@@ -2474,6 +2474,7 @@ fn clients_apply_edits_and_each_undoes_its_own() {
     let create = gg_api::Edit {
         author: "test".to_owned(),
         operations: words(&[&format!("create {kid}")]),
+        changed: Vec::new(),
     };
     assert_eq!(edited.undone.as_ref(), Some(&create));
     assert_eq!(edited.redone.as_ref(), Some(&create));
