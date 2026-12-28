@@ -47,6 +47,7 @@ use crate::jobs;
 use crate::opaque::checked;
 use crate::placed::Placements;
 use crate::registry::Assets;
+use crate::skins::Skins;
 use crate::tint::Shade;
 use crate::transform::from_origin;
 use crate::{
@@ -122,6 +123,9 @@ pub(crate) struct Scratch {
     /// How many entities had jumped in the world as the frame before drew it
     /// ([`World::reset_interpolation`]).
     jumps: u64,
+    /// The skinned entities' own meshes, and their joints. The scene draws the batched ones by them,
+    /// and the world the rest.
+    pub(crate) skins: Skins,
     /// The textures sand grids draw with.
     pub(crate) sand: SandTextures,
     /// Whether the world's texts don't draw
@@ -269,6 +273,9 @@ struct Group {
 ///   circles, text, meshes, then particles. A sprite that [`Stands`] on a tile world draws with
 ///   the world's tiles instead. Each depth goes in entity ID order, so overlapping
 ///   entities keep their stacking as others come and go.
+/// - A skinned mesh draws as `scratch`'s skins pose it. Except in a flat view, whose depths are
+///   layers, it goes by its origin moved as far as the pose carries its model
+///   ([`Skins::carried`]).
 /// - A [`Billboard`]'s sprite, circle or text turns to face the view `facing` turns.
 /// - A sprite with a [cutoff](Sprite::cutoff) draws opaque, writing depth and casting shadows,
 ///   after the rest: depth orders it. It draws with what `scratch`'s last frame drew of its ID, so
@@ -459,6 +466,7 @@ impl Scratch {
             checked_by,
             warned,
             facing,
+            skins,
             chunks,
             lines,
             listed,
@@ -583,6 +591,11 @@ impl Scratch {
                 match kind {
                     Kind::Mesh => {
                         let rows = blending_rows.iter().map(|&row| row as usize);
+                        // A flat view's depths are layers, which no pose leaves.
+                        let toward = |row: usize| match *culled {
+                            true => toward(row),
+                            false => toward(row) + back.dot(skins.carried(entities[row])),
+                        };
                         cut(segments, rows, toward, kind, table, by);
                     }
                     Kind::Tiles => cut(segments, 0..len, farthest, kind, table, by),
@@ -928,6 +941,7 @@ impl Scratch {
             lights,
             squashes,
             cut,
+            skins,
             sand,
             chunks,
             line_offsets,
@@ -959,6 +973,7 @@ impl Scratch {
             squashes,
             fogs,
             lights,
+            skins,
             gpu_places,
             seconds,
             #[cfg(test)]
@@ -1092,6 +1107,7 @@ type TextCols<'a> = (
     Option<&'a [Tint]>,
 );
 type MeshCols<'a> = (
+    &'a [Entity],
     &'a [Transform],
     &'a [MeshDraw],
     Drawn<'a>,
@@ -1135,6 +1151,7 @@ struct DrawCtx<'a> {
     squashes: &'a Squashes,
     fogs: &'a Fogs,
     lights: &'a TileLights,
+    skins: &'a Skins,
     gpu_places: bool,
     seconds: f64,
     #[cfg(test)]
@@ -1910,12 +1927,20 @@ impl<'a> DrawCtx<'a> {
                 .columns
                 .emissive
                 .and_then(|id| table.column::<Emissive>(id));
-            (transforms, meshes, drawn, tints, emissives)
+            (
+                table.entities(),
+                transforms,
+                meshes,
+                drawn,
+                tints,
+                emissives,
+            )
         };
         for item in items {
-            let (transforms, meshes, drawn, tints, emissives) =
+            let (entities, transforms, meshes, drawn, tints, emissives) =
                 found(at_hand, item.segment, columns);
             let row = item.row as usize;
+            let mut draw = self.skins.draw_of(entities[row], &meshes[row]);
             let at = self.matrix(transforms, drawn, item);
             // As `tinted`, with the row's emissive.
             let shade = match drawn {
@@ -1927,12 +1952,10 @@ impl<'a> DrawCtx<'a> {
                     )
                 }
             };
-            if shade == Shade::NONE {
-                draws.push_draw(at, &meshes[row], item.id.get());
-            } else {
-                let draw = shade.on(&meshes[row], shaders);
-                draws.push_draw(at, &draw, item.id.get());
+            if shade != Shade::NONE {
+                draw = shade.on(&draw, shaders);
             }
+            draws.push_draw(at, &draw, item.id.get());
         }
     }
 
@@ -2800,6 +2823,7 @@ mod tests {
             cut,
             cut_history,
             jumps: _,
+            skins: _,
             sand: _,
             chunks: _,
             lines: _,

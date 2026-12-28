@@ -803,13 +803,14 @@ impl Context {
             &mut self.gpu.meshes,
             &mut self.frame.draws,
         );
-        (self.drawing.skins).find(&self.world, &self.drawing.placed, made, meshes, draws);
+        let skins = &mut self.drawing.scratch.skins;
+        skins.find(&self.world, &self.drawing.placed, made, meshes, draws);
         let origin = self.view.origin;
         let materials = self.gpu.materials.count();
         (self.drawing.opaque).hold(
             &self.world,
             &self.drawing.placed,
-            (&self.drawing.skins, &self.gpu.shaders, materials),
+            (&self.drawing.scratch.skins, &self.gpu.shaders, materials),
             &mut self.drawing.scene,
             origin,
         );

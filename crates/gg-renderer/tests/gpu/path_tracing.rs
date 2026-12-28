@@ -3524,7 +3524,8 @@ pub(crate) fn many_emitters_build_deterministically_and_refit() {
     shut_down(renderer);
 }
 
-/// Rays find a skinned mesh as its joints pose it, frame by frame, through ray queries.
+/// Rays find a skinned mesh as its joints pose it, frame by frame, through ray queries. One that
+/// blends too.
 pub(crate) fn path_traced_skinned_mesh_follows_animated_pose() {
     follows_animated_pose(Tracing::Queried);
 }
@@ -3574,12 +3575,17 @@ fn follows_animated_pose(tracing: Tracing) {
         .meshes
         .add_model("traced strip", &strip)
         .expect("add skinned");
-    let orange = stores.materials.add(&Material {
+    let orange = Material {
         base_color: Vec4::new(0.9, 0.4, 0.1, 1.0),
         unlit: true,
         double_sided: true,
         ..Material::default()
+    };
+    let blending = stores.materials.add(&Material {
+        alpha: AlphaMode::Blend,
+        ..orange
     });
+    let orange = stores.materials.add(&orange);
     let draw = MeshDraw::with_material(mesh, orange, &stores.materials, &mut stores.shaders);
     let viewpoint = Viewpoint {
         position: DVec3::new(0.0, 0.0, 5.0),
@@ -3624,19 +3630,21 @@ fn follows_animated_pose(tracing: Tracing) {
         left_bent[0] > 180 && top_bent[0] < 10,
         "rays miss the bent skinned pose: top={top_bent:?}, left={left_bent:?}"
     );
-    // Another copy of the mesh, as another character draws, is found posed otherwise.
+    // Another copy of the mesh, as another character draws, is found posed otherwise: it blends, and
+    // bends right by as much, to pixel (44, 20).
     let copy = stores.meshes.add_model("traced strip", &strip);
     let copy = copy.expect("another skinned");
-    let copy_draw = MeshDraw::with_material(copy, orange, &stores.materials, &mut stores.shaders);
+    let copy_draw = MeshDraw::with_material(copy, blending, &stores.materials, &mut stores.shaders);
     let mut both = pose_draws(turned);
     both.push_draw(Mat4::IDENTITY, &copy_draw, 2);
-    both.skin(copy, [Mat4::IDENTITY; 2]);
+    both.skin(copy, [Mat4::IDENTITY, turned.inverse()]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &both);
     let both_frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &both, 4);
-    let tops = [[32, 15], [20, 20]].map(|at| pixel_at(&both_frame, SIZE, at));
+    let [left, top, right] =
+        [[20, 20], [32, 15], [44, 20]].map(|at| pixel_at(&both_frame, SIZE, at)[0]);
     assert!(
-        tops.iter().all(|top| top[0] > 180),
-        "rays miss a copy that stands straight, or the bent one: {tops:?}"
+        left > 180 && top < 10 && right > 180,
+        "rays miss the copy that bends right, or the strip: {left}, {top}, {right}"
     );
     // Probes, close-range light and reflections trace it too. Each of their passes checks that it
     // declared the skinned vertices, whose reads validation doesn't see.

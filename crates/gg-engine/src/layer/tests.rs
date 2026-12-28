@@ -40,6 +40,7 @@ use crate::package;
 #[cfg(feature = "dev")]
 use crate::recording::Recorder;
 use crate::render_thread::Extracted;
+use crate::skins::Skins;
 use crate::testing::Shared;
 #[cfg(feature = "dev")]
 use crate::testing::applying;
@@ -911,12 +912,12 @@ fn a_skinned_part_draws_a_mesh_of_its_own_moved_by_its_joints() {
             .collect::<Vec<_>>(),
         [*own]
     );
-    assert_eq!(cx.drawing.skins.held(), (1, 0));
+    assert_eq!(cx.drawing.scratch.skins.held(), (1, 0));
     cx.world_mut().despawn(root).expect("alive");
     cx.frame.draws.clear();
     cx.draw_world(1.0, 0.0, 0);
     assert_eq!(cx.frame.draws.skins().count(), 0);
-    assert_eq!(cx.drawing.skins.held(), (0, 1), "its copy spare");
+    assert_eq!(cx.drawing.scratch.skins.held(), (0, 1), "its copy spare");
     // Another Fox takes the spare copy, adding no mesh.
     let meshes = cx.gpu.meshes.count();
     model.spawn(cx.world_mut(), Transform::IDENTITY);
@@ -930,9 +931,128 @@ fn a_skinned_part_draws_a_mesh_of_its_own_moved_by_its_joints() {
         [*own]
     );
     assert_eq!(
-        (cx.gpu.meshes.count(), cx.drawing.skins.held()),
+        (cx.gpu.meshes.count(), cx.drawing.scratch.skins.held()),
         (meshes, (1, 0))
     );
+}
+
+/// A blending part of a skinned model draws its posed copy, ordered by where its joints carry it.
+///
+/// The Fox gains a blending primitive beside its opaque one. A node shrinks its joints and not its
+/// mesh's node, as glTF allows, so its mesh as bound isn't where it draws. The joints pass a blending
+/// pane while its root and its mesh's node stay put. Seen flat, the depths are layers, so it stays
+/// behind. Drawing it again allocates nothing.
+#[test]
+fn a_skinned_part_that_blends_draws_posed_and_ordered_by_its_pose() {
+    use gg_renderer::AlphaMode;
+
+    let fox = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/models/fox");
+    let scratch = crate::dirs::tests::Scratch::new("blending-skin");
+    std::fs::create_dir_all(&scratch.0).expect("a directory");
+    for file in ["Fox.bin", "Texture.png"] {
+        std::fs::copy(fox.join(file), scratch.0.join(file)).expect("copied");
+    }
+    let gltf = std::fs::read(fox.join("Fox.gltf")).expect("the Fox");
+    let mut gltf: serde_json::Value = serde_json::from_slice(&gltf).expect("JSON");
+    for (list, key, value) in [
+        ("/materials", "alphaMode", "BLEND".into()),
+        ("/meshes/0/primitives", "material", 1.into()),
+    ] {
+        let list = gltf.pointer_mut(list).and_then(|list| list.as_array_mut());
+        let list = list.expect("a list");
+        let mut blending = list[0].clone();
+        blending[key] = value;
+        list.push(blending);
+    }
+    let shrunk = 0.01;
+    gltf["nodes"][0]["scale"] = vec![shrunk; 3].into();
+    std::fs::write(scratch.0.join("Fox.gltf"), gltf.to_string()).expect("written");
+
+    let mut cx = Context::seeded(1);
+    let model = cx.add_model("fox", scratch.0.join("Fox.gltf"));
+    let model = model.expect("the Fox reads");
+    let root = model.spawn(cx.world_mut(), Transform::IDENTITY);
+    let pane = crate::testing::model_draw(&mut cx.gpu.shaders, AlphaMode::Blend);
+    let before = Transform::from_xyz(0.0, 0.0, 1.0);
+    let paned = cx.world_mut().spawn((before, pane));
+    let nodes = cx.world().assets().nodes(model).expect("its nodes");
+    // The joint over the rest, and the one over its front half.
+    let joints = [0, 3].map(|joint| nodes.skins[0].joints[joint] as usize);
+    let world = cx.world();
+    let id = world.id(root).expect("alive");
+    let [hip, spine] = joints.map(|joint| {
+        let joint = crate::ecs::node_id(id, joint).and_then(|joint| world.entity(joint));
+        joint.expect("spawned")
+    });
+
+    let perspective = Projection::Perspective {
+        fov: 1.0,
+        near: 0.1,
+    };
+    let flat = Projection::Orthographic {
+        height: 400.0,
+        near: 0.1,
+        far: 1000.0,
+    };
+    cx.view.area = Some(Viewport {
+        origin: [0, 0],
+        size: [64, 64],
+    });
+    let pane = pane.parts().0;
+    for (projection, z, last) in [
+        (perspective, 0.0, true),
+        (perspective, 300.0, false),
+        (flat, 300.0, true),
+    ] {
+        cx.set_viewpoint(Viewpoint {
+            position: DVec3::new(0.0, 0.0, 500.0),
+            projection,
+            ..Viewpoint::default()
+        });
+        let hip = cx.world_mut().get_mut::<Transform>(hip).expect("alive");
+        hip.translation.z = z;
+        cx.frame.draws.clear();
+        cx.draw_world(1.0, 0.0, 0);
+        let draws = &cx.frame.draws;
+        let [(opaque, _), (blending, joints)] = draws.skins().collect::<Vec<_>>()[..] else {
+            panic!("each part posed once: {:?}", draws.skins().count());
+        };
+        assert_ne!(opaque, blending);
+        let carried = joints[0].w_axis.z;
+        assert!(
+            (carried - (z * shrunk) as f32).abs() < 1e-4,
+            "{carried} of {z}"
+        );
+        let want = match last {
+            true => [blending, pane],
+            false => [pane, blending],
+        };
+        let drawn: Vec<u32> = draws.meshes().collect();
+        assert_eq!(drawn, want, "with the joints {z} on, by {projection:?}");
+        let (allocated, ()) = crate::allocations::counted(|| {
+            cx.frame.draws.clear();
+            cx.draw_world(1.0, 0.0, 0);
+        });
+        assert_eq!(allocated, 0, "drawn again, by {projection:?}");
+    }
+
+    // Joints that went leave their vertices as bound, so they carry the Fox nowhere from its rest.
+    let world = cx.world_mut();
+    world.despawn(spine).expect("alive");
+    for (entity, z) in [(hip, 0.0), (paned, -0.1)] {
+        let at = world.get_mut::<Transform>(entity).expect("alive");
+        at.translation.z = z;
+    }
+    cx.set_viewpoint(Viewpoint {
+        position: DVec3::new(0.0, 0.0, 500.0),
+        projection: perspective,
+        ..Viewpoint::default()
+    });
+    cx.frame.draws.clear();
+    cx.draw_world(1.0, 0.0, 0);
+    let drawn: Vec<u32> = cx.frame.draws.meshes().collect();
+    let own = cx.frame.draws.skins().last().expect("posed").0;
+    assert_eq!(drawn, [pane, own], "without its front half's joints");
 }
 
 /// A joint made a root carrying nothing skins its mesh by where `World::global_transform` puts it,
@@ -999,7 +1119,7 @@ fn spare_fox() -> (Context, Model) {
     cx.world_mut().despawn(root).expect("alive");
     cx.frame.draws.clear();
     cx.draw_world(1.0, 0.0, 0);
-    assert_eq!(cx.drawing.skins.held(), (0, 1));
+    assert_eq!(cx.drawing.scratch.skins.held(), (0, 1));
     (cx, model)
 }
 
@@ -1017,7 +1137,7 @@ fn a_spare_skinned_copy_goes_once_its_models_mesh_is_another() {
     ));
     cx.draw_world(1.0, 0.0, 0);
     assert_eq!(
-        (cx.drawing.skins.held(), cx.gpu.meshes.kept()),
+        (cx.drawing.scratch.skins.held(), cx.gpu.meshes.kept()),
         ((0, 0), kept - 1)
     );
 }
@@ -1034,12 +1154,12 @@ fn a_spare_skinned_copy_goes_once_its_time_is_up() {
         cx.draw_world(1.0, 0.0, 0);
     }
     assert_eq!(
-        (cx.drawing.skins.held(), cx.gpu.meshes.kept()),
+        (cx.drawing.scratch.skins.held(), cx.gpu.meshes.kept()),
         ((0, 1), kept)
     );
     cx.draw_world(1.0, 0.0, 0);
     assert_eq!(
-        (cx.drawing.skins.held(), cx.gpu.meshes.kept()),
+        (cx.drawing.scratch.skins.held(), cx.gpu.meshes.kept()),
         ((0, 0), kept - 1)
     );
 }
@@ -1077,7 +1197,7 @@ fn a_skinned_copy_of_an_entity_still_alive_goes_rather_than_being_spare() {
     cx.frame.draws.clear();
     cx.draw_world(1.0, 0.0, 0);
     assert_eq!(
-        (cx.drawing.skins.held(), cx.gpu.meshes.kept()),
+        (cx.drawing.scratch.skins.held(), cx.gpu.meshes.kept()),
         ((0, 0), kept - 1)
     );
     model.spawn(cx.world_mut(), Transform::IDENTITY);
@@ -1224,13 +1344,13 @@ fn non_animated_skinned_root_uses_fallback_or_shared_write_path() {
         cx.world().resource::<ModelNodes>().is_none(),
         "Skins::find never inserts ModelNodes into the world"
     );
-    assert_eq!(cx.drawing.skins.fallback_nodes().occupied_len(), 1);
+    assert_eq!(cx.drawing.scratch.skins.fallback_nodes().occupied_len(), 1);
     assert_eq!(cx.frame.draws.skins().count(), 1);
-    let fallback_rev = cx.drawing.skins.fallback_nodes().rev();
+    let fallback_rev = cx.drawing.scratch.skins.fallback_nodes().rev();
     cx.frame.draws.clear();
     cx.draw_world(1.0, 0.0, 0);
     assert_eq!(
-        cx.drawing.skins.fallback_nodes().rev(),
+        cx.drawing.scratch.skins.fallback_nodes().rev(),
         fallback_rev,
         "second frame hits fallback cache"
     );

@@ -98,7 +98,6 @@ use crate::render_thread::LampsWait;
 use crate::scene_files::SceneFiles;
 #[cfg(feature = "dev")]
 use crate::scene_files::{self, SceneFile};
-use crate::skins::Skins;
 use crate::state::Store;
 use crate::{Controls, Entity, EntityId, Event, Input, Tick, World};
 
@@ -756,9 +755,6 @@ pub(crate) struct DrawingPart {
     /// What the renderer's scene holds of the world's batched meshes, and what's changed since a
     /// frame last took it.
     opaque: OpaqueMeshes,
-    /// The skinned entities' own meshes, and their joints. The scene draws the entities by these
-    /// meshes.
-    skins: Skins,
     scene: Scene,
     /// Where the world's camera saw from as the world was last drawn, and its ID.
     seen: Option<(EntityId, Viewpoint)>,

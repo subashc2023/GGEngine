@@ -835,6 +835,12 @@ impl Draws {
         &self.transforms
     }
 
+    /// Every draw's mesh, by handle, in order, for tests.
+    #[doc(hidden)]
+    pub fn meshes(&self) -> impl Iterator<Item = u32> {
+        (self.runs.iter()).flat_map(|run| std::iter::repeat_n(run.mesh, run.instances.len()))
+    }
+
     /// Compares draw lists for tests that check transform rounding separately.
     #[doc(hidden)]
     pub fn same_except_transforms(mut self, mut other: Self) -> bool {

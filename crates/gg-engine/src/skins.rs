@@ -2,7 +2,8 @@
 //!
 //! Each entity of a model's skinned part draws its own copy of the model's skinned mesh, so
 //! instances pose apart. Each frame gives the renderer the joints' matrices, from where the joints
-//! draw. The renderer's skin pass moves the copy's vertices by those matrices ([`Draws::skin`]).
+//! draw. The renderer's skin pass moves the copy's vertices by those matrices ([`Draws::skin`]). The
+//! scene draws a batched entity's copy, and [`draw_world`](crate::draw::draw_world) one that blends.
 //!
 //! The pass writes into the frame's own buffer and leaves the copy as it was. So a copy whose
 //! entity went is kept a while. The next entity of that mesh draws it at once, streaming nothing
@@ -10,9 +11,10 @@
 
 use std::sync::Arc;
 
-use gg_core::math::Mat4;
+use gg_core::math::{DAffine3, DVec3, Mat4};
 use gg_renderer::{Draws, Mesh, MeshDraw, Meshes, ModelMesh, PackedVertex};
-use gg_world::models::{ModelNodes, ModelNodesCache, Nodes};
+use gg_world::models::{ModelNodes, ModelNodesCache, Nodes, Part};
+use gg_world::skeleton::Skin;
 
 use crate::model::Made;
 use crate::placed::Placements;
@@ -58,6 +60,10 @@ struct Own {
     entity: Entity,
     copy: Copied,
     found: u64,
+    /// Where its joints rest, in its part's space, once its draw blends. Empty before.
+    rests: Vec<DVec3>,
+    /// If its draw blends, how far the pose carries its model from where it rests, in the world.
+    carried: DVec3,
 }
 
 /// A copy of a model's skinned mesh, with its source and the model's and primitive's indices.
@@ -207,6 +213,8 @@ impl Skins {
         (meshes, draws): (&mut Meshes, &mut Draws),
         resolved: &[Option<Entity>],
     ) {
+        // Found once a root, so its parts keep their order among themselves however it's posed.
+        let mut carried = None;
         for (part, skinned) in nodes.parts.iter().enumerate() {
             let (Some(skin), Some(primitive)) = (skinned.skin, skinned.primitive) else {
                 continue;
@@ -218,13 +226,36 @@ impl Skins {
             };
             // A part whose draw code changed to another mesh draws that, unskinned.
             let model_mesh = made.meshes.get(primitive).map(|mesh| mesh.index());
-            let drawn = world.get::<MeshDraw>(entity).map(|draw| draw.parts().0);
-            let Some(place) = placed.drawn(world, entity).filter(|_| drawn == model_mesh) else {
+            let draw = world.get::<MeshDraw>(entity);
+            let Some(draw) = draw.filter(|draw| Some(draw.parts().0) == model_mesh) else {
                 continue;
             };
-            let mesh = copies.own(entity, of, (model.index(), primitive), meshes);
-            let into_mesh = place.matrix.inverse();
+            let Some(place) = placed.drawn(world, entity) else {
+                continue;
+            };
             let skin = &nodes.skins[skin];
+            let own = copies.own(entity, of, (model.index(), primitive), meshes);
+            let mesh = own.copy.mesh;
+            if draw.batch().is_none() {
+                own.carried = *carried.get_or_insert_with(|| {
+                    if own.rests.is_empty() {
+                        own.rests = rests(&nodes.parts, skin, part);
+                    }
+                    let joints = skin.joints.iter().zip(&own.rests);
+                    let ways = joints.filter_map(|(&joint, &rest)| {
+                        let joint = resolved.get(joint as usize).copied().flatten()?;
+                        let now = placed.drawn(world, joint)?.matrix.translation;
+                        Some(now - place.matrix.transform_point3(rest))
+                    });
+                    let way = ways.sum::<DVec3>() / skin.joints.len() as f64;
+                    // Not finite if the part rests scaled to nothing.
+                    match way.is_finite() {
+                        true => way,
+                        false => DVec3::ZERO,
+                    }
+                });
+            }
+            let into_mesh = place.matrix.inverse();
             let joints = (skin.joints.iter().zip(&skin.inverse_binds)).map(|(&joint, &bind)| {
                 let joint = resolved.get(joint as usize).copied().flatten();
                 // In `f64` up to the mesh's space. Near the mesh, `f32` holds.
@@ -245,6 +276,18 @@ impl Skins {
         }
     }
 
+    /// How far the pose of `entity`, whose draw blends, carries its model from where it rests, in the
+    /// world: its joints' mean way, a despawned one's being none. Zero if it has no mesh of its own.
+    ///
+    /// It isn't measured from the joints as bound. Their binds are in the mesh's space, which glTF
+    /// lets differ from its node's, as a mesh in centimeters under a skeleton in meters does.
+    pub(crate) fn carried(&self, entity: Entity) -> DVec3 {
+        match self.copies.own.get(entity.slot()) {
+            Some(Some(own)) if own.entity == entity => own.carried,
+            _ => DVec3::ZERO,
+        }
+    }
+
     pub(crate) fn fresh(&self) -> &[Entity] {
         &self.copies.fresh
     }
@@ -260,6 +303,20 @@ impl Skins {
     }
 }
 
+/// Where `skin`'s joints rest in part `part`'s space, as the model of `parts` places them.
+fn rests(parts: &[Part], skin: &Skin, part: usize) -> Vec<DVec3> {
+    // Each part's place in the model's space. Its parent's comes before it.
+    let mut placed: Vec<DAffine3> = Vec::with_capacity(parts.len());
+    for part in parts {
+        let local = part.transform.matrix();
+        placed.push(part.parent.map_or(local, |parent| placed[parent] * local));
+    }
+    let into_part = placed[part].inverse();
+    (skin.joints.iter())
+        .map(|&joint| into_part.transform_point3(placed[joint as usize].translation))
+        .collect()
+}
+
 impl Copies {
     /// `entity`'s own copy of `of`, marked found this frame.
     ///
@@ -270,7 +327,7 @@ impl Copies {
         of: &Arc<ModelMesh>,
         from: (usize, usize),
         meshes: &mut Meshes,
-    ) -> Mesh<PackedVertex> {
+    ) -> &mut Own {
         let slot = entity.slot();
         if self.own.len() <= slot {
             self.own.resize_with(slot + 1, || None);
@@ -278,7 +335,6 @@ impl Copies {
         match &mut self.own[slot] {
             Some(own) if own.entity == entity && Arc::ptr_eq(&own.copy.of, of) => {
                 own.found = self.frame;
-                own.copy.mesh
             }
             held => {
                 // Another entity's copy in the slot goes spare. This entity's own copy of its
@@ -302,15 +358,16 @@ impl Copies {
                         }
                     }
                 };
-                let mesh = copy.mesh;
                 *held = Some(Own {
                     entity,
                     copy,
                     found: self.frame,
+                    rests: Vec::new(),
+                    carried: DVec3::ZERO,
                 });
                 self.fresh.push(entity);
-                mesh
             }
         }
+        self.own[slot].as_mut().expect("held above")
     }
 }

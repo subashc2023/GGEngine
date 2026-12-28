@@ -791,11 +791,17 @@ pub(crate) fn emissive_draws_add_to_their_emission_when_drawn_and_traced() {
     shut_down(renderer);
 }
 
-/// A skinned strip of two joints, at its foot and middle, against its reference.
+/// A skinned strip of two joints, at its foot and middle, against its reference, opaque and blending.
 ///
 /// Copies of the strip show its top turned, slid, and, given no skin this frame, straight up as
 /// bound. Each copy is its own mesh, posed apart, like each skinned model's instance is.
 pub(crate) fn skinned_meshes_move_with_their_joints() {
+    for alpha in [AlphaMode::Opaque, AlphaMode::Blend] {
+        skinned_strips_match_their_reference(alpha);
+    }
+}
+
+fn skinned_strips_match_their_reference(alpha: AlphaMode) {
     const WIDTH: u32 = 192;
     const HEIGHT: u32 = 128;
     let mut renderer = renderer(WIDTH, HEIGHT);
@@ -846,6 +852,7 @@ pub(crate) fn skinned_meshes_move_with_their_joints() {
         base_color: Vec4::new(0.9, 0.5, 0.1, 1.0),
         unlit: true,
         double_sided: true,
+        alpha,
         ..Material::default()
     };
     let material = stores.materials.add(&material);

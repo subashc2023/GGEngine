@@ -3143,6 +3143,10 @@ nothing.
   - Everything opaque draws in the view's two culled passes.
   - What blends draws back to front by its depth along the view, and by entity ID within one
     depth. Seen straight down, as a 2D camera sees, the depth is world z, bit for bit.
+  - A skinned mesh sorts by its origin moved as far as its model's joints have moved from rest on
+    average, so a clip or a ragdoll that leaves the origin sorts where it is. A model's parts move
+    alike, so their order among themselves holds. Seen straight down without perspective, its z
+    stays its layer.
   - A tile map sorts by its farthest corner, so what stands on it draws over it.
   - Lines draw over everything except nearer opaque meshes, as debugging wants.
   - The canvas draws at the near plane, over everything.
