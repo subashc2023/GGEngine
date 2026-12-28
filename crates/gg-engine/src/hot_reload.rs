@@ -1512,7 +1512,9 @@ mod tests {
         let (messages, to_watch) = mpsc::channel();
         let (back, reloaded) = mpsc::channel();
         let (codes, warned) = mpsc::channel();
-        let warnings = Targets::new().with_target("gg_engine::hot_reload", Level::WARN);
+        let warnings = Targets::new()
+            .with_target("gg_engine::hot_reload", Level::WARN)
+            .with_target("gg_renderer::shader", Level::WARN);
         let subscriber = tracing_subscriber::registry().with(Codes(codes).with_filter(warnings));
         let thread = thread::spawn(move || {
             tracing::subscriber::with_default(subscriber, || {
@@ -1611,7 +1613,7 @@ mod tests {
     }
 
     #[test]
-    fn an_include_made_or_fixed_after_a_compile_failed_on_it_comes_back_compiled() {
+    fn an_edit_that_warns_or_an_include_fixed_after_it_failed_comes_back_compiled() {
         let scratch = Scratch::new("watch-includes");
         let dir = &scratch.0;
         fs::create_dir_all(dir).expect("a directory");
@@ -1631,6 +1633,15 @@ mod tests {
             assert_eq!(warning.as_deref(), Ok("renderer.bad_shader"), "{what}");
             assert!(reloaded.try_recv().is_err(), "{what}");
         };
+
+        // Parameters read as another type than Rust writes, though they compile.
+        let retyped = (text.replace("float4 color;", "uint4 color;"))
+            .replace("[input.instance].color", "[input.instance].color * 1.0");
+        assert_ne!(retyped, text);
+        fs::write(&path, &retyped).expect("an edit");
+        came_back("it compiles with its parameters retyped");
+        let warning = warned.recv_timeout(a_while);
+        assert_eq!(warning.as_deref(), Ok("renderer.shader_fields"));
 
         // An include not there yet, made after the compile failed.
         fs::write(&path, format!("#include \"extra.slang\"\n{text}")).expect("an edit");

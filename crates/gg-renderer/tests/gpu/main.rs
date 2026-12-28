@@ -9,6 +9,9 @@
 #![allow(unsafe_code)]
 #![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
 
+// For the code `#[derive(ShaderData)]` writes, which names `::gg_engine`.
+extern crate gg_renderer as gg_engine;
+
 mod antialiasing;
 mod bounce_light;
 mod canvas_ui;

@@ -1,13 +1,14 @@
-//! The derives that `gg-world` re-exports beside its traits of the same names, and `gg-engine`
-//! with them.
+//! The derives that `gg-world` and `gg-renderer` re-export beside their traits of the same names,
+//! and `gg-engine` with them.
 //!
 //! `Reflect` describes a type to the engine's reflection. `Component` also makes the type a
 //! component that code changes. Either describes a struct of another crate through a mirror of it
-//! (`#[reflect(remote = path)]`).
+//! (`#[reflect(remote = path)]`). `ShaderData` makes a struct plain data that shaders read, and
+//! lists its fields.
 //!
 //! A derive must be a crate of its own. Games use these through `gg-engine`, such as
 //! `#[derive(Clone, gg_engine::Component)]`. So the code the derives write names everything through
-//! `::gg_engine`, which `gg-world` names itself too.
+//! `::gg_engine`, which `gg-world` and `gg-renderer` name themselves too.
 
 use proc_macro2::{Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
@@ -35,6 +36,123 @@ pub fn derive_component(input: proc_macro::TokenStream) -> proc_macro::TokenStre
     expanded
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
+}
+
+/// Makes a struct or enum plain data that shaders read. `gg_engine::ShaderData` says how.
+#[proc_macro_derive(ShaderData)]
+pub fn derive_shader_data(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let input = syn::parse_macro_input!(input as DeriveInput);
+    let expanded = shader_data(&input);
+    expanded
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// What `#[derive(ShaderData)]` writes for `input`.
+///
+/// It refuses what could hold bytes that aren't set, which its impls promise there are none of: a
+/// struct with padding, a union, and an enum with fields.
+fn shader_data(input: &DeriveInput) -> syn::Result<TokenStream> {
+    if let Some(param) = input.generics.params.first() {
+        return Err(syn::Error::new_spanned(
+            param,
+            "`#[derive(ShaderData)]` doesn't take generic types: a shader's struct has one \
+             layout; use a type without parameters for each",
+        ));
+    }
+    let mut reprs: Vec<Ident> = Vec::new();
+    for attr in (input.attrs.iter()).filter(|attr| attr.path().is_ident("repr")) {
+        attr.parse_nested_meta(|meta| {
+            reprs.extend(meta.path.get_ident().cloned());
+            // `align(N)` and `packed(N)`.
+            if meta.input.peek(syn::token::Paren) {
+                let inner;
+                syn::parenthesized!(inner in meta.input);
+                inner.parse::<TokenStream>()?;
+            }
+            Ok(())
+        })?;
+    }
+    let ident = &input.ident;
+    // The types it holds, and how it's laid out.
+    let (types, layout) = match &input.data {
+        Data::Struct(data) => {
+            if !(reprs.iter()).any(|repr| repr == "C" || repr == "transparent") {
+                return Err(syn::Error::new_spanned(
+                    ident,
+                    "`#[derive(ShaderData)]` takes a struct with `#[repr(C)]`: Rust may put any \
+                     other's fields in another order than a shader reads them in",
+                ));
+            }
+            let types: Vec<_> = (data.fields.iter())
+                .map(|field| field.ty.to_token_stream())
+                .collect();
+            let fields = data.fields.members().zip(&types).map(|(member, ty)| {
+                let name = match &member {
+                    Member::Named(name) => name.unraw().to_string(),
+                    Member::Unnamed(index) => index.index.to_string(),
+                };
+                quote! {
+                    ::gg_engine::DataField {
+                        name: #name,
+                        ty: ::std::stringify!(#ty),
+                        offset: ::std::mem::offset_of!(#ident, #member),
+                        layout: <#ty as ::gg_engine::ShaderData>::LAYOUT,
+                    }
+                }
+            });
+            let layout = quote!(::gg_engine::DataLayout::Struct(&[#(#fields),*]));
+            (types, layout)
+        }
+        Data::Enum(data) => {
+            let mut variants = data.variants.iter();
+            if let Some(variant) = variants.find(|variant| !variant.fields.is_empty()) {
+                return Err(syn::Error::new_spanned(
+                    variant,
+                    "`#[derive(ShaderData)]` takes an enum whose variants have no fields: a \
+                     shader reads the number of one",
+                ));
+            }
+            let sized = |repr: &&Ident| {
+                let repr = repr.to_string();
+                repr.starts_with(['u', 'i']) && !repr.ends_with("size")
+            };
+            let Some(repr) = reprs.iter().find(sized) else {
+                return Err(syn::Error::new_spanned(
+                    ident,
+                    "`#[derive(ShaderData)]` takes an enum whose number's type is set, as by \
+                     `#[repr(u32)]`",
+                ));
+            };
+            let layout = quote!(<#repr as ::gg_engine::ShaderData>::LAYOUT);
+            (vec![repr.to_token_stream()], layout)
+        }
+        Data::Union(data) => {
+            return Err(syn::Error::new(
+                data.union_token.span,
+                "`#[derive(ShaderData)]` doesn't take unions: their bytes needn't all be set",
+            ));
+        }
+    };
+    let padded = format!(
+        "`{}` has padding, whose bytes a shader can't be given: put fields of its own there",
+        ident.unraw()
+    );
+    Ok(quote! {
+        const _: () = ::std::assert!(
+            ::std::mem::size_of::<#ident>() == 0 #(+ ::std::mem::size_of::<#types>())*,
+            #padded
+        );
+
+        // SAFETY: its every byte is set. It has no padding, and `LAYOUT` names the types it holds
+        // as `ShaderData`, whose every byte is.
+        unsafe impl ::gg_engine::NoUninit for #ident {}
+
+        // SAFETY: as above.
+        unsafe impl ::gg_engine::ShaderData for #ident {
+            const LAYOUT: ::gg_engine::DataLayout = #layout;
+        }
+    })
 }
 
 /// gg-engine's reflection module, through which the derives' code names most items.

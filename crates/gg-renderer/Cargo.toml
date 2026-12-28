@@ -22,6 +22,8 @@ gg-core.workspace = true
 # Its codes (src/codes.rs).
 gg-diag.workspace = true
 gg-gpu.workspace = true
+# `#[derive(ShaderData)]`, for its own shaders' data and, through gg-engine, games'.
+gg-macros.workspace = true
 tracing.workspace = true
 
 [features]

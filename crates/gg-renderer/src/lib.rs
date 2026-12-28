@@ -39,6 +39,9 @@
     allow(clippy::let_underscore_must_use, reason = "tests discard freely")
 )]
 
+// For the code `#[derive(ShaderData)]` writes, which names `::gg_engine`, as games have only that.
+extern crate self as gg_engine;
+
 mod ahead;
 mod ao;
 mod atmosphere;
@@ -121,6 +124,10 @@ use gg_gpu::{
 };
 use tracing::info;
 
+// For the code `#[derive(ShaderData)]` writes.
+#[doc(hidden)]
+pub use bytemuck::NoUninit;
+
 pub use ao::AmbientOcclusion;
 pub use atmosphere::Atmosphere;
 pub use bounce_light::BounceLight;
@@ -167,7 +174,10 @@ pub use panel::Panel;
 pub use particles::{Births, Bursts, Emission, EmitterShape, MAX_PARTICLES, Particles};
 pub use pick::{MAX_PICKS, PixelPick};
 pub use reflections::Reflections;
-pub use shader::{Compiled, Shader, ShaderSource, Shaders, compile_shader, files_slangc_named};
+pub use shader::{
+    Compiled, DataField, DataLayout, Shader, ShaderData, ShaderSource, Shaders, compile_shader,
+    files_slangc_named,
+};
 pub use shadow::{ShadowDrawn, ShadowMoved, ShadowQuality};
 pub use sky::{SkyImage, SkySunData, find_sky_sun};
 pub use sprite::{CutBefore, Sprite, SpriteSheet};

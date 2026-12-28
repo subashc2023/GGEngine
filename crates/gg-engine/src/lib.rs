@@ -431,7 +431,7 @@ pub use gg_renderer::MeshDraw;
 /// What layers add and draw through their [`Context`], and what goes with it.
 ///
 /// - What layers add and draw: sprites, sprite sheets, circles, meshes, shaders for their vertex
-///   types (each added with its blend), textures and samplers.
+///   types (each added with its blend), the data those read ([`ShaderData`]), textures and samplers.
 /// - The view's viewpoint and projection (a [`Camera`] has one too) and its place in the window.
 /// - An [`Environment`]'s tonemapper, antialiasing, auto exposure, atmosphere, color grading,
 ///   ambient occlusion, bounce light, fog, reflections, depth of field, motion blur and lens.
@@ -441,9 +441,13 @@ pub use gg_renderer::MeshDraw;
 pub use gg_renderer::{
     AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, Blend, BounceLight, Circle,
     ColorGrading, ColorVision, DepthOfField, DisplayLight, DisplayOutput, Fog, Hdr, Lens,
-    MIN_RENDER_SCALE, Mesh, MotionBlur, Panel, Projection, Reflections, Sampler, Shader, Sprite,
-    SpriteSheet, Streaming, Tells, Texture, TiltShift, Tonemapper, Viewpoint, Viewport,
+    MIN_RENDER_SCALE, Mesh, MotionBlur, Panel, Projection, Reflections, Sampler, Shader,
+    ShaderData, Sprite, SpriteSheet, Streaming, Tells, Texture, TiltShift, Tonemapper, Viewpoint,
+    Viewport,
 };
+// For the code `#[derive(ShaderData)]` writes.
+#[doc(hidden)]
+pub use gg_renderer::{DataField, DataLayout, NoUninit};
 #[doc(inline)]
 pub use grant::Grant;
 pub use hitboxes::{Hit, Hitbox, HitboxKind, Hitboxes};
@@ -570,9 +574,10 @@ pub mod prelude {
         Change, Circle, Commands, Component, Context, Control, Controls, Direction, Emissive,
         Entity, Error, Event, Font, FrontEnd, GameUi, GameUis, Key, Layer, Mesh, Model, ModelRoot,
         MouseButton, Name, NavAgent, PadButton, Place, Projection, Queue, Queued, Ray, Reflect,
-        Rng, Rumble, Scripts, Shader, Shape, Sound, SoundLoop, Source, Sprite, Stick, TextEffects,
-        TextStyle, Tick, Ticker, Ticks, Tint, Transform, UiChange, UiEvent, UiFolder, UiValue,
-        World, key_of, number_of, step_animation, step_navigation, step_physics, step_rewind,
+        Rng, Rumble, Scripts, Shader, ShaderData, Shape, Sound, SoundLoop, Source, Sprite, Stick,
+        TextEffects, TextStyle, Tick, Ticker, Ticks, Tint, Transform, UiChange, UiEvent, UiFolder,
+        UiValue, World, key_of, number_of, step_animation, step_navigation, step_physics,
+        step_rewind,
     };
     // A `Transform`'s translation, and the bodies and colliders most games make.
     pub use crate::math::{DVec2, DVec3};
@@ -2297,3 +2302,16 @@ mod tests {
 /// ```
 #[cfg(doctest)]
 struct SealedInternalBoundaries;
+
+/// Shader data has no padding, because the GPU is given its bytes and padding's aren't set.
+///
+/// ```compile_fail,E0080
+/// #[repr(C)]
+/// #[derive(Clone, Copy, gg_engine::ShaderData)]
+/// struct Padded {
+///     small: u8,
+///     wide: f32,
+/// }
+/// ```
+#[cfg(doctest)]
+struct PaddedShaderData;

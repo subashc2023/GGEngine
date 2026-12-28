@@ -18,7 +18,7 @@ deny = [
     { crate = "gg-renderer", wrappers = ["gg-engine", "gg-sim", "gg-world", "gg-renderer"], reason = "apps and games build on gg-engine, which runs the renderer; gg-sim and gg-world name the renderer's components; gg-renderer's tests name it to turn its `egui` on" },
     { crate = "gg-world", wrappers = ["gg-engine", "gg-sim"], reason = "apps and games use the world through gg-engine's re-exports, at the same paths; the simulations run on it" },
     { crate = "gg-sim", wrappers = ["gg-engine"], reason = "apps and games use the simulations through gg-engine's re-exports, at the same paths" },
-    { crate = "gg-macros", wrappers = ["gg-world"], reason = "games derive through gg-engine's re-exports of gg-world's" },
+    { crate = "gg-macros", wrappers = ["gg-world", "gg-renderer"], reason = "games derive through gg-engine's re-exports of gg-world's and gg-renderer's" },
     { crate = "gg-msdf", wrappers = ["gg-engine"], reason = "gg-engine's font module bakes glyphs" },
     { crate = "gg-type", wrappers = ["gg-engine", "gg-art"], reason = "gg-engine's font module reads `.font` files, and `gg art font` shows their letters" },
     { crate = "gg-model", wrappers = ["gg-engine"], reason = "gg-engine reads `.model` files, whose Luau its script module runs" },

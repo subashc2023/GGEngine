@@ -7,7 +7,6 @@ use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
 
-use bytemuck::NoUninit;
 use gg_core::math;
 use gg_core::math::DVec3;
 use gg_core::math::Mat4;
@@ -21,7 +20,8 @@ use gg_renderer::{
     Draws, Emission, EmitterShape, KeptSprite, KeptSprites, Lod, Lods, Map, Material, Mesh,
     MeshDraw, Mipmaps, ModelMesh, ModelVertex, Particles, Pixels, Pose, Projection, Reflections,
     RenderData, RenderLight, RenderLightKind, Renderer, Sampled, Sampler, Settings, Shader,
-    SkyImage, Sprite, SpriteSheet, Texels, Texture, UploadPath, Viewpoint, Viewport, Wrap, codes,
+    ShaderData, SkyImage, Sprite, SpriteSheet, Texels, Texture, UploadPath, Viewpoint, Viewport,
+    Wrap, codes,
 };
 
 use crate::support::*;
@@ -100,7 +100,7 @@ pub(crate) fn meshes_match_their_reference(path: UploadPath) {
 
 /// What `textured.slang` takes with each draw.
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, ShaderData)]
 struct Sampling {
     texture: Texture,
     sampler: u32,
@@ -1388,7 +1388,7 @@ pub(crate) fn indices_past_the_bindless_set_read_its_first_slot() {
 
 /// What `level.slang` takes with each draw.
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, ShaderData)]
 struct Level {
     texture: Texture,
     sampler: u32,

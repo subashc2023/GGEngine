@@ -13,7 +13,7 @@ use gg_core::math::{Vec2, Vec3, Vec4, libm};
 use gg_gpu::{Blend, Sampler, Wrap};
 
 use crate::shader::Added;
-use crate::{Mesh, MeshDraw, PackedVertex, Shaders, Texture, codes};
+use crate::{Mesh, MeshDraw, PackedVertex, ShaderData, Shaders, Texture, codes};
 
 /// The model shaders, compiled by the build.
 ///
@@ -183,7 +183,7 @@ pub(crate) struct MeshletSpirv {
 ///
 /// A mesh without a normal map may leave tangents as anything.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
+#[derive(Clone, Copy, Debug, PartialEq, ShaderData)]
 pub struct ModelVertex {
     pub position: Vec3,
     pub uv: Vec2,
@@ -526,7 +526,7 @@ impl Default for Workflow {
 ///
 /// A model draw's parameters carry it.
 #[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, NoUninit)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ShaderData)]
 pub struct MaterialId {
     index: u32,
 }
@@ -941,7 +941,7 @@ impl Entry {
 /// hold.
 #[doc(hidden)]
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
+#[derive(Clone, Copy, Debug, PartialEq, ShaderData)]
 pub struct Params {
     material: MaterialId,
     /// Linear RGBA multiplying the base color, alpha included.

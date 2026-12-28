@@ -47,6 +47,8 @@ gg_diag::codes! {
     RENDERER_BAD_SHADER = "renderer.bad_shader";
     /// A shader breaks the contract that `Shaders::add` describes.
     RENDERER_SHADER_MISMATCH = "renderer.shader_mismatch";
+    /// A shader's struct has fields in another order or of other types than the Rust type it reads.
+    RENDERER_SHADER_FIELDS = "renderer.shader_fields";
     /// slangc warned as it compiled a game's shader.
     RENDERER_SHADER_WARNING = "renderer.shader_warning";
     /// The files that slangc compiles a shader through can't be made or read.

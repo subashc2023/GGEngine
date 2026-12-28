@@ -11,11 +11,13 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 
 mod check;
+mod fields;
 mod patch;
 
 pub(super) use check::breaches;
 #[cfg(test)]
 pub(super) use check::engine_breaches;
+pub(super) use fields::misread;
 pub(super) use patch::{bound_indices, decorate_non_uniform, return_no_motion, return_unlit};
 
 /// SPIR-V's magic number, opening a module.

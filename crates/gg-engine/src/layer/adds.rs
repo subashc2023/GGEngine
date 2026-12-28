@@ -12,8 +12,8 @@ use gg_core::{Error, Result};
 #[cfg(feature = "dev")]
 use gg_renderer::Meshes;
 use gg_renderer::{
-    Blend, Map, Mesh, Mipmaps, ModelParams, ModelVertex, PackedSheet, Shader, SpriteSheet, Texels,
-    Texture,
+    Blend, Map, Mesh, Mipmaps, ModelParams, ModelVertex, PackedSheet, Shader, ShaderData,
+    SpriteSheet, Texels, Texture,
 };
 use gg_world::WorldInternal;
 use tracing::{debug, info, warn};
@@ -90,6 +90,10 @@ impl Context {
     /// doesn't write depth, so what's behind shows through. The engine checks the contract in
     /// [`gg_renderer::Shaders::add`].
     ///
+    /// `V` and `P` derive [`ShaderData`], and the shader declares their fields in the same order.
+    /// It warns `renderer.shader_fields`, naming each field, where the two differ in ways that draw
+    /// with wrong values.
+    ///
     /// In a development run that serves the tool API, the shader recompiles as its file or an
     /// include changes, and the next frame draws with it. A change that doesn't compile, or breaks
     /// the contract, warns, and the shader keeps drawing as before.
@@ -105,7 +109,7 @@ impl Context {
     ///   made or what it wrote there can't be read.
     /// - `renderer.no_slangc` if slangc can't be run, or in a build without `dev` that isn't
     ///   running from a package.
-    pub fn add_shader<V: NoUninit, P: NoUninit>(
+    pub fn add_shader<V: ShaderData, P: ShaderData>(
         &mut self,
         name: &str,
         path: impl AsRef<Path>,
@@ -159,7 +163,7 @@ impl Context {
     /// Adds shader `name` from precompiled SPIR-V `spirv` for `path`, for tests built without
     /// `dev`.
     #[doc(hidden)]
-    pub fn add_shader_spirv<V: NoUninit, P: NoUninit>(
+    pub fn add_shader_spirv<V: ShaderData, P: ShaderData>(
         &mut self,
         name: &str,
         path: impl AsRef<Path>,
@@ -523,7 +527,7 @@ impl Context {
 
     /// Adds a mesh for layers to draw: triangles, three of `indices` each, indexing `vertices`.
     ///
-    /// A vertex is any `#[repr(C)]` type without padding that derives bytemuck's `NoUninit`.
+    /// A vertex is any `#[repr(C)]` type without padding that derives [`ShaderData`].
     /// `name` names the mesh in errors and GPU captures. Give it a unique name so a restart can
     /// find it after assets change order. Frames stream the mesh to the GPU within their budget.
     /// It draws nothing until it's there.

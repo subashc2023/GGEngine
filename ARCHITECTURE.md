@@ -76,7 +76,7 @@ sandbox  editor  player  cook   apps/: executables; cook, gg, art, lab in tools/
             |                                                       |
         gg-world - gg-macros ---------------------------------------+
             |
-       gg-renderer - gg-bvh
+       gg-renderer - gg-bvh, gg-macros
             |
           gg-gpu
             |
@@ -99,7 +99,8 @@ how crates depend on each other, and why each is a crate of its own.
     model material that fit what the run holds. Any other draws nothing. The first is warned of
     (`renderer.bad_draw`), except one whose shader or mesh was removed. What a game's shader's
     parameters name goes unchecked.
-- **`gg-renderer`:** owns the GPU resources and hands out handles to them.
+- **`gg-renderer`:** owns the GPU resources and hands out handles to them. It names itself
+  `::gg_engine` too, for the code that `#[derive(ShaderData)]` writes.
 - **`gg-bvh`:** a crate of its own so that development builds can optimize it without optimizing
   `gg-renderer`. They build a mesh's hierarchy as a view first traces it without ray queries
   ([Reference path tracer](#reference-path-tracer)). Of the `gg-*` crates, it uses only `gg-core`.
@@ -211,7 +212,8 @@ Checks enforce some rules, and review checks the rest:
   and `gg-bidi` for `gg-diag`.
 - Cargo's cycle check doesn't see skip-level edges, such as `gg-engine` → `gg-gpu`.
 - [deny.toml](deny.toml) bans skip-level edges, `gg-sim` outside `gg-engine`, `gg-world` outside
-  those two, `gg-macros` outside `gg-world`, and a library's use outside the crate that owns it.
+  those two, `gg-macros` outside `gg-world` and `gg-renderer`, and a library's use outside the
+  crate that owns it.
 - Review checks rule 4, that the base crates don't use those crates, and how a crate uses its
   dependencies.
 
@@ -4553,6 +4555,9 @@ a mode games ship with.
   does.
   - Vulkan checks none of this. So the engine checks slangc's SPIR-V against `Shaders::add`'s
     contract (`renderer.shader_mismatch`).
+  - Vertices and parameters derive `ShaderData`, which lists their fields for the check. Fields in
+    another order, or floats on one side alone, warn (`renderer.shader_fields`) and still draw.
+    They don't refuse the shader, because a game may mean to read a type's bits as another's.
   - The check reads SPIR-V because Slang's reflection names what a pointer points at but none of its
     fields.
   - The frame's data only grows at its end. So games' shaders that read a prefix keep to the

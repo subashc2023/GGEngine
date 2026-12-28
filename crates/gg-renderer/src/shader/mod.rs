@@ -3,6 +3,9 @@
 //! slangc compiles games' shaders as they're added, and the engine's as it builds. Each shader
 //! draws meshes of one vertex type in the game's view.
 
+// `ShaderData` promises that a type's every byte is set, for the bytes the GPU is given.
+#[allow(unsafe_code)]
+mod data;
 mod spirv;
 
 use std::any::type_name;
@@ -18,7 +21,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Instant, SystemTime};
 
-use bytemuck::NoUninit;
 use gg_core::math::Vec2;
 use gg_core::{Error, Result};
 use gg_gpu::{Blend, SAMPLERS, TEXTURES};
@@ -28,6 +30,8 @@ use crate::model::{self, AlphaMode};
 use crate::packed::PackedVertex;
 use crate::sprite::{self, Corner, Params};
 use crate::{circle, codes, grid, line, panel, text};
+
+pub use data::{DataField, DataLayout, ShaderData};
 
 /// The slangc the build found and compiled the renderer's shaders with.
 const SLANGC: &str = env!("GG_SLANGC");
@@ -292,23 +296,27 @@ impl<'a> Modules<'a> {
     }
 }
 
-/// The sizes and names of a shader's vertex and parameter types. The contract's check compares the
-/// shader's structs with them.
+/// The sizes, names and fields of a shader's vertex and parameter types. The contract's check
+/// compares the shader's structs with them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Types {
     vertex_size: usize,
     vertex_name: &'static str,
+    vertex_layout: DataLayout,
     params_size: usize,
     params_name: &'static str,
+    params_layout: DataLayout,
 }
 
 impl Types {
-    fn of<V, P>() -> Self {
+    fn of<V: ShaderData, P: ShaderData>() -> Self {
         Self {
             vertex_size: size_of::<V>(),
             vertex_name: type_name::<V>(),
+            vertex_layout: V::LAYOUT,
             params_size: size_of::<P>(),
             params_name: type_name::<P>(),
+            params_layout: P::LAYOUT,
         }
     }
 
@@ -451,24 +459,31 @@ impl Shaders {
     ///
     ///   It uses no other resources, and nothing else needing a feature the engine doesn't enable,
     ///   such as `double`, `half`, 64-bit integers or wave operations.
-    /// - Its `V` and `P` structs have their fields in order, of 32-bit scalars, vectors and
-    ///   matrices. Slang lays out what a pointer points at like `#[repr(C)]` does, without padding.
-    ///   `P` is whole 4-byte words even for a shader reading no parameters, because each draw's
-    ///   parameters follow the last's, and other shaders read them by words. glam's `Vec2`, `Vec3`,
-    ///   `Vec4`, `Quat`, `Mat3` and `Mat4` are `float2`, `float3`, `float4`, `float4`, `float3x3`
-    ///   and `float4x4`. `Vec3A` and `Mat3A` aren't, because their columns take 16 bytes to
-    ///   `float3`'s 12. The engine builds glam without SIMD, so each is 4-byte aligned, like
-    ///   Slang's are.
+    /// - Its `V` and `P` structs have the fields of Rust's ([`ShaderData`]) in order, of 32-bit
+    ///   scalars, vectors and matrices. Slang lays out what a pointer points at like `#[repr(C)]`
+    ///   does, without padding. `P` is whole 4-byte words even for a shader reading no parameters,
+    ///   because each draw's parameters follow the last's, and other shaders read them by words.
+    ///   glam's `Vec2`, `Vec3`, `Vec4`, `Quat`, `Mat3` and `Mat4` are `float2`, `float3`, `float4`,
+    ///   `float4`, `float3x3` and `float4x4`. `Vec3A` and `Mat3A` aren't, because their columns
+    ///   take 16 bytes to `float3`'s 12. The engine builds glam without SIMD, so each is 4-byte
+    ///   aligned, like Slang's are.
     ///
     /// A draw's parameters may come from another run, such as a host's world or a server's states.
     /// So a shader bounds whatever else it indexes or loops by, beyond the bindless set.
     ///
-    /// The check sees each struct's size and that its fields are 32 bits, not what they are.
-    /// Fields of the right total size in another order or kind, such as a `uint` read as a float,
-    /// silently draw garbage. The check tells push constants apart only by place and type. So
-    /// parameters of one `uint2`, declared where `ids` goes or swapped with it, read the IDs as
-    /// their own. The check doesn't see a matrix's layout either, or whether an index that can
-    /// differ across a draw goes through `NonUniformResourceIndex`.
+    /// A struct of the right size but with other fields than Rust's warns `renderer.shader_fields`,
+    /// with each field's type and place on both sides. The shader still draws, with wrong values.
+    ///
+    /// - It warns where only one side has a float, or where the other side has the field of that
+    ///   name elsewhere. `base_color` and `baseColor` are one name.
+    /// - It doesn't warn of a field only renamed, an `int` for a `uint`, a `uint` for bytes that
+    ///   Rust packs, fields joined into one vector, or fields named as padding.
+    /// - So two fields of one type, swapped, go unseen if their names differ on the two sides too.
+    ///
+    /// The check tells push constants apart only by place and type. So parameters of one `uint2`,
+    /// declared where `ids` goes or swapped with it, read the IDs as their own. The check compares
+    /// the frame's data only by size. It doesn't see a matrix's layout either, or whether an index
+    /// that can differ across a draw goes through `NonUniformResourceIndex`.
     ///
     /// slangc writes the SPIR-V and the list of files the shader read (its own and its includes)
     /// to a directory of its own in the OS's temporary directory. [`ShaderSource`] keeps the list
@@ -480,7 +495,7 @@ impl Shaders {
     /// - `renderer.shader_mismatch`, with each breach: it breaks the contract.
     /// - `renderer.shader_files`: slangc's directory can't be made, or what it wrote can't be read.
     /// - `renderer.no_slangc`: slangc can't be run.
-    pub fn add<V: NoUninit, P: NoUninit>(
+    pub fn add<V: ShaderData, P: ShaderData>(
         &mut self,
         name: &str,
         path: &Path,
@@ -489,7 +504,7 @@ impl Shaders {
         let types = Types::of::<V, P>();
         let compiled_at = SystemTime::now();
         let (spirv, files) = compile(Path::new(SLANGC), name, path)?;
-        let spirv = checked(name, path, spirv, &types)?;
+        let spirv = checked(name, path, spirv, &types, false)?;
         let index = self.push(name, Modules::of(&spirv), blend, true, false, types);
         self.sources.push(ShaderSource {
             index,
@@ -513,7 +528,7 @@ impl Shaders {
     ///
     /// - `renderer.shader_mismatch`, with each breach: it breaks the contract, or its SPIR-V can't
     ///   be read.
-    pub fn add_compiled<V: NoUninit, P: NoUninit>(
+    pub fn add_compiled<V: ShaderData, P: ShaderData>(
         &mut self,
         name: &str,
         path: &Path,
@@ -521,7 +536,7 @@ impl Shaders {
         blend: Blend,
     ) -> Result<Shader<V, P>> {
         let types = Types::of::<V, P>();
-        let spirv = checked(name, path, spirv, &types)?;
+        let spirv = checked(name, path, spirv, &types, false)?;
         let index = self.push(name, Modules::of(&spirv), blend, true, false, types);
         self.sources.push(ShaderSource {
             index,
@@ -537,9 +552,9 @@ impl Shaders {
 
     /// The shader [`add`](Self::add) gave for a file whose path `same` accepts, if any.
     ///
-    /// The shader draws `V` with `P` and blends as `blend` says. Types match by name and size,
-    /// because a snapshot's asset lines name a draw's types that way.
-    pub fn find<V: NoUninit, P: NoUninit>(
+    /// The shader draws `V` with `P` and blends as `blend` says. Types match by name, size and
+    /// fields. A snapshot's asset lines name a draw's types by the first two.
+    pub fn find<V: ShaderData, P: ShaderData>(
         &self,
         blend: Blend,
         same: impl Fn(&Path) -> bool,
@@ -933,7 +948,7 @@ impl Shaders {
     /// The engine's shader in `lazy`'s `slot`, added when first asked for and the same after.
     ///
     /// `ids` is as [`Added::ids`] says.
-    fn lazy<V, P>(
+    fn lazy<V: ShaderData, P: ShaderData>(
         &mut self,
         slot: usize,
         modules: Modules<'_>,
@@ -1021,7 +1036,7 @@ impl ShaderSource {
     /// Fails like `Shaders::add` does.
     pub fn compile(&self) -> Result<Compiled> {
         let (spirv, files) = compile(Path::new(SLANGC), &self.name, &self.path)?;
-        let spirv = checked(&self.name, &self.path, spirv, &self.types)?;
+        let spirv = checked(&self.name, &self.path, spirv, &self.types, true)?;
         Ok(Compiled {
             source: self.clone(),
             spirv: prepared(spirv, self.blend),
@@ -1063,14 +1078,32 @@ impl Compiled {
 }
 
 /// `spirv`, a game's shader `name` at `path`, checked against [`Shaders::add`]'s contract for
-/// `types`, with its indices into the bindless set bounded ([`spirv::bound_indices`]).
+/// `types`, with its indices into the bindless set bounded ([`spirv::bound_indices`]). Warns of
+/// fields it reads that aren't its types' ([`spirv::misread`]).
+///
+/// `again` if a run compiled it again as its files changed. Its types are then as the run's code has
+/// them, which an edit to both sides changes only later.
 ///
 /// The engine's own shaders stay as built. A world's draw never reaches them with indices the
 /// engine didn't check ([`MeshDraw::check`](crate::MeshDraw::check)).
-fn checked(name: &str, path: &Path, spirv: Vec<u8>, types: &Types) -> Result<Vec<u8>> {
+fn checked(name: &str, path: &Path, spirv: Vec<u8>, types: &Types, again: bool) -> Result<Vec<u8>> {
     let _zone = gg_core::zone!();
     let mut breaches = spirv::breaches(&spirv, types);
     if breaches.is_empty() {
+        let later = if again {
+            ". If you changed the Rust type too, the game checks them again as its code reloads"
+        } else {
+            ""
+        };
+        for misread in spirv::misread(&spirv, types) {
+            warn!(
+                code = codes::RENDERER_SHADER_FIELDS.as_str(),
+                shader = name,
+                path = %path.display(),
+                "shader {name:?} at {} {misread}{later}",
+                path.display()
+            );
+        }
         match spirv::bound_indices(spirv, TEXTURES, SAMPLERS) {
             Ok(bounded) => return Ok(bounded),
             Err(breach) => breaches.push(breach),
@@ -1457,7 +1490,10 @@ fn path(bytes: Vec<u8>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use gg_core::math::{Mat3, Vec3, Vec4};
+
     use super::*;
+    use crate::Texture;
 
     fn fixture(file: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1524,14 +1560,23 @@ mod tests {
     }
 
     /// Adds shader `file`, drawing `V` with `P`, to `shaders`.
-    fn keeps_to_it<V: NoUninit, P: NoUninit>(shaders: &mut Shaders, file: &str) {
+    fn keeps_to_it<V: ShaderData, P: ShaderData>(shaders: &mut Shaders, file: &str) {
         let added = shaders.add::<V, P>(file, &fixture(file), Blend::Opaque);
         added.unwrap_or_else(|error| panic!("{file}: {error:#}"));
+        assert_eq!(misread::<V, P>(file), [""; 0], "{file}");
+    }
+
+    /// What shader `file`, drawing `V` with `P`, warns that it reads other fields for.
+    fn misread<V: ShaderData, P: ShaderData>(file: &str) -> Vec<String> {
+        let (spirv, _) = compile(Path::new(SLANGC), file, &fixture(file)).expect(file);
+        let types = Types::of::<V, P>();
+        assert_eq!(spirv::breaches(&spirv, &types), [""; 0], "{file}");
+        spirv::misread(&spirv, &types)
     }
 
     /// Why shader `file`, drawing `V` with `P`, is refused for breaking the contract. The refused
     /// shader takes no handle.
-    fn refusal<V: NoUninit, P: NoUninit>(file: &str) -> String {
+    fn refusal<V: ShaderData, P: ShaderData>(file: &str) -> String {
         let mut shaders = Shaders::default();
         let path = fixture(file);
         let error = (shaders.add::<V, P>(file, &path, Blend::Opaque)).expect_err(file);
@@ -1557,6 +1602,7 @@ mod tests {
         ];
         for (spirv, types) in engines {
             assert!(spirv::breaches(spirv, &types).is_empty(), "{types:?}");
+            assert_eq!(spirv::misread(spirv, &types), [""; 0]);
         }
         // `circle` and `line` are built-in engine shaders (never rewritten by `bound_indices`)
         // whose only 2D `textures[]` access is `Frame::split.depth`, so slangc strips the unused
@@ -1569,10 +1615,12 @@ mod tests {
                 spirv::engine_breaches(spirv, &types).is_empty(),
                 "{types:?}"
             );
+            assert_eq!(spirv::misread(spirv, &types), [""; 0]);
         }
         let mut shaders = Shaders::default();
         keeps_to_it::<[f32; 3], [f32; 4]>(&mut shaders, "flat_color.slang");
         keeps_to_it::<[f32; 5], [u32; 2]>(&mut shaders, "textured.slang");
+        // Raw words, one of which it reads as a float.
         keeps_to_it::<[f32; 5], [u32; 3]>(&mut shaders, "level.slang");
         keeps_to_it::<[f32; 7], ()>(&mut shaders, "vertex_color.slang");
         // Given parameters it doesn't read, and reading no push constants at all.
@@ -1580,6 +1628,121 @@ mod tests {
         keeps_to_it::<[f32; 3], ()>(&mut shaders, "no_push_constants.slang");
         keeps_to_it::<[f32; 3], [f32; 4]>(&mut shaders, "moving.slang");
         assert_eq!(shaders.sources().len(), 7);
+    }
+
+    /// What `fields.slang` reads its vertices as.
+    #[repr(C)]
+    #[derive(Clone, Copy, ShaderData)]
+    struct Drawn {
+        position: Vec3,
+        uv: Vec2,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, ShaderData)]
+    struct Lamp {
+        color: Vec3,
+        power: f32,
+    }
+
+    #[expect(dead_code, reason = "its size alone matters")]
+    #[repr(u32)]
+    #[derive(Clone, Copy, ShaderData)]
+    enum Kind {
+        Flat,
+        Lit,
+    }
+
+    /// `fields.slang`'s `Params`, with the types of three pairs of its fields that a test changes.
+    macro_rules! params {
+        ($name:ident { $($first:tt)* } { $($kinds:tt)* } { $($lamps:tt)* }) => {
+            #[repr(C)]
+            #[derive(Clone, Copy, ShaderData)]
+            struct $name {
+                $($first)*
+                $($kinds)*
+                size: Vec2,
+                turn: Mat3,
+                place: [Vec3; 4],
+                points: [Vec2; 3],
+                $($lamps)*
+                wrapped: Vec4,
+            }
+        };
+    }
+
+    #[test]
+    fn a_shader_that_reads_other_fields_than_rust_writes_says_which() {
+        const FILE: &str = "fields.slang";
+        params!(Same
+            { base_color: Vec4, speed: f32, cells: f32, texture: Texture, }
+            { packed: u32, offset: i32, kind: Kind, shown: u32, }
+            { lamps: [Lamp; 2], sun: Lamp, pad: [f32; 2], });
+        assert_eq!(misread::<Drawn, Same>(FILE), [""; 0]);
+        // Renamed, joined, split, packed, of the other sign, and with fillers elsewhere.
+        params!(Alike
+            { _pad: Vec3, alpha: f32, rate_and_count: Vec2, image: i32, }
+            { packed: [u8; 4], shift: u32, mode: u16, kind: u16, visible: [bool; 4], }
+            { lights: [Vec4; 2], sun_color: [f32; 3], sun_power: f32, _pad1: [u32; 2], });
+        assert_eq!(misread::<[f32; 5], Alike>(FILE), [""; 0]);
+
+        // Two floats swapped, and two integers.
+        params!(Swapped
+            { base_color: Vec4, cells: f32, speed: f32, texture: Texture, }
+            { offset: i32, packed: u32, kind: Kind, shown: u32, }
+            { sun: Lamp, lamps: [Lamp; 2], pad: [f32; 2], });
+        let swapped = type_name::<Swapped>();
+        let [says] = &misread::<Drawn, Swapped>(FILE)[..] else {
+            panic!("one struct is wrong")
+        };
+        let lines: Vec<&str> = says.lines().collect();
+        assert_eq!(
+            lines[..3],
+            [
+                &*format!(
+                    "has other fields in `Params` than Rust has in `{swapped}`, so it draws \
+                     with wrong values:"
+                ),
+                "`cells`, f32 at byte 16 of `Swapped`, is float at byte 20 of `Params`, which has \
+                 `speed`, float at byte 16",
+                "`speed`, f32 at byte 20 of `Swapped`, is float at byte 16 of `Params`, which has \
+                 `cells`, float at byte 20",
+            ]
+        );
+        assert!(says.contains("`offset`, i32 at byte 28"), "{says}");
+        assert!(
+            says.contains("`lamps[0].power`, f32 at byte 188 of `Swapped`, is float at byte 172"),
+            "{says}"
+        );
+        assert!(says.contains("\nDeclare the same fields"), "{says}");
+
+        // Of another type, in a vertex too.
+        #[repr(C)]
+        #[derive(Clone, Copy, ShaderData)]
+        struct Packed {
+            position: Vec3,
+            uv: [u32; 2],
+        }
+        params!(Retyped
+            { base_color: Vec4, speed: f32, cells: u32, texture: f32, }
+            { packed: u32, offset: i32, kind: Kind, shown: u32, }
+            { lamps: [Lamp; 2], sun: Lamp, pad: [f32; 2], });
+        let says = misread::<Packed, Retyped>(FILE);
+        assert_eq!(says.len(), 2, "{says:?}");
+        assert!(
+            says[0].contains(
+                "`uv`, [u32; 2] at byte 12 of `Packed`, is read as `uv`, float2 at byte 12 of \
+                 `Vertex`"
+            ),
+            "{}",
+            says[0]
+        );
+        for line in [
+            "`cells`, u32 at byte 20 of `Retyped`, is read as `cells`, float at byte 20 of `Params`",
+            "`texture`, f32 at byte 24 of `Retyped`, is read as `texture`, uint at byte 24 of",
+        ] {
+            assert!(says[1].contains(line), "{}", says[1]);
+        }
     }
 
     /// A shader returning no motion returns zeros there, whether it writes depth or blends. A

@@ -4,11 +4,10 @@
 
 use std::mem::offset_of;
 
-use bytemuck::NoUninit;
 use gg_core::math::{Vec2, Vec4};
 
-use crate::Texture;
 use crate::light::LUMINANCE;
+use crate::{ShaderData, Texture};
 
 /// `shaders/text.slang`, compiled by the build.
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/text.spv"));
@@ -95,7 +94,7 @@ impl Glyph {
 
 /// What `shaders/text.slang` takes per glyph, an instance of its draw.
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, ShaderData)]
 pub(crate) struct Params {
     color: [f32; 4],
     rect: [Vec2; 2],

@@ -4,10 +4,9 @@
 
 use std::mem::offset_of;
 
-use bytemuck::NoUninit;
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 
-use crate::{Mesh, Sampler, Shader, Texture};
+use crate::{Mesh, Sampler, Shader, ShaderData, Texture};
 
 /// `shaders/sprite.slang`, compiled by the build.
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sprite.spv"));
@@ -284,7 +283,7 @@ impl Sprite {
 /// The sprite, circle and line shaders read it. It holds its position in the quad's space, and its
 /// place in the sprite's rectangle, from (0, 0) top left to (1, 1) bottom right.
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, ShaderData)]
 pub(crate) struct Corner {
     pub(crate) position: Vec3,
     uv: Vec2,
@@ -319,7 +318,7 @@ pub(crate) const INDICES: [u32; 6] = [0, 1, 2, 2, 3, 0];
 
 /// What `shaders/sprite.slang` takes per sprite, an instance of its draw.
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, ShaderData)]
 pub(crate) struct Params {
     color: [f32; 4],
     rect: [Vec2; 2],
@@ -350,7 +349,7 @@ const _: () = {
 ///
 /// `before` and `before_rect` start 16-byte aligned, as a matrix and vectors in any layout.
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, ShaderData)]
 pub(crate) struct CutParams {
     params: Params,
     /// [`CutBefore::shown`]'s texture, the engine's white for none.

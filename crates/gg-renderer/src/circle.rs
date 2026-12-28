@@ -2,8 +2,9 @@
 
 use std::mem::offset_of;
 
-use bytemuck::NoUninit;
 use gg_core::math::Vec4;
+
+use crate::ShaderData;
 
 /// `shaders/circle.slang`, compiled by the build.
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/circle.spv"));
@@ -57,7 +58,7 @@ impl Circle {
 
 /// What `shaders/circle.slang` takes per circle, an instance of its draw.
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, ShaderData)]
 pub(crate) struct Params {
     color: [f32; 4],
     thickness: f32,

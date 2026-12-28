@@ -1381,6 +1381,7 @@ dependencies = [
  "gg-core",
  "gg-diag",
  "gg-gpu",
+ "gg-macros",
  "gg-renderer",
  "hashbrown 0.17.1",
  "parking_lot",
@@ -3361,7 +3362,6 @@ dependencies = [
 name = "shards"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "cook",
  "gg-api",
  "gg-engine",
@@ -3377,7 +3377,6 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 name = "showcase"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "gg-api",
  "gg-art",
  "gg-engine",

@@ -3,10 +3,9 @@
 
 use std::mem::offset_of;
 
-use bytemuck::NoUninit;
 use gg_core::math::{Vec2, Vec4};
 
-use crate::Texture;
+use crate::{ShaderData, Texture};
 
 /// `shaders/panel.slang`, compiled by the build.
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/panel.spv"));
@@ -120,7 +119,7 @@ impl Panel {
 
 /// What `shaders/panel.slang` takes per panel, an instance of its draw.
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, ShaderData)]
 pub(crate) struct Params {
     colors: [[f32; 4]; 4],
     border_color: [f32; 4],

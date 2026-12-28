@@ -12,7 +12,6 @@ name = "gg-shards"
 path = "src/main.rs"
 
 [dependencies]
-bytemuck = { workspace = true, features = ["derive"] }
 gg-engine.workspace = true
 
 [build-dependencies]

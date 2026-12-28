@@ -6,18 +6,17 @@
 use std::array;
 use std::borrow::Cow;
 
-use bytemuck::NoUninit;
 use gg_core::math::srgb_to_linear;
 use gg_core::{Error, Result};
 use gg_gpu::{MAX_TEXTURE_SIZE, PLACED_TEXTURES, TextureFormat, mip_sizes};
 
-use crate::codes;
 use crate::sky::{SkySunData, find_sky_sun};
+use crate::{ShaderData, codes};
 
 /// A handle [`Textures::add`] handed out, or the engine's white texture. In shader parameters it's
 /// a `uint` handle, mapped to its physical bindless slot when sampled.
 #[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, NoUninit)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ShaderData)]
 pub struct Texture {
     pub(crate) index: u32,
 }

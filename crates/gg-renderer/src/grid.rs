@@ -3,8 +3,9 @@
 
 use std::mem::offset_of;
 
-use bytemuck::NoUninit;
 use gg_core::math::{Vec2, Vec3};
+
+use crate::ShaderData;
 
 /// `shaders/grid.slang`, compiled by the build.
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/grid.spv"));
@@ -89,7 +90,7 @@ impl Grid {
 /// What `shaders/grid.slang` takes per grid, an instance of its draw. Its `Grid` matches this byte
 /// for byte. `lines` is its `PERSPECTIVE`, `ORTHOGRAPHIC` or `CRISP`, numbered like [`GridLines`].
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, ShaderData)]
 pub(crate) struct Params {
     first: Vec3,
     first_center: f32,

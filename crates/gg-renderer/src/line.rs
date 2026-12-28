@@ -7,8 +7,9 @@
 
 use std::mem::offset_of;
 
-use bytemuck::NoUninit;
 use gg_core::math::{Vec3, Vec4};
+
+use crate::ShaderData;
 
 /// `shaders/line.slang`, compiled by the build.
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/line.spv"));
@@ -49,7 +50,7 @@ impl Line {
 
 /// What `shaders/line.slang` takes per line, an instance of its draw.
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, ShaderData)]
 pub(crate) struct Params {
     from: Vec3,
     to: Vec3,

@@ -24,7 +24,7 @@ use gg_core::Result;
 use gg_core::math::{BVec3, Vec2, Vec3, linear_to_srgb};
 
 use crate::mesh::{bad_mesh, check, check_lods};
-use crate::{Lod, Lods, ModelVertex};
+use crate::{Lod, Lods, ModelVertex, ShaderData};
 
 /// The most vertices a meshlet has.
 ///
@@ -43,7 +43,7 @@ pub const MAX_MESHLET_TRIANGLES: u32 = 124;
 /// `PackedVertex` in `shaders/model.slang` unpacks it to a [`ModelVertex`]'s fields, within the
 /// precision they're kept at.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, NoUninit)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ShaderData)]
 pub struct PackedVertex {
     /// In steps of its mesh's [`Packing::step`] from its offset.
     pub position: [u16; 3],

@@ -428,7 +428,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use bytemuck::NoUninit;
 use gg_engine::math::IVec3;
 use gg_engine::prelude::*;
 use gg_engine::reflect::Value;
@@ -534,7 +533,7 @@ const DIGGER: &str = "Digger";
 
 /// A corner of the plasma's square, laid out as `shaders/plasma.slang` reads it.
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, ShaderData)]
 struct Corner {
     position: Vec3,
     uv: Vec2,
@@ -542,7 +541,7 @@ struct Corner {
 
 /// What `shaders/plasma.slang` draws a square in, laid out as it reads it: a [`Plasma`]'s fields.
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, ShaderData)]
 struct Waves {
     tint: Vec4,
     cells: f32,

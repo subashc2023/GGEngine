@@ -43,7 +43,6 @@ use std::ops::ControlFlow;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use bytemuck::NoUninit;
 #[cfg(doc)]
 use gg_engine::Owner;
 use gg_engine::prelude::*;
@@ -152,7 +151,7 @@ enum Item {
 
 /// A corner of the floor's square, laid out as `shaders/floor.slang` reads it.
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, ShaderData)]
 struct Corner {
     position: Vec3,
     uv: Vec2,
@@ -163,7 +162,7 @@ struct Corner {
 /// It holds the color of the floor and of its lines, in linear RGBA, its cells across and down, and
 /// its lines' width, in pixels.
 #[repr(C)]
-#[derive(Clone, Copy, NoUninit)]
+#[derive(Clone, Copy, ShaderData)]
 struct Floor {
     color: [f32; 4],
     lines: [f32; 4],

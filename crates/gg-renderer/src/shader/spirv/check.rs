@@ -192,22 +192,22 @@ fn check_breaches(spirv: &[u8], types: &Types, check_frame_slot_table: bool) -> 
 }
 
 /// A 32-bit scalar where a type lays it out, and whether it's a float.
-struct Scalar {
+pub(super) struct Scalar {
     at: u32,
-    float: bool,
+    pub(super) float: bool,
 }
 
 /// What [`Module::scalars`] gathers of a type: its 32-bit scalars, and the steps taken, counted
 /// against [`MOST_STEPS`].
-struct Laid {
+pub(super) struct Laid {
     /// Whether an address in a buffer counts as two 32-bit scalars, like the frame's data has them.
     addresses: bool,
-    scalars: Vec<Scalar>,
+    pub(super) scalars: Vec<Scalar>,
     steps: u32,
 }
 
 impl Laid {
-    fn new(addresses: bool) -> Self {
+    pub(super) fn new(addresses: bool) -> Self {
         Self {
             addresses,
             scalars: Vec::new(),
@@ -222,7 +222,7 @@ impl Module {
     /// It starts from byte `at`, `depth` types deep. A matrix's columns are `matrix_stride` bytes
     /// apart, as a struct says. Errs with what in `ty` isn't a 32-bit scalar, takes the check past
     /// [`MOST_NESTED`] or [`MOST_STEPS`], or lies past 32-bit offsets.
-    fn scalars(
+    pub(super) fn scalars(
         &self,
         ty: u32,
         at: u32,
