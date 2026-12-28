@@ -126,7 +126,9 @@ impl World {
     /// lists. The world keeps what the file doesn't change.
     ///
     /// New entities come first, alone, as [`SceneEdit::Creates`], so the rest may hold them once
-    /// made. The caller asks again for the rest. Changed instance links also come first:
+    /// made. The caller applies them and asks again until it gets the rest, as
+    /// [`SceneEdit::Changes`]. Creates can come several times, because an entity under one that a
+    /// link gives is created once that link is applied. Changed instance links also come first:
     ///
     /// - a removed link unlinks the instance. The rest then sets or deletes its entities as the
     ///   file holds them.
@@ -542,13 +544,13 @@ impl World {
     }
 }
 
-/// What [`World::scene_edit`] finds: entities to create first, then the rest.
+/// What [`World::scene_edit`] finds: entities to create, until none is left, then the rest.
 #[cfg(feature = "dev")]
 #[derive(Debug, PartialEq)]
 #[doc(hidden)]
 pub enum SceneEdit {
-    /// Bare creates, under their parents, of entities the scene holds and the world lacks. Each
-    /// parent comes before its children.
+    /// Creates of entities the scene holds and the world lacks, each parent before its children.
+    /// Changes of instances' links come with them, and the moves and deletes those need.
     Creates(Vec<Operation>),
     /// The changes once every entity is there: adds, removes, sets, reparents, then deletes.
     Changes(Vec<Operation>),

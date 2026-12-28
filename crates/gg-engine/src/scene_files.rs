@@ -969,31 +969,16 @@ mod watch {
         let mut operations = 0;
         let mut left_out = Vec::new();
         let applied = new.and_then(|new| {
-            let found = cx.world().scene_edit(old.as_deref(), &new)?;
-            match found {
-                SceneEdit::Changes(changes) => {
-                    operations = changes.len();
-                    if !changes.is_empty() {
-                        let apply = Edit::Apply {
-                            author: author(),
-                            operations: changes,
-                        };
-                        edit(cx, apply)?;
-                    }
-                }
-                SceneEdit::Creates(creates) => {
-                    operations = creates.len();
-                    let apply = Edit::Apply {
-                        author: author(),
-                        operations: creates,
-                    };
-                    edit(cx, apply)?;
-                    // With the entities made, apply the rest, which may hold them. If the rest
-                    // is refused, the append undoes the creates too.
-                    let rest = match cx.world().scene_edit(old.as_deref(), &new) {
-                        Ok(SceneEdit::Changes(rest)) => rest,
-                        Ok(SceneEdit::Creates(_)) => unreachable!("every entity is made"),
-                        Err(error) => {
+            // Make the entities first, then the rest, which may hold them. An entity under one that
+            // a prefab's instance gives comes after the instance, so creates can come several times.
+            // They end: each link changes once at most, and other rounds only add the file's
+            // entities. All of it is one edit: a refused append undoes what came before it.
+            let mut begun = false;
+            loop {
+                let found = match cx.world().scene_edit(old.as_deref(), &new) {
+                    Ok(found) => found,
+                    Err(error) => {
+                        if begun {
                             #[expect(
                                 clippy::let_underscore_must_use,
                                 reason = "a refused undo warns `ops.dropped` itself"
@@ -1005,15 +990,31 @@ mod watch {
                                     force: true,
                                 },
                             );
-                            return Err(error);
                         }
-                    };
-                    operations += rest.len();
+                        return Err(error);
+                    }
+                };
+                let (batch, last) = match found {
+                    SceneEdit::Creates(creates) => (creates, false),
+                    SceneEdit::Changes(changes) => (changes, true),
+                };
+                operations += batch.len();
+                if begun {
                     let append = Edit::Append {
                         author: author(),
-                        operations: rest,
+                        operations: batch,
                     };
                     edit(cx, append)?;
+                } else if !batch.is_empty() {
+                    let apply = Edit::Apply {
+                        author: author(),
+                        operations: batch,
+                    };
+                    edit(cx, apply)?;
+                    begun = true;
+                }
+                if last {
+                    break;
                 }
             }
             // This is asked once the edit applied, when what the file adds is made. It's only
@@ -1937,18 +1938,14 @@ mod open_scene {
         let (emptying, _) = emptying(world, &scenes.files, cached, &scenes.open);
         stack.rewrite(cx, |world, log| {
             log.apply_all(world, emptying)?;
-            // Make the entities first, then the rest, which may hold them, like a save applies.
-            let rest = match world.scene_edit(None, &text)? {
-                SceneEdit::Creates(creates) => {
-                    log.append(world, creates)?;
-                    world.scene_edit(None, &text)?
+            // Make the entities first, round by round, then the rest, which may hold them, like a
+            // save applies.
+            loop {
+                match world.scene_edit(None, &text)? {
+                    SceneEdit::Creates(creates) => log.append(world, creates)?,
+                    SceneEdit::Changes(rest) => return log.append(world, rest),
                 }
-                changes @ SceneEdit::Changes(_) => changes,
-            };
-            let SceneEdit::Changes(rest) = rest else {
-                unreachable!("every entity is made");
-            };
-            log.append(world, rest)
+            }
         })?;
         if let Ok(ids) = World::scene_ids(&text) {
             let opened: Vec<Entity> = ids

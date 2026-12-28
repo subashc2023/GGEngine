@@ -2093,6 +2093,66 @@ fn open_puts_a_files_entities_in_place_of_the_open_scenes() {
     assert_eq!((x(cx.world(), p), x(cx.world(), q)), (1.0, 0.0));
 }
 
+/// A scene opens, and its file's saves apply, with entities under those a prefab's instance gives.
+///
+/// They come once the instance has: one under a part, another instance under that one, and one
+/// under a part of the other instance. The save undoes whole.
+#[test]
+fn entities_under_a_prefabs_come_in_as_a_scene_opens_and_as_its_file_is_saved() {
+    let dir = Scratch::new("scene-files-under-instance");
+    project(&dir.0, 1);
+    let scenes = dir.0.join("scenes");
+    let id = |n: u64| EntityId::new(n).expect("not zero");
+    let part = |root: u64| crate::ecs::linked(id(root), id(0xb2)).expect("an ID");
+    save(
+        &dir.0.join("lamp.prefab"),
+        "(entities: {\n    \"00000000000000a1\": (Transform: ()),\n    \
+         \"00000000000000b2\": (Parent: (\"00000000000000a1\"), Transform: ()),\n})\n",
+        0,
+    );
+    let scene = |instances: &[u64]| {
+        let mut text = "(entities: {\n    \"00000000000000c0\": (Transform: ()),\n".to_owned();
+        for &n in instances {
+            let (first, under, second, last) = (n, n + 1, n + 2, n + 3);
+            let (first_part, second_part) = (part(first), part(second));
+            text.push_str(&format!(
+                "    \"{first:016x}\": (PrefabRoot: (\"lamp.prefab\"), Transform: ()),\n    \
+                 \"{under:016x}\": (Parent: (\"{first_part}\"), Transform: ()),\n    \
+                 \"{second:016x}\": (Parent: (\"{under:016x}\"), PrefabRoot: (\"lamp.prefab\"), \
+                 Transform: ()),\n    \
+                 \"{last:016x}\": (Parent: (\"{second_part}\"), Transform: ()),\n"
+            ));
+        }
+        text.push_str("})\n");
+        text
+    };
+    let path = scenes.join("lamps.ron");
+    save(&path, &scene(&[0x10]), 0);
+    let mut cx = started(&dir.0);
+    let mut stack = Stack::default();
+    let check = |cx: &Context, instances: &[u64]| {
+        let mut read = cx.world().emptied();
+        read.load_scene(&scene(instances)).expect("loads");
+        assert_eq!(cx.world().hash().content, read.hash().content);
+    };
+    let file = open_scene::resolve(&cx, Path::new("scenes/lamps.ron"), true).expect("a scene");
+    let opening = open_scene::check_open(&mut cx, file, 0, true).expect("opens");
+    open_scene::open(&mut cx, &mut stack, opening).expect("opened");
+    check(&cx, &[0x10]);
+    look_now(&mut cx, &mut stack);
+    save(&path, &scene(&[0x10, 0x20]), 2);
+    look_now(&mut cx, &mut stack);
+    let reload = cx.dev.reload.as_ref().expect("applied");
+    assert_eq!(reload.error, None);
+    check(&cx, &[0x10, 0x20]);
+    let undo = Edit::Undo {
+        author: "scenes/lamps.ron".to_owned(),
+        force: false,
+    };
+    client(&mut cx, &mut stack, undo);
+    check(&cx, &[0x10]);
+}
+
 /// Open and new delete a model root with its nodes, which scenes don't save, and anything code put
 /// under them.
 ///
