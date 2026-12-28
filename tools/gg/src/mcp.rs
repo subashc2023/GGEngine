@@ -685,13 +685,17 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "cast",
-        description: "What a ray from the camera through a pixel, or the view's middle, hits \
-                      first of the colliders: the entity, `point`, `normal` and `distance`. It's \
-                      what a shot would hit, where `pick` says what shows.",
+        description: "What a ray hits first of the colliders: the entity, `point`, `normal` and \
+                      `distance`. It's what a shot would hit, where `pick` says what shows. It \
+                      goes from the camera through a pixel, or the view's middle. In a 2D game, \
+                      give `from` and `to` for a line through the world: a shot, or whether a \
+                      wall is between two characters.",
         properties: || {
             json!({
                 "at": numbers(2, "The pixel, [x, y] from the view's top left; the view's \
                                   middle without it"),
+                "from": numbers(2, "Where a line through a 2D world starts, [x, y]; with `to`"),
+                "to": numbers(2, "Where the line ends, [x, y]"),
                 "exclude": {"type": "string",
                             "description": "The ID or name of an entity whose colliders the ray \
                                             passes through"},

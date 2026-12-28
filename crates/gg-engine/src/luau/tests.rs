@@ -2704,6 +2704,7 @@ local Look = gg.declare("Look", {
     ball = -1,
     boxed = -1,
     missed = true,
+    flat = "",
 })
 
 local down = vector.create(0, -1, 0)
@@ -2721,6 +2722,8 @@ function Look.tick(entity, dt)
     local _, _, _, boxed = gg.cast_box(vector.create(1, 1, 1), gg.quat.identity, from, down, nil, gg.entity)
     entity[Look.boxed] = boxed
     entity[Look.missed] = gg.cast_capsule(2, 0.5, gg.quat.identity, from, down, 2) == nil
+    local _, message = pcall(gg.cast_ray_2d, from, down)
+    entity[Look.flat] = tostring(message)
 end
 
 return Look
@@ -2731,6 +2734,7 @@ return Look
 /// - A ray's first hit (entity, point, normal, distance).
 /// - A ray past a named entity.
 /// - A swept sphere, box and capsule (nil on no hit within the distance).
+/// - A 2D cast, which fails and names the 3D one.
 #[test]
 fn a_script_casts_through_the_world_s_colliders() {
     use crate::{BodyType, BoxCollider3D, RigidBody3D, Transform, step_physics};
@@ -2770,6 +2774,88 @@ fn a_script_casts_through_the_world_s_colliders() {
     near("ball", 3.0);
     near("boxed", 3.0);
     assert_eq!(field("missed"), Value::Bool(true));
+    let Value::String(message) = field("flat") else {
+        panic!("{:?}", field("flat"));
+    };
+    let told = message.contains("[script.bad_argument]") && message.contains("call `gg.cast_ray`");
+    assert!(told, "{message}");
+}
+
+/// Casts a ray, circle and box to the right in 2D, and in 3D, where nothing is.
+const PEER: &str = r#"
+local Peer = gg.declare("Peer", {
+    hit = gg.entity,
+    point = vector.create(0, 0, 0),
+    normal = vector.create(0, 0, 0),
+    distance = -1,
+    through = true,
+    ball = -1,
+    boxed = -1,
+    solid = "",
+})
+
+local right = vector.create(3, 0, 0)
+
+function Peer.tick(entity, dt)
+    local from = vector.create(-5, 0.25, 7)
+    local hit, point, normal, distance = gg.cast_ray_2d(from, right)
+    entity[Peer.hit] = hit
+    entity[Peer.point] = point
+    entity[Peer.normal] = normal
+    entity[Peer.distance] = distance
+    entity[Peer.through] = gg.cast_ray_2d(from, right, 10, hit) ~= nil
+    local _, _, _, ball = gg.cast_circle_2d(0.5, from, right)
+    entity[Peer.ball] = ball
+    local size = vector.create(1, 1, 0)
+    local _, _, _, boxed = gg.cast_box_2d(size, gg.quat.from_rotation_z(math.pi / 2), from, right)
+    entity[Peer.boxed] = boxed
+    local _, message = pcall(gg.cast_ray, from, right)
+    entity[Peer.solid] = tostring(message)
+end
+
+return Peer
+"#;
+
+/// A script casts through the world's 2D colliders like code does, wherever its points are in z. A 3D
+/// cast there, which would never hit, fails and names the 2D one. It fails though the world had a 3D
+/// body once, as it does for a peer who joined since.
+#[test]
+fn a_script_casts_in_2d() {
+    use crate::{BodyType, BoxCollider2D, RigidBody2D, RigidBody3D, Transform, step_physics};
+
+    let dir = Scratch::new("luau-casts-2d");
+    let (mut cx, mut host) = loaded(&dir, &[("scripts/peer.luau", PEER)]);
+    let world = cx.world_mut();
+    let fixed = RigidBody2D {
+        body_type: BodyType::Static,
+        ..RigidBody2D::default()
+    };
+    let wall = world.spawn((Transform::IDENTITY, fixed, BoxCollider2D::default()));
+    let gone = world.spawn((Transform::IDENTITY, RigidBody3D::default()));
+    step_physics(world);
+    world.despawn(gone).expect("alive");
+    let peer = world.spawn(());
+    world.add_default(peer, "Peer").expect("added");
+    host.run(cx.world_mut());
+    let world = cx.world();
+    let field = |name| world.get_field(peer, "Peer", name).expect("a field");
+    let hit = Value::Option(Some(Box::new(Value::Entity(wall))));
+    assert_eq!(field("hit"), hit);
+    assert_eq!(field("point"), Value::Vec3(Vec3::new(-0.5, 0.25, 0.0)));
+    assert_eq!(field("normal"), Value::Vec3(Vec3::NEG_X));
+    assert_eq!(field("distance"), Value::F64(4.5));
+    assert_eq!(field("through"), Value::Bool(false));
+    for name in ["ball", "boxed"] {
+        match field(name) {
+            Value::F64(got) => assert!((got - 4.0).abs() < 1e-3, "{name}: {got}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    let Value::String(message) = field("solid") else {
+        panic!("{:?}", field("solid"));
+    };
+    let told = message.contains("[script.bad_argument]") && message.contains("`gg.cast_ray_2d`");
+    assert!(told, "{message}");
 }
 
 /// Drives the motor of the joint on its entity at its own speed.

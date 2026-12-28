@@ -20,8 +20,8 @@ use rapier2d::prelude as rapier;
 use rapier2d::prelude::{
     ActiveHooks, BroadPhaseBvh, CCDSolver, Collider, ColliderBuilder, ColliderHandle, ColliderSet,
     ImpulseJoint, ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet,
-    NarrowPhase, PhysicsPipeline, Pose, QueryFilter, RigidBodyBuilder, RigidBodyHandle,
-    RigidBodySet, RigidBodyType, Rotation, SoftBodySet, Vector,
+    NarrowPhase, PhysicsPipeline, Pose, RigidBodyBuilder, RigidBodyHandle, RigidBodySet,
+    RigidBodyType, Rotation, SoftBodySet, Vector,
 };
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +54,7 @@ mod character;
 mod checks;
 mod joint;
 mod motor;
+mod query;
 mod sand;
 mod tiles;
 mod world_tiles;
@@ -74,6 +75,8 @@ pub use joint::{Joint2D, JointKind2D};
 use joint::{Jointed, SavedJoint};
 pub(super) use motor::step as step_motors;
 pub use motor::{MotorEvent, PlatformerMotor};
+pub(super) use query::cast;
+pub use query::{CastShape2D, Hit2D, Ray2D};
 use sand::SandColliders;
 use tiles::TileColliders;
 use world_tiles::{Near, WorldColliders};
@@ -1011,29 +1014,6 @@ impl Physics2D {
         self.contacts.events()
     }
 
-    /// The entity of the lowest ID whose collider holds `point`
-    /// ([`World::collider_at_2d`](crate::WorldPhysics::collider_at_2d)).
-    ///
-    /// It looks only at entities alive in `world`, and skips sensors and `exclude`'s colliders.
-    fn collider_at(&self, world: &World, point: DVec2, exclude: Option<Entity>) -> Option<Entity> {
-        let rapier = &self.rapier;
-        let alive = |collider| body_entity(rapier, collider).filter(|&e| world.contains(e));
-        let predicate = |handle: ColliderHandle, _: &Collider| alive(handle).is_some();
-        let mut filter = QueryFilter::new().exclude_sensors().predicate(&predicate);
-        if let Some(body) = exclude.and_then(|entity| self.body_of(entity)) {
-            filter = filter.exclude_rigid_body(body);
-        }
-        let dispatcher = rapier.narrow_phase.query_dispatcher();
-        let queries = (rapier.broad_phase).as_query_pipeline(
-            dispatcher,
-            &rapier.bodies,
-            &rapier.colliders,
-            filter,
-        );
-        let holding = queries.intersect_point(at(point));
-        (holding.filter_map(|(handle, _)| alive(handle))).min_by_key(|&entity| world.id(entity))
-    }
-
     /// Writes each moving body's position, turn and velocities into its entity's components.
     ///
     /// It writes each only if it changed, to the bit. So a sleeping body leaves its rows unchanged,
@@ -1093,7 +1073,11 @@ pub(super) fn collider_at_2d(
     point: DVec2,
     exclude: Option<Entity>,
 ) -> Option<Entity> {
-    (world.resource::<Physics2D>()?).collider_at(world, point, exclude)
+    let still = Ray2D {
+        exclude,
+        ..Ray2D::new(point, Vec2::X).within(0.0)
+    };
+    cast(world, None, still).0.map(|hit| hit.entity)
 }
 
 #[cfg(feature = "dev")]

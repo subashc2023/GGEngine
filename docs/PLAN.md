@@ -706,7 +706,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 |---|---|
 | 2D physics of the engine's own in place of rapier2d's: state that hashes, sends and copies flat, and bodies that collide with tiles directly | A side-view game's co-op has bodies in contact, or a rollback's profile is mostly physics copies |
 | Physics: polygons, hulls, damping, a set mass, bodies under parents, children's colliders, rotation locked per axis, contacts' normals and points, collision layers by name | Each with its first game use |
-| Characters of other shapes (a 3D box, a 2D capsule), turning; casts giving every hit, overlaps, filters, 2D casts | Each with its first game use |
+| Characters of other shapes (a 3D box, a 2D capsule), turning; casts giving every hit, overlaps, filters | Each with its first game use |
 | Bullets: hits Rust reads without scripts, 3D bullets, bullets that hit bullets, shapes past circles, emitters' patterns past rings, fans and spirals (waves, bursts, timelines), bullets kept in a pool rather than spawned | A shooter in Rust, in 3D, or past tens of thousands of bullets |
 | Camera rigs: axis locks, look-ahead, dead zones, orbits steered by input | A game's camera needs one |
 | Joints: ragdolls, breaking, multibody, turned frames, spherical limits and motors, to world points, gizmos in the editor | A game breaks, hinges or ragdolls |

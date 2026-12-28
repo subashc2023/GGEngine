@@ -112,10 +112,10 @@ pub use parallax::Parallax;
 pub use particles::{DespawnWhenDone, EmitterShape, ParticleBlend, ParticleEmitter};
 pub use physics::{
     BodyType, BoxCollider2D, BoxCollider3D, Bullet2D, BulletEmitter2D, BulletHit,
-    CapsuleCollider3D, CastShape, CharacterController2D, CharacterController3D, CircleCollider2D,
-    Contact, ContactEvent, Fired, Hit3D, Joint2D, Joint3D, JointKind2D, JointKind3D,
-    MeshCollider3D, Physics2D, Physics3D, Ray, RigidBody2D, RigidBody3D, SphereCollider3D,
-    step_physics,
+    CapsuleCollider3D, CastShape, CastShape2D, CharacterController2D, CharacterController3D,
+    CircleCollider2D, Contact, ContactEvent, Fired, Hit2D, Hit3D, Joint2D, Joint3D, JointKind2D,
+    JointKind3D, MeshCollider3D, Physics2D, Physics3D, Ray, Ray2D, RigidBody2D, RigidBody3D,
+    SphereCollider3D, step_physics,
 };
 pub use physics::{MotorEvent, PlatformerMotor, WorldPhysics};
 pub use player_input::{ActionState, UiChange, WorldInput};

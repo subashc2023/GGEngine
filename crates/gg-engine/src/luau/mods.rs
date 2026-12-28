@@ -1458,7 +1458,7 @@ mod tests {
         // objects more of one size can move it by a page.
         assert_eq!(
             held(&mods).1,
-            579_352,
+            562_992,
             "the memory the mod's VM holds as it has loaded"
         );
         let counts = |cx: &Context| {

@@ -455,12 +455,17 @@ seeds. So every peer, replay and restored run draws the same numbers:
 ## Physics
 
 These calls need 2D or 3D physics to have stepped. They read the world as the last step left it.
+2D colliders and 3D ones never meet, so each cast hits one kind. In a world whose bodies are all of
+the other kind, it fails with `script.bad_argument` and names the cast to call.
 
 | Call | Returns | Does |
 | :- | :- | :- |
 | `gg.contacts(entity)` | `{ { other = entity, sensor = bool }, ... }` | The entities whose colliders touch `entity`'s, 2D's then 3D's, ordered by ID. `sensor` is true where either collider is a sensor (an overlap, not a push). Allocates its tables. It finds `entity`'s contacts by binary search, so a call costs that entity's contacts, not the world's, like Rust's `World::contacts_of`. |
 | `gg.contact_events(entity)` | `{ { other, sensor, started = bool }, ... }` | The contacts that started (`started` true) or stopped at the last step, found like `gg.contacts` finds them. Scripts run before physics, so a tick reads them the tick after. An entity gone since then is in the events of its contacts stopping. |
-| `gg.cast_ray(origin, direction, distance?, exclude?)` | entity, point, normal, distance | The first 3D collider a ray hits, except sensors. Returns the entity, the point, the surface's normal there, and the distance along the ray; four nils for no hit. `direction` is any length except zero. A nil `distance` has no end. `exclude` is an entity whose colliders the ray passes through (`gg.entity` or nil for none). A ray that starts inside a collider hits it at distance 0. |
+| `gg.cast_ray_2d(origin, direction, distance?, exclude?)` | entity, point, normal, distance | For 2D games: the first 2D collider or solid tile a ray hits, except sensors. Takes and returns what `gg.cast_ray` does, but reads x and y alone, and its point and normal have z 0. Tiles of a `TileMap`, a `TileWorld` and a `Sand` grid stop it, a `TileWorld`'s up to 1,024 tiles away and as they are now. A one-way box stops it from every side. Swarmers don't: `gg.nearest_swarmer` finds those. |
+| `gg.cast_circle_2d(radius, origin, direction, distance?, exclude?)` | as `gg.cast_ray_2d` | A circle swept along the line. One that only touches a collider hits it if it goes into it. Physics rests a body about 0.0001 units into its floor, which is inside: to sweep a body's own shape from where it rests, make it 0.01 smaller. |
+| `gg.cast_box_2d(size, rotation, origin, direction, distance?, exclude?)` | as `gg.cast_ray_2d` | A box as wide and tall as `size` (a vector), turned about Z by `rotation`, a quaternion such as `gg.quat.identity` or a `Transform`'s, swept. |
+| `gg.cast_ray(origin, direction, distance?, exclude?)` | entity, point, normal, distance | For 3D games: the first 3D collider a ray hits, except sensors. Returns the entity, the point, the surface's normal there, and the distance along the ray; four nils for no hit. `direction` is any length except zero. A nil `distance` has no end. `exclude` is an entity whose colliders the ray passes through (`gg.entity` or nil for none). A ray that starts inside a collider hits it at distance 0. |
 | `gg.cast_sphere(radius, origin, direction, distance?, exclude?)` | as `gg.cast_ray` | A sphere swept along the line. |
 | `gg.cast_box(size, rotation, origin, direction, distance?, exclude?)` | as `gg.cast_ray` | A box as wide, tall and deep as `size` (a vector), turned by `rotation`, swept. |
 | `gg.cast_capsule(height, radius, rotation, origin, direction, distance?, exclude?)` | as `gg.cast_ray` | A capsule upright along Y, turned by `rotation`, swept. |
@@ -1148,14 +1153,15 @@ once its chunk has run.
     | the bytes of names a sort by name may compare, at most every name's ⌈log2 n⌉ times for n names: `gg.find`'s sort of the named entities, and the sort of a type's fields a `removed` hook's table makes after a reload; and those a search may compare, the name sought once for each halving and once more | an interrupt for 64 bytes |
     | each step of `gg.find_path`'s search: a navmesh's column and cell looked at for an end, a polygon closed, a portal tried, a gate passed | 4 interrupts |
     | each swarmer `gg.nearest_swarmer` walks, and `gg.strike` three times; each `SwarmHit` or `SwarmKill` a strike sends | an interrupt; 32 interrupts |
-    | each map, tile world and grid the tile and sand calls look among, for each walk of them: one walk for `gg.tile`, `gg.set_tile`, `gg.fits`, `gg.room_at`, `gg.floor`, `gg.field_at`, `gg.room_field` and `gg.sand`; two for `gg.set_floor` and `gg.add_field`; three for `gg.paint_sand` and `gg.carve` | 6 interrupts |
+    | each map, tile world and grid the tile and sand calls and the 2D casts look among, for each walk of them: one walk for the 2D casts, tile worlds alone, and for `gg.tile`, `gg.set_tile`, `gg.fits`, `gg.room_at`, `gg.floor`, `gg.field_at`, `gg.room_field` and `gg.sand`; two for `gg.set_floor` and `gg.add_field`; three for `gg.paint_sand` and `gg.carve` | 6 interrupts |
     | the bytes of a map's row `gg.tile`, `gg.set_tile` and `gg.fits` step over to a tile's column, up to 4 a character: once for `gg.tile`, three times for `gg.set_tile`, and for each tile of `gg.fits`' footprint | an interrupt for 4 bytes |
     | past a row's end, the map's every row, twice, which `gg.set_tile` reads for the widest; and its bytes, twice | an interrupt a row; an interrupt for 64 bytes |
     | each child of the map or tile world `gg.fits` fits a footprint on, which it reads for a footprint that stands there, counted no further than its budget pays for | 6 interrupts |
     | `gg.carve`: each map's rows in reach; the bytes of those rows it steps over, from each row's start; the bytes it may move, a row's for each tile in reach; each tile world's tiles in reach | an interrupt; an interrupt for 4 bytes; for 64 bytes; 2 interrupts a tile |
     | each entry of a legend or of a grid's materials a call reads: each legend `gg.carve` looks its tiles up in, a map's whose rows it reaches and every tile world's, once and 128 more, and whole for each tile it looks at; the legend `gg.fits` looks its footprint's tiles up in, once and 128 more, and whole for each tile of its footprint; the legend a temperature or fire of `gg.field_at` or `gg.room_field` reads, once and 128 more, and each character of its fields' matter, plus one a matter, for the tile, or for 128 and each tile of the room; each grid's materials `gg.paint_sand` looks its names up in, three times, and for each cell it changes, an entry for each 16 materials, which it looks at to wake the cells round it | an interrupt for 2 |
-    | each word of a `TerrainGen`'s digest, which a call on a tile world reads to find its generator's maker: each of its numbers, its lists' and strings' lengths, and each byte of its strings; the tile world's for `gg.tile`, `gg.set_tile`, `gg.fits` and a temperature or fire of `gg.field_at` and `gg.room_field`, and every tile world's for `gg.carve` | 2 interrupts |
+    | each word of a `TerrainGen`'s digest, which a call on a tile world reads to find its generator's maker: each of its numbers, its lists' and strings' lengths, and each byte of its strings; the tile world's for `gg.tile`, `gg.set_tile`, `gg.fits` and a temperature or fire of `gg.field_at` and `gg.room_field`, and every tile world's for `gg.carve` and the 2D casts | 2 interrupts |
     | `gg.paint_sand`: each grid's shapes; the bytes of its names its grids' materials may compare, in each of its three lookups, of the shapes of the grids it paints, which it digests twice, and of the names a grid's making compares | an interrupt; an interrupt for 8 bytes |
+    | each tile of a tile world a 2D cast reads on its way, paid once they're read | 2 interrupts |
     | each cell of `gg.paint_sand`'s grids in reach; where the paint makes a grid's cells, each cell, and each cell of each shape's bounds, a polygon's once for each of its points | 2 interrupts |
     | each prototype `data.extend` puts in `data.raw` | 160 interrupts |
 
@@ -1205,10 +1211,10 @@ once its chunk has run.
       however deep it is;
     - a tile world's generator's maker, which a call makes where the process keeps none of that
       generator, learning each site's example: it keeps the last 8 asked for, and `gg.carve`
-      makes every tile world's;
-    - a site of a tile world's `TerrainGen`, which `gg.tile`, `gg.set_tile`, `gg.fits` and
-      `gg.carve` solve, at a plain tile's price, where they read a tile of it the maker hasn't
-      solved: the maker keeps 1,024 solved sites, then forgets them all.
+      and the 2D casts make every tile world's;
+    - a site of a tile world's `TerrainGen`, which `gg.tile`, `gg.set_tile`, `gg.fits`, `gg.carve`
+      and the 2D casts solve, at a plain tile's price, where they read a tile of it the maker
+      hasn't solved: the maker keeps 1,024 solved sites, then forgets them all.
 - **Deadline.** A mod's calls in a tick take at most 1 s by the clock, or 10 s in a build with
   debug assertions, which runs scripts about ten times slower. A mod that pays for its work never
   nears it.
@@ -1511,7 +1517,7 @@ What a mod's scripts need:
 | `gg.need` | `read:Needs` |
 | `gg.set_need` | `write:Needs` |
 | a `crafted`, `arrived` or `job_done` hook | `read:Machine`, `read:Belt` or `read:Job`: without it, the hook never runs |
-| `gg.cast_ray`, `gg.cast_sphere`, `gg.cast_box`, `gg.cast_capsule`, `gg.find_path`, `gg.contacts`, `gg.contact_events` | `read` of the whole world |
+| `gg.cast_ray`, `gg.cast_sphere`, `gg.cast_box`, `gg.cast_capsule`, `gg.cast_ray_2d`, `gg.cast_circle_2d`, `gg.cast_box_2d`, `gg.find_path`, `gg.contacts`, `gg.contact_events` | `read` of the whole world |
 | `gg.each(T)`, `gg.has(entity, T)` | `read:T` |
 | `gg.find` | `read:Name` |
 | `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.rumble` | nothing: what plays never feeds the world |

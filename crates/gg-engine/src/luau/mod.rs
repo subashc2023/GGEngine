@@ -212,6 +212,8 @@ thread_local! {
 /// `gg.quat`, the casts, `gg.find_path`, `gg.tween`, `gg.play` and `gg.set_param` work like
 /// [`World::cast_ray`](crate::WorldPhysics::cast_ray),
 /// [`World::cast_shape`](crate::WorldPhysics::cast_shape),
+/// [`World::cast_ray_2d`](crate::WorldPhysics::cast_ray_2d),
+/// [`World::cast_shape_2d`](crate::WorldPhysics::cast_shape_2d),
 /// [`World::find_path`](crate::WorldNavigation::find_path),
 /// [`World::tween`](crate::WorldAnimation::tween), [`World::play`](crate::WorldAnimation::play) and
 /// [`World::set_param`](crate::WorldAnimation::set_param). `gg.change_scene` asks like
@@ -723,7 +725,8 @@ struct Shared {
     /// Digests of `TerrainGen` makers already charged in this pass, most recently used last,
     /// capped at `MOST_KEPT_MAKERS` and cleared at each pass (`lent`).
     terrain_makers: RefCell<Vec<u64>>,
-    /// Reusable scratch buffer of `TileWorld` entities sorted by ID for `gg.carve`'s maker charges.
+    /// Reusable scratch buffer of `TileWorld` entities sorted by ID for the maker charges of
+    /// `gg.carve` and the 2D casts.
     carve_worlds: RefCell<Vec<Entity>>,
     /// `None` for a game's own scripts, which reach everything.
     held: Option<Held>,

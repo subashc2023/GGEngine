@@ -95,9 +95,8 @@ pub(super) enum Call {
     Overlays(gg_api::Overlays),
     /// The view pixel to pick at, and optionally the entity whose model to pick within.
     Pick([f64; 2], Option<Subject>),
-    /// The view pixel to cast through, else the view's middle, and the entity whose colliders the
-    /// cast skips.
-    Cast(Option<[f64; 2]>, Option<Subject>),
+    /// What to cast along, and the entity whose colliders the cast skips.
+    Cast(CastAlong, Option<Subject>),
     /// An entity, or a finite world point, to find in the view.
     WorldToScreen(WorldToScreenTarget),
     Images,
@@ -203,6 +202,15 @@ pub(super) enum Among {
 pub(super) enum WorldToScreenTarget {
     Entity(Subject),
     Point([f64; 3]),
+}
+
+/// What a `cast` goes along.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum CastAlong {
+    /// The camera's ray through a pixel of the view, else through its middle.
+    View(Option<[f64; 2]>),
+    /// A line of the XY plane, between two finite points apart.
+    Line([f64; 2], [f64; 2]),
 }
 
 /// What an `input` hands after its first events, and when, as the ticks run.
@@ -789,8 +797,27 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
             Call::Pick(at, within.as_deref().map(Subject::of))
         }
         "cast" => {
-            let gg_api::Cast { at, exclude } = take(method, params)?;
-            Call::Cast(at, exclude.as_deref().map(Subject::of))
+            let along = match take(method, params)? {
+                gg_api::Cast {
+                    at,
+                    from: None,
+                    to: None,
+                    exclude,
+                } => (CastAlong::View(at), exclude),
+                gg_api::Cast {
+                    at: None,
+                    from: Some(from),
+                    to: Some(to),
+                    exclude,
+                } if from != to && from.iter().chain(&to).all(|x| x.is_finite()) => {
+                    (CastAlong::Line(from, to), exclude)
+                }
+                _ => {
+                    let what = "takes a pixel `at`, or a line `from` one `[x, y]` `to` another";
+                    return Err(bad_params(method, what));
+                }
+            };
+            Call::Cast(along.0, along.1.as_deref().map(Subject::of))
         }
         "world_to_screen" => match take(method, params)? {
             gg_api::WorldToScreen {

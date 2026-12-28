@@ -106,7 +106,11 @@ pub const METHOD_TABLE: [Method; 46] = [
     ),
     Method::changing("overlays", &["view"], "turns debug overlays on and off"),
     Method::reading("pick", &["view"], "answers the entity at a pixel"),
-    Method::reading("cast", &["view"], "casts a ray through a pixel"),
+    Method::reading(
+        "cast",
+        &["view"],
+        "casts a ray through a pixel, or a line through a 2D world",
+    ),
     Method::reading("world_to_screen", &["view"], "finds a point in the view"),
     Method::reading("images", &["view"], "lists the images a frame makes"),
     Method::changing(

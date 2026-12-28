@@ -107,7 +107,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-pub(crate) const VALUED: [&str; 88] = [
+pub(crate) const VALUED: [&str; 89] = [
     "--words",
     "--revision",
     "--recipe",
@@ -183,6 +183,7 @@ pub(crate) const VALUED: [&str; 88] = [
     "--colors",
     "--outline",
     "--normals",
+    "--from",
     "--to",
     "--like",
     "--among",
@@ -199,7 +200,7 @@ pub(crate) const VALUED: [&str; 88] = [
 ];
 
 /// The flags of [`VALUED`] that take every argument up to the next flag, one at least.
-const LISTS: [&str; 3] = ["--to", "--like", "--among"];
+const LISTS: [&str; 4] = ["--from", "--to", "--like", "--among"];
 
 /// The arguments after a command's name. What follows `--` is for the game.
 #[derive(Default)]
@@ -1049,18 +1050,27 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             call(parsed, "pick", pick)?
         }
         "cast" => {
-            let given = parsed.positional(0, 2, "cast [<X> <Y>] [--exclude <ENTITY>]")?;
-            let coordinate = |given: &str| number("cast", "a pixel's X and Y", given);
-            let at = match &given[..] {
-                [] => None,
-                [x, y] => Some([coordinate(x)?, coordinate(y)?]),
-                _ => {
-                    let what = "`gg cast` takes a pixel's X and Y, both or neither";
-                    return Err(bad(what.to_owned()));
-                }
+            let usage = "cast [<X> <Y> | --from <X> <Y> --to <X> <Y>] [--exclude <ENTITY>]";
+            let given = parsed.positional(0, 2, usage)?;
+            let point = |given: &[String], what: &str| match given {
+                [] => Ok(None),
+                [x, y] => Ok(Some([number("cast", what, x)?, number("cast", what, y)?])),
+                _ => Err(bad(format!("`gg cast` takes {what}, both or neither"))),
             };
-            let exclude = parsed.value("--exclude");
-            let cast = serde_json::to_value(gg_api::Cast { at, exclude }).expect("JSON");
+            let at = point(&given, "a pixel's X and Y")?;
+            let from = point(&parsed.values("--from"), "`--from`'s X and Y")?;
+            let to = point(&parsed.values("--to"), "`--to`'s X and Y")?;
+            if from.is_some() != to.is_some() || (at.is_some() && from.is_some()) {
+                let what = "`gg cast` takes a pixel, or a line `--from` a point `--to` another";
+                return Err(bad(what.to_owned()));
+            }
+            let cast = gg_api::Cast {
+                at,
+                from,
+                to,
+                exclude: parsed.value("--exclude"),
+            };
+            let cast = serde_json::to_value(cast).expect("JSON");
             call(parsed, "cast", cast)?
         }
         "world-to-screen" => {
@@ -2109,6 +2119,20 @@ mod tests {
                 &["cast", "480", "254.5", "--exclude", "Player"],
                 json!({"at": [480.0, 254.5], "exclude": "Player"}),
             ),
+            (
+                &[
+                    "cast",
+                    "--from",
+                    "-3",
+                    "2.5",
+                    "--to",
+                    "8",
+                    "-2",
+                    "--exclude",
+                    "Player",
+                ],
+                json!({"from": [-3.0, 2.5], "to": [8.0, -2.0], "exclude": "Player"}),
+            ),
             (&["world-to-screen", "Target"], json!({"entity": "Target"})),
             (
                 &["world-to-screen", "1", "-2.5", "3"],
@@ -2435,6 +2459,9 @@ mod tests {
             &["cast", "1"],
             &["cast", "1", "2", "3"],
             &["cast", "left", "2"],
+            &["cast", "--from", "1", "2"],
+            &["cast", "--from", "1", "--to", "2", "3"],
+            &["cast", "1", "2", "--from", "1", "2", "--to", "3", "4"],
             &["world-to-screen"],
             &["world-to-screen", "1", "2"],
             &["world-to-screen", "1", "2", "z"],

@@ -108,7 +108,7 @@
 //! | `viewport` | sets the view settings clients share | [`ViewportSettings`] | [`ViewportState`] | `view` |
 //! | `overlays` | turns debug overlays on and off | [`Overlays`] | [`Overlaid`] | `view` |
 //! | `pick` | answers the entity at a pixel | [`Pick`] | [`Picked`] | `view` |
-//! | `cast` | casts a ray through a pixel | [`Cast`] | [`Hit`] | `view` |
+//! | `cast` | casts a ray through a pixel, or a line through a 2D world | [`Cast`] | [`Hit`] | `view` |
 //! | `world_to_screen` | finds a point in the view | [`WorldToScreen`] | [`ScreenPoint`] | `view` |
 //! | `images` | lists the images a frame makes | - | [`ImageList`] | `view` |
 //! | `spectrogram` | draws a sound's spectrogram | [`Spectrogram`] | [`Heard`] | `read`, `files` |

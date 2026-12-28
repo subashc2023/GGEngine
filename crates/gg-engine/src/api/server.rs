@@ -1288,7 +1288,7 @@ impl Api {
                     Err(error) => reply.send(Err(failure(&error))),
                 }
             }
-            Call::Cast(at, exclude) => match view::cast(cx, at, exclude, names) {
+            Call::Cast(along, exclude) => match view::cast(cx, along, exclude, names) {
                 Ok(hit) => reply.result(&hit),
                 Err(error) => reply.send(Err(error)),
             },

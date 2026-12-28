@@ -22,8 +22,8 @@ use crate::codes;
 use crate::grant::Capability;
 use crate::reflect::{Reflect, Value};
 use crate::{
-    AnimationPlayer, CastShape, Curve, Ease, Hit3D, ParamValue, Place, Playback, Ray, Rumble,
-    Tween, TweenValue, World, WorldAnimation, WorldAudio, WorldColony, WorldFields,
+    AnimationPlayer, CastShape, CastShape2D, Curve, Ease, Hit3D, ParamValue, Place, Playback, Ray,
+    Ray2D, Rumble, Tween, TweenValue, World, WorldAnimation, WorldAudio, WorldColony, WorldFields,
     WorldNavigation, WorldPhysics, WorldRumble,
 };
 
@@ -130,7 +130,38 @@ type CastHit = (Lua_, Lua_, Lua_, Lua_);
 /// `gg.cast_ray(origin, direction, distance, exclude)`:
 /// [`World::cast_ray`](WorldPhysics::cast_ray).
 pub(super) fn cast_ray(_: &Lua, args: CastArgs) -> mlua::Result<CastHit> {
-    cast(args, |world, ray| world.cast_ray(ray))
+    cast("cast_ray", "cast_ray_2d", args, |world, ray| {
+        world.cast_ray(ray)
+    })
+}
+
+/// `gg.cast_ray_2d(origin, direction, distance, exclude)`:
+/// [`World::cast_ray_2d`](WorldPhysics::cast_ray_2d).
+pub(super) fn cast_ray_2d(lua: &Lua, args: CastArgs) -> mlua::Result<CastHit> {
+    cast_2d(lua, ["cast_ray_2d", "cast_ray"], args, None)
+}
+
+/// `gg.cast_circle_2d(radius, origin, direction, distance, exclude)`:
+/// [`World::cast_shape_2d`](WorldPhysics::cast_shape_2d) of a circle.
+pub(super) fn cast_circle_2d(lua: &Lua, (radius, args): (f64, CastArgs)) -> mlua::Result<CastHit> {
+    let shape = CastShape2D::Circle {
+        radius: radius as f32,
+    };
+    let names = ["cast_circle_2d", "cast_sphere"];
+    cast_2d(lua, names, args, Some((shape, Quat::IDENTITY)))
+}
+
+/// `gg.cast_box_2d(size, rotation, origin, direction, distance, exclude)`:
+/// [`World::cast_shape_2d`](WorldPhysics::cast_shape_2d) of a box turned about Z.
+pub(super) fn cast_box_2d(
+    lua: &Lua,
+    (size, rotation, args): (Vector, Vector, CastArgs),
+) -> mlua::Result<CastHit> {
+    let shape = CastShape2D::Box {
+        size: vec3_of(size).truncate(),
+    };
+    let names = ["cast_box_2d", "cast_box"];
+    cast_2d(lua, names, args, Some((shape, quat_of(rotation))))
 }
 
 /// `gg.cast_sphere(radius, origin, direction, distance, exclude)`:
@@ -139,7 +170,7 @@ pub(super) fn cast_sphere(_: &Lua, (radius, args): (f64, CastArgs)) -> mlua::Res
     let shape = CastShape::Sphere {
         radius: radius as f32,
     };
-    cast(args, |world, ray| {
+    cast("cast_sphere", "cast_circle_2d", args, |world, ray| {
         world.cast_shape(shape, Quat::IDENTITY, ray)
     })
 }
@@ -153,7 +184,7 @@ pub(super) fn cast_box(
     let shape = CastShape::Box {
         size: vec3_of(size),
     };
-    cast(args, |world, ray| {
+    cast("cast_box", "cast_box_2d", args, |world, ray| {
         world.cast_shape(shape, quat_of(rotation), ray)
     })
 }
@@ -168,42 +199,117 @@ pub(super) fn cast_capsule(
         height: height as f32,
         radius: radius as f32,
     };
-    cast(args, |world, ray| {
+    cast("cast_capsule", "cast_box_2d", args, |world, ray| {
         world.cast_shape(shape, quat_of(rotation), ray)
     })
 }
 
-/// What `run` hits with the cast `args` give.
-///
-/// A mod needs `read` of the whole world, because where each collider is tells of every entity
-/// with one.
+/// What `run` hits with the cast `args` give: that of `gg.{name}`, whose 2D twin is `gg.{flat}`.
 fn cast(
+    name: &str,
+    flat: &str,
     (origin, direction, distance, exclude): CastArgs,
     run: impl FnOnce(&World, Ray) -> Option<Hit3D>,
 ) -> mlua::Result<CastHit> {
     shared(|shared| {
-        shared.needs(
-            || Capability::Read(None),
-            || "a cast, which reads where every collider is,".to_owned(),
-        )?;
+        casts(shared)?;
         let mut ray = Ray::new(vec3_of(origin).as_dvec3(), vec3_of(direction));
         if let Some(distance) = distance {
             ray = ray.within(distance as f32);
         }
-        if let Some(exclude) = exclude.filter(|&data| bits(data) != 0) {
-            ray = ray.excluding(entity_of(exclude)?);
-        }
+        ray.exclude = excluded(exclude)?;
         let world = shared.world.borrow();
-        Ok(match run(&world, ray) {
-            Some(hit) => (
-                Lua_::LightUserData(handle(hit.entity.to_bits())),
-                Lua_::Vector(vector3_of(hit.point.as_vec3())),
-                Lua_::Vector(vector3_of(hit.normal)),
-                Lua_::Number(f64::from(hit.distance)),
-            ),
-            None => (Lua_::Nil, Lua_::Nil, Lua_::Nil, Lua_::Nil),
-        })
+        let hit = run(&world, ray);
+        if hit.is_none() && crate::physics::solid(&world) == [true, false] {
+            return Err(other_physics(name, 3, flat));
+        }
+        Ok(cast_hit(hit.map(|hit| {
+            (hit.entity, hit.point.as_vec3(), hit.normal, hit.distance)
+        })))
     })
+}
+
+/// What the cast `args` give hits in 2D, of `shape` and its turn or else a ray: that of `gg.{name}`,
+/// whose 3D twin is `gg.{solid}`. It reads x and y alone, and answers points and normals of z 0.
+///
+/// It pays for each tile world's generator's digest and maker before it casts, and then for the
+/// tiles it read of them: how many depends on what it hits, and at most on its shape.
+fn cast_2d(
+    lua: &Lua,
+    [name, solid]: [&str; 2],
+    (origin, direction, distance, exclude): CastArgs,
+    shape: Option<(CastShape2D, Quat)>,
+) -> mlua::Result<CastHit> {
+    shared(|shared| {
+        casts(shared)?;
+        let (origin, direction) = (vec3_of(origin).truncate(), vec3_of(direction).truncate());
+        let mut ray = Ray2D::new(origin.as_dvec2(), direction);
+        if let Some(distance) = distance {
+            ray = ray.within(distance as f32);
+        }
+        ray.exclude = excluded(exclude)?;
+        let world = shared.world.borrow();
+        if world.component::<crate::TileWorld>().is_some() {
+            tiles_placed(lua, &world, false, 1)?;
+            let worlds = world.query::<(crate::Entity, &crate::TileWorld)>();
+            let digested = worlds.map(|(it, _)| crate::tile_world::digested_of(&world, it));
+            let digested = digested.fold(0, u64::saturating_add);
+            super::charge(lua, hooks::digested(digested))?;
+            charge_terrain_makers(lua, shared, &world)?;
+        }
+        let (hit, read) = crate::physics::cast_2d(&world, shape, ray);
+        super::charge(lua, hooks::cast_over(read))?;
+        if hit.is_none() && crate::physics::solid(&world) == [false, true] {
+            return Err(other_physics(name, 2, solid));
+        }
+        Ok(cast_hit(hit.map(|hit| {
+            let (point, normal) = (hit.point.as_vec2(), hit.normal);
+            (
+                hit.entity,
+                point.extend(0.0),
+                normal.extend(0.0),
+                hit.distance,
+            )
+        })))
+    })
+}
+
+/// Fails for a mod that can't cast: it needs `read` of the whole world, because where each collider
+/// is tells of every entity with one.
+fn casts(shared: &Shared) -> mlua::Result<()> {
+    shared.needs(
+        || Capability::Read(None),
+        || "a cast, which reads where every collider is,".to_owned(),
+    )
+}
+
+/// The entity a cast's `exclude` names, if any.
+fn excluded(exclude: Option<LightUserData>) -> mlua::Result<Option<crate::Entity>> {
+    let exclude = exclude.filter(|&data| bits(data) != 0);
+    exclude.map(entity_of).transpose()
+}
+
+/// The error of a cast in a world whose bodies are all of the other dimension, where it never hits:
+/// `gg.{twin}` is the one to call.
+fn other_physics(name: &str, dimensions: u8, twin: &str) -> mlua::Error {
+    let other = 5 - dimensions;
+    let message = format!(
+        "`gg.{name}` hits {dimensions}D colliders, and this world's are {other}D: call `gg.{twin}`"
+    );
+    fail(codes::SCRIPT_BAD_ARGUMENT, message)
+}
+
+/// A cast's hit as a script has it: its entity, point, normal and distance.
+fn cast_hit(hit: Option<(crate::Entity, Vec3, Vec3, f32)>) -> CastHit {
+    match hit {
+        Some((entity, point, normal, distance)) => (
+            Lua_::LightUserData(handle(entity.to_bits())),
+            Lua_::Vector(vector3_of(point)),
+            Lua_::Vector(vector3_of(normal)),
+            Lua_::Number(f64::from(distance)),
+        ),
+        None => (Lua_::Nil, Lua_::Nil, Lua_::Nil, Lua_::Nil),
+    }
 }
 
 /// The most names a VM keeps for the calls that take one ([`Shared`]'s `names`).
@@ -337,6 +443,27 @@ fn charge_terrain_maker(
     Ok(())
 }
 
+/// [`charge_terrain_maker`] for every tile world, in order of ID: for the calls that read them all.
+fn charge_terrain_makers(lua: &Lua, shared: &Shared, world: &World) -> mlua::Result<()> {
+    if world.component::<crate::TileWorld>().is_none()
+        || world.component::<crate::TerrainGen>().is_none()
+    {
+        return Ok(());
+    }
+    let mut worlds = shared.carve_worlds.borrow_mut();
+    worlds.clear();
+    worlds.extend(
+        world
+            .query::<(crate::Entity, &crate::TileWorld, &crate::TerrainGen)>()
+            .map(|(entity, ..)| entity),
+    );
+    worlds.sort_unstable_by_key(|&entity| world.id(entity));
+    for &entity in worlds.iter() {
+        charge_terrain_maker(lua, shared, world, entity)?;
+    }
+    Ok(())
+}
+
 /// `gg.carve(at, radius, with)`: [`carve_tiles`](crate::carve_tiles) at `at`'s x and y, putting
 /// `with`, a space by default, in place of each solid tile. Returns how many it replaced.
 ///
@@ -378,21 +505,7 @@ pub(super) fn carve(
         let reach = hooks::walked_rows(rows).saturating_add(hooks::carved(0, 0, tiles));
         let reach = reach.saturating_add(hooks::looked_up(legends.saturating_add(entries)));
         super::charge(lua, reach.saturating_add(hooks::digested(digested)))?;
-        if world.component::<crate::TileWorld>().is_some()
-            && world.component::<crate::TerrainGen>().is_some()
-        {
-            let mut worlds = shared.carve_worlds.borrow_mut();
-            worlds.clear();
-            worlds.extend(
-                world
-                    .query::<(crate::Entity, &crate::TileWorld, &crate::TerrainGen)>()
-                    .map(|(entity, ..)| entity),
-            );
-            worlds.sort_unstable_by_key(|&entity| world.id(entity));
-            for &entity in worlds.iter() {
-                charge_terrain_maker(lua, shared, &world, entity)?;
-            }
-        }
+        charge_terrain_makers(lua, shared, &world)?;
         let (stepped, shifted, compared) = crate::tile_map::carve_work(&world, at, radius);
         let along = hooks::carved(stepped, shifted, 0).saturating_add(hooks::looked_up(compared));
         super::charge(lua, along)?;

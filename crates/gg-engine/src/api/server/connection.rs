@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tracing::{Level, debug, info, warn};
 
-use super::parse::{Call, WorldToScreenTarget, bad_params, parse, take};
+use super::parse::{Call, CastAlong, WorldToScreenTarget, bad_params, parse, take};
 use super::world::Subject;
 use super::{Incoming, Message, Shared, failure};
 use crate::api::Waiting;
@@ -796,8 +796,12 @@ pub(super) fn needs(method: &str, call: &Call) -> Vec<Capability> {
                 needs.push(read_name());
             }
         }
+        // A line anywhere tells of every collider, seen or not, as a script's cast does.
+        Call::Cast(along, exclude) => {
+            needs.extend(matches!(along, CastAlong::Line(..)).then_some(Read(None)));
+            needs.extend(matches!(exclude, Some(Subject::Name(_))).then(read_name));
+        }
         Call::Pick(_, Some(Subject::Name(_)))
-        | Call::Cast(_, Some(Subject::Name(_)))
         | Call::SavePrefab {
             id: Subject::Name(_),
             ..
@@ -1597,6 +1601,31 @@ mod tests {
                 denied.message
             );
         }
+    }
+
+    /// A cast through the view needs `view` alone. A line through the world needs `read` of it all,
+    /// because it finds colliders the view doesn't show.
+    #[test]
+    fn a_cast_of_a_line_needs_read() {
+        use serde_json::json;
+
+        let needs_of = |params| {
+            let request = Request {
+                id: 1,
+                method: "cast".to_owned(),
+                params,
+                key: None,
+                again: false,
+            };
+            needs("cast", &parse(&request).expect("a valid cast"))
+        };
+        let view = Grant::parse(["view", "read:Transform"]).expect("a grant");
+        assert!(granted(&view, "cast", &needs_of(json!({}))).is_ok());
+        let line = needs_of(json!({"from": [0, 0], "to": [9, 0]}));
+        let denied = granted(&view, "cast", &line).expect_err("denied");
+        assert_eq!(denied.code, gg_api::codes::API_UNGRANTED);
+        let reads = Grant::parse(["view", "read"]).expect("a grant");
+        assert!(granted(&reads, "cast", &line).is_ok());
     }
 
     fn test_shared() -> Shared {

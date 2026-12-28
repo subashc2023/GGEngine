@@ -613,6 +613,9 @@ static CALLS: &[(&str, Pays)] = &[
     ("cast_sphere", Pays::Nothing),
     ("cast_box", Pays::Nothing),
     ("cast_capsule", Pays::Nothing),
+    ("cast_ray_2d", Pays::Nothing),
+    ("cast_circle_2d", Pays::Nothing),
+    ("cast_box_2d", Pays::Nothing),
     ("find_path", Pays::Nothing),
     ("carve", Pays::Texts(&[3])),
     ("tile", Pays::Nothing),
@@ -787,6 +790,9 @@ static NUMBERS: &[(&str, &[c_int])] = &[
     ("cast_sphere", &[1, 4]),
     ("cast_box", &[5]),
     ("cast_capsule", &[1, 2, 6]),
+    ("cast_ray_2d", &[3]),
+    ("cast_circle_2d", &[1, 4]),
+    ("cast_box_2d", &[5]),
     ("carve", &[2]),
     ("fits", &[2, 3]),
     ("add_field", &[3]),
@@ -943,6 +949,12 @@ pub(super) fn flooded(tiles: u64) -> u64 {
     TILE.cost(tiles)
 }
 
+/// The interrupts a 2D cast pays for the `tiles` of tile worlds it read on its way, at [`TILE`]'s
+/// rate.
+pub(super) fn cast_over(tiles: u64) -> u64 {
+    TILE.cost(tiles)
+}
+
 /// The interrupts a call pays for `entities` it places and looks at, at [`PLACED`]'s rate: every
 /// map, tile world or grid of the world, which the tile and sand calls look among.
 pub(super) fn placed(entities: u64) -> u64 {
@@ -987,7 +999,7 @@ pub(super) fn looked_up(entries: u64) -> u64 {
 
 /// The interrupts a call pays for `words` of generators' digests it reads as it finds their
 /// makers, at [`DIGESTED`]'s rate: the tile world's for `gg.tile`, `gg.set_tile` and `gg.fits`,
-/// and every tile world's for `gg.carve`.
+/// and every tile world's for `gg.carve` and the 2D casts.
 pub(super) fn digested(words: u64) -> u64 {
     DIGESTED.cost(words)
 }

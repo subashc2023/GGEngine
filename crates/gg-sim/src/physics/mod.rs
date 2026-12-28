@@ -1,8 +1,8 @@
 //! Physics through rapier: bodies moved at the world's ticks, and joints that hold them together.
 //!
 //! - Bodies, characters and joints work in the XY plane (`dim2`) or in space (`dim3`). Bodies
-//!   move as their components describe them. Casts are only in space. Joints, and what bodies do
-//!   alike, are one source for both (joints.rs, bodies.rs).
+//!   move as their components describe them. Joints, and what bodies do alike, are one source for
+//!   both (joints.rs, bodies.rs).
 //! - `contacts`.
 //! - The resources that hold rapier's state. Snapshots copy it, and snapshot files hold it. A world
 //!   sent to another run holds none of it: that run makes it again ([`rebuild`]), through the
@@ -30,8 +30,9 @@ mod dim3;
 
 pub use contacts::{Contact, ContactEvent};
 pub use dim2::{
-    BoxCollider2D, Bullet2D, BulletEmitter2D, BulletHit, CharacterController2D, CircleCollider2D,
-    Fired, Joint2D, JointKind2D, MotorEvent, Physics2D, PlatformerMotor, RigidBody2D,
+    BoxCollider2D, Bullet2D, BulletEmitter2D, BulletHit, CastShape2D, CharacterController2D,
+    CircleCollider2D, Fired, Hit2D, Joint2D, JointKind2D, MotorEvent, Physics2D, PlatformerMotor,
+    Ray2D, RigidBody2D,
 };
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
@@ -69,6 +70,35 @@ pub trait WorldPhysics: Sealed {
     /// inside a collider hits it there.
     fn cast_shape(&self, shape: CastShape, rotation: Quat, ray: Ray) -> Option<Hit3D>;
 
+    /// What `ray` hits first of what's solid in 2D, in the XY plane: a shot, a line of sight, or the
+    /// ground under a character's feet.
+    ///
+    /// It works like [`cast_ray`](Self::cast_ray), on 2D colliders: the last step's, but sensors,
+    /// those of `ray.exclude` and those of entities gone. A ray that starts inside a collider hits it
+    /// there. It finds nothing for a world that has never stepped 2D physics.
+    ///
+    /// - A [`TileMap`](crate::TileMap)'s and a [`Sand`](crate::Sand) grid's solid tiles are
+    ///   colliders.
+    /// - A [`TileWorld`](crate::TileWorld)'s solid tiles stop it wherever it goes, near what moves or
+    ///   not. They're read as they are now, 1,024 tiles from the start at most, because the world has
+    ///   no edge.
+    /// - A one-way box stops it from every side, as it stops a bullet. `normal` tells its top.
+    /// - Of hits as far as each other, it returns the entity of the lowest ID.
+    /// - A [`Horde2D`](crate::Horde2D)'s swarmers have no colliders, so it passes them.
+    fn cast_ray_2d(&self, ray: Ray2D) -> Option<Hit2D>;
+
+    /// What `shape`, turned about Z by `rotation` and swept along `ray`, hits first in 2D.
+    ///
+    /// It works like [`cast_ray_2d`](Self::cast_ray_2d). `point` is where the shape's surface first
+    /// touches the collider's, with the shape at `distance` along the way. A shape that starts
+    /// inside a collider hits it there. Of a [`TileWorld`](crate::TileWorld)'s tiles it meets those
+    /// within 64 of its middle.
+    ///
+    /// A shape that only touches a collider hits it if it goes into it. So a box is swept along a
+    /// corridor as wide as it is. Physics rests a body about 0.0001 units into its floor, which is
+    /// inside: to sweep a body's own shape from where it rests, make it 0.01 smaller.
+    fn cast_shape_2d(&self, shape: CastShape2D, rotation: Quat, ray: Ray2D) -> Option<Hit2D>;
+
     /// The entity whose 2D collider holds `point`, in the XY plane 2D physics lies in.
     ///
     /// This is what's under a 2D game's cursor, where `Context::ray` meets
@@ -76,7 +106,8 @@ pub trait WorldPhysics: Sealed {
     ///
     /// It skips sensors, `exclude`'s colliders and the colliders of entities gone. Of several
     /// entities, it returns the one of the lowest ID. It returns nothing for a world that has never
-    /// stepped 2D physics. It sees the colliders as the last step left them, and none made since.
+    /// stepped 2D physics. It sees the colliders as the last step left them, and none made since. A
+    /// [`TileWorld`](crate::TileWorld)'s solid tiles hold it wherever it is, as they are now.
     fn collider_at_2d(&self, point: DVec2, exclude: Option<Entity>) -> Option<Entity>;
 
     /// The contacts the last step of physics left.
@@ -109,6 +140,33 @@ pub trait WorldPhysics: Sealed {
     fn contact_events_of(&self, entity: Entity) -> impl Iterator<Item = ContactEvent> + '_;
 }
 
+/// Whether `world` has bodies or characters in 2D, and in 3D: those that casts of each kind hit.
+///
+/// It asks for rows, which are alike on every peer. The physics resources aren't: a run keeps one
+/// once its last body is gone, and a run that joins it then has none.
+#[doc(hidden)]
+pub fn solid(world: &World) -> [bool; 2] {
+    fn any<T: Component>(world: &World) -> bool {
+        (world.component::<T>()).is_some_and(|id| world.rows_of(id) > 0)
+    }
+    [
+        any::<RigidBody2D>(world) || any::<CharacterController2D>(world),
+        any::<RigidBody3D>(world) || any::<CharacterController3D>(world),
+    ]
+}
+
+/// [`World::cast_shape_2d`](WorldPhysics::cast_shape_2d) of `shape` and its turn, or
+/// [`World::cast_ray_2d`](WorldPhysics::cast_ray_2d) without one, and how many tiles of tile worlds
+/// it read: a script's call pays for them.
+#[doc(hidden)]
+pub fn cast_2d(
+    world: &World,
+    shape: Option<(CastShape2D, Quat)>,
+    ray: Ray2D,
+) -> (Option<Hit2D>, u64) {
+    dim2::cast(world, shape, ray)
+}
+
 impl WorldPhysics for World {
     fn cast_ray(&self, ray: Ray) -> Option<Hit3D> {
         dim3::cast_ray(self, ray, false)
@@ -121,6 +179,14 @@ impl WorldPhysics for World {
 
     fn cast_shape(&self, shape: CastShape, rotation: Quat, ray: Ray) -> Option<Hit3D> {
         dim3::cast_shape(self, shape, rotation, ray)
+    }
+
+    fn cast_ray_2d(&self, ray: Ray2D) -> Option<Hit2D> {
+        dim2::cast(self, None, ray).0
+    }
+
+    fn cast_shape_2d(&self, shape: CastShape2D, rotation: Quat, ray: Ray2D) -> Option<Hit2D> {
+        dim2::cast(self, Some((shape, rotation)), ray).0
     }
 
     fn collider_at_2d(&self, point: DVec2, exclude: Option<Entity>) -> Option<Entity> {

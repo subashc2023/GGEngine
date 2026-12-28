@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use gg_api::pixel::{Probe, Sample};
 use gg_api::{Button, Failure, Hit, ImageList, InputEvent, Picked, ScreenPoint, ViewportState};
 use gg_core::Result;
-use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
+use gg_core::math::{DVec2, DVec3, Quat, Vec2, Vec3, Vec4};
 use gg_diag::About;
 use gg_renderer::{MIN_RENDER_SCALE, Projection, Viewpoint};
 use tracing::warn;
@@ -19,7 +19,7 @@ use tracing::warn;
 use super::actions;
 use super::connection::Reply;
 use super::files::{Png, Writing, pixel_at};
-use super::parse::{WorldToScreenTarget, bad_params};
+use super::parse::{CastAlong, WorldToScreenTarget, bad_params};
 use super::world::Subject;
 use super::{Api, Stamp, failure};
 use crate::api::ViewMode;
@@ -29,7 +29,7 @@ use crate::layer::Outlining;
 use crate::main_loop::Stepper;
 use crate::render_thread::{Extracted, Outcome, Publish, Shot};
 use crate::{
-    Context, Entity, EntityId, Event, Key, MouseButton, Pad, Scroll, WorldPhysics, bounds,
+    Context, Entity, EntityId, Event, Key, MouseButton, Pad, Ray2D, Scroll, WorldPhysics, bounds,
 };
 
 /// The longest a `capture` waits for a frame that shows every texture and mesh added before it,
@@ -921,41 +921,83 @@ fn engine_projection(given: gg_api::Projection) -> Projection {
     }
 }
 
-/// What a ray from the view's camera hits first of the colliders, as `cast` answers it.
+/// What a cast along `along` hits first of the colliders, as `cast` answers it.
 ///
-/// The ray goes through the view's pixel `at`, else through the view's middle. It passes
-/// `exclude`'s colliders and those the camera is inside. The hit has its entity's name if `named`.
-/// A 2D collider is hit where the ray meets the plane z = 0
-/// ([`World::collider_at_2d`](WorldPhysics::collider_at_2d)).
+/// It passes `exclude`'s colliders. The hit has its entity's name if `named`.
 ///
-/// Fails with `api.no_view` before a frame has drawn the view, and in replays. Fails as resolving
-/// `exclude` fails. An `exclude` of no living entity excludes none.
+/// - A line is the world's own cast ([`World::cast_ray_2d`](WorldPhysics::cast_ray_2d)). It fails
+///   with `api.bad_params` in a world whose bodies are all 3D, where it never hits.
+/// - A ray from the view's camera goes through the pixel given, else through the view's middle. It
+///   passes the colliders the camera is inside. A 2D collider is hit where the ray meets the plane
+///   z = 0 ([`World::collider_at_2d`](WorldPhysics::collider_at_2d)).
+///
+/// A ray fails with `api.no_view` before a frame has drawn the view, and in replays. Fails as
+/// resolving `exclude` fails. An `exclude` of no living entity excludes none.
 pub(super) fn cast(
     cx: &Context,
-    at: Option<[f64; 2]>,
+    along: CastAlong,
     exclude: Option<Subject>,
     named: bool,
 ) -> Result<Hit, Failure> {
     let world = cx.world();
     let exclude = exclude.map(|exclude| exclude.resolve(world));
     let exclude = exclude.transpose().map_err(|error| failure(&error))?;
+    let exclude = exclude.and_then(|id| world.entity(id));
+    let first = match along {
+        CastAlong::Line(from, to) => {
+            let [from, to] = [from, to].map(DVec2::from_array);
+            let ray = Ray2D {
+                exclude,
+                ..Ray2D::new(from, (to - from).normalize().as_vec2())
+            };
+            let hit = world.cast_ray_2d(ray.within(from.distance(to) as f32));
+            if hit.is_none() && crate::physics::solid(world) == [false, true] {
+                let what = "goes along a line only in 2D, and this world's colliders are 3D: give \
+                            a pixel `at`";
+                return Err(bad_params("cast", what));
+            }
+            hit.map(|hit| {
+                let normal = hit.normal.extend(0.0);
+                (hit.entity, hit.point.extend(0.0), normal, hit.distance)
+            })
+        }
+        CastAlong::View(at) => cast_from_view(cx, at, exclude)?,
+    };
+    Ok(match first {
+        Some((entity, point, normal, distance)) => Hit {
+            id: world.id(entity).map(|id| id.to_string()),
+            name: (world.name(entity).filter(|_| named)).map(str::to_owned),
+            point: Some(point.to_array()),
+            normal: Some(normal.to_array()),
+            distance: Some(distance),
+        },
+        None => Hit {
+            id: None,
+            name: None,
+            point: None,
+            normal: None,
+            distance: None,
+        },
+    })
+}
+
+/// A camera's ray's part of [`cast`]: the entity hit first, the point, the normal and the distance.
+fn cast_from_view(
+    cx: &Context,
+    at: Option<[f64; 2]>,
+    exclude: Option<Entity>,
+) -> Result<Option<(Entity, DVec3, Vec3, f32)>, Failure> {
+    let world = cx.world();
     let view = cx.view().ok_or_else(undrawn)?;
     let middle = view.size.map(|size| f64::from(size) * 0.5);
     let in_window =
         |[x, y]: [f64; 2]| [x + f64::from(view.origin[0]), y + f64::from(view.origin[1])];
     cx.ray(in_window(middle)).ok_or_else(undrawn)?;
-    let mut hit = Hit {
-        id: None,
-        name: None,
-        point: None,
-        normal: None,
-        distance: None,
-    };
     // Outside the view, the ray hits nothing, just as a pick there picks nothing.
     let Some(mut ray) = cx.ray(in_window(at.unwrap_or(middle))) else {
-        return Ok(hit);
+        return Ok(None);
     };
-    ray.exclude = exclude.and_then(|id| world.entity(id));
+    ray.exclude = exclude;
     let solid = world.cast_ray_from_outside(ray);
     let solid = solid.map(|hit| (hit.entity, hit.point, hit.normal, hit.distance));
     // A 2D collider, where the ray meets the plane 2D physics lies in, facing the camera.
@@ -964,18 +1006,10 @@ pub(super) fn cast(
         let normal = Vec3::new(0.0, 0.0, -ray.direction.z.signum());
         Some((entity, point, normal, ray.origin.distance(point) as f32))
     });
-    let first = match (solid, flat) {
+    Ok(match (solid, flat) {
         (Some(solid), Some(flat)) if flat.3 < solid.3 => Some(flat),
         (solid, flat) => solid.or(flat),
-    };
-    if let Some((entity, point, normal, distance)) = first {
-        hit.id = world.id(entity).map(|id| id.to_string());
-        hit.name = (world.name(entity).filter(|_| named)).map(str::to_owned);
-        hit.point = Some(point.to_array());
-        hit.normal = Some(normal.to_array());
-        hit.distance = Some(distance);
-    }
-    Ok(hit)
+    })
 }
 
 /// Where the view shows what `target` names, as `world_to_screen` answers it.

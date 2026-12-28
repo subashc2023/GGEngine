@@ -23,7 +23,7 @@ use super::connection::{
     note, read_hello,
 };
 use super::files::{engine_named, prune};
-use super::parse::{Among, METHODS, MOST_STEPS, parse};
+use super::parse::{Among, CastAlong, METHODS, MOST_STEPS, parse};
 use super::view::{CAPTURE_WAIT, COMPILE_WAIT, TRACE_WAIT};
 use super::world::{Subject, listed};
 use crate::api::Waiting;
@@ -6574,7 +6574,7 @@ fn a_cast_hits_the_collider_through_a_pixel_and_a_projection_finds_a_point() {
     use crate::{BodyType, RigidBody3D, SphereCollider3D};
 
     let undrawn = Context::seeded(1);
-    let failed = view::cast(&undrawn, None, None, true)
+    let failed = view::cast(&undrawn, CastAlong::View(None), None, true)
         .map(|_| ())
         .unwrap_err();
     assert_eq!(failed.code, "api.no_view");
@@ -6618,6 +6618,10 @@ fn a_cast_hits_the_collider_through_a_pixel_and_a_projection_finds_a_point() {
         size: [100, 50],
     };
     cx.extract(&mut Extracted::default(), view);
+    // A line, which would never hit here, says so.
+    let line = CastAlong::Line([-3.0, 0.0], [3.0, 0.0]);
+    let refused = view::cast(&cx, line, None, true).map(|_| ()).unwrap_err();
+    assert_eq!(refused.code, "api.bad_params");
     let granted = session.clone();
     let client = move |mut client: Client| {
         let mut cast = |params| client.call_as::<Hit>("cast", params).expect("an answer");
@@ -6765,10 +6769,11 @@ fn a_cast_hits_2d_colliders_and_an_entity_says_what_it_touches_and_its_box() {
         size: [100, 50],
     };
     cx.extract(&mut Extracted::default(), view);
-    let cast = |at, exclude: Option<&str>| {
+    let along = |along, exclude: Option<&str>| {
         let exclude = exclude.map(Subject::of);
-        view::cast(&cx, at, exclude, true).expect("a cast")
+        view::cast(&cx, along, exclude, true).expect("a cast")
     };
+    let cast = |at, exclude| along(CastAlong::View(at), exclude);
     let middle = cast(None, None);
     assert_eq!(
         (middle.id, middle.name.as_deref()),
@@ -6783,6 +6788,18 @@ fn a_cast_hits_2d_colliders_and_an_entity_says_what_it_touches_and_its_box() {
     // A unit up, over only the crate.
     let above = cast(Some([50.0, 20.0]), None);
     assert_eq!(above.id, Some(crate_.to_string()));
+    // A line from the crate's left to past its right hits its side, wherever the camera looks.
+    let line = CastAlong::Line([-3.0, 1.2], [3.0, 1.2]);
+    let side = along(line, None);
+    assert_eq!(side.id, Some(crate_.to_string()));
+    let near = |given: f64, want: f64| (given - want).abs() < 0.05;
+    assert!(near(side.normal.expect("a hit")[0].into(), -1.0));
+    let [x, _, z] = side.point.expect("a hit");
+    assert!(near(x, -0.5) && z == 0.0, "{side:?}");
+    assert!(near(side.distance.expect("a hit").into(), 2.5), "{side:?}");
+    assert_eq!(along(line, Some("Crate")).id, None, "past it, nothing");
+    let short = CastAlong::Line([-3.0, 1.2], [-1.0, 1.2]);
+    assert_eq!(along(short, None).id, None, "short of it");
     let answer = |id| {
         let text =
             super::world::entity(cx.world(), cx.meshes(), id, None, None).expect("an entity");
@@ -7147,13 +7164,18 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
     assert_eq!(pick, Ok(Call::Pick([3.0, 4.5], None)));
     assert_eq!(
         parse(&request("cast", Value::Null)),
-        Ok(Call::Cast(None, None))
+        Ok(Call::Cast(CastAlong::View(None), None))
     );
     let cast = json!({"at": [3, 4.5], "exclude": "Hero"});
     let hero = Some(Subject::Name("Hero".to_owned()));
     assert_eq!(
         parse(&request("cast", cast)),
-        Ok(Call::Cast(Some([3.0, 4.5]), hero))
+        Ok(Call::Cast(CastAlong::View(Some([3.0, 4.5])), hero))
+    );
+    let line = json!({"from": [0, 1], "to": [-2.5, 1]});
+    assert_eq!(
+        parse(&request("cast", line)),
+        Ok(Call::Cast(CastAlong::Line([0.0, 1.0], [-2.5, 1.0]), None))
     );
     let target = |given| match parse(&request("world_to_screen", given)) {
         Ok(Call::WorldToScreen(target)) => Some(target),
@@ -7408,6 +7430,17 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         ("pick", json!({"at": [1]}), "api.bad_params"),
         ("cast", json!({"at": [1]}), "api.bad_params"),
         ("cast", json!({"within": "Hero"}), "api.bad_params"),
+        ("cast", json!({"from": [0, 1]}), "api.bad_params"),
+        (
+            "cast",
+            json!({"from": [0, 1], "to": [0, 1]}),
+            "api.bad_params",
+        ),
+        (
+            "cast",
+            json!({"at": [3, 4], "from": [0, 1], "to": [2, 1]}),
+            "api.bad_params",
+        ),
         ("world_to_screen", Value::Null, "api.bad_params"),
         (
             "world_to_screen",

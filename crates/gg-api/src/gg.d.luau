@@ -155,6 +155,15 @@ declare gg: {
     contact_events: (entity: Entity) -> { ContactEvent },
     --- The first 3D collider a ray hits: entity, point, normal and distance, or nils.
     cast_ray: (origin: vector, direction: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
+    --- The first 2D collider or solid tile a ray from `origin` along `direction` hits, for a 2D
+    --- game: the entity, the point, the surface's normal there and the distance, or nils. It reads
+    --- x and y alone. It passes sensors and `exclude`'s colliders, as the caster's own.
+    cast_ray_2d: (origin: vector, direction: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
+    --- A circle swept along the line, as `gg.cast_ray_2d`.
+    cast_circle_2d: (radius: number, origin: vector, direction: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
+    --- A box as wide and tall as `size`, turned about Z by `rotation`, a quaternion as a
+    --- `Transform`'s or `gg.quat.identity`, swept along the line, as `gg.cast_ray_2d`.
+    cast_box_2d: (size: vector, rotation: vector, origin: vector, direction: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
     --- A sphere swept along the line, as `gg.cast_ray`.
     cast_sphere: (radius: number, origin: vector, direction: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
     --- A box of `size`, turned by `rotation`, swept along the line, as `gg.cast_ray`.

@@ -51,13 +51,17 @@ struct Slot {
 }
 
 impl Made {
+    /// Whether `generator` is what makes its chunks.
+    fn by(&self, generator: Option<Generator<'_>>) -> bool {
+        made_by(generator) == self.made && self.maker.is_some() == generator.is_some()
+    }
+
     /// Drops every chunk if `generator` isn't what made them.
     pub fn renew(&mut self, generator: Option<Generator<'_>>) {
-        let made = made_by(generator);
-        if made == self.made && (self.maker.is_some() == generator.is_some()) {
+        if self.by(generator) {
             return;
         }
-        self.made = made;
+        self.made = made_by(generator);
         self.maker = maker(generator);
         self.index.clear();
         self.free.clear();
@@ -242,6 +246,15 @@ impl TileChunks {
     /// The pass that stamps what's asked for now.
     pub(crate) fn pass(&self) -> u64 {
         self.pass
+    }
+
+    /// `entity`'s chunks made, if `generator` is what made them.
+    pub(crate) fn of(&self, entity: Entity, generator: Option<Generator<'_>>) -> Option<&Made> {
+        let at = self
+            .worlds
+            .binary_search_by_key(&entity.to_bits(), |(it, _)| it.to_bits());
+        let made = &self.worlds[at.ok()?].1;
+        made.by(generator).then_some(made)
     }
 
     /// `entity`'s chunks made, made `generator`'s.

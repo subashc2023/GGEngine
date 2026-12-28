@@ -925,17 +925,24 @@ hit.
             },
             Help {
                 name: "cast",
-                usage: "cast [<X> <Y>] [--exclude <ENTITY>]",
-                summary: "What a ray from its camera through pixel X, Y, or the view's middle, hits",
+                usage: "cast [<X> <Y> | --from <X> <Y> --to <X> <Y>] [--exclude <ENTITY>]",
+                summary: "What a ray from its camera, or a line through a 2D world, hits first",
                 details: "\
 Prints the entity whose collider it hits first, by ID and name, with the `point` hit, the surface's
-`normal` there and the `distance` from the camera; `null`s for none. A 2D collider is hit where it
-holds the point the ray crosses z = 0, its normal along Z toward the camera. It reads the camera
-the last frame drew and the colliders as the last tick left them, as a game's own ray does, sensors
-skipped. X, Y are from the view's top left, as `pick` takes them; without them, the view's middle,
-where a crosshair is. It passes through colliders the camera is inside, as a first-person player's;
-`--exclude` passes through ENTITY's too, as a player's in front of the camera. `pick` says what
-shows rather than what's solid.
+`normal` there and the `distance` along the way; `null`s for none. It reads the colliders as the
+last tick left them, as a game's own cast does, sensors skipped. `pick` says what shows rather than
+what's solid.
+
+A ray goes from the camera the last frame drew through the view's pixel X, Y, from its top left as
+`pick` takes it, or without one through the view's middle, where a crosshair is. It hits a 2D
+collider only where it crosses z = 0, its normal along Z toward the camera. It passes through
+colliders the camera is inside, as a first-person player's.
+
+`--from` and `--to` are points of the world, and cast a line between them through what's solid in
+2D, tiles included: what a shot hits, or whether a wall hides a foe. It needs no camera. It hits the
+collider it starts in, at distance 0. A world whose bodies are all 3D refuses it.
+
+`--exclude` passes through ENTITY's colliders: the shooter's, or a player's in front of the camera.
 ",
             },
             Help {

@@ -2407,6 +2407,14 @@ Physics is rapier's, in gg-sim's `physics` module.
   places it. They are ordered by entities' IDs, so every platform, peer and replay has them alike.
   The tool API's `touching` is the exception: it tests a body whose transform or colliders were
   set since as its components are now. It only reads.
+  - **2D casts read a tile world's tiles, not its colliders.** Only its chunks near what moves have
+    colliders, and which do differs between a run and one that joined it. So a cast walks the tiles
+    along its way as they are now, no farther than 1,024, and tests each solid one as a collider.
+  - **2D casts sweep circles and boxes in closed form.** Every 2D collider is one or made of them.
+    rapier's search is iterative: on a grid, where a circle's middle goes along a box's side, it
+    missed up to 1 box in 60. The 3D casts still use it.
+  - Of 2D colliders hit as far as each other, a cast answers the lowest entity ID. rapier's own
+    search answers the first its tree reaches, which follows the tree's history.
 - **Speed is capped**, at `max_speed` on `Physics2D` and `Physics3D`: 400 units a second, rapier's
   default. The cap is part of the simulation, so snapshots hold it.
 - **Determinism.**

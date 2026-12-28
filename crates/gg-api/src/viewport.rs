@@ -688,17 +688,27 @@ pub struct Picked {
     pub parent_name: Option<String>,
 }
 
-/// What `cast` takes: the view's pixel `at` to cast through, as [`Pick::at`], else the view's
-/// middle, where a crosshair is.
+/// What `cast` takes: a line of the world, or the view's pixel `at` to cast through, as
+/// [`Pick::at`], else the view's middle, where a crosshair is.
+///
+/// - `from` and `to`, both `[x, y]` in the world, cast a line through what's solid in 2D: whether a
+///   wall is between two characters, or what a shot hits. It reads the world, so it needs `read`,
+///   but no camera. It takes no `at`. In a world whose bodies are all 3D it's `api.bad_params`.
+/// - Without them, the ray goes from the camera, through 3D colliders and to z = 0 for 2D ones.
 ///
 /// `exclude` is an entity's ID or name, whose colliders the ray passes through, such as the
-/// player's for a camera behind it. A shot in a game skips its shooter the same way. Without it,
-/// the ray passes through the colliders the camera is inside, such as a first-person player's.
+/// player's for a camera behind it. A shot in a game skips its shooter the same way. Without it, a
+/// camera's ray passes through the colliders the camera is inside, such as a first-person player's,
+/// and a line hits the one it starts in.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cast {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<[f64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude: Option<String>,
 }
@@ -709,13 +719,13 @@ pub struct Cast {
 ///
 /// - `point`: where it hits in the world.
 /// - `normal`: the unit vector out of the surface there.
-/// - `distance`: how far from the view's camera, in units.
+/// - `distance`: how far from the view's camera, or from the line's start, in units.
 ///
 /// A ray starting inside a collider hits it at 0, with a zero normal.
 ///
-/// A 2D collider is hit where the ray meets the plane z = 0, which 2D physics lies in, if the
-/// collider holds that point. Its normal is along Z, toward the camera. Of several colliders
-/// holding the point, the hit is the one of the lowest ID.
+/// A camera's ray hits a 2D collider where it meets the plane z = 0, which 2D physics lies in, if
+/// the collider holds that point. Its normal is along Z, toward the camera. A line in 2D hits its
+/// side, at z 0. Of several colliders hit as far, the hit is the one of the lowest ID.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Hit {
     pub id: Option<String>,

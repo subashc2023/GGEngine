@@ -14,10 +14,11 @@ use mlua::{
 use tracing::{debug, info, warn};
 
 use super::api::{
-    add_field, carve, cast_box, cast_capsule, cast_ray, cast_sphere, change_scene, field_at,
-    find_path, fits, floor, hex, nearest_swarmer, paint_sand, play, play_music, play_sound, print,
-    room_at, room_field, rumble, sand, set_floor, set_param, set_tile, set_time_scale, set_volume,
-    srgb, strike, tile, tile_at, tile_middle, tile_seen, time_scale, tween, unit_axis, written,
+    add_field, carve, cast_box, cast_box_2d, cast_capsule, cast_circle_2d, cast_ray, cast_ray_2d,
+    cast_sphere, change_scene, field_at, find_path, fits, floor, hex, nearest_swarmer, paint_sand,
+    play, play_music, play_sound, print, room_at, room_field, rumble, sand, set_floor, set_param,
+    set_tile, set_time_scale, set_volume, srgb, strike, tile, tile_at, tile_middle, tile_seen,
+    time_scale, tween, unit_axis, written,
 };
 use super::bytecode::Assigned;
 use super::clock;
@@ -229,6 +230,9 @@ impl Host {
         gg.raw_set("cast_sphere", hooks::function(&lua, cast_sphere)?)?;
         gg.raw_set("cast_box", hooks::function(&lua, cast_box)?)?;
         gg.raw_set("cast_capsule", hooks::function(&lua, cast_capsule)?)?;
+        gg.raw_set("cast_ray_2d", hooks::function(&lua, cast_ray_2d)?)?;
+        gg.raw_set("cast_circle_2d", hooks::function(&lua, cast_circle_2d)?)?;
+        gg.raw_set("cast_box_2d", hooks::function(&lua, cast_box_2d)?)?;
         gg.raw_set("find_path", hooks::function(&lua, find_path)?)?;
         gg.raw_set("carve", hooks::function(&lua, carve)?)?;
         gg.raw_set("tile", hooks::function(&lua, tile)?)?;

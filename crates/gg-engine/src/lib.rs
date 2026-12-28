@@ -15,7 +15,8 @@
 //! - Physics, 2D and 3D, runs through rapier, and its state is a world resource.
 //!   [`World::cast_ray`](crate::WorldPhysics::cast_ray) and
 //!   [`World::cast_shape`](crate::WorldPhysics::cast_shape) find what a ray or a moving shape meets
-//!   in 3D.
+//!   in 3D, and [`World::cast_ray_2d`](crate::WorldPhysics::cast_ray_2d) and
+//!   [`World::cast_shape_2d`](crate::WorldPhysics::cast_shape_2d) in 2D.
 //! - A seed draws random numbers alike on every machine ([`Rng`]). Logging goes to the run's JSON
 //!   log through [`tracing`].
 //! - Navigation bakes a navmesh from static colliders and finds paths over it. Agents walk the
@@ -486,10 +487,10 @@ pub use particles::{DespawnWhenDone, EmitterShape, ParticleBlend, ParticleEmitte
 pub use perf::PerfPanel;
 pub use physics::{
     BodyType, BoxCollider2D, BoxCollider3D, Bullet2D, BulletEmitter2D, BulletHit,
-    CapsuleCollider3D, CastShape, CharacterController2D, CharacterController3D, CircleCollider2D,
-    Contact, ContactEvent, Fired, Hit3D, Joint2D, Joint3D, JointKind2D, JointKind3D,
-    MeshCollider3D, Physics2D, Physics3D, Ray, RigidBody2D, RigidBody3D, SphereCollider3D,
-    step_physics,
+    CapsuleCollider3D, CastShape, CastShape2D, CharacterController2D, CharacterController3D,
+    CircleCollider2D, Contact, ContactEvent, Fired, Hit2D, Hit3D, Joint2D, Joint3D, JointKind2D,
+    JointKind3D, MeshCollider3D, Physics2D, Physics3D, Ray, Ray2D, RigidBody2D, RigidBody3D,
+    SphereCollider3D, step_physics,
 };
 pub use physics::{MotorEvent, PlatformerMotor, WorldPhysics};
 pub use player_input::{ActionState, UiChange, WorldInput};
@@ -573,10 +574,10 @@ pub mod prelude {
         ActionFile, ActionName, ActionState, Actions, Align, App, Binding, Blend, Bus, Camera,
         Change, Circle, Commands, Component, Context, Control, Controls, Direction, Emissive,
         Entity, Error, Event, Font, FrontEnd, GameUi, GameUis, Key, Layer, Mesh, Model, ModelRoot,
-        MouseButton, Name, NavAgent, PadButton, Place, Projection, Queue, Queued, Ray, Reflect,
-        Rng, Rumble, Scripts, Shader, ShaderData, Shape, Sound, SoundLoop, Source, Sprite, Stick,
-        TextEffects, TextStyle, Tick, Ticker, Ticks, Tint, Transform, UiChange, UiEvent, UiFolder,
-        UiValue, World, key_of, number_of, step_animation, step_navigation, step_physics,
+        MouseButton, Name, NavAgent, PadButton, Place, Projection, Queue, Queued, Ray, Ray2D,
+        Reflect, Rng, Rumble, Scripts, Shader, ShaderData, Shape, Sound, SoundLoop, Source, Sprite,
+        Stick, TextEffects, TextStyle, Tick, Ticker, Ticks, Tint, Transform, UiChange, UiEvent,
+        UiFolder, UiValue, World, key_of, number_of, step_animation, step_navigation, step_physics,
         step_rewind,
     };
     // A `Transform`'s translation, and the bodies and colliders most games make.
