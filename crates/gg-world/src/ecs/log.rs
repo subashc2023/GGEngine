@@ -575,6 +575,19 @@ impl Log {
         self.undone.last().map(|entry| entry.operations.as_slice())
     }
 
+    /// The instances the last step unlinked, by root, with the prefab each had: the edit last
+    /// applied or redone, or if `undone`, the one last undone.
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    pub fn unlinked(&self, undone: bool) -> Vec<(super::EntityId, crate::registry::Prefab)> {
+        let last = match undone {
+            true => self.undone.last(),
+            false => self.done.back(),
+        };
+        let inverses = last.into_iter().flat_map(|entry| &entry.inverses);
+        inverses.filter_map(Inverse::unlinked).collect()
+    }
+
     /// The place of the oldest entry done it keeps, counted from the first it ever did.
     ///
     /// It's 0 until an entry goes past the last 1,000 done. An entry's place, `first` plus its

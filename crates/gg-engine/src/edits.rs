@@ -207,6 +207,20 @@ impl Authors {
         logs.map(|author| (author.name.as_str(), &author.log))
     }
 
+    /// The instances `author`'s last step unlinked, or if `undone`, its last undo, as
+    /// [`Log::unlinked`] gives them.
+    #[cfg(feature = "dev")]
+    pub(crate) fn unlinked(
+        &self,
+        world: &World,
+        author: &str,
+        undone: bool,
+    ) -> Vec<(EntityId, crate::Prefab)> {
+        let mut logs = self.logs(world);
+        let log = logs.find(|(name, _)| *name == author);
+        log.map_or_else(Vec::new, |(_, log)| log.unlinked(undone))
+    }
+
     /// Copies of the logs, for a copy of their world.
     ///
     /// Their world has serial `from`, and the copy has serial `to`. Each copied log steps the copy

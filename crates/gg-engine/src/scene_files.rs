@@ -353,7 +353,8 @@ pub(crate) struct Open {
     /// Owned entities its file's text doesn't hold.
     ///
     /// - Those authors' edits made into it.
-    /// - Those a save left out as gone.
+    /// - Those a save left out: gone, or given by an instance that an undo may unlink.
+    /// - Those an instance's prefab gave, once an author unlinked it.
     /// - Those its file's saves took out of the text.
     ///
     /// Each is listed once, in ID order. Gone ones are kept while a log keeps their IDs, for an
@@ -554,22 +555,43 @@ pub(crate) fn client_edit(
 }
 
 /// Adds new entities to the scene of the world in place, including when an edit passes through.
+///
+/// An edit that unlinks an instance the scene holds adds the entities its prefab gave. So does an
+/// undo or redo that unlinks one.
 pub(crate) fn edit_open(
     cx: &mut Context,
     edit: Edit,
     apply: impl FnOnce(&mut Context, Edit) -> Result<Done>,
 ) -> Result<Done> {
+    #[cfg(feature = "dev")]
+    let (author, undone) = (edit.author().to_owned(), matches!(edit, Edit::Undo { .. }));
     let done = apply(cx, edit);
-    if cx.project.start.is_some()
-        && let Ok(Done::Applied(created)) = &done
+    if cx.project.start.is_none() {
+        return done;
+    }
+    if let Ok(Done::Applied(created)) = &done
         && !created.is_empty()
     {
-        let made = &mut cx.scene.scenes.open.made;
-        made.extend(created);
-        made.sort_unstable();
-        made.dedup();
+        own(cx, created);
+    }
+    #[cfg(feature = "dev")]
+    if done.is_ok() {
+        for (root, prefab) in cx.scene.authors.unlinked(cx.world(), &author, undone) {
+            if open_scene::holds(cx, root) {
+                let given = cx.world().given_by(root, prefab);
+                own(cx, &given);
+            }
+        }
     }
     done
+}
+
+/// Adds the entities `ids` to those `cx`'s open scene owns beyond its file's.
+fn own(cx: &mut Context, ids: &[EntityId]) {
+    let made = &mut cx.scene.scenes.open.made;
+    made.extend(ids);
+    made.sort_unstable();
+    made.dedup();
 }
 
 #[cfg(feature = "dev")]
@@ -1036,10 +1058,7 @@ mod watch {
                     left_out_told(&left_out)
                 );
                 file.set_applied(text.into());
-                let made = &mut cx.scene.scenes.open.made;
-                made.extend(deleted);
-                made.sort_unstable();
-                made.dedup();
+                super::own(cx, &deleted);
             }
             Err(error) => {
                 gg_core::log_warn!(
@@ -1261,6 +1280,24 @@ mod open_scene {
         ids
     }
 
+    /// Those of `claimed`, a scene's IDs, that its file's `text` as saved doesn't hold, except
+    /// what's in a cell's file (`filed`).
+    ///
+    /// They stay the scene's. An undo may bring back one that's gone, or unlink an instance that
+    /// gives one.
+    fn unwritten(
+        mut claimed: Vec<EntityId>,
+        text: &str,
+        filed: impl Fn(EntityId) -> bool,
+    ) -> Vec<EntityId> {
+        // The save wrote the text, so it reads as a scene's RON.
+        let written: HashSet<EntityId> = (World::scene_ids(text).unwrap_or_default())
+            .into_iter()
+            .collect();
+        claimed.retain(|&id| !written.contains(&id) && !filed(id));
+        claimed
+    }
+
     /// The live entities of [`claimed`]'s IDs, in ID order.
     pub(crate) fn owned(world: &World, files: &[SceneFile], open: &Open) -> Vec<Entity> {
         let ids = claimed(files, open).into_iter();
@@ -1337,6 +1374,15 @@ mod open_scene {
         held.sort_unstable_by_key(|&entity| world.id(entity).expect("alive"));
         held.dedup();
         (held, under)
+    }
+
+    /// Whether `cx`'s open scene or its world's cells hold entity `id`, as a save writes it.
+    pub(super) fn holds(cx: &Context, id: EntityId) -> bool {
+        let (scenes, world) = (&cx.scene.scenes, cx.world());
+        let cached = (scenes.cached.as_slice(), made_for(cx, world));
+        let (held, under) = held(world, &scenes.files, cached, &scenes.open);
+        let entity = world.entity(id);
+        entity.is_some_and(|entity| held.contains(&entity) || under.contains(&entity))
     }
 
     /// The text of cell `cell`'s file in `folder` as last applied.
@@ -1553,9 +1599,8 @@ mod open_scene {
                 "Saved a scene edited as the game played to its file"
             );
             let files = std::slice::from_ref(file);
-            let mut gone = claimed(files, &kept.open);
-            gone.retain(|&id| kept.world.entity(id).is_none());
-            kept.saved(saved.clone(), gone);
+            let made = unwritten(claimed(files, &kept.open), &saved.text, |_| false);
+            kept.saved(saved.clone(), made);
             // The copy may play it, and scene changes read its text.
             if let Some(file) =
                 (cx.scene.scenes.files.iter_mut()).find(|file| file.author == saved.author)
@@ -1681,8 +1726,11 @@ mod open_scene {
             );
             return Ok(());
         }
-        let gone = claimed(files, open).into_iter();
-        let made: Vec<EntityId> = gone.filter(|&id| world.entity(id).is_none()).collect();
+        let made = unwritten(claimed(files, open), &text, |id| {
+            world
+                .entity(id)
+                .is_some_and(|entity| under.contains(&entity))
+        });
         let (entities, old) = (owned.len(), open.author.clone());
         let (saved, old) = (SceneFile::new(path, author, text), old.as_deref());
         let scenes = &mut cx.scene.scenes;

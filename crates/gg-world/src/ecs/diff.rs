@@ -116,7 +116,7 @@ impl World {
     /// They serve, for example, when a scene file a game loaded is saved while it runs:
     ///
     /// - an entity the file now holds is created; one it no longer holds is deleted with its
-    ///   descendants;
+    ///   descendants, except what the file holds, which goes back to the file's parent;
     /// - a component the file gives is added, and one it takes away is removed;
     /// - each field it changes is set, in the order [`difference`](Self::difference) walks them;
     /// - a parent it changes is changed.
@@ -133,9 +133,10 @@ impl World {
     /// - a removed link unlinks the instance. The rest then sets or deletes its entities as the
     ///   file holds them.
     /// - a given or changed link first deletes the world's own entities holding the IDs the
-    ///   prefab gives, as an unlink leaves them, with what's under them. The rest then treats
-    ///   the instance's root and link-given entities as without `old`, because the world holds
-    ///   them as the link gave them.
+    ///   prefab gives, as an unlink leaves them. Entities no link gives move out from under those
+    ///   and from under the old link's, then back under the new link's. The rest then treats the
+    ///   instance's root and link-given entities as without `old`, because the world holds them
+    ///   as the link gave them.
     ///
     /// Without `old`, the world's entities stand for what the file held. That happens when the
     /// last applied file no longer loads, say after a rebuild removed a field. Then each field of
@@ -201,91 +202,14 @@ impl World {
                     creates.push(Operation::Unlink { entity: id });
                     continue;
                 };
-                // The world's own entities that hold the IDs the link gives, as an unlink left
-                // them. The file holds them as the prefab's. Reparent non-held, non-ModelNode
-                // children out of them before deleting so those children survive the relink.
                 let mut expanding = Expanding::default();
                 let giving = self.instance(entity, &mut expanding)?;
                 let giving = giving.map_or_else(Vec::new, |instance| instance.ids);
                 let to_give = after.instance(after.entity(id).expect("alive"), &mut expanding)?;
-                let held: HashSet<EntityId> = (to_give.expect("linked").ids[1..].iter())
-                    .copied()
-                    .filter(|id| !giving.contains(id) && self.entity(*id).is_some())
-                    .collect();
-                let mut held_sorted: Vec<EntityId> = held.iter().copied().collect();
-                held_sorted.sort_unstable();
-                for &h_id in &held_sorted {
-                    let Some(h) = self.entity(h_id) else {
-                        continue;
-                    };
-                    // Descend recursively through ModelNode subtrees to rescue non-held,
-                    // non-ModelNode descendants before `h` (and its ModelNodes) are deleted.
-                    let mut rescued = Vec::new();
-                    let mut stack: Vec<Entity> = self.children(h).expect("alive").collect();
-                    while let Some(child) = stack.pop() {
-                        let child_id = self.id(child).expect("alive");
-                        if held.contains(&child_id) {
-                            continue;
-                        }
-                        if self.get::<ModelNode>(child).is_some() {
-                            stack.extend(self.children(child).expect("alive"));
-                            continue;
-                        }
-                        rescued.push(child_id);
-                    }
-                    if rescued.is_empty() {
-                        continue;
-                    }
-                    rescued.sort_unstable();
-                    let mut up = self.parent(h).expect("alive");
-                    let new_parent = loop {
-                        match up {
-                            None => break None,
-                            Some(anc) => {
-                                let anc_id = self.id(anc).expect("alive");
-                                if !held.contains(&anc_id) && self.get::<ModelNode>(anc).is_none() {
-                                    break Some(anc_id);
-                                }
-                                up = self.parent(anc).expect("alive");
-                            }
-                        }
-                    };
-                    for child_id in rescued {
-                        creates.push(Operation::Reparent {
-                            entity: child_id,
-                            parent: new_parent,
-                        });
-                    }
-                }
-                for &h_id in &held_sorted {
-                    let Some(h) = self.entity(h_id) else {
-                        continue;
-                    };
-                    // Skip Delete if walking ancestors through ModelNodes reaches another held
-                    // entity: deleting that ancestor recursively despawns the ModelNode subtree
-                    // including `h`. Stop at non-held, non-ModelNode entities because Loop 1
-                    // already reparented them out.
-                    let mut up = self.parent(h).expect("alive");
-                    let deleted_by_ancestor = loop {
-                        match up {
-                            None => break false,
-                            Some(anc) => {
-                                let anc_id = self.id(anc).expect("alive");
-                                if held.contains(&anc_id) {
-                                    break true;
-                                }
-                                if self.get::<ModelNode>(anc).is_some() {
-                                    up = self.parent(anc).expect("alive");
-                                } else {
-                                    break false;
-                                }
-                            }
-                        }
-                    };
-                    if !deleted_by_ancestor {
-                        creates.push(Operation::Delete { entity: h_id });
-                    }
-                }
+                let to_give = to_give.expect("linked").ids;
+                let (out, held, back) = self.cleared_for(&giving, &to_give, &after);
+                creates.extend(out);
+                creates.extend(held);
                 creates.push(match now {
                     Some(_) => Operation::Set {
                         entity: id,
@@ -299,6 +223,7 @@ impl World {
                         value,
                     },
                 });
+                creates.extend(back);
                 continue;
             }
             if before.entity(id).is_some() {
@@ -348,6 +273,28 @@ impl World {
                 }
             }
         }
+        // The entities the file no longer holds.
+        let mut gone: Vec<EntityId> = scene_ids(&before)
+            .filter(|&id| after.entity(id).is_none() && self.entity(id).is_some())
+            .filter(|id| !given_now.contains(id))
+            .collect();
+        gone.sort_unstable();
+        // Whether the game moved `entity`, which the file holds, under one of them. It goes back
+        // to the file's parent, so the delete doesn't take it.
+        let goes = |entity: Entity| {
+            let mut at = entity;
+            while let Some(up) = self.parent(at).expect("alive") {
+                let id = self.id(up).expect("alive");
+                if gone.binary_search(&id).is_ok() {
+                    return true;
+                }
+                if after.entity(id).is_some() && !given_now.contains(&id) {
+                    return false;
+                }
+                at = up;
+            }
+            false
+        };
         let mut operations = Vec::new();
         for &id in &order {
             // Skipped if deleted since: the world moved on.
@@ -415,20 +362,29 @@ impl World {
                     _ => {}
                 }
             }
-            let parent = parent_id(&after, b);
-            let moved = a.is_none_or(|a| parent_id(held, a) != parent);
-            let there = parent.is_none_or(|parent| self.entity(parent).is_some());
-            if moved && there && parent_id(self, entity) != parent {
+            let mut parent = parent_id(&after, b);
+            let there = |parent: Option<EntityId>| {
+                parent.is_none_or(|parent| self.entity(parent).is_some())
+            };
+            let mut moved = a.is_none_or(|a| parent_id(held, a) != parent);
+            if !given_now.contains(&id) && goes(entity) {
+                moved = true;
+                // The nearest that stays, where the world deleted the file's parent, or it goes too.
+                let leaves = |parent: EntityId| match self.entity(parent) {
+                    Some(up) => given_now.contains(&parent) && goes(up),
+                    None => true,
+                };
+                while parent.is_some_and(leaves) {
+                    let up = parent.and_then(|parent| after.entity(parent));
+                    parent = parent_id(&after, up.expect("a parent is alive"));
+                }
+            }
+            if moved && there(parent) && parent_id(self, entity) != parent {
                 operations.push(Operation::Reparent { entity: id, parent });
             }
         }
-        // The entities the file no longer holds. An entity that will be under another of them,
-        // once the reparents above have moved what they move, is left out: it goes with that one.
-        let mut gone: Vec<EntityId> = scene_ids(&before)
-            .filter(|&id| after.entity(id).is_none() && self.entity(id).is_some())
-            .filter(|id| !given_now.contains(id))
-            .collect();
-        gone.sort_unstable();
+        // An entity gone that will be under another of them, once the reparents above have moved
+        // what they move, is left out: it goes with that one.
         let moved: HashMap<EntityId, Option<EntityId>> = (operations.iter())
             .filter_map(|operation| match operation {
                 Operation::Reparent { entity, parent } => Some((*entity, *parent)),
@@ -441,7 +397,10 @@ impl World {
         };
         let under_gone = |id: EntityId| {
             let mut at = id;
-            while let Some(up) = parent_then(at) {
+            // The file's parents and the world's can make a ring together, which the reparent that
+            // would close it is refused for.
+            let mut passed = HashSet::new();
+            while let Some(up) = parent_then(at).filter(|&up| passed.insert(up)) {
                 if gone.binary_search(&up).is_ok() {
                     return true;
                 }
@@ -455,6 +414,98 @@ impl World {
             .collect();
         operations.extend(deletes);
         Ok(SceneEdit::Changes(operations))
+    }
+
+    /// The moves out, the deletes and the moves back around a change of an instance's link.
+    ///
+    /// `giving` and `to_give` are the IDs the old and the new link give, each root's first. The
+    /// change takes out what the old link gives, with what's under it, and needs the IDs the new
+    /// one gives free.
+    ///
+    /// - Moves out: each entity under one of those that no link gives goes to the nearest ancestor
+    ///   that stays, so it isn't deleted.
+    /// - Deletes: the world's own entities that hold the IDs `to_give`, as an unlink leaves them.
+    /// - Moves back: each goes under the entity with its old parent's ID, if the new link gives
+    ///   one, or else under the parent `after` gives it, if the new link gives that. The rest stay
+    ///   out.
+    #[cfg(feature = "dev")]
+    fn cleared_for(
+        &self,
+        giving: &[EntityId],
+        to_give: &[EntityId],
+        after: &World,
+    ) -> (Vec<Operation>, Vec<Operation>, Vec<Operation>) {
+        let id_of = |entity: Entity| self.id(entity).expect("alive");
+        let up = |entity: Entity| self.parent(entity).expect("alive");
+        let is_node = |entity: Entity| self.get::<ModelNode>(entity).is_some();
+        let given: HashSet<EntityId> = giving.iter().skip(1).copied().collect();
+        let to_give: HashSet<EntityId> = to_give.iter().skip(1).copied().collect();
+        let gives = |id: &EntityId| to_give.contains(id);
+        let alive = |id: &&EntityId| self.entity(**id).is_some();
+        let mut held: Vec<EntityId> = to_give.difference(&given).filter(alive).copied().collect();
+        held.sort_unstable();
+        // The change takes out what's still in its place under the root, not what code moved away.
+        let in_place = |id: &&EntityId| {
+            let mut above = up(self.entity(**id).expect("alive"));
+            while let Some(entity) = above.filter(|&up| is_node(up) || given.contains(&id_of(up))) {
+                above = up(entity);
+            }
+            above.map(id_of) == giving.first().copied()
+        };
+        let mut leaving: Vec<EntityId> = given
+            .iter()
+            .filter(alive)
+            .filter(in_place)
+            .copied()
+            .collect();
+        leaving.extend(&held);
+        leaving.sort_unstable();
+        let leaves = |id: &EntityId| leaving.binary_search(id).is_ok();
+        let (mut out, mut back) = (Vec::new(), Vec::new());
+        for &from in &leaving {
+            let from_entity = self.entity(from).expect("alive");
+            // A model's nodes go with their root, so what's under them moves out too.
+            let mut moved = Vec::new();
+            let mut next: Vec<Entity> = self.children(from_entity).expect("alive").collect();
+            while let Some(child) = next.pop() {
+                if is_node(child) {
+                    next.extend(self.children(child).expect("alive"));
+                } else if !leaves(&id_of(child)) {
+                    moved.push(id_of(child));
+                }
+            }
+            moved.sort_unstable();
+            let mut stays = up(from_entity);
+            while let Some(entity) = stays.filter(|&up| is_node(up) || leaves(&id_of(up))) {
+                stays = up(entity);
+            }
+            for entity in moved {
+                out.push(Operation::Reparent {
+                    entity,
+                    parent: stays.map(id_of),
+                });
+                let filed = after.entity(entity).and_then(|entity| {
+                    let parent = after.parent(entity).expect("alive")?;
+                    after.id(parent)
+                });
+                let parent = Some(from).filter(gives).or(filed.filter(gives));
+                if parent.is_some() {
+                    back.push(Operation::Reparent { entity, parent });
+                }
+            }
+        }
+        // One under another, perhaps through a model's nodes, goes with it.
+        let deletes = held.iter().filter(|&&id| {
+            let mut above = up(self.entity(id).expect("alive"));
+            while let Some(entity) = above.filter(|&up| is_node(up)) {
+                above = up(entity);
+            }
+            above.is_none_or(|above| held.binary_search(&id_of(above)).is_err())
+        });
+        let deletes = deletes
+            .map(|&entity| Operation::Delete { entity })
+            .collect();
+        (out, deletes, back)
     }
 
     /// The entities scene `new` holds otherwise than `old` that the world has deleted since.
@@ -1201,6 +1252,41 @@ mod tests {
         }
     }
 
+    /// A scene edit keeps an entity the file holds that the game moved under one the file drops.
+    ///
+    /// It goes back to the file's parent, or to the nearest the world still has.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_scene_edit_keeps_what_the_game_moved_under_an_entity_the_file_drops() {
+        let mut file = World::seeded(14);
+        let [top, parent, kept, other, dropped] = [(); 5].map(|()| file.spawn(Transform::IDENTITY));
+        file.set_parent(parent, Some(top)).expect("no cycle");
+        file.set_parent(kept, Some(parent)).expect("no cycle");
+        file.set_parent(other, Some(top)).expect("no cycle");
+        let old = file.save_scene(&[top, dropped]).expect("saved");
+        let new = file.save_scene(&[top]).expect("saved");
+        let mut world = World::seeded(15);
+        world.register::<Transform>().expect("registered");
+        world.load_scene(&old).expect("loaded");
+        let ids = [top, parent, kept, other, dropped].map(|entity| file.id(entity).expect("alive"));
+        let [_, parent, kept, other, dropped] = ids.map(|id| world.entity(id).expect("alive"));
+        for moved in [kept, other] {
+            world.set_parent(moved, Some(dropped)).expect("no cycle");
+        }
+        world.despawn(parent).expect("alive");
+        let SceneEdit::Changes(changes) = world.scene_edit(Some(&old), &new).expect("an edit")
+        else {
+            panic!("nothing to make");
+        };
+        let mut log = crate::ecs::Log::default();
+        log.apply_all(&mut world, changes).expect("applied");
+        assert!(world.entity(ids[4]).is_none(), "dropped");
+        for id in [ids[2], ids[3]] {
+            let entity = world.entity(id).expect("the file holds it");
+            assert_eq!(world.parent(entity).expect("alive"), world.entity(ids[0]));
+        }
+    }
+
     /// A scene edit leaves alone a component the game took away that the file doesn't change.
     ///
     /// It also leaves alone what goes under an entity the game deleted, and names it. It deletes
@@ -1286,7 +1372,7 @@ mod tests {
 
     #[cfg(feature = "dev")]
     #[test]
-    fn prefab_relink_reparents_non_link_children_before_deleting_held_entities() {
+    fn a_relink_keeps_what_no_link_gives_under_the_ids_it_was_under() {
         use crate::models::{Nodes, Part};
         use crate::{ModelRoot, PrefabRoot, WorldInternal};
         use std::sync::Arc;
@@ -1407,8 +1493,9 @@ mod tests {
         let d_now = world.entity(d_id).expect("d survived relink");
         assert_eq!(world.get::<Count>(c_now).map(|c| c.0), Some(10));
         assert_eq!(world.get::<Count>(d_now).map(|c| c.0), Some(20));
-        assert_eq!(world.parent(c_now).expect("alive"), Some(root));
-        assert_eq!(world.parent(d_now).expect("alive"), Some(c_now));
+        let under = |entity| world.parent(entity).expect("alive");
+        assert_eq!(under(c_now), world.entity(h1_id), "back under its ID");
+        assert_eq!(under(d_now), world.entity(h2_id), "back under its ID");
 
         // Case 2: Nested `root -> h1 -> h2 -> e`, and root-level held entity `h1 -> f` (when
         // unlinked and moved to root).
@@ -1442,7 +1529,7 @@ mod tests {
             .expect("nested root-held relink applies cleanly");
         let e_now = w2.entity(e_id).expect("e survived nested held delete");
         assert_eq!(w2.get::<Count>(e_now).map(|c| c.0), Some(99));
-        assert_eq!(w2.parent(e_now).expect("alive"), None);
+        assert_eq!(w2.parent(e_now).expect("alive"), w2.entity(h2_id));
     }
 
     #[cfg(feature = "dev")]
@@ -1587,14 +1674,15 @@ mod tests {
                 .apply_all(&mut world, ops)
                 .expect("relink with held/non-held under ModelNode applies cleanly");
 
-            let expected_parent = attach_to_root.then_some(root);
+            // Each goes back under its old parent's ID, or the ID of the model its node was of.
             let leaf_now = world.entity(leaf_id).expect("leaf_under_inner survived");
             assert_eq!(world.get::<Count>(leaf_now).map(|c| c.0), Some(11));
-            assert_eq!(world.parent(leaf_now).expect("alive"), expected_parent);
+            let under = |entity| world.parent(entity).expect("alive");
+            assert_eq!(under(leaf_now), world.entity(inner_id));
 
             let rescued_now = world.entity(rescued_id).expect("rescued_under_mn survived");
             assert_eq!(world.get::<Count>(rescued_now).map(|c| c.0), Some(22));
-            assert_eq!(world.parent(rescued_now).expect("alive"), expected_parent);
+            assert_eq!(under(rescued_now), world.entity(outer_id));
 
             assert!(world.entity(outer_id).is_some(), "re-spawned by prefab");
             assert!(world.entity(inner_id).is_some(), "re-spawned by prefab");

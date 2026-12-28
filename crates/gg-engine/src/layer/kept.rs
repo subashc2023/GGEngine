@@ -110,10 +110,10 @@ impl KeptScene {
             .kept_unsaved(&self.world, &self.files[0], &self.open)
     }
 
-    /// Takes `saved` as its file. The gone entities stay the scene's, for an undo.
-    pub(crate) fn saved(&mut self, saved: SceneFile, gone: Vec<EntityId>) {
+    /// Takes `saved` as its file. The entities it leaves out, `made`, stay the scene's, for an undo.
+    pub(crate) fn saved(&mut self, saved: SceneFile, made: Vec<EntityId>) {
         self.files = vec![saved];
-        self.open.made = gone;
+        self.open.made = made;
         self.open.edited = false;
     }
 

@@ -48,6 +48,8 @@ gg_diag::codes! {
     ECS_PARENT_TOO_DEEP = "ecs.parent_too_deep";
     /// An edit of what an instance's prefab gives, or a link that would change it.
     ECS_PREFAB_ENTITY = "ecs.prefab_entity";
+    /// Entities moved out from under one that their instance's prefab file no longer gives.
+    ECS_PREFAB_LEFT = "ecs.prefab_left";
     /// A link to a prefab whose entities or components the instance lacks.
     ECS_PREFAB_MISSING = "ecs.prefab_missing";
     /// A link to a prefab that gives an entity another parent than it has.

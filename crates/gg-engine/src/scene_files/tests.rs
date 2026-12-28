@@ -2153,6 +2153,229 @@ fn entities_under_a_prefabs_come_in_as_a_scene_opens_and_as_its_file_is_saved() 
     check(&cx, &[0x10]);
 }
 
+/// The ID an instance rooted at `root` gives its prefab's entity `n`.
+fn part(root: u64, n: u64) -> EntityId {
+    let id = |n| EntityId::new(n).expect("not zero");
+    crate::ecs::linked(id(root), id(n)).expect("an ID")
+}
+
+/// A prefab's text of `entities`, each with its parent, both by the last digits of their IDs.
+fn prefab(entities: &[(u64, Option<u64>)]) -> String {
+    let entities = entities.iter().map(|(id, parent)| {
+        let parent = parent.map_or_else(String::new, |up| format!("Parent: (\"{up:016x}\"), "));
+        format!("    \"{id:016x}\": ({parent}Transform: ()),\n")
+    });
+    format!("(entities: {{\n{}}})\n", entities.collect::<String>())
+}
+
+/// A scene of `prefab`'s instance 0x10, with 0x11 under its part 0xb2, and `more` entities.
+fn lamp_scene(prefab: &str, more: &str) -> String {
+    format!(
+        "(entities: {{\n\"0000000000000010\": (PrefabRoot: (\"{prefab}\"), Transform: ()),\n\
+         \"0000000000000011\": (Parent: (\"{}\"), Transform: ()),\n{more}}})\n",
+        part(0x10, 0xb2)
+    )
+}
+
+/// A project with `scene` open, whose `a.prefab` and `b.prefab` both give 0xb2 under root 0xa1.
+///
+/// `a.prefab` also gives 0xb3 under 0xb2, and `b.prefab` 0xb4 under the root.
+fn lamps(name: &str, scene: &str) -> (Scratch, PathBuf, Context, Stack) {
+    let dir = Scratch::new(name);
+    project(&dir.0, 1);
+    let a = prefab(&[(0xa1, None), (0xb2, Some(0xa1)), (0xb3, Some(0xb2))]);
+    let b = prefab(&[(0xa1, None), (0xb2, Some(0xa1)), (0xb4, Some(0xa1))]);
+    save(&dir.0.join("a.prefab"), &a, 0);
+    save(&dir.0.join("b.prefab"), &b, 0);
+    let path = dir.0.join("scenes/main.ron");
+    save(&path, scene, 0);
+    let (mut cx, mut stack) = (started(&dir.0), Stack::default());
+    look_now(&mut cx, &mut stack);
+    (dir, path, cx, stack)
+}
+
+/// Checks that `cx`'s world holds what `scene` does.
+#[track_caller]
+fn check_holds(cx: &Context, scene: &str) {
+    let mut read = cx.world().emptied();
+    read.load_scene(scene).expect("loads");
+    assert_eq!(cx.world().dump(), read.dump());
+}
+
+/// Unlinking an instance puts its entities into the open scene, which a save then writes.
+///
+/// So does a redo of the unlink after a save, with an entity its prefab's file gave meanwhile.
+#[test]
+fn a_save_writes_the_entities_of_an_instance_unlinked() {
+    let (dir, path, mut cx, mut stack) = lamps("unlinked-saved", &lamp_scene("a.prefab", ""));
+    let entity = EntityId::new(0x10).expect("not zero");
+    apply(
+        &mut cx,
+        &mut stack,
+        "agent",
+        vec![Operation::Unlink { entity }],
+    );
+    assert!(open_scene::unsaved(&mut cx, 0));
+    let saved = |cx: &mut Context| {
+        open_scene::save(cx, None, false).expect("saved");
+        let text = fs::read_to_string(&path).expect("read");
+        check_holds(cx, &text);
+        text
+    };
+    let text = saved(&mut cx);
+    assert!(text.contains(&part(0x10, 0xb3).to_string()), "{text}");
+
+    client(&mut cx, &mut stack, step("agent", true));
+    assert!(saved(&mut cx).contains("PrefabRoot"));
+    let root = cx.world().entity(entity).expect("alive");
+    let linked = cx.world().get::<crate::PrefabRoot>(root).expect("linked").0;
+    let grown = prefab(&[
+        (0xa1, None),
+        (0xb2, Some(0xa1)),
+        (0xb3, Some(0xb2)),
+        (0xb5, Some(0xa1)),
+    ]);
+    cx.reload_prefab(linked, &dir.0.join("a.prefab"), grown, false);
+    client(&mut cx, &mut stack, step("agent", false));
+    let text = saved(&mut cx);
+    for n in [0xb2, 0xb3, 0xb5] {
+        assert!(text.contains(&part(0x10, n).to_string()), "{n:x}: {text}");
+    }
+}
+
+/// A scene file saved with another prefab for an instance keeps what no prefab gave under it.
+///
+/// - An entity the file holds stays under the part both prefabs give, and so does one a client
+///   made there since. So does an instance under it, given another prefab by the same save.
+/// - One under a part only the old prefab gives moves up to the nearest that stays.
+/// - The save undoes whole. A file that links an instance it had unlinked keeps them too.
+#[test]
+fn an_instance_given_another_prefab_keeps_the_scenes_own_entities() {
+    let inner = |prefab: &str| {
+        let up = part(0x10, 0xb2);
+        let under = part(0x20, 0xb2);
+        format!(
+            "\"0000000000000020\": (Parent: (\"{up}\"), PrefabRoot: (\"{prefab}\"), Transform: \
+             ()),\n\"0000000000000021\": (Parent: (\"{under}\"), Transform: ()),\n"
+        )
+    };
+    let was = lamp_scene("a.prefab", &inner("a.prefab"));
+    let (_dir, path, mut cx, mut stack) = lamps("another-prefab", &was);
+    let made = |id: u64, up: EntityId| Operation::Create {
+        entity: EntityId::new(id),
+        parent: Some(up),
+        components: Vec::new(),
+    };
+    let creates = vec![made(0x30, part(0x10, 0xb2)), made(0x31, part(0x10, 0xb3))];
+    apply(&mut cx, &mut stack, "agent", creates);
+    let before = cx.world().dump();
+    let up = |cx: &Context, id: u64| {
+        let world = cx.world();
+        let entity = world
+            .entity(EntityId::new(id).expect("not zero"))
+            .expect("kept");
+        world
+            .parent(entity)
+            .expect("alive")
+            .and_then(|up| world.id(up))
+    };
+    let applied = |cx: &mut Context, stack: &mut Stack, text: &str, saves: u64| {
+        save(&path, text, saves);
+        look_now(cx, stack);
+        assert_eq!(cx.dev.reload.as_ref().expect("applied").error, None);
+    };
+
+    applied(
+        &mut cx,
+        &mut stack,
+        &lamp_scene("b.prefab", &inner("b.prefab")),
+        2,
+    );
+    let parts = [part(0x10, 0xb2), part(0x20, 0xb2)];
+    assert_eq!([up(&cx, 0x11), up(&cx, 0x20)], [Some(parts[0]); 2]);
+    assert_eq!(
+        [up(&cx, 0x21), up(&cx, 0x30)],
+        [Some(parts[1]), Some(parts[0])]
+    );
+    assert_eq!(
+        up(&cx, 0x31),
+        EntityId::new(0x10),
+        "out of the part that went"
+    );
+    client(&mut cx, &mut stack, step("scenes/main.ron", true));
+    assert_eq!(cx.world().dump(), before);
+
+    let unlinked = was.replacen("PrefabRoot: (\"a.prefab\"), ", "", 1);
+    let own = format!(
+        "\"{0}\": (Parent: (\"0000000000000010\"), Transform: ()),\n}})\n",
+        parts[0]
+    );
+    applied(&mut cx, &mut stack, &unlinked.replace("})\n", &own), 4);
+    applied(&mut cx, &mut stack, &was, 6);
+    assert_eq!([up(&cx, 0x11), up(&cx, 0x20)], [Some(parts[0]); 2]);
+    assert_eq!(
+        [up(&cx, 0x21), up(&cx, 0x30)],
+        [Some(parts[1]), Some(parts[0])]
+    );
+}
+
+/// A prefab's file saved without some of its entities keeps what it didn't give under them.
+///
+/// It moves to the nearest ancestor that stays, warning `ecs.prefab_left`, and a save writes it
+/// there.
+#[test]
+fn what_is_under_an_entity_its_prefab_no_longer_gives_moves_up() {
+    let logged = crate::testing::logged();
+    let more = format!(
+        "\"0000000000000012\": (Parent: (\"{}\"), Transform: ()),\n",
+        part(0x10, 0xb3)
+    );
+    let (dir, path, mut cx, _) = lamps("part-gone", &lamp_scene("a.prefab", &more));
+    let id = |n: u64| EntityId::new(n).expect("not zero");
+    let root = cx.world().entity(id(0x10)).expect("alive");
+    let linked = cx.world().get::<crate::PrefabRoot>(root).expect("linked").0;
+    let _ = logged.codes.try_iter().count();
+    cx.reload_prefab(
+        linked,
+        &dir.0.join("a.prefab"),
+        prefab(&[(0xa1, None)]),
+        false,
+    );
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let left = codes.iter().filter(|code| *code == "ecs.prefab_left");
+    assert_eq!(left.count(), 2, "{codes:?}");
+    let world = cx.world();
+    for n in [0x11, 0x12] {
+        let entity = world.entity(id(n)).expect("kept");
+        assert_eq!(world.parent(entity).expect("alive"), Some(root), "{n:x}");
+    }
+    open_scene::save(&mut cx, None, false).expect("saved");
+    check_holds(&cx, &fs::read_to_string(&path).expect("read"));
+}
+
+/// A save is refused, not left hanging, where its parents and the world's make a ring.
+///
+/// The file puts one entity under another, which the game has put under the first, and drops a
+/// third.
+#[test]
+fn a_save_whose_parents_make_a_ring_with_the_worlds_is_refused() {
+    let dir = Scratch::new("parents-ring");
+    project(&dir.0, 1);
+    let path = dir.0.join("scenes/main.ron");
+    save(&path, &prefab(&[(1, None), (2, None), (3, Some(1))]), 0);
+    let (mut cx, mut stack) = (started(&dir.0), Stack::default());
+    look_now(&mut cx, &mut stack);
+    let world = cx.world_mut();
+    let [a, b] = [1, 2].map(|n| world.entity(EntityId::new(n).expect("not zero")));
+    world.set_parent(b.expect("alive"), a).expect("code may");
+    let before = world.dump();
+    save(&path, &prefab(&[(1, Some(2)), (2, None)]), 2);
+    look_now(&mut cx, &mut stack);
+    let error = cx.dev.reload.as_ref().expect("looked").error.clone();
+    assert_eq!(error.as_deref(), Some("ecs.parent_cycle"));
+    assert_eq!(cx.world().dump(), before);
+}
+
 /// Open and new delete a model root with its nodes, which scenes don't save, and anything code put
 /// under them.
 ///

@@ -2661,6 +2661,22 @@ impl Inverse {
         self.turned.as_ref().map_or(&[], |turned| &turned.changed)
     }
 
+    /// The entity it links to its prefab again, and that prefab, if it reverses an unlink.
+    #[cfg(feature = "dev")]
+    pub(super) fn unlinked(&self) -> Option<(EntityId, Prefab)> {
+        fn unlinked(undo: &Undo) -> Option<(EntityId, Prefab)> {
+            match undo {
+                Undo::Exclusive { undo, .. } => unlinked(undo),
+                Undo::Link { entity, column, .. } => {
+                    let link = column.vec::<PrefabRoot>().first()?;
+                    Some((*entity, link.0))
+                }
+                _ => None,
+            }
+        }
+        unlinked(&self.undo)
+    }
+
     /// Lets go of what only a [roll back](World::roll_back) reads, once nothing will roll its
     /// operation back.
     ///
