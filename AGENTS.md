@@ -229,6 +229,13 @@ CI runs in three tiers, each a list of jobs whose steps are in
   branch, with `gh workflow run nightly.yml --ref BRANCH`, for what another OS could break.
 - lavapipe has no transfer queue. After changing uploads, run the GPU tests on a GPU with one, such
   as NVIDIA's.
+- The push's tests run on our own machines for `main`, where the repository variables `LINUX_RUNNER`
+  and `WINDOWS_RUNNER` name their labels.
+  - A job waits up to 24 hours for a machine that's off, and later pushes to `main` wait behind it.
+    To go back to GitHub's runners, run `gh variable delete WINDOWS_RUNNER`, cancel the run, then
+    `gh workflow run ci.yml`.
+  - Keep pull requests limited to collaborators while those runners are registered: a stranger's
+    could run code on the machines.
 - Run [ship.yml](.github/workflows/ship.yml) only when asked.
 - GitHub's runners are free while the repository is public. If it's private, their minutes are
   billed, macOS at ten times Linux.

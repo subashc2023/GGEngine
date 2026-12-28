@@ -6,7 +6,7 @@ on:
   workflow_call:
     inputs:
       runner:
-        description: The runner's label
+        description: The runner's label, GitHub's or one of our own machines'
         type: string
         required: true
       part:
@@ -48,26 +48,52 @@ jobs:
       GG_SKIP_CRAFT_TESTS: "1"
     steps:
       # g++ builds gg-gpu's Vulkan Memory Allocator; gilrs, for gamepads, builds against libudev
-      # through pkg-config, and cpal, for sound, against ALSA.
+      # through pkg-config, and cpal, for sound, against ALSA. Our own machines have them installed.
       - name: Install build tools, lavapipe and the validation layer
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: |
           pkgs="ca-certificates curl g++ gcc git libasound2-dev libc6-dev libudev-dev pkgconf"
           pkgs="$pkgs libvulkan1 mesa-vulkan-drivers vulkan-validationlayers"
           if [ "${{ inputs.part }}" = runs ]; then pkgs="$pkgs jq"; fi
           apt-get -o Acquire::Retries=3 update
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends $pkgs
+      # Our own machines keep `target` between runs, in place of GitHub's cache, until it passes
+      # 50 GB, and lose whatever else a run left in the checkout. Git Bash would turn `/target` into
+      # a Windows path, which keeps nothing. Without `.git`, as when git can't clean, the checkout
+      # starts afresh. rustup is on the PATH only in the job that installs it, unless added here.
+      - name: Keep the last run's build
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          if [ -d .git ]; then MSYS_NO_PATHCONV=1 git clean -ffdxq -e /target || rm -rf .git; fi
+          if [ -d target ] && [ "$(du -sm target | cut -f1)" -gt 50000 ]; then rm -rf target; fi
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "$USERPROFILE\\.cargo\\bin" >> "$GITHUB_PATH"
+          else
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Cleaning would delete `target`.
+          clean: ${{ runner.environment == 'github-hosted' }}
       # gg-renderer's build compiles its shaders with slangc, which the Vulkan SDK ships, and games'
       # shaders compile with it as they run: in the tests on every runner, and in the sandbox. CI
       # takes it from Slang's release instead, checked against the release's digests, through an
       # action of the repository's own, which ship.yml shares, so it comes after the checkout.
       - uses: ./.github/actions/slangc
+      # The build takes a Vulkan SDK's slangc before the PATH's, and our own machines may have one.
+      - name: Build with the pinned slangc
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; else exe=; fi
+          echo "SLANGC=$RUNNER_TEMP/slang/bin/slangc$exe" >> "$GITHUB_ENV"
       # Installs the release rust-toolchain.toml pins, and caches dependencies.
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           # Clippy, among the gates below, already denies warnings.
           build-warnings: warn
+          cache: ${{ runner.environment == 'github-hosted' }}
           # Only main saves its caches, which branches and pull requests restore: a branch's own
           # would push main's out of the repository's 10 GB.
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}

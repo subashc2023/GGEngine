@@ -8,6 +8,11 @@ name: CI
 # test checks against the code; CLAUDE.md, the skills and the subagents, which `gg new` copies; and
 # the AGENTS.md files, whose links a test follows, with ARCHITECTURE.md and README.md, the headings
 # they link to. By hand too, for a push whose run GitHub never started.
+#
+# The tests, the slowest jobs, run on our own machines for `main` alone, where the repository's
+# variables LINUX_RUNNER and WINDOWS_RUNNER name their labels. Unset, they run on GitHub's. That
+# choice keeps no stranger out, as a pull request can edit this file: the repository's settings do,
+# by taking pull requests from collaborators only.
 on:
   workflow_dispatch:
   push:
@@ -57,10 +62,14 @@ jobs:
       matrix:
         include:
           - { name: Linux x86-64, runner: ubuntu-24.04, part: lint }
-          - { name: Linux x86-64, runner: ubuntu-24.04, part: tests }
+          - name: Linux x86-64
+            runner: ${{ github.ref == 'refs/heads/main' && vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+            part: tests
           - { name: Linux x86-64, runner: ubuntu-24.04, part: player }
           - { name: Windows x86-64, runner: windows-2025, part: lint }
-          - { name: Windows x86-64, runner: windows-2025, part: tests }
+          - name: Windows x86-64
+            runner: ${{ github.ref == 'refs/heads/main' && vars.WINDOWS_RUNNER || 'windows-2025' }}
+            part: tests
     uses: ./.github/workflows/checks.yml
     with:
       runner: ${{ matrix.runner }}
