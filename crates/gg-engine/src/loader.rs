@@ -23,8 +23,8 @@ use std::time::Instant;
 
 use gg_core::{Error, Result};
 use gg_renderer::{
-    Map, SkySunData, Texels, Texture, Textures, add_levels, find_sky_sun, normal_spread,
-    widen_by_normals,
+    Map, Mipmaps, SkySunData, Texels, Texture, Textures, add_levels, clear_rims, find_sky_sun,
+    normal_spread, widen_by_normals,
 };
 use tracing::debug;
 
@@ -62,9 +62,12 @@ struct Images {
 enum Kind {
     /// Decodes each image on the calling thread as its texture is added, after its handle.
     ///
-    /// It leaves the image's levels to the streaming frames. It serves a test's or a replay's
-    /// context, which renders none, and a run whose threads couldn't start.
-    Inline,
+    /// It leaves the image's levels to the streaming frames, unless rims are cleared in each. It
+    /// serves a bake, a test's or a replay's context, and a run whose threads couldn't start.
+    Inline {
+        /// Whether frames draw its textures. Else no rim shows, so none is cleared.
+        drawn: bool,
+    },
     /// Decodes on `count` threads, started by the first image (`None` until then).
     Threads {
         count: usize,
@@ -84,7 +87,17 @@ struct Workers {
     threads: Vec<JoinHandle<()>>,
 }
 
-/// What an image has to do with its material's normal map ([`Loader::load_paired`]).
+/// What an image's pixels become once decoded ([`Loader::load_paired`]).
+pub(crate) struct Making {
+    /// [`Texels::Color`] or [`Texels::Map`], as RGBA8 holds them.
+    pub(crate) texels: Texels,
+    /// Whether transparent texels take the colors of the edges beside them ([`clear_rims`]): only
+    /// for colors that show by their alpha alone.
+    pub(crate) rimless: bool,
+    pub(crate) normals: Normals,
+}
+
+/// What an image has to do with its material's normal map ([`Making`]).
 pub(crate) enum Normals {
     /// Nothing that its texture shows.
     None,
@@ -106,6 +119,7 @@ struct Job {
     path: PathBuf,
     image: Image,
     levels: Option<Texels>,
+    rimless: bool,
     normals: Normals,
 }
 
@@ -126,7 +140,15 @@ impl Loader {
     /// A loader that decodes each image on the calling thread.
     pub(crate) fn inline() -> Self {
         Self {
-            kind: Kind::Inline,
+            kind: Kind::Inline { drawn: true },
+            images: Images::default(),
+        }
+    }
+
+    /// Like [`inline`](Self::inline), for textures that nothing draws.
+    pub(crate) fn undrawn() -> Self {
+        Self {
+            kind: Kind::Inline { drawn: false },
             images: Images::default(),
         }
     }
@@ -152,7 +174,7 @@ impl Loader {
         }
     }
 
-    /// Like [`load_paired`](Self::load_paired), without a normal map.
+    /// Like [`load_paired`](Self::load_paired), without a normal map, its colors as they are.
     #[cfg(test)]
     pub(crate) fn load(
         &mut self,
@@ -162,18 +184,24 @@ impl Loader {
         image: Image,
         texels: impl Into<Texels>,
     ) -> Result<Texture> {
-        self.load_paired(textures, name, path, image, texels.into(), Normals::None)
+        let making = Making {
+            texels: texels.into(),
+            rimless: false,
+            normals: Normals::None,
+        };
+        self.load_paired(textures, name, path, image, making)
     }
 
     /// Hands out a texture of `textures` for `image` and decodes its pixels.
     ///
     /// `image` is `name`'s from `path`, read as far as its header by [`image::load_image`]. Its
-    /// pixels decode like [`image::decode_texture`] does, as `texels` ([`Texels::Color`] or
-    /// [`Texels::Map`]), with mip levels per [`Image::texels`].
+    /// pixels decode like [`image::decode_texture`] does, and become what `making` says, with mip
+    /// levels per [`Image::texels`].
     ///
     /// - On a thread: the texture shows its stand-in until [`take`](Self::take) fills it. Levels
     ///   are made on the thread too.
-    /// - Inline: the texture is filled at once. Levels are left to the streaming frames.
+    /// - Inline: the texture is filled at once. Levels are left to the streaming frames, unless rims
+    ///   are cleared in each.
     ///
     /// Pixels that don't decode warn `asset.bad_texture`, when taken or at once. The texture
     /// keeps its stand-in and the handle stays its own.
@@ -189,9 +217,13 @@ impl Loader {
         name: &str,
         path: &Path,
         image: Image,
-        texels: Texels,
-        normals: Normals,
+        making: Making,
     ) -> Result<Texture> {
+        let Making {
+            texels,
+            rimless,
+            normals,
+        } = making;
         if let Kind::Threads {
             count,
             workers: None,
@@ -207,15 +239,17 @@ impl Loader {
                         error,
                         "{error:#}; images decode on the main thread as they're added"
                     );
-                    Kind::Inline
+                    Kind::Inline { drawn: true }
                 }
             };
         }
         // On a thread, colors and maps get their levels with their pixels. Cooked ones bring their
         // own. Inline, the streaming frames make them, because no frame waits for these threads.
+        // But frames clear no rims.
         let threaded = matches!(self.kind, Kind::Threads { .. });
+        let rimless = rimless && !matches!(self.kind, Kind::Inline { drawn: false });
         let texels = image.texels(texels);
-        let (reserved, levels) = if threaded {
+        let (reserved, levels) = if threaded || rimless {
             (texels.with_levels(), Some(texels))
         } else {
             (texels, None)
@@ -227,6 +261,7 @@ impl Loader {
             path: path.to_owned(),
             image,
             levels,
+            rimless,
             normals: if threaded { normals } else { Normals::None },
         };
         match &self.kind {
@@ -246,7 +281,7 @@ impl Loader {
                 )]
                 let _ = workers.jobs.send(job);
             }
-            Kind::Inline => self.images.fill(textures, decode(job)),
+            Kind::Inline { .. } => self.images.fill(textures, decode(job)),
             Kind::Threads { workers: None, .. } => unreachable!("started above, or inline"),
         }
         Ok(texture)
@@ -388,6 +423,7 @@ fn decode(job: Job) -> Done {
         path,
         image,
         levels,
+        rimless,
         normals,
     } = job;
     let size = image.size;
@@ -417,6 +453,9 @@ fn decode(job: Job) -> Done {
             let leveling = Instant::now();
             add_paired_levels(&mut pixels, image.size, texels, normals);
             leveled = Some(leveling.elapsed());
+        }
+        if rimless && image.format == Format::Rgba8 {
+            clear_rims(&mut pixels, image.size);
         }
         let sun_texels = match image.format {
             Format::Rgba16f => Some(Texels::Hdr),
@@ -460,6 +499,33 @@ fn decode(job: Job) -> Done {
         sun,
         #[cfg(feature = "dev")]
         sha256,
+    }
+}
+
+/// Whether `image`, a texture of `texels` from the file at `path`, is made
+/// [`rimless`](Making::rimless).
+///
+/// Colors are, unless the file's ID file says `exact`, as that of data drawn as colors does. A
+/// sheet's are even then, as `exact` pixel art's: its cells are sprites. In a game's package, what
+/// is `exact` is RGBA8, and the cooker cleared the rest.
+pub(crate) fn rimless(path: &Path, image: &Image, texels: Texels) -> bool {
+    #[cfg(feature = "dev")]
+    let marked = || {
+        let id_file = gg_api::asset::Meta::path(path);
+        gg_api::asset::Meta::read(&id_file).is_ok_and(|meta| meta.exact)
+    };
+    #[cfg(not(feature = "dev"))]
+    let marked = || {
+        // A package holds no ID files.
+        let _ = path;
+        false
+    };
+    match texels {
+        Texels::Color(Mipmaps::None) => {
+            !matches!(image.format, Format::Ktx2Rgba8 { .. }) && !marked()
+        }
+        Texels::Color(_) => true,
+        _ => false,
     }
 }
 
@@ -518,8 +584,6 @@ impl Images {
 mod tests {
     use std::panic::AssertUnwindSafe;
     use std::time::Duration;
-
-    use gg_renderer::Mipmaps;
 
     use super::*;
 
@@ -584,11 +648,65 @@ mod tests {
         }
 
         let mut inline = Loader::inline();
-        for mipmaps in [Mipmaps::None, Mipmaps::AlphaWeighted] {
-            let texture = inline.load(&mut textures, "b", path, read(3, 0), mipmaps);
+        for (mipmaps, rimless) in [
+            (Mipmaps::None, false),
+            (Mipmaps::AlphaWeighted, false),
+            (Mipmaps::AlphaWeighted, true),
+        ] {
+            let making = Making {
+                texels: mipmaps.into(),
+                rimless,
+                normals: Normals::None,
+            };
+            let texture = inline.load_paired(&mut textures, "b", path, read(3, 0), making);
             let texture = texture.expect("a handle");
             assert_eq!(inline.pending(), 0);
             assert!(filled(&mut textures, texture), "filled as it's added");
+        }
+    }
+
+    /// A load and a reload alike give a PNG's transparent texels the colors beside them, so they
+    /// don't rim its edges. A map keeps them, and so does a texture whose ID file says `exact`,
+    /// unless it's a sheet.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn colors_load_without_rims_unless_kept_exact() {
+        use crate::hot_reload::ReadTexture;
+        use crate::package::Files;
+
+        let scratch = crate::dirs::tests::Scratch::new("rims");
+        std::fs::create_dir_all(&scratch.0).expect("a directory");
+        let (red, clear) = ([200, 40, 30, 255], [0, 0, 0, 0]);
+        let rimless = [red, [200, 40, 30, 0]].concat();
+        let kept = [red, clear].concat();
+        let rgba = (png::ColorType::Rgba, png::BitDepth::Eight);
+        let file = image::tests::png(rgba.0, rgba.1, 2, &kept, None);
+        let id = "(\n    id: \"5f3c9a1e07b2d846\",\n    exact: true,\n)\n";
+        std::fs::write(scratch.0.join("data.png.meta"), id).expect("an ID file");
+        for (name, texels, expected) in [
+            ("art.png", Texels::Color(Mipmaps::None), &rimless),
+            ("data.png", Texels::Color(Mipmaps::None), &kept),
+            ("a.surface.png", Texels::Map(Map::MetallicRoughness), &kept),
+        ] {
+            let path = scratch.0.join(name);
+            std::fs::write(&path, &file).expect("a PNG");
+            let read = || image::load_image(name, &path, &Files::default()).expect("its header");
+            let sheet = Texels::Color(Mipmaps::AlphaWeighted);
+            assert!(super::rimless(&path, &read(), sheet), "{name}");
+            let job = Job {
+                texture: Texture::WHITE,
+                name: name.to_owned(),
+                path: path.clone(),
+                image: read(),
+                levels: Some(texels),
+                rimless: super::rimless(&path, &read(), texels),
+                normals: Normals::None,
+            };
+            let loaded = decode(job).pixels.expect("pixels");
+            assert_eq!(loaded[..8], expected[..], "{name}");
+            let again = image::decode_texture(name, &path, read()).expect("pixels");
+            let again = ReadTexture::of(name, &path, again, None).expect("read again");
+            assert_eq!(again.image.pixels, loaded, "{name}");
         }
     }
 
@@ -611,6 +729,7 @@ mod tests {
                 path: PathBuf::from("assets/m.gltf"),
                 image: surface.clone(),
                 levels: Some(Texels::Map(gg_renderer::Map::MetallicRoughness)),
+                rimless: false,
                 normals,
             };
             let pixels = decode(job).pixels.expect("pixels");

@@ -26,7 +26,7 @@ use crate::package::Files;
 
 /// What a key file's first line says, with the thumbnail's side. A change to how thumbnails are
 /// drawn changes it, so thumbnails drawn before are drawn again.
-const VERSION: &str = "gg thumbnail 1";
+const VERSION: &str = "gg thumbnail 2";
 
 /// The most bytes a texture's or a sound's file may hold to be drawn: a game's music's most.
 const MOST_BYTES: u64 = crate::audio::MAX_MUSIC;

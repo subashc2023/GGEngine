@@ -128,6 +128,7 @@ fn main() -> ExitCode {
         canvas_ui::kept_sprites_draw_as_sprites_between_ticks,
         canvas_ui::lit_sprites_shade_by_their_normals_and_surfaces,
         canvas_ui::lit_sprite_bevels_stay_steady_and_subrects_do_not_bleed,
+        canvas_ui::soft_edges_over_black_pixels_draw_without_rims,
         canvas_ui::a_settling_camera_filters_shared_tile_edges,
         canvas_ui::glowing_tile_edges_fade_without_flashing,
         canvas_ui::minified_cells_filter_the_drawn_pixel_inside_each,

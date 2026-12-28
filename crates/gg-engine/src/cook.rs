@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use gg_core::{Error, Result};
 pub use gg_renderer::{
-    Map, Mipmaps, ModelMesh, Texels, add_levels, add_map_mipmaps, find_sky_sun, mip_sizes,
-    widen_by_normals,
+    Map, Mipmaps, ModelMesh, Texels, add_levels, add_map_mipmaps, clear_rims, find_sky_sun,
+    mip_sizes, widen_by_normals,
 };
 
 pub use crate::ecs::SceneName;
@@ -239,7 +239,8 @@ pub fn pack(name: &str, primitive: &mut Primitive) -> Result<ModelMesh> {
 /// it.
 ///
 /// They're made as [`texels`] says. A metallic-roughness map's roughness is widened by its normal
-/// map's spread, where it has a normal map of a size that pairs.
+/// map's spread, where it has a normal map of a size that pairs. Colors that show by their alpha
+/// alone reach into the transparent texels beside them ([`clear_rims`]).
 ///
 /// # Panics
 ///
@@ -252,6 +253,9 @@ pub fn levels(model: &Imported, image: usize) -> Vec<u8> {
     }
     let mut pixels = read.pixels.clone();
     gg_renderer::add_levels(&mut pixels, read.size, texels(model, image));
+    if crate::model::shows_by_alpha(&model.primitives, image) {
+        clear_rims(&mut pixels, read.size);
+    }
     pixels
 }
 

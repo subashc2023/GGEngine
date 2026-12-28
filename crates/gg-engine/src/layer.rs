@@ -715,7 +715,7 @@ impl Default for GpuPart {
             textures,
             materials: Materials::default(),
             // Decodes on the calling thread, for a test or replay, because those draw nothing.
-            loader: Loader::inline(),
+            loader: Loader::undrawn(),
             streamed: Streaming::default(),
             light_settling: false,
             lamps_wait: LampsWait::default(),

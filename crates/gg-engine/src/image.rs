@@ -3,7 +3,8 @@
 //! Each image is read as far as its header when added. The header gives its size. The loader
 //! decodes the image later, off the main thread:
 //!
-//! - PNGs and JPEGs decode to RGBA8.
+//! - PNGs and JPEGs decode to RGBA8. The loader then clears the rims of what shows by its alpha
+//!   ([`rimless`](crate::loader::rimless)).
 //! - Radiance `.hdr` files (high dynamic range, such as skies) decode to RGBA of 16-bit floats.
 //! - Models' BC7 DDS images, named by `MSFT_texture_dds`, have their blocks taken out.
 //! - A game's package holds BC7, BC5 and BC6H in KTX2, as the cooker compressed them. The blocks

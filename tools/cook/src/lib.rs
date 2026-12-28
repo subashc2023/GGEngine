@@ -604,16 +604,18 @@ fn make(found: &Found, take: Take, exact: bool, root: &Path, theme: Option<&str>
                 if exact {
                     return texture::exact(path, image.size, &image.pixels, false);
                 }
-                if cook::sheet_beside(file).is_file() {
-                    let mut pixels = image.pixels;
+                let mut pixels = image.pixels;
+                let mipmapped = cook::sheet_beside(file).is_file();
+                if mipmapped {
                     cook::add_levels(
                         &mut pixels,
                         image.size,
                         Texels::Color(cook::Mipmaps::AlphaWeighted),
                     );
-                    return texture::compress(path, image.size, &pixels, true, Compressed::Bc7Srgb);
                 }
-                texture::compress(path, image.size, &image.pixels, false, Compressed::Bc7Srgb)
+                // As a development run does. A run does it to an `exact` sheet as it loads.
+                cook::clear_rims(&mut pixels, image.size);
+                texture::compress(path, image.size, &pixels, mipmapped, Compressed::Bc7Srgb)
             });
             Made::Entry(Kind::Texture, ktx2)
         }
@@ -1317,7 +1319,8 @@ Targets fragment_main(Varyings input) {
         assert_eq!(fs::read(&out).unwrap(), first, "the same bytes");
     }
 
-    /// A texture whose ID file says `exact` cooks to RGBA8, read back as it was; others to BC7.
+    /// A texture whose ID file says `exact` cooks to RGBA8, read back as it was; others to BC7,
+    /// their transparent texels in the colors beside them, as a development run loads them.
     #[test]
     fn a_texture_kept_exact_cooks_as_rgba8() {
         let exact = id_file("5f3c9a1e07b2d846").replace(",\n)", ",\n    exact: true,\n)");
@@ -1327,9 +1330,16 @@ Targets fragment_main(Varyings input) {
             ("textures/stone.png.meta", &*id_file("6a4d0b2f18c9e357")),
         ];
         let fixture = Fixture::new("exact", &files);
-        let texel = [90, 80, 70, 255];
+        // Black where it's transparent, as art tools leave it.
+        let [texel, clear] = [[90, 80, 70, 255], [0; 4]];
+        let texels = [[texel; 2].concat(), [clear; 3].concat()]
+            .concat()
+            .repeat(3);
         for name in ["pixels", "stone"] {
-            fixture.write(&format!("textures/{name}.png"), &png([5, 3], texel));
+            fixture.write(
+                &format!("textures/{name}.png"),
+                &encode_png([5, 3], &texels),
+            );
         }
         let (_, kept) = ids(&fixture.0, |_| false).expect("the IDs");
         assert_eq!(kept, BTreeSet::from(["textures/pixels.png".to_owned()]));
@@ -1348,7 +1358,17 @@ Targets fragment_main(Varyings input) {
             assert_eq!(image.size, [5, 3], "{path}");
             assert_eq!(image.format, format, "{path}");
             if name == "pixels" {
-                assert_eq!(image.pixels, texel.repeat(15));
+                assert_eq!(image.pixels, texels);
+            } else {
+                let stone = texture::tests::decoded(&image.pixels, [5, 3], Compressed::Bc7Srgb);
+                for (i, got) in stone.iter().enumerate() {
+                    let expected = [90, 80, 70, if i % 5 < 2 { 255 } else { 0 }];
+                    let near = got
+                        .iter()
+                        .zip(expected)
+                        .all(|(&got, want)| got.abs_diff(want) <= 3);
+                    assert!(near, "texel {i} is {got:?}, not {expected:?}");
+                }
             }
         }
     }

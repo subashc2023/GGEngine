@@ -842,6 +842,15 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
     each cell repeat its edge pixels in every map, so mipmaps and a linear sampler don't bleed.
     `<name>.sheet` (RON) beside the PNGs describes the sheet ([`Sheet`](crates/gg-api/src/sheet.rs)).
     The size limits are on [`bake`](crates/gg-engine/src/bake.rs).
+- **Soft edges draw without rims.** A PNG's transparent pixels hold the black or white that its tool
+  left there, and a linear filter mixes colors before alpha weighs them.
+  - So a load, and the cooker, give the transparent pixels within 4 of a visible one its color, in
+    each mip level (`clear_rims`). Alpha and visible pixels don't change, nor does the file.
+  - It's done to sheets, to other textures drawn as colors whose ID files don't say `exact`, and to a
+    model's image that shows by its own alpha alone. Maps and opaque materials' colors stay as they
+    are.
+  - Multiplying colors by alpha instead would change what each shader that samples them must do, a
+    game's own included.
 - **Finished sheets are trimmed.** A cell is as large as the largest pose in its sheet, so most of an
   even sheet is empty. The last step of a recipe, a plain `gg art bake` and a plain `gg art draw` cuts
   the PNGs down to the boxes of the cells where something shows
@@ -1116,7 +1125,9 @@ lines.
   - The ID lives in an ID file beside the asset (`stone.png.meta`), committed and moved with it.
   - An ID file also holds the asset's import settings, each left out at its default. A texture's
     `exact: true` has packages keep it as RGBA8, not BC7: BC7 moves a few levels of a 4 by 4 block
-    of several colors, which pixel art can't take, and costs a quarter of RGBA8's bytes.
+    of several colors, which pixel art can't take, and costs a quarter of RGBA8's bytes. It also has
+    runs keep the colors of transparent pixels, which data in an image's channels needs
+    ([Art](#art)'s soft edges).
   - Everything that names an asset, from scenes to the world's hash, names it by ID. Where an asset
     has no ID, it's named by path.
   - A development run serving the tool API maintains ID files, except a lockstep joiner

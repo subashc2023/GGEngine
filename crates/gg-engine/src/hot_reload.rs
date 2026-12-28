@@ -39,7 +39,7 @@ use std::time::{Duration, Instant, SystemTime};
 use gg_api::asset::AssetId;
 use gg_core::{Error, Result};
 use gg_renderer::{
-    Compiled, Map, Mipmaps, ShaderSource, Shaders, Texels, Texture, files_slangc_named,
+    Compiled, Map, Mipmaps, ShaderSource, Shaders, Texels, Texture, clear_rims, files_slangc_named,
 };
 
 use crate::assets::Catalog;
@@ -50,6 +50,7 @@ use crate::game_ui;
 use crate::gltf::{self, Imported};
 use crate::image::{self, Format, Image};
 use crate::loader;
+use crate::model;
 use crate::package;
 use crate::prefab;
 use crate::sheet::{self, SheetCells};
@@ -262,6 +263,7 @@ impl Source {
                 let (mut imported, files) = read?;
                 // Decoded here, not by the loader, because the model takes them at once.
                 imported.decode_images(name, path)?;
+                model::clear_image_rims(&mut imported);
                 let reloaded = Reloaded::Model {
                     file: file.clone(),
                     path: path.clone(),
@@ -367,6 +369,7 @@ pub(crate) enum Reloaded {
     Model {
         file: PathBuf,
         path: PathBuf,
+        /// As [`model::clear_image_rims`] leaves it.
         imported: Imported,
     },
     /// Boxed, because a face is far larger than the rest.
@@ -483,6 +486,9 @@ impl ReadTexture {
                 .and_then(|file| image::load_image("normal map", &file, &files).ok())
                 .map(|normals| (normals, 1.0));
             loader::add_paired_levels(&mut image.pixels, image.size, texels, normals);
+            if loader::rimless(path, &image, texels) {
+                clear_rims(&mut image.pixels, image.size);
+            }
             leveled = texels.with_levels();
         }
         Ok(Self {
@@ -1694,10 +1700,11 @@ mod tests {
         let read_at = SystemTime::now();
         let (mut imported, files) =
             gltf::read_listing("m", &model, &package::Files::default()).expect("a model");
-        // Read like a reload reads it: images decoded.
+        // Read like a reload reads it: images decoded, their rims cleared.
         imported
             .decode_images("m", &model)
             .expect("its images decode");
+        model::clear_image_rims(&mut imported);
         let texture = Source::Texture {
             texture: Texture::WHITE,
             name: "a".to_owned(),
@@ -1771,6 +1778,70 @@ mod tests {
         assert_eq!((file, read), (model, imported));
         drop(messages);
         thread.join().expect("the thread ends as its side drops");
+    }
+
+    /// A model read again brings its cutouts' levels cleared of rims, as the cooker makes them, so
+    /// an edit doesn't bring the rims back.
+    #[test]
+    fn a_models_cutouts_are_read_again_without_rims() {
+        let scratch = Scratch::new("watch-cutout");
+        let dir = &scratch.0;
+        fs::create_dir_all(dir).expect("a directory");
+        let leaf = [[200, 40, 30, 255], [0; 4], [0; 4], [0; 4]].concat();
+        let (color, depth) = (png::ColorType::Rgba, png::BitDepth::Eight);
+        let leaf = crate::image::tests::png(color, depth, 4, &leaf, None);
+        fs::write(dir.join("leaf.png"), leaf).expect("an image");
+        let path = dir.join("m.gltf");
+        let corners = [
+            0.0_f32, 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 1.,
+        ];
+        let bytes: Vec<u8> = corners.iter().flat_map(|at| at.to_le_bytes()).collect();
+        let gltf = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{
+                "attributes": {"POSITION": 0, "TEXCOORD_0": 1},
+                "material": 0,
+            }]}],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"},
+            ],
+            "materials": [{
+                "alphaMode": "MASK",
+                "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}},
+            }],
+            "textures": [{"source": 0}],
+            "images": [{"uri": "leaf.png"}],
+            "buffers": [{
+                "byteLength": 60,
+                "uri": format!(
+                    "data:application/octet-stream;base64,{}",
+                    gg_core::base64::encode(&bytes)
+                ),
+            }],
+            "bufferViews": [
+                {"buffer": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 36, "byteLength": 24},
+            ],
+        });
+        fs::write(&path, gltf.to_string()).expect("a model");
+        let source = Source::Model {
+            file: path.clone(),
+            name: "m".to_owned(),
+            path: path.clone(),
+            files: Vec::new(),
+            read_at: SystemTime::now(),
+        };
+        let (Reloaded::Model { imported, .. }, _) = source.read().expect("read again") else {
+            panic!("the model comes back");
+        };
+        let pixels = &imported.images[0].pixels;
+        assert_eq!(pixels[4..8], [200, 40, 30, 0], "beside what shows");
+        let cooked = crate::cook::read_model("m", &path).expect("the model");
+        assert_eq!(*pixels, crate::cook::levels(&cooked, 0), "every level");
     }
 
     /// A sheet's description changed alone comes back with its colors. One that disagrees with them

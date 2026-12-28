@@ -14,19 +14,19 @@ use std::sync::Arc;
 
 use gg_core::math::{Vec2, Vec3, Vec4};
 use gg_core::{Error, Result};
-#[cfg(feature = "dev")]
-use gg_renderer::normal_spread;
 use gg_renderer::{
     AlphaMode, Clearcoat, Map, Material, MaterialId, Materials, Mesh, MeshDraw, Meshes, Mipmaps,
     ModelMesh, ModelVertex, PackedVertex, Sampled, Shaders, Sheen, SkinVertex, Texels, Texture,
     Textures, Translucency, add_map_mipmaps, normal_spread_size, paired_level, widen_by_normals,
 };
+#[cfg(feature = "dev")]
+use gg_renderer::{add_levels, clear_rims, normal_spread};
 
 use crate::codes;
 use crate::gltf::{self, Imported, Primitive, Slot};
 use crate::image::{Compressed, Format, Image};
 use crate::jobs;
-use crate::loader::{Loader, Normals};
+use crate::loader::{Loader, Making, Normals};
 pub(crate) use crate::models::{Nodes, Surface};
 
 /// What a model is made of on the renderer.
@@ -133,7 +133,12 @@ pub(crate) fn add(
         .map(|(i, (image, normals))| {
             let texels = texels(&primitives, i);
             let name = format!("{name} image {i}");
-            let added = loader.load_paired(textures, &name, path, image, texels, normals);
+            let making = Making {
+                texels,
+                rimless: shows_by_alpha(&primitives, i),
+                normals,
+            };
+            let added = loader.load_paired(textures, &name, path, image, making);
             let texture = added.expect("an image read fits a texture, and there's room for it");
             (texture, texels)
         })
@@ -321,7 +326,10 @@ pub(crate) fn reload(
         let (pixels, texels) = match widened {
             Some(levels) => (levels, made_from.with_levels()),
             None => {
-                let texels = image.texels(made_from);
+                let mut texels = image.texels(made_from);
+                if image.format == Format::Rgba8 && shows_by_alpha(&primitives, i) {
+                    texels = texels.with_levels();
+                }
                 (image.pixels, texels)
             }
         };
@@ -670,6 +678,50 @@ pub(crate) fn texels(primitives: &[Primitive], image: usize) -> Texels {
             Texels::Color(Mipmaps::Coverage { cutoff })
         }
         Some(_) => Texels::Color(Mipmaps::AlphaWeighted),
+    }
+}
+
+/// Whether image `image`'s colors show by its own alpha alone, so none show where that is 0.
+///
+/// They do if each material that samples it, in any slot, blends or is masked by it. Where an opaque
+/// one samples it too, or another image's alpha covers it, transparent texels' colors are seen.
+pub(crate) fn shows_by_alpha(primitives: &[Primitive], image: usize) -> bool {
+    let samples = |material: &gltf::Material, slot| {
+        (material.texture(slot)).is_some_and(|texture| texture.image == image)
+    };
+    let mut uses = (primitives.iter())
+        .map(|primitive| &primitive.material)
+        .filter(|material| Slot::ALL.into_iter().any(|slot| samples(material, slot)))
+        .peekable();
+    uses.peek().is_some()
+        && uses.all(|material| {
+            let covers = match material.alpha {
+                AlphaMode::Opaque => false,
+                // At 0 every texel is drawn, whatever its alpha.
+                AlphaMode::Mask { cutoff } => {
+                    cutoff_byte(cutoff, material.base_color[3]) != Some(0)
+                }
+                AlphaMode::Blend => true,
+            };
+            covers && samples(material, Slot::BaseColor)
+        })
+}
+
+/// Gives `model`'s decoded images that show by their alpha alone their levels, cleared of rims
+/// ([`clear_rims`]), as the loader's threads do.
+///
+/// [`reload`] takes them so. It's for the thread that reads the model again, because the levels of
+/// a large image take long, and those that frames make have rims.
+#[cfg(feature = "dev")]
+pub(crate) fn clear_image_rims(model: &mut Imported) {
+    let Imported {
+        primitives, images, ..
+    } = model;
+    for (i, image) in images.iter_mut().enumerate() {
+        if image.format == Format::Rgba8 && shows_by_alpha(primitives, i) {
+            add_levels(&mut image.pixels, image.size, texels(primitives, i));
+            clear_rims(&mut image.pixels, image.size);
+        }
     }
 }
 
@@ -1109,6 +1161,14 @@ pub(crate) mod tests {
         assert_ne!(nodes.draws[1], was.draws[1], "the draw of its material now");
         assert_eq!(nodes.parts.len(), 3);
 
+        // A cutout's image, its rims cleared, brings its levels.
+        let mut cutout = imported();
+        cutout.images[0].size = [2, 1];
+        cutout.images[0].pixels = [[200, 40, 30, 255], [0; 4]].concat();
+        clear_image_rims(&mut cutout);
+        assert_eq!(cutout.images[0].pixels[4..8], [200, 40, 30, 0]);
+        again(cutout, false).0.expect("read again");
+
         let mut fewer = imported();
         fewer.images.pop();
         fewer.primitives[1].material = gltf::Material::default();
@@ -1193,6 +1253,29 @@ pub(crate) mod tests {
         let sampled = material.textures.iter_mut().find_map(Option::take);
         material.textures[Slot::MetallicRoughness as usize] = sampled;
         assert_eq!(texels(&primitives, 1), colors(Mipmaps::Averaged));
+    }
+
+    /// An image shows by its own alpha alone where every material that samples it blends, or is
+    /// masked past an alpha of 0, by it.
+    #[test]
+    fn an_image_shows_by_its_alpha_where_no_material_draws_it_without() {
+        let Imported { mut primitives, .. } = imported();
+        assert_eq!(
+            [0, 1, 2].map(|i| shows_by_alpha(&primitives, i)),
+            [true, false, false]
+        );
+        // As its own material's emission too, but not as another's, nor opaque.
+        let base = primitives[0].material.textures[Slot::BaseColor as usize];
+        primitives[0].material.textures[Slot::Emissive as usize] = base;
+        assert!(shows_by_alpha(&primitives, 0));
+        primitives[1].material.alpha = AlphaMode::Blend;
+        assert!(shows_by_alpha(&primitives, 1));
+        let other = primitives[1].material.textures;
+        primitives[1].material.textures[Slot::Emissive as usize] = base;
+        assert!(!shows_by_alpha(&primitives, 0));
+        primitives[1].material.textures = other;
+        primitives[0].material.alpha = AlphaMode::Mask { cutoff: 0.0 };
+        assert!(!shows_by_alpha(&primitives, 0), "every texel is drawn");
     }
 
     /// `imported` with its primitives' materials sampling image 0 as their metallic-roughness map

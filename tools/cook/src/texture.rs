@@ -274,7 +274,7 @@ pub(crate) fn keep(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
 
     use gg_engine::cook::{Format as ImageFormat, Image, decode_ktx2, read_image, sky_sun};
@@ -285,7 +285,11 @@ mod tests {
     /// A level's `blocks`, BC7 or BC5 as `compressed` says, decoded as a GPU does.
     /// The result is rows of `size` RGBA8 texels, top first. BC5's texels have blue 0 and alpha
     /// 255.
-    fn decoded(blocks: &[u8], [width, height]: [u32; 2], compressed: Compressed) -> Vec<[u8; 4]> {
+    pub(crate) fn decoded(
+        blocks: &[u8],
+        [width, height]: [u32; 2],
+        compressed: Compressed,
+    ) -> Vec<[u8; 4]> {
         let (width, height) = (width as usize, height as usize);
         let across = width.div_ceil(4);
         let mut texels = vec![[0; 4]; width * height];

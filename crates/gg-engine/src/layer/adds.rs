@@ -28,7 +28,7 @@ use crate::hot_reload::Asset as HotAsset;
 use crate::image::{self, Image};
 #[cfg(doc)]
 use crate::light::Light;
-use crate::loader::Normals;
+use crate::loader::{self, Making, Normals};
 use crate::model;
 use crate::package;
 use crate::perf;
@@ -200,6 +200,10 @@ impl Context {
     /// with coordinates from (0, 0) at the top left to (1, 1) at the bottom right. `name` names
     /// the texture in errors and GPU captures.
     ///
+    /// Pixels of no alpha near visible ones take their colors, so what a tool left there doesn't
+    /// rim soft edges. An image that holds data in its channels keeps them if its ID file says
+    /// `exact` and no `.sheet` describes it.
+    ///
     /// Adding reads the file and its header, which gives the size, and hands out the handle.
     /// Pixels decode off the main thread, and frames stream them to the GPU within their budget.
     /// Until then the texture samples white (see [`loading`](Self::loading)). A file whose
@@ -266,12 +270,18 @@ impl Context {
                 let size = self.packed_at(path, held).map_or(held, |(_, even)| even);
                 takes(path, size)?;
                 let texels = self.texture_texels(path);
+                let rimless = loader::rimless(path, &image, texels);
                 let normals = (self.paired_normals(path, &image))
                     .map_or(Normals::None, |(normals, scale)| {
                         Normals::Widen(normals, scale)
                     });
                 let (loader, textures) = (&mut self.gpu.loader, &mut self.gpu.textures);
-                let texture = loader.load_paired(textures, name, path, image, texels, normals)?;
+                let making = Making {
+                    texels,
+                    rimless,
+                    normals,
+                };
+                let texture = loader.load_paired(textures, name, path, image, making)?;
                 let id = self.texture_name(&named, path, file.as_deref(), None);
                 #[cfg(feature = "dev")]
                 self.watch_texture(texture, name, path, read_at, &id);

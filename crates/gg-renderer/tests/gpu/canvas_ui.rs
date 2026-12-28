@@ -382,6 +382,105 @@ pub(crate) fn lit_sprites_shade_by_their_normals_and_surfaces() {
     shut_down(renderer);
 }
 
+/// A soft-edged disc whose transparent pixels are black, as art tools leave them, draws as the same
+/// disc of one color throughout, once [`clear_rims`] has passed over it.
+///
+/// Over a bright ground, turned: enlarged, shrunk, and shrunk to its second level and past. As the
+/// file holds it, each shows a dark rim.
+pub(crate) fn soft_edges_over_black_pixels_draw_without_rims() {
+    const WIDTH: u32 = 240;
+    const HEIGHT: u32 = 160;
+    const SIDE: usize = 32;
+    const COLOR: [u8; 3] = [255, 200, 80];
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let disc = |clear: [u8; 3]| -> Vec<u8> {
+        let texel = |i: usize| {
+            let from = |at: usize| at as f32 - (SIDE as f32 - 1.0) * 0.5;
+            let past = Vec2::new(from(i % SIDE), from(i / SIDE)).length() - 11.0;
+            let alpha = ((0.5 - past).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let [r, g, b] = if alpha > 0 { COLOR } else { clear };
+            [r, g, b, alpha]
+        };
+        (0..SIDE * SIDE).flat_map(texel).collect()
+    };
+    // Columns: as the file holds it, cleared, and in one color. Whole pixels apart, so each
+    // samples alike. Rows: enlarged by 1.3, then shrunk to 0.6 and, by its levels, 0.3.
+    let mut draws = Draws::default();
+    draws.push_sprite(
+        Mat4::from_scale(Vec3::new(6.0, 4.0, 1.0)),
+        Sprite {
+            color: Vec4::new(0.9, 0.95, 1.0, 1.0),
+            ..Sprite::default()
+        },
+    );
+    for (column, clear, clears) in [(0, [0; 3], false), (1, [0; 3], true), (2, COLOR, false)] {
+        for (y, scale, mipmaps) in [
+            (0.95, 1.3, Mipmaps::None),
+            (-0.5, 0.6, Mipmaps::None),
+            (-1.4, 0.3, Mipmaps::AlphaWeighted),
+        ] {
+            let (mut pixels, size) = (disc(clear), [SIDE as u32; 2]);
+            let texels = Texels::Color(mipmaps);
+            gg_renderer::add_levels(&mut pixels, size, texels);
+            if clears {
+                gg_renderer::clear_rims(&mut pixels, size);
+            }
+            let texture = stores
+                .textures
+                .add("disc", size, pixels, texels.with_levels());
+            let place = Vec3::new(column as f32 * 2.0 - 2.0, y, 0.1);
+            let side = scale * SIDE as f32 / 40.0;
+            let transform = Mat4::from_translation(place)
+                * Mat4::from_rotation_z(FRAC_PI_6)
+                * Mat4::from_scale(Vec3::new(side, side, 1.0));
+            let sprite = Sprite {
+                texture: Some(texture.expect("a texture")),
+                ..Sprite::default()
+            };
+            draws.push_sprite(transform, sprite);
+        }
+    }
+    // 40 pixels a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let viewport = filling([WIDTH, HEIGHT]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let pixels = renderer
+        .read_back()
+        .expect("the frame's pixels")
+        .expect("headless readback");
+    // The most that a channel of `column`'s discs differs from the last column's, by row.
+    let off = |column: u32| {
+        [0..70, 70..120, 120..HEIGHT].map(|rows| {
+            let at = |x, y| pixel_at(&pixels, WIDTH, [x, y]);
+            let pixel = |y, x| {
+                let (got, want) = (at(column * 80 + x, y), at(160 + x, y));
+                (got.iter().zip(want))
+                    .map(|(&got, want)| got.abs_diff(want))
+                    .max()
+            };
+            rows.flat_map(|y| (0..80).map(move |x| (y, x)))
+                .filter_map(|(y, x)| pixel(y, x))
+                .max()
+                .expect("pixels")
+        })
+    };
+    let (rims, cleared) = (off(0), off(1));
+    assert!(
+        rims.iter().all(|&off| off >= 12),
+        "as the file holds it: {rims:?}"
+    );
+    assert!(cleared.iter().all(|&off| off <= 1), "cleared: {cleared:?}");
+    shut_down(renderer);
+}
+
 /// Lit sprites filter normal-map specular peaks across sub-pixel camera motion, and mipmapped
 /// sub-rectangles with a 2-pixel gutter stay free of neighbor-cell bleed when heavily minified.
 pub(crate) fn lit_sprite_bevels_stay_steady_and_subrects_do_not_bleed() {

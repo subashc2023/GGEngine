@@ -1193,6 +1193,137 @@ pub fn add_levels(pixels: &mut Vec<u8>, size: [u32; 2], texels: Texels) {
     }
 }
 
+/// How many texels past an edge [`clear_rims`] gives colors: a side of BC7's blocks. So no block
+/// that a filter reads at an edge mixes the edge's colors with what lay past it.
+const RIM: usize = 4;
+
+/// Gives transparent texels near visible ones the visible ones' colors, up to [`RIM`] texels out,
+/// in each level that `pixels` holds of a `size` texture's sRGB RGBA8, largest first.
+///
+/// A linear filter mixes texels' colors before their alpha weighs them. So the black or white that
+/// art tools leave where nothing shows would rim a soft edge. Alpha stays as it was, and so does
+/// each texel that has any.
+///
+/// It suits colors whose alpha is coverage. Others may mean what they hold at an alpha of 0.
+#[doc(hidden)]
+pub fn clear_rims(pixels: &mut [u8], size: [u32; 2]) {
+    let _zone = gg_core::zone!();
+    let mut rest = pixels.as_chunks_mut::<4>().0;
+    for [width, height] in mip_sizes(size[0], size[1]) {
+        let texels = width as usize * height as usize;
+        let Some((level, smaller)) = rest.split_at_mut_checked(texels) else {
+            return;
+        };
+        clear_level_rims(level, width as usize);
+        rest = smaller;
+    }
+}
+
+/// [`clear_rims`] in one level, of rows of `width` texels.
+///
+/// It finds edges 64 texels at a time, a bit each, and its loops are written out, because a texel at
+/// a time through iterators takes seconds for a 4,096 by 4,096 image in debug builds.
+fn clear_level_rims(level: &mut [[u8; 4]], width: usize) {
+    const BESIDE: [[isize; 2]; 8] = [
+        [-1, 0],
+        [1, 0],
+        [0, -1],
+        [0, 1],
+        [-1, -1],
+        [1, -1],
+        [-1, 1],
+        [1, 1],
+    ];
+    let words = width.div_ceil(64);
+    // The texels with a color to give: the visible ones, then each ring round them.
+    let mut colored = Vec::with_capacity(words * (level.len() / width));
+    for row in level.chunks_exact(width) {
+        for texels in row.chunks(64) {
+            let (mut word, mut bit) = (0, 1_u64);
+            for texel in texels {
+                if texel[3] != 0 {
+                    word |= bit;
+                }
+                bit <<= 1;
+            }
+            colored.push(word);
+        }
+    }
+    // The bits of a row's last word that are texels.
+    let last = u64::MAX >> (words * 64 - width);
+    let mut ring = vec![0; colored.len()];
+    for out in 0..RIM {
+        for (at, ring) in ring.iter_mut().enumerate() {
+            *ring = 0;
+            let (x, y) = (at % words, at / words);
+            let mut clear = !colored[at] & if x + 1 == words { last } else { u64::MAX };
+            let first = y * width + x * 64;
+            for [right, down] in BESIDE {
+                if clear == 0 {
+                    break;
+                }
+                let mut near = clear & beside(&colored, words, at, [right, down]);
+                clear &= !near;
+                *ring |= near;
+                while near != 0 {
+                    let i = first + near.trailing_zeros() as usize;
+                    near &= near - 1;
+                    // Only at the edge do filters weigh the colors: past it, any beside does.
+                    level[i] = if out == 0 {
+                        mean_beside(level, width, i)
+                    } else {
+                        level[i.wrapping_add_signed(down * width as isize + right)]
+                    };
+                }
+            }
+        }
+        for (colored, ring) in colored.iter_mut().zip(&ring) {
+            *colored |= ring;
+        }
+    }
+}
+
+/// `at`'s texels, a bit each as [`clear_level_rims`] holds rows of `words`, whose neighbor `right`
+/// and `down` of them is `colored`.
+fn beside(colored: &[u64], words: usize, at: usize, [right, down]: [isize; 2]) -> u64 {
+    let row = at.wrapping_add_signed(down * words as isize);
+    if row >= colored.len() {
+        return 0;
+    }
+    let x = at % words;
+    match right {
+        -1 if x > 0 => colored[row] << 1 | colored[row - 1] >> 63,
+        -1 => colored[row] << 1,
+        1 if x + 1 < words => colored[row] >> 1 | colored[row + 1] << 63,
+        1 => colored[row] >> 1,
+        _ => colored[row],
+    }
+}
+
+/// Transparent texel `i` in the mean color of those round it, each weighed by its alpha. One of them
+/// at least is visible.
+fn mean_beside(level: &[[u8; 4]], width: usize, i: usize) -> [u8; 4] {
+    let (x, y) = (i % width, i / width);
+    let (end_x, end_y) = ((x + 1).min(width - 1), (y + 1).min(level.len() / width - 1));
+    let (mut red, mut green, mut blue, mut weights) = (0, 0, 0, 0);
+    let mut near_y = y.saturating_sub(1);
+    while near_y <= end_y {
+        let mut near_x = x.saturating_sub(1);
+        while near_x <= end_x {
+            let [r, g, b, a] = level[near_y * width + near_x];
+            let weight = u32::from(a);
+            red += u32::from(r) * weight;
+            green += u32::from(g) * weight;
+            blue += u32::from(b) * weight;
+            weights += weight;
+            near_x += 1;
+        }
+        near_y += 1;
+    }
+    let mean = |sum: u32| ((sum + weights / 2) / weights) as u8;
+    [mean(red), mean(green), mean(blue), 0]
+}
+
 /// The next mip level, `to` texels, of a `from`-texel level whose `i`th texel is `texel(i)`.
 ///
 /// A texel is linear straight RGB, then alpha. Each new texel area-averages those it covers. Colors
@@ -1858,6 +1989,56 @@ mod tests {
         // All transparent: colors average plainly rather than dividing by 0.
         let clear = [[255, 0, 0, 0], [0, 0, 255, 0]].concat();
         assert_eq!(levels(&clear, [2, 1], AlphaWeighted), [188, 0, 188, 0]);
+    }
+
+    /// Each level's transparent texels take the color of a visible one up to 4 texels off, whichever
+    /// side it's on and across the words of 64 that rows are read in. Nothing else changes.
+    #[test]
+    fn rims_take_the_colors_beside_them_in_every_level() {
+        const WIDTH: usize = 70;
+        let (red, faint) = ([200, 40, 30, 255], [200, 40, 30, 1]);
+        let mut made = [0; 4].repeat(WIDTH * 12);
+        for ([x, y], texel) in [
+            ([63, 6], red),
+            ([64, 6], faint),
+            ([20, 0], red),
+            ([0, 11], red),
+        ] {
+            made[(y * WIDTH + x) * 4..][..4].copy_from_slice(&texel);
+        }
+        add_levels(&mut made, [70, 12], Mipmaps::AlphaWeighted.into());
+        let mut cleared = made.clone();
+        clear_rims(&mut cleared, [70, 12]);
+        let (mut made, mut cleared) = (made.as_chunks::<4>().0, cleared.as_chunks::<4>().0);
+        for [width, height] in mip_sizes(70, 12) {
+            let [width, height] = [width as usize, height as usize];
+            let visible = |i: usize| made[i][3] > 0;
+            for i in 0..width * height {
+                let near = (0..width * height).any(|j| {
+                    let apart = (i % width)
+                        .abs_diff(j % width)
+                        .max((i / width).abs_diff(j / width));
+                    visible(j) && apart <= RIM
+                });
+                let expected = match made[i] {
+                    [.., 0] if near => [200, 40, 30, 0],
+                    texel => texel,
+                };
+                assert_eq!(
+                    cleared[i],
+                    expected,
+                    "{width}x{height}: {}, {}",
+                    i % width,
+                    i / width
+                );
+            }
+            (made, cleared) = (&made[width * height..], &cleared[width * height..]);
+        }
+
+        // Between two colors, each weighs its alpha.
+        let mut between = [[255, 0, 0, 255], [0; 4], [0, 0, 255, 85]].concat();
+        clear_rims(&mut between, [3, 1]);
+        assert_eq!(between[4..8], [191, 0, 64, 0]);
     }
 
     /// A masked texture's levels keep its share of texels at the cutoff, as near as each level's

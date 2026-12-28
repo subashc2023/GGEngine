@@ -156,6 +156,9 @@ pub struct Meta {
     /// them to BC7. BC7 moves a few levels of a block of 4 by 4 texels with several colors, which
     /// pixel art and data drawn as colors can't take. It costs 4 times BC7's bytes before
     /// supercompression. Default `false`.
+    ///
+    /// A run keeps them too, unless they're a sheet's. It gives any other texture's transparent
+    /// texels the colors of visible ones near them, or black would rim soft edges.
     pub exact: bool,
     /// The parts this engine doesn't know, in the file's order: each one's name and its value's
     /// text, as the file gives them.
